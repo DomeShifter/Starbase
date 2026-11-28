@@ -13,8 +13,11 @@ from starbase_ui import Session, ship_and_run
 
 def check(browser, testn):
     with Session(browser, testn=testn) as s:
+        # Use the LAN origin to exercise the clipboard fallback used on plain HTTP.
+        s.base = f"http://192.168.178.105:{3100 + testn}"
         s.sign_in()
         s.open("drive")
+        assert not s.pg.evaluate("window.isSecureContext")
         name = f"Workflow {uuid4().hex[:6]}"
         s.click_text("New")
         s.click_text("New Kanban board")
@@ -29,36 +32,51 @@ def check(browser, testn):
         def board():
             return s.pg.request.get(api).json()
 
-        def card(title):
+        def clipboard(value):
+            subprocess.run(
+                ["xclip", "-selection", "clipboard", "-in"], input=value.encode(),
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=5,
+            )
+
+        def paste_and_copy(target, value):
+            s.click_text(target)
+            clipboard(value)
+            s.key("ctrl+v", settle=0.3)
+            s.key("ctrl+a", settle=0.1)
+            clipboard("Clipboard sentinel")
+            s.key("ctrl+c", settle=0.3)
+            copied = subprocess.check_output(["xclip", "-selection", "clipboard", "-out"], timeout=5).decode()
+            assert copied == value, (target, copied)
+
+        def card(title, with_detail=False):
             s.click_text("kanban:add:0")
-            s.click_text("kanban:card-title")
-            s.pg.keyboard.type(title)
+            if with_detail:
+                paste_and_copy("kanban:card-title", title)
+                paste_and_copy("kanban:card-description", "Long description for the board preview. " * 20 + "End.")
+                paste_and_copy("kanban:card-label", "Release")
+                paste_and_copy("kanban:card-due", "2026-12-01")
+                s.click_text("kanban:add-checklist")
+                paste_and_copy("kanban:checklist:0", "Verify the layout")
+            else:
+                s.click_text("kanban:card-title")
+                s.pg.keyboard.type(title)
             s.click_text("kanban:apply-card")
             assert s.wait_text("kanban:save:saved")
 
         s.click_text("kanban:numbering")
         assert s.wait_for(lambda: board()["numbering"])
-        card("First")
+        card("First", with_detail=True)
         card("Second")
         assert s.wait_for(lambda: len(board()["columns"][0]["cards"]) == 2)
         assert [c["number"] for c in board()["columns"][0]["cards"]] == [1, 2]
-        # Reopen a fixture with unequal amounts of card metadata. Both cards must stay on the same row.
-        response = s.pg.request.get(api)
-        fixture = response.json()
-        fixture["columns"][0]["cards"][0].update(
-            label="Release", due="2026-12-01", checklist=[[False, "Verify the layout"]]
-        )
-        updated = s.pg.request.put(api, data=fixture, headers={"If-Match": response.headers["etag"].strip('"')})
-        assert updated.ok, updated.text()
-        s.click_text("kanban:back")
-        s.click_text(f"item:{name}.kanban")
-        s.key("Return")
-        assert s.wait_text("kanban:card:0:1")
+        assert s.wait_text("kanban:description-elided:0:0")
         positions = s.snapshot("targets")
-        first, second = positions["kanban:card:0:0"], positions["kanban:card:0:1"]
-        assert abs(second[1] - first[1]) < 10 and second[0] > first[0], (first, second)
+        first = positions["kanban:card:0:0"]
+        tile1, tile2 = positions["kanban:tile:0:0"], positions["kanban:tile:0:1"]
+        assert abs(tile1[0] - tile2[0]) < 1 and tile2[1] > tile1[1], (tile1, tile2)
+        assert first[1] > positions["kanban:column-edit:0"][1]
+        assert first[1] > positions["kanban:add:0"][1]
         assert positions["kanban:grip:0:0"][0] < first[0] < positions["kanban:expand:0:0"][0]
-        assert positions["kanban:tile:0:0"][1] == positions["kanban:tile:0:1"][1]
 
         s._at(*first)
         subprocess.run(["xdotool", "click", "--repeat", "2", "--delay", "125", "1"], check=True)
@@ -118,7 +136,7 @@ def check(browser, testn):
         s.click_text(f"item:{name}.kanban")
         s.key("Return")
         assert s.wait_text("kanban:card:0:1")
-        print(f"PASS {browser}: auto save, layout, rename, grip drag, move menu, column colour, archive, numbering and reopen", flush=True)
+        print(f"PASS {browser}: auto save, full-width layout, preview, clipboard, rename, grip drag, move menu, column colour, archive, numbering and reopen", flush=True)
 
 
 if __name__ == "__main__":
