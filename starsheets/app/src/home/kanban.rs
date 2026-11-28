@@ -685,7 +685,8 @@ impl Kanban {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     exit = header::workspace(ui, Workspace::Kanban, photos, !self.pending);
                     if self.board.is_some() || self.landing {
-                        super::header::search(ui, &mut self.filter, "kanban_search", "Filter cards", "kanban:search");
+                        let hint = if self.landing { "Find boards" } else { "Filter cards" };
+                        header::search(ui, &mut self.filter, "kanban_search", hint, "kanban:search");
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = house::S;
@@ -822,9 +823,11 @@ impl Home {
     pub(super) fn kanban_ui(&mut self, ui: &mut Ui) {
         let photos = self.can_open_photos();
         let root = self.mine_root().map(str::to_string);
-        let landing = self.kanban.as_ref().is_some_and(|board| board.landing);
-        let mut boards: Vec<_> = self.files.iter().filter(|f| landing && is_board(&f.name) && self.drive_path(&f.folder)).collect();
-        boards.sort_unstable_by(|a, b| a.name.cmp(&b.name).then(a.folder.cmp(&b.folder)));
+        let mut boards = Vec::new();
+        if self.kanban.as_ref().is_some_and(|board| board.landing) {
+            boards.extend(self.files.iter().filter(|f| is_board(&f.name) && self.drive_path(&f.folder)));
+            boards.sort_unstable_by(|a, b| a.name.cmp(&b.name).then(a.folder.cmp(&b.folder)));
+        }
         let Some(board) = self.kanban.as_mut() else { return };
         if let Some(next) = board.ui(ui, photos, root.as_deref(), &boards) {
             self.kanban = None;
