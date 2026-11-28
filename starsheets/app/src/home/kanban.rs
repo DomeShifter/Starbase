@@ -5,7 +5,10 @@ use std::{cell::RefCell, rc::Rc};
 use egui::{Color32, RichText, Ui, vec2};
 use serde::{Deserialize, Serialize};
 
-use super::Home;
+use super::{
+    FileRow, Home,
+    header::{self, Workspace},
+};
 use crate::{
     files::{Method, enc, fetch},
     house, theme,
@@ -149,8 +152,9 @@ pub(super) struct Kanban {
     dragging: Option<CardPosition>,
     filter: String,
     create_in: Option<String>,
-    confirm_close: bool,
-    leave_after_save: bool,
+    confirm_close: Option<Workspace>,
+    leave_after_save: Option<Workspace>,
+    landing: bool,
     archive_open: bool,
     delete_from_archive: Option<usize>,
     renaming: Option<(CardPosition, String)>,
@@ -193,6 +197,7 @@ impl Kanban {
                     self.version = version;
                 }
                 Response::Created(id, name, board, version) => {
+                    self.writable = true;
                     self.id = id;
                     self.name = name;
                     self.board = Some(board);
@@ -666,11 +671,12 @@ impl Kanban {
         }
     }
 
-    /// True when returning to Drive.
-    pub(super) fn ui(&mut self, ui: &mut Ui) -> bool {
+    /// Returns a workspace destination after pending board edits finish.
+    fn ui(&mut self, ui: &mut Ui, photos: bool, root: Option<&str>, boards: &[&FileRow]) -> Option<Workspace> {
         self.accept_reply();
         let ctx = ui.ctx().clone();
-        let mut exit = false;
+        let mut exit = None;
+        let mut open = None;
         let mut save = false;
         egui::Panel::top("kanban_header")
             .show_separator_line(false)
@@ -678,14 +684,17 @@ impl Kanban {
             .frame(egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin::symmetric(16, 0)))
             .show(ui, |ui| {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    super::header::brand(ui, crate::icons::icon("view_column"), "Starbase Kanban", None);
-                    if self.board.is_some() {
-                        super::header::search(ui, &mut self.filter, "kanban_search", "Filter cards", "kanban:search");
+                    exit = header::workspace(ui, Workspace::Kanban, photos, !self.pending);
+                    if self.board.is_some() || self.landing {
+                        let hint = if self.landing { "Find boards" } else { "Filter cards" };
+                        header::search(ui, &mut self.filter, "kanban_search", hint, "kanban:search");
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = house::S;
                         crate::account::me_ui(ui);
-                        exit = super::header::switch(ui, "Return to Drive", "kanban:back", !self.pending);
+                        if header::switch(ui, "Return to Drive", "kanban:back", !self.pending) {
+                            exit = Some(Workspace::Drive);
+                        }
                         if self.board.is_some() {
                             save = self.save_indicator(ui);
                         }
@@ -701,6 +710,31 @@ impl Kanban {
                 }
                 if self.pending {
                     ui.spinner();
+                }
+                if self.landing {
+                    ui.heading("Kanban boards");
+                    let new = ui.add_enabled(root.is_some(), house::primary("New board"));
+                    if target(ui, "kanban:new-board", new) {
+                        self.landing = false;
+                        self.create_in = root.map(str::to_string);
+                    }
+                    let query = self.filter.trim().to_lowercase();
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for file in boards.iter().filter(|file| file.name.to_lowercase().contains(&query)) {
+                            let title = file.name.strip_suffix(".kanban").unwrap_or(&file.name);
+                            ui.horizontal(|ui| {
+                                let button = ui.button(title);
+                                if target(ui, &format!("kanban:open:{}", file.id), button) {
+                                    open = Some(*file);
+                                }
+                                ui.label(RichText::new(&file.folder).color(theme::text_dim()));
+                            });
+                        }
+                    });
+                    if boards.is_empty() {
+                        ui.label("No Kanban boards yet.");
+                    }
+                    return;
                 }
                 if let Some(folder) = self.create_in.clone() {
                     ui.label("Board name");
@@ -735,41 +769,74 @@ impl Kanban {
                     self.draw_board(ui);
                 }
             });
+        if let Some(file) = open {
+            *self = Kanban::open(&ctx, &file.id, &file.name, super::may_edit(&file.role));
+        }
         self.edit_ui(&ctx);
         self.column_ui(&ctx);
         self.confirm_delete(&ctx);
-        if exit && self.dirty {
-            exit = false;
-            self.leave_after_save = self.error.is_none();
-            self.confirm_close = !self.leave_after_save;
+        if self.dirty
+            && let Some(destination) = exit.take()
+        {
+            if self.error.is_none() {
+                self.leave_after_save = Some(destination);
+            } else {
+                self.confirm_close = Some(destination);
+            }
         }
-        if self.leave_after_save && !self.pending {
+        if let Some(destination) = self.leave_after_save
+            && !self.pending
+        {
             if !self.dirty {
-                return true;
+                return Some(destination);
             }
             if self.error.is_some() {
-                self.leave_after_save = false;
-                self.confirm_close = true;
+                self.leave_after_save = None;
+                self.confirm_close = Some(destination);
             }
         }
         if self.dirty && !self.pending && (self.error.is_none() || save) {
             self.save(&ctx);
         }
-        if self.confirm_close {
+        if let Some(destination) = self.confirm_close {
             let mut close = false;
             let mut keep = false;
             house::dialog(&ctx, "kanban_leave", 360.0, "Unsaved board changes", Some(&mut close), |ui| {
-                ui.label("Return to Drive and discard your unsaved changes?");
-                exit = ui.button("Discard changes").clicked();
+                ui.label("Discard your unsaved changes and switch apps?");
+                if ui.button("Discard changes").clicked() {
+                    exit = Some(destination);
+                }
                 keep = ui.button("Keep editing").clicked();
             });
-            self.confirm_close = !close && !exit && !keep;
+            if close || exit.is_some() || keep {
+                self.confirm_close = None;
+            }
         }
         exit
     }
 }
 
 impl Home {
+    pub(super) fn show_kanban_picker(&mut self) {
+        self.kanban = Some(Kanban { landing: true, ..Kanban::default() });
+    }
+
+    pub(super) fn kanban_ui(&mut self, ui: &mut Ui) {
+        let photos = self.can_open_photos();
+        let root = self.mine_root().map(str::to_string);
+        let mut boards = Vec::new();
+        if self.kanban.as_ref().is_some_and(|board| board.landing) {
+            boards.extend(self.files.iter().filter(|f| is_board(&f.name) && self.drive_path(&f.folder)));
+            boards.sort_unstable_by(|a, b| a.name.cmp(&b.name).then(a.folder.cmp(&b.folder)));
+        }
+        let Some(board) = self.kanban.as_mut() else { return };
+        if let Some(next) = board.ui(ui, photos, root.as_deref(), &boards) {
+            self.kanban = None;
+            self.switch_workspace(ui.ctx(), next);
+            self.refresh(ui.ctx());
+        }
+    }
+
     pub(super) fn new_kanban(&mut self, folder: &str) {
         self.kanban = Some(Kanban { create_in: Some(folder.into()), writable: true, ..Kanban::default() });
     }

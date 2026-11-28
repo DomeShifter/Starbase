@@ -200,6 +200,9 @@ impl Home {
         let grid = folder.is_some() && pm.enabled == Some(true) && pm.alb.tab.folder_grid();
         let slideshow = grid && !pm.pics.is_empty();
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            #[cfg(target_arch = "wasm32")]
+            self.workspace_menu(ui, header::Workspace::Photos);
+            #[cfg(not(target_arch = "wasm32"))]
             header::brand(ui, crate::icons::photos_logo(36.0), "Photos", Some("photo-logo"));
             header::search(ui, &mut self.search, "photo_search", "Search photos", "photo-search");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
