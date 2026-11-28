@@ -283,122 +283,134 @@ impl Kanban {
                         let background = accent.map_or_else(theme::drive_surface, |colour| theme::drive_surface().lerp_to_gamma(colour, 0.16));
                         let mut insert = None;
                         let panel = egui::Frame::NONE.fill(background).corner_radius(12).inner_margin(12).show(ui, |ui| {
-                            ui.set_width(width);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&column.name).strong());
-                                let count =
-                                    column.limit.map_or_else(|| column.cards.len().to_string(), |limit| format!("{}/{limit}", column.cards.len()));
-                                let over = column.limit.is_some_and(|limit| column.cards.len() > limit);
-                                let count = RichText::new(count);
-                                ui.label(if over { count.color(house::ERROR) } else { count });
-                            });
-                            if writable {
+                            ui.vertical(|ui| {
+                                ui.set_width(width);
                                 ui.horizontal(|ui| {
-                                    let edit = ui.small_button("Edit column");
-                                    if target(ui, &format!("kanban:column-edit:{index}"), edit) {
-                                        self.column = Some(ColumnEditor {
-                                            index: Some(index),
-                                            name: column.name.clone(),
-                                            limit: column.limit.unwrap_or_default(),
-                                            colour: column.colour,
-                                        });
-                                    }
-                                    let add = ui.small_button("Add card");
-                                    if target(ui, &format!("kanban:add:{index}"), add) {
-                                        self.editor = Some((index, None, index, Card::default()));
-                                    }
+                                    ui.label(RichText::new(&column.name).strong());
+                                    let count = column
+                                        .limit
+                                        .map_or_else(|| column.cards.len().to_string(), |limit| format!("{}/{limit}", column.cards.len()));
+                                    let over = column.limit.is_some_and(|limit| column.cards.len() > limit);
+                                    let count = RichText::new(count);
+                                    ui.label(if over { count.color(house::ERROR) } else { count });
                                 });
-                            }
-                            let height = (ui.available_height() - 18.0).max(112.0);
-                            egui::ScrollArea::vertical().min_scrolled_height(height).max_height(height).show(ui, |ui| {
-                                ui.set_min_height(height);
-                                egui::Grid::new("card_rows").num_columns(2).spacing(vec2(8.0, 8.0)).show(ui, |ui| {
-                                    let tile_width = ((width - 8.0) / 2.0).floor();
-                                    let tile_size = vec2(tile_width, 104.0);
-                                    let mut visible_cards = 0usize;
+                                if writable {
+                                    ui.horizontal(|ui| {
+                                        let edit = ui.small_button("Edit column");
+                                        if target(ui, &format!("kanban:column-edit:{index}"), edit) {
+                                            self.column = Some(ColumnEditor {
+                                                index: Some(index),
+                                                name: column.name.clone(),
+                                                limit: column.limit.unwrap_or_default(),
+                                                colour: column.colour,
+                                            });
+                                        }
+                                        let add = ui.small_button("Add card");
+                                        if target(ui, &format!("kanban:add:{index}"), add) {
+                                            self.editor = Some((index, None, index, Card::default()));
+                                        }
+                                    });
+                                }
+                                let height = (ui.available_height() - 18.0).max(112.0);
+                                egui::ScrollArea::vertical().min_scrolled_height(height).max_height(height).show(ui, |ui| {
+                                    ui.set_width(width);
+                                    ui.set_min_height(height);
                                     for (card_index, card) in column.cards.iter().enumerate() {
                                         if !query.is_empty()
-                                            && ![&card.title, &card.description, &card.label].iter().any(|s| s.to_lowercase().contains(&query))
+                                            && ![&card.title, &card.description, &card.label].iter().any(|text| text.to_lowercase().contains(&query))
                                         {
                                             continue;
                                         }
                                         let position = (index, card_index);
                                         let can_drag = writable && self.renaming.is_none();
-                                        let (tile, _) = ui.allocate_exact_size(tile_size, egui::Sense::hover());
+                                        let tile = ui
+                                            .push_id(card_index, |ui| {
+                                                egui::Frame::NONE
+                                                    .fill(theme::card())
+                                                    .corner_radius(8)
+                                                    .inner_margin(7)
+                                                    .show(ui, |ui| {
+                                                        ui.set_width(width - 14.0);
+                                                        ui.horizontal(|ui| {
+                                                            let grip = drag_grip(ui, can_drag);
+                                                            house::target(ui.ctx(), &format!("kanban:grip:{index}:{card_index}"), grip.rect);
+                                                            if can_drag && grip.drag_started() {
+                                                                self.dragging = Some(position);
+                                                            }
+                                                            let title_size = vec2((ui.available_width() - 42.0).max(38.0), 28.0);
+                                                            if let Some((editing, text)) = self.renaming.as_mut().filter(|(p, _)| *p == position) {
+                                                                let edit = ui.add_sized(title_size, egui::TextEdit::singleline(text));
+                                                                house::target(ui.ctx(), "kanban:inline-title", edit.rect);
+                                                                if !edit.has_focus() && !edit.lost_focus() {
+                                                                    edit.request_focus();
+                                                                }
+                                                                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                                                    rename = Some((*editing, None));
+                                                                } else if edit.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                                                    rename = Some((*editing, Some(text.trim().to_string())));
+                                                                }
+                                                            } else {
+                                                                let title = if let Some(number) = card.number.filter(|_| board.numbering) {
+                                                                    format!("#{number} {}", card.title)
+                                                                } else {
+                                                                    card.title.clone()
+                                                                };
+                                                                let response = ui
+                                                                    .add_sized(
+                                                                        title_size,
+                                                                        egui::Label::new(&title).truncate().sense(egui::Sense::click()),
+                                                                    )
+                                                                    .on_hover_text(&title);
+                                                                house::target(ui.ctx(), &format!("kanban:card:{index}:{card_index}"), response.rect);
+                                                                if writable && response.double_clicked() {
+                                                                    self.renaming = Some((position, card.title.clone()));
+                                                                }
+                                                            }
+                                                            let expand = house::icon_button(ui, "expand_more", "Expand card", false);
+                                                            if target(ui, &format!("kanban:expand:{index}:{card_index}"), expand) {
+                                                                self.editor = Some((index, Some(card_index), index, card.clone()));
+                                                            }
+                                                        });
+                                                        if !card.description.trim().is_empty() {
+                                                            let mut preview = egui::text::LayoutJob::simple(
+                                                                card.description.trim().into(),
+                                                                egui::TextStyle::Body.resolve(ui.style()),
+                                                                theme::text_dim(),
+                                                                ui.available_width(),
+                                                            );
+                                                            preview.wrap.max_rows = 2;
+                                                            let galley = ui.fonts_mut(|fonts| fonts.layout_job(preview));
+                                                            let elided = galley.elided;
+                                                            let response = ui.label(galley);
+                                                            let kind = if elided { "description-elided" } else { "description" };
+                                                            house::target(ui.ctx(), &format!("kanban:{kind}:{index}:{card_index}"), response.rect);
+                                                        }
+                                                        if !card.label.is_empty() || !card.due.is_empty() || !card.checklist.is_empty() {
+                                                            ui.horizontal_wrapped(|ui| {
+                                                                if !card.label.is_empty() {
+                                                                    ui.add(egui::Label::new(&card.label).truncate());
+                                                                }
+                                                                if !card.due.is_empty() {
+                                                                    ui.add(egui::Label::new(&card.due).truncate());
+                                                                }
+                                                                if !card.checklist.is_empty() {
+                                                                    ui.label(format!(
+                                                                        "{}/{} checklist",
+                                                                        card.checklist.iter().filter(|(done, _)| *done).count(),
+                                                                        card.checklist.len()
+                                                                    ));
+                                                                }
+                                                            });
+                                                        }
+                                                    })
+                                                    .response
+                                                    .rect
+                                            })
+                                            .inner;
                                         let visible = tile.intersect(ui.clip_rect());
                                         house::target(ui.ctx(), &format!("kanban:tile:{index}:{card_index}"), visible);
-                                        ui.painter().rect_filled(tile, 8, theme::card());
-                                        let mut card_ui = ui.new_child(
-                                            egui::UiBuilder::new()
-                                                .id_salt(("card", card_index))
-                                                .max_rect(tile.shrink(7.0))
-                                                .layout(egui::Layout::top_down(egui::Align::Min)),
-                                        );
-                                        card_ui.set_clip_rect(visible);
-                                        card_ui.horizontal(|ui| {
-                                            let grip = drag_grip(ui, can_drag);
-                                            house::target(ui.ctx(), &format!("kanban:grip:{index}:{card_index}"), grip.rect);
-                                            if can_drag && grip.drag_started() {
-                                                self.dragging = Some(position);
-                                            }
-                                            ui.allocate_ui_with_layout(
-                                                vec2((tile_width - 79.0).max(38.0), 34.0),
-                                                egui::Layout::top_down(egui::Align::Min),
-                                                |ui| {
-                                                    if let Some((editing, text)) = self.renaming.as_mut().filter(|(p, _)| *p == position) {
-                                                        let edit =
-                                                            ui.add(egui::TextEdit::singleline(text).desired_width((tile_width - 79.0).max(38.0)));
-                                                        house::target(ui.ctx(), "kanban:inline-title", edit.rect);
-                                                        if !edit.has_focus() && !edit.lost_focus() {
-                                                            edit.request_focus();
-                                                        }
-                                                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                                                            rename = Some((*editing, None));
-                                                        } else if edit.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                                            rename = Some((*editing, Some(text.trim().to_string())));
-                                                        }
-                                                    } else {
-                                                        let title = if let Some(number) = card.number.filter(|_| board.numbering) {
-                                                            format!("#{number} {}", card.title)
-                                                        } else {
-                                                            card.title.clone()
-                                                        };
-                                                        let title = ui
-                                                            .add(egui::Label::new(&title).truncate().sense(egui::Sense::click()))
-                                                            .on_hover_text(&title);
-                                                        house::target(ui.ctx(), &format!("kanban:card:{index}:{card_index}"), title.rect);
-                                                        if writable && title.double_clicked() {
-                                                            self.renaming = Some((position, card.title.clone()));
-                                                        }
-                                                    }
-                                                },
-                                            );
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                let expand = house::icon_button(ui, "expand_more", "Expand card", false);
-                                                if target(ui, &format!("kanban:expand:{index}:{card_index}"), expand) {
-                                                    self.editor = Some((index, Some(card_index), index, card.clone()));
-                                                }
-                                            });
-                                        });
-                                        if !card.label.is_empty() {
-                                            card_ui.add(egui::Label::new(&card.label).truncate());
-                                        }
-                                        if !card.due.is_empty() {
-                                            card_ui.add(egui::Label::new(&card.due).truncate());
-                                        }
-                                        if !card.checklist.is_empty() {
-                                            card_ui.label(format!(
-                                                "{}/{} checklist",
-                                                card.checklist.iter().filter(|(done, _)| *done).count(),
-                                                card.checklist.len()
-                                            ));
-                                        }
                                         if pointer.is_some_and(|p| visible.contains(p)) {
                                             insert = Some(card_index);
-                                        }
-                                        visible_cards += 1;
-                                        if visible_cards.is_multiple_of(2) {
-                                            ui.end_row();
                                         }
                                     }
                                 });
@@ -452,18 +464,22 @@ impl Kanban {
                 let title = ui.text_edit_singleline(&mut card.title);
                 house::target(ui.ctx(), "kanban:card-title", title.rect);
                 ui.label("Description");
-                ui.text_edit_multiline(&mut card.description);
+                let description = ui.text_edit_multiline(&mut card.description);
+                house::target(ui.ctx(), "kanban:card-description", description.rect);
                 ui.label("Label");
-                ui.text_edit_singleline(&mut card.label);
+                let label = ui.text_edit_singleline(&mut card.label);
+                house::target(ui.ctx(), "kanban:card-label", label.rect);
                 ui.label("Due date");
-                ui.add(egui::TextEdit::singleline(&mut card.due).hint_text("YYYY-MM-DD"));
+                let due = ui.add(egui::TextEdit::singleline(&mut card.due).hint_text("YYYY-MM-DD"));
+                house::target(ui.ctx(), "kanban:card-due", due.rect);
                 ui.label("Checklist");
                 let mut remove = None;
                 egui::ScrollArea::vertical().max_height(145.0).show(ui, |ui| {
                     for (i, (done, text)) in card.checklist.iter_mut().enumerate() {
                         ui.horizontal(|ui| {
                             ui.checkbox(done, "");
-                            ui.text_edit_singleline(text);
+                            let item = ui.text_edit_singleline(text);
+                            house::target(ui.ctx(), &format!("kanban:checklist:{i}"), item.rect);
                             if ui.small_button("Remove").clicked() {
                                 remove = Some(i);
                             }
@@ -473,7 +489,8 @@ impl Kanban {
                 if let Some(i) = remove {
                     card.checklist.remove(i);
                 }
-                if ui.button("Add checklist item").clicked() {
+                let add_item = ui.button("Add checklist item");
+                if target(ui, "kanban:add-checklist", add_item) {
                     card.checklist.push((false, String::new()));
                 }
                 if index.is_some() && board.columns.len() > 1 {

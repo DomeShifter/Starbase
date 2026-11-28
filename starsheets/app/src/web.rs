@@ -347,6 +347,7 @@ impl eframe::App for WebShell {
             self.share.ui(&ctx);
             self.account.ui(&ctx);
             crate::house::style_tooltips(&ctx);
+            copy_without_https(&ctx);
             return;
         }
         // Version history takes the whole window (versions.rs); the open file stays underneath.
