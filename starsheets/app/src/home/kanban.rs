@@ -197,6 +197,7 @@ impl Kanban {
                     self.version = version;
                 }
                 Response::Created(id, name, board, version) => {
+                    self.writable = true;
                     self.id = id;
                     self.name = name;
                     self.board = Some(board);
