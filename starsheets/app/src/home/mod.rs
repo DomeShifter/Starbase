@@ -792,7 +792,7 @@ impl Home {
     }
 
     fn photo_folder(&self) -> Option<String> {
-        if !self.photos.on || !self.photos_available() || self.view.is_none() {
+        if !self.photos.on || !self.store.has_photos() || self.view.is_none() {
             return None;
         }
         let tab = self.photos.alb.tab;
@@ -1079,7 +1079,7 @@ impl Home {
         }
         #[cfg(not(target_arch = "wasm32"))]
         ctx.request_repaint_after(std::time::Duration::from_millis(RELIST_MS as u64));
-        if self.photos.on && !self.photos_available() {
+        if self.photos.on && !self.store.has_photos() {
             self.photos.set_on(&self.store, false);
         }
         self.ask_text_matches(ctx);
@@ -1251,11 +1251,8 @@ impl Home {
     pub fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         #[cfg(target_arch = "wasm32")]
-        if let Some(board) = &mut self.kanban {
-            if board.ui(ui) {
-                self.kanban = None;
-                self.refresh(&ctx);
-            }
+        if self.kanban.is_some() {
+            self.kanban_ui(ui);
             return;
         }
         crate::prefetch::tick(&ctx, self.loading, ui.input(|i| i.time));
@@ -1315,6 +1312,9 @@ impl Home {
 
     fn top_ui(&mut self, ui: &mut Ui) {
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            #[cfg(target_arch = "wasm32")]
+            self.workspace_menu(ui, header::Workspace::Drive);
+            #[cfg(not(target_arch = "wasm32"))]
             header::brand(ui, crate::icons::drive_logo(36.0), "Starbase Drive", None);
             header::search(ui, &mut self.search, "home_search", "Search in Drive", "drive:search");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1333,6 +1333,41 @@ impl Home {
                 }
             });
         });
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn can_open_photos(&self) -> bool {
+        self.store.has_photos() && self.photos_root().is_some() && self.view.is_some()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn workspace_menu(&mut self, ui: &mut Ui, current: header::Workspace) {
+        if let Some(next) = header::workspace(ui, current, self.can_open_photos(), true) {
+            self.switch_workspace(ui.ctx(), next);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn switch_workspace(&mut self, ctx: &egui::Context, next: header::Workspace) {
+        use header::Workspace;
+        let root = if next == Workspace::Photos {
+            let Some(root) = self.photos_root() else { return };
+            Some(root.to_string())
+        } else {
+            None
+        };
+        self.search.clear();
+        self.photos.set_on(&self.store, root.is_some());
+        if let Some(root) = root {
+            self.photo_nav = Default::default();
+            self.photo_nav.photos_folder = Some(root);
+            self.photos.go(photos::albums::Tab::Photos);
+        }
+        if next == Workspace::Kanban {
+            self.show_kanban_picker();
+            self.refresh(ctx);
+        }
+        ctx.request_repaint();
     }
 
     fn header_account(&mut self, ui: &mut Ui) {
