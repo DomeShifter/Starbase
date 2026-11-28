@@ -71,7 +71,7 @@ def check(browser, testn):
         assert [c["number"] for c in board()["columns"][0]["cards"]] == [1, 2]
         assert s.wait_text("kanban:description-elided:0:0")
         positions = s.snapshot("targets")
-        first, second = positions["kanban:card:0:0"], positions["kanban:card:0:1"]
+        first = positions["kanban:card:0:0"]
         tile1, tile2 = positions["kanban:tile:0:0"], positions["kanban:tile:0:1"]
         assert abs(tile1[0] - tile2[0]) < 1 and tile2[1] > tile1[1], (tile1, tile2)
         assert first[1] > positions["kanban:column-edit:0"][1]

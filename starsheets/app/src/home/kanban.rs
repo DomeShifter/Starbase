@@ -464,8 +464,11 @@ impl Kanban {
                 let title = ui.text_edit_singleline(&mut card.title);
                 house::target(ui.ctx(), "kanban:card-title", title.rect);
                 ui.label("Description");
-                let description = ui.text_edit_multiline(&mut card.description);
-                house::target(ui.ctx(), "kanban:card-description", description.rect);
+                egui::ScrollArea::vertical().id_salt("kanban_description").max_height(124.0).show(ui, |ui| {
+                    let description = ui.add(egui::TextEdit::multiline(&mut card.description).desired_rows(4).desired_width(f32::INFINITY));
+                    let visible = description.rect.intersect(ui.clip_rect());
+                    house::target(ui.ctx(), "kanban:card-description", visible);
+                });
                 ui.label("Label");
                 let label = ui.text_edit_singleline(&mut card.label);
                 house::target(ui.ctx(), "kanban:card-label", label.rect);
