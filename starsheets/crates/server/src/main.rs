@@ -1917,6 +1917,7 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
     let colours = spaces::colours(&app.store, me);
     let changed = spaces::changed_by(&app.store);
     let mentioned = spaces::mentions(&app.store, me);
+    let public = publiclink::live_files(&app.store);
     let files: Vec<Value> = v["files"]
         .as_array()
         .cloned()
@@ -1932,6 +1933,9 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
             f["role"] = json!(a.file_role(&id).name());
             f["starred"] = json!(starred.contains(&format!("f:{id}")));
             f["shared"] = json!(a.file_shared(&id));
+            if let Some(mine) = a.my_file_share(&id, public.contains(&id)) {
+                f["sharing"] = mine;
+            }
             if let Some(by) = changed.get(&id) {
                 f["changed_by"] = by.clone();
             }
@@ -1956,7 +1960,7 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
         .iter()
         .map(|f| {
             let id = a.folder_ids.get(f).cloned().unwrap_or_default();
-            (f.clone(), json!({ "id": id, "owner": store::space_of(f), "role": a.folder_role(f).name(), "shared": a.folder_shared(f), "starred": starred.contains(&format!("d:{id}")), "colour": colours.get(&id).cloned().unwrap_or(json!("")) }))
+            (f.clone(), json!({ "id": id, "owner": store::space_of(f), "role": a.folder_role(f).name(), "shared": a.folder_shared(f), "sharing": a.my_folder_share(f), "starred": starred.contains(&format!("d:{id}")), "colour": colours.get(&id).cloned().unwrap_or(json!("")) }))
         })
         .collect();
     let (shared_folders, shared_files) = a.shared_roots();

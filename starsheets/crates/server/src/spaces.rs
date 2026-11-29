@@ -405,6 +405,64 @@ mod tests {
         let _ = fs::remove_dir_all(&s.root);
     }
 
+    /// The Drive's "Sharing" view: each person gets only their own active shares, with who has
+    /// them; the server's owner (who sees every file) gets no one else's.
+    #[test]
+    fn my_shares_are_only_mine_and_only_while_shared() {
+        let s = store();
+        let boss = auth::add(&s, "boss", "Boss", "bosspassword").unwrap();
+        let ann = auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+        let bob = auth::add(&s, "bob", "Bob", "bobpassword").unwrap();
+        migrate(&s).unwrap();
+        fs::create_dir_all(s.root.join("ann/Team")).unwrap();
+        for f in ["ann/Team/Plan.xlsx", "ann/Linked.xlsx", "ann/Public.xlsx", "ann/Private.xlsx", "boss/Q1.xlsx"] {
+            fs::write(s.root.join(f), "x").unwrap();
+        }
+        let index = s.synced_index().unwrap();
+        let id = |p: &str| index.iter().find(|(_, v)| *v == p).unwrap().0.clone();
+        let (plan, linked, public, private, q1) = (id("ann/Team/Plan.xlsx"), id("ann/Linked.xlsx"), id("ann/Public.xlsx"), id("ann/Private.xlsx"), id("boss/Q1.xlsx"));
+        let team = s.synced_folders().unwrap().iter().find(|(_, p)| *p == "ann/Team").unwrap().0.clone();
+        sharing::update(&s, Item::File(&plan), "ann/Team/Plan.xlsx", &json!({"people": {"bob": "edit", "boss": "view"}})).unwrap();
+        sharing::update(&s, Item::File(&linked), "ann/Linked.xlsx", &json!({"link": "comment"})).unwrap();
+        sharing::update(&s, Item::File(&public), "ann/Public.xlsx", &json!({"public": {"on": true}})).unwrap();
+        sharing::update(&s, Item::Folder(&team), "ann/Team", &json!({"people": {"bob": "view"}})).unwrap();
+        sharing::update(&s, Item::File(&q1), "boss/Q1.xlsx", &json!({"people": {"ann": "edit"}})).unwrap();
+        let live = crate::publiclink::live_files(&s);
+        assert_eq!(live.len(), 1, "one public link");
+        let of = |u: &auth::User, f: &str| sharing::Access::new(&s, true, Some(u)).my_file_share(f, live.contains(f));
+
+        // Every kind of share, as its owner sees it.
+        assert_eq!(of(&ann, &plan), Some(json!({"people": [{"username": "bob", "role": "edit"}, {"username": "boss", "role": "view"}], "link": "none", "public": false})));
+        assert_eq!(of(&ann, &linked), Some(json!({"people": [], "link": "comment", "public": false})));
+        assert_eq!(of(&ann, &public), Some(json!({"people": [], "link": "none", "public": true})));
+        assert_eq!(of(&ann, &private), None, "not shared");
+        assert_eq!(of(&ann, &q1), None, "shared WITH me is not my share");
+        let folder = |u: &auth::User, p: &str| sharing::Access::new(&s, true, Some(u)).my_folder_share(p);
+        assert_eq!(folder(&ann, "ann/Team"), Some(json!({"people": [{"username": "bob", "role": "view"}], "link": "none", "public": false})));
+        assert_eq!(folder(&ann, "ann"), None);
+
+        // Nobody else gets them: not the person it's shared with, not the server's owner.
+        for other in [&bob, &boss] {
+            for f in [&plan, &linked, &public, &private] {
+                assert_eq!(of(other, f), None, "{} must not see ann's share", other.username);
+            }
+            assert_eq!(folder(other, "ann/Team"), None);
+        }
+        assert!(of(&boss, &q1).is_some(), "the owner's own share shows for them");
+
+        // A link that has run out isn't an active share.
+        sharing::update(&s, Item::File(&public), "ann/Public.xlsx", &json!({"public": {"on": true, "expires": "2001-01-31"}})).unwrap();
+        assert!(crate::publiclink::live_files(&s).is_empty());
+
+        // Stop sharing (what the view's "Stop sharing" sends): everything off, the file stays.
+        let stop = json!({"people": {"bob": "remove", "boss": "remove"}, "link": "none", "public": {"on": false}});
+        sharing::update(&s, Item::File(&plan), "ann/Team/Plan.xlsx", &stop).unwrap();
+        assert_eq!(of(&ann, &plan), None);
+        assert!(s.root.join("ann/Team/Plan.xlsx").is_file());
+        assert_eq!(sharing::file_role(&s, true, Some(&bob), &plan), Role::View, "the folder's own share still applies");
+        let _ = fs::remove_dir_all(&s.root);
+    }
+
     #[test]
     fn a_removed_account_leaves_nothing_to_a_new_one_of_the_same_name() {
         let s = store();

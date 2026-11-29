@@ -332,6 +332,34 @@ impl Access {
         self.folders.get(relpath).is_some_and(Share::is_shared)
     }
 
+    /// My own share of one of my files, for the Drive's "Sharing" view: who it's shared with and
+    /// what the link allows. None when it isn't in my folder, or isn't shared right now; so the
+    /// server's owner, who sees everyone's files, still gets only their own shares here.
+    /// `public`: the file has a public link that hasn't run out.
+    pub fn my_file_share(&self, file: &str, public: bool) -> Option<Value> {
+        let path = self.file_paths.get(file)?;
+        self.my_share(path, self.files.get(file), public)
+    }
+
+    /// As `my_file_share`, for one of my folders.
+    pub fn my_folder_share(&self, relpath: &str) -> Option<Value> {
+        self.my_share(relpath, self.folders.get(relpath), false)
+    }
+
+    fn my_share(&self, path: &str, share: Option<&Share>, public: bool) -> Option<Value> {
+        let me = self.me();
+        if me.is_empty() || crate::store::space_of(path) != me || crate::mounts::private_path(path) {
+            return None;
+        }
+        let people: Vec<Value> =
+            share.iter().flat_map(|s| &s.people).filter(|(u, _)| u != me).map(|(u, r)| json!({ "username": u, "role": r.name() })).collect();
+        let link = share.map_or(Role::None, |s| s.link);
+        if people.is_empty() && link == Role::None && !public {
+            return None;
+        }
+        Some(json!({ "people": people, "link": link.name(), "public": public }))
+    }
+
     /// Shared with me by name and not inside something else shared with me: the tops of "Shared
     /// with me". Folders as paths, files as ids.
     pub fn shared_roots(&self) -> (Vec<String>, Vec<String>) {

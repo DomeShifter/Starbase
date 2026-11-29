@@ -15,6 +15,9 @@ use crate::theme;
 
 /// Asks for the Share dialog (the Share button sets it in egui memory).
 pub const REQUEST: &str = "starsheets_share_request";
+/// Set when the Share dialog saved a change: the home screen lists again (its "Sharing" view and
+/// the shared marks then show the change at once).
+pub const SAVED: &str = "starsheets_share_saved";
 /// Asks for the Share dialog for something on the home screen: (sharing url, page link, name).
 const ITEM_REQUEST: &str = "starsheets_share_item";
 
@@ -220,6 +223,7 @@ impl Share {
                 Reply::Users(u) => self.users = u,
                 Reply::Saved => {
                     self.open = false;
+                    ctx.data_mut(|m| m.insert_temp(egui::Id::unique(SAVED), true));
                     house::toast(ctx, "Sharing saved");
                 }
                 Reply::Error(e) => self.error = Some(e),
