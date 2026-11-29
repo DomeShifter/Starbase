@@ -74,7 +74,7 @@ fn fetch(a: &App, owner: bool) -> Answer {
     if !cfg!(feature = "ml") {
         return Err(error(400, "This server was built without face recognition (the `ml` feature), so the models would not be used."));
     }
-    s.fetch_models().map_err(|e| error(400, &e))?;
+    s.fetch_models(super::ml::Purpose::Faces).map_err(|e| error(400, &e))?;
     Ok(state(a, owner))
 }
 
@@ -141,12 +141,15 @@ fn state(a: &App, owner: bool) -> Value {
     let (done, all, nfaces) = s.with_db(|ix| faces::progress(ix, &model));
     let (redone, reall) = s.with_db(|ix| faces::recheck_progress(ix, &model));
     let missing: Vec<Value> = if owner {
-        s.missing_models().iter().map(|m| json!({"file": m.file, "what": m.what, "licence": m.licence, "url": m.url})).collect()
+        s.missing_models(super::ml::Purpose::Faces)
+            .iter()
+            .map(|m| json!({"file": m.file, "what": m.what, "licence": m.licence, "url": m.url}))
+            .collect()
     } else {
         Vec::new()
     };
     let d = s.ml.dl.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let fetchable = !missing.is_empty() && s.missing_models().iter().all(|m| m.get.is_some());
+    let fetchable = !missing.is_empty() && s.missing_models(super::ml::Purpose::Faces).iter().all(|m| m.get.is_some());
     json!({
         "can_download": owner && cfg!(feature = "ml") && (fetchable || d.busy),
         "download": if owner { json!({"busy": d.busy, "file": d.file, "got": d.got, "total": d.total, "error": d.error}) } else { Value::Null },
