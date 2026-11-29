@@ -16,10 +16,14 @@ sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, ship_and_run
 
 JS = """async (id) => {
-  const r = await fetch(`api/files/${id}/picture?size=256`);
-  if (!r.ok) return {status: r.status};
-  const b = await createImageBitmap(await r.blob());
-  return {status: 200, w: b.width, h: b.height};
+  const dims = async (q) => {
+    const r = await fetch(`api/files/${id}/picture${q}`);
+    if (!r.ok) return null;
+    const b = await createImageBitmap(await r.blob());
+    return [b.width, b.height];
+  };
+  const small = await dims("?size=256"), full = await dims("");
+  return small && full ? {status: 200, w: small[0], h: small[1], fw: full[0], fh: full[1]} : {status: 500};
 }"""
 
 
@@ -39,15 +43,23 @@ def check(browser, testn):
         s.hook("home:photos:tab", tab="albums")
         time.sleep(2)
         s.click_text("My Files")
+        time.sleep(2)
+        print("folders:", [k for k in s.snapshot("targets") if k.startswith("photos:folder")], flush=True)
+        s.click_text("photos:folder:ada/seed-shapes")
+        time.sleep(2)
         assert s.wait_for(lambda: len(s.snapshot("home.photos.items") or []) >= 4), "no pictures listed"
         items = s.snapshot("home.photos.items")
+        checked = 0
         for it in items:
             if not str(it.get("name", "")).startswith("shape-"):
                 continue
             got = s.pg.evaluate(JS, it["id"])
             assert got["status"] == 200, (it["name"], got)
-            listed = it["width"] / it["height"]
+            listed = got["fw"] / got["fh"]
             assert abs(got["w"] / got["h"] / listed - 1) < 0.03, ("cropped", it["name"], got, listed)
+            checked += 1
+            print(f"  {it['name']}: preview {got['w']}x{got['h']} vs original {got['fw']}x{got['fh']}", flush=True)
+        assert checked >= 4, checked
         s.shot(f"myfiles-{browser}")
         print(f"PASS {browser}: My Files previews keep each picture's shape", flush=True)
 
