@@ -294,6 +294,7 @@ pub fn remove(store: &Store, username: &str) -> Result<(), String> {
     }
     save(store, &users).map_err(|e| e.to_string())?;
     end_all_sessions(store, username);
+    crate::avatar::remove(store, username);
     Ok(())
 }
 

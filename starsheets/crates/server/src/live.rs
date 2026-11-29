@@ -81,7 +81,20 @@ enum RoomMsg {
         by: String,
         reply: std::sync::mpsc::Sender<Result<Vec<String>, String>>,
     },
+    /// Another file's IMPORTRANGE wants to read this one: the workbook as it is now.
+    Workbook {
+        reply: std::sync::mpsc::Sender<Option<Arc<Workbook>>>,
+    },
+    /// What the server read for this file's IMPORTRANGE formulas: (source, range, the rows of
+    /// values or the error's name).
+    Imports {
+        results: Vec<ImportResult>,
+    },
 }
+
+/// One import as read for a room: the formula's source and range texts, then the rows of values
+/// or the name of the error.
+type ImportResult = (String, String, Result<serde_json::Value, String>);
 
 #[derive(Default)]
 pub struct Rooms {
@@ -116,7 +129,23 @@ impl Rooms {
         rx.recv_timeout(Duration::from_secs(30)).map_err(|_| "The spreadsheet didn't answer.".to_string())?
     }
 
-    /// The files API replaced this file: an open room reads it again.
+    /// The workbook of `file` as its open room has it (changes not saved yet included); `None`
+    /// when nobody has it open (never starts a room) or it doesn't answer within 5 s. Not to be
+    /// called from a room's own thread: two files importing from each other would wait on
+    /// each other.
+    pub fn live_workbook(&self, file: &str) -> Option<Arc<Workbook>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.map.lock().unwrap_or_else(|e| e.into_inner()).get(file)?.send(RoomMsg::Workbook { reply: tx }).ok()?;
+        rx.recv_timeout(Duration::from_secs(5)).ok().flatten()
+    }
+
+    /// Gives `file`'s open room what was read for its IMPORTRANGE formulas.
+    fn deliver_imports(&self, file: &str, results: Vec<ImportResult>) {
+        if let Some(tx) = self.map.lock().unwrap_or_else(|e| e.into_inner()).get(file) {
+            let _ = tx.send(RoomMsg::Imports { results });
+        }
+    }
+
     /// How many files are open in rooms right now.
     pub fn open_count(&self) -> usize {
         self.map.lock().unwrap_or_else(|e| e.into_inner()).len()
@@ -625,6 +654,10 @@ impl Room {
             RoomMsg::AddSheets { name, bytes, by, reply } => {
                 let _ = reply.send(self.add_sheets(&name, &bytes, &by));
             }
+            RoomMsg::Workbook { reply } => {
+                let _ = reply.send(self.wb());
+            }
+            RoomMsg::Imports { results } => self.imports_arrived(&results),
             // From a connection that isn't (or is no longer) in the room: nothing it says counts.
             RoomMsg::From { client, .. } if !self.clients.contains_key(&client) => {}
             RoomMsg::From { client, msg }
@@ -729,8 +762,14 @@ impl Room {
                 self.last_edit = Some((c.person.username.clone(), crate::store::now() as i64));
             }
         }
-        self.record(client, before, after);
+        self.record(client, before.clone(), after.clone());
         self.all(&ToClient::Applied { seq: self.seq, client: client.to_string(), cseq, change });
+        // Imports are the server's: a tab's finished state made before a snapshot arrived must
+        // not take it away again.
+        if sync::keep_imports(&mut self.session, &before) {
+            self.server_change(after);
+        }
+        self.look_for_imports(client, &before);
         if self.seq.is_multiple_of(CHECK_EVERY) {
             self.check();
         }
@@ -784,7 +823,9 @@ impl Room {
         if let Some(c) = self.clients.get_mut(client) {
             c.redo.push(step);
         }
-        self.server_change(current);
+        sync::keep_imports(&mut self.session, &current);
+        self.server_change(current.clone());
+        self.look_for_imports(client, &current);
     }
 
     /// Redo of what you undid, the same way round.
@@ -809,7 +850,9 @@ impl Room {
             c.redo.pop();
         }
         self.history.push_back(step);
-        self.server_change(current);
+        sync::keep_imports(&mut self.session, &current);
+        self.server_change(current.clone());
+        self.look_for_imports(client, &current);
     }
 
     /// A change the server made (undo, redo): everyone applies it, as the finished state of what
@@ -822,6 +865,55 @@ impl Room {
         self.last_change = Instant::now();
         let patch = sync::make_patch(&before, &after);
         self.all(&ToClient::Applied { seq: self.seq, client: String::new(), cseq: 0, change: Change::State { patch } });
+    }
+
+    /// After `client`'s change (the workbook was `before`): reads the ranges that IMPORTRANGE
+    /// formulas written by this change ask for, as that person, on another thread; the room
+    /// gets them as `RoomMsg::Imports`. Only formulas this change wrote count: opening a file
+    /// or editing something else in it never fetches with your permissions, so a file shared
+    /// with you can't pull your data in. An import that already has its values is left alone
+    /// (delete the formula and write it again to read the source again). Imports whose formula
+    /// is gone are forgotten.
+    fn look_for_imports(&mut self, client: &str, before: &Workbook) {
+        let Some(after) = self.wb() else { return };
+        let written = sync::importrange_written(before, &after);
+        if written.is_empty() && after.imports.is_empty() {
+            return;
+        }
+        let (wanted, forgot) = sync::wanted_imports(&mut self.session);
+        if forgot {
+            self.server_change(after);
+        }
+        let Some(c) = self.clients.get(client).filter(|c| c.can_edit) else { return };
+        let fetch: Vec<(String, String)> =
+            wanted.into_iter().filter(|w| !w.ready && w.cells.iter().any(|c| written.contains(c))).map(|w| (w.source, w.range)).collect();
+        if fetch.is_empty() {
+            return;
+        }
+        let (app, file, user) = (self.app.clone(), self.file.clone(), c.user.clone());
+        let _ = std::thread::Builder::new().name(format!("imports-{file}")).spawn(move || {
+            let results = fetch
+                .into_iter()
+                .map(|(source, range)| {
+                    let got = crate::imports::fetch(&app, &file, user.as_ref(), &source, &range).map_err(|e| e.name().to_string());
+                    (source, range, got)
+                })
+                .collect();
+            app.rooms.deliver_imports(&file, results);
+        });
+    }
+
+    /// What was read for this file's IMPORTRANGE formulas: into the workbook, and to every tab
+    /// as one change by the server.
+    fn imports_arrived(&mut self, results: &[ImportResult]) {
+        let Some(before) = self.wb() else { return };
+        let mut changed = false;
+        for (source, range, got) in results {
+            changed |= sync::set_import(&mut self.session, source, range, got).unwrap_or(false);
+        }
+        if changed {
+            self.server_change(before);
+        }
     }
 
     /// Sends the whole file to tabs that asked (Resync), each at most once per RESYNC_GAP: a tab
@@ -1696,6 +1788,99 @@ mod tests {
         app.rooms.send(&app, &file, RoomMsg::Leave { client: "a".into() });
         wait_until(|| opened(&dir) == 0);
         assert_eq!(opened(&dir), 0, "saved open on Sheet1, where the change was");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// IMPORTRANGE: the server reads the other file for the person who wrote the formula, and
+    /// only if that person may read it. Bob edits the destination but can't open the source: his
+    /// formula gets an error and none of the data; the owner's formula gets the values, and
+    /// every tab holds the same workbook afterwards. The source file is left as it was.
+    #[test]
+    fn importrange_reads_the_source_only_for_someone_who_may_read_it() {
+        use crate::sharing::{Item, Role, Share};
+        use gridcraft_engine::core::{CellError, CellRef, Value};
+        let (app, dest, dir) = app_with(true);
+        std::fs::write(dir.join("secret.csv"), "pay,rise\n4100,7\n").unwrap();
+        let index = app.store.synced_index().unwrap();
+        let source = index.keys().find(|id| **id != dest).expect("two files").clone();
+        let source_bytes = std::fs::read(dir.join("secret.csv")).unwrap();
+        let boss = crate::auth::add(&app.store, "boss", "Boss", "a long password").unwrap();
+        let bob = crate::auth::add(&app.store, "bob", "Bob", "a long password").unwrap();
+        crate::sharing::set(
+            &app.store,
+            Item::File(&dest),
+            &Share { people: vec![("bob".to_string(), Role::Edit)], link: Role::None, ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(crate::sharing::file_role(&app.store, true, Some(&bob), &source), Role::None, "bob can't open the source");
+        assert!(crate::sharing::file_role(&app.store, true, Some(&boss), &source) >= Role::View);
+
+        let mut a = join_as(&app, &dest, "c1", "tab-a", Some(boss), true);
+        let mut b = join_as(&app, &dest, "c2", "tab-b", Some(bob), true);
+        let at = |t: &Tab, cell: &str| t.session.active().unwrap().wb.sheets[0].value(CellRef::parse(cell).unwrap());
+        let state = |t: &mut Tab, range: &str| {
+            let list = t.session.execute("imports.list", json!({})).unwrap();
+            let found = list["imports"].as_array().unwrap().iter().find(|i| i["range"] == range).cloned().unwrap_or_default();
+            (found["state"].as_str().unwrap_or_default().to_string(), found["error"].as_str().unwrap_or_default().to_string())
+        };
+        // Both tabs take the typed formula, then the server's change with what it read.
+        let both = |a: &mut Tab, b: &mut Tab| {
+            for _ in 0..2 {
+                take_applied(a);
+                take_applied(b);
+            }
+        };
+
+        // Bob writes the formula, with the file's link: an error, and no value from the source.
+        let link = format!("https://sheets.example/?file={source}");
+        edit(&app, &dest, &mut b, "cell.set", json!({"cell": "D1", "input": format!("=IMPORTRANGE(\"{link}\",\"A1:A2\")")}));
+        both(&mut a, &mut b);
+        for t in [&mut a, &mut b] {
+            assert_eq!(state(t, "A1:A2"), ("error".to_string(), "notFound".to_string()), "{}", t.name);
+            assert_eq!(at(t, "D1"), Value::Error(CellError::Ref));
+            assert_eq!(at(t, "D2"), Value::Empty, "nothing of the source reached {}", t.name);
+        }
+
+        // A file that doesn't exist answers the same, so the error never says a file is there.
+        edit(&app, &dest, &mut b, "cell.set", json!({"cell": "D4", "input": "=IMPORTRANGE(\"nosuchfile\",\"A1:A2\")"}));
+        both(&mut a, &mut b);
+        let missing = b.session.execute("imports.list", json!({})).unwrap();
+        let errors: Vec<&str> = missing["imports"].as_array().unwrap().iter().map(|i| i["error"].as_str().unwrap_or_default()).collect();
+        assert_eq!(errors, ["notFound", "notFound"]);
+
+        // The owner writes one: the values arrive in every tab, Bob's included.
+        edit(&app, &dest, &mut a, "cell.set", json!({"cell": "F1", "input": format!("=IMPORTRANGE(\"{source}\",\"A1:B2\")")}));
+        both(&mut a, &mut b);
+        for t in [&mut a, &mut b] {
+            assert_eq!(state(t, "A1:B2").0, "ready", "{}", t.name);
+            assert_eq!(at(t, "F1"), Value::text("pay"));
+            assert_eq!(at(t, "F2"), Value::number(4100.0));
+            assert_eq!(at(t, "G2"), Value::number(7.0));
+            // Bob's own import is still refused: nobody's opening or editing fetched it for him.
+            assert_eq!(state(t, "A1:A2"), ("error".to_string(), "notFound".to_string()));
+            assert_eq!(at(t, "D2"), Value::Empty);
+        }
+        assert_eq!(print(&a), print(&b), "both tabs hold the same workbook, imports included");
+
+        // Bob edits something else: nothing is fetched (no further change comes from the server).
+        edit(&app, &dest, &mut b, "cell.set", json!({"cell": "A9", "input": "hello"}));
+        take_applied(&mut a);
+        take_applied(&mut b);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(a.rx.try_recv().is_err() && b.rx.try_recv().is_err());
+
+        // The formula naming its own file is a circular import.
+        edit(&app, &dest, &mut a, "cell.set", json!({"cell": "J1", "input": format!("=IMPORTRANGE(\"{dest}\",\"A1\")")}));
+        both(&mut a, &mut b);
+        assert_eq!(state(&mut b, "A1"), ("error".to_string(), "circular".to_string()));
+
+        // Deleting a formula forgets its import (one more change by the server).
+        edit(&app, &dest, &mut a, "cell.set", json!({"cell": "J1", "input": ""}));
+        both(&mut a, &mut b);
+        assert_eq!(b.session.active().unwrap().wb.imports.len(), 3);
+        assert_eq!(print(&a), print(&b));
+
+        assert_eq!(std::fs::read(dir.join("secret.csv")).unwrap(), source_bytes, "the source is unchanged");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

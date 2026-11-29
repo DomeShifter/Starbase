@@ -74,11 +74,25 @@ mod imp {
         }
     }
 
-    /// Removes the element (it stops playing with it).
+    /// Removes the element and lets go of its film.
     pub fn hide() {
         if let Some(e) = document().and_then(|d| d.get_element_by_id(VIDEO_ID)) {
-            e.remove();
+            release(&e);
         }
+    }
+
+    /// Takes a `<video>`, `<audio>` (or any other element) off the page for good. A film or sound
+    /// that was only removed stays loaded (paused) until the browser collects it, and Firefox goes
+    /// on offering its media controls (toolbar, media keys, the desktop's player widget) for a
+    /// page that shows nothing playing. So: pause it, drop its source and reload it empty, which
+    /// ends the browser's media session for it, then remove it.
+    pub fn release(el: &web_sys::Element) {
+        if let Some(media) = el.dyn_ref::<web_sys::HtmlMediaElement>() {
+            let _ = media.pause();
+            let _ = el.remove_attribute("src");
+            media.load();
+        }
+        el.remove();
     }
 }
 
@@ -89,4 +103,6 @@ mod imp {
     pub fn hide() {}
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(super) use imp::release;
 pub(super) use imp::{hide, show};

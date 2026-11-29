@@ -33,10 +33,14 @@ mod items;
 #[cfg(target_arch = "wasm32")]
 mod kanban;
 mod kanban_spell;
+mod notes;
 mod photo_edit;
 mod photos;
 #[cfg(target_arch = "wasm32")]
+pub(crate) use photos::decode_web;
+#[cfg(target_arch = "wasm32")]
 pub(crate) use photos::said;
+mod sharing;
 mod sidebar;
 mod templates;
 #[cfg(target_arch = "wasm32")]
@@ -82,6 +86,8 @@ struct FileRow {
     role: String,
     starred: bool,
     shared: bool,
+    /// My own active share of it (None: not mine, or not shared), for the "Sharing" view.
+    sharing: Option<sharing::MyShare>,
     opened: Option<i64>,
     /// Who saved the last change (username), when known.
     changed_by: String,
@@ -96,6 +102,7 @@ struct FolderRow {
     role: String,
     starred: bool,
     shared: bool,
+    sharing: Option<sharing::MyShare>,
     /// The colour you gave it (house::FOLDER_COLOURS), if any.
     colour: Option<Color32>,
 }
@@ -120,6 +127,8 @@ enum View {
     Mine(String),
     /// Shared with me: the tops (None) or inside a shared folder.
     Shared(Option<String>),
+    /// What I'm sharing right now: my files and folders that other people or a link can open.
+    Sharing,
     Recent,
     Starred,
     Bin,
@@ -180,6 +189,12 @@ pub struct Home {
     /// The board named in the address bar, opened when the file list arrives (kanban.rs).
     #[cfg(target_arch = "wasm32")]
     pending_board: Option<String>,
+    /// Starbase Notes, when a notebook is open or being chosen (notes/).
+    #[cfg(target_arch = "wasm32")]
+    notes: Option<notes::Notes>,
+    /// The notebook named in the address bar, opened when the file list arrives (notes/app.rs).
+    #[cfg(target_arch = "wasm32")]
+    pending_notes: Option<String>,
     /// Where the files are: the server, or a folder on disk in the desktop app (store.rs).
     store: Backend,
     /// Shown instead of a spreadsheet (the page was opened without ?file=, ?new or ?folder=).
@@ -241,8 +256,12 @@ pub struct Home {
     /// A folder just made with New folder: shown first until it has been named (then the list
     /// sorts it), as in Drive.
     just_made: Option<String>,
+    /// The "+ New" menu (Drive's or Photos') was open in the last frame (test hook).
+    new_open: bool,
     dragging: Option<Vec<Item>>,
     confirm_purge: Option<Option<String>>,
+    /// "Sharing" view: the row whose "Stop sharing" was clicked once (the next click does it).
+    confirm_stop: Option<Item>,
     pending_move: Option<PendingMove>,
     /// Move to…: the folder picker, open for these items.
     move_to: Option<MoveTo>,
@@ -518,6 +537,7 @@ impl Home {
                 role: f["role"].as_str().unwrap_or("owner").into(),
                 starred: f["starred"].as_bool().unwrap_or(false),
                 shared: f["shared"].as_bool().unwrap_or(false),
+                sharing: sharing::MyShare::parse(&f["sharing"]),
                 opened: f["opened"].as_i64(),
                 changed_by: s(f, "changed_by"),
                 mentioned_by: s(f, "mentioned_by"),
@@ -537,6 +557,7 @@ impl Home {
                     role: i["role"].as_str().unwrap_or("owner").into(),
                     starred: i["starred"].as_bool().unwrap_or(false),
                     shared: i["shared"].as_bool().unwrap_or(false),
+                    sharing: sharing::MyShare::parse(&i["sharing"]),
                     colour: house::folder_colour(i["colour"].as_str().unwrap_or("")),
                 }
             })
@@ -799,6 +820,12 @@ impl Home {
         self.kanban.is_some()
     }
 
+    /// Starbase Notes is showing (the browser tab then shows the Starbase Notes logo).
+    #[cfg(target_arch = "wasm32")]
+    pub fn in_notes(&self) -> bool {
+        self.notes.is_some()
+    }
+
     fn photos_available(&self) -> bool {
         #[cfg(target_arch = "wasm32")]
         if !crate::account::photos_available() {
@@ -898,6 +925,9 @@ impl Home {
                 drive_folders().filter(|f| self.shared_folders.contains(&f.path)).cloned().collect(),
                 drive_files().filter(|f| self.shared_files.contains(&f.id)).cloned().collect(),
             ),
+            Some(View::Sharing) => {
+                (drive_folders().filter(|f| f.sharing.is_some()).cloned().collect(), drive_files().filter(|f| f.sharing.is_some()).cloned().collect())
+            }
             Some(View::Starred) => (drive_folders().filter(|f| f.starred).cloned().collect(), drive_files().filter(|f| f.starred).cloned().collect()),
             Some(View::Recent) => {
                 let mut files: Vec<FileRow> = drive_files().filter(|f| f.opened.is_some()).cloned().collect();
@@ -1062,6 +1092,7 @@ impl Home {
                     walk(&mut parts, &top, if label == "me" { "My files".into() } else { label }, &p, &View::Everyone);
                 }
             }
+            Some(View::Sharing) => parts.push(("Sharing".into(), None)),
             Some(View::Recent) => parts.push(("Recent".into(), None)),
             Some(View::Starred) => parts.push(("Starred".into(), None)),
             Some(View::Bin) => parts.push(("Bin".into(), None)),
@@ -1078,6 +1109,8 @@ impl Home {
             self.booted = true;
             #[cfg(target_arch = "wasm32")]
             self.boot_board(ctx);
+            #[cfg(target_arch = "wasm32")]
+            self.boot_notes(ctx);
             self.list = self.store.setting("starsheets_home_list") == Some("1".into());
             self.vo = viewopts::ViewOpts::load(&self.store);
             if let Some(s) = self.store.setting("starsheets_home_sort").filter(|s| s.len() == 3) {
@@ -1098,6 +1131,10 @@ impl Home {
         if ctx.data_mut(|data| data.remove_temp::<bool>(egui::Id::unique(crate::account::LIBRARY_SETTINGS_CHANGED))).unwrap_or(false) {
             self.refresh(ctx);
         }
+        #[cfg(target_arch = "wasm32")]
+        if ctx.data_mut(|data| data.remove_temp::<bool>(egui::Id::unique(crate::share::SAVED))).unwrap_or(false) {
+            self.refresh(ctx);
+        }
         self.store.poll();
         // The desktop: the list again every little while (a save in a spreadsheet window, a
         // conflicted copy, someone else's change on the server).
@@ -1112,6 +1149,8 @@ impl Home {
         }
         #[cfg(target_arch = "wasm32")]
         self.follow_history(ctx);
+        #[cfg(target_arch = "wasm32")]
+        self.follow_notes_history(ctx);
         self.ask_text_matches(ctx);
         let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
         for r in replies {
@@ -1120,6 +1159,8 @@ impl Home {
                     self.take_list(v);
                     #[cfg(target_arch = "wasm32")]
                     self.open_pending_board(ctx);
+                    #[cfg(target_arch = "wasm32")]
+                    self.notes_listed(ctx);
                 }
                 Reply::Bin(b) => {
                     self.bin = b;
@@ -1130,6 +1171,10 @@ impl Home {
                 Reply::NewFolder(path) => {
                     self.refresh(ctx);
                     self.undo.made(path.clone());
+                    // Made from Photos' "+ New": Photos has no rename box, the folder keeps its name.
+                    if self.photos.on {
+                        continue;
+                    }
                     self.selected = vec![Item::Folder(path.clone())];
                     self.renaming = Some((Item::Folder(path.clone()), name_of(&path).to_string(), true));
                     self.just_made = Some(path);
@@ -1289,6 +1334,11 @@ impl Home {
             self.kanban_ui(ui);
             return;
         }
+        #[cfg(target_arch = "wasm32")]
+        if self.notes.is_some() {
+            self.notes_ui(ui);
+            return;
+        }
         crate::prefetch::tick(&ctx, self.loading, ui.input(|i| i.time));
         self.templates_ui(&ctx);
         let photo_mode = self.photo_folder().is_some();
@@ -1350,6 +1400,7 @@ impl Home {
             self.workspace_menu(ui, header::Workspace::Drive);
             #[cfg(not(target_arch = "wasm32"))]
             header::brand(ui, crate::icons::drive_logo(36.0), "Starbase Drive", None);
+            self.new_ui(ui);
             header::search(ui, &mut self.search, "home_search", "Search in Drive", "drive:search");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = house::S;
@@ -1399,6 +1450,10 @@ impl Home {
         }
         if next == Workspace::Kanban {
             self.show_kanban_picker();
+            self.refresh(ctx);
+        }
+        if next == Workspace::Notes {
+            self.show_notes();
             self.refresh(ctx);
         }
         ctx.request_repaint();

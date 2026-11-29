@@ -67,6 +67,14 @@ pub fn ask_sign_in() {
 /// Opens one of the avatar menu's dialogs, as the menu does (the test hook: `account:profile`,
 /// `account:password`, `account:people`).
 pub fn request(ctx: &egui::Context, what: &str) -> Result<(), String> {
+    if what == "avatar" {
+        if me().is_none() {
+            return Err("not signed in: no picture to change".into());
+        }
+        crate::avatar::open();
+        ctx.request_repaint();
+        return Ok(());
+    }
     if !matches!(what, "profile" | "password" | "people" | "storage" | "backups" | "devices" | "settings" | "photos-settings" | "server-settings") {
         return Err(format!("no account dialog `{what}`"));
     }
@@ -143,6 +151,7 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         "user": me().map(|m| json!({ "username": m.username, "name": m.name })),
         "signInPage": page,
         "menuOpen": egui::Popup::is_id_open(ctx, menu_id()),
+        "avatar": crate::avatar::test_state(),
         "linkPreviewChecked": LINK_PREVIEW_SHOWN.with(std::cell::Cell::get),
         "next": crate::continueto::from_address(),
     })
@@ -177,7 +186,7 @@ const REQUEST: &str = "starsheets_account_request";
 /// drawn by `others_ui`, and yours with its menu (`me_ui`, at the far right).
 pub fn me_ui(ui: &mut Ui) {
     let Some(me) = me() else { return };
-    let r = avatar(ui, &me.name, &me.colour, 32.0).on_hover_text(format!("{} ({})", me.name, me.username));
+    let r = crate::avatar::show(ui, &me.username, &me.name, &me.colour, 32.0).on_hover_text(format!("{} ({})", me.name, me.username));
     let ask = |ui: &Ui, what: &str| ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(REQUEST), what.to_string()));
     house::target(ui.ctx(), "account:avatar", r.rect);
     if r.secondary_clicked() {
@@ -192,7 +201,12 @@ pub fn me_ui(ui: &mut Ui) {
                 ui.add_space(house::S);
                 house::note(ui, &me.username);
                 ui.add_space(house::M);
-                avatar(ui, &me.name, &me.colour, 64.0);
+                // Your picture (or letter), with the pencil that opens the picture editor.
+                let big = crate::avatar::show(ui, &me.username, &me.name, &me.colour, 64.0);
+                if crate::avatar::edit_button(ui, big.rect) {
+                    crate::avatar::open();
+                    ui.close();
+                }
                 ui.add_space(house::S);
                 ui.label(RichText::new(format!("Hi, {}!", me.name)).size(22.0).color(theme::text()));
                 ui.add_space(house::M);
@@ -233,7 +247,7 @@ pub fn me_ui(ui: &mut Ui) {
 pub fn others_ui(ui: &mut Ui) {
     let others = crate::live::others();
     for p in others.iter().rev().take(5) {
-        avatar(ui, &p.name, &p.colour, 30.0).on_hover_text(format!("{} is here", p.name));
+        crate::avatar::show(ui, &p.username, &p.name, &p.colour, 30.0).on_hover_text(format!("{} is here", p.name));
         ui.add_space(2.0);
     }
     if others.len() > 5 {
@@ -1076,6 +1090,7 @@ impl Account {
             Dialog::Devices => self.devices_ui(ctx),
         }
         self.restarting_ui(ctx);
+        crate::avatar::editor_ui(ctx);
     }
 
     fn load_storage(&mut self, ctx: &egui::Context) {
@@ -2128,7 +2143,7 @@ impl Account {
             house::gap(ui);
             for Person { me: p, link: linked, password } in self.people.clone() {
                 ui.horizontal(|ui| {
-                    avatar(ui, &p.name, &p.colour, 28.0);
+                    crate::avatar::show(ui, &p.username, &p.name, &p.colour, 28.0);
                     ui.add_space(house::S);
                     ui.vertical(|ui| {
                         ui.label(RichText::new(&p.name).size(house::BODY).color(theme::text()));

@@ -548,7 +548,8 @@ impl Files {
         // those edits are live editing's to send (as changes the server can undo), in a moment.
         // Saving here too put them in the file first, and the first edit could not be undone.
         // Only a tab that is closing or hidden before live editing connected saves them itself.
-        let waiting = self.link.as_ref().is_some_and(|l| l.doc == d.uid) && app.session.sync_log.as_ref().is_some_and(|steps| steps.iter().any(|s| s.doc == d.uid));
+        let waiting = self.link.as_ref().is_some_and(|l| l.doc == d.uid)
+            && app.session.sync_log.as_ref().is_some_and(|steps| steps.iter().any(|s| s.doc == d.uid));
         let leaving_new = (waiting || crate::live::new_file_unsent(d.uid)) && flush_flag();
         if waiting && !leaving_new {
             ctx.request_repaint();

@@ -11,6 +11,7 @@ pub(super) enum Workspace {
     Drive,
     Photos,
     Kanban,
+    Notes,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -20,6 +21,7 @@ impl Workspace {
             Self::Drive => "Drive",
             Self::Photos => "Photos",
             Self::Kanban => "Kanban",
+            Self::Notes => "Notes",
         }
     }
 
@@ -28,6 +30,7 @@ impl Workspace {
             Self::Drive => "Starbase Drive",
             Self::Photos => "Photos",
             Self::Kanban => "Starbase Kanban",
+            Self::Notes => "Starbase Notes",
         }
     }
 
@@ -36,6 +39,7 @@ impl Workspace {
             Self::Drive => crate::icons::drive_logo(size),
             Self::Photos => crate::icons::photos_logo(size),
             Self::Kanban => crate::icons::kanban_logo(size),
+            Self::Notes => crate::icons::notes_logo(size),
         }
     }
 
@@ -44,6 +48,7 @@ impl Workspace {
             Self::Drive => "drive",
             Self::Photos => "photos",
             Self::Kanban => "kanban",
+            Self::Notes => "notes",
         }
     }
 }
@@ -69,6 +74,9 @@ pub(super) fn workspace(ui: &mut Ui, current: Workspace, photos: bool, enabled: 
         if current == Workspace::Kanban {
             house::target(ui.ctx(), "kanban-logo", logo_rect);
         }
+        if current == Workspace::Notes {
+            house::target(ui.ctx(), "notes-logo", logo_rect);
+        }
     }
     if let Some(arrow) = crate::icons::icon("expand_more") {
         let arrow_rect = egui::Rect::from_center_size(button.right_center() - vec2(14.0, 0.0), vec2(18.0, 18.0));
@@ -83,7 +91,7 @@ pub(super) fn workspace(ui: &mut Ui, current: Workspace, photos: bool, enabled: 
     }
     popup.show(|ui| {
         house::menu(ui, 180.0);
-        for app in [Workspace::Drive, Workspace::Photos, Workspace::Kanban] {
+        for app in [Workspace::Drive, Workspace::Photos, Workspace::Kanban, Workspace::Notes] {
             let available = app != current && (app != Workspace::Photos || photos);
             let text = RichText::new(app.name()).size(house::BODY);
             let mut item = egui::Button::new(text);
@@ -123,6 +131,38 @@ pub(super) fn brand(ui: &mut Ui, logo: Option<egui::Image<'static>>, name: &str,
         title.label(RichText::new(name).size(22.0).color(theme::text()));
     }
 }
+
+/// The common "+ New" button of Drive and Photos: it sits in the top bar where the search bar used
+/// to start, only as wide as its icon and word need, with the search bar to its right. The house's
+/// raised button with a light blue tint ("Compose" blue), or the selection tint in the dark theme.
+/// The caller hangs its own menu on the returned response.
+pub(super) fn new_button(ui: &mut Ui, target: &str) -> egui::Response {
+    let label = RichText::new("New").size(15.0).color(theme::text());
+    let button = match crate::icons::icon("add") {
+        Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(24.0, 24.0)), label),
+        None => egui::Button::new(label),
+    };
+    let new = egui::Frame::NONE
+        .corner_radius(16)
+        .shadow(egui::epaint::Shadow { offset: [0, 1], blur: 4, spread: 0, color: egui::Color32::from_black_alpha(36) })
+        .show(ui, |ui| {
+            ui.spacing_mut().button_padding = vec2(house::L, house::S);
+            ui.add(
+                button
+                    .fill(if theme::photo_dark() { theme::drive_selection() } else { theme::ON })
+                    .corner_radius(16)
+                    .min_size(vec2(0.0, NEW_HEIGHT))
+                    .stroke(egui::Stroke::NONE),
+            )
+        })
+        .inner;
+    house::target(ui.ctx(), target, new.rect);
+    ui.add_space(house::M);
+    new
+}
+
+/// Height of the "+ New" button: a little under the 48 px search bar beside it.
+pub(super) const NEW_HEIGHT: f32 = 44.0;
 
 pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &str, target: &str) {
     let room = ui.available_width();
