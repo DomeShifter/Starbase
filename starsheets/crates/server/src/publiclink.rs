@@ -51,6 +51,12 @@ fn find(all: &Map<String, Value>, id: &str) -> Option<(String, Value)> {
     all.iter().find(|(_, v)| v["file"] == id).map(|(t, v)| (t.clone(), v.clone()))
 }
 
+/// The files that have a public link that still works (not run out), for the "Sharing" view.
+pub fn live_files(store: &Store) -> std::collections::HashSet<String> {
+    let t = now();
+    load(store).values().filter(|v| !v["expires"].as_f64().is_some_and(|e| t >= e)).filter_map(|v| v["file"].as_str().map(str::to_string)).collect()
+}
+
 /// The link settings as the Share dialog shows them.
 pub fn describe(store: &Store, id: &str) -> Value {
     match find(&load(store), id) {

@@ -12,6 +12,11 @@ Photo sets (JPEG unless stated; EXIF is hand-built TIFF bytes, no piexif):
   gps     20 photos with real EXIF GPS in 6 countries (GB, FR, JP, US, BR, AU). The first
           three (gps-01..03) are within ~100 m in one city, so a stack/place group forms.
           All also carry DateTimeOriginal. Names gps-01.jpg .. gps-20.jpg.
+  stack   40 photos within ~300 m of one spot (York: 53.9599, -1.0873), so Places shows them as
+          ONE stack at zoom 10 (more than three rows in the open panel) and as separate
+          pictures at the map's closest zoom. One a day from 2025-03-01 09:00 in a shuffled
+          file order (stack-01 is not the newest), mixed shapes (landscape, portrait, square,
+          wide). Names stack-01.jpg .. stack-40.jpg.
   shapes  shape-portrait.jpg (300x400), shape-landscape.jpg (400x300), shape-pano.jpg
           (900x300, 3:1), shape-rot6.jpg (stored 400x300 with EXIF orientation 6, so it
           displays 300x400).
@@ -30,7 +35,7 @@ import zipfile
 
 from PIL import Image, ImageDraw
 
-SETS = ("dates", "gps", "shapes", "types")
+SETS = ("dates", "gps", "shapes", "types", "stack")
 
 # (name, lat, lon): the first three are one London street.
 PLACES = [
@@ -125,6 +130,14 @@ def photos(dir, set="dates"):
         for i, (name, lat, lon) in enumerate(PLACES):
             when = datetime.datetime(2025, 6, 1, 9, 0) + datetime.timedelta(days=i * 9)
             out.append(_save(_image(320, 240, 100 + i, name), f"{dir}/gps-{i + 1:02d}.jpg", exif=exif_bytes(taken=when, gps=(lat, lon))))
+    elif set == "stack":
+        sizes = [(320, 240), (240, 320), (300, 300), (480, 200)]
+        for i in range(40):
+            day = (i * 17) % 40  # 17 and 40 share no factor: every day once, out of file order
+            when = datetime.datetime(2025, 3, 1, 9, 0) + datetime.timedelta(days=day)
+            pos = (53.9599 + (i % 5) * 0.0003, -1.0873 + (i // 5) * 0.0005)
+            w, h = sizes[i % 4]
+            out.append(_save(_image(w, h, 200 + i, f"s{i + 1}"), f"{dir}/stack-{i + 1:02d}.jpg", exif=exif_bytes(taken=when, gps=pos)))
     elif set == "shapes":
         when = datetime.datetime(2025, 8, 1, 12, 0)
         out.append(_save(_image(300, 400, 1, "portrait"), f"{dir}/shape-portrait.jpg", exif=exif_bytes(taken=when)))
