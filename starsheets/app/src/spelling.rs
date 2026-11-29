@@ -42,6 +42,11 @@ pub struct State {
     pub error: Option<String>,
     /// The old browser list went up and was deleted.
     pub migrated: bool,
+    /// Words skipped with "Ignore All" until the page is reloaded.
+    ignored: Vec<String>,
+    /// Counts every change that can alter what is marked (checker loaded, words, language, on/off),
+    /// so callers can keep their results per text version.
+    generation: u64,
 }
 
 thread_local! {
@@ -53,6 +58,8 @@ thread_local! {
         source: Source::Unasked,
         error: None,
         migrated: false,
+        ignored: Vec::new(),
+        generation: 0,
     });
 }
 
@@ -67,7 +74,11 @@ impl State {
     fn install(&mut self, mut sp: Speller) {
         if sp.language() == self.prefs.lang {
             sp.set_user_words(&self.words);
+            for w in &self.ignored {
+                sp.add_user_word(w);
+            }
             self.speller = Some(sp);
+            self.generation += 1;
         }
     }
 
@@ -76,8 +87,12 @@ impl State {
         list.dedup();
         if let Some(sp) = self.speller.as_mut() {
             sp.set_user_words(&list);
+            for w in &self.ignored {
+                sp.add_user_word(w);
+            }
         }
         self.words = list;
+        self.generation += 1;
     }
 }
 
@@ -102,6 +117,42 @@ pub fn marked(text: &str) -> Vec<String> {
     })
 }
 
+/// The misspelt words of `text` as byte ranges, checking every word (Capitalised ones too), as
+/// Docs and Kanban do.
+pub fn check_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    with(|s| match (&s.speller, s.prefs.on) {
+        (Some(sp), true) => sp.check(text, &Options::default()),
+        _ => Vec::new(),
+    })
+}
+
+/// Changes whenever what is marked could change (see `State::generation`).
+pub fn generation() -> u64 {
+    with(|s| s.generation)
+}
+
+/// "Ignore All": `word` counts as right until the page is reloaded (not saved anywhere).
+pub fn ignore_word(word: &str) {
+    with(|s| {
+        let w = word.trim().to_lowercase();
+        if w.is_empty() {
+            return;
+        }
+        if let Some(sp) = s.speller.as_mut() {
+            sp.add_user_word(&w);
+        }
+        s.ignored.push(w);
+        s.generation += 1;
+    });
+}
+
+/// Call while a text box that is spell checked is open: fetches the dictionary and the account's
+/// words, once each (no-op while spelling is off).
+pub fn ensure_loaded() {
+    net::load_words();
+    net::load_dictionary();
+}
+
 /// Turns spelling on or off and picks the language; saved at once.
 pub fn set_prefs(p: SpellPrefs) {
     with(|s| {
@@ -110,6 +161,7 @@ pub fn set_prefs(p: SpellPrefs) {
             s.dict_asked = None;
         }
         s.prefs = p;
+        s.generation += 1;
         p.save();
     });
 }
@@ -514,5 +566,23 @@ mod tests {
         set_prefs(SpellPrefs { on: false, lang: Language::EnUs });
         assert!(known("wrld") && marked("wrld").is_empty(), "off marks nothing");
         assert_eq!(word_at("a colr here", 5), Some((2, 6)));
+    }
+
+    #[test]
+    fn kanban_checks_every_word_and_ignore_all() {
+        with(|s| {
+            s.prefs = SpellPrefs { on: true, lang: Language::EnGb };
+            s.speller = None;
+            s.words.clear();
+            s.install(Speller::embedded(Language::EnGb));
+        });
+        let text = "teh wrld colour Wrld";
+        let marked: Vec<&str> = check_ranges(text).into_iter().map(|r| &text[r]).collect();
+        assert_eq!(marked, vec!["teh", "wrld", "Wrld"], "Capitalised words are checked too");
+        let g = generation();
+        ignore_word("teh");
+        assert!(generation() > g && check_ranges(text).len() == 2, "Ignore All removes the marks");
+        set_prefs(SpellPrefs { on: false, lang: Language::EnGb });
+        assert!(check_ranges(text).is_empty(), "off marks nothing");
     }
 }
