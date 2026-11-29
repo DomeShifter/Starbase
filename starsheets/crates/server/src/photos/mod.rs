@@ -48,6 +48,7 @@ pub mod people;
 pub mod raw;
 pub mod routes;
 mod scan_now;
+pub mod shared_albums;
 pub mod sidecar;
 pub mod strip;
 pub mod tag_worker;
