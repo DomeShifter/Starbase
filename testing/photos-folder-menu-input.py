@@ -15,7 +15,14 @@ Checks (each prints what it compared):
 """
 import os, sys, time
 
-PNG_HEX = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8cfc0f01f0005000201ffab3e358900000000049454e44ae426082"
+def png_bytes(seed):
+    """A small, valid, unique PNG (a solid colour from the seed), so each run uploads a new picture."""
+    import struct, zlib
+    w = h = 64
+    rgb = bytes([(seed * 37) % 256, (seed * 91) % 256, (seed * 53) % 256])
+    raw = b"".join(b"\x00" + rgb * w for _ in range(h))
+    chunk = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d) & 0xFFFFFFFF)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 
 
 def remote(argv):
@@ -23,7 +30,7 @@ def remote(argv):
     br = argv[argv.index("--browser") + 1] if "--browser" in argv else "chromium"
     testn = int(argv[argv.index("--testn") + 1])
     png = f"/tmp/pfm-{int(time.time())}.png"
-    open(png, "wb").write(bytes.fromhex(PNG_HEX) + str(time.time()).encode())
+    open(png, "wb").write(png_bytes(int(time.time())))
     fails = []
 
     def check(what, ok, detail=""):
@@ -39,6 +46,41 @@ def remote(argv):
         t = targets(s).get(name)
         return t if t else None
 
+    def empty_xy(s):
+        # Empty space inside "photos:bg": 250 px below the lowest picture's centre (tiles are
+        # smaller than that), or the area's centre when the folder is empty. Targets are centres.
+        t = targets(s)
+        bg = t.get("photos:bg")
+        rs = [r for k, r in t.items() if k.startswith("photos:tile:")]
+        if not bg:
+            return None
+        return (bg[0], max(r[1] for r in rs) + 250) if rs else tuple(bg)
+
+    def bg_menu(s, label):
+        xy = empty_xy(s)
+        check(f"{label}: photos:bg drawn", xy is not None, f"xy={xy}")
+        s.right_click_xy(*xy)
+        if not s.wait_for(lambda: "Paste" in targets(s) or "Copy" in targets(s), secs=5):
+            time.sleep(1)  # the folder was still drawing: right-click once more
+            s.right_click_xy(*xy)
+            s.wait_for(lambda: "Paste" in targets(s) or "Copy" in targets(s), secs=5)
+        t = targets(s)
+        # A picture's menu has Copy; the empty-space menu has exactly New folder + Paste.
+        check(f"{label}: menu New folder + Paste, not a picture's", "New folder" in t and "Paste" in t and "Copy" not in t and bool(s.snapshot("home.photos.bgMenuOpen")),
+              f"xy={xy} New folder={'New folder' in t} Paste={'Paste' in t} Copy={'Copy' in t} open={s.snapshot('home.photos.bgMenuOpen')}")
+
+    pics = lambda s: s.snapshot("home.photos.count") or 0
+
+    def enter(s, name):
+        k = next((k for k in targets(s) if k.startswith("photos:folder:") and k.endswith("/" + name)), None)
+        if not k:
+            print(br, "folder targets:", [k for k in targets(s) if k.startswith("photos:folder")], flush=True)
+            return False
+        c = targets(s)[k]
+        s.click_xy(c[0] + 40 if len(c) == 2 else c[0] + 40, c[1] if len(c) == 2 else (c[1] + c[3]) / 2)
+        time.sleep(2)
+        return True
+
     with Session(br, testn=testn, outdir="shots") as s:
         s.sign_in()
         s.open("drive")
@@ -50,36 +92,62 @@ def remote(argv):
         s.click_text("photos:new")
         s.wait_for(lambda: "Upload photos" in targets(s), secs=10)
         s.upload(png, target="Upload photos")
-        s.wait_for(lambda: s.snapshot("home.photos.count") not in (None, 0) and "photos:tile:0" in targets(s), secs=30)
-        files0, folders0 = nfiles(s), nfolders(s)
-        # 1. right-click empty space: the bottom strip of the grid area (below the one picture).
-        bg = centre(s, "photos:bg")
-        tile = centre(s, "photos:tile:0")
-        check("1 targets exist", bool(bg and tile), f"bg={bg} tile={tile}")
-        s.right_click_xy(bg[0], bg[1] + 200 if bg[1] + 200 > tile[1] + 150 else bg[1] + 250)
-        s.wait_for(lambda: "Paste" in targets(s), secs=10)
-        t = targets(s)
-        check("1 menu rows", "New folder" in t and "Paste" in t and bool(s.snapshot("home.photos.bgMenuOpen")),
-              f"New folder={'New folder' in t} Paste={'Paste' in t} open={s.snapshot('home.photos.bgMenuOpen')}")
+        s.wait_for(lambda: pics(s) and "photos:tile:0" in targets(s), secs=30)
+        print(br, "dark:", s.snapshot("home.photos.dark"), "tile:", targets(s).get("photos:tile:0"), "bg:", targets(s).get("photos:bg"), flush=True)
+        folders0, root = nfolders(s), s.snapshot("home.photos.folder")
+        # 1. empty space in a folder with a picture.
+        bg_menu(s, "1 folder with picture")
         s.shot(f"{br}-1-bg-menu")
-        # 2. New folder.
+        # 2. New folder: made, and listed in the folder tree.
         s.click_text("New folder")
-        check("2 New folder", bool(s.wait_for(lambda: nfolders(s) == folders0 + 1, secs=10)), f"folders {folders0} -> {nfolders(s)}")
-        # 3. Copy a picture.
-        s.right_click_xy(*centre(s, "photos:tile:0"))
+        check("2 New folder made", bool(s.wait_for(lambda: nfolders(s) == folders0 + 1, secs=10)), f"folders {folders0} -> {nfolders(s)}")
+        names = [f.get("name") for f in (s.snapshot("home.folders") or [])]
+        shown = s.wait_for(lambda: any(k.startswith("photos:folder:") and k.endswith("/New folder") for k in targets(s)), secs=10)
+        check("2 New folder shown in the folder list", bool(shown), f"folder rows={[k for k in targets(s) if k.startswith('photos:folder:')]}")
+        s.shot(f"{br}-2-new-folder")
+        # 3. Copy a picture (right-click menu).
+        s.right_click_xy(*targets(s)["photos:tile:0"][:2])
         s.wait_for(lambda: "Copy" in targets(s), secs=10)
         s.click_text("Copy")
         clip = s.snapshot("home.clipboard") or {}
         check("3 Copy", clip.get("count") == 1 and clip.get("cut") is False, f"clipboard={clip}")
-        ids0 = sorted(f.get("id") for f in (s.snapshot("home.files") or []))
-        # 4. Paste into the folder.
-        s.right_click_xy(bg[0], bg[1] + 250)
-        s.wait_for(lambda: "Paste" in targets(s), secs=10)
+        root_pics = pics(s)
+        # 4. Into the new (empty) folder: its empty screen has the menu; Paste puts the copy there.
+        check("4 open New folder", enter(s, "New folder"), f"names={names}")
+        s.wait_for(lambda: pics(s) == 0, secs=10)
+        check("4 empty folder shown", pics(s) == 0 and s.snapshot("home.photos.folder") != root, f"folder={s.snapshot('home.photos.folder')} pics={pics(s)}")
+        bg_menu(s, "4 empty folder")
+        s.shot(f"{br}-4-empty-folder-menu")
         s.click_text("Paste")
-        check("4 Paste adds a copy", bool(s.wait_for(lambda: nfiles(s) == files0 + 1, secs=15)), f"files {files0} -> {nfiles(s)}")
-        ids1 = [f.get("id") for f in (s.snapshot("home.files") or [])]
-        check("4 source unchanged", all(i in ids1 for i in ids0), f"{len(ids0)} source ids still listed")
+        check("4 Paste adds the copy", bool(s.wait_for(lambda: pics(s) == 1, secs=15)), f"pics here={pics(s)}")
         s.shot(f"{br}-4-after-paste")
+        # 5. Ctrl+C on a selected picture in the parent, Ctrl+V here: exactly one more.
+        rk = next((k for k in targets(s) if k.startswith("photos:folder:") and k.endswith(":" + root)), None) or "photos:folder:" + str(root)
+        c = targets(s).get(rk)
+        check("5 back to parent target", bool(c), rk)
+        s.click_xy(c[0] + 40, c[1])
+        check("5 parent unchanged", bool(s.wait_for(lambda: pics(s) == root_pics, secs=10)), f"pics={pics(s)} want {root_pics}")
+        t0 = targets(s)["photos:tile:0"]
+        s.click_xy(t0[0], t0[1], ctrl=True)
+        print(br, "selected:", s.snapshot("home.photos.selected"), flush=True)
+        s.key("ctrl+c")
+        clip = s.snapshot("home.clipboard") or {}
+        check("5 Ctrl+C", clip.get("count") == 1 and clip.get("cut") is False, f"clipboard={clip}")
+        enter(s, "New folder")
+        s.wait_for(lambda: pics(s) == 1, secs=10)
+        s.key("ctrl+v")
+        s.wait_for(lambda: pics(s) >= 2, secs=15)
+        time.sleep(4)
+        check("5 Ctrl+V pastes once", pics(s) == 2, f"pics here={pics(s)} (want 2)")
+        # 6. Light theme, if Photo Mode offers it.
+        print(br, "theme rows:", [k for k in targets(s) if "theme" in k.lower()], flush=True)
+        # 7. Drive's own Ctrl+V outside Photos still pastes.
+        s.hook("home:photos", on=False)
+        time.sleep(3)
+        f0 = nfiles(s)
+        s.key("ctrl+v")
+        check("7 Drive Ctrl+V", bool(s.wait_for(lambda: nfiles(s) == f0 + 1, secs=15)), f"Drive files {f0} -> {nfiles(s)} on={s.snapshot('home.photos.on')}")
+        s.shot(f"{br}-7-drive-paste")
     print(br, "PASS" if not fails else f"FAIL: {fails}")
     sys.exit(0 if not fails else 1)
 

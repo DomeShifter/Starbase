@@ -1181,6 +1181,20 @@ impl Home {
                     self.undo.made(path.clone());
                     // Made from Photos' "+ New": Photos has no rename box, the folder keeps its name.
                     if self.photos.on {
+                        // Show it: open Photos' folder list with the new folder's parent expanded.
+                        let tab = self.photos.alb.tab;
+                        let root = match tab {
+                            photos::albums::Tab::MyFiles => self.photos_my_files_root(),
+                            photos::albums::Tab::Photos => self.photos_root(),
+                            _ => None,
+                        };
+                        if let Some(root) = root.map(str::to_string) {
+                            let key = if tab == photos::albums::Tab::MyFiles { "photos:my-files:" } else { "photos:library:" };
+                            let parent = path.rsplit_once('/').map_or(root.as_str(), |(p, _)| p).to_string();
+                            self.photo_nav.tree_open = true;
+                            self.expanded.insert(format!("{key}{root}"));
+                            self.expanded.insert(format!("{key}{parent}"));
+                        }
                         continue;
                     }
                     self.selected = vec![Item::Folder(path.clone())];
