@@ -112,8 +112,10 @@ pub(in crate::home) struct Timeline {
     built: Built,
     scroll_to: Option<f32>,
     offset: f32,
-    /// The scrubber is being dragged: where the bubble shows.
+    /// The scrubber is being dragged or pointed at: where the bubble shows.
     bubble: Option<(f32, String)>,
+    /// The bubble shows because the pointer rests on the scrubber (no button held).
+    hovering: bool,
     /// Where the scrubber and the first tile on screen were drawn (points), for the test hook.
     scrub: Option<Rect>,
     tile0: Option<Rect>,
@@ -276,13 +278,19 @@ impl super::PhotoMode {
         let b = &self.tl.built;
         let months: Vec<(i32, usize)> = b.months.iter().map(|m| (m.year, m.count)).collect();
         let cur = (self.tl.offset / total.max(1.0)).clamp(0.0, 1.0);
-        // A hover (`pressed` false) is not acted on here.
-        match scrub::show(ui, rect, "tl-scrub", &months, cur).filter(|h| h.pressed) {
+        house::target(ui.ctx(), "timeline:scrubber", rect);
+        // Pressed or dragged: jump there. Only hovering: the same bubble, so the strip reads as a control.
+        let hit = scrub::show(ui, rect, "tl-scrub", &months, cur);
+        self.tl.hovering = hit.is_some_and(|h| !h.pressed);
+        match hit {
             Some(h) => {
                 let m = &b.months[h.month];
-                let to = (b.row_y.get(h.index).copied().unwrap_or(m.y) - 40.0).clamp(0.0, (total - view_h).max(0.0));
-                self.tl.bubble = Some((h.y, m.label.clone()));
-                self.tl.scroll_to = Some(to);
+                self.tl.bubble = Some((h.y.clamp(rect.min.y + 14.0, rect.max.y - 14.0), m.label.clone()));
+                if h.pressed {
+                    self.tl.scroll_to = Some((b.row_y.get(h.index).copied().unwrap_or(m.y) - 40.0).clamp(0.0, (total - view_h).max(0.0)));
+                } else {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
                 ui.ctx().request_repaint();
             }
             None => self.tl.bubble = None,
@@ -301,6 +309,7 @@ impl Timeline {
         serde_json::json!({
             "offset": self.offset, "total": self.built.total, "scrub": r(&self.scrub), "tile0": r(&self.tile0),
             "bubble": self.bubble.as_ref().map(|b| &b.1),
+            "bubbleHover": self.hovering && self.bubble.is_some(),
             "months": self.built.months.iter().map(|m| serde_json::json!([m.label, m.count])).collect::<Vec<_>>(),
         })
     }
@@ -339,5 +348,25 @@ mod tests {
         assert_eq!(b.months[0].count, 2);
         assert_eq!(b.months[1].label, "October 2026");
         assert!(b.total > 0.0);
+    }
+
+    #[test]
+    fn the_scrubber_names_the_month_under_the_pointer() {
+        let pics = vec![pic(Some("2026-11-25T10:00:00"), 0), pic(Some("2026-11-25T09:00:00"), 0), pic(Some("2026-10-02T09:00:00"), 0)];
+        let b = build(&pics, 800.0);
+        // Three pictures: the top two thirds are November, the last third October; outside clamps.
+        for (f, want) in [
+            (-0.5, "November 2026"),
+            (0.0, "November 2026"),
+            (0.6, "November 2026"),
+            (0.7, "October 2026"),
+            (1.0, "October 2026"),
+            (3.0, "October 2026"),
+        ] {
+            let months: Vec<(i32, usize)> = b.months.iter().map(|m| (m.year, m.count)).collect();
+            let at = scrub::locate(&months, f).map(|(_, k)| b.months[k].label.as_str());
+            assert_eq!(at, Some(want), "at {f}");
+        }
+        assert!(scrub::locate(&[], 0.5).is_none());
     }
 }

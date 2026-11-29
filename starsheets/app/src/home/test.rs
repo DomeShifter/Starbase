@@ -12,6 +12,7 @@ impl Home {
         let view = match &self.view {
             Some(View::Mine(p)) => json!({ "mine": p }),
             Some(View::Shared(p)) => json!({ "shared": p }),
+            Some(View::Sharing) => json!("sharing"),
             Some(View::Recent) => json!("recent"),
             Some(View::Starred) => json!("starred"),
             Some(View::Bin) => json!("bin"),
@@ -47,6 +48,10 @@ impl Home {
             // Files whose text matched the search, with the snippet shown for each.
             "found": self.found.iter().map(|(id, s)| json!({ "id": id, "snippet": s })).collect::<Vec<_>>(),
             "filters": { "kind": self.filters.kind, "who": self.filters.who, "when": self.filters.when },
+            // The "Sharing" view's rows in the order shown: [{kind, key, name, with, people, link,
+            // public}], and the row waiting for a second "Stop sharing" click. Each row's buttons are
+            // targets "sharing:manage:<key>" and "sharing:stop:<key>"; the row is "sharing:row:<key>".
+            "sharing": self.sharing_test_state(),
             "error": self.error,
             "undo": self.undo.done.iter().map(|a| a.label.clone()).collect::<Vec<_>>(),
             "note": self.note_text(),
@@ -135,6 +140,7 @@ impl Home {
                 self.load_storage(ctx);
             }
             "home:starred" => self.navigate(View::Starred),
+            "home:sharing" => self.navigate(View::Sharing),
             "home:shared" => self.navigate(View::Shared(None)),
             "home:bin" => {
                 self.navigate(View::Bin);
