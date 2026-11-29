@@ -10,6 +10,7 @@ picture's small preview keeps the picture's own shape, and saves a screenshot pe
 import argparse
 from pathlib import Path
 import sys
+import time
 
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, ship_and_run
@@ -26,11 +27,17 @@ def check(browser, testn):
     with Session(browser, testn=testn) as s:
         s.sign_in()
         s.open("drive")
-        targets = lambda: s.snapshot("targets")
-        assert s.wait_for(lambda: {"drive:photo_mode", "photo-exit"} & targets().keys())
-        if "photo-exit" not in targets():
-            s.click_text("drive:photo_mode")
+        s.pg.evaluate("fetch('api/library-roots', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({my_files: null, photos: {folder: 'Photos'}})})")
+        time.sleep(1)
+        s.pg.reload(wait_until="commit")
+        assert s.wait_for(lambda: "home" in (s.snapshot() or {}), 60)
+        time.sleep(3)
+        s.hook("home:photos", on=True)
+        time.sleep(2.5)
+        time.sleep(3)
         assert s.wait_text("photo-exit")
+        s.hook("home:photos:tab", tab="albums")
+        time.sleep(2)
         s.click_text("My Files")
         assert s.wait_for(lambda: len(s.snapshot("home.photos.items") or []) >= 4), "no pictures listed"
         items = s.snapshot("home.photos.items")
