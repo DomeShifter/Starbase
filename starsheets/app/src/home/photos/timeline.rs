@@ -392,7 +392,14 @@ mod tests {
         let pics = vec![pic(Some("2026-11-25T10:00:00"), 0), pic(Some("2026-11-25T09:00:00"), 0), pic(Some("2026-10-02T09:00:00"), 0)];
         let b = build(&pics, 800.0);
         // Three pictures: the top two thirds are November, the last third October; outside clamps.
-        for (f, want) in [(-0.5, "November 2026"), (0.0, "November 2026"), (0.6, "November 2026"), (0.7, "October 2026"), (1.0, "October 2026"), (3.0, "October 2026")] {
+        for (f, want) in [
+            (-0.5, "November 2026"),
+            (0.0, "November 2026"),
+            (0.6, "November 2026"),
+            (0.7, "October 2026"),
+            (1.0, "October 2026"),
+            (3.0, "October 2026"),
+        ] {
             assert_eq!(month_at(&b.months, 3, f).map(|m| m.label.as_str()), Some(want), "at {f}");
         }
         assert!(month_at(&[], 0, 0.5).is_none());

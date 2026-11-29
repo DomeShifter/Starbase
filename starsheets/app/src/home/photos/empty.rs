@@ -7,9 +7,9 @@
 //! - Both buttons do what the View menu's SET rows do ([`shell::Scope`]).
 
 use super::shell::Scope;
-use super::{Got, Photos, enc};
+use super::{Got, PhotoMode};
 use crate::house;
-use crate::store::{Backend, Method};
+use crate::store::{Backend, Method, enc};
 use crate::theme;
 use egui::{Align2, FontId, Sense, Stroke, Ui, pos2, vec2};
 
@@ -59,7 +59,7 @@ impl Below {
     }
 }
 
-impl Photos {
+impl PhotoMode {
     /// After a listing: an empty folder is looked at once more with its subfolders.
     pub(super) fn look_below(&mut self, ctx: &egui::Context, store: &Backend) {
         let empty = self.shell.full.is_empty() && self.shell.scope == Scope::Folder && self.enabled == Some(true);
@@ -80,7 +80,9 @@ impl Photos {
             None,
             Box::new(move |a| {
                 let n = match a {
-                    Ok((200, b)) => serde_json::from_slice::<serde_json::Value>(&b).ok().and_then(|v| v["photos"].as_array().map(Vec::len)).unwrap_or(0),
+                    Ok((200, b)) => {
+                        serde_json::from_slice::<serde_json::Value>(&b).ok().and_then(|v| v["photos"].as_array().map(Vec::len)).unwrap_or(0)
+                    }
                     _ => 0,
                 };
                 Self::push(&inbox, &ctx2, Got::Below(folder, n));
@@ -88,7 +90,7 @@ impl Photos {
         );
     }
 
-    /// The answer of [`Photos::look_below`].
+    /// The answer of [`PhotoMode::look_below`].
     pub(super) fn take_below(&mut self, folder: &str, n: usize) {
         if self.below.folder.as_deref() == Some(folder) {
             self.below.count = Some(n);
@@ -154,7 +156,8 @@ fn or_divider(ui: &mut Ui) {
         for i in 0..PIECES {
             let (a, b) = (i as f32 / PIECES as f32, (i + 1) as f32 / PIECES as f32);
             let alpha = 0.7 * (1.0 - a);
-            painter.line_segment([pos2(from + (to - from) * a, c.y), pos2(from + (to - from) * b, c.y)], Stroke::new(1.0, line.gamma_multiply(alpha)));
+            painter
+                .line_segment([pos2(from + (to - from) * a, c.y), pos2(from + (to - from) * b, c.y)], Stroke::new(1.0, line.gamma_multiply(alpha)));
         }
     }
 }
