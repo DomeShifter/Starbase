@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-11-29T12:09:51Z
+# Last updated: 2026-11-29T12:33:15Z
 """Real-input check of the Photos > Places panel (the strip that opens under the map when a
 stack is clicked): three rows of small pictures, newest first, scrolls up and down with the
 wheel, a click opens the viewer on that picture, the viewer pages in the same order, x closes.
@@ -39,7 +39,9 @@ def main():
     S.open("drive"); S.hook("home:folder", path=FOLDER); time.sleep(2)
     S.hook("home:photos", on=True); time.sleep(2.5); S.hook("home:photos:enable"); time.sleep(5)
     S.hook("home:photos:tab", tab="places"); time.sleep(3)
-    S.hook("home:photos:map", list=False)
+    # Town scale over the seeded spot: the 40 pictures are one stack (the map may open zoomed
+    # right in on them, where each stands alone).
+    S.hook("home:photos:map", list=False, lat=53.9599, lon=-1.0873, zoom=10); time.sleep(2)
     ok = S.wait_for(lambda: m().get("loaded") and m().get("stacks"), secs=60)
     rec("map shows stacks", ok, f"pictures={m().get('pictures')} stacks={len(m().get('stacks') or [])}")
     if not ok:
