@@ -47,6 +47,7 @@ def run(base, testn, rowxy):
                     s.click_xy(640, 250); before = s.snapshot("text") or ""
                     typ("q"); typed = poll(lambda: (s.snapshot("text") or "") != before, 8)
                     res[tag] = closed and typed
+                    res[tag + "-text"] = (s.snapshot("text") or "") .startswith(before)
                     s.shot(f"{br}-{tag}")
                 s.sign_in("ada"); s.open("docs"); time.sleep(3)
                 s.click_xy(640, 420); typ("first"); ok1 = saved(); time.sleep(2)
@@ -55,9 +56,11 @@ def run(base, testn, rowxy):
                 res["opened1"] = open_history(); back_to_editing("click", "back-current")
                 saved()
                 # 2. an older version picked, back arrow
+                cur = s.snapshot("text") or ""
                 res["opened2"] = open_history(); s.click_xy(*rowxy, settle=2)
                 res["picked"] = s.snapshot("shell.versions.selected") not in (None, "current")
                 back_to_editing("click", "back-older")
+                res["current-kept"] = (s.snapshot("text") or "").startswith(cur)
                 saved()
                 # 3. Escape from history
                 res["opened3"] = open_history(); back_to_editing("esc", "esc")
@@ -67,9 +70,11 @@ def run(base, testn, rowxy):
                 x, y = s._locate("history-restore"); s.click_xy(x, y, settle=4)
                 poll(lambda: "file=" in s.pg.url, 20)
                 s.pg.goto(s.pg.url.split("&test")[0] + "&test", wait_until="commit")
-                poll(lambda: s.snapshot("shell.mode") == "editing" and s.snapshot("targets.save-icon"), 40); time.sleep(2)
+                poll(lambda: s.snapshot("shell.mode") == "editing" and s.snapshot("targets.save-icon") and (s.snapshot("text") or ""), 60); time.sleep(2)
+                kept = s.snapshot("text") or ""; res["restored-nonempty"] = bool(kept)
                 s.shot(f"{br}-reloaded")
                 res["opened5"] = open_history(); back_to_editing("click", "back-after-restore")
+                res["restored-kept"] = (s.snapshot("text") or "").startswith(kept)
                 ok = ok1 and ok2 and all(res.values())
                 print(f"{'PASS' if ok else 'FAIL'} [{br}] saved={ok1,ok2} {res}", flush=True)
                 fails += not ok
