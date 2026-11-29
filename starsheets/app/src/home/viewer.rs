@@ -32,6 +32,8 @@ pub(super) struct Viewer {
     pub order: Vec<usize>,
     /// 1 = the whole picture fits the screen.
     pub zoom: f32,
+    /// Shown size over the picture's own size (1.0 = one image pixel per CSS pixel); for the test hook.
+    pub scale: f32,
     pub pan: Vec2,
     pub playing: bool,
     pub shuffle: bool,
@@ -84,6 +86,7 @@ impl Viewer {
             pos: index.min(n.saturating_sub(1)),
             order: (0..n).collect(),
             zoom: 1.0,
+            scale: 1.0,
             pan: Vec2::ZERO,
             playing: false,
             shuffle: false,
@@ -350,7 +353,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         let is_video = p.is_video();
         // Bigger on screen than the 1024 copy: the 2560 screen copy (never the original).
         let want_screen = pm.in_library() && !is_video && !v.raw && {
-            let fit = (area.width() / pw).min(area.height() / ph);
+            let fit = super::filepreview::fit_scale(area.size(), vec2(pw, ph));
             pw * fit * v.zoom * ctx.pixels_per_point() > LARGE as f32 + 1.0 && pw.max(ph) > LARGE as f32
         };
         if want_screen {
@@ -381,7 +384,8 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                 let [tw, th] = t.size();
                 // The texture's own shape when the listing had no size (not read yet).
                 let (w, h) = if p_has_size(pw, ph) { (pw, ph) } else { (tw as f32, th as f32) };
-                let fit = (area.width() / w).min(area.height() / h);
+                let fit = super::filepreview::fit_scale(area.size(), vec2(w, h));
+                v.scale = fit * v.zoom;
                 let size = vec2(w, h) * fit * v.zoom;
                 // Keep the picture over the middle: no panning past its edges.
                 let room = ((size - area.size()) / 2.0).max(Vec2::ZERO);

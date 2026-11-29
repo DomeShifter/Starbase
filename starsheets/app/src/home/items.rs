@@ -399,7 +399,7 @@ impl Home {
                 let scale = (pic.width() / size.x).max(pic.height() / size.y);
                 let visible = vec2(pic.width() / (size.x * scale), pic.height() / (size.y * scale));
                 let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), visible);
-                p.image(tex.id(), pic, uv, Color32::WHITE);
+                rounded_image(&p, tex.id(), pic, uv, 6);
             }
             Some(Thumb::Ready(tex)) if self.vo.previews => {
                 // The picture's full width (columns A to L, as Drive shows), cut off at the bottom.
@@ -409,7 +409,7 @@ impl Home {
                     egui::pos2(0.0, 0.0),
                     egui::pos2((pic.width() / (tw.x * scale)).min(1.0), (pic.height() / (tw.y * scale)).min(1.0)),
                 );
-                p.image(tex.id(), pic, uv, Color32::WHITE);
+                rounded_image(&p, tex.id(), pic, uv, 6);
             }
             _ => {
                 if let Some(img) = crate::icons::icon(kind) {
@@ -897,4 +897,10 @@ mod tests {
         assert_eq!(shown_name("notes.odt"), "notes.odt");
         assert_eq!(shown_name(".xlsx"), ".xlsx");
     }
+}
+
+/// A picture clipped to the tile's corner radius (a plain `image` paints square corners that
+/// spill over the rounded tile).
+fn rounded_image(p: &egui::Painter, id: egui::TextureId, rect: Rect, uv: Rect, radius: u8) {
+    p.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(id, uv));
 }
