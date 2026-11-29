@@ -103,6 +103,9 @@ def check(browser, testn, folder):
                 assert call("POST", f"api/library-paths/{kind}", {"path": path})[0] == 200, (kind, path)
         # Cards 42 + 43: no "Turn off Photos here" link in Photos, no face on/off row in the People menu.
         s.key("Escape")
+        # The Photos switch only shows in a Drive folder that holds images inside the Photos library.
+        s.hook("home:folder", path=mine)
+        assert s.wait_for(lambda: tg("drive:photo_mode"), secs=20), "no Photos switch in the photo folder"
         s.click_text("drive:photo_mode")
         time.sleep(3)
         s.shot(f"{browser}-photos-bar")
