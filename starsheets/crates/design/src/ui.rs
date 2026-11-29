@@ -113,15 +113,7 @@ fn field_frame(look: &Look, focused: bool, corner: u8) -> Frame {
         .inner_margin(Margin::symmetric(space::M as i8, space::XS as i8))
 }
 
-fn framed_field(
-    ui: &mut Ui,
-    look: &Look,
-    edit: egui::TextEdit<'_>,
-    id: egui::Id,
-    font: f32,
-    hint: &str,
-    corner: u8,
-) -> Response {
+fn framed_field(ui: &mut Ui, look: &Look, edit: egui::TextEdit<'_>, id: egui::Id, font: f32, hint: &str, corner: u8) -> Response {
     let focused = ui.memory(|m| m.has_focus(id));
     field_frame(look, focused, corner)
         .show(ui, |ui| {
@@ -133,7 +125,7 @@ fn framed_field(
                     .text_color(look.text)
                     .hint_text(RichText::new(hint).size(font).color(look.dim))
                     .desired_width(f32::INFINITY)
-                    .vertical_align(egui::Align::Center),
+                    .align(egui::Align2::LEFT_CENTER),
             )
         })
         .inner
@@ -142,19 +134,19 @@ fn framed_field(
 /// A one-line text field: rounded, padded, [`text::BODY`] text, the placeholder in the dim colour.
 /// `id_salt` keeps two fields on one page apart. Returns the text box's response.
 pub fn text_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str) -> Response {
-    let id = ui.id().with(("starbase_field", id_salt));
+    let id = ui.scope_id().with(("starbase_field", id_salt));
     framed_field(ui, look, egui::TextEdit::singleline(value), id, text::BODY, hint, radius::FIELD)
 }
 
 /// A text box that grows with what is typed (a note, a comment): like [`text_field`], several lines.
 pub fn text_area(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str) -> Response {
-    let id = ui.id().with(("starbase_area", id_salt));
+    let id = ui.scope_id().with(("starbase_area", id_salt));
     framed_field(ui, look, egui::TextEdit::multiline(value).desired_rows(1), id, text::BODY, hint, radius::PANEL)
 }
 
 /// A search bar: a fully rounded field with [`text::SEARCH`] text.
 pub fn search_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str) -> Response {
-    let id = ui.id().with(("starbase_search", id_salt));
+    let id = ui.scope_id().with(("starbase_search", id_salt));
     framed_field(ui, look, egui::TextEdit::singleline(value), id, text::SEARCH, hint, radius::BUTTON)
 }
 
@@ -230,7 +222,7 @@ mod tests {
             let ctx = egui::Context::default();
             let mut rects = Vec::new();
             let (mut a, mut b, mut c) = (String::new(), String::new(), String::new());
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 rects.push(("page", page_title(ui, look, "Albums").rect));
                 rects.push(("section", section_title(ui, look, "Recent").rect));
                 rects.push(("primary", ui.add(primary_button(look, "New")).rect));
@@ -241,6 +233,7 @@ mod tests {
                 rects.push(("row", list_row(ui, look, "Board", Some("Folder"), false).rect));
                 assert!(empty_state(ui, look, "Nothing yet", "Make one.", Some("New")).is_some());
             });
+            out.textures_delta.clear();
             let get = |name: &str| rects.iter().find(|(n, _)| *n == name).unwrap().1;
             assert!(get("page").height() > get("section").height(), "{rects:?}");
             assert!(get("section").height() > 0.0);
