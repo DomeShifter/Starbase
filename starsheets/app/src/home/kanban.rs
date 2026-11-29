@@ -158,6 +158,80 @@ pub(super) struct Kanban {
     archive_open: bool,
     delete_from_archive: Option<usize>,
     renaming: Option<(CardPosition, String)>,
+    /// Bumped by every request this tab makes, so a poll that was already in flight is ignored.
+    epoch: u32,
+    poll_inbox: Rc<RefCell<Option<Polled>>>,
+    poll_inflight: bool,
+    last_poll: f64,
+    polls: u32,
+    reloads: u32,
+    /// Someone else saved a newer board while this tab had edits of its own: the newer board waits
+    /// here until the user picks "Reload".
+    remote: Option<(Board, String)>,
+}
+
+/// What the cheap background read of the board brought back (`version` is `None` when it failed).
+struct Polled {
+    epoch: u32,
+    version: Option<String>,
+    board: Option<Board>,
+}
+
+const POLL_SECONDS: f64 = 5.0;
+
+/// The board named in the address bar (`?board=<id>`), so a reload, a pasted link and the back
+/// button reopen it.
+pub(super) fn query_board() -> Option<String> {
+    let search = web_sys::window()?.location().search().ok()?;
+    web_sys::UrlSearchParams::new_with_str(&search).ok()?.get("board").filter(|s| !s.is_empty())
+}
+
+/// Puts `?board=<id>` (or nothing) in the address bar without reloading; `push` adds a history
+/// entry so Back returns to where the board was opened from.
+fn set_board_url(id: Option<&str>, push: bool) {
+    let Some(w) = web_sys::window() else { return };
+    if query_board().as_deref() == id {
+        return;
+    }
+    let path = w.location().pathname().unwrap_or_else(|_| "/".into());
+    // Keep every other query parameter (e.g. the test hook's `test`); only `board` changes.
+    let search = w.location().search().unwrap_or_default();
+    let Ok(params) = web_sys::UrlSearchParams::new_with_str(&search) else { return };
+    match id {
+        Some(id) => params.set("board", id),
+        None => params.delete("board"),
+    }
+    let query = String::from(params.to_string());
+    let url = if query.is_empty() { path } else { format!("{path}?{query}") };
+    if let Ok(h) = w.history() {
+        let null = wasm_bindgen::JsValue::NULL;
+        let _ = if push { h.push_state_with_url(&null, "", Some(&url)) } else { h.replace_state_with_url(&null, "", Some(&url)) };
+    }
+}
+
+fn tab_hidden() -> bool {
+    web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden())
+}
+
+thread_local! {
+    static POPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Listens for Back/Forward once; `Home::logic` then reopens the board the address names.
+pub(super) fn listen_for_history(ctx: &egui::Context) {
+    use wasm_bindgen::JsCast;
+    let Some(w) = web_sys::window() else { return };
+    let ctx = ctx.clone();
+    let on_pop = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
+        POPPED.with(|p| p.set(true));
+        ctx.request_repaint();
+    });
+    let _ = w.add_event_listener_with_callback("popstate", on_pop.as_ref().unchecked_ref());
+    on_pop.forget();
+}
+
+fn same_card(a: &Card, b: &Card) -> bool {
+    a.title == b.title && a.description == b.description && a.label == b.label && a.due == b.due && a.checklist == b.checklist
 }
 
 impl Kanban {
@@ -172,6 +246,7 @@ impl Kanban {
     ) {
         self.pending = true;
         self.error = None;
+        self.epoch = self.epoch.wrapping_add(1);
         let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
             let response = match fetch(method, &url, bytes, version).await {
@@ -198,6 +273,7 @@ impl Kanban {
                 }
                 Response::Created(id, name, board, version) => {
                     self.writable = true;
+                    set_board_url(Some(&id), false);
                     self.id = id;
                     self.name = name;
                     self.board = Some(board);
@@ -211,6 +287,114 @@ impl Kanban {
                 Response::Failed(error) => self.error = Some(error),
             }
         }
+    }
+
+    /// Whether the user has something on screen that a reload would throw away.
+    fn has_local_edit(&self) -> bool {
+        let card_edited = match (&self.editor, &self.board) {
+            (Some((from, Some(index), _, card)), Some(board)) => {
+                board.columns.get(*from).and_then(|c| c.cards.get(*index)).is_none_or(|original| !same_card(original, card))
+            }
+            (Some((_, None, _, card)), _) => {
+                !(card.title.is_empty() && card.description.is_empty() && card.label.is_empty() && card.due.is_empty() && card.checklist.is_empty())
+            }
+            _ => false,
+        };
+        self.dirty || self.pending || self.dragging.is_some() || self.renaming.is_some() || self.column.is_some() || card_edited
+    }
+
+    /// Swaps in a newer board without touching scroll position, filter or an untouched card dialog.
+    fn take_board(&mut self, board: Board, version: String) {
+        if let Some((from, index, to, _)) = &self.editor {
+            let fits = |c: usize| c < board.columns.len();
+            if !(fits(*from) && fits(*to) && index.is_none_or(|i| i < board.columns[*from].cards.len())) {
+                self.editor = None;
+            }
+        }
+        if self.delete_from_archive.is_some_and(|i| i >= board.archive.len()) {
+            self.delete_from_archive = None;
+        }
+        self.board = Some(board);
+        self.version = version;
+        self.epoch = self.epoch.wrapping_add(1);
+        self.reloads += 1;
+    }
+
+    /// Once every few seconds while the tab is showing: read the board and compare its version.
+    /// (Co-editing's live channel only carries spreadsheets, and a board is one small file.)
+    fn poll(&mut self, ctx: &egui::Context, now: f64) {
+        let idle = self.board.is_some() && !self.landing && !self.id.is_empty() && !self.pending && !self.poll_inflight;
+        if !idle || self.remote.is_some() || now - self.last_poll < POLL_SECONDS || tab_hidden() {
+            return;
+        }
+        self.last_poll = now;
+        self.poll_inflight = true;
+        self.polls += 1;
+        let (inbox, ctx, epoch, known) = (self.poll_inbox.clone(), ctx.clone(), self.epoch, self.version.clone());
+        let url = format!("api/files/{}", enc(&self.id));
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut polled = Polled { epoch, version: None, board: None };
+            if let Ok((200, headers, bytes)) = fetch(Method::Get, &url, None, None).await
+                && let Some(version) = headers.get("ETag").ok().flatten()
+            {
+                let version: String = version.trim_matches('"').into();
+                if version != known {
+                    polled.board = serde_json::from_slice::<Board>(&bytes).ok().map(|mut board| {
+                        board.normalize_numbering();
+                        board
+                    });
+                }
+                polled.version = Some(version);
+            }
+            *inbox.borrow_mut() = Some(polled);
+            ctx.request_repaint();
+        });
+    }
+
+    fn accept_poll(&mut self) {
+        let Some(polled) = self.poll_inbox.borrow_mut().take() else { return };
+        self.poll_inflight = false;
+        // This tab saved or reopened the board while the read was out: its answer is out of date.
+        if polled.epoch != self.epoch || self.pending {
+            return;
+        }
+        if let (Some(version), Some(board)) = (polled.version, polled.board)
+            && version != self.version
+        {
+            if self.has_local_edit() {
+                self.remote = Some((board, version));
+            } else {
+                self.take_board(board, version);
+            }
+        }
+    }
+
+    fn reload_remote(&mut self) {
+        if let Some((board, version)) = self.remote.take() {
+            self.editor = None;
+            self.column = None;
+            self.renaming = None;
+            self.dragging = None;
+            self.dirty = false;
+            self.error = None;
+            self.take_board(board, version);
+        }
+    }
+
+    /// For the test hook: what the open board holds and what the live refresh is doing.
+    pub(super) fn test_state(&self) -> serde_json::Value {
+        let columns = self.board.as_ref().map(|b| {
+            b.columns
+                .iter()
+                .map(|c| serde_json::json!({ "name": c.name, "cards": c.cards.iter().map(|card| card.title.clone()).collect::<Vec<_>>() }))
+                .collect::<Vec<_>>()
+        });
+        serde_json::json!({
+            "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(), "landing": self.landing,
+            "dirty": self.dirty, "pending": self.pending, "cardDialog": self.editor.is_some(),
+            "changedElsewhere": self.remote.is_some(), "polls": self.polls, "reloads": self.reloads,
+            "urlBoard": query_board(), "columns": columns,
+        })
     }
 
     fn open(ctx: &egui::Context, id: &str, name: &str, writable: bool) -> Self {
@@ -476,7 +660,17 @@ impl Kanban {
         let mut close = false;
         let mut save = false;
         let mut trash = false;
+        let has_remote = self.remote.is_some();
+        let mut reload = false;
         house::dialog(ctx, "kanban_card", 420.0, if index.is_some() { "Card" } else { "New card" }, Some(&mut close), |ui| {
+            if has_remote {
+                ui.label("Board changed by someone else. Your edits are kept until you reload.");
+                let button = ui.button("Reload");
+                if target(ui, "kanban:reload-dialog", button) {
+                    reload = true;
+                }
+                ui.separator();
+            }
             ui.add_enabled_ui(self.writable, |ui| {
                 ui.label("Title");
                 let title = ui.text_edit_singleline(&mut card.title);
@@ -539,6 +733,10 @@ impl Kanban {
                 });
             });
         });
+        if reload {
+            self.reload_remote();
+            return;
+        }
         if save {
             if let Some(index) = *index {
                 if *from == *to {
@@ -570,7 +768,17 @@ impl Kanban {
         let mut save = false;
         let mut remove = false;
         let mut shift = None;
+        let has_remote = self.remote.is_some();
+        let mut reload = false;
         house::dialog(ctx, "kanban_column", 360.0, "Column", Some(&mut close), |ui| {
+            if has_remote {
+                ui.label("Board changed by someone else. Your edits are kept until you reload.");
+                let button = ui.button("Reload");
+                if target(ui, "kanban:reload-dialog", button) {
+                    reload = true;
+                }
+                ui.separator();
+            }
             ui.label("Name");
             ui.text_edit_singleline(name);
             ui.horizontal(|ui| {
@@ -608,6 +816,10 @@ impl Kanban {
                 }
             });
         });
+        if reload {
+            self.reload_remote();
+            return;
+        }
         if save {
             let limit = (*limit != 0).then_some(*limit);
             if let Some(i) = *index {
@@ -687,7 +899,13 @@ impl Kanban {
     /// Returns a workspace destination after pending board edits finish.
     fn ui(&mut self, ui: &mut Ui, photos: bool, root: Option<&str>, boards: &[&FileRow]) -> Option<Workspace> {
         self.accept_reply();
+        self.accept_poll();
         let ctx = ui.ctx().clone();
+        let now = ctx.input(|i| i.time);
+        self.poll(&ctx, now);
+        if self.board.is_some() && !self.landing {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
         let mut exit = None;
         let mut open = None;
         let mut save = false;
@@ -717,6 +935,15 @@ impl Kanban {
             .show(ui, |ui| {
                 if let Some(error) = &self.error {
                     ui.colored_label(house::ERROR, error);
+                }
+                if self.remote.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.label("Board changed by someone else. Your edits are kept until you reload.");
+                        let reload = ui.button("Reload");
+                        if target(ui, "kanban:reload", reload) {
+                            self.reload_remote();
+                        }
+                    });
                 }
                 if self.pending {
                     ui.spinner();
@@ -780,6 +1007,7 @@ impl Kanban {
                 }
             });
         if let Some(file) = open {
+            set_board_url(Some(&file.id), true);
             *self = Kanban::open(&ctx, &file.id, &file.name, super::may_edit(&file.role));
         }
         self.edit_ui(&ctx);
@@ -828,7 +1056,43 @@ impl Kanban {
 
 impl Home {
     pub(super) fn show_kanban_picker(&mut self) {
+        set_board_url(None, false);
         self.kanban = Some(Kanban { landing: true, ..Kanban::default() });
+    }
+
+    /// At start-up: remember the board the address names; it opens once the file list has arrived.
+    pub(super) fn boot_board(&mut self, ctx: &egui::Context) {
+        self.pending_board = query_board();
+        listen_for_history(ctx);
+    }
+
+    /// Opens the board from the address bar as soon as the list says whether it exists and is writable.
+    pub(super) fn open_pending_board(&mut self, ctx: &egui::Context) {
+        if let Some(id) = self.pending_board.take()
+            && !self.open_kanban(ctx, &id)
+        {
+            set_board_url(None, false);
+        }
+    }
+
+    /// Back or Forward: show the board the address now names, or the board list when it names none.
+    pub(super) fn follow_history(&mut self, ctx: &egui::Context) {
+        if !POPPED.with(|p| p.replace(false)) {
+            return;
+        }
+        match (query_board(), self.kanban.as_ref()) {
+            (Some(id), Some(open)) if open.id == id => {}
+            (Some(id), _) => {
+                if !self.open_kanban(ctx, &id) {
+                    set_board_url(None, false);
+                }
+            }
+            (None, Some(open)) if open.board.is_some() || open.pending => {
+                self.show_kanban_picker();
+                self.refresh(ctx);
+            }
+            (None, _) => {}
+        }
     }
 
     pub(super) fn kanban_ui(&mut self, ui: &mut Ui) {
@@ -842,12 +1106,14 @@ impl Home {
         let Some(board) = self.kanban.as_mut() else { return };
         if let Some(next) = board.ui(ui, photos, root.as_deref(), &boards) {
             self.kanban = None;
+            set_board_url(None, false);
             self.switch_workspace(ui.ctx(), next);
             self.refresh(ui.ctx());
         }
     }
 
     pub(super) fn new_kanban(&mut self, folder: &str) {
+        set_board_url(None, false);
         self.kanban = Some(Kanban { create_in: Some(folder.into()), writable: true, ..Kanban::default() });
     }
 
