@@ -1086,10 +1086,21 @@ impl Store {
                 Ok(Reply::File { data, name: base_of(&path), version: self.version_of(&fpath)?, folder: parent_of(&path), modified })
             }
             ([], "PUT") => {
-                if let Some(want) = if_match.filter(|w| !w.is_empty())
-                    && want != self.version_of(&fpath)?
-                {
-                    return Ok(Reply::Json(json!({"error": "changed elsewhere", "name": base_of(&path)}), 409));
+                // Saving over an existing file must name the version it was made from (`If-Match`).
+                // `If-Match: *` is the explicit "replace whatever is there"; no header or an empty one
+                // is refused, so a client that lost track of the version cannot silently overwrite.
+                match if_match.map(str::trim) {
+                    None | Some("") => {
+                        return Ok(Reply::Json(
+                            json!({"error": "If-Match required: send the version you opened (or * to replace it on purpose)", "name": base_of(&path)}),
+                            428,
+                        ));
+                    }
+                    Some("*") => {}
+                    Some(want) if want != self.version_of(&fpath)? => {
+                        return Ok(Reply::Json(json!({"error": "changed elsewhere", "name": base_of(&path)}), 409));
+                    }
+                    Some(_) => {}
                 }
                 // Kanban autosaves retain the current file. Other writes keep their existing history policy.
                 if !path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("kanban")) {

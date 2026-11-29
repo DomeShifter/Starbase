@@ -105,10 +105,10 @@ def main():
         drive, photos = f"api/files/{file_id}/thumb", f"api/photos/thumb/{file_id}/256"
         _, before = poster(ada, drive, "red")
         updated = clip("replacement.mp4", "blue", "libx264", tmp)
-        ada.call("PUT", f"api/files/{file_id}", updated, "application/octet-stream")
+        ada.call("PUT", f"api/files/{file_id}", updated, "application/octet-stream", if_match="*")
         _, after = poster(ada, photos, "blue")
         assert poster(ada, drive, "blue")[1] != before and after
-        ada.call("PUT", f"api/files/{file_id}", files["post-a.mp4"][0], "application/octet-stream")
+        ada.call("PUT", f"api/files/{file_id}", files["post-a.mp4"][0], "application/octet-stream", if_match="*")
         poster(ada, drive, "red")
     print("PASS four formats, shared cache, conditional requests, replacement, originals, corrupt fallback and access checks.")
 

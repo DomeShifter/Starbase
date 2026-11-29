@@ -159,8 +159,12 @@ STEPS = [
     ("GET", "/api/files/{new}", None, None, {"_etag": "etag"}),
     ("PUT", "/api/files/{new}", b"v2", {"If-Match": "{etag}"}, None),
     ("PUT", "/api/files/{new}", b"stale", {"If-Match": "{etag}"}, None),
-    ("PUT", "/api/files/{new}", b"v3", None, None),
-    ("PUT", "/api/files/{new}", b"v4", None, None),
+    # An existing file is only saved over with a version (the Rust server refuses without, 428;
+    # the old Python one did not), so each of these reads the current one first.
+    ("GET", "/api/files/{new}", None, None, {"_etag": "etag"}),
+    ("PUT", "/api/files/{new}", b"v3", {"If-Match": "{etag}"}, None),
+    ("GET", "/api/files/{new}", None, None, {"_etag": "etag"}),
+    ("PUT", "/api/files/{new}", b"v4", {"If-Match": "{etag}"}, None),
     ("GET", "/api/files/{new}/versions", None, None, {"_first_v": "v0"}),
     ("GET", "/api/files/{new}/versions/{v0}", None, None, None),
     ("GET", "/api/files/{new}/versions/nope", None, None, None),
@@ -263,7 +267,7 @@ def version_order():
         _, _, data = s.call("POST", "/api/files?name=V", b"v1")
         fid = json.loads(data)["id"]
         for body in (b"v2", b"v3", b"v4", b"v5", b"v6", b"v7", b"v8"):
-            s.call("PUT", f"/api/files/{fid}", body)
+            s.call("PUT", f"/api/files/{fid}", body, {"If-Match": "*"})
         vs = json.loads(s.call("GET", f"/api/files/{fid}/versions")[2])
         got = [s.call("GET", f"/api/files/{fid}/versions/{v['v']}")[2] for v in vs]
     finally:

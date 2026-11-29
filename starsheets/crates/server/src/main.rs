@@ -2993,8 +2993,38 @@ mod tests {
         // StarDocs: a plain same-origin PUT of the file's bytes, no special headers.
         let g = send(&app, &ip, "POST", "/api/files?name=Doc.docx", &boss, &same, b"one".to_vec()).await;
         let id = g.json["id"].as_str().unwrap().to_string();
-        let put = [("origin", "http://192.168.1.5:8080"), ("content-type", "application/octet-stream")];
+        let put = [("origin", "http://192.168.1.5:8080"), ("content-type", "application/octet-stream"), ("if-match", "*")];
         assert_eq!(send(&app, &ip, "PUT", &format!("/api/files/{id}"), &boss, &put, b"two".to_vec()).await.status, 200);
+    }
+
+    /// Saving over an existing file must say which version it was made from: no header or an empty
+    /// one is 428, `*` replaces on purpose, a stale version is 409, the current one is 200.
+    #[tokio::test]
+    async fn put_needs_if_match() {
+        let (app, ip, boss) = owned().await;
+        let g = send(&app, &ip, "POST", "/api/files?name=Doc.docx", &boss, &[], b"one".to_vec()).await;
+        assert_eq!(g.status, 201);
+        let id = g.json["id"].as_str().unwrap().to_string();
+        let v1 = g.json["version"].as_str().unwrap().to_string();
+        let uri = format!("/api/files/{id}");
+        macro_rules! put {
+            ($h:expr, $b:expr) => {
+                send(&app, &ip, "PUT", &uri, &boss, &$h, $b.to_vec())
+            };
+        }
+        assert_eq!(put!([], b"x").await.status, 428, "absent");
+        let r = put!([("if-match", "")], b"x").await;
+        assert_eq!(r.status, 428, "empty");
+        assert!(r.json["error"].as_str().unwrap().contains("If-Match"));
+        let get = send(&app, &ip, "GET", &uri, &boss, &[], vec![]).await;
+        assert_eq!(get.bytes, b"one", "refused saves changed nothing");
+        assert_eq!(put!([("if-match", "0-0")], b"x").await.status, 409, "mismatch");
+        let h = [("if-match", v1.as_str())];
+        let ok = put!(h, b"two").await;
+        assert_eq!(ok.status, 200, "match");
+        assert_ne!(ok.json["version"].as_str().unwrap(), v1);
+        assert_eq!(put!(h, b"three").await.status, 409, "the old version is now stale");
+        assert_eq!(put!([("if-match", "*")], b"three").await.status, 200, "explicit overwrite");
     }
 
     /// New from a template (every template): a copy "<name> (copy).<ext>" in the folder asked
@@ -3047,7 +3077,7 @@ mod tests {
         assert_eq!(send(&app, &ip, "GET", &format!("/api/files/{id}"), &boss, &[], vec![]).await.status, 404);
         assert_eq!(send(&app, &ip, "GET", "/api/bin", &boss, &[], vec![]).await.json.as_array().map_or(0, Vec::len), 0, "not in the bin");
         let (id, name, ver) = new("b").await;
-        let put = send(&app, &ip, "PUT", &format!("/api/files/{id}"), &boss, &[], b"edited".to_vec()).await;
+        let put = send(&app, &ip, "PUT", &format!("/api/files/{id}"), &boss, &[("if-match", "*")], b"edited".to_vec()).await;
         assert_eq!(put.status, 200);
         assert_eq!(send(&app, &ip, "POST", &d(&id, &name, &ver), &boss, &[], vec![]).await.json["discarded"], false, "edited");
         assert_eq!(send(&app, &ip, "GET", &format!("/api/files/{id}"), &boss, &[], vec![]).await.status, 200);
@@ -3080,7 +3110,7 @@ mod tests {
         assert_eq!(send(&app, &ip, "GET", &url, &vic, &[], vec![]).await.status, 403, "a stranger sees nothing");
         assert_eq!(post(&app, &ip, &format!("/api/files/{id}/sharing"), &boss, json!({"people": {"ann": "view"}, "link": "view"})).await.status, 200);
         assert_eq!(send(&app, &ip, "POST", &format!("/api/files/{id}/rename?name=Memo"), &boss, &[], vec![]).await.status, 200);
-        assert_eq!(send(&app, &ip, "PUT", &format!("/api/files/{id}"), &boss, &[], b"two".to_vec()).await.status, 200);
+        assert_eq!(send(&app, &ip, "PUT", &format!("/api/files/{id}"), &boss, &[("if-match", "*")], b"two".to_vec()).await.status, 200);
         let g = send(&app, &ip, "GET", &url, &ann, &[], vec![]).await;
         assert_eq!(g.status, 200, "a view-only sharee may read it: {:?}", g.json);
         let kinds: Vec<&str> = g.json["activity"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
@@ -3134,7 +3164,7 @@ mod tests {
         assert!(names(&list(vic.clone()).await).is_empty(), "unsharing shows at once");
         // Save (size changes).
         let before = list(ann.clone()).await.json["files"][0]["size"].as_u64().unwrap();
-        assert_eq!(send(&app, &ip, "PUT", &format!("/api/files/{id}"), &ann, &[], b"longer bytes".to_vec()).await.status, 200);
+        assert_eq!(send(&app, &ip, "PUT", &format!("/api/files/{id}"), &ann, &[("if-match", "*")], b"longer bytes".to_vec()).await.status, 200);
         assert_ne!(list(ann.clone()).await.json["files"][0]["size"].as_u64().unwrap(), before);
         // Move into a new folder.
         let made = send(&app, &ip, "POST", "/api/folders?name=Box&path=ann", &ann, &[], vec![]).await;
@@ -3162,7 +3192,7 @@ mod tests {
         let id = send(&app, &ip, "POST", "/api/files?name=Letter.docx", &boss, &[], b"one".to_vec()).await.json["id"].as_str().unwrap().to_string();
         let g = post(&app, &ip, &format!("/api/files/{id}/sharing"), &boss, json!({"people": {"ann": "edit", "vic": "view"}})).await;
         assert_eq!(g.status, 200, "{:?}", g.json);
-        assert_eq!(send(&app, &ip, "PUT", &format!("/api/files/{id}"), &ann, &[], b"two".to_vec()).await.status, 200);
+        assert_eq!(send(&app, &ip, "PUT", &format!("/api/files/{id}"), &ann, &[("if-match", "*")], b"two".to_vec()).await.status, 200);
         let h = send(&app, &ip, "GET", &format!("/api/files/{id}/history"), &ann, &[], vec![]).await;
         assert_eq!(h.status, 200);
         assert_eq!(h.json["current"]["author"], "ann", "who saved the file as it is now");
@@ -3216,7 +3246,7 @@ mod tests {
                 .to_string();
             let g = post(&app, &ip, &format!("/api/files/{id}/sharing"), &boss, json!({"people": {"ann": "edit", "vic": "view"}})).await;
             assert_eq!(g.status, 200, "{name}");
-            assert_eq!(send(&app, &ip, "PUT", &format!("/api/files/{id}"), &ann, &[], b"two".to_vec()).await.status, 200);
+            assert_eq!(send(&app, &ip, "PUT", &format!("/api/files/{id}"), &ann, &[("if-match", "*")], b"two".to_vec()).await.status, 200);
             let h = send(&app, &ip, "GET", &format!("/api/files/{id}/history"), &ann, &[], vec![]).await;
             let vs = h.json["versions"].as_array().unwrap().clone();
             assert_eq!(vs.len(), 1, "{name}: {vs:?}");
@@ -3672,7 +3702,7 @@ mod tests {
         }
         assert_eq!(g.headers[header::CACHE_CONTROL], "no-store", "never cached: access can be taken away");
         // Replacing it keeps the old content as a version (restorable); renaming keeps its type; moving too.
-        assert_eq!(send(&app, &ip, "PUT", &format!("/api/files/{photo}"), &boss, &[], b"new".to_vec()).await.status, 200);
+        assert_eq!(send(&app, &ip, "PUT", &format!("/api/files/{photo}"), &boss, &[("if-match", "*")], b"new".to_vec()).await.status, 200);
         let vs = send(&app, &ip, "GET", &format!("/api/files/{photo}/versions"), &boss, &[], vec![]).await.json;
         assert_eq!(vs.as_array().map(Vec::len), Some(1), "{vs}");
         let v = vs[0]["v"].as_str().unwrap();
