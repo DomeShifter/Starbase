@@ -13,7 +13,7 @@ Checks (each prints what it compared):
   4. right-click empty space -> "Paste": home.files grows by 1 (the copy), and the source picture
      is still there (same id listed before and after).
 """
-import os, sys, time
+import json, os, sys, time
 
 def png_bytes(seed):
     """A small, valid, unique PNG (a solid colour from the seed), so each run uploads a new picture."""
@@ -149,7 +149,12 @@ def remote(argv):
         s.key("ctrl+v")
         s.wait_for(lambda: pics(s) >= 2, secs=15)
         time.sleep(4)
-        print(br, "after Ctrl+V: keysFree", s.snapshot("home.photos.keysFree"), "folder", s.snapshot("home.photos.folder"), "clipboard", s.snapshot("home.clipboard"), "selected", s.snapshot("home.photos.selected"), "loading", s.snapshot("home.photos.loading"), flush=True)
+        print(br, "after Ctrl+V: pasteKeys", s.snapshot("home.photos.pasteKeys"), "photoPaste", s.snapshot("home.photoPaste"), "keysFree", s.snapshot("home.photos.keysFree"), "folder", s.snapshot("home.photos.folder"), "clipboard", s.snapshot("home.clipboard"), "selected", s.snapshot("home.photos.selected"), "loading", s.snapshot("home.photos.loading"), flush=True)
+        if pics(s) != 2:  # why: the server's own view of the folder
+            js = "async f => [await (await fetch('api/photos?folder=' + encodeURIComponent(f) + '&sort=taken')).text(), await (await fetch('api/files')).text()]"
+            ph, fl = s.pg.evaluate(js, s.snapshot("home.photos.folder"))
+            pj = json.loads(ph)
+            print(br, "server photos:", [p["name"] for p in pj.get("photos", [])], "waiting", pj.get("waiting"), "| files in folder:", [l[:120] for l in fl.split('{') if 'New folder' in l][:6], flush=True)
         s.shot(f"{br}-5-after-ctrl-v")
         check("5 Ctrl+V pastes once", pics(s) == 2, f"pics here={pics(s)} (want 2)")
         # 6. Light theme, if Photo Mode offers it.

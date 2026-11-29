@@ -53,6 +53,26 @@ const GAP: f32 = 4.0;
 const RETRY: f64 = 2.0;
 /// How often the listing is asked for again while pictures are still being read (s).
 const RELIST: f64 = 3.0;
+/// How long after a paste the open folder keeps being listed again (see `relist_until`).
+pub(super) const PASTE_RELIST_FOR: f64 = 12.0;
+
+/// Whether the open folder should be listed again: pictures still being prepared, a paste just
+/// landed (its copy reaches the index a moment later), or a listed picture is still pending.
+fn wants_relist(waiting: u64, now: f64, relist_until: f64, pending: bool) -> bool {
+    waiting > 0 || now < relist_until || pending
+}
+
+#[cfg(test)]
+mod relist_tests {
+    #[test]
+    fn a_paste_keeps_the_folder_listing_fresh_for_a_while() {
+        use super::{PASTE_RELIST_FOR, wants_relist};
+        // Ctrl+V at t=100: the server said 0 waiting and nothing pending, yet the copy is coming.
+        assert!(wants_relist(0, 101.0, 100.0 + PASTE_RELIST_FOR, false));
+        assert!(!wants_relist(0, 100.0 + PASTE_RELIST_FOR + 0.1, 100.0 + PASTE_RELIST_FOR, false));
+        assert!(wants_relist(2, 500.0, 0.0, false) && wants_relist(0, 500.0, 0.0, true));
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 const BUDGET: usize = 96 * 1024 * 1024;
@@ -336,6 +356,9 @@ pub(super) struct PhotoMode {
     pub loading: bool,
     pub error: Option<String>,
     pub waiting: u64,
+    /// Until this time the open folder is listed again every RELIST seconds: a copy pasted in
+    /// reaches the server's Photos index a moment after the copy itself (Ctrl+V showed nothing).
+    pub relist_until: f64,
     listed_at: f64,
     list_request: u64,
     inbox: Arc<Mutex<Vec<Got>>>,
@@ -386,6 +409,8 @@ pub(super) struct PhotoMode {
     bg_open: bool,
     /// Last frame the grid took keys (nothing focused, no viewer or dialog): test hook.
     keys_free: bool,
+    /// Ctrl/⌘-V presses the grid acted on (test hook: tells a lost key from a lost paste).
+    paste_keys: u32,
 }
 
 impl Default for PhotoMode {
@@ -406,6 +431,7 @@ impl Default for PhotoMode {
             loading: false,
             error: None,
             waiting: 0,
+            relist_until: 0.0,
             listed_at: -1e9,
             list_request: 0,
             up: Default::default(),
@@ -435,6 +461,7 @@ impl Default for PhotoMode {
             out: Vec::new(),
             bg_open: false,
             keys_free: false,
+            paste_keys: 0,
         }
     }
 }
@@ -809,12 +836,12 @@ impl PhotoMode {
             && !self.loading
             && self.enabled == Some(true)
             && self.alb.tab.folder_grid()
-            && (self.waiting > 0 || self.pics.iter().any(|p| p.state == "pending"))
+            && wants_relist(self.waiting, now, self.relist_until, self.pics.iter().any(|p| p.state == "pending"))
             && now - self.listed_at > RELIST
         {
             self.list(ctx, store, f);
         }
-        if self.waiting > 0 {
+        if self.waiting > 0 || now < self.relist_until {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(RELIST));
         }
         self.locked_logic(ctx, store);
@@ -1236,6 +1263,7 @@ impl PhotoMode {
                 self.act(&ctx, store, Act::Copy, ids, None);
             }
             if paste {
+                self.paste_keys += 1;
                 self.out.push(Out::Paste);
             }
         }
@@ -1402,6 +1430,7 @@ impl PhotoMode {
             "on": self.on,
             "bgMenuOpen": self.bg_open,
             "keysFree": self.keys_free,
+            "pasteKeys": self.paste_keys,
             "shown": shown,
             "folder": self.folder,
             "enabled": self.enabled,

@@ -35,6 +35,8 @@ impl Home {
             "new": json!({ "menu_open": self.new_open }),
             // What Copy put on Starbase's clipboard: how many, and whether it is a cut.
             "selected": self.selected.len(),
+            // The last Photos paste: what went where ("copy 1 -> folder"), or why nothing did.
+            "photoPaste": self.photo_paste_log,
             "clipboard": self.clipboard.as_ref().map(|(items, cut)| json!({ "count": items.len(), "cut": cut })),
             "preview": self.file_preview.as_ref().map(|p| p.test_state()),
             // The last right-click menu's rows: [{label, rect: [x0, y0, x1, y1]}].

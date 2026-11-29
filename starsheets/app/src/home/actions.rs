@@ -220,7 +220,15 @@ impl Home {
     /// Paste in a Photos folder: Starbase's own copied pictures (Drive's clipboard), else the
     /// pictures on the computer's clipboard (when the browser lets the page read them).
     fn photo_paste(&mut self, ctx: &egui::Context) {
-        let Some(folder) = self.photo_folder() else { return };
+        let Some(folder) = self.photo_folder() else {
+            self.photo_paste_log = Some("no folder".into());
+            return;
+        };
+        let what = match &self.clipboard {
+            Some((items, cut)) => format!("{} {}", if *cut { "move" } else { "copy" }, items.len()),
+            None => "computer clipboard".into(),
+        };
+        self.photo_paste_log = Some(format!("{what} -> {folder}"));
         match self.clipboard.clone() {
             Some((items, false)) => {
                 for item in items {

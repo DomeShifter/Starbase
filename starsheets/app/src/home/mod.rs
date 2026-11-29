@@ -254,6 +254,8 @@ pub struct Home {
     selected: Vec<Item>,
     anchor: Option<Item>,
     clipboard: Option<(Vec<Item>, bool)>,
+    /// The last Photos paste (test hook): what went where, or why nothing did.
+    photo_paste_log: Option<String>,
     renaming: Option<(Item, String, bool)>,
     /// A folder just made with New folder: shown first until it has been named (then the list
     /// sorts it), as in Drive.
@@ -1172,6 +1174,7 @@ impl Home {
                 Reply::Refresh => self.refresh(ctx),
                 Reply::PhotosPasted => {
                     self.refresh(ctx);
+                    self.photos.relist_until = ctx.input(|i| i.time) + photos::PASTE_RELIST_FOR;
                     if let Some(f) = self.photos.folder.clone() {
                         self.photos.list(ctx, &self.store, &f);
                     }
