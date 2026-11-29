@@ -31,7 +31,7 @@ pub const MAX_BODY: usize = 16 * 1024;
 /// The bytes read from the start of a picture for its EXIF.
 const HEAD: u64 = 1024 * 1024;
 
-fn details_of(f: Option<&std::fs::File>) -> Details {
+pub(super) fn details_of(f: Option<&std::fs::File>) -> Details {
     use std::io::Read;
     let mut head = Vec::new();
     if let Some(mut f) = f

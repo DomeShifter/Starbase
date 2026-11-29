@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use egui::{RichText, Ui, vec2};
 
-use super::book::{self, Item, Note, Notebook, State};
+use super::book::{self, Filter, Item, Note, Notebook, State, View};
 use crate::{
     files::{Method, enc, fetch},
     home::{
@@ -118,6 +118,12 @@ pub(super) struct Editor {
     pub colour: Option<String>,
     /// The row being dragged to a new place (its place in `items`).
     pub drag: Option<usize>,
+    /// The labels the note will have, the "New label" field, and labels typed there that the notebook
+    /// does not list yet (added to it when the dialog closes).
+    pub labels: Vec<String>,
+    pub new_label: String,
+    pub created: Vec<String>,
+    pub archived: bool,
 }
 
 impl Editor {
@@ -132,8 +138,19 @@ impl Editor {
             pinned: note.pinned,
             colour: note.colour.clone(),
             drag: None,
+            labels: note.labels.clone(),
+            new_label: String::new(),
+            created: Vec::new(),
+            archived: note.state == State::Archived,
         }
     }
+}
+
+#[derive(Default)]
+pub(super) struct LabelsUi {
+    pub new: String,
+    /// (name in the notebook, the name being typed)
+    pub rows: Vec<(String, String)>,
 }
 
 #[derive(Default)]
@@ -164,6 +181,13 @@ pub(in crate::home) struct Notes {
     create_in: Option<String>,
     /// A notebook was made: Drive's file list (and the chooser) must be read again.
     relist: bool,
+    /// Which part of the notebook is shown, the search and the label / colour filters over it, and
+    /// whether the wall is one list.
+    pub(super) view: View,
+    pub(super) filter: Filter,
+    pub(super) list_mode: bool,
+    /// The "Edit labels" dialog: the "New label" field and the name each row is being changed to.
+    pub(super) labels_ui: Option<LabelsUi>,
     /// Back was pressed: leave for Drive once the last save is through.
     leave: Option<Leave>,
     leave_after_save: Option<Leave>,
@@ -376,10 +400,19 @@ impl Notes {
                     });
                 });
             });
+        if self.book.is_some() {
+            egui::Panel::left("notes_side")
+                .show_separator_line(false)
+                .exact_size(220.0)
+                .resizable(false)
+                .frame(egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 8 }))
+                .show(ui, |ui| self.side(ui));
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme::card()).corner_radius(16).inner_margin(egui::Margin::symmetric(24, 16)))
             .show(ui, |ui| self.body(ui));
         self.edit_ui(&ctx);
+        self.labels_ui(&ctx);
         self.naming_ui(&ctx, root, &mut exit);
 
         if self.dirty
@@ -436,13 +469,14 @@ impl Notes {
     /// For the test hook: which notebook is open, what the wall holds and what saving is doing.
     pub(in crate::home) fn test_state(&self) -> serde_json::Value {
         let notes = self.book.as_ref().map(|b| {
-            // In the wall's order (pinned first), so `notes[i]` is the card labelled `notes:card:<i>`.
-            b.wall_order()
+            // As shown now (the view, the search and the filters; pinned first), so `notes[i]` is the card labelled `notes:card:<i>`.
+            b.shown(self.view, &self.filter)
                 .into_iter()
                 .map(|n| {
                     serde_json::json!({
                         "id": n.id, "title": n.title, "text": n.text, "modified": n.modified,
-                        "items": n.items, "pinned": n.pinned, "colour": n.colour,
+                        "items": n.items, "pinned": n.pinned, "colour": n.colour, "labels": n.labels,
+                        "state": n.state,
                     })
                 })
                 .collect::<Vec<_>>()
@@ -454,6 +488,11 @@ impl Notes {
             "draftOpen": self.draft_open, "draftList": self.draft_list,
             "noteList": self.editor.as_ref().map(|e| e.list), "noteItems": self.editor.as_ref().map(|e| e.items.clone()), "undo": self.undo, "urlNotes": query_notes(), "notes": notes,
             "binned": self.book.as_ref().map(|b| b.count(State::Binned)),
+            "archived": self.book.as_ref().map(|b| b.count(State::Archived)),
+            "labels": self.book.as_ref().map(|b| b.labels.clone()),
+            "view": match self.view { View::Notes => "notes", View::Archive => "archive", View::Bin => "bin" },
+            "search": self.filter.search, "filterLabel": self.filter.label, "filterColour": self.filter.colour,
+            "listMode": self.list_mode, "labelsDialog": self.labels_ui.is_some(),
         })
     }
 }

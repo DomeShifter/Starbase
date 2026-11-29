@@ -267,7 +267,7 @@ fn list(a: &App, me: Option<auth::User>, owner: bool, want: usize) -> Answer {
 
 /// The faces in picture `id` (the viewer's Info panel): named people once each (by name), and
 /// how many faces are unnamed. 404 when the caller may not see the picture.
-fn in_photo(a: &App, me: Option<auth::User>, id: &str) -> Answer {
+pub(super) fn in_photo(a: &App, me: Option<auth::User>, id: &str) -> Answer {
     let s = svc(a)?;
     let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
     let Some(v) = seen(a, &acc, id) else { return Err(error(404, "No such picture.")) };
