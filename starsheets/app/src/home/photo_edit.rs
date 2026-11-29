@@ -14,7 +14,10 @@
 //! - Its own undo history (Ctrl+Z, Ctrl+Shift+Z); hold \ (or the Compare button) to see the
 //!   original. While it is open, every key is the editor's: nothing reaches the viewer or the
 //!   Drive behind it.
-//! - Light, like the Drive (the viewer behind it is black).
+//! - One top bar holds every action (card 95, PR 2): ✕ (Esc) on the left with the title and an
+//!   "Unsaved" dot; Undo, Redo and Compare in the middle; Save copy (Ctrl+Shift+S) and Save
+//!   (Ctrl+S, the one filled button) on the right. Results and errors show in a one-line strip
+//!   under it. There is no bottom bar.
 
 use std::sync::{Arc, Mutex};
 
@@ -36,7 +39,8 @@ const TILE: u32 = 96;
 /// The right-hand panel, the bars.
 const PANEL: f32 = 360.0;
 const TOP: f32 = 56.0;
-const BOTTOM: f32 = 64.0;
+/// The one-line message strip under the top bar (only while there is a message).
+const STRIP: f32 = 32.0;
 /// A render slower than this (ms) makes slider drags use the half-size stand-in.
 const FRAME_MS: f64 = 12.0;
 /// Where the crop handles can be grabbed (points from the edge).
@@ -176,7 +180,7 @@ pub(super) struct Editor {
     pub saving: bool,
     pub ask: Option<Ask>,
     pub error: Option<String>,
-    /// A short note in the bottom bar ("Saved a copy as …").
+    /// A short note in the strip under the top bar ("Saved a copy as …").
     pub message: Option<String>,
     /// The copy's options.
     pub strip_location: bool,
@@ -499,6 +503,13 @@ impl Editor {
         }
     }
 
+    /// "Save copy" (button or Ctrl+Shift+S): the copy's options.
+    pub fn ask_copy(&mut self) {
+        if self.writable && !self.saving && self.ask.is_none() {
+            self.ask = Some(Ask::Copy);
+        }
+    }
+
     /// Save: writes the edits beside the picture.
     pub fn save(&mut self, ctx: &egui::Context, store: &Backend) {
         self.save_then(ctx, store);
@@ -735,6 +746,7 @@ impl Editor {
         // Every key is the editor's while it's open: its own first, then the rest are dropped so
         // nothing behind (the viewer, the Drive) sees them. A question takes Enter and Esc.
         let mut held_compare = false;
+        let mut save_key = false;
         let asking = self.ask.is_some();
         ctx.input_mut(|i| {
             if !asking {
@@ -744,12 +756,22 @@ impl Editor {
                 if i.consume_key(Modifiers::COMMAND, Key::Z) {
                     self.do_undo();
                 }
+                // Shift first: Ctrl+S also matches Ctrl+Shift+S.
+                if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
+                    self.ask_copy();
+                }
+                if i.consume_key(Modifiers::COMMAND, Key::S) {
+                    save_key = true;
+                }
                 if i.consume_key(Modifiers::NONE, Key::Escape) {
                     self.cancel();
                 }
             }
             held_compare = i.key_down(Key::Backslash);
         });
+        if save_key {
+            self.save(ctx, store);
+        }
         self.comparing = held_compare || self.compare_button || self.compare_held;
         let dragging = ctx.input(|i| i.pointer.any_down());
         self.update_preview(ctx, dragging);
@@ -760,14 +782,17 @@ impl Editor {
         egui::Area::new(egui::Id::unique("photo_edit")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click());
             ui.painter().rect_filled(rect, 0, theme::page());
-            let panel = Rect::from_min_max(pos2(rect.right() - PANEL, rect.top() + TOP), pos2(rect.right(), rect.bottom() - BOTTOM));
+            let panel = Rect::from_min_max(pos2(rect.right() - PANEL, rect.top() + TOP), rect.max);
             let top = Rect::from_min_size(rect.min, vec2(rect.width(), TOP));
-            let bottom = Rect::from_min_max(pos2(rect.left(), rect.bottom() - BOTTOM), rect.max);
-            let stage = Rect::from_min_max(pos2(rect.left(), top.bottom()), pos2(panel.left(), bottom.top()));
-            self.top_ui(ui, top);
+            let strip_h = if self.error.is_some() || self.message.is_some() { STRIP } else { 0.0 };
+            let strip = Rect::from_min_max(pos2(rect.left(), top.bottom()), pos2(panel.left(), top.bottom() + strip_h));
+            let stage = Rect::from_min_max(pos2(rect.left(), strip.bottom()), pos2(panel.left(), rect.bottom()));
+            self.top_ui(ui, top, ctx, store);
             self.stage_ui(ui, stage);
+            if strip_h > 0.0 {
+                self.strip_ui(ui, strip);
+            }
             self.panel_ui(ui, panel);
-            self.bottom_ui(ui, bottom, ctx, store);
         });
         self.ask_ui(ctx, store);
         self.settle(ctx.input(|i| i.pointer.any_down()));
@@ -779,18 +804,97 @@ impl Editor {
         self.outcome.take().unwrap_or(Outcome::Open)
     }
 
-    fn top_ui(&mut self, ui: &mut Ui, top: Rect) {
+    /// The top bar: ✕, title, "Unsaved" on the left; Undo, Redo, Compare in the middle; Save copy
+    /// and Save on the right.
+    fn top_ui(&mut self, ui: &mut Ui, top: Rect, ctx: &egui::Context, store: &Backend) {
         ui.painter().rect_filled(top, 0, theme::page());
         ui.painter().hline(top.x_range(), top.bottom(), Stroke::new(1.0, theme::divider()));
-        let mut bar =
-            ui.new_child(egui::UiBuilder::new().max_rect(top.shrink2(vec2(house::M, house::S))).layout(Layout::left_to_right(Align::Center)));
-        if house::close_button(&mut bar) {
+        let inner = top.shrink2(vec2(house::M, house::S));
+        let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
+        house::form_style(&mut bar);
+        let close = bar_icon(&mut bar, "close", "Close (Esc)", true);
+        house::target(bar.ctx(), "photo_edit:close", close.rect);
+        if close.clicked() {
             self.cancel();
         }
         bar.add_space(house::S);
-        bar.label(RichText::new("Edit").size(18.0).color(theme::text()));
+        bar.label(RichText::new("Edit photo").size(18.0).color(theme::text()));
         bar.add_space(house::M);
-        bar.add(egui::Label::new(RichText::new(&self.name).size(house::BODY).color(theme::text_dim())).truncate());
+        let name = bar.add(egui::Label::new(RichText::new(&self.name).size(house::BODY).color(theme::text_dim())).truncate());
+        house::target(bar.ctx(), "photo_edit:title", name.rect);
+
+        // The middle group, centred on the stage (the picture), as in the mockup.
+        let mid_w = 2.0 * house::BUTTON_HEIGHT + 140.0;
+        let cx = ((top.left() + top.right() - PANEL) / 2.0).max(name.rect.right() + mid_w / 2.0 + house::M);
+        let mid = Rect::from_center_size(pos2(cx, top.center().y), vec2(mid_w, top.height()));
+        let mut m = ui.new_child(egui::UiBuilder::new().max_rect(mid).layout(Layout::left_to_right(Align::Center)));
+        house::form_style(&mut m);
+        let undo = bar_icon(&mut m, "undo", "Undo (Ctrl+Z)", self.can_undo());
+        house::target(m.ctx(), "photo_edit:undo", undo.rect);
+        if undo.clicked() {
+            self.do_undo();
+        }
+        let redo = bar_icon(&mut m, "redo", "Redo (Ctrl+Shift+Z)", self.can_redo());
+        house::target(m.ctx(), "photo_edit:redo", redo.rect);
+        if redo.clicked() {
+            self.do_redo();
+        }
+        m.add_space(house::S);
+        // Hold to compare: the original while the button is held down.
+        let cmp = m
+            .add(house::quiet_with(Some("visibility"), "Compare", self.comparing).sense(Sense::click_and_drag()))
+            .on_hover_text("Hold to see the original (\\)");
+        self.compare_button = cmp.is_pointer_button_down_on();
+        house::target(m.ctx(), "photo_edit:compare", cmp.rect);
+
+        let right = Rect::from_min_max(pos2(mid.right(), inner.top()), inner.max);
+        let mut r = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)));
+        house::form_style(&mut r);
+        r.spacing_mut().item_spacing.x = house::S;
+        let label = if self.saving { "Saving…" } else { "Save" };
+        let ok = self.writable && !self.saving;
+        let b = if ok { house::primary_on(label, paint::accent(), paint::on_accent()) } else { house::primary_off(label) };
+        let save = r.add_enabled(ok, b);
+        house::target(r.ctx(), "photo_edit:save", save.rect);
+        let save = match &self.why_not {
+            Some(why) if !self.writable => save.on_disabled_hover_text(why.as_str()),
+            _ => save.on_hover_text("Keep these edits (Ctrl+S; the picture file itself doesn't change)"),
+        };
+        if save.clicked() {
+            self.save(ctx, store);
+        }
+        let copy = r.add_enabled(self.writable && !self.saving, house::secondary_in("Save copy", paint::accent()));
+        house::target(r.ctx(), "photo_edit:copy", copy.rect);
+        if copy.on_hover_text("Make a new picture with these edits (Ctrl+Shift+S)").clicked() {
+            self.ask_copy();
+        }
+        if self.unsaved() {
+            r.add_space(house::S);
+            let dot = r.label(RichText::new("\u{25CF} Unsaved").size(house::NOTE).color(theme::text_dim()));
+            house::target(r.ctx(), "photo_edit:unsaved", dot.rect);
+        }
+        if let Some(why) = self.why_not.as_ref().filter(|_| !self.writable && self.loaded) {
+            r.add(egui::Label::new(RichText::new(why).size(house::NOTE).color(theme::text_dim())).truncate());
+        }
+    }
+
+    /// The one-line strip under the top bar: the last result ("Saved a copy as …") or error.
+    fn strip_ui(&mut self, ui: &mut Ui, strip: Rect) {
+        ui.painter().rect_filled(strip, 0, theme::card());
+        ui.painter().hline(strip.x_range(), strip.bottom(), Stroke::new(1.0, theme::divider()));
+        house::target(ui.ctx(), "photo_edit:message", strip);
+        let mut s = ui.new_child(egui::UiBuilder::new().max_rect(strip.shrink2(vec2(house::L, 0.0))).layout(Layout::right_to_left(Align::Center)));
+        if bar_icon(&mut s, "close", "Dismiss", true).clicked() {
+            self.error = None;
+            self.message = None;
+            return;
+        }
+        let mut t = s.new_child(egui::UiBuilder::new().max_rect(s.available_rect_before_wrap()).layout(Layout::left_to_right(Align::Center)));
+        if let Some(e) = &self.error {
+            t.add(egui::Label::new(RichText::new(e).size(house::BODY).color(house::ERROR)).truncate());
+        } else if let Some(m) = &self.message {
+            t.add(egui::Label::new(RichText::new(m).size(house::BODY).color(theme::text())).truncate());
+        }
     }
 
     /// The picture: fitted in the middle, the crop over it in the Crop tab.
@@ -915,6 +1019,14 @@ impl Editor {
                 Tab::Adjust => self.adjust_panel(ui),
                 Tab::Filters => self.filters_panel(ui),
             }
+            // Back to the original (one undo step). Out of the top bar so one slip can't lose
+            // everything next to Compare; card 95 PR 4 moves it into the panel's ⋯ menu.
+            house::gap(ui);
+            let reset = ui.add_enabled(!self.edits.is_identity(), house::quiet_in("Reset all edits", paint::accent()));
+            house::target(ui.ctx(), "photo_edit:reset", reset.rect);
+            if reset.on_hover_text("Back to the original picture (Undo brings the edits back)").clicked() {
+                self.reset();
+            }
         });
     }
 
@@ -1036,77 +1148,6 @@ impl Editor {
                 f.amount = (a / 100.0).clamp(0.0, 1.0);
             }
         }
-    }
-
-    fn bottom_ui(&mut self, ui: &mut Ui, bottom: Rect, ctx: &egui::Context, store: &Backend) {
-        ui.painter().rect_filled(bottom, 0, theme::page());
-        ui.painter().hline(bottom.x_range(), bottom.top(), Stroke::new(1.0, theme::divider()));
-        let mut bar =
-            ui.new_child(egui::UiBuilder::new().max_rect(bottom.shrink2(vec2(house::L, house::S))).layout(Layout::left_to_right(Align::Center)));
-        house::form_style(&mut bar);
-        if icon_button(&mut bar, "undo", "Undo (Ctrl+Z)", self.can_undo()) {
-            self.do_undo();
-        }
-        if icon_button(&mut bar, "redo", "Redo (Ctrl+Shift+Z)", self.can_redo()) {
-            self.do_redo();
-        }
-        // Hold to compare: the original while the button is held down.
-        let text = RichText::new("Compare").size(house::BODY).color(theme::text());
-        let b = match crate::icons::icon("visibility") {
-            Some(img) => egui::Button::image_and_text(img, text),
-            None => egui::Button::new(text),
-        };
-        let cmp = bar
-            .add(
-                b.fill(if self.comparing { paint::selected() } else { theme::card() })
-                    .stroke(Stroke::new(1.0, theme::edge()))
-                    .corner_radius(CornerRadius::same(house::BUTTON_RADIUS))
-                    .min_size(vec2(0.0, house::BUTTON_HEIGHT))
-                    .sense(Sense::click_and_drag()),
-            )
-            .on_hover_text("Hold to see the original (\\)");
-        self.compare_button = cmp.is_pointer_button_down_on();
-        house::target(bar.ctx(), "photo_edit:compare", cmp.rect);
-        let reset = bar.add_enabled(!self.edits.is_identity(), house::secondary_in("Reset", paint::accent()));
-        house::target(bar.ctx(), "photo_edit:reset", reset.rect);
-        if reset.on_hover_text("Back to the original picture").clicked() {
-            self.reset();
-        }
-        if let Some(e) = self.error.clone() {
-            bar.add_space(house::M);
-            bar.add(egui::Label::new(RichText::new(e).size(house::NOTE).color(house::ERROR)).truncate());
-        } else if let Some(m) = &self.message {
-            bar.add_space(house::M);
-            bar.add(egui::Label::new(RichText::new(m).size(house::NOTE).color(theme::text_dim())).truncate());
-        }
-        bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = house::S;
-            let save = if self.saving { "Saving…" } else { "Save" };
-            let ok = self.writable && !self.saving;
-            let b = if ok { house::primary_on(save, paint::accent(), paint::on_accent()) } else { house::primary_off(save) };
-            let r = ui.add_enabled(ok, b);
-            house::target(ui.ctx(), "photo_edit:save", r.rect);
-            let r = match &self.why_not {
-                Some(why) if !self.writable => r.on_disabled_hover_text(why.as_str()),
-                _ => r.on_hover_text("Keep these edits (the picture file itself doesn't change)"),
-            };
-            if r.clicked() {
-                self.save(ctx, store);
-            }
-            let copy = ui.add_enabled(self.writable && !self.saving, house::secondary_in("Save a copy…", paint::accent()));
-            house::target(ui.ctx(), "photo_edit:copy", copy.rect);
-            if copy.clicked() {
-                self.ask = Some(Ask::Copy);
-            }
-            let cancel = ui.add(house::secondary_in("Cancel", paint::accent()));
-            house::target(ui.ctx(), "photo_edit:cancel", cancel.rect);
-            if cancel.clicked() {
-                self.cancel();
-            }
-            if let Some(why) = self.why_not.as_ref().filter(|_| !self.writable && self.loaded) {
-                ui.add(egui::Label::new(RichText::new(why).size(house::NOTE).color(theme::text_dim())).truncate());
-            }
-        });
     }
 
     fn ask_ui(&mut self, ctx: &egui::Context, store: &Backend) {
@@ -1329,15 +1370,11 @@ fn chip_rect(ui: &mut Ui, label: &str, on: bool) -> (bool, Rect) {
     (r.clicked(), r.rect)
 }
 
-/// An icon button of the bottom bar.
-fn icon_button(ui: &mut Ui, icon: &str, tip: &str, enabled: bool) -> bool {
-    let b = match crate::icons::icon(icon) {
-        Some(img) => egui::Button::image(img.fit_to_exact_size(vec2(20.0, 20.0))),
-        None => egui::Button::new(tip),
-    };
-    let r = ui.add_enabled(enabled, b.frame(false).min_size(vec2(40.0, 40.0)));
+/// An icon button of the top bar (the shared one), greyed when not `enabled`, named by its tip.
+fn bar_icon(ui: &mut Ui, icon: &str, tip: &str, enabled: bool) -> egui::Response {
+    let r = ui.add_enabled_ui(enabled, |ui| house::icon_button(ui, icon, tip, false)).inner;
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
-    r.on_hover_text(tip).clicked()
+    r
 }
 
 fn to_color_image(img: &RgbaImage) -> egui::ColorImage {
@@ -1474,12 +1511,21 @@ impl Editor {
             "uploads": self.uploads,
             "preview": match &self.shown { None => "none", Some((_, true)) => "coarse", Some(_) => "full" },
             "colours": paint::snapshot(),
+            // Card 95 PR 2: every action is in the top bar; these say what it shows.
+            "bar": {
+                "bottomBar": false,
+                "unsavedDot": self.unsaved(),
+                "strip": self.error.as_ref().or(self.message.as_ref()),
+                "saveEnabled": self.writable && !self.saving,
+                "copyEnabled": self.writable && !self.saving,
+                "keys": { "save": "Ctrl+S", "copy": "Ctrl+Shift+S", "close": "Esc" },
+            },
         })
     }
 
     /// The test hook's commands (`home:photos:edit:<what>`): `tab {tab}`, `set {fields…}`,
     /// `slider {key, value}`, `undo`, `redo`, `reset`, `compare {on}`, `cancel`, `save`, `copy
-    /// {strip_location, max_side}`, `answer {yes}`, `aspect {name}`, `rotate`, `flip`, `auto`, `redeye {x, y, r}`, `redeye_tool {on}`.
+    /// {strip_location, max_side}`, `ask_copy`, `answer {yes}`, `aspect {name}`, `rotate`, `flip`, `auto`, `redeye {x, y, r}`, `redeye_tool {on}`.
     pub(super) fn test_run(&mut self, ctx: &egui::Context, store: &Backend, what: &str, params: &Json) -> Result<(), String> {
         let s = |k: &str| params.get(k).and_then(Json::as_str).map(str::to_string);
         match what {
@@ -1503,6 +1549,7 @@ impl Editor {
             "reset" => self.reset(),
             "compare" => self.compare_held = params.get("on").and_then(Json::as_bool).unwrap_or(true),
             "cancel" => self.cancel(),
+            "ask_copy" => self.ask_copy(),
             "save" => self.save(ctx, store),
             "copy" => {
                 if let Some(b) = params.get("strip_location").and_then(Json::as_bool) {
@@ -1637,7 +1684,7 @@ mod tests {
         assert_eq!(st.ed.test_state()["preview"], "full");
         let calls = st.fake.calls.borrow().iter().map(|c| c.1.clone()).collect::<Vec<_>>();
         assert_eq!(calls, vec!["api/photos/edits/p1", "api/files/p1/raw"]);
-        h.get_by_label("Cancel").click();
+        h.get_by_label("Close (Esc)").click();
         h.run();
         assert_eq!(h.state().out, vec![Outcome::Closed], "nothing changed: closes without asking");
     }
@@ -1720,7 +1767,7 @@ mod tests {
         let store = h.state().store.clone();
         h.state_mut().ed.test_run(&c, &store, "slider", &json!({"key": "exposure", "value": 1.0})).unwrap();
         h.run();
-        h.get_by_label("Cancel").click();
+        h.get_by_label("Close (Esc)").click();
         h.run();
         assert_eq!(h.state().ed.ask, Some(Ask::Discard));
         assert!(h.state().out.is_empty());
@@ -1895,7 +1942,7 @@ mod tests {
         h.get_by_label("Flip").click();
         h.run();
         assert!(h.state().ed.edits.flip_h);
-        h.get_by_label("Reset").click();
+        h.get_by_label("Reset all edits").click();
         h.run();
         assert!(h.state().ed.edits.is_identity());
         let renders = h.state().ed.renders;
@@ -1917,5 +1964,73 @@ mod tests {
         assert_eq!((free.l, free.t, free.r, free.b), (0.2, 0.3, 1.0, 1.0));
         let tiny = drag_crop(full, Grab::Edges(true, false, false, false), 2.0, 0.0, None, 1.0);
         assert!(tiny.r - tiny.l >= MIN_CROP - 1e-6);
+    }
+
+    #[test]
+    fn every_action_is_in_the_top_bar_with_its_keys() {
+        let mut h = harness(reply(true, &[]));
+        let c = egui::Context::default();
+        let store = h.state().store.clone();
+        // One way out, no bottom bar: no Cancel, no "Save a copy…" button.
+        assert!(h.query_by_label("Cancel").is_none() && h.query_by_label("Save a copy…").is_none());
+        for l in ["Close (Esc)", "Undo (Ctrl+Z)", "Redo (Ctrl+Shift+Z)", "Compare", "Save copy", "Save"] {
+            h.get_by_label(l);
+        }
+        assert!(h.query_by_label_contains("Unsaved").is_none(), "nothing changed yet");
+        assert_eq!(h.state().ed.test_state()["bar"]["unsavedDot"], false);
+        // Every button sits in the top bar.
+        let bar_bottom = h.get_by_label("Close (Esc)").rect().max.y + 16.0;
+        for l in ["Undo (Ctrl+Z)", "Compare", "Save copy", "Save"] {
+            assert!(h.get_by_label(l).rect().max.y <= bar_bottom, "{l} is in the top bar");
+        }
+        // Save is right of Save copy, at the right edge.
+        assert!(h.get_by_label("Save").rect().min.x > h.get_by_label("Save copy").rect().max.x);
+        h.state_mut().ed.test_run(&c, &store, "slider", &json!({"key": "tint", "value": 10})).unwrap();
+        h.run();
+        h.get_by_label_contains("Unsaved");
+        h.get_by_label("Undo (Ctrl+Z)").click();
+        h.run();
+        assert_eq!(h.state().ed.edits.tint, 0, "the top bar's Undo");
+        h.get_by_label("Redo (Ctrl+Shift+Z)").click();
+        h.run();
+        assert_eq!(h.state().ed.edits.tint, 10, "the top bar's Redo");
+        // Ctrl+Shift+S: the copy's options; Esc puts the question away.
+        h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
+        h.run();
+        assert_eq!(h.state().ed.ask, Some(Ask::Copy));
+        assert!(h.state().fake.calls.borrow().iter().all(|c| c.0 != Method::Put), "Ctrl+Shift+S doesn't save");
+        h.key_press(Key::Escape);
+        h.run();
+        assert_eq!(h.state().ed.ask, None);
+        // Esc with edits asks first.
+        h.key_press(Key::Escape);
+        h.run();
+        assert_eq!(h.state().ed.ask, Some(Ask::Discard));
+        h.get_by_label("Keep editing").click();
+        h.run();
+        // A result shows in the strip under the bar, and can be put away.
+        h.state_mut().ed.message = Some("Saved a copy as \u{201C}x.jpg\u{201D}".into());
+        h.run();
+        let strip = h.get_by_label_contains("Saved a copy as").rect();
+        assert!(strip.min.y >= bar_bottom - 16.0 && strip.max.y < bar_bottom + 48.0, "just under the bar");
+        h.get_by_label("Dismiss").click();
+        h.run();
+        assert!(h.state().ed.message.is_none());
+        // Ctrl+S saves and closes.
+        h.state().fake.put.borrow_mut().push(Ok((200, br#"{"etag":"e2","thumb_v":"t2"}"#.to_vec())));
+        h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+        h.run();
+        h.run();
+        assert!(h.state().fake.calls.borrow().iter().any(|c| c.0 == Method::Put), "Ctrl+S saves");
+        assert_eq!(h.state().out, vec![Outcome::Saved(Some("t2".into()))]);
+    }
+
+    #[test]
+    fn esc_without_edits_closes_at_once() {
+        let mut h = harness(reply(true, &[]));
+        h.key_press(Key::Escape);
+        h.run();
+        assert_eq!(h.state().ed.ask, None);
+        assert_eq!(h.state().out, vec![Outcome::Closed]);
     }
 }
