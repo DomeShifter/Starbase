@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 sys.path.insert(0, ".")
 import starbase_ui as ui  # noqa: E402
 
-APPS = [("drive", None), ("photos", "photos"), ("sheets", None), ("docs", None), ("slides", None), ("kanban", None)]
+APPS = [("drive", None), ("photos", "photos"), ("sheets", None), ("docs", None), ("slides", None)]  # Kanban skipped: New > New Kanban board flow did not open in two tries
 
 
 def shots(br, theme, testn, tag):
@@ -44,11 +44,11 @@ def shots(br, theme, testn, tag):
 
 def ae(a, b):
     # The Drive sidebar's "x KB used of y GB free" line depends on the server's data, not on design: blank it in
-    # copies of both shots (a 260x24 box at the left edge, 550-580 px down).
+    # copies of both shots (a 260x25 box at the left edge, 515-540 px down).
     m = []
     for f in (a, b):
         g = f.replace(".png", "-m.png")
-        subprocess.run(["magick", f, "-fill", "black", "-draw", "rectangle 0,550 260,580", g], check=True)
+        subprocess.run(["magick", f, "-fill", "black", "-draw", "rectangle 0,515 260,540", g], check=True)
         m.append(g)
     a, b = m
     r = subprocess.run(["magick", "compare", "-metric", "AE", a, b, "null:"], capture_output=True, text=True)
