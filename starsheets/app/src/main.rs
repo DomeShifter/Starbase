@@ -78,6 +78,7 @@ mod shell;
 mod shortcuts;
 mod smartfill;
 mod spelling;
+mod spellprefs;
 mod store;
 #[cfg(target_arch = "wasm32")]
 mod testhook;

@@ -153,8 +153,11 @@ fn sample(code: &str) -> String {
 #[derive(Default)]
 pub struct SettingsWindow {
     draft: Option<Prefs>,
-    /// The tab shown: 0 General, 1 Style.
+    /// The tab shown: 0 General, 1 Style, 2 Spelling.
     tab: usize,
+    /// Spelling tab: the word being added and the pasted words to import.
+    new_word: String,
+    import: String,
     /// The desktop program's "Check for updates" while the window is open (docs/privacy.md).
     #[cfg(not(target_arch = "wasm32"))]
     updates: bool,
@@ -172,6 +175,7 @@ impl SettingsWindow {
         }
         let Some(d) = self.draft.as_mut() else { return };
         let tab = &mut self.tab;
+        let (new_word, import) = (&mut self.new_word, &mut self.import);
         #[cfg(not(target_arch = "wasm32"))]
         let updates = &mut self.updates;
         #[cfg(not(target_arch = "wasm32"))]
@@ -179,8 +183,10 @@ impl SettingsWindow {
         let mut done = None;
         let mut closed = false;
         house::dialog(ctx, "starsheets_settings", 520.0, "Settings", Some(&mut closed), |ui| {
-            house::tabs(ui, tab, &["General", "Style"]);
-            if *tab == 1 {
+            house::tabs(ui, tab, &["General", "Style", "Spelling"]);
+            if *tab == 2 {
+                spelling_tab(ui, new_word, import);
+            } else if *tab == 1 {
                 style_tab(ui, d);
             } else {
                 general_tab(ui, d);
@@ -243,6 +249,78 @@ fn updates_section(ui: &mut egui::Ui, on: &mut bool) -> bool {
     house::label(ui, "Updates", "Starbase connects to nothing unless you ask. This asks GitHub for Starbase's newest release.");
     ui.checkbox(on, "Check for updates when Starbase starts");
     ui.add(house::secondary("Check for updates now")).clicked()
+}
+
+/// The Spelling tab: on/off, UK or US English and the account's own words. Changes apply
+/// straight away (the words are kept on the server as you add them), so Cancel doesn't undo them.
+fn spelling_tab(ui: &mut egui::Ui, new_word: &mut String, import: &mut String) {
+    use crate::spelling;
+    spelling::request_words();
+    let ctx = ui.ctx().clone();
+    house::note(ui, "Misspelt words are underlined while you type in a cell. These choices apply straight away.");
+    house::gap(ui);
+    let (mut p, words, source, error) = spelling::with(|s| (s.prefs, s.words.clone(), s.source, s.error.clone()));
+    let r = ui.checkbox(&mut p.on, "Check spelling while typing");
+    house::target(&ctx, "spell:on", r.rect);
+    house::gap(ui);
+    house::label(ui, "Language", "British English is the default. Words with a capital letter (names) are never marked in cells.");
+    let mut k = usize::from(p.lang == starbase_spell::Language::EnUs);
+    house::select(ui, "spell_lang", ui.available_width(), &mut k, &["British English (UK)", "American English (US)"], &[]);
+    p.lang = if k == 1 { starbase_spell::Language::EnUs } else { starbase_spell::Language::EnGb };
+    if p != spelling::with(|s| s.prefs) {
+        spelling::set_prefs(p);
+    }
+    house::gap(ui);
+    let kept = match source {
+        spelling::Source::Local => "My words (kept in this browser: you are not signed in)",
+        _ => "My words (kept on your account, in every app)",
+    };
+    house::label(ui, kept, "Words you added with Add to dictionary. They are never marked.");
+    if let Some(e) = error {
+        house::note(ui, &e);
+    }
+    ui.horizontal(|ui| {
+        let r = ui.add(house::field(new_word, house::BODY).desired_width(ui.available_width() - 120.0).hint_text("Add a word"));
+        house::target(&ctx, "spell:new", r.rect);
+        let b = ui.add(house::secondary("Add"));
+        house::target(&ctx, "spell:add", b.rect);
+        let go = b.clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+        if go && !new_word.trim().is_empty() {
+            spelling::add_word(new_word);
+            new_word.clear();
+        }
+    });
+    let mut gone = None;
+    egui::ScrollArea::vertical().id_salt("spell_words").max_height(150.0).auto_shrink([false, true]).show(ui, |ui| {
+        if words.is_empty() {
+            house::note(ui, "No words yet.");
+        }
+        for w in &words {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(w).size(house::BODY));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r = ui.add(house::secondary("Remove"));
+                    house::target(&ctx, &format!("spell:remove:{w}"), r.rect);
+                    if r.clicked() {
+                        gone = Some(w.clone());
+                    }
+                });
+            });
+        }
+    });
+    if let Some(w) = gone {
+        spelling::remove_word(&w);
+    }
+    house::gap(ui);
+    house::label(ui, "Import words", "Paste words, one per line (or separated by commas), and press Import.");
+    let r = ui.add(egui::TextEdit::multiline(import).desired_rows(3).desired_width(f32::INFINITY).hint_text("kanban\nstarbase"));
+    house::target(&ctx, "spell:import-text", r.rect);
+    let b = ui.add(house::secondary("Import"));
+    house::target(&ctx, "spell:import", b.rect);
+    if b.clicked() {
+        spelling::import_text(import);
+        import.clear();
+    }
 }
 
 /// The Style tab: look-and-feel choices, kept in this browser.
