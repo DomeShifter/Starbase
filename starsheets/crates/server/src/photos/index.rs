@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::decode::Meta;
 
 /// The schema version this server writes.
-pub const SCHEMA: i32 = 6;
+pub const SCHEMA: i32 = 7;
 
 /// Where a picture is in the work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,6 +201,10 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         // Which face finder looked at each picture (faces.rs `DETECT_VERSION`): older ones are
         // re-checked once for faces they missed.
         conn.execute_batch(super::faces::SCHEMA_V6)?;
+    }
+    if v < 7 {
+        // Faces remember their picture's content hash (faces.rs `SCHEMA_V7`).
+        conn.execute_batch(super::faces::SCHEMA_V7)?;
     }
     Ok(())
 }
