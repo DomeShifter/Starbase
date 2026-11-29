@@ -32,6 +32,13 @@ def check(browser, testn):
         assert s.wait_text(f"item:{name}.kanban")
         assert s.wait_for(lambda: tab() == ["Starbase Drive", "stardrive.svg"]), tab()
         s.shot(f"{browser}-kanban-logo-1-drive-list")  # the board's file row shows the teal logo
+        # nothing else changed: Sheets and Docs keep their own tab icons
+        for app in ("sheets", "docs"):
+            s.open(app)
+            got = s.pg.evaluate("[document.title, [...document.querySelectorAll('link[rel=icon]')].map(l => l.getAttribute('href'))]")
+            print(browser, app, got, flush=True)
+            assert not any("kanban" in h for h in got[1]) and "Kanban" not in got[0], got
+            s.shot(f"{browser}-kanban-logo-2-{app}")
         print(f"PASS {browser}: Kanban logo in header, tab and file list", flush=True)
 
 
@@ -42,6 +49,6 @@ if __name__ == "__main__":
     parser.add_argument("--remote", action="store_true")
     args = parser.parse_args()
     if not args.remote:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-kanban-logo-input", env="set -o pipefail &&"))
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-kanban-logo-input", shots_to=str(Path.home() / ".cache/starbase-shots/lgo"), env="set -o pipefail &&"))
     for browser in (args.browser,) if args.browser else ("chromium", "firefox"):
         check(browser, args.testn)
