@@ -51,7 +51,7 @@ def main():
     S = ui.Session(br, base=base, theme=theme); S.sign_in(a[a.index("--user") + 1] if "--user" in a else "ada")
     S.open("drive"); time.sleep(2)
     tg = lambda: S.snapshot().get("targets") or {}
-    click = lambda name: S.click_xy(*centre(tg()[name]))
+    click = lambda name: S.click_text(name)  # targets are centre points; the library clicks them
     state = lambda k: find(S.snapshot(), k)
     rec("bar has drive/photos/apps", all(k in tg() for k in ("workspace:drive", "workspace:photos", "workspace:apps")))
     S.shot(f"{br}-{theme}-aps-0-bar")
@@ -63,6 +63,8 @@ def main():
     click("workspace:apps"); click("drive:search"); rec("click outside closes", state("apps_open") is False)
     click("workspace:apps"); S.key("Tab"); S.key("Enter"); time.sleep(1)
     rec("Tab+Enter opens first icon (Sheets)", state("view") == {"kind": "sheet"}, str(state("view")))
+    if state("apps_open"):
+        S.key("Escape")  # keyboard step failed: close the panel so the click steps still run
     for slug, kind in (("docs", "doc"), ("sheets", "sheet")):
         click("workspace:apps"); click(f"apps:{slug}"); time.sleep(1)
         rec(f"{slug} page", state("view") == {"kind": kind} and "kind:new" in tg(), str(state("view")))
