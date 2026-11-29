@@ -27,6 +27,8 @@ pub(crate) enum Method {
 /// The answer to one call: the status and the body, or why there was none.
 pub(crate) type Answer = Result<(u16, Vec<u8>), String>;
 /// What to do with the answer; it runs on the UI thread, during [`Store::poll`] or straight away.
+/// The files of a picked folder: path from the folder, bytes.
+pub(crate) type PickedFolder = Vec<(String, Vec<u8>)>;
 pub(crate) type Done = Box<dyn FnOnce(Answer)>;
 
 pub(crate) trait Store {
@@ -52,7 +54,8 @@ pub(crate) trait Store {
     fn pick_files(&self, got: Box<dyn Fn(String, Vec<u8>)>);
     /// Asks for a folder to upload; `got` gets all its files at once, named by path from the folder
     /// picked (`Pics/2024/a.jpg`). Only the web app offers it.
-    fn pick_folder(&self, _got: Box<dyn Fn(Vec<(String, Vec<u8>)>)>) {}
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    fn pick_folder(&self, _got: Box<dyn Fn(PickedFolder)>) {}
     /// Asks for pictures and videos (a phone offers its camera roll and camera); default: any file.
     fn pick_media(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
         self.pick_files(got);
@@ -283,7 +286,7 @@ impl Store for ServerStore {
         crate::web::pick_any(got);
     }
 
-    fn pick_folder(&self, got: Box<dyn Fn(Vec<(String, Vec<u8>)>)>) {
+    fn pick_folder(&self, got: Box<dyn Fn(PickedFolder)>) {
         crate::web::pick_folder(got);
     }
 

@@ -1,6 +1,8 @@
 //! "Upload folder" in the New menu: a picked folder is made in Drive (every sub-folder too), then its
 //! files go into the matching folders.
 
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+
 use super::*;
 use std::collections::HashMap;
 

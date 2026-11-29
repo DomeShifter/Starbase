@@ -792,7 +792,7 @@ pub(crate) fn pick_any(got: Box<dyn Fn(String, Vec<u8>)>) {
 
 /// The browser's folder picker: `got` gets every file in the chosen folder at once, named by its path
 /// from the folder picked (`Pics/2024/a.jpg`).
-pub(crate) fn pick_folder(got: Box<dyn Fn(Vec<(String, Vec<u8>)>)>) {
+pub(crate) fn pick_folder(got: Box<dyn Fn(crate::store::PickedFolder)>) {
     use wasm_bindgen::closure::Closure;
     let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
     let Some(input) = doc.create_element("input").ok().and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
@@ -803,7 +803,7 @@ pub(crate) fn pick_folder(got: Box<dyn Fn(Vec<(String, Vec<u8>)>)>) {
     if let Some(body) = doc.body() {
         let _ = body.append_child(&input);
     }
-    let got: std::rc::Rc<dyn Fn(Vec<(String, Vec<u8>)>)> = std::rc::Rc::from(got);
+    let got: std::rc::Rc<dyn Fn(crate::store::PickedFolder)> = std::rc::Rc::from(got);
     let i2 = input.clone();
     let done = Closure::<dyn FnMut()>::new(move || {
         let files = i2.files();
