@@ -61,6 +61,8 @@ mod testhook;
 #[cfg(target_arch = "wasm32")]
 mod web;
 // The account's own spelling words (words.rs): the bookkeeping builds natively for its tests.
+// English spelling from the shared dictionaries (downloaded on the web, not built in).
+mod dict;
 #[cfg(any(target_arch = "wasm32", test))]
 mod words;
 // Grammar checking through Starbase's shared background checker (web only).
