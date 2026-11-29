@@ -157,6 +157,13 @@ pub(super) fn shared_with_me(a: &App, me: &Option<auth::User>) -> Vec<(Value, Ve
     out
 }
 
+/// The people in album `al` of `owner`, the owner (a Manager) first, as `[{"username", "name", "role"}]`.
+pub(super) fn people(a: &App, owner: &str, al: &Value) -> Value {
+    let users: HashMap<String, String> = auth::users(&a.store).into_iter().map(|u| (u.username, u.name)).collect();
+    let person = |u: &str, r: Role| json!({"username": u, "name": users.get(u).cloned().unwrap_or_default(), "role": r.name()});
+    json!(std::iter::once(person(owner, Role::Manager)).chain(members_of(al).iter().map(|(u, r)| person(u, *r))).collect::<Vec<_>>())
+}
+
 pub(super) async fn open(app: &Shared, me: Option<auth::User>, owner: String, id: String) -> Response<Body> {
     let stars = stars_of(app, me.as_ref()).await;
     let mine = me.as_ref().is_some_and(|u| u.username == owner);
@@ -167,10 +174,8 @@ pub(super) async fn open(app: &Shared, me: Option<auth::User>, owner: String, id
         let mut sight = Sight::new(a, &owner);
         // The owner keeps the usual rule for positions; guests follow the album's switch.
         let vis = files_of(&al).iter().filter_map(|f| sight.of(&al, f)).map(|(i, p, g)| (i, p, if mine { g } else { places })).collect();
-        let users: HashMap<String, String> = auth::users(&a.store).into_iter().map(|u| (u.username, u.name)).collect();
-        let person = |u: &str, r: Role| json!({"username": u, "name": users.get(u).cloned().unwrap_or_default(), "role": r.name()});
-        let members: Vec<Value> = std::iter::once(person(&owner, Role::Manager)).chain(members_of(&al).iter().map(|(u, r)| person(u, *r))).collect();
-        Ok((al, role, json!(members), vis))
+        let members = people(a, &owner, &al);
+        Ok((al, role, members, vis))
     })
     .await;
     let (al, role, members, vis) = match got {

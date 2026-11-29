@@ -74,6 +74,8 @@ def run(browser, testn, theme):
         light(s, theme)
         ids = [p["id"] for p in s.pg.request.get(f"{s.base}/api/photos?all=1").json()["photos"][:2]]
         assert len(ids) == 2, ids
+        for al in s.pg.request.get(f"{s.base}/api/photos/albums").json()["albums"]:  # a clean start: earlier runs' albums
+            s.pg.request.post(f"{s.base}/api/photos/albums/{al['id']}/delete", data={})
         r = s.pg.request.post(f"{s.base}/api/photos/albums", data={"name": ALBUM, "files": ids})
         assert r.ok, r.text()
         s.pg.reload(wait_until="commit")
@@ -98,9 +100,11 @@ def run(browser, testn, theme):
         assert any(c["name"] == ALBUM and c["role"] == "viewer" and c["count"] == 2 for c in sh), sh
         b.shot("3-shared-with-me")
         open_first_album(b)
-        pics = b.wait_for(lambda: dig(b.snapshot(), "home", "photos", "pics") or None)
-        print("bob sees", len(pics), "pictures; folder fields:", {p.get("folder") for p in pics}, flush=True)
-        assert len(pics) == 2 and all(not p.get("folder") for p in pics), "a guest saw a folder name"
+        pics = b.wait_for(lambda: dig(b.snapshot(), "home", "photos", "items") or None)
+        aid = albums(b)["open"]["id"]
+        sent = b.pg.request.get(f"{b.base}/api/photos/albums/ada/{aid}").json()["photos"]
+        print("bob sees", len(pics), "pictures; folder fields sent:", {p.get("folder") for p in sent}, flush=True)
+        assert len(pics) == 2 and all(not p.get("folder") for p in sent), "a guest saw a folder name"
         t = tg(b)
         for g in ("pill-Add photos", "pill-Share", "pill-Rename", "pill-Delete album"):
             assert g not in t, f"Viewer sees {g}"
@@ -145,7 +149,7 @@ def run(browser, testn, theme):
         share_dialog(s)
         set_role(s, "bob", "Remove access")
         click(s, "Done")
-        assert s.wait_for(lambda: role_of(s, "bob") is None and not (albums(s).get("open") or {}).get("members"))
+        assert s.wait_for(lambda: role_of(s, "bob") is None and role_of(s, "ada") == "manager"), albums(s).get("open")
     with Session(browser, testn=testn, outdir=out, theme=theme) as b:
         b.sign_in("bob").open("drive", tab="photos")
         light(b, theme)
