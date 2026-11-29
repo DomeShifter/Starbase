@@ -181,20 +181,13 @@ const POLL_SECONDS: f64 = 5.0;
 
 /// The board named in the address bar (`?board=<id>`), so a reload, a pasted link and the back
 /// button reopen it.
-#[cfg(target_arch = "wasm32")]
 pub(super) fn query_board() -> Option<String> {
     let search = web_sys::window()?.location().search().ok()?;
     web_sys::UrlSearchParams::new_with_str(&search).ok()?.get("board").filter(|s| !s.is_empty())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn query_board() -> Option<String> {
-    None
-}
-
 /// Puts `?board=<id>` (or nothing) in the address bar without reloading; `push` adds a history
 /// entry so Back returns to where the board was opened from.
-#[cfg(target_arch = "wasm32")]
 fn set_board_url(id: Option<&str>, push: bool) {
     let Some(w) = web_sys::window() else { return };
     if query_board().as_deref() == id {
@@ -208,17 +201,8 @@ fn set_board_url(id: Option<&str>, push: bool) {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn set_board_url(_: Option<&str>, _: bool) {}
-
-#[cfg(target_arch = "wasm32")]
 fn tab_hidden() -> bool {
     web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn tab_hidden() -> bool {
-    false
 }
 
 thread_local! {
@@ -226,7 +210,6 @@ thread_local! {
 }
 
 /// Listens for Back/Forward once; `Home::logic` then reopens the board the address names.
-#[cfg(target_arch = "wasm32")]
 pub(super) fn listen_for_history(ctx: &egui::Context) {
     use wasm_bindgen::JsCast;
     let Some(w) = web_sys::window() else { return };
@@ -393,7 +376,10 @@ impl Kanban {
     /// For the test hook: what the open board holds and what the live refresh is doing.
     pub(super) fn test_state(&self) -> serde_json::Value {
         let columns = self.board.as_ref().map(|b| {
-            b.columns.iter().map(|c| serde_json::json!({ "name": c.name, "cards": c.cards.iter().map(|card| card.title.clone()).collect::<Vec<_>>() })).collect::<Vec<_>>()
+            b.columns
+                .iter()
+                .map(|c| serde_json::json!({ "name": c.name, "cards": c.cards.iter().map(|card| card.title.clone()).collect::<Vec<_>>() }))
+                .collect::<Vec<_>>()
         });
         serde_json::json!({
             "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(), "landing": self.landing,
@@ -1041,9 +1027,7 @@ impl Home {
     /// At start-up: remember the board the address names; it opens once the file list has arrived.
     pub(super) fn boot_board(&mut self, ctx: &egui::Context) {
         self.pending_board = query_board();
-        #[cfg(target_arch = "wasm32")]
         listen_for_history(ctx);
-        let _ = ctx;
     }
 
     /// Opens the board from the address bar as soon as the list says whether it exists and is writable.
