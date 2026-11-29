@@ -578,6 +578,9 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             if let Some((f, t)) = o.save {
                 pm.save_info(ctx, store, &p.id, info_with(&d, &f, &t));
             }
+            if let Some((word, keep)) = o.ai {
+                pm.ai_tag(ctx, store, &p.id, &word, keep);
+            }
             goto = g;
             if who.is_some() {
                 person = who;
@@ -672,6 +675,8 @@ pub(super) enum Sec {
     Map(f64, f64),
     People,
     Albums,
+    /// The AI's suggested tags (word, how sure 0..1): only when AI tags are on and the picture has some.
+    AiTags(Vec<(String, f64)>),
 }
 
 /// Day of the week of a date (Sakamoto's method), "Sunday".
@@ -778,7 +783,11 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
         out.push(Sec::Albums);
     }
     let labels = i["labels"].as_array().map(|a| a.iter().filter_map(|l| l.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-    out.push(Sec::Edit("labels", "Labels", "label", labels, "Add labels, separated by commas".into()));
+    out.push(Sec::Edit("labels", "Tags", "label", labels, "Add tags, separated by commas".into()));
+    let ai = ai_tags(d);
+    if !ai.is_empty() {
+        out.push(Sec::AiTags(ai));
+    }
     for (k, label, icon, exif) in [
         ("subject", "Subject", "sticky_note_2", None),
         ("copyright", "Copyright", "description", x["copyright"].as_str()),
@@ -812,9 +821,51 @@ pub(super) fn info_lines(p: &super::photos::Pic, albums: &[&super::photos::album
         .flat_map(|s| match s {
             Sec::Facts(_, _, rows) => rows,
             Sec::Edit(_, label, _, v, _) if !v.is_empty() => vec![(label, v)],
+            Sec::AiTags(t) => vec![("AI tags", t.into_iter().map(|(w, _)| w).collect::<Vec<_>>().join(", "))],
             _ => vec![],
         })
         .collect()
+}
+
+/// The AI tags of the Info answer (`ai_tags`: `[{"word", "score"}]`, empty when AI tags are off or
+/// the picture isn't scanned yet), best first, without repeats or words that are already one of the
+/// picture's own tags.
+pub(super) fn ai_tags(d: &Json) -> Vec<(String, f64)> {
+    let own: Vec<String> = d["info"]["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).map(str::to_lowercase).collect();
+    let mut out: Vec<(String, f64)> = Vec::new();
+    for t in d["ai_tags"].as_array().into_iter().flatten() {
+        let (w, score) = match t {
+            Json::String(w) => (w.as_str(), 0.0),
+            _ => (t["word"].as_str().unwrap_or(""), t["score"].as_f64().unwrap_or(0.0)),
+        };
+        let w = w.trim();
+        if w.is_empty() || own.contains(&w.to_lowercase()) || out.iter().any(|(x, _)| x.eq_ignore_ascii_case(w)) {
+            continue;
+        }
+        out.push((w.to_string(), score));
+    }
+    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    out
+}
+
+/// The Info answer `d` after "keep" (`keep`: the word joins the picture's tags) or "remove" of the
+/// AI tag `word`: shown at once, before the server answers.
+pub(super) fn ai_tag_applied(d: &Json, word: &str, keep: bool) -> Json {
+    let mut d = d.clone();
+    if let Some(a) = d["ai_tags"].as_array_mut() {
+        a.retain(|t| t.as_str().or_else(|| t["word"].as_str()) != Some(word));
+    }
+    if keep {
+        if !d["info"].is_object() {
+            d["info"] = json!({});
+        }
+        let mut l: Vec<Json> = d["info"]["labels"].as_array().cloned().unwrap_or_default();
+        if !l.iter().any(|x| x.as_str().is_some_and(|x| x.eq_ignore_ascii_case(word))) {
+            l.push(json!(word));
+        }
+        d["info"]["labels"] = Json::Array(l);
+    }
+    d
 }
 
 /// The typed fields with `field` set to `text` (labels split at commas), as the server takes them.
@@ -948,9 +999,61 @@ struct InfoOut {
     save: Option<(String, String)>,
     /// Where the small map goes: (screen rect, lat, lon).
     map: Option<(Rect, f64, f64)>,
+    /// An AI tag's button pressed: (word, true = Keep, false = Remove).
+    ai: Option<(String, bool)>,
 }
 
 /// A section heading in the Info panel: its icon, then the name in capitals.
+/// The "AI tags" row: each tag a chip with a dashed-looking outline (so it reads apart from the
+/// people's own tags); for someone who may edit the picture, Keep (it becomes one of the picture's
+/// tags) and Remove (wrong: gone for everyone). Targets: `viewer:info:ai-tags` (the row),
+/// `viewer:info:ai-tag:N`, `viewer:info:ai-keep:N`, `viewer:info:ai-remove:N`.
+fn ai_tags_row(c: &mut egui::Ui, ctx: &egui::Context, tags: &[(String, f64)], writable: bool, out: &mut Option<(String, bool)>) {
+    info_heading(c, "AI tags", "label");
+    let top = c.cursor().top();
+    let chip = |ui: &mut egui::Ui, n: usize, word: &str, score: f64| {
+        let r = egui::Frame::new()
+            .stroke(egui::Stroke::new(1.0, house::VIEW_BAR_DIM))
+            .corner_radius(egui::CornerRadius::same(house::BUTTON_RADIUS))
+            .inner_margin(egui::Margin::symmetric(house::S as i8, house::XS as i8))
+            .show(ui, |ui| ui.label(RichText::new(word).size(house::BODY).italics().color(house::VIEW_BAR_TEXT)))
+            .response;
+        let tip = if score > 0.0 { format!("Suggested by AI ({:.0}% sure)", score * 100.0) } else { "Suggested by AI".to_string() };
+        let r = r.on_hover_text(tip);
+        house::target(ctx, &format!("viewer:info:ai-tag:{n}"), r.rect);
+    };
+    if writable {
+        c.spacing_mut().item_spacing.y = house::XS;
+        for (n, (word, score)) in tags.iter().enumerate() {
+            c.horizontal(|row| {
+                row.spacing_mut().item_spacing.x = house::XS;
+                chip(row, n, word, *score);
+                row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+                    let r = house::icon_button(row, "white_close", &format!("Remove \"{word}\": it's wrong (for everyone)"), false);
+                    house::target(ctx, &format!("viewer:info:ai-remove:{n}"), r.rect);
+                    if r.clicked() {
+                        *out = Some((word.clone(), false));
+                    }
+                    let r = row.add(house::quiet_in("Keep", house::VIEW_BAR_LINK)).on_hover_text(format!("Add \"{word}\" to this picture's tags"));
+                    house::target(ctx, &format!("viewer:info:ai-keep:{n}"), r.rect);
+                    if r.clicked() {
+                        *out = Some((word.clone(), true));
+                    }
+                });
+            });
+        }
+        c.spacing_mut().item_spacing.y = 0.0;
+    } else {
+        c.horizontal_wrapped(|row| {
+            row.spacing_mut().item_spacing = vec2(house::XS, house::XS);
+            for (n, (word, score)) in tags.iter().enumerate() {
+                chip(row, n, word, *score);
+            }
+        });
+    }
+    house::target(ctx, "viewer:info:ai-tags", Rect::from_min_max(pos2(c.max_rect().left(), top), pos2(c.max_rect().right(), c.cursor().top())));
+}
+
 fn info_heading(c: &mut egui::Ui, heading: &str, icon: &str) {
     c.add_space(house::L);
     c.horizontal(|h| {
@@ -1004,6 +1107,7 @@ fn info_panel(
     });
     let mut go = None;
     let mut who = None;
+    let mut ai = None;
     let mut lock = false;
     egui::ScrollArea::vertical().auto_shrink([false, true]).show(&mut c, |c| {
         for sec in info_sections(p, albums, d, names) {
@@ -1047,6 +1151,10 @@ fn info_panel(
                             }
                         }
                     }
+                    continue;
+                }
+                Sec::AiTags(tags) => {
+                    ai_tags_row(c, &ctx, &tags, writable, &mut ai);
                     continue;
                 }
                 Sec::People => {
@@ -1128,7 +1236,7 @@ fn info_panel(
             lock = r.clicked();
         }
     });
-    InfoOut { go, lock, close, who, save, map }
+    InfoOut { go, lock, close, who, save, map, ai }
 }
 
 /// A white icon button on the dark bar (its hook target is `viewer:<icon>`).
@@ -1182,12 +1290,13 @@ mod tests {
                     Sec::Map(..) => "map",
                     Sec::People => "People",
                     Sec::Albums => "Albums",
+                    Sec::AiTags(..) => "AI tags",
                 })
                 .collect::<Vec<_>>()
         };
         assert_eq!(
             heads(&info_sections(&p, &[], &json!({}), &[])),
-            ["Title", "Caption", "File", "Date", "People", "Labels", "Subject", "Copyright", "Artist", "Licence"]
+            ["Title", "Caption", "File", "Date", "People", "Tags", "Subject", "Copyright", "Artist", "Licence"]
         );
         p.width = 4032;
         p.height = 3024;
@@ -1209,7 +1318,7 @@ mod tests {
                 "Place",
                 "map",
                 "People",
-                "Labels",
+                "Tags",
                 "Subject",
                 "Copyright",
                 "Artist",
@@ -1226,6 +1335,41 @@ mod tests {
         assert_eq!(get("Keywords"), "Lisbon · Portugal · Trip · sea");
         assert!(matches!(&s[0], Sec::Edit("title", _, _, v, _) if v == "Bay"));
         assert_eq!(info_with(&d, "labels", "sea, , boats ")["labels"], json!(["sea", "boats"]));
+    }
+
+    #[test]
+    fn ai_tags_row_shows_only_real_suggestions() {
+        let p = super::super::photos::Pic::default();
+        let heads = |d: &Json| info_sections(&p, &[], d, &[]).iter().filter(|s| matches!(s, Sec::AiTags(_))).count();
+        // AI tags off, or the picture not scanned yet: the Info answer has none, so no row at all.
+        assert_eq!(heads(&json!({})), 0);
+        assert_eq!(heads(&json!({"ai_tags": []})), 0);
+        let d = json!({"info": {"labels": ["Dog"]}, "ai_tags": [{"word": "beach", "score": 0.4}, {"word": "dog", "score": 0.9}, {"word": "sky", "score": 0.7}, {"word": "Sky", "score": 0.2}, {"word": " "}]});
+        // Best first; a word that is already one of the picture's tags, repeats and blanks left out.
+        assert_eq!(ai_tags(&d).iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["sky", "beach"]);
+        let s = info_sections(&p, &[], &d, &[]);
+        let at = |h: &str| s.iter().position(|x| matches!((x, h), (Sec::Edit("labels", ..), "Tags") | (Sec::AiTags(_), "AI tags")));
+        assert_eq!(at("AI tags"), at("Tags").map(|i| i + 1), "the AI row sits right under the people's own tags");
+        assert!(info_lines(&p, &[], &d).contains(&("AI tags", "sky, beach".to_string())));
+        // Plain words (the picture lists' "ai" form) work too.
+        assert_eq!(ai_tags(&json!({"ai_tags": ["cat"]})), vec![("cat".to_string(), 0.0)]);
+    }
+
+    #[test]
+    fn ai_tag_keep_and_remove_show_at_once() {
+        let d = json!({"info": {"title": "Bay", "labels": ["sea"]}, "ai_tags": [{"word": "boat", "score": 0.8}, {"word": "sky", "score": 0.6}]});
+        let kept = ai_tag_applied(&d, "boat", true);
+        assert_eq!(kept["info"]["labels"], json!(["sea", "boat"]));
+        assert_eq!(kept["info"]["title"], "Bay");
+        assert_eq!(ai_tags(&kept), vec![("sky".to_string(), 0.6)]);
+        let gone = ai_tag_applied(&d, "sky", false);
+        assert_eq!(gone["info"]["labels"], json!(["sea"]));
+        assert_eq!(ai_tags(&gone), vec![("boat".to_string(), 0.8)]);
+        // Keeping into a picture with no tags yet; keeping a word twice adds it once.
+        let k = ai_tag_applied(&json!({"ai_tags": ["cat"]}), "cat", true);
+        assert_eq!(k["info"]["labels"], json!(["cat"]));
+        assert_eq!(ai_tag_applied(&k, "cat", true)["info"]["labels"], json!(["cat"]));
+        assert!(ai_tags(&k).is_empty());
     }
 
     #[test]

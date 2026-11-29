@@ -154,6 +154,7 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         "avatar": crate::avatar::test_state(),
         "linkPreviewChecked": LINK_PREVIEW_SHOWN.with(std::cell::Cell::get),
         "folders": FOLDERS_STATE.with(|s| s.borrow().clone()),
+        "aiTags": crate::aitags::test_state(),
         "next": crate::continueto::from_address(),
     })
 }
@@ -301,6 +302,8 @@ enum Reply {
     /// Backup settings and how the last one went (GET /api/backup).
     Backup(Json),
     FaceSettings(Json),
+    /// AI tag settings, download and progress (GET/POST /api/photos/tags).
+    TagSettings(Json),
     LibraryRoots(Json),
     Paths(Json, Option<String>),
     PathFolders(String, String, Vec<String>),
@@ -566,6 +569,7 @@ pub struct Account {
     /// backups made before, and the backup a "Restore" was clicked on once.
     settings_tab: usize,
     face_settings: Option<Json>,
+    tag_settings: Option<Json>,
     /// Settings > Folders: the lists, the assigned folders you may pick from, the open picker.
     paths: Option<Json>,
     mounts: std::collections::BTreeMap<String, String>,
@@ -580,6 +584,7 @@ pub struct Account {
     backup_has_old: bool,
     backup_armed: Option<String>,
     backup_polled: f64,
+    tags_polled: f64,
     /// Whose files a restore brings back (owner, sign-in on): the people the backups hold
     /// ({name, account}), and the choice (0 = your own, then each other person, then everyone).
     backup_people: Vec<Json>,
@@ -811,6 +816,7 @@ impl Account {
                     }
                 }
                 Reply::FaceSettings(v) => self.face_settings = Some(v),
+                Reply::TagSettings(v) => self.tag_settings = Some(v),
                 Reply::LibraryRoots(value) => self.mounts = serde_json::from_value(value["mounts"].clone()).unwrap_or_default(),
                 Reply::Paths(value, said) => {
                     self.paths = Some(value);
@@ -898,6 +904,8 @@ impl Account {
                     };
                     self.face_settings = None;
                     call(&self.inbox, ctx, Method::Get, "api/photos/faces", None, Reply::FaceSettings);
+                    self.tag_settings = None;
+                    call(&self.inbox, ctx, Method::Get, "api/photos/tags", None, Reply::TagSettings);
                     self.paths = None;
                     self.path_editor = None;
                     if self.settings_tab == 2 {
@@ -1291,6 +1299,7 @@ impl Account {
             if self.settings_tabs(ui) {
                 if self.settings_tab == 1 {
                     call(&self.inbox, ctx, Method::Get, "api/photos/faces", None, Reply::FaceSettings);
+                    call(&self.inbox, ctx, Method::Get, "api/photos/tags", None, Reply::TagSettings);
                 }
                 if self.settings_tab == 2 {
                     self.load_paths(ctx);
@@ -1504,6 +1513,52 @@ impl Account {
         {
             let _ = storage.set_item(PHOTOS_AVAILABLE, if enabled { "1" } else { "0" });
         }
+        house::gap(ui);
+        house::caps(ui, "AI");
+        house::note(ui, "Both run on this server and are off until you turn them on.");
+        self.faces_settings_ui(ui, ctx);
+        house::gap(ui);
+        self.tags_settings_ui(ui, ctx);
+    }
+
+    /// AI tags (card 31): the switch, model table, download and progress, from `aitags`.
+    fn tags_settings_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let face_busy = self.face_settings.as_ref().is_some_and(|s| s["download"]["busy"].as_bool() == Some(true));
+        let ask = crate::aitags::ui(ui, ctx, self.tag_settings.as_ref(), self.busy, face_busy);
+        let downloading = self.tag_settings.as_ref().is_some_and(|s| s["download"]["busy"].as_bool() == Some(true));
+        match ask {
+            Some(crate::aitags::Ask::On(on)) => {
+                self.busy = true;
+                self.error = None;
+                call(&self.inbox, ctx, Method::Post, "api/photos/tags", Some(json!({"on": on})), Reply::TagSettings);
+            }
+            Some(crate::aitags::Ask::Model(key)) => {
+                self.busy = true;
+                self.error = None;
+                call(&self.inbox, ctx, Method::Post, "api/photos/tags", Some(json!({"model": key})), Reply::TagSettings);
+            }
+            Some(crate::aitags::Ask::Download) => {
+                self.busy = true;
+                self.error = None;
+                call(&self.inbox, ctx, Method::Post, "api/photos/tags/models", Some(json!({})), Reply::TagSettings);
+            }
+            None => {}
+        }
+        let tagging = self
+            .tag_settings
+            .as_ref()
+            .is_some_and(|s| s["on"].as_bool() == Some(true) && s["progress"]["done"].as_u64() < s["progress"]["all"].as_u64());
+        if downloading || tagging {
+            let every = if downloading { 1.0 } else { 5.0 };
+            if ctx.input(|i| i.time) - self.tags_polled > every {
+                self.tags_polled = ctx.input(|i| i.time);
+                call(&self.inbox, ctx, Method::Get, "api/photos/tags", None, Reply::TagSettings);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(every));
+        }
+    }
+
+    fn faces_settings_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let Some(state) = &self.face_settings else {
             house::note(ui, "Loading face recognition settings…");
             return;
