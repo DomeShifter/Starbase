@@ -107,7 +107,12 @@ fn with_speller<T>(lang: ProofLang, f: impl FnOnce(&Speller) -> T) -> Option<T> 
 
 /// The Proofing tab's choices, as the shared checker takes them.
 fn options(o: &proof::Options) -> starbase_spell::Options {
-    starbase_spell::Options { ignore_numbers: o.ignore_numbers, ignore_internet: o.ignore_internet, ignore_all_caps: o.ignore_uppercase, skip_capitalised: false }
+    starbase_spell::Options {
+        ignore_numbers: o.ignore_numbers,
+        ignore_internet: o.ignore_internet,
+        ignore_all_caps: o.ignore_uppercase,
+        skip_capitalised: false,
+    }
 }
 
 /// The misspelt words of `text` in `lang`. None while that language's dictionary isn't loaded.
