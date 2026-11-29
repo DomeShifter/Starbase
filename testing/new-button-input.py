@@ -20,7 +20,7 @@ What it checks (every line prints what it compared):
              is off the page, paused and EMPTY (networkState 0, no currentSrc). Before the fix it
              stayed loaded, which is what kept Firefox's media controls showing.
 """
-import base64, json, os, sys, time
+import base64, json, os, shutil, subprocess, sys, time
 
 # A 1x1 PNG and a 0.1 s silent WAV, written at run time (no fixtures in the repo).
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==")
@@ -62,6 +62,23 @@ def remote(argv):
     def names(s):
         return [f["name"] for f in (s.snapshot("home.files") or [])]
 
+    def open_menu(s, target, row):
+        """Open the "+ New" menu with real clicks and wait until `row` is drawn; say how many clicks it
+        took and, when a try fails, what the page showed (more than one click = worth a look)."""
+        for n in range(1, 4):
+            ready = lambda: s.snapshot("home.new.menu_open") is True and row in targets(s)
+            if s.wait_for(ready, secs=1):
+                return True
+            s.click_text(target)
+            if s.wait_for(ready, secs=4):
+                time.sleep(1.5)
+                if ready():
+                    print(br, f"note: menu {target!r} open after {n} click(s)", flush=True)
+                    return True
+            s.shot(f"{br}-menu-try{n}-{int(time.time()) % 1000}")
+            print(br, f"note: menu {target!r} try {n} failed: menu_open={s.snapshot('home.new.menu_open')} rename={json.dumps(s.snapshot('home.rename'))[:80]} targets={sorted(targets(s))[:40]}", flush=True)
+        return False
+
     with Session(br, testn=testn, outdir="shots") as s:
         s.sign_in("ada")
         s.open("drive")
@@ -85,9 +102,13 @@ def remote(argv):
         s.click_text("New folder")
         got = s.wait_for(lambda: len(s.snapshot("home.folders") or []) == folders0 + 1, secs=10)
         check("3 Drive New folder", bool(got), f"folders {folders0} -> {len(s.snapshot('home.folders') or [])}")
+        s.shot(f"{br}-2b-after-new-folder")
         s.key("Escape")  # leave the rename box
+        s.shot(f"{br}-2c-after-escape")
+        print(br, "note: after New folder:", json.dumps({k: s.snapshot("home." + k) for k in ("path", "folders", "new")})[:400], flush=True)
         for path in (txt, snd):
-            s.click_text("New")
+            # The menu may still be open from the step before: a second click would close it.
+            open_menu(s, "New", "Upload files…")
             s.upload(path, target="Upload files…")
             got = s.wait_for(lambda: os.path.basename(path) in names(s), secs=15)
             check(f"3 Drive upload {os.path.basename(path)}", bool(got))
@@ -109,12 +130,45 @@ def remote(argv):
             check("8 closed preview released its audio", ok, json.dumps(st))
             check("8 no media element left in Drive", s.pg.evaluate(MEDIA_COUNT) == 0)
 
+        # 8b. the same for a film (with a sound track), which is what shows media controls most often.
+        vid = f"/tmp/newbtn-{stamp}.webm"
+        made = shutil.which("ffmpeg") and subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=10:duration=3",
+             "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-c:v", "libvpx", "-c:a", "libvorbis", vid]).returncode == 0
+        check("8b film fixture made (ffmpeg)", bool(made))
+        if made:
+            open_menu(s, "New", "Upload files…")
+            s.upload(vid, target="Upload files…")
+            check("8b Drive upload film", bool(s.wait_for(lambda: os.path.basename(vid) in names(s), secs=15)))
+            s.click_text("item:" + os.path.basename(vid))
+            s.key("Return")
+            sel = "document.querySelector('video[data-starbase-preview]')"
+            got = s.wait_for(lambda: s.pg.evaluate("!!" + sel), secs=15)
+            check("8b film preview opened", bool(got))
+            if got:
+                s.pg.evaluate("window.__newbtn_media = " + sel)
+                time.sleep(1.5)
+                playing = s.pg.evaluate("(m => ({paused: m.paused, t: m.currentTime, ready: m.readyState, err: m.error && m.error.code}))(window.__newbtn_media)")
+                print(br, "note: film while open:", json.dumps(playing), flush=True)
+                s.shot(f"{br}-3b-film-preview")
+                s.key("Escape")
+                s.wait_for(lambda: s.pg.evaluate(MEDIA_COUNT) == 0, secs=10)
+                st = s.pg.evaluate("(m => ({on_page: m.isConnected, paused: m.paused, net: m.networkState, attr: m.getAttribute('src')}))(window.__newbtn_media)")
+                ok = (not st["on_page"]) and st["paused"] and st["net"] == 0 and not st["attr"]
+                check("8b closed preview released its film", ok, json.dumps(st))
+                check("8b no media element left in Drive", s.pg.evaluate(MEDIA_COUNT) == 0)
+                s.shot(f"{br}-3c-after-close")
+
         # Photos.
         s.hook("home:photos", on=True)
         time.sleep(2)
         if not s.wait_for(lambda: "photos:new" in targets(s), secs=10):
             s.hook("home:photos:enable")
         s.wait_for(lambda: "photos:new" in targets(s), secs=20)
+        # "Upload photos" is greyed out until the folder shown is a picture grid: turn Photos on for it
+        # (the same as the "Turn on" button; set-up, not the thing under test).
+        s.hook("home:photos:enable")
+        time.sleep(4)
         t = targets(s)
         pnew, psearch = t.get("photos:new"), t.get("photo-search")
         # 4. same place as Drive's.
@@ -124,6 +178,7 @@ def remote(argv):
         # 5. no Upload button; the menu's two rows.
         check("5 no top-right Upload button", "photos:upload" not in t, "target photos:upload absent")
         s.shot(f"{br}-4-photos-bar")
+        print(br, "note: Photos targets:", sorted(t)[:60], flush=True)
         s.click_text("photos:new")
         check("5 Photos menu open", s.snapshot("home.new.menu_open") is True)
         t = targets(s)
@@ -133,11 +188,12 @@ def remote(argv):
         s.shot(f"{br}-5-photos-menu")
         # 6. Upload photos, then New folder.
         total0 = s.snapshot("home.photos.upload.total") or 0
+        print(br, "note: before Upload photos:", s.snapshot("home.new.menu_open"), sorted(targets(s))[:60], flush=True)
         s.upload(png, target="Upload photos")
         got = s.wait_for(lambda: (s.snapshot("home.photos.upload.total") or 0) > total0, secs=15)
         check("6 Photos upload", bool(got), f"upload.total {total0} -> {s.snapshot('home.photos.upload.total')}")
         folders0 = len(s.snapshot("home.folders") or [])
-        s.click_text("photos:new")
+        open_menu(s, "photos:new", "New folder")
         s.click_text("New folder")
         got = s.wait_for(lambda: len(s.snapshot("home.folders") or []) == folders0 + 1, secs=10)
         check("6 Photos New folder", bool(got), f"folders {folders0} -> {len(s.snapshot('home.folders') or [])}")
