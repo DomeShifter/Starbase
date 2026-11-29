@@ -91,7 +91,7 @@ impl Home {
         }
         house::menu_sep(ui);
         if row(ui, "content_copy", "Copy", "Ctrl+C", !is_space) {
-            self.clipboard = Some((targets.clone(), false));
+            self.set_clipboard(targets.clone(), false);
             ui.close();
         }
         if row(ui, "drive_file_move", "Move to…", "", can_edit && !is_space) {
@@ -112,7 +112,7 @@ impl Home {
             ui.close();
         }
         if row(ui, "content_cut", "Cut", "Ctrl+X", can_edit && !is_space) {
-            self.clipboard = Some((targets.clone(), true));
+            self.set_clipboard(targets.clone(), true);
             ui.close();
         }
         if let Item::Folder(f) = item
@@ -217,30 +217,50 @@ impl Home {
         self.selected.clear();
     }
 
-    /// Paste in a Photos folder: Starbase's own copied pictures (Drive's clipboard), else the
-    /// pictures on the computer's clipboard (when the browser lets the page read them).
-    fn photo_paste(&mut self, ctx: &egui::Context) {
-        let Some(folder) = self.photo_folder() else {
+    /// Starbase's own Copy/Cut; a short text also goes on the computer's clipboard, so a picture
+    /// copied there earlier is not what Ctrl+V pastes next.
+    pub(super) fn set_clipboard(&mut self, items: Vec<Item>, cut: bool) {
+        let n = items.len();
+        self.store.clip_mark(&format!("Starbase: {n} item{} {}", if n == 1 { "" } else { "s" }, if cut { "cut" } else { "copied" }));
+        self.clipboard = Some((items, cut));
+    }
+
+    /// Paste in a Photos folder. Ctrl+V (`key`): the pictures in its paste event (a screenshot,
+    /// "Copy image" elsewhere) when there are any, else Starbase's own Copy. The menu: Starbase's own
+    /// Copy when there is one (no permission question), else the computer's clipboard (https only).
+    fn photo_paste(&mut self, ctx: &egui::Context, key: bool) {
+        if self.photo_folder().is_none() {
             self.photo_paste_log = Some("no folder".into());
             return;
+        }
+        if key || self.clipboard.is_none() {
+            self.photo_paste_log = Some(format!("computer clipboard ({})", if key { "Ctrl+V" } else { "menu" }));
+            self.photos.paste_os_pictures(ctx, &self.store, key);
+        } else {
+            self.photo_paste_own(ctx, "mine");
+        }
+    }
+
+    /// No picture came from the computer's clipboard (`status`, see `store::Pasted`): paste
+    /// Starbase's own Copy into the open Photos folder, or say why nothing was pasted.
+    fn photo_paste_own(&mut self, ctx: &egui::Context, status: &str) {
+        let Some(folder) = self.photo_folder() else { return };
+        let Some((items, cut)) = self.clipboard.clone() else {
+            let why = paste_message(status);
+            self.photo_paste_log = Some(format!("nothing ({status})"));
+            self.photos.say(ctx, why.into(), None);
+            return;
         };
-        let what = match &self.clipboard {
-            Some((items, cut)) => format!("{} {}", if *cut { "move" } else { "copy" }, items.len()),
-            None => "computer clipboard".into(),
-        };
-        self.photo_paste_log = Some(format!("{what} -> {folder}"));
-        match self.clipboard.clone() {
-            Some((items, false)) => {
-                for item in items {
-                    let url = match &item {
-                        Item::File(id) => format!("api/files/{id}/copy?folder={}", enc(&folder)),
-                        Item::Folder(p) => format!("api/folders/copy?path={}&to={}", enc(p), enc(&folder)),
-                    };
-                    call(&self.store, &self.inbox, ctx, Method::Post, url, None, |_| Reply::PhotosPasted);
-                }
-            }
-            Some((_, true)) => self.paste_into(ctx, folder),
-            None => self.photos.paste_os_pictures(ctx, &self.store, &folder),
+        self.photo_paste_log = Some(format!("{} {} -> {folder}", if cut { "move" } else { "copy" }, items.len()));
+        if cut {
+            return self.paste_into(ctx, folder);
+        }
+        for item in items {
+            let url = match &item {
+                Item::File(id) => format!("api/files/{id}/copy?folder={}", enc(&folder)),
+                Item::Folder(p) => format!("api/folders/copy?path={}&to={}", enc(p), enc(&folder)),
+            };
+            call(&self.store, &self.inbox, ctx, Method::Post, url, None, |_| Reply::PhotosPasted);
         }
     }
 
@@ -467,7 +487,7 @@ impl Home {
                 photos::Out::Undo => self.undo(ctx),
                 photos::Out::Delete(ids) => self.delete(ctx, ids.into_iter().map(Item::File).collect()),
                 photos::Out::Info(id) => self.show_details(ctx, Item::File(id)),
-                photos::Out::Copy(ids) => self.clipboard = Some((ids.into_iter().map(Item::File).collect(), false)),
+                photos::Out::Copy(ids) => self.set_clipboard(ids.into_iter().map(Item::File).collect(), false),
                 photos::Out::NewFolder => {
                     if let Some(folder) = self.photo_folder() {
                         let url = format!("api/folders?path={}&name=New%20folder", enc(&folder));
@@ -477,7 +497,8 @@ impl Home {
                         });
                     }
                 }
-                photos::Out::Paste => self.photo_paste(ctx),
+                photos::Out::Paste(key) => self.photo_paste(ctx, key),
+                photos::Out::PasteOwn(status) => self.photo_paste_own(ctx, &status),
             }
         }
     }
@@ -753,4 +774,26 @@ fn reload_history(store: &Backend, inbox: &Rc<RefCell<Vec<Reply>>>, ctx: &egui::
     call(store, inbox, ctx, Method::Get, format!("api/files/{id}/history"), None, move |b| {
         Reply::Versions(id, serde_json::from_slice(&b).unwrap_or_default())
     });
+}
+
+/// What Photos says when a Paste found nothing to paste (`status` from `store::Pasted`).
+pub(super) fn paste_message(status: &str) -> &'static str {
+    match status {
+        "denied" => "The browser did not let Starbase read the clipboard. Allow clipboard access for this site, or press Ctrl+V.",
+        "insecure" => "On this address the browser only hands pictures over with Ctrl+V. Press Ctrl+V to paste.",
+        _ => "Nothing to paste. Copy a photo or a picture first.",
+    }
+}
+
+#[cfg(test)]
+mod paste_message_tests {
+    #[test]
+    fn every_empty_paste_says_why() {
+        use super::paste_message;
+        for s in ["none", "mine", "denied", "insecure", "anything"] {
+            assert!(!paste_message(s).is_empty());
+        }
+        assert!(paste_message("insecure").contains("Ctrl+V"));
+        assert_ne!(paste_message("denied"), paste_message("none"));
+    }
 }

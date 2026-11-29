@@ -3,6 +3,9 @@
 //! - Arrows (keys, buttons, or a swipe/drag sideways) go to the next or previous picture; Esc
 //!   closes; Space plays or pauses the slideshow; + and − (or the wheel, or a pinch) zoom; 0 fits;
 //!   a double click zooms in or back.
+//! - The top bar keeps only Edit, Info, Download, Favourite and Bin; the ⋮ menu holds the rest
+//!   (slideshow, zoom, rotate, albums, Open with). A small zoom % shows only while zoomed in.
+//!   The slideshow's speed and shuffle sit on its own strip at the bottom while it runs.
 //! - Shown at 1024 px first (the 256 px one while that comes). The original is asked for only
 //!   when zoomed in past what 1024 px can show, no bigger than the GPU's largest texture.
 //! - The next and previous pictures are asked for ahead of time.
@@ -41,8 +44,12 @@ pub(super) struct Viewer {
     pub info: bool,
     /// Showing the stacked RAW file instead of the JPEG.
     pub raw: bool,
-    /// The "Open with" menu is showing.
+    /// The ⋮ menu is showing.
     pub menu: bool,
+    /// The ⋮ menu shows its "Open with" list.
+    pub with: bool,
+    /// The slideshow is on (its strip shows at the bottom), playing or paused.
+    pub show: bool,
     pub every: f64,
     pub next_at: f64,
     /// A sideways drag so far (not zoomed in).
@@ -95,6 +102,8 @@ impl Viewer {
             info: false,
             raw: false,
             menu: false,
+            with: false,
+            show: false,
             every: EVERY[1],
             next_at: 0.0,
             drag: 0.0,
@@ -152,12 +161,31 @@ impl Viewer {
         false
     }
 
-    /// Escape peels one layer, like Google Photos: the Open with menu, then the
-    /// Info panel, and only then the viewer itself. Returns false when the viewer
-    /// should close.
+    /// Ends the slideshow: it stops and its strip goes.
+    pub fn stop_show(&mut self) {
+        self.show = false;
+        self.playing = false;
+    }
+
+    /// Space: play the slideshow (showing its strip), or pause it.
+    pub fn play_pause(&mut self, now: f64) {
+        if self.playing {
+            self.playing = false;
+        } else {
+            self.show = true;
+            self.play(now);
+        }
+    }
+
+    /// Escape peels one layer, like Google Photos: the ⋮ menu, then the slideshow,
+    /// then the Info panel, and only then the viewer itself. Returns false when the
+    /// viewer should close.
     pub fn escape(&mut self) -> bool {
         if self.menu {
             self.menu = false;
+            self.with = false;
+        } else if self.show {
+            self.stop_show();
         } else if self.info {
             self.info = false;
         } else {
@@ -166,12 +194,87 @@ impl Viewer {
         true
     }
 
-    fn zoom_by(&mut self, f: f32) {
+    pub(super) fn zoom_by(&mut self, f: f32) {
         self.zoom = (self.zoom * f).clamp(1.0, MAX_ZOOM);
         if self.zoom == 1.0 {
             self.pan = Vec2::ZERO;
         }
     }
+}
+
+/// What the ⋮ menu offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum More {
+    Slideshow,
+    ZoomIn,
+    ZoomOut,
+    Fit,
+    RotateLeft,
+    RotateRight,
+    AddTo,
+    Remove,
+    OpenWith,
+}
+
+impl More {
+    /// Rows of one group sit together, with a line between groups.
+    fn group(self) -> u8 {
+        match self {
+            More::Slideshow => 0,
+            More::ZoomIn | More::ZoomOut | More::Fit => 1,
+            More::RotateLeft | More::RotateRight => 2,
+            More::AddTo | More::Remove | More::OpenWith => 3,
+        }
+    }
+
+    /// The row's test-hook name: `viewer:more:<key>`.
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            More::Slideshow => "slideshow",
+            More::ZoomIn => "zoom-in",
+            More::ZoomOut => "zoom-out",
+            More::Fit => "fit",
+            More::RotateLeft => "rotate-left",
+            More::RotateRight => "rotate-right",
+            More::AddTo => "add-to-album",
+            More::Remove => "remove-from-album",
+            More::OpenWith => "open-with",
+        }
+    }
+}
+
+/// The ⋮ menu's rows (command, icon, label, shortcut). `guest`: in an album shared with me
+/// (Some(true) = may edit it), where only looking and Remove from album are allowed.
+pub(super) fn more_rows(guest: Option<bool>, in_library: bool, in_album: bool) -> Vec<(More, &'static str, &'static str, &'static str)> {
+    let mut v = vec![
+        (More::Slideshow, "slideshow", "Slideshow", "Space"),
+        (More::ZoomIn, "zoom_in", "Zoom in", "+"),
+        (More::ZoomOut, "zoom_out", "Zoom out", "\u{2212}"),
+        (More::Fit, "fit_screen", "Fit to screen", "0"),
+    ];
+    let mine = guest.is_none();
+    if mine {
+        v.push((More::RotateLeft, "rotate_left", "Rotate left", "Shift+R"));
+        v.push((More::RotateRight, "rotate_right", "Rotate right", "R"));
+    }
+    if in_library && mine {
+        v.push((More::AddTo, "photo_library", "Add to album\u{2026}", "L"));
+    }
+    if in_library && in_album && guest.is_none_or(|edit| edit) {
+        v.push((More::Remove, "remove", "Remove from album", "Shift+L"));
+    }
+    if mine {
+        v.push((More::OpenWith, "open_in_new", "Open with\u{2026}", ""));
+    }
+    v
+}
+
+/// The ⋮ menu's width (rows with icons and shortcuts).
+const MENU_W: f32 = 260.0;
+
+/// The rect of the menu row just added, which started at `top`.
+fn row_rect(ui: &egui::Ui, top: f32) -> Rect {
+    Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top())
 }
 
 /// Keys, buttons, drags and drawing; false when the viewer was closed.
@@ -254,11 +357,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             v.next_at = now + v.every;
         }
         if i.consume_key(Modifiers::NONE, Key::Space) {
-            if v.playing {
-                v.playing = false;
-            } else {
-                v.play(now);
-            }
+            v.play_pause(now);
         }
         if i.consume_key(Modifiers::NONE, Key::Plus) || i.consume_key(Modifiers::NONE, Key::Equals) {
             v.zoom_by(1.5);
@@ -434,26 +533,40 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             ui.add(egui::Label::new(RichText::new(&shown).size(house::BODY).color(house::VIEW_BAR_TEXT)).truncate());
             ui.label(RichText::new(format!("{date} · {} of {}", v.pos + 1, n)).size(house::NOTE).color(house::VIEW_BAR_DIM));
         });
-        // In an album shared with me the server refuses everything but looking and (for Editors)
-        // Remove from album, so the bar only offers that (downloads come in the next step).
+        // Google Photos / Apple Photos: only the everyday actions stay on the bar (Edit, Info,
+        // Download, Favourite, Bin); the rest (slideshow, zoom, rotate, albums, Open with) sit in
+        // the ⋮ menu, and the slideshow's speed and shuffle live on its own strip at the bottom.
         let guest = pm.guest();
+        let rows = more_rows(guest, pm.in_library(), pm.open_album().is_some());
         bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if guest.is_none() && button(ui, "white_delete", "Move to bin (Delete)") {
                 acts.push(super::photos::Act::Delete);
             }
-            if pm.in_library()
-                && pm.open_album().is_some()
-                && guest.is_none_or(|edit| edit)
-                && button(ui, "white_remove", "Remove from this album (Shift-L)")
-            {
-                acts.push(super::photos::Act::Remove);
-            }
-            if pm.in_library() && guest.is_none() && button(ui, "white_photo_library", "Add to album (L)") {
-                acts.push(super::photos::Act::AddTo);
+            if !rows.is_empty() {
+                let r = house::icon_button(ui, "white_more_vert", "More options", v.menu);
+                house::target(ui.ctx(), "viewer:more", r.rect);
+                if r.clicked() {
+                    v.menu = !v.menu;
+                    v.with = false;
+                }
+                menu_at = Some(r.rect);
             }
             let starred = pm.pics.get(v.index()).is_some_and(|p| p.starred);
             if guest.is_none() && toggle(ui, if starred { "white_star_fill" } else { "white_star" }, "Favourite (F)", starred) {
                 acts.push(super::photos::Act::Favourite);
+            }
+            if guest.is_none() && button(ui, "white_download", "Download original") {
+                if let Some(f) = &raw_file {
+                    download(&f.id);
+                }
+                download(&id);
+                crate::house::toast(ctx, "Downloading the original");
+            }
+            if toggle(ui, "white_info", "Info (I)", v.info) {
+                v.info = !v.info;
+            }
+            if guest.is_none() && bar_text(ui, Some("edit"), "Edit", "Edit (E)", true, "viewer:edit").clicked() {
+                edit = true;
             }
             if raw_file.is_some() {
                 let label = if v.raw { "JPEG" } else { "RAW" };
@@ -462,94 +575,132 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                     v.raw = !v.raw;
                 }
             }
-            if guest.is_none() && button(ui, "white_rotate_right", "Rotate right (R)") {
-                acts.push(super::photos::Act::RotateRight);
-            }
-            if guest.is_none() && button(ui, "white_rotate_left", "Rotate left (Shift-R)") {
-                acts.push(super::photos::Act::RotateLeft);
-            }
-            if guest.is_none() && button(ui, "white_download", "Download") {
-                if let Some(f) = &raw_file {
-                    download(&f.id);
+            // How big, only while zoomed in (100% = one picture pixel per screen pixel); a click fits.
+            if v.zoom > 1.0 {
+                let pct = format!("{} %", (v.scale * 100.0).round());
+                if bar_text(ui, None, &pct, "Fit to screen (0)", false, "viewer:zoom-level").clicked() {
+                    v.zoom = 1.0;
+                    v.pan = Vec2::ZERO;
                 }
-                download(&id);
-                crate::house::toast(ctx, "Downloading the original");
-            }
-            // A small menu under the button: what can really be done with the original.
-            if guest.is_none() {
-                let with = bar_text(ui, None, "Open with…", "Open this picture another way", v.menu, "viewer:open-with");
-                if with.clicked() {
-                    v.menu = !v.menu;
-                }
-                menu_at = Some(with.rect);
-            }
-            if toggle(ui, "white_info", "Info (I)", v.info) {
-                v.info = !v.info;
-            }
-            if guest.is_none() && bar_text(ui, Some("edit"), "Edit", "Edit (E)", true, "viewer:edit").clicked() {
-                edit = true;
-            }
-            if toggle(ui, "white_shuffle", if v.shuffle { "Shuffle: on" } else { "Shuffle: off" }, v.shuffle) {
-                let seed = (now * 1000.0) as u64;
-                v.set_shuffle(!v.shuffle, seed);
-            }
-            let every = format!("{} s", v.every);
-            if bar_text(ui, None, &every, "Slideshow speed", false, "viewer:speed").clicked() {
-                let k = EVERY.iter().position(|&e| e == v.every).unwrap_or(1);
-                v.every = EVERY[(k + 1) % EVERY.len()];
-                v.next_at = now + v.every;
-            }
-            let (icon, tip) = if v.playing { ("white_pause", "Pause (Space)") } else { ("white_play_arrow", "Slideshow (Space)") };
-            if button(ui, icon, tip) {
-                if v.playing {
-                    v.playing = false;
-                } else {
-                    v.play(now);
-                }
-            }
-            if button(ui, "white_zoom_in", "Zoom in (+)") {
-                v.zoom_by(1.5);
-            }
-            if button(ui, "white_zoom_out", "Zoom out (−)") {
-                v.zoom_by(1.0 / 1.5);
             }
         });
         if v.menu
             && let Some(at) = menu_at
         {
-            let mut chosen = None;
-            let entries: &[&str] =
+            let mut chosen: Option<More> = None;
+            let mut with_pick = None;
+            let with_rows: &[&str] =
                 if cfg!(target_arch = "wasm32") { &["Download original", "Edit in Starbase editor"] } else { &["Edit in Starbase editor"] };
-            let r = egui::Area::new(egui::Id::unique("photo_open_with"))
+            let r = egui::Area::new(egui::Id::unique("photo_more"))
                 .order(Order::Tooltip)
-                .fixed_pos(pos2(at.right() - 200.0, at.bottom() + house::XS))
+                .fixed_pos(pos2(at.right() - MENU_W, at.bottom() + house::XS))
                 .show(ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.set_width(200.0);
-                        for (k, e) in entries.iter().enumerate() {
-                            let row =
-                                ui.add(egui::Button::new(RichText::new(*e).size(house::BODY)).frame(false).min_size(vec2(200.0, house::ROW_HEIGHT)));
-                            house::target(ctx, &format!("viewer:open-with:{e}"), row.rect);
-                            if row.clicked() {
-                                chosen = Some(k);
+                        house::menu(ui, MENU_W);
+                        if v.with {
+                            for (k, e) in with_rows.iter().enumerate() {
+                                let top = ui.cursor().top();
+                                let hit = house::menu_row(ui, None, e, "", true);
+                                house::target(ctx, &format!("viewer:open-with:{e}"), row_rect(ui, top));
+                                if hit {
+                                    with_pick = Some(k);
+                                }
+                            }
+                            return;
+                        }
+                        let mut group = rows.first().map(|r| r.0.group());
+                        for (m, icon, label, keys) in &rows {
+                            if group != Some(m.group()) {
+                                house::menu_sep(ui);
+                                group = Some(m.group());
+                            }
+                            let top = ui.cursor().top();
+                            let label = if *m == More::Slideshow && v.show { "End slideshow" } else { label };
+                            let hit = house::menu_row(ui, Some(icon), label, keys, true);
+                            house::target(ctx, &format!("viewer:more:{}", m.key()), row_rect(ui, top));
+                            if hit {
+                                chosen = Some(*m);
                             }
                         }
                     });
                 });
-            if let Some(k) = chosen {
+            if let Some(k) = with_pick {
                 v.menu = false;
-                match entries[k] {
+                v.with = false;
+                match with_rows[k] {
                     "Download original" => {
                         download(&id);
                         crate::house::toast(ctx, "Downloading the original");
                     }
                     _ => edit = true,
                 }
+            } else if let Some(m) = chosen {
+                v.menu = m == More::OpenWith;
+                v.with = m == More::OpenWith;
+                use super::photos::Act;
+                match m {
+                    More::Slideshow if v.show => v.stop_show(),
+                    More::Slideshow => {
+                        v.show = true;
+                        v.play(now);
+                    }
+                    More::ZoomIn => v.zoom_by(1.5),
+                    More::ZoomOut => v.zoom_by(1.0 / 1.5),
+                    More::Fit => {
+                        v.zoom = 1.0;
+                        v.pan = Vec2::ZERO;
+                    }
+                    More::RotateLeft => acts.push(Act::RotateLeft),
+                    More::RotateRight => acts.push(Act::RotateRight),
+                    More::AddTo => acts.push(Act::AddTo),
+                    More::Remove => acts.push(Act::Remove),
+                    More::OpenWith => {}
+                }
             } else if ctx.input(|i| i.pointer.any_pressed())
                 && !r.response.contains_pointer()
                 && !menu_at.is_some_and(|b| ctx.input(|i| i.pointer.interact_pos().is_some_and(|p| b.contains(p))))
             {
                 v.menu = false;
+                v.with = false;
+            }
+        }
+        // The slideshow's own controls, at the bottom while it runs (paused too): play or pause,
+        // the speed, shuffle, and end.
+        if v.show {
+            let w = 4.0 * house::BUTTON_HEIGHT + 3.0 * house::XS + 2.0 * house::S + 24.0;
+            let strip = Rect::from_center_size(
+                pos2(rect.left() + (rect.width() - side) / 2.0, rect.bottom() - house::L - house::BUTTON_HEIGHT / 2.0 - house::S),
+                vec2(w, house::BUTTON_HEIGHT + 2.0 * house::S),
+            );
+            painter.rect_filled(strip, egui::CornerRadius::same(255), house::VIEW_BAR);
+            house::target(ctx, "viewer:slideshow", strip);
+            let mut s = ui.new_child(
+                egui::UiBuilder::new().max_rect(strip.shrink2(vec2(house::S, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            house::view_bar_style(&mut s);
+            s.spacing_mut().item_spacing.x = house::XS;
+            let (icon, tip) = if v.playing { ("white_pause", "Pause (Space)") } else { ("white_play_arrow", "Play (Space)") };
+            if button(&mut s, icon, tip) {
+                if v.playing {
+                    v.playing = false;
+                } else {
+                    v.play(now);
+                }
+            }
+            let every = format!("{} s", v.every);
+            if bar_text(&mut s, None, &every, "Time per picture: 3, 5 or 10 seconds", false, "viewer:speed").clicked() {
+                let k = EVERY.iter().position(|&e| e == v.every).unwrap_or(1);
+                v.every = EVERY[(k + 1) % EVERY.len()];
+                v.next_at = now + v.every;
+            }
+            if toggle(&mut s, "white_shuffle", if v.shuffle { "Shuffle: on" } else { "Shuffle: off" }, v.shuffle) {
+                let seed = (now * 1000.0) as u64;
+                v.set_shuffle(!v.shuffle, seed);
+            }
+            let r = house::icon_button(&mut s, "white_close", "End slideshow (Esc)", false);
+            house::target(ctx, "viewer:slideshow:end", r.rect);
+            if r.clicked() {
+                v.stop_show();
             }
         }
         if v.info
@@ -1437,6 +1588,45 @@ mod tests {
         v.info = true;
         assert!(v.escape());
         assert!(!v.escape());
+    }
+
+    #[test]
+    fn escape_ends_the_slideshow_before_info_and_the_viewer() {
+        let mut v = Viewer::new(0, 3);
+        v.info = true;
+        v.menu = true;
+        v.with = true;
+        v.play_pause(0.0);
+        assert!(v.show && v.playing, "Space starts the slideshow and shows its strip");
+        assert!(v.escape());
+        assert!(!v.menu && !v.with && v.show, "the menu goes first");
+        assert!(v.escape());
+        assert!(!v.show && !v.playing && v.info, "then the slideshow");
+        assert!(v.escape());
+        assert!(!v.escape(), "then Info, then the viewer");
+        // Space pauses but keeps the strip, so speed and shuffle stay to hand.
+        let mut v = Viewer::new(0, 3);
+        v.play_pause(0.0);
+        v.play_pause(1.0);
+        assert!(v.show && !v.playing);
+    }
+
+    #[test]
+    fn the_more_menu_keeps_every_action_the_bar_lost() {
+        let keys = |rows: Vec<(More, &str, &str, &str)>| rows.iter().map(|r| r.0.key()).collect::<Vec<_>>().join(" ");
+        assert_eq!(
+            keys(more_rows(None, true, true)),
+            "slideshow zoom-in zoom-out fit rotate-left rotate-right add-to-album remove-from-album open-with"
+        );
+        assert_eq!(keys(more_rows(None, false, false)), "slideshow zoom-in zoom-out fit rotate-left rotate-right open-with", "Drive: no albums");
+        assert_eq!(keys(more_rows(None, true, false)), "slideshow zoom-in zoom-out fit rotate-left rotate-right add-to-album open-with");
+        // A shared album: looking only, and Remove for Editors.
+        assert_eq!(keys(more_rows(Some(false), true, true)), "slideshow zoom-in zoom-out fit");
+        assert_eq!(keys(more_rows(Some(true), true, true)), "slideshow zoom-in zoom-out fit remove-from-album");
+        // Every row with a key says which.
+        for (m, _, label, keys) in more_rows(None, true, true) {
+            assert!(m == More::OpenWith || !keys.is_empty(), "{label} has no shortcut");
+        }
     }
 
     #[test]

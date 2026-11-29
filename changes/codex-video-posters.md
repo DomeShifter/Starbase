@@ -1,2 +1,4 @@
-Drive and Photos show on-demand video posters for MP4, M4V, MOV, WebM and OGV when FFmpeg is available.
-Posters use the existing file permissions and are refreshed when a video changes. Originals are left intact.
+### Added
+- Starbase Drive and Starbase Photos: videos (MP4, M4V, MOV, WebM, OGV) show a poster picture
+  when FFmpeg is installed on the server. Posters follow the file's sharing and update when the
+  video changes; the original video is never touched.

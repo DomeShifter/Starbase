@@ -558,7 +558,12 @@ pub fn primary(text: &str) -> ui::Pill {
 
 /// A main button in another accent ([`BLUE`] in the Share dialog, as in Google's).
 pub fn primary_in(text: &str, accent: Color32) -> ui::Pill {
-    ui::primary_button(&look_in(accent), text)
+    primary_on(text, accent, Color32::WHITE)
+}
+
+/// A main button in any accent, with the text colour that reads on it (a light accent needs dark text).
+pub fn primary_on(text: &str, accent: Color32, ink: Color32) -> ui::Pill {
+    ui::primary_button(&ui::Look { accent, on_accent: ink, ..look() }, text)
 }
 
 /// A main button that can't be used yet: add it with `add_enabled(false, …)`, which greys it.
@@ -589,18 +594,23 @@ pub fn actions(ui: &mut Ui, labels: &[&str]) -> Option<usize> {
 
 /// A dialog's buttons in another accent.
 pub fn actions_in(ui: &mut Ui, labels: &[&str], accent: Color32) -> Option<usize> {
-    footer(ui, labels, accent, true)
+    footer(ui, labels, &look_in(accent), true)
+}
+
+/// `actions_in` with a light accent: `ink` is the main button's text colour.
+pub fn actions_on(ui: &mut Ui, labels: &[&str], accent: Color32, ink: Color32) -> Option<usize> {
+    footer(ui, labels, &ui::Look { accent, on_accent: ink, ..look() }, true)
 }
 
 /// A dialog's buttons with the main (last) one greyed out and not clickable while `main_on` is
 /// false, e.g. "Add" before anything is chosen.
 pub fn actions_gated(ui: &mut Ui, labels: &[&str], main_on: bool) -> Option<usize> {
-    footer(ui, labels, GREEN, main_on)
+    footer(ui, labels, &look_in(GREEN), main_on)
 }
 
-/// The dialog footer in `accent`, the main (last) button greyed out until `ready`.
-fn footer(ui: &mut Ui, labels: &[&str], accent: Color32, ready: bool) -> Option<usize> {
-    let rs = ui::dialog_footer(ui, &look_in(accent), labels, ready);
+/// The dialog footer in `look`, the main (last) button greyed out until `ready`.
+fn footer(ui: &mut Ui, labels: &[&str], look: &ui::Look, ready: bool) -> Option<usize> {
+    let rs = ui::dialog_footer(ui, look, labels, ready);
     let mut hit = None;
     for (i, (l, r)) in labels.iter().zip(&rs).enumerate() {
         target(ui.ctx(), l, r.rect);
