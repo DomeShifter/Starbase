@@ -161,6 +161,13 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
     for act in ["rename", "members", "settings", "delete"] {
         assert_eq!(post(&app, &format!("{url}/{act}"), "cat", json!({"name": "x", "members": []})).await.status, 403, "editor {act}");
     }
+    // A view-only picture from a third person is refused (rule 3); once it is hers to edit it goes in.
+    let private_id = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Private").unwrap().0;
+    let share = |role| sharing::Share { people: vec![("cat".into(), role)], link: sharing::Role::None, ..Default::default() };
+    sharing::set(&app.store, sharing::Item::Folder(&private_id), &share(sharing::Role::View)).unwrap();
+    let g = post(&app, &format!("{url}/add"), "cat", json!({"files": [c]})).await;
+    assert_eq!((g.status, g.json["ids"].clone()), (200, json!([])), "view-only picture refused: {}", g.json);
+    sharing::set(&app.store, sharing::Item::Folder(&private_id), &share(sharing::Role::None)).unwrap();
     // Remove keeps the file.
     assert_eq!(post(&app, &format!("{url}/remove"), "cat", json!({"files": [b]})).await.json["count"], 4);
     assert!(app.store.full("ann/Trip/b.jpg").is_file());
@@ -171,6 +178,11 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
     assert_eq!(post(&app, &format!("{url}/members"), "bob", json!({"members": [["ann", "viewer"]]})).await.status, 400);
     assert_eq!(post(&app, &format!("{url}/members"), "bob", json!({"members": [["bob", "manager"]]})).await.status, 200);
     assert_eq!(get(&app, &url, Some("ann"), &[]).await.json["role"], "manager");
+    // A Manager can't delete the album (rule 1) or touch the owner's switches (rule 2).
+    for act in ["delete", "settings"] {
+        assert_eq!(post(&app, &format!("{url}/{act}"), "bob", json!({"show_places": true})).await.status, 403, "manager {act}");
+    }
+    assert_eq!(get(&app, &url, Some("ann"), &[]).await.status, 200, "album still there");
     assert_eq!(get(&app, &url, Some("cat"), &[]).await.status, 404, "Cat is no longer a member");
     assert!(names(&get(&app, &url, Some("bob"), &[]).await).contains(&"k.jpg".to_string()));
 

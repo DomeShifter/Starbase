@@ -249,6 +249,10 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
         if role < need {
             return Err(error(403, if need == Role::Editor { "Viewers can't change this album." } else { "Only the album's Managers can do that." }));
         }
+        // The delete and the places/names switches are the owner's own, like Google Photos.
+        if matches!(act.as_str(), "delete" | "settings") && me.username != owner {
+            return Err(error(403, "Only the album's owner can do that."));
+        }
         let ids = ids_of(&b);
         let mut changed: Vec<String> = Vec::new();
         match act.as_str() {
@@ -266,11 +270,12 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
                 return Ok(json!({"on": on, "ids": changed}));
             }
             "add" => {
-                // Only pictures I may see through my own account (not through any album), never locked ones.
+                // Only my own pictures or ones I may edit (not view-only ones from a third person, never
+                // through any album, never locked ones).
                 let acc = sharing::Access::new(&a.store, a.auth, Some(&me));
                 let mut files = files_of(&all[at]);
                 for f in &ids {
-                    if !files.contains(f) && files.len() < MAX_FILES && seen(a, &acc, f).is_some() {
+                    if !files.contains(f) && files.len() < MAX_FILES && acc.file_role(f) >= sharing::Role::Edit && seen(a, &acc, f).is_some() {
                         files.push(f.clone());
                         changed.push(f.clone());
                         if me.username != owner {

@@ -271,9 +271,9 @@ always a Manager and can't be removed or changed.
 - `GET /api/photos/albums/OWNER/ID`: the album with `role`, `members`, `show_places`,
   `show_names` and its `photos` (the `folder` of each is blank for guests).
 - `POST /api/photos/albums/OWNER/ID/ACT`: `star` (anyone in it, my own star), `add` and
-  `remove` (Editor; only pictures I can already see through my own account, never locked ones;
-  removing keeps the file), `rename`, `delete`, `members` `{"members": [[username, role]]}` and
-  `settings` `{"show_places", "show_names"}` (Manager).
+  `remove` (Editor; only my own pictures or ones I can edit, never view-only ones from a third person or locked ones;
+  removing keeps the file), `rename` and `members` `{"members": [[username, role]]}` (Manager), `delete` and
+  `settings` `{"show_places", "show_names"}` (the owner only).
 - The **album pass**: `thumb/ID/SIZE?album=OWNER/ID`, `info/ID?album=OWNER/ID` and
   `faces/ID?album=OWNER/ID` open a picture to a member only while it is in that album. The pass is
   used nowhere else: Drive lists, search, zip downloads and a guest's own Timeline, Places,
