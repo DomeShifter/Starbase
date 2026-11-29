@@ -20,6 +20,8 @@ Steps, all real clicks, per browser:
     My files (API list), and its `sharing` is gone.
  5. bob: "Shared with me" no longer has the file; bob's "Sharing" view has none of ada's rows
     (bob must only ever see his own shares), and the API list gives bob no `sharing` on ada's files.
+ Also a folder (one file inside) shared with bob (can view): its row, Manage, Stop sharing, and bob
+ seeing the file inside before the stop and not after.
  6. ada again: stop the other two (link, public link) the same way -> none of this run's rows left.
 """
 import json, os, sys, time
@@ -52,14 +54,14 @@ def open_sharing(s):
     assert s.wait_for(lambda: s.snapshot("home.view") == "sharing", secs=20), f"Sharing did not open: view={s.snapshot('home.view')}"
 
 
-def stop(s, fid, name, tag):
+def stop(s, fid, name, tag, file_id=None):
     """Two real clicks on a row's Stop sharing; True when the row went and the file stayed."""
     s.click_text(f"sharing:stop:{fid}", settle=1)
     armed = s.wait_for(lambda: s.snapshot("home.sharing.confirm_stop") == fid, secs=10)
     still = name in rows(s, tag)
     s.click_text(f"sharing:stop:{fid}", settle=1.5)
     gone = s.wait_for(lambda: name not in rows(s, tag) and not s.snapshot("home.loading"), secs=20)
-    f = [x for x in files(s) if x["id"] == fid]
+    f = [x for x in files(s) if x["id"] == (file_id or fid)]  # a folder row: the file inside it must still be there
     kept = len(f) == 1 and not f[0].get("sharing")
     print(f"  stop {name}: asked first={bool(armed)} row kept until 2nd click={still} gone={bool(gone)} file kept, unshared={kept}")
     return bool(armed) and still and bool(gone) and kept
@@ -69,22 +71,40 @@ def run(browser, base):
     tag = f"shv{int(time.time())}{browser[:2]}"
     names = {k: f"{tag}-{k}.txt" for k in ("bob", "link", "public", "private")}
     ok = True
-    with Session(browser, base=base, outdir=f"shots/{browser}-ada") as s:
+    with Session(browser, base=base, outdir=f"shots/{browser}-setup") as s:
         s.sign_in("ada")
         for n in names.values():
             api(s, "POST", f"api/files?name={n}&folder=ada&as_is=1", raw="hello " + n)
         mine = {f["name"]: f["id"] for f in files(s) if tag in f["name"]}
         assert len(mine) == 4, f"set-up: {len(mine)} of 4 files made: {mine}"
         ids = {k: mine[n] for k, n in names.items()}
+        # A folder shared with bob (can view), with one file inside it.
+        dname, inside = f"{tag}-dir", f"{tag}-inside.txt"
+        dpath = f"ada/{dname}"
+        api(s, "POST", f"api/folders?path=ada&name={dname}")
+        api(s, "POST", f"api/files?name={inside}&folder={dpath}&as_is=1", raw="hello inside")
+        inside_id = [f["id"] for f in files(s) if f["name"] == inside][0]
+        api(s, "POST", f"api/folders/sharing?path={dpath.replace('/', '%2F')}", {"people": {"bob": "view"}})
         api(s, "POST", f"api/files/{ids['bob']}/sharing", {"people": {"bob": "edit"}})
         api(s, "POST", f"api/files/{ids['link']}/sharing", {"link": "view"})
         api(s, "POST", f"api/files/{ids['public']}/sharing", {"public": {"on": True}})
 
-        s.open("drive")
+
+    # bob can open both before anything is stopped (so "loses access" below means something).
+    # (Its own session after ada's: two browser sessions cannot be open at once.)
+    with Session(browser, base=base, outdir=f"shots/{browser}-bob0") as b:
+        b.sign_in("bob")
+        before = sorted(f["name"] for f in files(b) if tag in f["name"])
+    has = names["bob"] in before and inside in before
+    print(f"{browser}: bob before: sees {before} -> shared file and the file in the shared folder both there={has}")
+    ok &= has
+
+    with Session(browser, base=base, outdir=f"shots/{browser}-ada") as s:
+        s.sign_in("ada").open("drive")
         # 1. The left list entry.
         open_sharing(s)
         # 2. The rows.
-        got = s.wait_for(lambda: len(rows(s, tag)) == 3 and rows(s, tag), secs=20) or rows(s, tag)
+        got = s.wait_for(lambda: len(rows(s, tag)) == 4 and rows(s, tag), secs=20) or rows(s, tag)
         want = {names["bob"]: "Bob (can edit)", names["link"]: "Anyone signed in with the link can view", names["public"]: "Public link (no sign-in needed)"}
         for n, w in want.items():
             r = got.get(n)
@@ -92,9 +112,12 @@ def run(browser, base):
             good = bool(r) and (r["with"] == w or (n == names["bob"] and r["with"].endswith("(can edit)") and r["people"] == [{"username": "bob", "role": "edit"}]))
             print(f"{browser}: row {n}: {r and r['with']!r} -> {good}")
             ok &= good
-        private_hidden = names["private"] not in got
-        print(f"{browser}: rows of this run {len(got)}/3, private file hidden={private_hidden}")
-        ok &= len(got) == 3 and private_hidden
+        d = next((r for r in got.values() if r["kind"] == "folder"), None)
+        dgood = bool(d) and d["key"] == dpath and d["with"].endswith("(can view)") and d["people"] == [{"username": "bob", "role": "view"}]
+        print(f"{browser}: folder row: {d and (d['name'], d['key'], d['with'])!r} -> {dgood}")
+        private_hidden = names["private"] not in got and inside not in got
+        print(f"{browser}: rows of this run {len(got)}/4, private file and the file inside the folder not listed={private_hidden}")
+        ok &= len(got) == 4 and private_hidden and dgood
         s.shot("1-sharing-view")
         # 3. Manage opens the Share dialog.
         s.click_text(f"sharing:manage:{ids['bob']}", settle=1.5)
@@ -102,10 +125,20 @@ def run(browser, base):
         s.shot("2-manage-dialog")
         s.key("Escape", settle=1)
         closed = s.wait_for(lambda: not (s.snapshot().get("targets") or {}).get("share:dialog"), secs=10)
-        print(f"{browser}: Manage -> Share dialog open={bool(dialog)}, Escape closed it={bool(closed)}, rows still {len(rows(s, tag))}/3")
-        ok &= bool(dialog) and bool(closed) and len(rows(s, tag)) == 3
+        print(f"{browser}: Manage -> Share dialog open={bool(dialog)}, Escape closed it={bool(closed)}, rows still {len(rows(s, tag))}/4")
+        ok &= bool(dialog) and bool(closed) and len(rows(s, tag)) == 4
+        if d:  # Manage on the folder row too
+            s.click_text(f"sharing:manage:{dpath}", settle=1.5)
+            dialog = s.wait_for(lambda: (s.snapshot().get("targets") or {}).get("share:dialog"), secs=15)
+            s.shot("2b-manage-folder-dialog")
+            s.key("Escape", settle=1)
+            closed = s.wait_for(lambda: not (s.snapshot().get("targets") or {}).get("share:dialog"), secs=10)
+            print(f"{browser}: Manage (folder) -> Share dialog open={bool(dialog)}, Escape closed it={bool(closed)}")
+            ok &= bool(dialog) and bool(closed)
         # 4. Stop sharing with bob.
         ok &= stop(s, ids["bob"], names["bob"], tag)
+        if d:
+            ok &= stop(s, dpath, d["name"], tag, file_id=inside_id)
         s.shot("3-after-stop")
 
     # 5. bob sees nothing of ada's.
@@ -132,8 +165,9 @@ def run(browser, base):
         left = rows(s, tag)
         print(f"{browser}: this run's rows left={len(left)} (want 0)")
         ok &= not left
-        for fid in ids.values():  # tidy up: this run's files to the bin
+        for fid in list(ids.values()) + [inside_id]:  # tidy up: this run's files to the bin
             api(s, "DELETE", f"api/files/{fid}")
+        api(s, "DELETE", f"api/folders?path={dpath.replace('/', '%2F')}")
     return ok
 
 
