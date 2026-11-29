@@ -3,6 +3,9 @@
 //! - Arrows (keys, buttons, or a swipe/drag sideways) go to the next or previous picture; Esc
 //!   closes; Space plays or pauses the slideshow; + and − (or the wheel, or a pinch) zoom; 0 fits;
 //!   a double click zooms in or back.
+//! - The top bar keeps only Edit, Info, Download, Favourite and Bin; the ⋮ menu holds the rest
+//!   (slideshow, zoom, rotate, albums, Open with). A small zoom % shows only while zoomed in.
+//!   The slideshow's speed and shuffle sit on its own strip at the bottom while it runs.
 //! - Shown at 1024 px first (the 256 px one while that comes). The original is asked for only
 //!   when zoomed in past what 1024 px can show, no bigger than the GPU's largest texture.
 //! - The next and previous pictures are asked for ahead of time.
@@ -41,8 +44,12 @@ pub(super) struct Viewer {
     pub info: bool,
     /// Showing the stacked RAW file instead of the JPEG.
     pub raw: bool,
-    /// The "Open with" menu is showing.
+    /// The ⋮ menu is showing.
     pub menu: bool,
+    /// The ⋮ menu shows its "Open with" list.
+    pub with: bool,
+    /// The slideshow is on (its strip shows at the bottom), playing or paused.
+    pub show: bool,
     pub every: f64,
     pub next_at: f64,
     /// A sideways drag so far (not zoomed in).
@@ -95,6 +102,8 @@ impl Viewer {
             info: false,
             raw: false,
             menu: false,
+            with: false,
+            show: false,
             every: EVERY[1],
             next_at: 0.0,
             drag: 0.0,
@@ -152,12 +161,31 @@ impl Viewer {
         false
     }
 
-    /// Escape peels one layer, like Google Photos: the Open with menu, then the
-    /// Info panel, and only then the viewer itself. Returns false when the viewer
-    /// should close.
+    /// Ends the slideshow: it stops and its strip goes.
+    pub fn stop_show(&mut self) {
+        self.show = false;
+        self.playing = false;
+    }
+
+    /// Space: play the slideshow (showing its strip), or pause it.
+    pub fn play_pause(&mut self, now: f64) {
+        if self.playing {
+            self.playing = false;
+        } else {
+            self.show = true;
+            self.play(now);
+        }
+    }
+
+    /// Escape peels one layer, like Google Photos: the ⋮ menu, then the slideshow,
+    /// then the Info panel, and only then the viewer itself. Returns false when the
+    /// viewer should close.
     pub fn escape(&mut self) -> bool {
         if self.menu {
             self.menu = false;
+            self.with = false;
+        } else if self.show {
+            self.stop_show();
         } else if self.info {
             self.info = false;
         } else {
@@ -166,12 +194,87 @@ impl Viewer {
         true
     }
 
-    fn zoom_by(&mut self, f: f32) {
+    pub(super) fn zoom_by(&mut self, f: f32) {
         self.zoom = (self.zoom * f).clamp(1.0, MAX_ZOOM);
         if self.zoom == 1.0 {
             self.pan = Vec2::ZERO;
         }
     }
+}
+
+/// What the ⋮ menu offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum More {
+    Slideshow,
+    ZoomIn,
+    ZoomOut,
+    Fit,
+    RotateLeft,
+    RotateRight,
+    AddTo,
+    Remove,
+    OpenWith,
+}
+
+impl More {
+    /// Rows of one group sit together, with a line between groups.
+    fn group(self) -> u8 {
+        match self {
+            More::Slideshow => 0,
+            More::ZoomIn | More::ZoomOut | More::Fit => 1,
+            More::RotateLeft | More::RotateRight => 2,
+            More::AddTo | More::Remove | More::OpenWith => 3,
+        }
+    }
+
+    /// The row's test-hook name: `viewer:more:<key>`.
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            More::Slideshow => "slideshow",
+            More::ZoomIn => "zoom-in",
+            More::ZoomOut => "zoom-out",
+            More::Fit => "fit",
+            More::RotateLeft => "rotate-left",
+            More::RotateRight => "rotate-right",
+            More::AddTo => "add-to-album",
+            More::Remove => "remove-from-album",
+            More::OpenWith => "open-with",
+        }
+    }
+}
+
+/// The ⋮ menu's rows (command, icon, label, shortcut). `guest`: in an album shared with me
+/// (Some(true) = may edit it), where only looking and Remove from album are allowed.
+pub(super) fn more_rows(guest: Option<bool>, in_library: bool, in_album: bool) -> Vec<(More, &'static str, &'static str, &'static str)> {
+    let mut v = vec![
+        (More::Slideshow, "slideshow", "Slideshow", "Space"),
+        (More::ZoomIn, "zoom_in", "Zoom in", "+"),
+        (More::ZoomOut, "zoom_out", "Zoom out", "\u{2212}"),
+        (More::Fit, "fit_screen", "Fit to screen", "0"),
+    ];
+    let mine = guest.is_none();
+    if mine {
+        v.push((More::RotateLeft, "rotate_left", "Rotate left", "Shift+R"));
+        v.push((More::RotateRight, "rotate_right", "Rotate right", "R"));
+    }
+    if in_library && mine {
+        v.push((More::AddTo, "photo_library", "Add to album\u{2026}", "L"));
+    }
+    if in_library && in_album && guest.is_none_or(|edit| edit) {
+        v.push((More::Remove, "remove", "Remove from album", "Shift+L"));
+    }
+    if mine {
+        v.push((More::OpenWith, "open_in_new", "Open with\u{2026}", ""));
+    }
+    v
+}
+
+/// The ⋮ menu's width (rows with icons and shortcuts).
+const MENU_W: f32 = 260.0;
+
+/// The rect of the menu row just added, which started at `top`.
+fn row_rect(ui: &egui::Ui, top: f32) -> Rect {
+    Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top())
 }
 
 /// Keys, buttons, drags and drawing; false when the viewer was closed.
@@ -254,11 +357,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             v.next_at = now + v.every;
         }
         if i.consume_key(Modifiers::NONE, Key::Space) {
-            if v.playing {
-                v.playing = false;
-            } else {
-                v.play(now);
-            }
+            v.play_pause(now);
         }
         if i.consume_key(Modifiers::NONE, Key::Plus) || i.consume_key(Modifiers::NONE, Key::Equals) {
             v.zoom_by(1.5);
@@ -434,26 +533,40 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             ui.add(egui::Label::new(RichText::new(&shown).size(house::BODY).color(house::VIEW_BAR_TEXT)).truncate());
             ui.label(RichText::new(format!("{date} · {} of {}", v.pos + 1, n)).size(house::NOTE).color(house::VIEW_BAR_DIM));
         });
-        // In an album shared with me the server refuses everything but looking and (for Editors)
-        // Remove from album, so the bar only offers that (downloads come in the next step).
+        // Google Photos / Apple Photos: only the everyday actions stay on the bar (Edit, Info,
+        // Download, Favourite, Bin); the rest (slideshow, zoom, rotate, albums, Open with) sit in
+        // the ⋮ menu, and the slideshow's speed and shuffle live on its own strip at the bottom.
         let guest = pm.guest();
+        let rows = more_rows(guest, pm.in_library(), pm.open_album().is_some());
         bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if guest.is_none() && button(ui, "white_delete", "Move to bin (Delete)") {
                 acts.push(super::photos::Act::Delete);
             }
-            if pm.in_library()
-                && pm.open_album().is_some()
-                && guest.is_none_or(|edit| edit)
-                && button(ui, "white_remove", "Remove from this album (Shift-L)")
-            {
-                acts.push(super::photos::Act::Remove);
-            }
-            if pm.in_library() && guest.is_none() && button(ui, "white_photo_library", "Add to album (L)") {
-                acts.push(super::photos::Act::AddTo);
+            if !rows.is_empty() {
+                let r = house::icon_button(ui, "white_more_vert", "More options", v.menu);
+                house::target(ui.ctx(), "viewer:more", r.rect);
+                if r.clicked() {
+                    v.menu = !v.menu;
+                    v.with = false;
+                }
+                menu_at = Some(r.rect);
             }
             let starred = pm.pics.get(v.index()).is_some_and(|p| p.starred);
             if guest.is_none() && toggle(ui, if starred { "white_star_fill" } else { "white_star" }, "Favourite (F)", starred) {
                 acts.push(super::photos::Act::Favourite);
+            }
+            if guest.is_none() && button(ui, "white_download", "Download original") {
+                if let Some(f) = &raw_file {
+                    download(&f.id);
+                }
+                download(&id);
+                crate::house::toast(ctx, "Downloading the original");
+            }
+            if toggle(ui, "white_info", "Info (I)", v.info) {
+                v.info = !v.info;
+            }
+            if guest.is_none() && bar_text(ui, Some("edit"), "Edit", "Edit (E)", true, "viewer:edit").clicked() {
+                edit = true;
             }
             if raw_file.is_some() {
                 let label = if v.raw { "JPEG" } else { "RAW" };
@@ -462,94 +575,132 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                     v.raw = !v.raw;
                 }
             }
-            if guest.is_none() && button(ui, "white_rotate_right", "Rotate right (R)") {
-                acts.push(super::photos::Act::RotateRight);
-            }
-            if guest.is_none() && button(ui, "white_rotate_left", "Rotate left (Shift-R)") {
-                acts.push(super::photos::Act::RotateLeft);
-            }
-            if guest.is_none() && button(ui, "white_download", "Download") {
-                if let Some(f) = &raw_file {
-                    download(&f.id);
+            // How big, only while zoomed in (100% = one picture pixel per screen pixel); a click fits.
+            if v.zoom > 1.0 {
+                let pct = format!("{} %", (v.scale * 100.0).round());
+                if bar_text(ui, None, &pct, "Fit to screen (0)", false, "viewer:zoom-level").clicked() {
+                    v.zoom = 1.0;
+                    v.pan = Vec2::ZERO;
                 }
-                download(&id);
-                crate::house::toast(ctx, "Downloading the original");
-            }
-            // A small menu under the button: what can really be done with the original.
-            if guest.is_none() {
-                let with = bar_text(ui, None, "Open with…", "Open this picture another way", v.menu, "viewer:open-with");
-                if with.clicked() {
-                    v.menu = !v.menu;
-                }
-                menu_at = Some(with.rect);
-            }
-            if toggle(ui, "white_info", "Info (I)", v.info) {
-                v.info = !v.info;
-            }
-            if guest.is_none() && bar_text(ui, Some("edit"), "Edit", "Edit (E)", true, "viewer:edit").clicked() {
-                edit = true;
-            }
-            if toggle(ui, "white_shuffle", if v.shuffle { "Shuffle: on" } else { "Shuffle: off" }, v.shuffle) {
-                let seed = (now * 1000.0) as u64;
-                v.set_shuffle(!v.shuffle, seed);
-            }
-            let every = format!("{} s", v.every);
-            if bar_text(ui, None, &every, "Slideshow speed", false, "viewer:speed").clicked() {
-                let k = EVERY.iter().position(|&e| e == v.every).unwrap_or(1);
-                v.every = EVERY[(k + 1) % EVERY.len()];
-                v.next_at = now + v.every;
-            }
-            let (icon, tip) = if v.playing { ("white_pause", "Pause (Space)") } else { ("white_play_arrow", "Slideshow (Space)") };
-            if button(ui, icon, tip) {
-                if v.playing {
-                    v.playing = false;
-                } else {
-                    v.play(now);
-                }
-            }
-            if button(ui, "white_zoom_in", "Zoom in (+)") {
-                v.zoom_by(1.5);
-            }
-            if button(ui, "white_zoom_out", "Zoom out (−)") {
-                v.zoom_by(1.0 / 1.5);
             }
         });
         if v.menu
             && let Some(at) = menu_at
         {
-            let mut chosen = None;
-            let entries: &[&str] =
+            let mut chosen: Option<More> = None;
+            let mut with_pick = None;
+            let with_rows: &[&str] =
                 if cfg!(target_arch = "wasm32") { &["Download original", "Edit in Starbase editor"] } else { &["Edit in Starbase editor"] };
-            let r = egui::Area::new(egui::Id::unique("photo_open_with"))
+            let r = egui::Area::new(egui::Id::unique("photo_more"))
                 .order(Order::Tooltip)
-                .fixed_pos(pos2(at.right() - 200.0, at.bottom() + house::XS))
+                .fixed_pos(pos2(at.right() - MENU_W, at.bottom() + house::XS))
                 .show(ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.set_width(200.0);
-                        for (k, e) in entries.iter().enumerate() {
-                            let row =
-                                ui.add(egui::Button::new(RichText::new(*e).size(house::BODY)).frame(false).min_size(vec2(200.0, house::ROW_HEIGHT)));
-                            house::target(ctx, &format!("viewer:open-with:{e}"), row.rect);
-                            if row.clicked() {
-                                chosen = Some(k);
+                        house::menu(ui, MENU_W);
+                        if v.with {
+                            for (k, e) in with_rows.iter().enumerate() {
+                                let top = ui.cursor().top();
+                                let hit = house::menu_row(ui, None, e, "", true);
+                                house::target(ctx, &format!("viewer:open-with:{e}"), row_rect(ui, top));
+                                if hit {
+                                    with_pick = Some(k);
+                                }
+                            }
+                            return;
+                        }
+                        let mut group = rows.first().map(|r| r.0.group());
+                        for (m, icon, label, keys) in &rows {
+                            if group != Some(m.group()) {
+                                house::menu_sep(ui);
+                                group = Some(m.group());
+                            }
+                            let top = ui.cursor().top();
+                            let label = if *m == More::Slideshow && v.show { "End slideshow" } else { label };
+                            let hit = house::menu_row(ui, Some(icon), label, keys, true);
+                            house::target(ctx, &format!("viewer:more:{}", m.key()), row_rect(ui, top));
+                            if hit {
+                                chosen = Some(*m);
                             }
                         }
                     });
                 });
-            if let Some(k) = chosen {
+            if let Some(k) = with_pick {
                 v.menu = false;
-                match entries[k] {
+                v.with = false;
+                match with_rows[k] {
                     "Download original" => {
                         download(&id);
                         crate::house::toast(ctx, "Downloading the original");
                     }
                     _ => edit = true,
                 }
+            } else if let Some(m) = chosen {
+                v.menu = m == More::OpenWith;
+                v.with = m == More::OpenWith;
+                use super::photos::Act;
+                match m {
+                    More::Slideshow if v.show => v.stop_show(),
+                    More::Slideshow => {
+                        v.show = true;
+                        v.play(now);
+                    }
+                    More::ZoomIn => v.zoom_by(1.5),
+                    More::ZoomOut => v.zoom_by(1.0 / 1.5),
+                    More::Fit => {
+                        v.zoom = 1.0;
+                        v.pan = Vec2::ZERO;
+                    }
+                    More::RotateLeft => acts.push(Act::RotateLeft),
+                    More::RotateRight => acts.push(Act::RotateRight),
+                    More::AddTo => acts.push(Act::AddTo),
+                    More::Remove => acts.push(Act::Remove),
+                    More::OpenWith => {}
+                }
             } else if ctx.input(|i| i.pointer.any_pressed())
                 && !r.response.contains_pointer()
                 && !menu_at.is_some_and(|b| ctx.input(|i| i.pointer.interact_pos().is_some_and(|p| b.contains(p))))
             {
                 v.menu = false;
+                v.with = false;
+            }
+        }
+        // The slideshow's own controls, at the bottom while it runs (paused too): play or pause,
+        // the speed, shuffle, and end.
+        if v.show {
+            let w = 4.0 * house::BUTTON_HEIGHT + 3.0 * house::XS + 2.0 * house::S + 24.0;
+            let strip = Rect::from_center_size(
+                pos2(rect.left() + (rect.width() - side) / 2.0, rect.bottom() - house::L - house::BUTTON_HEIGHT / 2.0 - house::S),
+                vec2(w, house::BUTTON_HEIGHT + 2.0 * house::S),
+            );
+            painter.rect_filled(strip, egui::CornerRadius::same(255), house::VIEW_BAR);
+            house::target(ctx, "viewer:slideshow", strip);
+            let mut s = ui.new_child(
+                egui::UiBuilder::new().max_rect(strip.shrink2(vec2(house::S, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            house::view_bar_style(&mut s);
+            s.spacing_mut().item_spacing.x = house::XS;
+            let (icon, tip) = if v.playing { ("white_pause", "Pause (Space)") } else { ("white_play_arrow", "Play (Space)") };
+            if button(&mut s, icon, tip) {
+                if v.playing {
+                    v.playing = false;
+                } else {
+                    v.play(now);
+                }
+            }
+            let every = format!("{} s", v.every);
+            if bar_text(&mut s, None, &every, "Time per picture: 3, 5 or 10 seconds", false, "viewer:speed").clicked() {
+                let k = EVERY.iter().position(|&e| e == v.every).unwrap_or(1);
+                v.every = EVERY[(k + 1) % EVERY.len()];
+                v.next_at = now + v.every;
+            }
+            if toggle(&mut s, "white_shuffle", if v.shuffle { "Shuffle: on" } else { "Shuffle: off" }, v.shuffle) {
+                let seed = (now * 1000.0) as u64;
+                v.set_shuffle(!v.shuffle, seed);
+            }
+            let r = house::icon_button(&mut s, "white_close", "End slideshow (Esc)", false);
+            house::target(ctx, "viewer:slideshow:end", r.rect);
+            if r.clicked() {
+                v.stop_show();
             }
         }
         if v.info
@@ -577,6 +728,9 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             }
             if let Some((f, t)) = o.save {
                 pm.save_info(ctx, store, &p.id, info_with(&d, &f, &t));
+            }
+            if let Some((word, keep)) = o.ai {
+                pm.ai_tag(ctx, store, &p.id, &word, keep);
             }
             goto = g;
             if who.is_some() {
@@ -672,6 +826,8 @@ pub(super) enum Sec {
     Map(f64, f64),
     People,
     Albums,
+    /// The AI's suggested tags (word, how sure 0..1): only when AI tags are on and the picture has some.
+    AiTags(Vec<(String, f64)>),
 }
 
 /// Day of the week of a date (Sakamoto's method), "Sunday".
@@ -778,7 +934,11 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
         out.push(Sec::Albums);
     }
     let labels = i["labels"].as_array().map(|a| a.iter().filter_map(|l| l.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-    out.push(Sec::Edit("labels", "Labels", "label", labels, "Add labels, separated by commas".into()));
+    out.push(Sec::Edit("labels", "Tags", "label", labels, "Add tags, separated by commas".into()));
+    let ai = ai_tags(d);
+    if !ai.is_empty() {
+        out.push(Sec::AiTags(ai));
+    }
     for (k, label, icon, exif) in [
         ("subject", "Subject", "sticky_note_2", None),
         ("copyright", "Copyright", "description", x["copyright"].as_str()),
@@ -812,9 +972,51 @@ pub(super) fn info_lines(p: &super::photos::Pic, albums: &[&super::photos::album
         .flat_map(|s| match s {
             Sec::Facts(_, _, rows) => rows,
             Sec::Edit(_, label, _, v, _) if !v.is_empty() => vec![(label, v)],
+            Sec::AiTags(t) => vec![("AI tags", t.into_iter().map(|(w, _)| w).collect::<Vec<_>>().join(", "))],
             _ => vec![],
         })
         .collect()
+}
+
+/// The AI tags of the Info answer (`ai_tags`: `[{"word", "score"}]`, empty when AI tags are off or
+/// the picture isn't scanned yet), best first, without repeats or words that are already one of the
+/// picture's own tags.
+pub(super) fn ai_tags(d: &Json) -> Vec<(String, f64)> {
+    let own: Vec<String> = d["info"]["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).map(str::to_lowercase).collect();
+    let mut out: Vec<(String, f64)> = Vec::new();
+    for t in d["ai_tags"].as_array().into_iter().flatten() {
+        let (w, score) = match t {
+            Json::String(w) => (w.as_str(), 0.0),
+            _ => (t["word"].as_str().unwrap_or(""), t["score"].as_f64().unwrap_or(0.0)),
+        };
+        let w = w.trim();
+        if w.is_empty() || own.contains(&w.to_lowercase()) || out.iter().any(|(x, _)| x.eq_ignore_ascii_case(w)) {
+            continue;
+        }
+        out.push((w.to_string(), score));
+    }
+    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    out
+}
+
+/// The Info answer `d` after "keep" (`keep`: the word joins the picture's tags) or "remove" of the
+/// AI tag `word`: shown at once, before the server answers.
+pub(super) fn ai_tag_applied(d: &Json, word: &str, keep: bool) -> Json {
+    let mut d = d.clone();
+    if let Some(a) = d["ai_tags"].as_array_mut() {
+        a.retain(|t| t.as_str().or_else(|| t["word"].as_str()) != Some(word));
+    }
+    if keep {
+        if !d["info"].is_object() {
+            d["info"] = json!({});
+        }
+        let mut l: Vec<Json> = d["info"]["labels"].as_array().cloned().unwrap_or_default();
+        if !l.iter().any(|x| x.as_str().is_some_and(|x| x.eq_ignore_ascii_case(word))) {
+            l.push(json!(word));
+        }
+        d["info"]["labels"] = Json::Array(l);
+    }
+    d
 }
 
 /// The typed fields with `field` set to `text` (labels split at commas), as the server takes them.
@@ -948,9 +1150,61 @@ struct InfoOut {
     save: Option<(String, String)>,
     /// Where the small map goes: (screen rect, lat, lon).
     map: Option<(Rect, f64, f64)>,
+    /// An AI tag's button pressed: (word, true = Keep, false = Remove).
+    ai: Option<(String, bool)>,
 }
 
 /// A section heading in the Info panel: its icon, then the name in capitals.
+/// The "AI tags" row: each tag a chip with a dashed-looking outline (so it reads apart from the
+/// people's own tags); for someone who may edit the picture, Keep (it becomes one of the picture's
+/// tags) and Remove (wrong: gone for everyone). Targets: `viewer:info:ai-tags` (the row),
+/// `viewer:info:ai-tag:N`, `viewer:info:ai-keep:N`, `viewer:info:ai-remove:N`.
+fn ai_tags_row(c: &mut egui::Ui, ctx: &egui::Context, tags: &[(String, f64)], writable: bool, out: &mut Option<(String, bool)>) {
+    info_heading(c, "AI tags", "label");
+    let top = c.cursor().top();
+    let chip = |ui: &mut egui::Ui, n: usize, word: &str, score: f64| {
+        let r = egui::Frame::new()
+            .stroke(egui::Stroke::new(1.0, house::VIEW_BAR_DIM))
+            .corner_radius(egui::CornerRadius::same(house::BUTTON_RADIUS))
+            .inner_margin(egui::Margin::symmetric(house::S as i8, house::XS as i8))
+            .show(ui, |ui| ui.label(RichText::new(word).size(house::BODY).italics().color(house::VIEW_BAR_TEXT)))
+            .response;
+        let tip = if score > 0.0 { format!("Suggested by AI ({:.0}% sure)", score * 100.0) } else { "Suggested by AI".to_string() };
+        let r = r.on_hover_text(tip);
+        house::target(ctx, &format!("viewer:info:ai-tag:{n}"), r.rect);
+    };
+    if writable {
+        c.spacing_mut().item_spacing.y = house::XS;
+        for (n, (word, score)) in tags.iter().enumerate() {
+            c.horizontal(|row| {
+                row.spacing_mut().item_spacing.x = house::XS;
+                chip(row, n, word, *score);
+                row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
+                    let r = house::icon_button(row, "white_close", &format!("Remove \"{word}\": it's wrong (for everyone)"), false);
+                    house::target(ctx, &format!("viewer:info:ai-remove:{n}"), r.rect);
+                    if r.clicked() {
+                        *out = Some((word.clone(), false));
+                    }
+                    let r = row.add(house::quiet_in("Keep", house::VIEW_BAR_LINK)).on_hover_text(format!("Add \"{word}\" to this picture's tags"));
+                    house::target(ctx, &format!("viewer:info:ai-keep:{n}"), r.rect);
+                    if r.clicked() {
+                        *out = Some((word.clone(), true));
+                    }
+                });
+            });
+        }
+        c.spacing_mut().item_spacing.y = 0.0;
+    } else {
+        c.horizontal_wrapped(|row| {
+            row.spacing_mut().item_spacing = vec2(house::XS, house::XS);
+            for (n, (word, score)) in tags.iter().enumerate() {
+                chip(row, n, word, *score);
+            }
+        });
+    }
+    house::target(ctx, "viewer:info:ai-tags", Rect::from_min_max(pos2(c.max_rect().left(), top), pos2(c.max_rect().right(), c.cursor().top())));
+}
+
 fn info_heading(c: &mut egui::Ui, heading: &str, icon: &str) {
     c.add_space(house::L);
     c.horizontal(|h| {
@@ -1004,6 +1258,7 @@ fn info_panel(
     });
     let mut go = None;
     let mut who = None;
+    let mut ai = None;
     let mut lock = false;
     egui::ScrollArea::vertical().auto_shrink([false, true]).show(&mut c, |c| {
         for sec in info_sections(p, albums, d, names) {
@@ -1047,6 +1302,10 @@ fn info_panel(
                             }
                         }
                     }
+                    continue;
+                }
+                Sec::AiTags(tags) => {
+                    ai_tags_row(c, &ctx, &tags, writable, &mut ai);
                     continue;
                 }
                 Sec::People => {
@@ -1128,7 +1387,7 @@ fn info_panel(
             lock = r.clicked();
         }
     });
-    InfoOut { go, lock, close, who, save, map }
+    InfoOut { go, lock, close, who, save, map, ai }
 }
 
 /// A white icon button on the dark bar (its hook target is `viewer:<icon>`).
@@ -1182,12 +1441,13 @@ mod tests {
                     Sec::Map(..) => "map",
                     Sec::People => "People",
                     Sec::Albums => "Albums",
+                    Sec::AiTags(..) => "AI tags",
                 })
                 .collect::<Vec<_>>()
         };
         assert_eq!(
             heads(&info_sections(&p, &[], &json!({}), &[])),
-            ["Title", "Caption", "File", "Date", "People", "Labels", "Subject", "Copyright", "Artist", "Licence"]
+            ["Title", "Caption", "File", "Date", "People", "Tags", "Subject", "Copyright", "Artist", "Licence"]
         );
         p.width = 4032;
         p.height = 3024;
@@ -1209,7 +1469,7 @@ mod tests {
                 "Place",
                 "map",
                 "People",
-                "Labels",
+                "Tags",
                 "Subject",
                 "Copyright",
                 "Artist",
@@ -1226,6 +1486,41 @@ mod tests {
         assert_eq!(get("Keywords"), "Lisbon · Portugal · Trip · sea");
         assert!(matches!(&s[0], Sec::Edit("title", _, _, v, _) if v == "Bay"));
         assert_eq!(info_with(&d, "labels", "sea, , boats ")["labels"], json!(["sea", "boats"]));
+    }
+
+    #[test]
+    fn ai_tags_row_shows_only_real_suggestions() {
+        let p = super::super::photos::Pic::default();
+        let heads = |d: &Json| info_sections(&p, &[], d, &[]).iter().filter(|s| matches!(s, Sec::AiTags(_))).count();
+        // AI tags off, or the picture not scanned yet: the Info answer has none, so no row at all.
+        assert_eq!(heads(&json!({})), 0);
+        assert_eq!(heads(&json!({"ai_tags": []})), 0);
+        let d = json!({"info": {"labels": ["Dog"]}, "ai_tags": [{"word": "beach", "score": 0.4}, {"word": "dog", "score": 0.9}, {"word": "sky", "score": 0.7}, {"word": "Sky", "score": 0.2}, {"word": " "}]});
+        // Best first; a word that is already one of the picture's tags, repeats and blanks left out.
+        assert_eq!(ai_tags(&d).iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["sky", "beach"]);
+        let s = info_sections(&p, &[], &d, &[]);
+        let at = |h: &str| s.iter().position(|x| matches!((x, h), (Sec::Edit("labels", ..), "Tags") | (Sec::AiTags(_), "AI tags")));
+        assert_eq!(at("AI tags"), at("Tags").map(|i| i + 1), "the AI row sits right under the people's own tags");
+        assert!(info_lines(&p, &[], &d).contains(&("AI tags", "sky, beach".to_string())));
+        // Plain words (the picture lists' "ai" form) work too.
+        assert_eq!(ai_tags(&json!({"ai_tags": ["cat"]})), vec![("cat".to_string(), 0.0)]);
+    }
+
+    #[test]
+    fn ai_tag_keep_and_remove_show_at_once() {
+        let d = json!({"info": {"title": "Bay", "labels": ["sea"]}, "ai_tags": [{"word": "boat", "score": 0.8}, {"word": "sky", "score": 0.6}]});
+        let kept = ai_tag_applied(&d, "boat", true);
+        assert_eq!(kept["info"]["labels"], json!(["sea", "boat"]));
+        assert_eq!(kept["info"]["title"], "Bay");
+        assert_eq!(ai_tags(&kept), vec![("sky".to_string(), 0.6)]);
+        let gone = ai_tag_applied(&d, "sky", false);
+        assert_eq!(gone["info"]["labels"], json!(["sea"]));
+        assert_eq!(ai_tags(&gone), vec![("boat".to_string(), 0.8)]);
+        // Keeping into a picture with no tags yet; keeping a word twice adds it once.
+        let k = ai_tag_applied(&json!({"ai_tags": ["cat"]}), "cat", true);
+        assert_eq!(k["info"]["labels"], json!(["cat"]));
+        assert_eq!(ai_tag_applied(&k, "cat", true)["info"]["labels"], json!(["cat"]));
+        assert!(ai_tags(&k).is_empty());
     }
 
     #[test]
@@ -1293,6 +1588,45 @@ mod tests {
         v.info = true;
         assert!(v.escape());
         assert!(!v.escape());
+    }
+
+    #[test]
+    fn escape_ends_the_slideshow_before_info_and_the_viewer() {
+        let mut v = Viewer::new(0, 3);
+        v.info = true;
+        v.menu = true;
+        v.with = true;
+        v.play_pause(0.0);
+        assert!(v.show && v.playing, "Space starts the slideshow and shows its strip");
+        assert!(v.escape());
+        assert!(!v.menu && !v.with && v.show, "the menu goes first");
+        assert!(v.escape());
+        assert!(!v.show && !v.playing && v.info, "then the slideshow");
+        assert!(v.escape());
+        assert!(!v.escape(), "then Info, then the viewer");
+        // Space pauses but keeps the strip, so speed and shuffle stay to hand.
+        let mut v = Viewer::new(0, 3);
+        v.play_pause(0.0);
+        v.play_pause(1.0);
+        assert!(v.show && !v.playing);
+    }
+
+    #[test]
+    fn the_more_menu_keeps_every_action_the_bar_lost() {
+        let keys = |rows: Vec<(More, &str, &str, &str)>| rows.iter().map(|r| r.0.key()).collect::<Vec<_>>().join(" ");
+        assert_eq!(
+            keys(more_rows(None, true, true)),
+            "slideshow zoom-in zoom-out fit rotate-left rotate-right add-to-album remove-from-album open-with"
+        );
+        assert_eq!(keys(more_rows(None, false, false)), "slideshow zoom-in zoom-out fit rotate-left rotate-right open-with", "Drive: no albums");
+        assert_eq!(keys(more_rows(None, true, false)), "slideshow zoom-in zoom-out fit rotate-left rotate-right add-to-album open-with");
+        // A shared album: looking only, and Remove for Editors.
+        assert_eq!(keys(more_rows(Some(false), true, true)), "slideshow zoom-in zoom-out fit");
+        assert_eq!(keys(more_rows(Some(true), true, true)), "slideshow zoom-in zoom-out fit remove-from-album");
+        // Every row with a key says which.
+        for (m, _, label, keys) in more_rows(None, true, true) {
+            assert!(m == More::OpenWith || !keys.is_empty(), "{label} has no shortcut");
+        }
     }
 
     #[test]

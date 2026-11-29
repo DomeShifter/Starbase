@@ -80,11 +80,11 @@ impl PhotoMode {
         store.pick_media(Box::new(move |name, bytes| PhotoMode::push(&inbox, &ctx, Got::Picked(name, bytes))));
     }
 
-    /// Paste with nothing of Starbase's own copied: the pictures on the computer's clipboard, when
-    /// the browser lets the page read them (a refused read or no picture there does nothing).
-    pub(in crate::home) fn paste_os_pictures(&self, ctx: &egui::Context, store: &Backend, _folder: &str) {
+    /// Paste: the pictures on the computer's clipboard (`from_key`: the Ctrl+V paste event's).
+    /// The answer comes back as `Got::OsPaste`, also when there is nothing (never silent).
+    pub(in crate::home) fn paste_os_pictures(&self, ctx: &egui::Context, store: &Backend, from_key: bool) {
         let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
-        store.paste_pictures(Box::new(move |name, bytes| PhotoMode::push(&inbox, &ctx, Got::Picked(name, bytes))));
+        store.paste_pictures(from_key, Box::new(move |got| PhotoMode::push(&inbox, &ctx, Got::OsPaste(got))));
     }
 
     /// A file came from the picker: line it up.
@@ -147,6 +147,9 @@ impl PhotoMode {
         }
         if self.up.dirty && !self.up.busy() {
             self.up.dirty = false;
+            // The new pictures reach the index a moment after the upload answers (the first listing
+            // can still say 0 waiting): keep listing for a while, as after a paste.
+            self.relist_until = now + super::PASTE_RELIST_FOR;
             if let Some(f) = folder {
                 self.list(ctx, store, f);
             }

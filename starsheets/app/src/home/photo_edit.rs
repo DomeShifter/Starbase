@@ -759,7 +759,7 @@ impl Editor {
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("photo_edit")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(rect, 0, theme::PAGE);
+            ui.painter().rect_filled(rect, 0, theme::page());
             let panel = Rect::from_min_max(pos2(rect.right() - PANEL, rect.top() + TOP), pos2(rect.right(), rect.bottom() - BOTTOM));
             let top = Rect::from_min_size(rect.min, vec2(rect.width(), TOP));
             let bottom = Rect::from_min_max(pos2(rect.left(), rect.bottom() - BOTTOM), rect.max);
@@ -780,28 +780,28 @@ impl Editor {
     }
 
     fn top_ui(&mut self, ui: &mut Ui, top: Rect) {
-        ui.painter().rect_filled(top, 0, Color32::WHITE);
-        ui.painter().hline(top.x_range(), top.bottom(), Stroke::new(1.0, theme::DIVIDER));
+        ui.painter().rect_filled(top, 0, theme::page());
+        ui.painter().hline(top.x_range(), top.bottom(), Stroke::new(1.0, theme::divider()));
         let mut bar =
             ui.new_child(egui::UiBuilder::new().max_rect(top.shrink2(vec2(house::M, house::S))).layout(Layout::left_to_right(Align::Center)));
         if house::close_button(&mut bar) {
             self.cancel();
         }
         bar.add_space(house::S);
-        bar.label(RichText::new("Edit").size(18.0).color(theme::TEXT));
+        bar.label(RichText::new("Edit").size(18.0).color(theme::text()));
         bar.add_space(house::M);
-        bar.add(egui::Label::new(RichText::new(&self.name).size(house::BODY).color(theme::TEXT_DIM)).truncate());
+        bar.add(egui::Label::new(RichText::new(&self.name).size(house::BODY).color(theme::text_dim())).truncate());
     }
 
     /// The picture: fitted in the middle, the crop over it in the Crop tab.
     fn stage_ui(&mut self, ui: &mut Ui, stage: Rect) {
         let painter = ui.painter_at(stage);
-        painter.rect_filled(stage, 0, theme::MENU_HOVER);
+        painter.rect_filled(stage, 0, paint::stage());
         let area = stage.shrink(house::XL + if self.tab == Tab::Crop { GRAB } else { 0.0 });
         let tex = if self.comparing { self.original.as_ref() } else { self.preview.as_ref() };
         let Some(tex) = tex else {
             let text = if self.error.is_some() && self.src.is_none() { "" } else { "Loading…" };
-            painter.text(stage.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(16.0), theme::TEXT_DIM);
+            painter.text(stage.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(16.0), theme::text_dim());
             return;
         };
         let [w, h] = tex.size();
@@ -900,8 +900,8 @@ impl Editor {
     }
 
     fn panel_ui(&mut self, ui: &mut Ui, panel: Rect) {
-        ui.painter().rect_filled(panel, 0, Color32::WHITE);
-        ui.painter().vline(panel.left(), panel.y_range(), Stroke::new(1.0, theme::DIVIDER));
+        ui.painter().rect_filled(panel, 0, theme::card());
+        ui.painter().vline(panel.left(), panel.y_range(), Stroke::new(1.0, theme::divider()));
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(panel.shrink(house::L)).layout(Layout::top_down(Align::Min)));
         house::form_style(&mut ui);
         let mut tab = [Tab::Crop, Tab::Adjust, Tab::Filters].iter().position(|t| *t == self.tab).unwrap_or(1);
@@ -931,10 +931,10 @@ impl Editor {
         house::gap(ui);
         house::caps(ui, "Rotate and flip");
         ui.horizontal(|ui| {
-            if ui.add(house::secondary_in("Rotate 90°", super::ACCENT)).on_hover_text("Turn a quarter to the left").clicked() {
+            if ui.add(house::secondary_in("Rotate 90°", paint::accent())).on_hover_text("Turn a quarter to the left").clicked() {
                 self.rotate();
             }
-            if ui.add(house::secondary_in("Flip", super::ACCENT)).on_hover_text("Mirror left to right").clicked() {
+            if ui.add(house::secondary_in("Flip", paint::accent())).on_hover_text("Mirror left to right").clicked() {
                 self.flip();
             }
         });
@@ -951,7 +951,7 @@ impl Editor {
         house::caps(ui, "Quick fixes");
         ui.horizontal_wrapped(|ui| {
             let auto =
-                ui.add(house::secondary_in("Auto", super::ACCENT)).on_hover_text("Set brightness, contrast and colour balance from the picture");
+                ui.add(house::secondary_in("Auto", paint::accent())).on_hover_text("Set brightness, contrast and colour balance from the picture");
             self.hits[0] = Some(auto.rect);
             if auto.clicked() {
                 self.auto();
@@ -998,19 +998,19 @@ impl Editor {
                             Some(i) => self.filter_tex.get(*i),
                             None => self.original.as_ref(),
                         };
-                        p.rect_filled(r, 8, theme::MENU_HOVER);
+                        p.rect_filled(r, 8, theme::menu_hover());
                         if let Some(t) = t {
                             let [w, h] = t.size();
                             p.image(t.id(), r, super::photos::cover_uv(w as f32, h as f32), Color32::WHITE);
                         }
                         if on {
-                            p.rect_stroke(r, 8, Stroke::new(3.0, super::ACCENT), egui::StrokeKind::Inside);
+                            p.rect_stroke(r, 8, Stroke::new(3.0, paint::accent()), egui::StrokeKind::Inside);
                         } else if resp.hovered() {
-                            p.rect_stroke(r, 8, Stroke::new(1.0, theme::BOX), egui::StrokeKind::Inside);
+                            p.rect_stroke(r, 8, Stroke::new(1.0, theme::edge()), egui::StrokeKind::Inside);
                         }
                         let resp = resp.on_hover_text(*label);
                         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, *label));
-                        let colour = if on { super::ACCENT } else { theme::TEXT };
+                        let colour = if on { paint::accent() } else { theme::text() };
                         let (cap, _) = ui.allocate_exact_size(vec2(side, 18.0), Sense::hover());
                         ui.painter().text(cap.left_center(), egui::Align2::LEFT_CENTER, *label, egui::FontId::proportional(house::NOTE), colour);
                         if resp.clicked() {
@@ -1039,8 +1039,8 @@ impl Editor {
     }
 
     fn bottom_ui(&mut self, ui: &mut Ui, bottom: Rect, ctx: &egui::Context, store: &Backend) {
-        ui.painter().rect_filled(bottom, 0, Color32::WHITE);
-        ui.painter().hline(bottom.x_range(), bottom.top(), Stroke::new(1.0, theme::DIVIDER));
+        ui.painter().rect_filled(bottom, 0, theme::page());
+        ui.painter().hline(bottom.x_range(), bottom.top(), Stroke::new(1.0, theme::divider()));
         let mut bar =
             ui.new_child(egui::UiBuilder::new().max_rect(bottom.shrink2(vec2(house::L, house::S))).layout(Layout::left_to_right(Align::Center)));
         house::form_style(&mut bar);
@@ -1051,26 +1051,25 @@ impl Editor {
             self.do_redo();
         }
         // Hold to compare: the original while the button is held down.
-        let text = RichText::new("Compare").size(house::BODY).color(theme::TEXT);
+        let text = RichText::new("Compare").size(house::BODY).color(theme::text());
         let b = match crate::icons::icon("visibility") {
             Some(img) => egui::Button::image_and_text(img, text),
             None => egui::Button::new(text),
         };
         let cmp = bar
             .add(
-                b.fill(if self.comparing { house::SELECTED } else { Color32::WHITE })
-                    .stroke(Stroke::new(1.0, theme::BOX))
+                b.fill(if self.comparing { paint::selected() } else { theme::card() })
+                    .stroke(Stroke::new(1.0, theme::edge()))
                     .corner_radius(CornerRadius::same(house::BUTTON_RADIUS))
                     .min_size(vec2(0.0, house::BUTTON_HEIGHT))
                     .sense(Sense::click_and_drag()),
             )
             .on_hover_text("Hold to see the original (\\)");
         self.compare_button = cmp.is_pointer_button_down_on();
-        if bar
-            .add_enabled(!self.edits.is_identity(), house::secondary_in("Reset", super::ACCENT))
-            .on_hover_text("Back to the original picture")
-            .clicked()
-        {
+        house::target(bar.ctx(), "photo_edit:compare", cmp.rect);
+        let reset = bar.add_enabled(!self.edits.is_identity(), house::secondary_in("Reset", paint::accent()));
+        house::target(bar.ctx(), "photo_edit:reset", reset.rect);
+        if reset.on_hover_text("Back to the original picture").clicked() {
             self.reset();
         }
         if let Some(e) = self.error.clone() {
@@ -1078,14 +1077,15 @@ impl Editor {
             bar.add(egui::Label::new(RichText::new(e).size(house::NOTE).color(house::ERROR)).truncate());
         } else if let Some(m) = &self.message {
             bar.add_space(house::M);
-            bar.add(egui::Label::new(RichText::new(m).size(house::NOTE).color(theme::TEXT_DIM)).truncate());
+            bar.add(egui::Label::new(RichText::new(m).size(house::NOTE).color(theme::text_dim())).truncate());
         }
         bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = house::S;
             let save = if self.saving { "Saving…" } else { "Save" };
             let ok = self.writable && !self.saving;
-            let b = if ok { house::primary_in(save, super::ACCENT) } else { house::primary_off(save) };
+            let b = if ok { house::primary_on(save, paint::accent(), paint::on_accent()) } else { house::primary_off(save) };
             let r = ui.add_enabled(ok, b);
+            house::target(ui.ctx(), "photo_edit:save", r.rect);
             let r = match &self.why_not {
                 Some(why) if !self.writable => r.on_disabled_hover_text(why.as_str()),
                 _ => r.on_hover_text("Keep these edits (the picture file itself doesn't change)"),
@@ -1093,14 +1093,18 @@ impl Editor {
             if r.clicked() {
                 self.save(ctx, store);
             }
-            if ui.add_enabled(self.writable && !self.saving, house::secondary_in("Save a copy…", super::ACCENT)).clicked() {
+            let copy = ui.add_enabled(self.writable && !self.saving, house::secondary_in("Save a copy…", paint::accent()));
+            house::target(ui.ctx(), "photo_edit:copy", copy.rect);
+            if copy.clicked() {
                 self.ask = Some(Ask::Copy);
             }
-            if ui.add(house::secondary_in("Cancel", super::ACCENT)).clicked() {
+            let cancel = ui.add(house::secondary_in("Cancel", paint::accent()));
+            house::target(ui.ctx(), "photo_edit:cancel", cancel.rect);
+            if cancel.clicked() {
                 self.cancel();
             }
             if let Some(why) = self.why_not.as_ref().filter(|_| !self.writable && self.loaded) {
-                ui.add(egui::Label::new(RichText::new(why).size(house::NOTE).color(theme::TEXT_DIM)).truncate());
+                ui.add(egui::Label::new(RichText::new(why).size(house::NOTE).color(theme::text_dim())).truncate());
             }
         });
     }
@@ -1132,7 +1136,7 @@ impl Editor {
             if ask == Ask::Copy {
                 house::text(ui, "A new JPEG picture with these edits, next to this one. The original stays as it is.");
                 if self.dirty() {
-                    house::note(ui, "Your edits are saved first.");
+                    house::note(ui, "Your edits are not saved onto this picture: Save does that.");
                 }
                 house::gap(ui);
                 ui.checkbox(&mut self.strip_location, RichText::new("Leave out where it was taken (recommended for sharing)").size(house::BODY));
@@ -1146,7 +1150,7 @@ impl Editor {
             } else {
                 house::text(ui, &body);
             }
-            house::actions_in(ui, &labels, super::ACCENT)
+            house::actions_on(ui, &labels, paint::accent(), paint::on_accent())
         });
         let enter = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
         if close || hit == Some(0) || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -1283,9 +1287,9 @@ fn shown(exposure: bool, v: f32) -> String {
 /// it back to `default`. True when the value changed.
 fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, min: f32, max: f32, default: f32, fmt: impl Fn(f32) -> String) -> bool {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(house::BODY).color(theme::TEXT));
+        ui.label(RichText::new(label).size(house::BODY).color(theme::text()));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(fmt(*v)).size(house::NOTE).color(theme::TEXT_DIM));
+            ui.label(RichText::new(fmt(*v)).size(house::NOTE).color(theme::text_dim()));
         });
     });
     let before = *v;
@@ -1294,10 +1298,10 @@ fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, min: f32, max: f32, default
         ui.spacing_mut().slider_width = w;
         let vis = &mut ui.visuals_mut().widgets;
         for s in [&mut vis.inactive, &mut vis.hovered, &mut vis.active] {
-            s.bg_fill = super::ACCENT;
-            s.fg_stroke = Stroke::new(1.0, super::ACCENT);
+            s.bg_fill = paint::accent();
+            s.fg_stroke = Stroke::new(1.0, paint::accent());
         }
-        ui.visuals_mut().selection.bg_fill = super::ACCENT;
+        ui.visuals_mut().selection.bg_fill = paint::accent();
         ui.add(egui::Slider::new(v, min..=max).show_value(false).trailing_fill(true).text(""))
     });
     let r = r.inner.on_hover_text("Double-click to reset");
@@ -1315,9 +1319,9 @@ fn chip(ui: &mut Ui, label: &str, on: bool) -> bool {
 
 fn chip_rect(ui: &mut Ui, label: &str, on: bool) -> (bool, Rect) {
     let r = ui.add(
-        egui::Button::new(RichText::new(label).size(house::BODY).color(if on { super::ACCENT } else { theme::TEXT }))
-            .fill(if on { house::SELECTED } else { Color32::WHITE })
-            .stroke(Stroke::new(1.0, if on { super::ACCENT } else { theme::BOX }))
+        egui::Button::new(RichText::new(label).size(house::BODY).color(if on { paint::accent() } else { theme::text() }))
+            .fill(if on { paint::selected() } else { theme::card() })
+            .stroke(Stroke::new(1.0, if on { paint::accent() } else { theme::edge() }))
             .corner_radius(16)
             .min_size(vec2(0.0, 32.0))
             .selected(on),
@@ -1384,6 +1388,51 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) {
     }
 }
 
+/// The editor's own colours (card #95 PR 1). The editor opens over Photo Mode's viewer, which is
+/// always dark, so these are the dark design tokens there; the light ones only where no dark look
+/// is on (the unit tests). Every other colour comes from `theme`'s dark-aware functions.
+mod paint {
+    use crate::theme;
+    use egui::Color32;
+    use starbase_design::current::photos as tok;
+    use starbase_design::current::sheets as ds;
+
+    /// Buttons' text, selected outlines, slider fill.
+    pub fn accent() -> Color32 {
+        if theme::photo_dark() { theme::rgb(tok::EDIT_ACCENT) } else { super::super::ACCENT }
+    }
+
+    /// Text on a filled accent button.
+    pub fn on_accent() -> Color32 {
+        if theme::photo_dark() { theme::rgb(tok::EDIT_ON_ACCENT) } else { theme::rgb(ds::ON_ACCENT) }
+    }
+
+    /// Behind the picture.
+    pub fn stage() -> Color32 {
+        if theme::photo_dark() { theme::rgb(tok::EDIT_STAGE) } else { theme::MENU_HOVER }
+    }
+
+    /// A chip or Compare while it is on.
+    pub fn selected() -> Color32 {
+        if theme::photo_dark() { theme::share() } else { crate::house::SELECTED }
+    }
+
+    /// For the test hook: the colours being painted now, so a check can prove there is no light area.
+    #[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code, reason = "the test hook is the web app's"))]
+    pub fn snapshot() -> serde_json::Value {
+        let hex = |c: Color32| format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
+        serde_json::json!({
+            "dark": theme::photo_dark(),
+            "page": hex(theme::page()),
+            "bars": hex(theme::page()),
+            "stage": hex(stage()),
+            "panel": hex(theme::card()),
+            "accent": hex(accent()),
+            "text": hex(theme::text()),
+        })
+    }
+}
+
 /// Opens the editor on the picture the viewer shows.
 pub(super) fn open(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) {
     let Some(i) = pm.viewer.as_ref().map(|v| v.index()) else { return };
@@ -1424,6 +1473,7 @@ impl Editor {
             "renders": self.renders,
             "uploads": self.uploads,
             "preview": match &self.shown { None => "none", Some((_, true)) => "coarse", Some(_) => "full" },
+            "colours": paint::snapshot(),
         })
     }
 
@@ -1733,6 +1783,23 @@ mod tests {
         // No server support at all: the same, with its own reason.
         let h = harness(Ok((404, Vec::new())));
         assert!(!h.state().ed.writable && h.state().ed.why_not.as_deref().unwrap_or("").contains("can't keep"));
+    }
+
+    #[test]
+    fn in_photo_modes_dark_look_the_editor_paints_no_light_area() {
+        let was = crate::theme::photo_dark();
+        crate::theme::set_photo_dark(true);
+        let c = super::paint::snapshot();
+        crate::theme::set_photo_dark(was);
+        assert_eq!(c["dark"], true);
+        for k in ["page", "bars", "stage", "panel"] {
+            let h = c[k].as_str().unwrap();
+            let v = u32::from_str_radix(&h[1..], 16).unwrap();
+            let brightest = [v >> 16, (v >> 8) & 0xFF, v & 0xFF].into_iter().max().unwrap();
+            assert!(brightest < 0x40, "{k} is {h}: too light for the dark editor");
+        }
+        assert_eq!(c["stage"], "#0A0B0D", "the mockup's stage");
+        assert_eq!(c["accent"], "#8AB4F8", "the mockup's accent");
     }
 
     #[test]

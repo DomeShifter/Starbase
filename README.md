@@ -20,11 +20,12 @@
 </p>
 
 > [!NOTE]
-> **Early preview (v0.1.0).** Starbase works and we use it every day, but it is young: expect
-> rough edges, keep your own backups (the built-in backups help), and please
+> **Early preview (v0.2.0, server only).** Starbase works and we use it every day, but it is
+> young: expect rough edges, keep your own backups (the built-in backups help), and please
 > [tell us what breaks](https://github.com/DomeShifter/Starbase/issues). Starbase Sheets is the
-> most mature part; Starbase Docs and Starbase Drive are newer, and Starbase Slides has only just
-> arrived.
+> most mature part; Drive and Docs are newer, and Photos, Slides, Kanban and Notes arrived in
+> 0.2.0. This release is the server (one Docker image, used in the browser); the Linux desktop
+> app is not released yet.
 
 <p align="center">
   <img src="docs/images/drive-home.png" alt="Starbase Drive: folders and files with previews" width="800">
@@ -49,11 +50,12 @@ friendly, familiar feel, on a machine you control.
 
 ## What works today
 
-Starbase **v0.1.0** (November 2026) is the first public release, and `main` has moved on since.
-In one image you get:
+Starbase **v0.2.0** (November 2026) is the second release, for servers only. In one image you
+get:
 
-**Starbase Drive**, the home screen: folders (with colours), file previews, search, recent,
-starred, shared with me and a bin.
+**Starbase Drive**, the home screen: any file (PDFs, pictures, videos, text and everything else)
+with previews and thumbnails, folders (with colours), search (also inside documents), recent,
+starred, shared with me, public links, version history for every file, templates and a bin.
 
 **Starbase Sheets**, a spreadsheet that feels like Google Sheets: Sheets-style menus, toolbar and
 keyboard shortcuts, formulas, charts, conditional formatting, drop-downs (including multiple
@@ -70,11 +72,18 @@ pictures (with crop and text wrapping), comments, version history and your own d
   <img src="docs/images/docs-newsletter.png" alt="Starbase Docs: a newsletter with headings, a list and a table" width="800">
 </p>
 
-**Starbase Slides** (new on `main`, not yet in a release), presentations at `/slides/`: open, edit
-and save `.pptx` files in the browser, straight from Drive. It is at an early stage: one person
-edits at a time, with no live co-editing yet.
+**Starbase Photos** (new in 0.2.0): a timeline of the pictures and videos in your folders, albums,
+favourites, a map of places, events, a picture editor, camera RAW files, a Locked folder, and
+private face grouping that runs entirely on your own server and is off unless you turn it on.
 
-**Around them:** accounts and sharing, version history for spreadsheets and documents, scheduled
+**Starbase Slides** (new in 0.2.0), presentations at `/slides/`: open, edit and save `.pptx` files
+in the browser, straight from Drive. It is at an early stage: one person edits at a time, with no
+live co-editing yet.
+
+**Starbase Kanban** and **Starbase Notes** (new in 0.2.0): boards with cards and checklists, and
+quick notes with checklists, labels, colours and pins.
+
+**Around them:** accounts and sharing (including a Commenter role), version history, scheduled
 encrypted backups with restore, OIDC sign-in, and install guides for Docker, Proxmox, TrueNAS
 SCALE and Unraid.
 
@@ -84,7 +93,7 @@ The full list is in the [changelog](CHANGELOG.md), with more detail for Sheets i
 ## Install
 
 One Docker image runs everything: `ghcr.io/domeshifter/starbase` (Sheets and Drive at `/`, Docs
-at `/docs/`, your files in `/data`, backups in `/backups`). On a Linux machine with Docker (as
+at `/docs/`, Slides at `/slides/`, your files in `/data`, backups in `/backups`). On a Linux machine with Docker (as
 root, leave out `sudo`):
 
 ```sh
@@ -105,15 +114,9 @@ Step-by-step guides: [Docker and Compose](docs/install/docker.md) ·
 in the [Docker guide](docs/install/docker.md); single sign-on is in
 [docs/oidc.md](starsheets/docs/oidc.md).
 
-**Desktop programs (Linux):** from v0.2.0, Starbase Drive, Sheets and Docs install from our own
-signed Flatpak repository (not Flathub), and update with `flatpak update`:
-
-```sh
-flatpak install --user --from https://domeshifter.github.io/Starbase/starbase.flatpakref
-```
-
-The runtime comes from Flathub. A signed AppImage is attached to each release too. Windows and
-Mac come later.
+**Desktop programs:** not released yet. v0.2.0 is the server only; the Linux desktop app (a
+signed AppImage and our own Flatpak repository) is still in progress and comes in a later
+release. Windows and Mac come after that.
 
 ## Roadmap highlights
 
@@ -121,17 +124,17 @@ Here is where Starbase is heading. Nothing below has a date: it lands when it's 
 
 | What | Status |
 |---|---|
-| **Linux desktop app** (signed AppImage and our own Flatpak repository): work offline on local files, or connect to your server | In progress |
+| **Linux desktop app** (signed AppImage and our own Flatpak repository): work offline on local files, or connect to your server | In progress (not in 0.2.0) |
 | **Live co-editing in Starbase Docs**, as Sheets already has | Planned |
-| **Starbase Slides**: first version is on `main` (open, edit and save `.pptx`); next comes polish and **live co-editing** | In progress |
+| **Starbase Slides**: first version in 0.2.0 (open, edit and save `.pptx`); next comes polish and **live co-editing** | In progress |
 | **Windows**, then **Mac** desktop apps | Planned |
-| **Any file in Drive**: PDFs, pictures and everything else, not just spreadsheets and documents | In progress |
-| **Photos**, with private face grouping that runs entirely on your own machine and is off unless you turn it on | Planned |
-| **"Open in Starbase"** from your computer's file manager: a file on your server's share opens on the server, any other opens in the desktop app | Built (on `main`, ships with the Linux desktop package) |
+| **Any file in Drive**: PDFs, pictures, videos and everything else, not just spreadsheets and documents | Done (0.2.0) |
+| **Photos**, with private face grouping that runs entirely on your own machine and is off unless you turn it on | Done (0.2.0); more to come |
+| **"Open in Starbase"** from your computer's file manager: a file on your server's share opens on the server, any other opens in the desktop app | Built, ships with the Linux desktop app (not in 0.2.0) |
 
 ### Coming next
 
-The next big step is the **Linux desktop release**: one package with Starbase Drive, Sheets and
+The next big step is the **Linux desktop release** (it is not part of 0.2.0): one package with Starbase Drive, Sheets and
 Docs (and Slides) in your app menu, opening `.xlsx`, `.docx` and `.pptx` files with a double-click,
 working without a server, and able to connect to yours when you want to share. It will come as a
 signed AppImage and from our own Flatpak repository.

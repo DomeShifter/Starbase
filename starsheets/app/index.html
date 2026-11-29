@@ -231,24 +231,68 @@
         catch (_) { return null; }
       }
     };
-    // Photos' Paste: pictures on the computer's clipboard, as [{name, bytes}] ([] when the page may
-    // not read it, the browser refused, or no picture is there).
-    window.__sbPasteImages = async function () {
-      const c = navigator.clipboard, out = [];
-      if (!window.isSecureContext || !c || !c.read) return out;
+    // Photos' Paste: pictures on the computer's clipboard (a screenshot, "Copy image" in a browser
+    // tab). Ctrl+V: the browser's paste event carries them as files (works on plain http too); it
+    // is kept here because eframe passes on only text. Each paste event replaces the last one.
+    window.__sbPasteEv = null;
+    window.addEventListener('paste', (e) => {
+      const files = [];
       try {
-        for (const item of await c.read()) {
-          for (const type of item.types) {
-            if (!type.startsWith('image/')) continue;
-            const blob = await item.getType(type);
-            const ext = (type.split('/')[1] || 'png').split('+')[0].replace('jpeg', 'jpg');
-            const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-            out.push({ name: 'Pasted ' + stamp + '-' + (out.length + 1) + '.' + ext, bytes: new Uint8Array(await blob.arrayBuffer()) });
-            break;
-          }
+        for (const it of (e.clipboardData && e.clipboardData.items) || []) {
+          if (it.kind === 'file' && it.type.startsWith('image/')) { const f = it.getAsFile(); if (f) files.push(f); }
         }
       } catch (_) {}
-      return out;
+      let text = '';
+      try { text = (e.clipboardData && e.clipboardData.getData('text/plain')) || ''; } catch (_) {}
+      window.__sbPasteEv = { at: performance.now(), files, mine: text === window.__sbMark };
+    }, true);
+    // "Pasted image 2026-11-29 21.40.png" (local time); a second picture in the same paste gets " (2)".
+    const sbPasteName = (type, n) => {
+      const d = new Date(), p = (x) => String(x).padStart(2, '0');
+      const ext = (type.split('/')[1] || 'png').split('+')[0].replace('jpeg', 'jpg');
+      return 'Pasted image ' + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + '.' + p(d.getMinutes()) + (n > 1 ? ' (' + n + ')' : '') + '.' + ext;
+    };
+    // Resolves {status, files: [{name, bytes}]}. status: 'ok' (files has pictures), 'none' (no
+    // picture there), 'mine' (the clipboard holds Starbase's own Copy: paste that), 'denied' (the
+    // browser refused), 'insecure' (plain http: browsers let a page read the clipboard only on
+    // https, or from a Ctrl+V). fromKey: Ctrl+V was pressed; its paste event normally arrives
+    // first, else (no event fired) the page asks the clipboard itself, like the menu.
+    window.__sbPasteImages = async function (fromKey) {
+      const asked = performance.now();
+      const fresh = () => window.__sbPasteEv && window.__sbPasteEv.at > asked - 1500;
+      if (fromKey) {
+        for (let i = 0; i < 6 && !fresh(); i++) await new Promise((r) => setTimeout(r, 50));
+        if (fresh()) {
+          const ev = window.__sbPasteEv; window.__sbPasteEv = null;
+          if (ev.mine) return { status: 'mine', files: [] };
+          const files = [];
+          for (const f of ev.files) files.push({ name: sbPasteName(f.type, files.length + 1), bytes: new Uint8Array(await f.arrayBuffer()) });
+          return { status: files.length ? 'ok' : 'none', files };
+        }
+      }
+      const c = navigator.clipboard;
+      if (!window.isSecureContext || !c || !c.read) return { status: 'insecure', files: [] };
+      const files = [];
+      try {
+        for (const item of await c.read()) {
+          if (item.types.includes('text/plain') && window.__sbMark && (await (await item.getType('text/plain')).text()) === window.__sbMark) return { status: 'mine', files: [] };
+          const type = item.types.find((t) => t.startsWith('image/'));
+          if (type) files.push({ name: sbPasteName(type, files.length + 1), bytes: new Uint8Array(await (await item.getType(type)).arrayBuffer()) });
+        }
+      } catch (_) { return { status: 'denied', files: [] }; }
+      return { status: files.length ? 'ok' : 'none', files };
+    };
+    // Starbase's own Copy (files, photos) also puts a short text on the computer's clipboard, so an
+    // older picture there is not pasted instead; a paste carrying this text means "paste Starbase's".
+    window.__sbMark = null;
+    window.__sbClipMark = function (text) {
+      window.__sbMark = text;
+      const c = navigator.clipboard;
+      if (window.isSecureContext && c && c.writeText) { c.writeText(text).catch(() => {}); return; }
+      const put = (e) => { e.clipboardData.setData('text/plain', text); e.preventDefault(); };
+      document.addEventListener('copy', put, true);
+      try { document.execCommand('copy'); } catch (_) {}
+      document.removeEventListener('copy', put, true);
     };
     // Sheets shortcuts that Firefox/Chrome also use (Ctrl+D bookmark, Ctrl+B sidebar, Ctrl+U
     // source…): stop the browser's action; StarSheets still gets the key.

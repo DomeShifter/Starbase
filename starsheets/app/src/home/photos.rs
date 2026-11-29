@@ -54,7 +54,7 @@ const GAP: f32 = 4.0;
 const RETRY: f64 = 2.0;
 /// How often the listing is asked for again while pictures are still being read (s).
 const RELIST: f64 = 3.0;
-/// How long after a paste the open folder keeps being listed again (see `relist_until`).
+/// How long after a paste or an upload the open folder keeps being listed again (see `relist_until`).
 pub(super) const PASTE_RELIST_FOR: f64 = 12.0;
 
 /// Whether the open folder should be listed again: pictures still being prepared, a paste just
@@ -249,9 +249,13 @@ pub(super) enum Got {
     InfoDetail(String, Json),
     /// A save of the Info panel's fields: the picture, then the new etag and fields, or what went wrong.
     InfoSaved(String, Result<(String, Json), String>),
+    /// An AI tag kept or removed in the Info panel: the picture, then nothing or what went wrong.
+    AiTagDone(String, Result<(), String>),
     Nothing,
     /// A file picked for upload (name, bytes), and the answer for upload number n (true: a duplicate).
     Picked(String, Vec<u8>),
+    /// What a Paste found on the computer's clipboard (pictures, or why none).
+    OsPaste(crate::store::Pasted),
     Uploaded(usize, Result<bool, String>),
 }
 
@@ -416,6 +420,9 @@ pub(super) struct PhotoMode {
     keys_free: bool,
     /// Ctrl/⌘-V presses the grid acted on (test hook: tells a lost key from a lost paste).
     paste_keys: u32,
+    /// The folder menu's Paste has something to take (Starbase's own Copy, or an https page that may
+    /// read the computer's clipboard); set by the Drive around Photos every frame. Greyed otherwise.
+    pub can_paste: bool,
 }
 
 impl Default for PhotoMode {
@@ -467,6 +474,7 @@ impl Default for PhotoMode {
             bg_open: false,
             keys_free: false,
             paste_keys: 0,
+            can_paste: false,
         }
     }
 }
@@ -772,6 +780,14 @@ impl PhotoMode {
                         }
                     }
                 },
+                Got::AiTagDone(id, r) => {
+                    if let Err(e) = r {
+                        crate::house::toast(ctx, &e);
+                    }
+                    // Read again: a kept tag changed the picture's tags (and so the details' etag);
+                    // after a failure this puts the row right.
+                    self.refresh_info(ctx, store, &id);
+                }
                 Got::InPhoto(id, v) => {
                     if self.info_faces.as_ref().is_some_and(|f| f.0 == id) {
                         self.info_faces = Some((id, v));
@@ -781,6 +797,18 @@ impl PhotoMode {
                 Got::Picked(name, bytes) => {
                     let f = folder.clone().or_else(|| self.folder.clone()).unwrap_or_default();
                     self.upload_add(&f, name, bytes);
+                }
+                Got::OsPaste(got) => {
+                    let f = folder.clone().or_else(|| self.folder.clone()).unwrap_or_default();
+                    if got.files.is_empty() {
+                        self.out.push(Out::PasteOwn(got.status));
+                    } else {
+                        let n = got.files.len();
+                        for (name, bytes) in got.files {
+                            self.upload_add(&f, name, bytes);
+                        }
+                        self.say(ctx, if n == 1 { "Pasting 1 picture".into() } else { format!("Pasting {n} pictures") }, None);
+                    }
                 }
                 Got::Uploaded(i, r) => self.upload_answer(i, r, now),
                 Got::Listed(request, result) => {
@@ -971,6 +999,14 @@ impl PhotoMode {
         }
         self.info_detail = Some((id.to_string(), Json::Null));
         self.info_edit = None;
+        self.refresh_info(ctx, store, id);
+    }
+
+    /// Reads picture `id`'s details again, keeping the ones shown until the answer comes.
+    fn refresh_info(&mut self, ctx: &egui::Context, store: &Backend, id: &str) {
+        if !self.info_detail.as_ref().is_some_and(|f| f.0 == id) {
+            return;
+        }
         let (inbox, ctx2, id2) = (self.inbox.clone(), ctx.clone(), id.to_string());
         store.call(
             ctx,
@@ -983,6 +1019,33 @@ impl PhotoMode {
                     _ => serde_json::json!({}),
                 };
                 Self::push(&inbox, &ctx2, Got::InfoDetail(id2, v));
+            }),
+        );
+    }
+
+    /// Keeps (`keep`: it becomes one of the picture's tags) or removes (wrong, for everyone) the AI
+    /// tag `word` of picture `id`. Shown at once; read again when the server answers.
+    pub(super) fn ai_tag(&mut self, ctx: &egui::Context, store: &Backend, id: &str, word: &str, keep: bool) {
+        let Some((_, d)) = self.info_detail.as_mut().filter(|f| f.0 == id) else { return };
+        *d = super::viewer::ai_tag_applied(d, word, keep);
+        let (inbox, ctx2, id2) = (self.inbox.clone(), ctx.clone(), id.to_string());
+        let body = serde_json::to_vec(&serde_json::json!({ "word": word })).unwrap_or_default();
+        let what = if keep { "keep" } else { "remove" };
+        store.call(
+            ctx,
+            Method::Post,
+            &format!("api/photos/tags/{}/{what}", enc(id)),
+            Some(body),
+            Box::new(move |a| {
+                let r = match a {
+                    Ok((200, _)) => Ok(()),
+                    Ok((_, b)) => Err(serde_json::from_slice::<Json>(&b)
+                        .ok()
+                        .and_then(|v| v["error"].as_str().map(str::to_string))
+                        .unwrap_or_else(|| "The AI tag couldn't be changed.".into())),
+                    Err(e) => Err(format!("The AI tag couldn't be changed: {e}")),
+                };
+                Self::push(&inbox, &ctx2, Got::AiTagDone(id2, r));
             }),
         );
     }
@@ -1191,9 +1254,18 @@ impl PhotoMode {
                 ui.close();
             }
             house::menu_sep(ui);
-            if house::menu_row(ui, Some("content_paste"), "Paste", "Ctrl+V", true) {
-                chosen = Some(Out::Paste);
+            if house::menu_row(ui, Some("content_paste"), "Paste", "Ctrl+V", self.can_paste) {
+                chosen = Some(Out::Paste(false));
                 ui.close();
+            }
+            if !self.can_paste {
+                // Greyed on plain http: the browser lets only Ctrl+V hand over other apps' pictures.
+                ui.horizontal(|ui| {
+                    ui.add_space(f32::from(house::MENU_INSET) + 20.0 + ui.spacing().icon_spacing);
+                    let hint = "Use Ctrl+V to paste from other apps";
+                    let r = ui.label(RichText::new(hint).size(house::NOTE).color(theme::text_dim()));
+                    house::target(ui.ctx(), hint, r.rect);
+                });
             }
         });
         self.bg_open = resp.context_menu_opened();
@@ -1286,7 +1358,7 @@ impl PhotoMode {
             }
             if paste {
                 self.paste_keys += 1;
-                self.out.push(Out::Paste);
+                self.out.push(Out::Paste(true));
             }
         }
         if free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
@@ -1446,6 +1518,7 @@ impl PhotoMode {
             "bgMenuOpen": self.bg_open,
             "keysFree": self.keys_free,
             "pasteKeys": self.paste_keys,
+            "canPaste": self.can_paste,
             "shown": shown,
             "folder": self.folder,
             "enabled": self.enabled,
@@ -1483,7 +1556,7 @@ impl PhotoMode {
                 let p = self.pics.get(v.index());
                 json!({
                     "index": v.index(), "pos": v.pos, "id": p.map(|p| &p.id), "name": p.map(|p| &p.name),
-                    "info": v.info, "menu": v.menu, "toast": crate::house::toast_text(), "people": self.info_faces.as_ref().filter(|f| p.is_some_and(|p| p.id == f.0)).map(|f| f.1.clone()), "info_edit": self.info_edit, "info_detail": self.info_detail.as_ref().map(|f| f.1.clone()), "info_rows": p.map(|p| super::viewer::info_lines(p, &self.alb.albums_of(&p.id), &self.info_detail.as_ref().filter(|f| f.0 == p.id && !f.1.is_null()).map_or(json!({}), |f| f.1.clone())).iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>()), "zoom": v.zoom, "scale": v.scale, "playing": v.playing, "shuffle": v.shuffle, "every": v.every, "showing": v.showing, "cant_play": v.cant_play.is_some(), "raw": v.raw,
+                    "info": v.info, "menu": v.menu, "with": v.with, "slideshow": v.show, "toast": crate::house::toast_text(), "people": self.info_faces.as_ref().filter(|f| p.is_some_and(|p| p.id == f.0)).map(|f| f.1.clone()), "info_edit": self.info_edit, "info_detail": self.info_detail.as_ref().map(|f| f.1.clone()), "info_rows": p.map(|p| super::viewer::info_lines(p, &self.alb.albums_of(&p.id), &self.info_detail.as_ref().filter(|f| f.0 == p.id && !f.1.is_null()).map_or(json!({}), |f| f.1.clone())).iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>()), "zoom": v.zoom, "scale": v.scale, "playing": v.playing, "shuffle": v.shuffle, "every": v.every, "showing": v.showing, "cant_play": v.cant_play.is_some(), "raw": v.raw,
                 })
             }),
         })

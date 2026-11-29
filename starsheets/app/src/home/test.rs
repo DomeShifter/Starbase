@@ -252,9 +252,10 @@ impl Home {
                         v.set_shuffle(sh, (now * 1000.0) as u64);
                     }
                     if flag("play", true) {
+                        v.show = true;
                         v.play(now);
                     } else {
-                        v.playing = false;
+                        v.stop_show();
                     }
                 } else {
                     match params.get("key").and_then(Json::as_str).unwrap_or("") {
@@ -263,7 +264,10 @@ impl Home {
                         "zoomin" => v.zoom = (v.zoom * 1.5).min(8.0),
                         "zoomout" => v.zoom = (v.zoom / 1.5).max(1.0),
                         "fit" => v.zoom = 1.0,
-                        "play" => v.play(now),
+                        "play" => {
+                            v.show = true;
+                            v.play(now);
+                        }
                         "pause" => v.playing = false,
                         "close" => pm.viewer = None,
                         k => return Err(format!("unknown key `{k}`")),

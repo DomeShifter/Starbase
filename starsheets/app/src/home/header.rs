@@ -279,8 +279,10 @@ pub(super) fn brand(ui: &mut Ui, logo: Option<egui::Image<'static>>, name: &str,
 pub(super) fn new_button(ui: &mut Ui, target: &str) -> egui::Response {
     let look = theme::look();
     let label = RichText::new("New").size(15.0).color(look.on_accent);
-    let button = match crate::icons::icon("add") {
-        Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(24.0, 24.0)).tint(look.on_accent), label),
+    // The "+" is filled with the label's colour: a tint only multiplies the SVG's grey #444746, which
+    // left it dark on the blue pill in the dark theme (card 79).
+    let button = match crate::icons::icon_in("add", look.on_accent) {
+        Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(24.0, 24.0)), label),
         None => egui::Button::new(label),
     };
     // No drop shadow: the frame's shadow showed as a square grey box behind the rounded pill (James 2026-11-29).

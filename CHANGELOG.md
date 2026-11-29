@@ -1,8 +1,8 @@
 # Changelog
 
 Changes to Starbase as a whole that people running it would notice, newest first. A suite
-version (tag `vX.Y.Z`) is one Docker image, `ghcr.io/domeshifter/starbase`, holding Starbase Sheets,
-Starbase Docs, Starbase Drive and the file server; the release notes are this file's section for that version.
+version (tag `vX.Y.Z`) is one Docker image, `ghcr.io/domeshifter/starbase`, holding Starbase Drive,
+Sheets, Docs, Slides, Photos, Kanban, Notes and the file server; the release notes are this file's section for that version.
 Details of each app: [Starbase Sheets' changelog](starsheets/CHANGELOG.md).
 
 New entries are not written here: each pull request adds a file to [changes/](changes/), and a
@@ -12,6 +12,15 @@ Versions follow [semantic versioning](https://semver.org): while we're below 1.0
 number goes up for new features and the last one for fixes.
 
 ## [Unreleased]
+
+Highlights of 0.2.0, a **server-only** release (the Docker image; the Linux desktop app is still
+in progress and not part of it): **Starbase Photos**, a timeline of your pictures and videos with
+albums, places on a map, events, a picture editor, camera RAW files, a Locked folder and private
+face grouping (off unless you turn it on); **Starbase Slides** for `.pptx` presentations in the
+browser; **Starbase Kanban** boards and **Starbase Notes**; **any file in Drive**, with previews,
+thumbnails, search inside documents, public links and version history for every file; a
+**Commenter** sharing role; `=IMPORTRANGE` in Sheets; spelling and grammar checks in Docs; and a
+new app selector and logos across the suite.
 
 ## [0.1.0] - 2026-11-25
 
