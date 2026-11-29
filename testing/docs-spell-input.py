@@ -3,7 +3,8 @@
 the verify helper runs it and fixes coordinates (WORD_XY = where the first typed word sits on the page).
 Steps (each prints one line, PASS only if all hold):
  1. new Doc, type 'colour' Enter 'color' Enter 'teh'; snapshot spell.probe says colour ok / color wrong for
-    en-GB (full English dictionary in the build, not the small fallback list); spell.defaultLanguage = en-GB.
+    en-GB (the English dictionaries are downloaded from /spell/<lang>/ on first use, not built in:
+    spell.dictionary goes loading -> ready, and nothing is marked before that); spell.defaultLanguage = en-GB.
  2. right-click 'teh': the menu lists 'the'; click it, text becomes 'the'.
  3. type 'wrld', right-click it, 'Add to Dictionary': spell.userWords has 'wrld', spell.sentAdd == 1.
  4. reload: spell.load == ok, spell.userWords still has 'wrld' (kept on the account).
@@ -45,6 +46,12 @@ def typ(txt):
     subprocess.run(["xdotool", "type", "--delay", "60", txt])
 
 
+def dict_ready(s, secs=30):
+    """The load step: Docs downloads the English dictionaries (/spell/<lang>/) when spelling is first on;
+    until then nothing is marked. True once both languages are in."""
+    return poll(lambda: s.snapshot("spell.dictionary") == "ready" and len(s.snapshot("spell.dictionaryLanguages") or []) == 2, secs)
+
+
 def probe(s, word, lang):
     for p in s.snapshot("spell.probe") or []:
         if p["word"] == word: return p[lang]
@@ -63,6 +70,10 @@ def run(base, testn):
             s.pg.evaluate("localStorage.clear()")
             time.sleep(1); s.open("docs"); time.sleep(4)
             poll(lambda: s.snapshot("spell.load") == "ok", 30)
+            # Before the dictionaries are in, no word may be marked (no false red lines while loading).
+            early = (s.snapshot("spell.dictionary"), s.snapshot("spell.misspelled") or [])
+            res["no-marks-while-loading"] = early[0] == "ready" or early[1] == []
+            res["dict-downloaded"] = dict_ready(s)
             res["gb-colour-ok"] = probe(s, "colour", "gb") is True and probe(s, "color", "gb") is False
             res["gb-organise-aardvark"] = probe(s, "organise", "gb") is True and probe(s, "aardvark", "gb") is True
             res["default-gb"] = s.snapshot("spell.defaultLanguage") == "en-GB"
@@ -99,6 +110,7 @@ def run(base, testn):
             s.pg.evaluate("fetch('/api/words/zorblax', {method: 'DELETE'})")
             s.pg.evaluate("localStorage.setItem('starsheets.spell', JSON.stringify({on: true, lang: 'en-US'}))")
             s.open("docs"); time.sleep(4); poll(lambda: s.snapshot("spell.load") == "ok", 30)
+            res["dict-downloaded-after-reload"] = dict_ready(s)
             res["us-color-ok"] = probe(s, "color", "us") is True and probe(s, "colour", "us") is False
             res["us-default"] = s.snapshot("spell.defaultLanguage") == "en-US"
             s.pg.evaluate("localStorage.setItem('starsheets.spell', JSON.stringify({on: false, lang: 'en-GB'}))")

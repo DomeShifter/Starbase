@@ -145,6 +145,9 @@ pub fn start() {
                     // Either way: Off must not stay saved in Docs' own prefs once Sheets turns it back on.
                     app.session.prefs.check_spelling = spell_on;
                     app.session.view.proofing = spell_on;
+                    // English dictionaries are downloaded, not built in (dict.rs): nothing is marked
+                    // until they arrive. Fetched when spelling is first on (sync_words).
+                    crate::dict::start_loading();
                     // The account's own words, from the server (words.rs).
                     let words_inbox: WordsInbox = Rc::new(RefCell::new(None));
                     crate::words::update_info(|i| i.load = "pending".into());
@@ -268,11 +271,38 @@ fn stored_prefs() -> Option<String> {
     local_storage()?.get_item(crate::prefs::KEY).ok()?
 }
 
+/// Download the shared English dictionaries, once per page: the default language's first, then
+/// the other (a document may hold text in both). The browser's cache keeps them for later visits.
+fn fetch_dictionaries(ctx: &egui::Context, default_language: Option<&str>) {
+    use starbase_spell::Language;
+    thread_local! {
+        static STARTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if STARTED.replace(true) {
+        return;
+    }
+    let first = default_language.and_then(Language::from_code).unwrap_or(Language::EnGb);
+    let second = if first == Language::EnGb { Language::EnUs } else { Language::EnGb };
+    let ctx = ctx.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        for lang in [first, second] {
+            match starbase_spell::web::fetch_dictionary(lang).await {
+                Ok(speller) => crate::dict::install(speller),
+                Err(e) => crate::dict::failed(lang, &e),
+            }
+            ctx.request_repaint();
+        }
+    });
+}
+
 impl WebShell {
     /// Own spelling words: apply the server's list once it arrives, then send each change of the
     /// engine's list (right-click "Add to Dictionary", the Proofing tab) back to the account.
     fn sync_words(&mut self, ctx: &egui::Context) {
         use wordcraft_engine::proof;
+        if self.app.session.view.proofing {
+            fetch_dictionaries(ctx, self.app.session.prefs.default_language.as_deref());
+        }
         let answer = self.words_inbox.borrow_mut().take();
         if let Some(answer) = answer {
             match answer {
