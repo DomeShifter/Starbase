@@ -11,6 +11,7 @@ pub(super) enum Workspace {
     Drive,
     Photos,
     Kanban,
+    Notes,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -20,6 +21,7 @@ impl Workspace {
             Self::Drive => "Drive",
             Self::Photos => "Photos",
             Self::Kanban => "Kanban",
+            Self::Notes => "Notes",
         }
     }
 
@@ -28,6 +30,7 @@ impl Workspace {
             Self::Drive => "Starbase Drive",
             Self::Photos => "Photos",
             Self::Kanban => "Starbase Kanban",
+            Self::Notes => "Starbase Notes",
         }
     }
 
@@ -36,6 +39,7 @@ impl Workspace {
             Self::Drive => crate::icons::drive_logo(size),
             Self::Photos => crate::icons::photos_logo(size),
             Self::Kanban => crate::icons::kanban_logo(size),
+            Self::Notes => crate::icons::notes_logo(size),
         }
     }
 
@@ -44,6 +48,7 @@ impl Workspace {
             Self::Drive => "drive",
             Self::Photos => "photos",
             Self::Kanban => "kanban",
+            Self::Notes => "notes",
         }
     }
 }
@@ -69,6 +74,9 @@ pub(super) fn workspace(ui: &mut Ui, current: Workspace, photos: bool, enabled: 
         if current == Workspace::Kanban {
             house::target(ui.ctx(), "kanban-logo", logo_rect);
         }
+        if current == Workspace::Notes {
+            house::target(ui.ctx(), "notes-logo", logo_rect);
+        }
     }
     if let Some(arrow) = crate::icons::icon("expand_more") {
         let arrow_rect = egui::Rect::from_center_size(button.right_center() - vec2(14.0, 0.0), vec2(18.0, 18.0));
@@ -83,7 +91,7 @@ pub(super) fn workspace(ui: &mut Ui, current: Workspace, photos: bool, enabled: 
     }
     popup.show(|ui| {
         house::menu(ui, 180.0);
-        for app in [Workspace::Drive, Workspace::Photos, Workspace::Kanban] {
+        for app in [Workspace::Drive, Workspace::Photos, Workspace::Kanban, Workspace::Notes] {
             let available = app != current && (app != Workspace::Photos || photos);
             let text = RichText::new(app.name()).size(house::BODY);
             let mut item = egui::Button::new(text);

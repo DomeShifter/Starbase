@@ -1102,8 +1102,8 @@ impl Store {
                     }
                     Some(_) => {}
                 }
-                // Kanban autosaves retain the current file. Other writes keep their existing history policy.
-                if !path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("kanban")) {
+                // Kanban and Notes autosaves retain the current file. Other writes keep their existing history policy.
+                if !path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("kanban") || ext.eq_ignore_ascii_case("notes")) {
                     if is_editable(&path) || fs::metadata(&fpath).map_or(0, |m| m.len()) <= MAX_VERSIONED_OTHER {
                         self.keep_version(fid, &fpath)?;
                     } else {

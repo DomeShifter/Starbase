@@ -1,0 +1,2 @@
+### Added
+- Your own picture (avatar): click your icon, then the pencil on the big icon, to choose a picture (PNG, JPEG, WebP, GIF or BMP, up to 10 MB), turn it, and move and zoom it under a round mask. Only a small square copy (256 px JPEG) is kept on the server; the file you chose is not kept, a new picture replaces the old one, and "Remove picture" goes back to your coloured letter. Shown in Drive and Sheets (top bar, account menu, people in the file, sharing and People lists) to signed-in people only.

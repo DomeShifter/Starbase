@@ -15,6 +15,7 @@
 
 mod activity;
 mod auth;
+mod avatar;
 mod backup;
 mod commenting;
 mod contentsearch;
@@ -22,6 +23,7 @@ mod devices;
 mod docx_comments;
 mod findpath;
 mod guard;
+mod imports;
 mod linkpreview;
 mod listcache;
 mod live;
@@ -367,6 +369,53 @@ async fn accounts(
                 Ok(folders) => send_json(&json!(folders), 200),
                 Err(why) if why.kind() == std::io::ErrorKind::InvalidInput => error(400, &why.to_string()),
                 Err(_) => error(403, "This folder cannot be browsed."),
+            })
+            .await
+            .unwrap_or_else(|| error(500, "server error"))
+        }
+        // A person's own picture (avatar.rs): anyone signed in sees anyone's, and each person
+        // sets or removes only their own (there is no route that names someone else's).
+        (["avatar", ..], _) => {
+            let Some(user) = me else { return Some(please_sign_in(app, headers)) };
+            let (of, many) = (path.get(1).map(|s| (*s).to_owned()), path.len() > 2);
+            // The picture is made first, outside the store's lock (it can take a moment).
+            let made = if m == "POST" && of.is_none() {
+                let (crop, body) = (avatar::Crop::from_query(q), body.to_vec());
+                match tokio::task::spawn_blocking(move || avatar::make(&body, crop)).await {
+                    Ok(Ok(jpeg)) => Some(jpeg),
+                    Ok(Err(why)) => return Some(error(400, &why)),
+                    Err(_) => return Some(error(500, "server error")),
+                }
+            } else {
+                None
+            };
+            let m = m.to_string();
+            blocking(app, move |app| {
+                let store = &app.store;
+                match (m.as_str(), of, made) {
+                    _ if many => error(404, "not found"),
+                    ("POST", None, Some(jpeg)) => match avatar::keep(store, &user.username, &jpeg) {
+                        Ok(()) => send_json(&json!({ "ok": true }), 200),
+                        Err(why) => error(500, &why),
+                    },
+                    ("DELETE", None, _) => {
+                        avatar::remove(store, &user.username);
+                        send_json(&json!({ "ok": true }), 200)
+                    }
+                    ("GET", Some(of), _) => {
+                        if !auth::users(store).iter().any(|u| u.username == of) {
+                            return error(404, "No such person.");
+                        }
+                        let b =
+                            Response::builder().header(header::CACHE_CONTROL, "private, no-cache").header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+                        let made = match avatar::get(store, &of) {
+                            Some(jpeg) => b.status(200).header(header::CONTENT_TYPE, "image/jpeg").body(Body::from(jpeg)),
+                            None => b.status(204).body(Body::empty()),
+                        };
+                        made.unwrap_or_else(|_| error(500, "server error"))
+                    }
+                    _ => error(405, "method not allowed"),
+                }
             })
             .await
             .unwrap_or_else(|| error(500, "server error"))
@@ -2308,8 +2357,16 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     } else {
         // Picture edits and exports: their own, smaller limit, before anything is buffered.
         let photos = p.len() == 3 && p[0] == "photos" && (p[1] == "edits" || p[1] == "export");
-        let limit = if photos { photos::edits::MAX_BODY as u64 } else { SMALL_BYTES };
-        match read_body(body, &headers, limit, SMALL_WAIT).await {
+        // A new avatar: the picture as chosen (avatar.rs keeps only a small copy).
+        let avatar = m == "POST" && p.len() == 1 && p[0] == "avatar";
+        let limit = if photos {
+            photos::edits::MAX_BODY as u64
+        } else if avatar {
+            avatar::MAX_UPLOAD as u64
+        } else {
+            SMALL_BYTES
+        };
+        match read_body(body, &headers, limit, if avatar { BIG_WAIT } else { SMALL_WAIT }).await {
             Ok(b) => b,
             Err(resp) => return resp,
         }

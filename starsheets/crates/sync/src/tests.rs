@@ -559,7 +559,7 @@ fn a_resize_alone_changes_the_fingerprint() {
 /// than drop them.
 #[test]
 fn the_protocol_says_grid_sizes_travel() {
-    const _: () = assert!(PROTOCOL >= 9);
+    const _: () = assert!(PROTOCOL >= 10);
     let hello: ToServer = serde_json::from_str(r#"{"t":"hello","c":{"file":"f","build":"old","client":"t","protocol":8}}"#).unwrap();
     assert!(matches!(hello, ToServer::Hello { protocol: 8, .. }), "an old tab's hello still reads, so the server can tell it to reload");
 }
@@ -594,4 +594,44 @@ fn a_spill_past_the_end_grows_the_grid() {
     assert_eq!(wb(&a).sheets[0].row_count(), 2000);
     replay(&mut a, &mut b);
     assert_eq!(wb(&b).sheets[0].row_count(), 2000);
+}
+
+/// IMPORTRANGE (protocol 10): the imports a workbook holds count in its fingerprint, a change
+/// names the cells where it wrote the formula, and imports survive a workbook being put back.
+#[test]
+fn imports_are_fingerprinted_named_and_kept() {
+    use gridcraft_engine::core::{CellError, CellRef, Value};
+    let at = |s: &Session, cell: &str| s.active().unwrap().wb.sheets[0].value(CellRef::parse(cell).unwrap());
+    let mut a = session();
+    let (before, after) = step(&mut a, "cell.set", json!({"cell": "B2", "input": "=IMPORTRANGE(\"abc\",\"A1:B2\")"}));
+    assert_eq!(importrange_written(&before, &after), vec!["Sheet1!B2".to_string()]);
+    // A change somewhere else writes no IMPORTRANGE formula, though one is in the sheet.
+    let (before, after) = step(&mut a, "cell.set", json!({"cell": "H9", "input": "7"}));
+    assert!(importrange_written(&before, &after).is_empty());
+
+    let (wanted, forgot) = wanted_imports(&mut a);
+    assert!(!forgot);
+    assert_eq!(wanted, vec![WantedImport { source: "abc".into(), range: "A1:B2".into(), cells: vec!["Sheet1!B2".into()], ready: false }]);
+
+    let waiting = wb(&a);
+    assert_eq!(set_import(&mut a, "abc", "A1:B2", &Ok(json!([[1, "x"], [true, null]]))), Ok(true));
+    assert_eq!(at(&a, "C2"), Value::text("x"), "the snapshot spills from the formula's cell");
+    assert!(wanted_imports(&mut a).0[0].ready);
+    let ready = wb(&a);
+    assert_ne!(fingerprint(&waiting), fingerprint(&ready), "the fingerprint covers the imports");
+    assert!(importrange_written(&waiting, &ready).is_empty(), "a result that moved is not a formula written");
+
+    // An earlier workbook comes back (undo): it gets the imports the file has now.
+    restore_workbook(&mut a, &waiting);
+    assert!(keep_imports(&mut a, &ready));
+    assert_eq!(at(&a, "C2"), Value::text("x"));
+    assert_eq!(fingerprint(&wb(&a)), fingerprint(&ready));
+    assert!(!keep_imports(&mut a, &ready));
+
+    // An error instead of values, by name; then the formula goes and its import is forgotten.
+    assert_eq!(set_import(&mut a, "abc", "A1:B2", &Err("notFound".into())), Ok(true));
+    assert_eq!(at(&a, "B2"), Value::Error(CellError::Ref));
+    a.execute("cell.set", json!({"cell": "B2", "input": ""})).unwrap();
+    assert_eq!(wanted_imports(&mut a), (Vec::new(), true));
+    assert!(wb(&a).imports.is_empty());
 }
