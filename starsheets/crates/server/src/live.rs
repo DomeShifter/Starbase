@@ -523,10 +523,9 @@ impl Room {
         let mut s = Session::new();
         let b64 = gridcraft_engine::io::base64_encode(&bytes);
         s.execute("file.open", json!({ "name": name, "base64": b64 })).map_err(|e| format!("Can't open the file: {e}"))?;
-        // Google Sheets' Clip lives in StarSheets' section of the file: back onto the cells.
-        if let Some(d) = s.active_mut() {
-            sync::clip_from_host(Arc::make_mut(&mut d.wb));
-        }
+        // StarSheets' section of the file: Google Sheets' Clip back onto the cells, and the
+        // imports the file last showed (the room may have closed since; nothing is fetched).
+        sync::from_host_recalc(&mut s);
         self.session = s;
         self.pristine_seq = Some(self.seq);
         Ok(())
@@ -1224,7 +1223,7 @@ fn save_file(
     if let Some(at) = sheet.filter(|at| wb.sheet(*at).is_some_and(|sh| sh.visibility == gridcraft_engine::model::Visibility::Visible)) {
         wb.set_active_sheet(at);
     }
-    sync::clip_into_host(&mut wb);
+    sync::into_host(&mut wb);
     let name = app.store.path_of(id).ok().flatten().map(|p| crate::store::base_of(&p)).unwrap_or_else(|| "file.xlsx".into());
     let bytes = gridcraft_engine::io::save_bytes(&wb, &name).map_err(|e| failed(e.to_string()))?;
     let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1447,7 +1446,7 @@ mod tests {
         let mut s = Session::new();
         let b64 = gridcraft_engine::io::base64_encode(&std::fs::read(dir.join("t.csv")).unwrap());
         s.execute("file.open", json!({ "name": "t.csv", "base64": b64 })).unwrap();
-        sync::clip_from_host(Arc::make_mut(&mut s.active_mut().unwrap().wb));
+        sync::from_host_recalc(&mut s);
         assert_eq!(hash, sync::fingerprint(&s.active().unwrap().wb));
         assert!(matches!(welcome(Some("other".into()), "old"), ToClient::Welcome { workbook: Some(_), .. }));
         assert!(matches!(welcome(None, "none"), ToClient::Welcome { workbook: Some(_), .. }));
@@ -1788,6 +1787,61 @@ mod tests {
         app.rooms.send(&app, &file, RoomMsg::Leave { client: "a".into() });
         wait_until(|| opened(&dir) == 0);
         assert_eq!(opened(&dir), 0, "saved open on Sheet1, where the change was");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// IMPORTRANGE values outlive the room (E2): saved in StarSheets' section of the .xlsx, they
+    /// are back when the file is opened again (a fresh server here, so a new room reads the
+    /// disk), dependents included, without anything being fetched again.
+    #[test]
+    fn imports_are_back_when_the_file_is_opened_again() {
+        use gridcraft_engine::core::{CellRef, Value};
+        let dir = std::env::temp_dir().join(format!("starsheets-live-{}", crate::store::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Session::new();
+        s.execute("file.new", json!({})).unwrap();
+        std::fs::write(dir.join("t.xlsx"), gridcraft_engine::io::save_bytes(&s.active().unwrap().wb, "t.xlsx").unwrap()).unwrap();
+        std::fs::write(dir.join("src.csv"), "pay\n4100\n").unwrap();
+        let store = || Store { root: dir.clone(), keep: 3, spaces: false };
+        let index = store().synced_index().unwrap();
+        let find = |name: &str| index.iter().find(|(_, p)| p.ends_with(name)).map(|(id, _)| id.clone()).unwrap();
+        let (file, source) = (find("t.xlsx"), find("src.csv"));
+        let server = || {
+            Arc::new(App {
+                store: store(),
+                base: dir.clone(),
+                lock: Mutex::new(()),
+                location: String::new(),
+                auth: false,
+                site: None,
+                rooms: Rooms::default(),
+                oidc: None,
+            })
+        };
+        let at = |t: &Tab, cell: &str| t.session.active().unwrap().wb.sheets[0].value(CellRef::parse(cell).unwrap());
+        let app = server();
+        let mut a = join(&app, &file, "a");
+        a.session.sync_log = Some(Vec::new());
+        edit(&app, &file, &mut a, "cell.set", json!({"cell": "A1", "input": format!("=IMPORTRANGE(\"{source}\",\"A1:A2\")")}));
+        edit(&app, &file, &mut a, "cell.set", json!({"cell": "B1", "input": "=A2+1"}));
+        for _ in 0..3 {
+            take_applied(&mut a);
+        }
+        assert_eq!(at(&a, "B1"), Value::number(4101.0));
+        app.rooms.send(&app, &file, RoomMsg::Leave { client: "a".into() });
+        let saved = || {
+            let bytes = std::fs::read(dir.join("t.xlsx")).unwrap();
+            gridcraft_engine::io::open_bytes("t.xlsx", &bytes).unwrap().0.host_data.unwrap_or_default().contains("imports")
+        };
+        wait_until(saved);
+        let again = server();
+        let mut b = join(&again, &file, "b");
+        // The test tab skips the spills a real tab takes from Welcome: recalculating its copy
+        // shows what the new room's workbook (imports included) gives.
+        let w = (*b.session.active().unwrap().wb).clone();
+        sync::set_workbook_recalc(&mut b.session, w);
+        assert_eq!(at(&b, "A2"), Value::number(4100.0), "the import is back");
+        assert_eq!(at(&b, "B1"), Value::number(4101.0), "and so are its dependents");
         let _ = std::fs::remove_dir_all(dir);
     }
 
