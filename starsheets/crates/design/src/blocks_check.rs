@@ -31,7 +31,9 @@ fn count_in_line(kind: &str, needles: &[&str], line: &str) -> usize {
             line.match_indices(needle)
                 .filter(|(at, _)| kind != "text-size" || line[at + needle.len()..].starts_with(|c: char| c.is_ascii_digit()))
                 // whole names only: `RadioButton::new(` is not `Button::new(` (2026-11-29, main went red on aitags.rs)
-                .filter(|(at, _)| !needle.starts_with(|c: char| c.is_ascii_alphabetic()) || !line[..*at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+                .filter(|(at, _)| {
+                    !needle.starts_with(|c: char| c.is_ascii_alphabetic()) || !line[..*at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                })
                 .count()
         })
         .sum()
