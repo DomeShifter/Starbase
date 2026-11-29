@@ -33,13 +33,24 @@ use std::time::Duration;
 use super::Photos;
 use super::faces;
 
+/// What a model file is for: each feature has its own on/off, "missing files" and download.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// People: the face finder and the face embedder.
+    Faces,
+    /// AI tags (tags.rs): the picture model that makes a picture's fingerprint.
+    Tags,
+}
+
 /// A model file the worker uses.
 pub struct ModelFile {
+    pub purpose: Purpose,
     pub file: &'static str,
     pub what: &'static str,
     pub licence: &'static str,
     pub url: &'static str,
-    /// Where the "Download face models" button fetches it from (pinned), or `None`: by hand only.
+    /// Where the download button fetches it from (pinned), or `None`: by hand only. The source of
+    /// a file is this one entry: swap the URL, SHA-256 and size together to change it.
     pub get: Option<Fetch>,
 }
 
@@ -93,11 +104,27 @@ fn fetch_one(agent: &ureq::Agent, g: &Fetch, part: &Path, mut got: impl FnMut(u6
     Ok(())
 }
 
+/// The HTTPS-only client the downloads use; `whole` is the longest one download may take.
+pub(super) fn agent(whole: Duration) -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
+    ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .https_only(true)
+            .max_redirects(5)
+            .timeout_connect(Some(Duration::from_secs(30)))
+            .timeout_global(Some(whole))
+            .user_agent(concat!("Starbase/", env!("CARGO_PKG_VERSION")))
+            .tls_config(tls)
+            .build(),
+    )
+}
+
 /// The model registry: only permissively licensed models (photos-mode.md §7).
-pub const REGISTRY: [(&str, ModelFile); 3] = [
+pub const REGISTRY: [(&str, ModelFile); 5] = [
     (
         "yunet",
         ModelFile {
+            purpose: Purpose::Faces,
             file: "face_detection_yunet_2023mar.onnx",
             what: "YuNet face detector",
             licence: "MIT",
@@ -112,6 +139,7 @@ pub const REGISTRY: [(&str, ModelFile); 3] = [
     (
         "auraface",
         ModelFile {
+            purpose: Purpose::Faces,
             file: "glintr100.onnx",
             what: "AuraFace v1 face embedder",
             licence: "Apache-2.0",
@@ -126,11 +154,46 @@ pub const REGISTRY: [(&str, ModelFile); 3] = [
     (
         "sface",
         ModelFile {
+            purpose: Purpose::Faces,
             file: "face_recognition_sface_2021dec.onnx",
             what: "SFace face embedder",
             licence: "Apache-2.0",
             url: "https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface",
             get: None,
+        },
+    ),
+    // SigLIP 2 Base, the picture half only, in two sizes (the owner picks one: tags.rs `MODELS`).
+    // Google's release is Apache-2.0; we convert its weights to ONNX ourselves
+    // (scripts/photos-models/convert_siglip2.py, which also checks them against the original) and
+    // publish the files as assets of one release of this project.
+    (
+        "siglip2-standard",
+        ModelFile {
+            purpose: Purpose::Tags,
+            file: "siglip2_base_patch16_256_vision.onnx",
+            what: "SigLIP 2 Base picture model (standard)",
+            licence: "Apache-2.0",
+            url: "https://huggingface.co/google/siglip2-base-patch16-256 (converted to ONNX by scripts/photos-models/convert_siglip2.py)",
+            get: Some(Fetch {
+                url: "https://github.com/DomeShifter/Starbase/releases/download/models-2026-11/siglip2_base_patch16_256_vision.onnx",
+                sha256: "01612793077b95594092cd0ce99d260ddb0c36158c91bc76cdb971852e12752c",
+                size: 371_941_281,
+            }),
+        },
+    ),
+    (
+        "siglip2-light",
+        ModelFile {
+            purpose: Purpose::Tags,
+            file: "siglip2_base_patch16_256_vision_quantized.onnx",
+            what: "SigLIP 2 Base picture model (light)",
+            licence: "Apache-2.0",
+            url: "https://huggingface.co/google/siglip2-base-patch16-256 (converted to ONNX by scripts/photos-models/convert_siglip2.py)",
+            get: Some(Fetch {
+                url: "https://github.com/DomeShifter/Starbase/releases/download/models-2026-11/siglip2_base_patch16_256_vision_quantized.onnx",
+                sha256: "54d92bd57667ef3996055f61e65d28ea1a6b6de04b10f90bdb5b4d3893e3b7ad",
+                size: 101_391_515,
+            }),
         },
     ),
 ];
@@ -173,6 +236,8 @@ pub struct State {
     pub dirty: AtomicBool,
     /// The owner's "Download face models": what is being fetched, how far, or why it failed.
     pub dl: Mutex<Download>,
+    /// The AI tags step's own note and "said it once" marks (tag_worker.rs).
+    pub tags: super::tag_worker::TagState,
     wake: Condvar,
     sleep: Mutex<()>,
     /// A poke that came while the worker was busy: its next nap is skipped.
@@ -186,6 +251,7 @@ impl State {
             note: Mutex::new("Not started.".into()),
             dirty: AtomicBool::new(false),
             dl: Mutex::new(Download::default()),
+            tags: Default::default(),
             wake: Condvar::new(),
             sleep: Mutex::new(()),
             kicked: AtomicBool::new(false),
@@ -230,15 +296,20 @@ impl Photos {
         self.ml.cfg.forced.unwrap_or_else(|| self.with_db(|ix| faces::setting(ix, "faces").as_deref() == Some("on")))
     }
 
-    /// The model files that are missing.
-    pub fn missing_models(&self) -> Vec<&'static ModelFile> {
+    /// The model files `purpose` needs that are missing.
+    pub fn missing_models(&self, purpose: Purpose) -> Vec<&'static ModelFile> {
         let dir = self.models_dir();
-        ["yunet", self.face_model()].iter().filter_map(|n| model_file(n)).filter(|m| !dir.join(m.file).is_file()).collect()
+        let names = match purpose {
+            Purpose::Faces => vec!["yunet", self.face_model()],
+            Purpose::Tags => vec![self.tags_model()],
+        };
+        names.iter().filter_map(|n| model_file(n)).filter(|m| m.purpose == purpose && !dir.join(m.file).is_file()).collect()
     }
 
-    /// Starts fetching the missing model files in a thread (the owner's "Download face models").
-    pub fn fetch_models(self: Arc<Self>) -> Result<(), String> {
-        let want = self.missing_models();
+    /// Starts fetching `purpose`'s missing model files in a thread (the owner's download button).
+    /// One download runs at a time, whatever it is for.
+    pub fn fetch_models(self: Arc<Self>, purpose: Purpose) -> Result<(), String> {
+        let want = self.missing_models(purpose);
         if want.is_empty() {
             return Err("The model files are already here.".into());
         }
@@ -254,7 +325,7 @@ impl Photos {
         }
         let me = self.clone();
         std::thread::Builder::new()
-            .name("face-models".into())
+            .name("ml-models".into())
             .spawn(move || {
                 let r = me.fetch_all(&want);
                 let mut d = me.ml.dl.lock().unwrap_or_else(|e| e.into_inner());
@@ -273,17 +344,7 @@ impl Photos {
     fn fetch_all(&self, want: &[&'static ModelFile]) -> Result<(), String> {
         let dir = self.models_dir();
         std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't make the models folder {}: {e}", dir.display()))?;
-        let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-        let agent = ureq::Agent::new_with_config(
-            ureq::Agent::config_builder()
-                .https_only(true)
-                .max_redirects(5)
-                .timeout_connect(Some(Duration::from_secs(30)))
-                .timeout_global(Some(Duration::from_secs(3600)))
-                .user_agent(concat!("Starbase/", env!("CARGO_PKG_VERSION")))
-                .tls_config(tls)
-                .build(),
-        );
+        let agent = agent(Duration::from_secs(3600));
         for m in want {
             let Some(g) = m.get.as_ref() else { continue };
             self.ml.dl.lock().unwrap_or_else(|e| e.into_inner()).file = m.file.to_string();
@@ -342,6 +403,11 @@ impl Photos {
             if !self.faces_on() {
                 engine = None;
                 self.ml.say("Off.");
+                // AI tags have their own switch: they run with faces off too.
+                self.fetch_tag_model();
+                if self.tag_step(&mut engine) {
+                    continue;
+                }
                 self.ml.nap(Duration::from_secs(30));
                 continue;
             }
@@ -356,7 +422,7 @@ impl Photos {
                 }
             }
             if engine.is_none() {
-                let missing = self.missing_models();
+                let missing = self.missing_models(Purpose::Faces);
                 if !missing.is_empty() {
                     self.ml.say(format!(
                         "Model files missing in {}: {}.",
@@ -396,6 +462,12 @@ impl Photos {
             };
             if todo.is_empty() {
                 self.ml.say("Up to date.");
+                // Faces are done: AI tags get the thread (and the memory: the face models are
+                // unloaded while the picture model is in use, and loaded again afterwards).
+                self.fetch_tag_model();
+                if self.tag_step(&mut engine) {
+                    continue;
+                }
                 self.ml.nap(Duration::from_secs(60));
                 continue;
             }

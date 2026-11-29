@@ -25,6 +25,11 @@
        Slides fetch the absolute path). Loaded lazily by starbase-spell (crates/spell/src/web.rs). -->
   <link data-trunk rel="copy-dir" href="../crates/spell/data/en-gb" data-target-path="spell/en-gb" />
   <link data-trunk rel="copy-dir" href="../crates/spell/data/en-us" data-target-path="spell/en-us" />
+  <!-- The grammar checker (Harper), one separate wasm file for all apps: served at /spell/grammar/ and
+       started in a background worker by starbase-grammar the first time an app checks grammar. Never
+       loaded by this page itself. The hook in Trunk.toml gives the two built files fixed names. -->
+  <link data-trunk rel="rust" href="../crates/grammar-worker/Cargo.toml" data-bin="grammar" data-type="worker" data-target-path="spell/grammar" />
+  <link data-trunk rel="copy-file" href="../crates/grammar-worker/worker.js" data-target-path="spell/grammar" />
   <link data-trunk rel="rust" data-bin="starsheets" data-wasm-opt="z" data-weak-refs />
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #f9fbfd; }
