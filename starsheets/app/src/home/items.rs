@@ -710,7 +710,7 @@ impl Home {
             // "No preview available" with Download).
             Item::File(id) => {
                 #[cfg(target_arch = "wasm32")]
-                if self.open_kanban(ctx, id) || self.open_notes(ctx, id, true) {
+                if self.open_kanban_from_click(ctx, id) || self.open_notes(ctx, id, true) {
                     return;
                 }
                 let name = self.file(id).map(|f| f.name.clone()).unwrap_or_default();
