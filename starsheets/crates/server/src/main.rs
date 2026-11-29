@@ -405,7 +405,8 @@ async fn accounts(
                         if !auth::users(store).iter().any(|u| u.username == of) {
                             return error(404, "No such person.");
                         }
-                        let b = Response::builder().header(header::CACHE_CONTROL, "private, no-cache").header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+                        let b =
+                            Response::builder().header(header::CACHE_CONTROL, "private, no-cache").header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
                         let made = match avatar::get(store, &of) {
                             Some(jpeg) => b.status(200).header(header::CONTENT_TYPE, "image/jpeg").body(Body::from(jpeg)),
                             None => b.status(204).body(Body::empty()),

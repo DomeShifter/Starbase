@@ -240,7 +240,9 @@ mod tests {
         assert_eq!(Crop { turns: 0, cx: 0.0, cy: 1.0, size: 0.5 }.square(640, 400), (0, 200, 200));
         assert_eq!(Crop { turns: 0, cx: 9.0, cy: -3.0, size: 0.0 }.square(100, 100), (95, 0, 5));
         assert_eq!(Crop { turns: 0, cx: 0.5, cy: 0.5, size: 7.0 }.square(1, 1), (0, 0, 1));
-        let q = |s: &str| -> std::collections::HashMap<String, String> { s.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+        let q = |s: &str| -> std::collections::HashMap<String, String> {
+            s.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
         assert_eq!(Crop::from_query(&q("turns=5&cx=0.25&cy=nan&size=0.5")), Crop { turns: 1, cx: 0.25, cy: 0.5, size: 0.5 });
         assert_eq!(Crop::from_query(&q("turns=-1")), Crop { turns: 3, ..Crop::default() });
     }
@@ -257,7 +259,11 @@ mod tests {
         assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username":"ada", "name":"Ada", "password":"adapassword"})).await.status, 200);
         let ada = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username":"ada", "password":"adapassword"})).await);
         let png = file(&quarters(400, 400), ImageFormat::Png);
-        let kept = || fs::read_dir(app.store.meta().join("people")).map(|d| d.filter_map(Result::ok).map(|e| e.file_name().into_string().unwrap()).filter(|n| n.contains("avatar")).collect::<Vec<_>>()).unwrap_or_default();
+        let kept = || {
+            fs::read_dir(app.store.meta().join("people"))
+                .map(|d| d.filter_map(Result::ok).map(|e| e.file_name().into_string().unwrap()).filter(|n| n.contains("avatar")).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
 
         // Not signed in: nothing is taken, shown or removed.
         for (method, uri) in [("POST", "/api/avatar"), ("GET", "/api/avatar/ada"), ("DELETE", "/api/avatar")] {

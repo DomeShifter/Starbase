@@ -99,7 +99,9 @@ fn picture(ctx: &egui::Context, username: &str) -> Option<egui::TextureHandle> {
 pub fn show(ui: &mut Ui, username: &str, name: &str, colour: &str, size: f32) -> egui::Response {
     let Some(tex) = picture(ui.ctx(), username) else { return crate::account::avatar(ui, name, colour, size) };
     let (rect, r) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-    egui::Image::new(egui::load::SizedTexture::new(tex.id(), rect.size())).corner_radius(egui::CornerRadius::same((size / 2.0).round() as u8)).paint_at(ui, rect);
+    egui::Image::new(egui::load::SizedTexture::new(tex.id(), rect.size()))
+        .corner_radius(egui::CornerRadius::same((size / 2.0).round() as u8))
+        .paint_at(ui, rect);
     r
 }
 
@@ -107,7 +109,7 @@ pub fn show(ui: &mut Ui, username: &str, name: &str, colour: &str, size: f32) ->
 pub fn edit_button(ui: &Ui, icon: Rect) -> bool {
     let centre = icon.right_bottom() - vec2(10.0, 10.0);
     let rect = Rect::from_center_size(centre, vec2(26.0, 26.0));
-    let r = ui.interact(rect, ui.id().with("starbase_avatar_edit"), Sense::click()).on_hover_text("Change your picture");
+    let r = ui.interact(rect, egui::Id::unique("starbase_avatar_edit"), Sense::click()).on_hover_text("Change your picture");
     house::target(ui.ctx(), "account:avatar-edit", rect);
     let p = ui.painter();
     p.circle(centre, 13.0, if r.hovered() { theme::hover() } else { theme::card() }, egui::Stroke::new(1.0, theme::edge()));
