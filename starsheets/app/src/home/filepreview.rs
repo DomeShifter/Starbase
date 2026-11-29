@@ -552,7 +552,8 @@ impl Drop for Element {
         for (target, ev, f) in self.listeners.drain(..) {
             let _ = target.remove_event_listener_with_callback_and_bool(ev, f.as_ref().unchecked_ref(), true);
         }
-        self.el.remove();
+        // A film or sound must be let go of, not only removed (see `video::release`).
+        super::video::release(&self.el);
     }
 }
 
@@ -716,7 +717,7 @@ mod tests {
         let table: &[(&[&str], Shown)] = &[
             (&["png", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "bmp", "ico", "tif", "tiff"], Shown::Image),
             (&["pdf"], Shown::Pdf),
-            (&["mp4", "m4v", "webm", "ogv", "mov"], Shown::Video),
+            (&["mp4", "m4v", "webm", "ogv", "mov", "mkv"], Shown::Video),
             (&["mp3", "wav", "ogg", "oga", "opus", "flac", "m4a", "aac"], Shown::Audio),
             (
                 &[

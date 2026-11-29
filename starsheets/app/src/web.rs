@@ -341,7 +341,12 @@ impl eframe::App for WebShell {
             return;
         }
         let open = (!self.home.active).then(|| self.app.session.active().map(|d| d.display_title())).flatten();
-        set_tab_title(open.as_deref(), self.home.active && self.home.in_photo_mode(), self.home.active && self.home.in_kanban());
+        set_tab_title(
+            open.as_deref(),
+            self.home.active && self.home.in_photo_mode(),
+            self.home.active && self.home.in_kanban(),
+            self.home.active && self.home.in_notes(),
+        );
         if self.home.active {
             let ctx = ui.ctx().clone();
             self.home.ui(ui);
@@ -776,6 +781,11 @@ pub(crate) fn pick_media(got: Box<dyn Fn(String, Vec<u8>)>) {
 }
 
 /// The browser's file picker for any kind of file. `got` is called for each file picked.
+/// Asks for one picture file of the given types (the avatar editor).
+pub(crate) fn pick_picture(types: &str, got: Box<dyn Fn(String, Vec<u8>)>) {
+    pick(Some(types), Some("starbase_avatar_upload"), got);
+}
+
 pub(crate) fn pick_any(got: Box<dyn Fn(String, Vec<u8>)>) {
     pick(None, None, got);
 }
@@ -790,7 +800,8 @@ fn pick(accept: Option<&str>, id: Option<&str>, got: Box<dyn Fn(String, Vec<u8>)
     if let Some(accept) = accept {
         input.set_accept(accept);
     }
-    input.set_multiple(true);
+    // Every chooser takes several files; the picture editor (avatar.rs) takes one.
+    input.set_multiple(id != Some("starbase_avatar_upload"));
     let _ = input.set_attribute("style", "display:none");
     if let Some(id) = id {
         let _ = input.set_attribute("id", id);
@@ -1010,7 +1021,7 @@ fn install_wake(ctx: &egui::Context) {
 /// the StarSheets icon, as Google Sheets' tab shows the file's name; "Starbase Drive" with the
 /// Starbase Drive icon on the home screen. eframe's web runner ignores `ViewportCommand::Title`, so the
 /// page's own `document.title` and icon links (index.html) are set here, and only when they change.
-fn set_tab_title(file: Option<&str>, photos: bool, kanban: bool) {
+fn set_tab_title(file: Option<&str>, photos: bool, kanban: bool, notes: bool) {
     thread_local!(static SHOWN: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) });
     let title = match file {
         Some(name) => {
@@ -1023,6 +1034,7 @@ fn set_tab_title(file: Option<&str>, photos: bool, kanban: bool) {
         }
         None if photos => "Starbase Photos".to_string(),
         None if kanban => "Starbase Kanban".to_string(),
+        None if notes => "Starbase Notes".to_string(),
         None => "Starbase Drive".to_string(),
     };
     let icon = if file.is_some() {
@@ -1031,6 +1043,8 @@ fn set_tab_title(file: Option<&str>, photos: bool, kanban: bool) {
         "starphotos"
     } else if kanban {
         "starkanban"
+    } else if notes {
+        "starnotes"
     } else {
         "stardrive"
     };

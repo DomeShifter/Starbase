@@ -11,16 +11,17 @@
 
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
 
-use super::{GAP, Pic, SMALL};
+use super::{GAP, Pic, SMALL, scrub};
 use crate::house;
 use crate::store::Backend;
 use crate::theme;
 
-const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+pub(super) const MONTHS: [&str; 12] =
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const MONTH_H: f32 = 46.0;
 const DAY_H: f32 = 30.0;
-const SCRUB_W: f32 = 36.0;
+const SCRUB_W: f32 = scrub::WIDTH;
 
 /// (year, month 1-12, day 1-31, seconds into the day) of a picture: taken date, else modified.
 pub(super) fn when(p: &Pic) -> (i32, u32, u32, u32) {
@@ -87,12 +88,11 @@ struct Item {
     kind: Kind,
 }
 
-/// A month on the scrubber: label, year, offset of its header, first picture, how many pictures.
+/// A month on the scrubber: label, year, offset of its header, how many pictures.
 struct Month {
     label: String,
     year: i32,
     y: f32,
-    first: usize,
     count: usize,
 }
 
@@ -112,8 +112,10 @@ pub(in crate::home) struct Timeline {
     built: Built,
     scroll_to: Option<f32>,
     offset: f32,
-    /// The scrubber is being dragged: where the bubble shows.
+    /// The scrubber is being dragged or pointed at: where the bubble shows.
     bubble: Option<(f32, String)>,
+    /// The bubble shows because the pointer rests on the scrubber (no button held).
+    hovering: bool,
     /// Where the scrubber and the first tile on screen were drawn (points), for the test hook.
     scrub: Option<Rect>,
     tile0: Option<Rect>,
@@ -157,7 +159,7 @@ fn build(pics: &[Pic], width: f32) -> Built {
         if cur_month != (yr, mo) {
             cur_month = (yr, mo);
             let label = format!("{} {yr}", MONTHS[mo as usize - 1]);
-            b.months.push(Month { label: label.clone(), year: yr, y, first: i, count: 0 });
+            b.months.push(Month { label: label.clone(), year: yr, y, count: 0 });
             b.items.push(Item { y, h: MONTH_H, kind: Kind::Month(label) });
             y += MONTH_H;
         }
@@ -271,51 +273,30 @@ impl super::PhotoMode {
         }
     }
 
-    /// The right edge: ticks per month spaced by picture count; click or drag to jump.
+    /// The right edge: the shared date slider (scrub.rs); click or drag to jump.
     fn scrubber(&mut self, ui: &mut Ui, rect: Rect, total: f32, view_h: f32) {
         let b = &self.tl.built;
-        let n: usize = b.months.iter().map(|m| m.count).sum();
-        if n == 0 {
-            return;
-        }
-        let resp = ui.interact(rect, ui.scope_id().with("tl-scrub"), Sense::click_and_drag());
-        let painter = ui.painter_at(rect);
-        let pad = 10.0;
-        let (y0, span) = (rect.min.y + pad, rect.height() - 2.0 * pad);
-        let mut last_year = i32::MIN;
-        let mut seen = 0usize;
-        for m in &b.months {
-            let y = y0 + span * seen as f32 / n as f32;
-            seen += m.count;
-            if m.year != last_year {
-                last_year = m.year;
-                painter.text(pos2(rect.max.x - 4.0, y), Align2::RIGHT_TOP, m.year.to_string(), FontId::proportional(house::NOTE), theme::text_dim());
-            } else {
-                painter.line_segment([pos2(rect.max.x - 10.0, y + 1.0), pos2(rect.max.x - 4.0, y + 1.0)], (1.0, theme::text_dim()));
-            }
-        }
-        // Where the view is now.
+        let months: Vec<(i32, usize)> = b.months.iter().map(|m| (m.year, m.count)).collect();
         let cur = (self.tl.offset / total.max(1.0)).clamp(0.0, 1.0);
-        painter.rect_filled(Rect::from_center_size(pos2(rect.max.x - 2.0, y0 + span * cur + 8.0), vec2(4.0, 16.0)), 2, theme::share());
-        if (resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on())
-            && let Some(p) = resp.interact_pointer_pos()
-        {
-            let f = ((p.y - y0) / span.max(1.0)).clamp(0.0, 0.9999);
-            let idx = ((f * n as f32) as usize).min(n - 1);
-            if let Some(m) = b.months.iter().rev().find(|m| m.first <= idx).or(b.months.first()) {
-                let to = (b.row_y.get(idx).copied().unwrap_or(m.y) - 40.0).clamp(0.0, (total - view_h).max(0.0));
-                self.tl.bubble = Some((p.y, m.label.clone()));
-                self.tl.scroll_to = Some(to);
+        house::target(ui.ctx(), "timeline:scrubber", rect);
+        // Pressed or dragged: jump there. Only hovering: the same bubble, so the strip reads as a control.
+        let hit = scrub::show(ui, rect, "tl-scrub", &months, cur);
+        self.tl.hovering = hit.is_some_and(|h| !h.pressed);
+        match hit {
+            Some(h) => {
+                let m = &b.months[h.month];
+                self.tl.bubble = Some((h.y.clamp(rect.min.y + 14.0, rect.max.y - 14.0), m.label.clone()));
+                if h.pressed {
+                    self.tl.scroll_to = Some((b.row_y.get(h.index).copied().unwrap_or(m.y) - 40.0).clamp(0.0, (total - view_h).max(0.0)));
+                } else {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
                 ui.ctx().request_repaint();
             }
-        } else {
-            self.tl.bubble = None;
+            None => self.tl.bubble = None,
         }
         if let Some((y, label)) = &self.tl.bubble {
-            let galley = ui.painter().layout_no_wrap(label.clone(), FontId::proportional(house::BODY), Color32::WHITE);
-            let r = Rect::from_min_size(pos2(rect.min.x - galley.size().x - 24.0, y - 14.0), galley.size() + vec2(16.0, 10.0));
-            ui.painter().rect_filled(r, 8, Color32::from_black_alpha(220));
-            ui.painter().galley(r.min + vec2(8.0, 5.0), galley, Color32::WHITE);
+            scrub::bubble(ui, rect, *y, label);
         }
     }
 }
@@ -328,6 +309,7 @@ impl Timeline {
         serde_json::json!({
             "offset": self.offset, "total": self.built.total, "scrub": r(&self.scrub), "tile0": r(&self.tile0),
             "bubble": self.bubble.as_ref().map(|b| &b.1),
+            "bubbleHover": self.hovering && self.bubble.is_some(),
             "months": self.built.months.iter().map(|m| serde_json::json!([m.label, m.count])).collect::<Vec<_>>(),
         })
     }
@@ -366,5 +348,25 @@ mod tests {
         assert_eq!(b.months[0].count, 2);
         assert_eq!(b.months[1].label, "October 2026");
         assert!(b.total > 0.0);
+    }
+
+    #[test]
+    fn the_scrubber_names_the_month_under_the_pointer() {
+        let pics = vec![pic(Some("2026-11-25T10:00:00"), 0), pic(Some("2026-11-25T09:00:00"), 0), pic(Some("2026-10-02T09:00:00"), 0)];
+        let b = build(&pics, 800.0);
+        // Three pictures: the top two thirds are November, the last third October; outside clamps.
+        for (f, want) in [
+            (-0.5, "November 2026"),
+            (0.0, "November 2026"),
+            (0.6, "November 2026"),
+            (0.7, "October 2026"),
+            (1.0, "October 2026"),
+            (3.0, "October 2026"),
+        ] {
+            let months: Vec<(i32, usize)> = b.months.iter().map(|m| (m.year, m.count)).collect();
+            let at = scrub::locate(&months, f).map(|(_, k)| b.months[k].label.as_str());
+            assert_eq!(at, Some(want), "at {f}");
+        }
+        assert!(scrub::locate(&[], 0.5).is_none());
     }
 }

@@ -167,7 +167,7 @@ pub struct Access {
     pub file_paths: HashMap<String, String>,
     hidden: std::collections::HashSet<String>,
     private_roots: Vec<String>,
-    photo_root: std::sync::OnceLock<Option<crate::mounts::Root>>,
+    photo_root: std::sync::OnceLock<Option<Vec<crate::mounts::Root>>>,
 }
 
 impl Access {
@@ -217,16 +217,12 @@ impl Access {
         }
     }
 
-    pub fn photo_root(&self, store: &Store) -> Option<&crate::mounts::Root> {
-        self.photo_root.get_or_init(|| self.user.as_ref().and_then(|u| crate::mounts::configured_photos(store, u))).as_ref()
+    pub fn photo_root(&self, store: &Store) -> Option<&[crate::mounts::Root]> {
+        self.photo_root.get_or_init(|| self.user.as_ref().and_then(|u| crate::mounts::photo_scope(store, u))).as_deref()
     }
 
     pub fn photo_allowed(&self, store: &Store, path: &str) -> bool {
-        match self.photo_root(store) {
-            None => !crate::mounts::private_path(path),
-            Some(crate::mounts::Root::Available(root)) => crate::mounts::within(path, root),
-            Some(crate::mounts::Root::Unavailable) => false,
-        }
+        crate::mounts::photo_allows(self.photo_root(store), path)
     }
 
     fn me(&self) -> &str {
@@ -330,6 +326,34 @@ impl Access {
     }
     pub fn folder_shared(&self, relpath: &str) -> bool {
         self.folders.get(relpath).is_some_and(Share::is_shared)
+    }
+
+    /// My own share of one of my files, for the Drive's "Sharing" view: who it's shared with and
+    /// what the link allows. None when it isn't in my folder, or isn't shared right now; so the
+    /// server's owner, who sees everyone's files, still gets only their own shares here.
+    /// `public`: the file has a public link that hasn't run out.
+    pub fn my_file_share(&self, file: &str, public: bool) -> Option<Value> {
+        let path = self.file_paths.get(file)?;
+        self.my_share(path, self.files.get(file), public)
+    }
+
+    /// As `my_file_share`, for one of my folders.
+    pub fn my_folder_share(&self, relpath: &str) -> Option<Value> {
+        self.my_share(relpath, self.folders.get(relpath), false)
+    }
+
+    fn my_share(&self, path: &str, share: Option<&Share>, public: bool) -> Option<Value> {
+        let me = self.me();
+        if me.is_empty() || crate::store::space_of(path) != me || crate::mounts::private_path(path) {
+            return None;
+        }
+        let people: Vec<Value> =
+            share.iter().flat_map(|s| &s.people).filter(|(u, _)| u != me).map(|(u, r)| json!({ "username": u, "role": r.name() })).collect();
+        let link = share.map_or(Role::None, |s| s.link);
+        if people.is_empty() && link == Role::None && !public {
+            return None;
+        }
+        Some(json!({ "people": people, "link": link.name(), "public": public }))
     }
 
     /// Shared with me by name and not inside something else shared with me: the tops of "Shared

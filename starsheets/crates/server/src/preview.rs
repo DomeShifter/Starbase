@@ -132,7 +132,10 @@ pub fn kind(name: &str) -> Kind {
         "mp4" | "m4v" => Kind::Video("video/mp4"),
         "webm" => Kind::Video("video/webm"),
         "ogv" => Kind::Video("video/ogg"),
-        "mov" => Kind::Video("video/quicktime"),
+        // A .mov is an MP4 in all but name; Firefox refuses to play anything labelled "video/quicktime".
+        "mov" => Kind::Video("video/mp4"),
+        // Sent as it is (no converting): browsers that read Matroska play it, the others say they can't.
+        "mkv" => Kind::Video("video/x-matroska"),
         "pdf" => Kind::Pdf,
         "txt" | "text" | "md" | "markdown" | "log" | "json" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf" | "env" | "tsv" | "rs" | "py"
         | "js" | "mjs" | "ts" | "tsx" | "jsx" | "c" | "h" | "cc" | "cpp" | "hpp" | "java" | "kt" | "go" | "rb" | "php" | "sh" | "bash" | "zsh"
@@ -409,6 +412,28 @@ pre{align-self:stretch;margin:0;padding:16px;background:var(--bar);border:1px so
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every video type and the label it is sent with (the browser decides from the label whether to try).
+    #[test]
+    fn video_types_and_their_labels() {
+        let table = [
+            ("a.mp4", "video/mp4"),
+            ("a.m4v", "video/mp4"),
+            ("a.webm", "video/webm"),
+            ("a.ogv", "video/ogg"),
+            // A .mov goes out as mp4: Firefox refuses "video/quicktime" even when it can play what is inside.
+            ("Clip.MOV", "video/mp4"),
+            ("Film.mkv", "video/x-matroska"),
+        ];
+        for (name, label) in table {
+            assert_eq!(kind(name), Kind::Video(label), "{name}");
+        }
+        assert_eq!(kind("a.avi"), Kind::None, "not on the list: download only");
+        // Photos lists the same video types (it plays them from the same raw route).
+        for (name, _) in table {
+            assert!(crate::photos::media_of(name).is_some_and(|(media, thumbs)| media.starts_with("video/") && !thumbs), "{name}");
+        }
+    }
 
     #[test]
     fn streams_are_limited_per_person() {

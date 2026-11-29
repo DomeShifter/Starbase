@@ -15,6 +15,7 @@
 
 mod activity;
 mod auth;
+mod avatar;
 mod backup;
 mod commenting;
 mod contentsearch;
@@ -371,6 +372,53 @@ async fn accounts(
             .await
             .unwrap_or_else(|| error(500, "server error"))
         }
+        // A person's own picture (avatar.rs): anyone signed in sees anyone's, and each person
+        // sets or removes only their own (there is no route that names someone else's).
+        (["avatar", ..], _) => {
+            let Some(user) = me else { return Some(please_sign_in(app, headers)) };
+            let (of, many) = (path.get(1).map(|s| (*s).to_owned()), path.len() > 2);
+            // The picture is made first, outside the store's lock (it can take a moment).
+            let made = if m == "POST" && of.is_none() {
+                let (crop, body) = (avatar::Crop::from_query(q), body.to_vec());
+                match tokio::task::spawn_blocking(move || avatar::make(&body, crop)).await {
+                    Ok(Ok(jpeg)) => Some(jpeg),
+                    Ok(Err(why)) => return Some(error(400, &why)),
+                    Err(_) => return Some(error(500, "server error")),
+                }
+            } else {
+                None
+            };
+            let m = m.to_string();
+            blocking(app, move |app| {
+                let store = &app.store;
+                match (m.as_str(), of, made) {
+                    _ if many => error(404, "not found"),
+                    ("POST", None, Some(jpeg)) => match avatar::keep(store, &user.username, &jpeg) {
+                        Ok(()) => send_json(&json!({ "ok": true }), 200),
+                        Err(why) => error(500, &why),
+                    },
+                    ("DELETE", None, _) => {
+                        avatar::remove(store, &user.username);
+                        send_json(&json!({ "ok": true }), 200)
+                    }
+                    ("GET", Some(of), _) => {
+                        if !auth::users(store).iter().any(|u| u.username == of) {
+                            return error(404, "No such person.");
+                        }
+                        let b =
+                            Response::builder().header(header::CACHE_CONTROL, "private, no-cache").header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+                        let made = match avatar::get(store, &of) {
+                            Some(jpeg) => b.status(200).header(header::CONTENT_TYPE, "image/jpeg").body(Body::from(jpeg)),
+                            None => b.status(204).body(Body::empty()),
+                        };
+                        made.unwrap_or_else(|_| error(500, "server error"))
+                    }
+                    _ => error(405, "method not allowed"),
+                }
+            })
+            .await
+            .unwrap_or_else(|| error(500, "server error"))
+        }
         (["words", ..], _) => {
             // Needs an account: the list belongs to the signed-in person.
             let Some(user) = me else { return Some(please_sign_in(app, headers)) };
@@ -402,6 +450,53 @@ async fn accounts(
                 Some(Err((code, why))) => error(code, &why),
                 None => error(500, "server error"),
             }
+        }
+        (["library-paths", ..], "GET" | "POST" | "PATCH" | "DELETE") => {
+            // Each account lists its own Drive and Photos folders and controls them itself.
+            let Some(user) = me else { return Some(error(401, "Sign in first.")) };
+            let (kind, id) = (path.get(1).and_then(|k| mounts::Kind::parse(k)), path.get(2).map(|id| id.to_string()));
+            let m = m.to_string();
+            let (folder, label) = (json["path"].as_str().map(str::to_string), json["label"].as_str().map(str::to_string));
+            blocking(app, move |a| {
+                let store = &a.store;
+                let listed = |user: &auth::User| -> Result<Value, std::io::Error> {
+                    let one = |kind| -> Result<Value, std::io::Error> {
+                        Ok(json!(mounts::library_paths(store, user, kind)?
+                            .into_iter()
+                            .map(|(entry, root)| json!({"id": entry.id, "path": entry.path, "label": entry.label, "available": matches!(root, mounts::Root::Available(_))}))
+                            .collect::<Vec<_>>()))
+                    };
+                    Ok(json!({"drive": one(mounts::Kind::Drive)?, "photos": one(mounts::Kind::Photos)?}))
+                };
+                let done = match (m.as_str(), kind, id) {
+                    ("GET", None, None) => return listed(&user).map_or_else(|e| error(403, &e.to_string()), |v| send_json(&v, 200)),
+                    ("POST", Some(kind), None) => folder
+                        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Send {\"path\": ...}."))
+                        .and_then(|f| mounts::add_path(store, &user, kind, &f, label.as_deref().unwrap_or(""))),
+                    ("PATCH", Some(kind), Some(id)) => mounts::update_path(store, &user, kind, &id, folder.as_deref(), label.as_deref()),
+                    ("DELETE", Some(kind), Some(id)) => mounts::remove_path(store, &user, kind, &id),
+                    _ => return error(404, "not found"),
+                };
+                match done {
+                    Ok(_) => {
+                        // Photos follow the list: new folders are scanned, removed ones are only hidden.
+                        if kind == Some(mounts::Kind::Photos)
+                            && let Some(service) = photos::service(store)
+                        {
+                            service.request_scan(&user.username, true, true);
+                        }
+                        listed(&user).map_or_else(|e| error(500, &e.to_string()), |v| send_json(&v, 200))
+                    }
+                    Err(why) => match why.kind() {
+                        std::io::ErrorKind::InvalidInput => error(400, &why.to_string()),
+                        std::io::ErrorKind::NotFound => error(404, &why.to_string()),
+                        std::io::ErrorKind::PermissionDenied => error(403, &why.to_string()),
+                        _ => error(500, "server error"),
+                    },
+                }
+            })
+            .await
+            .unwrap_or_else(|| error(500, "server error"))
         }
         (["library-roots"], "GET" | "PUT") => {
             let Some(user) = me else { return Some(error(401, "Sign in first.")) };
@@ -1917,6 +2012,7 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
     let colours = spaces::colours(&app.store, me);
     let changed = spaces::changed_by(&app.store);
     let mentioned = spaces::mentions(&app.store, me);
+    let public = publiclink::live_files(&app.store);
     let files: Vec<Value> = v["files"]
         .as_array()
         .cloned()
@@ -1932,6 +2028,9 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
             f["role"] = json!(a.file_role(&id).name());
             f["starred"] = json!(starred.contains(&format!("f:{id}")));
             f["shared"] = json!(a.file_shared(&id));
+            if let Some(mine) = a.my_file_share(&id, public.contains(&id)) {
+                f["sharing"] = mine;
+            }
             if let Some(by) = changed.get(&id) {
                 f["changed_by"] = by.clone();
             }
@@ -1956,7 +2055,7 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
         .iter()
         .map(|f| {
             let id = a.folder_ids.get(f).cloned().unwrap_or_default();
-            (f.clone(), json!({ "id": id, "owner": store::space_of(f), "role": a.folder_role(f).name(), "shared": a.folder_shared(f), "starred": starred.contains(&format!("d:{id}")), "colour": colours.get(&id).cloned().unwrap_or(json!("")) }))
+            (f.clone(), json!({ "id": id, "owner": store::space_of(f), "role": a.folder_role(f).name(), "shared": a.folder_shared(f), "sharing": a.my_folder_share(f), "starred": starred.contains(&format!("d:{id}")), "colour": colours.get(&id).cloned().unwrap_or(json!("")) }))
         })
         .collect();
     let (shared_folders, shared_files) = a.shared_roots();
@@ -2257,8 +2356,16 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     } else {
         // Picture edits and exports: their own, smaller limit, before anything is buffered.
         let photos = p.len() == 3 && p[0] == "photos" && (p[1] == "edits" || p[1] == "export");
-        let limit = if photos { photos::edits::MAX_BODY as u64 } else { SMALL_BYTES };
-        match read_body(body, &headers, limit, SMALL_WAIT).await {
+        // A new avatar: the picture as chosen (avatar.rs keeps only a small copy).
+        let avatar = m == "POST" && p.len() == 1 && p[0] == "avatar";
+        let limit = if photos {
+            photos::edits::MAX_BODY as u64
+        } else if avatar {
+            avatar::MAX_UPLOAD as u64
+        } else {
+            SMALL_BYTES
+        };
+        match read_body(body, &headers, limit, if avatar { BIG_WAIT } else { SMALL_WAIT }).await {
             Ok(b) => b,
             Err(resp) => return resp,
         }
@@ -2764,6 +2871,56 @@ mod tests {
         assert_eq!(put(json!({"my_files": null})).await.status, 400);
         let cleared = put(json!({"my_files": null, "photos": null})).await;
         assert_eq!(cleared.json["roots"]["photos"], "vic");
+    }
+
+    #[tokio::test]
+    async fn each_account_keeps_its_own_library_paths() {
+        let (app, ip, boss) = owned().await;
+        for (n, pw) in [("ada", "adapassword"), ("bob", "bobpassword")] {
+            assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": n, "name": n, "password": pw})).await.status, 200);
+        }
+        let login = |n: &'static str, pw: &'static str| {
+            let (app, ip) = (app.clone(), ip.clone());
+            async move { cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": n, "password": pw})).await) }
+        };
+        let (ada, bob) = (login("ada", "adapassword").await, login("bob", "bobpassword").await);
+        for d in ["ada/Pics", "ada/Docs", "bob/Pics"] {
+            std::fs::create_dir_all(app.store.full(d)).unwrap();
+        }
+        let h = [("Content-Type", "application/json")];
+        let call = |m: &'static str, uri: String, who: String, v: Value| {
+            let (app, ip) = (app.clone(), ip.clone());
+            async move { send(&app, &ip, m, &uri, &who, &h, v.to_string().into_bytes()).await }
+        };
+        assert_eq!(send(&app, &ip, "GET", "/api/library-paths", "", &[], vec![]).await.status, 401);
+        let first = call("GET", "/api/library-paths".into(), ada.clone(), json!({})).await;
+        assert_eq!(first.json["photos"][0]["path"], "ada");
+        // The default is the whole space: drop it before adding a folder inside it.
+        let main = first.json["photos"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(call("POST", "/api/library-paths/photos".into(), ada.clone(), json!({"path": "ada/Pics"})).await.status, 400);
+        assert_eq!(call("DELETE", format!("/api/library-paths/photos/{main}"), ada.clone(), json!({})).await.status, 200);
+        let added = call("POST", "/api/library-paths/photos".into(), ada.clone(), json!({"path": "ada/Pics", "label": "Pictures"})).await;
+        assert_eq!(added.status, 200, "{:?}", added.json);
+        assert_eq!(call("POST", "/api/library-paths/drive".into(), ada.clone(), json!({"path": "ada/Docs"})).await.status, 400);
+        // Overlap, someone else's folder, a path with .. and an unknown list are refused.
+        for (list, path) in [("photos", "ada/Pics/x"), ("photos", "bob/Pics"), ("photos", "ada/../bob/Pics"), ("photos", "ada")] {
+            let r = call("POST", format!("/api/library-paths/{list}"), ada.clone(), json!({"path": path})).await;
+            assert!(r.status == 400, "{path}: {} {:?}", r.status, r.json);
+        }
+        assert_eq!(call("POST", "/api/library-paths/nothing".into(), ada.clone(), json!({"path": "ada/Pics"})).await.status, 404);
+        // Bob's list is his own and unchanged.
+        let theirs = call("GET", "/api/library-paths".into(), bob.clone(), json!({})).await;
+        assert_eq!(theirs.json["photos"].as_array().unwrap().len(), 1);
+        assert_eq!(theirs.json["photos"][0]["path"], "bob");
+        assert_eq!(theirs.json["drive"][0]["path"], "bob");
+        let id = added.json["photos"].as_array().unwrap().iter().find(|e| e["path"] == "ada/Pics").unwrap()["id"].as_str().unwrap().to_string();
+        assert_eq!(call("DELETE", format!("/api/library-paths/photos/{id}"), bob.clone(), json!({})).await.status, 404);
+        let renamed = call("PATCH", format!("/api/library-paths/photos/{id}"), ada.clone(), json!({"label": "Holiday"})).await;
+        assert_eq!(renamed.json["photos"][0]["label"], "Holiday");
+        let removed = call("DELETE", format!("/api/library-paths/photos/{id}"), ada.clone(), json!({})).await;
+        assert_eq!(removed.status, 200);
+        assert!(app.store.full("ada/Pics").is_dir());
+        assert!(removed.json["photos"].as_array().unwrap().iter().all(|e| e["path"] != "ada/Pics"));
     }
 
     #[tokio::test]
