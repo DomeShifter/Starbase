@@ -64,7 +64,7 @@ pub async fn route(
         return Some(super::people::face_image(app, me, &p[3], p[4].clone(), q.get("v").map(String::as_str)).await);
     }
     if p.len() >= 2 && (p[1] == "people" || p[1] == "faces") {
-        return Some(super::people::route(app, m, p, me, body).await);
+        return Some(super::people::route(app, m, p, q, me, body).await);
     }
     if p.len() == 3 && p[1] == "edits" {
         return Some(super::edits::route(app, m, p[2].clone(), me, headers, body).await);
