@@ -43,7 +43,7 @@ pub use web::start;
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use super::*;
+    use super::{PREFS_KEY, install_english, read_prefs, spell};
 
     /// Reads the choice, then (when on) loads the dictionary and the account's words. Fire and
     /// forget: until it lands nothing is underlined; if it fails nothing is, and the log says why.
@@ -103,7 +103,7 @@ mod tests {
         let bad: Vec<&str> = COMMON.split_whitespace().filter(|w| !spell::is_correct(&d, w)).collect();
         let n = COMMON.split_whitespace().count();
         eprintln!("en-GB: {} of {n} common words flagged: {bad:?}", bad.len());
-        assert!(bad.len() * 50 <= n, "too many false alarms: {bad:?}");
+        assert!(bad.is_empty(), "false alarms on {} of {n} common words: {bad:?}", bad.len());
         for w in ["wrld", "teh", "color", "organize"] {
             assert!(!d.check(w), "{w} should be flagged in en-GB");
         }
