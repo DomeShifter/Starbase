@@ -184,3 +184,101 @@ async fn a_name_is_seen_only_by_the_account_that_gave_it() {
     assert!(!get(&app, "/api/photos/people", Some("bob"), &[]).await.json.to_string().contains("Private Ada"));
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// A server with Ada's one picture whose faces `embs` are kept as the face worker would, and
+/// regrouped when `group` (automatic grouping leaves singletons without a group).
+async fn one_picture(name: &str, embs: &[[f32; 4]], group: bool) -> (Shared, std::path::PathBuf, String) {
+    let root = tmp(name);
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    auth::add(&s, "ada", "Ada", "adapassword").unwrap();
+    auth::add(&s, "bob", "Bob", "bobpassword").unwrap();
+    std::fs::create_dir_all(s.full("ada/Pics/x.jpg").parent().unwrap()).unwrap();
+    std::fs::write(s.full("ada/Pics/x.jpg"), jpeg(&halves(60, 40))).unwrap();
+    s.synced_index().unwrap();
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root.clone(),
+        lock: std::sync::Mutex::new(()),
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        oidc: None,
+    });
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ada/Pics", Some("ada"), &[], "").await.status, 200);
+    let ph = service(&app.store).unwrap();
+    let t = Instant::now();
+    while ph.with_db(faces::thumb_paths).unwrap_or_default().is_empty() {
+        assert!(t.elapsed() < Duration::from_secs(20), "never read");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let model = ph.face_model().to_string();
+    let thumb = ph.with_db(faces::thumb_paths).unwrap()[0].0.clone();
+    let found: Vec<Found> = embs.iter().map(|e| face(*e)).collect();
+    ph.with_db(|ix| faces::keep(ix, &thumb, &model, &found)).unwrap();
+    if group {
+        faces::regroup(ph.db_lock(), &model).unwrap();
+    }
+    (app, root, model)
+}
+
+#[tokio::test]
+async fn a_face_with_no_group_gets_its_own_entry_to_open_name_or_assign() {
+    // Two faces nothing like each other: both stay loose (no person, no group), already detected.
+    let (app, root, _) = one_picture("people-loose", &[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]], true).await;
+    let l = get(&app, "/api/photos/people", Some("ada"), &[]).await.json;
+    let ids: Vec<String> = l["groups"].as_array().unwrap().iter().map(|g| g["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(ids.len(), 2, "{l}");
+    assert!(ids.iter().all(|i| i.starts_with('f')), "single-face entries are keyed by the face id: {ids:?}");
+    assert_eq!(l["groups_total"], 2);
+    let (a, b) = (&ids[0], &ids[1]);
+    // It opens, with its one face, only for who may see the picture.
+    let one = get(&app, &format!("/api/photos/people/{a}"), Some("ada"), &[]).await;
+    assert_eq!((one.status, one.json["faces"].as_array().unwrap().len()), (200, 1), "{}", one.json);
+    assert_eq!(get(&app, &format!("/api/photos/people/{a}"), Some("bob"), &[]).await.status, 404);
+    // Named: it becomes a person.
+    let named = post(&app, &format!("/api/photos/people/{a}/name"), "ada", json!({"name": "Sally"})).await;
+    assert_eq!(named.status, 200, "{}", named.json);
+    let p = named.json["id"].as_str().unwrap().to_string();
+    assert!(p.starts_with('p'));
+    let l = get(&app, "/api/photos/people", Some("ada"), &[]).await.json;
+    assert_eq!((l["people"][0]["name"].clone(), l["groups"].as_array().unwrap().len()), (json!("Sally"), 1), "{l}");
+    // The other one is given to her (a merge into an existing person).
+    let m = post(&app, &format!("/api/photos/people/{b}/merge"), "ada", json!({"into": p})).await;
+    assert_eq!(m.status, 200, "{}", m.json);
+    let l = get(&app, "/api/photos/people", Some("ada"), &[]).await.json;
+    assert_eq!((l["groups"].clone(), l["groups_total"].clone()), (json!([]), json!(0)), "{l}");
+    let she = get(&app, &format!("/api/photos/people/{p}"), Some("ada"), &[]).await.json;
+    assert_eq!(she["faces"].as_array().unwrap().len(), 2);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn a_new_face_shows_at_once_and_ignored_ones_stay_out() {
+    // Kept by the worker, never regrouped (no rescan, no grouping pass): still offered.
+    let (app, root, model) = one_picture("people-new", &[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], false).await;
+    let l = get(&app, "/api/photos/people", Some("ada"), &[]).await.json;
+    assert_eq!(l["groups"].as_array().unwrap().len(), 3, "{l}");
+    // An ignored face and a "not a face" stay out, as before.
+    let ph = service(&app.store).unwrap();
+    let all = ph.with_db(|ix| faces::faces(ix, &model)).unwrap();
+    ph.with_db(|ix| faces::mark(ix, &[all[0].id], faces::IGNORED)).unwrap();
+    ph.with_db(|ix| faces::mark(ix, &[all[1].id], faces::NOT_FACE)).unwrap();
+    let l = get(&app, "/api/photos/people", Some("ada"), &[]).await.json;
+    assert_eq!(l["groups"].as_array().unwrap().len(), 1, "{l}");
+    assert_eq!(l["groups"][0]["id"], format!("f{}", all[2].id).as_str());
+    assert_eq!((l["ignored_count"].clone(), l["notfaces_count"].clone()), (json!(1), json!(1)));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn more_than_300_unnamed_entries_are_all_reachable() {
+    let embs: Vec<[f32; 4]> = (0..320).map(|i| [1.0, i as f32, 0.0, 0.0]).collect();
+    let (app, root, _) = one_picture("people-many", &embs, false).await;
+    let l = get(&app, "/api/photos/people", Some("ada"), &[]).await.json;
+    assert_eq!((l["groups"].as_array().unwrap().len(), l["groups_total"].clone()), (300, json!(320)), "first page, with the total");
+    let all = get(&app, "/api/photos/people?groups=1000", Some("ada"), &[]).await.json;
+    let ids: std::collections::BTreeSet<&str> = all["groups"].as_array().unwrap().iter().map(|g| g["id"].as_str().unwrap()).collect();
+    assert_eq!(ids.len(), 320, "no entry hidden by the page size");
+    let _ = std::fs::remove_dir_all(root);
+}
