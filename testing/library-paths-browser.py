@@ -27,10 +27,16 @@ def check(browser, testn):
         s.sign_in("ada")
         s.open("drive")
         time.sleep(3)
-        print(browser, "drive", {k: n for k, n in sizes(s.snapshot("home") or {}).items() if n})
+        drive = {k: n for k, n in sizes(s.snapshot("home") or {}).items() if n}
+        print(browser, "drive", drive)
+        s.shot(f"{browser}-drive")
         s.open("drive", tab="photos")
         time.sleep(5)
-        print(browser, "photos", {k: n for k, n in sizes(s.snapshot("home.photos") or {}).items() if n})
+        photos = {k: n for k, n in sizes(s.snapshot("home.photos") or {}).items() if n}
+        print(browser, "photos", photos)
+        s.shot(f"{browser}-photos")
+        # A pass must compare something: an empty list is a fail, not a pass.
+        return bool(drive) and bool(photos)
 
 
 if __name__ == "__main__":
@@ -39,6 +45,8 @@ if __name__ == "__main__":
     parser.add_argument("--remote", action="store_true")
     args = parser.parse_args()
     if not args.remote:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-library-paths-browser", env="set -o pipefail &&"))
-    for browser in ("chromium", "firefox"):
-        check(browser, args.testn)
+        shots = str(Path.home() / ".cache/starbase-shots/library-paths")
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-library-paths-browser", env="set -o pipefail &&", shots_to=shots))
+    ok = [check(browser, args.testn) for browser in ("chromium", "firefox")]
+    print("PASS" if all(ok) else "FAIL: an empty Drive or Photos list")
+    sys.exit(0 if all(ok) else 1)
