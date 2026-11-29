@@ -701,7 +701,8 @@ impl Browser {
                     .put(
                         purge,
                         egui::Button::new(
-                            RichText::new(if sure { "Sure? Click again" } else { "Delete forever" }).color(crate::theme::rgb(starbase_design::current::house::DELETE)),
+                            RichText::new(if sure { "Sure? Click again" } else { "Delete forever" })
+                                .color(crate::theme::rgb(starbase_design::current::house::DELETE)),
                         ),
                     )
                     .clicked()

@@ -70,10 +70,8 @@ fn sheets_colours_match_old_theme() {
     assert_eq!(sheets::ACTIVE_ROW, [0x1A, 0x73, 0xE8, 0x26]);
     assert_eq!(house::TIP_EDGE_PREMULTIPLIED, [70, 70, 70, 70]);
     assert_eq!(house::VIEW_BAR_HOVER_PREMULTIPLIED, [31, 31, 31, 31]);
-    let folders: [u32; 14] = [
-        0x5B6B7F, 0x34495E, 0x2E7DA3, 0x6C7FD1, 0x8E7CC3, 0x8E4A87, 0xC2577A, 0xE07A5F, 0xB5523B, 0xB08D57, 0xC9A227, 0x8A9A3B,
-        0x6E9E75, 0x2A9D8F,
-    ];
+    let folders: [u32; 14] =
+        [0x5B6B7F, 0x34495E, 0x2E7DA3, 0x6C7FD1, 0x8E7CC3, 0x8E4A87, 0xC2577A, 0xE07A5F, 0xB5523B, 0xB08D57, 0xC9A227, 0x8A9A3B, 0x6E9E75, 0x2A9D8F];
     for ((name, now), old) in house::FOLDER_COLOURS.iter().zip(folders) {
         assert_eq!(*now, old, "folder {name}");
     }
@@ -83,43 +81,74 @@ fn sheets_colours_match_old_theme() {
 fn docs_and_slides_palettes_match_old_theme() {
     let d = |p: &crate::current::DocsPalette| {
         [
-            p.page, p.toolbar, p.card, p.text, p.text_dim, p.meta, p.divider, p.menu_line, p.hover, p.pressed, p.menu_hover, p.active,
-            p.share, p.accent, p.notice, p.error,
+            p.page,
+            p.toolbar,
+            p.card,
+            p.text,
+            p.text_dim,
+            p.meta,
+            p.divider,
+            p.menu_line,
+            p.hover,
+            p.pressed,
+            p.menu_hover,
+            p.active,
+            p.share,
+            p.accent,
+            p.notice,
+            p.error,
         ]
     };
     assert_eq!(
         d(&docs::LIGHT),
         [
-            0xF9FBFD, 0xEDF2FA, 0xFFFFFF, 0x1F1F1F, 0x444746, 0x5F6368, 0xC7C7C7, 0xDADCE0, 0xDDE3EA, 0xC9D3DF, 0xF1F3F4, 0xD3E3FD,
-            0xC2E7FF, 0x0B57D0, 0x8A5A00, 0xB3261E
+            0xF9FBFD, 0xEDF2FA, 0xFFFFFF, 0x1F1F1F, 0x444746, 0x5F6368, 0xC7C7C7, 0xDADCE0, 0xDDE3EA, 0xC9D3DF, 0xF1F3F4, 0xD3E3FD, 0xC2E7FF,
+            0x0B57D0, 0x8A5A00, 0xB3261E
         ]
     );
     assert_eq!(
         d(&docs::DARK),
         [
-            0x1B1B1B, 0x2D2F31, 0x2D2F31, 0xE3E3E3, 0xC4C7C5, 0x9AA0A6, 0x5F6368, 0x44474A, 0x3C4043, 0x4A4E51, 0x3C4043, 0x004A77,
-            0x2B4465, 0xA8C7FA, 0xF6C35B, 0xF2B8B5
+            0x1B1B1B, 0x2D2F31, 0x2D2F31, 0xE3E3E3, 0xC4C7C5, 0x9AA0A6, 0x5F6368, 0x44474A, 0x3C4043, 0x4A4E51, 0x3C4043, 0x004A77, 0x2B4465,
+            0xA8C7FA, 0xF6C35B, 0xF2B8B5
         ]
     );
     assert_eq!([docs::SURROUND, docs::TIP_BG, docs::TIP_PICKED, docs::TIP_HOVER], [0xF9FBFD, 0x3C4043, 0x0B57D0, 0x5F6368]);
     let s = |p: &crate::current::SlidesPalette| {
         [
-            p.head, p.toolbar, p.text, p.text_dim, p.icon, p.divider, p.hover, p.pressed, p.on, p.menu, p.menu_hover, p.menu_line, p.keys,
-            p.present, p.present_text, p.error, p.notice, p.link, p.on_link,
+            p.head,
+            p.toolbar,
+            p.text,
+            p.text_dim,
+            p.icon,
+            p.divider,
+            p.hover,
+            p.pressed,
+            p.on,
+            p.menu,
+            p.menu_hover,
+            p.menu_line,
+            p.keys,
+            p.present,
+            p.present_text,
+            p.error,
+            p.notice,
+            p.link,
+            p.on_link,
         ]
     };
     assert_eq!(
         s(&slides::LIGHT),
         [
-            0xF9FBFD, 0xEDF2FA, 0x1F1F1F, 0x444746, 0x444746, 0xC7C7C7, 0xDDE3EA, 0xC9D3DF, 0xD3E3FD, 0xFFFFFF, 0xF1F3F4, 0xDADCE0,
-            0x5F6368, 0xFEEFC3, 0x1F1F1F, 0xB3261E, 0x8A5A00, 0x0B57D0, 0xFFFFFF
+            0xF9FBFD, 0xEDF2FA, 0x1F1F1F, 0x444746, 0x444746, 0xC7C7C7, 0xDDE3EA, 0xC9D3DF, 0xD3E3FD, 0xFFFFFF, 0xF1F3F4, 0xDADCE0, 0x5F6368,
+            0xFEEFC3, 0x1F1F1F, 0xB3261E, 0x8A5A00, 0x0B57D0, 0xFFFFFF
         ]
     );
     assert_eq!(
         s(&slides::DARK),
         [
-            0x1B1B1B, 0x2D2F31, 0xE3E3E3, 0xC4C7C5, 0xC4C7C5, 0x5F6368, 0x3C4043, 0x4A4E51, 0x004A77, 0x2D2F31, 0x3C4043, 0x44474A,
-            0x9AA0A6, 0x5C4500, 0xFEEFC3, 0xF2B8B5, 0xF6C35B, 0xA8C7FA, 0x062E6F
+            0x1B1B1B, 0x2D2F31, 0xE3E3E3, 0xC4C7C5, 0xC4C7C5, 0x5F6368, 0x3C4043, 0x4A4E51, 0x004A77, 0x2D2F31, 0x3C4043, 0x44474A, 0x9AA0A6,
+            0x5C4500, 0xFEEFC3, 0xF2B8B5, 0xF6C35B, 0xA8C7FA, 0x062E6F
         ]
     );
 }
