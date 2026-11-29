@@ -1330,6 +1330,10 @@ impl Shell {
         if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(ctrl_alt | Modifiers::SHIFT, Key::H))) {
             self.flags.history = true;
         }
+        // Escape leaves the version history, like its back arrow (the naming dialog takes its own Escape).
+        if self.history.open && !self.history.naming() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.history.close();
+        }
         // Ctrl+Enter on a selected picture, shape or chart: Docs keeps the object and breaks the
         // page after it. WordCraft would type the break over the selection (deleting the object),
         // so move the caret off it first; WordCraft's own Ctrl+Enter then inserts the break.
