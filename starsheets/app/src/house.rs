@@ -611,15 +611,30 @@ pub fn actions(ui: &mut Ui, labels: &[&str]) -> Option<usize> {
 
 /// A dialog's buttons in another accent.
 pub fn actions_in(ui: &mut Ui, labels: &[&str], accent: Color32) -> Option<usize> {
+    actions_with(ui, labels, accent, true)
+}
+
+/// A dialog's buttons with the main (last) one greyed out and not clickable while `main_on` is
+/// false, e.g. "Add" before anything is chosen.
+pub fn actions_gated(ui: &mut Ui, labels: &[&str], main_on: bool) -> Option<usize> {
+    actions_with(ui, labels, GREEN, main_on)
+}
+
+fn actions_with(ui: &mut Ui, labels: &[&str], accent: Color32, main_on: bool) -> Option<usize> {
     ui.add_space(XL - S);
     let mut hit = None;
     ui.allocate_ui_with_layout(vec2(ui.available_width(), BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = S;
         for (i, l) in labels.iter().enumerate().rev() {
-            let b = if i + 1 == labels.len() { primary_in(l, accent) } else { secondary_in(l, accent) };
+            let main = i + 1 == labels.len();
+            let b = match (main, main_on) {
+                (true, true) => primary_in(l, accent),
+                (true, false) => primary_off(l),
+                _ => secondary_in(l, accent),
+            };
             let r = ui.add(b);
             target(ui.ctx(), l, r.rect);
-            if r.clicked() {
+            if r.clicked() && (main_on || !main) {
                 hit = Some(i);
             }
         }

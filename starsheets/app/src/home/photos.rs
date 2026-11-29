@@ -27,6 +27,7 @@ mod people;
 mod pick;
 mod scan;
 mod scrub;
+mod share;
 pub(super) mod shell;
 mod timeline;
 mod upload;
@@ -223,6 +224,10 @@ pub(super) enum Got {
     /// The Duplicates list for a folder (dups.rs).
     Dups(String, Json),
     Opened(albums::Tab, String, Json),
+    /// An album's Share dialog (share.rs): its members (album OWNER/ID, the album), and the
+    /// accounts on this server.
+    AlbumMembers(String, Json),
+    AlbumUsers(Json),
     /// An album changed: ask again.
     Changed,
     /// A person changed (people.rs): what the opened one is called now.
@@ -734,6 +739,8 @@ impl PhotoMode {
                 Got::Cards(t, v) => self.alb.take_cards(t, &v),
                 Got::Map(v) => self.map.take(&v),
                 Got::Opened(t, key, v) => self.take_opened(t, &key, &v),
+                Got::AlbumMembers(key, v) => self.alb.share.take_members(&key, &v),
+                Got::AlbumUsers(v) => self.alb.share.take_users(&v),
                 Got::Dups(f, v) => self.dups.take(&f, &v),
                 Got::Changed => self.alb.changed(ctx, store, &self.library_inbox),
                 Got::PersonIs(id) => self.people_changed(ctx, store, id),
@@ -824,6 +831,7 @@ impl PhotoMode {
                     ctx.request_repaint_after(std::time::Duration::from_secs_f64(RETRY));
                 }
                 Got::Error(e) => {
+                    self.alb.share.failed(&e);
                     self.loading = false;
                     self.error = Some(e);
                 }
@@ -886,6 +894,9 @@ impl PhotoMode {
         } else if id.starts_with("face/") {
             // People's sharp face pictures: "face/FACE/FILE".
             format!("api/photos/people/{id}?v={}", v.unwrap_or(""))
+        } else if size == ORIGINAL && self.alb.pass.contains_key(id) {
+            // Shared with me through an album: the album pass gives the screen size, not the file.
+            format!("api/photos/thumb/{id}/{SCREEN}?v={}", v.unwrap_or(""))
         } else if size == ORIGINAL {
             format!("api/files/{id}/raw")
         } else if self.browse_my_files() && size == SMALL {
@@ -911,6 +922,11 @@ impl PhotoMode {
                 Some(v) => format!("api/photos/thumb/{id}/{size}?v={v}"),
                 None => format!("api/photos/thumb/{id}/{size}"),
             }
+        };
+        let url = if url.starts_with("api/photos/thumb/") {
+            format!("{url}{}", self.album_pass(id, if url.contains('?') { '&' } else { '?' }))
+        } else {
+            url
         };
         self.asking.insert(k.clone());
         self.image_requests += 1;
@@ -940,7 +956,7 @@ impl PhotoMode {
         store.call(
             ctx,
             Method::Get,
-            &format!("api/photos/faces/{}", enc(id)),
+            &format!("api/photos/faces/{}{}", enc(id), self.album_pass(id, '?')),
             None,
             Box::new(move |a| {
                 let v = match a {
@@ -950,6 +966,12 @@ impl PhotoMode {
                 Self::push(&inbox, &ctx2, Got::InPhoto(id2, v));
             }),
         );
+    }
+
+    /// `?album=OWNER/ID` (after `sep`) for a picture I see only through an album shared with me
+    /// (the server's album pass); nothing for my own pictures.
+    pub(super) fn album_pass(&self, id: &str, sep: char) -> String {
+        self.alb.pass.get(id).map_or_else(String::new, |a| format!("{sep}album={}", enc(a)))
     }
 
     /// Asks for picture `id`'s details for the Info panel, once per picture.
@@ -971,7 +993,7 @@ impl PhotoMode {
         store.call(
             ctx,
             Method::Get,
-            &format!("api/photos/info/{}", enc(id)),
+            &format!("api/photos/info/{}{}", enc(id), self.album_pass(id, '?')),
             None,
             Box::new(move |a| {
                 let v = match a {
@@ -1373,6 +1395,9 @@ impl PhotoMode {
             house::menu(ui, 240.0);
             for (act, icon, label) in pick::menu_rows(in_album, self.locked_tab()) {
                 if !self.in_library() && matches!(act, Act::AddTo | Act::Lock) {
+                    continue;
+                }
+                if self.guest().is_some_and(|edit| !pick::guest_may(act, edit)) {
                     continue;
                 }
                 if house::menu_row(ui, Some(icon), label, "", true) {

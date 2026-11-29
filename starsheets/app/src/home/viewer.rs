@@ -273,7 +273,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         if i.consume_key(Modifiers::NONE, Key::I) {
             v.info = !v.info;
         }
-        if i.consume_key(Modifiers::NONE, Key::E) {
+        if i.consume_key(Modifiers::NONE, Key::E) && pm.guest().is_none() {
             edit = true;
         }
         if i.consume_key(Modifiers::NONE, Key::Home) {
@@ -434,18 +434,25 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             ui.add(egui::Label::new(RichText::new(&shown).size(house::BODY).color(house::VIEW_BAR_TEXT)).truncate());
             ui.label(RichText::new(format!("{date} · {} of {}", v.pos + 1, n)).size(house::NOTE).color(house::VIEW_BAR_DIM));
         });
+        // In an album shared with me the server refuses everything but looking and (for Editors)
+        // Remove from album, so the bar only offers that (downloads come in the next step).
+        let guest = pm.guest();
         bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if button(ui, "white_delete", "Move to bin (Delete)") {
+            if guest.is_none() && button(ui, "white_delete", "Move to bin (Delete)") {
                 acts.push(super::photos::Act::Delete);
             }
-            if pm.in_library() && pm.open_album().is_some() && button(ui, "white_remove", "Remove from this album (Shift-L)") {
+            if pm.in_library()
+                && pm.open_album().is_some()
+                && guest.is_none_or(|edit| edit)
+                && button(ui, "white_remove", "Remove from this album (Shift-L)")
+            {
                 acts.push(super::photos::Act::Remove);
             }
-            if pm.in_library() && button(ui, "white_photo_library", "Add to album (L)") {
+            if pm.in_library() && guest.is_none() && button(ui, "white_photo_library", "Add to album (L)") {
                 acts.push(super::photos::Act::AddTo);
             }
             let starred = pm.pics.get(v.index()).is_some_and(|p| p.starred);
-            if toggle(ui, if starred { "white_star_fill" } else { "white_star" }, "Favourite (F)", starred) {
+            if guest.is_none() && toggle(ui, if starred { "white_star_fill" } else { "white_star" }, "Favourite (F)", starred) {
                 acts.push(super::photos::Act::Favourite);
             }
             if raw_file.is_some() {
@@ -455,13 +462,13 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                     v.raw = !v.raw;
                 }
             }
-            if button(ui, "white_rotate_right", "Rotate right (R)") {
+            if guest.is_none() && button(ui, "white_rotate_right", "Rotate right (R)") {
                 acts.push(super::photos::Act::RotateRight);
             }
-            if button(ui, "white_rotate_left", "Rotate left (Shift-R)") {
+            if guest.is_none() && button(ui, "white_rotate_left", "Rotate left (Shift-R)") {
                 acts.push(super::photos::Act::RotateLeft);
             }
-            if button(ui, "white_download", "Download") {
+            if guest.is_none() && button(ui, "white_download", "Download") {
                 if let Some(f) = &raw_file {
                     download(&f.id);
                 }
@@ -469,15 +476,17 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                 crate::house::toast(ctx, "Downloading the original");
             }
             // A small menu under the button: what can really be done with the original.
-            let with = bar_text(ui, None, "Open with…", "Open this picture another way", v.menu, "viewer:open-with");
-            if with.clicked() {
-                v.menu = !v.menu;
+            if guest.is_none() {
+                let with = bar_text(ui, None, "Open with…", "Open this picture another way", v.menu, "viewer:open-with");
+                if with.clicked() {
+                    v.menu = !v.menu;
+                }
+                menu_at = Some(with.rect);
             }
-            menu_at = Some(with.rect);
             if toggle(ui, "white_info", "Info (I)", v.info) {
                 v.info = !v.info;
             }
-            if bar_text(ui, Some("edit"), "Edit", "Edit (E)", true, "viewer:edit").clicked() {
+            if guest.is_none() && bar_text(ui, Some("edit"), "Edit", "Edit (E)", true, "viewer:edit").clicked() {
                 edit = true;
             }
             if toggle(ui, "white_shuffle", if v.shuffle { "Shuffle: on" } else { "Shuffle: off" }, v.shuffle) {
