@@ -16,10 +16,8 @@
 #            and read ~/Documents/Starbase but sees nothing else in ~/Documents.
 name: Flatpak
 on:
-  push:
-    # Not on tags: release.yml calls this workflow for a version tag (and publishes the result).
-    branches: [main]
-    paths: ["starsheets/**", "stardocs/**", "slides/**", "packaging/**", ".github/workflows/flatpak.yml"]
+  # No push trigger on main (2026-11-29): desktop packaging is out of scope and these runs
+  # held GitHub's runners while the web build that CT100 deploys waited. Run by hand if needed.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths: ["packaging/**", ".github/workflows/flatpak.yml"]
