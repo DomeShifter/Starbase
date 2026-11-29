@@ -282,6 +282,8 @@ pub struct TagState {
     told: AtomicBool,
     /// When fetching the word file last failed, and why.
     failed: Mutex<Option<(Instant, String)>>,
+    /// When the picture model's download was last started (tried again after [`RETRY`]).
+    model_tried: Mutex<Option<Instant>>,
 }
 
 impl TagState {
@@ -379,6 +381,25 @@ impl Photos {
         move |path: &str| libraries.is_empty() || Self::library_allows(path, libraries.get(crate::store::space_of(path)))
     }
 
+    /// AI tags are on and their picture model isn't in the models folder: starts its download
+    /// (the pinned release file, size and SHA-256 checked, like the word file). Turning AI tags
+    /// on is the owner's go-ahead for this outgoing request. A download that failed is started
+    /// again after [`RETRY`], not in a loop.
+    pub(super) fn fetch_tag_model(self: &std::sync::Arc<Self>) {
+        if !self.tags_on() || self.missing_models(Purpose::Tags).is_empty() {
+            return;
+        }
+        let mut tried = self.ml.tags.model_tried.lock().unwrap_or_else(|e| e.into_inner());
+        if tried.is_some_and(|at| at.elapsed() < RETRY) {
+            return;
+        }
+        // Another download running, or a file that must be copied by hand: `tag_step` says why.
+        if self.clone().fetch_models(Purpose::Tags).is_ok() {
+            *tried = Some(Instant::now());
+            eprintln!("tags: downloading the picture model ({}).", self.tags_model());
+        }
+    }
+
     /// The AI tags step of the worker thread: tags pictures until none are left or something
     /// else is due (new thumbnails, face work, the server stopping, AI tags turned off). Returns
     /// whether it tagged anything, so the caller looks again instead of sleeping.
@@ -411,6 +432,16 @@ impl Photos {
             }
         };
         if let Some(m) = self.missing_models(Purpose::Tags).first() {
+            let d = self.ml.dl.lock().unwrap_or_else(|e| e.into_inner());
+            if d.busy {
+                t.say(format!("Downloading the picture model ({} of {} MB).", d.got >> 20, d.total >> 20));
+                return false;
+            }
+            if let Some(e) = &d.error {
+                t.stuck(format!("The picture model couldn't be downloaded: {e}"));
+                return false;
+            }
+            drop(d);
             t.stuck(format!("Model file missing in {}: {} ({}, {}, from {}).", self.models_dir().display(), m.file, m.what, m.licence, m.url));
             return false;
         }
