@@ -1,5 +1,5 @@
 //! Browser side of the spell checker (fetch calls need feature `web`): fetch a language's Hunspell files from the
-//! site's shared `/spell/<lang>/spelling.{aff,dic}` and call the account's words API
+//! site's shared `/spell/<hash>/<lang>/spelling.{aff,dic}` and call the account's words API
 //! (`/api/words`, see the server's `words.rs`). Same origin, so the sign-in cookie goes along.
 //! The answer-reading parts are plain functions so they are tested natively; only the actual
 //! `fetch` calls exist in the wasm build.
@@ -33,9 +33,12 @@ impl std::fmt::Display for WordsError {
     }
 }
 
-/// URL of one of a language's files (`aff` or `dic`).
+include!(concat!(env!("OUT_DIR"), "/dict_hash.rs"));
+
+/// URL of one of a language's files (`aff` or `dic`). The hash of this build's dictionary is in the
+/// path, so the server can let the browser keep the file for good: a new dictionary is a new URL.
 pub fn dict_url(lang: Language, ext: &str) -> String {
-    format!("{DICT_BASE}/{}/spelling.{ext}", lang.dir())
+    format!("{DICT_BASE}/{DICT_HASH}/{}/spelling.{ext}", lang.dir())
 }
 
 /// URL that removes `word` (percent-encoded: words may hold `'`, `/`, `?`, non-ASCII).
@@ -154,8 +157,9 @@ mod tests {
 
     #[test]
     fn urls() {
-        assert_eq!(dict_url(Language::EnGb, "dic"), "/spell/en-gb/spelling.dic");
-        assert_eq!(dict_url(Language::EnUs, "aff"), "/spell/en-us/spelling.aff");
+        assert_eq!(dict_url(Language::EnGb, "dic"), format!("/spell/{DICT_HASH}/en-gb/spelling.dic"));
+        assert_eq!(dict_url(Language::EnUs, "aff"), format!("/spell/{DICT_HASH}/en-us/spelling.aff"));
+        assert_eq!(DICT_HASH.len(), 16);
         assert_eq!(remove_url("kanban"), "/api/words/kanban");
         assert_eq!(remove_url("o'neil/é?"), "/api/words/o%27neil%2F%C3%A9%3F");
     }

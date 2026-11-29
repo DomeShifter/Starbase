@@ -38,6 +38,9 @@ egui_extras = { workspace = true, features = ["svg"] }
 # through glow as the web build draws with WebGL2; the system's file dialogs (rfd, waited for on
 # a thread with pollster, as WordCraft's desktop app does); local time for copy names.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# English spelling (dict.rs): the desktop app has no server to download the dictionaries from, so it
+# carries them; the web build fetches them (the `web` feature below).
+starbase-spell = { path = "../../starsheets/crates/spell", features = ["embed"] }
 # `persistence`: the window's size and place are kept for the next start. `wgpu`: the second try
 # when OpenGL 2.0+ is missing (native.rs; software rendering through WARP on Windows).
 eframe = { workspace = true, features = ["default_fonts", "glow", "wgpu", "accesskit", "clipboard", "wayland", "x11", "persistence"] }

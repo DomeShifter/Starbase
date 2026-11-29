@@ -264,6 +264,8 @@ impl eframe::App for WebShell {
         if let Some(d) = self.app.session.active() {
             let file = self.files.linked().filter(|(uid, _)| *uid == d.uid).map(|(_, id)| id);
             crate::external::note_doc(d.uid, file.as_deref(), d.path.is_some(), ctx);
+            // IMPORTRANGE: the Allow bar and Loading state (importbar.rs).
+            crate::importbar::note(&mut self.app, file);
         }
         // Live editing: send this tab's changes, apply everyone else's (live.rs).
         self.live.logic(&mut self.app, ctx, &self.files);

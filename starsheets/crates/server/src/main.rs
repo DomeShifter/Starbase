@@ -474,7 +474,7 @@ async fn accounts(
                     ("POST", Some(kind), None) => folder
                         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Send {\"path\": ...}."))
                         .and_then(|f| mounts::add_path(store, &user, kind, &f, label.as_deref().unwrap_or(""))),
-                    ("PATCH", Some(kind), Some(id)) => mounts::update_path(store, &user, kind, &id, folder.as_deref(), label.as_deref()),
+                    ("PATCH" | "POST", Some(kind), Some(id)) => mounts::update_path(store, &user, kind, &id, folder.as_deref(), label.as_deref()),
                     ("DELETE", Some(kind), Some(id)) => mounts::remove_path(store, &user, kind, &id),
                     _ => return error(404, "not found"),
                 };
@@ -1431,6 +1431,28 @@ async fn gate(
                             Err(e) => error(500, &e.to_string()),
                         });
                     }
+                    // IMPORTRANGE: which sources this file may import from (and who allowed
+                    // each); POST {source}: allow one. Only someone who can edit this file and
+                    // can at least view the source may (docs/privacy.md).
+                    (["imports"], "GET") => {
+                        need(role, Role::View)?;
+                        let list: Vec<Value> = imports::allows(store, id).into_iter().map(|(s, by)| json!({ "source": s, "by": by })).collect();
+                        return Err(send_json(&json!({ "allowed": list }), 200));
+                    }
+                    (["imports"], "POST") => {
+                        need(role, Role::Edit)?;
+                        let text = json.get("source").and_then(Value::as_str).unwrap_or_default();
+                        let Some(source) = imports::may_allow(store, &me, id, text) else {
+                            return Err(error(404, "File not found or you can't open it."));
+                        };
+                        return Err(match imports::set_allowed(store, id, &source, &me.username) {
+                            Ok(()) => {
+                                app.rooms.refresh_imports(id, &source);
+                                send_json(&json!({ "allowed": true, "source": source }), 200)
+                            }
+                            Err(e) => error(500, &e.to_string()),
+                        });
+                    }
                     (["star"], "POST") => {
                         need(role, Role::View)?;
                         let on = json.get("on").and_then(Value::as_bool).unwrap_or(true);
@@ -2088,11 +2110,20 @@ fn is_hashed(name: &str) -> bool {
     })
 }
 
+/// The 16-hex-digit hash segment of a versioned dictionary URL.
+fn is_spell_hash(s: &str) -> bool {
+    s.len() == 16 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
 async fn serve_site(site: &Path, path: &str, query: Option<&str>, headers: &HeaderMap) -> Response<Body> {
     let mut rel = PathBuf::new();
     let mut escapes = false;
-    for c in Path::new(path.trim_start_matches('/')).components() {
+    // `/spell/<hash>/<lang>/...`: the dictionary files under a URL with the build's hash in it,
+    // kept by the browser for good. The hash is dropped here; the plain `/spell/<lang>/...` still works.
+    let mut versioned = false;
+    for (i, c) in Path::new(path.trim_start_matches('/')).components().enumerate() {
         match c {
+            Component::Normal(p) if i == 1 && rel.as_os_str() == "spell" && is_spell_hash(&p.to_string_lossy()) => versioned = true,
             Component::Normal(p) => rel.push(p),
             Component::ParentDir => escapes = true,
             _ => {}
@@ -2156,7 +2187,7 @@ async fn serve_site(site: &Path, path: &str, query: Option<&str>, headers: &Head
     }
     if name == "index.html" || name == "build.json" {
         b = b.header(header::CACHE_CONTROL, "no-cache");
-    } else if is_hashed(&name) {
+    } else if versioned || is_hashed(&name) {
         b = b.header(header::CACHE_CONTROL, "public, max-age=31536000, immutable");
     } else {
         // Fonts and other files without a hash in the name: kept by the browser but checked
@@ -2742,6 +2773,21 @@ mod tests {
     use super::*;
     use tower::ServiceExt;
 
+    #[tokio::test]
+    async fn versioned_dictionary_urls_are_cached_for_good_and_plain_ones_still_work() {
+        let dir = std::env::temp_dir().join(format!("sb-spell-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("spell/en-gb")).unwrap();
+        std::fs::write(dir.join("spell/en-gb/spelling.dic"), "1\nword\n").unwrap();
+        let h = HeaderMap::new();
+        let v = serve_site(&dir, "/spell/0123456789abcdef/en-gb/spelling.dic", None, &h).await;
+        assert_eq!(v.status(), 200);
+        assert_eq!(v.headers()[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
+        let plain = serve_site(&dir, "/spell/en-gb/spelling.dic", None, &h).await;
+        assert_eq!(plain.status(), 200);
+        assert_eq!(plain.headers()[header::CACHE_CONTROL], "no-cache");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_redirect_a_header_cant_hold_goes_home_instead_of_panicking() {
         // A line break can't be in a header ("/é" can, as raw bytes; safe_next refuses both).
@@ -3059,6 +3105,38 @@ mod tests {
         assert_eq!(post(&app, &ip, &ext(&up), &boss, json!({"allow": true})).await.status, 200);
         assert_eq!(send(&app, &ip, "GET", &ext(&up), &boss, &[], vec![]).await.json["allowed"], true, "remembered");
         assert_eq!(send(&app, &ip, "GET", &ext(&up), "", &[], vec![]).await.status, 401);
+    }
+
+    /// IMPORTRANGE's Allow access: only someone who can edit the destination and can view the
+    /// source may allow; refusals read the same for a private file as for a missing one.
+    #[tokio::test]
+    async fn imports_are_allowed_only_by_someone_who_can_read_the_source() {
+        let (app, ip, boss) = owned().await;
+        let g = post(&app, &ip, "/api/users", &boss, json!({"username": "ann", "name": "ann", "password": "annpassword"})).await;
+        assert_eq!(g.status, 200);
+        let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        let make = |name: &'static str| {
+            let (app, ip, boss) = (app.clone(), ip.clone(), boss.clone());
+            async move {
+                let r = send(&app, &ip, "POST", &format!("/api/files?name={name}&as_is=1"), &boss, &[], b"a,b\n1,2\n".to_vec()).await;
+                r.json["id"].as_str().unwrap().to_string()
+            }
+        };
+        let (dest, source) = (make("Dest.csv").await, make("Budget.csv").await);
+        let url = format!("/api/files/{dest}/imports");
+        assert_eq!(send(&app, &ip, "GET", &url, &boss, &[], vec![]).await.json["allowed"], json!([]));
+        assert_eq!(post(&app, &ip, &url, &ann, json!({"source": source})).await.status, 403, "ann can't edit the destination");
+        assert_eq!(post(&app, &ip, &format!("/api/files/{dest}/sharing"), &boss, json!({"people": {"ann": "edit"}})).await.status, 200);
+        let private = post(&app, &ip, &url, &ann, json!({"source": source})).await;
+        let missing = post(&app, &ip, &url, &ann, json!({"source": "nosuchfile"})).await;
+        assert_eq!((private.status, &private.json), (missing.status, &missing.json), "a private file answers like a missing one");
+        assert_eq!(private.status, 404);
+        assert_eq!(post(&app, &ip, &url, &boss, json!({"source": dest})).await.status, 404, "not the file itself");
+        let link = format!("https://x.example/?file={source}");
+        let ok = post(&app, &ip, &url, &boss, json!({"source": link})).await;
+        assert_eq!((ok.status, ok.json["source"].as_str()), (200, Some(source.as_str())));
+        assert_eq!(send(&app, &ip, "GET", &url, &ann, &[], vec![]).await.json["allowed"], json!([{"source": source, "by": "boss"}]));
+        assert_eq!(send(&app, &ip, "GET", &url, "", &[], vec![]).await.status, 401);
     }
 
     #[tokio::test]

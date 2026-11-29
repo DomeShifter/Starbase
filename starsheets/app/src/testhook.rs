@@ -441,6 +441,10 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "imagesReady": formula_images_ready(&*p.app),
         "linkCard": crate::linkcard::shown(),
         "external": json!({ "verdict": crate::external::verdict().map(|v| format!("{v:?}")), "held": crate::external::held_count() }),
+        "imports": crate::importbar::state(),
+        // Where the active cell is (centre, in points), so a script can hover it with the real mouse.
+        "activeXY": crate::linkcard::cell_rect(&*p.app, active).map(|r| json!([r.center().x, r.center().y])),
+        "errorTip": crate::errortip::shown(),
         "history": p.files.history_state(),
         "cell": cell,
         "format": format,

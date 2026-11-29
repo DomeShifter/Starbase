@@ -18,8 +18,14 @@ impl Home {
             Some(View::Bin) => json!("bin"),
             Some(View::Storage) => json!("storage"),
             Some(View::Everyone(p)) => json!({ "everyone": p }),
+            Some(View::Kind(k)) => json!({ "kind": k }),
             None => Json::Null,
         };
+        // The app selector's other-apps panel (card 68): its icons are targets "apps:<slug>".
+        #[cfg(target_arch = "wasm32")]
+        let apps_open = super::header::apps_open();
+        #[cfg(not(target_arch = "wasm32"))]
+        let apps_open = false;
         #[cfg(target_arch = "wasm32")]
         let kanban = self.kanban.as_ref().map(|k| k.test_state());
         #[cfg(not(target_arch = "wasm32"))]
@@ -55,6 +61,7 @@ impl Home {
             "search": self.search,
             // Files whose text matched the search, with the snippet shown for each.
             "found": self.found.iter().map(|(id, s)| json!({ "id": id, "snippet": s })).collect::<Vec<_>>(),
+            "apps_open": apps_open,
             "filters": { "kind": self.filters.kind, "who": self.filters.who, "when": self.filters.when },
             // The "Sharing" view's rows in the order shown: [{kind, key, name, with, people, link,
             // public}], and the row waiting for a second "Stop sharing" click. Each row's buttons are
@@ -148,6 +155,12 @@ impl Home {
                 self.run_command(ctx, &id);
             }
             "home:recent" => self.navigate(View::Recent),
+            // A file-type page of the app selector: {kind: sheet|doc|slides}.
+            "home:kind" => {
+                let kind = text("kind").ok_or("home:kind needs {kind}")?;
+                let kind = ["sheet", "doc", "slides"].into_iter().find(|k| *k == kind).ok_or("kind is sheet, doc or slides")?;
+                self.navigate(View::Kind(kind));
+            }
             "home:storage" => {
                 self.navigate(View::Storage);
                 self.load_storage(ctx);

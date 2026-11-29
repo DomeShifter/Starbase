@@ -19,6 +19,7 @@ use serde_json::{Value as Json, json};
 use crate::Shared;
 use crate::auth::User;
 use crate::sharing::{self, Role};
+use crate::store::Store;
 
 /// Most cells one import holds (the engine's `IMPORT_MAX_CELLS`).
 pub const MAX_CELLS: u64 = 50_000;
@@ -37,6 +38,9 @@ pub enum Fail {
     TooLarge,
     /// The formula names the file it is in.
     Circular,
+    /// Nobody who may read the source has pressed Allow access for this file yet (or the one who
+    /// did can't read it any more).
+    NeedsAccess,
 }
 
 impl Fail {
@@ -46,6 +50,7 @@ impl Fail {
             Fail::BadRange => "badRange",
             Fail::TooLarge => "tooLarge",
             Fail::Circular => "circular",
+            Fail::NeedsAccess => "needsAccess",
         }
     }
 }
@@ -173,6 +178,70 @@ pub fn fetch(app: &Shared, dest: &str, user: Option<&User>, source: &str, range:
     }
     let wb = workbook(app, &id)?;
     read_range(&wb, range)
+}
+
+/// How many sources one file may be allowed to import from (the engine's limit on imports).
+const MAX_ALLOWS: usize = 50;
+
+fn allows_path(store: &Store) -> std::path::PathBuf {
+    store.meta().join("imports.json")
+}
+
+/// The sources (file ids) that file `dest` may import from, each with who allowed it.
+pub fn allows(store: &Store, dest: &str) -> Vec<(String, String)> {
+    let all = store.load_json(&allows_path(store));
+    let Some(m) = all.get(dest).and_then(Json::as_object) else { return Vec::new() };
+    m.iter().map(|(src, v)| (src.clone(), v["by"].as_str().unwrap_or_default().to_string())).collect()
+}
+
+/// Who allowed `dest` to import from `source` (a file id), if anyone did.
+pub fn allowed_by(store: &Store, dest: &str, source: &str) -> Option<String> {
+    allows(store, dest).into_iter().find(|(s, _)| s == source).map(|(_, by)| by)
+}
+
+/// Remembers that `by` allowed `dest` to import from `source` (replaces an earlier allow).
+/// The caller holds the app's lock (as every files API request does).
+pub fn set_allowed(store: &Store, dest: &str, source: &str, by: &str) -> std::io::Result<()> {
+    let path = allows_path(store);
+    let mut all = store.load_json(&path);
+    let mut m = all.get(dest).and_then(Json::as_object).cloned().unwrap_or_default();
+    m.remove(source);
+    while m.len() >= MAX_ALLOWS {
+        let Some(first) = m.keys().next().cloned() else { break };
+        m.remove(&first);
+    }
+    m.insert(source.to_string(), json!({ "by": by, "at": crate::store::now() as i64 }));
+    all.insert(dest.to_string(), Json::Object(m));
+    std::fs::create_dir_all(store.meta())?;
+    store.save_json(&path, &Json::Object(all))
+}
+
+/// The source file id `user` may allow file `dest` to import from (the formula's link or id):
+/// a spreadsheet they can at least view, not `dest` itself. `None` for anything else, the same
+/// answer whether the file is missing or just not theirs.
+pub fn may_allow(store: &Store, user: &User, dest: &str, source: &str) -> Option<String> {
+    let id = file_id(source)?;
+    if id == dest || sharing::file_role(store, true, Some(user), &id) < Role::View {
+        return None;
+    }
+    let path = store.path_of(&id).ok().flatten()?.to_ascii_lowercase();
+    TYPES.iter().any(|t| path.ends_with(t)).then_some(id)
+}
+
+/// What IMPORTRANGE(source, range) in file `dest` shows: read with the permissions of whoever
+/// pressed Allow access for this pair of files. Nobody did, or they can't read the source any
+/// more: `NeedsAccess` (#REF! until someone who can read it allows it again).
+pub fn fetch_allowed(app: &Shared, dest: &str, source: &str, range: &str) -> Result<Json, Fail> {
+    let id = file_id(source).ok_or(Fail::NotFound)?;
+    if id == dest {
+        return Err(Fail::Circular);
+    }
+    let by = allowed_by(&app.store, dest, &id).ok_or(Fail::NeedsAccess)?;
+    let user = if app.auth { Some(crate::auth::users(&app.store).into_iter().find(|u| u.username == by).ok_or(Fail::NeedsAccess)?) } else { None };
+    if sharing::file_role(&app.store, app.auth, user.as_ref(), &id) < Role::View {
+        return Err(Fail::NeedsAccess);
+    }
+    fetch(app, dest, user.as_ref(), source, range)
 }
 
 #[cfg(test)]

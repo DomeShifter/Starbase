@@ -28,7 +28,9 @@ say-so.
 - **The server** stores your files on the machine it runs on. It contacts other systems only
   when its operator sets that up (a login service, as above; backups go to a folder the
   operator chooses).
-- **Spelling and language data** are built into the programs; nothing is downloaded. (The
+- **Spelling and language data:** the English spelling dictionaries (British and American) are
+  downloaded from the Starbase server you are using, on first use, and kept by your browser; they
+  never come from another site. The other language data is built into the programs. (The
   language-pack downloader in the WordCraft engine is not switched on in Starbase.)
 
 ## External content in spreadsheets
