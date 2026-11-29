@@ -952,17 +952,17 @@ impl Kanban {
                     ui.spinner();
                 }
                 if self.landing {
+                    // The top bar already says "Kanban": no second page title repeating it (card #70).
                     let look = theme::look();
-                    let title = blocks::page_title(ui, look, "Kanban boards");
-                    house::target(ui.ctx(), "kanban:page-title", title.rect);
-                    ui.add_space(house::S);
                     let new = ui.add_enabled(root.is_some(), blocks::primary_button(look, "New board"));
                     if target(ui, "kanban:new-board", new) {
                         self.landing = false;
                         self.create_in = root.map(str::to_string);
                     }
                     let query = self.filter.trim().to_lowercase();
+                    ui.add_space(house::M);
                     egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         for file in boards.iter().filter(|file| file.name.to_lowercase().contains(&query)) {
                             let title = file.name.strip_suffix(".kanban").unwrap_or(&file.name);
                             let row = blocks::list_row(ui, look, title, Some(&file.folder), false);
@@ -1106,6 +1106,7 @@ impl Home {
             boards.extend(self.files.iter().filter(|f| is_board(&f.name) && self.drive_path(&f.folder)));
             boards.sort_unstable_by(|a, b| a.name.cmp(&b.name).then(a.folder.cmp(&b.folder)));
         }
+        theme::sync_dark(ui.ctx(), theme::drive_dark());
         let Some(board) = self.kanban.as_mut() else { return };
         if let Some(next) = board.ui(ui, photos, root.as_deref(), &boards) {
             self.kanban = None;

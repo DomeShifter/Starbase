@@ -42,8 +42,8 @@ impl Look {
     pub const LIGHT: Look = Look {
         text: rgb(crate::current::sheets::TEXT),
         dim: rgb(crate::current::sheets::TEXT_DIM),
-        accent: rgb(house::GREEN),
-        on_accent: rgb(crate::current::sheets::ON_ACCENT),
+        accent: rgb(crate::deep_space::LIGHT.fill),
+        on_accent: rgb(crate::deep_space::LIGHT.on),
         card: rgb(crate::current::sheets::CARD),
         edge: rgb(crate::current::sheets::BOX),
         hover: rgb(crate::current::sheets::MENU_HOVER),
@@ -53,8 +53,8 @@ impl Look {
     pub const DARK: Look = Look {
         text: rgb(crate::current::sheets::dark::TEXT),
         dim: rgb(crate::current::sheets::dark::TEXT_DIM),
-        accent: rgb(house::GREEN),
-        on_accent: rgb(crate::current::sheets::ON_ACCENT),
+        accent: rgb(crate::deep_space::DARK.fill),
+        on_accent: rgb(crate::deep_space::DARK.on),
         card: rgb(crate::current::sheets::dark::CARD),
         edge: rgb(crate::current::sheets::dark::EDGE),
         hover: rgb(crate::current::sheets::dark::MENU_HOVER),
@@ -73,6 +73,8 @@ pub const PAGE_TITLE: f32 = text::TITLE;
 pub const SECTION_TITLE: f32 = text::SEARCH;
 /// Smallest width of a button, so short labels still make a comfortable target.
 pub const BUTTON_MIN_WIDTH: f32 = 88.0;
+/// Height of a [`list_row`]: the comfortable 40 px of the guide (36-44 px), not the dense grid row.
+pub const LIST_ROW_HEIGHT: f32 = 40.0;
 
 /// The title of a page: one per page, top left, [`PAGE_TITLE`] size.
 pub fn page_title(ui: &mut Ui, look: &Look, title: &str) -> Response {
@@ -84,22 +86,54 @@ pub fn section_title(ui: &mut Ui, look: &Look, title: &str) -> Response {
     ui.label(RichText::new(title).size(SECTION_TITLE).strong().color(look.text))
 }
 
-/// The main button of a page or dialog: an accent pill with light text. One per place.
-pub fn primary_button(look: &Look, label: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(label.to_string()).size(text::BODY).color(look.on_accent))
-        .fill(look.accent)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(radius::BUTTON))
-        .min_size(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT))
+/// The main button of a page or dialog: an accent pill with light text, the label exactly in the
+/// middle (painted at the pill's centre, not laid out from the left). One per place.
+pub fn primary_button(look: &Look, label: &str) -> Pill {
+    Pill { label: label.to_string(), fill: look.accent, text: look.on_accent, stroke: Stroke::NONE, off: look.dim }
 }
 
-/// Any other button: a card-coloured pill with an outline and accent text.
-pub fn secondary_button(look: &Look, label: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(label.to_string()).size(text::BODY).color(look.accent))
-        .fill(look.card)
-        .stroke(Stroke::new(1.0, look.edge))
-        .corner_radius(CornerRadius::same(radius::BUTTON))
-        .min_size(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT))
+/// Any other button: a card-coloured pill with an outline and accent text, label centred.
+pub fn secondary_button(look: &Look, label: &str) -> Pill {
+    Pill { label: label.to_string(), fill: look.card, text: look.accent, stroke: Stroke::new(1.0, look.edge), off: look.dim }
+}
+
+/// A pill button from [`primary_button`] / [`secondary_button`]; add it with `ui.add` or
+/// `ui.add_enabled` (disabled = greyed fill and text).
+#[must_use = "add it with ui.add(…)"]
+pub struct Pill {
+    label: String,
+    fill: Color32,
+    text: Color32,
+    stroke: Stroke,
+    off: Color32,
+}
+
+impl egui::Widget for Pill {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let font = egui::FontId::proportional(text::BODY);
+        let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
+        let width = (galley.size().x + 2.0 * space::L).max(BUTTON_MIN_WIDTH);
+        let (rect, response) = ui.allocate_exact_size(vec2(width, size::BUTTON_HEIGHT), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &self.label));
+        if ui.is_rect_visible(rect) {
+            let enabled = ui.is_enabled();
+            let fill = if !enabled {
+                self.off.gamma_multiply(0.25)
+            } else if response.is_pointer_button_down_on() {
+                self.fill.gamma_multiply(0.8)
+            } else if response.hovered() {
+                self.fill.gamma_multiply(0.9)
+            } else {
+                self.fill
+            };
+            let colour = if enabled { self.text } else { self.off };
+            let painter = ui.painter();
+            painter.rect(rect, CornerRadius::same(radius::BUTTON), fill, self.stroke, egui::StrokeKind::Inside);
+            let pos = rect.center() - galley.size() / 2.0;
+            painter.galley(pos, galley, colour);
+        }
+        if ui.is_enabled() { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
+    }
 }
 
 /// The frame around a field: card fill, an outline (accent and thicker while typing), rounded,
@@ -155,7 +189,7 @@ pub fn search_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egu
 /// and when `selected`. Click it like a button.
 pub fn list_row(ui: &mut Ui, look: &Look, label: &str, detail: Option<&str>, selected: bool) -> Response {
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, size::ROW_HEIGHT), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, LIST_ROW_HEIGHT), Sense::click());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter_at(rect);
         let fill = if selected {
@@ -166,11 +200,16 @@ pub fn list_row(ui: &mut Ui, look: &Look, label: &str, detail: Option<&str>, sel
             Color32::TRANSPARENT
         };
         painter.rect_filled(rect, CornerRadius::same(radius::FIELD), fill);
+        // A hairline divider under every row, inset like the text (hidden under a filled row).
+        if fill == Color32::TRANSPARENT {
+            let y = rect.bottom() - 0.5;
+            painter.hline((rect.left() + space::L)..=(rect.right() - space::L), y, Stroke::new(1.0, look.edge.gamma_multiply(0.6)));
+        }
         let font = egui::FontId::proportional(text::BODY);
-        let left = rect.left_center() + vec2(space::M, 0.0);
+        let left = rect.left_center() + vec2(space::L, 0.0);
         painter.text(left, egui::Align2::LEFT_CENTER, label, font, look.text);
         if let Some(detail) = detail {
-            let right = rect.right_center() - vec2(space::M, 0.0);
+            let right = rect.right_center() - vec2(space::L, 0.0);
             painter.text(right, egui::Align2::RIGHT_CENTER, detail, egui::FontId::proportional(text::NOTE), look.dim);
         }
     }

@@ -273,9 +273,10 @@ pub(super) fn brand(ui: &mut Ui, logo: Option<egui::Image<'static>>, name: &str,
 /// raised button with a light blue tint ("Compose" blue), or the selection tint in the dark theme.
 /// The caller hangs its own menu on the returned response.
 pub(super) fn new_button(ui: &mut Ui, target: &str) -> egui::Response {
-    let label = RichText::new("New").size(15.0).color(theme::text());
+    let look = theme::look();
+    let label = RichText::new("New").size(15.0).color(look.on_accent);
     let button = match crate::icons::icon("add") {
-        Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(24.0, 24.0)), label),
+        Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(24.0, 24.0)).tint(look.on_accent), label),
         None => egui::Button::new(label),
     };
     let new = egui::Frame::NONE
@@ -285,7 +286,7 @@ pub(super) fn new_button(ui: &mut Ui, target: &str) -> egui::Response {
             ui.spacing_mut().button_padding = vec2(house::L, house::S);
             ui.add(
                 button
-                    .fill(if theme::photo_dark() { theme::drive_selection() } else { theme::ON })
+                    .fill(look.accent)
                     .corner_radius(16)
                     .min_size(vec2(0.0, NEW_HEIGHT))
                     .stroke(egui::Stroke::NONE),
