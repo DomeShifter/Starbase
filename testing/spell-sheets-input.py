@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Real-input check of Sheets spell check + Settings > Spelling (Chromium and Firefox).
+
+Run against an isolated Starbase test server:  python3 testing/spell-sheets-input.py --testn <n>
+Needs accounts ada and bob (the test server's seed users). Reads the hook's `spell` state
+(on, lang, loaded, source, words, migrated, marked = words underlined in the cell being typed).
+"""
+import argparse
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path.home() / ".claude/tools"))
+from starbase_ui import Session, ship_and_run
+
+CELL = (400, 330)
+
+
+def type_in_cell(s, text):
+    """Real typing into the first cell; leaves the cell in edit mode."""
+    s.click_xy(*CELL)
+    s.key("Delete")
+    s.key("F2")
+    subprocess.run(["xdotool", "type", "--delay", "40", text], check=True)
+    time.sleep(0.6)
+
+
+def marked(s):
+    return s.snapshot("spell.marked")
+
+
+def waitfor(s, fn, what, secs=15):
+    assert s.wait_for(fn, secs=secs), f"{what}: {s.snapshot('spell')}"
+
+
+def stop_edit(s):
+    s.key("Escape")
+
+
+def settings(s, tab="Spelling"):
+    s.click_text("account:avatar")
+    s.click_text("Settings…")
+    s.click_text(f"tab:{tab}")
+    waitfor(s, lambda: s.snapshot("targets.spell:on") is not None, "Spelling tab shown")
+
+
+def close_settings(s):
+    s.click_text("Cancel")
+
+
+def check(browser, testn):
+    with Session(browser, testn=testn, outdir="shots") as s:
+        s.sign_in("ada")
+        # Old browser-only list (must move to the account once, then be deleted from localStorage).
+        s.open("sheets")
+        s.pg.evaluate("localStorage.setItem('starsheets_words','zebrafishx\\nkanbanx')")
+        s.pg.evaluate("localStorage.removeItem('starsheets.spell')")
+        s.open("sheets")
+
+        # 1. UK default: colour fine, wrld marked, London not marked in a cell.
+        type_in_cell(s, "colour wrld London")
+        waitfor(s, lambda: s.snapshot("spell.loaded") == "en-gb" and s.snapshot("spell.source") == "Server", "UK dictionary + words loaded")
+        waitfor(s, lambda: marked(s) == ["wrld"], "only wrld marked (colour right in UK, London skipped)")
+        # 8. old localStorage list migrated (after the 200), and gone from the browser.
+        waitfor(s, lambda: s.snapshot("spell.migrated") is True, "old list migrated")
+        assert {"zebrafishx", "kanbanx"} <= set(s.snapshot("spell.words")), s.snapshot("spell.words")
+        assert s.pg.evaluate("localStorage.getItem('starsheets_words')") is None
+
+        # 4. Suggestion: click the marked word, pick "world"; then Add to dictionary for another word.
+        stop_edit(s)
+        s.key("Escape")
+        # Add to dictionary through the menu (click on the word in the cell being edited).
+        type_in_cell(s, "wrld")
+        s.click_xy(CELL[0] - 80, CELL[1] + 6)  # inside the cell text; the grid moves the caret to the click
+        time.sleep(0.5)
+        s.click_text("Add “wrld” to dictionary")
+        waitfor(s, lambda: "wrld" in (s.snapshot("spell.words") or []), "wrld added to the account")
+        waitfor(s, lambda: marked(s) == [], "wrld no longer marked")
+        stop_edit(s)
+
+        # 5. Kept after a reload.
+        s.open("sheets")
+        waitfor(s, lambda: s.snapshot("spell.source") in ("Server", "Unasked", "Loading"), "reloaded")
+        type_in_cell(s, "wrld")
+        waitfor(s, lambda: s.snapshot("spell.source") == "Server" and "wrld" in s.snapshot("spell.words"), "word kept after reload")
+        assert marked(s) == [], marked(s)
+        stop_edit(s)
+
+        # 3. Settings: US switch marks "colour"; UK back; add/remove/import; off = no underlines.
+        settings(s)
+        s.click_text("select:spell_lang")
+        s.click_text("select:spell_lang:American English (US)")
+        waitfor(s, lambda: s.snapshot("spell.lang") == "en-us", "US chosen")
+        close_settings(s)
+        type_in_cell(s, "colour")
+        waitfor(s, lambda: s.snapshot("spell.loaded") == "en-us" and marked(s) == ["colour"], "US marks colour")
+        stop_edit(s)
+
+        settings(s)
+        s.click_text("select:spell_lang")
+        s.click_text("select:spell_lang:British English (UK)")
+        s.click_text("spell:new")
+        subprocess.run(["xdotool", "type", "--delay", "40", "flibbertyx"], check=True)
+        s.click_text("spell:add")
+        waitfor(s, lambda: "flibbertyx" in s.snapshot("spell.words"), "word added in Settings")
+        s.click_text("spell:remove:flibbertyx")
+        waitfor(s, lambda: "flibbertyx" not in s.snapshot("spell.words"), "word removed in Settings")
+        s.click_text("spell:import-text")
+        subprocess.run(["xdotool", "type", "--delay", "40", "quuxa quuxb"], check=True)
+        s.click_text("spell:import")
+        waitfor(s, lambda: {"quuxa", "quuxb"} <= set(s.snapshot("spell.words")), "words imported")
+        s.click_text("spell:on")  # off
+        waitfor(s, lambda: s.snapshot("spell.on") is False, "spelling off")
+        close_settings(s)
+        type_in_cell(s, "wrldx colour")
+        assert marked(s) == [], "off = no underlines"
+        stop_edit(s)
+        settings(s)
+        s.click_text("spell:on")  # on again
+        waitfor(s, lambda: s.snapshot("spell.on") is True, "spelling on")
+        close_settings(s)
+
+    # 9. A second account has its own words.
+    with Session(browser, testn=testn, outdir="shots") as s:
+        s.sign_in("bob")
+        s.open("sheets")
+        type_in_cell(s, "wrld")
+        waitfor(s, lambda: s.snapshot("spell.source") == "Server" and s.snapshot("spell.loaded") == "en-gb", "bob loaded")
+        words = s.snapshot("spell.words")
+        assert "wrld" not in words and "quuxa" not in words, words
+        waitfor(s, lambda: marked(s) == ["wrld"], "wrld is marked for bob")
+    print(f"PASS {browser}: spelling UK/US, names skipped, add/remove/import, off, reload, migration, second account", flush=True)
+
+
+p = argparse.ArgumentParser()
+p.add_argument("--testn", type=int, required=True)
+p.add_argument("--remote", action="store_true")
+a = p.parse_args()
+if not a.remote:
+    sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/spell-sheets-input"))
+for browser in ("chromium", "firefox"):
+    check(browser, a.testn)

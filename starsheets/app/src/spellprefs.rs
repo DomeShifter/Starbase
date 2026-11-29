@@ -1,0 +1,99 @@
+//! Spell check preferences of this app (on/off and UK or US English), kept in this browser, and
+//! the pure rules for the account's word list: what the old `starsheets_words` list becomes on
+//! import, and how many words fit. Each app keeps its own key, so Sheets, Docs and Slides can differ.
+
+use starbase_spell::{Language, MAX_WORD_CHARS};
+
+/// `localStorage` key of this app's choices.
+pub const KEY: &str = "starsheets.spell";
+/// The old browser-only word list (one word per line), moved to the account the first time.
+pub const OLD_WORDS_KEY: &str = "starsheets_words";
+/// Most words an account can keep (the server's limit, `MAX_WORDS` in its words.rs).
+pub const MAX_WORDS: usize = 5000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpellPrefs {
+    pub on: bool,
+    pub lang: Language,
+}
+
+impl Default for SpellPrefs {
+    /// On, British English.
+    fn default() -> Self {
+        SpellPrefs { on: true, lang: Language::EnGb }
+    }
+}
+
+impl SpellPrefs {
+    pub fn to_json(self) -> String {
+        serde_json::json!({ "on": self.on, "lang": self.lang.code() }).to_string()
+    }
+
+    /// Reads what [`to_json`](Self::to_json) wrote; anything unreadable gives the default.
+    pub fn from_json(text: &str) -> SpellPrefs {
+        let v: serde_json::Value = serde_json::from_str(text).unwrap_or(serde_json::Value::Null);
+        let d = SpellPrefs::default();
+        SpellPrefs { on: v["on"].as_bool().unwrap_or(d.on), lang: v["lang"].as_str().and_then(Language::from_code).unwrap_or(d.lang) }
+    }
+
+    pub fn load() -> SpellPrefs {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(t) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()).and_then(|s| s.get_item(KEY).ok().flatten()) {
+            return SpellPrefs::from_json(&t);
+        }
+        SpellPrefs::default()
+    }
+
+    pub fn save(self) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = s.set_item(KEY, &self.to_json());
+        }
+    }
+}
+
+/// The words of pasted or old text (one per line, or separated by commas or spaces): trimmed, lower
+/// case, no duplicates, no longer than a word can be, and only as many as still fit next to
+/// the `have` words the account already keeps.
+pub fn import_words(text: &str, have: usize) -> Vec<String> {
+    let room = MAX_WORDS.saturating_sub(have);
+    let mut out: Vec<String> = Vec::new();
+    if room == 0 {
+        return out;
+    }
+    for w in text.split(|c: char| c == ',' || c == ';' || c.is_whitespace()) {
+        let w = w.trim().to_lowercase();
+        if w.is_empty() || w.chars().count() > MAX_WORD_CHARS || !w.chars().any(char::is_alphabetic) || out.contains(&w) {
+            continue;
+        }
+        out.push(w);
+        if out.len() >= room {
+            break;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefs_round_trip_and_default() {
+        assert_eq!(SpellPrefs::default(), SpellPrefs { on: true, lang: Language::EnGb });
+        let p = SpellPrefs { on: false, lang: Language::EnUs };
+        assert_eq!(SpellPrefs::from_json(&p.to_json()), p);
+        assert_eq!(SpellPrefs::from_json("junk"), SpellPrefs::default());
+        assert_eq!(SpellPrefs::from_json(r#"{"lang":"fr"}"#), SpellPrefs::default());
+        assert!(!SpellPrefs::from_json(r#"{"on":false}"#).on);
+    }
+
+    #[test]
+    fn import_cleans_and_respects_the_limit() {
+        assert_eq!(import_words("Kanban\n kanban \nstarbase, Priya\n\n123\n", 0), vec!["kanban", "starbase", "priya"]);
+        assert!(import_words(&"x".repeat(MAX_WORD_CHARS + 1), 0).is_empty());
+        let many: String = (0..20).map(|i| format!("w{}x\n", "a".repeat(i + 1))).collect();
+        assert_eq!(import_words(&many, MAX_WORDS - 3).len(), 3);
+        assert!(import_words("a\nb", MAX_WORDS).is_empty());
+    }
+}
