@@ -9,7 +9,7 @@ controls bug (#38). Real mouse (xdotool) in a real browser, both Chromium and Fi
 What it checks (every line prints what it compared):
   Drive   1. target "New" is in the top bar, left of the search bar ("drive:search"), same row.
           2. a click opens the menu (hook home.new.menu_open) with all of Drive's rows.
-          3. "New folder" makes a folder; "Upload files…" uploads a file that shows in the list.
+          3. "New folder" makes a folder; "Upload file" uploads a file that shows in the list.
   Photos  4. target "photos:new" is in the same place as Drive's "New" (within 4 px).
           5. its menu has exactly "New folder" and "Upload photos"; no "photos:upload" target and
              no "Upload" row are left (the top-right Upload button is gone).
@@ -34,7 +34,7 @@ def wav(secs=0.1, rate=8000):
     return head + b"\x80" * n
 
 
-DRIVE_ROWS = ["New spreadsheet", "New document", "New Kanban board", "From a template…", "New folder", "Upload files…"]
+DRIVE_ROWS = ["Upload file", "Upload folder", "New folder", "New spreadsheet", "New document", "New Kanban board", "New notebook", "From a template…"]
 PHOTO_ROWS = ["New folder", "Upload photos"]
 MEDIA_COUNT = "document.querySelectorAll('audio,video').length"
 
@@ -113,8 +113,8 @@ def remote(argv):
         print(br, "note: after New folder:", json.dumps({k: s.snapshot("home." + k) for k in ("path", "folders", "new")})[:400], flush=True)
         for path in (txt, snd):
             # The menu may still be open from the step before: a second click would close it.
-            open_menu(s, "New", "Upload files…")
-            s.upload(path, target="Upload files…")
+            open_menu(s, "New", "Upload file")
+            s.upload(path, target="Upload file")
             got = s.wait_for(lambda: os.path.basename(path) in names(s), secs=15)
             check(f"3 Drive upload {os.path.basename(path)}", bool(got))
         drive_new = targets(s).get("New")
@@ -142,8 +142,8 @@ def remote(argv):
              "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-c:v", "libvpx", "-c:a", "libvorbis", vid]).returncode == 0
         check("8b film fixture made (ffmpeg)", bool(made))
         if made:
-            open_menu(s, "New", "Upload files…")
-            s.upload(vid, target="Upload files…")
+            open_menu(s, "New", "Upload file")
+            s.upload(vid, target="Upload file")
             check("8b Drive upload film", bool(s.wait_for(lambda: os.path.basename(vid) in names(s), secs=15)))
             s.click_text("item:" + os.path.basename(vid))
             s.key("Return")

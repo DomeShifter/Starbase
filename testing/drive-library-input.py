@@ -43,13 +43,25 @@ def file_names(session):
 
 
 def select_my_files(session, mount):
+    """Settings > Folders > Drive folders: empty the list (= the account's own files), or add the mount's root."""
+    tg = lambda: session.snapshot("targets") or {}  # noqa: E731
     session.click_text("account:avatar", button=3)
-    session.click_text("tab:Photos")
-    session.click_text("settings:my-files-location")
-    choice = f"settings:my-files-choice:{mount}" if mount else "settings:my-files-account"
-    session.click_text(choice)
-    session.click_text("settings:save-library")
-    assert session.wait_for(lambda: roots(session)["selected"]["my_files"] == mount)
+    session.click_text("tab:Folders")
+    assert session.wait_for(lambda: "settings:folders:drive" in tg(), secs=8), "Folders tab missing"
+    for _ in range(8):
+        rows = [r["path"] for r in (session.snapshot("account.folders") or {}).get("drive", [])]
+        if not rows:
+            break
+        session.click_text(f"settings:folders:drive:remove:{rows[0]}")
+        assert session.wait_for(lambda: len((session.snapshot("account.folders") or {}).get("drive", [])) < len(rows), secs=8)
+    if mount:
+        session.click_text("settings:folders:drive:add")
+        assert session.wait_for(lambda: "settings:folders:drive:place" in tg(), secs=8)
+        session.click_text("settings:folders:drive:place")
+        session.click_text(f"settings:folders:drive:root:{mount}")
+        session.click_text("settings:folders:drive:use")
+        assert session.wait_for(lambda: (session.snapshot("account.folders") or {}).get("drive"), secs=8), "Drive folder not listed"
+    assert session.wait_for(lambda: roots(session)["selected"]["my_files"] == mount, secs=10)
     session.key("Escape")
 
 
@@ -57,7 +69,7 @@ def upload(session, temp, name):
     path = temp / name
     path.write_text("Drive library browser test\n")
     session.click_text("New")
-    session.upload(str(path), target="Upload files…")
+    session.upload(str(path), target="Upload file")
 
 
 def check(browser, testn):

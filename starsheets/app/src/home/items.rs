@@ -115,6 +115,11 @@ impl Home {
         if self.view == Some(View::Storage) {
             self.storage_header(ui);
         }
+        if let Some(View::Kind(kind)) = self.view
+            && self.search.trim().is_empty()
+        {
+            self.kind_header(ui, kind);
+        }
         let (folders, files) = self.contents();
         let ctx = ui.ctx().clone();
         let mut clicked_item = false;
@@ -139,6 +144,7 @@ impl Home {
                         }
                         Some(View::Starred) => "Nothing starred yet. Right-click a file or folder and choose Star to keep it here.",
                         Some(View::Recent) => "Files you open show here.",
+                        Some(View::Kind(_)) => "None yet. Use the New button above to make one.",
                         _ => "Nothing here yet.",
                     }
                 };
@@ -714,8 +720,18 @@ impl Home {
             // "No preview available" with Download).
             Item::File(id) => {
                 #[cfg(target_arch = "wasm32")]
-                if self.open_kanban_from_click(ctx, id) || self.open_notes(ctx, id, true) {
-                    return;
+                if let Some(f) = self.file(id) {
+                    let param = if super::kanban::is_board(&f.name) {
+                        Some("board")
+                    } else if super::notes::is_notebook(&f.name) {
+                        Some("notes")
+                    } else {
+                        None
+                    };
+                    if let Some(param) = param {
+                        open_in_new_tab(param, id);
+                        return;
+                    }
                 }
                 let name = self.file(id).map(|f| f.name.clone()).unwrap_or_default();
                 // This computer's own files open where they belong: Sheets, Docs, else the
@@ -742,6 +758,20 @@ impl Home {
         };
         self.renaming = Some((item.clone(), shown, true));
     }
+}
+
+/// Opens a board (`board`) or notebook (`notes`) in a new browser tab, like Sheets and Docs: the same
+/// page with `?<param>=<id>`, keeping other parameters (the test hook's `test`) and dropping the other app's.
+#[cfg(target_arch = "wasm32")]
+fn open_in_new_tab(param: &str, id: &str) {
+    let Some(w) = web_sys::window() else { return };
+    let path = w.location().pathname().unwrap_or_else(|_| "/".into());
+    let search = w.location().search().unwrap_or_default();
+    let Ok(q) = web_sys::UrlSearchParams::new_with_str(&search) else { return };
+    q.delete("board");
+    q.delete("notes");
+    q.set(param, id);
+    let _ = w.open_with_url_and_target(&format!("{path}?{}", String::from(q.to_string())), "_blank");
 }
 
 /// What a file is, from its name: "sheet", "doc", or for other files (the server's own list is
@@ -928,4 +958,43 @@ mod tests {
 /// spill over the rounded tile).
 fn rounded_image(p: &egui::Painter, id: egui::TextureId, rect: Rect, uv: Rect, radius: u8) {
     p.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(id, uv));
+}
+
+impl Home {
+    /// The top of a file-type page (app selector, card 68): a button that makes a new file of this
+    /// type in My files; the list below holds every one I can open, newest first.
+    fn kind_header(&mut self, ui: &mut Ui, kind: &'static str) {
+        let label = match kind {
+            "sheet" => "New spreadsheet",
+            "doc" => "New document",
+            _ => "New presentation",
+        };
+        let Some(root) = self.mine_root().map(str::to_string) else { return };
+        ui.horizontal(|ui| {
+            let icon = match kind {
+                "sheet" => "note_add",
+                "doc" => "description",
+                _ => "slideshow",
+            };
+            let mut button = egui::Button::new(RichText::new(label).size(house::BODY));
+            if let Some(img) = crate::icons::icon(icon) {
+                button = egui::Button::image_and_text(img.fit_to_exact_size(vec2(20.0, 20.0)), RichText::new(label).size(house::BODY));
+            }
+            let enabled = kind != "slides" || self.store.has_slides();
+            let response = ui.add_enabled(enabled, button.min_size(vec2(0.0, 36.0)).corner_radius(18));
+            house::target(ui.ctx(), "kind:new", response.rect);
+            if response.clicked() {
+                match kind {
+                    "sheet" => self.new_file(&root, false),
+                    "doc" => self.new_file(&root, true),
+                    _ => {
+                        if let Err(e) = self.store.new_presentation(&root) {
+                            self.error = Some(e);
+                        }
+                    }
+                }
+            }
+        });
+        ui.add_space(house::M);
+    }
 }

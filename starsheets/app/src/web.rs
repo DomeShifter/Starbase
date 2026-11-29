@@ -264,6 +264,8 @@ impl eframe::App for WebShell {
         if let Some(d) = self.app.session.active() {
             let file = self.files.linked().filter(|(uid, _)| *uid == d.uid).map(|(_, id)| id);
             crate::external::note_doc(d.uid, file.as_deref(), d.path.is_some(), ctx);
+            // IMPORTRANGE: the Allow bar and Loading state (importbar.rs).
+            crate::importbar::note(&mut self.app, file);
         }
         // Live editing: send this tab's changes, apply everyone else's (live.rs).
         self.live.logic(&mut self.app, ctx, &self.files);
@@ -806,6 +808,47 @@ pub(crate) fn pick_picture(types: &str, got: Box<dyn Fn(String, Vec<u8>)>) {
 
 pub(crate) fn pick_any(got: Box<dyn Fn(String, Vec<u8>)>) {
     pick(None, None, got);
+}
+
+/// The browser's folder picker: `got` gets every file in the chosen folder at once, named by its path
+/// from the folder picked (`Pics/2024/a.jpg`).
+pub(crate) fn pick_folder(got: Box<dyn Fn(crate::store::PickedFolder)>) {
+    use wasm_bindgen::closure::Closure;
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
+    let Some(input) = doc.create_element("input").ok().and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
+    input.set_type("file");
+    let _ = input.set_attribute("webkitdirectory", "");
+    let _ = input.set_attribute("style", "display:none");
+    let _ = input.set_attribute("id", "starbase_folder_upload");
+    if let Some(body) = doc.body() {
+        let _ = body.append_child(&input);
+    }
+    let got: std::rc::Rc<dyn Fn(crate::store::PickedFolder)> = std::rc::Rc::from(got);
+    let i2 = input.clone();
+    let done = Closure::<dyn FnMut()>::new(move || {
+        let files = i2.files();
+        i2.remove();
+        let Some(files) = files else { return };
+        let got = got.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut all = Vec::new();
+            for n in 0..files.length() {
+                let Some(file) = files.get(n) else { continue };
+                let rel = js_sys::Reflect::get(&file, &JsValue::from_str("webkitRelativePath")).ok().and_then(|v| v.as_string()).unwrap_or_default();
+                let name = if rel.is_empty() { file.name() } else { rel };
+                if let Ok(buf) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
+                    all.push((name, js_sys::Uint8Array::new(&buf).to_vec()));
+                }
+            }
+            if !all.is_empty() {
+                got(all);
+            }
+        });
+    });
+    let _ = input.add_event_listener_with_callback("change", done.as_ref().unchecked_ref());
+    let _ = input.add_event_listener_with_callback("cancel", done.as_ref().unchecked_ref());
+    done.forget();
+    input.click();
 }
 
 /// A hidden `<input type=file multiple>` clicked at once (inside the user's click), read with

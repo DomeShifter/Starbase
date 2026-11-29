@@ -50,7 +50,7 @@ def main():
         rec("Unnamed groups heading", "people:groups-heading" in t)
     # 2. The one menu: turn off, privacy note.
     S.click_text("people:fr-menu"); time.sleep(1); t = tg(); S.shot(f"{br}-3-menu")
-    rec("menu: Turn off + privacy note", "Turn off face recognition" in t and "people:fr-note" in t)
+    rec("menu: privacy note (no on/off item since card 42)", "Turn off face recognition" not in t and "people:fr-note" in t)
     key("Escape"); time.sleep(1)
     # 3. Strip on Photos: heading row, See all, faces.
     S.hook("home:photos:tab", tab="photos"); time.sleep(3); t = tg(); S.shot(f"{br}-4-strip")

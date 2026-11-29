@@ -15,6 +15,9 @@ pub(super) const MAX_TEXT: usize = 100_000;
 /// A checklist's rows, and the length of one row.
 pub(super) const MAX_ITEMS: usize = 500;
 pub(super) const MAX_ITEM: usize = 1000;
+/// Labels: how many a notebook lists, and the length of one name.
+pub(super) const MAX_LABELS: usize = 100;
+pub(super) const MAX_LABEL: usize = 50;
 
 /// One checklist row: ticked, and its words.
 pub(super) type Item = (bool, String);
@@ -191,13 +194,9 @@ impl Notebook {
     }
 
     /// The notes on the wall, in file order (newest first: `add` puts a new note in front).
+    #[cfg(test)]
     pub(super) fn active(&self) -> impl Iterator<Item = &Note> {
         self.notes.iter().filter(|n| n.state == State::Active)
-    }
-
-    /// The wall's order: the pinned notes first, then the others, each group newest first.
-    pub(super) fn wall_order(&self) -> Vec<&Note> {
-        self.active().filter(|n| n.pinned).chain(self.active().filter(|n| !n.pinned)).collect()
     }
 
     pub(super) fn count(&self, state: State) -> usize {
@@ -302,11 +301,163 @@ impl Notebook {
 
     /// Deleting a note moves it to the notebook's own bin, where it stays until the bin is emptied.
     pub(super) fn bin(&mut self, id: &str, now: &str) -> bool {
-        self.set_state(id, State::Active, State::Binned, now)
+        self.set_state(id, State::Active, State::Binned, now) || self.set_state(id, State::Archived, State::Binned, now)
     }
 
     pub(super) fn restore(&mut self, id: &str, now: &str) -> bool {
         self.set_state(id, State::Binned, State::Active, now)
+    }
+
+    /// Moves a note out of the wall into the archive (it is unpinned: the archive has no pinned group).
+    pub(super) fn archive(&mut self, id: &str, now: &str) -> bool {
+        if !self.set_state(id, State::Active, State::Archived, now) {
+            return false;
+        }
+        if let Some(note) = self.get_mut(id) {
+            note.pinned = false;
+        }
+        true
+    }
+
+    pub(super) fn unarchive(&mut self, id: &str, now: &str) -> bool {
+        self.set_state(id, State::Archived, State::Active, now)
+    }
+
+    /// Removes one note from the bin for good. Only a binned note can go this way.
+    pub(super) fn delete_forever(&mut self, id: &str) -> bool {
+        let before = self.notes.len();
+        self.notes.retain(|n| !(n.id == id && n.state == State::Binned));
+        self.notes.len() != before
+    }
+
+    /// Empties the bin; answers how many notes went.
+    pub(super) fn empty_bin(&mut self) -> usize {
+        let before = self.notes.len();
+        self.notes.retain(|n| n.state != State::Binned);
+        before - self.notes.len()
+    }
+
+    fn has_label(&self, name: &str) -> bool {
+        self.labels.iter().any(|l| l.to_lowercase() == name.to_lowercase())
+    }
+
+    /// Adds a label to the notebook's list. Blank, too long, a name already there (any case) or too
+    /// many labels: nothing is added.
+    pub(super) fn add_label(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > MAX_LABEL || self.labels.len() >= MAX_LABELS || self.has_label(name) {
+            return false;
+        }
+        self.labels.push(name.to_string());
+        true
+    }
+
+    /// Renames a label in the list and on every note that has it. The new name must be free.
+    pub(super) fn rename_label(&mut self, old: &str, new: &str, now: &str) -> bool {
+        let new = new.trim();
+        if new.is_empty() || new.chars().count() > MAX_LABEL || new == old || !self.labels.iter().any(|l| l == old) {
+            return false;
+        }
+        if self.has_label(new) && new.to_lowercase() != old.to_lowercase() {
+            return false;
+        }
+        for label in self.labels.iter_mut().filter(|l| *l == old) {
+            *label = new.to_string();
+        }
+        for note in self.notes.iter_mut().filter(|n| n.labels.iter().any(|l| l == old)) {
+            for label in &mut note.labels {
+                if label == old {
+                    *label = new.to_string();
+                }
+            }
+            note.modified = now.into();
+        }
+        true
+    }
+
+    /// Takes a label out of the list and off every note (the notes stay).
+    pub(super) fn delete_label(&mut self, name: &str, now: &str) -> bool {
+        if !self.labels.iter().any(|l| l == name) {
+            return false;
+        }
+        self.labels.retain(|l| l != name);
+        for note in self.notes.iter_mut().filter(|n| n.labels.iter().any(|l| l == name)) {
+            note.labels.retain(|l| l != name);
+            note.modified = now.into();
+        }
+        true
+    }
+
+    /// Gives a note a label of the notebook's list, or takes it off. An unknown label changes nothing.
+    pub(super) fn set_label(&mut self, id: &str, name: &str, on: bool, now: &str) -> bool {
+        if on && !self.labels.iter().any(|l| l == name) {
+            return false;
+        }
+        let Some(note) = self.get_mut(id).filter(|n| n.labels.iter().any(|l| l == name) != on) else { return false };
+        if on {
+            note.labels.push(name.to_string());
+        } else {
+            note.labels.retain(|l| l != name);
+        }
+        note.modified = now.into();
+        true
+    }
+
+    /// The notes one view shows, after the search and the filters. Notes and label views show active
+    /// notes (pinned first); the archive and bin show theirs in file order.
+    pub(super) fn shown(&self, view: View, filter: &Filter) -> Vec<&Note> {
+        let state = match view {
+            View::Notes => State::Active,
+            View::Archive => State::Archived,
+            View::Bin => State::Binned,
+        };
+        let mut list: Vec<&Note> = self.notes.iter().filter(|n| n.state == state && filter.matches(n)).collect();
+        if view == View::Notes {
+            list.sort_by_key(|n| !n.pinned);
+        }
+        list
+    }
+}
+
+/// Which part of the notebook is shown.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(super) enum View {
+    #[default]
+    Notes,
+    Archive,
+    Bin,
+}
+
+/// The search words and the label and colour filters over a view.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub(super) struct Filter {
+    pub search: String,
+    pub label: Option<String>,
+    pub colour: Option<String>,
+}
+
+impl Filter {
+    pub(super) fn is_set(&self) -> bool {
+        !self.search.trim().is_empty() || self.label.is_some() || self.colour.is_some()
+    }
+
+    /// Every word typed (any case) must be somewhere in the title, the text, a checklist row or a label.
+    pub(super) fn matches(&self, note: &Note) -> bool {
+        if self.label.as_ref().is_some_and(|l| !note.labels.contains(l)) || self.colour.as_ref().is_some_and(|c| note.colour.as_ref() != Some(c)) {
+            return false;
+        }
+        let words = self.search.to_lowercase();
+        if words.trim().is_empty() {
+            return true;
+        }
+        let hay = [note.title.as_str(), note.text.as_str()]
+            .into_iter()
+            .chain(note.items.iter().map(|i| i.1.as_str()))
+            .chain(note.labels.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .to_lowercase();
+        words.split_whitespace().all(|w| hay.contains(w))
     }
 }
 
@@ -476,7 +627,7 @@ mod tests {
         for (id, at) in [("a", "t1"), ("b", "t2"), ("c", "t3")] {
             assert!(book.add(id, id, "", at));
         }
-        let order = |book: &Notebook| book.wall_order().iter().map(|n| n.id.clone()).collect::<String>();
+        let order = |book: &Notebook| book.shown(View::Notes, &Filter::default()).iter().map(|n| n.id.clone()).collect::<String>();
         assert_eq!(order(&book), "cba");
         assert!(book.pin("a", true, "t4") && !book.pin("a", true, "t5") && !book.pin("zz", true, "t5"));
         assert!(book.pin("b", true, "t6"));
@@ -503,6 +654,90 @@ mod tests {
         assert!(book.colour("c", None, "t10") && !book.colour("c", None, "t11"));
         let json: serde_json::Value = serde_json::from_slice(&book.to_bytes().unwrap()).unwrap();
         assert!(json["notes"][0].get("colour").is_none() && json["notes"][0].get("pinned").is_none());
+    }
+
+    #[test]
+    fn archive_bin_and_restore() {
+        let mut book = Notebook::default();
+        for id in ["a", "b", "c"] {
+            assert!(book.add(id, id, "", "t0"));
+        }
+        assert!(book.pin("a", true, "t1"));
+        assert!(book.archive("a", "t2") && !book.archive("a", "t3"), "once");
+        assert!(!book.get("a").unwrap().pinned, "an archived note is unpinned");
+        let all = Filter::default();
+        let ids = |book: &Notebook, v: View| book.shown(v, &all).iter().map(|n| n.id.clone()).collect::<String>();
+        assert_eq!((ids(&book, View::Notes), ids(&book, View::Archive), ids(&book, View::Bin)), ("cb".into(), "a".into(), String::new()));
+        assert!(book.bin("a", "t4") && book.restore("a", "t4"), "an archived note can be deleted");
+        assert!(!book.unarchive("a", "t5"), "a restored note is on the wall");
+        assert!(book.archive("a", "t5") && book.unarchive("a", "t6") && !book.unarchive("a", "t7"));
+        assert!(book.bin("b", "t7") && book.bin("c", "t8"));
+        assert_eq!(ids(&book, View::Bin), "cb");
+        assert!(book.restore("b", "t9") && !book.restore("b", "t9"));
+        assert!(!book.delete_forever("b"), "a note on the wall is not deleted for good");
+        assert!(book.delete_forever("c") && book.get("c").is_none());
+        assert!(book.bin("a", "t10") && book.bin("b", "t10"));
+        assert_eq!(book.empty_bin(), 2);
+        assert!(book.notes.is_empty() && book.empty_bin() == 0);
+    }
+
+    #[test]
+    fn labels_manage_add_rename_delete() {
+        let mut book = Notebook::default();
+        assert!(book.add("a", "A", "", "t0") && book.add("b", "B", "", "t0"));
+        assert!(book.add_label(" Home ") && !book.add_label("home") && !book.add_label("  ") && !book.add_label(&"x".repeat(MAX_LABEL + 1)));
+        assert!(book.add_label("Study"));
+        assert!(!book.set_label("a", "Nope", true, "t1"), "only listed labels");
+        assert!(book.set_label("a", "Home", true, "t1") && !book.set_label("a", "Home", true, "t2"));
+        assert!(book.set_label("a", "Study", true, "t3") && book.set_label("b", "Home", true, "t3"));
+        assert!(book.set_label("a", "Study", false, "t4") && !book.set_label("a", "Study", false, "t5"));
+        assert_eq!(book.get("a").unwrap().modified, "t4");
+        assert!(!book.rename_label("Home", "Study", "t6"), "the new name must be free");
+        assert!(!book.rename_label("Nope", "X", "t6") && !book.rename_label("Home", " ", "t6"));
+        assert!(book.rename_label("Home", "House", "t6"));
+        assert_eq!(book.labels, ["House", "Study"]);
+        assert_eq!(
+            (book.get("a").unwrap().labels.clone(), book.get("b").unwrap().labels.clone()),
+            (vec!["House".to_string()], vec!["House".to_string()])
+        );
+        assert!(book.rename_label("House", "house", "t7"), "only the case changes");
+        assert!(book.delete_label("house", "t8") && !book.delete_label("house", "t8"));
+        assert!(book.get("a").unwrap().labels.is_empty() && book.get("b").unwrap().labels.is_empty());
+        assert_eq!(book.labels, ["Study"]);
+        assert_eq!(book.notes.len(), 2, "deleting a label keeps the notes");
+        for i in 0..MAX_LABELS {
+            book.add_label(&format!("l{i}"));
+        }
+        assert_eq!(book.labels.len(), MAX_LABELS);
+    }
+
+    #[test]
+    fn search_and_filters() {
+        let mut book = Notebook::default();
+        book.labels = vec!["Home".into(), "Study".into()];
+        assert!(book.add("a", "Milk run", "oat milk and BREAD", "t0"));
+        assert!(book.add_list("b", "Jobs", &[(false, "call Dave".into()), (true, "buy eggs".into())], "t0"));
+        assert!(book.add("c", "Essay", "psychology", "t0"));
+        assert!(book.set_label("a", "Home", true, "t1") && book.set_label("c", "Study", true, "t1") && book.colour("c", Some("sage"), "t1"));
+        assert!(book.pin("b", true, "t1"));
+        let find = |book: &Notebook, view: View, search: &str, label: Option<&str>, colour: Option<&str>| {
+            let f = Filter { search: search.into(), label: label.map(Into::into), colour: colour.map(Into::into) };
+            book.shown(view, &f).iter().map(|n| n.id.clone()).collect::<String>()
+        };
+        assert_eq!(find(&book, View::Notes, "", None, None), "bca", "pinned first");
+        assert_eq!(find(&book, View::Notes, "bread", None, None), "a", "text, any case");
+        assert_eq!(find(&book, View::Notes, "EGGS", None, None), "b", "a checklist row");
+        assert_eq!(find(&book, View::Notes, "study", None, None), "c", "a label name");
+        assert_eq!(find(&book, View::Notes, "milk oat", None, None), "a", "all words, any order");
+        assert_eq!(find(&book, View::Notes, "milk dave", None, None), "");
+        assert_eq!(find(&book, View::Notes, "", Some("Home"), None), "a");
+        assert_eq!(find(&book, View::Notes, "", None, Some("sage")), "c");
+        assert_eq!(find(&book, View::Notes, "essay", Some("Home"), None), "", "filters combine");
+        assert_eq!(find(&book, View::Notes, "  ", None, None), "bca", "blank search = everything");
+        assert!(book.archive("a", "t2"));
+        assert_eq!(find(&book, View::Notes, "milk", None, None), "", "an archived note is not on the wall");
+        assert_eq!(find(&book, View::Archive, "milk", Some("Home"), None), "a");
+        assert!(Filter { label: Some("x".into()), ..Filter::default() }.is_set() && !Filter::default().is_set());
     }
 
     #[test]

@@ -137,6 +137,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("text_rotation_none", include_bytes!("../icons/text_rotation_none.svg")),
     ("undo", include_bytes!("../icons/undo.svg")),
     ("upload", include_bytes!("../icons/upload.svg")),
+    ("drive_folder_upload", include_bytes!("../icons/drive_folder_upload.svg")),
     ("vertical_align_bottom", include_bytes!("../icons/vertical_align_bottom.svg")),
     ("vertical_align_center", include_bytes!("../icons/vertical_align_center.svg")),
     ("vertical_align_top", include_bytes!("../icons/vertical_align_top.svg")),
@@ -216,6 +217,16 @@ pub fn has(name: &str) -> bool {
 pub fn logo(size: f32) -> Option<Image<'static>> {
     let (_, bytes) = ICONS.iter().find(|(n, _)| *n == "starsheets")?;
     Some(Image::new(ImageSource::Bytes { uri: "bytes://starsheets/logo.svg".into(), bytes: (*bytes).into() }).fit_to_exact_size(vec2(size, size)))
+}
+
+/// An app's logo by its icon name (starsheets, stardocs, starslides, …) at `size` px, in colour.
+#[cfg(target_arch = "wasm32")]
+pub fn app_logo(name: &str, size: f32) -> Option<Image<'static>> {
+    let (n, bytes) = ICONS.iter().find(|(n, _)| *n == name)?;
+    Some(
+        Image::new(ImageSource::Bytes { uri: format!("bytes://starsheets/{n}_app_logo.svg").into(), bytes: (*bytes).into() })
+            .fit_to_exact_size(vec2(size, size)),
+    )
 }
 
 /// The StarDrive logo (app/icons/stardrive.svg; app/stardrive.svg is the same, as the home screen's tab icon) at `size` px, in colour.
