@@ -1261,8 +1261,11 @@ impl Account {
     }
 
     fn settings_tabs(&mut self, ui: &mut Ui) -> bool {
-        let labels: &[&str] =
-            if me().is_some_and(|m| m.owner) { &["Appearance", "Photos", "Folders", "Backups", "Server", "Storage"] } else { &["Appearance", "Photos", "Folders"] };
+        let labels: &[&str] = if me().is_some_and(|m| m.owner) {
+            &["Appearance", "Photos", "Folders", "Backups", "Server", "Storage"]
+        } else {
+            &["Appearance", "Photos", "Folders"]
+        };
         if self.settings_tab >= labels.len() {
             self.settings_tab = 0;
         }
@@ -1366,10 +1369,18 @@ impl Account {
                     let row = ui.label(RichText::new(text).color(theme::text()));
                     house::target(ctx, &format!("settings:folders:{kind}:row:{path}"), row.rect);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let remove = ui.add_enabled(!self.busy, house::secondary("Remove")).on_hover_text("Takes the folder out of this list. Your files are not deleted.");
+                        let remove = ui
+                            .add_enabled(!self.busy, house::secondary("Remove"))
+                            .on_hover_text("Takes the folder out of this list. Your files are not deleted.");
                         house::target(ctx, &format!("settings:folders:{kind}:remove:{path}"), remove.rect);
                         if remove.clicked() {
-                            self.path_call(ctx, Method::Delete, format!("api/library-paths/{kind}/{id}"), None, "Folder removed. Your files are untouched.");
+                            self.path_call(
+                                ctx,
+                                Method::Delete,
+                                format!("api/library-paths/{kind}/{id}"),
+                                None,
+                                "Folder removed. Your files are untouched.",
+                            );
                         }
                         let edit = ui.add_enabled(!self.busy, house::secondary("Edit"));
                         house::target(ctx, &format!("settings:folders:{kind}:edit:{path}"), edit.rect);
@@ -1476,7 +1487,9 @@ impl Account {
         {
             let (kind, id) = (e.kind, e.id.clone());
             match id {
-                Some(id) => self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}/{id}"), Some(json!({"path": path})), "Folder changed."),
+                Some(id) => {
+                    self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}/{id}"), Some(json!({"path": path})), "Folder changed.")
+                }
                 None => self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}"), Some(json!({"path": path})), "Folder added."),
             }
         }
