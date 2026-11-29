@@ -23,6 +23,7 @@ use crate::theme;
 
 mod actions;
 mod activity;
+mod audioface;
 mod bin;
 mod filepreview;
 mod filters;
