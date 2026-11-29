@@ -177,6 +177,11 @@ pub mod current {
         pub const MAP_LABEL: Hex = 0x9AA0A6;
         pub const LOADING: Hex = 0xE8EAED;
         pub const VIDEO_BOX: Hex = 0x3C4043;
+        /// The photo editor (card #95, mockup card95-main.svg): the stage behind the picture, a step
+        /// darker than the dark page, and the accent with the text that sits on it.
+        pub const EDIT_STAGE: Hex = 0x0A0B0D;
+        pub const EDIT_ACCENT: Hex = 0x8AB4F8;
+        pub const EDIT_ON_ACCENT: Hex = 0x062E6F;
     }
 
     /// Docs' interface palette, light and dark.
