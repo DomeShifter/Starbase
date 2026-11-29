@@ -65,12 +65,13 @@ pub async fn route(
     }
     // A picture shared with me in an album (`?album=OWNER/ID`): the album pass, only for people
     // with no Drive access of their own (shared_albums.rs).
-    if m == "GET" && p.len() == 3 && (p[1] == "faces" || p[1] == "info") {
-        if let Some(album) = q.get("album") {
-            if let Some(r) = super::shared_albums::details(app, me.clone(), album.clone(), p[2].clone(), p[1] == "faces").await {
-                return Some(r);
-            }
-        }
+    if m == "GET"
+        && p.len() == 3
+        && (p[1] == "faces" || p[1] == "info")
+        && let Some(album) = q.get("album")
+        && let Some(r) = super::shared_albums::details(app, me.clone(), album.clone(), p[2].clone(), p[1] == "faces").await
+    {
+        return Some(r);
     }
     if p.len() >= 2 && (p[1] == "people" || p[1] == "faces") {
         return Some(super::people::route(app, m, p, q, me, body).await);

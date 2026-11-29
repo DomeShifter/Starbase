@@ -76,7 +76,7 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
     // Not a member yet, an unknown album, an unknown owner: all the same plain 404.
     let no = get(&app, &url, Some("bob"), &[]).await;
     assert_eq!(no.status, 404);
-    for u in [format!("/api/photos/albums/ann/nosuch"), format!("/api/photos/albums/nobody/{al}")] {
+    for u in ["/api/photos/albums/ann/nosuch".to_string(), format!("/api/photos/albums/nobody/{al}")] {
         let g = get(&app, &u, Some("bob"), &[]).await;
         assert_eq!((g.status, &g.json), (404, &no.json), "{u}");
     }
@@ -124,7 +124,7 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
     let pics = [&a, &b, &c, &d, &e];
     for u in [
         "/api/files".to_string(),
-        "/api/search?q=jpg".to_string(),
+        "/api/content-search?q=jpg".to_string(),
         "/api/photos?folder=ann/Trip".to_string(),
         "/api/photos?all=1".to_string(),
         "/api/photos/places".to_string(),
