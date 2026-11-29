@@ -300,6 +300,7 @@ pub fn make_app(link: &Link, services: Services, stored_prefs: Option<&str>) -> 
     session.system_region = region;
     let mut services = services;
     link.connect(&mut services);
+    crate::dict::install_embedded();
     let mut app = WordApp::new(session, services).with_chrome(HostChrome { title_bar: false, ribbon: false, status_bar: false });
     // The link saves (a moment after the last change); WordCraft's own AutoSave stays off.
     app.autosave = false;
