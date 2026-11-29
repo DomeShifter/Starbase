@@ -40,29 +40,20 @@ impl Home {
                 ui.label("My Files is unavailable.");
                 return;
             };
-            if house::menu_row(ui, Some("note_add"), "New spreadsheet", "", true) {
-                self.new_file(&folder, false);
-            }
-            if house::menu_row(ui, Some("description"), "New document", "", true) {
-                self.new_file(&folder, true);
-            }
-            if self.store.has_slides()
-                && house::menu_row(ui, Some("slideshow"), "New presentation", "", true)
-                && let Err(e) = self.store.new_presentation(&folder)
-            {
-                self.error = Some(e);
+            // Top to bottom: uploads, a folder, then the apps, each with its own icon.
+            if house::menu_row(ui, Some("upload"), "Upload file", "", true) {
+                let (store, inbox, ctx, folder) = (self.store.clone(), self.inbox.clone(), ui.ctx().clone(), folder.clone());
+                self.store.pick_files(Box::new(move |name, bytes| {
+                    let url = format!("api/files?name={}&folder={}&as_is=1", enc(&name), enc(&folder));
+                    call(&store, &inbox, &ctx, Method::Post, url, Some(bytes), refresh_after);
+                }));
             }
             #[cfg(target_arch = "wasm32")]
-            if house::menu_row(ui, Some("view_column"), "New Kanban board", "", true) {
-                self.new_kanban(&folder);
+            if house::menu_row(ui, Some("drive_folder_upload"), "Upload folder", "", true) {
+                let (store, inbox, ctx, folder) = (self.store.clone(), self.inbox.clone(), ui.ctx().clone(), folder.clone());
+                self.store.pick_folder(Box::new(move |files| folder_upload::start(store.clone(), inbox.clone(), ctx.clone(), folder.clone(), files)));
             }
-            #[cfg(target_arch = "wasm32")]
-            if house::menu_row(ui, Some("sticky_note_2"), "New notebook", "", true) {
-                self.new_notebook(&folder);
-            }
-            if house::menu_row(ui, Some("description"), "From a template…", "", true) {
-                templates::open(ui.ctx(), &folder);
-            }
+            house::menu_sep(ui);
             if house::menu_row(ui, Some("create_new_folder"), "New folder", "", true) {
                 call(&self.store, &self.inbox, ui.ctx(), Method::Post, format!("api/folders?path={}&name=New%20folder", enc(&folder)), None, |b| {
                     let v: Json = serde_json::from_slice(&b).unwrap_or_default();
@@ -73,12 +64,28 @@ impl Home {
                 }
             }
             house::menu_sep(ui);
-            if house::menu_row(ui, Some("upload"), "Upload files…", "", true) {
-                let (store, inbox, ctx) = (self.store.clone(), self.inbox.clone(), ui.ctx().clone());
-                self.store.pick_files(Box::new(move |name, bytes| {
-                    let url = format!("api/files?name={}&folder={}&as_is=1", enc(&name), enc(&folder));
-                    call(&store, &inbox, &ctx, Method::Post, url, Some(bytes), refresh_after);
-                }));
+            if house::menu_row(ui, Some("starsheets"), "New spreadsheet", "", true) {
+                self.new_file(&folder, false);
+            }
+            if house::menu_row(ui, Some("stardocs"), "New document", "", true) {
+                self.new_file(&folder, true);
+            }
+            if self.store.has_slides()
+                && house::menu_row(ui, Some("starslides"), "New presentation", "", true)
+                && let Err(e) = self.store.new_presentation(&folder)
+            {
+                self.error = Some(e);
+            }
+            #[cfg(target_arch = "wasm32")]
+            if house::menu_row(ui, Some("starkanban"), "New Kanban board", "", true) {
+                self.new_kanban(&folder);
+            }
+            #[cfg(target_arch = "wasm32")]
+            if house::menu_row(ui, Some("starnotes"), "New notebook", "", true) {
+                self.new_notebook(&folder);
+            }
+            if house::menu_row(ui, Some("description"), "From a template…", "", true) {
+                templates::open(ui.ctx(), &folder);
             }
         });
         self.new_open = open.is_some();

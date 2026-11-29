@@ -720,8 +720,18 @@ impl Home {
             // "No preview available" with Download).
             Item::File(id) => {
                 #[cfg(target_arch = "wasm32")]
-                if self.open_kanban_from_click(ctx, id) || self.open_notes(ctx, id, true) {
-                    return;
+                if let Some(f) = self.file(id) {
+                    let param = if super::kanban::is_board(&f.name) {
+                        Some("board")
+                    } else if super::notes::is_notebook(&f.name) {
+                        Some("notes")
+                    } else {
+                        None
+                    };
+                    if let Some(param) = param {
+                        open_in_new_tab(param, id);
+                        return;
+                    }
                 }
                 let name = self.file(id).map(|f| f.name.clone()).unwrap_or_default();
                 // This computer's own files open where they belong: Sheets, Docs, else the
@@ -748,6 +758,20 @@ impl Home {
         };
         self.renaming = Some((item.clone(), shown, true));
     }
+}
+
+/// Opens a board (`board`) or notebook (`notes`) in a new browser tab, like Sheets and Docs: the same
+/// page with `?<param>=<id>`, keeping other parameters (the test hook's `test`) and dropping the other app's.
+#[cfg(target_arch = "wasm32")]
+fn open_in_new_tab(param: &str, id: &str) {
+    let Some(w) = web_sys::window() else { return };
+    let path = w.location().pathname().unwrap_or_else(|_| "/".into());
+    let search = w.location().search().unwrap_or_default();
+    let Ok(q) = web_sys::UrlSearchParams::new_with_str(&search) else { return };
+    q.delete("board");
+    q.delete("notes");
+    q.set(param, id);
+    let _ = w.open_with_url_and_target(&format!("{path}?{}", String::from(q.to_string())), "_blank");
 }
 
 /// What a file is, from its name: "sheet", "doc", or for other files (the server's own list is

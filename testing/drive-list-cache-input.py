@@ -25,7 +25,7 @@ def remote(argv):
         print(br, "lists", n0, "files; first load OK")
         s.shot(f"{br}-1-list")
         s.click_text("New")
-        s.upload(path, target="Upload files…")
+        s.upload(path, target="Upload file")
         got = s.wait_for(lambda: name in [f["name"] for f in (s.snapshot("home.files") or [])], secs=10)
         print(br, "uploaded file in list within 10 s, no refresh:", bool(got))
         ok &= bool(got)
