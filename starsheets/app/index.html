@@ -19,6 +19,10 @@
   <link data-trunk rel="copy-file" href="starkanban.ico" />
   <link data-trunk rel="copy-dir" href="webfonts" />
   <link data-trunk rel="copy-dir" href="dictionary" />
+  <!-- The spell checker's Hunspell files, one copy for all three apps: served at /spell/<lang>/ (Docs and
+       Slides fetch the absolute path). Loaded lazily by starbase-spell (crates/spell/src/web.rs). -->
+  <link data-trunk rel="copy-dir" href="../crates/spell/data/en-gb" data-target-path="spell" />
+  <link data-trunk rel="copy-dir" href="../crates/spell/data/en-us" data-target-path="spell" />
   <link data-trunk rel="rust" data-bin="starsheets" data-wasm-opt="z" data-weak-refs />
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #f9fbfd; }
