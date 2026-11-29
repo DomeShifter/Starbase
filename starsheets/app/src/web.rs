@@ -776,6 +776,11 @@ pub(crate) fn pick_media(got: Box<dyn Fn(String, Vec<u8>)>) {
 }
 
 /// The browser's file picker for any kind of file. `got` is called for each file picked.
+/// Asks for one picture file of the given types (the avatar editor).
+pub(crate) fn pick_picture(types: &str, got: Box<dyn Fn(String, Vec<u8>)>) {
+    pick(Some(types), Some("starbase_avatar_upload"), got);
+}
+
 pub(crate) fn pick_any(got: Box<dyn Fn(String, Vec<u8>)>) {
     pick(None, None, got);
 }
@@ -790,7 +795,8 @@ fn pick(accept: Option<&str>, id: Option<&str>, got: Box<dyn Fn(String, Vec<u8>)
     if let Some(accept) = accept {
         input.set_accept(accept);
     }
-    input.set_multiple(true);
+    // Every chooser takes several files; the picture editor (avatar.rs) takes one.
+    input.set_multiple(id != Some("starbase_avatar_upload"));
     let _ = input.set_attribute("style", "display:none");
     if let Some(id) = id {
         let _ = input.set_attribute("id", id);
