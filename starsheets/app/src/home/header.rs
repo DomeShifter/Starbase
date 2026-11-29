@@ -70,6 +70,10 @@ impl Workspace {
     }
 
     /// The app whose file-type page lists `kind`.
+    pub(super) fn of_slug(slug: &str) -> Option<Self> {
+        [Self::Drive, Self::Photos, Self::Sheets, Self::Docs, Self::Slides, Self::Kanban, Self::Notes].into_iter().find(|w| w.slug() == slug)
+    }
+
     pub(super) fn of_kind(kind: &str) -> Option<Self> {
         [Self::Sheets, Self::Docs, Self::Slides].into_iter().find(|w| w.kind() == Some(kind))
     }

@@ -88,6 +88,10 @@ pub(crate) trait Store {
     fn start_dir(&self) -> Option<String> {
         None
     }
+    /// The app page to show first (`?app=<slug>` on the web: an editor's app switcher, card #51).
+    fn start_app(&self) -> Option<String> {
+        None
+    }
     /// Whether to open "New from a template" at once (`?templates=1` on the web: an editor's
     /// File › New from a template…).
     fn start_templates(&self) -> bool {
@@ -342,6 +346,11 @@ impl Store for ServerStore {
     fn start_dir(&self) -> Option<String> {
         let search = web_sys::window()?.location().search().ok()?;
         web_sys::UrlSearchParams::new_with_str(&search).ok()?.get("dir").filter(|d| !d.is_empty())
+    }
+
+    fn start_app(&self) -> Option<String> {
+        let search = web_sys::window()?.location().search().ok()?;
+        web_sys::UrlSearchParams::new_with_str(&search).ok()?.get("app").filter(|d| !d.is_empty())
     }
 
     fn start_templates(&self) -> bool {

@@ -173,8 +173,6 @@ fn now() -> f64 {
 impl Link {
     /// What the title row says once saved.
     pub const SAVED: &str = "Saved to Starbase";
-    /// The logo's tooltip: it goes to the home screen.
-    pub const HOME_TIP: &str = "Starbase home";
 
     /// What the title row says once saved (as the desktop's link, which also has local files).
     pub fn saved_text(&self) -> String {

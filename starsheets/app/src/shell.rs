@@ -988,14 +988,14 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
     let name = header_name(app);
     let dirty = app.session.active().is_some_and(|d| d.is_dirty());
     ui.horizontal(|ui| {
-        // Our own mark (a sheet with a star on a green tile; the favicon is a simplified copy).
-        // A click goes home (files.rs), as Sheets' logo does.
-        let logo = match icons::logo(36.0) {
-            Some(img) => ui.add(img.sense(egui::Sense::click())),
-            None => ui.add(egui::Label::new(RichText::new("★").size(26.0).color(theme::BLUE)).sense(egui::Sense::click())),
-        };
-        if logo.on_hover_text("Starbase Drive").clicked() {
-            ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starsheets_files_request"), "home".to_string()));
+        // The app logo: a click opens the app switcher (card #51, the same seven apps as Drive's).
+        let look = theme::look();
+        let sw = starbase_design::topbar::app_switcher(ui, look, icons::logo(starbase_design::topbar::LOGO), "sheets");
+        for (name, rect) in &sw.targets {
+            house::target(ui.ctx(), name, *rect);
+        }
+        if let Some(slug) = sw.chosen {
+            ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starsheets_files_request"), format!("app:{slug}")));
         }
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -1013,58 +1013,49 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
             });
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            // From the right: your avatar (with its menu), who else is here (to-do 3 row 9), Share,
-            // Files, then the save symbol (to-do 3 row 8).
+            // The shared right-hand cluster (card #51), in the guide's one order: save state,
+            // version history, Share, account. Sheets has no comments panel yet, so no bubble.
+            let look = theme::look();
+            let info = save_info(ui.ctx(), dirty);
             #[cfg(target_arch = "wasm32")]
-            {
-                crate::account::me_ui(ui);
-                ui.add_space(8.0);
-                if !crate::live::others().is_empty() {
-                    crate::account::others_ui(ui);
-                    ui.add_space(8.0);
-                }
-            }
-            // Share with a lock, as in Sheets.
-            #[cfg(target_arch = "wasm32")]
-            let share = {
-                let label = RichText::new("Share").size(14.0).color(theme::text());
-                match icons::icon("lock") {
-                    Some(img) => Button::image_and_text(img.fit_to_exact_size(vec2(18.0, 18.0)), label),
-                    None => Button::new(label),
-                }
-                .fill(theme::drive_selection())
-                .corner_radius(18.0)
-                .min_size(vec2(96.0, 36.0))
+            let share = Some(crate::share::can_share());
+            #[cfg(not(target_arch = "wasm32"))]
+            let share = None;
+            let bar = starbase_design::topbar::Right {
+                save: &info,
+                dark: theme::photo_dark(),
+                page: theme::page(),
+                history: info.history,
+                comments: None,
+                share,
             };
-            // Files: back to the home screen (the file organiser), in this file's folder. The
-            // logo at the left does the same.
-            #[cfg(target_arch = "wasm32")]
-            let files_button = {
-                let label = RichText::new("Files").size(14.0).color(theme::text());
-                match icons::icon("folder") {
-                    Some(img) => Button::image_and_text(img.fit_to_exact_size(vec2(20.0, 20.0)), label),
-                    None => Button::new(label),
+            let out = starbase_design::topbar::right_cluster(ui, look, &bar, |ui| {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    crate::account::me_ui(ui);
+                    if !crate::live::others().is_empty() {
+                        ui.add_space(8.0);
+                        crate::account::others_ui(ui);
+                    }
                 }
-                .fill(theme::card())
-                .stroke(Stroke::new(1.0, theme::BOX))
-                .corner_radius(18.0)
-                .min_size(vec2(92.0, 36.0))
-            };
-            // The desktop app has nothing to share with (its files are on this computer), so it
-            // shows no Share button, as desktop Docs doesn't.
-            #[cfg(target_arch = "wasm32")]
-            {
-                let can = crate::share::can_share();
-                if ui.add_enabled(can, share).on_disabled_hover_text("Sharing needs sign-in on the server").clicked() {
-                    ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::share::REQUEST), ()));
-                }
-                ui.add_space(8.0);
-                if ui.add(files_button).on_hover_text("Your files and folders, in a new tab").clicked() {
-                    ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starsheets_files_request"), "home_tab".to_string()));
-                }
-                ui.add_space(8.0);
+                #[cfg(not(target_arch = "wasm32"))]
+                let _ = ui;
+            });
+            for (name, rect) in &out.targets {
+                house::target(ui.ctx(), name, *rect);
             }
-            save_symbol(ui, dirty);
+            // The old name the tests and scripts know.
+            if let Some((_, r)) = out.targets.iter().find(|t| t.0 == "bar:save") {
+                house::target(ui.ctx(), "save-icon", *r);
+            }
+            ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starbase_bar_state"), (info.kind.word(), out.word.unwrap_or(""))));
+            if out.history {
+                ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starsheets_files_request"), "versions".to_string()));
+            }
+            #[cfg(target_arch = "wasm32")]
+            if out.share {
+                ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::share::REQUEST), ()));
+            }
         });
     });
 }
@@ -1121,22 +1112,6 @@ pub fn set_save_status(ctx: &egui::Context, status: Option<SaveStatus>) {
 pub fn save_status(ctx: &egui::Context, dirty: bool) -> SaveStatus {
     let set = ctx.data(|m| m.get_temp::<SaveStatus>(egui::Id::unique(SAVE_STATUS)));
     set.unwrap_or_else(|| if dirty { SaveStatus::new(SaveState::Problem, "Not saved") } else { SaveStatus::new(SaveState::Saved, "Saved") })
-}
-
-/// The save-state icon left of Files (to-do 3 row 38, shared with Docs and Slides): an ochre
-/// floppy while unsaved or saving, a green clock once saved; hover shows a short card (when,
-/// who, "Click for version history"). A click opens version history.
-fn save_symbol(ui: &mut Ui, dirty: bool) {
-    let info = save_info(ui.ctx(), dirty);
-    let pal = starbase_savestate::SavePalette::house(theme::text_dim(), theme::page());
-    let out = starbase_savestate::save_icon(ui, &info, &pal);
-    crate::house::target(ui.ctx(), "save-icon", out.response.rect);
-    if let Some(card) = out.card {
-        crate::house::target(ui.ctx(), "save-icon-card", card);
-    }
-    if out.response.clicked() && info.history {
-        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starsheets_files_request"), "versions".to_string()));
-    }
 }
 
 /// What the save-state icon shows: the [`SaveStatus`] with when and who (files.rs, native.rs).
