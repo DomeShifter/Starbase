@@ -64,18 +64,23 @@ def remote(argv):
         rs = [r for k, r in t.items() if k.startswith("photos:tile:")]
         if not bg:
             return None
-        # Empty folder: 180 px below the centre, clear of the empty-state buttons (the centre can land
+        # Empty folder: 100 px below the centre, clear of the empty-state buttons (the centre can land
         # on "Show all photos"' edge, and a right-click on a button opens no menu: Chromium 2026-11-29).
-        return (bg[0], max(r[1] for r in rs) + 250) if rs else (bg[0], bg[1] + 180)
+        return (bg[0], max(r[1] for r in rs) + 250) if rs else (bg[0], bg[1] + 100)
 
     def bg_menu(s, label):
         xy = empty_xy(s)
         check(f"{label}: photos:bg drawn", xy is not None, f"xy={xy}")
-        s.right_click_xy(*xy)
-        if not s.wait_for(lambda: "Paste" in targets(s) or "Copy" in targets(s), secs=5):
-            time.sleep(1)  # the folder was still drawing: right-click once more
+        # A folder reload (loading flips true) closes an open menu, so: wait until the folder is
+        # settled, right-click, and if the menu is not open a moment later, click again.
+        for _ in range(4):
+            s.wait_for(lambda: not s.snapshot("home.photos.loading"), secs=15)
+            xy = empty_xy(s) or xy
             s.right_click_xy(*xy)
-            s.wait_for(lambda: "Paste" in targets(s) or "Copy" in targets(s), secs=5)
+            if s.wait_for(lambda: bool(s.snapshot("home.photos.bgMenuOpen")) or "Copy" in targets(s), secs=3):
+                time.sleep(1.5)  # a reload right after the click would close it again
+                if s.snapshot("home.photos.bgMenuOpen") or "Copy" in targets(s):
+                    break
         t = targets(s)
         # A picture's menu has Copy; the empty-space menu has exactly New folder + Paste.
         check(f"{label}: menu New folder + Paste, not a picture's", "New folder" in t and "Paste" in t and "Copy" not in t and bool(s.snapshot("home.photos.bgMenuOpen")),
