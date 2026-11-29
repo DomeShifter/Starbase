@@ -132,12 +132,22 @@ pub fn target(ctx: &egui::Context, label: &str, rect: egui::Rect) {
 
 /// The controls drawn in the latest pass: label → centre `[x, y]` in points (CSS pixels at 100%).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn cmdsearch_state(ctx: &egui::Context) -> serde_json::Value {
+    let s = starbase_cmdsearch::last_state(ctx);
+    serde_json::json!({ "open": s.open, "mode": s.mode, "query": s.query, "pick": s.pick, "results": s.results, "recents": s.recents })
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn targets(ctx: &egui::Context) -> serde_json::Value {
     let all = ctx.data(|d| d.get_temp::<Targets>(egui::Id::NULL)).unwrap_or_default().0;
     let last = all.values().map(|(p, _)| *p).max().unwrap_or(0);
     // A control counts when it was drawn in the last pass or the one before (menus draw a pass late).
     let map: serde_json::Map<String, serde_json::Value> =
         all.into_iter().filter(|(_, (p, _))| p + 1 >= last).map(|(k, (_, r))| (k, serde_json::json!([r.center().x, r.center().y]))).collect();
+    let mut map = map;
+    for (name, x, y) in starbase_cmdsearch::targets(ctx) {
+        map.insert(name, serde_json::json!([x, y]));
+    }
     serde_json::Value::Object(map)
 }
 
