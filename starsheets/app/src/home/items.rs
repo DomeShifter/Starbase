@@ -759,7 +759,7 @@ pub(super) fn file_kind(name: &str) -> &'static str {
     match ext {
         "png" | "jpg" | "jpeg" | "jfif" | "gif" | "webp" | "avif" | "bmp" | "ico" | "tif" | "tiff" => "image",
         "mp3" | "wav" | "ogg" | "oga" | "opus" | "flac" | "m4a" | "aac" => "audio",
-        "mp4" | "m4v" | "webm" | "ogv" | "mov" => "video",
+        "mp4" | "m4v" | "webm" | "ogv" | "mov" | "mkv" => "video",
         "pdf" => "pdf",
         "txt" | "text" | "md" | "markdown" | "log" | "json" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf" | "env" | "tsv" | "rs" | "py"
         | "js" | "mjs" | "ts" | "tsx" | "jsx" | "c" | "h" | "cc" | "cpp" | "hpp" | "java" | "kt" | "go" | "rb" | "php" | "sh" | "bash" | "zsh"

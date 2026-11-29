@@ -101,6 +101,7 @@ pub fn media_of(name: &str) -> Option<(&'static str, bool)> {
         "mp4" | "m4v" => ("video/mp4", false),
         "mov" => ("video/quicktime", false),
         "webm" => ("video/webm", false),
+        "mkv" => ("video/x-matroska", false),
         "ogv" => ("video/ogg", false),
         _ => return None,
     })
