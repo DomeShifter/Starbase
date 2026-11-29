@@ -28,6 +28,7 @@ def check(browser, testn, theme):
         s.pg.evaluate(f"localStorage.setItem('starbase_drive_dark', '{'1' if theme == 'dark' else '0'}')")
         # Kanban: make a board through the API-free path (New > New Kanban board), then go to the boards page.
         s.open("drive")
+        s.shot(f"{browser}-{theme}-drive-new")  # the + New pill: rounded, no square shadow behind it
         name = f"Blocks {uuid4().hex[:6]}"
         s.click_text("New")
         s.click_text("New Kanban board")

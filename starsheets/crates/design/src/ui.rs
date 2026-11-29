@@ -114,7 +114,7 @@ impl egui::Widget for Pill {
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let width = (galley.size().x + 2.0 * space::L).max(BUTTON_MIN_WIDTH);
         let (rect, response) = ui.allocate_exact_size(vec2(width, size::BUTTON_HEIGHT), Sense::click());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &self.label));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &self.label));
         if ui.is_rect_visible(rect) {
             let enabled = ui.is_enabled();
             let fill = if !enabled {
@@ -184,7 +184,7 @@ pub fn search_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egu
     framed_field(ui, look, egui::TextEdit::singleline(value), id, text::SEARCH, hint, radius::BUTTON)
 }
 
-/// One row of a list (boards, albums, settings): the full width, [`size::ROW_HEIGHT`] tall, the
+/// One row of a list (boards, albums, settings): the full width, [`LIST_ROW_HEIGHT`] tall, the
 /// label at the left and an optional dim second text at the right; a soft fill under the pointer
 /// and when `selected`. Click it like a button.
 pub fn list_row(ui: &mut Ui, look: &Look, label: &str, detail: Option<&str>, selected: bool) -> Response {
@@ -280,7 +280,7 @@ mod tests {
                 assert!(get(name).height() >= size::BUTTON_HEIGHT - 0.5, "{name}: {rects:?}");
                 assert!(get(name).width() >= BUTTON_MIN_WIDTH - 0.5, "{name}: {rects:?}");
             }
-            assert!((get("row").height() - size::ROW_HEIGHT).abs() < 0.5, "{rects:?}");
+            assert!((get("row").height() - LIST_ROW_HEIGHT).abs() < 0.5, "{rects:?}");
             assert!(get("row").width() > 100.0, "rows take the full width: {rects:?}");
             for name in ["field", "area", "search"] {
                 assert!(get(name).height() > 10.0, "{name}: {rects:?}");
