@@ -1,0 +1,347 @@
+//! Grammar checking for the Starbase apps: the small part each app carries.
+//!
+//! The checker itself (Harper, crates/grammar-worker) is one separate wasm file served at
+//! `/spell/grammar/`, started in a background worker the first time an app has text to check and
+//! then cached by the browser. An app never waits for it: it hands paragraphs over
+//! ([`Feeder::send`]), carries on, and marks the findings when the answer arrives
+//! ([`Feeder::receive`]). This crate holds what both sides share: [`Finding`], the rule policy
+//! ([`RULES_OFF`], [`KINDS_OFF`]) and the messages (JSON text, so the worker needs no shared memory).
+//!
+//! Spelling is not done here: starbase-spell stays the one spell checker.
+
+#[cfg(all(feature = "web", target_arch = "wasm32"))]
+pub mod web;
+
+use serde_json::{Value, json};
+
+/// Where the worker script is served (one copy for all apps, next to the spelling files).
+pub const WORKER_URL: &str = "/spell/grammar/worker.js";
+
+/// Rules switched off by name (2026-11-29). `SpellCheck`: starbase-spell is our speller.
+/// `PronounVerbAgreement` marks the British past tenses "She learnt" and "He spilt";
+/// `CompoundNouns` turns "the car goes" into "cargoes". Both to be reported to Harper.
+pub const RULES_OFF: &[&str] = &["SpellCheck", "PronounVerbAgreement", "CompoundNouns"];
+
+/// Kinds of finding not shown: advice, not mistakes. (A later "Style advice" switch turns them on.)
+pub const KINDS_OFF: &[&str] = &["Style", "Redundancy", "WordChoice", "Enhancement", "Readability", "Spelling"];
+
+/// Rules shown although Harper files them under a hidden kind: plain mistakes, not advice.
+/// `ModalOf` is "could of" for "could have" (kind WordChoice).
+pub const RULES_KEPT: &[&str] = &["ModalOf"];
+
+/// Whether a finding of `rule`, of Harper's `kind`, is shown.
+pub fn shown(rule: &str, kind: &str) -> bool {
+    RULES_KEPT.contains(&rule) || !KINDS_OFF.contains(&kind)
+}
+
+/// A paragraph longer than this (bytes) is not sent: it is answered at once with no findings.
+pub const MAX_TEXT: usize = 20_000;
+
+/// How many paragraphs go to the worker in one message.
+pub const BATCH: usize = 8;
+
+/// The English being checked. Follows Starbase's one spelling choice; British unless set to US.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Dialect {
+    #[default]
+    British,
+    American,
+}
+
+impl Dialect {
+    /// From a language code such as `en-GB` or `en-US` (any case); British for anything else.
+    pub fn from_code(code: &str) -> Dialect {
+        if code.eq_ignore_ascii_case("en-US") { Dialect::American } else { Dialect::British }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Dialect::British => "en-GB",
+            Dialect::American => "en-US",
+        }
+    }
+}
+
+/// One thing the checker found in a paragraph.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finding {
+    /// Byte range in the paragraph's text, on character boundaries.
+    pub start: usize,
+    pub end: usize,
+    /// One line for the right-click menu.
+    pub message: String,
+    /// What to put in place of `start..end`, best first.
+    pub suggestions: Vec<String>,
+    /// The rule's name (for "stop checking this rule" later).
+    pub rule: String,
+}
+
+impl Finding {
+    fn to_json(&self) -> Value {
+        json!({"start": self.start, "end": self.end, "message": self.message, "suggestions": self.suggestions, "rule": self.rule})
+    }
+
+    fn from_json(v: &Value) -> Option<Finding> {
+        Some(Finding {
+            start: usize::try_from(v.get("start")?.as_u64()?).ok()?,
+            end: usize::try_from(v.get("end")?.as_u64()?).ok()?,
+            message: v.get("message")?.as_str()?.to_string(),
+            suggestions: v.get("suggestions")?.as_array()?.iter().filter_map(|s| s.as_str().map(str::to_string)).collect(),
+            rule: v.get("rule").and_then(Value::as_str).unwrap_or("").to_string(),
+        })
+    }
+
+    /// Whether the range is a real, non-empty piece of `text`.
+    pub fn fits(&self, text: &str) -> bool {
+        self.start < self.end && self.end <= text.len() && text.is_char_boundary(self.start) && text.is_char_boundary(self.end)
+    }
+}
+
+/// App to worker: check these paragraphs.
+pub fn request_json(id: u64, dialect: Dialect, texts: &[String]) -> String {
+    json!({"id": id, "dialect": dialect.code(), "texts": texts}).to_string()
+}
+
+/// Worker side: reads [`request_json`].
+pub fn parse_request(msg: &str) -> Option<(u64, Dialect, Vec<String>)> {
+    let v: Value = serde_json::from_str(msg).ok()?;
+    let texts = v.get("texts")?.as_array()?.iter().map(|t| t.as_str().map(str::to_string)).collect::<Option<Vec<_>>>()?;
+    Some((v.get("id")?.as_u64()?, Dialect::from_code(v.get("dialect").and_then(Value::as_str).unwrap_or("")), texts))
+}
+
+/// Worker to app: the findings for each paragraph of request `id`, in the same order.
+pub fn reply_json(id: u64, results: &[Vec<Finding>]) -> String {
+    let results: Vec<Vec<Value>> = results.iter().map(|r| r.iter().map(Finding::to_json).collect()).collect();
+    json!({"id": id, "results": results}).to_string()
+}
+
+/// Worker to app: it has started and can take requests.
+pub fn ready_json() -> String {
+    json!({"ready": true}).to_string()
+}
+
+/// Worker (or its loader script) to app: it cannot work.
+pub fn error_json(what: &str) -> String {
+    json!({"error": what}).to_string()
+}
+
+/// A message from the worker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reply {
+    Ready,
+    Results { id: u64, results: Vec<Vec<Finding>> },
+    Error(String),
+}
+
+pub fn parse_reply(msg: &str) -> Option<Reply> {
+    let v: Value = serde_json::from_str(msg).ok()?;
+    if let Some(e) = v.get("error") {
+        return Some(Reply::Error(e.as_str().unwrap_or("unknown error").to_string()));
+    }
+    if v.get("ready").and_then(Value::as_bool) == Some(true) {
+        return Some(Reply::Ready);
+    }
+    let results = v
+        .get("results")?
+        .as_array()?
+        .iter()
+        .map(|r| Some(r.as_array()?.iter().filter_map(Finding::from_json).collect()))
+        .collect::<Option<Vec<_>>>()?;
+    Some(Reply::Results { id: v.get("id")?.as_u64()?, results })
+}
+
+/// Where the worker is, as the test hooks show it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum State {
+    /// Not started: nothing has needed checking yet.
+    #[default]
+    Idle,
+    /// Started; the wasm file is loading.
+    Loading,
+    Ready,
+    /// Could not load or crashed: grammar stays unmarked for this visit, nothing else is affected.
+    Failed,
+}
+
+impl State {
+    pub fn name(self) -> &'static str {
+        match self {
+            State::Idle => "idle",
+            State::Loading => "loading",
+            State::Ready => "ready",
+            State::Failed => "failed",
+        }
+    }
+}
+
+/// The app's side of the conversation, without the browser: one batch in flight at a time, each
+/// answer matched to the paragraphs it was asked about. `web::Checker` drives it with a real worker.
+#[derive(Debug, Default)]
+pub struct Feeder {
+    state: State,
+    next_id: u64,
+    in_flight: Option<(u64, Vec<String>)>,
+    /// Paragraphs sent and answered so far (test hooks).
+    pub sent: u64,
+    pub answered: u64,
+    pub findings: u64,
+    pub error: Option<String>,
+}
+
+impl Feeder {
+    pub fn state(&self) -> State {
+        self.state
+    }
+
+    /// The worker was created; its wasm is loading.
+    pub fn started(&mut self) {
+        if self.state == State::Idle {
+            self.state = State::Loading;
+        }
+    }
+
+    /// Whether [`Feeder::send`] may be called now.
+    pub fn wants_work(&self) -> bool {
+        self.state == State::Ready && self.in_flight.is_none()
+    }
+
+    /// The message for the worker asking about `texts`; `None` while it is busy or not ready, or
+    /// for an empty batch.
+    pub fn send(&mut self, dialect: Dialect, texts: Vec<String>) -> Option<String> {
+        if !self.wants_work() || texts.is_empty() {
+            return None;
+        }
+        self.next_id = self.next_id.wrapping_add(1);
+        let msg = request_json(self.next_id, dialect, &texts);
+        self.sent = self.sent.saturating_add(texts.len() as u64);
+        self.in_flight = Some((self.next_id, texts));
+        Some(msg)
+    }
+
+    /// A message from the worker: the (paragraph, findings) pairs it answers, if any. Findings
+    /// that are not a real range of their paragraph are dropped. An error fails the checker and
+    /// answers what was in flight with nothing, so no paragraph waits for ever.
+    pub fn receive(&mut self, msg: &str) -> Vec<(String, Vec<Finding>)> {
+        match parse_reply(msg) {
+            Some(Reply::Ready) => {
+                if self.state != State::Failed {
+                    self.state = State::Ready;
+                }
+                Vec::new()
+            }
+            Some(Reply::Results { id, results }) => {
+                let Some((_, texts)) = self.in_flight.take_if(|(want, texts)| *want == id && texts.len() == results.len()) else {
+                    return Vec::new();
+                };
+                self.answered = self.answered.saturating_add(texts.len() as u64);
+                let out: Vec<(String, Vec<Finding>)> = texts
+                    .into_iter()
+                    .zip(results)
+                    .map(|(text, found)| {
+                        let found: Vec<Finding> = found.into_iter().filter(|f| f.fits(&text)).collect();
+                        (text, found)
+                    })
+                    .collect();
+                self.findings = self.findings.saturating_add(out.iter().map(|(_, f)| f.len() as u64).sum());
+                out
+            }
+            Some(Reply::Error(e)) => self.fail(&e),
+            None => Vec::new(),
+        }
+    }
+
+    /// The worker cannot work (failed to load, crashed).
+    pub fn fail(&mut self, why: &str) -> Vec<(String, Vec<Finding>)> {
+        self.state = State::Failed;
+        self.error = Some(why.to_string());
+        self.in_flight.take().map(|(_, texts)| texts.into_iter().map(|t| (t, Vec::new())).collect()).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn finding(start: usize, end: usize) -> Finding {
+        Finding { start, end, message: "Did you mean \"were\"?".into(), suggestions: vec!["were".into()], rule: "WasWere".into() }
+    }
+
+    #[test]
+    fn dialect_is_british_unless_us() {
+        for (code, want) in [
+            ("en-GB", Dialect::British),
+            ("en-US", Dialect::American),
+            ("en-us", Dialect::American),
+            ("", Dialect::British),
+            ("fr", Dialect::British),
+        ] {
+            assert_eq!(Dialect::from_code(code), want, "{code}");
+        }
+        assert_eq!(Dialect::from_code(Dialect::American.code()), Dialect::American);
+        assert_eq!(Dialect::default(), Dialect::British);
+    }
+
+    #[test]
+    fn mistakes_are_shown_and_advice_is_not() {
+        for (rule, kind, want) in [
+            ("TheirToTheyre", "Grammar", true),
+            ("PronounInflectionBe", "Agreement", true),
+            ("CommaFixes", "Punctuation", true),
+            ("AnA", "Miscellaneous", true),
+            ("ModalOf", "WordChoice", true),
+            ("CondenseAllThe", "Redundancy", false),
+            ("SomeStyleRule", "Style", false),
+            ("SomeWordRule", "WordChoice", false),
+            ("SomeSpellingRule", "Spelling", false),
+        ] {
+            assert_eq!(shown(rule, kind), want, "{rule} / {kind}");
+        }
+    }
+
+    #[test]
+    fn messages_round_trip() {
+        let texts = vec!["We was here.".to_string(), "Fine \"quoted\" é.".to_string()];
+        assert_eq!(parse_request(&request_json(7, Dialect::American, &texts)), Some((7, Dialect::American, texts)));
+        let results = vec![vec![finding(3, 6)], vec![]];
+        assert_eq!(parse_reply(&reply_json(7, &results)), Some(Reply::Results { id: 7, results }));
+        assert_eq!(parse_reply(&ready_json()), Some(Reply::Ready));
+        assert_eq!(parse_reply(&error_json("no wasm")), Some(Reply::Error("no wasm".into())));
+        assert_eq!(parse_reply("not json"), None);
+        assert_eq!(parse_request(r#"{"id":1,"texts":[1]}"#), None);
+    }
+
+    #[test]
+    fn feeder_sends_one_batch_at_a_time_and_matches_answers() {
+        let mut f = Feeder::default();
+        assert_eq!(f.send(Dialect::British, vec!["a".into()]), None, "not started");
+        f.started();
+        assert_eq!((f.state(), f.wants_work()), (State::Loading, false));
+        assert!(f.receive(&ready_json()).is_empty());
+        assert!(f.wants_work());
+        assert_eq!(f.send(Dialect::British, Vec::new()), None, "nothing to ask");
+        let msg = f.send(Dialect::British, vec!["We was here.".into(), "Fine.".into()]).expect("sent");
+        let (id, dialect, texts) = parse_request(&msg).expect("a request");
+        assert_eq!((dialect, texts.len()), (Dialect::British, 2));
+        assert_eq!(f.send(Dialect::British, vec!["later".into()]), None, "busy");
+        // A stale or wrong-sized answer is ignored; 9..99 and 0..0 are not ranges of the text.
+        assert!(f.receive(&reply_json(id.wrapping_add(1), &[vec![], vec![]])).is_empty());
+        assert!(f.receive(&reply_json(id, &[vec![]])).is_empty());
+        let got = f.receive(&reply_json(id, &[vec![finding(3, 6), finding(9, 99), finding(0, 0)], vec![]]));
+        assert_eq!(got, vec![("We was here.".to_string(), vec![finding(3, 6)]), ("Fine.".to_string(), vec![])]);
+        assert_eq!((f.sent, f.answered, f.findings), (2, 2, 1));
+        assert!(f.wants_work());
+    }
+
+    #[test]
+    fn an_error_answers_what_was_waiting_and_stops() {
+        let mut f = Feeder::default();
+        f.started();
+        f.receive(&ready_json());
+        f.send(Dialect::British, vec!["one".into(), "two".into()]).expect("sent");
+        let got = f.receive(&error_json("out of memory"));
+        assert_eq!(got, vec![("one".to_string(), vec![]), ("two".to_string(), vec![])]);
+        assert_eq!((f.state(), f.wants_work(), f.error.as_deref()), (State::Failed, false, Some("out of memory")));
+        assert!(f.receive(&ready_json()).is_empty());
+        assert_eq!(f.state(), State::Failed, "stays failed");
+    }
+}

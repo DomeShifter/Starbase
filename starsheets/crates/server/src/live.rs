@@ -803,7 +803,7 @@ impl Room {
     fn undo(&mut self, client: &str) {
         let Some(me) = self.clients.get(client).map(|c| c.undo_as.clone()) else { return };
         let Some(k) = self.history.iter().rposition(|s| s.by == me) else {
-            self.to(client, &ToClient::Message { text: "Nothing to undo.".into() });
+            self.to(client, &ToClient::Message { text: sync::NOTHING_TO_UNDO.into() });
             return;
         };
         let Some(current) = self.wb() else { return };
@@ -831,7 +831,7 @@ impl Room {
     /// Redo of what you undid, the same way round.
     fn redo(&mut self, client: &str) {
         let Some(step) = self.clients.get(client).and_then(|c| c.redo.last()).cloned() else {
-            self.to(client, &ToClient::Message { text: "Nothing to redo.".into() });
+            self.to(client, &ToClient::Message { text: sync::NOTHING_TO_REDO.into() });
             return;
         };
         let Some(current) = self.wb() else { return };
@@ -1568,6 +1568,30 @@ mod tests {
             a.seen.push(serde_json::from_str(&m).unwrap());
         }
         assert!(a.seen.iter().any(|m| matches!(m, ToClient::People { people, .. } if people.iter().any(|p| p.name == "Guest 2"))));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A new spreadsheet: the tab uploads it as it was before the first edit and sends the edit as
+    /// a change, so the very first edit can be undone (it used to answer "Nothing to undo.").
+    #[test]
+    fn the_first_edit_of_a_new_file_can_be_undone() {
+        let (app, file, dir) = app();
+        let mut a = join(&app, &file, "a");
+        let start = print(&a);
+        // What the tab did before the file was on the server, as it sends it once it has joined.
+        let doc = a.session.active().unwrap().uid;
+        a.session.execute("cell.set", json!({"cell": "A5", "input": "=SUM(1,2)"})).unwrap();
+        let (base, steps) = sync::new_file_plan(a.session.sync_log.as_ref().unwrap(), doc).unwrap();
+        assert_eq!(sync::fingerprint(&base), start, "the upload is the file before the edit");
+        assert_eq!(steps.len(), 1);
+        a.session.execute("edit.undo", json!({})).unwrap();
+        a.session.sync_log = Some(Vec::new());
+        edit(&app, &file, &mut a, "cell.set", json!({"cell": "A5", "input": "=SUM(1,2)"}));
+        take_applied(&mut a);
+        assert_ne!(print(&a), start);
+        app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo });
+        assert_eq!(take_applied(&mut a).0, "", "the undo is done by the server, not answered with a message");
+        assert_eq!(print(&a), start);
         let _ = std::fs::remove_dir_all(dir);
     }
 
