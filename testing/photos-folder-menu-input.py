@@ -54,7 +54,9 @@ def remote(argv):
         rs = [r for k, r in t.items() if k.startswith("photos:tile:")]
         if not bg:
             return None
-        return (bg[0], max(r[1] for r in rs) + 250) if rs else tuple(bg)
+        # Empty folder: 180 px below the centre, clear of the empty-state buttons (the centre can land
+        # on "Show all photos"' edge, and a right-click on a button opens no menu: Chromium 2026-11-29).
+        return (bg[0], max(r[1] for r in rs) + 250) if rs else (bg[0], bg[1] + 180)
 
     def bg_menu(s, label):
         xy = empty_xy(s)
@@ -73,12 +75,14 @@ def remote(argv):
 
     def enter(s, name):
         k = next((k for k in targets(s) if k.startswith("photos:folder:") and k.endswith("/" + name)), None)
+        k = mine[0] or k  # the folder this run made (an earlier run on the same server left "New folder")
         if not k:
             print(br, "folder targets:", [k for k in targets(s) if k.startswith("photos:folder")], flush=True)
             return False
         c = targets(s)[k]
         s.click_xy(c[0] + 40 if len(c) == 2 else c[0] + 40, c[1] if len(c) == 2 else (c[1] + c[3]) / 2)
-        time.sleep(2)
+        s.wait_for(lambda: s.snapshot("home.photos.folder") == k[len("photos:folder:"):] and not s.snapshot("home.photos.loading"), secs=15)
+        time.sleep(1)
         return True
 
     with Session(br, testn=testn, outdir="shots") as s:
@@ -95,6 +99,8 @@ def remote(argv):
         s.wait_for(lambda: pics(s) and "photos:tile:0" in targets(s), secs=30)
         print(br, "dark:", s.snapshot("home.photos.dark"), "tile:", targets(s).get("photos:tile:0"), "bg:", targets(s).get("photos:bg"), flush=True)
         folders0, root = nfolders(s), s.snapshot("home.photos.folder")
+        mine = [None]
+        rows0 = {k for k in targets(s) if k.startswith("photos:folder:")}
         # 1. empty space in a folder with a picture.
         bg_menu(s, "1 folder with picture")
         s.shot(f"{br}-1-bg-menu")
@@ -103,7 +109,8 @@ def remote(argv):
         check("2 New folder made", bool(s.wait_for(lambda: nfolders(s) == folders0 + 1, secs=10)), f"folders {folders0} -> {nfolders(s)}")
         names = [f.get("name") for f in (s.snapshot("home.folders") or [])]
         shown = s.wait_for(lambda: any(k.startswith("photos:folder:") and k.endswith("/New folder") for k in targets(s)), secs=10)
-        check("2 New folder shown in the folder list", bool(shown), f"folder rows={[k for k in targets(s) if k.startswith('photos:folder:')]}")
+        mine[0] = next((k for k in targets(s) if k.startswith("photos:folder:") and k not in rows0), None)
+        check("2 New folder shown in the folder list", bool(shown) and bool(mine[0]), f"folder rows={[k for k in targets(s) if k.startswith('photos:folder:')]}")
         s.shot(f"{br}-2-new-folder")
         # 3. Copy a picture (right-click menu).
         s.right_click_xy(*targets(s)["photos:tile:0"][:2])
@@ -114,8 +121,10 @@ def remote(argv):
         root_pics = pics(s)
         # 4. Into the new (empty) folder: its empty screen has the menu; Paste puts the copy there.
         check("4 open New folder", enter(s, "New folder"), f"names={names}")
-        s.wait_for(lambda: pics(s) == 0, secs=10)
+        s.wait_for(lambda: pics(s) == 0 and not s.snapshot("home.photos.loading"), secs=15)
+        print(br, "empty folder: loading", s.snapshot("home.photos.loading"), "bg", targets(s).get("photos:bg"), flush=True)
         check("4 empty folder shown", pics(s) == 0 and s.snapshot("home.photos.folder") != root, f"folder={s.snapshot('home.photos.folder')} pics={pics(s)}")
+        s.shot(f"{br}-4-empty-folder-before")
         bg_menu(s, "4 empty folder")
         s.shot(f"{br}-4-empty-folder-menu")
         s.click_text("Paste")
