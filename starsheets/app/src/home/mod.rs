@@ -32,6 +32,7 @@ mod input;
 mod items;
 #[cfg(target_arch = "wasm32")]
 mod kanban;
+mod kanban_spell;
 mod photo_edit;
 mod photos;
 #[cfg(target_arch = "wasm32")]
