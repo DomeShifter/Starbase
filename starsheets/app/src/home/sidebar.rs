@@ -2,33 +2,39 @@
 
 use super::*;
 
+/// A row of Photos' "+ New" menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PhotoNew {
+    Folder,
+    Upload,
+}
+
+/// Photos' "+ New" menu, top to bottom.
+pub(super) const PHOTO_NEW: [PhotoNew; 2] = [PhotoNew::Folder, PhotoNew::Upload];
+
+impl PhotoNew {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Folder => "New folder",
+            Self::Upload => "Upload photos",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Folder => "create_new_folder",
+            Self::Upload => "upload",
+        }
+    }
+}
+
 impl Home {
-    pub(super) fn left_ui(&mut self, ui: &mut Ui) {
-        // New: a spreadsheet, a folder, or files from this computer.
+    /// The top bar's "+ New" button and its menu: a spreadsheet, a document, a folder, or files
+    /// from this computer, made in the folder shown (or in My files).
+    pub(super) fn new_ui(&mut self, ui: &mut Ui) {
         let here = self.here();
-        // The house's raised button with the + icon: a light blue tint (Google's "Compose" blue)
-        // so it stands out from the page, and 48 px tall rather than 56 (to-do 3 row 17).
-        let label = RichText::new("New").size(15.0).color(theme::text());
-        let button = match crate::icons::icon("add") {
-            Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(24.0, 24.0)), label),
-            None => egui::Button::new(label),
-        };
-        let new = egui::Frame::NONE
-            .corner_radius(16)
-            .shadow(egui::epaint::Shadow { offset: [0, 1], blur: 4, spread: 0, color: Color32::from_black_alpha(36) })
-            .show(ui, |ui| {
-                ui.spacing_mut().button_padding = vec2(house::L, house::S);
-                ui.add(
-                    button
-                        .fill(if theme::photo_dark() { theme::drive_selection() } else { theme::ON })
-                        .corner_radius(16)
-                        .min_size(vec2(104.0, 48.0))
-                        .stroke(Stroke::NONE),
-                )
-            })
-            .inner;
-        house::target(ui.ctx(), "New", new.rect);
-        egui::Popup::menu(&new).show(|ui| {
+        let new = header::new_button(ui, "New");
+        let open = egui::Popup::menu(&new).show(|ui| {
             house::menu(ui, 260.0);
             let Some(folder) = here.clone().or_else(|| self.mine_root().map(str::to_string)) else {
                 ui.label("My Files is unavailable.");
@@ -71,7 +77,42 @@ impl Home {
                 }));
             }
         });
-        ui.add_space(house::M);
+        self.new_open = open.is_some();
+    }
+
+    /// Photos' "+ New" button, in the same place as Drive's, with the same menu style: a new
+    /// folder in the folder shown, or pictures from this computer (`grid`: a picture grid that
+    /// takes uploads is shown).
+    pub(super) fn photo_new_ui(&mut self, ui: &mut Ui, folder: Option<&str>, grid: bool) {
+        let new = header::new_button(ui, "photos:new");
+        self.photos.up.btn = Some([new.rect.center().x, new.rect.center().y]);
+        let open = egui::Popup::menu(&new).show(|ui| {
+            house::menu(ui, 260.0);
+            for row in PHOTO_NEW {
+                let enabled = match row {
+                    PhotoNew::Folder => folder.is_some(),
+                    PhotoNew::Upload => grid,
+                };
+                if !house::menu_row(ui, Some(row.icon()), row.label(), "", enabled) {
+                    continue;
+                }
+                match (row, folder) {
+                    (PhotoNew::Folder, Some(folder)) => {
+                        let url = format!("api/folders?path={}&name=New%20folder", enc(folder));
+                        call(&self.store, &self.inbox, ui.ctx(), Method::Post, url, None, |b| {
+                            let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+                            Reply::NewFolder(v["path"].as_str().unwrap_or("").to_string())
+                        });
+                    }
+                    (PhotoNew::Upload, _) => self.photos.upload_pick(ui.ctx(), &self.store),
+                    (PhotoNew::Folder, None) => {}
+                }
+            }
+        });
+        self.new_open = open.is_some();
+    }
+
+    pub(super) fn left_ui(&mut self, ui: &mut Ui) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if let Some(root) = self.mine_root().map(str::to_string) {
                 let mine_label = if self.accounts { "My files" } else { "All files" };
@@ -274,6 +315,16 @@ fn locked_view(view: Option<&View>, space: &str) -> Option<View> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Photos' "+ New" menu: New folder, then Upload photos (spelt right), each with an icon.
+    #[test]
+    fn photos_new_menu_rows() {
+        assert_eq!(PHOTO_NEW.map(PhotoNew::label), ["New folder", "Upload photos"]);
+        for row in PHOTO_NEW {
+            assert!(!row.icon().is_empty(), "{row:?}");
+        }
+    }
+
 
     #[test]
     fn locked_entry_opens_over_a_folder() {

@@ -44,7 +44,7 @@ pub(in crate::home) struct Uploads {
     pub files: Vec<Up>,
     /// Something was saved since the grid was last asked for.
     dirty: bool,
-    /// Where the Upload button was drawn (top-left, test hook).
+    /// Where the "+ New" button (whose menu has Upload photos) was drawn (centre, test hook).
     // Only the web test hook reads it.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub btn: Option<[f32; 2]>,
