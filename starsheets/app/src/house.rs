@@ -577,7 +577,12 @@ pub fn primary(text: &str) -> egui::Button<'static> {
 
 /// A main button in another accent ([`BLUE`] in the Share dialog, as in Google's).
 pub fn primary_in(text: &str, accent: Color32) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_string()).size(BODY).color(Color32::WHITE))
+    primary_on(text, accent, Color32::WHITE)
+}
+
+/// A main button in any accent, with the text colour that reads on it (a light accent needs dark text).
+pub fn primary_on(text: &str, accent: Color32, ink: Color32) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text.to_string()).size(BODY).color(ink))
         .fill(accent)
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(BUTTON_RADIUS))
@@ -587,8 +592,14 @@ pub fn primary_in(text: &str, accent: Color32) -> egui::Button<'static> {
 /// A main button that can't be used yet, as Google greys it: near-black at 12% behind, the text
 /// at 38% (not a faded accent colour). Add it with `add_enabled(false, …)`.
 pub fn primary_off(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_string()).size(BODY).color(Color32::from_rgba_unmultiplied(0x1F, 0x1F, 0x1F, 97)))
-        .fill(Color32::from_rgba_unmultiplied(0x1F, 0x1F, 0x1F, 31))
+    // On Photo Mode's dark look the light greys vanish, so it greys with the dark tokens there.
+    let (ink, fill) = if theme::photo_dark() {
+        (theme::text_dim(), theme::menu_hover())
+    } else {
+        (Color32::from_rgba_unmultiplied(0x1F, 0x1F, 0x1F, 97), Color32::from_rgba_unmultiplied(0x1F, 0x1F, 0x1F, 31))
+    };
+    egui::Button::new(RichText::new(text.to_string()).size(BODY).color(ink))
+        .fill(fill)
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(BUTTON_RADIUS))
         .min_size(vec2(88.0, BUTTON_HEIGHT))
@@ -621,16 +632,21 @@ pub fn actions(ui: &mut Ui, labels: &[&str]) -> Option<usize> {
 
 /// A dialog's buttons in another accent.
 pub fn actions_in(ui: &mut Ui, labels: &[&str], accent: Color32) -> Option<usize> {
-    actions_with(ui, labels, accent, true)
+    actions_with(ui, labels, accent, Color32::WHITE, true)
+}
+
+/// `actions_in` with a light accent: `ink` is the main button's text colour.
+pub fn actions_on(ui: &mut Ui, labels: &[&str], accent: Color32, ink: Color32) -> Option<usize> {
+    actions_with(ui, labels, accent, ink, true)
 }
 
 /// A dialog's buttons with the main (last) one greyed out and not clickable while `main_on` is
 /// false, e.g. "Add" before anything is chosen.
 pub fn actions_gated(ui: &mut Ui, labels: &[&str], main_on: bool) -> Option<usize> {
-    actions_with(ui, labels, GREEN, main_on)
+    actions_with(ui, labels, GREEN, Color32::WHITE, main_on)
 }
 
-fn actions_with(ui: &mut Ui, labels: &[&str], accent: Color32, main_on: bool) -> Option<usize> {
+fn actions_with(ui: &mut Ui, labels: &[&str], accent: Color32, ink: Color32, main_on: bool) -> Option<usize> {
     ui.add_space(XL - S);
     let mut hit = None;
     ui.allocate_ui_with_layout(vec2(ui.available_width(), BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
@@ -638,7 +654,7 @@ fn actions_with(ui: &mut Ui, labels: &[&str], accent: Color32, main_on: bool) ->
         for (i, l) in labels.iter().enumerate().rev() {
             let main = i + 1 == labels.len();
             let b = match (main, main_on) {
-                (true, true) => primary_in(l, accent),
+                (true, true) => primary_on(l, accent, ink),
                 (true, false) => primary_off(l),
                 _ => secondary_in(l, accent),
             };
