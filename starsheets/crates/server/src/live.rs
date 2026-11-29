@@ -90,6 +90,10 @@ enum RoomMsg {
     Imports {
         results: Vec<ImportResult>,
     },
+    /// Someone allowed this file to import from `source` (a file id): read its imports again.
+    RefreshImports {
+        source: String,
+    },
 }
 
 /// One import as read for a room: the formula's source and range texts, then the rows of values
@@ -137,6 +141,14 @@ impl Rooms {
         let (tx, rx) = std::sync::mpsc::channel();
         self.map.lock().unwrap_or_else(|e| e.into_inner()).get(file)?.send(RoomMsg::Workbook { reply: tx }).ok()?;
         rx.recv_timeout(Duration::from_secs(5)).ok().flatten()
+    }
+
+    /// Someone allowed `file` to import from `source`: its open room reads those imports again
+    /// (a file nobody has open reads them when it is next opened).
+    pub fn refresh_imports(&self, file: &str, source: &str) {
+        if let Some(tx) = self.map.lock().unwrap_or_else(|e| e.into_inner()).get(file) {
+            let _ = tx.send(RoomMsg::RefreshImports { source: source.to_string() });
+        }
     }
 
     /// Gives `file`'s open room what was read for its IMPORTRANGE formulas.
@@ -454,6 +466,9 @@ impl Room {
             last_sheet: None,
         };
         let opened = room.open();
+        if opened.is_ok() {
+            room.refresh_imports(None);
+        }
         loop {
             match rx.recv_timeout(Duration::from_millis(250)) {
                 Ok(msg) => {
@@ -658,6 +673,7 @@ impl Room {
                 let _ = reply.send(self.wb());
             }
             RoomMsg::Imports { results } => self.imports_arrived(&results),
+            RoomMsg::RefreshImports { source } => self.refresh_imports(Some(&source)),
             // From a connection that isn't (or is no longer) in the room: nothing it says counts.
             RoomMsg::From { client, .. } if !self.clients.contains_key(&client) => {}
             RoomMsg::From { client, msg }
@@ -769,7 +785,7 @@ impl Room {
         if sync::keep_imports(&mut self.session, &before) {
             self.server_change(after);
         }
-        self.look_for_imports(client, &before);
+        self.look_for_imports(&before);
         if self.seq.is_multiple_of(CHECK_EVERY) {
             self.check();
         }
@@ -825,7 +841,7 @@ impl Room {
         }
         sync::keep_imports(&mut self.session, &current);
         self.server_change(current.clone());
-        self.look_for_imports(client, &current);
+        self.look_for_imports(&current);
     }
 
     /// Redo of what you undid, the same way round.
@@ -852,7 +868,7 @@ impl Room {
         self.history.push_back(step);
         sync::keep_imports(&mut self.session, &current);
         self.server_change(current.clone());
-        self.look_for_imports(client, &current);
+        self.look_for_imports(&current);
     }
 
     /// A change the server made (undo, redo): everyone applies it, as the finished state of what
@@ -867,14 +883,14 @@ impl Room {
         self.all(&ToClient::Applied { seq: self.seq, client: String::new(), cseq: 0, change: Change::State { patch } });
     }
 
-    /// After `client`'s change (the workbook was `before`): reads the ranges that IMPORTRANGE
-    /// formulas written by this change ask for, as that person, on another thread; the room
-    /// gets them as `RoomMsg::Imports`. Only formulas this change wrote count: opening a file
-    /// or editing something else in it never fetches with your permissions, so a file shared
-    /// with you can't pull your data in. An import that already has its values is left alone
-    /// (delete the formula and write it again to read the source again). Imports whose formula
-    /// is gone are forgotten.
-    fn look_for_imports(&mut self, client: &str, before: &Workbook) {
+    /// After a change (the workbook was `before`): reads the ranges that IMPORTRANGE formulas
+    /// written by this change ask for, on another thread; the room gets them as
+    /// `RoomMsg::Imports`. A source is read only with the permissions of whoever pressed Allow
+    /// access for this pair of files (`imports::fetch_allowed`): never the editor's or a
+    /// reader's own, so a file shared with you can't pull your data in. An import that already
+    /// has its values is left alone (it refreshes on open and when someone allows its source).
+    /// Imports whose formula is gone are forgotten.
+    fn look_for_imports(&mut self, before: &Workbook) {
         let Some(after) = self.wb() else { return };
         let written = sync::importrange_written(before, &after);
         if written.is_empty() && after.imports.is_empty() {
@@ -884,18 +900,37 @@ impl Room {
         if forgot {
             self.server_change(after);
         }
-        let Some(c) = self.clients.get(client).filter(|c| c.can_edit) else { return };
         let fetch: Vec<(String, String)> =
             wanted.into_iter().filter(|w| !w.ready && w.cells.iter().any(|c| written.contains(c))).map(|w| (w.source, w.range)).collect();
+        self.read_imports(fetch);
+    }
+
+    /// Reads every import again (`source`: only those from that file id): when the file is
+    /// opened, and when someone presses Allow access. Values that didn't change send nothing.
+    fn refresh_imports(&mut self, source: Option<&str>) {
+        let Some(before) = self.wb() else { return };
+        let (wanted, forgot) = sync::wanted_imports(&mut self.session);
+        if forgot {
+            self.server_change(before);
+        }
+        let fetch: Vec<(String, String)> = wanted
+            .into_iter()
+            .filter(|w| source.is_none_or(|id| crate::imports::file_id(&w.source).as_deref() == Some(id)))
+            .map(|w| (w.source, w.range))
+            .collect();
+        self.read_imports(fetch);
+    }
+
+    fn read_imports(&self, fetch: Vec<(String, String)>) {
         if fetch.is_empty() {
             return;
         }
-        let (app, file, user) = (self.app.clone(), self.file.clone(), c.user.clone());
+        let (app, file) = (self.app.clone(), self.file.clone());
         let _ = std::thread::Builder::new().name(format!("imports-{file}")).spawn(move || {
             let results = fetch
                 .into_iter()
                 .map(|(source, range)| {
-                    let got = crate::imports::fetch(&app, &file, user.as_ref(), &source, &range).map_err(|e| e.name().to_string());
+                    let got = crate::imports::fetch_allowed(&app, &file, &source, &range).map_err(|e| e.name().to_string());
                     (source, range, got)
                 })
                 .collect();
@@ -1796,7 +1831,7 @@ mod tests {
     /// formula gets an error and none of the data; the owner's formula gets the values, and
     /// every tab holds the same workbook afterwards. The source file is left as it was.
     #[test]
-    fn importrange_reads_the_source_only_for_someone_who_may_read_it() {
+    fn importrange_reads_the_source_only_once_someone_who_may_read_it_allows_it() {
         use crate::sharing::{Item, Role, Share};
         use gridcraft_engine::core::{CellError, CellRef, Value};
         let (app, dest, dir) = app_with(true);
@@ -1831,12 +1866,13 @@ mod tests {
             }
         };
 
-        // Bob writes the formula, with the file's link: an error, and no value from the source.
+        // Bob writes the formula, with the file's link: nobody allowed it, so an error and no
+        // value from the source.
         let link = format!("https://sheets.example/?file={source}");
         edit(&app, &dest, &mut b, "cell.set", json!({"cell": "D1", "input": format!("=IMPORTRANGE(\"{link}\",\"A1:A2\")")}));
         both(&mut a, &mut b);
         for t in [&mut a, &mut b] {
-            assert_eq!(state(t, "A1:A2"), ("error".to_string(), "notFound".to_string()), "{}", t.name);
+            assert_eq!(state(t, "A1:A2"), ("error".to_string(), "needsAccess".to_string()), "{}", t.name);
             assert_eq!(at(t, "D1"), Value::Error(CellError::Ref));
             assert_eq!(at(t, "D2"), Value::Empty, "nothing of the source reached {}", t.name);
         }
@@ -1846,19 +1882,41 @@ mod tests {
         both(&mut a, &mut b);
         let missing = b.session.execute("imports.list", json!({})).unwrap();
         let errors: Vec<&str> = missing["imports"].as_array().unwrap().iter().map(|i| i["error"].as_str().unwrap_or_default()).collect();
-        assert_eq!(errors, ["notFound", "notFound"]);
+        assert_eq!(errors, ["needsAccess", "needsAccess"]);
 
-        // The owner writes one: the values arrive in every tab, Bob's included.
+        // Only someone who can view the source may allow it, and never the file itself; Bob's
+        // refusal reads the same as for a file that isn't there.
+        let (boss_u, bob_u) = {
+            let all = crate::auth::users(&app.store);
+            let find = |n: &str| all.iter().find(|u| u.username == n).unwrap().clone();
+            (find("boss"), find("bob"))
+        };
+        assert_eq!(crate::imports::may_allow(&app.store, &bob_u, &dest, &link), None);
+        assert_eq!(crate::imports::may_allow(&app.store, &bob_u, &dest, "nosuchfile"), None);
+        assert_eq!(crate::imports::may_allow(&app.store, &boss_u, &dest, &dest), None);
+        assert_eq!(crate::imports::may_allow(&app.store, &boss_u, &dest, &link).as_deref(), Some(source.as_str()));
+
+        // The owner writes one: still nothing until someone allows the pair of files.
         edit(&app, &dest, &mut a, "cell.set", json!({"cell": "F1", "input": format!("=IMPORTRANGE(\"{source}\",\"A1:B2\")")}));
         both(&mut a, &mut b);
+        assert_eq!(state(&mut b, "A1:B2"), ("error".to_string(), "needsAccess".to_string()));
+        assert_eq!(at(&b, "F2"), Value::Empty);
+
+        // The owner allows it (as POST /api/files/<dest>/imports does): every import from that
+        // source arrives in every tab as one change, Bob's formula included (allowed per pair of
+        // files, as in Google).
+        crate::imports::set_allowed(&app.store, &dest, &source, "boss").unwrap();
+        assert_eq!(crate::imports::allowed_by(&app.store, &dest, &source).as_deref(), Some("boss"));
+        app.rooms.refresh_imports(&dest, &source);
+        take_applied(&mut a);
+        take_applied(&mut b);
         for t in [&mut a, &mut b] {
             assert_eq!(state(t, "A1:B2").0, "ready", "{}", t.name);
             assert_eq!(at(t, "F1"), Value::text("pay"));
             assert_eq!(at(t, "F2"), Value::number(4100.0));
             assert_eq!(at(t, "G2"), Value::number(7.0));
-            // Bob's own import is still refused: nobody's opening or editing fetched it for him.
-            assert_eq!(state(t, "A1:A2"), ("error".to_string(), "notFound".to_string()));
-            assert_eq!(at(t, "D2"), Value::Empty);
+            assert_eq!(state(t, "A1:A2").0, "ready");
+            assert_eq!(at(t, "D2"), Value::number(4100.0));
         }
         assert_eq!(print(&a), print(&b), "both tabs hold the same workbook, imports included");
 
@@ -1878,6 +1936,18 @@ mod tests {
         edit(&app, &dest, &mut a, "cell.set", json!({"cell": "J1", "input": ""}));
         both(&mut a, &mut b);
         assert_eq!(b.session.active().unwrap().wb.imports.len(), 3);
+        assert_eq!(print(&a), print(&b));
+
+        // The one who allowed can't read the source any more (here: Bob's name on the record):
+        // the next read turns the cells to #REF! until someone who can read it allows again.
+        crate::imports::set_allowed(&app.store, &dest, &source, "bob").unwrap();
+        app.rooms.refresh_imports(&dest, &source);
+        take_applied(&mut a);
+        take_applied(&mut b);
+        for t in [&mut a, &mut b] {
+            assert_eq!(state(t, "A1:B2"), ("error".to_string(), "needsAccess".to_string()), "{}", t.name);
+            assert_eq!(at(t, "G2"), Value::Empty);
+        }
         assert_eq!(print(&a), print(&b));
 
         assert_eq!(std::fs::read(dir.join("secret.csv")).unwrap(), source_bytes, "the source is unchanged");

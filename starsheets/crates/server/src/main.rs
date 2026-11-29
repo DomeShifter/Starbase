@@ -1431,6 +1431,28 @@ async fn gate(
                             Err(e) => error(500, &e.to_string()),
                         });
                     }
+                    // IMPORTRANGE: which sources this file may import from (and who allowed
+                    // each); POST {source}: allow one. Only someone who can edit this file and
+                    // can at least view the source may (docs/privacy.md).
+                    (["imports"], "GET") => {
+                        need(role, Role::View)?;
+                        let list: Vec<Value> = imports::allows(store, id).into_iter().map(|(s, by)| json!({ "source": s, "by": by })).collect();
+                        return Err(send_json(&json!({ "allowed": list }), 200));
+                    }
+                    (["imports"], "POST") => {
+                        need(role, Role::Edit)?;
+                        let text = json.get("source").and_then(Value::as_str).unwrap_or_default();
+                        let Some(source) = imports::may_allow(store, &me, id, text) else {
+                            return Err(error(404, "File not found or you can't open it."));
+                        };
+                        return Err(match imports::set_allowed(store, id, &source, &me.username) {
+                            Ok(()) => {
+                                app.rooms.refresh_imports(id, &source);
+                                send_json(&json!({ "allowed": true, "source": source }), 200)
+                            }
+                            Err(e) => error(500, &e.to_string()),
+                        });
+                    }
                     (["star"], "POST") => {
                         need(role, Role::View)?;
                         let on = json.get("on").and_then(Value::as_bool).unwrap_or(true);
@@ -3059,6 +3081,38 @@ mod tests {
         assert_eq!(post(&app, &ip, &ext(&up), &boss, json!({"allow": true})).await.status, 200);
         assert_eq!(send(&app, &ip, "GET", &ext(&up), &boss, &[], vec![]).await.json["allowed"], true, "remembered");
         assert_eq!(send(&app, &ip, "GET", &ext(&up), "", &[], vec![]).await.status, 401);
+    }
+
+    /// IMPORTRANGE's Allow access: only someone who can edit the destination and can view the
+    /// source may allow; refusals read the same for a private file as for a missing one.
+    #[tokio::test]
+    async fn imports_are_allowed_only_by_someone_who_can_read_the_source() {
+        let (app, ip, boss) = owned().await;
+        let g = post(&app, &ip, "/api/users", &boss, json!({"username": "ann", "name": "ann", "password": "annpassword"})).await;
+        assert_eq!(g.status, 200);
+        let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        let make = |name: &'static str| {
+            let (app, ip, boss) = (app.clone(), ip.clone(), boss.clone());
+            async move {
+                let r = send(&app, &ip, "POST", &format!("/api/files?name={name}&as_is=1"), &boss, &[], b"a,b\n1,2\n".to_vec()).await;
+                r.json["id"].as_str().unwrap().to_string()
+            }
+        };
+        let (dest, source) = (make("Dest.csv").await, make("Budget.csv").await);
+        let url = format!("/api/files/{dest}/imports");
+        assert_eq!(send(&app, &ip, "GET", &url, &boss, &[], vec![]).await.json["allowed"], json!([]));
+        assert_eq!(post(&app, &ip, &url, &ann, json!({"source": source})).await.status, 403, "ann can't edit the destination");
+        assert_eq!(post(&app, &ip, &format!("/api/files/{dest}/sharing"), &boss, json!({"people": {"ann": "edit"}})).await.status, 200);
+        let private = post(&app, &ip, &url, &ann, json!({"source": source})).await;
+        let missing = post(&app, &ip, &url, &ann, json!({"source": "nosuchfile"})).await;
+        assert_eq!((private.status, &private.json), (missing.status, &missing.json), "a private file answers like a missing one");
+        assert_eq!(private.status, 404);
+        assert_eq!(post(&app, &ip, &url, &boss, json!({"source": dest})).await.status, 404, "not the file itself");
+        let link = format!("https://x.example/?file={source}");
+        let ok = post(&app, &ip, &url, &boss, json!({"source": link})).await;
+        assert_eq!((ok.status, ok.json["source"].as_str()), (200, Some(source.as_str())));
+        assert_eq!(send(&app, &ip, "GET", &url, &ann, &[], vec![]).await.json["allowed"], json!([{"source": source, "by": "boss"}]));
+        assert_eq!(send(&app, &ip, "GET", &url, "", &[], vec![]).await.status, 401);
     }
 
     #[tokio::test]
