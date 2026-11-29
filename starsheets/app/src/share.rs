@@ -249,6 +249,8 @@ impl Share {
         let title = format!("Share \"{}\"", self.name);
         // Google's (and Starbase Docs') share dialog: blue buttons, no ✕ (Cancel and Done close it).
         house::dialog(ctx, "starsheets_share", 520.0, &title, None, |ui| {
+            // For tests: the dialog is open (its top-left corner area), whatever it has loaded.
+            house::target(ctx, "share:dialog", egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(ui.max_rect().width(), 24.0)));
             if !self.loaded {
                 house::note(ui, "Loading…");
                 if let Some(e) = &self.error {

@@ -420,7 +420,8 @@ mod tests {
         }
         let index = s.synced_index().unwrap();
         let id = |p: &str| index.iter().find(|(_, v)| *v == p).unwrap().0.clone();
-        let (plan, linked, public, private, q1) = (id("ann/Team/Plan.xlsx"), id("ann/Linked.xlsx"), id("ann/Public.xlsx"), id("ann/Private.xlsx"), id("boss/Q1.xlsx"));
+        let (plan, linked, public, private, q1) =
+            (id("ann/Team/Plan.xlsx"), id("ann/Linked.xlsx"), id("ann/Public.xlsx"), id("ann/Private.xlsx"), id("boss/Q1.xlsx"));
         let team = s.synced_folders().unwrap().iter().find(|(_, p)| *p == "ann/Team").unwrap().0.clone();
         sharing::update(&s, Item::File(&plan), "ann/Team/Plan.xlsx", &json!({"people": {"bob": "edit", "boss": "view"}})).unwrap();
         sharing::update(&s, Item::File(&linked), "ann/Linked.xlsx", &json!({"link": "comment"})).unwrap();
@@ -432,7 +433,10 @@ mod tests {
         let of = |u: &auth::User, f: &str| sharing::Access::new(&s, true, Some(u)).my_file_share(f, live.contains(f));
 
         // Every kind of share, as its owner sees it.
-        assert_eq!(of(&ann, &plan), Some(json!({"people": [{"username": "bob", "role": "edit"}, {"username": "boss", "role": "view"}], "link": "none", "public": false})));
+        assert_eq!(
+            of(&ann, &plan),
+            Some(json!({"people": [{"username": "bob", "role": "edit"}, {"username": "boss", "role": "view"}], "link": "none", "public": false}))
+        );
         assert_eq!(of(&ann, &linked), Some(json!({"people": [], "link": "comment", "public": false})));
         assert_eq!(of(&ann, &public), Some(json!({"people": [], "link": "none", "public": true})));
         assert_eq!(of(&ann, &private), None, "not shared");

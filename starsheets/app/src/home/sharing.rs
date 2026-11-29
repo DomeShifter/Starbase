@@ -82,6 +82,7 @@ impl Home {
         s.summary(|u| self.person(u))
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // the test hook is the browser's
     pub(super) fn sharing_test_state(&self) -> Json {
         if self.view != Some(View::Sharing) {
             return Json::Null;
