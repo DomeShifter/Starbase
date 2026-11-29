@@ -22,8 +22,9 @@ from starbase_ui import Session, ship_and_run  # noqa: E402
 BROWSERS = ["chromium", "firefox"]
 
 
-def word_xy(s):
+def word_xy(s, min_x=0):
     """A point on the word just typed: the hook's caret sits at its end, so go a few points left, mid-line."""
+    poll(lambda: (s.snapshot("caret") or {}).get("x", 0) > min_x, 10)  # the caret follows the typing a frame later
     time.sleep(1)
     c = s.snapshot("caret")
     return (c["x"] - 8, c["y"] + c["h"] / 2)
@@ -54,20 +55,27 @@ def run(base, testn):
     for br in BROWSERS:
         res = {}
         with Session(br, testn=testn, base=base, outdir="shots") as s:
-            s.sign_in("ada"); s.open("docs"); time.sleep(4)
+            s.sign_in("ada"); s.open("docs")
+            for w in ("wrld", "zorblax"):  # words from an earlier run would hide the underline
+                s.pg.evaluate(f"fetch('/api/words/{w}', {{method: 'DELETE'}})")
+            time.sleep(1); s.open("docs"); time.sleep(4)
             poll(lambda: s.snapshot("spell.load") == "ok", 30)
             res["gb-colour-ok"] = probe(s, "colour", "gb") is True and probe(s, "color", "gb") is False
             res["gb-organise-aardvark"] = probe(s, "organise", "gb") is True and probe(s, "aardvark", "gb") is True
             res["default-gb"] = s.snapshot("spell.defaultLanguage") == "en-GB"
-            s.click_xy(640, 420); typ("teh"); time.sleep(5)
+            s.click_xy(640, 420); typ("teh"); poll(lambda: (s.snapshot("text") or "").strip().endswith("teh")); time.sleep(2)
             s.right_click_xy(*word_xy(s)); time.sleep(1); s.shot(f"{br}-menu")
             # the menu's suggestions are not hook targets: the first one sits 6 rows (26 points each,
             # up to 6 suggestions) above the "Ignore All" row, which is a target
             res["suggest-the"] = poll(lambda: s.wait_text("context: Ignore All", 5), 6)
             ix, iy = s.snapshot("targets")["context: Ignore All"]
             s.click_xy(ix - 100, iy - 156); res["replaced"] = poll(lambda: (s.snapshot("text") or "").strip() == "the")
-            s.click_xy(640, 420); s.key("ctrl+End"); typ(" wrld"); time.sleep(5)
-            s.right_click_xy(*word_xy(s)); time.sleep(1); s.shot(f"{br}-menu-add"); s.click_text("context: Add to Dictionary", settle=2)
+            s.click_xy(640, 420); s.key("ctrl+End"); typ(" wrld"); poll(lambda: (s.snapshot("text") or "").strip().endswith("wrld")); time.sleep(2)
+            for _try in range(4):  # the underline can lag the typing: retry the right-click until the entry shows
+                s.right_click_xy(*word_xy(s, 372)); time.sleep(1)
+                if s.wait_text("context: Add to Dictionary", 3): break
+                s.key("Escape"); time.sleep(3)
+            s.shot(f"{br}-menu-add"); s.click_text("context: Add to Dictionary", settle=2)
             res["added"] = poll(lambda: "wrld" in (s.snapshot("spell.userWords") or []))
             res["sent"] = poll(lambda: s.snapshot("spell.sentAdd") == 1)
             s.open("docs"); time.sleep(4); poll(lambda: s.snapshot("spell.load") == "ok", 30)

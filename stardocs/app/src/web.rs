@@ -136,16 +136,13 @@ pub fn start() {
                     }
                     // `?test`: window.stardocs for agents and scripts (testhook.rs, TESTING.md).
                     let test = crate::testhook::TestHook::install(&cc.egui_ctx);
-                    // UK English unless the account chose US; a language picked with "Set As Default" wins.
+                    // UK English unless the account chose US (the shared choice always wins, so Docs and Sheets agree).
                     // One spelling choice for all of Starbase: the key Sheets' Spelling tab writes.
                     let (spell_on, spell_lang) = spell_prefs();
-                    if app.session.prefs.default_language.is_none() {
-                        app.session.prefs.default_language = Some(spell_lang);
-                    }
-                    if !spell_on {
-                        app.session.prefs.check_spelling = false;
-                        app.session.view.proofing = false;
-                    }
+                    app.session.prefs.default_language = Some(spell_lang);
+                    // Either way: Off must not stay saved in Docs' own prefs once Sheets turns it back on.
+                    app.session.prefs.check_spelling = spell_on;
+                    app.session.view.proofing = spell_on;
                     // The account's own words, from the server (words.rs).
                     let words_inbox: WordsInbox = Rc::new(RefCell::new(None));
                     crate::words::update_info(|i| i.load = "pending".into());
