@@ -286,6 +286,18 @@ async fn stream(f: Found, headers: &HeaderMap, extra: &[(header::HeaderName, Str
     b.header(header::CONTENT_LENGTH, count).body(Body::from_stream(body)).unwrap()
 }
 
+/// A prepared, playable copy of a video (playable.rs; access already checked), sent like `/raw`.
+pub async fn stream_mp4(file: std::fs::File, name: String, version: String, who: String, headers: &HeaderMap) -> Response<Body> {
+    let extra = [
+        (header::CONTENT_TYPE, "video/mp4".to_string()),
+        (header::CONTENT_DISPOSITION, disposition("inline", &name)),
+        (header::CACHE_CONTROL, "no-store".to_string()),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        (header::CONTENT_SECURITY_POLICY, SANDBOX.to_string()),
+    ];
+    stream(Found { file, name, version, who, strip: false }, headers, &extra).await
+}
+
 /// GET /api/files/ID for a file that isn't a spreadsheet or document: a download.
 pub async fn download(app: &Shared, me: Option<auth::User>, id: String, headers: &HeaderMap) -> Response<Body> {
     let f = match find(app, me, id, false).await {

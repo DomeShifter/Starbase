@@ -61,10 +61,14 @@ pub fn explain(state: &str) -> &'static str {
     match state {
         "waiting" => "Loading the data from the other file…",
         "needsAccess" => {
-            "This formula reads another file (IMPORTRANGE). It shows that file's data only after someone who can edit this spreadsheet and can open the other file presses Allow in the bar above the sheet."
+            "This formula reads another file (IMPORTRANGE). It shows that file's data only after someone who can edit this spreadsheet and can open the other file presses Allow in the bar above the sheet. If this worked before, the person who allowed it can no longer open the other file."
         }
-        "notFound" => "IMPORTRANGE can't find that file, or you can't open it. Check the link or file ID in the formula.",
-        "badRange" => "The other file has no such range. Check the sheet name and cells in the formula's second part, such as \"Sheet1!A1:C10\".",
+        "notFound" => {
+            "IMPORTRANGE can't open that file: it was deleted or moved to the Bin, the link is wrong, or you can't open it. Use the file's link (Share, then Copy link) or its code as the first part."
+        }
+        "badRange" => {
+            "The other file has no such range. Check the sheet name and cells in the formula's second part, such as \"Sheet1!A1:C10\", or a named range that exists in that file, such as \"cityPop\"."
+        }
         "tooLarge" => "That range is too big to import (at most 50,000 cells). Import a smaller range.",
         "circular" => "The other file imports from this one (directly or through other files), so neither can settle. Remove one of the imports.",
         _ => "IMPORTRANGE couldn't read the other file.",

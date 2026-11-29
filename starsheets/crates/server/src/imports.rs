@@ -121,10 +121,27 @@ fn json_of(v: &Value) -> Json {
 /// range reaching past the sheet's content (`A:C`) ends where the content ends.
 pub fn read_range(wb: &Workbook, range: &str) -> Result<Json, Fail> {
     let (sheet, cells) = split_range(range);
+    if sheet.is_none() && parse_cells(cells).is_none() {
+        return read_name(wb, cells);
+    }
     let index = match sheet {
         Some(name) => wb.sheet_index(&name).ok_or(Fail::BadRange)?,
         None => 0,
     };
+    read_cells(wb, index, cells)
+}
+
+/// A named range of the source (`cityPop`): workbook-level names, or the first sheet's own.
+/// Only a name that stands for cells counts; a number, a formula or a LAMBDA is not a range.
+fn read_name(wb: &Workbook, name: &str) -> Result<Json, Fail> {
+    let defined = wb.name(name, 0).ok_or(Fail::BadRange)?;
+    let formula = defined.formula.trim();
+    let (sheet, cells) = split_range(formula);
+    let index = wb.sheet_index(&sheet.ok_or(Fail::BadRange)?).ok_or(Fail::BadRange)?;
+    read_cells(wb, index, cells)
+}
+
+fn read_cells(wb: &Workbook, index: usize, cells: &str) -> Result<Json, Fail> {
     let sh = wb.sheet(index).ok_or(Fail::BadRange)?;
     let r = parse_cells(cells).ok_or(Fail::BadRange)?;
     let (top, left) = (r.start.row.min(r.end.row), r.start.col.min(r.end.col));
@@ -295,6 +312,61 @@ mod tests {
         for bad in ["Nope!A1", "A1:", "hello", "'Sheet1'!", "A1:B2:C3"] {
             assert_eq!(read_range(&wb, bad), Err(Fail::BadRange), "{bad}");
         }
+    }
+
+    fn named(wb: &Workbook, names: &[(&str, Option<usize>, &str)]) -> Workbook {
+        let mut wb = wb.clone();
+        for (name, scope, formula) in names {
+            wb.names.push(gridcraft_engine::model::DefinedName {
+                name: (*name).into(),
+                scope: *scope,
+                formula: (*formula).into(),
+                comment: String::new(),
+                hidden: false,
+            });
+        }
+        wb
+    }
+
+    /// Card #72: the second part may be a named range of the source file.
+    #[test]
+    fn a_named_range_is_read_like_its_cells() {
+        let wb = named(
+            &book(),
+            &[
+                ("cityPop", None, "Sheet1!$A$1:$B$2"),
+                ("Whole", None, "'Sheet1'!A:C"),
+                ("rate", None, "0.07"),
+                ("calc", None, "A1+1"),
+                ("Double", None, "LAMBDA(x,x*2)"),
+                ("Gone", None, "Nope!A1:B2"),
+            ],
+        );
+        let want = json!([["name", "n"], ["x", 3.0]]);
+        for n in ["cityPop", "citypop", "  cityPop "] {
+            assert_eq!(read_range(&wb, n), Ok(want.clone()), "{n}");
+        }
+        assert_eq!(read_range(&wb, "Whole"), read_range(&wb, "A:C"));
+        for bad in ["nothing", "rate", "calc", "Double", "Gone", "Sheet1!cityPop"] {
+            assert_eq!(read_range(&wb, bad), Err(Fail::BadRange), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_sheets_own_name_beats_the_workbook_one_on_the_first_sheet() {
+        let wb = named(&book(), &[("pick", None, "Sheet1!A1"), ("pick", Some(0), "Sheet1!B2"), ("other", Some(1), "Sheet1!A1")]);
+        assert_eq!(read_range(&wb, "pick"), Ok(json!([[3.0]])), "sheet-level first");
+        assert_eq!(read_range(&wb, "other"), Err(Fail::BadRange), "another sheet's own name");
+    }
+
+    #[test]
+    fn a_named_range_with_too_many_cells_is_refused() {
+        let mut s = Session::new();
+        s.execute("file.new", json!({})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "a"})).unwrap();
+        s.execute("cell.set", json!({"cell": "Z2001", "input": "z"})).unwrap();
+        let wb = named(&s.active().unwrap().wb.clone(), &[("big", None, "Sheet1!A:Z")]);
+        assert_eq!(read_range(&wb, "big"), Err(Fail::TooLarge));
     }
 
     #[test]
