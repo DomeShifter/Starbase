@@ -368,11 +368,12 @@ fn status(store: &Store, id: &str, version: &str) -> Value {
         return json!({"state": "ready", "size": len, "progress": 1.0});
     }
     let j = jobs();
-    if let Some(r) = &j.running {
-        if r.id == id && r.version == version {
-            let progress = r.length.filter(|l| *l > 0.0).map_or(0.0, |l| (r.done / l).clamp(0.0, 0.99));
-            return json!({"state": "working", "mode": r.mode, "progress": progress});
-        }
+    if let Some(r) = &j.running
+        && r.id == id
+        && r.version == version
+    {
+        let progress = r.length.filter(|l| *l > 0.0).map_or(0.0, |l| (r.done / l).clamp(0.0, 0.99));
+        return json!({"state": "working", "mode": r.mode, "progress": progress});
     }
     if let Some((v, msg, too_big)) = j.failed.get(id)
         && v == version
