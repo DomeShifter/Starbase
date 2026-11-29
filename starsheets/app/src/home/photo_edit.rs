@@ -21,7 +21,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use egui::{Align, Color32, CornerRadius, Key, Layout, Modifiers, Order, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align, Color32, Key, Layout, Modifiers, Order, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use serde_json::{Value as Json, json};
 
 use super::photos::PhotoMode;
