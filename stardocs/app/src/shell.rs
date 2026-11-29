@@ -1266,7 +1266,7 @@ impl Shell {
                 }
                 Ask::Restore(v) => {
                     let when = self.history.list.iter().flatten().find(|x| x.id == v).map(|x| crate::versions::when(x.saved)).unwrap_or_default();
-                    self.history.selected = crate::versions::CURRENT.to_string();
+                    self.history.restoring();
                     link.restore_version(&v, &when);
                 }
                 Ask::Copy(v) => link.copy_version(&v),
@@ -1901,6 +1901,23 @@ impl Shell {
                 if icon_button(ui, "comment", open).on_hover_text("Show all comments").clicked() {
                     run(app, "view.commentsPane", json!({}));
                 }
+                // The save-state icon, in the same place as Sheets and Slides draw it (Sheets:
+                // starsheets/app/src/shell.rs `save_symbol`): the leftmost of the right-hand group,
+                // left of the comments button here and left of Files there. Ochre floppy while
+                // unsaved or saving, green clock once saved; one shared widget (starbase_savestate).
+                if let Some(link) = link {
+                    ui.add_space(8.0);
+                    let info = self.save_info(app, link);
+                    let pal = starbase_savestate::SavePalette::house(chrome_palette().text_dim, chrome_palette().page);
+                    let out = starbase_savestate::save_icon(ui, &info, &pal);
+                    target(ui.ctx(), "save-icon", out.response.rect);
+                    if let Some(card) = out.card {
+                        target(ui.ctx(), "save-icon-card", card);
+                    }
+                    if out.response.clicked() && info.history {
+                        self.flags.history = true;
+                    }
+                }
             });
         });
     }
@@ -1965,25 +1982,10 @@ impl Shell {
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(RENAME), true));
             }
         }
-        if let Some(link) = link {
-            // The save-state icon shared with Sheets and Slides (to-do 3 row 38); its card says
-            // what the old text beside the name said, shorter.
-            ui.add_space(6.0);
-            let info = self.save_info(app, link);
-            let pal = starbase_savestate::SavePalette::house(chrome_palette().text_dim, chrome_palette().page);
-            let out = starbase_savestate::save_icon(ui, &info, &pal);
-            target(ui.ctx(), "save-icon", out.response.rect);
-            if let Some(card) = out.card {
-                target(ui.ctx(), "save-icon-card", card);
-            }
-            if out.response.clicked() && info.history {
-                self.flags.history = true;
-            }
-            if let Some(notice) = link.notice() {
-                ui.add_space(10.0);
-                ui.add(egui::Label::new(RichText::new(&notice).size(13.0).color(chrome_palette().notice)).truncate());
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
-            }
+        if let Some(notice) = link.and_then(Link::notice) {
+            ui.add_space(10.0);
+            ui.add(egui::Label::new(RichText::new(&notice).size(13.0).color(chrome_palette().notice)).truncate());
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
         }
     }
 }

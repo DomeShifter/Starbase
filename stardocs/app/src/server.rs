@@ -714,8 +714,15 @@ impl Link {
                     link.news(format!("Restored the version from {label}"));
                     link.load_history();
                 }
-                Ok((code, _, body)) => link.news(format!("Couldn't restore that version ({})", reason(code, &body))),
-                Err(e) => link.news(format!("Couldn't reach the server: {e}")),
+                // The history is already closed: the document comes back as it is now.
+                Ok((code, _, body)) => {
+                    link.end_preview();
+                    link.news(format!("Couldn't restore that version ({})", reason(code, &body)));
+                }
+                Err(e) => {
+                    link.end_preview();
+                    link.news(format!("Couldn't reach the server: {e}"));
+                }
             }
             link.ctx.request_repaint();
         });

@@ -1213,6 +1213,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-proof"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=01315d9c92b5b0e69082d35ca56099461a1efd45#01315d9c92b5b0e69082d35ca56099461a1efd45"
+dependencies = [
+ "log",
+ "miniz_oxide 0.9.1",
+ "toml",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "craft-ui"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=6e03f65bf45181db77ba6229716e6624db9eb25b#6e03f65bf45181db77ba6229716e6624db9eb25b"
@@ -6841,6 +6852,13 @@ name = "starbase-savestate"
 version = "0.4.0"
 dependencies = [
  "egui",
+]
+
+[[package]]
+name = "starbase-spell"
+version = "0.4.0"
+dependencies = [
+ "craft-proof",
 ]
 
 [[package]]

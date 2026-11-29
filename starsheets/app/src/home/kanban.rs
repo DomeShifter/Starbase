@@ -291,18 +291,9 @@ impl Kanban {
                             ui.vertical(|ui| {
                                 ui.set_width(width);
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new(&column.name).strong());
-                                    let count = column
-                                        .limit
-                                        .map_or_else(|| column.cards.len().to_string(), |limit| format!("{}/{limit}", column.cards.len()));
-                                    let over = column.limit.is_some_and(|limit| column.cards.len() > limit);
-                                    let count = RichText::new(count);
-                                    ui.label(if over { count.color(house::ERROR) } else { count });
-                                });
-                                if writable {
-                                    ui.horizontal(|ui| {
-                                        let edit = ui.small_button("Edit column");
-                                        if target(ui, &format!("kanban:column-edit:{index}"), edit) {
+                                    if writable {
+                                        let gear = house::icon_button(ui, "settings", "Column settings", false);
+                                        if target(ui, &format!("kanban:column-edit:{index}"), gear) {
                                             self.column = Some(ColumnEditor {
                                                 index: Some(index),
                                                 name: column.name.clone(),
@@ -310,12 +301,32 @@ impl Kanban {
                                                 colour: column.colour,
                                             });
                                         }
-                                        let add = ui.small_button("Add card");
+                                        let add = house::icon_button(ui, "add", "Add card", false);
                                         if target(ui, &format!("kanban:add:{index}"), add) {
                                             self.editor = Some((index, None, index, Card::default()));
                                         }
+                                    }
+                                    ui.label(RichText::new(&column.name).strong());
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        let count = column
+                                            .limit
+                                            .map_or_else(|| column.cards.len().to_string(), |limit| format!("{}/{limit}", column.cards.len()));
+                                        let over = column.limit.is_some_and(|limit| column.cards.len() > limit);
+                                        let colour = if over { house::ERROR } else { theme::text_dim() };
+                                        let galley = ui.painter().layout_no_wrap(count, egui::FontId::proportional(13.0), colour);
+                                        let side = house::BUTTON_HEIGHT - 8.0;
+                                        let size = vec2((galley.size().x + 14.0).max(side), side);
+                                        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+                                        ui.painter().rect_stroke(
+                                            rect,
+                                            egui::CornerRadius::same((side / 2.0) as u8),
+                                            egui::Stroke::new(1.0, colour),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        ui.painter().galley(rect.center() - galley.size() / 2.0, galley, colour);
+                                        house::target(ui.ctx(), &format!("kanban:count:{index}"), response.rect);
                                     });
-                                }
+                                });
                                 let height = (ui.available_height() - 18.0).max(112.0);
                                 egui::ScrollArea::vertical().min_scrolled_height(height).max_height(height).show(ui, |ui| {
                                     ui.set_width(width);
@@ -361,10 +372,12 @@ impl Kanban {
                                                                     card.title.clone()
                                                                 };
                                                                 let response = ui
-                                                                    .add_sized(
+                                                                    .allocate_ui_with_layout(
                                                                         title_size,
-                                                                        egui::Label::new(&title).truncate().sense(egui::Sense::click()),
+                                                                        egui::Layout::left_to_right(egui::Align::Center),
+                                                                        |ui| ui.add(egui::Label::new(&title).truncate().sense(egui::Sense::click())),
                                                                     )
+                                                                    .inner
                                                                     .on_hover_text(&title);
                                                                 house::target(ui.ctx(), &format!("kanban:card:{index}:{card_index}"), response.rect);
                                                                 if writable && response.double_clicked() {
@@ -692,9 +705,6 @@ impl Kanban {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = house::S;
                         crate::account::me_ui(ui);
-                        if header::switch(ui, "Return to Drive", "kanban:back", !self.pending) {
-                            exit = Some(Workspace::Drive);
-                        }
                         if self.board.is_some() {
                             save = self.save_indicator(ui);
                         }
