@@ -36,6 +36,7 @@ mod sharing;
 mod spaces;
 mod store;
 mod thumbs;
+mod words;
 mod zipdl;
 
 use std::collections::HashMap;
@@ -369,6 +370,38 @@ async fn accounts(
             })
             .await
             .unwrap_or_else(|| error(500, "server error"))
+        }
+        (["words", ..], _) => {
+            // Needs an account: the list belongs to the signed-in person.
+            let Some(user) = me else { return Some(please_sign_in(app, headers)) };
+            let (rest, user, word, list) =
+                (path[1..].join("/"), user.username, field(&json, "word"), json.get("words").and_then(Value::as_array).cloned());
+            let m = m.to_string();
+            let r = blocking(app, move |app| -> Result<Value, (u16, String)> {
+                let store = &app.store;
+                match (rest.as_str(), m.as_str()) {
+                    ("", "GET") => Ok(json!({ "words": words::list(store, &user) })),
+                    ("", "POST") => words::add(store, &user, &word).map(|w| json!({ "words": w })).map_err(|e| (400, e)),
+                    ("import", "POST") => {
+                        let list: Vec<String> = list
+                            .ok_or((400, "Send {\"words\": [...]}.".to_string()))?
+                            .iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect();
+                        words::import(store, &user, &list).map(|(w, added)| json!({ "words": w, "added": added })).map_err(|e| (400, e))
+                    }
+                    (w, "DELETE") if !w.is_empty() && w != "import" => {
+                        words::remove(store, &user, w).map(|w| json!({ "words": w })).map_err(|e| (400, e))
+                    }
+                    _ => Err((405, "method not allowed".to_string())),
+                }
+            })
+            .await;
+            match r {
+                Some(Ok(v)) => send_json(&v, 200),
+                Some(Err((code, why))) => error(code, &why),
+                None => error(500, "server error"),
+            }
         }
         (["library-roots"], "GET" | "PUT") => {
             let Some(user) = me else { return Some(error(401, "Sign in first.")) };
@@ -2679,6 +2712,25 @@ mod tests {
         let g = post(&app, &ip, "/api/setup", "", json!({"code": code, "username": "boss", "name": "Boss", "password": "bosspassword"})).await;
         assert_eq!(g.status, 200, "{:?}", g.json);
         (app, ip, cookie_of(&g))
+    }
+
+    #[tokio::test]
+    async fn my_dictionary_belongs_to_the_signed_in_account() {
+        let (app, ip, boss) = owned().await;
+        assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username":"ada", "name":"Ada", "password":"adapassword"})).await.status, 200);
+        let ada = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username":"ada", "password":"adapassword"})).await);
+        for (method, uri) in [("GET", "/api/words"), ("POST", "/api/words"), ("DELETE", "/api/words/x"), ("POST", "/api/words/import")] {
+            assert_eq!(send(&app, &ip, method, uri, "", &[], vec![]).await.status, 401, "{method} {uri}");
+        }
+        assert_eq!(post(&app, &ip, "/api/words", &ada, json!({"word": "Kanban"})).await.status, 200);
+        assert_eq!(post(&app, &ip, "/api/words", &ada, json!({"word": "kanban"})).await.json["words"], json!(["kanban"]));
+        assert_eq!(post(&app, &ip, "/api/words", &ada, json!({"word": "  "})).await.status, 400);
+        let imported = post(&app, &ip, "/api/words/import", &ada, json!({"words": ["zed", "Kanban", ""]})).await;
+        assert_eq!((imported.json["words"].clone(), imported.json["added"].clone()), (json!(["kanban", "zed"]), json!(1)));
+        assert_eq!(send(&app, &ip, "GET", "/api/words", &boss, &[], vec![]).await.json["words"], json!([]));
+        assert_eq!(send(&app, &ip, "DELETE", "/api/words/zed", &boss, &[], vec![]).await.status, 200);
+        assert_eq!(send(&app, &ip, "GET", "/api/words", &ada, &[], vec![]).await.json["words"], json!(["kanban", "zed"]));
+        assert_eq!(send(&app, &ip, "DELETE", "/api/words/zed", &ada, &[], vec![]).await.json["words"], json!(["kanban"]));
     }
 
     #[tokio::test]
