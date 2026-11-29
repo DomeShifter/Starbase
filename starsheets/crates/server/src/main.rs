@@ -22,6 +22,7 @@ mod contentsearch;
 mod devices;
 mod docx_comments;
 mod findpath;
+mod grammar;
 mod guard;
 mod imports;
 mod linkpreview;
@@ -2420,6 +2421,10 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         return please_sign_in(&app, &headers);
     }
     let me = current_user(&app, &headers);
+    // A second grammar pass by LanguageTool, when one is set up (grammar.rs).
+    if let Some(resp) = grammar::route(&m, &p, app.auth, me.as_ref(), ask.ip, &body).await {
+        return resp;
+    }
     // The file list and the storage total: kept a few seconds per person (listcache.rs).
     let cache_key =
         (!app.auth || me.is_some()).then(|| listcache::key(&app.store.root, me.as_ref().map_or("", |u| u.username.as_str()), &m, &p, &q)).flatten();
