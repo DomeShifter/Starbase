@@ -9023,6 +9023,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "starbase-cmdsearch"
+version = "0.4.0"
+dependencies = [
+ "egui",
+]
+
+[[package]]
 name = "starbase-connect"
 version = "0.4.0"
 dependencies = [
@@ -9127,6 +9134,7 @@ dependencies = [
  "serde",
  "serde_json",
  "starbase-clipboard",
+ "starbase-cmdsearch",
  "starbase-connect",
  "starbase-design",
  "starbase-photo-edit",

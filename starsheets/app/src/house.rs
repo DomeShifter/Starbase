@@ -134,12 +134,22 @@ pub fn target(ctx: &egui::Context, label: &str, rect: egui::Rect) {
 
 /// The controls drawn in the latest pass: label → centre `[x, y]` in points (CSS pixels at 100%).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn cmdsearch_state(ctx: &egui::Context) -> serde_json::Value {
+    let s = starbase_cmdsearch::last_state(ctx);
+    serde_json::json!({ "open": s.open, "mode": s.mode, "query": s.query, "pick": s.pick, "results": s.results, "recents": s.recents })
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn targets(ctx: &egui::Context) -> serde_json::Value {
     let all = ctx.data(|d| d.get_temp::<Targets>(egui::Id::NULL)).unwrap_or_default().0;
     let last = all.values().map(|(p, _)| *p).max().unwrap_or(0);
     // A control counts when it was drawn in the last pass or the one before (menus draw a pass late).
     let map: serde_json::Map<String, serde_json::Value> =
         all.into_iter().filter(|(_, (p, _))| p + 1 >= last).map(|(k, (_, r))| (k, serde_json::json!([r.center().x, r.center().y]))).collect();
+    let mut map = map;
+    for (name, x, y) in starbase_cmdsearch::targets(ctx) {
+        map.insert(name, serde_json::json!([x, y]));
+    }
     serde_json::Value::Object(map)
 }
 
@@ -582,8 +592,13 @@ pub fn actions_in(ui: &mut Ui, labels: &[&str], accent: Color32) -> Option<usize
     footer(ui, labels, accent, true)
 }
 
-/// The dialog footer in `accent`, the main (last) button greyed out until `ready` (PR #260's
-/// `actions_gated` belongs here).
+/// A dialog's buttons with the main (last) one greyed out and not clickable while `main_on` is
+/// false, e.g. "Add" before anything is chosen.
+pub fn actions_gated(ui: &mut Ui, labels: &[&str], main_on: bool) -> Option<usize> {
+    footer(ui, labels, GREEN, main_on)
+}
+
+/// The dialog footer in `accent`, the main (last) button greyed out until `ready`.
 fn footer(ui: &mut Ui, labels: &[&str], accent: Color32, ready: bool) -> Option<usize> {
     let rs = ui::dialog_footer(ui, &look_in(accent), labels, ready);
     let mut hit = None;
