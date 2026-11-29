@@ -33,13 +33,24 @@ use std::time::Duration;
 use super::Photos;
 use super::faces;
 
+/// What a model file is for: each feature has its own on/off, "missing files" and download.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// People: the face finder and the face embedder.
+    Faces,
+    /// AI tags (tags.rs): the picture model that makes a picture's fingerprint.
+    Tags,
+}
+
 /// A model file the worker uses.
 pub struct ModelFile {
+    pub purpose: Purpose,
     pub file: &'static str,
     pub what: &'static str,
     pub licence: &'static str,
     pub url: &'static str,
-    /// Where the "Download face models" button fetches it from (pinned), or `None`: by hand only.
+    /// Where the download button fetches it from (pinned), or `None`: by hand only. The source of
+    /// a file is this one entry: swap the URL, SHA-256 and size together to change it.
     pub get: Option<Fetch>,
 }
 
@@ -94,10 +105,11 @@ fn fetch_one(agent: &ureq::Agent, g: &Fetch, part: &Path, mut got: impl FnMut(u6
 }
 
 /// The model registry: only permissively licensed models (photos-mode.md §7).
-pub const REGISTRY: [(&str, ModelFile); 3] = [
+pub const REGISTRY: [(&str, ModelFile); 5] = [
     (
         "yunet",
         ModelFile {
+            purpose: Purpose::Faces,
             file: "face_detection_yunet_2023mar.onnx",
             what: "YuNet face detector",
             licence: "MIT",
@@ -112,6 +124,7 @@ pub const REGISTRY: [(&str, ModelFile); 3] = [
     (
         "auraface",
         ModelFile {
+            purpose: Purpose::Faces,
             file: "glintr100.onnx",
             what: "AuraFace v1 face embedder",
             licence: "Apache-2.0",
@@ -126,11 +139,45 @@ pub const REGISTRY: [(&str, ModelFile); 3] = [
     (
         "sface",
         ModelFile {
+            purpose: Purpose::Faces,
             file: "face_recognition_sface_2021dec.onnx",
             what: "SFace face embedder",
             licence: "Apache-2.0",
             url: "https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface",
             get: None,
+        },
+    ),
+    // SigLIP 2 Base, the picture half only, in two sizes (the owner picks one: tags.rs `MODELS`).
+    // Google's release is Apache-2.0; these are the ready-converted ONNX files, pinned to one
+    // revision. The local file names say what they are (upstream calls both "vision_model").
+    (
+        "siglip2-standard",
+        ModelFile {
+            purpose: Purpose::Tags,
+            file: "siglip2_base_patch16_256_vision.onnx",
+            what: "SigLIP 2 Base picture model (standard)",
+            licence: "Apache-2.0",
+            url: "https://huggingface.co/onnx-community/siglip2-base-patch16-256-ONNX (onnx/vision_model.onnx, converted from google/siglip2-base-patch16-256)",
+            get: Some(Fetch {
+                url: "https://huggingface.co/onnx-community/siglip2-base-patch16-256-ONNX/resolve/d1114256522a37ffa257a0a58017348ab0058db2/onnx/vision_model.onnx",
+                sha256: "f5cb16728a704703f05516ded628397e11dbca4de2eb5db04b0c0bcee988aa7a",
+                size: 371_992_072,
+            }),
+        },
+    ),
+    (
+        "siglip2-light",
+        ModelFile {
+            purpose: Purpose::Tags,
+            file: "siglip2_base_patch16_256_vision_quantized.onnx",
+            what: "SigLIP 2 Base picture model (light)",
+            licence: "Apache-2.0",
+            url: "https://huggingface.co/onnx-community/siglip2-base-patch16-256-ONNX (onnx/vision_model_quantized.onnx, converted from google/siglip2-base-patch16-256)",
+            get: Some(Fetch {
+                url: "https://huggingface.co/onnx-community/siglip2-base-patch16-256-ONNX/resolve/d1114256522a37ffa257a0a58017348ab0058db2/onnx/vision_model_quantized.onnx",
+                sha256: "f2eb8ccfa3dc0b3761d9ea9a39554fe0f2be71b247ad7f68a80720ec88895650",
+                size: 94_737_653,
+            }),
         },
     ),
 ];
@@ -230,15 +277,20 @@ impl Photos {
         self.ml.cfg.forced.unwrap_or_else(|| self.with_db(|ix| faces::setting(ix, "faces").as_deref() == Some("on")))
     }
 
-    /// The model files that are missing.
-    pub fn missing_models(&self) -> Vec<&'static ModelFile> {
+    /// The model files `purpose` needs that are missing.
+    pub fn missing_models(&self, purpose: Purpose) -> Vec<&'static ModelFile> {
         let dir = self.models_dir();
-        ["yunet", self.face_model()].iter().filter_map(|n| model_file(n)).filter(|m| !dir.join(m.file).is_file()).collect()
+        let names = match purpose {
+            Purpose::Faces => vec!["yunet", self.face_model()],
+            Purpose::Tags => vec![self.tags_model()],
+        };
+        names.iter().filter_map(|n| model_file(n)).filter(|m| m.purpose == purpose && !dir.join(m.file).is_file()).collect()
     }
 
-    /// Starts fetching the missing model files in a thread (the owner's "Download face models").
-    pub fn fetch_models(self: Arc<Self>) -> Result<(), String> {
-        let want = self.missing_models();
+    /// Starts fetching `purpose`'s missing model files in a thread (the owner's download button).
+    /// One download runs at a time, whatever it is for.
+    pub fn fetch_models(self: Arc<Self>, purpose: Purpose) -> Result<(), String> {
+        let want = self.missing_models(purpose);
         if want.is_empty() {
             return Err("The model files are already here.".into());
         }
@@ -254,7 +306,7 @@ impl Photos {
         }
         let me = self.clone();
         std::thread::Builder::new()
-            .name("face-models".into())
+            .name("ml-models".into())
             .spawn(move || {
                 let r = me.fetch_all(&want);
                 let mut d = me.ml.dl.lock().unwrap_or_else(|e| e.into_inner());
@@ -356,7 +408,7 @@ impl Photos {
                 }
             }
             if engine.is_none() {
-                let missing = self.missing_models();
+                let missing = self.missing_models(Purpose::Faces);
                 if !missing.is_empty() {
                     self.ml.say(format!(
                         "Model files missing in {}: {}.",
