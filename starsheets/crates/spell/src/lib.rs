@@ -183,10 +183,11 @@ impl Speller {
             return true;
         }
         // Possessive: James's, Starbase's.
-        if let Some(base) = w.strip_suffix("'s").or_else(|| w.strip_suffix("'S")) {
-            if !base.is_empty() && self.known(base) {
-                return true;
-            }
+        if let Some(base) = w.strip_suffix("'s").or_else(|| w.strip_suffix("'S"))
+            && !base.is_empty()
+            && self.known(base)
+        {
+            return true;
         }
         // Hyphenated: right when every part is.
         if w.contains('-') {
@@ -218,33 +219,27 @@ impl Speller {
         if n == 0 || word.chars().count() > MAX_WORD_CHARS {
             return Vec::new();
         }
-        let mut out: Vec<String> = Vec::new();
+        // Add-on and user words close to `word` (two edits at most), nearest first.
+        let lower: Vec<char> = word.to_lowercase().chars().collect();
+        let mut near: Vec<(usize, &String)> = self
+            .user
+            .iter()
+            .chain(self.extra.iter())
+            .filter_map(|c| {
+                let d = distance(&lower, &c.chars().collect::<Vec<_>>(), 2);
+                (d <= 2).then_some((d, c))
+            })
+            .collect();
+        near.sort();
+        let near: Vec<(usize, String)> = near.into_iter().map(|(d, c)| (d, match_case(word, c))).collect();
+        // One edit away (a typo of the user's own or a modern word) comes before the dictionary.
+        let mut out: Vec<String> = near.iter().filter(|(d, _)| *d <= 1).map(|(_, c)| c.clone()).collect();
         // Single words first: Hunspell also offers splits ("col our" for "colour" in en-US).
         let (one, split): (Vec<String>, Vec<String>) = self.dict.suggest(word, n).into_iter().partition(|s| !s.contains(' '));
-        for s in one.into_iter().chain(split) {
-            if !out.contains(&s) {
+        let two = near.into_iter().filter(|(d, _)| *d == 2).map(|(_, c)| c);
+        for s in one.into_iter().chain(two).chain(split) {
+            if !out.iter().any(|o| o.eq_ignore_ascii_case(&s)) {
                 out.push(s);
-            }
-        }
-        if out.len() < n {
-            let lower: Vec<char> = word.to_lowercase().chars().collect();
-            let mut near: Vec<(usize, &String)> = self
-                .user
-                .iter()
-                .chain(self.extra.iter())
-                .filter_map(|c| {
-                    let d = distance(&lower, &c.chars().collect::<Vec<_>>(), 2);
-                    (d <= 2).then_some((d, c))
-                })
-                .collect();
-            near.sort();
-            for (_, c) in near {
-                if out.len() >= n {
-                    break;
-                }
-                if !out.iter().any(|o| o.eq_ignore_ascii_case(c)) {
-                    out.push(match_case(word, c));
-                }
             }
         }
         out.truncate(n);
