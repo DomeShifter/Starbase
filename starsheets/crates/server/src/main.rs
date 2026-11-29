@@ -1816,8 +1816,9 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
 
 /// GET /api/files/ID/picture: a picture's 1024-pixel version (JPEG, or PNG when it has
 /// transparency), what the Drive's viewer shows of pictures the browser can't read (TIFF).
-/// 404: not a picture thumbnails are made of.
-async fn picture(app: &Shared, me: Option<auth::User>, file: String) -> Response<Body> {
+/// `?size=256` gives the small one, still the whole picture (never cropped like /thumb's card tile:
+/// Photos' My Files tiles). 404: not a picture thumbnails are made of.
+async fn picture(app: &Shared, me: Option<auth::User>, file: String, size: u32) -> Response<Body> {
     let got = blocking(app, move |app| -> Result<String, Response<Body>> {
         if sharing::file_role(&app.store, app.auth, me.as_ref(), &file) < sharing::Role::View {
             return Err(error(403, "You don't have access to that."));
@@ -1835,7 +1836,7 @@ async fn picture(app: &Shared, me: Option<auth::User>, file: String) -> Response
         Err(resp) => return resp,
     };
     let a = app.clone();
-    let made = tokio::task::spawn_blocking(move || photos::drive_picture(&a.store, &path, 1024)).await;
+    let made = tokio::task::spawn_blocking(move || photos::drive_picture(&a.store, &path, size)).await;
     let Ok(Ok(bytes)) = made else {
         return error(404, "no picture");
     };
@@ -2276,7 +2277,8 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         return thumb(&app, me, p[1].clone(), &headers).await;
     }
     if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "picture" {
-        return picture(&app, me, p[1].clone()).await;
+        let size = if q.get("size").is_some_and(|v| v == "256") { 256 } else { 1024 };
+        return picture(&app, me, p[1].clone(), size).await;
     }
     if m == "PUT"
         && p.len() == 2
