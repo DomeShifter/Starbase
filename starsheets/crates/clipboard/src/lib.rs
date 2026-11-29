@@ -45,6 +45,7 @@ pub fn decide(own: Option<&str>, can_read: bool, read_failed: bool) -> PasteRout
 
 thread_local! {
     static OWN: RefCell<Option<String>> = const { RefCell::new(None) };
+    static SUPPRESS: RefCell<bool> = const { RefCell::new(false) };
     static PROMPT: RefCell<bool> = const { RefCell::new(false) };
     #[cfg(not(target_arch = "wasm32"))]
     static EXPLAIN: RefCell<bool> = const { RefCell::new(true) };
@@ -70,8 +71,18 @@ pub fn forget() {
     OWN.with(|c| *c.borrow_mut() = None);
 }
 
+/// While on, [`show_prompt`] does nothing. A caught Ctrl+V ([`take_prompt_paste`]) is followed in
+/// the same frame by the Ctrl+V key itself, whose menu-Paste route would show the card again:
+/// the app switches this on for the frame that applied the paste, and off at the next one.
+pub fn suppress_prompt(on: bool) {
+    SUPPRESS.with(|s| *s.borrow_mut() = on);
+}
+
 /// Shows the "Press Ctrl+V now" prompt.
 pub fn show_prompt() {
+    if SUPPRESS.with(|s| *s.borrow()) {
+        return;
+    }
     PROMPT.with(|p| *p.borrow_mut() = true);
 }
 
@@ -183,6 +194,49 @@ pub fn watch_focus() {
         let _ = d.add_event_listener_with_callback("visibilitychange", on_vis.as_ref().unchecked_ref());
         on_vis.forget();
     }
+}
+
+thread_local! {
+    /// Text pasted (Ctrl+V) while the prompt waited and the page, not eframe, got the event.
+    static PROMPT_PASTE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// The text of a Ctrl+V that [`install_prompt_paste`] caught, once.
+pub fn take_prompt_paste() -> Option<String> {
+    PROMPT_PASTE.with(|p| p.borrow_mut().take())
+}
+
+/// While the "Press Ctrl+V now" prompt waits, takes the browser's paste event itself. After a
+/// menu click the page focus sits on the canvas, where eframe ignores paste events (#20: the
+/// card stayed and Ctrl+V did nothing after right-click Paste). Call once at start; the app
+/// reads the text with [`take_prompt_paste`]; `repaint` wakes it. Pastes into eframe's own text input are left alone.
+#[cfg(target_arch = "wasm32")]
+pub fn install_prompt_paste(repaint: impl Fn() + 'static) {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+    let Some(w) = web_sys::window() else { return };
+    let on = Closure::<dyn FnMut(web_sys::ClipboardEvent)>::new(move |e: web_sys::ClipboardEvent| {
+        if !prompt_shown() {
+            return;
+        }
+        let in_input = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.active_element())
+            .is_some_and(|a| matches!(a.tag_name().as_str(), "INPUT" | "TEXTAREA"));
+        if in_input {
+            return;
+        }
+        let Some(text) = e.clipboard_data().and_then(|d| d.get_data("text/plain").ok()).filter(|t| !t.is_empty()) else {
+            return;
+        };
+        e.prevent_default();
+        e.stop_immediate_propagation();
+        PROMPT_PASTE.with(|p| *p.borrow_mut() = Some(text.replace("\r\n", "\n")));
+        close_prompt();
+        repaint();
+    });
+    let _ = w.add_event_listener_with_callback_and_bool("paste", on.as_ref().unchecked_ref(), true);
+    on.forget();
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -96,6 +96,10 @@ pub fn start() {
                     app.services.pasted = Some(pasted);
                     // The Paste standard: Docs' own copy is forgotten once the tab loses the focus.
                     starbase_clipboard::watch_focus();
+                    {
+                        let ctx = cc.egui_ctx.clone();
+                        starbase_clipboard::install_prompt_paste(move || ctx.request_repaint());
+                    }
                     // Copying works on plain http too (#20): Ctrl+C/X and menu Copy fill the
                     // clipboard through the shared bridge, with the formatting as HTML.
                     starbase_clipboard::install_copy_bridge();
