@@ -165,6 +165,8 @@ pub(super) struct FilePreview {
     cant_play: bool,
     /// Download was clicked on that message; [`FilePreview::ui`] turns it into the action.
     want_download: bool,
+    /// A sound is playing (not paused or ended): the sound bars above its controls move.
+    audio_playing: bool,
     #[cfg(target_arch = "wasm32")]
     element: Option<Element>,
 }
@@ -199,6 +201,7 @@ impl FilePreview {
             close_rect: Rect::NOTHING,
             cant_play: false,
             want_download: false,
+            audio_playing: false,
             #[cfg(target_arch = "wasm32")]
             element: None,
         };
@@ -267,10 +270,13 @@ impl FilePreview {
         let element = self.element.as_ref().map(|e| e.tag.clone());
         #[cfg(not(target_arch = "wasm32"))]
         let element: Option<String> = None;
+        let audio = (self.shown == Shown::Audio && matches!(self.content, Content::Element) && !self.cant_play)
+            .then(|| serde_json::json!({ "face": super::audioface::face(false).label(), "playing": self.audio_playing }));
         serde_json::json!({
             "id": self.id, "name": self.name, "shown": self.shown.label(), "content": content, "element": element, "cant_play": self.cant_play,
             "zoom": self.zoom, "scale": self.scale, "info": self.info, "index": self.at.0, "count": self.at.1,
             "close": [self.close_rect.min.x, self.close_rect.min.y, self.close_rect.max.x, self.close_rect.max.y],
+            "audio": audio,
         })
     }
 
@@ -414,6 +420,13 @@ impl FilePreview {
             }
             Content::Element if self.cant_play => {
                 self.want_download = super::video::cant_play_card(ui, area, self.shown == Shown::Audio);
+            }
+            Content::Element if self.shown == Shown::Audio => {
+                // No album art is read yet: the Starbase panel fills the room above the controls.
+                let (pic, _) = super::audioface::layout(area);
+                if super::audioface::face(false) == super::audioface::Face::Graphic {
+                    super::audioface::draw(ui, pic, self.audio_playing);
+                }
             }
             Content::Element => {}
             Content::Image(t) => {
@@ -697,7 +710,12 @@ impl FilePreview {
         let z = ctx.zoom_factor();
         let mut r = area;
         if self.shown == Shown::Audio {
-            r = Rect::from_center_size(area.center(), vec2(area.width().min(480.0), 54.0));
+            r = super::audioface::layout(area).1;
+            let playing = self.element.as_ref().and_then(|e| e.el.dyn_ref::<web_sys::HtmlMediaElement>()).is_some_and(|m| !m.paused() && !m.ended());
+            if playing != self.audio_playing {
+                self.audio_playing = playing;
+                ctx.request_repaint();
+            }
         }
         let [x, y, w, h] = [r.left(), r.top(), r.width(), r.height()].map(|v| (v * z).round() as i32);
         // The page element sits above the canvas: while a menu is open (Open with drops into the
@@ -708,7 +726,12 @@ impl FilePreview {
             && e.at != at
         {
             e.at = at;
-            let bg = if self.shown == Shown::Pdf { "background:#fff;" } else { "background:#000;" };
+            // A sound's controls draw their own bar: no black box around them (card #74).
+            let bg = match self.shown {
+                Shown::Pdf => "background:#fff;",
+                Shown::Audio => "background:transparent;",
+                _ => "background:#000;",
+            };
             let _ = e.el.set_attribute(
                 "style",
                 &format!(
