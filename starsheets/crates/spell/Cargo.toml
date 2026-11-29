@@ -1,0 +1,19 @@
+[package]
+name = "starbase-spell"
+description = "Starbase's one spell checker (Sheets, Docs, Kanban, Slides): craft-proof's Hunspell engine, UK and US English, ignore rules, a modern-words add-on and the user's own words"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# Bake the en-GB and en-US data into the binary (desktop builds, tests). The web build leaves
+# it off and fetches data/<lang>/spelling.{aff,dic} the first time a word is checked.
+embed = []
+
+[dependencies]
+# The same craft-libs commit Docs pins (stardocs/Cargo.toml). Only its Hunspell reader and
+# suggester are used, so no CRAFT_I18N_DIR is needed: the data comes from data/ here.
+craft-proof = { git = "https://github.com/storytold/craft-libs", rev = "01315d9c92b5b0e69082d35ca56099461a1efd45", version = "=0.1.0" }
