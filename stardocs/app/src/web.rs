@@ -137,8 +137,14 @@ pub fn start() {
                     // `?test`: window.stardocs for agents and scripts (testhook.rs, TESTING.md).
                     let test = crate::testhook::TestHook::install(&cc.egui_ctx);
                     // UK English unless the account chose US; a language picked with "Set As Default" wins.
+                    // One spelling choice for all of Starbase: the key Sheets' Spelling tab writes.
+                    let (spell_on, spell_lang) = spell_prefs();
                     if app.session.prefs.default_language.is_none() {
-                        app.session.prefs.default_language = Some(spell_language());
+                        app.session.prefs.default_language = Some(spell_lang);
+                    }
+                    if !spell_on {
+                        app.session.prefs.check_spelling = false;
+                        app.session.view.proofing = false;
                     }
                     // The account's own words, from the server (words.rs).
                     let words_inbox: WordsInbox = Rc::new(RefCell::new(None));
@@ -210,14 +216,14 @@ struct WebShell {
 /// The answer of the start-up `GET /api/words`, filled by the async load.
 type WordsInbox = Rc<RefCell<Option<Result<Vec<String>, starbase_spell::web::WordsError>>>>;
 
-/// Starbase's spelling language for Docs: `en-GB` (default) or `en-US`, from the per-app setting
-/// the Settings tab writes (`starbase_spell_language`).
-fn spell_language() -> String {
-    let stored = local_storage().and_then(|s| s.get_item("starbase_spell_language").ok().flatten());
-    match stored.as_deref().and_then(|c| starbase_spell::Language::from_code(c)) {
-        Some(l) => l.code().to_string(),
-        None => "en-GB".to_string(),
-    }
+/// Starbase's one spelling choice (`{"on":bool,"lang":"en-GB"|"en-US"}` under `starsheets.spell`,
+/// written by the Spelling tab in Sheets; same format as starsheets/app/src/spellprefs.rs).
+/// Unreadable or missing: on, British English.
+fn spell_prefs() -> (bool, String) {
+    let stored = local_storage().and_then(|s| s.get_item("starsheets.spell").ok().flatten());
+    let v: serde_json::Value = stored.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or(serde_json::Value::Null);
+    let lang = v["lang"].as_str().and_then(starbase_spell::Language::from_code).unwrap_or(starbase_spell::Language::EnGb);
+    (v["on"].as_bool().unwrap_or(true), lang.code().to_string())
 }
 
 fn local_storage() -> Option<web_sys::Storage> {

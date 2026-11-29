@@ -4,3 +4,5 @@
 [env]
 CRAFT_I18N_DIR = { value = "upstream/craft-i18n", relative = true }
 CRAFT_PROOF_EMBED = "en"
+# A missing or empty upstream/craft-i18n fails the build instead of quietly using the small word list.
+CRAFT_I18N_REQUIRED = "1"

@@ -9,7 +9,8 @@ Steps (each prints one line, PASS only if all hold):
  4. reload: spell.load == ok, spell.userWords still has 'wrld' (kept on the account).
  5. open Sheets as the same account: its word list holds 'wrld' (GET /api/words from the page).
  6. second account ('bob'): spell.userWords does not hold 'wrld'.
- 7. US: localStorage starbase_spell_language = en-US, new Doc: probe shows color ok, colour wrong.
+ 7. US: the shared pref localStorage 'starsheets.spell' (Sheets' Spelling tab) = {"on":true,"lang":"en-US"}:
+    probe shows color ok, colour wrong. Off ({"on":false}): spell.proofing false.
     docs-spell-input.py --testn 59
 """
 import json, os, subprocess, sys, time
@@ -19,7 +20,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from starbase_ui import Session, ship_and_run  # noqa: E402
 
 BROWSERS = ["chromium", "firefox"]
-WORD_XY = (330, 300)
+
+
+def word_xy(s):
+    """A point on the word just typed: the hook's caret sits at its end, so go a few points left, mid-line."""
+    time.sleep(1)
+    c = s.snapshot("caret")
+    return (c["x"] - 8, c["y"] + c["h"] / 2)
 
 
 def poll(cond, secs=15):
@@ -52,23 +59,35 @@ def run(base, testn):
             res["gb-colour-ok"] = probe(s, "colour", "gb") is True and probe(s, "color", "gb") is False
             res["gb-organise-aardvark"] = probe(s, "organise", "gb") is True and probe(s, "aardvark", "gb") is True
             res["default-gb"] = s.snapshot("spell.defaultLanguage") == "en-GB"
-            s.click_xy(640, 420); typ("teh"); time.sleep(2)
-            s.right_click_xy(*WORD_XY); time.sleep(1); s.shot(f"{br}-menu")
-            res["suggest-the"] = poll(lambda: s.wait_text("the", 5) is not None, 6)
-            s.click_text("the"); res["replaced"] = poll(lambda: (s.snapshot("text") or "").strip() == "the")
-            s.key("ctrl+a"); typ("wrld"); time.sleep(2)
-            s.right_click_xy(*WORD_XY); s.click_text("Add to Dictionary", settle=2)
+            s.click_xy(640, 420); typ("teh"); time.sleep(5)
+            s.right_click_xy(*word_xy(s)); time.sleep(1); s.shot(f"{br}-menu")
+            # the menu's suggestions are not hook targets: the first one sits 6 rows (26 points each,
+            # up to 6 suggestions) above the "Ignore All" row, which is a target
+            res["suggest-the"] = poll(lambda: s.wait_text("context: Ignore All", 5), 6)
+            ix, iy = s.snapshot("targets")["context: Ignore All"]
+            s.click_xy(ix - 100, iy - 156); res["replaced"] = poll(lambda: (s.snapshot("text") or "").strip() == "the")
+            s.click_xy(640, 420); s.key("ctrl+End"); typ(" wrld"); time.sleep(5)
+            s.right_click_xy(*word_xy(s)); time.sleep(1); s.shot(f"{br}-menu-add"); s.click_text("context: Add to Dictionary", settle=2)
             res["added"] = poll(lambda: "wrld" in (s.snapshot("spell.userWords") or []))
             res["sent"] = poll(lambda: s.snapshot("spell.sentAdd") == 1)
-            s.pg.reload(); time.sleep(4); poll(lambda: s.snapshot("spell.load") == "ok", 30)
+            s.open("docs"); time.sleep(4); poll(lambda: s.snapshot("spell.load") == "ok", 30)
             res["kept-after-reload"] = "wrld" in (s.snapshot("spell.userWords") or [])
             s.open("sheets"); time.sleep(3)
             words = s.pg.evaluate("fetch('/api/words').then(r=>r.json()).then(j=>j.words)")
             res["in-sheets-list"] = "wrld" in words
-            s.pg.evaluate("localStorage.setItem('starbase_spell_language','en-US')")
+            # a word added through the words API (as Sheets does) is on the Docs list after reload
+            s.pg.evaluate("fetch('/api/words', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({word: 'zorblax'})})")
+            s.open("docs"); time.sleep(4); poll(lambda: s.snapshot("spell.load") == "ok", 30)
+            res["sheets-word-in-docs"] = "zorblax" in (s.snapshot("spell.userWords") or [])
+            s.pg.evaluate("fetch('/api/words/zorblax', {method: 'DELETE'})")
+            s.pg.evaluate("localStorage.setItem('starsheets.spell', JSON.stringify({on: true, lang: 'en-US'}))")
             s.open("docs"); time.sleep(4); poll(lambda: s.snapshot("spell.load") == "ok", 30)
             res["us-color-ok"] = probe(s, "color", "us") is True and probe(s, "colour", "us") is False
             res["us-default"] = s.snapshot("spell.defaultLanguage") == "en-US"
+            s.pg.evaluate("localStorage.setItem('starsheets.spell', JSON.stringify({on: false, lang: 'en-GB'}))")
+            s.open("docs"); time.sleep(4); poll(lambda: s.snapshot("spell.load") == "ok", 30)
+            res["off-no-proofing"] = s.snapshot("spell.proofing") is False
+            s.pg.evaluate("localStorage.removeItem('starsheets.spell')")
         with Session(br, testn=testn, base=base, outdir="shots") as s2:
             s2.sign_in("bob"); s2.open("docs"); time.sleep(4); poll(lambda: s2.snapshot("spell.load") == "ok", 30)
             res["second-account-separate"] = "wrld" not in (s2.snapshot("spell.userWords") or [])

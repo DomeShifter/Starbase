@@ -221,6 +221,9 @@ fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egu
         "shell": shell_state,
         "targets": crate::shell::targets(ctx),
         "pages": pages,
+        // The caret on screen (egui points): after typing a word it sits just past the word's end,
+        // so a click a few points to its left lands on that word (spelling click tests).
+        "caret": wordcraft_ui_egui::canvas::caret_screen(app).map(|(p, h)| json!({ "x": p.x, "y": p.y, "h": h })),
         "balloons": balloons,
         "paneCards": pane_cards,
         "selectedText": app.session.selected_text(),
@@ -232,6 +235,7 @@ fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egu
         // Spelling (words.rs): language, and the account words load/sends.
         "spell": {
             "defaultLanguage": app.session.prefs.default_language,
+            "proofing": app.session.view.proofing,
             "userWords": wordcraft_engine::proof::user_dictionary(),
             "generation": wordcraft_engine::proof::dictionary_generation(),
             "load": crate::words::info().load,
