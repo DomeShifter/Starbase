@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::decode::Meta;
 
 /// The schema version this server writes.
-pub const SCHEMA: i32 = 8;
+pub const SCHEMA: i32 = 9;
 
 /// Where a picture is in the work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +66,8 @@ pub struct Row {
     pub side: Option<String>,
     /// The thumbnails' key: the content hash, or a hash of it and the edits.
     pub thumb: Option<String>,
+    /// The labels people typed (the sidecar's Info fields), one per line: what search finds.
+    pub labels: Option<String>,
 }
 
 impl Row {
@@ -79,7 +81,7 @@ pub struct Index {
     conn: Connection,
 }
 
-const COLUMNS: &str = "id, path, folder, name, size, mtime_ns, media, hash, state, error, width, height, orientation, taken, make, model, lat, lon, alt, edits, side, thumb";
+const COLUMNS: &str = "id, path, folder, name, size, mtime_ns, media, hash, state, error, width, height, orientation, taken, make, model, lat, lon, alt, edits, side, thumb, labels";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     Ok(Row {
@@ -107,6 +109,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         edits: r.get(19)?,
         side: r.get(20)?,
         thumb: r.get(21)?,
+        labels: r.get(22)?,
     })
 }
 
@@ -116,6 +119,8 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
 pub struct Side {
     pub edits: Option<String>,
     pub stat: Option<String>,
+    /// The sidecar's labels, one per line (None: none).
+    pub labels: Option<String>,
 }
 
 /// The folder part and the name part of a path inside the store.
@@ -209,6 +214,17 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     if v < 8 {
         // AI tags and picture fingerprints (tags.rs `SCHEMA_V8`).
         conn.execute_batch(super::tags::SCHEMA_V8)?;
+    }
+    if v < 9 {
+        // The labels people typed, for search. Forgetting the sidecars' stamps makes the next
+        // scan read every sidecar again (and so fill the labels); thumbnails keep their keys.
+        conn.execute_batch(
+            "BEGIN;
+            ALTER TABLE photos ADD COLUMN labels TEXT;
+            UPDATE photos SET side = NULL WHERE side IS NOT NULL;
+            PRAGMA user_version = 9;
+            COMMIT;",
+        )?;
     }
     Ok(())
 }
@@ -344,7 +360,7 @@ impl Index {
             }
             Some(_) => {
                 self.conn.execute(
-                    "UPDATE photos SET size = ?2, mtime_ns = ?3, media = ?4, state = ?5, hash = NULL, error = NULL, render = NULL, edits = NULL, side = NULL, thumb = NULL,
+                    "UPDATE photos SET size = ?2, mtime_ns = ?3, media = ?4, state = ?5, hash = NULL, error = NULL, render = NULL, edits = NULL, side = NULL, thumb = NULL, labels = NULL,
                      width = NULL, height = NULL, orientation = NULL, taken = NULL, make = NULL, model = NULL, lat = NULL, lon = NULL, alt = NULL
                      WHERE path = ?1",
                     params![path, size as i64, mtime_ns, media, want],
@@ -360,7 +376,7 @@ impl Index {
     pub fn done(&self, path: &str, size: u64, mtime_ns: i64, hash: &str, meta: &Meta, render: &str, side: &Side) -> rusqlite::Result<bool> {
         let n = self.conn.execute(
             "UPDATE photos SET state = 1, hash = ?4, error = NULL, render = ?5, width = ?6, height = ?7, orientation = ?8, taken = ?9,
-             make = ?10, model = ?11, lat = ?12, lon = ?13, alt = ?14, edits = ?15, side = ?16, thumb = ?17, indexed_at = strftime('%s','now')
+             make = ?10, model = ?11, lat = ?12, lon = ?13, alt = ?14, edits = ?15, side = ?16, thumb = ?17, labels = ?18, indexed_at = strftime('%s','now')
              WHERE path = ?1 AND size = ?2 AND mtime_ns = ?3",
             params![
                 path,
@@ -379,7 +395,8 @@ impl Index {
                 meta.alt,
                 side.edits,
                 side.stat,
-                super::sidecar::thumb_key(hash, side.edits.as_deref())
+                super::sidecar::thumb_key(hash, side.edits.as_deref()),
+                side.labels
             ],
         )?;
         Ok(n > 0)
@@ -408,7 +425,10 @@ impl Index {
         let Some(r) = self.get(path)? else { return Ok(None) };
         let Some(hash) = r.hash.filter(|_| r.state == State::Ready) else { return Ok(None) };
         let key = super::sidecar::thumb_key(&hash, side.edits.as_deref());
-        self.conn.execute("UPDATE photos SET edits = ?2, side = ?3, thumb = ?4 WHERE path = ?1", params![path, side.edits, side.stat, key])?;
+        self.conn.execute(
+            "UPDATE photos SET edits = ?2, side = ?3, thumb = ?4, labels = ?5 WHERE path = ?1",
+            params![path, side.edits, side.stat, key, side.labels],
+        )?;
         Ok(Some(key))
     }
 
@@ -468,6 +488,27 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The labels search uses: stored with the sidecar when a picture is read, replaced when its
+    /// details are saved, forgotten when the file changes; the listing reads them back.
+    #[test]
+    fn labels_follow_the_sidecar() {
+        let dir = std::env::temp_dir().join(format!("starbase-photo-index-{}", crate::store::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ix = Index::open(&dir.join("index.sqlite")).unwrap();
+        let labels = |ix: &Index| ix.get("ann/a.jpg").unwrap().unwrap().labels;
+        assert!(ix.found("ann/a.jpg", 10, 1, "image/jpeg", true).unwrap());
+        let side = Side { stat: Some("s1".into()), labels: Some("Holiday\nBoat trip".into()), ..Side::default() };
+        assert!(ix.done("ann/a.jpg", 10, 1, "h1", &Meta::default(), "r1", &side).unwrap());
+        assert_eq!(labels(&ix).as_deref(), Some("Holiday\nBoat trip"));
+        let side = Side { stat: Some("s2".into()), labels: Some("Sea".into()), ..Side::default() };
+        ix.edits_saved("ann/a.jpg", &side).unwrap();
+        assert_eq!(labels(&ix).as_deref(), Some("Sea"));
+        assert!(ix.found("ann/a.jpg", 11, 2, "image/jpeg", true).unwrap());
+        assert_eq!(labels(&ix), None, "a changed file is read again");
+        drop(ix);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn rows_follow_the_files() {
