@@ -140,3 +140,4 @@ starsheets/app/src/smartfill.rs text-size 1
 starsheets/app/src/textmenu.rs raw-button 2
 starsheets/app/src/versions.rs raw-button 2
 starsheets/app/src/versions.rs text-size 1
+starsheets/app/src/aitags.rs raw-button 1
