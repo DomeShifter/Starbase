@@ -64,6 +64,9 @@ def check(browser, testn):
     with Session(browser, testn=testn, outdir="shots") as s:
         s.sign_in("ada")
         s.open("drive")
+        # A standing listener keeps the file chooser intercepted: this dialog opens its chooser in the same frame
+        # as the click, before a listener added just for one click has reached the browser.
+        s.pg.on("filechooser", lambda chooser: None)
         mine = s.base + "/api/avatar/ada"
 
         def state():
@@ -121,6 +124,12 @@ def check(browser, testn):
         subprocess.run(["xdotool", "mouseup", "1"], check=True)
         assert s.wait_for(lambda: state()["chosen"]["cx"] > 0.66, secs=5), f"drag did not move the picture: {state()}"
         s.shot(f"{browser}-avatar-dragged")
+        # Zoom: the mouse wheel over the picture zooms in.
+        before = state()["chosen"]["zoom"]
+        s._at(*s._locate("avatar:stage"))
+        subprocess.run(["xdotool", "click", "--repeat", "3", "--delay", "80", "4"], check=True)
+        assert s.wait_for(lambda: state()["chosen"]["zoom"] > before, secs=5), f"the wheel did not zoom: {state()}"
+        s.shot(f"{browser}-avatar-zoomed")
 
         # 6. Save: the editor closes, the icon shows the picture, the server has a small square JPEG of the chosen part.
         s.click_text("Save")
@@ -136,10 +145,34 @@ def check(browser, testn):
         s.shot(f"{browser}-avatar-saved")
 
         # 7. Who can see it: another signed-in person yes, a signed-out request no.
-        with Session(browser, testn=testn, outdir="shots") as other:
-            other.sign_in("bob")
-            assert other.pg.request.get(mine).status == 200
-            assert not other.pg.request.post(other.base + "/api/avatar/ada", data=b"x").ok, "someone else's picture was writable"
+        import http.cookiejar
+        import json
+
+        bob = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        login = urllib.request.Request(s.base + "/api/login", json.dumps({"username": "bob", "password": "bobspassword"}).encode(), {"Content-Type": "application/json"})
+        assert bob.open(login, timeout=10).status == 200
+        assert bob.open(mine, timeout=10).status == 200
+        try:
+            bob.open(urllib.request.Request(s.base + "/api/avatar/ada", b"x", method="POST"), timeout=10)
+            raise AssertionError("someone else's picture was writable")
+        except urllib.error.HTTPError as e:
+            assert e.code in (404, 405), e.code
+        # To look at (not asserted): the sharing dialog, the account menu and the Sheets top bar with the picture.
+        for name, clicks in (("share", [("Sample deck", 3), ("Share", 1)]), ("menu", [("account:avatar", 1)])):
+            try:
+                s.open("drive")
+                for text, button in clicks:
+                    s.click_text(text, button=button)
+                    time.sleep(1.5)
+                s.shot(f"{browser}-avatar-{name}")
+            except AssertionError as e:
+                print(f"look-at shot {name} not taken: {e}", flush=True)
+        s.open("sheets")
+        time.sleep(3)
+        s.shot(f"{browser}-avatar-sheets")
+        s.open("drive")
+        assert s.wait_for(lambda: state().get("mine") == "yes", secs=15), state()
+        base = dict(state(), saved=state()["saved"] - 1)  # the counters start again on a reload
         try:
             urllib.request.urlopen(mine, timeout=10)
             raise AssertionError("a signed-out request got the picture")

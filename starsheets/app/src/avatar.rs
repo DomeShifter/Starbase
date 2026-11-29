@@ -300,8 +300,19 @@ pub fn editor_ui(ctx: &egui::Context) {
                     let [w, h] = c.tex.size().map(|v| v as f32);
                     ui.horizontal(|ui| {
                         house::note(ui, "Zoom");
-                        ui.spacing_mut().slider_width = 130.0;
-                        let r = ui.add(egui::Slider::new(&mut c.crop.zoom, 1.0..=MAX_ZOOM).show_value(false));
+                        // The dialog's plain look leaves a slider's rail white on white: colour rail and handle.
+                        let r = ui
+                            .scope(|ui| {
+                                ui.spacing_mut().slider_width = 130.0;
+                                let vis = &mut ui.visuals_mut().widgets;
+                                for s in [&mut vis.inactive, &mut vis.hovered, &mut vis.active] {
+                                    s.bg_fill = house::GREEN;
+                                    s.fg_stroke = egui::Stroke::new(1.0, house::GREEN);
+                                }
+                                ui.visuals_mut().selection.bg_fill = house::GREEN;
+                                ui.add(egui::Slider::new(&mut c.crop.zoom, 1.0..=MAX_ZOOM).show_value(false).trailing_fill(true))
+                            })
+                            .inner;
                         house::target(ui.ctx(), "avatar:zoom", r.rect);
                         for (label, name, clockwise) in [("Turn left", "avatar:turn-left", false), ("Turn right", "avatar:turn-right", true)] {
                             let r = ui.add(house::secondary(label));
