@@ -1,0 +1,249 @@
+//! AI tags over HTTP (docs/photos-api.md, "AI tags"). The tags come from the tags step of the
+//! worker (tag_worker.rs) and are stored in the index (tags.rs), apart from people's own labels:
+//! an AI tag becomes a label only when someone presses "keep".
+//!
+//! - `GET /api/photos/tags`: `{"on", "can_toggle", "model", "models": [{"key", "name", "size",
+//!   "have"}], "can_download", "download": {"busy", "file", "got", "total", "error"}, "note",
+//!   "missing", "progress": {"done", "all", "tags"}}` (`download`, `missing` and `models`' sizes
+//!   only for the server's owner). The download state is shared with the face models: one
+//!   download runs at a time.
+//! - `POST /api/photos/tags` `{"on": bool}` and/or `{"model": "standard"|"light"}` (the owner).
+//!   Turning on also starts the model download when the file is missing.
+//! - `POST /api/photos/tags/models` (owner): download the picture model now.
+//! - `GET /api/photos/tags/FILE`: `{"on", "tags": [{"word", "score"}]}` for a picture the caller
+//!   may see (the Info answer has the same list as `ai_tags`).
+//! - `POST /api/photos/tags/FILE/remove` `{"word"}`: the tag is wrong: it goes for good (never
+//!   suggested for that picture again). Needs the right to edit the picture.
+//! - `POST /api/photos/tags/FILE/keep` `{"word"}`: copies the tag into the picture's labels
+//!   (its XMP sidecar, as the Info panel saves them) and takes it off the suggestions.
+//!   Answers `{"labels": [..], "tags": [..]}`.
+//!
+//! The picture lists carry `"ai": ["word", ..]` on each picture that has tags (only when AI tags
+//! are on). Everything is checked against the pictures the caller may see right now, so nobody
+//! reads the tags of a picture they can't open.
+
+use std::collections::{HashMap, HashSet};
+
+use axum::body::Body;
+use axum::http::Response;
+use serde_json::{Value, json};
+
+use super::edits::look;
+use super::sidecar::{self, Info};
+use super::{Photos, ml, service, tags};
+use crate::{App, Shared, auth, blocking, error, send_json};
+
+/// A tag word as people type it: at most this long.
+const MAX_WORD: usize = 100;
+
+pub async fn route(app: &Shared, m: &str, p: &[String], me: Option<auth::User>, body: &[u8]) -> Response<Body> {
+    if app.auth && me.is_none() {
+        return error(401, "Sign in first.");
+    }
+    let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let owner = !app.auth || me.as_ref().is_some_and(|u| u.owner);
+    match (m, p.len()) {
+        ("GET", 2) => answer(blocking(app, move |a| Ok(state(a, owner))).await),
+        ("POST", 2) => answer(blocking(app, move |a| set(a, owner, &b)).await),
+        ("POST", 3) if p[2] == "models" => answer(blocking(app, move |a| fetch(a, owner)).await),
+        ("GET", 3) => {
+            let id = p[2].clone();
+            answer(blocking(app, move |a| of_photo(a, me, &id)).await)
+        }
+        ("POST", 4) if p[3] == "remove" => {
+            let id = p[2].clone();
+            answer(blocking(app, move |a| remove(a, me, &id, &b)).await)
+        }
+        ("POST", 4) if p[3] == "keep" => keep(app, me, p[2].clone(), &b).await,
+        ("GET" | "POST", _) => error(404, "not found"),
+        _ => error(405, "use GET or POST"),
+    }
+}
+
+type Answer = Result<Value, Response<Body>>;
+
+fn answer(r: Option<Answer>) -> Response<Body> {
+    match r {
+        Some(Ok(v)) => send_json(&v, 200),
+        Some(Err(e)) => e,
+        None => error(500, "the server is busy"),
+    }
+}
+
+fn svc(a: &App) -> Result<std::sync::Arc<Photos>, Response<Body>> {
+    service(&a.store).ok_or_else(|| error(503, "Photos aren't available on this server."))
+}
+
+fn state(a: &App, owner: bool) -> Value {
+    let Some(s) = service(&a.store) else { return json!({"on": false, "note": "Photos aren't available on this server."}) };
+    let current = s.tags_model();
+    let (done, all, n) = s.with_db(|ix| tags::progress(ix, current));
+    let missing = s.missing_models(ml::Purpose::Tags);
+    let d = s.ml.dl.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let models: Vec<Value> = tags::MODELS
+        .iter()
+        .filter_map(|(key, name)| {
+            let f = ml::model_file(name)?;
+            let have = s.models_dir().join(f.file).is_file();
+            Some(json!({"key": key, "name": f.what, "size": f.get.as_ref().map(|g| g.size), "have": have, "current": *name == current}))
+        })
+        .collect();
+    json!({
+        "on": s.tags_on(),
+        "can_toggle": owner,
+        "model": tags::MODELS.iter().find(|(_, n)| *n == current).map_or("standard", |(k, _)| k),
+        "models": models,
+        "can_download": owner && cfg!(feature = "ml") && (d.busy || (!missing.is_empty() && missing.iter().all(|m| m.get.is_some()))),
+        "download": if owner { json!({"busy": d.busy, "file": d.file, "got": d.got, "total": d.total, "error": d.error}) } else { Value::Null },
+        "note": s.ml.tags.note(),
+        "missing": if owner { missing.iter().map(|m| json!({"file": m.file, "what": m.what, "licence": m.licence, "url": m.url})).collect() } else { Vec::new() },
+        "progress": {"done": done, "all": all, "tags": n},
+    })
+}
+
+fn set(a: &App, owner: bool, b: &Value) -> Answer {
+    if !owner {
+        return Err(error(403, "Only the server's owner can change AI tags."));
+    }
+    let s = svc(a)?;
+    let (on, model) = (b.get("on"), b.get("model"));
+    if on.is_none() && model.is_none() {
+        return Err(error(400, "Send {\"on\": true} or false, and/or {\"model\": \"standard\"} or \"light\"."));
+    }
+    if let Some(m) = model {
+        let ok = m.as_str().map(|m| s.with_db(|ix| tags::set_model(ix, m))).transpose().map_err(|_| error(500, "couldn't save"))?;
+        if ok != Some(true) {
+            return Err(error(400, "model is \"standard\" or \"light\"."));
+        }
+    }
+    if let Some(on) = on {
+        let on = on.as_bool().ok_or_else(|| error(400, "on is true or false."))?;
+        s.with_db(|ix| tags::set_on(ix, on)).map_err(|_| error(500, "couldn't save"))?;
+    }
+    s.ml.poke();
+    Ok(state(a, owner))
+}
+
+/// The owner's "Download the picture model".
+fn fetch(a: &App, owner: bool) -> Answer {
+    if !owner {
+        return Err(error(403, "Only the server's owner can download the AI tags model."));
+    }
+    let s = svc(a)?;
+    if !cfg!(feature = "ml") {
+        return Err(error(400, "This server was built without the `ml` feature, so the model would not be used."));
+    }
+    s.fetch_models(ml::Purpose::Tags).map_err(|e| error(400, &e))?;
+    Ok(state(a, owner))
+}
+
+fn tag_list(s: &Photos, path: &str) -> Vec<Value> {
+    let Some(key) = s.row(path).and_then(|r| r.thumb_key().map(str::to_string)) else { return Vec::new() };
+    let model = s.tags_model();
+    s.with_db(|ix| tags::tags_of(ix, &key, model)).unwrap_or_default().into_iter().map(|(w, sc)| json!({"word": w, "score": sc})).collect()
+}
+
+/// The Info answer's `ai_tags` for the picture at `path` (the caller has been checked): the
+/// suggestions, or none while AI tags are off.
+pub fn for_info(app: &App, path: &str) -> Value {
+    match service(&app.store) {
+        Some(s) if s.tags_on() => Value::Array(tag_list(&s, path)),
+        _ => json!([]),
+    }
+}
+
+fn of_photo(a: &App, me: Option<auth::User>, id: &str) -> Answer {
+    let s = svc(a)?;
+    let l = look(a, me.as_ref(), id)?;
+    let on = s.tags_on();
+    Ok(json!({"on": on, "tags": if on { tag_list(&s, &l.path) } else { Vec::new() }}))
+}
+
+/// The word in `b`, trimmed, if it is a current AI tag of the picture at `path`.
+fn word_of(s: &Photos, path: &str, b: &Value) -> Result<(String, String), Response<Body>> {
+    let w = b["word"].as_str().map(str::trim).filter(|w| !w.is_empty() && w.chars().count() <= MAX_WORD);
+    let w = w.ok_or_else(|| error(400, "Send {\"word\": \"...\"}."))?;
+    let key = s.row(path).and_then(|r| r.thumb_key().map(str::to_string)).ok_or_else(|| error(404, "No such picture."))?;
+    let model = s.tags_model();
+    let have = s.with_db(|ix| tags::tags_of(ix, &key, model)).unwrap_or_default();
+    if !have.iter().any(|(x, _)| x == w) {
+        return Err(error(404, "That tag isn't suggested for this picture."));
+    }
+    Ok((key, w.to_string()))
+}
+
+fn remove(a: &App, me: Option<auth::User>, id: &str, b: &Value) -> Answer {
+    let s = svc(a)?;
+    let l = look(a, me.as_ref(), id)?;
+    if !l.may_edit {
+        return Err(error(403, "You can view this picture but not change its tags."));
+    }
+    let (key, word) = word_of(&s, &l.path, b)?;
+    s.with_db(|ix| tags::remove(ix, &key, &word)).map_err(|_| error(500, "couldn't save"))?;
+    Ok(json!({"tags": tag_list(&s, &l.path)}))
+}
+
+async fn keep(app: &Shared, me: Option<auth::User>, id: String, b: &Value) -> Response<Body> {
+    let (me2, id2, b2) = (me.clone(), id.clone(), b.clone());
+    // Under the store lock: who may, the word, and the labels as they are now.
+    let first = blocking(app, move |a| -> Result<(String, String, String, Info, String), Response<Body>> {
+        let s = svc(a)?;
+        let l = look(a, me2.as_ref(), &id2)?;
+        if !l.may_edit || l.read_only.is_some() {
+            return Err(error(403, "You can't change this picture's details."));
+        }
+        let (key, word) = word_of(&s, &l.path, &b2)?;
+        Ok((l.path.clone(), key, word, l.bytes().map(sidecar::read_info).unwrap_or_default(), l.etag()))
+    })
+    .await;
+    let (path, key, word, mut info, etag) = match first {
+        Some(Ok(f)) => f,
+        Some(Err(r)) => return r,
+        None => return error(500, "the server is busy"),
+    };
+    let mut labels = info.labels.clone();
+    if !labels.iter().any(|l| l.eq_ignore_ascii_case(&word)) {
+        info.labels.push(word.clone());
+        let new = match info.cleaned() {
+            Ok(i) => i,
+            Err(e) => return error(400, &format!("Can't add the label: {e}")),
+        };
+        labels = new.labels.clone();
+        let r = super::info::save(app, me.clone(), id, new, Some(etag)).await;
+        if r.status().as_u16() != 200 {
+            return r;
+        }
+    }
+    let app2 = app.clone();
+    let out = tokio::task::spawn_blocking(move || -> Answer {
+        let s = svc(&app2)?;
+        s.with_db(|ix| tags::remove(ix, &key, &word)).map_err(|_| error(500, "couldn't save"))?;
+        Ok(json!({"labels": labels, "tags": tag_list(&s, &path)}))
+    })
+    .await;
+    match out {
+        Ok(Ok(v)) => send_json(&v, 200),
+        Ok(Err(r)) => r,
+        Err(_) => error(500, "server error"),
+    }
+}
+
+/// Adds `"ai"` (the AI tag words) to every picture in a list that has some. Only while AI tags
+/// are on. `v` (the thumbnail key's first 16 characters) says which picture is which.
+pub async fn attach(app: &Shared, mut photos: Vec<Value>) -> Vec<Value> {
+    let app2 = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let Some(s) = service(&app2.store).filter(|s| s.tags_on()) else { return photos };
+        let want: HashSet<String> = photos.iter().filter_map(|p| p["v"].as_str().map(str::to_string)).collect();
+        let model = s.tags_model();
+        let found: HashMap<String, Vec<String>> = s.with_db(|ix| tags::words_by_tag(ix, model, want.iter().map(String::as_str)));
+        for p in photos.iter_mut() {
+            if let Some(w) = p["v"].as_str().and_then(|v| found.get(v)) {
+                p["ai"] = json!(w);
+            }
+        }
+        photos
+    })
+    .await
+    .unwrap_or_default()
+}

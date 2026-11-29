@@ -262,9 +262,26 @@ Albums are virtual (one small JSON file per person next to the server's other se
 
 ## AI tags (worker)
 
-Off by default (index setting `ai_tags`; the API to switch it comes next). When on, the face worker's thread also suggests tags once faces have nothing to do (never both at once; same low priority and `STARBASE_ML_THREADS`). Needs a build with `--features ml`, the chosen SigLIP 2 picture model in `STARBASE_ML_MODELS`, and a word file. A missing picture model is downloaded by the server once AI tags are on (the pinned release file, size and SHA-256 checked; an outgoing HTTPS request; tried again after an hour if it fails). By default the worker fetches `tag_words.bin` once into the models folder from this project's release on GitHub (an outgoing HTTPS request, 1.7 MB) and checks its pinned SHA-256; a copy with another checksum is fetched again. `STARBASE_TAGS_WORDS` names another word file instead: a path (`STARBASE_TAGS_WORDS_SHA256` optional), or an `https://` address fetched once into the models folder (`STARBASE_TAGS_WORDS_SHA256` required). No usable word file: the worker logs that once and does nothing. How the models and the word file are made: `scripts/photos-models/README.md`.
+Off by default (index setting `ai_tags`, switched by the API below). When on, the face worker's thread also suggests tags once faces have nothing to do (never both at once; same low priority and `STARBASE_ML_THREADS`). Needs a build with `--features ml`, the chosen SigLIP 2 picture model in `STARBASE_ML_MODELS`, and a word file. A missing picture model is downloaded by the server once AI tags are on (the pinned release file, size and SHA-256 checked; an outgoing HTTPS request; tried again after an hour if it fails). By default the worker fetches `tag_words.bin` once into the models folder from this project's release on GitHub (an outgoing HTTPS request, 1.7 MB) and checks its pinned SHA-256; a copy with another checksum is fetched again. `STARBASE_TAGS_WORDS` names another word file instead: a path (`STARBASE_TAGS_WORDS_SHA256` optional), or an `https://` address fetched once into the models folder (`STARBASE_TAGS_WORDS_SHA256` required). No usable word file: the worker logs that once and does nothing. How the models and the word file are made: `scripts/photos-models/README.md`.
 
 Word file: a header line `starbase-tag-words 1 <words> 768`, one word per line, then each word's fingerprint (768 little-endian 32-bit floats per word, same order).
+
+## AI tags (API)
+
+AI tags are kept in the index, apart from people's own labels (which stay in the XMP sidecar). An AI tag becomes a label only when someone presses "keep". Code: `crates/server/src/photos/tags_api.rs`. All routes need a signed-in person.
+
+| Call | Answer |
+|---|---|
+| `GET /api/photos/tags` | `{"on", "can_toggle", "model": "standard" or "light", "models": [{"key", "name", "size", "have", "current"}], "can_download", "download": {"busy", "file", "got", "total", "error"}, "note", "missing", "progress": {"done", "all", "tags"}}`. `download`, `missing` and `can_download` are for the server's owner only (others get `null`, `[]`, `false`). The download state is shared with the face models: one download runs at a time |
+| `POST /api/photos/tags` `{"on": bool}` and/or `{"model": "standard"\|"light"}` | The owner only (403 otherwise); the same answer as `GET`. Turning on starts the model download when the file is missing (an outgoing HTTPS request, see above) |
+| `POST /api/photos/tags/models` | The owner only: download the picture model now; the same answer as `GET` |
+| `GET /api/photos/tags/FILE` | `{"on", "tags": [{"word", "score"}]}`, best first, for a picture the caller may see (403 otherwise). Empty while AI tags are off |
+| `POST /api/photos/tags/FILE/remove` `{"word"}` | The tag is wrong: it goes for good, never suggested for that picture again (by any model). Needs the right to edit the picture. `{"tags": [..]}` left; 404 when the word is not one of the picture's tags |
+| `POST /api/photos/tags/FILE/keep` `{"word"}` | Adds the word to the picture's labels (its sidecar, the same save as the Info panel's, so a sidecar that changed meanwhile gives 409) and takes it off the suggestions. `{"labels": [..], "tags": [..]}`. A word that is already a label (any case) is only taken off the suggestions |
+| `GET /api/photos/info/ID` | gains `"ai_tags": [{"word", "score"}]` (`[]` while off), next to `"info"` (their labels), never mixed with it |
+| picture lists (folder, everything) | each picture that has AI tags gains `"ai": ["word", ..]` (only while AI tags are on): the search box can match them like labels |
+
+Tags belong to a picture's content, and every answer is limited to pictures the caller may see right now, so nobody reads tags of a picture they cannot open. The progress counts are for the whole server. Removed tags are kept per picture; a model switch tags the pictures again with the other model.
 
 ## People (faces)
 

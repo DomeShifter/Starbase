@@ -45,6 +45,7 @@ pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, me: Option<au
     let Ok((rows, waiting)) = got else { return error(500, "server error") };
     let mut photos: Vec<Value> = rows.iter().map(|(id, r, gps)| photo_json(r, id, *gps)).collect();
     mark_stars(&mut photos, &stars);
+    let photos = super::tags_api::attach(app, photos).await;
     let photos = stack_raw_pairs(photos);
     send_json(
         &json!({"folder": "", "sub": true, "all": true, "role": "view", "enabled": true, "can_enable": false, "can_disable": false, "photos": photos, "waiting": waiting}),
