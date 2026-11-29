@@ -786,6 +786,10 @@ fn version_history_opens_from_the_menu_and_its_keys() {
     assert!(h.query_by_label("File").is_none(), "no menus while the history shows");
     click(&mut h, "Back");
     assert_eq!(h.state_mut().state()["mode"], "editing", "back to editing once the history closes");
+    keys(&mut h, Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, Key::H);
+    keys(&mut h, Modifiers::NONE, Key::Escape);
+    assert_eq!(h.state_mut().state()["dialogs"]["versionHistory"], false, "Escape leaves the history");
+    assert_eq!(h.state_mut().state()["mode"], "editing");
     menu(&mut h, &["File", "Version history", "Name current version"]);
     assert_eq!(h.state_mut().state()["dialogs"]["nameVersion"], true);
 }
