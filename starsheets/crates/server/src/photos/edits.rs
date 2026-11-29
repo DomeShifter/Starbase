@@ -239,7 +239,7 @@ pub async fn route(app: &Shared, m: &str, id: String, me: Option<auth::User>, he
                         None
                     }
                 };
-                let side = Side { edits: sidecar::edits_hash(&edits), stat };
+                let side = Side { edits: sidecar::edits_hash(&edits), stat, labels: out.as_deref().and_then(sidecar::labels_of) };
                 Ok((json!({"etag": sidecar::etag(out.as_deref()), "removed": removed}), l.path, Some(side)))
             })
             .await

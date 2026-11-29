@@ -85,34 +85,65 @@ impl Default for Shell {
 }
 
 impl Shell {
-    /// Whether `p` passes the Type filter and the search (every word in its name, place, camera or date).
+    /// Whether `p` passes the Type filter and the search (see [`search_rank`]).
     pub fn matches(&self, p: &Pic) -> bool {
-        if self.types.iter().any(|t| *t) && !kind_of(p).is_some_and(|k| self.types[k]) {
-            return false;
-        }
-        let q = self.query.trim().to_lowercase();
-        if q.is_empty() {
-            return true;
-        }
-        let hay = format!(
-            "{} {} {} {} {}",
-            p.name,
-            p.place.as_deref().unwrap_or(""),
-            p.camera.as_deref().unwrap_or(""),
-            p.taken.as_deref().unwrap_or(""),
-            super::date_label(p.taken.as_deref(), p.modified)
-        )
-        .to_lowercase();
-        q.split_whitespace().all(|w| hay.contains(w))
+        self.rank(p).is_some()
     }
 
+    /// None when `p` is filtered out; else where it goes in the results (0 first).
+    fn rank(&self, p: &Pic) -> Option<u8> {
+        if self.types.iter().any(|t| *t) && !kind_of(p).is_some_and(|k| self.types[k]) {
+            return None;
+        }
+        search_rank(p, &self.query)
+    }
+
+    /// The pictures that pass, ranked: found through their own words first, then those found
+    /// only through an AI tag (each group keeps the list's order).
     pub fn filtered(&self) -> Vec<Pic> {
-        self.full.iter().filter(|p| self.matches(p)).cloned().collect()
+        let mut hits: Vec<(u8, &Pic)> = self.full.iter().filter_map(|p| self.rank(p).map(|r| (r, p))).collect();
+        hits.sort_by_key(|h| h.0);
+        hits.into_iter().map(|h| h.1.clone()).collect()
     }
 
     pub fn filtering(&self) -> bool {
         self.types.iter().any(|t| *t) || !self.query.trim().is_empty()
     }
+}
+
+/// Where a picture goes for the search `query`: None = not a hit; 0 = every word is in its own
+/// words (name, place, camera, date, the labels people typed; any part of them, any case);
+/// 1 = some word is found only in an AI tag. An AI tag matches a word when one of the tag's
+/// words starts with it ("boat" and "boa" find "boat", "oat" does not). The list's `ai` holds
+/// only tags that are on and not removed, so removed tags and AI tags turned off find nothing.
+pub(in crate::home) fn search_rank(p: &Pic, query: &str) -> Option<u8> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Some(0);
+    }
+    let own = format!(
+        "{} {} {} {} {} {}",
+        p.name,
+        p.place.as_deref().unwrap_or(""),
+        p.camera.as_deref().unwrap_or(""),
+        p.taken.as_deref().unwrap_or(""),
+        super::date_label(p.taken.as_deref(), p.modified),
+        p.labels.join(" ")
+    )
+    .to_lowercase();
+    let ai: Vec<String> = p.ai.iter().map(|t| t.to_lowercase()).collect();
+    let in_ai = |w: &str| ai.iter().any(|t| t.split(|c: char| !c.is_alphanumeric()).any(|part| part.starts_with(w)));
+    let mut rank = 0;
+    for w in q.split_whitespace() {
+        if own.contains(w) {
+            continue;
+        }
+        if !in_ai(w) {
+            return None;
+        }
+        rank = 1;
+    }
+    Some(rank)
 }
 
 impl PhotoMode {
@@ -457,5 +488,57 @@ mod tests {
         let narrow = view_items(true, true, true);
         assert!(narrow.ends_with(&[ViewItem::Sep, ViewItem::Slideshow, ViewItem::Scan]));
         assert!(view_items(true, false, false).ends_with(&[ViewItem::Sep, ViewItem::Scan]));
+    }
+
+    fn pic(id: &str, labels: &[&str], ai: &[&str]) -> Pic {
+        Pic {
+            id: id.into(),
+            name: format!("{id}.jpg"),
+            media: "image/jpeg".into(),
+            labels: labels.iter().map(|s| s.to_string()).collect(),
+            ai: ai.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    /// The search over own labels and AI tags: (labels, AI tags, query) → rank (None = not found).
+    #[test]
+    fn search_finds_labels_and_ai_tags_whole_word_or_prefix() {
+        let cases: &[(&[&str], &[&str], &str, Option<u8>)] = &[
+            (&[], &["boat"], "boat", Some(1)),
+            (&[], &["Boat"], "BOAT", Some(1)),
+            (&[], &["boat"], "boa", Some(1)),
+            (&[], &["sailing boat"], "boat", Some(1)),
+            (&[], &["boat"], "oat", None),
+            (&[], &["boat"], "boats", None),
+            (&[], &[], "boat", None),
+            (&["Holiday"], &[], "holi", Some(0)),
+            (&["Holiday"], &["boat"], "holiday boat", Some(1)),
+            (&["Holiday"], &["boat"], "holiday car", None),
+            (&["boat trip"], &["boat"], "boat", Some(0)),
+            (&[], &["dog"], "", Some(0)),
+            (&[], &["dog"], "x1", Some(0)),
+        ];
+        for (labels, ai, q, want) in cases {
+            assert_eq!(search_rank(&pic("x1", labels, ai), q), *want, "labels {labels:?} ai {ai:?} query {q:?}");
+        }
+    }
+
+    /// Removed tags and AI tags turned off are simply not in the list's `ai`: nothing found; own
+    /// labels are found either way. Results: own words first, then AI-only hits, list order kept.
+    #[test]
+    fn search_ranks_own_words_first() {
+        let mut sh = Shell { query: "boat".into(), ..Default::default() };
+        sh.full =
+            vec![pic("a", &[], &["boat"]), pic("b", &["Boat"], &[]), pic("c", &[], &["dog"]), pic("d", &[], &["boat"]), pic("e", &["boat"], &[])];
+        let ids = |sh: &Shell| sh.filtered().into_iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(ids(&sh), ["b", "e", "a", "d"]);
+        // AI tags off (the list carries none) or the tag removed: only own labels still find it.
+        for p in sh.full.iter_mut() {
+            p.ai.clear();
+        }
+        assert_eq!(ids(&sh), ["b", "e"]);
+        sh.query.clear();
+        assert_eq!(ids(&sh).len(), 5);
     }
 }

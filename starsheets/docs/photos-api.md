@@ -43,7 +43,7 @@ Answer:
       "media": "image/jpeg", "size": 3811234, "modified": 1721000000,
       "state": "ready", "error": null, "v": "9b1e0c4d2a7f3e10",
       "taken": "2024-07-14T18:30:05+01:00", "width": 3000, "height": 4000, "orientation": 6,
-      "camera": "Canon EOS R6", "gps": { "lat": 51.51, "lon": -0.12, "alt": null } }
+      "camera": "Canon EOS R6", "labels": ["Holiday"], "gps": { "lat": 51.51, "lon": -0.12, "alt": null } }
   ]
 }
 ```

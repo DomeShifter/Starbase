@@ -885,6 +885,12 @@ impl Info {
 }
 
 /// The Info fields in a sidecar (none = nothing set, or not readable).
+/// The labels in a sidecar, one per line, for the index (None when it has none).
+pub fn labels_of(bytes: &[u8]) -> Option<String> {
+    let l = read_info(bytes).labels;
+    (!l.is_empty()).then(|| l.join("\n"))
+}
+
 pub fn read_info(bytes: &[u8]) -> Info {
     let Ok((_, text)) = text_of(bytes) else { return Info::default() };
     let Ok(doc) = parse(text) else { return Info::default() };
