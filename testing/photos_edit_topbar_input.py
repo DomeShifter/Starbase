@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Last updated: 2026-11-29T23:19:21Z
-"""Real-input check of card #95 PR 2 (editor top action bar). Not yet run by the build helper.
+"""Real-input check of card #95 PR 2 (editor top action bar). 
 Run:  photos_edit_topbar_input.py http://<host>:<port> --browser chromium|firefox [--user ada --password adapassword]
 Opens a photo, presses Edit (real E key), and checks with real keys and clicks: no bottom bar, every action in the
 top bar (house::target names photo_edit:close|undo|redo|compare|copy|save|unsaved|message), the Unsaved dot after
@@ -15,7 +15,7 @@ BASE_JPEG = base64.b64decode("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAoHBwgHBgoICAgLCg
 
 
 def launcher():
-    sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/ped2", pyname="p.py", shots_to=os.path.expanduser("~/.cache/starbase-shots/ped2")))
+    sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/ped2", pyname="p.py", shots_to=os.path.expanduser("~/.cache/starbase-shots/pe95")))
 
 
 class Api:

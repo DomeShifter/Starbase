@@ -870,8 +870,12 @@ impl Editor {
         }
         if self.unsaved() {
             r.add_space(house::S);
-            let dot = r.label(RichText::new("\u{25CF} Unsaved").size(house::NOTE).color(theme::text_dim()));
-            house::target(r.ctx(), "photo_edit:unsaved", dot.rect);
+            // A painted dot, not a "\u{25CF}" glyph: the bundled font has no such glyph (the kittests panicked on it).
+            // Right-to-left row: the label goes in first so the dot sits on its left.
+            let label = r.label(RichText::new("Unsaved").size(house::NOTE).color(theme::text_dim()));
+            let (dot, _) = r.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+            r.painter().circle_filled(dot.center(), 3.5, paint::accent());
+            house::target(r.ctx(), "photo_edit:unsaved", dot.union(label.rect));
         }
         if let Some(why) = self.why_not.as_ref().filter(|_| !self.writable && self.loaded) {
             r.add(egui::Label::new(RichText::new(why).size(house::NOTE).color(theme::text_dim())).truncate());
@@ -1969,6 +1973,9 @@ mod tests {
     #[test]
     fn every_action_is_in_the_top_bar_with_its_keys() {
         let mut h = harness(reply(true, &[]));
+        // The copy question's Size drop-down draws "\u{25BE}", which the app's own fonts have but the
+        // test harness's default fonts don't.
+        h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
         let c = egui::Context::default();
         let store = h.state().store.clone();
         // One way out, no bottom bar: no Cancel, no "Save a copy…" button.
