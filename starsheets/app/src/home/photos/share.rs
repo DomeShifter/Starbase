@@ -25,6 +25,8 @@ fn role_index(r: &str) -> usize {
 struct User {
     username: String,
     name: String,
+    // Only the web build draws avatars (the native build is for tests).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     colour: String,
 }
 
@@ -47,20 +49,24 @@ pub(in crate::home) struct AlbumShare {
 
 /// The member list sent to the server: everyone but the owner (first) and the people removed.
 fn to_send(people: &[Member], picks: &[usize]) -> Json {
-    let list: Vec<Json> = people
-        .iter()
-        .zip(picks)
-        .skip(1)
-        .filter(|(_, i)| **i < 3)
-        .map(|(p, i)| json!([p.username, ROLE_NAMES[*i]]))
-        .collect();
+    let list: Vec<Json> = people.iter().zip(picks).skip(1).filter(|(_, i)| **i < 3).map(|(p, i)| json!([p.username, ROLE_NAMES[*i]])).collect();
     json!({ "members": list })
+}
+
+/// My username (the owner of my own albums).
+#[cfg(target_arch = "wasm32")]
+fn my_username() -> String {
+    crate::account::me().map(|m| m.username).unwrap_or_default()
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn my_username() -> String {
+    String::new()
 }
 
 impl AlbumShare {
     /// Opens the dialog for album `c` and asks for its members and the accounts on this server.
     pub fn open(&mut self, ctx: &egui::Context, store: &Backend, inbox: &Inbox, c: &Card) {
-        let owner = if c.owner.is_empty() { crate::account::me().map(|m| m.username).unwrap_or_default() } else { c.owner.clone() };
+        let owner = if c.owner.is_empty() { my_username() } else { c.owner.clone() };
         let key = format!("{owner}/{}", c.id);
         *self = AlbumShare { open: true, key: key.clone(), name: c.name.clone(), ..AlbumShare::default() };
         get(ctx, store, inbox, &format!("api/photos/albums/{}", album_path(&key)), move |v| Got::AlbumMembers(key, v));
@@ -150,9 +156,13 @@ impl AlbumShare {
             house::gap(ui);
             house::label(ui, "People with access", "");
             for (i, p) in self.people.iter().enumerate() {
-                let colour = self.users.iter().find(|u| u.username == p.username).map_or("#5F6368", |u| u.colour.as_str());
                 let row = ui.horizontal(|ui| {
-                    crate::avatar::show(ui, &p.username, &p.name, colour, 30.0);
+                    // The avatar module is web-only (the native build is for tests).
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        let colour = self.users.iter().find(|u| u.username == p.username).map_or("#5F6368", |u| u.colour.as_str());
+                        crate::avatar::show(ui, &p.username, &p.name, colour, 30.0);
+                    }
                     ui.add_space(house::S);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;

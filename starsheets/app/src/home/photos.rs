@@ -880,7 +880,11 @@ impl PhotoMode {
                 None => format!("api/photos/thumb/{id}/{size}"),
             }
         };
-        let url = if url.starts_with("api/photos/thumb/") { format!("{url}{}", self.album_pass(id, if url.contains('?') { '&' } else { '?' })) } else { url };
+        let url = if url.starts_with("api/photos/thumb/") {
+            format!("{url}{}", self.album_pass(id, if url.contains('?') { '&' } else { '?' }))
+        } else {
+            url
+        };
         self.asking.insert(k.clone());
         self.image_requests += 1;
         let max = ctx.input(|inp| inp.max_texture_side).min(8192) as u32;
