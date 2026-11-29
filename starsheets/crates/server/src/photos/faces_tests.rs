@@ -565,3 +565,69 @@ fn new_pictures_are_not_rechecked() {
     assert!(faces::recheck_todo(&ix, "auraface", 10).unwrap().is_empty());
     assert_eq!(faces::recheck_progress(&ix, "auraface"), (1, 1));
 }
+
+// ---- Card 27: names after pictures are moved on disk with a file manager ----
+
+fn faces_of(svc: &super::Photos, key: &str) -> Vec<faces::Face> {
+    let model = svc.face_model().to_string();
+    svc.with_db(|ix| faces::faces(ix, &model)).unwrap().into_iter().filter(|f| f.thumb == key).collect()
+}
+
+fn write_edit(svc_store: &crate::store::Store, path: &str) {
+    let e: super::model::Edits = serde_json::from_str(r#"{"exposure": 0.5}"#).unwrap();
+    let g = super::sidecar::Geo { width: 800, height: 600, orientation: 1 };
+    let super::sidecar::Merged::Write(b) = super::sidecar::merge(None, Some(&e), &g).unwrap() else { panic!("no write") };
+    std::fs::write(svc_store.full(&format!("{path}.xmp")), b).unwrap();
+}
+
+/// Names a picture's face (keyed as the face worker keys it) and returns the person's id.
+fn name_face(svc: &super::Photos, key: &str, who: &str) -> i64 {
+    let model = svc.face_model().to_string();
+    svc.with_db(|ix| faces::keep(ix, key, &model, &[found(near(0, 0, 0.1)), found(near(0, 1, 0.1))])).unwrap();
+    faces::regroup(svc.db_lock(), &model).unwrap();
+    let f = faces_of(svc, key).remove(0);
+    svc.with_db(|ix| faces::name(ix, Who::of(&f).unwrap_or(Who::Group(f.id)), "ann", who)).unwrap()
+}
+
+/// (a) A plain move keeps the name; (b) an edited picture moved WITHOUT its sidecar loses it (the
+/// picture's key changes with its edits); (c) moved WITH its sidecar keeps it.
+#[test]
+fn names_survive_moves_on_disk() {
+    let (store, svc) = super::tests::with_pictures();
+    svc.enable("ann/Trip", "ann").unwrap();
+    std::fs::create_dir_all(store.full("ann/Trip/Moved")).unwrap();
+    super::tests::rescan(&svc);
+    super::tests::settle(&svc);
+    let key = |p: &str| svc.row(p).and_then(|r| r.thumb_key().map(str::to_string));
+    // (a) unedited, moved.
+    let beach = key("ann/Trip/beach.jpg").unwrap();
+    let p = name_face(&svc, &beach, "Beach");
+    std::fs::rename(store.full("ann/Trip/beach.jpg"), store.full("ann/Trip/Moved/beach.jpg")).unwrap();
+    // (b) and (c): edited in Photos (a sidecar), then read again.
+    for n in ["sunset.JPG", "map.png"] {
+        write_edit(&store, &format!("ann/Trip/{n}"));
+    }
+    super::tests::rescan(&svc);
+    super::tests::settle(&svc);
+    assert_eq!(key("ann/Trip/Moved/beach.jpg"), Some(beach.clone()), "(a) same key after the move");
+    assert!(faces_of(&svc, &beach).iter().any(|f| f.person == Some(p)), "(a) the name is still there");
+    let (sunset, map) = (key("ann/Trip/sunset.JPG").unwrap(), key("ann/Trip/map.png").unwrap());
+    let ps = name_face(&svc, &sunset, "Sunset");
+    let pm = name_face(&svc, &map, "Map");
+    std::fs::rename(store.full("ann/Trip/sunset.JPG"), store.full("ann/Trip/Moved/sunset.JPG")).unwrap(); // (b) no sidecar
+    std::fs::rename(store.full("ann/Trip/map.png"), store.full("ann/Trip/Moved/map.png")).unwrap(); // (c) with it
+    std::fs::rename(store.full("ann/Trip/map.png.xmp"), store.full("ann/Trip/Moved/map.png.xmp")).unwrap();
+    for _ in 0..3 {
+        super::tests::rescan(&svc);
+        super::tests::settle(&svc);
+    }
+    let (sunset2, map2) = (key("ann/Trip/Moved/sunset.JPG").unwrap(), key("ann/Trip/Moved/map.png").unwrap());
+    eprintln!("REPRO (b) key {sunset} -> {sunset2}; faces under old key {}, new {}", faces_of(&svc, &sunset).len(), faces_of(&svc, &sunset2).len());
+    eprintln!("REPRO (c) key {map} -> {map2}; faces under old key {}, new {}", faces_of(&svc, &map).len(), faces_of(&svc, &map2).len());
+    assert!(faces_of(&svc, &map2).iter().any(|f| f.person == Some(pm)), "(c) moved with its sidecar: the name stays");
+    // (b) The face worker finds the faces again under the new key (as it does for any new key).
+    let model = svc.face_model().to_string();
+    svc.with_db(|ix| faces::keep(ix, &sunset2, &model, &[found(near(0, 0, 0.1)), found(near(0, 1, 0.1))])).unwrap();
+    assert!(faces_of(&svc, &sunset).is_empty(), "the old key's faces moved over, none left behind");
+    assert!(faces_of(&svc, &sunset2).iter().any(|f| f.person == Some(ps)), "(b) moved without its sidecar: the name stays");
+}

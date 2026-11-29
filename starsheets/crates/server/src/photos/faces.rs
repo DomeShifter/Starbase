@@ -74,6 +74,17 @@ pub const SCHEMA_V6: &str = "BEGIN;
     PRAGMA user_version = 6;
     COMMIT;";
 
+/// The picture's content hash on each face (index schema version 7): a picture whose edits
+/// change (or whose sidecar was left behind when it was moved) gets a new thumbnail key, so its
+/// faces are found again under that key; `hash` lets [`keep`] give them the names, people and
+/// marks of the faces the old key left behind. Backfilled from the pictures still in the index.
+pub const SCHEMA_V7: &str = "BEGIN;
+    ALTER TABLE faces ADD COLUMN hash TEXT;
+    CREATE INDEX IF NOT EXISTS faces_hash ON faces(hash);
+    UPDATE faces SET hash = (SELECT p.hash FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces.thumb LIMIT 1);
+    PRAGMA user_version = 7;
+    COMMIT;";
+
 /// The face finder's version, kept per picture in `faces_done.detect`. Raise it when the finder
 /// changes so that it finds faces it missed before: pictures looked at by an older one are
 /// looked at once more ([`recheck_todo`]), and only new faces are added ([`add_new`]).
@@ -374,18 +385,54 @@ pub fn keep(ix: &Index, thumb: &str, model: &str, faces: &[Found]) -> rusqlite::
         let marked: Vec<([f32; 4], i64)> = st
             .query_map(params![thumb, model], |r| Ok(([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?], r.get(4)?)))?
             .collect::<rusqlite::Result<_>>()?;
+        let had: i64 = c.query_row("SELECT COUNT(*) FROM faces WHERE thumb = ?1 AND model = ?2", params![thumb, model], |r| r.get(0))?;
         c.execute("DELETE FROM faces WHERE thumb = ?1 AND model = ?2", params![thumb, model])?;
+        // The picture's content (None when it is not in the index): its faces under an older key
+        // (its edits changed, or its sidecar did not move with it) are the same people.
+        let hash: Option<String> =
+            c.query_row("SELECT hash FROM photos WHERE COALESCE(thumb, hash) = ?1 LIMIT 1", [thumb], |r| r.get(0)).optional()?.flatten();
+        let mut left: Vec<(i64, Vec<f32>, Option<i64>, i64)> = Vec::new();
+        if had == 0
+            && let Some(h) = &hash
+        {
+            let mut st = c.prepare(
+                "SELECT id, emb, person, hidden FROM faces WHERE hash = ?1 AND model = ?2 AND thumb != ?3 AND (person IS NOT NULL OR hidden IN (3, 4))
+                 AND NOT EXISTS (SELECT 1 FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces.thumb)",
+            )?;
+            left = st
+                .query_map(params![h, model, thumb], |r| Ok((r.get(0)?, blob_to_emb(&r.get::<_, Vec<u8>>(1)?), r.get(2)?, r.get(3)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+        }
+        let t = thresholds(model);
         for f in faces {
+            let mut inherit = None;
+            if let Some(i) = left
+                .iter()
+                .enumerate()
+                .map(|(i, l)| (i, similarity(&l.1, &f.emb)))
+                .filter(|(_, sim)| *sim >= t.auto)
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(i, _)| i)
+            {
+                inherit = Some(left.remove(i));
+            }
             let bx = [f.x, f.y, f.w, f.h];
             let hidden = marked
                 .iter()
                 .filter(|(m, _)| overlap(*m, bx) >= SAME_BOX)
                 .max_by(|a, b| overlap(a.0, bx).total_cmp(&overlap(b.0, bx)))
                 .map_or(0, |m| m.1);
+            let (person, hidden) = match &inherit {
+                Some(l) => (l.2, if hidden == 0 { l.3 } else { hidden }),
+                None => (None, hidden),
+            };
             c.execute(
-                "INSERT INTO faces(thumb, model, x, y, w, h, score, px, emb, hidden) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![thumb, model, f.x, f.y, f.w, f.h, f.score, f.px, emb_to_blob(&f.emb), hidden],
+                "INSERT INTO faces(thumb, model, x, y, w, h, score, px, emb, hidden, person, hash) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![thumb, model, f.x, f.y, f.w, f.h, f.score, f.px, emb_to_blob(&f.emb), hidden, person, hash],
             )?;
+            if let Some(l) = inherit {
+                c.execute("DELETE FROM faces WHERE id = ?1", [l.0])?;
+            }
         }
         c.execute("INSERT OR REPLACE INTO faces_done(thumb, model, detect) VALUES(?1, ?2, ?3)", params![thumb, model, DETECT_VERSION])?;
         Ok(())
