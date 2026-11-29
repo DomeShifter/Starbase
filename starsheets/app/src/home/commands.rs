@@ -2,7 +2,6 @@
 //! from here, Ctrl+/ the keyboard shortcuts. Each command is a plain move to somewhere or a view
 //! setting; nothing here touches the "+ New" menu or the top bar.
 
-use serde_json::json;
 use starbase_cmdsearch::{Command, Mode};
 
 use super::{Home, View};
@@ -119,8 +118,9 @@ impl Home {
         ctx.request_repaint();
     }
 
-    /// For the test hook: what the box shows, plus the sort now in force.
+    /// For the test hook: the sort now in force.
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn commands_state(&self) -> serde_json::Value {
-        json!({ "sortBy": self.sort_by, "descending": self.descending, "mixed": self.mixed })
+        serde_json::json!({ "sortBy": self.sort_by, "descending": self.descending, "mixed": self.mixed })
     }
 }
