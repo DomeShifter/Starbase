@@ -1,0 +1,3 @@
+### Added
+
+- Sheets: `=IMPORTRANGE("link or id of another spreadsheet", "Sheet1!A1:C10")` now shows the other file's values. The server reads the range for the person who typed the formula, and only if that person may open the other file; everyone with the spreadsheet open sees the same values, and they are kept in the file. A missing file, a file you may not open, a wrong sheet or range, more than 50,000 cells, or a formula naming its own file show `#REF!`. Not yet: values following later changes of the source (delete the formula and type it again to read it again), the "Allow access" bar, and explanations on hover.

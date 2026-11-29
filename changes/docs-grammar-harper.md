@@ -1,0 +1,2 @@
+### Added
+- Docs now checks grammar as well as spelling. Mistakes such as "could of", "their going" or a space before a comma get a blue double underline (spelling stays a red wavy one); right-click the words for a short explanation and a fix. It checks British English unless your account is set to US, and only real mistakes: no style advice. The checker (Harper) is one separate file shared by all the apps, fetched the first time it is needed and then kept by the browser; it works in the background, so typing never waits for it, and your text never leaves your computer.
