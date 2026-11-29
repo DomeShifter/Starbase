@@ -163,8 +163,9 @@ pub const REGISTRY: [(&str, ModelFile); 5] = [
         },
     ),
     // SigLIP 2 Base, the picture half only, in two sizes (the owner picks one: tags.rs `MODELS`).
-    // Google's release is Apache-2.0; these are the ready-converted ONNX files, pinned to one
-    // revision. The local file names say what they are (upstream calls both "vision_model").
+    // Google's release is Apache-2.0; we convert its weights to ONNX ourselves
+    // (scripts/photos-models/convert_siglip2.py, which also checks them against the original) and
+    // publish the files as assets of one release of this project.
     (
         "siglip2-standard",
         ModelFile {
@@ -172,11 +173,11 @@ pub const REGISTRY: [(&str, ModelFile); 5] = [
             file: "siglip2_base_patch16_256_vision.onnx",
             what: "SigLIP 2 Base picture model (standard)",
             licence: "Apache-2.0",
-            url: "https://huggingface.co/onnx-community/siglip2-base-patch16-256-ONNX (onnx/vision_model.onnx, converted from google/siglip2-base-patch16-256)",
+            url: "https://huggingface.co/google/siglip2-base-patch16-256 (converted to ONNX by scripts/photos-models/convert_siglip2.py)",
             get: Some(Fetch {
-                url: "https://huggingface.co/onnx-community/siglip2-base-patch16-256-ONNX/resolve/d1114256522a37ffa257a0a58017348ab0058db2/onnx/vision_model.onnx",
-                sha256: "f5cb16728a704703f05516ded628397e11dbca4de2eb5db04b0c0bcee988aa7a",
-                size: 371_992_072,
+                url: "https://github.com/DomeShifter/Starbase/releases/download/models-2026-11/siglip2_base_patch16_256_vision.onnx",
+                sha256: "01612793077b95594092cd0ce99d260ddb0c36158c91bc76cdb971852e12752c",
+                size: 371_941_281,
             }),
         },
     ),
@@ -187,11 +188,11 @@ pub const REGISTRY: [(&str, ModelFile); 5] = [
             file: "siglip2_base_patch16_256_vision_quantized.onnx",
             what: "SigLIP 2 Base picture model (light)",
             licence: "Apache-2.0",
-            url: "https://huggingface.co/onnx-community/siglip2-base-patch16-256-ONNX (onnx/vision_model_quantized.onnx, converted from google/siglip2-base-patch16-256)",
+            url: "https://huggingface.co/google/siglip2-base-patch16-256 (converted to ONNX by scripts/photos-models/convert_siglip2.py)",
             get: Some(Fetch {
-                url: "https://huggingface.co/onnx-community/siglip2-base-patch16-256-ONNX/resolve/d1114256522a37ffa257a0a58017348ab0058db2/onnx/vision_model_quantized.onnx",
-                sha256: "f2eb8ccfa3dc0b3761d9ea9a39554fe0f2be71b247ad7f68a80720ec88895650",
-                size: 94_737_653,
+                url: "https://github.com/DomeShifter/Starbase/releases/download/models-2026-11/siglip2_base_patch16_256_vision_quantized.onnx",
+                sha256: "54d92bd57667ef3996055f61e65d28ea1a6b6de04b10f90bdb5b4d3893e3b7ad",
+                size: 101_391_515,
             }),
         },
     ),
