@@ -6,9 +6,15 @@ then replace, Remove picture and Cancel. Checks the saved picture's pixels throu
 server keeps one small JPEG, that another person can see it and a signed-out request cannot.
 
     python3 testing/avatar-input.py --testn <n>
+    starbase-prod-check.py testing/avatar-input.py --browser '{browser}'    (PROD mode: claude only)
+
+PROD mode (STARBASE_PROD set, see starbase-helper-rules.md): production has one account (claude), so the picture is
+tested on claude (never a hard-coded "ada": that gave 404 -> KeyError 'type' on 2026-11-29), the bob checks are skipped,
+and a picture that claude already has is never deleted (the run stops with a PROD-SKIP line instead).
 """
 
 import argparse
+import os
 import struct
 import subprocess
 import sys
@@ -21,6 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, ship_and_run
 
+PROD = bool(os.environ.get("STARBASE_PROD"))
 WORK = Path("/tmp/avatar-input")
 RED, GREEN, BLUE, WHITE = (255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255)
 
@@ -67,7 +74,7 @@ def check(browser, testn):
         # A standing listener keeps the file chooser intercepted: this dialog opens its chooser in the same frame
         # as the click, before a listener added just for one click has reached the browser.
         s.pg.on("filechooser", lambda chooser: None)
-        mine = s.base + "/api/avatar/ada"
+        mine = f"{s.base}/api/avatar/{s.user}"
 
         def state():
             return (s.snapshot("account") or {}).get("avatar") or {}
@@ -83,6 +90,8 @@ def check(browser, testn):
             assert s.upload(str(WORK / file), target="avatar:choose")
 
         # Baseline: no picture (earlier runs may have left one).
+        if PROD and s.pg.request.get(mine).status == 200:
+            raise RuntimeError("PROD-SKIP: claude already has a picture; this run would delete it")
         assert s.pg.request.delete(s.base + "/api/avatar").ok
         s.open("drive")
         assert s.wait_for(lambda: state().get("mine") == "no", secs=15), f"baseline: {state()}"
@@ -142,15 +151,18 @@ def check(browser, testn):
         import http.cookiejar
         import json
 
-        bob = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-        login = urllib.request.Request(s.base + "/api/login", json.dumps({"username": "bob", "password": "bobspassword"}).encode(), {"Content-Type": "application/json"})
-        assert bob.open(login, timeout=10).status == 200
-        assert bob.open(mine, timeout=10).status == 200
-        try:
-            bob.open(urllib.request.Request(s.base + "/api/avatar/ada", b"x", method="POST"), timeout=10)
-            raise AssertionError("someone else's picture was writable")
-        except urllib.error.HTTPError as e:
-            assert e.code in (404, 405), e.code
+        if PROD:
+            print("INFO PROD: bob checks skipped (need a second user); the single-user checks stand", flush=True)
+        else:
+            bob = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+            login = urllib.request.Request(s.base + "/api/login", json.dumps({"username": "bob", "password": "bobspassword"}).encode(), {"Content-Type": "application/json"})
+            assert bob.open(login, timeout=10).status == 200
+            assert bob.open(mine, timeout=10).status == 200
+            try:
+                bob.open(urllib.request.Request(s.base + "/api/avatar/ada", b"x", method="POST"), timeout=10)
+                raise AssertionError("someone else's picture was writable")
+            except urllib.error.HTTPError as e:
+                assert e.code in (404, 405), e.code
         # To look at (not asserted): the sharing dialog, the account menu and the Sheets top bar with the picture.
         for name, clicks in (("share", [("Sample deck", 3), ("Share…", 1)]), ("menu", [("account:avatar", 1)])):
             try:
@@ -214,15 +226,16 @@ def check(browser, testn):
         assert s.pg.request.get(mine).status == 204
         assert s.wait_for(lambda: state().get("mine") == "no", secs=15), state()
         s.shot(f"{browser}-avatar-removed")
-    print(f"PASS {browser}: avatar editor (refused files 2, turns 6, drag, save, replace, cancel, remove; seen by bob, not signed out)", flush=True)
+    print(f"PASS {browser}: avatar editor (refused files 2, turns 6, drag, save, replace, cancel, remove{'' if PROD else '; seen by bob, not signed out'})", flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--testn", type=int, required=True)
+    parser.add_argument("--testn", type=int, default=None)  # not needed in PROD mode
+    parser.add_argument("--browser", default="")  # one browser (starbase-prod-check.py passes it); default both
     parser.add_argument("--remote", action="store_true")
     args = parser.parse_args()
     if not args.remote:
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/avatar-input", shots_to=str(Path.home() / ".cache/starbase-shots/avt")))
-    for browser in ("chromium", "firefox"):
+    for browser in ([args.browser] if args.browser in ("chromium", "firefox") else ["chromium", "firefox"]):
         check(browser, args.testn)
