@@ -25,8 +25,13 @@ pub(super) const KINDS: [(&str, &str); 6] = [
 const WHO: [&str; 3] = ["Anyone", "Owned by me", "Owned by others"];
 const WHEN: [&str; 5] = ["Any time", "Today", "Last 7 days", "Last 30 days", "This year"];
 
+/// The Type chip's name of `kind` ("Spreadsheets", …).
+pub(super) fn kind_label(kind: &str) -> &'static str {
+    KINDS.iter().find(|(k, _)| *k == kind).map_or("Files", |(_, l)| *l)
+}
+
 /// What a file is, for the Type chip.
-fn kind_of(name: &str) -> &'static str {
+pub(super) fn kind_of(name: &str) -> &'static str {
     if crate::store::is_slides(name) {
         "slides"
     } else {
@@ -69,6 +74,21 @@ fn year_start(now: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The app selector's file-type pages (card 68): one type only, from every folder, newest first.
+    #[test]
+    fn kind_page_lists_one_type_newest_first() {
+        let f = |name: &str, folder: &str, modified| FileRow { name: name.into(), folder: folder.into(), modified, ..Default::default() };
+        let mut home = Home::default();
+        home.files = vec![f("a.xlsx", "ada/x", 1), f("b.docx", "ada", 2), f("c.xlsx", "ada", 3), f("d.pptx", "ada", 4), f("e.png", "ada", 5)];
+        home.view = Some(View::Kind("sheet"));
+        let names: Vec<String> = home.contents().1.into_iter().map(|r| r.name).collect();
+        assert_eq!(names, ["c.xlsx", "a.xlsx"]);
+        home.view = Some(View::Kind("slides"));
+        assert_eq!(home.contents().1.len(), 1);
+        assert_eq!(home.title()[0].0, "Presentations");
+        assert_eq!(kind_label("doc"), "Documents");
+    }
 
     #[test]
     fn chips_combine() {

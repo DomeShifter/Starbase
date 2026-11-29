@@ -6,31 +6,45 @@ use super::LEFT;
 use crate::{house, theme};
 
 #[cfg(target_arch = "wasm32")]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Workspace {
     Drive,
     Photos,
+    Sheets,
+    Docs,
+    Slides,
     Kanban,
     Notes,
 }
 
+/// The apps behind the "other apps" button (four rounded squares), in the order shown.
+#[cfg(target_arch = "wasm32")]
+pub(super) const OTHER_APPS: [Workspace; 5] = [Workspace::Sheets, Workspace::Docs, Workspace::Slides, Workspace::Kanban, Workspace::Notes];
+
 #[cfg(target_arch = "wasm32")]
 impl Workspace {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Drive => "Drive",
             Self::Photos => "Photos",
+            Self::Sheets => "Sheets",
+            Self::Docs => "Docs",
+            Self::Slides => "Slides",
             Self::Kanban => "Kanban",
             Self::Notes => "Notes",
         }
     }
 
+    /// The title beside the app buttons, as two short lines ("Starbase" over the app's name).
     fn title(self) -> &'static str {
         match self {
-            Self::Drive => "Starbase Drive",
-            Self::Photos => "Photos",
-            Self::Kanban => "Starbase Kanban",
-            Self::Notes => "Starbase Notes",
+            Self::Drive => "Starbase\nDrive",
+            Self::Photos => "Starbase\nPhotos",
+            Self::Sheets => "Starbase\nSheets",
+            Self::Docs => "Starbase\nDocs",
+            Self::Slides => "Starbase\nSlides",
+            Self::Kanban => "Starbase\nKanban",
+            Self::Notes => "Starbase\nNotes",
         }
     }
 
@@ -38,79 +52,163 @@ impl Workspace {
         match self {
             Self::Drive => crate::icons::drive_logo(size),
             Self::Photos => crate::icons::photos_logo(size),
+            Self::Sheets => crate::icons::app_logo("starsheets", size),
+            Self::Docs => crate::icons::app_logo("stardocs", size),
+            Self::Slides => crate::icons::app_logo("starslides", size),
             Self::Kanban => crate::icons::kanban_logo(size),
             Self::Notes => crate::icons::notes_logo(size),
         }
     }
 
-    fn slug(self) -> &'static str {
+    pub(super) fn slug(self) -> &'static str {
         match self {
             Self::Drive => "drive",
             Self::Photos => "photos",
+            Self::Sheets => "sheets",
+            Self::Docs => "docs",
+            Self::Slides => "slides",
             Self::Kanban => "kanban",
             Self::Notes => "notes",
         }
     }
+
+    /// The Drive file type a file-type page lists (Sheets, Docs, Slides), as in the Type chip.
+    pub(super) fn kind(self) -> Option<&'static str> {
+        match self {
+            Self::Sheets => Some("sheet"),
+            Self::Docs => Some("doc"),
+            Self::Slides => Some("slides"),
+            _ => None,
+        }
+    }
+
+    /// The app whose file-type page lists `kind`.
+    pub(super) fn of_kind(kind: &str) -> Option<Self> {
+        [Self::Sheets, Self::Docs, Self::Slides].into_iter().find(|w| w.kind() == Some(kind))
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
+thread_local! {
+    /// Whether this server makes presentations (the Slides icon shows only then); set by the home screen.
+    static SLIDES: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// Whether the other-apps panel was open in the last frame (for the test hook).
+    static APPS_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn set_slides(on: bool) {
+    SLIDES.with(|c| c.set(on));
+}
+
+/// Whether the other-apps panel is open (test hook).
+#[cfg(target_arch = "wasm32")]
+pub(super) fn apps_open() -> bool {
+    APPS_OPEN.with(|c| c.get())
+}
+
+/// The Deep Space accent: #25338F in the light look, #AEB8FF in the dark one.
+#[cfg(target_arch = "wasm32")]
+fn accent() -> egui::Color32 {
+    if theme::photo_dark() { egui::Color32::from_rgb(0xAE, 0xB8, 0xFF) } else { egui::Color32::from_rgb(0x25, 0x33, 0x8F) }
+}
+
+/// One square app button of the top bar: hover and keyboard-focus tint, then the caller paints inside.
+#[cfg(target_arch = "wasm32")]
+fn app_button(ui: &mut Ui, id: &str, label: &str, size: f32, enabled: bool) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let response = ui.interact(rect, egui::Id::new(("app_button", id)), sense).on_hover_text(label);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, 10, theme::menu_hover());
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, 10, egui::Stroke::new(2.0, accent()), egui::StrokeKind::Inside);
+    }
+    response
+}
+
+/// The "other apps" mark: four rounded squares outlined in the accent colour.
+#[cfg(target_arch = "wasm32")]
+fn paint_apps_mark(painter: &egui::Painter, centre: egui::Pos2) {
+    let (side, gap) = (12.0, 4.0);
+    let stroke = egui::Stroke::new(2.5, accent());
+    for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let c = centre + vec2(dx * (side + gap) / 2.0, dy * (side + gap) / 2.0);
+        painter.rect_stroke(egui::Rect::from_center_size(c, vec2(side, side)), 4, stroke, egui::StrokeKind::Middle);
+    }
+}
+
+/// The top bar's app selector (James's design, card 68): Drive and Photos always showing as their
+/// logos, then the "other apps" button (four rounded squares) whose panel shows the other apps as
+/// icons only, then the current app's title. Returns the app picked.
+#[cfg(target_arch = "wasm32")]
 pub(super) fn workspace(ui: &mut Ui, current: Workspace, photos: bool, enabled: bool) -> Option<Workspace> {
     let compact = ui.available_width() < 740.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(if compact { 78.0 } else { LEFT - 24.0 }, 48.0), egui::Sense::hover());
-    let mut title =
+    let (rect, _) = ui.allocate_exact_size(vec2(if compact { 140.0 } else { LEFT - 24.0 }, 48.0), egui::Sense::hover());
+    let mut bar =
         ui.new_child(egui::UiBuilder::new().id_salt("workspace_title").max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    let (button, _) = title.allocate_exact_size(vec2(66.0, 44.0), egui::Sense::hover());
-    let response = title.interact(button, egui::Id::unique("workspace_switcher").with(current.slug()), egui::Sense::click());
-    let response = response.on_hover_text("Switch app");
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Switch app"));
-    let painter = title.painter();
-    painter.rect_filled(button, 10, if response.hovered() { theme::menu_hover() } else { theme::drive_surface() });
-    if let Some(logo) = current.logo(36.0) {
-        let logo_rect = egui::Rect::from_center_size(button.left_center() + vec2(23.0, 0.0), vec2(36.0, 36.0));
-        logo.paint_at(&title, logo_rect);
-        if current == Workspace::Photos {
-            house::target(ui.ctx(), "photo-logo", logo_rect);
-        }
-        if current == Workspace::Kanban {
-            house::target(ui.ctx(), "kanban-logo", logo_rect);
-        }
-        if current == Workspace::Notes {
-            house::target(ui.ctx(), "notes-logo", logo_rect);
-        }
-    }
-    if let Some(arrow) = crate::icons::icon("expand_more") {
-        let arrow_rect = egui::Rect::from_center_size(button.right_center() - vec2(14.0, 0.0), vec2(18.0, 18.0));
-        arrow.paint_at(&title, arrow_rect);
-        house::target(ui.ctx(), "workspace:arrow", arrow_rect);
-    }
-    house::target(ui.ctx(), "workspace:switch", button);
+    bar.spacing_mut().item_spacing.x = 2.0;
     let mut choice = None;
-    let mut popup = egui::Popup::menu(&response);
+    for app in [Workspace::Drive, Workspace::Photos] {
+        let available = enabled && (app != Workspace::Photos || photos);
+        let button = app_button(&mut bar, app.slug(), app.name(), 44.0, available);
+        if let Some(logo) = app.logo(34.0) {
+            let logo = if available || app == current { logo } else { logo.tint(egui::Color32::from_white_alpha(110)) };
+            let logo_rect = egui::Rect::from_center_size(button.rect.center(), vec2(34.0, 34.0));
+            logo.paint_at(&bar, logo_rect);
+            if app == Workspace::Photos {
+                house::target(ui.ctx(), "photo-logo", logo_rect);
+            }
+        }
+        house::target(ui.ctx(), &format!("workspace:{}", app.slug()), button.rect);
+        if button.clicked() {
+            choice = Some(app);
+        }
+    }
+    let more = app_button(&mut bar, "apps", "Other apps", 44.0, enabled);
+    paint_apps_mark(bar.painter(), more.rect.center());
+    house::target(ui.ctx(), "workspace:switch", more.rect);
+    house::target(ui.ctx(), "workspace:apps", more.rect);
+    let mut popup = egui::Popup::menu(&more).id(egui::Id::new("apps_panel"));
     if !enabled {
         popup = popup.open(false);
     }
-    popup.show(|ui| {
+    let shown = popup.show(|ui| {
         house::menu(ui, 180.0);
-        for app in [Workspace::Drive, Workspace::Photos, Workspace::Kanban, Workspace::Notes] {
-            let available = app != current && (app != Workspace::Photos || photos);
-            let text = RichText::new(app.name()).size(house::BODY);
-            let mut item = egui::Button::new(text);
-            if let Some(icon) = app.logo(20.0) {
-                item = egui::Button::image_and_text(icon.fit_to_exact_size(vec2(20.0, 20.0)), RichText::new(app.name()).size(house::BODY));
+        let slides = SLIDES.with(|c| c.get());
+        let apps: Vec<Workspace> = OTHER_APPS.into_iter().filter(|a| *a != Workspace::Slides || slides).collect();
+        egui::Grid::new("apps_grid").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
+            for (i, app) in apps.into_iter().enumerate() {
+                let cell = app_button(ui, &format!("other:{}", app.slug()), app.name(), 56.0, true);
+                if app == current {
+                    ui.painter().rect_filled(cell.rect, 10, theme::drive_selection());
+                }
+                if let Some(logo) = app.logo(40.0) {
+                    logo.paint_at(ui, egui::Rect::from_center_size(cell.rect.center(), vec2(40.0, 40.0)));
+                }
+                house::target(ui.ctx(), &format!("apps:{}", app.slug()), cell.rect);
+                if cell.clicked() {
+                    choice = Some(app);
+                    ui.close();
+                }
+                if i % 3 == 2 {
+                    ui.end_row();
+                }
             }
-            let row = ui.add_enabled(available, item.min_size(vec2(ui.available_width(), 32.0)).selected(app == current));
-            house::target(ui.ctx(), &format!("workspace:{}", app.slug()), row.rect);
-            if row.clicked() {
-                choice = Some(app);
-                ui.close();
-            }
-        }
+        });
     });
-    if !compact {
-        title.add_space(house::S);
-        title.label(RichText::new(current.title()).size(20.0).color(theme::text()));
+    APPS_OPEN.with(|c| c.set(shown.is_some()));
+    if let Some(shown) = &shown {
+        house::target(ui.ctx(), "apps:panel", shown.response.rect);
     }
-    choice
+    if !compact {
+        bar.add_space(house::S);
+        bar.label(RichText::new(current.title()).size(17.0).line_height(Some(20.0)).color(theme::text()));
+    }
+    // Picking the app already showing does nothing, except Drive (back to My files) and Photos.
+    choice.filter(|app| *app != current || matches!(app, Workspace::Drive))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
