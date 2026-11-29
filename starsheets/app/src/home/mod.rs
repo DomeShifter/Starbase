@@ -37,6 +37,8 @@ mod notes;
 mod photo_edit;
 mod photos;
 #[cfg(target_arch = "wasm32")]
+pub(crate) use photos::decode_web;
+#[cfg(target_arch = "wasm32")]
 pub(crate) use photos::said;
 mod sharing;
 mod sidebar;
