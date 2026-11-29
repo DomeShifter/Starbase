@@ -31,13 +31,11 @@ def main():
     pe = lambda: S.snapshot("home.photos.people") or {}
     tg = lambda: S.snapshot("targets") or {}
     api = lambda p: pg.request.get(f"{S.base}{p}").json()
-    if pe().get("can_download"):
-        for _ in range(30):  # status loads when People opens: re-click the tab until the button shows
-            if any("Download face models" in k for k in tg()): break
-            S.hook("home:photos:tab", tab="photos"); time.sleep(1); S.hook("home:photos:tab", tab="people"); time.sleep(3)
-        S.click_text("Download face models and turn on")
-        rec("models downloaded", S.wait_for(lambda: not pe().get("missing") and not (pe().get("download") or {}).get("busy"), secs=400))
-    if "Turn on" in tg(): S.click_text("Turn on")
+    if pe().get("can_download") or pe().get("missing"):
+        pg.request.post(f"{S.base}/api/photos/faces/models", data="{}", headers={"Content-Type": "application/json"})
+        rec("models downloaded", S.wait_for(lambda: not (S.pg.request.get(f"{S.base}/api/photos/people").json().get("missing")), secs=400, every=5))
+        S.hook("home:photos:tab", tab="photos"); time.sleep(1); S.hook("home:photos:tab", tab="people"); time.sleep(3)
+    pg.request.post(f"{S.base}/api/photos/faces", data='{"on":true}', headers={"Content-Type": "application/json"})  # the menu row only wraps this
     S.wait_for(lambda: pe().get("on") is True, secs=30)
     loose = lambda: [g for g in pe().get("groups", []) if str(g["id"]).startswith("f")]
     ok = S.wait_for(lambda: len(loose()) >= 2, secs=420, every=5)
