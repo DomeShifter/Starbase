@@ -41,6 +41,9 @@ def main():
     except AssertionError:
         print("turn-on: no target, API used", flush=True); pg.request.post(f"{S.base}/api/photos/faces", data='{"on":true}', headers={"Content-Type": "application/json"})
     S.wait_for(lambda: pe().get("on") is True, secs=30)
+    # the People page only reads the list when it opens: let detection finish, then reopen the tab (first run on a fresh server saw 0 entries otherwise)
+    S.wait_for(lambda: (lambda pr: pr.get("faces") and pr.get("done") == pr.get("all"))(api("/api/photos/people").get("progress") or {}), secs=420, every=5)
+    S.hook("home:photos:tab", tab="photos"); time.sleep(1); S.hook("home:photos:tab", tab="people"); time.sleep(4)
     loose = lambda: [g for g in pe().get("groups", []) if str(g["id"]).startswith("f")]
     ok = S.wait_for(lambda: len(loose()) >= 2, secs=420, every=5)
     st = pe(); S.shot(f"{br}-1-loose")
