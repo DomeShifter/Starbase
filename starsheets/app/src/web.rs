@@ -782,6 +782,24 @@ pub(crate) fn pick_media(got: Box<dyn Fn(String, Vec<u8>)>) {
     pick(Some("image/*,video/*"), Some("starbase_photo_upload"), got);
 }
 
+/// Pictures on the computer's clipboard (index.html `__sbPasteImages`, needs a secure page and the
+/// browser's permission): `got` is called for each one (a name made up here, the bytes).
+pub(crate) fn paste_pictures(got: Box<dyn Fn(String, Vec<u8>)>) {
+    let Some(w) = web_sys::window() else { return };
+    let Some(f) = js_sys::Reflect::get(&w, &"__sbPasteImages".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) else { return };
+    let Ok(promise) = f.call0(&JsValue::NULL).and_then(|p| p.dyn_into::<js_sys::Promise>()) else { return };
+    wasm_bindgen_futures::spawn_local(async move {
+        let Ok(list) = wasm_bindgen_futures::JsFuture::from(promise).await else { return };
+        for item in js_sys::Array::from(&list).iter() {
+            let name = js_sys::Reflect::get(&item, &"name".into()).ok().and_then(|n| n.as_string());
+            let bytes = js_sys::Reflect::get(&item, &"bytes".into()).ok().map(|b| js_sys::Uint8Array::new(&b).to_vec());
+            if let (Some(name), Some(bytes)) = (name, bytes) {
+                got(name, bytes);
+            }
+        }
+    });
+}
+
 /// The browser's file picker for any kind of file. `got` is called for each file picked.
 /// Asks for one picture file of the given types (the avatar editor).
 pub(crate) fn pick_picture(types: &str, got: Box<dyn Fn(String, Vec<u8>)>) {

@@ -53,6 +53,26 @@ const GAP: f32 = 4.0;
 const RETRY: f64 = 2.0;
 /// How often the listing is asked for again while pictures are still being read (s).
 const RELIST: f64 = 3.0;
+/// How long after a paste the open folder keeps being listed again (see `relist_until`).
+pub(super) const PASTE_RELIST_FOR: f64 = 12.0;
+
+/// Whether the open folder should be listed again: pictures still being prepared, a paste just
+/// landed (its copy reaches the index a moment later), or a listed picture is still pending.
+fn wants_relist(waiting: u64, now: f64, relist_until: f64, pending: bool) -> bool {
+    waiting > 0 || now < relist_until || pending
+}
+
+#[cfg(test)]
+mod relist_tests {
+    #[test]
+    fn a_paste_keeps_the_folder_listing_fresh_for_a_while() {
+        use super::{PASTE_RELIST_FOR, wants_relist};
+        // Ctrl+V at t=100: the server said 0 waiting and nothing pending, yet the copy is coming.
+        assert!(wants_relist(0, 101.0, 100.0 + PASTE_RELIST_FOR, false));
+        assert!(!wants_relist(0, 100.0 + PASTE_RELIST_FOR + 0.1, 100.0 + PASTE_RELIST_FOR, false));
+        assert!(wants_relist(2, 500.0, 0.0, false) && wants_relist(0, 500.0, 0.0, true));
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 const BUDGET: usize = 96 * 1024 * 1024;
@@ -336,6 +356,9 @@ pub(super) struct PhotoMode {
     pub loading: bool,
     pub error: Option<String>,
     pub waiting: u64,
+    /// Until this time the open folder is listed again every RELIST seconds: a copy pasted in
+    /// reaches the server's Photos index a moment after the copy itself (Ctrl+V showed nothing).
+    pub relist_until: f64,
     listed_at: f64,
     list_request: u64,
     inbox: Arc<Mutex<Vec<Got>>>,
@@ -382,6 +405,12 @@ pub(super) struct PhotoMode {
     pub shell: shell::Shell,
     /// What the Drive around Photos is asked to do (stars, the bin, Details).
     pub out: Vec<Out>,
+    /// The folder's empty-space right-click menu is open (test hook).
+    bg_open: bool,
+    /// Last frame the grid took keys (nothing focused, no viewer or dialog): test hook.
+    keys_free: bool,
+    /// Ctrl/⌘-V presses the grid acted on (test hook: tells a lost key from a lost paste).
+    paste_keys: u32,
 }
 
 impl Default for PhotoMode {
@@ -402,6 +431,7 @@ impl Default for PhotoMode {
             loading: false,
             error: None,
             waiting: 0,
+            relist_until: 0.0,
             listed_at: -1e9,
             list_request: 0,
             up: Default::default(),
@@ -429,6 +459,9 @@ impl Default for PhotoMode {
             lk: locked::Locked::default(),
             tl: timeline::Timeline::default(),
             out: Vec::new(),
+            bg_open: false,
+            keys_free: false,
+            paste_keys: 0,
         }
     }
 }
@@ -803,12 +836,12 @@ impl PhotoMode {
             && !self.loading
             && self.enabled == Some(true)
             && self.alb.tab.folder_grid()
-            && (self.waiting > 0 || self.pics.iter().any(|p| p.state == "pending"))
+            && wants_relist(self.waiting, now, self.relist_until, self.pics.iter().any(|p| p.state == "pending"))
             && now - self.listed_at > RELIST
         {
             self.list(ctx, store, f);
         }
-        if self.waiting > 0 {
+        if self.waiting > 0 || now < self.relist_until {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(RELIST));
         }
         self.locked_logic(ctx, store);
@@ -1104,6 +1137,8 @@ impl PhotoMode {
             } else if self.shell.scope == shell::Scope::All {
                 house::empty_state(ui, Some("photo_library"), "No photos yet", "Turn on Photos in a folder to see its pictures here.", None);
             } else {
+                let empty_rect = ui.available_rect_before_wrap();
+                self.bg_menu(ui, empty_rect);
                 if house::empty_state(ui, Some("photo_library"), "No photos yet", "Upload some to this folder.", Some("Upload")) {
                     self.upload_pick(&ui.ctx().clone(), store);
                 }
@@ -1116,6 +1151,31 @@ impl PhotoMode {
         } else {
             self.grid(ui, store);
         }
+    }
+
+    /// The right-click menu on the folder's empty space: New folder, Paste. The area is laid under
+    /// everything else, so a picture's own menu still wins on a picture.
+    fn bg_menu(&mut self, ui: &mut Ui, rect: Rect) {
+        house::target(ui.ctx(), "photos:bg", rect);
+        let resp = ui.interact(rect, ui.auto_id_with("photos_bg"), Sense::click());
+        if resp.clicked() {
+            self.clear_selection();
+        }
+        let mut chosen = None;
+        resp.context_menu(|ui| {
+            house::menu(ui, 240.0);
+            if house::menu_row(ui, Some("create_new_folder"), "New folder", "", true) {
+                chosen = Some(Out::NewFolder);
+                ui.close();
+            }
+            house::menu_sep(ui);
+            if house::menu_row(ui, Some("content_paste"), "Paste", "Ctrl+V", true) {
+                chosen = Some(Out::Paste);
+                ui.close();
+            }
+        });
+        self.bg_open = resp.context_menu_opened();
+        self.out.extend(chosen);
     }
 
     /// The ratio (width / height) picture `i` is laid out with.
@@ -1134,6 +1194,9 @@ impl PhotoMode {
         let mut seen = 0..0;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show_viewport(ui, |ui, view| {
             let (_, area) = ui.allocate_space(vec2(width, total));
+            // Behind the pictures: a right-click on the gaps (or below the last row) offers New folder and Paste.
+            let seen_rect = view.translate(area.min.to_vec2()).intersect(ui.clip_rect());
+            self.bg_menu(ui, seen_rect);
             // One screen above and below what is shown.
             let (lo, hi) = (view.min.y - view.height(), view.max.y + view.height());
             let first = tops.partition_point(|t| *t < lo).saturating_sub(1);
@@ -1174,6 +1237,7 @@ impl PhotoMode {
         // Esc clears the selection, Ctrl/⌘-A selects every picture listed (when no viewer, dialog
         // or text box has the keys).
         let free = self.viewer.is_none() && self.pick.dialog.is_none() && self.pick.picker.is_none() && ctx.memory(|m| m.focused().is_none());
+        self.keys_free = free;
         if free && !self.alb.selected.is_empty() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.clear_selection();
         }
@@ -1189,6 +1253,18 @@ impl PhotoMode {
                 self.act(&ctx, store, Act::Remove, ids, None);
             } else if plain || shift {
                 self.act(&ctx, store, Act::Delete, ids, None);
+            }
+        }
+        // Ctrl/⌘-C copies the selection onto Starbase's clipboard; Ctrl/⌘-V pastes into this folder.
+        if free {
+            let (copy, _, paste) = ctx.input_mut(super::input::clip_keys);
+            if copy && !self.alb.selected.is_empty() {
+                let ids = self.selection();
+                self.act(&ctx, store, Act::Copy, ids, None);
+            }
+            if paste {
+                self.paste_keys += 1;
+                self.out.push(Out::Paste);
             }
         }
         if free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
@@ -1342,6 +1418,9 @@ impl PhotoMode {
         let has = |id: &str, s: u32| self.tex.has(&(id.to_string(), s));
         json!({
             "on": self.on,
+            "bgMenuOpen": self.bg_open,
+            "keysFree": self.keys_free,
+            "pasteKeys": self.paste_keys,
             "shown": shown,
             "folder": self.folder,
             "enabled": self.enabled,
