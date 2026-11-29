@@ -292,8 +292,6 @@ impl TagState {
     }
 
     /// What the step is doing, or why it can't.
-    // For the AI tags status in the API, the next step of the plan.
-    #[allow(dead_code)]
     pub fn note(&self) -> String {
         self.note.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }

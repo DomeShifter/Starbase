@@ -665,3 +665,71 @@ fn imports_are_fingerprinted_named_and_kept() {
     assert_eq!(wanted_imports(&mut a), (Vec::new(), true));
     assert!(wb(&a).imports.is_empty());
 }
+
+/// IMPORTRANGE snapshots go into StarSheets' section of the .xlsx and come back on opening
+/// (the live room closed in between): the formula and its dependents show the values again,
+/// with nothing fetched, and both readers of the file (server, tab) get the same fingerprint.
+#[test]
+fn imports_survive_saving_and_opening_the_file() {
+    use gridcraft_engine::core::{CellRef, Value};
+    let at = |s: &Session, cell: &str| s.active().unwrap().wb.sheets[0].value(CellRef::parse(cell).unwrap());
+    let mut a = session();
+    a.execute("cell.set", json!({"cell": "B2", "input": "=IMPORTRANGE(\"abc\",\"A1:B2\")"})).unwrap();
+    a.execute("cell.set", json!({"cell": "E1", "input": "=B2+10"})).unwrap();
+    assert_eq!(set_import(&mut a, "abc", "A1:B2", &Ok(json!([[1, "x"], [true, null]]))), Ok(true));
+    assert_eq!(set_import(&mut a, "gone", "A1", &Err("notFound".into())), Ok(true));
+    assert_eq!(at(&a, "E1"), Value::Number(11.0));
+    let mut out = (*wb(&a)).clone();
+    out.host_data = Some("{\"v\":1,\"dv\":[]}".into());
+    into_host(&mut out);
+    let bytes = gridcraft_engine::io::save_bytes(&out, "t.xlsx").unwrap();
+    let open = |bytes: &[u8]| {
+        let mut s = Session::new();
+        let b64 = gridcraft_engine::io::base64_encode(bytes);
+        s.execute("file.open", json!({"name": "t.xlsx", "base64": b64})).unwrap();
+        s
+    };
+    // Opened without the section read: what the room did before E2.
+    let plain = open(&bytes);
+    assert!(matches!(at(&plain, "E1"), Value::Error(_)));
+    let mut b = open(&bytes);
+    from_host_recalc(&mut b);
+    assert_eq!(at(&b, "C2"), Value::text("x"));
+    assert_eq!(at(&b, "E1"), Value::Number(11.0), "dependents are recalculated");
+    assert_eq!(wb(&b).imports, wb(&a).imports);
+    let host: Json = serde_json::from_str(wb(&b).host_data.as_deref().unwrap()).unwrap();
+    assert_eq!(host, json!({"v": 1, "dv": []}), "the list leaves the section while open, other parts stay");
+    let mut c = open(&bytes);
+    from_host_recalc(&mut c);
+    assert_eq!(fingerprint(&wb(&b)), fingerprint(&wb(&c)));
+    // Saving again without imports takes the list out of the section.
+    let mut none = (*wb(&b)).clone();
+    none.imports = Default::default();
+    none.host_data = None;
+    let mut with = none.clone();
+    with.host_data = Some(json!({"v": 1, "imports": []}).to_string());
+    into_host(&mut with);
+    assert_eq!(with.host_data, None);
+}
+
+/// A section from an edited copy may hold anything: bad keys, oversized snapshots and more
+/// than 50 imports are left out, the rest comes back.
+#[test]
+fn imports_from_an_edited_section_are_checked() {
+    let mut list = vec![
+        json!({"source": "ok", "range": "A1", "state": {"error": "notFound"}}),
+        json!({"source": "bad", "range": "not a range", "state": {"error": "notFound"}}),
+        json!({"source": "", "range": "A1", "state": {"error": "notFound"}}),
+        json!({"nonsense": true}),
+    ];
+    for i in 0..80 {
+        list.push(json!({"source": format!("f{i}"), "range": "A1", "state": {"error": "notFound"}}));
+    }
+    let mut wb = (*wb(&session())).clone();
+    wb.host_data = Some(json!({"v": 1, "imports": list}).to_string());
+    assert!(from_host(&mut wb));
+    assert!(wb.imports.len() <= gridcraft_engine::model::IMPORT_MAX_COUNT);
+    assert!(wb.imports.iter().any(|i| i.key.source == "ok"));
+    assert!(!wb.imports.iter().any(|i| i.key.source.is_empty() || i.key.source == "bad"));
+    assert_eq!(wb.host_data, None);
+}
