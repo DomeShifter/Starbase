@@ -52,6 +52,7 @@ mod house;
 mod icons;
 #[cfg(target_arch = "wasm32")]
 mod images;
+mod importbar;
 mod input;
 mod linkcard;
 #[cfg(target_arch = "wasm32")]
