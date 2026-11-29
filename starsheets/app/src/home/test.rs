@@ -33,6 +33,8 @@ impl Home {
             "notes": notes,
             // The "+ New" button of the top bar (targets "New" in Drive, "photos:new" in Photos).
             "new": json!({ "menu_open": self.new_open }),
+            // What Copy put on Starbase's clipboard: how many, and whether it is a cut.
+            "clipboard": self.clipboard.as_ref().map(|(items, cut)| json!({ "count": items.len(), "cut": cut })),
             "preview": self.file_preview.as_ref().map(|p| p.test_state()),
             // The last right-click menu's rows: [{label, rect: [x0, y0, x1, y1]}].
             "menu": self.menu_rects.iter().map(|(l, r)| json!({ "label": l, "rect": [r.min.x, r.min.y, r.max.x, r.max.y] })).collect::<Vec<_>>(),

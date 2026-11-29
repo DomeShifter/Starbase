@@ -144,6 +144,8 @@ enum Reply {
     /// Storage figures: used, in the bin, free on the disk (None: unknown).
     Storage(u64, u64, Option<u64>),
     Refresh,
+    /// A picture pasted into the Photos folder shown: list it again.
+    PhotosPasted,
     NewFolder(String),
     Thumb(String, String, Option<egui::ColorImage>),
     Download(String, Vec<u8>),
@@ -1168,6 +1170,12 @@ impl Home {
                 }
                 Reply::Storage(u, b, f) => self.storage = Some((u, b, f)),
                 Reply::Refresh => self.refresh(ctx),
+                Reply::PhotosPasted => {
+                    self.refresh(ctx);
+                    if let Some(f) = self.photos.folder.clone() {
+                        self.photos.list(ctx, &self.store, &f);
+                    }
+                }
                 Reply::NewFolder(path) => {
                     self.refresh(ctx);
                     self.undo.made(path.clone());

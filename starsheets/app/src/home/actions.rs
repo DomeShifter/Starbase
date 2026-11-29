@@ -217,6 +217,25 @@ impl Home {
         self.selected.clear();
     }
 
+    /// Paste in a Photos folder: Starbase's own copied pictures (Drive's clipboard), else the
+    /// pictures on the computer's clipboard (when the browser lets the page read them).
+    fn photo_paste(&mut self, ctx: &egui::Context) {
+        let Some(folder) = self.photo_folder() else { return };
+        match self.clipboard.clone() {
+            Some((items, false)) => {
+                for item in items {
+                    let url = match &item {
+                        Item::File(id) => format!("api/files/{id}/copy?folder={}", enc(&folder)),
+                        Item::Folder(p) => format!("api/folders/copy?path={}&to={}", enc(p), enc(&folder)),
+                    };
+                    call(&self.store, &self.inbox, ctx, Method::Post, url, None, |_| Reply::PhotosPasted);
+                }
+            }
+            Some((_, true)) => self.paste_into(ctx, folder),
+            None => self.photos.paste_os_pictures(ctx, &self.store, &folder),
+        }
+    }
+
     pub(super) fn paste_into(&mut self, ctx: &egui::Context, folder: String) {
         if let Some((items, cut)) = self.clipboard.clone() {
             if cut {
@@ -440,6 +459,17 @@ impl Home {
                 photos::Out::Undo => self.undo(ctx),
                 photos::Out::Delete(ids) => self.delete(ctx, ids.into_iter().map(Item::File).collect()),
                 photos::Out::Info(id) => self.show_details(ctx, Item::File(id)),
+                photos::Out::Copy(ids) => self.clipboard = Some((ids.into_iter().map(Item::File).collect(), false)),
+                photos::Out::NewFolder => {
+                    if let Some(folder) = self.photo_folder() {
+                        let url = format!("api/folders?path={}&name=New%20folder", enc(&folder));
+                        call(&self.store, &self.inbox, ctx, Method::Post, url, None, |b| {
+                            let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+                            Reply::NewFolder(v["path"].as_str().unwrap_or("").to_string())
+                        });
+                    }
+                }
+                photos::Out::Paste => self.photo_paste(ctx),
             }
         }
     }

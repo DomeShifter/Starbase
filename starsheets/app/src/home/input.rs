@@ -95,6 +95,8 @@ impl Home {
             match ev {
                 egui::Event::Copy if !self.selected.is_empty() => self.clipboard = Some((self.selected.clone(), false)),
                 egui::Event::Cut if !self.selected.is_empty() => self.clipboard = Some((self.selected.clone(), true)),
+                // In Photo Mode the Photos grid handles Ctrl+C/V itself (photos.rs): not twice.
+                egui::Event::Paste(_) if self.photo_folder().is_some() => {}
                 egui::Event::Paste(_) => {
                     if let Some(h) = self.here() {
                         self.paste_into(ctx, h);

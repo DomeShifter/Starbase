@@ -54,6 +54,9 @@ pub(crate) trait Store {
     fn pick_media(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
         self.pick_files(got);
     }
+    /// Pictures on the computer's clipboard, as files (`got` gets each: name, bytes). Only a
+    /// browser that lets the page read the clipboard has any; otherwise nothing happens.
+    fn paste_pictures(&self, _got: Box<dyn Fn(String, Vec<u8>)>) {}
     /// Hands a downloaded file to the person (the browser's download, or a Save dialog).
     fn download(&self, name: &str, bytes: &[u8]) -> Result<(), String>;
     /// A small per-person setting (grid or list, sort order); missing means the default.
@@ -282,6 +285,10 @@ impl Store for ServerStore {
 
     fn pick_media(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
         crate::web::pick_media(got);
+    }
+
+    fn paste_pictures(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
+        crate::web::paste_pictures(got);
     }
 
     fn download(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
