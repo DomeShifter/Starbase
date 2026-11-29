@@ -1085,6 +1085,11 @@ impl PhotoMode {
             Some(true) => {}
         }
         if self.alb.selected.is_empty() {
+            if self.alb.tab == albums::Tab::Photos {
+                // Same title size as Albums, People… (card #70: shared page_title).
+                let title = starbase_design::ui::page_title(ui, theme::look(), "Photos");
+                house::target(ui.ctx(), "photos:page-title", title.rect);
+            }
             self.bar_ui(ui);
             if super::LOCKED_PHOTOS_VISIBLE && self.in_library() {
                 self.locked_hint_ui(ui, store);

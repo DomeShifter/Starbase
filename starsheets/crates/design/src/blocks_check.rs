@@ -1,0 +1,118 @@
+//! The design-blocks check (card #70): new app code uses the shared pieces in `ui` instead of
+//! sizing text by hand or building raw buttons and text boxes.
+//!
+//! It counts, per app source file, three kinds of hand-made UI:
+//! - `text-size`: a text size written as a number (`.size(14.0)`, `FontId::proportional(13.0)`);
+//! - `raw-button`: `Button::new(`, `.button(`, `.small_button(`;
+//! - `raw-textbox`: `TextEdit::singleline(` / `multiline(`, `text_edit_singleline(` / `multiline(`.
+//!
+//! Every place that existed when the check came in is listed in `blocks-allow.txt` (file, kind,
+//! count). The test fails only when a file has MORE than its allowance: use `ui::page_title`,
+//! `ui::primary_button`, `ui::text_field`… (or a token size such as `text::BODY`) instead. When you
+//! remove old ones, lower the number (`python3 testing/design_blocks_allow.py` rewrites the list).
+//! Comment lines are skipped. The same counting lives in testing/design_blocks_allow.py.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+const APP_DIRS: [&str; 3] = ["starsheets/app/src", "stardocs/app/src", "slides/app/src"];
+
+const KINDS: [(&str, &[&str]); 3] = [
+    ("text-size", &[".size(", "FontId::proportional("]),
+    ("raw-button", &["Button::new(", ".button(", ".small_button("]),
+    ("raw-textbox", &["TextEdit::singleline(", "TextEdit::multiline(", "text_edit_singleline(", "text_edit_multiline("]),
+];
+
+/// How often `kind` appears in one line of code.
+fn count_in_line(kind: &str, needles: &[&str], line: &str) -> usize {
+    needles
+        .iter()
+        .map(|needle| {
+            line.match_indices(needle)
+                .filter(|(at, _)| kind != "text-size" || line[at + needle.len()..].starts_with(|c: char| c.is_ascii_digit()))
+                .count()
+        })
+        .sum()
+}
+
+/// `(kind, count)` for one file's source.
+fn count_source(source: &str) -> BTreeMap<&'static str, usize> {
+    let mut out = BTreeMap::new();
+    for line in source.lines() {
+        if line.trim_start().starts_with("//") {
+            continue;
+        }
+        for (kind, needles) in KINDS {
+            let n = count_in_line(kind, needles, line);
+            if n > 0 {
+                *out.entry(kind).or_insert(0) += n;
+            }
+        }
+    }
+    out
+}
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+#[test]
+fn line_counting() {
+    let n = |s: &str| count_source(s).into_iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(",");
+    assert_eq!(n(r#"RichText::new("x").size(14.0)"#), "text-size=1");
+    assert_eq!(n(r#"RichText::new("x").size(house::BODY)"#), "");
+    assert_eq!(n("egui::FontId::proportional(13.0)"), "text-size=1");
+    assert_eq!(n(r#"ui.button("Go"); egui::Button::new("x")"#), "raw-button=2");
+    assert_eq!(n("blocks::primary_button(look, \"New\")"), "");
+    assert_eq!(n("egui::TextEdit::singleline(&mut s); ui.text_edit_multiline(&mut t)"), "raw-textbox=2");
+    assert_eq!(n("// ui.button(\"old\")"), "");
+}
+
+#[test]
+fn no_new_hand_made_ui() {
+    let root = repo_root();
+    let allow_text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("blocks-allow.txt")).expect("blocks-allow.txt");
+    let mut allow: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for line in allow_text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        assert_eq!(parts.len(), 3, "bad line in blocks-allow.txt: {line}");
+        allow.insert((parts[0].to_string(), parts[1].to_string()), parts[2].parse().expect("count"));
+    }
+    assert!(root.join(APP_DIRS[0]).is_dir(), "Sheets app sources not found from {}", root.display());
+    let mut files = Vec::new();
+    for dir in APP_DIRS {
+        rust_files(&root.join(dir), &mut files);
+    }
+    let mut checked = 0;
+    let mut over = Vec::new();
+    for file in files {
+        let rel = file.strip_prefix(&root).unwrap_or(&file).to_string_lossy().replace('\\', "/");
+        let Ok(source) = std::fs::read_to_string(&file) else { continue };
+        checked += 1;
+        for (kind, n) in count_source(&source) {
+            let allowed = allow.get(&(rel.clone(), kind.to_string())).copied().unwrap_or(0);
+            if n > allowed {
+                over.push(format!("{rel}: {n} {kind} (allowed {allowed})"));
+            }
+        }
+    }
+    assert!(checked > 100, "only {checked} app files found: the check is not looking in the right place");
+    assert!(
+        over.is_empty(),
+        "New hand-made UI (card #70). Use starbase_design::ui pieces (page_title, primary_button, text_field, \
+         search_field, list_row, empty_state) or a token text size instead:\n  {}",
+        over.join("\n  ")
+    );
+}
