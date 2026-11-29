@@ -121,7 +121,13 @@ fn check(url: &str, dialect: Dialect, texts: &[String]) -> Result<Vec<Vec<Findin
         .user_agent(concat!("Starbase/", env!("CARGO_PKG_VERSION")))
         .build();
     let agent = ureq::Agent::new_with_config(config);
-    let form = [("text", joined.as_str()), ("language", dialect.code()), ("level", "default"), ("disabledCategories", CATEGORIES_OFF), ("disabledRules", SPELLING_RULES)];
+    let form = [
+        ("text", joined.as_str()),
+        ("language", dialect.code()),
+        ("level", "default"),
+        ("disabledCategories", CATEGORIES_OFF),
+        ("disabledRules", SPELLING_RULES),
+    ];
     let mut resp = agent.post(format!("{url}/v2/check")).send_form(form).map_err(|e| e.to_string())?;
     if resp.status() != 200 {
         return Err(format!("LanguageTool said {}", resp.status()));
@@ -160,7 +166,8 @@ pub(crate) fn split(texts: &[String], v: &Value) -> Vec<Vec<Finding>> {
         let issue = rule.and_then(|r| r.get("issueType")).and_then(Value::as_str).unwrap_or("");
         let category = rule.and_then(|r| r.pointer("/category/id")).and_then(Value::as_str).unwrap_or("");
         let rule_id = rule.and_then(|r| r.get("id")).and_then(Value::as_str).unwrap_or("");
-        if SPELLING_PREFIXES.iter().any(|p| rule_id.starts_with(p)) || ISSUES_OFF.contains(&issue) || CATEGORIES_OFF.split(',').any(|c| c == category) {
+        if SPELLING_PREFIXES.iter().any(|p| rule_id.starts_with(p)) || ISSUES_OFF.contains(&issue) || CATEGORIES_OFF.split(',').any(|c| c == category)
+        {
             continue;
         }
         let (off, len) = (off as usize, len as usize);
