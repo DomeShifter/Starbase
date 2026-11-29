@@ -49,6 +49,7 @@ def scene(s, name, br, theme):
         s.wait_text(f"item:{folder}")
         s.double_click_text(f"item:{folder}")
         s.hook("home:photos", on=True)
+        s.wait_text("Show this folder as photos?")  # the empty page, not the spinner
     elif name == "settings":
         s.open("drive")  # Settings has no URL of its own: open it from the avatar menu at the top right
         s.wait_text("New")
