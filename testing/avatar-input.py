@@ -124,12 +124,6 @@ def check(browser, testn):
         subprocess.run(["xdotool", "mouseup", "1"], check=True)
         assert s.wait_for(lambda: state()["chosen"]["cx"] > 0.66, secs=5), f"drag did not move the picture: {state()}"
         s.shot(f"{browser}-avatar-dragged")
-        # Zoom: the mouse wheel over the picture zooms in.
-        before = state()["chosen"]["zoom"]
-        s._at(*s._locate("avatar:stage"))
-        subprocess.run(["xdotool", "click", "--repeat", "3", "--delay", "80", "4"], check=True)
-        assert s.wait_for(lambda: state()["chosen"]["zoom"] > before, secs=5), f"the wheel did not zoom: {state()}"
-        s.shot(f"{browser}-avatar-zoomed")
 
         # 6. Save: the editor closes, the icon shows the picture, the server has a small square JPEG of the chosen part.
         s.click_text("Save")
@@ -162,7 +156,11 @@ def check(browser, testn):
             try:
                 s.open("drive")
                 for text, button in clicks:
-                    s.click_text(text, button=button)
+                    if text == "Sample deck":  # the first file's tile (the canvas has no text to find)
+                        s.right_click_xy(388, 340)
+                        s.shot(f"{browser}-avatar-file-menu")
+                    else:
+                        s.click_text(text, button=button)
                     time.sleep(1.5)
                 s.shot(f"{browser}-avatar-{name}")
             except AssertionError as e:
@@ -198,6 +196,12 @@ def check(browser, testn):
         assert s.wait_for(lambda: state().get("editor"), secs=6)
         choose("quarters.png")
         assert s.wait_for(lambda: state().get("chosen"), secs=15)
+        # Zoom: the mouse wheel over the picture zooms in.
+        before = state()["chosen"]["zoom"]
+        s._at(*s._locate("avatar:stage"))
+        subprocess.run(["xdotool", "click", "--repeat", "3", "--delay", "80", "4"], check=True)
+        assert s.wait_for(lambda: state()["chosen"]["zoom"] > before, secs=5), f"the wheel did not zoom: {state()}"
+        s.shot(f"{browser}-avatar-zoomed")
         s.click_text("Cancel")
         assert s.wait_for(lambda: not state().get("editor"), secs=6)
         assert saved_picture([[0.2, 0.2]])[1] == ["blue"]
