@@ -952,7 +952,8 @@ mod tests {
         assert!(update_path(&f.store, &f.ann, Kind::Photos, &bobs.id, None, Some("mine")).is_err());
         assert_eq!(library_paths_with(&f.store, &f.bob, Kind::Photos, &table).len(), 2);
         // Private mount content is allowed only through the mount root, not through the space root.
-        let scope = photo_scope(&f.store, &f.ann).unwrap();
+        let scope: Vec<Root> =
+            paths_with(&f.store, &f.ann, Kind::Photos, &saved_paths(&f.store, &f.ann).unwrap(), &table).into_iter().map(|(_, root)| root).collect();
         assert!(photo_allows(Some(&scope), "ann/Pics/x.jpg"));
         assert!(photo_allows(Some(&scope), "ann/starbase-mounts/Own/x.jpg"));
         assert!(!photo_allows(Some(&scope), "ann/starbase-mounts/Unassigned/x.jpg"));
