@@ -13,7 +13,8 @@ What it proves (PASS/FAIL lines):
   2. AI tags on: the server downloads the picture model itself and the file's SHA-256 is the pinned one;
   3. real pictures get tags (printed, for a person to judge), with the default (standard) model;
   4. AI tags off: new pictures are not tagged; on again: they are, the earlier ones are not redone;
-  5. another account's photo list has none of these pictures.
+  5. another account is refused this folder (403), and its own Photos lists have none of these
+     pictures or their tags.
 """
 import argparse
 import glob
@@ -27,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -230,9 +232,25 @@ def main():
 
     # 5. Another account.
     bob = Client(a.url, "bob", "bobspassword")
-    seen = json.dumps([bob.call("GET", "api/photos?" + q(sub=1)), bob.call("GET", "api/photos/people")])
-    leak = [os.path.basename(p) for p in pics if os.path.basename(p) in seen]
-    rec("bob's Photos shows none of ada's pictures or tags", not leak and "ai_tags" not in seen, f"leak={leak}")
+
+    def bob_get(path):
+        """What bob is given: the reply, or "HTTP 403" when the server refuses (which is the right answer)."""
+        try:
+            return bob.call("GET", path)
+        except urllib.error.HTTPError as e:
+            return f"HTTP {e.code}"
+
+    theirs = bob_get("api/photos?" + q(folder=folder, sub=1))
+    rec("bob is refused ada's photo folder", theirs == "HTTP 403", f"got {str(theirs)[:60]}")
+    mine = bob.call("POST", "api/folders?" + q(name=f"Bob {int(time.time())}")).get("path")
+    bob.call("POST", "api/photos/enable?" + q(folder=mine))
+    asked = ["api/photos?" + q(sub=1), "api/photos?" + q(folder=mine, sub=1), "api/photos/people", "api/photos/places?all=1", "api/photos/albums", "api/photos/status"]
+    got = {p: bob_get(p) for p in asked}
+    seen = json.dumps(got)
+    words = {w for (w,) in db(a.cache, "SELECT DISTINCT word FROM ai_tags")}
+    leak = [os.path.basename(p) for p in pics if os.path.basename(p) in seen] + [w for w in words if json.dumps(w) in seen]
+    codes = {p.split("?")[0] + ("?folder=mine" if "folder=" in p else ""): (v if isinstance(v, str) else "200") for p, v in got.items()}
+    rec("bob's own Photos lists show none of ada's pictures or tags", not leak and "ai_tags" not in seen and not isinstance(got[asked[1]], str), f"leak={leak} replies={codes}")
 
     print("RESULT", "PASS" if all(RES) else "FAIL", f"{sum(RES)}/{len(RES)}")
     sys.exit(0 if all(RES) else 1)
