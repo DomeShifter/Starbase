@@ -655,7 +655,7 @@ impl Browser {
                 if ui
                     .add_enabled(
                         !self.bin.is_empty(),
-                        egui::Button::new(RichText::new(label).color(Color32::from_rgb(0xC5, 0x39, 0x29))).frame(false),
+                        egui::Button::new(RichText::new(label).color(crate::theme::rgb(starbase_design::current::house::DELETE))).frame(false),
                     )
                     .clicked()
                 {
@@ -701,7 +701,8 @@ impl Browser {
                     .put(
                         purge,
                         egui::Button::new(
-                            RichText::new(if sure { "Sure? Click again" } else { "Delete forever" }).color(Color32::from_rgb(0xC5, 0x39, 0x29)),
+                            RichText::new(if sure { "Sure? Click again" } else { "Delete forever" })
+                                .color(crate::theme::rgb(starbase_design::current::house::DELETE)),
                         ),
                     )
                     .clicked()
