@@ -201,3 +201,9 @@ pub fn drive_surface() -> Color32 {
 pub fn drive_selection() -> Color32 {
     if photo_dark() { rgb(ds::dark::DRIVE_SELECTION) } else { SHARE }
 }
+
+/// The colours for the shared design pieces (`starbase_design::ui`, card #70): dark in Photo Mode's
+/// dark look, light everywhere else (the same switch as `text()`).
+pub fn look() -> &'static starbase_design::ui::Look {
+    starbase_design::ui::Look::pick(photo_dark())
+}
