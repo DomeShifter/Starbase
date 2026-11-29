@@ -1203,10 +1203,10 @@ fn bar(ui: &mut Ui, pal: &Palette) {
 fn go_app(d: &dyn Drive, slug: &str) {
     #[cfg(target_arch = "wasm32")]
     if !d.desktop() {
-        if slug != "slides" {
-            if let Some(w) = web_sys::window() {
-                let _ = w.location().set_href(&starbase_design::topbar::switch_url("../", slug));
-            }
+        if slug != "slides"
+            && let Some(w) = web_sys::window()
+        {
+            let _ = w.location().set_href(&starbase_design::topbar::switch_url("../", slug));
         }
         return;
     }

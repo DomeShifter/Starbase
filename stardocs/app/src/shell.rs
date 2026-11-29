@@ -2063,10 +2063,10 @@ impl Shell {
                 if out.history {
                     self.flags.history = true;
                 }
-                if out.share {
-                    if let Some(l) = link {
-                        self.share.ask(app, l, ui.ctx());
-                    }
+                if out.share
+                    && let Some(l) = link
+                {
+                    self.share.ask(app, l, ui.ctx());
                 }
             });
         });
@@ -2492,10 +2492,10 @@ fn go_app(link: Option<&Link>, slug: &str) {
     #[cfg(target_arch = "wasm32")]
     {
         let _ = link;
-        if slug != "docs" {
-            if let Some(w) = web_sys::window() {
-                let _ = w.location().set_href(&starbase_design::topbar::switch_url("../", slug));
-            }
+        if slug != "docs"
+            && let Some(w) = web_sys::window()
+        {
+            let _ = w.location().set_href(&starbase_design::topbar::switch_url("../", slug));
         }
     }
     #[cfg(not(target_arch = "wasm32"))]

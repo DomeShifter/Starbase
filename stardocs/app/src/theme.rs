@@ -23,6 +23,7 @@ pub(crate) struct Palette {
     pub pressed: Color32,
     pub menu_hover: Color32,
     pub active: Color32,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub share: Color32,
     pub accent: Color32,
     pub notice: Color32,
