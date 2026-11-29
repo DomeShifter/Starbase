@@ -1,0 +1,3 @@
+### Added
+
+- Starbase Notes: checklists, pin and colour. "Checklist" in the box at the top (or in an open note) turns the note into a list with a tick box per line; tick a row on the card or in the note, add rows with Enter, drag a row by its grip, remove it with the cross. Ticked rows sink to a "Done" group. A note is text or a checklist, and switching keeps every line. "Pin" (on a card under the pointer, in the right-click menu and in the note) keeps a note in a "Pinned" group at the top of the wall. Eight soft colours, each with its own dark-mode shade, are in the right-click menu and in the note.
