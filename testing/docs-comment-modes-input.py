@@ -57,15 +57,19 @@ with U.Session(br, base=base, outdir="shots") as s:
         s.click_text("menu:View"); time.sleep(0.6); s.click_text("Comments options"); time.sleep(0.6); s.shot(f"menu-before-{label.split()[0].lower()}-{br}"); s.click_text(label); time.sleep(1.2)
         return shell()
     def rects(st): return [c["rect"] for c in (st.get("balloons") or [])]
-    def tint(page):
-        """How many pixels of the caret's line carry a pale fill (the comment highlight): light, and clearly not grey."""
-        c = s.snapshot().get("caret") or {}
+    def tint(page, c=None):
+        """How many pixels of a line (the caret's, or a remembered one) carry a pale fill (the comment highlight): light, and clearly not grey."""
+        c = c or s.snapshot().get("caret") or {}
         if not c: return -1
         clip = {"x": page[0] + 20, "y": c["y"] - 1, "width": page[2] - 40, "height": c["h"] + 2}
         return sum(1 for (r, g, b) in png_rgb(s.pg.screenshot(clip=clip)) if max(r, g, b) > 200 and max(r, g, b) - min(r, g, b) > 10)
-    def focus():
-        """A real click on the page: after a comment field shuts, real keys reach the document again only then."""
-        p = page0(); s.click_xy(p[0] + p[2] / 2, max(p[1], 130) + 300); time.sleep(0.4)
+    def focus(avoid=None):
+        """A real click on the page: after a comment field shuts, real keys reach the document again only then.
+        It also drops the selection; `avoid` is a line (caret dict) the click must stay clear of."""
+        p = page0(); y = max(p[1], 130) + 300
+        if avoid and abs(y - avoid["y"]) < 80: y = avoid["y"] - 160
+        s.click_xy(p[0] + p[2] / 2, y); time.sleep(0.6)
+    def line(): return dict(s.snapshot().get("caret") or {})
     def page0(): return (s.snapshot().get("pages") or [[0, 0, 0, 0]])[0]
     # A long document: a comment near the top and one far down, so the side-bar click has to scroll.
     call('type("First line with a note.")')
@@ -82,8 +86,8 @@ with U.Session(br, base=base, outdir="shots") as s:
     for _ in range(15): s.key("Up", settle=0.15)
     s.key("End"); s.key("shift+Home"); sel = s.snapshot().get("selectedText")
     check("backwards selection (Shift+Home) holds the line", sel == "Middle line with a note.", sel)
-    s.hook("review.newComment", text="Middle comment"); time.sleep(1); s.key("Escape"); s.key("Home"); time.sleep(0.8)
-    n = tint(page0()); check("comment made backwards: fill behind its text", n > 200, n)
+    ln = line(); s.hook("review.newComment", text="Middle comment"); time.sleep(1); s.key("Escape"); focus(ln); time.sleep(0.8)
+    n = tint(page0(), ln); check("comment made backwards: fill behind its text", n > 200, n)
     s.shot(f"expand-backwards-{br}")
     s.hook("caret.docStart"); time.sleep(1)
     st = shell(); page = (st.get("pages") or [[0, 0, 0, 0]])[0]
@@ -125,9 +129,9 @@ with U.Session(br, base=base, outdir="shots") as s:
     s.shot(f"hide-{br}")
     # A comment added while they are hidden shows them again (expanded), with its fill.
     focus(); s.hook("caret.docEnd"); time.sleep(0.5); s.key("Home"); s.key("shift+End"); sel = s.snapshot().get("selectedText")
-    s.hook("review.newComment", text="Bottom comment"); time.sleep(1.2); st = shell(); s.shot(f"hide-add-{br}")
+    ln = line(); s.hook("review.newComment", text="Bottom comment"); time.sleep(1.2); st = shell(); s.shot(f"hide-add-{br}")
     check("hide: a new comment shows comments again", st.get("commentsMode") == "commentsExpand" and any(c[2] > 200 for c in rects(st)), (st.get("commentsMode"), rects(st)))
-    s.key("Escape"); s.key("Home"); time.sleep(0.8); n = tint(page0()); check("hide: the new comment's text has its fill", sel == "Last line with a note." and n > 200, (sel, n))
+    s.key("Escape"); focus(ln); time.sleep(0.8); n = tint(page0(), ln); s.shot(f"hide-add-after-{br}"); check("hide: the new comment's text has its fill", sel == "Last line with a note." and n > 200, (sel, n))
     s.hook("caret.docStart"); time.sleep(0.8)
     # 4. Show comment side-bar: nothing right of the page, both comments listed in the side-bar.
     st = choose("Show comment side-bar"); pc = st.get("paneCards") or []
