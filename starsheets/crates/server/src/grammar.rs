@@ -31,11 +31,17 @@ use crate::{error, send_json, setting};
 /// The setting naming LanguageTool's address (its `/v2/check` is added).
 pub const URL_SETTING: &str = "STARBASE_LANGUAGETOOL_URL";
 
-/// LanguageTool categories never asked for: spelling (starbase-spell does it), style and
-/// typography (advice and quote/space niggles, not mistakes).
-const CATEGORIES_OFF: &str = "TYPOS,STYLE,TYPOGRAPHY";
+/// LanguageTool categories never asked for: style and typography (advice and quote/space
+/// niggles, not mistakes). Not TYPOS: that category also holds real grammar rules (it is,
+/// your/you're, modal "of", i): the bench lost half its catches when it was switched off.
+const CATEGORIES_OFF: &str = "STYLE,TYPOGRAPHY";
+/// Its spelling-dictionary rules (starbase-spell does spelling), asked off and also dropped
+/// from the answer by id prefix.
+const SPELLING_RULES: &str = "MORFOLOGIK_RULE_EN_GB,MORFOLOGIK_RULE_EN_US,HUNSPELL_RULE,HUNSPELL_NO_SUGGEST_RULE";
+const SPELLING_PREFIXES: &[&str] = &["MORFOLOGIK", "HUNSPELL"];
 /// Finding kinds (LanguageTool's `issueType`) dropped even when another category carries them.
-const ISSUES_OFF: &[&str] = &["misspelling", "style", "typographical", "whitespace"];
+/// "misspelling" is NOT here: LanguageTool tags a/an, their/there and affect/effect with it.
+const ISSUES_OFF: &[&str] = &["style", "typographical", "whitespace"];
 /// How long one check may take; LanguageTool answers a paragraph in ~20 ms when warm.
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// LanguageTool's answer is read up to this size.
@@ -115,7 +121,7 @@ fn check(url: &str, dialect: Dialect, texts: &[String]) -> Result<Vec<Vec<Findin
         .user_agent(concat!("Starbase/", env!("CARGO_PKG_VERSION")))
         .build();
     let agent = ureq::Agent::new_with_config(config);
-    let form = [("text", joined.as_str()), ("language", dialect.code()), ("level", "default"), ("disabledCategories", CATEGORIES_OFF)];
+    let form = [("text", joined.as_str()), ("language", dialect.code()), ("level", "default"), ("disabledCategories", CATEGORIES_OFF), ("disabledRules", SPELLING_RULES)];
     let mut resp = agent.post(format!("{url}/v2/check")).send_form(form).map_err(|e| e.to_string())?;
     if resp.status() != 200 {
         return Err(format!("LanguageTool said {}", resp.status()));
@@ -153,7 +159,8 @@ pub(crate) fn split(texts: &[String], v: &Value) -> Vec<Vec<Finding>> {
         let rule = m.get("rule");
         let issue = rule.and_then(|r| r.get("issueType")).and_then(Value::as_str).unwrap_or("");
         let category = rule.and_then(|r| r.pointer("/category/id")).and_then(Value::as_str).unwrap_or("");
-        if ISSUES_OFF.contains(&issue) || CATEGORIES_OFF.split(',').any(|c| c == category) {
+        let rule_id = rule.and_then(|r| r.get("id")).and_then(Value::as_str).unwrap_or("");
+        if SPELLING_PREFIXES.iter().any(|p| rule_id.starts_with(p)) || ISSUES_OFF.contains(&issue) || CATEGORIES_OFF.split(',').any(|c| c == category) {
             continue;
         }
         let (off, len) = (off as usize, len as usize);

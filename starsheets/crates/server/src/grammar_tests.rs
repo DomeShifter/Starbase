@@ -98,7 +98,7 @@ async fn asks_languagetool_with_the_right_settings() {
     assert_eq!(v["results"][1][0]["start"], 3);
     assert_eq!(v["results"][1][0]["suggestions"], json!(["than"]));
     let form = rx.recv().unwrap();
-    for want in ["language=en-US", "disabledCategories=TYPOS%2CSTYLE%2CTYPOGRAPHY", "text=Fine.%0A%0ABigger+then+me."] {
+    for want in ["language=en-US", "disabledCategories=STYLE%2CTYPOGRAPHY", "disabledRules=MORFOLOGIK_RULE_EN_GB%2C", "text=Fine.%0A%0ABigger+then+me."] {
         assert!(form.contains(want), "{want} missing in {form}");
     }
     // British by default.
