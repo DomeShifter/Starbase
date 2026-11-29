@@ -3,7 +3,7 @@
     python3 -I testing/seed.py --url $URL --set gps [--user U --password P] [--folder NAME]
 
 --url/--user/--password also come from STARBASE_URL / STARBASE_USER / STARBASE_PASSWORD.
-Sets: dates, gps, shapes, types, docs. Signs in (POST api/login), creates the folder
+Sets: dates, gps, shapes, types, stack, docs. Signs in (POST api/login), creates the folder
 (POST api/folders), uploads each file (POST api/files?as_is=1, keeps the name), and for picture sets enables Photos
 (POST api/photos/enable) and polls GET api/photos?folder=... until every file's state is
 "ready" (or "unsupported"/"failed", which are reported). Fails naming the files still
