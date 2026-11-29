@@ -48,8 +48,12 @@ def main():
     theme = "dark" if "--dark" in a else "light"
     res = []
     def rec(n, ok, d=""): res.append(ok); print(("PASS " if ok else "FAIL ") + n, d, flush=True)
-    S = ui.Session(br, base=base, theme=theme); S.sign_in(a[a.index("--user") + 1] if "--user" in a else "ada")
+    S = ui.Session(br, base=base); S.sign_in(a[a.index("--user") + 1] if "--user" in a else "ada")
     S.open("drive"); time.sleep(2)
+    if theme == "dark":  # the user's real switch: right-click the avatar -> Settings -> "Dark appearance"
+        S.click_text("account:avatar", button=3)
+        S.wait_for(lambda: (S.snapshot().get("targets") or {}).get("settings:dark"), secs=8)
+        S.click_text("settings:dark"); S.key("Escape"); time.sleep(1)
     tg = lambda: S.snapshot().get("targets") or {}
     click = lambda name: S.click_text(name)  # targets are centre points; the library clicks them
     state = lambda k: find(S.snapshot(), k)
@@ -60,15 +64,22 @@ def main():
     rec("panel icons", all(f"apps:{s}" in tg() for s in ("sheets", "docs", "kanban", "notes")), str([k for k in tg() if k.startswith("apps:")]))
     S.shot(f"{br}-{theme}-aps-1-panel")
     S.key("Escape"); rec("Esc closes", state("apps_open") is False)
+    S.key("Return"); rec("Enter on the button reopens (focus returned)", state("apps_open") is True); S.key("Escape")
     click("workspace:apps"); click("drive:search"); rec("click outside closes", state("apps_open") is False)
     click("workspace:apps"); S.key("Tab"); S.key("Enter"); time.sleep(1)
     rec("Tab+Enter opens first icon (Sheets)", state("view") == {"kind": "sheet"}, str(state("view")))
     if state("apps_open"):
         S.key("Escape")  # keyboard step failed: close the panel so the click steps still run
-    for slug, kind in (("docs", "doc"), ("sheets", "sheet")):
-        click("workspace:apps"); click(f"apps:{slug}"); time.sleep(1)
+    for slug, kind in (("docs", "doc"), ("sheets", "sheet"), ("slides", "slides")):
+        click("workspace:apps")
+        if f"apps:{slug}" not in tg():
+            S.key("Escape"); print(f"SKIP {slug} (not offered on this server)", flush=True); continue
+        click(f"apps:{slug}"); time.sleep(1)
         rec(f"{slug} page", state("view") == {"kind": kind} and "kind:new" in tg(), str(state("view")))
     S.shot(f"{br}-{theme}-aps-2-sheets")
+    click("workspace:apps"); click("apps:notes"); time.sleep(2)
+    rec("notes has same bar", "workspace:apps" in tg() and "workspace:drive" in tg())
+    S.shot(f"{br}-{theme}-aps-4-notes")
     click("workspace:apps"); click("apps:kanban"); time.sleep(2)
     rec("kanban has same bar", "workspace:apps" in tg() and "workspace:drive" in tg())
     S.shot(f"{br}-{theme}-aps-3-kanban")

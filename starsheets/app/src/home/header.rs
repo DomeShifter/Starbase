@@ -35,16 +35,16 @@ impl Workspace {
         }
     }
 
-    /// The title beside the app buttons, as two short lines ("Starbase" over the app's name).
+    /// The title beside the app buttons, on one line ("Starbase Drive").
     fn title(self) -> &'static str {
         match self {
-            Self::Drive => "Starbase\nDrive",
-            Self::Photos => "Starbase\nPhotos",
-            Self::Sheets => "Starbase\nSheets",
-            Self::Docs => "Starbase\nDocs",
-            Self::Slides => "Starbase\nSlides",
-            Self::Kanban => "Starbase\nKanban",
-            Self::Notes => "Starbase\nNotes",
+            Self::Drive => "Starbase Drive",
+            Self::Photos => "Starbase Photos",
+            Self::Sheets => "Starbase Sheets",
+            Self::Docs => "Starbase Docs",
+            Self::Slides => "Starbase Slides",
+            Self::Kanban => "Starbase Kanban",
+            Self::Notes => "Starbase Notes",
         }
     }
 
@@ -141,7 +141,7 @@ const RADIUS: u8 = starbase_design::guide::radius::MEDIUM;
 fn app_button(ui: &mut Ui, id: &str, label: &str, size: f32, enabled: bool) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
-    let response = ui.interact(rect, egui::Id::unique("app_button").with(id), sense).on_hover_text(label);
+    let response = ui.interact(rect, ui.id().with(("app_button", id)), sense).on_hover_text(label);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     if response.hovered() || response.has_focus() {
         ui.painter().rect_filled(rect, RADIUS, theme::menu_hover());
@@ -201,7 +201,7 @@ pub(super) fn workspace(ui: &mut Ui, current: Workspace, photos: bool, enabled: 
     paint_apps_mark(bar.painter(), more.rect.center());
     house::target(ui.ctx(), "workspace:switch", more.rect);
     house::target(ui.ctx(), "workspace:apps", more.rect);
-    let mut popup = egui::Popup::menu(&more).id(egui::Id::unique("apps_panel"));
+    let mut popup = egui::Popup::menu(&more).id(more.id.with("apps_panel"));
     if !enabled {
         popup = popup.open(false);
     }
@@ -235,7 +235,7 @@ pub(super) fn workspace(ui: &mut Ui, current: Workspace, photos: bool, enabled: 
     }
     if !compact {
         bar.add_space(house::S);
-        bar.label(RichText::new(current.title()).size(17.0).line_height(Some(20.0)).color(theme::text()));
+        bar.add(egui::Label::new(RichText::new(current.title()).size(17.0).line_height(Some(20.0)).color(theme::text())).wrap_mode(egui::TextWrapMode::Extend));
     }
     // Picking the app already showing does nothing, except Drive (back to My files) and Photos.
     choice.filter(|app| *app != current || matches!(app, Workspace::Drive))
