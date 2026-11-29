@@ -13,6 +13,10 @@ from starbase_ui import Session, ship_and_run
 def check(browser, testn):
     with Session(browser, testn=testn) as s:
         s.sign_in()
+        # Earlier runs' boards push a new one below the fold, where a click can't reach it: bin them first.
+        for f in s.pg.request.get(s.base + "/api/files").json()["files"]:
+            if f["name"].endswith(".kanban") and f["name"].startswith(("Reload ", "Refresh ")):
+                s.pg.request.delete(s.base + "/api/files/" + f["id"])
         s.open("drive")
         name = f"Reload {uuid4().hex[:6]}"
         s.click_text("New")
@@ -30,10 +34,12 @@ def check(browser, testn):
         s.pg.reload()
         assert s.wait_text(f"item:{name}.kanban"), "board not listed in Drive"
         assert not kb().get("open") and not kb().get("urlBoard")
-        s.click_text(f"item:{name}.kanban")
-        if not s.wait_for(opened, secs=4):  # some builds need a second click to open
-            s.click_text(f"item:{name}.kanban")
-        assert s.wait_for(opened), "board did not open from Drive"
+        s.click_text(f"item:{name}.kanban")  # one click only selects the row
+        assert not s.wait_for(opened, secs=2), "a single click should only select"
+        s.double_click_text(f"item:{name}.kanban")  # a person double-clicks to open
+        if not s.wait_for(opened):
+            s.shot(f"fail-drive-{browser}")
+            raise AssertionError(f"board did not open from Drive: {kb()} {s.pg.url} sel={(s.snapshot('home') or {}).get('selected')}")
         assert kb().get("urlBoard") == row["id"] and "board=" + row["id"] in s.pg.url, s.pg.url
         s.pg.reload()  # the browser's reload button
         assert s.wait_for(opened), "reload went back to Drive"
@@ -43,7 +49,29 @@ def check(browser, testn):
         s.pg.go_forward()
         assert s.wait_for(opened), "Forward should reopen the board"
         s.shot(f"kanban-reload-drive-{browser}")
-        print(f"PASS {browser}: Drive click -> ?board=, reload keeps board, Back to Drive, Forward reopens", flush=True)
+
+        # Search results open through the same path: the address must name the board.
+        def open_from(list_name, show):
+            s.pg.goto(s.base + "/?test")
+            assert s.wait_text("New") and not kb().get("open")
+            show()
+            if not s.wait_text(f"item:{name}.kanban", secs=8): s.shot("fail-" + list_name[:6]); raise AssertionError(f"board not listed in {list_name}: {sorted(k for k in (s.snapshot().get('targets') or {}) if k.startswith('item:'))[:6]} {(s.snapshot().get('home') or {}).get('view')}")
+            s.double_click_text(f"item:{name}.kanban")
+            assert s.wait_for(opened), f"board did not open from {list_name}"
+            assert "board=" + row["id"] in s.pg.url, f"{list_name}: {s.pg.url}"
+            s.pg.reload()
+            assert s.wait_for(opened), f"{list_name}: reload went back to Drive"
+
+        # Recent is not checked: opening a board does not yet mark it opened, so boards never appear there.
+
+        def search():
+            s.click_text("workspace:search")
+            s.pg.keyboard.type(name)
+            s.key("Return")
+
+        open_from("search results", search)
+        s.pg.request.delete(s.base + "/api/files/" + row["id"])
+        print(f"PASS {browser}: Drive click -> ?board=, reload keeps board, Back to Drive, Forward reopens; search results also set ?board=", flush=True)
 
 
 if __name__ == "__main__":
