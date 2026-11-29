@@ -161,7 +161,12 @@ fn paint_apps_mark(painter: &egui::Painter, centre: egui::Pos2) {
     let stroke = egui::Stroke::new(2.0, accent());
     for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
         let c = centre + vec2(dx * (side + gap) / 2.0, dy * (side + gap) / 2.0);
-        painter.rect_stroke(egui::Rect::from_center_size(c, vec2(side, side)), starbase_design::guide::radius::SMALL / 2, stroke, egui::StrokeKind::Middle);
+        painter.rect_stroke(
+            egui::Rect::from_center_size(c, vec2(side, side)),
+            starbase_design::guide::radius::SMALL / 2,
+            stroke,
+            egui::StrokeKind::Middle,
+        );
     }
 }
 
