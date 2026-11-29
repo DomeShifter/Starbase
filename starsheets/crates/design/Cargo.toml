@@ -12,7 +12,8 @@ publish = false
 # Slides (by path) can all use it whatever egui build they link. Each app turns them into Color32.
 [dependencies]
 egui = { workspace = true, optional = true }
+starbase-savestate = { path = "../savestate", optional = true }
 
 [features]
 # The ready-made egui pieces in `ui` (card #70). Off by default so the colour/size tables stay egui-free.
-egui = ["dep:egui"]
+egui = ["dep:egui", "dep:starbase-savestate"]
