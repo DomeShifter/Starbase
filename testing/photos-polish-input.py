@@ -32,7 +32,7 @@ def targets(session):
     return session.snapshot("targets") or {}
 
 
-def api(session, method, path, data=None, **query):
+def api(session, method, path, data=None, /, **query):
     url = f"{session.base}/{path}" + ("?" + urlencode(query) if query else "")
     kw = {"method": method}
     if isinstance(data, bytes):
@@ -89,12 +89,21 @@ def setup(session, files):
     return name, root, inner, hollow
 
 
-def open_photos(session, root):
+def open_photos(session, root, name):
+    # Drive offers its Photos switch only inside a folder that itself holds pictures, so walk to Inner first.
     session.open("drive")
-    seen = session.wait_for(lambda: {"drive:photo_mode", "photo-exit"} & targets(session).keys())
-    assert seen, f"Neither Drive nor Photos drew its navigation: {sorted(targets(session))}"
-    if "photo-exit" not in seen:
+    if "photo-exit" not in targets(session):
+        for item in (f"item:{name}", "item:Inner"):
+            assert session.wait_text(item), f"Drive did not list {item}: {sorted(targets(session))}"
+            session.double_click_text(item)
+        assert session.wait_text("drive:photo_mode"), f"Drive did not offer Photos in Inner: {sorted(targets(session))}"
         session.click_text("drive:photo_mode")
+    assert session.wait_text("photo-exit"), "Photo Mode did not open"
+    # Photo Mode opens on the Drive folder it came from: step up to the (empty) root in the folder tree.
+    if photos(session, "folder") != root:
+        session.click_text("Photos")
+        assert session.wait_text(f"photos:folder:{root}"), f"no tree row for {root}: {sorted(targets(session))}"
+        session.click_text(f"photos:folder:{root}")
     expect_folder(session, root)
 
 
@@ -155,7 +164,10 @@ def check_timeline_hover(session, n):
         assert label in labels, f"hover at {f}: bubble {label!r}, months {labels}"
         assert photos(session, "timeline.bubbleHover") is True
         seen.append(label)
-    assert seen[0] == labels[0] and seen[-1] == labels[-1], f"hover bubbles {seen} do not follow the months {labels}"
+    # The slider maps its height onto the pictures, so the bubbles walk down the months in order (newest first).
+    at = [labels.index(label) for label in seen]
+    assert at == sorted(at) and (len(labels) < 3 or at[0] < at[-1]), f"hover bubbles {seen} do not follow the months {labels}"
+    assert at[0] <= len(labels) // 3 and at[-1] >= len(labels) - 1 - len(labels) // 3, f"hover bubbles {seen} are off the pointer's height: {labels}"
     assert photos(session, "timeline.offset") == before, "hovering scrolled the timeline"
     session.shot("timeline-hover-bubble")
 
@@ -181,7 +193,7 @@ def check(browser, testn, files):
             chosen = api(session, "PUT", "api/library-roots", {"my_files": None, "photos": {"folder": name}})
             root = (chosen.get("roots") or {}).get("photos") or root
             hollow = f"{root}/Hollow"
-            open_photos(session, root)
+            open_photos(session, root, name)
             check_empty_state(session, root, hollow, len(files))
             check_timeline_hover(session, len(files))
         finally:

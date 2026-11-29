@@ -117,7 +117,7 @@ impl PhotoMode {
             or_divider(ui);
             ui.add_space(house::L);
             for o in offers {
-                let r = ui.add(house::secondary(o.label()));
+                let r = ui.add(house::secondary_in(o.label(), theme::BLUE));
                 house::target(ui.ctx(), &format!("empty:{}", o.label()), r.rect);
                 if r.clicked() {
                     picked = Some(o);
