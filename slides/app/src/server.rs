@@ -436,6 +436,12 @@ impl Link {
             self.fail("Not saved: the presentation isn't on the server yet");
             return Err(bytes);
         };
+        // Saving over a server file must name the version it was opened at (the server refuses
+        // otherwise, and a retry cannot help): say so instead of sending it without.
+        if version.is_empty() {
+            self.fail("Not saved: this presentation's version is unknown, so saving could overwrite someone else's changes. Open it again from the home screen.");
+            return Ok(());
+        }
         let why = match fetch("PUT", &api(&format!("api/files/{id}")), Some(&version), Some(&bytes)).await {
             Ok((200 | 201, _, body)) => {
                 self.took(&body);

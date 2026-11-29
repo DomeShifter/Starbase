@@ -491,9 +491,13 @@ impl Home {
                 let (store, inbox, ctx2, id2) = (self.store.clone(), self.inbox.clone(), ctx.clone(), id.to_string());
                 self.store.pick_files(Box::new(move |_, bytes| {
                     let (s, i, c, d) = (store.clone(), inbox.clone(), ctx2.clone(), id2.clone());
-                    call(&store, &inbox, &ctx2, Method::Put, format!("api/files/{id2}"), Some(bytes), move |_| {
-                        reload_history(&s, &i, &c, &d);
-                        refresh_after(Vec::new())
+                    // Uploading a new version is a deliberate replace: `*` says so to the server.
+                    call_any_if(&store, &inbox, &ctx2, Method::Put, format!("api/files/{id2}"), Some(bytes), Some("*".into()), move |r| match r {
+                        Ok(_) => {
+                            reload_history(&s, &i, &c, &d);
+                            refresh_after(Vec::new())
+                        }
+                        Err((_, e)) => Reply::Error(e),
                     });
                 }));
             }
