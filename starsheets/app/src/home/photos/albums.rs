@@ -17,22 +17,30 @@ use crate::theme;
 pub(in crate::home) enum Tab {
     #[default]
     Photos,
+    MyFiles,
     Timeline,
     Albums,
     Places,
+    People,
     Events,
     Duplicates,
     Locked,
 }
 
 impl Tab {
+    pub fn folder_grid(self) -> bool {
+        matches!(self, Self::MyFiles | Self::Photos | Self::Timeline)
+    }
+
     #[cfg(target_arch = "wasm32")]
     fn name(self) -> &'static str {
         match self {
             Tab::Photos => "photos",
+            Tab::MyFiles => "my-files",
             Tab::Timeline => "timeline",
             Tab::Albums => "albums",
             Tab::Places => "places",
+            Tab::People => "people",
             Tab::Events => "events",
             Tab::Duplicates => "duplicates",
             Tab::Locked => "locked",
@@ -49,6 +57,10 @@ pub(in crate::home) struct Card {
     pub count: u64,
     /// The cover picture's id and content tag.
     pub cover: Option<(String, String)>,
+    /// People: the face on the cover (x, y, w, h, 0..1).
+    pub bx: Option<[f32; 4]>,
+    /// People: the cover face's id (its sharp picture comes from the server).
+    pub face: Option<i64>,
     /// An album's pictures (ids), so the Info panel can say which albums a picture is in.
     pub files: Vec<String>,
 }
@@ -76,9 +88,42 @@ pub(in crate::home) struct Albums {
     pub selected: HashSet<String>,
     text: String,
     ask: Ask,
+    pub ppl: super::people::People,
 }
 
-fn cards(v: &Json, key: &str) -> Vec<Card> {
+/// One row of the left list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NavRow {
+    Go(Tab, &'static str, &'static str),
+    Divider,
+}
+
+/// The left list. THE RULE: above the divider are VIEWS (ways of looking at the pictures:
+/// Photos, Albums, People, Places, Timeline, Events); below it are TOOLS AND SETTINGS (things
+/// that manage the library: Duplicates, Locked). A new item goes in the half that fits it; there
+/// is no "More" menu. Every row is a plain row with an icon.
+pub(super) fn nav_rows(my_files: bool) -> Vec<NavRow> {
+    use NavRow::*;
+    let mut rows = vec![
+        Go(Tab::Photos, "Photos", "photo_library"),
+        Go(Tab::Albums, "Albums", "folder"),
+        Go(Tab::People, "People", "group"),
+        Go(Tab::Places, "Places", "location_on"),
+        Go(Tab::Timeline, "Timeline", "schedule"),
+        Go(Tab::Events, "Moments", "event"),
+        Divider,
+        Go(Tab::Duplicates, "Duplicates", "content_copy"),
+    ];
+    if my_files {
+        rows.insert(0, Go(Tab::MyFiles, "My Files", "home_storage"));
+    }
+    if crate::home::LOCKED_PHOTOS_VISIBLE {
+        rows.push(Go(Tab::Locked, "Locked", "lock"));
+    }
+    rows
+}
+
+pub(super) fn cards(v: &Json, key: &str) -> Vec<Card> {
     v[key]
         .as_array()
         .into_iter()
@@ -88,6 +133,11 @@ fn cards(v: &Json, key: &str) -> Vec<Card> {
             name: c["name"].as_str().unwrap_or("").to_string(),
             count: c["count"].as_u64().unwrap_or(0),
             cover: c["cover"]["id"].as_str().zip(c["cover"]["v"].as_str()).map(|(a, b)| (a.to_string(), b.to_string())),
+            bx: c["cover"]["box"].as_array().filter(|b| b.len() == 4).map(|b| {
+                let n = |i: usize| b[i].as_f64().unwrap_or(0.0) as f32;
+                [n(0), n(1), n(2), n(3)]
+            }),
+            face: c["cover"]["face"].as_i64(),
             files: c["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect(),
         })
         .collect()
@@ -163,8 +213,9 @@ impl Albums {
         match t {
             Tab::Albums => self.albums = cards(v, "albums"),
             Tab::Places => self.places = cards(v, "places"),
+            Tab::People => self.ppl.take(v),
             Tab::Events => self.events = cards(v, "events"),
-            Tab::Photos | Tab::Timeline | Tab::Duplicates | Tab::Locked => {}
+            Tab::Photos | Tab::MyFiles | Tab::Timeline | Tab::Duplicates | Tab::Locked => {}
         }
     }
 
@@ -202,46 +253,7 @@ impl PhotoMode {
             self.alb.ask = Ask::None;
             self.dups.reset();
             self.lk.reset();
-            self.pics.clear();
-            self.viewer = None;
-            // Back to the folder: listed again.
-            if matches!(t, Tab::Photos | Tab::Timeline) {
-                self.folder = None;
-            }
-        }
-    }
-
-    /// Left nav.
-    pub(super) fn nav_ui(&mut self, ui: &mut Ui, _store: &Backend) {
-        ui.add_space(house::S);
-        for (t, label, icon) in [
-            (Tab::Photos, "Photos", "photo_library"),
-            (Tab::Timeline, "Timeline", "schedule"),
-            (Tab::Albums, "Albums", "collections"),
-            (Tab::Places, "Places", "location_on"),
-            (Tab::Events, "Events", "event"),
-            (Tab::Duplicates, "Duplicates", "content_copy"),
-            (Tab::Locked, "Locked", "lock"),
-        ] {
-            let on = self.alb.tab == t;
-            let b = egui::Button::new(RichText::new(format!("  {label}")).size(house::BODY).color(theme::text()))
-                .fill(if on { theme::share() } else { Color32::TRANSPARENT })
-                .corner_radius(16)
-                .min_size(vec2(120.0, 34.0));
-            let b = match crate::icons::icon(icon) {
-                Some(img) => {
-                    egui::Button::image_and_text(img.fit_to_exact_size(vec2(18.0, 18.0)), RichText::new(label).size(house::BODY).color(theme::text()))
-                        .fill(if on { theme::share() } else { Color32::TRANSPARENT })
-                        .corner_radius(16)
-                        .min_size(vec2(120.0, 34.0))
-                }
-                None => b,
-            };
-            let resp = ui.add(b);
-            crate::house::target(ui.ctx(), label, resp.rect);
-            if resp.clicked() {
-                self.go(t);
-            }
+            self.reset_folder();
         }
     }
 
@@ -251,6 +263,12 @@ impl PhotoMode {
         }
         self.loading = false;
         self.waiting = v["waiting"].as_u64().unwrap_or(0);
+        if t == Tab::People {
+            self.alb.ppl.take_faces(v);
+            if let (Some(o), Some(n)) = (self.alb.open.as_mut(), v["name"].as_str()) {
+                o.name = n.to_string();
+            }
+        }
         let pics = Self::parse_pics(v);
         self.alb.selected.retain(|id| pics.iter().any(|p| &p.id == id));
         self.set_pics(pics);
@@ -270,19 +288,16 @@ impl PhotoMode {
         };
         let key = c.id.clone();
         self.alb.open = Some(c);
-        get(ctx, store, &self.inbox, &url, move |v| Got::Opened(t, key, v));
+        get(ctx, store, &self.library_inbox, &url, move |v| Got::Opened(t, key, v));
     }
 
     /// The album and place cards, or the opened one.
     pub(super) fn cards_ui(&mut self, ui: &mut Ui, store: &Backend) {
         let ctx = ui.ctx().clone();
-        if let Some(e) = self.error.clone() {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
-                if ui.add(house::link("OK")).clicked() {
-                    self.error = None;
-                }
-            });
+        if let Some(e) = self.error.clone()
+            && house::status_line(ui, house::Status::Error, &e)
+        {
+            self.error = None;
         }
         let t = self.alb.tab;
         if let Some(c) = self.alb.open.clone() {
@@ -293,7 +308,7 @@ impl PhotoMode {
                     if ui
                         .add(link(match t {
                             Tab::Albums => "‹ Albums",
-                            Tab::Events => "‹ Events",
+                            Tab::Events => "‹ Moments",
                             _ => "‹ Places",
                         }))
                         .clicked()
@@ -329,15 +344,22 @@ impl PhotoMode {
             self.pick_ui(ui, store);
             ui.add_space(house::S);
             if self.pics.is_empty() {
-                ui.add_space(house::XL);
-                let text = if self.loading {
-                    "Loading…"
+                if self.loading {
+                    ui.add_space(house::XL);
+                    house::status_line(ui, house::Status::Loading, "Loading…");
                 } else if t == Tab::Albums {
-                    "No pictures here yet. Click Add photos, or right-click pictures in Photos and choose Add to album."
+                    if house::empty_state(
+                        ui,
+                        Some("photo_library"),
+                        "No pictures here yet",
+                        "Add some, or right-click pictures in Photos and choose Add to album.",
+                        Some("Add photos"),
+                    ) {
+                        self.open_picker(ui.ctx(), store);
+                    }
                 } else {
-                    "No pictures."
-                };
-                ui.label(RichText::new(text).size(house::BODY).color(theme::text_dim()));
+                    house::empty_state(ui, Some("photo_library"), "No pictures", "", None);
+                }
             } else {
                 self.grid(ui, store);
             }
@@ -355,10 +377,11 @@ impl PhotoMode {
                     self.map.list = false;
                 }
             });
-            self.alb.boot_cards(&ctx, store, &self.inbox);
+            self.alb.boot_cards(&ctx, store, &self.library_inbox);
         } else if t == Tab::Albums {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Albums").size(house::TITLE).color(theme::text()));
+                ui.add_space(house::L);
                 if self.pill(ui, "New album", false) {
                     self.alb.text.clear();
                     self.alb.ask = Ask::New;
@@ -366,8 +389,8 @@ impl PhotoMode {
             });
             self.pick_ui(ui, store);
         } else {
-            ui.label(RichText::new(if t == Tab::Events { "Events" } else { "Places" }).size(house::TITLE).color(theme::text()));
-            self.alb.boot_cards(&ctx, store, &self.inbox);
+            ui.label(RichText::new(if t == Tab::Events { "Moments" } else { "Places" }).size(house::TITLE).color(theme::text()));
+            self.alb.boot_cards(&ctx, store, &self.library_inbox);
         }
         ui.add_space(house::S);
         let list = match t {
@@ -376,15 +399,14 @@ impl PhotoMode {
             _ => self.alb.places.clone(),
         };
         if list.is_empty() {
-            ui.add_space(house::XL);
-            let text = if t == Tab::Albums {
-                "No albums yet."
+            let (icon, title, hint) = if t == Tab::Albums {
+                ("collections", "No albums yet", "Click New album, or right-click pictures in Photos and choose Add to album.")
             } else if t == Tab::Events {
-                "No events yet: five or more pictures taken close together in time show up here."
+                ("event", "No events yet", "Five or more pictures taken close together in time show up here.")
             } else {
-                "No places yet: pictures with a position (GPS) from folders you can edit show up here."
+                ("location_on", "No places yet", "Pictures with a position (GPS) from folders you can edit show up here.")
             };
-            ui.label(RichText::new(text).size(house::BODY).color(theme::text_dim()));
+            house::empty_state(ui, Some(icon), title, hint, None);
             return;
         }
         let mut open = None;
@@ -404,13 +426,8 @@ impl PhotoMode {
     }
 
     pub(super) fn pill(&self, ui: &mut Ui, label: &str, on: bool) -> bool {
-        let r = ui.add(
-            egui::Button::new(RichText::new(label).size(house::BODY).color(theme::text()))
-                .fill(if on { theme::share() } else { theme::card() })
-                .stroke(egui::Stroke::new(1.0, theme::edge()))
-                .corner_radius(16)
-                .min_size(vec2(0.0, 32.0)),
-        );
+        let b = house::secondary_in(label, theme::BLUE);
+        let r = ui.add(if on { b.fill(theme::share()) } else { b });
         house::target(ui.ctx(), &format!("pill-{label}"), r.rect);
         r.clicked()
     }
@@ -487,19 +504,19 @@ impl PhotoMode {
 
     fn create(&mut self, ctx: &egui::Context, store: &Backend, name: &str, all: bool) {
         let files = if all { self.pics.iter().map(|p| p.id.clone()).collect() } else { self.selection() };
-        post(ctx, store, &self.inbox, "api/photos/albums", json!({"name": name, "files": files}));
+        post(ctx, store, &self.library_inbox, "api/photos/albums", json!({"name": name, "files": files}));
         self.clear_selection();
     }
 
     fn rename(&mut self, ctx: &egui::Context, store: &Backend, id: &str, name: &str) {
-        post(ctx, store, &self.inbox, &format!("api/photos/albums/{id}/rename"), json!({"name": name}));
+        post(ctx, store, &self.library_inbox, &format!("api/photos/albums/{id}/rename"), json!({"name": name}));
         if let Some(c) = &mut self.alb.open {
             c.name = name.to_string();
         }
     }
 
     fn delete(&mut self, ctx: &egui::Context, store: &Backend, id: &str) {
-        post(ctx, store, &self.inbox, &format!("api/photos/albums/{id}/delete"), json!({}));
+        post(ctx, store, &self.library_inbox, &format!("api/photos/albums/{id}/delete"), json!({}));
         self.alb.open = None;
         self.clear_selection();
         self.pics.clear();
@@ -517,11 +534,12 @@ impl PhotoMode {
                     "photos" => Tab::Photos,
                     "timeline" => Tab::Timeline,
                     "albums" => Tab::Albums,
+                    "people" => Tab::People,
                     "places" => Tab::Places,
                     "events" => Tab::Events,
                     "duplicates" => Tab::Duplicates,
                     "locked" => Tab::Locked,
-                    _ => return Err("tab is photos, timeline, albums, places, events, duplicates or locked".into()),
+                    _ => return Err("tab is photos, timeline, albums, people, places, events, duplicates or locked".into()),
                 };
                 self.go(t);
             }
@@ -556,13 +574,13 @@ impl PhotoMode {
             }
             "home:photos:place:open" => {
                 self.alb.tab = Tab::Places;
-                self.alb.boot_cards(ctx, store, &self.inbox);
+                self.alb.boot_cards(ctx, store, &self.library_inbox);
                 let c = find(&self.alb.places, &s("place")).ok_or("no such place (yet)")?;
                 self.open_card(ctx, store, c);
             }
             "home:photos:event:open" => {
                 self.alb.tab = Tab::Events;
-                self.alb.boot_cards(ctx, store, &self.inbox);
+                self.alb.boot_cards(ctx, store, &self.library_inbox);
                 let c = find(&self.alb.events, &s("event")).ok_or("no such event (yet)")?;
                 self.open_card(ctx, store, c);
             }
@@ -593,5 +611,21 @@ impl PhotoMode {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The left list: views above the divider, tools and settings below, no More menu.
+    #[test]
+    fn the_left_list_has_views_then_tools() {
+        let rows = nav_rows(false);
+        let split = rows.iter().position(|r| *r == NavRow::Divider).unwrap();
+        let names = |s: &[NavRow]| s.iter().filter_map(|r| if let NavRow::Go(_, l, _) = r { Some(*l) } else { None }).collect::<Vec<_>>();
+        assert_eq!(names(&rows[..split]), ["Photos", "Albums", "People", "Places", "Timeline", "Moments"]);
+        assert_eq!(names(&rows[split..]), ["Duplicates", "Locked"]);
+        assert_eq!(rows.iter().filter(|r| **r == NavRow::Divider).count(), 1);
     }
 }

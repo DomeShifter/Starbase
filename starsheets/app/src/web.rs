@@ -221,7 +221,7 @@ impl eframe::App for WebShell {
     /// near-black grey, which flashed in the grid area each time a file was opened or the page
     /// reloaded (the menus and tabs are drawn before the file arrives; the grid is not).
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        crate::theme::PAGE.to_normalized_gamma_f32()
+        crate::theme::page().to_normalized_gamma_f32()
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -255,6 +255,9 @@ impl eframe::App for WebShell {
             crate::house::keep(ctx);
             return;
         }
+        let dark = crate::theme::drive_dark();
+        self.app.ui.dark = dark;
+        crate::theme::sync_dark(ctx, dark);
         self.files.logic(&mut self.app, ctx);
         // External content (IMAGE pictures): blocked in spreadsheets that aren't this person's own.
         if let Some(d) = self.app.session.active() {
@@ -276,7 +279,15 @@ impl eframe::App for WebShell {
         crate::account::set_typing(self.app.editor.is_some());
         // Leaving the tab (Ctrl+W, close, reload) asks first while a cell is being typed in or the
         // open file has changes not saved yet; never when everything is saved.
-        let dirty = self.app.session.active().is_some_and(|d| d.is_dirty());
+        let dirty = self.app.session.active().is_some_and(|doc| {
+            if let Some(live) = crate::live::status_for(doc.uid) {
+                // Live editing saves on the server without updating the local saved snapshot.
+                // Keep changes made after this frame's live tick protected until it sends them.
+                live.unsaved || self.app.session.sync_log.as_ref().is_some_and(|steps| steps.iter().any(|step| step.doc == doc.uid))
+            } else {
+                doc.is_dirty()
+            }
+        });
         crate::unload_guard::set(crate::unload_guard::should_guard(self.app.editor.is_some(), dirty));
         // Store changed preferences straight away: a reload or closed tab runs no exit code (#1562).
         // Settings change after input (the frame of a click or key and the one after it, as the
@@ -329,13 +340,14 @@ impl eframe::App for WebShell {
             return;
         }
         let open = (!self.home.active).then(|| self.app.session.active().map(|d| d.display_title())).flatten();
-        set_tab_title(open.as_deref());
+        set_tab_title(open.as_deref(), self.home.active && self.home.in_photo_mode());
         if self.home.active {
             let ctx = ui.ctx().clone();
             self.home.ui(ui);
             self.share.ui(&ctx);
             self.account.ui(&ctx);
             crate::house::style_tooltips(&ctx);
+            copy_without_https(&ctx);
             return;
         }
         // Version history takes the whole window (versions.rs); the open file stays underneath.
@@ -1001,7 +1013,7 @@ fn install_wake(ctx: &egui::Context) {
 /// the StarSheets icon, as Google Sheets' tab shows the file's name; "Starbase Drive" with the
 /// Starbase Drive icon on the home screen. eframe's web runner ignores `ViewportCommand::Title`, so the
 /// page's own `document.title` and icon links (index.html) are set here, and only when they change.
-fn set_tab_title(file: Option<&str>) {
+fn set_tab_title(file: Option<&str>, photos: bool) {
     thread_local!(static SHOWN: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) });
     let title = match file {
         Some(name) => {
@@ -1012,9 +1024,16 @@ fn set_tab_title(file: Option<&str>) {
                 .map_or(name, |e| &name[..name.len() - e.len()]);
             if stem.trim().is_empty() { "Untitled spreadsheet".to_string() } else { stem.to_string() }
         }
+        None if photos => "Starbase Photos".to_string(),
         None => "Starbase Drive".to_string(),
     };
-    let icon = if file.is_some() { "favicon" } else { "stardrive" };
+    let icon = if file.is_some() {
+        "favicon"
+    } else if photos {
+        "starphotos"
+    } else {
+        "stardrive"
+    };
     let shown = format!("{icon}\n{title}");
     SHOWN.with(|s| {
         if *s.borrow() != shown

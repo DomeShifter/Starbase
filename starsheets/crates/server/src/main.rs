@@ -23,8 +23,10 @@ mod docx_comments;
 mod findpath;
 mod guard;
 mod linkpreview;
+mod listcache;
 mod live;
 mod log;
+mod mounts;
 mod oidc;
 mod photos;
 mod preview;
@@ -351,6 +353,52 @@ async fn accounts(
     let on = app.auth;
     let secure = ask.secure;
     Some(match (path.as_slice(), m) {
+        (["library-folders"], "POST") => {
+            let Some(user) = me else { return Some(error(401, "Sign in first.")) };
+            let (Some(files), Some(folder)) = (json.get("my_files"), json["folder"].as_str()) else {
+                return Some(error(400, "Choose a folder in My Files."));
+            };
+            let Ok(mount) = serde_json::from_value::<Option<String>>(files.clone()) else {
+                return Some(error(400, "Choose a My Files location."));
+            };
+            let folder = folder.to_string();
+            blocking(app, move |a| match mounts::browse(&a.store, &user, mount.as_deref(), &folder) {
+                Ok(folders) => send_json(&json!(folders), 200),
+                Err(why) if why.kind() == std::io::ErrorKind::InvalidInput => error(400, &why.to_string()),
+                Err(_) => error(403, "This folder cannot be browsed."),
+            })
+            .await
+            .unwrap_or_else(|| error(500, "server error"))
+        }
+        (["library-roots"], "GET" | "PUT") => {
+            let Some(user) = me else { return Some(error(401, "Sign in first.")) };
+            let update = if m == "PUT" {
+                let parsed = json.get("my_files").zip(json.get("photos")).and_then(|(files, photos)| {
+                    Some((
+                        serde_json::from_value::<Option<String>>(files.clone()).ok()?,
+                        serde_json::from_value::<Option<mounts::PhotosChoice>>(photos.clone()).ok()?,
+                    ))
+                });
+                let Some(parsed) = parsed else { return Some(error(400, "Choose both My Files and Photos.")) };
+                Some(parsed)
+            } else {
+                None
+            };
+            blocking(app, move |a| {
+                if let Some((files, photos)) = update {
+                    if let Err(why) = mounts::set_roots(&a.store, &user, files.as_deref(), photos) {
+                        let status = if why.kind() == std::io::ErrorKind::InvalidInput { 400 } else { 500 };
+                        return error(status, &why.to_string());
+                    }
+                    if let Some(service) = photos::service(&a.store) {
+                        service.request_scan(&user.username, true, true);
+                    }
+                }
+                send_json(&mounts::settings(&a.store, &user), 200)
+            })
+            .await
+            .unwrap_or_else(|| error(500, "server error"))
+        }
         (["info"], "GET") => {
             let setup = on && !auth::any_users(&app.store);
             let s = auth::signup(&app.store);
@@ -726,6 +774,12 @@ async fn accounts(
                 if deleting {
                     if who == me.username {
                         return Err("You can't remove your own account.".to_string());
+                    }
+                    if app.store.spaces
+                        && auth::clean_username(&who).is_ok_and(|name| name == who)
+                        && app.store.full(&mounts::account_mount_dir(&who)).symlink_metadata().is_ok()
+                    {
+                        return Err("Detach and remove the account mount directory before removing this account.".to_string());
                     }
                     auth::remove(&app.store, &who)?;
                     // Their folder goes to the owner as "Removed – <username>"; their shares go.
@@ -1501,6 +1555,7 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
 /// GET backup: settings and how the last one went. GET backup/key: the recovery key.
 /// GET backup/list: the backups kept. POST backup {to, on, hour, key?}: choose the folder (an empty
 /// one is set up; one with backups in it opens with the key given, or this server's key).
+/// POST backup {enabled}: turn all new backups on or off, keeping settings and restore access.
 /// POST backup/run: one now. GET backup/people: whose folders the backups hold. POST
 /// backup/restore {id, whose?}: copies a folder out of backup ID into a new folder "Restored from
 /// backup <when>" (backup::whose_folder, restore_into): the asker's own, or (the owner) anyone's
@@ -1524,6 +1579,7 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                     let suggest = ["/backups", "/backup"].into_iter().find(|d| Path::new(d).is_dir()).unwrap_or("");
                     Ok(json!({
                         "set_up": s.get("to").and_then(Value::as_str).is_some_and(|t| !t.is_empty()),
+                        "enabled": backup::enabled(&s),
                         "on": s.get("on").and_then(Value::as_bool).unwrap_or(false),
                         "to": s.get("to").cloned().unwrap_or(json!("")),
                         "hour": s.get("hour").and_then(Value::as_i64).unwrap_or(3),
@@ -1536,6 +1592,14 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                 }
                 ("GET", "key") => Ok(json!({ "key": backup::load(&base).get("key").cloned().unwrap_or(Value::Null) })),
                 ("GET", "list") => backup::list(&base).map(|l| json!(l)).map_err(bad),
+                ("POST", "") if json.get("enabled").is_some() => {
+                    let enabled = json["enabled"].as_bool().ok_or_else(|| bad("Expected a boolean backup setting.".into()))?;
+                    backup::update(&base, |s| {
+                        s.insert("enabled".into(), json!(enabled));
+                    })
+                    .map_err(|e| (500, e.to_string()))?;
+                    Ok(json!({ "ok": true, "enabled": enabled }))
+                }
                 ("POST", "") => {
                     let to = json.get("to").and_then(Value::as_str).unwrap_or("").trim().trim_end_matches('/').to_string();
                     let s = backup::load(&base);
@@ -1565,12 +1629,10 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                     Ok(json!({ "ok": true, "result": said }))
                 }
                 ("POST", "run") => {
-                    if backup::running() {
-                        return Err(bad("A backup is running already.".into()));
-                    }
+                    let run = backup::start(&base).map_err(bad)?;
                     let app2 = app.clone();
                     std::thread::spawn(move || {
-                        let r = backup::run(&app2.base, &app2.store.root, "now");
+                        let r = run.run(&app2.base, &app2.store.root, "now");
                         log::note(&app2.store, &format!("backup (asked for): {}", r.unwrap_or_else(|e| format!("FAILED: {e}"))));
                     });
                     Ok(json!({ "ok": true, "running": true }))
@@ -1618,7 +1680,8 @@ async fn backup_schedule(app: Shared) {
             if backup::running() || !backup::due(&backup::load(&app2.base), &jiff::Zoned::now()) {
                 return;
             }
-            let r = backup::run(&app2.base, &app2.store.root, "daily");
+            let Ok(run) = backup::start(&app2.base) else { return };
+            let r = run.run(&app2.base, &app2.store.root, "daily");
             log::note(&app2.store, &format!("backup (daily): {}", r.unwrap_or_else(|e| format!("FAILED: {e}"))));
         })
         .await;
@@ -1662,6 +1725,7 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
         Have(Vec<u8>, String),
         Draw(String, Vec<u8>, String),
         Photo(String, String),
+        Video(String, String),
         Pdf(Vec<u8>, String),
     }
     let f2 = file.clone();
@@ -1672,12 +1736,15 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
         let path = app.store.path_of(&f2).ok().flatten().ok_or_else(|| error(404, "no such file"))?;
         let full = app.store.full(&path);
         let version = app.store.version_of(&full).map_err(|_| error(404, "no such file"))?;
+        let media = photos::media_of(&path);
+        if media.is_some_and(|(kind, _)| photos::video::is_video(kind)) {
+            return Ok(Got::Video(path, version));
+        }
         if let Some(png) = thumbs::cached(&app.store, &f2, &version) {
             return Ok(Got::Have(png, version));
         }
-        // Photos: their Photos thumbnail as a tile; PDFs: the top of page 1. Other files (videos:
-        // no ffmpeg in the server) have no picture here: the Drive shows their type's icon.
-        if photos::media_of(&path).is_some_and(|(_, thumbs)| thumbs) {
+        // Photos use their thumbnail as a tile. PDFs show the top of page 1.
+        if media.is_some_and(|(_, thumbs)| thumbs) {
             return Ok(Got::Photo(path, version));
         }
         if path.to_ascii_lowercase().ends_with(".pdf") {
@@ -1705,13 +1772,21 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
     let (png, version) = match got {
         Err(resp) => return resp,
         Ok(Got::Have(png, v)) => (png, v),
+        Ok(Got::Video(path, v)) => {
+            let app = app.clone();
+            let wanted = v.clone();
+            match tokio::task::spawn_blocking(move || thumbs::video_poster(&app.store, &file, &path, &wanted)).await {
+                Ok(Ok(png)) => (png, v),
+                _ => return error(404, "no poster"),
+            }
+        }
         Ok(got) => {
             let (store_root, f3) = (app.clone(), file.clone());
             let (job, v): (DrawJob, String) = match got {
                 Got::Draw(name, bytes, v) => (Box::new(move |_| thumbs::from_bytes(&name, &bytes)), v),
                 Got::Photo(path, v) => (Box::new(move |a| thumbs::tile(&photos::drive_thumb(&a.store, &path)?)), v),
                 Got::Pdf(bytes, v) => (Box::new(move |_| thumbs::from_pdf(bytes)), v),
-                Got::Have(..) => unreachable!(),
+                Got::Have(..) | Got::Video(..) => unreachable!(),
             };
             let v2 = v.clone();
             let drawn = tokio::task::spawn_blocking(move || {
@@ -1852,13 +1927,19 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
         .collect();
     let (shared_folders, shared_files) = a.shared_roots();
     let people: Vec<Value> = auth::users(&app.store).iter().map(|u| json!({ "username": u.username, "name": u.name, "colour": u.colour })).collect();
-    Ok(Reply::Json(
-        json!({
-            "files": files, "folders": folders, "folder_info": info, "space": me.username, "admin": me.owner,
-            "shared": { "folders": shared_folders, "files": shared_files }, "people": people,
-        }),
-        code,
-    ))
+    let mut result = json!({
+        "files": files, "folders": folders, "folder_info": info, "space": me.username, "admin": me.owner,
+        "shared": { "folders": shared_folders, "files": shared_files }, "people": people,
+    });
+    if let Some(roots) = mounts::configured_roots(&app.store, me) {
+        let path = |root| match root {
+            mounts::Root::Available(path) => json!(path),
+            mounts::Root::Unavailable => Value::Null,
+        };
+        result["my_files_library"] = path(roots.my_files);
+        result["photo_library"] = path(roots.photos);
+    }
+    Ok(Reply::Json(result, code))
 }
 
 // ---------------------------------------------------------------- the web app's files
@@ -2034,8 +2115,19 @@ async fn read_body(body: Body, headers: &HeaderMap, limit: u64, wait: Duration) 
     }
 }
 
-/// Every request but the live WebSocket.
+/// Every request but the live WebSocket. Whatever can change the Drive's file list tells the
+/// list cache once it is done (listcache.rs).
 async fn handle(State(app): State<Shared>, req: Request) -> Response<Body> {
+    let parts: Vec<String> = req.uri().path().split('/').filter(|x| !x.is_empty()).map(str::to_string).collect();
+    let touches = parts.first().is_some_and(|a| a == "api") && listcache::may_change(req.method().as_str(), &parts[1..]);
+    let out = handle_inner(State(app), req).await;
+    if touches {
+        listcache::changed();
+    }
+    out
+}
+
+async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body> {
     let (parts, body) = req.into_parts();
     let (method, uri, headers) = (parts.method, parts.uri, parts.headers);
     let peer = guard::peer(&parts.extensions);
@@ -2154,6 +2246,13 @@ async fn handle(State(app): State<Shared>, req: Request) -> Response<Body> {
         return please_sign_in(&app, &headers);
     }
     let me = current_user(&app, &headers);
+    // The file list and the storage total: kept a few seconds per person (listcache.rs).
+    let cache_key =
+        (!app.auth || me.is_some()).then(|| listcache::key(&app.store.root, me.as_ref().map_or("", |u| u.username.as_str()), &m, &p, &q)).flatten();
+    let cache_gen = listcache::start();
+    if let Some(v) = cache_key.as_deref().and_then(listcache::get) {
+        return send_json(&v, 200);
+    }
     if let Some(resp) = contentsearch::route(&app, &m, &p, &q, me.clone()).await {
         return resp;
     }
@@ -2329,6 +2428,9 @@ async fn handle(State(app): State<Shared>, req: Request) -> Response<Body> {
                 && let Some(me) = me
             {
                 r = blocking(&app, move |app| after_files(app, &me, &m2, &p2, r)).await.unwrap_or(Err(Bad::new(500, "server error")));
+            }
+            if let (Some(k), Ok(Reply::Json(v, 200))) = (cache_key, &r) {
+                listcache::put(k, cache_gen, v.clone());
             }
             reply(r)
         }
@@ -2575,6 +2677,94 @@ mod tests {
         let g = post(&app, &ip, "/api/setup", "", json!({"code": code, "username": "boss", "name": "Boss", "password": "bosspassword"})).await;
         assert_eq!(g.status, 200, "{:?}", g.json);
         (app, ip, cookie_of(&g))
+    }
+
+    #[tokio::test]
+    async fn library_roots_belong_to_the_signed_in_account() {
+        let (app, ip, boss) = owned().await;
+        let uri = "/api/library-roots";
+        let add = post(&app, &ip, "/api/users", &boss, json!({"username":"vic", "name":"Vic", "password":"vicpassword"})).await;
+        assert_eq!(add.status, 200);
+        let vic = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username":"vic", "password":"vicpassword"})).await);
+        std::fs::create_dir_all(app.store.full("vic/Library")).unwrap();
+        assert_eq!(send(&app, &ip, "GET", uri, "", &[], vec![]).await.status, 401);
+        let put = |value: Value| send(&app, &ip, "PUT", uri, &vic, &[("Content-Type", "application/json")], value.to_string().into_bytes());
+        let invalid = put(json!({"my_files": null, "photos": {"folder": "../boss"}})).await;
+        assert_eq!(invalid.status, 400);
+        std::fs::create_dir_all(app.store.full("vic/Library/Nested")).unwrap();
+        std::fs::create_dir_all(app.store.full("vic/starbase-mounts/Private")).unwrap();
+        std::os::unix::fs::symlink(app.store.full("boss"), app.store.full("vic/Link")).unwrap();
+        let browse = post(&app, &ip, "/api/library-folders", &vic, json!({"my_files": null, "folder": ""})).await;
+        assert_eq!(browse.status, 200);
+        assert_eq!(browse.json, json!(["Library"]));
+        let nested = post(&app, &ip, "/api/library-folders", &vic, json!({"my_files": null, "folder": "Library"})).await;
+        assert_eq!(nested.json, json!(["Nested"]));
+        for folder in ["../boss", "Link", "starbase-mounts"] {
+            let denied = post(&app, &ip, "/api/library-folders", &vic, json!({"my_files": null, "folder": folder})).await;
+            assert_eq!(denied.status, 400, "{folder}");
+        }
+        let selected = put(json!({"my_files": null, "photos": {"folder": "/Library"}})).await;
+        assert_eq!(selected.status, 200);
+        assert_eq!(selected.json["roots"]["photos"], "vic/Library");
+        assert_eq!(send(&app, &ip, "GET", uri, &boss, &[], vec![]).await.json["roots"]["photos"], "boss");
+        assert_eq!(put(json!({"my_files": null})).await.status, 400);
+        let cleared = put(json!({"my_files": null, "photos": null})).await;
+        assert_eq!(cleared.json["roots"]["photos"], "vic");
+    }
+
+    #[tokio::test]
+    async fn my_files_media_browses_unindexed_folders_without_expanding_photos_scope() {
+        let (app, ip, boss) = owned().await;
+        assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username":"vic", "name":"Vic", "password":"vicpassword"})).await.status, 200);
+        let vic = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username":"vic", "password":"vicpassword"})).await);
+        std::fs::create_dir_all(app.store.full("vic/Library")).unwrap();
+        let roots = json!({"my_files": null, "photos": {"folder": "Library"}});
+        let json_header = [("Content-Type", "application/json")];
+        assert_eq!(send(&app, &ip, "PUT", "/api/library-roots", &vic, &json_header, roots.to_string().into_bytes()).await.status, 200);
+        let picture = send(&app, &ip, "POST", "/api/files?folder=vic&name=Outside.png&as_is=1", &vic, &[], vec![0]).await;
+        assert_eq!(picture.status, 201);
+        let browse = "/api/photos?browse=1&folder=vic";
+        let listed = send(&app, &ip, "GET", browse, &vic, &[], vec![]).await;
+        assert_eq!(listed.status, 200);
+        assert_eq!(listed.json["photos"][0]["id"], picture.json["id"]);
+        assert_eq!(listed.json["can_enable"], false);
+        assert_eq!(send(&app, &ip, "GET", browse, &boss, &[], vec![]).await.status, 403);
+        assert_eq!(send(&app, &ip, "GET", "/api/photos?folder=vic", &vic, &[], vec![]).await.status, 403);
+    }
+
+    #[tokio::test]
+    async fn backup_master_switch_preserves_configuration_and_guards_runs() {
+        let (app, ip, boss) = owned().await;
+        backup::update(&app.base, |s| {
+            s.extend(json!({ "to": "/existing", "key": "fixture", "on": true, "hour": 5 }).as_object().unwrap().clone());
+        })
+        .unwrap();
+        let read = send(&app, &ip, "GET", "/api/backup", &boss, &[], vec![]).await;
+        assert_eq!(read.json["enabled"], true);
+
+        let member = post(&app, &ip, "/api/users", &boss, json!({ "username": "vic", "name": "Vic", "password": "vicpassword" })).await;
+        assert_eq!(member.status, 200);
+        let login = post(&app, &ip, "/api/login", "", json!({ "username": "vic", "password": "vicpassword" })).await;
+        assert_eq!(login.status, 200);
+        let member = cookie_of(&login);
+        assert_eq!(post(&app, &ip, "/api/backup", &member, json!({ "enabled": false })).await.status, 403);
+        assert_eq!(post(&app, &ip, "/api/backup", &boss, json!({ "enabled": null })).await.status, 400);
+
+        let before = backup::load(&app.base);
+        let off = post(&app, &ip, "/api/backup", &boss, json!({ "enabled": false })).await;
+        assert_eq!((off.status, off.json["enabled"].as_bool()), (200, Some(false)));
+        let blocked = post(&app, &ip, "/api/backup/run", &boss, json!({})).await;
+        assert_eq!((blocked.status, blocked.json["error"].as_str()), (400, Some(backup::DISABLED)));
+        let mut after = backup::load(&app.base);
+        assert_eq!(after.remove("enabled"), Some(json!(false)));
+        assert_eq!(after, before);
+
+        let on = post(&app, &ip, "/api/backup", &boss, json!({ "enabled": true })).await;
+        assert_eq!((on.status, on.json["enabled"].as_bool()), (200, Some(true)));
+        let read = send(&app, &ip, "GET", "/api/backup", &boss, &[], vec![]).await;
+        assert_eq!(read.json["enabled"], true);
+        assert_eq!(read.json["on"], true);
+        assert_eq!(read.json["hour"], 5);
     }
 
     #[tokio::test]
@@ -2843,6 +3033,64 @@ mod tests {
         assert_eq!(kinds, ["edited", "renamed", "link", "shared", "created"], "newest first");
         assert_eq!(g.json["activity"][0]["by"], "boss");
         assert_eq!(g.json["activity"][3]["detail"], "ann (can view)");
+        let _ = std::fs::remove_dir_all(&app.store.root);
+    }
+
+    /// The file list and storage total are kept a few seconds per person (listcache.rs), but a
+    /// change (upload, rename, move, share, delete, a save) shows at once, and nobody is ever
+    /// given another person's answer.
+    #[tokio::test]
+    async fn list_cache_never_stale_never_shared() {
+        let (app, ip, boss) = owned().await;
+        for who in ["ann", "vic"] {
+            let g = post(&app, &ip, "/api/users", &boss, json!({"username": who, "name": who, "password": format!("{who}password")})).await;
+            assert_eq!(g.status, 200);
+        }
+        let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        let vic = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "vic", "password": "vicpassword"})).await);
+        let names =
+            |g: &Got| -> Vec<String> { g.json["files"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect() };
+        let list = |who: String| {
+            let (app, ip) = (app.clone(), ip.clone());
+            async move { send(&app, &ip, "GET", "/api/files", &who, &[], vec![]).await }
+        };
+        let used = |who: String| {
+            let (app, ip) = (app.clone(), ip.clone());
+            async move { send(&app, &ip, "GET", "/api/usage", &who, &[], vec![]).await.json["files"].as_u64().unwrap() }
+        };
+        // Warm the cache for everyone, twice (the second is a hit).
+        for who in [&boss, &ann, &vic] {
+            list(who.clone()).await;
+            assert!(names(&list(who.clone()).await).is_empty());
+        }
+        // Upload: shows at once for the uploader, and only for them.
+        let id = send(&app, &ip, "POST", "/api/files?name=Mine.xlsx", &ann, &[], b"one".to_vec()).await.json["id"].as_str().unwrap().to_string();
+        assert_eq!(names(&list(ann.clone()).await), ["Mine.xlsx"]);
+        assert!(names(&list(vic.clone()).await).is_empty(), "another person's file never shows");
+        assert_eq!(used(ann.clone()).await, 1);
+        assert_eq!(used(ann.clone()).await, 1);
+        assert_eq!(used(vic.clone()).await, 0);
+        // Rename.
+        assert_eq!(send(&app, &ip, "POST", &format!("/api/files/{id}/rename?name=Yours"), &ann, &[], vec![]).await.status, 200);
+        assert_eq!(names(&list(ann.clone()).await), ["Yours.xlsx"]);
+        // Share, then unshare: the other person's list changes at once.
+        assert_eq!(post(&app, &ip, &format!("/api/files/{id}/sharing"), &ann, json!({"people": {"vic": "view"}})).await.status, 200);
+        assert_eq!(names(&list(vic.clone()).await), ["Yours.xlsx"]);
+        assert_eq!(post(&app, &ip, &format!("/api/files/{id}/sharing"), &ann, json!({"people": {"vic": "remove"}})).await.status, 200);
+        assert!(names(&list(vic.clone()).await).is_empty(), "unsharing shows at once");
+        // Save (size changes).
+        let before = list(ann.clone()).await.json["files"][0]["size"].as_u64().unwrap();
+        assert_eq!(send(&app, &ip, "PUT", &format!("/api/files/{id}"), &ann, &[], b"longer bytes".to_vec()).await.status, 200);
+        assert_ne!(list(ann.clone()).await.json["files"][0]["size"].as_u64().unwrap(), before);
+        // Move into a new folder.
+        let made = send(&app, &ip, "POST", "/api/folders?name=Box&path=ann", &ann, &[], vec![]).await;
+        assert!(made.status < 300, "{:?}", made.json);
+        assert_eq!(send(&app, &ip, "POST", &format!("/api/files/{id}/move?folder=ann/Box"), &ann, &[], vec![]).await.status, 200);
+        assert_eq!(list(ann.clone()).await.json["files"][0]["folder"], "ann/Box");
+        // Delete.
+        assert_eq!(send(&app, &ip, "DELETE", &format!("/api/files/{id}"), &ann, &[], vec![]).await.status, 200);
+        assert!(names(&list(ann.clone()).await).is_empty());
+        assert_eq!(used(ann.clone()).await, 0);
         let _ = std::fs::remove_dir_all(&app.store.root);
     }
 

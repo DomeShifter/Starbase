@@ -235,6 +235,136 @@ pub const VIEW_BAR: Color32 = Color32::from_rgb(0x20, 0x21, 0x24);
 pub const VIEW_BAR_TEXT: Color32 = Color32::WHITE;
 pub const VIEW_BAR_FIELD: Color32 = TIP_BG;
 pub const VIEW_BAR_HOVER: Color32 = Color32::from_rgba_premultiplied(31, 31, 31, 31);
+/// Grey text on the dark bar and panel (labels, counts, the date under a name).
+pub const VIEW_BAR_DIM: Color32 = Color32::from_rgb(0xBD, 0xC1, 0xC6);
+/// A link on the dark bar and panel (Google's light blue, readable on near-black).
+pub const VIEW_BAR_LINK: Color32 = Color32::from_rgb(0x8A, 0xB4, 0xF8);
+/// The dark bar's height (the photo viewer's, a file preview's).
+pub const VIEW_BAR_HEIGHT: f32 = 56.0;
+/// An icon's size inside an [`icon_button`].
+pub const ICON: f32 = 24.0;
+
+/// Styles a Ui on the dark bar or panel: white text, and the hovered / lit fills of its buttons
+/// from the `VIEW_BAR_*` colours (so [`icon_button`] looks right there in both themes).
+pub fn view_bar_style(ui: &mut Ui) {
+    let v = ui.visuals_mut();
+    v.override_text_color = Some(VIEW_BAR_TEXT);
+    for w in [&mut v.widgets.hovered, &mut v.widgets.active] {
+        w.weak_bg_fill = VIEW_BAR_HOVER;
+        w.bg_fill = VIEW_BAR_HOVER;
+        w.bg_stroke = Stroke::NONE;
+        w.fg_stroke.color = VIEW_BAR_TEXT;
+    }
+    v.widgets.inactive.weak_bg_fill = VIEW_BAR_FIELD;
+    v.widgets.inactive.bg_stroke = Stroke::NONE;
+    v.widgets.inactive.fg_stroke.color = VIEW_BAR_TEXT;
+    v.selection.bg_fill = VIEW_BAR_FIELD;
+    v.selection.stroke = Stroke::new(1.0, VIEW_BAR_TEXT);
+}
+
+/// A round 36 × 36 icon button: no frame until hovered, lit when `on`, named by its tooltip.
+pub fn icon_button(ui: &mut Ui, icon: &str, tip: &str, on: bool) -> egui::Response {
+    let b = match crate::icons::icon(icon) {
+        Some(img) => egui::Button::image(img.fit_to_exact_size(vec2(ICON, ICON))),
+        None => egui::Button::new(RichText::new(tip).size(BODY)),
+    };
+    let b = b.selected(on).frame_when_inactive(on).corner_radius(CornerRadius::same(BUTTON_RADIUS));
+    ui.add(b.min_size(vec2(BUTTON_HEIGHT, BUTTON_HEIGHT))).on_hover_text(tip)
+}
+
+/// A quiet button: no frame until hovered (grey), 32 high, round. Toolbar actions, the selection
+/// bar, sorting: everything that is neither the one main action nor a plain icon.
+pub fn quiet(text: &str) -> egui::Button<'static> {
+    quiet_with(None, text, false)
+}
+
+/// A quiet button with its text in `colour` (accent actions on a dark note or bar).
+pub fn quiet_in(text: &str, colour: Color32) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text.to_string()).size(BODY).strong().color(colour))
+        .frame_when_inactive(false)
+        .corner_radius(CornerRadius::same(BUTTON_RADIUS))
+        .min_size(vec2(ROW_HEIGHT, ROW_HEIGHT))
+}
+
+/// A quiet button with an optional icon before the text, lit (selected fill) when `on`.
+pub fn quiet_with(icon: Option<&str>, text: &str, on: bool) -> egui::Button<'static> {
+    let t = RichText::new(text.to_string()).size(BODY).color(theme::text());
+    let b = match icon.and_then(crate::icons::icon) {
+        Some(img) if text.is_empty() => egui::Button::image(img.fit_to_exact_size(vec2(20.0, 20.0))),
+        Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(20.0, 20.0)), t),
+        None => egui::Button::new(t),
+    };
+    let b = b.frame_when_inactive(on).corner_radius(CornerRadius::same(BUTTON_RADIUS)).min_size(vec2(ROW_HEIGHT, ROW_HEIGHT));
+    if on { b.fill(theme::share()) } else { b }
+}
+
+/// The empty state of a page: centred, [`XL`] from the top, a dim 48 px icon, a bold title, one
+/// dim hint line and, when `button` is given, one main button. True when that button is clicked.
+pub fn empty_state(ui: &mut Ui, icon: Option<&str>, title: &str, hint: &str, button: Option<&str>) -> bool {
+    let mut clicked = false;
+    ui.add_space(XL);
+    ui.vertical_centered(|ui| {
+        if let Some(img) = icon.and_then(|i| crate::icons::icon_in(i, theme::text_dim())) {
+            ui.add(img.fit_to_exact_size(vec2(48.0, 48.0)));
+            ui.add_space(M);
+        }
+        if !title.is_empty() {
+            ui.label(RichText::new(title).size(BODY).strong().color(theme::text()));
+        }
+        if !hint.is_empty() {
+            ui.add_space(XS);
+            ui.label(RichText::new(hint).size(NOTE).color(theme::text_dim()));
+        }
+        if let Some(b) = button {
+            ui.add_space(L);
+            let r = ui.add(primary_in(b, BLUE));
+            target(ui.ctx(), &format!("empty:{b}"), r.rect);
+            clicked = r.clicked();
+        }
+    });
+    clicked
+}
+
+/// What a [`status_line`] says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// Waiting for something: a small spinner and dim text.
+    Loading,
+    /// Something failed: red text and a quiet Dismiss button.
+    Error,
+}
+
+/// One status message line, in the same place on every page. For [`Status::Error`], true when
+/// its Dismiss button is clicked.
+pub fn status_line(ui: &mut Ui, kind: Status, text: &str) -> bool {
+    let mut dismissed = false;
+    match kind {
+        Status::Loading => {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(NOTE).color(theme::text_dim()));
+                ui.label(RichText::new(text).size(NOTE).color(theme::text_dim()));
+            });
+        }
+        Status::Error => {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(text).size(NOTE).color(ERROR));
+                let r = ui.add(quiet("Dismiss"));
+                target(ui.ctx(), "status:dismiss", r.rect);
+                dismissed = r.clicked();
+            });
+        }
+    }
+    dismissed
+}
+
+/// A secondary button on the dark bar or panel: a dark grey pill with white text.
+pub fn secondary_dark(text: &str) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text.to_string()).size(BODY).color(VIEW_BAR_TEXT))
+        .fill(VIEW_BAR_FIELD)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(BUTTON_RADIUS))
+        .min_size(vec2(88.0, BUTTON_HEIGHT))
+}
 /// A tooltip's faint light edge: unseen on white, it parts a tooltip from a dark bar under it.
 const TIP_EDGE: Color32 = Color32::from_rgba_premultiplied(70, 70, 70, 70);
 /// The picked row in a dark popup (white text stays readable on it).
@@ -566,6 +696,7 @@ pub fn tabs(ui: &mut Ui, current: &mut usize, labels: &[&str]) -> bool {
             let text = RichText::new(*label).size(BODY).color(colour);
             let r =
                 ui.add(egui::Button::new(if on { text.strong() } else { text }).frame_when_inactive(false).min_size(vec2(88.0, FIELD_HEIGHT + XS)));
+            target(ui.ctx(), &format!("tab:{label}"), r.rect);
             if on {
                 let bar =
                     egui::Rect::from_min_max(egui::pos2(r.rect.left() + S, r.rect.bottom() - 3.0), egui::pos2(r.rect.right() - S, r.rect.bottom()));

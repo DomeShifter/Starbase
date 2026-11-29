@@ -35,18 +35,26 @@ pub mod edits;
 mod events;
 mod everything;
 pub mod export;
+pub mod faces;
+#[cfg(test)]
+mod faces_tests;
 pub mod index;
+pub mod info;
+pub mod jxl;
 pub mod locked;
+pub mod ml;
 pub mod model;
+pub mod people;
 pub mod raw;
 pub mod routes;
+mod scan_now;
 pub mod sidecar;
 pub mod strip;
 pub mod tiles;
 pub mod video;
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::Read;
+use std::io::{Read, Seek};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -89,10 +97,11 @@ pub fn media_of(name: &str) -> Option<(&'static str, bool)> {
         "avif" => ("image/avif", false),
         "dng" | "cr2" | "nef" | "arw" | "orf" | "rw2" | "raf" | "pef" | "srw" => ("image/x-raw", true),
         "cr3" => ("image/x-raw", false),
-        // Videos: listed with a generic tile, played by the browser from the Drive's Range-aware raw route.
+        // Videos use on-demand posters and are played from the Drive's Range-aware raw route.
         "mp4" | "m4v" => ("video/mp4", false),
         "mov" => ("video/quicktime", false),
         "webm" => ("video/webm", false),
+        "ogv" => ("video/ogg", false),
         _ => return None,
     })
 }
@@ -248,7 +257,13 @@ struct Queue {
     order: VecDeque<String>,
     set: HashSet<String>,
     working: usize,
+    /// Screen copies to make (picture path, format), done when `order` is empty.
+    screen: VecDeque<(String, jxl::Format)>,
 }
+
+/// The most the JPEG screen copies (made only when a browser can't show the best format) may
+/// take on disk; the least recently shown go first.
+const SCREEN_JPEG_CAP: u64 = 2 * 1024 * 1024 * 1024;
 
 /// What [`Photos::list`] found: pictures (path → size, modified ns) and their sidecars'
 /// stats (picture path → stat).
@@ -283,12 +298,17 @@ pub struct Photos {
     dirty: Mutex<HashSet<PathBuf>>,
     /// When each folder was last rescanned for a request.
     looked: Mutex<HashMap<String, Instant>>,
+    /// Each person's last "Scan now" (scan_now.rs).
+    scan_now: Mutex<HashMap<String, scan_now::Run>>,
     /// The last full rescan: (started, seconds it took, files found).
     last_scan: Mutex<Option<(u64, f64, usize)>>,
     scanning: AtomicBool,
     made: AtomicU64,
     cache_bytes: AtomicU64,
+    screen_jpeg_bytes: AtomicU64,
     stop: AtomicBool,
+    /// The face worker's state (ml.rs).
+    pub ml: ml::State,
 }
 
 static SERVICES: LazyLock<Mutex<HashMap<PathBuf, Arc<Photos>>>> = LazyLock::new(Default::default);
@@ -324,20 +344,30 @@ pub fn drive_picture(store: &Store, path: &str, size: u32) -> Result<Vec<u8>, St
         return Ok(bytes);
     }
     let memory = svc.as_ref().map_or(decode::CHILD_MEMORY, |s| s.cfg.child_memory);
-    let file = store.open_safe(path).ok_or("no such file")?;
+    let mut file = store.open_safe(path).ok_or("no such file")?;
     if file.metadata().map_err(|e| e.to_string())?.len() > MAX_FILE {
         return Err("too big".into());
     }
     let _one = DRIVE_READING.lock().unwrap_or_else(|e| e.into_inner());
+    let (_, edits) = sidecar_edits_at(store, path, || edits::geo_of(Some(&file)));
+    file.rewind().map_err(|e| e.to_string())?;
     let made = match WORKER_EXE.get() {
-        Some(exe) => decode::run_isolated(exe, file, memory, None)?,
+        Some(exe) => decode::run_isolated(exe, file, memory, edits.as_ref())?,
         None => {
             let mut bytes = Vec::new();
             file.take(MAX_FILE).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-            decode::make_guarded(&bytes, &decode::Limits::for_memory(memory), None)?
+            decode::make_guarded(&bytes, &decode::Limits::for_memory(memory), edits.as_ref())?
         }
     };
     made.thumbs.into_iter().find(|t| t.size == size).map(|t| t.bytes).ok_or_else(|| "no thumbnail".into())
+}
+
+fn sidecar_edits_at(store: &Store, path: &str, geo: impl FnOnce() -> Option<sidecar::Geo>) -> (index::Side, Option<model::Edits>) {
+    let (folder, name) = index::split(path);
+    let Some(dir) = sidecar::Folder::open(store, folder) else { return (index::Side::default(), None) };
+    let Ok(Some(d)) = dir.read(&sidecar::name_for(name)) else { return (index::Side::default(), None) };
+    let edits = sidecar::read_for(&d.bytes, geo().as_ref()).ok().map(|p| p.edits).filter(|e| !e.is_identity());
+    (index::Side { edits: edits.as_ref().and_then(sidecar::edits_hash), stat: Some(d.stat) }, edits)
 }
 
 /// The photo service of `store`, started on first use.
@@ -393,11 +423,14 @@ impl Photos {
             watcher: Mutex::new(None),
             dirty: Mutex::default(),
             looked: Mutex::default(),
+            scan_now: Mutex::default(),
             last_scan: Mutex::new(None),
             scanning: AtomicBool::new(false),
             made: AtomicU64::new(0),
             cache_bytes: AtomicU64::new(0),
+            screen_jpeg_bytes: AtomicU64::new(0),
             stop: AtomicBool::new(false),
+            ml: ml::State::new(ml::MlConfig::from_env()),
         });
         let waiting = p.db().pending().unwrap_or_default();
         p.enqueue(waiting, false);
@@ -408,11 +441,25 @@ impl Photos {
         p.start_watching();
         let me = p.clone();
         std::thread::Builder::new().name("photos-scan".into()).spawn(move || me.scanner()).map_err(|e| e.to_string())?;
+        let me = p.clone();
+        std::thread::Builder::new().name("photos-faces".into()).spawn(move || me.face_worker()).map_err(|e| e.to_string())?;
         Ok(p)
     }
 
     pub fn cache_dir(&self) -> &Path {
         &self.cache
+    }
+
+    fn with_db<T>(&self, f: impl FnOnce(&Index) -> T) -> T {
+        f(&self.db())
+    }
+
+    fn db_lock(&self) -> &Mutex<Index> {
+        &self.db
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
     }
 
     fn db(&self) -> std::sync::MutexGuard<'_, Index> {
@@ -506,13 +553,19 @@ impl Photos {
                     if let Some(p) = q.order.pop_front() {
                         q.set.remove(&p);
                         q.working += 1;
-                        break p;
+                        break (p, None);
+                    }
+                    if let Some((p, f)) = q.screen.pop_front() {
+                        q.working += 1;
+                        break (p, Some(f));
                     }
                     q = self.wake.wait(q).unwrap_or_else(|e| e.into_inner());
                 }
             };
-            if self.covers(&path) {
-                self.process(&path);
+            match path {
+                (path, None) if self.covers(&path) && self.in_current_library(&path) => self.process(&path),
+                (path, Some(f)) if self.covers(&path) && self.in_current_library(&path) => self.make_screen_copy(&path, f),
+                _ => {}
             }
             self.queue.lock().unwrap_or_else(|e| e.into_inner()).working -= 1;
         }
@@ -530,6 +583,103 @@ impl Photos {
         }
         let base = self.thumb_base(hash, size);
         ["jpg", "png"].into_iter().map(|ext| (base.with_extension(ext), ext)).find(|(p, _)| p.is_file())
+    }
+
+    /// Face `f` as a square JPEG of `size` px, cut from the 1024 thumbnail (the one faces were
+    /// found in; the 256 one when it isn't kept) so it stays sharp on HiDPI screens. Kept with the
+    /// thumbnails (same name start, so clearing them clears it too).
+    pub fn face_file(&self, f: &faces::Face, size: u32) -> Option<Vec<u8>> {
+        let (src, _) = self.thumb_file(&f.thumb, 1024).or_else(|| self.thumb_file(&f.thumb, 256))?;
+        let bx = f.bx.iter().fold(0u64, |h, v| h.rotate_left(17) ^ u64::from(v.to_bits()));
+        let to = self.cache.join("thumbs").join(&f.thumb[..2]).join(format!("{}-{}-face{}-{bx:x}-{size}.jpg", f.thumb, decode::RENDER, f.id));
+        if let Ok(bytes) = std::fs::read(&to) {
+            self.used(&to);
+            return Some(bytes);
+        }
+        let img = image::load_from_memory(&std::fs::read(src).ok()?).ok()?.to_rgb8();
+        let crop = faces::face_crop(&img, f.bx, size);
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&crop).ok()?;
+        let tmp = to.with_extension(format!("jpg.{}.tmp", crate::store::random_hex(4)));
+        if std::fs::write(&tmp, &out).is_ok() && std::fs::rename(&tmp, &to).is_ok() {
+            self.cache_bytes.fetch_add(out.len() as u64, Ordering::Relaxed);
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Some(out)
+    }
+
+    /// Asks for the screen copy of the picture at `path` in format `f`: made next, before
+    /// thumbnails still waiting for the background (someone is looking at it).
+    pub fn want_screen(&self, path: &str, f: jxl::Format) {
+        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let item = (path.to_string(), f);
+        q.screen.retain(|x| *x != item);
+        q.screen.push_front(item);
+        drop(q);
+        self.wake.notify_all();
+    }
+
+    /// Where the screen copy of content `key` in format `f` is kept (without the extension).
+    /// JPEG XL ones live with the thumbnails; JPEG ones (made only on request) have their own
+    /// folder and size cap ([`SCREEN_JPEG_CAP`]).
+    fn screen_base(&self, key: &str, f: jxl::Format) -> PathBuf {
+        let dir = if f == jxl::Format::Jxl { "thumbs" } else { "screen" };
+        self.cache.join(dir).join(&key[..2]).join(format!("{key}-{}-{}", decode::RENDER, decode::SCREEN))
+    }
+
+    /// The kept screen copy of content `key` in format `f`: (file, "jxl"/"jpg"/"png").
+    pub fn screen_file(&self, key: &str, f: jxl::Format) -> Option<(PathBuf, &'static str)> {
+        if key.len() < 2 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let base = self.screen_base(key, f);
+        let exts: &[&'static str] = if f == jxl::Format::Jxl { &["jxl"] } else { &["jpg", "png"] };
+        exts.iter().map(|ext| (base.with_extension(ext), *ext)).find(|(p, _)| p.is_file())
+    }
+
+    /// Makes the screen copy of the picture at `path` in format `f` (worker thread, low
+    /// priority), unless it is there already.
+    fn make_screen_copy(&self, path: &str, f: jxl::Format) {
+        let Some(row) = self.db().get(path).ok().flatten().filter(|r| r.state == index::State::Ready) else { return };
+        let Some(key) = row.thumb_key().map(str::to_string) else { return };
+        if self.screen_file(&key, f).is_some() || (f == jxl::Format::Jxl && !jxl::available()) {
+            return;
+        }
+        let (_, edits) = self.sidecar_edits(path);
+        let Some(file) = self.store.open_safe(path) else { return };
+        let form = if f == jxl::Format::Jxl { decode::ScreenForm::Raw } else { decode::ScreenForm::Jpeg };
+        let made = match WORKER_EXE.get() {
+            Some(exe) => decode::run_screen(exe, file, self.cfg.child_memory, edits.as_ref(), form),
+            None => {
+                let mut bytes = Vec::new();
+                if file.take(MAX_FILE).read_to_end(&mut bytes).is_err() {
+                    return;
+                }
+                let limits = decode::Limits::for_memory(self.cfg.child_memory);
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode::make_screen(&bytes, &limits, edits.as_ref(), form)))
+                    .unwrap_or_else(|_| Err("the decoder failed (panic)".into()))
+                    .map(|(b, e, _)| (b, e.to_string()))
+            }
+        };
+        let (bytes, ext) = match made {
+            Ok((b, e)) if f == jxl::Format::Jxl => match jxl::encode(&b, &e, &self.cache.join("tmp")) {
+                Ok(j) => (j, "jxl".to_string()),
+                Err(why) => return eprintln!("photos: screen copy of {key}: {why}"),
+            },
+            Ok(x) => x,
+            Err(why) => return eprintln!("photos: screen copy of {key}: {why}"),
+        };
+        let to = self.screen_base(&key, f).with_extension(&ext);
+        let ok = std::fs::create_dir_all(to.parent().unwrap_or(&self.cache)).and_then(|()| {
+            let tmp = to.with_extension(format!("{ext}.{}.tmp", crate::store::random_hex(4)));
+            std::fs::write(&tmp, &bytes)?;
+            std::fs::rename(&tmp, &to)
+        });
+        if ok.is_ok() {
+            let n = bytes.len() as u64;
+            if f == jxl::Format::Jxl { &self.cache_bytes } else { &self.screen_jpeg_bytes }.fetch_add(n, Ordering::Relaxed);
+        }
     }
 
     /// A thumbnail was shown: it counts as recently used (its modified time, at most daily).
@@ -553,21 +703,14 @@ impl Photos {
     /// The edits in the sidecar of the picture at `path` (none when it has no usable sidecar):
     /// their hash for the index, and the edits themselves (what thumbnails are rendered with).
     fn sidecar_edits(&self, path: &str) -> (index::Side, Option<model::Edits>) {
-        let (folder, name) = index::split(path);
-        let Some(dir) = sidecar::Folder::open(&self.store, folder) else { return (index::Side::default(), None) };
-        match dir.read(&sidecar::name_for(name)) {
-            Ok(Some(d)) => {
-                // Adobe's crop is relative to the stored picture: known once it has been read.
-                let geo = self.db().get(path).ok().flatten().filter(|r| r.meta.width > 0).map(|r| {
-                    let o = r.meta.orientation;
-                    let (w, h) = if (5..=8).contains(&o) { (r.meta.height, r.meta.width) } else { (r.meta.width, r.meta.height) };
-                    sidecar::Geo { width: w, height: h, orientation: o }
-                });
-                let edits = sidecar::read_for(&d.bytes, geo.as_ref()).ok().map(|p| p.edits).filter(|e| !e.is_identity());
-                (index::Side { edits: edits.as_ref().and_then(sidecar::edits_hash), stat: Some(d.stat) }, edits)
-            }
-            _ => (index::Side::default(), None),
-        }
+        sidecar_edits_at(&self.store, path, || {
+            // Adobe's crop is relative to the stored picture: known once it has been read.
+            self.db().get(path).ok().flatten().filter(|r| r.meta.width > 0).map(|r| {
+                let o = r.meta.orientation;
+                let (w, h) = if (5..=8).contains(&o) { (r.meta.height, r.meta.width) } else { (r.meta.width, r.meta.height) };
+                sidecar::Geo { width: w, height: h, orientation: o }
+            })
+        })
     }
 
     /// Edits were saved for the picture at `path` (the edits API): its thumbnails are made
@@ -671,6 +814,10 @@ impl Photos {
                 }
                 let _ = self.db().done(path, size, mtime, &hash, &made.meta, render, &side);
                 self.made.fetch_add(1, Ordering::Relaxed);
+                // Then, after every waiting thumbnail, its screen copy in the best format.
+                if jxl::available() {
+                    self.queue.lock().unwrap_or_else(|e| e.into_inner()).screen.push_back((path.to_string(), jxl::Format::Jxl));
+                }
             }
             Err(why) => {
                 let _ = self.db().failed(path, size, mtime, Some(&hash), &why, render);
@@ -680,10 +827,28 @@ impl Photos {
 
     // ------------------------------------------------------------ finding files
 
+    fn library_allows(path: &str, root: Option<&crate::mounts::Root>) -> bool {
+        match root {
+            None => !crate::mounts::private_path(path),
+            Some(crate::mounts::Root::Available(root)) => crate::mounts::within(path, root),
+            Some(crate::mounts::Root::Unavailable) => false,
+        }
+    }
+
+    fn in_current_library(&self, path: &str) -> bool {
+        let root = self
+            .store
+            .spaces
+            .then(|| crate::auth::users(&self.store))
+            .and_then(|users| users.into_iter().find(|user| user.username == crate::store::space_of(path)))
+            .and_then(|user| crate::mounts::configured_photos(&self.store, &user));
+        Self::library_allows(path, root.as_ref())
+    }
+
     /// Picture files at and below `folder` (only that folder unless `deep`): path → (size,
     /// modified ns), and the pictures' sidecars (`photo.jpg.xmp`): picture path → the sidecar's
     /// stat. None when the folder isn't there (or is reached through a link).
-    fn list(&self, folder: &str, deep: bool) -> Option<Listed> {
+    fn list(&self, folder: &str, deep: bool, libraries: &HashMap<String, crate::mounts::Root>) -> Option<Listed> {
         if !self.store.no_links(folder) || !std::fs::symlink_metadata(self.store.full(folder)).is_ok_and(|m| m.is_dir()) {
             return None;
         }
@@ -700,6 +865,12 @@ impl Photos {
                 // Never through a symbolic link (store.rs walk_dir says why).
                 let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
                 let rel = crate::store::join(&here, &name);
+                let root = libraries.get(crate::store::space_of(&rel));
+                if !Self::library_allows(&rel, root)
+                    && !(m.is_dir() && matches!(root, Some(crate::mounts::Root::Available(root)) if crate::mounts::within(root, &rel)))
+                {
+                    continue;
+                }
                 if m.is_dir() {
                     if deep {
                         todo.push(rel);
@@ -743,11 +914,19 @@ impl Photos {
     /// Runs on the scanner thread (tests call it directly).
     fn scan(&self, scopes: &[(String, bool)]) -> usize {
         let scopes = self.covered_scopes(scopes);
+        let libraries: HashMap<_, _> = if self.store.spaces {
+            crate::auth::users(&self.store)
+                .into_iter()
+                .filter_map(|user| crate::mounts::configured_photos(&self.store, &user).map(|root| (user.username, root)))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         let mut present: HashMap<String, (u64, i64)> = HashMap::new();
         let mut sides: HashMap<String, String> = HashMap::new();
         let mut gone_scopes = Vec::new();
         for (folder, deep) in &scopes {
-            match self.list(folder, *deep) {
+            match self.list(folder, *deep, &libraries) {
                 Some((found, side)) => {
                     present.extend(found);
                     sides.extend(side);
@@ -1018,6 +1197,8 @@ impl Photos {
                 }
                 drop(s);
                 self.scans_wake.notify_all();
+                // New pictures may have faces: the face worker looks now, not after its nap.
+                self.ml.poke();
                 continue;
             }
             if Instant::now() >= next_full {
@@ -1053,7 +1234,18 @@ impl Photos {
     /// the cache is over its size, the least recently shown. Counts the cache's size.
     fn clear_unused(&self) {
         let Ok(used) = self.db().thumb_keys() else { return };
-        let Ok(dirs) = std::fs::read_dir(self.cache.join("thumbs")) else { return };
+        if let Some(n) = self.clear_dir(&used, "thumbs", self.cfg.cache_cap) {
+            self.cache_bytes.store(n, Ordering::Relaxed);
+        }
+        // The JPEG screen copies: their own folder and cap, so they never push thumbnails out.
+        if let Some(n) = self.clear_dir(&used, "screen", SCREEN_JPEG_CAP) {
+            self.screen_jpeg_bytes.store(n, Ordering::Relaxed);
+        }
+    }
+
+    /// [`Self::clear_unused`] for one folder of the cache, kept under `cap`: its size after.
+    fn clear_dir(&self, used: &HashSet<String>, dir: &str, cap: u64) -> Option<u64> {
+        let dirs = std::fs::read_dir(self.cache.join(dir)).ok()?;
         let mut kept: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
         for d in dirs.flatten() {
             let Ok(files) = std::fs::read_dir(d.path()) else { continue };
@@ -1072,11 +1264,11 @@ impl Photos {
             }
         }
         let mut total: u64 = kept.iter().map(|k| k.1).sum();
-        if total > self.cfg.cache_cap {
+        if total > cap {
             // Down to 90%, so it isn't done again for every new thumbnail.
             kept.sort();
             for (_, n, p) in kept {
-                if total <= self.cfg.cache_cap / 10 * 9 {
+                if total <= cap / 10 * 9 {
                     break;
                 }
                 if std::fs::remove_file(p).is_ok() {
@@ -1084,7 +1276,7 @@ impl Photos {
                 }
             }
         }
-        self.cache_bytes.store(total, Ordering::Relaxed);
+        Some(total)
     }
 
     /// For GET /api/photos/status (the server's owner).
@@ -1106,6 +1298,7 @@ impl Photos {
             "network_storage": self.network,
             "rescan_seconds": self.rescan_every().as_secs(),
             "cache": { "folder": self.cache.display().to_string(), "bytes": self.cache_bytes.load(Ordering::Relaxed), "cap": self.cfg.cache_cap },
+            "screen": { "best": if jxl::available() { "jxl" } else { "jpeg" }, "jpeg_bytes": self.screen_jpeg_bytes.load(Ordering::Relaxed), "jpeg_cap": SCREEN_JPEG_CAP },
             "last_rescan": match last {
                 Some((at, secs, files)) => json!({ "started": at, "seconds": (secs * 10.0).round() / 10.0, "files": files }),
                 None => Value::Null,
@@ -1130,5 +1323,7 @@ impl Photos {
     }
 }
 
+#[cfg(test)]
+mod screen_tests;
 #[cfg(test)]
 mod tests;
