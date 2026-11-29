@@ -24,29 +24,37 @@ def far(img, box, bg):
     return best
 
 
-def check(browser, testn, theme):
+def check(browser, testn, theme, view):
     from PIL import Image
     with Session(browser, testn=testn, theme=theme) as s:
         s.sign_in()
         s.open("drive")
+        # Drive's own look (localStorage); Photo Mode is always dark by design (no Light theme row), so the Photos
+        # check runs on the Photos tab's New pill, which follows the Drive look.
         s.pg.evaluate(f"localStorage.setItem('starbase_drive_dark', '{'1' if theme == 'dark' else '0'}')")
-        s.open("drive")
-        assert s.wait_text("New")
+        if view == "drive":
+            s.open("drive")
+            assert s.wait_text("New")
+            target = "New"
+        else:
+            s.open("drive", tab="photos")
+            target = "photos:new"
+            assert s.wait_for(lambda: target in (s.snapshot().get("targets") or {}))
         time.sleep(1)
         t = s.snapshot("targets")
-        cx, cy = t["New"][0], t["New"][1]
+        cx, cy = t[target][0], t[target][1]
         img = Image.open(io.BytesIO(s.pg.screenshot())).convert("RGB")
         dpr = img.width / s.pg.evaluate("innerWidth")
         cx, cy = cx * dpr, cy * dpr
         # The pill is ~44 px tall; the icon is 24 px at the left padding, the word sits right of it.
-        bg = img.getpixel((int(cx - 20 * dpr), int(cy - 19 * dpr)))
-        icon = far(img, (int(cx - 52 * dpr), int(cy - 10 * dpr), int(cx - 24 * dpr), int(cy + 10 * dpr)), bg)
-        word = far(img, (int(cx - 10 * dpr), int(cy - 8 * dpr), int(cx + 24 * dpr), int(cy + 8 * dpr)), bg)
-        s.pg.screenshot(path=f"{s.outdir}/{browser}-{theme}-new-pill.png",
-                        clip={"x": max(cx / dpr - 80, 0), "y": max(cy / dpr - 30, 0), "width": 200, "height": 60})
-        print(f"{browser} {theme}: fill={bg} plus={icon} label={word}", flush=True)
+        bg = img.getpixel((int(cx - 38 * dpr), int(cy)))
+        icon = far(img, (int(cx - 28 * dpr), int(cy - 8 * dpr), int(cx - 6 * dpr), int(cy + 8 * dpr)), bg)
+        word = far(img, (int(cx + 2 * dpr), int(cy - 8 * dpr), int(cx + 28 * dpr), int(cy + 8 * dpr)), bg)
+        s.pg.screenshot(path=f"{s.outdir}/{browser}-{view}-{theme}-new-pill.png",
+                        clip={"x": max(cx / dpr - 60, 0), "y": max(cy / dpr - 30, 0), "width": 140, "height": 60})
+        print(f"{browser} {view} {theme}: fill={bg} plus={icon} label={word}", flush=True)
         assert max(abs(a - b) for a, b in zip(icon, word)) <= 24, f"+ {icon} differs from label {word}"
-        print(f"PASS {browser} {theme}", flush=True)
+        print(f"PASS {browser} {view} {theme}", flush=True)
 
 
 if __name__ == "__main__":
@@ -59,5 +67,6 @@ if __name__ == "__main__":
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/new-plus-colour-input",
                               shots_to=str(Path.home() / ".cache/starbase-shots/pl79")))
     for browser in (args.browser,) if args.browser else ("chromium", "firefox"):
-        for theme in ("light", "dark"):
-            check(browser, args.testn, theme)
+        for view in ("drive", "photos"):
+            for theme in ("light", "dark"):
+                check(browser, args.testn, theme, view)
