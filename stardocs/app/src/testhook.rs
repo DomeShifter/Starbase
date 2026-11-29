@@ -215,7 +215,7 @@ fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egu
     let balloons: Vec<Value> = app.canvas.balloon_rects.iter().map(|(id, r)| json!({ "id": id, "rect": r4(r) })).collect();
     let probe: Vec<Value> = ["colour", "color", "organise", "aardvark", "wrld", "teh"]
         .iter()
-        .map(|w| json!({ "word": w, "gb": wordcraft_engine::proof::is_correct_for(w, Some("en-GB")), "us": wordcraft_engine::proof::is_correct_for(w, Some("en-US")) }))
+        .map(|w| json!({ "word": w, "gb": crate::dict::is_correct(w, Some("en-GB")), "us": crate::dict::is_correct(w, Some("en-US")) }))
         .collect();
     json!({
         "shell": shell_state,
@@ -239,8 +239,11 @@ fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egu
             // Words of the text the checker marks (not in the dictionary for the default language, own words included).
             "misspelled": text
                 .split(|c: char| !c.is_alphabetic() && c != '\'')
-                .filter(|w| !w.is_empty() && !wordcraft_engine::proof::is_correct_for(w, app.session.prefs.default_language.as_deref()))
+                .filter(|w| !w.is_empty() && !crate::dict::is_correct(w, app.session.prefs.default_language.as_deref()))
                 .collect::<Vec<_>>(),
+            // The downloaded English dictionaries (dict.rs): "loading" | "ready" | "failed", and which are in.
+            "dictionary": crate::dict::status(),
+            "dictionaryLanguages": crate::dict::loaded_languages(),
             "userWords": wordcraft_engine::proof::user_dictionary(),
             "generation": wordcraft_engine::proof::dictionary_generation(),
             "load": crate::words::info().load,
