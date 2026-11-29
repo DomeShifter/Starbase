@@ -1204,3 +1204,121 @@ fn idle_window_does_not_repaint() {
     }
     assert!(fast.is_empty(), "idle frames asked to repaint again within 200 ms: {fast:#?}");
 }
+
+/// "Some words" with a comment on "Some", the caret at the end (outside the commented text) and
+/// no comment selected; the comment's id.
+fn one_comment(h: &mut Harness<'static, Win>) -> u32 {
+    // The web app's look: it is what puts the comment cards beside the page.
+    crate::looks::apply(&mut h.state_mut().app);
+    steps(h, 2);
+    type_text(h, "Some words");
+    run(h, "select.text", json!({"text": "Some"}));
+    let app = &mut h.state_mut().app;
+    let id = app.run("review.newComment", json!({"text": "Look here"})).unwrap()["id"].as_u64().unwrap() as u32;
+    // The new comment's card takes the keyboard for a few frames; then leave it.
+    steps(h, 6);
+    let app = &mut h.state_mut().app;
+    wordcraft_ui_egui::canvas::deselect_balloon(app);
+    app.run("caret.docEnd", json!({})).unwrap();
+    steps(h, 3);
+    id
+}
+
+const COMMENT_CHOICES: [(&str, &str, wordcraft_ui_egui::CommentsBeside, bool); 4] = [
+    ("Hide comments", "commentsHide", wordcraft_ui_egui::CommentsBeside::Hidden, false),
+    ("Minimise comments", "commentsMinimise", wordcraft_ui_egui::CommentsBeside::Icons, false),
+    ("Expand comments", "commentsExpand", wordcraft_ui_egui::CommentsBeside::Cards, false),
+    ("Show comment side-bar", "commentsSideBar", wordcraft_ui_egui::CommentsBeside::Cards, true),
+];
+
+#[test]
+fn view_comments_options_has_four_choices_one_at_a_time() {
+    let mut h = window(1400.0);
+    one_comment(&mut h);
+    assert_eq!(h.state_mut().state()["commentsMode"], "commentsExpand", "cards beside the page, as before, until chosen otherwise");
+    // Every choice, then the first again (leaving the side-bar through the menu).
+    for (label, word, beside, pane) in COMMENT_CHOICES.iter().chain(&COMMENT_CHOICES[..1]) {
+        menu(&mut h, &["View", "Comments options", *label]);
+        close_menus(&mut h);
+        steps(&mut h, 3);
+        let st = h.state_mut().state();
+        assert_eq!(st["commentsMode"], *word, "{label}");
+        assert_eq!(st["commentsPaneOpen"], *pane, "{label}: the side-bar");
+        let app = &h.state().app;
+        assert_eq!(app.comments_beside(), *beside, "{label}");
+        let widths: Vec<f32> = app.canvas.balloon_rects.iter().map(|(_, r)| r.width()).collect();
+        match *word {
+            "commentsHide" | "commentsSideBar" => assert!(widths.is_empty(), "{label}: nothing right of the page, {widths:?}"),
+            "commentsMinimise" => assert!(!widths.is_empty() && widths.iter().all(|w| *w < 40.0), "{label}: only icons, {widths:?}"),
+            _ => assert!(!widths.is_empty(), "{label}: the comment shows beside the page"),
+        }
+        // (WordCraft keeps the last drawn cards once the side-bar is shut, so only the open one counts.)
+        assert!(!*pane || !app.canvas.pane_card_rects.is_empty(), "{label}: the side-bar's cards");
+        // The menu ticks exactly this choice.
+        let stored = crate::shell::store::get("stardocs.flags").unwrap_or_default();
+        for (_, other, ..) in COMMENT_CHOICES {
+            let kept = other != "commentsExpand" && other == *word;
+            assert_eq!(stored.split(',').any(|w| w == other), kept, "{label}: stored {stored:?}");
+        }
+    }
+}
+
+#[test]
+fn comments_choice_is_remembered_and_follows_the_side_bar_buttons() {
+    let mut h = window(1400.0);
+    one_comment(&mut h);
+    menu(&mut h, &["View", "Comments options", "Minimise comments"]);
+    close_menus(&mut h);
+    // The comments button and the side-bar's own close button (both run view.commentsPane).
+    run(&mut h, "view.commentsPane", json!({"value": true}));
+    steps(&mut h, 2);
+    assert_eq!(h.state_mut().state()["commentsMode"], "commentsSideBar");
+    run(&mut h, "view.commentsPane", json!({"value": false}));
+    steps(&mut h, 2);
+    assert_eq!(h.state_mut().state()["commentsMode"], "commentsMinimise", "closing the side-bar goes back to the choice before it");
+    // The next visit (another window of this browser) starts with the same choice.
+    let mut again = window(1400.0);
+    steps(&mut again, 2);
+    assert_eq!(again.state_mut().state()["commentsMode"], "commentsMinimise");
+    assert_eq!(again.state().app.comments_beside(), wordcraft_ui_egui::CommentsBeside::Icons);
+}
+
+#[test]
+fn adding_a_comment_while_comments_are_hidden_shows_them_again() {
+    let mut h = window(1400.0);
+    one_comment(&mut h);
+    menu(&mut h, &["View", "Comments options", "Hide comments"]);
+    close_menus(&mut h);
+    run(&mut h, "select.text", json!({"text": "words"}));
+    run(&mut h, "review.newComment", json!({"text": ""}));
+    steps(&mut h, 3);
+    assert_eq!(h.state_mut().state()["commentsMode"], "commentsExpand");
+    assert!(!h.state().app.canvas.balloon_rects.is_empty(), "the new comment's card is there to type in");
+}
+
+#[test]
+fn a_click_anywhere_on_a_side_bar_comment_goes_to_its_text() {
+    let mut h = window(1400.0);
+    let id = one_comment(&mut h);
+    menu(&mut h, &["View", "Comments options", "Show comment side-bar"]);
+    close_menus(&mut h);
+    steps(&mut h, 3);
+    let at_caret = |h: &Harness<'static, Win>| wordcraft_engine::cmd::review::comment_range_at_caret(&h.state().app.session);
+    assert_eq!(at_caret(&h), None, "the caret starts outside the commented text");
+    let rect = h.state().app.canvas.pane_card_rects.iter().find(|(i, _)| *i == id).map(|(_, r)| *r).expect("the side-bar lists the comment");
+    // The middle of the card (its text), then its bottom (the reply box): neither is the bare card.
+    for pos in [rect.center(), egui::pos2(rect.center().x, rect.max.y - 24.0)] {
+        h.state_mut().app.run("caret.docEnd", json!({})).unwrap();
+        steps(&mut h, 2);
+        assert_eq!(at_caret(&h), None);
+        h.input_mut().events.push(Event::PointerMoved(pos));
+        steps(&mut h, 1);
+        for pressed in [true, false] {
+            h.input_mut().events.push(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            steps(&mut h, 1);
+        }
+        steps(&mut h, 2);
+        assert_eq!(at_caret(&h), Some(id), "a click at {pos:?} of {rect:?} puts the caret in the commented text, which highlights it");
+        assert_eq!(h.state_mut().state()["commentsMode"], "commentsSideBar");
+    }
+}
