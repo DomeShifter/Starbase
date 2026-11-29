@@ -203,6 +203,20 @@ pub(super) fn added_text(name: &str, added: u64, asked: u64) -> String {
     }
 }
 
+/// The picker's main button: "Add" while nothing is chosen (greyed out), then "Add N".
+pub(super) fn add_label(n: usize) -> String {
+    if n == 0 { "Add".to_string() } else { format!("Add {n}") }
+}
+
+/// The picker footer's count line.
+pub(super) fn chosen_text(n: usize) -> String {
+    match n {
+        0 => "Click pictures to choose them".to_string(),
+        1 => "1 picture chosen".to_string(),
+        _ => format!("{n} pictures chosen"),
+    }
+}
+
 /// "Add photos" inside an album: the folder's pictures to choose from.
 #[derive(Clone, Debug, Default)]
 pub(in crate::home) struct Picker {
@@ -644,18 +658,15 @@ impl PhotoMode {
                     }
                 });
             });
-            ui.add_space(house::L);
-            ui.horizontal(|ui| {
-                let n = p.chosen.len();
-                let label = if n == 0 { "Add".to_string() } else { format!("Add {n}") };
-                let b = if n > 0 { house::primary(&label) } else { house::primary_off(&label) };
-                if ui.add(b).clicked() && n > 0 {
-                    add = true;
-                }
-                if ui.add(house::secondary("Cancel")).clicked() {
-                    cancel = true;
-                }
-            });
+            // Footer: "N chosen" on the left; Cancel and the main "Add N" at the bottom right.
+            let n = p.chosen.len();
+            let label = add_label(n);
+            house::note(ui, &chosen_text(n));
+            match house::actions_gated(ui, &["Cancel", &label], n > 0) {
+                Some(0) => cancel = true,
+                Some(_) => add = true,
+                None => {}
+            }
         });
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             close = true;
@@ -746,7 +757,7 @@ impl Pick {
         json!({
             "anchor": self.anchor,
             "dialog": self.dialog.as_ref().map(|d| json!({"ids": d.ids, "naming": d.naming, "text": d.text, "search": d.search, "cursor": d.cursor})),
-            "picker": self.picker.as_ref().map(|p| json!({"album": p.album.id, "loading": p.loading, "count": p.pics.len(), "chosen": p.chosen})),
+            "picker": self.picker.as_ref().map(|p| json!({"album": p.album.id, "loading": p.loading, "count": p.pics.len(), "chosen": p.chosen, "ids": p.pics.iter().map(|x| &x.id).collect::<Vec<_>>(), "add": add_label(p.chosen.len())})),
             "note": self.note.as_ref().map(|n| json!({"text": n.text, "album": n.album.as_ref().map(|c| &c.id)})),
             "recent": self.recent,
         })
@@ -911,6 +922,15 @@ fn download(href: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The picker footer: greyed "Add" at 0, then "Add N" and a count line.
+    #[test]
+    fn the_picker_footer_counts_the_choice() {
+        assert_eq!(add_label(0), "Add");
+        assert_eq!(add_label(1), "Add 1");
+        assert_eq!(add_label(3), "Add 3");
+        assert_eq!(chosen_text(1), "1 picture chosen");
+        assert_eq!(chosen_text(2), "2 pictures chosen");
+    }
     /// The selection bar shows four commands; the rest (Remove from album, Info) are under More.
     #[test]
     fn the_selection_bar_shows_four_then_more() {

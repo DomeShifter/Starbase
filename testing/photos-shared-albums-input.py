@@ -151,8 +151,18 @@ def run(browser, testn, theme):
         assert b.wait_for(lambda: "picker:tile:0" in tg(b)), [k for k in tg(b) if len(k) < 30]
         time.sleep(1)
         b.shot("6b-editor-picker")
-        click(b, "picker:tile:0")
-        b.click_text("Add 1")
+        # Choose the first picture not already in the album (those are ticked and locked).
+        have = {x["id"] for x in (dig(b.snapshot(), "home", "photos", "items") or [])}
+        pk = lambda: dig(b.snapshot(), "home", "photos", "pick", "picker") or {}
+        ids = pk().get("ids") or []
+        free = [i for i, x in enumerate(ids) if x not in have]
+        assert free, f"nothing to add: {ids}"
+        assert pk().get("add") == "Add", pk()
+        click(b, f"picker:tile:{free[0]}")
+        assert b.wait_for(lambda: len(pk().get("chosen") or []) == 1 or None), f"tile click did not choose: {pk()}"
+        assert pk().get("add") == "Add 1", pk()
+        b.shot("6b2-editor-chosen")
+        click(b, "Add 1")
         n = b.wait_for(lambda: len(dig(b.snapshot(), "home", "photos", "items") or []) == 3 or None)
         assert n, "Editor's own photo did not join the album"
         b.shot("6c-editor-added")
