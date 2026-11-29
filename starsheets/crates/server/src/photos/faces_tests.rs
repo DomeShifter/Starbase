@@ -661,7 +661,9 @@ fn a_changed_key_gives_each_orphan_to_one_new_face() {
     faces::regroup(svc.db_lock(), &model).unwrap();
     let fs = faces_of(&svc, &old);
     let who = |i: usize| Who::of(&fs[i]).unwrap_or(Who::Group(fs[i].id));
-    let (pa, pb) = svc.with_db(|ix| Ok::<_, rusqlite::Error>((faces::name(ix, who(0), "ann", "A").unwrap(), faces::name(ix, who(2), "ann", "B").unwrap()))).unwrap();
+    let (pa, pb) = svc
+        .with_db(|ix| Ok::<_, rusqlite::Error>((faces::name(ix, who(0), "ann", "A").unwrap(), faces::name(ix, who(2), "ann", "B").unwrap())))
+        .unwrap();
     assert_ne!(pa, pb);
     svc.with_db(|ix| faces::mark(ix, &[fs[4].id], faces::IGNORED)).unwrap();
     std::fs::remove_file(store.full("ann/Trip/sunset.JPG.xmp")).unwrap();
