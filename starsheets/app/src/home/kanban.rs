@@ -194,7 +194,15 @@ fn set_board_url(id: Option<&str>, push: bool) {
         return;
     }
     let path = w.location().pathname().unwrap_or_else(|_| "/".into());
-    let url = id.map_or(path, |id| format!("?board={}", enc(id)));
+    // Keep every other query parameter (e.g. the test hook's `test`); only `board` changes.
+    let search = w.location().search().unwrap_or_default();
+    let Ok(params) = web_sys::UrlSearchParams::new_with_str(&search) else { return };
+    match id {
+        Some(id) => params.set("board", id),
+        None => params.delete("board"),
+    }
+    let query = String::from(params.to_string());
+    let url = if query.is_empty() { path } else { format!("{path}?{query}") };
     if let Ok(h) = w.history() {
         let null = wasm_bindgen::JsValue::NULL;
         let _ = if push { h.push_state_with_url(&null, "", Some(&url)) } else { h.replace_state_with_url(&null, "", Some(&url)) };
@@ -652,7 +660,17 @@ impl Kanban {
         let mut close = false;
         let mut save = false;
         let mut trash = false;
+        let has_remote = self.remote.is_some();
+        let mut reload = false;
         house::dialog(ctx, "kanban_card", 420.0, if index.is_some() { "Card" } else { "New card" }, Some(&mut close), |ui| {
+            if has_remote {
+                ui.label("Board changed by someone else. Your edits are kept until you reload.");
+                let button = ui.button("Reload");
+                if target(ui, "kanban:reload-dialog", button) {
+                    reload = true;
+                }
+                ui.separator();
+            }
             ui.add_enabled_ui(self.writable, |ui| {
                 ui.label("Title");
                 let title = ui.text_edit_singleline(&mut card.title);
@@ -715,6 +733,10 @@ impl Kanban {
                 });
             });
         });
+        if reload {
+            self.reload_remote();
+            return;
+        }
         if save {
             if let Some(index) = *index {
                 if *from == *to {
@@ -746,7 +768,17 @@ impl Kanban {
         let mut save = false;
         let mut remove = false;
         let mut shift = None;
+        let has_remote = self.remote.is_some();
+        let mut reload = false;
         house::dialog(ctx, "kanban_column", 360.0, "Column", Some(&mut close), |ui| {
+            if has_remote {
+                ui.label("Board changed by someone else. Your edits are kept until you reload.");
+                let button = ui.button("Reload");
+                if target(ui, "kanban:reload-dialog", button) {
+                    reload = true;
+                }
+                ui.separator();
+            }
             ui.label("Name");
             ui.text_edit_singleline(name);
             ui.horizontal(|ui| {
@@ -784,6 +816,10 @@ impl Kanban {
                 }
             });
         });
+        if reload {
+            self.reload_remote();
+            return;
+        }
         if save {
             let limit = (*limit != 0).then_some(*limit);
             if let Some(i) = *index {
