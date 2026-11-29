@@ -2088,11 +2088,20 @@ fn is_hashed(name: &str) -> bool {
     })
 }
 
+/// The 16-hex-digit hash segment of a versioned dictionary URL.
+fn is_spell_hash(s: &str) -> bool {
+    s.len() == 16 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
 async fn serve_site(site: &Path, path: &str, query: Option<&str>, headers: &HeaderMap) -> Response<Body> {
     let mut rel = PathBuf::new();
     let mut escapes = false;
-    for c in Path::new(path.trim_start_matches('/')).components() {
+    // `/spell/<hash>/<lang>/...`: the dictionary files under a URL with the build's hash in it,
+    // kept by the browser for good. The hash is dropped here; the plain `/spell/<lang>/...` still works.
+    let mut versioned = false;
+    for (i, c) in Path::new(path.trim_start_matches('/')).components().enumerate() {
         match c {
+            Component::Normal(p) if i == 1 && rel.as_os_str() == "spell" && is_spell_hash(&p.to_string_lossy()) => versioned = true,
             Component::Normal(p) => rel.push(p),
             Component::ParentDir => escapes = true,
             _ => {}
@@ -2156,7 +2165,7 @@ async fn serve_site(site: &Path, path: &str, query: Option<&str>, headers: &Head
     }
     if name == "index.html" || name == "build.json" {
         b = b.header(header::CACHE_CONTROL, "no-cache");
-    } else if is_hashed(&name) {
+    } else if versioned || is_hashed(&name) {
         b = b.header(header::CACHE_CONTROL, "public, max-age=31536000, immutable");
     } else {
         // Fonts and other files without a hash in the name: kept by the browser but checked
@@ -2741,6 +2750,21 @@ async fn serve() {
 mod tests {
     use super::*;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn versioned_dictionary_urls_are_cached_for_good_and_plain_ones_still_work() {
+        let dir = std::env::temp_dir().join(format!("sb-spell-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("spell/en-gb")).unwrap();
+        std::fs::write(dir.join("spell/en-gb/spelling.dic"), "1\nword\n").unwrap();
+        let h = HeaderMap::new();
+        let v = serve_site(&dir, "/spell/0123456789abcdef/en-gb/spelling.dic", None, &h).await;
+        assert_eq!(v.status(), 200);
+        assert_eq!(v.headers()[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
+        let plain = serve_site(&dir, "/spell/en-gb/spelling.dic", None, &h).await;
+        assert_eq!(plain.status(), 200);
+        assert_eq!(plain.headers()[header::CACHE_CONTROL], "no-cache");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_redirect_a_header_cant_hold_goes_home_instead_of_panicking() {
