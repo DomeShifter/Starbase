@@ -11,6 +11,7 @@ Not built yet, so not checked here: the "Allow access" bar, refresh when the sou
     importrange-input.py --testn 67 [--browsers chromium,firefox]
 """
 import os, subprocess, sys, time
+PROD = bool(os.environ.get("STARBASE_PROD"))  # PROD mode: see starbase-helper-rules.md
 
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
 from starbase_ui import Session, ship_and_run  # noqa: E402
@@ -88,6 +89,7 @@ def leaked(log):
 
 
 def share(s, fid, who):
+    if PROD: return  # only claude exists on production
     r = s.pg.request.post(f"{s.base}/api/files/{fid}/sharing", data={"people": {who: "edit"}})
     assert r.ok, f"sharing {fid} with {who}: {r.status} {r.text()[:200]}"
 
@@ -185,7 +187,10 @@ def check(br, testn, base):
         share(s, dst, "bob")
 
     # bob may edit the plain file but cannot open ada's source: his formula must show an error, never her values.
+    # PROD mode: production has only the claude account, so the bob checks are test-server only (reported, not failed).
+    if PROD: print(f"  INFO [{br}] PROD: bob checks skipped (need a second user); the single-user checks above stand", flush=True)
     with Session(br, testn=testn, base=base, outdir="shots") as s:
+      if not PROD:
         s.sign_in("bob"); bob_log = []; tap(s.pg, bob_log)
         open_file(s, plain)
         enter(s, "A1", f'=IMPORTRANGE("{s.base}/?file={src}","{RANGE}")'); time.sleep(6)
@@ -208,13 +213,21 @@ def check(br, testn, base):
         enter(s, "A20", f'=IMPORTRANGE("{src}","A1:B3")'); time.sleep(6)
         vals = cells(s, ("A20", "B20", "A21", "B21")); s.shot(f"{br}-bob-in-shared")
         note("bob's own formula in ada's shared file gets nothing", vals == ["#REF!", "", "", ""], vals)
-    # Everyone has left; the room closes after 10 s. What does the file show when opened again? (reported, not judged)
+    # E2: everyone has left; the room closes 10 s later and saves. Opened again, the imports come
+    # back from the file (StarSheets' section), dependents included, with nothing fetched.
     time.sleep(25)
     with Session(br, testn=testn, base=base, outdir="shots") as s:
         s.sign_in("ada"); open_file(s, dst)
-        got = cells(s, BLOCK + ("D1",)); s.shot(f"{br}-reopened")
-        print(f"  INFO [{br}] after close and reopen, A1:B3 + D1 show: {got} (survived: {got == VALS + ['741164']}); A1 holds {cell(s, 'A1')[1][:40]!r}", flush=True)
-    assert len(res) >= 12, f"only {len(res)} checks ran"
+        ok, got = arrives(s, BLOCK + ("D1",), VALS + ["741164"], secs=30); s.shot(f"{br}-reopened")
+        note("after close and reopen ada's import and its dependent still show the values", ok, got)
+    # Close again, then bob (who can't open the source) opens the file first: he sees what the file saved.
+    if not PROD:
+        time.sleep(25)
+        with Session(br, testn=testn, base=base, outdir="shots") as s:
+            s.sign_in("bob"); open_file(s, dst)
+            ok, got = arrives(s, BLOCK, VALS, secs=30); s.shot(f"{br}-bob-reopened")
+            note("bob opening the closed file first sees the saved import values", ok, got)
+    assert len(res) >= (6 if PROD else 12), f"only {len(res)} checks ran"
     for k, ok in res.items(): print(f"{'PASS' if ok else 'FAIL'} [{br}] {k}", flush=True)
     return sum(not ok for ok in res.values())
 

@@ -596,6 +596,36 @@ fn a_spill_past_the_end_grows_the_grid() {
     assert_eq!(wb(&b).sheets[0].row_count(), 2000);
 }
 
+/// A new spreadsheet goes to the server as it was before the first edit, and the edits follow as
+/// changes (so the server can undo them).
+#[test]
+fn a_new_file_is_uploaded_as_it_was_before_its_first_edits() {
+    let mut s = session();
+    let doc = s.active().unwrap().uid;
+    let blank = wb(&s);
+    assert!(new_file_plan(s.sync_log.as_ref().unwrap(), doc).is_none(), "nothing done yet");
+    s.execute("cell.set", json!({"cell": "A1", "input": "first"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "=SUM(1,2)"})).unwrap();
+    let (base, steps) = new_file_plan(s.sync_log.as_ref().unwrap(), doc).unwrap();
+    assert!(Arc::ptr_eq(&base, &blank));
+    assert_eq!(steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["cell.set", "cell.set"]);
+    assert!(new_file_plan(s.sync_log.as_ref().unwrap(), doc + 1).is_none(), "another document's steps don't count");
+    // Asked again (the upload failed and is tried again), the answer is the same.
+    s.sync_log = Some(steps);
+    assert!(Arc::ptr_eq(&new_file_plan(s.sync_log.as_ref().unwrap(), doc).unwrap().0, &blank));
+    // With an undo among them the steps travel as one finished state.
+    s.execute("edit.undo", json!({})).unwrap();
+    let (base, steps) = new_file_plan(s.sync_log.as_ref().unwrap(), doc).unwrap();
+    assert!(Arc::ptr_eq(&base, &blank));
+    assert_eq!(steps.len(), 1);
+    assert!(!replayable(&steps[0].id));
+    assert!(Arc::ptr_eq(&steps[0].after, &wb(&s)));
+    // Everything undone: the blank file, and nothing to send.
+    s.execute("edit.undo", json!({})).unwrap();
+    let (base, steps) = new_file_plan(s.sync_log.as_ref().unwrap(), doc).unwrap();
+    assert!(Arc::ptr_eq(&base, &blank) && steps.is_empty());
+}
+
 /// IMPORTRANGE (protocol 10): the imports a workbook holds count in its fingerprint, a change
 /// names the cells where it wrote the formula, and imports survive a workbook being put back.
 #[test]
@@ -634,4 +664,72 @@ fn imports_are_fingerprinted_named_and_kept() {
     a.execute("cell.set", json!({"cell": "B2", "input": ""})).unwrap();
     assert_eq!(wanted_imports(&mut a), (Vec::new(), true));
     assert!(wb(&a).imports.is_empty());
+}
+
+/// IMPORTRANGE snapshots go into StarSheets' section of the .xlsx and come back on opening
+/// (the live room closed in between): the formula and its dependents show the values again,
+/// with nothing fetched, and both readers of the file (server, tab) get the same fingerprint.
+#[test]
+fn imports_survive_saving_and_opening_the_file() {
+    use gridcraft_engine::core::{CellRef, Value};
+    let at = |s: &Session, cell: &str| s.active().unwrap().wb.sheets[0].value(CellRef::parse(cell).unwrap());
+    let mut a = session();
+    a.execute("cell.set", json!({"cell": "B2", "input": "=IMPORTRANGE(\"abc\",\"A1:B2\")"})).unwrap();
+    a.execute("cell.set", json!({"cell": "E1", "input": "=B2+10"})).unwrap();
+    assert_eq!(set_import(&mut a, "abc", "A1:B2", &Ok(json!([[1, "x"], [true, null]]))), Ok(true));
+    assert_eq!(set_import(&mut a, "gone", "A1", &Err("notFound".into())), Ok(true));
+    assert_eq!(at(&a, "E1"), Value::Number(11.0));
+    let mut out = (*wb(&a)).clone();
+    out.host_data = Some("{\"v\":1,\"dv\":[]}".into());
+    into_host(&mut out);
+    let bytes = gridcraft_engine::io::save_bytes(&out, "t.xlsx").unwrap();
+    let open = |bytes: &[u8]| {
+        let mut s = Session::new();
+        let b64 = gridcraft_engine::io::base64_encode(bytes);
+        s.execute("file.open", json!({"name": "t.xlsx", "base64": b64})).unwrap();
+        s
+    };
+    // Opened without the section read: what the room did before E2.
+    let plain = open(&bytes);
+    assert!(matches!(at(&plain, "E1"), Value::Error(_)));
+    let mut b = open(&bytes);
+    from_host_recalc(&mut b);
+    assert_eq!(at(&b, "C2"), Value::text("x"));
+    assert_eq!(at(&b, "E1"), Value::Number(11.0), "dependents are recalculated");
+    assert_eq!(wb(&b).imports, wb(&a).imports);
+    let host: Json = serde_json::from_str(wb(&b).host_data.as_deref().unwrap()).unwrap();
+    assert_eq!(host, json!({"v": 1, "dv": []}), "the list leaves the section while open, other parts stay");
+    let mut c = open(&bytes);
+    from_host_recalc(&mut c);
+    assert_eq!(fingerprint(&wb(&b)), fingerprint(&wb(&c)));
+    // Saving again without imports takes the list out of the section.
+    let mut none = (*wb(&b)).clone();
+    none.imports = Default::default();
+    none.host_data = None;
+    let mut with = none.clone();
+    with.host_data = Some(json!({"v": 1, "imports": []}).to_string());
+    into_host(&mut with);
+    assert_eq!(with.host_data, None);
+}
+
+/// A section from an edited copy may hold anything: bad keys, oversized snapshots and more
+/// than 50 imports are left out, the rest comes back.
+#[test]
+fn imports_from_an_edited_section_are_checked() {
+    let mut list = vec![
+        json!({"source": "ok", "range": "A1", "state": {"error": "notFound"}}),
+        json!({"source": "bad", "range": "not a range", "state": {"error": "notFound"}}),
+        json!({"source": "", "range": "A1", "state": {"error": "notFound"}}),
+        json!({"nonsense": true}),
+    ];
+    for i in 0..80 {
+        list.push(json!({"source": format!("f{i}"), "range": "A1", "state": {"error": "notFound"}}));
+    }
+    let mut wb = (*wb(&session())).clone();
+    wb.host_data = Some(json!({"v": 1, "imports": list}).to_string());
+    assert!(from_host(&mut wb));
+    assert!(wb.imports.len() <= gridcraft_engine::model::IMPORT_MAX_COUNT);
+    assert!(wb.imports.iter().any(|i| i.key.source == "ok"));
+    assert!(!wb.imports.iter().any(|i| i.key.source.is_empty() || i.key.source == "bad"));
+    assert_eq!(wb.host_data, None);
 }

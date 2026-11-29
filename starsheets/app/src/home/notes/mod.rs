@@ -3,8 +3,9 @@
 //!
 //! `book` is the file format and every change to it (plain Rust, tested natively); `app` is the
 //! shell (address bar, load and save, header, the hooks in `Home`); `wall` draws the notes.
-//! Later work has its seams here: checklists, pin, colour and labels are already fields of a note
-//! in `book`, and archive / bin views are states of a note.
+//! A note is text or a checklist, can be pinned to the top and can have a colour. Later work has
+//! its seams here: labels are already a field of a note in `book`, and archive / bin views are
+//! states of a note.
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod book;

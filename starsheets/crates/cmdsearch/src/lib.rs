@@ -146,7 +146,9 @@ impl Palette {
     pub fn ui(&mut self, ctx: &Context, look: &Look, commands: &[Command]) -> Option<String> {
         let mode = self.mode?;
         let seen = self.state(commands);
-        ctx.data_mut(|d| d.insert_temp(Id::unique("starbase_cmdsearch_state"), (ctx.cumulative_pass_nr(), seen)));
+        // Read the pass number BEFORE data_mut: asking the context inside it re-locks it (a wasm panic).
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|d| d.insert_temp(Id::new("starbase_cmdsearch_state"), (pass, seen)));
         let mut chosen: Option<String> = None;
         let mut quit = false;
         let found: Vec<Command> = self.found(commands).into_iter().take(SHOWN).cloned().collect();
@@ -189,7 +191,7 @@ impl Palette {
         let focus = std::mem::take(&mut self.focus);
         let query = &mut self.query;
         let pick = &mut self.pick;
-        let m = egui::Modal::new(Id::unique("starbase_cmdsearch")).frame(frame).show(ctx, |ui| {
+        let m = egui::Modal::new(Id::new("starbase_cmdsearch")).frame(frame).show(ctx, |ui| {
             ui.set_width(WIDTH);
             ui.label(RichText::new(title).size(20.0).color(look.text));
             ui.add_space(8.0);
@@ -301,7 +303,7 @@ fn target(ctx: &Context, label: &str, rect: egui::Rect) {
 /// test hook.
 pub fn last_state(ctx: &Context) -> State {
     let now = ctx.cumulative_pass_nr();
-    match ctx.data(|d| d.get_temp::<(u64, State)>(Id::unique("starbase_cmdsearch_state"))) {
+    match ctx.data(|d| d.get_temp::<(u64, State)>(Id::new("starbase_cmdsearch_state"))) {
         Some((pass, state)) if pass + 2 >= now => state,
         Some((_, state)) => State { open: false, results: Vec::new(), query: String::new(), ..state },
         None => State { open: false, mode: "search", query: String::new(), pick: 0, results: Vec::new(), recents: Vec::new() },

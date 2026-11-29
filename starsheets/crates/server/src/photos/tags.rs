@@ -1,6 +1,6 @@
 //! AI tags: words a model suggests for what a picture shows ("dog", "beach"), and the picture's
 //! fingerprint they come from. This file is the storage and the settings; the worker step that
-//! fills the tables comes next (it runs after faces, never alongside).
+//! fills the tables is tag_worker.rs (it runs after faces, never alongside).
 //!
 //! - **Apart from people's labels.** AI tags live only in the index. They are never written to a
 //!   picture or its sidecar and never mixed into the labels someone typed.
@@ -13,7 +13,7 @@
 //!   picture is not brought back by a re-scan or another model.
 //! - **Off until the owner turns it on** (setting `ai_tags`), with the model size the owner picked
 //!   (setting `ai_tags_model`, see [`MODELS`]).
-// The worker and the API that call most of this are the next two steps of the plan.
+// The API that calls the rest of this (on/off, model choice, remove a tag) is the next step of the plan.
 #![allow(dead_code)]
 
 use rusqlite::{OptionalExtension, params};
@@ -176,4 +176,36 @@ pub fn remove(ix: &Index, thumb: &str, word: &str) -> rusqlite::Result<()> {
     c.execute("INSERT OR IGNORE INTO ai_tags_removed(thumb, word) VALUES(?1, ?2)", params![thumb, word])?;
     c.execute("DELETE FROM ai_tags WHERE thumb = ?1 AND word = ?2", params![thumb, word])?;
     Ok(())
+}
+
+/// (pictures `model` has looked at, all ready pictures, tags given) for the progress line.
+pub fn progress(ix: &Index, model: &str) -> (u64, u64, u64) {
+    let c = ix.conn();
+    let q = |sql: &str, args: &[&dyn rusqlite::ToSql]| -> u64 { c.query_row(sql, args, |r| r.get::<_, i64>(0)).unwrap_or(0) as u64 };
+    let all = q("SELECT COUNT(DISTINCT COALESCE(thumb, hash)) FROM photos WHERE state = 1", &[]);
+    let done = q("SELECT COUNT(*) FROM ai_tags_done WHERE model = ?1 AND version >= ?2", &[&model, &TAGS_VERSION]);
+    let tags = q("SELECT COUNT(*) FROM ai_tags WHERE model = ?1", &[&model]);
+    (done.min(all), all, tags)
+}
+
+/// The AI tag words of the pictures whose thumbnail keys start with the given 16-character tags
+/// (the `v` of the picture lists), best first.
+pub fn words_by_tag<'a>(ix: &Index, model: &str, want: impl Iterator<Item = &'a str>) -> std::collections::HashMap<String, Vec<String>> {
+    let mut out = std::collections::HashMap::new();
+    let Ok(mut st) = ix.conn().prepare_cached("SELECT word FROM ai_tags WHERE thumb >= ?1 AND thumb < ?2 AND model = ?3 ORDER BY score DESC, word")
+    else {
+        return out;
+    };
+    for t in want {
+        if t.is_empty() || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        // Keys are lowercase hex: every key that starts with `t` lies between `t` and `t` + "g".
+        let words: Vec<String> =
+            st.query_map(params![t, format!("{t}g"), model], |r| r.get(0)).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default();
+        if !words.is_empty() {
+            out.insert(t.to_string(), words);
+        }
+    }
+    out
 }

@@ -66,6 +66,9 @@ pub async fn route(
     if p.len() >= 2 && (p[1] == "people" || p[1] == "faces") {
         return Some(super::people::route(app, m, p, q, me, body).await);
     }
+    if p.len() >= 2 && p[1] == "tags" {
+        return Some(super::tags_api::route(app, m, p, me, body).await);
+    }
     if p.len() == 3 && p[1] == "edits" {
         return Some(super::edits::route(app, m, p[2].clone(), me, headers, body).await);
     }
@@ -338,6 +341,7 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     }
     let mut photos: Vec<Value> = items.into_iter().map(|(_, v)| v).collect();
     mark_stars(&mut photos, &stars);
+    let photos = super::tags_api::attach(app, photos).await;
     let photos = stack_raw_pairs(photos);
     send_json(
         &json!({

@@ -13,9 +13,8 @@
 # so other builds are 0.0.0-dev+<short commit>.
 name: Desktop
 on:
-  push:
-    branches: [main]
-    paths: ["starsheets/**", "stardocs/**", "slides/**", "packaging/**", ".github/workflows/desktop.yml"]
+  # No push trigger on main (2026-11-29): desktop packaging is out of scope and these runs
+  # held GitHub's runners while the web build that CT100 deploys waited. Run by hand if needed.
   # Pull requests only when the packaging changes: the apps' own workflows already build and test
   # the desktop programs on every app change.
   pull_request:
