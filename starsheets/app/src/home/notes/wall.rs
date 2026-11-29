@@ -84,13 +84,14 @@ impl Notes {
                     ui.vertical(|ui| {
                         ui.set_width(inner);
                         if open {
-                            let title = ui.add(house::field(&mut self.draft_title, house::BODY).hint_text("Title").desired_width(f32::INFINITY));
+                            let title = ui.add(house::field(&mut self.draft_title, house::BODY).id_salt("notes_new_title").hint_text("Title").desired_width(f32::INFINITY));
                             house::target(ui.ctx(), "notes:new-title", title.rect);
                             focused |= title.has_focus();
                         }
                         let rows = if open { 3 } else { 1 };
                         let text = ui.add(
-                            egui::TextEdit::multiline(&mut self.draft_text).hint_text("Take a note…").desired_rows(rows).desired_width(f32::INFINITY),
+                            // Own ids: the title appears above only once the box is open, and must not take over the focus of the text.
+                            egui::TextEdit::multiline(&mut self.draft_text).id_salt("notes_new_text").hint_text("Take a note…").desired_rows(rows).desired_width(f32::INFINITY),
                         );
                         house::target(ui.ctx(), "notes:new-text", text.rect);
                         focused |= text.has_focus();
