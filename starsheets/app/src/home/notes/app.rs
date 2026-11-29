@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use egui::{RichText, Ui, vec2};
 
-use super::book::{self, Notebook, State};
+use super::book::{self, Item, Note, Notebook, State};
 use crate::{
     files::{Method, enc, fetch},
     home::{
@@ -109,6 +109,31 @@ pub(super) struct Editor {
     pub id: String,
     pub title: String,
     pub text: String,
+    /// Shown as a checklist (`items`) instead of text. A note is one or the other.
+    pub list: bool,
+    pub items: Vec<Item>,
+    /// The "List item" field under the rows.
+    pub new_item: String,
+    pub pinned: bool,
+    pub colour: Option<String>,
+    /// The row being dragged to a new place (its place in `items`).
+    pub drag: Option<usize>,
+}
+
+impl Editor {
+    pub(super) fn of(note: &Note) -> Self {
+        Self {
+            id: note.id.clone(),
+            title: note.title.clone(),
+            text: note.text.clone(),
+            list: note.is_list(),
+            items: note.items.clone(),
+            new_item: String::new(),
+            pinned: note.pinned,
+            colour: note.colour.clone(),
+            drag: None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -129,6 +154,8 @@ pub(in crate::home) struct Notes {
     pub(super) draft_title: String,
     pub(super) draft_text: String,
     pub(super) draft_open: bool,
+    /// The box is taking a checklist: every line typed becomes a row.
+    pub(super) draft_list: bool,
     pub(super) editor: Option<Editor>,
     /// The note deleted last, for the "Undo" line.
     pub(super) undo: Option<String>,
@@ -409,13 +436,23 @@ impl Notes {
     /// For the test hook: which notebook is open, what the wall holds and what saving is doing.
     pub(in crate::home) fn test_state(&self) -> serde_json::Value {
         let notes = self.book.as_ref().map(|b| {
-            b.active().map(|n| serde_json::json!({ "id": n.id, "title": n.title, "text": n.text, "modified": n.modified })).collect::<Vec<_>>()
+            // In the wall's order (pinned first), so `notes[i]` is the card labelled `notes:card:<i>`.
+            b.wall_order()
+                .into_iter()
+                .map(|n| {
+                    serde_json::json!({
+                        "id": n.id, "title": n.title, "text": n.text, "modified": n.modified,
+                        "items": n.items, "pinned": n.pinned, "colour": n.colour,
+                    })
+                })
+                .collect::<Vec<_>>()
         });
         serde_json::json!({
             "id": self.id, "name": self.name, "version": self.version, "open": self.book.is_some(), "finding": self.finding,
             "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error,
             "noteDialog": self.editor.as_ref().map(|e| e.id.clone()), "newNotebookDialog": self.naming.is_some(),
-            "draftOpen": self.draft_open, "undo": self.undo, "urlNotes": query_notes(), "notes": notes,
+            "draftOpen": self.draft_open, "draftList": self.draft_list,
+            "noteList": self.editor.as_ref().map(|e| e.list), "noteItems": self.editor.as_ref().map(|e| e.items.clone()), "undo": self.undo, "urlNotes": query_notes(), "notes": notes,
             "binned": self.book.as_ref().map(|b| b.count(State::Binned)),
         })
     }
