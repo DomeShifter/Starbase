@@ -270,26 +270,20 @@ pub(super) fn brand(ui: &mut Ui, logo: Option<egui::Image<'static>>, name: &str,
 
 /// The common "+ New" button of Drive and Photos: it sits in the top bar where the search bar used
 /// to start, only as wide as its icon and word need, with the search bar to its right. The house's
-/// raised button with a light blue tint ("Compose" blue), or the selection tint in the dark theme.
+/// flat button with a light blue tint ("Compose" blue), or the selection tint in the dark theme.
 /// The caller hangs its own menu on the returned response.
 pub(super) fn new_button(ui: &mut Ui, target: &str) -> egui::Response {
-    let label = RichText::new("New").size(15.0).color(theme::text());
+    let look = theme::look();
+    let label = RichText::new("New").size(15.0).color(look.on_accent);
     let button = match crate::icons::icon("add") {
-        Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(24.0, 24.0)), label),
+        Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(24.0, 24.0)).tint(look.on_accent), label),
         None => egui::Button::new(label),
     };
-    let new = egui::Frame::NONE
-        .corner_radius(16)
-        .shadow(egui::epaint::Shadow { offset: [0, 1], blur: 4, spread: 0, color: egui::Color32::from_black_alpha(36) })
-        .show(ui, |ui| {
+    // No drop shadow: the frame's shadow showed as a square grey box behind the rounded pill (James 2026-11-29).
+    let new = ui
+        .scope(|ui| {
             ui.spacing_mut().button_padding = vec2(house::L, house::S);
-            ui.add(
-                button
-                    .fill(if theme::photo_dark() { theme::drive_selection() } else { theme::ON })
-                    .corner_radius(16)
-                    .min_size(vec2(0.0, NEW_HEIGHT))
-                    .stroke(egui::Stroke::NONE),
-            )
+            ui.add(button.fill(look.accent).corner_radius(16).min_size(vec2(0.0, NEW_HEIGHT)).stroke(egui::Stroke::NONE))
         })
         .inner;
     house::target(ui.ctx(), target, new.rect);

@@ -4,6 +4,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use egui::{Color32, RichText, Ui, vec2};
 use serde::{Deserialize, Serialize};
+use starbase_design::ui as blocks;
 
 use super::{
     FileRow, Home,
@@ -951,27 +952,27 @@ impl Kanban {
                     ui.spinner();
                 }
                 if self.landing {
-                    ui.heading("Kanban boards");
-                    let new = ui.add_enabled(root.is_some(), house::primary("New board"));
+                    // The top bar already says "Kanban": no second page title repeating it (card #70).
+                    let look = theme::look();
+                    let new = ui.add_enabled(root.is_some(), blocks::primary_button(look, "New board"));
                     if target(ui, "kanban:new-board", new) {
                         self.landing = false;
                         self.create_in = root.map(str::to_string);
                     }
                     let query = self.filter.trim().to_lowercase();
+                    ui.add_space(house::M);
                     egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         for file in boards.iter().filter(|file| file.name.to_lowercase().contains(&query)) {
                             let title = file.name.strip_suffix(".kanban").unwrap_or(&file.name);
-                            ui.horizontal(|ui| {
-                                let button = ui.button(title);
-                                if target(ui, &format!("kanban:open:{}", file.id), button) {
-                                    open = Some(*file);
-                                }
-                                ui.label(RichText::new(&file.folder).color(theme::text_dim()));
-                            });
+                            let row = blocks::list_row(ui, look, title, Some(&file.folder), false);
+                            if target(ui, &format!("kanban:open:{}", file.id), row) {
+                                open = Some(*file);
+                            }
                         }
                     });
                     if boards.is_empty() {
-                        ui.label("No Kanban boards yet.");
+                        blocks::empty_state(ui, look, "No Kanban boards yet", "Make one with New board.", None);
                     }
                     return;
                 }
@@ -1105,6 +1106,7 @@ impl Home {
             boards.extend(self.files.iter().filter(|f| is_board(&f.name) && self.drive_path(&f.folder)));
             boards.sort_unstable_by(|a, b| a.name.cmp(&b.name).then(a.folder.cmp(&b.folder)));
         }
+        theme::sync_dark(ui.ctx(), theme::drive_dark());
         let Some(board) = self.kanban.as_mut() else { return };
         if let Some(next) = board.ui(ui, photos, root.as_deref(), &boards) {
             self.kanban = None;

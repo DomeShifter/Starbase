@@ -231,6 +231,25 @@
         catch (_) { return null; }
       }
     };
+    // Photos' Paste: pictures on the computer's clipboard, as [{name, bytes}] ([] when the page may
+    // not read it, the browser refused, or no picture is there).
+    window.__sbPasteImages = async function () {
+      const c = navigator.clipboard, out = [];
+      if (!window.isSecureContext || !c || !c.read) return out;
+      try {
+        for (const item of await c.read()) {
+          for (const type of item.types) {
+            if (!type.startsWith('image/')) continue;
+            const blob = await item.getType(type);
+            const ext = (type.split('/')[1] || 'png').split('+')[0].replace('jpeg', 'jpg');
+            const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+            out.push({ name: 'Pasted ' + stamp + '-' + (out.length + 1) + '.' + ext, bytes: new Uint8Array(await blob.arrayBuffer()) });
+            break;
+          }
+        }
+      } catch (_) {}
+      return out;
+    };
     // Sheets shortcuts that Firefox/Chrome also use (Ctrl+D bookmark, Ctrl+B sidebar, Ctrl+U
     // source…): stop the browser's action; StarSheets still gets the key.
     // Ctrl+Shift+R is left to the browser (hard reload; owner's choice over Sheets' align right).

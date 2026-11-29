@@ -493,3 +493,9 @@ pub mod guide {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "egui")]
+pub mod ui;
+
+#[cfg(test)]
+mod blocks_check;

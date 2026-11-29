@@ -501,7 +501,8 @@ impl PhotoMode {
             self.alb.boot_cards(&ctx, store, &self.library_inbox);
         } else if t == Tab::Albums {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Albums").size(house::TITLE).color(theme::text()));
+                let title = starbase_design::ui::page_title(ui, theme::look(), "Albums");
+                house::target(ui.ctx(), "photos:page-title", title.rect);
                 ui.add_space(house::L);
                 if self.pill(ui, "New album", false) {
                     self.alb.text.clear();

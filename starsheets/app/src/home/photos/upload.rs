@@ -80,6 +80,13 @@ impl PhotoMode {
         store.pick_media(Box::new(move |name, bytes| PhotoMode::push(&inbox, &ctx, Got::Picked(name, bytes))));
     }
 
+    /// Paste with nothing of Starbase's own copied: the pictures on the computer's clipboard, when
+    /// the browser lets the page read them (a refused read or no picture there does nothing).
+    pub(in crate::home) fn paste_os_pictures(&self, ctx: &egui::Context, store: &Backend, _folder: &str) {
+        let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
+        store.paste_pictures(Box::new(move |name, bytes| PhotoMode::push(&inbox, &ctx, Got::Picked(name, bytes))));
+    }
+
     /// A file came from the picker: line it up.
     pub(in crate::home) fn upload_add(&mut self, folder: &str, name: String, bytes: Vec<u8>) {
         self.up.files.push(Up { name, folder: folder.to_string(), bytes: Some(Rc::new(bytes)), state: State::Waiting, tries: 0, retry_at: 0.0 });

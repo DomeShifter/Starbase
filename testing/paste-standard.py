@@ -89,7 +89,7 @@ def run(br, testn, out):
     with Session(br, testn=testn, outdir=out) as s:
         # Session forwards through localhost (a secure context, where the browser can read the clipboard). The prompt
         # is for plain http, so go to the test server by its address instead.
-        s.base = f"http://192.168.178.100:{3100 + testn}"
+        s.base = f"http://192.168.178.105:{3100 + testn}"  # test servers run on the build box since 2026-11-26
         s.sign_in("ada")
         s.open("sheets")
         if br == "chromium":  # Playwright fakes page focus; switch that off so a real X focus change blurs the page

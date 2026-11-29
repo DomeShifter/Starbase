@@ -76,6 +76,8 @@ pub(in crate::home) enum Act {
     AddTo,
     Favourite,
     Download,
+    /// Onto Starbase's own clipboard (Drive's), for Paste in a folder.
+    Copy,
     Info,
     Delete,
     /// Into the Locked folder, and back out of it (locked.rs).
@@ -101,6 +103,7 @@ pub(super) fn menu_rows(in_album: bool, in_locked: bool) -> Vec<(Act, &'static s
         (Act::AddTo, "photo_library", "Add to album…"),
         (Act::Favourite, "star", "Favourite"),
         (Act::Download, "download", "Download"),
+        (Act::Copy, "content_copy", "Copy"),
         (Act::RotateLeft, "rotate_left", "Rotate left"),
         (Act::RotateRight, "rotate_right", "Rotate right"),
         (Act::Info, "info", "Info"),
@@ -143,6 +146,11 @@ pub(in crate::home) enum Out {
     Star(Vec<String>),
     Delete(Vec<String>),
     Info(String),
+    /// Onto Starbase's clipboard (the same one Drive's Copy fills).
+    Copy(Vec<String>),
+    /// Right-click in the folder: New folder, Paste (Starbase's copy, else pictures on the computer's clipboard).
+    NewFolder,
+    Paste,
     /// A Photos action that is done, for Ctrl+Z (label, steps).
     Did(String, Vec<crate::home::undo::Step>),
     /// The note's Undo button (or Ctrl+Z in the viewer).
@@ -305,6 +313,11 @@ impl PhotoMode {
                 self.say(ctx, if n == 1 { "Downloading 1 picture".into() } else { format!("Downloading {n} pictures") }, None);
             }
             // The viewer's own Info panel; Drive's Details only for a picture not listed here.
+            Act::Copy => {
+                let n = ids.len();
+                self.out.push(Out::Copy(ids));
+                self.say(ctx, if n == 1 { "Copied 1 picture".into() } else { format!("Copied {n} pictures") }, None);
+            }
             Act::Info => match self.pics.iter().position(|p| p.id == ids[0]) {
                 Some(i) => {
                     let mut v = super::Viewer::new(i, self.pics.len());
@@ -755,6 +768,7 @@ impl PhotoMode {
                 "addto" => Act::AddTo,
                 "favourite" => Act::Favourite,
                 "download" => Act::Download,
+                "copy" => Act::Copy,
                 "info" => Act::Info,
                 "delete" => Act::Delete,
                 "lock" => Act::Lock,
@@ -991,6 +1005,7 @@ mod tests {
                     "Add to album…",
                     "Favourite",
                     "Download",
+                    "Copy",
                     "Rotate left",
                     "Rotate right",
                     "Info",
@@ -1005,6 +1020,7 @@ mod tests {
                     "Add to album…",
                     "Favourite",
                     "Download",
+                    "Copy",
                     "Rotate left",
                     "Rotate right",
                     "Info",

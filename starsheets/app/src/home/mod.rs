@@ -149,6 +149,8 @@ enum Reply {
     /// Storage figures: used, in the bin, free on the disk (None: unknown).
     Storage(u64, u64, Option<u64>),
     Refresh,
+    /// A picture pasted into the Photos folder shown: list it again.
+    PhotosPasted,
     NewFolder(String),
     Thumb(String, String, Option<egui::ColorImage>),
     Download(String, Vec<u8>),
@@ -257,6 +259,8 @@ pub struct Home {
     selected: Vec<Item>,
     anchor: Option<Item>,
     clipboard: Option<(Vec<Item>, bool)>,
+    /// The last Photos paste (test hook): what went where, or why nothing did.
+    photo_paste_log: Option<String>,
     renaming: Option<(Item, String, bool)>,
     /// A folder just made with New folder: shown first until it has been named (then the list
     /// sorts it), as in Drive.
@@ -1179,11 +1183,32 @@ impl Home {
                 }
                 Reply::Storage(u, b, f) => self.storage = Some((u, b, f)),
                 Reply::Refresh => self.refresh(ctx),
+                Reply::PhotosPasted => {
+                    self.refresh(ctx);
+                    self.photos.relist_until = ctx.input(|i| i.time) + photos::PASTE_RELIST_FOR;
+                    if let Some(f) = self.photos.folder.clone() {
+                        self.photos.list(ctx, &self.store, &f);
+                    }
+                }
                 Reply::NewFolder(path) => {
                     self.refresh(ctx);
                     self.undo.made(path.clone());
                     // Made from Photos' "+ New": Photos has no rename box, the folder keeps its name.
                     if self.photos.on {
+                        // Show it: open Photos' folder list with the new folder's parent expanded.
+                        let tab = self.photos.alb.tab;
+                        let root = match tab {
+                            photos::albums::Tab::MyFiles => self.photos_my_files_root(),
+                            photos::albums::Tab::Photos => self.photos_root(),
+                            _ => None,
+                        };
+                        if let Some(root) = root.map(str::to_string) {
+                            let key = if tab == photos::albums::Tab::MyFiles { "photos:my-files:" } else { "photos:library:" };
+                            let parent = path.rsplit_once('/').map_or(root.as_str(), |(p, _)| p).to_string();
+                            self.photo_nav.tree_open = true;
+                            self.expanded.insert(format!("{key}{root}"));
+                            self.expanded.insert(format!("{key}{parent}"));
+                        }
                         continue;
                     }
                     self.selected = vec![Item::Folder(path.clone())];
