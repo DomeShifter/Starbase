@@ -85,7 +85,7 @@ def run(browser, testn, theme):
         share_dialog(s)
         s.shot("1-share-dialog")
         click(s, "albumshare:add")  # first other person (bob) as Viewer
-        s.click_xy(856, 562)  # Done
+        click(s, "Done")
         assert s.wait_for(lambda: role_of(s, "bob") == "viewer"), albums(s).get("open")
         s.shot("2-owner-album")
         print(f"PASS ada shared with bob as Viewer ({browser} {theme})", flush=True)
@@ -120,7 +120,7 @@ def run(browser, testn, theme):
         open_first_album(s)
         share_dialog(s)
         set_role(s, "bob", "Editor")
-        s.click_xy(856, 562)
+        click(s, "Done")
         assert s.wait_for(lambda: role_of(s, "bob") == "editor"), albums(s).get("open")
     with Session(browser, testn=testn, outdir=out, theme=theme) as b:
         b.sign_in("bob").open("drive", tab="photos")
@@ -144,7 +144,7 @@ def run(browser, testn, theme):
         open_first_album(s)
         share_dialog(s)
         set_role(s, "bob", "Remove access")
-        s.click_xy(856, 562)
+        click(s, "Done")
         assert s.wait_for(lambda: role_of(s, "bob") is None and not (albums(s).get("open") or {}).get("members"))
     with Session(browser, testn=testn, outdir=out, theme=theme) as b:
         b.sign_in("bob").open("drive", tab="photos")
