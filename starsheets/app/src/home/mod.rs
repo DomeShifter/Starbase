@@ -247,6 +247,8 @@ pub struct Home {
     /// A folder just made with New folder: shown first until it has been named (then the list
     /// sorts it), as in Drive.
     just_made: Option<String>,
+    /// The "+ New" menu (Drive's or Photos') was open in the last frame (test hook).
+    new_open: bool,
     dragging: Option<Vec<Item>>,
     confirm_purge: Option<Option<String>>,
     /// "Sharing" view: the row whose "Stop sharing" was clicked once (the next click does it).
@@ -1148,6 +1150,10 @@ impl Home {
                 Reply::NewFolder(path) => {
                     self.refresh(ctx);
                     self.undo.made(path.clone());
+                    // Made from Photos' "+ New": Photos has no rename box, the folder keeps its name.
+                    if self.photos.on {
+                        continue;
+                    }
                     self.selected = vec![Item::Folder(path.clone())];
                     self.renaming = Some((Item::Folder(path.clone()), name_of(&path).to_string(), true));
                     self.just_made = Some(path);
@@ -1368,6 +1374,7 @@ impl Home {
             self.workspace_menu(ui, header::Workspace::Drive);
             #[cfg(not(target_arch = "wasm32"))]
             header::brand(ui, crate::icons::drive_logo(36.0), "Starbase Drive", None);
+            self.new_ui(ui);
             header::search(ui, &mut self.search, "home_search", "Search in Drive", "drive:search");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = house::S;

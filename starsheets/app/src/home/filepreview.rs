@@ -552,7 +552,8 @@ impl Drop for Element {
         for (target, ev, f) in self.listeners.drain(..) {
             let _ = target.remove_event_listener_with_callback_and_bool(ev, f.as_ref().unchecked_ref(), true);
         }
-        self.el.remove();
+        // A film or sound must be let go of, not only removed (see `video::release`).
+        super::video::release(&self.el);
     }
 }
 
