@@ -399,7 +399,7 @@ impl Home {
                 let scale = (pic.width() / size.x).max(pic.height() / size.y);
                 let visible = vec2(pic.width() / (size.x * scale), pic.height() / (size.y * scale));
                 let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), visible);
-                p.image(tex.id(), pic, uv, Color32::WHITE);
+                rounded_image(&p, tex.id(), pic, uv, 6);
             }
             Some(Thumb::Ready(tex)) if self.vo.previews => {
                 // The picture's full width (columns A to L, as Drive shows), cut off at the bottom.
@@ -409,7 +409,7 @@ impl Home {
                     egui::pos2(0.0, 0.0),
                     egui::pos2((pic.width() / (tw.x * scale)).min(1.0), (pic.height() / (tw.y * scale)).min(1.0)),
                 );
-                p.image(tex.id(), pic, uv, Color32::WHITE);
+                rounded_image(&p, tex.id(), pic, uv, 6);
             }
             _ => {
                 if let Some(img) = crate::icons::icon(kind) {
@@ -782,6 +782,9 @@ pub(super) fn photo_preview(name: &str) -> bool {
 
 /// The icon of a file's type.
 pub(super) fn kind_icon(name: &str) -> &'static str {
+    if name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("kanban")) {
+        return "starkanban";
+    }
     match file_kind(name) {
         "sheet" | "doc" => crate::store::app_icon(name),
         "image" => "image",
@@ -875,6 +878,7 @@ mod tests {
         assert_eq!((kind_icon("a.xlsx"), opens_as("a.xlsx")), ("starsheets", Opens::Editor));
         assert_eq!((kind_icon("a.DOCX"), opens_as("a.DOCX")), ("stardocs", Opens::Editor));
         assert_eq!((kind_icon("Talk.pptx"), opens_as("Talk.pptx")), ("starslides", Opens::Editor));
+        assert_eq!(kind_icon("Sprint.kanban"), "starkanban");
         assert_eq!((kind_icon("a.JPG"), opens_as("a.JPG")), ("image", Opens::Preview));
         assert_eq!((kind_icon("a.pdf"), opens_as("a.pdf")), ("picture_as_pdf", Opens::Preview));
         assert_eq!((kind_icon("a.mp4"), opens_as("a.mp4")), ("movie", Opens::Preview));
@@ -884,7 +888,19 @@ mod tests {
         for n in ["a.html", "a.svg", "a.exe", "README"] {
             assert_eq!((kind_icon(n), opens_as(n)), ("draft", Opens::Download), "{n}");
         }
-        for icon in ["starsheets", "stardocs", "starslides", "starphotos", "image", "picture_as_pdf", "movie", "music_note", "description", "draft"] {
+        for icon in [
+            "starsheets",
+            "stardocs",
+            "starslides",
+            "starphotos",
+            "starkanban",
+            "image",
+            "picture_as_pdf",
+            "movie",
+            "music_note",
+            "description",
+            "draft",
+        ] {
             assert!(crate::icons::has(icon), "{icon}");
         }
     }
@@ -897,4 +913,10 @@ mod tests {
         assert_eq!(shown_name("notes.odt"), "notes.odt");
         assert_eq!(shown_name(".xlsx"), ".xlsx");
     }
+}
+
+/// A picture clipped to the tile's corner radius (a plain `image` paints square corners that
+/// spill over the rounded tile).
+fn rounded_image(p: &egui::Painter, id: egui::TextureId, rect: Rect, uv: Rect, radius: u8) {
+    p.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(id, uv));
 }
