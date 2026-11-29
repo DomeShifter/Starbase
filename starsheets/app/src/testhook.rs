@@ -331,13 +331,18 @@ fn formula_images_ready(app: &SheetApp) -> Vec<String> {
         .collect()
 }
 
+/// Tooltip layers on screen right now (a hovered card title must show exactly one, or none when not cut off).
+fn tooltip_count(ctx: &egui::Context) -> usize {
+    ctx.memory(|m| m.areas().visible_layer_ids().into_iter().filter(|l| l.order == egui::Order::Tooltip).count())
+}
+
 fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
     let others: Vec<Value> = crate::live::others().iter().map(|o| json!({ "username": o.username, "name": o.name })).collect();
     if !crate::account::app_shown() {
         return json!({ "screen": "signin", "account": crate::account::test_state(ctx) });
     }
     if p.home.active {
-        return json!({ "screen": "home", "home": p.home.test_state(), "account": crate::account::test_state(ctx), "targets": crate::house::targets(ctx) });
+        return json!({ "screen": "home", "home": p.home.test_state(), "tooltips": tooltip_count(ctx), "account": crate::account::test_state(ctx), "targets": crate::house::targets(ctx) });
     }
     let Some(doc) = p.app.session.active() else {
         return json!({ "screen": "sheet", "file": null, "mention": crate::notes::mentions::test_state() });
