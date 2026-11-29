@@ -53,7 +53,7 @@ const GAP: f32 = 4.0;
 const RETRY: f64 = 2.0;
 /// How often the listing is asked for again while pictures are still being read (s).
 const RELIST: f64 = 3.0;
-/// How long after a paste the open folder keeps being listed again (see `relist_until`).
+/// How long after a paste or an upload the open folder keeps being listed again (see `relist_until`).
 pub(super) const PASTE_RELIST_FOR: f64 = 12.0;
 
 /// Whether the open folder should be listed again: pictures still being prepared, a paste just
@@ -1190,6 +1190,15 @@ impl PhotoMode {
             if house::menu_row(ui, Some("content_paste"), "Paste", "Ctrl+V", self.can_paste) {
                 chosen = Some(Out::Paste(false));
                 ui.close();
+            }
+            if !self.can_paste {
+                // Greyed on plain http: the browser lets only Ctrl+V hand over other apps' pictures.
+                ui.horizontal(|ui| {
+                    ui.add_space(f32::from(house::MENU_INSET) + 20.0 + ui.spacing().icon_spacing);
+                    let hint = "Use Ctrl+V to paste from other apps";
+                    let r = ui.label(RichText::new(hint).size(house::NOTE).color(theme::text_dim()));
+                    house::target(ui.ctx(), hint, r.rect);
+                });
             }
         });
         self.bg_open = resp.context_menu_opened();

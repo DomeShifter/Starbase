@@ -147,6 +147,9 @@ impl PhotoMode {
         }
         if self.up.dirty && !self.up.busy() {
             self.up.dirty = false;
+            // The new pictures reach the index a moment after the upload answers (the first listing
+            // can still say 0 waiting): keep listing for a while, as after a paste.
+            self.relist_until = now + super::PASTE_RELIST_FOR;
             if let Some(f) = folder {
                 self.list(ctx, store, f);
             }

@@ -23,7 +23,7 @@ Checks (each prints what it compared):
 Card #36 fix (2026-11-29): the menu's Paste reads the computer's clipboard only on https (Clipboard
 API); on http only Ctrl+V can hand pictures over (the paste event), so steps 8-10 use Ctrl+V.
 """
-import json, os, sys, time
+import json, os, subprocess, sys, time
 
 def png_bytes(seed):
     """A small, valid, unique PNG (a solid colour from the seed), so each run uploads a new picture."""
@@ -221,6 +221,22 @@ def remote(argv):
         said = s.wait_for(lambda: str(s.snapshot("home.photoPaste") or "").startswith("nothing"), secs=10)
         check("10 Ctrl+V with nothing says so", bool(said), f"photoPaste={s.snapshot('home.photoPaste')}")
         s.shot(f"{br}-10-nothing-to-paste")
+    # 11. Plain http (not localhost, so not a secure context): the menu's Paste is greyed and says how to paste
+    #     from other apps (Ctrl+V). The page is opened on the build box's own LAN address, not the localhost forward.
+    lan = subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split()[0]
+    with Session(br, testn=testn, outdir="shots") as s:
+        s.base = f"http://{lan}:{3100 + testn}"
+        s.sign_in()
+        s.open("drive")
+        s.hook("home:photos", on=True)
+        s.wait_for(lambda: "photos:bg" in targets(s) and not s.snapshot("home.photos.loading"), secs=30)
+        time.sleep(1)
+        bg_menu(s, "11 plain http")
+        secure = s.pg.evaluate("() => window.isSecureContext")
+        t = targets(s)
+        check("11 plain http: Paste greyed + Ctrl+V hint", secure is False and s.snapshot("home.photos.canPaste") is False and "Use Ctrl+V to paste from other apps" in t,
+              f"secure={secure} canPaste={s.snapshot('home.photos.canPaste')} hint={'Use Ctrl+V to paste from other apps' in t}")
+        s.shot(f"{br}-11-plain-http-greyed")
     print(br, "PASS" if not fails else f"FAIL: {fails}")
     sys.exit(0 if not fails else 1)
 
