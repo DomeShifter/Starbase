@@ -139,6 +139,8 @@ pub fn start() {
                     // UK English unless the account chose US (the shared choice always wins, so Docs and Sheets agree).
                     // One spelling choice for all of Starbase: the key Sheets' Spelling tab writes.
                     let (spell_on, spell_lang) = spell_prefs();
+                    // Grammar follows the same choice: on with spelling (unless switched off), same English.
+                    let grammar = crate::grammar::Grammar::new(spell_on && grammar_pref(), &spell_lang);
                     app.session.prefs.default_language = Some(spell_lang);
                     // Either way: Off must not stay saved in Docs' own prefs once Sheets turns it back on.
                     app.session.prefs.check_spelling = spell_on;
@@ -164,6 +166,7 @@ pub fn start() {
                         dark,
                         words: crate::words::Sync::default(),
                         words_inbox,
+                        grammar,
                     }))
                 }),
             )
@@ -208,10 +211,19 @@ struct WebShell {
     /// The account's own spelling words (words.rs).
     words: crate::words::Sync,
     words_inbox: WordsInbox,
+    /// Grammar checking in the background (grammar.rs).
+    grammar: crate::grammar::Grammar,
 }
 
 /// The answer of the start-up `GET /api/words`, filled by the async load.
 type WordsInbox = Rc<RefCell<Option<Result<Vec<String>, starbase_spell::web::WordsError>>>>;
+
+/// Starbase's grammar switch: `"grammar": false` in the same `starsheets.spell` entry turns it off
+/// (the Spelling tab gets the switch in a later change); on when absent.
+fn grammar_pref() -> bool {
+    let stored = local_storage().and_then(|s| s.get_item("starsheets.spell").ok().flatten());
+    stored.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["grammar"].as_bool()).unwrap_or(true)
+}
 
 /// Starbase's one spelling choice (`{"on":bool,"lang":"en-GB"|"en-US"}` under `starsheets.spell`,
 /// written by the Spelling tab in Sheets; same format as starsheets/app/src/spellprefs.rs).
@@ -310,6 +322,7 @@ impl eframe::App for WebShell {
         }
         crate::theme::set_browser_dark(&mut self.app, self.dark.get());
         self.sync_words(ctx);
+        self.grammar.tick(ctx);
         self.app.logic(ctx);
         if let Some(link) = &self.link {
             // Comments and tracked changes are signed with the server account's name; the name

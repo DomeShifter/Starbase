@@ -232,6 +232,8 @@ fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egu
         "format": format,
         "view": view,
         "words": words,
+        // Grammar (grammar.rs): the background checker's state and counts; null outside the browser.
+        "grammar": grammar_info(),
         // Spelling (words.rs): language, and the account words load/sends.
         "spell": {
             "defaultLanguage": app.session.prefs.default_language,
@@ -302,4 +304,16 @@ async fn sleep(ms: i32) {
         }
     });
     let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+}
+
+/// The background grammar checker's state (grammar.rs), web only.
+fn grammar_info() -> Value {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::grammar::info()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Value::Null
+    }
 }
