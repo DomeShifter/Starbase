@@ -127,11 +127,34 @@ pub async fn route(app: &Shared, m: &str, id: String, me: Option<auth::User>, he
         None => return error(500, "server error"),
     };
     let Some(new) = new else {
-        return match tokio::task::spawn_blocking(move || reply_get(&first)).await {
+        let app2 = app.clone();
+        return match tokio::task::spawn_blocking(move || {
+            let mut v = reply_get(&first);
+            v["ai_tags"] = super::tags_api::for_info(&app2, &first.path);
+            v
+        })
+        .await
+        {
             Ok(v) => send_json(&v, 200),
             Err(_) => error(500, "server error"),
         };
     };
+    save_first(app, me, id, first, new, if_match).await
+}
+
+/// Saves `new` as the picture's details: a fresh look first, then as `PUT` does (`if_match`: the
+/// etag they were read with).
+pub(super) async fn save(app: &Shared, me: Option<auth::User>, id: String, new: Info, if_match: Option<String>) -> Response<Body> {
+    let (me2, id2) = (me.clone(), id.clone());
+    let first = match blocking(app, move |a| look(a, me2.as_ref(), &id2)).await {
+        Some(Ok(l)) => l,
+        Some(Err(r)) => return r,
+        None => return error(500, "server error"),
+    };
+    save_first(app, me, id, first, new, if_match).await
+}
+
+async fn save_first(app: &Shared, me: Option<auth::User>, id: String, first: Look, new: Info, if_match: Option<String>) -> Response<Body> {
     if let Some((why, forbidden)) = why_not(&first) {
         return send_json(&json!({"error": why, "etag": first.etag()}), if forbidden { 403 } else { 409 });
     }
