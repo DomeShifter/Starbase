@@ -2,7 +2,8 @@
 """Drive sound preview (card #74): a file without album art shows the Starbase "sound playing"
 panel above the controls (no black bar); its bars move while playing and rest while paused.
 An mp3 WITH embedded art also shows the panel today (Drive does not read album art yet).
-Runs in Chromium and Firefox, light and dark. Needs ffmpeg where it runs (CT105)."""
+Runs in Chromium, light and dark. Firefox on the build box has no audio output (OnMediaSinkAudioError), so
+there it only reaches the existing "can't play" card: use --browsers chromium there. Needs ffmpeg where it runs (CT105)."""
 
 import argparse
 import subprocess
@@ -46,7 +47,7 @@ def run(browser, theme, testn, files):
             s.wait_text("item:" + name)
             s.click_text("item:" + name)
             s.key("Return")
-            assert s.wait_for(lambda: audio_state(s) is not None, secs=20), f"{name}: no audio preview"
+            assert s.wait_for(lambda: audio_state(s) is not None, secs=20), f"{name}: no audio preview (home.preview={s.snapshot('home.preview')})"
             st = audio_state(s)
             assert st["face"] == "graphic", st
             assert s.snapshot("home.preview.element") == "audio"
@@ -74,11 +75,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--testn", type=int, required=True)
     parser.add_argument("--remote", action="store_true")
+    parser.add_argument("--browsers", default="chromium,firefox")
     args = parser.parse_args()
     if not args.remote:
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/mu74-audio-face", shots_to=str(Path.home() / ".cache/starbase-shots/mu74")))
     with tempfile.TemporaryDirectory() as d:
         files = make_mp3s(Path(d))
-    for browser in ("chromium", "firefox"):
+    for browser in args.browsers.split(","):
         for theme in ("dark", "light"):
             run(browser, theme, args.testn, files)
