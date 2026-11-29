@@ -19,7 +19,13 @@ Steps (each browser):
  5. Server without LanguageTool (unset URL): grammar.state "off", findings 0, error null, no
     error message on screen.
  6. view-only link: grammar.allowed false and sent 0.
-Not covered (not built in this PR): hover popover, "Ignore", soft-blue wave colour (engine change).
+ 7. colour: the grammar mark is a soft blue WAVE (#4A86E8), spelling stays a red wave
+    (screenshot light + dark; type "Their is a apple teh." for both on one line).
+ 8. right-click the blue-marked word: menu shows "Ignore" (context item place "Ignore"); click it:
+    the mark disappears at once and stays gone after typing elsewhere; a NEW identical sentence
+    in another paragraph is not marked either (same text + message = ignored for the session);
+    reload the Doc: the mark is back (session only).
+Not built yet: hover popover (message + suggestions on hover/click without right-click).
 """
 import sys
 

@@ -83,7 +83,8 @@ impl Grammar {
         }
         let now = ctx.input(|i| i.time);
         let mut marked = false;
-        if let Some(answer) = self.inbox.borrow_mut().take() {
+        let answer = self.inbox.borrow_mut().take();
+        if let Some(answer) = answer {
             let found = match answer {
                 Ok((200, body)) => self.feeder.receive(&body),
                 // Signed out (or the session ended): nothing to mark, quietly.
