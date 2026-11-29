@@ -10,6 +10,9 @@
 
 #[cfg(target_arch = "wasm32")]
 mod account;
+#[cfg(target_arch = "wasm32")]
+mod avatar;
+mod avatarcrop;
 // The leave-page guard: its rule is tested natively.
 mod altcolours;
 mod autolink;

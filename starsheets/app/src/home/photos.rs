@@ -19,12 +19,14 @@ use serde_json::Value as Json;
 
 pub(super) mod albums;
 mod dups;
+mod empty;
 mod justify;
 mod locked;
 mod map;
 mod people;
 mod pick;
 mod scan;
+mod scrub;
 pub(super) mod shell;
 mod timeline;
 mod upload;
@@ -187,6 +189,8 @@ pub(super) fn stars_on(ids: &[String], photos: &[Pic], drive: impl Fn(&str) -> O
 /// Answers, from the network or a decoder (possibly another thread on the desktop).
 pub(super) enum Got {
     Listed(u64, Result<Json, String>),
+    /// How many pictures the subfolders of an empty folder hold.
+    Below(String, usize),
     Switched,
     Image(Key, Option<egui::ColorImage>),
     /// The server is still making it: ask again later.
@@ -321,6 +325,8 @@ pub(super) struct PhotoMode {
     hint_shown: bool,
     /// The folder listed, and whether with its subfolders.
     pub folder: Option<String>,
+    /// What the subfolders of the (empty) folder hold, for the empty state's offers.
+    below: empty::Below,
     pub sub: bool,
     pub newest_first: bool,
     pub pics: Vec<Pic>,
@@ -401,6 +407,7 @@ impl Default for PhotoMode {
             up: Default::default(),
             shell: Default::default(),
             inbox: Arc::default(),
+            below: empty::Below::default(),
             library_inbox: Arc::default(),
             tex: Textures { budget: BUDGET, ..Default::default() },
             asking: HashSet::new(),
@@ -503,6 +510,7 @@ impl PhotoMode {
 
     pub(super) fn reset_folder(&mut self) {
         self.folder = None;
+        self.below = empty::Below::default();
         self.list_request += 1;
         self.pics.clear();
         self.shell.full.clear();
@@ -738,7 +746,10 @@ impl PhotoMode {
                 Got::Listed(request, result) => {
                     if request == self.list_request && self.alb.tab.folder_grid() {
                         match result {
-                            Ok(v) => self.take_list(&v),
+                            Ok(v) => {
+                                self.take_list(&v);
+                                self.look_below(ctx, store);
+                            }
                             Err(e) => {
                                 self.loading = false;
                                 self.error = Some(e);
@@ -746,6 +757,7 @@ impl PhotoMode {
                         }
                     }
                 }
+                Got::Below(f, n) => self.take_below(&f, n),
                 Got::Switched => {
                     if let Some(f) = self.folder.clone() {
                         self.list(ctx, store, &f);
@@ -1091,8 +1103,11 @@ impl PhotoMode {
                 house::empty_state(ui, Some("search"), "No matches", "No pictures match the search or the type.", None);
             } else if self.shell.scope == shell::Scope::All {
                 house::empty_state(ui, Some("photo_library"), "No photos yet", "Turn on Photos in a folder to see its pictures here.", None);
-            } else if house::empty_state(ui, Some("photo_library"), "No photos yet", "Upload some to this folder.", Some("Upload")) {
-                self.upload_pick(&ui.ctx().clone(), store);
+            } else {
+                if house::empty_state(ui, Some("photo_library"), "No photos yet", "Upload some to this folder.", Some("Upload")) {
+                    self.upload_pick(&ui.ctx().clone(), store);
+                }
+                self.empty_offers_ui(ui, store);
             }
             return;
         }
@@ -1354,6 +1369,7 @@ impl PhotoMode {
             "error": self.error,
             "count": self.pics.len(),
             "timeline": self.tl.test_state(),
+            "empty": self.empty_test_state(),
             "albums": self.alb.test_state(),
             "people": self.alb.ppl.test_state(),
             "map": self.map.test_state(),
@@ -1456,7 +1472,7 @@ pub(super) fn best_format() -> Option<bool> {
 /// The browser decodes (createImageBitmap: off the main thread, EXIF orientation applied), then
 /// the pixels come back through a canvas.
 #[cfg(target_arch = "wasm32")]
-pub(super) async fn decode_web(bytes: Vec<u8>, max: u32) -> Option<egui::ColorImage> {
+pub(crate) async fn decode_web(bytes: Vec<u8>, max: u32) -> Option<egui::ColorImage> {
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
     let w = web_sys::window()?;

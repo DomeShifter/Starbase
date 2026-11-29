@@ -162,13 +162,13 @@ pub(super) enum ViewItem {
     /// Newest first / Oldest first.
     Sort,
     /// Narrow window only: the toolbar's buttons that no longer fit.
-    Upload,
     Slideshow,
     Scan,
 }
 
 /// The View menu, top to bottom: Show (set), Type, Sort. In a narrow window the toolbar's
-/// Upload, Slideshow and Scan now join it (when they apply), as one overflow menu.
+/// Slideshow and Scan now join it (when they apply), as one overflow menu. Upload is in the
+/// top bar's "+ New" menu at every width.
 pub(super) fn view_items(narrow: bool, grid: bool, slideshow: bool) -> Vec<ViewItem> {
     use ViewItem::*;
     let mut v = vec![Head("Show"), Set, Sep, Head("Type"), Types];
@@ -177,9 +177,6 @@ pub(super) fn view_items(narrow: bool, grid: bool, slideshow: bool) -> Vec<ViewI
     }
     if narrow {
         v.push(Sep);
-        if grid {
-            v.push(Upload);
-        }
         if slideshow {
             v.push(Slideshow);
         }
@@ -189,14 +186,14 @@ pub(super) fn view_items(narrow: bool, grid: bool, slideshow: bool) -> Vec<ViewI
 }
 
 impl Home {
-    /// The top bar in Photo Mode: back, name, search; on the right Upload, View ▾, Scan now and
+    /// The top bar in Photo Mode: back, name, "+ New", search; on the right View ▾, Scan now and
     /// Slideshow (in a narrow window all but the account sit in one overflow menu).
     pub(in crate::home) fn photo_top_ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let narrow = ui.available_width() < 1100.0;
         let folder = self.photo_folder();
         let pm = &self.photos;
-        // Upload, sorting and Slideshow belong to the picture grid (Photos and Timeline).
+        // Uploading, sorting and Slideshow belong to the picture grid (Photos and Timeline).
         let grid = folder.is_some() && pm.enabled == Some(true) && pm.alb.tab.folder_grid();
         let slideshow = grid && !pm.pics.is_empty();
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -204,6 +201,7 @@ impl Home {
             self.workspace_menu(ui, header::Workspace::Photos);
             #[cfg(not(target_arch = "wasm32"))]
             header::brand(ui, crate::icons::photos_logo(36.0), "Photos", Some("photo-logo"));
+            self.photo_new_ui(ui, folder.as_deref(), grid);
             header::search(ui, &mut self.search, "photo_search", "Search photos", "photo-search");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = house::S;
@@ -235,14 +233,6 @@ impl Home {
                     house::menu(ui, 280.0);
                     self.view_menu_ui(ui, &ctx, &items, folder.as_deref());
                 });
-                if grid {
-                    let up = ui.add(house::secondary_in("Upload", theme::BLUE));
-                    house::target(&ctx, "photos:upload", up.rect);
-                    self.photos.up.btn = Some([up.rect.center().x, up.rect.center().y]);
-                    if up.clicked() {
-                        self.photos.upload_pick(&ctx, &self.store);
-                    }
-                }
             });
         });
     }
@@ -267,11 +257,6 @@ impl Home {
                         {
                             self.photos.set_newest(ctx, &self.store, f, newest);
                         }
-                    }
-                }
-                ViewItem::Upload => {
-                    if house::menu_row(ui, Some("upload"), "Upload", "", true) {
-                        self.photos.upload_pick(ctx, &self.store);
                     }
                 }
                 ViewItem::Slideshow => {
@@ -342,7 +327,7 @@ impl Home {
                     tree_ui.set_clip_rect(ui.clip_rect().intersect(r));
                     self.photo_tree_ui(&mut tree_ui, folder, r.height());
                 }
-                ui.separator();
+                // No rule between the folders and the pictures: the gap alone separates them.
                 if let Some(path) = self.photo_folder() {
                     ui.vertical(|ui| self.photos.tab_ui(ui, &self.store, &path));
                 }
@@ -460,16 +445,17 @@ mod tests {
     use super::*;
 
     /// The View menu: Show, Type, Sort in that order (no Theme: Photo Mode is always dark); Sort only with a picture grid; the
-    /// narrow overflow menu adds Upload, Slideshow and Scan now (Scan now always).
+    /// narrow overflow menu adds Slideshow and Scan now (Scan now always); Upload is never in it
+    /// (it lives in the "+ New" menu).
     #[test]
     fn the_view_menu_has_show_type_sort() {
         let heads = |v: Vec<ViewItem>| v.into_iter().filter_map(|i| if let ViewItem::Head(h) = i { Some(h) } else { None }).collect::<Vec<_>>();
         assert_eq!(heads(view_items(false, true, true)), ["Show", "Type", "Sort"]);
         assert_eq!(heads(view_items(false, false, false)), ["Show", "Type"]);
         let wide = view_items(false, true, true);
-        assert!(!wide.contains(&ViewItem::Scan) && !wide.contains(&ViewItem::Upload));
+        assert!(!wide.contains(&ViewItem::Scan));
         let narrow = view_items(true, true, true);
-        assert!(narrow.ends_with(&[ViewItem::Upload, ViewItem::Slideshow, ViewItem::Scan]));
+        assert!(narrow.ends_with(&[ViewItem::Sep, ViewItem::Slideshow, ViewItem::Scan]));
         assert!(view_items(true, false, false).ends_with(&[ViewItem::Sep, ViewItem::Scan]));
     }
 }

@@ -121,6 +121,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("stardrive", include_bytes!("../icons/stardrive.svg")),
     ("starphotos", include_bytes!("../icons/starphotos.svg")),
     ("starkanban", include_bytes!("../icons/starkanban.svg")),
+    ("starnotes", include_bytes!("../icons/starnotes.svg")),
     ("starsheets", include_bytes!("../icons/starsheets.svg")),
     ("starslides", include_bytes!("../icons/starslides.svg")),
     ("sticky_note_2", include_bytes!("../icons/sticky_note_2.svg")),
@@ -222,6 +223,16 @@ pub fn drive_logo(size: f32) -> Option<Image<'static>> {
     let (_, bytes) = ICONS.iter().find(|(n, _)| *n == "stardrive")?;
     Some(
         Image::new(ImageSource::Bytes { uri: "bytes://starsheets/stardrive_logo.svg".into(), bytes: (*bytes).into() })
+            .fit_to_exact_size(vec2(size, size)),
+    )
+}
+
+/// The Starbase Notes logo (app/icons/starnotes.svg; app/starnotes.svg is the same, as a notebook's tab icon) at `size` px, in colour.
+#[cfg(target_arch = "wasm32")]
+pub fn notes_logo(size: f32) -> Option<Image<'static>> {
+    let (_, bytes) = ICONS.iter().find(|(n, _)| *n == "starnotes")?;
+    Some(
+        Image::new(ImageSource::Bytes { uri: "bytes://starsheets/starnotes_logo.svg".into(), bytes: (*bytes).into() })
             .fit_to_exact_size(vec2(size, size)),
     )
 }

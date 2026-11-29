@@ -308,7 +308,7 @@ impl Photos {
         let libraries: HashMap<_, _> = crate::auth::users(&self.store)
             .into_iter()
             .filter_map(|user| {
-                let root = crate::mounts::configured_photos(&self.store, &user)?;
+                let root = crate::mounts::photo_scope(&self.store, &user)?;
                 let model = crate::mounts::face_model(&self.store, Some(&user), engine);
                 Some((user.username, (root, model)))
             })
@@ -320,7 +320,7 @@ impl Photos {
         let mut active: HashMap<String, HashSet<String>> = HashMap::new();
         for (thumb, path) in paths {
             let library = libraries.get(crate::store::space_of(&path));
-            let root = library.map(|(root, _)| root);
+            let root = library.map(|(root, _)| root.as_slice());
             if Self::library_allows(&path, root) {
                 let model = library.map_or(engine, |(_, model)| model);
                 if !model.ends_with(":unavailable") {

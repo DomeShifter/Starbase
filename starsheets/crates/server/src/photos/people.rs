@@ -5,7 +5,9 @@
 //! - `GET /api/photos/people`: `{"on", "can_toggle", "forced", "note", "missing", "model",
 //!   "progress": {"done", "all", "faces"}, "people": [card], "groups": [card]}`; a card is
 //!   `{"id", "name", "count", "cover": {"id", "v", "box": [x, y, w, h]}}` (box 0..1 of the
-//!   thumbnail). `people` are named (by name), `groups` unnamed (biggest first). `questions`:
+//!   thumbnail). `people` are named (by name), `groups` unnamed (biggest first; the first 300,
+//!   `?groups=N` for N, `groups_total` = how many there are). A face with neither a person nor
+//!   a group is a one-face entry `f<face id>`: it opens, is named, merged or assigned like a group. `questions`:
 //!   "Same person?" ([`MAX_QUESTIONS`]): `{"face", "person", "name", "a": face, "b": face}`
 //!   (`a` the borderline face, `b` the person's cover face).
 //! - `GET /api/photos/people/ID`: `{"id", "name", "faces": [{"face", "id", "v", "box"}], "photos", "waiting"}`.
@@ -52,7 +54,10 @@ use super::service;
 use crate::{App, Shared, auth, blocking, error, send_json, sharing};
 
 const MAX_NAME: usize = 80;
-const MAX_GROUPS: usize = 300;
+/// Unnamed entries sent with one list; `?groups=N` asks for more (up to [`MAX_GROUPS_ASKED`]),
+/// and `groups_total` says how many there are, so none is ever hidden by the page size.
+const GROUPS_PAGE: usize = 300;
+const MAX_GROUPS_ASKED: usize = 100_000;
 /// The most "Same person?" questions in the list at once.
 const MAX_QUESTIONS: usize = 20;
 /// The most faces taken out in one go.
@@ -81,7 +86,7 @@ fn user(me: &Option<auth::User>) -> &str {
 /// The pictures I may see, by thumbnail key.
 type Vis = HashMap<String, Vec<Seen>>;
 
-pub async fn route(app: &Shared, m: &str, p: &[String], me: Option<auth::User>, body: &[u8]) -> Response<Body> {
+pub async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, String>, me: Option<auth::User>, body: &[u8]) -> Response<Body> {
     if app.auth && me.is_none() {
         return error(401, "Sign in first.");
     }
@@ -95,7 +100,10 @@ pub async fn route(app: &Shared, m: &str, p: &[String], me: Option<auth::User>, 
             let id = p[2].clone();
             blocking(app, move |a| in_photo(a, me, &id)).await
         }
-        ("people", "GET", 2) => blocking(app, move |a| list(a, me, owner)).await,
+        ("people", "GET", 2) => {
+            let want = q.get("groups").and_then(|n| n.parse::<usize>().ok()).unwrap_or(GROUPS_PAGE).clamp(GROUPS_PAGE, MAX_GROUPS_ASKED);
+            blocking(app, move |a| list(a, me, owner, want)).await
+        }
         ("people", "GET", 3) => {
             let id = p[2].clone();
             blocking(app, move |a| open(a, me, &id)).await
@@ -187,7 +195,7 @@ fn face_json(f: &Face, vis: &Vis) -> Option<Value> {
     Some(json!({"face": f.id, "id": id, "v": tag(&f.thumb), "box": f.bx, "suggest": f.suggest.map(|p| Who::Person(p).key()), "grp": f.grp}))
 }
 
-fn list(a: &App, me: Option<auth::User>, owner: bool) -> Answer {
+fn list(a: &App, me: Option<auth::User>, owner: bool, want: usize) -> Answer {
     let s = svc(a)?;
     let vis = visible(a, &s, &me);
     let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
@@ -219,14 +227,16 @@ fn list(a: &App, me: Option<auth::User>, owner: bool) -> Answer {
     for (who, (pics, cover)) in groups {
         let name = match who {
             Who::Person(p) => names.get(&p).cloned().unwrap_or_default(),
-            Who::Group(_) => String::new(),
+            Who::Group(_) | Who::Loose(_) => String::new(),
         };
         let card = json!({"id": who.key(), "name": name, "count": pics.len(), "cover": cover});
         if name.is_empty() { unnamed.push(card) } else { named.push(card) }
     }
     named.sort_by_key(|c| c["name"].as_str().unwrap_or("").to_lowercase());
-    unnamed.sort_by_key(|c| std::cmp::Reverse(c["count"].as_u64().unwrap_or(0)));
-    unnamed.truncate(MAX_GROUPS);
+    // Biggest first; ties by id so the order (and so the pages) stay the same between asks.
+    unnamed.sort_by_key(|c| (std::cmp::Reverse(c["count"].as_u64().unwrap_or(0)), c["id"].as_str().unwrap_or("").to_string()));
+    let groups_total = unnamed.len();
+    unnamed.truncate(want);
     let mut v_marks = Vec::new();
     let marks = s.with_db(|ix| faces::marked(ix, &model)).map_err(|_| error(500, "couldn't read the faces"))?;
     for (key, st) in [("ignored", faces::IGNORED), ("notfaces", faces::NOT_FACE)] {
@@ -247,6 +257,7 @@ fn list(a: &App, me: Option<auth::User>, owner: bool) -> Answer {
     }
     v["people"] = Value::Array(named);
     v["groups"] = Value::Array(unnamed);
+    v["groups_total"] = json!(groups_total);
     v["questions"] = Value::Array(questions);
     Ok(v)
 }
@@ -306,7 +317,7 @@ fn open(a: &App, me: Option<auth::User>, id: &str) -> Answer {
     let (mine, vis) = faces_of(a, &s, &me, who)?;
     let name = match who {
         Who::Person(p) => s.with_db(|ix| faces::people(ix, user(&me))).ok().and_then(|n| n.get(&p).cloned()).unwrap_or_default(),
-        Who::Group(_) => String::new(),
+        Who::Group(_) | Who::Loose(_) => String::new(),
     };
     let fj: Vec<Value> = mine.iter().filter_map(|f| face_json(f, &vis)).collect();
     let mut seen_ids = BTreeSet::new();
@@ -390,7 +401,7 @@ fn marked(a: &App, me: Option<auth::User>, act: &str, b: &Value) -> Answer {
                 .with_db(|ix| {
                     let p = match into {
                         Who::Person(p) => p,
-                        Who::Group(_) => faces::name(ix, into, "", "")?,
+                        Who::Group(_) | Who::Loose(_) => faces::name(ix, into, "", "")?,
                     };
                     faces::assign(ix, &ids, p).map(|_| p)
                 })

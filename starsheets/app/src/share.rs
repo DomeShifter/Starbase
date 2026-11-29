@@ -8,13 +8,16 @@ use std::rc::Rc;
 use egui::{RichText, vec2};
 use serde_json::{Value as Json, json};
 
-use crate::account::{Me, avatar};
+use crate::account::Me;
 use crate::files::{Method, fetch};
 use crate::house;
 use crate::theme;
 
 /// Asks for the Share dialog (the Share button sets it in egui memory).
 pub const REQUEST: &str = "starsheets_share_request";
+/// Set when the Share dialog saved a change: the home screen lists again (its "Sharing" view and
+/// the shared marks then show the change at once).
+pub const SAVED: &str = "starsheets_share_saved";
 /// Asks for the Share dialog for something on the home screen: (sharing url, page link, name).
 const ITEM_REQUEST: &str = "starsheets_share_item";
 
@@ -220,6 +223,7 @@ impl Share {
                 Reply::Users(u) => self.users = u,
                 Reply::Saved => {
                     self.open = false;
+                    ctx.data_mut(|m| m.insert_temp(egui::Id::unique(SAVED), true));
                     house::toast(ctx, "Sharing saved");
                 }
                 Reply::Error(e) => self.error = Some(e),
@@ -245,6 +249,8 @@ impl Share {
         let title = format!("Share \"{}\"", self.name);
         // Google's (and Starbase Docs') share dialog: blue buttons, no ✕ (Cancel and Done close it).
         house::dialog(ctx, "starsheets_share", 520.0, &title, None, |ui| {
+            // For tests: the dialog is open (its top-left corner area), whatever it has loaded.
+            house::target(ctx, "share:dialog", egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(ui.max_rect().width(), 24.0)));
             if !self.loaded {
                 house::note(ui, "Loading…");
                 if let Some(e) = &self.error {
@@ -286,7 +292,7 @@ impl Share {
             house::label(ui, "People with access", "");
             for (i, p) in self.people.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    avatar(ui, &p.name, &p.colour, 30.0);
+                    crate::avatar::show(ui, &p.username, &p.name, &p.colour, 30.0);
                     ui.add_space(house::S);
                     ui.vertical(|ui| {
                         // Name and user name close together, as in Docs.

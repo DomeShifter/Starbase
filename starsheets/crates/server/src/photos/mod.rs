@@ -101,6 +101,7 @@ pub fn media_of(name: &str) -> Option<(&'static str, bool)> {
         "mp4" | "m4v" => ("video/mp4", false),
         "mov" => ("video/quicktime", false),
         "webm" => ("video/webm", false),
+        "mkv" => ("video/x-matroska", false),
         "ogv" => ("video/ogg", false),
         _ => return None,
     })
@@ -827,28 +828,24 @@ impl Photos {
 
     // ------------------------------------------------------------ finding files
 
-    fn library_allows(path: &str, root: Option<&crate::mounts::Root>) -> bool {
-        match root {
-            None => !crate::mounts::private_path(path),
-            Some(crate::mounts::Root::Available(root)) => crate::mounts::within(path, root),
-            Some(crate::mounts::Root::Unavailable) => false,
-        }
+    fn library_allows(path: &str, scope: Option<&[crate::mounts::Root]>) -> bool {
+        crate::mounts::photo_allows(scope, path)
     }
 
     fn in_current_library(&self, path: &str) -> bool {
-        let root = self
+        let scope = self
             .store
             .spaces
             .then(|| crate::auth::users(&self.store))
             .and_then(|users| users.into_iter().find(|user| user.username == crate::store::space_of(path)))
-            .and_then(|user| crate::mounts::configured_photos(&self.store, &user));
-        Self::library_allows(path, root.as_ref())
+            .and_then(|user| crate::mounts::photo_scope(&self.store, &user));
+        Self::library_allows(path, scope.as_deref())
     }
 
     /// Picture files at and below `folder` (only that folder unless `deep`): path → (size,
     /// modified ns), and the pictures' sidecars (`photo.jpg.xmp`): picture path → the sidecar's
     /// stat. None when the folder isn't there (or is reached through a link).
-    fn list(&self, folder: &str, deep: bool, libraries: &HashMap<String, crate::mounts::Root>) -> Option<Listed> {
+    fn list(&self, folder: &str, deep: bool, libraries: &HashMap<String, Vec<crate::mounts::Root>>) -> Option<Listed> {
         if !self.store.no_links(folder) || !std::fs::symlink_metadata(self.store.full(folder)).is_ok_and(|m| m.is_dir()) {
             return None;
         }
@@ -865,9 +862,12 @@ impl Photos {
                 // Never through a symbolic link (store.rs walk_dir says why).
                 let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
                 let rel = crate::store::join(&here, &name);
-                let root = libraries.get(crate::store::space_of(&rel));
-                if !Self::library_allows(&rel, root)
-                    && !(m.is_dir() && matches!(root, Some(crate::mounts::Root::Available(root)) if crate::mounts::within(root, &rel)))
+                let scope = libraries.get(crate::store::space_of(&rel)).map(Vec::as_slice);
+                if !Self::library_allows(&rel, scope)
+                    && !(m.is_dir()
+                        && scope.is_some_and(|roots| {
+                            roots.iter().any(|r| matches!(r, crate::mounts::Root::Available(root) if crate::mounts::within(root, &rel)))
+                        }))
                 {
                     continue;
                 }
@@ -917,7 +917,7 @@ impl Photos {
         let libraries: HashMap<_, _> = if self.store.spaces {
             crate::auth::users(&self.store)
                 .into_iter()
-                .filter_map(|user| crate::mounts::configured_photos(&self.store, &user).map(|root| (user.username, root)))
+                .filter_map(|user| crate::mounts::photo_scope(&self.store, &user).map(|roots| (user.username, roots)))
                 .collect()
         } else {
             HashMap::new()
@@ -949,7 +949,10 @@ impl Photos {
             Removed(String),
             Found(String, u64, i64),
         }
-        let gone: Vec<&index::Row> = rows.values().filter(|r| !present.contains_key(&r.path)).collect();
+        // A picture outside every folder Photos covers is not "gone": its row, faces and names
+        // stay (hidden), so a folder added back finds them again.
+        let covered = |path: &str| Self::library_allows(path, libraries.get(crate::store::space_of(path)).map(Vec::as_slice));
+        let gone: Vec<&index::Row> = rows.values().filter(|r| !present.contains_key(&r.path) && covered(&r.path)).collect();
         let mut new: Vec<&String> = present.keys().filter(|p| !rows.contains_key(*p)).collect();
         new.sort();
         // Moves: a gone file and a new one with the same size and modified time, one each.
