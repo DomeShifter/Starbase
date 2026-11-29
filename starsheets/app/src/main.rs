@@ -37,7 +37,6 @@ mod editmenu;
 mod emacs_keys;
 mod errortip;
 mod external;
-mod importbar;
 #[cfg(target_arch = "wasm32")]
 mod filebrowser;
 #[cfg(target_arch = "wasm32")]
@@ -51,6 +50,7 @@ mod house;
 mod icons;
 #[cfg(target_arch = "wasm32")]
 mod images;
+mod importbar;
 mod input;
 mod linkcard;
 #[cfg(target_arch = "wasm32")]

@@ -83,6 +83,7 @@ thread_local! {
 }
 
 /// The error tip showing now, if any (for the `&test` hook).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // the test hook is web-only
 pub fn shown() -> Option<String> {
     SHOWN.with_borrow(Clone::clone)
 }

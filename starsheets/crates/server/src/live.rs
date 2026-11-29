@@ -1855,6 +1855,8 @@ mod tests {
         };
         let at = |t: &Tab, cell: &str| t.session.active().unwrap().wb.sheets[0].value(CellRef::parse(cell).unwrap());
         let app = server();
+        // Allowed for this pair of files (H2): without it the import stays needsAccess.
+        crate::imports::set_allowed(&app.store, &file, &source, "a").unwrap();
         let mut a = join(&app, &file, "a");
         a.session.sync_log = Some(Vec::new());
         edit(&app, &file, &mut a, "cell.set", json!({"cell": "A1", "input": format!("=IMPORTRANGE(\"{source}\",\"A1:A2\")")}));
