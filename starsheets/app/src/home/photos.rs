@@ -244,6 +244,8 @@ pub(super) enum Got {
     InfoDetail(String, Json),
     /// A save of the Info panel's fields: the picture, then the new etag and fields, or what went wrong.
     InfoSaved(String, Result<(String, Json), String>),
+    /// An AI tag kept or removed in the Info panel: the picture, then nothing or what went wrong.
+    AiTagDone(String, Result<(), String>),
     Nothing,
     /// A file picked for upload (name, bytes), and the answer for upload number n (true: a duplicate).
     Picked(String, Vec<u8>),
@@ -765,6 +767,14 @@ impl PhotoMode {
                         }
                     }
                 },
+                Got::AiTagDone(id, r) => {
+                    if let Err(e) = r {
+                        crate::house::toast(ctx, &e);
+                    }
+                    // Read again: a kept tag changed the picture's tags (and so the details' etag);
+                    // after a failure this puts the row right.
+                    self.refresh_info(ctx, store, &id);
+                }
                 Got::InPhoto(id, v) => {
                     if self.info_faces.as_ref().is_some_and(|f| f.0 == id) {
                         self.info_faces = Some((id, v));
@@ -949,6 +959,14 @@ impl PhotoMode {
         }
         self.info_detail = Some((id.to_string(), Json::Null));
         self.info_edit = None;
+        self.refresh_info(ctx, store, id);
+    }
+
+    /// Reads picture `id`'s details again, keeping the ones shown until the answer comes.
+    fn refresh_info(&mut self, ctx: &egui::Context, store: &Backend, id: &str) {
+        if !self.info_detail.as_ref().is_some_and(|f| f.0 == id) {
+            return;
+        }
         let (inbox, ctx2, id2) = (self.inbox.clone(), ctx.clone(), id.to_string());
         store.call(
             ctx,
@@ -961,6 +979,33 @@ impl PhotoMode {
                     _ => serde_json::json!({}),
                 };
                 Self::push(&inbox, &ctx2, Got::InfoDetail(id2, v));
+            }),
+        );
+    }
+
+    /// Keeps (`keep`: it becomes one of the picture's tags) or removes (wrong, for everyone) the AI
+    /// tag `word` of picture `id`. Shown at once; read again when the server answers.
+    pub(super) fn ai_tag(&mut self, ctx: &egui::Context, store: &Backend, id: &str, word: &str, keep: bool) {
+        let Some((_, d)) = self.info_detail.as_mut().filter(|f| f.0 == id) else { return };
+        *d = super::viewer::ai_tag_applied(d, word, keep);
+        let (inbox, ctx2, id2) = (self.inbox.clone(), ctx.clone(), id.to_string());
+        let body = serde_json::to_vec(&serde_json::json!({ "word": word })).unwrap_or_default();
+        let what = if keep { "keep" } else { "remove" };
+        store.call(
+            ctx,
+            Method::Post,
+            &format!("api/photos/tags/{}/{what}", enc(id)),
+            Some(body),
+            Box::new(move |a| {
+                let r = match a {
+                    Ok((200, _)) => Ok(()),
+                    Ok((_, b)) => Err(serde_json::from_slice::<Json>(&b)
+                        .ok()
+                        .and_then(|v| v["error"].as_str().map(str::to_string))
+                        .unwrap_or_else(|| "The AI tag couldn't be changed.".into())),
+                    Err(e) => Err(format!("The AI tag couldn't be changed: {e}")),
+                };
+                Self::push(&inbox, &ctx2, Got::AiTagDone(id2, r));
             }),
         );
     }
