@@ -84,6 +84,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("white_zoom_out", include_bytes!("../icons/white_zoom_out.svg")),
     ("white_download", include_bytes!("../icons/white_download.svg")),
     ("white_info", include_bytes!("../icons/white_info.svg")),
+    ("white_more_vert", include_bytes!("../icons/white_more_vert.svg")),
     ("white_star", include_bytes!("../icons/white_star.svg")),
     ("white_star_fill", include_bytes!("../icons/white_star_fill.svg")),
     ("white_delete", include_bytes!("../icons/white_delete.svg")),
