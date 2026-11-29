@@ -152,7 +152,7 @@ def check(browser, testn):
         except urllib.error.HTTPError as e:
             assert e.code in (404, 405), e.code
         # To look at (not asserted): the sharing dialog, the account menu and the Sheets top bar with the picture.
-        for name, clicks in (("share", [("Sample deck", 3), ("Share", 1)]), ("menu", [("account:avatar", 1)])):
+        for name, clicks in (("share", [("Sample deck", 3), ("Share…", 1)]), ("menu", [("account:avatar", 1)])):
             try:
                 s.open("drive")
                 for text, button in clicks:
