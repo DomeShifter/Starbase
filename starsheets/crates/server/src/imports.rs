@@ -1,0 +1,241 @@
+//! IMPORTRANGE, the server's side: reading a range of another spreadsheet for a person.
+//!
+//! A formula never fetches by itself (every tab must work out the same values), so the server
+//! reads the source range and gives every tab the same snapshot (see `live.rs`). This file
+//! works out which file a formula names, checks that the person asking may read it, and reads
+//! the values.
+//!
+//! Whose permission counts: the person whose change wrote the formula. Opening a file, or
+//! editing something else in it, never fetches anything for you, so nobody can get your data
+//! by sharing a file with a ready-made formula in it.
+
+use std::sync::Arc;
+
+use gridcraft_engine::Session;
+use gridcraft_engine::core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
+use gridcraft_engine::model::Workbook;
+use serde_json::{Value as Json, json};
+
+use crate::Shared;
+use crate::auth::User;
+use crate::sharing::{self, Role};
+
+/// Most cells one import holds (the engine's `IMPORT_MAX_CELLS`).
+pub const MAX_CELLS: u64 = 50_000;
+/// Largest source file read from disk for an import.
+const MAX_FILE: u64 = 64 * 1024 * 1024;
+/// File types a range can be read from.
+const TYPES: [&str; 6] = [".xlsx", ".xlsm", ".xls", ".ods", ".csv", ".tsv"];
+
+/// Why an import can't be delivered, by the names the engine's `imports.set` takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fail {
+    /// No such file, not a spreadsheet, or the person may not read it: one answer for all, so
+    /// the error never says that a private file exists.
+    NotFound,
+    BadRange,
+    TooLarge,
+    /// The formula names the file it is in.
+    Circular,
+}
+
+impl Fail {
+    pub fn name(self) -> &'static str {
+        match self {
+            Fail::NotFound => "notFound",
+            Fail::BadRange => "badRange",
+            Fail::TooLarge => "tooLarge",
+            Fail::Circular => "circular",
+        }
+    }
+}
+
+/// The file id in what a formula gives as its source: a link to the file (`…?file=<id>`, as
+/// Share gives it) or the id alone.
+pub fn file_id(source: &str) -> Option<String> {
+    let source = source.trim();
+    let id = match source.split_once('?') {
+        Some((_, query)) => query.split('#').next().unwrap_or_default().split('&').find_map(|p| p.strip_prefix("file="))?,
+        None => source,
+    };
+    let ok = !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    ok.then(|| id.to_string())
+}
+
+/// The sheet (when named) and the cells of a range text: `Sheet1!A1:C10`, `'My sheet'!A:C`.
+fn split_range(text: &str) -> (Option<String>, &str) {
+    match text.rsplit_once('!') {
+        Some((sheet, cells)) => {
+            let name = sheet.trim();
+            let name = match name.strip_prefix('\'').and_then(|n| n.strip_suffix('\'')) {
+                Some(quoted) => quoted.replace("''", "'"),
+                None => name.to_string(),
+            };
+            (Some(name), cells.trim())
+        }
+        None => (None, text.trim()),
+    }
+}
+
+/// The cells a range text names: `A1`, `A1:B2`, `A:C`, `2:5`, and open at the bottom or the
+/// right (`A2:C`, `A2:5`) as Google Sheets accepts.
+fn parse_cells(cells: &str) -> Option<RangeRef> {
+    if let Some(r) = RangeRef::parse(cells) {
+        return Some(r);
+    }
+    let (a, b) = cells.split_once(':')?;
+    let start = CellRef::parse(a)?;
+    let b = b.strip_prefix('$').unwrap_or(b);
+    if b.is_empty() {
+        return None;
+    }
+    let end = if b.bytes().all(|c| c.is_ascii_alphabetic()) {
+        CellRef::new(MAX_ROWS - 1, CellRef::parse(&format!("{b}1"))?.col)
+    } else if b.bytes().all(|c| c.is_ascii_digit()) {
+        CellRef::new(CellRef::parse(&format!("A{b}"))?.row, MAX_COLS - 1)
+    } else {
+        return None;
+    };
+    Some(RangeRef::new(start, end))
+}
+
+fn json_of(v: &Value) -> Json {
+    match v {
+        Value::Empty => Json::Null,
+        Value::Number(n) => json!(*n),
+        Value::Text(t) => json!(&**t),
+        Value::Bool(b) => json!(*b),
+        Value::Error(e) => json!({"error": e.as_str()}),
+        // A cell holds one value; a list here is its first.
+        Value::Array(a) => a.data.first().filter(|x| !matches!(x, Value::Array(_))).map(json_of).unwrap_or(Json::Null),
+    }
+}
+
+/// The values of `range` in `wb`, as rows (what `imports.set` takes): values only, no formats,
+/// as shown (formula results, spilled values). Without a sheet name it is the first sheet. A
+/// range reaching past the sheet's content (`A:C`) ends where the content ends.
+pub fn read_range(wb: &Workbook, range: &str) -> Result<Json, Fail> {
+    let (sheet, cells) = split_range(range);
+    let index = match sheet {
+        Some(name) => wb.sheet_index(&name).ok_or(Fail::BadRange)?,
+        None => 0,
+    };
+    let sh = wb.sheet(index).ok_or(Fail::BadRange)?;
+    let r = parse_cells(cells).ok_or(Fail::BadRange)?;
+    let (top, left) = (r.start.row.min(r.end.row), r.start.col.min(r.end.col));
+    let (mut bottom, mut right) = (r.start.row.max(r.end.row), r.start.col.max(r.end.col));
+    let used = sh.used_range();
+    bottom = bottom.min(used.map_or(0, |u| u.end.row)).max(top);
+    right = right.min(used.map_or(0, |u| u.end.col)).max(left);
+    if u64::from(bottom - top + 1) * u64::from(right - left + 1) > MAX_CELLS {
+        return Err(Fail::TooLarge);
+    }
+    let rows: Vec<Json> =
+        (top..=bottom).map(|row| Json::Array((left..=right).map(|col| json_of(&sh.value(CellRef::new(row, col)))).collect())).collect();
+    Ok(Json::Array(rows))
+}
+
+/// The source's workbook: as people have it open right now (changes not saved yet included),
+/// else as it is on disk.
+fn workbook(app: &Shared, id: &str) -> Result<Arc<Workbook>, Fail> {
+    if let Some(wb) = app.rooms.live_workbook(id) {
+        return Ok(wb);
+    }
+    let (name, bytes) = {
+        let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let path = app.store.path_of(id).ok().flatten().ok_or(Fail::NotFound)?;
+        let full = app.store.full(&path);
+        if std::fs::metadata(&full).map_err(|_| Fail::NotFound)?.len() > MAX_FILE {
+            return Err(Fail::TooLarge);
+        }
+        (crate::store::base_of(&path), std::fs::read(&full).map_err(|_| Fail::NotFound)?)
+    };
+    let mut s = Session::new();
+    s.execute("file.open", json!({ "name": name, "base64": gridcraft_engine::io::base64_encode(&bytes) })).map_err(|_| Fail::NotFound)?;
+    s.active().map(|d| d.wb.clone()).ok_or(Fail::NotFound)
+}
+
+/// What IMPORTRANGE(source, range), written in file `dest` by `user`, shows: the rows of
+/// values, or why not. `user` must be allowed to view the source file: the same check as
+/// opening it (owner, shared with them, or a folder above it shared with them).
+pub fn fetch(app: &Shared, dest: &str, user: Option<&User>, source: &str, range: &str) -> Result<Json, Fail> {
+    let id = file_id(source).ok_or(Fail::NotFound)?;
+    if id == dest {
+        return Err(Fail::Circular);
+    }
+    // Permission first, and the same answer whether the file is missing or just not theirs.
+    if sharing::file_role(&app.store, app.auth, user, &id) < Role::View {
+        return Err(Fail::NotFound);
+    }
+    let path = app.store.path_of(&id).ok().flatten().ok_or(Fail::NotFound)?.to_ascii_lowercase();
+    if !TYPES.iter().any(|t| path.ends_with(t)) {
+        return Err(Fail::NotFound);
+    }
+    let wb = workbook(app, &id)?;
+    read_range(&wb, range)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_or_an_id_names_the_file() {
+        assert_eq!(file_id("ab12"), Some("ab12".into()));
+        assert_eq!(file_id("  https://example.org/sheets/?file=ab12 "), Some("ab12".into()));
+        assert_eq!(file_id("https://example.org/?x=1&file=ab-1_2&test#top"), Some("ab-1_2".into()));
+        assert_eq!(file_id("?file=ab12#sheet"), Some("ab12".into()));
+        for bad in ["", "https://docs.google.com/spreadsheets/d/abc", "https://example.org/?id=5", "?file=", "../etc/passwd", "a b"] {
+            assert_eq!(file_id(bad), None, "{bad}");
+        }
+    }
+
+    fn book() -> Arc<Workbook> {
+        let mut s = Session::new();
+        s.execute("file.new", json!({})).unwrap();
+        for (cell, input) in [("A1", "name"), ("B1", "n"), ("A2", "x"), ("B2", "=1+2"), ("A3", "y"), ("B3", "=1/0"), ("C3", "TRUE")] {
+            s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        }
+        s.active().unwrap().wb.clone()
+    }
+
+    /// Every way to write a range, in one table.
+    #[test]
+    fn ranges_are_read_as_values() {
+        let wb = book();
+        let all = json!([["name", "n", null], ["x", 3.0, null], ["y", {"error": "#DIV/0!"}, true]]);
+        let cases = [
+            ("A1", json!([["name"]])),
+            ("B2", json!([[3.0]])),
+            ("A1:B2", json!([["name", "n"], ["x", 3.0]])),
+            ("$A$1:$B$2", json!([["name", "n"], ["x", 3.0]])),
+            ("Sheet1!A1:C3", all.clone()),
+            ("sheet1!A1:C3", all.clone()),
+            ("'Sheet1'!A1:C3", all.clone()),
+            ("A:C", all.clone()),
+            ("1:3", all.clone()),
+            ("A1:Z99", all.clone()),
+            ("A2:C", json!([["x", 3.0, null], ["y", {"error": "#DIV/0!"}, true]])),
+            ("B1:3", json!([["n", null], [3.0, null], [{"error": "#DIV/0!"}, true]])),
+            // Outside the content: the one cell it starts at, empty.
+            ("M50:N60", json!([[null]])),
+        ];
+        for (range, want) in cases {
+            assert_eq!(read_range(&wb, range), Ok(want), "{range}");
+        }
+        for bad in ["Nope!A1", "A1:", "hello", "'Sheet1'!", "A1:B2:C3"] {
+            assert_eq!(read_range(&wb, bad), Err(Fail::BadRange), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_range_with_too_many_cells_is_refused() {
+        let mut s = Session::new();
+        s.execute("file.new", json!({})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "a"})).unwrap();
+        s.execute("cell.set", json!({"cell": "Z2001", "input": "z"})).unwrap();
+        let wb = s.active().unwrap().wb.clone();
+        assert_eq!(read_range(&wb, "A:Z"), Err(Fail::TooLarge), "26 x 2001 cells");
+        assert!(read_range(&wb, "A:X").is_ok(), "24 x 2001 cells");
+    }
+}

@@ -23,6 +23,7 @@ mod devices;
 mod docx_comments;
 mod findpath;
 mod guard;
+mod imports;
 mod linkpreview;
 mod listcache;
 mod live;
