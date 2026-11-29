@@ -185,9 +185,104 @@ pub fn watch_focus() {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    /// The browser's copy/cut event being handled right now (eframe runs the app inside it).
+    static COPY_EVENT: RefCell<Option<web_sys::ClipboardEvent>> = const { RefCell::new(None) };
+}
+
+thread_local! {
+    /// The last [`copy`]: whether the clipboard took it and how many characters (test hook).
+    static LAST_COPY: RefCell<Option<(bool, usize)>> = const { RefCell::new(None) };
+}
+
+/// For the test hook: `lastCopy` = (clipboard took it, characters) of the last bridge copy.
+pub fn last_copy() -> Option<(bool, usize)> {
+    LAST_COPY.with(|c| *c.borrow())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn note_copy(ok: bool, text: &str) -> bool {
+    LAST_COPY.with(|c| *c.borrow_mut() = Some((ok, text.chars().count())));
+    ok
+}
+
+/// Copying on plain http (#20): the browser hides `navigator.clipboard` outside https, so
+/// eframe's own copy does nothing there. A page may still fill the clipboard during the
+/// browser's copy/cut event (Ctrl+C / Ctrl+X), and eframe runs the app inside that event; so
+/// this notes the event (call once at start) and [`copy`] writes into it.
+#[cfg(target_arch = "wasm32")]
+pub fn install_copy_bridge() {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+    let Some(w) = web_sys::window() else { return };
+    for t in ["copy", "cut"] {
+        let on = Closure::<dyn FnMut(web_sys::ClipboardEvent)>::new(|e: web_sys::ClipboardEvent| {
+            COPY_EVENT.with(|c| *c.borrow_mut() = Some(e));
+            // The event is over once the browser is back to its task queue.
+            let clear = Closure::once_into_js(|| COPY_EVENT.with(|c| *c.borrow_mut() = None));
+            if let Some(w) = web_sys::window() {
+                let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(clear.unchecked_ref(), 0);
+            }
+        });
+        let _ = w.add_event_listener_with_callback_and_bool(t, on.as_ref().unchecked_ref(), true);
+        on.forget();
+    }
+}
+
+/// Puts `text` (and `html`, if any) on the clipboard without the async clipboard API, so it
+/// works on plain http too: inside a copy/cut event it fills that event; otherwise (a menu Copy)
+/// it runs `document.execCommand("copy")`, which browsers allow shortly after a click or key,
+/// and fills the copy event that raises. True when the clipboard took it.
+#[cfg(target_arch = "wasm32")]
+pub fn copy(text: &str, html: Option<&str>) -> bool {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+    let fill = |e: &web_sys::ClipboardEvent| -> bool {
+        let Some(d) = e.clipboard_data() else { return false };
+        let ok = d.set_data("text/plain", text).is_ok();
+        if let Some(h) = html.filter(|h| !h.is_empty()) {
+            let _ = d.set_data("text/html", h);
+        }
+        e.prevent_default();
+        ok
+    };
+    if let Some(e) = COPY_EVENT.with(|c| c.borrow().clone()) {
+        let ok = fill(&e);
+        return note_copy(ok, text);
+    }
+    let Some(w) = web_sys::window() else { return note_copy(false, text) };
+    let Some(doc) = w.document().and_then(|d| d.dyn_into::<web_sys::HtmlDocument>().ok()) else {
+        return note_copy(false, text);
+    };
+    let filled = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (t, h, f) = (text.to_string(), html.map(str::to_string), filled.clone());
+    // Our own copy event must not reach eframe (it would run the app again).
+    let once = Closure::<dyn FnMut(web_sys::ClipboardEvent)>::new(move |e: web_sys::ClipboardEvent| {
+        if let Some(d) = e.clipboard_data() {
+            f.set(d.set_data("text/plain", &t).is_ok());
+            if let Some(h) = h.as_deref().filter(|h| !h.is_empty()) {
+                let _ = d.set_data("text/html", h);
+            }
+        }
+        e.prevent_default();
+        e.stop_immediate_propagation();
+    });
+    let _ = w.add_event_listener_with_callback_and_bool("copy", once.as_ref().unchecked_ref(), true);
+    let ran = doc.exec_command("copy").unwrap_or(false);
+    let _ = w.remove_event_listener_with_callback_and_bool("copy", once.as_ref().unchecked_ref(), true);
+    note_copy(ran && filled.get(), text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_bridge_copy_on_the_desktop() {
+        // The desktop app copies through egui/arboard; the browser copy bridge never runs there.
+        assert_eq!(last_copy(), None);
+    }
 
     #[test]
     fn own_copy_pastes_directly() {

@@ -13,7 +13,7 @@ Needs `SLOT=<slot> TESTN=<n> starsheets-testserver.sh up` first.
 4. Blur + clipboard again, Paste, tick "Don't explain again", Ctrl+V; a third time the card has no reason line.
 5. The card's close button closes it without pasting.
 
-Usage:  python3 -I testing/docs-paste-standard.py [--testn 25] [--browsers chromium,firefox]
+Usage:  DOCS_PASTE_BASE=http://<host>:<port> python3 -I testing/docs-paste-standard.py [--testn 25] [--browsers chromium,firefox]
 """
 
 import os
@@ -73,7 +73,7 @@ def blur_and_clip(s, text):
 def run(br, testn, out):
     with Session(br, testn=testn, outdir=out) as s:
         # Plain http by address (not the localhost forward): the browser cannot read the clipboard there.
-        s.base = f"http://192.168.178.100:{3100 + testn}"
+        s.base = os.environ["DOCS_PASTE_BASE"].rstrip("/")  # the test server's LAN address (ready: line)
         s.sign_in("ada")
         s.open("docs")
         time.sleep(3)
@@ -136,6 +136,7 @@ def main():
     a = sys.argv[1:]
     if "--remote" not in a:
         return ship_and_run(os.path.abspath(__file__), a, "/tmp/docs_paste_standard", pyname="docs_paste_standard.py",
+                            env=f"DOCS_PASTE_BASE={os.environ.get('DOCS_PASTE_BASE', '')}",
                             shots_to=os.path.join(os.getcwd(), "shots", "docs-paste-standard"))
     testn = int(a[a.index("--testn") + 1]) if "--testn" in a else 25
     brs = (a[a.index("--browsers") + 1] if "--browsers" in a else "chromium,firefox").split(",")
