@@ -176,6 +176,9 @@ struct PendingMove {
 pub struct Home {
     #[cfg(target_arch = "wasm32")]
     kanban: Option<kanban::Kanban>,
+    /// The board named in the address bar, opened when the file list arrives (kanban.rs).
+    #[cfg(target_arch = "wasm32")]
+    pending_board: Option<String>,
     /// Where the files are: the server, or a folder on disk in the desktop app (store.rs).
     store: Backend,
     /// Shown instead of a spreadsheet (the page was opened without ?file=, ?new or ?folder=).
@@ -1072,6 +1075,8 @@ impl Home {
     pub fn logic(&mut self, ctx: &egui::Context) {
         if !self.booted {
             self.booted = true;
+            #[cfg(target_arch = "wasm32")]
+            self.boot_board(ctx);
             self.list = self.store.setting("starsheets_home_list") == Some("1".into());
             self.vo = viewopts::ViewOpts::load(&self.store);
             if let Some(s) = self.store.setting("starsheets_home_sort").filter(|s| s.len() == 3) {
@@ -1104,11 +1109,17 @@ impl Home {
         if self.photos.on && !self.store.has_photos() {
             self.photos.set_on(&self.store, false);
         }
+        #[cfg(target_arch = "wasm32")]
+        self.follow_history(ctx);
         self.ask_text_matches(ctx);
         let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
         for r in replies {
             match r {
-                Reply::Listed(v) => self.take_list(v),
+                Reply::Listed(v) => {
+                    self.take_list(v);
+                    #[cfg(target_arch = "wasm32")]
+                    self.open_pending_board(ctx);
+                }
                 Reply::Bin(b) => {
                     self.bin = b;
                     self.loading = false;

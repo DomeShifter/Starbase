@@ -1,0 +1,13 @@
+[package]
+name = "starbase-design"
+description = "The one source of every Starbase look value: colours (light and dark), the 4 px spacing scale, corner radii, text sizes, icon boxes and layout edges"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+# No egui and no app code: colours are plain 0xRRGGBB numbers, so Sheets (this workspace), Docs and
+# Slides (by path) can all use it whatever egui build they link. Each app turns them into Color32.
+[dependencies]
