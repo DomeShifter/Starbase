@@ -32,6 +32,7 @@ mod input;
 mod items;
 #[cfg(target_arch = "wasm32")]
 mod kanban;
+mod notes;
 mod photo_edit;
 mod photos;
 #[cfg(target_arch = "wasm32")]
@@ -179,6 +180,12 @@ pub struct Home {
     /// The board named in the address bar, opened when the file list arrives (kanban.rs).
     #[cfg(target_arch = "wasm32")]
     pending_board: Option<String>,
+    /// Starbase Notes, when a notebook is open or being chosen (notes/).
+    #[cfg(target_arch = "wasm32")]
+    notes: Option<notes::Notes>,
+    /// The notebook named in the address bar, opened when the file list arrives (notes/app.rs).
+    #[cfg(target_arch = "wasm32")]
+    pending_notes: Option<String>,
     /// Where the files are: the server, or a folder on disk in the desktop app (store.rs).
     store: Backend,
     /// Shown instead of a spreadsheet (the page was opened without ?file=, ?new or ?folder=).
@@ -798,6 +805,12 @@ impl Home {
         self.kanban.is_some()
     }
 
+    /// Starbase Notes is showing (the browser tab then shows the Starbase Notes logo).
+    #[cfg(target_arch = "wasm32")]
+    pub fn in_notes(&self) -> bool {
+        self.notes.is_some()
+    }
+
     fn photos_available(&self) -> bool {
         #[cfg(target_arch = "wasm32")]
         if !crate::account::photos_available() {
@@ -1077,6 +1090,8 @@ impl Home {
             self.booted = true;
             #[cfg(target_arch = "wasm32")]
             self.boot_board(ctx);
+            #[cfg(target_arch = "wasm32")]
+            self.boot_notes(ctx);
             self.list = self.store.setting("starsheets_home_list") == Some("1".into());
             self.vo = viewopts::ViewOpts::load(&self.store);
             if let Some(s) = self.store.setting("starsheets_home_sort").filter(|s| s.len() == 3) {
@@ -1111,6 +1126,8 @@ impl Home {
         }
         #[cfg(target_arch = "wasm32")]
         self.follow_history(ctx);
+        #[cfg(target_arch = "wasm32")]
+        self.follow_notes_history(ctx);
         self.ask_text_matches(ctx);
         let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
         for r in replies {
@@ -1119,6 +1136,8 @@ impl Home {
                     self.take_list(v);
                     #[cfg(target_arch = "wasm32")]
                     self.open_pending_board(ctx);
+                    #[cfg(target_arch = "wasm32")]
+                    self.notes_listed(ctx);
                 }
                 Reply::Bin(b) => {
                     self.bin = b;
@@ -1288,6 +1307,11 @@ impl Home {
             self.kanban_ui(ui);
             return;
         }
+        #[cfg(target_arch = "wasm32")]
+        if self.notes.is_some() {
+            self.notes_ui(ui);
+            return;
+        }
         crate::prefetch::tick(&ctx, self.loading, ui.input(|i| i.time));
         self.templates_ui(&ctx);
         let photo_mode = self.photo_folder().is_some();
@@ -1398,6 +1422,10 @@ impl Home {
         }
         if next == Workspace::Kanban {
             self.show_kanban_picker();
+            self.refresh(ctx);
+        }
+        if next == Workspace::Notes {
+            self.show_notes();
             self.refresh(ctx);
         }
         ctx.request_repaint();

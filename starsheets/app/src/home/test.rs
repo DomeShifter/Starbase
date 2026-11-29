@@ -23,8 +23,13 @@ impl Home {
         let kanban = self.kanban.as_ref().map(|k| k.test_state());
         #[cfg(not(target_arch = "wasm32"))]
         let kanban: Option<Json> = None;
+        #[cfg(target_arch = "wasm32")]
+        let notes = self.notes.as_ref().map(|n| n.test_state());
+        #[cfg(not(target_arch = "wasm32"))]
+        let notes: Option<Json> = None;
         json!({
             "kanban": kanban,
+            "notes": notes,
             "preview": self.file_preview.as_ref().map(|p| p.test_state()),
             // The last right-click menu's rows: [{label, rect: [x0, y0, x1, y1]}].
             "menu": self.menu_rects.iter().map(|(l, r)| json!({ "label": l, "rect": [r.min.x, r.min.y, r.max.x, r.max.y] })).collect::<Vec<_>>(),

@@ -710,7 +710,7 @@ impl Home {
             // "No preview available" with Download).
             Item::File(id) => {
                 #[cfg(target_arch = "wasm32")]
-                if self.open_kanban(ctx, id) {
+                if self.open_kanban(ctx, id) || self.open_notes(ctx, id, true) {
                     return;
                 }
                 let name = self.file(id).map(|f| f.name.clone()).unwrap_or_default();
@@ -784,6 +784,9 @@ pub(super) fn photo_preview(name: &str) -> bool {
 pub(super) fn kind_icon(name: &str) -> &'static str {
     if name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("kanban")) {
         return "starkanban";
+    }
+    if super::notes::is_notebook(name) {
+        return "starnotes";
     }
     match file_kind(name) {
         "sheet" | "doc" => crate::store::app_icon(name),
@@ -879,6 +882,7 @@ mod tests {
         assert_eq!((kind_icon("a.DOCX"), opens_as("a.DOCX")), ("stardocs", Opens::Editor));
         assert_eq!((kind_icon("Talk.pptx"), opens_as("Talk.pptx")), ("starslides", Opens::Editor));
         assert_eq!(kind_icon("Sprint.kanban"), "starkanban");
+        assert_eq!(kind_icon("Shopping.notes"), "starnotes");
         assert_eq!((kind_icon("a.JPG"), opens_as("a.JPG")), ("image", Opens::Preview));
         assert_eq!((kind_icon("a.pdf"), opens_as("a.pdf")), ("picture_as_pdf", Opens::Preview));
         assert_eq!((kind_icon("a.mp4"), opens_as("a.mp4")), ("movie", Opens::Preview));
@@ -894,6 +898,7 @@ mod tests {
             "starslides",
             "starphotos",
             "starkanban",
+            "starnotes",
             "image",
             "picture_as_pdf",
             "movie",
