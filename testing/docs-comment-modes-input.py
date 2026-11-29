@@ -43,6 +43,7 @@ with U.Session(br, base=base, outdir="shots") as s:
     call('type("Last line with a note.")')
     s.hook("caret.docStart"); s.key("shift+End"); s.hook("review.newComment", text="Top comment"); time.sleep(1); s.key("Escape")
     s.hook("caret.docEnd"); s.key("shift+Home"); s.hook("review.newComment", text="Bottom comment"); time.sleep(1); s.key("Escape")
+    s.shot(f"expand-bottom-{br}")  # the far comment's text has its fill too
     s.hook("caret.docStart"); time.sleep(1)
     st = shell(); page = (st.get("pages") or [[0, 0, 0, 0]])[0]
     check("starts expanded", st.get("commentsMode") == "commentsExpand", st.get("commentsMode"))
@@ -54,6 +55,7 @@ with U.Session(br, base=base, outdir="shots") as s:
     s.shot(f"expand-{br}")
     # 2. Minimise comments: icons only; the card opens while the pointer is on the icon, and shuts after.
     st = choose("Minimise comments"); r = rects(st)
+    page = (st.get("pages") or [page])[0]  # the page moves to the middle when the cards go
     check("minimise: mode", st.get("commentsMode") == "commentsMinimise" and not st.get("commentsPaneOpen"), st.get("commentsMode"))
     check("minimise: only icons", bool(r) and all(x[2] < ICON_MAX for x in r), r)
     check("minimise: icon at the page's right edge", bool(r) and all(abs(x[0] - (page[0] + page[2])) < 40 for x in r), (page, r))
