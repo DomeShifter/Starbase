@@ -100,10 +100,10 @@ pub async fn route(
 fn folder_of(a: &crate::App, acc: &sharing::Access, q: &HashMap<String, String>) -> Result<(String, sharing::Role, bool), Response<Body>> {
     let folder = match (q.get("folder_id"), q.get("folder")) {
         (Some(id), _) => acc.folder_ids.iter().find(|(_, v)| *v == id).map(|(p, _)| p.clone()).ok_or_else(|| error(404, "no such folder"))?,
-        (None, None) => match acc.photo_root(&a.store) {
-            Some(crate::mounts::Root::Available(root)) => root.clone(),
-            _ => String::new(),
-        },
+        (None, None) => acc
+            .photo_root(&a.store)
+            .and_then(|roots| roots.iter().find_map(|r| if let crate::mounts::Root::Available(root) = r { Some(root.clone()) } else { None }))
+            .unwrap_or_default(),
         (None, Some(f)) => store::rel(Some(f)).map_err(|b| error(b.code, &b.msg))?,
     };
     let role = acc.folder_role(&folder);

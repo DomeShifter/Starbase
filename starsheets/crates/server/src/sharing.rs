@@ -167,7 +167,7 @@ pub struct Access {
     pub file_paths: HashMap<String, String>,
     hidden: std::collections::HashSet<String>,
     private_roots: Vec<String>,
-    photo_root: std::sync::OnceLock<Option<crate::mounts::Root>>,
+    photo_root: std::sync::OnceLock<Option<Vec<crate::mounts::Root>>>,
 }
 
 impl Access {
@@ -217,16 +217,12 @@ impl Access {
         }
     }
 
-    pub fn photo_root(&self, store: &Store) -> Option<&crate::mounts::Root> {
-        self.photo_root.get_or_init(|| self.user.as_ref().and_then(|u| crate::mounts::configured_photos(store, u))).as_ref()
+    pub fn photo_root(&self, store: &Store) -> Option<&[crate::mounts::Root]> {
+        self.photo_root.get_or_init(|| self.user.as_ref().and_then(|u| crate::mounts::photo_scope(store, u))).as_deref()
     }
 
     pub fn photo_allowed(&self, store: &Store, path: &str) -> bool {
-        match self.photo_root(store) {
-            None => !crate::mounts::private_path(path),
-            Some(crate::mounts::Root::Available(root)) => crate::mounts::within(path, root),
-            Some(crate::mounts::Root::Unavailable) => false,
-        }
+        crate::mounts::photo_allows(self.photo_root(store), path)
     }
 
     fn me(&self) -> &str {

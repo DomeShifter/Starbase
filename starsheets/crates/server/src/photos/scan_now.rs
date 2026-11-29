@@ -54,15 +54,18 @@ fn my_folders(a: &crate::App, me: Option<&auth::User>, ph: &Photos) -> Vec<Strin
     let acc = sharing::Access::new(&a.store, a.auth, me);
     let on = ph.enabled.lock().unwrap_or_else(|e| e.into_inner()).clone();
     on.into_iter()
-        .filter_map(|folder| {
-            let folder = match acc.photo_root(&a.store) {
-                None => folder,
-                Some(crate::mounts::Root::Available(root)) if super::inside(root, &folder) => root.clone(),
-                Some(crate::mounts::Root::Available(root)) if super::inside(&folder, root) => folder,
-                _ => return None,
-            };
-            (acc.folder_role(&folder) >= sharing::Role::View).then_some(folder)
+        .flat_map(|folder| -> Vec<String> {
+            let Some(roots) = acc.photo_root(&a.store) else { return vec![folder] };
+            roots
+                .iter()
+                .filter_map(|root| match root {
+                    crate::mounts::Root::Available(root) if super::inside(root, &folder) => Some(root.clone()),
+                    crate::mounts::Root::Available(root) if super::inside(&folder, root) => Some(folder.clone()),
+                    _ => None,
+                })
+                .collect()
         })
+        .filter(|folder| acc.folder_role(folder) >= sharing::Role::View)
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect()
