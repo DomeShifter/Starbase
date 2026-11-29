@@ -160,8 +160,7 @@ pub fn ffmpeg_args(plan: &Plan, max_out: u64) -> Vec<String> {
         // At most 1920 on the long side; even sizes; the profile every browser decodes.
         let scale = "scale='if(gte(iw,ih),min(1920,iw),-2)':'if(gte(iw,ih),-2,min(1920,ih))'";
         a.extend(
-            ["-vf", scale, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-profile:v", "high"]
-                .map(String::from),
+            ["-vf", scale, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-profile:v", "high"].map(String::from),
         );
     }
     if plan.has_audio {
@@ -183,12 +182,15 @@ pub fn progress_secs(line: &str) -> Option<f64> {
     (k == "out_time_us" || k == "out_time_ms").then(|| v.parse::<i64>().ok()).flatten().filter(|n| *n >= 0).map(|n| n as f64 / 1e6)
 }
 
+/// Makes the copy from `input` into `out` (plan, output size cap, time limit), calling the last
+/// argument with seconds done.
+pub type Run = fn(File, File, &Plan, u64, Duration, &dyn Fn(f64)) -> Result<(), String>;
+
 /// The tools that do the work (real FFmpeg; tests put in fakes).
 #[derive(Clone, Copy)]
 pub struct Tools {
     pub probe: fn(File) -> Result<Probe, String>,
-    /// Makes the copy from `input` into `out`, calling `progress` with seconds done.
-    pub run: fn(File, File, &Plan, u64, Duration, &dyn Fn(f64)) -> Result<(), String>,
+    pub run: Run,
 }
 
 pub const FFMPEG: Tools = Tools { probe: ffprobe, run: ffmpeg };
@@ -306,7 +308,8 @@ struct Jobs {
 struct Running {
     id: String,
     version: String,
-    mode: &'static str,
+    /// None until ffprobe has said what is inside.
+    mode: Option<&'static str>,
     done: f64,
     length: Option<f64>,
 }
@@ -394,7 +397,7 @@ fn start(app: Shared, id: String, path: String, version: String, tools: Tools) -
             drop(j);
             return status(&app.store, &id, &version);
         }
-        j.running = Some(Running { id: id.clone(), version: version.clone(), mode: "repackage", done: 0.0, length: None });
+        j.running = Some(Running { id: id.clone(), version: version.clone(), mode: None, done: 0.0, length: None });
     }
     let (sid, sver) = (id.clone(), version.clone());
     let spawned = std::thread::Builder::new().name("playable".into()).spawn(move || {
@@ -440,7 +443,7 @@ fn make(store: &Store, id: &str, path: &str, version: &str, tools: Tools) -> Res
         Err(Refused::TooBig(m)) => return Err((m, true)),
     };
     if let Some(r) = jobs().running.as_mut() {
-        r.mode = plan.mode();
+        r.mode = Some(plan.mode());
         r.length = probe.duration;
     }
     let d = dir(store);

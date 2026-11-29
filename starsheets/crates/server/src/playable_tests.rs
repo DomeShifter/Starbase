@@ -73,9 +73,10 @@ fn ffmpeg_is_locked_down() {
     assert!(s.contains("-c:v copy") && s.contains("-c:a aac") && s.contains("-fs 123"), "{s}");
     assert_eq!(repack.iter().filter(|a| *a == "-threads").count(), 2, "decoder and encoder threads both capped");
     assert!(!s.contains("libx264"));
-    let convert = ffmpeg_args(&Plan { copy_video: false, copy_audio: true, has_audio: false }, 9).join(" ");
+    let args = ffmpeg_args(&Plan { copy_video: false, copy_audio: true, has_audio: false }, 9);
+    let convert = args.join(" ");
     assert!(convert.contains("-c:v libx264") && convert.contains("yuv420p") && !convert.contains("-c:a"), "{convert}");
-    assert!(!convert.contains("http") && !convert.contains("file:"), "no network or paths");
+    assert!(args.iter().all(|a| !a.contains("://") && !a.starts_with("file:") && !a.starts_with('/')), "no network or paths");
     assert_eq!(progress_secs("out_time_us=2500000"), Some(2.5));
     assert_eq!(progress_secs("out_time_us=-9223372036854775807"), None);
     assert_eq!(progress_secs("progress=continue"), None);
