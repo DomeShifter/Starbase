@@ -260,6 +260,30 @@ Albums are virtual (one small JSON file per person next to the server's other se
 | `GET /api/photos/events` | `{"events": [{"id", "name", "count", "cover"}], "waiting"}`: pictures I may see, with a capture time, grouped into runs: a new event after a gap of 6 h or more, or a jump of more than 50 km between pictures whose position I may know; fewer than 5 pictures is no event. Named `Whitby · 3–5 Aug 2026` (nearest town) or `Sunday 3 Aug 2026`. Computed on every request, nothing stored; newest first |
 | `GET /api/photos/events?event=ID` | `{"event", "id", "name", "photos", "waiting"}` (ID = the first picture's capture time). "Save as album" = `POST /api/photos/albums` with these picture ids |
 
+## Shared albums
+
+An album's owner can let named people on this server in, as **Manager**, **Editor** or **Viewer**
+(`server/src/photos/shared_albums.rs`). The member list is kept inside the album. The owner is
+always a Manager and can't be removed or changed.
+
+- `GET /api/photos/albums` also returns `"shared"`: albums other people shared with me
+  (`id`, `name`, `owner`, `owner_name`, `role`, `count`, `cover`).
+- `GET /api/photos/albums/OWNER/ID`: the album with `role`, `members`, `show_places`,
+  `show_names` and its `photos` (the `folder` of each is blank for guests).
+- `POST /api/photos/albums/OWNER/ID/ACT`: `star` (anyone in it, my own star), `add` and
+  `remove` (Editor; only my own pictures or ones I can edit, never view-only ones from a third person or locked ones;
+  removing keeps the file), `rename` and `members` `{"members": [[username, role]]}` (Manager), `delete` and
+  `settings` `{"show_places", "show_names"}` (the owner only).
+- The **album pass**: `thumb/ID/SIZE?album=OWNER/ID`, `info/ID?album=OWNER/ID` and
+  `faces/ID?album=OWNER/ID` open a picture to a member only while it is in that album. The pass is
+  used nowhere else: Drive lists, search, zip downloads and a guest's own Timeline, Places,
+  People and Events never show these pictures.
+- A picture stays in a shared album while its owner or the person who added it can still see
+  it, so a picture moved to the Locked folder or the Bin drops out for everyone. Unknown
+  album, not a member, picture not in the album: always the same 404.
+- Places and face names are shown to guests unless the owner turns them off for the album;
+  folders are never shown. Removing an account takes it off every member list.
+
 ## AI tags (worker)
 
 Off by default (index setting `ai_tags`, switched by the API below). When on, the face worker's thread also suggests tags once faces have nothing to do (never both at once; same low priority and `STARBASE_ML_THREADS`). Needs a build with `--features ml`, the chosen SigLIP 2 picture model in `STARBASE_ML_MODELS`, and a word file. A missing picture model is downloaded by the server once AI tags are on (the pinned release file, size and SHA-256 checked; an outgoing HTTPS request; tried again after an hour if it fails). By default the worker fetches `tag_words.bin` once into the models folder from this project's release on GitHub (an outgoing HTTPS request, 1.7 MB) and checks its pinned SHA-256; a copy with another checksum is fetched again. `STARBASE_TAGS_WORDS` names another word file instead: a path (`STARBASE_TAGS_WORDS_SHA256` optional), or an `https://` address fetched once into the models folder (`STARBASE_TAGS_WORDS_SHA256` required). No usable word file: the worker logs that once and does nothing. How the models and the word file are made: `scripts/photos-models/README.md`.
