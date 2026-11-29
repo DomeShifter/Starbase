@@ -17,9 +17,9 @@ use gridcraft_engine::model::Workbook;
 use serde_json::{Value as Json, json};
 
 use crate::Shared;
-use crate::store::Store;
 use crate::auth::User;
 use crate::sharing::{self, Role};
+use crate::store::Store;
 
 /// Most cells one import holds (the engine's `IMPORT_MAX_CELLS`).
 pub const MAX_CELLS: u64 = 50_000;
@@ -237,11 +237,7 @@ pub fn fetch_allowed(app: &Shared, dest: &str, source: &str, range: &str) -> Res
         return Err(Fail::Circular);
     }
     let by = allowed_by(&app.store, dest, &id).ok_or(Fail::NeedsAccess)?;
-    let user = if app.auth {
-        Some(crate::auth::users(&app.store).into_iter().find(|u| u.username == by).ok_or(Fail::NeedsAccess)?)
-    } else {
-        None
-    };
+    let user = if app.auth { Some(crate::auth::users(&app.store).into_iter().find(|u| u.username == by).ok_or(Fail::NeedsAccess)?) } else { None };
     if sharing::file_role(&app.store, app.auth, user.as_ref(), &id) < Role::View {
         return Err(Fail::NeedsAccess);
     }
