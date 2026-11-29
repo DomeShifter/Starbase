@@ -28,8 +28,14 @@ JS = """async ([url, method, body]) => {
 def check(browser, testn):
     tag = uuid4().hex[:6]
     with Session(browser, testn=testn) as s:
+        seen = []
+        s.pg.on("request", lambda rq: seen.append(rq.url) if "/spell/" in rq.url else None)
         for app in ("/", "/docs/", "/slides/"):
+            seen.clear()
             s.pg.goto(s.base + app)
+            s.pg.wait_for_timeout(4000)
+            assert not seen, f"{app}: spell files fetched at app start: {seen}"
+            print(f"{app}: no /spell/ request at app start", flush=True)
             for lang in ("en-gb", "en-us"):
                 for ext, minimum in (("aff", 2000), ("dic", 400000)):
                     r = s.pg.evaluate(JS, [f"/spell/{lang}/spelling.{ext}", "GET", None])
