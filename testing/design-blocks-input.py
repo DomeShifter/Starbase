@@ -31,7 +31,8 @@ def check(browser, testn):
         s.pg.keyboard.type(name)
         s.click_text("kanban:create")
         assert s.wait_text("kanban:save:saved")
-        s.open("kanban")  # the boards page (landing); adjust if starbase_ui names it differently
+        s.click_text("workspace:switch")
+        s.click_text("workspace:kanban")
         assert s.wait_text("kanban:page-title"), "Kanban boards page title target missing"
         t = s.snapshot("targets")
         rows = [v for k, v in t.items() if k.startswith("kanban:open:")]
