@@ -1,6 +1,6 @@
 //! AI tags: words a model suggests for what a picture shows ("dog", "beach"), and the picture's
 //! fingerprint they come from. This file is the storage and the settings; the worker step that
-//! fills the tables comes next (it runs after faces, never alongside).
+//! fills the tables is tag_worker.rs (it runs after faces, never alongside).
 //!
 //! - **Apart from people's labels.** AI tags live only in the index. They are never written to a
 //!   picture or its sidecar and never mixed into the labels someone typed.
@@ -13,7 +13,7 @@
 //!   picture is not brought back by a re-scan or another model.
 //! - **Off until the owner turns it on** (setting `ai_tags`), with the model size the owner picked
 //!   (setting `ai_tags_model`, see [`MODELS`]).
-// The worker and the API that call most of this are the next two steps of the plan.
+// The API that calls the rest of this (on/off, model choice, remove a tag) is the next step of the plan.
 #![allow(dead_code)]
 
 use rusqlite::{OptionalExtension, params};

@@ -50,6 +50,9 @@ pub mod routes;
 mod scan_now;
 pub mod sidecar;
 pub mod strip;
+pub mod tag_worker;
+#[cfg(test)]
+mod tag_worker_tests;
 pub mod tags;
 #[cfg(test)]
 mod tags_tests;

@@ -104,6 +104,21 @@ fn fetch_one(agent: &ureq::Agent, g: &Fetch, part: &Path, mut got: impl FnMut(u6
     Ok(())
 }
 
+/// The HTTPS-only client the downloads use; `whole` is the longest one download may take.
+pub(super) fn agent(whole: Duration) -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
+    ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .https_only(true)
+            .max_redirects(5)
+            .timeout_connect(Some(Duration::from_secs(30)))
+            .timeout_global(Some(whole))
+            .user_agent(concat!("Starbase/", env!("CARGO_PKG_VERSION")))
+            .tls_config(tls)
+            .build(),
+    )
+}
+
 /// The model registry: only permissively licensed models (photos-mode.md §7).
 pub const REGISTRY: [(&str, ModelFile); 5] = [
     (
@@ -220,6 +235,8 @@ pub struct State {
     pub dirty: AtomicBool,
     /// The owner's "Download face models": what is being fetched, how far, or why it failed.
     pub dl: Mutex<Download>,
+    /// The AI tags step's own note and "said it once" marks (tag_worker.rs).
+    pub tags: super::tag_worker::TagState,
     wake: Condvar,
     sleep: Mutex<()>,
     /// A poke that came while the worker was busy: its next nap is skipped.
@@ -233,6 +250,7 @@ impl State {
             note: Mutex::new("Not started.".into()),
             dirty: AtomicBool::new(false),
             dl: Mutex::new(Download::default()),
+            tags: Default::default(),
             wake: Condvar::new(),
             sleep: Mutex::new(()),
             kicked: AtomicBool::new(false),
@@ -325,17 +343,7 @@ impl Photos {
     fn fetch_all(&self, want: &[&'static ModelFile]) -> Result<(), String> {
         let dir = self.models_dir();
         std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't make the models folder {}: {e}", dir.display()))?;
-        let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-        let agent = ureq::Agent::new_with_config(
-            ureq::Agent::config_builder()
-                .https_only(true)
-                .max_redirects(5)
-                .timeout_connect(Some(Duration::from_secs(30)))
-                .timeout_global(Some(Duration::from_secs(3600)))
-                .user_agent(concat!("Starbase/", env!("CARGO_PKG_VERSION")))
-                .tls_config(tls)
-                .build(),
-        );
+        let agent = agent(Duration::from_secs(3600));
         for m in want {
             let Some(g) = m.get.as_ref() else { continue };
             self.ml.dl.lock().unwrap_or_else(|e| e.into_inner()).file = m.file.to_string();
@@ -394,6 +402,10 @@ impl Photos {
             if !self.faces_on() {
                 engine = None;
                 self.ml.say("Off.");
+                // AI tags have their own switch: they run with faces off too.
+                if self.tag_step(&mut engine) {
+                    continue;
+                }
                 self.ml.nap(Duration::from_secs(30));
                 continue;
             }
@@ -448,6 +460,11 @@ impl Photos {
             };
             if todo.is_empty() {
                 self.ml.say("Up to date.");
+                // Faces are done: AI tags get the thread (and the memory: the face models are
+                // unloaded while the picture model is in use, and loaded again afterwards).
+                if self.tag_step(&mut engine) {
+                    continue;
+                }
                 self.ml.nap(Duration::from_secs(60));
                 continue;
             }
