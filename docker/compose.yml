@@ -23,7 +23,40 @@ services:
       # STARBASE_PUBLIC_URL: "https://office.example.com"
       # How the apps describe where files are kept.
       LOCATION: "the server"
+      # Grammar checking on the server by LanguageTool (optional, about 1 GB of memory): start
+      # with `docker compose --profile grammar up -d` and uncomment this line.
+      # STARBASE_LANGUAGETOOL_URL: "http://languagetool:8010"
     # A cap, so one enormous file can't push the whole machine into swap (no swap for it either).
     mem_limit: 1536m
     memswap_limit: 1536m
     restart: unless-stopped
+    networks: [default, grammar]
+
+  # Optional: LanguageTool, a second grammar check behind the one in the browser. Only started
+  # with `--profile grammar`. Reached only by Starbase (internal network, no port published);
+  # nothing is stored. Image: LanguageTool's official release (6.8) packaged by erikvl87.
+  languagetool:
+    image: erikvl87/languagetool:6.8-dockerupdate-1
+    profiles: [grammar]
+    environment:
+      # Java's heap; the container cap below leaves room for the rest of Java.
+      Java_Xms: 256m
+      Java_Xmx: 768m
+    mem_limit: 1200m
+    memswap_limit: 1200m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs --data 'language=en-GB&text=A test.' http://localhost:8010/v2/check >/dev/null || exit 1"]
+      interval: 60s
+      timeout: 10s
+      start_period: 60s
+    labels:
+      # What's Up Docker: offer only normal releases (6.9, 6.9-dockerupdate-1), never snapshots.
+      wud.watch: "true"
+      wud.tag.include: '^\d+\.\d+(-dockerupdate-\d+)?$'
+    networks: [grammar]
+    restart: unless-stopped
+
+networks:
+  # Internal: no way out to the internet, only Starbase can reach LanguageTool.
+  grammar:
+    internal: true
