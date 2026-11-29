@@ -5,6 +5,8 @@
 //!
 //! The checker runs once per text version (cached per field), not every frame.
 
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+
 use std::{cell::RefCell, collections::HashMap, ops::Range};
 
 use egui::{Color32, Pos2, Rect, Stroke, Ui, text::CCursor, vec2};
