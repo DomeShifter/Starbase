@@ -2785,6 +2785,24 @@ mod tests {
         let plain = serve_site(&dir, "/spell/en-gb/spelling.dic", None, &h).await;
         assert_eq!(plain.status(), 200);
         assert_eq!(plain.headers()[header::CACHE_CONTROL], "no-cache");
+
+        // The pre-compressed copies (precompress.sh makes .br and .gz of each .dic/.aff) are
+        // served when the browser accepts them, under the versioned URL too; otherwise plain.
+        std::fs::write(dir.join("spell/en-gb/spelling.dic.br"), b"brotlied").unwrap();
+        std::fs::write(dir.join("spell/en-gb/spelling.dic.gz"), b"zipped").unwrap();
+        let mut ae = HeaderMap::new();
+        ae.insert(header::ACCEPT_ENCODING, "gzip, br".parse().unwrap());
+        for url in ["/spell/0123456789abcdef/en-gb/spelling.dic", "/spell/en-gb/spelling.dic"] {
+            let r = serve_site(&dir, url, None, &ae).await;
+            assert_eq!(r.headers()[header::CONTENT_ENCODING], "br", "{url}");
+            assert_eq!(r.headers()[header::VARY], "Accept-Encoding");
+            assert_eq!(r.headers()[header::CONTENT_LENGTH], "8");
+            assert_eq!(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().as_ref(), b"brotlied");
+            let r = serve_site(&dir, url, None, &h).await;
+            assert!(r.headers().get(header::CONTENT_ENCODING).is_none(), "{url}");
+            assert_eq!(r.headers()[header::VARY], "Accept-Encoding");
+            assert_eq!(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().as_ref(), b"1\nword\n");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
