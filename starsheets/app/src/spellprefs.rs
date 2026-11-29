@@ -20,25 +20,31 @@ pub const MAX_WORDS: usize = 5000;
 pub struct SpellPrefs {
     pub on: bool,
     pub lang: Language,
+    /// Grammar check in Docs (blue underlines from the server's checker); only while `on`.
+    pub grammar: bool,
 }
 
 impl Default for SpellPrefs {
     /// On, British English.
     fn default() -> Self {
-        SpellPrefs { on: true, lang: Language::EnGb }
+        SpellPrefs { on: true, lang: Language::EnGb, grammar: true }
     }
 }
 
 impl SpellPrefs {
     pub fn to_json(self) -> String {
-        serde_json::json!({ "on": self.on, "lang": self.lang.code() }).to_string()
+        serde_json::json!({ "on": self.on, "lang": self.lang.code(), "grammar": self.grammar }).to_string()
     }
 
     /// Reads what [`to_json`](Self::to_json) wrote; anything unreadable gives the default.
     pub fn from_json(text: &str) -> SpellPrefs {
         let v: serde_json::Value = serde_json::from_str(text).unwrap_or(serde_json::Value::Null);
         let d = SpellPrefs::default();
-        SpellPrefs { on: v["on"].as_bool().unwrap_or(d.on), lang: v["lang"].as_str().and_then(Language::from_code).unwrap_or(d.lang) }
+        SpellPrefs {
+            on: v["on"].as_bool().unwrap_or(d.on),
+            lang: v["lang"].as_str().and_then(Language::from_code).unwrap_or(d.lang),
+            grammar: v["grammar"].as_bool().unwrap_or(d.grammar),
+        }
     }
 
     pub fn load() -> SpellPrefs {
@@ -85,8 +91,8 @@ mod tests {
 
     #[test]
     fn prefs_round_trip_and_default() {
-        assert_eq!(SpellPrefs::default(), SpellPrefs { on: true, lang: Language::EnGb });
-        let p = SpellPrefs { on: false, lang: Language::EnUs };
+        assert_eq!(SpellPrefs::default(), SpellPrefs { on: true, lang: Language::EnGb, grammar: true });
+        let p = SpellPrefs { on: false, lang: Language::EnUs, grammar: false };
         assert_eq!(SpellPrefs::from_json(&p.to_json()), p);
         assert_eq!(SpellPrefs::from_json("junk"), SpellPrefs::default());
         assert_eq!(SpellPrefs::from_json(r#"{"lang":"fr"}"#), SpellPrefs::default());
