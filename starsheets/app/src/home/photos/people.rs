@@ -438,16 +438,6 @@ impl PhotoMode {
         if st["can_toggle"].as_bool() == Some(true) && house::menu_row(ui, Some("settings"), "Face recognition settings…", "", true) {
             let _ = crate::account::request(ctx, "photos-settings");
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if st["can_toggle"].as_bool() == Some(true) {
-            if on {
-                if house::menu_row(ui, Some("visibility_off"), "Turn off face recognition", "", true) {
-                    self.people_post(ctx, store, "api/photos/faces", json!({"on": false}));
-                }
-            } else if !busy && house::menu_row(ui, Some("visibility"), off_view(st).2.unwrap_or("Turn on face recognition"), "", true) {
-                self.turn_on(ctx, store, st);
-            }
-        }
         if needs_models(st) && !busy && house::menu_row(ui, Some("download"), "Download face models", "", true) {
             self.people_post(ctx, store, "api/photos/faces/models", json!({}));
         }
@@ -462,10 +452,6 @@ impl PhotoMode {
                     ui.add_space(house::XS);
                 }
                 dim(ui, PRIVACY);
-                if on && st["can_toggle"].as_bool() == Some(true) {
-                    ui.add_space(house::XS);
-                    dim(ui, "Turning off stops the scan. Names and groups are kept.");
-                }
             })
             .response;
         house::target(ctx, "people:fr-note", r.rect);

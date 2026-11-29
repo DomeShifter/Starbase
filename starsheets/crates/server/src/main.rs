@@ -474,7 +474,7 @@ async fn accounts(
                     ("POST", Some(kind), None) => folder
                         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Send {\"path\": ...}."))
                         .and_then(|f| mounts::add_path(store, &user, kind, &f, label.as_deref().unwrap_or(""))),
-                    ("PATCH", Some(kind), Some(id)) => mounts::update_path(store, &user, kind, &id, folder.as_deref(), label.as_deref()),
+                    ("PATCH" | "POST", Some(kind), Some(id)) => mounts::update_path(store, &user, kind, &id, folder.as_deref(), label.as_deref()),
                     ("DELETE", Some(kind), Some(id)) => mounts::remove_path(store, &user, kind, &id),
                     _ => return error(404, "not found"),
                 };
