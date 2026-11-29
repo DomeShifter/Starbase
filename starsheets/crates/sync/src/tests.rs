@@ -595,3 +595,33 @@ fn a_spill_past_the_end_grows_the_grid() {
     replay(&mut a, &mut b);
     assert_eq!(wb(&b).sheets[0].row_count(), 2000);
 }
+
+/// A new spreadsheet goes to the server as it was before the first edit, and the edits follow as
+/// changes (so the server can undo them).
+#[test]
+fn a_new_file_is_uploaded_as_it_was_before_its_first_edits() {
+    let mut s = session();
+    let doc = s.active().unwrap().uid;
+    let blank = wb(&s);
+    assert!(new_file_plan(s.sync_log.as_ref().unwrap(), doc).is_none(), "nothing done yet");
+    s.execute("cell.set", json!({"cell": "A1", "input": "first"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "=SUM(1,2)"})).unwrap();
+    let (base, steps) = new_file_plan(s.sync_log.as_ref().unwrap(), doc).unwrap();
+    assert!(Arc::ptr_eq(&base, &blank));
+    assert_eq!(steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["cell.set", "cell.set"]);
+    assert!(new_file_plan(s.sync_log.as_ref().unwrap(), doc + 1).is_none(), "another document's steps don't count");
+    // Asked again (the upload failed and is tried again), the answer is the same.
+    s.sync_log = Some(steps);
+    assert!(Arc::ptr_eq(&new_file_plan(s.sync_log.as_ref().unwrap(), doc).unwrap().0, &blank));
+    // With an undo among them the steps travel as one finished state.
+    s.execute("edit.undo", json!({})).unwrap();
+    let (base, steps) = new_file_plan(s.sync_log.as_ref().unwrap(), doc).unwrap();
+    assert!(Arc::ptr_eq(&base, &blank));
+    assert_eq!(steps.len(), 1);
+    assert!(!replayable(&steps[0].id));
+    assert!(Arc::ptr_eq(&steps[0].after, &wb(&s)));
+    // Everything undone: the blank file, and nothing to send.
+    s.execute("edit.undo", json!({})).unwrap();
+    let (base, steps) = new_file_plan(s.sync_log.as_ref().unwrap(), doc).unwrap();
+    assert!(Arc::ptr_eq(&base, &blank) && steps.is_empty());
+}

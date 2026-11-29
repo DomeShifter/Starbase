@@ -562,7 +562,8 @@ impl Files {
             return;
         }
         // The tab is closing or being hidden (index.html sets the flag): save now, don't wait.
-        let flush = take_flush_flag() || now_wanted;
+        let closing = take_flush_flag();
+        let flush = closing || now_wanted;
         if now - self.changed_at < SAVE_AFTER && !flush {
             ctx.request_repaint_after(std::time::Duration::from_millis(400));
             return;
@@ -602,7 +603,20 @@ impl Files {
                     }
                 });
             }
-            None => post_new(doc, sent, bytes, title, &self.new_folder, self.inbox.clone(), ctx.clone()),
+            None => {
+                // A new spreadsheet goes up as it was before its first edits, which then follow as
+                // live changes, so the server can undo them (live.rs). Not while the tab closes:
+                // then everything goes now.
+                let base = if closing { None } else { crate::live::new_file_base(app, doc) };
+                let (sent, bytes) = match base.map(|b| xlsx(&b, "book.xlsx").map(|x| (b, x))) {
+                    Some(Ok(pair)) => pair,
+                    Some(Err(_)) | None => {
+                        app.session.sync_log = None;
+                        (sent, bytes)
+                    }
+                };
+                post_new(doc, sent, bytes, title, &self.new_folder, self.inbox.clone(), ctx.clone());
+            }
         }
     }
 

@@ -47,6 +47,20 @@ pub fn others() -> Vec<sync::Person> {
     OTHERS.with(|o| o.borrow().clone())
 }
 
+/// The most steps kept for a spreadsheet that isn't on the server yet; past that it is uploaded
+/// as it is (as before), and saved the usual way.
+const NEW_FILE_STEPS: usize = 200;
+
+/// For the first upload of new spreadsheet `doc`: the workbook as it was before anything was done
+/// to it, when what was done since is kept to be sent as changes (`sync::new_file_plan`). The
+/// tab uploads that, and the changes follow once the file is open for live editing, so each one
+/// (the first edit too) can be undone. None: upload the workbook as it is.
+pub fn new_file_base(app: &mut SheetApp, doc: u64) -> Option<Arc<gridcraft_engine::model::Workbook>> {
+    let (base, steps) = sync::new_file_plan(app.session.sync_log.as_ref()?, doc)?;
+    app.session.sync_log = Some(steps);
+    Some(base)
+}
+
 /// Whether live editing saves `doc` (so the tab must not).
 pub fn handles(doc: u64) -> bool {
     HANDLED.with(|h| *h.borrow() == Some(doc))
@@ -66,6 +80,8 @@ struct Pending {
 }
 
 pub struct Live {
+    /// Too much was done to a spreadsheet that isn't on the server yet to keep it as steps.
+    new_file_full: bool,
     /// The file is in the bin (saving waits until it is restored).
     binned: bool,
     /// The open file: (document uid, file id on the server).
@@ -117,6 +133,7 @@ pub struct Live {
 impl Default for Live {
     fn default() -> Self {
         Live {
+            new_file_full: false,
             binned: false,
             file: None,
             have: None,
@@ -195,9 +212,23 @@ impl Live {
             *self = Live { client: self.client.clone(), unsupported: self.unsupported, ..Live::default() };
             self.file = target.clone();
             self.have = files.linked_version();
+            // Steps from before the file was on the server: an undo among them (pressed while
+            // the upload was on its way) makes them one change.
+            if let Some((doc, _)) = &target
+                && let Some((_, steps)) = app.session.sync_log.as_ref().and_then(|l| sync::new_file_plan(l, *doc))
+            {
+                app.session.sync_log = Some(steps);
+            }
         }
         let Some((doc, _)) = self.file.clone() else {
-            app.session.sync_log = None;
+            // Not on the server yet (a new spreadsheet): what is done meanwhile is kept, and sent
+            // as changes once the file is there (`new_file_base`), so the server can undo it.
+            self.new_file_full |= app.session.sync_log.as_ref().is_some_and(|l| l.len() > NEW_FILE_STEPS);
+            if self.unsupported || self.new_file_full {
+                app.session.sync_log = None;
+            } else {
+                app.session.sync_log.get_or_insert_with(Vec::new);
+            }
             STATUS.with(|s| *s.borrow_mut() = None);
             HANDLED.with(|h| *h.borrow_mut() = None);
             return;
@@ -480,6 +511,9 @@ impl Live {
                 self.saved_at = Some(at);
                 false
             }
+            // Nothing to undo or redo: nothing happens, as in Google Sheets (it was a dialog
+            // that had to be closed before the keyboard worked again).
+            ToClient::Message { text } if text == sync::NOTHING_TO_UNDO || text == sync::NOTHING_TO_REDO => false,
             ToClient::Message { text } => {
                 app.message = Some(("Starbase Sheets".into(), text));
                 false
