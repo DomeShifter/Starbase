@@ -96,9 +96,15 @@ fn every_model_choice_is_in_the_registry() {
         let m = ml::model_file(name).unwrap_or_else(|| panic!("{name} is not in the registry"));
         assert_eq!(m.purpose, Purpose::Tags);
         assert!(m.file.ends_with(".onnx") && m.licence == "Apache-2.0");
-        // Pinned: an exact https URL at one revision, a SHA-256 and a size.
+        // Pinned: an asset of one release of this project, a SHA-256 and a size.
         let g = m.get.as_ref().unwrap();
-        assert!(g.url.starts_with("https://") && g.url.contains("/resolve/d1114256522a37ffa257a0a58017348ab0058db2/"), "{}", g.url);
+        assert!(
+            g.url.starts_with("https://")
+                && g.url.starts_with("https://github.com/DomeShifter/Starbase/releases/download/models-")
+                && g.url.ends_with(m.file),
+            "{}",
+            g.url
+        );
         assert!(g.sha256.len() == 64 && g.sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
         assert!(g.size > 50_000_000);
     }
