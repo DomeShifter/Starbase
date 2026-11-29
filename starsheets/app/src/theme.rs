@@ -56,6 +56,11 @@ pub const BOX: Color32 = rgb(ds::BOX);
 /// The active sheet tab's background.
 pub const ACTIVE_TAB: Color32 = rgb(ds::ACTIVE_TAB);
 
+/// The look of the shared command search (crates/cmdsearch), Deep Space like the other dialogs.
+pub fn cmd_look() -> starbase_cmdsearch::Look {
+    starbase_cmdsearch::Look { card: card(), text: text(), dim: text_dim(), hover: menu_hover(), radius: 8 }
+}
+
 pub fn light() -> Tokens {
     let mut t = Tokens::light();
     t.window = PAGE;

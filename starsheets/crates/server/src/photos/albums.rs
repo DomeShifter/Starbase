@@ -259,6 +259,11 @@ async fn open_album(app: &Shared, me: Option<auth::User>, id: String) -> Respons
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
         let al = load(a, &me).into_iter().find(|al| al["id"] == id.as_str()).ok_or_else(|| error(404, "no such album"))?;
         let vis = files_of(&al).iter().filter_map(|f| seen(a, &acc, f)).collect();
+        // The owner's own view also lists who the album is shared with (the Share dialog and the album header).
+        let mut al = al;
+        if let Some(u) = &me {
+            al["members"] = super::shared_albums::people(a, &u.username, &al);
+        }
         Ok((al, vis))
     })
     .await;
@@ -271,7 +276,7 @@ async fn open_album(app: &Shared, me: Option<auth::User>, id: String) -> Respons
     let (rows, waiting) = tokio::task::spawn_blocking(move || rows_of(&app, vis)).await.unwrap_or_default();
     let mut photos: Vec<Value> = rows.iter().map(|(id, r, g)| photo_json(r, id, *g)).collect();
     mark_stars(&mut photos, &stars);
-    send_json(&json!({"id": al["id"], "name": al["name"], "photos": photos, "waiting": waiting}), 200)
+    send_json(&json!({"id": al["id"], "name": al["name"], "members": al["members"], "photos": photos, "waiting": waiting}), 200)
 }
 
 async fn change(app: &Shared, me: Option<auth::User>, id: String, act: String, b: Value) -> Response<Body> {
