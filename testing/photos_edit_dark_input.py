@@ -6,7 +6,7 @@ Opens a photo in the viewer, presses Edit, and checks: the editor's colours (tes
 are the dark tokens from the very first frame (no white flash), a slider edit is unsaved, Save a copy makes a
 copy and leaves the original's saved edits (GET api/photos/edits/<id>) unchanged, then Save keeps them.
 Screenshot of the open editor for the design check against card95-main.svg."""
-import http.cookiejar, json, os, sys, time, urllib.parse, urllib.request
+import base64, http.cookiejar, json, os, sys, time, urllib.parse, urllib.request
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 import starbase_ui as ui
 
