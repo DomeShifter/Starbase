@@ -53,6 +53,9 @@ pub enum Mode {
     Shortcuts,
 }
 
+/// Frames the keyboard is handed back over after the box shuts (see `Palette::give_back`).
+const GIVE_BACK_FRAMES: u8 = 3;
+
 pub const SEARCH_KEYS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::Slash);
 pub const SHORTCUT_KEYS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Slash);
 const WIDTH: f32 = 560.0;
@@ -69,10 +72,10 @@ pub struct Palette {
     focus: bool,
     /// The widget that had the keyboard when the box opened; it gets it back when the box closes.
     before: Option<Id>,
-    /// Set when the box shut: the focus goes back on the NEXT frame. egui drops any focus below a
-    /// modal at the end of a frame the modal was drawn in, so giving it back in the closing frame is
-    /// undone (the grid or page then ignored keys until clicked).
-    give_back: Option<Id>,
+    /// Set when the box shut, with the frames left to try. egui keeps the closed modal's layer on
+    /// top for one more pass and drops any focus below it, so one request is undone (the cell
+    /// editor or page then ignored typing until clicked): ask again each frame until it holds.
+    give_back: Option<(Id, u8)>,
     recents: Vec<String>,
 }
 
@@ -107,8 +110,14 @@ impl Palette {
     /// Gives the keyboard back to the widget that had it, one frame after the box shut. `keys` and
     /// `ui` call it; an app that calls neither while the box is shut calls it every frame.
     pub fn settle(&mut self, ctx: &Context) {
-        if let Some(id) = self.give_back.take() {
-            ctx.memory_mut(|m| m.request_focus(id));
+        if let Some((id, left)) = self.give_back.take() {
+            if ctx.memory(|m| m.focused()) != Some(id) {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+            if left > 0 {
+                self.give_back = Some((id, left - 1));
+                ctx.request_repaint();
+            }
         }
     }
 
@@ -260,7 +269,7 @@ impl Palette {
         }
         if chosen.is_some() || quit {
             self.mode = None;
-            self.give_back = self.before.take();
+            self.give_back = self.before.take().map(|id| (id, GIVE_BACK_FRAMES));
             ctx.request_repaint();
         }
         if let Some(id) = &chosen {
