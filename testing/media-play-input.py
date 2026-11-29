@@ -13,10 +13,13 @@ Note: the browsers here are Playwright's own builds. Its Chromium has no license
 "can't decode" there for mp4/mov/m4a says nothing about Google Chrome; the `canPlayType` column shows that case.
 
 Run: python3 -I testing/media-play-input.py --testn <n>
+Real Google Chrome instead of Playwright's Chromium (needs Chrome on the build box): STARBASE_CHROME=1 python3 testing/... (no -I:
+it hides the variable); the column is then headed "chrome".
 """
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -144,6 +147,18 @@ def run(browser, testn, here):
             want_shown = "video" if mime.startswith("video/") else "audio"
             if row["shown"] != want_shown:
                 wrong.append(f"{name}: shown as {row['shown']!r}, wanted {want_shown!r}")
+        # The way most people open a file: a double-click. The mkv must get the video player, not "No preview available".
+        if "h264.mkv" in ids:
+            s.double_click_text("item:h264.mkv")
+            s.wait_for(lambda: s.snapshot("home.preview.content") not in (None, "loading"), secs=20)
+            shown, has_video = s.snapshot("home.preview.shown"), s.pg.evaluate("() => !!document.querySelector('video')")
+            print(browser, "double-click h264.mkv: shown", shown, "video element", has_video, flush=True)
+            time.sleep(1.5)
+            s.shot("media-mkv-doubleclick-" + browser)
+            if shown != "video" or not has_video:
+                wrong.append(f"h264.mkv by double-click: shown as {shown!r}, video element {has_video}")
+            s.key("Escape")
+            s.wait_for(lambda: s.snapshot("home.preview") is None, secs=10)
         s.shot("media-folder-" + browser)
     return rows, wrong
 
@@ -175,8 +190,9 @@ if __name__ == "__main__":
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/med-media-play", extra=extra, shots_to=str(Path.home() / ".cache/starbase-shots/med")))
     results, wrong = {}, []
     for browser in args.browser or ["chromium", "firefox"]:
-        results[browser], w = run(browser, args.testn, Path(__file__).resolve().parent)
-        wrong += [f"{browser}: {x}" for x in w]
+        label = "chrome" if browser == "chromium" and os.environ.get("STARBASE_CHROME") else browser
+        results[label], w = run(browser, args.testn, Path(__file__).resolve().parent)
+        wrong += [f"{label}: {x}" for x in w]
     text = table(results)
     Path("shots/media-play.md").write_text(text + "\n")
     Path("shots/media-play.json").write_text(json.dumps(results, indent=1))
