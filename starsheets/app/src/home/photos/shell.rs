@@ -342,7 +342,7 @@ impl Home {
                     tree_ui.set_clip_rect(ui.clip_rect().intersect(r));
                     self.photo_tree_ui(&mut tree_ui, folder, r.height());
                 }
-                ui.separator();
+                // No rule between the folders and the pictures: the gap alone separates them.
                 if let Some(path) = self.photo_folder() {
                     ui.vertical(|ui| self.photos.tab_ui(ui, &self.store, &path));
                 }
