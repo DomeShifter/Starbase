@@ -782,22 +782,48 @@ pub(crate) fn pick_media(got: Box<dyn Fn(String, Vec<u8>)>) {
     pick(Some("image/*,video/*"), Some("starbase_photo_upload"), got);
 }
 
-/// Pictures on the computer's clipboard (index.html `__sbPasteImages`, needs a secure page and the
-/// browser's permission): `got` is called for each one (a name made up here, the bytes).
-pub(crate) fn paste_pictures(got: Box<dyn Fn(String, Vec<u8>)>) {
-    let Some(w) = web_sys::window() else { return };
-    let Some(f) = js_sys::Reflect::get(&w, &"__sbPasteImages".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) else { return };
-    let Ok(promise) = f.call0(&JsValue::NULL).and_then(|p| p.dyn_into::<js_sys::Promise>()) else { return };
+/// Pictures on the computer's clipboard (index.html `__sbPasteImages`): from the Ctrl+V paste
+/// event when `from_key`, else read through the Clipboard API (https only, browser permission).
+/// `got` is called once, also when there is nothing or the browser refused (never silent).
+pub(crate) fn paste_pictures(from_key: bool, got: Box<dyn FnOnce(crate::store::Pasted)>) {
+    let fail = crate::store::Pasted { status: "denied".into(), files: Vec::new() };
+    let Some(w) = web_sys::window() else { return got(fail) };
+    let Some(f) = js_sys::Reflect::get(&w, &"__sbPasteImages".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) else { return got(fail) };
+    let Ok(promise) = f.call1(&JsValue::NULL, &JsValue::from_bool(from_key)).and_then(|p| p.dyn_into::<js_sys::Promise>()) else { return got(fail) };
     wasm_bindgen_futures::spawn_local(async move {
-        let Ok(list) = wasm_bindgen_futures::JsFuture::from(promise).await else { return };
+        let Ok(res) = wasm_bindgen_futures::JsFuture::from(promise).await else { return got(fail) };
+        let status = js_sys::Reflect::get(&res, &"status".into()).ok().and_then(|s| s.as_string()).unwrap_or_else(|| "denied".into());
+        let list = js_sys::Reflect::get(&res, &"files".into()).unwrap_or(JsValue::UNDEFINED);
+        let mut files = Vec::new();
         for item in js_sys::Array::from(&list).iter() {
             let name = js_sys::Reflect::get(&item, &"name".into()).ok().and_then(|n| n.as_string());
             let bytes = js_sys::Reflect::get(&item, &"bytes".into()).ok().map(|b| js_sys::Uint8Array::new(&b).to_vec());
             if let (Some(name), Some(bytes)) = (name, bytes) {
-                got(name, bytes);
+                files.push((name, bytes));
             }
         }
+        got(crate::store::Pasted { status, files });
     });
+}
+
+/// Puts `text` on the computer's clipboard to stand for Starbase's own Copy (index.html `__sbClipMark`).
+pub(crate) fn clip_mark(text: &str) {
+    let Some(w) = web_sys::window() else { return };
+    if let Some(f) = js_sys::Reflect::get(&w, &"__sbClipMark".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) {
+        let _ = f.call1(&JsValue::NULL, &text.into());
+    }
+}
+
+/// Whether the page may read the computer's clipboard from a menu (an https page with the Clipboard API).
+pub(crate) fn can_read_clipboard() -> bool {
+    let Some(w) = web_sys::window() else { return false };
+    let secure = js_sys::Reflect::get(&w, &"isSecureContext".into()).ok().and_then(|v| v.as_bool()).unwrap_or(false);
+    let read = js_sys::Reflect::get(&w.navigator(), &"clipboard".into())
+        .ok()
+        .filter(|c| !c.is_undefined())
+        .and_then(|c| js_sys::Reflect::get(&c, &"read".into()).ok())
+        .is_some_and(|r| r.is_function());
+    secure && read
 }
 
 /// The browser's file picker for any kind of file. `got` is called for each file picked.

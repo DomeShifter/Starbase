@@ -144,7 +144,11 @@ pub(in crate::home) enum Out {
     Copy(Vec<String>),
     /// Right-click in the folder: New folder, Paste (Starbase's copy, else pictures on the computer's clipboard).
     NewFolder,
-    Paste,
+    /// Paste (true: Ctrl+V, whose paste event carries the computer's pictures; false: the menu).
+    Paste(bool),
+    /// The computer's clipboard had no picture: paste Starbase's own Copy, else say why not
+    /// (the status from `store::Pasted`).
+    PasteOwn(String),
     /// A Photos action that is done, for Ctrl+Z (label, steps).
     Did(String, Vec<crate::home::undo::Step>),
     /// The note's Undo button (or Ctrl+Z in the viewer).

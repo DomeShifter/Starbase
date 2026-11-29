@@ -247,6 +247,8 @@ pub(super) enum Got {
     Nothing,
     /// A file picked for upload (name, bytes), and the answer for upload number n (true: a duplicate).
     Picked(String, Vec<u8>),
+    /// What a Paste found on the computer's clipboard (pictures, or why none).
+    OsPaste(crate::store::Pasted),
     Uploaded(usize, Result<bool, String>),
 }
 
@@ -411,6 +413,9 @@ pub(super) struct PhotoMode {
     keys_free: bool,
     /// Ctrl/⌘-V presses the grid acted on (test hook: tells a lost key from a lost paste).
     paste_keys: u32,
+    /// The folder menu's Paste has something to take (Starbase's own Copy, or an https page that may
+    /// read the computer's clipboard); set by the Drive around Photos every frame. Greyed otherwise.
+    pub can_paste: bool,
 }
 
 impl Default for PhotoMode {
@@ -462,6 +467,7 @@ impl Default for PhotoMode {
             bg_open: false,
             keys_free: false,
             paste_keys: 0,
+            can_paste: false,
         }
     }
 }
@@ -774,6 +780,18 @@ impl PhotoMode {
                 Got::Picked(name, bytes) => {
                     let f = folder.clone().or_else(|| self.folder.clone()).unwrap_or_default();
                     self.upload_add(&f, name, bytes);
+                }
+                Got::OsPaste(got) => {
+                    let f = folder.clone().or_else(|| self.folder.clone()).unwrap_or_default();
+                    if got.files.is_empty() {
+                        self.out.push(Out::PasteOwn(got.status));
+                    } else {
+                        let n = got.files.len();
+                        for (name, bytes) in got.files {
+                            self.upload_add(&f, name, bytes);
+                        }
+                        self.say(ctx, if n == 1 { "Pasting 1 picture".into() } else { format!("Pasting {n} pictures") }, None);
+                    }
                 }
                 Got::Uploaded(i, r) => self.upload_answer(i, r, now),
                 Got::Listed(request, result) => {
@@ -1169,8 +1187,8 @@ impl PhotoMode {
                 ui.close();
             }
             house::menu_sep(ui);
-            if house::menu_row(ui, Some("content_paste"), "Paste", "Ctrl+V", true) {
-                chosen = Some(Out::Paste);
+            if house::menu_row(ui, Some("content_paste"), "Paste", "Ctrl+V", self.can_paste) {
+                chosen = Some(Out::Paste(false));
                 ui.close();
             }
         });
@@ -1264,7 +1282,7 @@ impl PhotoMode {
             }
             if paste {
                 self.paste_keys += 1;
-                self.out.push(Out::Paste);
+                self.out.push(Out::Paste(true));
             }
         }
         if free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
@@ -1421,6 +1439,7 @@ impl PhotoMode {
             "bgMenuOpen": self.bg_open,
             "keysFree": self.keys_free,
             "pasteKeys": self.paste_keys,
+            "canPaste": self.can_paste,
             "shown": shown,
             "folder": self.folder,
             "enabled": self.enabled,

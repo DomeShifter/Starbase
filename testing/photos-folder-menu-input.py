@@ -12,6 +12,16 @@ Checks (each prints what it compared):
   3. right-click a picture ("photos:tile:0") -> "Copy": hook clipboard.count == 1, cut false.
   4. right-click empty space -> "Paste": home.files grows by 1 (the copy), and the source picture
      is still there (same id listed before and after).
+  5. Ctrl+C a picture in the parent, Ctrl+V in the new folder: exactly one more.
+  8. A picture on the COMPUTER's clipboard (xclip, image/png) + Ctrl+V: uploaded as a new photo
+     named "Pasted image YYYY-MM-DD HH.MM.png" (hook home.photoPaste "computer clipboard (Ctrl+V)").
+  9. Starbase Copy after that (Ctrl+C) puts its own mark on the computer's clipboard: Ctrl+V now
+     pastes Starbase's copy, not the older picture (home.photoPaste starts "copy 1").
+ 10. Page reloaded (Starbase's clipboard empty), text on the computer's clipboard: the menu's Paste
+     is greyed on plain http (home.photos.canPaste false; true on https), and Ctrl+V says
+     "Nothing to paste" (home.photoPaste "nothing (none)").
+Card #36 fix (2026-11-29): the menu's Paste reads the computer's clipboard only on https (Clipboard
+API); on http only Ctrl+V can hand pictures over (the paste event), so steps 8-10 use Ctrl+V.
 """
 import json, os, sys, time
 
@@ -157,6 +167,35 @@ def remote(argv):
             print(br, "server photos:", [p["name"] for p in pj.get("photos", [])], "waiting", pj.get("waiting"), "| files in folder:", [l[:120] for l in fl.split('{') if 'New folder' in l][:6], flush=True)
         s.shot(f"{br}-5-after-ctrl-v")
         check("5 Ctrl+V pastes once", pics(s) == 2, f"pics here={pics(s)} (want 2)")
+        # 8-10: the computer's clipboard (xclip on the build box's X display).
+        import subprocess, tempfile
+
+        def os_clip(data, mime):
+            with tempfile.NamedTemporaryFile(delete=False) as f:
+                f.write(data)
+            subprocess.run(["xclip", "-selection", "clipboard", "-t", mime, "-i", f.name], check=True, timeout=10)
+            time.sleep(0.5)
+
+        def names_here():
+            js = "async f => (await (await fetch('api/photos?folder=' + encodeURIComponent(f) + '&sort=taken')).json()).photos.map(p => p.name)"
+            return s.pg.evaluate(js, s.snapshot("home.photos.folder"))
+
+        n5 = pics(s)
+        os_clip(png_bytes(77), "image/png")
+        s.key("ctrl+v")
+        got = s.wait_for(lambda: pics(s) == n5 + 1, secs=20)
+        nm = names_here()
+        check("8 Ctrl+V uploads the computer's picture", bool(got) and any(n.startswith("Pasted image ") and n.endswith(".png") for n in nm),
+              f"pics {n5} -> {pics(s)} names={nm} photoPaste={s.snapshot('home.photoPaste')}")
+        s.shot(f"{br}-8-os-image-pasted")
+        t0 = targets(s)["photos:tile:0"]
+        s.click_xy(t0[0], t0[1], ctrl=True)
+        s.key("ctrl+c")
+        n8 = pics(s)
+        s.key("ctrl+v")
+        got = s.wait_for(lambda: pics(s) == n8 + 1, secs=20)
+        check("9 Starbase Copy wins over the older picture", bool(got) and str(s.snapshot("home.photoPaste") or "").startswith("copy 1"),
+              f"pics {n8} -> {pics(s)} photoPaste={s.snapshot('home.photoPaste')}")
         # 6. Light theme, if Photo Mode offers it.
         print(br, "theme rows:", [k for k in targets(s) if "theme" in k.lower()], flush=True)
         # 7. Drive's own Ctrl+V outside Photos still pastes.
@@ -166,6 +205,22 @@ def remote(argv):
         s.key("ctrl+v")
         check("7 Drive Ctrl+V", bool(s.wait_for(lambda: nfiles(s) == f0 + 1, secs=15)), f"Drive files {f0} -> {nfiles(s)} on={s.snapshot('home.photos.on')}")
         s.shot(f"{br}-7-drive-paste")
+        # 10. (after 7: the reload empties Starbase's clipboard)
+        s.pg.reload()
+        time.sleep(4)
+        s.hook("home:photos", on=True)
+        s.wait_for(lambda: "photos:bg" in targets(s) and not s.snapshot("home.photos.loading"), secs=20)
+        time.sleep(1)
+        os_clip(b"just text", "text/plain")
+        bg_menu(s, "10 after reload")
+        secure = s.pg.evaluate("() => window.isSecureContext")
+        check("10 menu Paste greyed when nothing can be pasted", s.snapshot("home.photos.canPaste") == bool(secure), f"canPaste={s.snapshot('home.photos.canPaste')} secure={secure}")
+        s.shot(f"{br}-10-paste-greyed")
+        s.key("Escape")
+        s.key("ctrl+v")
+        said = s.wait_for(lambda: str(s.snapshot("home.photoPaste") or "").startswith("nothing"), secs=10)
+        check("10 Ctrl+V with nothing says so", bool(said), f"photoPaste={s.snapshot('home.photoPaste')}")
+        s.shot(f"{br}-10-nothing-to-paste")
     print(br, "PASS" if not fails else f"FAIL: {fails}")
     sys.exit(0 if not fails else 1)
 

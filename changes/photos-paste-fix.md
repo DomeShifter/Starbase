@@ -1,0 +1,2 @@
+### Fixed
+- Photos: Ctrl+V in a folder now uploads a picture copied in another app (a screenshot, "Copy image" in a browser tab) as "Pasted image <date> <time>.png"; the folder menu's Paste does the same on https pages. When there is nothing to paste, or the browser refuses, Photos says so; the menu's Paste is greyed when it has nothing to take. Starbase's own Copy now also marks the computer's clipboard, so an older picture there is not pasted instead (card 36).

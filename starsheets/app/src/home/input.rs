@@ -94,7 +94,7 @@ impl Home {
         if self.photo_folder().is_none() {
             let (copy, cut, paste) = ctx.input_mut(clip_keys);
             if (copy || cut) && !self.selected.is_empty() {
-                self.clipboard = Some((self.selected.clone(), cut));
+                self.set_clipboard(self.selected.clone(), cut);
             }
             if paste && let Some(h) = self.here() {
                 self.paste_into(ctx, h);
