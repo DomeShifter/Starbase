@@ -3,5 +3,4 @@
 # build silently falls back to a small word list. English only: keeps the wasm small.
 [env]
 CRAFT_I18N_DIR = { value = "upstream/craft-i18n", relative = true }
-CRAFT_I18N_REQUIRED = "1"
 CRAFT_PROOF_EMBED = "en"
