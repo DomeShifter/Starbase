@@ -26,6 +26,7 @@ mod map;
 mod people;
 mod pick;
 mod scan;
+mod scrub;
 pub(super) mod shell;
 mod timeline;
 mod upload;
