@@ -24,10 +24,8 @@ BROWSERS = ["chromium", "firefox"]
 
 def word_xy(s, min_x=0, word=None):
     """A point on the word just typed: the hook's caret sits at its end, so go a few points left, mid-line."""
-    def nudge():  # the page repaints on input: a small mouse move makes it draw the typed text and marks
-        s._at(700, 600)
-        return True
-    poll(lambda: nudge() and (s.snapshot("caret") or {}).get("x", 0) > min_x and (not word or word in (s.snapshot("spell.misspelled") or [])), 15)  # the caret follows the typing a frame later
+    # the caret sits after the trailing space: the word under the caret is never marked, so it is parked off the word
+    poll(lambda: (s.snapshot("caret") or {}).get("x", 0) > min_x and (not word or word in (s.snapshot("spell.misspelled") or [])), 15)  # the caret follows the typing a frame later
     time.sleep(1)
     c = s.snapshot("caret")
     return (c["x"] - 8, c["y"] + c["h"] / 2)
@@ -61,14 +59,17 @@ def run(base, testn):
             s.sign_in("ada"); s.open("docs")
             for w in ("wrld", "zorblax"):  # words from an earlier run would hide the underline
                 s.pg.evaluate(f"fetch('/api/words/{w}', {{method: 'DELETE'}})")
+            # Docs keeps its own copy of the words in browser storage: clear it so an earlier run's word is gone
+            s.pg.evaluate("localStorage.clear()")
             time.sleep(1); s.open("docs"); time.sleep(4)
             poll(lambda: s.snapshot("spell.load") == "ok", 30)
             res["gb-colour-ok"] = probe(s, "colour", "gb") is True and probe(s, "color", "gb") is False
             res["gb-organise-aardvark"] = probe(s, "organise", "gb") is True and probe(s, "aardvark", "gb") is True
             res["default-gb"] = s.snapshot("spell.defaultLanguage") == "en-GB"
-            s.click_xy(640, 420); typ("teh"); poll(lambda: (s.snapshot("text") or "").strip().endswith("teh")); time.sleep(2)
+            s.click_xy(640, 420); typ("teh"); poll(lambda: (s.snapshot("text") or "").endswith("teh")); time.sleep(2)
+            xy = word_xy(s, 0, "teh"); s.key("Home"); time.sleep(2)  # the word under the caret is never marked: park the caret
             for _try in range(4):  # the page can lag: retry the right-click until the menu is open
-                s.right_click_xy(*word_xy(s, 0, "teh")); time.sleep(1)
+                s.right_click_xy(*xy); time.sleep(1)
                 if s.wait_text("context: Ignore All", 3): break
                 s.key("Escape"); time.sleep(3)
             s.shot(f"{br}-menu")
@@ -77,9 +78,10 @@ def run(base, testn):
             res["suggest-the"] = poll(lambda: s.wait_text("context: Ignore All", 5), 6)
             ix, iy = s.snapshot("targets")["context: Ignore All"]
             s.click_xy(ix - 100, iy - 156); res["replaced"] = poll(lambda: (s.snapshot("text") or "").strip() == "the")
-            s.click_xy(640, 420); s.key("ctrl+End"); typ(" wrld"); poll(lambda: (s.snapshot("text") or "").strip().endswith("wrld")); time.sleep(2)
+            s.click_xy(640, 420); s.key("ctrl+End"); typ(" wrld"); poll(lambda: (s.snapshot("text") or "").endswith("wrld")); time.sleep(2)
+            xy = word_xy(s, 372, "wrld"); s.key("Home"); time.sleep(2)
             for _try in range(4):  # the underline can lag the typing: retry the right-click until the entry shows
-                s.right_click_xy(*word_xy(s, 372, "wrld")); time.sleep(1)
+                s.right_click_xy(*xy); time.sleep(1)
                 if s.wait_text("context: Add to Dictionary", 3): break
                 s.key("Escape"); time.sleep(3)
             s.shot(f"{br}-menu-add"); s.click_text("context: Add to Dictionary", settle=2)
