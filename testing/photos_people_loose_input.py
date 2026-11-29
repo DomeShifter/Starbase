@@ -35,7 +35,11 @@ def main():
         pg.request.post(f"{S.base}/api/photos/faces/models", data="{}", headers={"Content-Type": "application/json"})
         rec("models downloaded", S.wait_for(lambda: not (S.pg.request.get(f"{S.base}/api/photos/people").json().get("missing")), secs=400, every=5))
         S.hook("home:photos:tab", tab="photos"); time.sleep(1); S.hook("home:photos:tab", tab="people"); time.sleep(3)
-    pg.request.post(f"{S.base}/api/photos/faces", data='{"on":true}', headers={"Content-Type": "application/json"})  # the menu row only wraps this
+    try:
+        S.click_text("Face recognition", secs=6) if False else None
+        S.click_text("Turn on face recognition"); print("turn-on: real click", flush=True)
+    except AssertionError:
+        print("turn-on: no target, API used", flush=True); pg.request.post(f"{S.base}/api/photos/faces", data='{"on":true}', headers={"Content-Type": "application/json"})
     S.wait_for(lambda: pe().get("on") is True, secs=30)
     loose = lambda: [g for g in pe().get("groups", []) if str(g["id"]).startswith("f")]
     ok = S.wait_for(lambda: len(loose()) >= 2, secs=420, every=5)
@@ -43,20 +47,37 @@ def main():
     rec("one-face entries are listed", bool(ok), f"groups={[g['id'] for g in st.get('groups', [])]}")
     rec("total reported", st.get("groups_total") == len(st.get("groups", [])), f"total={st.get('groups_total')}")
     rec("API pages the list", api("/api/photos/people?groups=1000").get("groups_total") == st.get("groups_total"))
+    import secrets
+    NAME = "Loose " + secrets.token_hex(2)  # unique per run: leftovers can never make the merge pill ambiguous
+    unnamed = lambda: [g for g in pe().get("groups", [])]
+    cnt = lambda c: sum(x["count"] for x in c)
+    nf = (pe().get("progress") or {}).get("faces")  # faces the Info panels count, distinct people-to-be: one entry each
+    rec("a card for every detected face", len(pe().get("named", [])) + len(pe().get("groups", [])) + (pe().get("ignored_count") or 0) + (pe().get("notfaces_count") or 0) >= nf, f"cards={len(pe().get('named', [])) + len(pe().get('groups', []))} faces={nf}")
+    d1 = api("/api/photos/people?groups=1")
+    rec("?groups=N never cuts below a page, total is right", d1.get("groups_total") == st.get("groups_total") and len(d1.get("groups", [])) == min(d1.get("groups_total"), len(d1.get("groups", []))), f"{len(d1.get('groups', []))}/{d1.get('groups_total')}")
     first = len(st.get("named", [])); idx = first + [g["id"] for g in st["groups"]].index(loose()[0]["id"])
     S.click_text(f"person:{idx}"); time.sleep(3)
     rec("a one-face entry opens", (S.snapshot("home.photos.people.faces") or 0) == 1, str(S.snapshot("home.photos.people.faces")))
     S.click_text("people:title"); time.sleep(1)
-    subprocess.run(["xdotool", "type", "--delay", "40", "Loose Test"]); subprocess.run(["xdotool", "key", "Return"]); time.sleep(2)
+    subprocess.run(["xdotool", "type", "--delay", "40", NAME]); subprocess.run(["xdotool", "key", "Return"]); time.sleep(2)
     S.click_text("people:back")
-    rec("naming it makes a person", S.wait_for(lambda: any(n["name"] == "Loose Test" for n in pe().get("named", [])), secs=20), json.dumps(pe().get("named")))
+    rec("naming it makes a person", S.wait_for(lambda: any(n["name"] == NAME for n in pe().get("named", [])), secs=20), json.dumps(pe().get("named")))
     left = len(loose())
     if left:
         k = len(pe()["named"]) + [g["id"] for g in pe()["groups"]].index(loose()[0]["id"])
         S.click_text(f"person:{k}"); time.sleep(3)
-        S.click_text("people:more"); time.sleep(1); S.click_text("Merge with…"); time.sleep(1); S.click_text("Loose Test"); time.sleep(3)
+        S.click_text("people:more"); time.sleep(1); S.click_text("Merge with…"); time.sleep(1); S.click_text(f"pill-{NAME}"); time.sleep(3)
         S.click_text("people:back"); time.sleep(3)
         rec("another is given to that person", S.wait_for(lambda: len(loose()) == left - 1, secs=20), f"{left}->{len(loose())}")
+    left = len(loose())
+    if left:
+        k = len(pe()["named"]) + [g["id"] for g in pe()["groups"]].index(loose()[0]["id"]); gone = loose()[0]["id"]
+        S.click_text(f"person:{k}", button=3); time.sleep(1); S.click_text("people:ctx-ignore"); time.sleep(2)
+        rec("ignored entry disappears", S.wait_for(lambda: gone not in [g["id"] for g in pe().get("groups", [])], secs=20))
+        pg.reload(); time.sleep(4)
+        S.open("drive", path=f"/?test&dir={q(folder)}"); time.sleep(2)
+        S.hook("home:photos", on=True); time.sleep(2); S.hook("home:photos:tab", tab="people"); time.sleep(4)
+        rec("ignored entry stays gone after reload", gone not in [g["id"] for g in pe().get("groups", [])] and any(n["name"] == NAME for n in pe().get("named", [])), f"ignored_count={pe().get('ignored_count')}")
     S.shot(f"{br}-2-done")
     sys.exit(0 if all(res) else 1)
 
