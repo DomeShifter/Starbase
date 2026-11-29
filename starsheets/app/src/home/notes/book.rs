@@ -15,7 +15,7 @@ pub(super) const MAX_TEXT: usize = 100_000;
 
 type Extra = serde_json::Map<String, serde_json::Value>;
 
-pub(super) fn is_notebook(name: &str) -> bool {
+pub(in crate::home) fn is_notebook(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("notes"))
 }
 

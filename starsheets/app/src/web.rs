@@ -341,7 +341,12 @@ impl eframe::App for WebShell {
             return;
         }
         let open = (!self.home.active).then(|| self.app.session.active().map(|d| d.display_title())).flatten();
-        set_tab_title(open.as_deref(), self.home.active && self.home.in_photo_mode(), self.home.active && self.home.in_kanban(), self.home.active && self.home.in_notes());
+        set_tab_title(
+            open.as_deref(),
+            self.home.active && self.home.in_photo_mode(),
+            self.home.active && self.home.in_kanban(),
+            self.home.active && self.home.in_notes(),
+        );
         if self.home.active {
             let ctx = ui.ctx().clone();
             self.home.ui(ui);

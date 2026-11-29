@@ -38,7 +38,7 @@ fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32) -> bool {
     });
     let rect = frame.response.rect;
     house::target(ui.ctx(), &format!("notes:card:{index}"), rect);
-    let id = ui.id().with(("notes_card", &note.id));
+    let id = ui.scope_id().with(("notes_card", &note.id));
     ui.interact(rect, id, egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
