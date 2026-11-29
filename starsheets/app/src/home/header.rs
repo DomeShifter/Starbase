@@ -35,7 +35,7 @@ impl Workspace {
         match self {
             Self::Drive => crate::icons::drive_logo(size),
             Self::Photos => crate::icons::photos_logo(size),
-            Self::Kanban => crate::icons::icon("view_column"),
+            Self::Kanban => crate::icons::kanban_logo(size),
         }
     }
 
@@ -65,6 +65,9 @@ pub(super) fn workspace(ui: &mut Ui, current: Workspace, photos: bool, enabled: 
         logo.paint_at(&title, logo_rect);
         if current == Workspace::Photos {
             house::target(ui.ctx(), "photo-logo", logo_rect);
+        }
+        if current == Workspace::Kanban {
+            house::target(ui.ctx(), "kanban-logo", logo_rect);
         }
     }
     if let Some(arrow) = crate::icons::icon("expand_more") {

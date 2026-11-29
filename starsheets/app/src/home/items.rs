@@ -782,6 +782,9 @@ pub(super) fn photo_preview(name: &str) -> bool {
 
 /// The icon of a file's type.
 pub(super) fn kind_icon(name: &str) -> &'static str {
+    if name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("kanban")) {
+        return "starkanban";
+    }
     match file_kind(name) {
         "sheet" | "doc" => crate::store::app_icon(name),
         "image" => "image",
@@ -875,6 +878,7 @@ mod tests {
         assert_eq!((kind_icon("a.xlsx"), opens_as("a.xlsx")), ("starsheets", Opens::Editor));
         assert_eq!((kind_icon("a.DOCX"), opens_as("a.DOCX")), ("stardocs", Opens::Editor));
         assert_eq!((kind_icon("Talk.pptx"), opens_as("Talk.pptx")), ("starslides", Opens::Editor));
+        assert_eq!(kind_icon("Sprint.kanban"), "starkanban");
         assert_eq!((kind_icon("a.JPG"), opens_as("a.JPG")), ("image", Opens::Preview));
         assert_eq!((kind_icon("a.pdf"), opens_as("a.pdf")), ("picture_as_pdf", Opens::Preview));
         assert_eq!((kind_icon("a.mp4"), opens_as("a.mp4")), ("movie", Opens::Preview));
@@ -884,7 +888,19 @@ mod tests {
         for n in ["a.html", "a.svg", "a.exe", "README"] {
             assert_eq!((kind_icon(n), opens_as(n)), ("draft", Opens::Download), "{n}");
         }
-        for icon in ["starsheets", "stardocs", "starslides", "starphotos", "image", "picture_as_pdf", "movie", "music_note", "description", "draft"] {
+        for icon in [
+            "starsheets",
+            "stardocs",
+            "starslides",
+            "starphotos",
+            "starkanban",
+            "image",
+            "picture_as_pdf",
+            "movie",
+            "music_note",
+            "description",
+            "draft",
+        ] {
             assert!(crate::icons::has(icon), "{icon}");
         }
     }
