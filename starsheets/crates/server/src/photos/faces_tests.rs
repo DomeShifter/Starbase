@@ -612,7 +612,11 @@ fn names_survive_moves_on_disk() {
     assert_eq!(key("ann/Trip/Moved/beach.jpg"), Some(beach.clone()), "(a) same key after the move");
     assert!(faces_of(&svc, &beach).iter().any(|f| f.person == Some(p)), "(a) the name is still there");
     let (sunset, map) = (key("ann/Trip/sunset.JPG").unwrap(), key("ann/Trip/map.png").unwrap());
-    let ps = name_face(&svc, &sunset, "Sunset");
+    let model0 = svc.face_model().to_string();
+    svc.with_db(|ix| faces::add_new(ix, &sunset, &model0, &[found(near(0, 0, 0.1)), found(near(0, 1, 0.1))])).unwrap();
+    faces::regroup(svc.db_lock(), &model0).unwrap();
+    let f0 = faces_of(&svc, &sunset).remove(0);
+    let ps = svc.with_db(|ix| faces::name(ix, Who::of(&f0).unwrap_or(Who::Group(f0.id)), "ann", "Sunset")).unwrap();
     let pm = name_face(&svc, &map, "Map");
     std::fs::rename(store.full("ann/Trip/sunset.JPG"), store.full("ann/Trip/Moved/sunset.JPG")).unwrap(); // (b) no sidecar
     std::fs::rename(store.full("ann/Trip/map.png"), store.full("ann/Trip/Moved/map.png")).unwrap(); // (c) with it
@@ -630,4 +634,48 @@ fn names_survive_moves_on_disk() {
     svc.with_db(|ix| faces::keep(ix, &sunset2, &model, &[found(near(0, 0, 0.1)), found(near(0, 1, 0.1))])).unwrap();
     assert!(faces_of(&svc, &sunset).is_empty(), "the old key's faces moved over, none left behind");
     assert!(faces_of(&svc, &sunset2).iter().any(|f| f.person == Some(ps)), "(b) moved without its sidecar: the name stays");
+}
+
+/// Two named people and one "ignored" face in one picture: after its key changes, each new face
+/// gets exactly one of them (a person is never given to two faces), marks carry over too.
+#[test]
+fn a_changed_key_gives_each_orphan_to_one_new_face() {
+    let (store, svc) = super::tests::with_pictures();
+    svc.enable("ann/Trip", "ann").unwrap();
+    super::tests::rescan(&svc);
+    super::tests::settle(&svc);
+    let key = |p: &str| svc.row(p).and_then(|r| r.thumb_key().map(str::to_string)).unwrap();
+    write_edit(&store, "ann/Trip/sunset.JPG");
+    super::tests::rescan(&svc);
+    super::tests::settle(&svc);
+    let old = key("ann/Trip/sunset.JPG");
+    let model = svc.face_model().to_string();
+    let set = vec![
+        found_at(near(0, 0, 0.1), 0.05),
+        found_at(near(0, 1, 0.1), 0.2),
+        found_at(near(1, 0, 0.1), 0.4),
+        found_at(near(1, 1, 0.1), 0.55),
+        found_at(near(2, 0, 0.1), 0.75),
+    ];
+    svc.with_db(|ix| faces::keep(ix, &old, &model, &set)).unwrap();
+    faces::regroup(svc.db_lock(), &model).unwrap();
+    let fs = faces_of(&svc, &old);
+    let who = |i: usize| Who::of(&fs[i]).unwrap_or(Who::Group(fs[i].id));
+    let (pa, pb) = svc.with_db(|ix| Ok::<_, rusqlite::Error>((faces::name(ix, who(0), "ann", "A").unwrap(), faces::name(ix, who(2), "ann", "B").unwrap()))).unwrap();
+    assert_ne!(pa, pb);
+    svc.with_db(|ix| faces::mark(ix, &[fs[4].id], faces::IGNORED)).unwrap();
+    std::fs::remove_file(store.full("ann/Trip/sunset.JPG.xmp")).unwrap();
+    super::tests::rescan(&svc);
+    super::tests::settle(&svc);
+    let new = key("ann/Trip/sunset.JPG");
+    assert_ne!(new, old);
+    let mut again = set.clone();
+    again.reverse(); // found in another order
+    svc.with_db(|ix| faces::keep(ix, &new, &model, &again)).unwrap();
+    let all = svc.with_db(|ix| faces::faces(ix, &model)).unwrap();
+    let count = |p: i64| all.iter().filter(|f| f.thumb == new && f.person == Some(p)).count();
+    assert_eq!((count(pa), count(pb)), (2, 2), "each orphan went to exactly one new face");
+    let marked = svc.with_db(|ix| faces::marked(ix, &model)).unwrap();
+    assert_eq!(marked.iter().filter(|f| f.thumb == new && f.state == faces::IGNORED).count(), 1, "the mark carried over");
+    assert!(all.iter().all(|f| f.thumb != old), "none left behind");
 }

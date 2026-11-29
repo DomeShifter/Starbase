@@ -477,7 +477,8 @@ pub fn add_new(ix: &Index, thumb: &str, model: &str, found: &[Found]) -> rusqlit
                 continue;
             }
             c.execute(
-                "INSERT INTO faces(thumb, model, x, y, w, h, score, px, emb) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO faces(thumb, model, x, y, w, h, score, px, emb, hash) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                    (SELECT hash FROM photos WHERE COALESCE(thumb, hash) = ?1 LIMIT 1))",
                 params![thumb, model, f.x, f.y, f.w, f.h, f.score, f.px, emb_to_blob(&f.emb)],
             )?;
             have.push(bx);
