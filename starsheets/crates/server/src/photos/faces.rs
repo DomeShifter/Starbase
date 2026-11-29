@@ -512,6 +512,9 @@ pub fn people(ix: &Index, user: &str) -> rusqlite::Result<HashMap<i64, String>> 
 pub enum Who {
     Person(i64),
     Group(i64),
+    /// A face with neither a person nor a group (automatic grouping leaves singletons without a
+    /// group): its own single-face entry in People, keyed by the face id (`f<face id>`).
+    Loose(i64),
 }
 
 impl Who {
@@ -520,6 +523,7 @@ impl Who {
         match s.as_bytes().first()? {
             b'p' => Some(Who::Person(n)),
             b'g' => Some(Who::Group(n)),
+            b'f' => Some(Who::Loose(n)),
             _ => None,
         }
     }
@@ -527,10 +531,11 @@ impl Who {
         match self {
             Who::Person(n) => format!("p{n}"),
             Who::Group(n) => format!("g{n}"),
+            Who::Loose(n) => format!("f{n}"),
         }
     }
     pub fn of(f: &Face) -> Option<Who> {
-        f.person.map(Who::Person).or(f.grp.map(Who::Group))
+        Some(f.person.map(Who::Person).or(f.grp.map(Who::Group)).unwrap_or(Who::Loose(f.id)))
     }
 }
 
@@ -539,6 +544,7 @@ fn ids_of(c: &Connection, who: Who) -> rusqlite::Result<Vec<i64>> {
     let (sql, n) = match who {
         Who::Person(n) => ("SELECT id FROM faces WHERE person = ?1 AND hidden IN (0, 2)", n),
         Who::Group(n) => ("SELECT id FROM faces WHERE grp = ?1 AND person IS NULL AND hidden IN (0, 2)", n),
+        Who::Loose(n) => ("SELECT id FROM faces WHERE id = ?1 AND person IS NULL AND grp IS NULL AND hidden IN (0, 2)", n),
     };
     let mut st = c.prepare(sql)?;
     st.query_map([n], |r| r.get(0))?.collect()
@@ -551,7 +557,7 @@ pub fn name(ix: &Index, who: Who, user: &str, name: &str) -> rusqlite::Result<i6
     let c = conn(ix);
     let p = match who {
         Who::Person(p) => p,
-        Who::Group(_) => {
+        Who::Group(_) | Who::Loose(_) => {
             let ids = ids_of(c, who)?;
             c.execute("INSERT INTO people(name, created) VALUES('', ?1)", [now()])?;
             let p = c.last_insert_rowid();
@@ -573,12 +579,12 @@ pub fn merge(ix: &Index, from: Who, into: Who) -> rusqlite::Result<i64> {
     let c = conn(ix);
     // Keep the named one: merging a person into a group goes the other way.
     let (from, into) = match (from, into) {
-        (Who::Person(_), Who::Group(_)) => (into, from),
+        (Who::Person(_), Who::Group(_) | Who::Loose(_)) => (into, from),
         x => x,
     };
     let p = match into {
         Who::Person(p) => p,
-        Who::Group(_) => name(ix, into, "", "")?,
+        Who::Group(_) | Who::Loose(_) => name(ix, into, "", "")?,
     };
     for id in ids_of(c, from)? {
         c.execute("UPDATE faces SET person = ?1, auto = 0, grp = NULL, suggest = NULL WHERE id = ?2", params![p, id])?;
@@ -611,7 +617,7 @@ pub fn remove(ix: &Index, who: Who, face: i64) -> rusqlite::Result<bool> {
             c.execute("INSERT OR IGNORE INTO face_not(face, person) VALUES(?1, ?2)", params![face, p])?;
             c.execute("UPDATE faces SET person = NULL, auto = 0, suggest = NULL, grp = ?1, hidden = 0 WHERE id = ?1", [face])?;
         }
-        Who::Group(_) => {
+        Who::Group(_) | Who::Loose(_) => {
             c.execute("UPDATE faces SET grp = NULL, hidden = 2 WHERE id = ?1", [face])?;
         }
     }

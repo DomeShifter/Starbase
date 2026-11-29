@@ -61,6 +61,10 @@ pub(in crate::home) struct People {
     pub asked: bool,
     pub named: Vec<Card>,
     pub groups: Vec<Card>,
+    /// How many unnamed entries there are in all, and how many to ask for (the server sends 300
+    /// at a time; "Show more" raises it, so none is hidden by the page size).
+    pub groups_total: usize,
+    pub groups_want: usize,
     /// The list's state: on, note, missing models, progress.
     pub state: Json,
     pub faces: Vec<FaceCard>,
@@ -93,6 +97,7 @@ impl People {
     pub fn take(&mut self, v: &Json) {
         self.named = super::albums::cards(v, "people");
         self.groups = super::albums::cards(v, "groups");
+        self.groups_total = v["groups_total"].as_u64().map_or(self.groups.len(), |n| n as usize);
         self.questions = v["questions"]
             .as_array()
             .into_iter()
@@ -135,7 +140,7 @@ impl People {
                 .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "face": c.face, "cover": c.cover.as_ref().map(|x| &x.0)}))
                 .collect::<Vec<_>>()
         };
-        json!({"named": c(&self.named), "groups": c(&self.groups), "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.ask == Ask::Merge, "scan": self.scan.test_state(), "questions": self.asking().len(), "skipped": self.skipped.len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>()})
+        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.ask == Ask::Merge, "scan": self.scan.test_state(), "questions": self.asking().len(), "skipped": self.skipped.len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>()})
     }
 
     /// The questions not skipped, at most [`QUESTIONS`].
@@ -176,7 +181,9 @@ impl PhotoMode {
     pub(super) fn people_boot(&mut self, ctx: &egui::Context, store: &Backend) {
         if !self.alb.ppl.asked {
             self.alb.ppl.asked = true;
-            super::albums::get(ctx, store, &self.library_inbox, "api/photos/people", |v| Got::Cards(Tab::People, v));
+            let want = self.alb.ppl.groups_want;
+            let url = if want > 300 { format!("api/photos/people?groups={want}") } else { "api/photos/people".to_string() };
+            super::albums::get(ctx, store, &self.library_inbox, &url, |v| Got::Cards(Tab::People, v));
         }
     }
 
@@ -619,6 +626,16 @@ impl PhotoMode {
                         }
                     }
                 });
+                let left = if title.is_empty() { 0 } else { self.alb.ppl.groups_total.saturating_sub(list.len()) };
+                if left > 0 {
+                    ui.add_space(house::M);
+                    let r = ui.add(house::quiet(&format!("Show {} more unnamed ({left} left)", left.min(300))));
+                    house::target(&ctx, "people:show-more", r.rect);
+                    if r.clicked() {
+                        self.alb.ppl.groups_want = list.len() + left.min(300);
+                        self.alb.ppl.asked = false;
+                    }
+                }
             }
             self.marked_ui(ui, &ctx, store);
         });
