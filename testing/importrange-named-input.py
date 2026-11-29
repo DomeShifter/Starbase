@@ -84,11 +84,6 @@ def kinds(log):
 def leaked(log):
     return sorted({v for v in VALS for f in log if v in f})
 
-SRC = {"A1": "741163", "B1": "742265", "A2": "743367", "B2": "744469", "A3": "745571", "B3": "746673"}
-VALS = list(SRC.values())
-BLOCK = ("A1", "B1", "A2", "B2", "A3", "B3")
-
-
 def imports(s):
     return s.snapshot("imports") or {}
 
@@ -103,16 +98,12 @@ def hover_tip(s, a1):
 
 def allow(s, shot=None):
     """Waits for the Allow bar, clicks Allow with the real mouse, returns whether Loading was seen (shot of it if named)."""
-    assert s.wait_for(lambda: imports(s).get("bar") == "allow", 20), f"no Allow bar: {imports(s)}"
+    if not s.wait_for(lambda: imports(s).get("bar") == "allow", 20):
+        s.shot(f"{s.br}-no-allow-bar"); raise AssertionError(f"no Allow bar: {imports(s)}, A1={cell(s, 'A1')}, tip={hover_tip(s, 'A1')!r}")
     s.click_text("imports:allow")
     seen = bool(s.wait_for(lambda: imports(s).get("loading") or imports(s).get("bar") == "loading", 5, 0.1))
     if seen and shot: s.shot(shot)
     return seen
-
-def allow(s):
-    assert s.wait_for(lambda: imports(s).get("bar") == "allow", 20), f"no Allow bar: {imports(s)}"
-    s.click_text("imports:allow")
-
 
 def check(br, testn, base):
     res = {}
@@ -132,7 +123,7 @@ def check(br, testn, base):
         new_sheet(s)
         enter(s, "M9", "start")
         enter(s, "A1", f'=IMPORTRANGE("{link}","cityPop")'); time.sleep(3)
-        allow(s)
+        allow(s, f"{br}-loading")
         ok, got = arrives(s, BLOCK, VALS); s.shot(f"{br}-named-imported")
         note("1 a named range of the source shows its cells", ok, got)
         enter(s, "A6", f'=IMPORTRANGE("{link}","noSuchName")'); time.sleep(3)
