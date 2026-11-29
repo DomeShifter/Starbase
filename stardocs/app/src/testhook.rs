@@ -211,7 +211,9 @@ fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egu
     // Screen rects (egui points, [x, y, w, h]) of the pages and comment cards drawn last frame.
     let r4 = |r: &egui::Rect| json!([r.min.x, r.min.y, r.width(), r.height()]);
     let pages: Vec<Value> = app.canvas.page_rects.iter().map(r4).collect();
-    let pane_cards: Vec<Value> = app.canvas.pane_card_rects.iter().map(|(id, r)| json!({ "id": id, "rect": r4(r) })).collect();
+    // WordCraft keeps the last drawn cards after the side-bar is shut: report none then.
+    let pane_cards: Vec<Value> =
+        app.canvas.pane_card_rects.iter().filter(|_| app.session.view.comments_pane).map(|(id, r)| json!({ "id": id, "rect": r4(r) })).collect();
     let balloons: Vec<Value> = app.canvas.balloon_rects.iter().map(|(id, r)| json!({ "id": id, "rect": r4(r) })).collect();
     let probe: Vec<Value> = ["colour", "color", "organise", "aardvark", "wrld", "teh"]
         .iter()

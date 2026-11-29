@@ -2,6 +2,10 @@
 # Last updated: 2026-11-29T00:00:00Z
 """Real-input proof, card #25: faces with no group (singletons) are offered in People.
   photos_people_loose_input.py http://<host>:<port> --browser chromium|firefox --pics DIR_WITH_JPGS [--user NAME]
+  starbase-prod-check.py testing/photos_people_loose_input.py --browser '{browser}' --pics DIR   (PROD mode: claude on production, no URL)
+PROD mode (STARBASE_PROD set, see starbase-helper-rules.md): the URL is optional and ignored, the user is claude. The run only
+starts on an account with NO people yet (otherwise the counts are not ours: PROD-SKIP), puts its pictures in a new folder
+(starbase-prod-check.py deletes new folders/files afterwards) and switches face recognition back off if it was off before.
 DIR: >= 3 pictures of DIFFERENT people, one picture each (so grouping leaves each face loose; same
 layout as photos_people_input.py: <person><n>.jpg). Server runs with --features ml, user is the owner.
 Checks: (1) the unnamed list holds one-face entries (id starts with f) for faces the viewer's Info
@@ -18,8 +22,9 @@ def launcher():
     sys.exit(ui.ship_and_run(os.path.abspath(__file__), rest, RD, pyname="p.py", extra=extra, shots_to=os.path.join(os.getcwd(), "shots")))
 
 def main():
-    a = sys.argv[1:]; a.remove("--remote"); base = a[0]; br = a[a.index("--browser") + 1] if "--browser" in a else "chromium"
+    a = sys.argv[1:]; a.remove("--remote"); base = a[0] if a and a[0].startswith("http") else None; br = a[a.index("--browser") + 1] if "--browser" in a else "chromium"
     res = []
+    PROD = bool(os.environ.get("STARBASE_PROD"))
     def rec(n, ok, d=""): res.append(ok); print(("PASS " if ok else "FAIL ") + n, d, flush=True)
     S = ui.Session(br, base=base); pg = S.pg; S.sign_in(a[a.index("--user") + 1] if "--user" in a else "ada")
     q = lambda x: urllib.parse.quote(x, safe="")
@@ -31,6 +36,9 @@ def main():
     pe = lambda: S.snapshot("home.photos.people") or {}
     tg = lambda: S.snapshot("targets") or {}
     api = lambda p: pg.request.get(f"{S.base}{p}").json()
+    if PROD and (pe().get("named") or pe().get("groups")):
+        raise RuntimeError("PROD-SKIP: claude already has people on production; the counts here would not be this run's")
+    was_on = pe().get("on")
     if pe().get("can_download") or pe().get("missing"):
         pg.request.post(f"{S.base}/api/photos/faces/models", data="{}", headers={"Content-Type": "application/json"})
         rec("models downloaded", S.wait_for(lambda: not (S.pg.request.get(f"{S.base}/api/photos/people").json().get("missing")), secs=400, every=5))
@@ -83,6 +91,9 @@ def main():
         S.hook("home:photos", on=True); time.sleep(2); S.hook("home:photos:tab", tab="people"); time.sleep(4)
         rec("ignored entry stays gone after reload", gone not in [g["id"] for g in pe().get("groups", [])] and any(n["name"] == NAME for n in pe().get("named", [])), f"ignored_count={pe().get('ignored_count')}")
     S.shot(f"{br}-2-done")
+    if PROD and not was_on:  # leave the account as found
+        pg.request.post(f"{S.base}/api/photos/faces", data='{"on":false}', headers={"Content-Type": "application/json"})
+        print("INFO PROD: face recognition switched back off", flush=True)
     sys.exit(0 if all(res) else 1)
 
 if __name__ == "__main__":
