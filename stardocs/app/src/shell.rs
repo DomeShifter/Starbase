@@ -5,7 +5,7 @@
 
 use egui::{Align, Button, Color32, Layout, RichText, Stroke, Ui, vec2};
 use serde_json::{Value, json};
-use wordcraft_ui_egui::WordApp;
+use wordcraft_ui_egui::{CommentsBeside, WordApp};
 
 use crate::{icons, theme::palette as chrome_palette};
 
@@ -140,7 +140,15 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Toggle("Print layout", "view.printLayout", "stardocs.print", ""),
             Toggle("Show ruler", "view.ruler", "ruler", ""),
             Toggle("Show outline", "view.navigationPane", "navPane", "Ctrl+Alt+H"),
-            Toggle("Show comments", "view.commentsPane", "commentsPane", ""),
+            Sub(
+                "Comments options",
+                &[
+                    Toggle("Hide comments", "stardocs.commentsHide", "stardocs.commentsHide", ""),
+                    Toggle("Minimise comments", "stardocs.commentsMinimise", "stardocs.commentsMinimise", ""),
+                    Toggle("Expand comments", "stardocs.commentsExpand", "stardocs.commentsExpand", ""),
+                    Toggle("Show comment side-bar", "stardocs.commentsSideBar", "stardocs.commentsSideBar", ""),
+                ],
+            ),
             Toggle("Show word count", "stardocs.words", "stardocs.words", ""),
             Toggle("Show non-printing characters", "view.marks", "marks", "Ctrl+8"),
             Toggle("Show the menus", "stardocs.compact", "stardocs.menus", "Ctrl+Shift+F"),
@@ -539,6 +547,7 @@ pub struct Shell {
     renaming: Option<String>,
     share: crate::share::Share,
     flags: Flags,
+    comments_given: CommentsGiven,
     shortcuts: crate::shortcuts::Shortcuts,
     word_count: crate::wordcount::WordCount,
     /// The colour being mixed in the Custom colour dialog, while it is open.
@@ -618,6 +627,8 @@ struct Flags {
     name_version: bool,
     /// How many pages sit side by side in Print layout (View › Pages side by side).
     pages: Pages,
+    /// How comments show (View › Comments options).
+    comments: Comments,
     /// Read from storage yet.
     loaded: bool,
 }
@@ -668,6 +679,61 @@ impl Pages {
     }
 }
 
+/// View › Comments options: the four ways comments show, one at a time. Kept with the other
+/// flags, so each browser remembers its user's pick.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub(crate) enum Comments {
+    /// Nothing: no cards, no icons, no fill behind the commented text.
+    Hidden,
+    /// A small icon at the page's right edge per thread; its card opens while the pointer is on it.
+    Minimised,
+    /// Each thread's card right of the page (the default, as before).
+    #[default]
+    Expanded,
+    /// Only in the comments side-bar; nothing right of the page.
+    SideBar,
+}
+
+impl Comments {
+    /// The command id (also the menu key) and the stored word for each choice.
+    pub(crate) const ALL: [(Comments, &'static str, &'static str); 4] = [
+        (Comments::Hidden, "stardocs.commentsHide", "commentsHide"),
+        (Comments::Minimised, "stardocs.commentsMinimise", "commentsMinimise"),
+        (Comments::Expanded, "stardocs.commentsExpand", "commentsExpand"),
+        (Comments::SideBar, "stardocs.commentsSideBar", "commentsSideBar"),
+    ];
+
+    fn from_id(id: &str) -> Option<Comments> {
+        Self::ALL.iter().find(|(_, i, _)| *i == id).map(|(c, _, _)| *c)
+    }
+
+    fn from_stored(v: &str) -> Comments {
+        Self::ALL.iter().find(|(_, _, w)| v.split(',').any(|x| x == *w)).map_or(Comments::Expanded, |(c, _, _)| *c)
+    }
+
+    pub(crate) fn word(self) -> &'static str {
+        Self::ALL.iter().find(|(c, _, _)| *c == self).map_or("commentsExpand", |(_, _, w)| w)
+    }
+
+    /// What WordCraft shows right of the page for this choice. The side-bar keeps the fill
+    /// behind commented text (the cards themselves give way to the open side-bar).
+    fn beside(self) -> CommentsBeside {
+        match self {
+            Comments::Hidden => CommentsBeside::Hidden,
+            Comments::Minimised => CommentsBeside::Icons,
+            Comments::Expanded | Comments::SideBar => CommentsBeside::Cards,
+        }
+    }
+}
+
+/// What [`Shell::settle_comments`] last gave WordCraft: for which document, and which choice.
+#[derive(Clone, Copy, PartialEq, Default)]
+struct CommentsGiven {
+    at: Option<(u64, Comments)>,
+    /// The choice to go back to when the side-bar is closed with its own button.
+    back: Comments,
+}
+
 const FLAGS_KEY: &str = "stardocs.flags";
 
 /// Where the flags are kept: the browser's `localStorage`, or a per-thread map in native tests.
@@ -712,14 +778,17 @@ impl Flags {
                 } else {
                     Pages::Auto
                 };
+                self.comments = Comments::from_stored(&v);
             }
-        } else if (self.words, self.compact, self.pages) != (before.words, before.compact, before.pages) {
+        } else if (self.words, self.compact, self.pages, self.comments) != (before.words, before.compact, before.pages, before.comments) {
+            let comments = (self.comments != Comments::Expanded).then_some(self.comments.word());
             let pages = (self.pages != Pages::Auto).then_some(self.pages.word());
             let v = [("words", self.words), ("compact", self.compact)]
                 .iter()
                 .filter(|(_, on)| *on)
                 .map(|(k, _)| *k)
                 .chain(pages)
+                .chain(comments)
                 .collect::<Vec<_>>()
                 .join(",");
             store::set(FLAGS_KEY, &v);
@@ -740,6 +809,7 @@ fn is_on(app: &mut WordApp, flags: &Flags, key: &str) -> bool {
         "stardocs.words" => flags.words,
         "stardocs.menus" => !flags.compact,
         k if Pages::from_id(k).is_some() => Pages::from_id(k) == Some(flags.pages),
+        k if Comments::from_id(k).is_some() => Comments::from_id(k) == Some(flags.comments),
         "stardocs.print" => app.run("view.state", json!({})).ok().is_some_and(|v| v["mode"] == "print"),
         "trackChanges" => app.session.doc.settings.track_changes,
         "para.spaceBefore" => selection_para(app).space_before > 0.0,
@@ -834,6 +904,10 @@ fn is_own(id: &str) -> bool {
             | "stardocs.pages1"
             | "stardocs.pages2"
             | "stardocs.pagesAuto"
+            | "stardocs.commentsHide"
+            | "stardocs.commentsMinimise"
+            | "stardocs.commentsExpand"
+            | "stardocs.commentsSideBar"
             | "stardocs.shortcuts"
             | "stardocs.editing"
             | "stardocs.suggesting"
@@ -862,6 +936,8 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
             flags.pages = Pages::from_id(id).unwrap_or_default();
             flags.pages.choose(app);
         }
+        // Given to WordCraft by `Shell::settle_comments` on the next frame.
+        (id, _) if Comments::from_id(id).is_some() => flags.comments = Comments::from_id(id).unwrap_or_default(),
         ("stardocs.shortcuts", _) => flags.shortcuts = true,
         ("stardocs.restartNumbering", _) => flags.restart = true,
         ("stardocs.emoji", _) => flags.emoji = true,
@@ -1101,6 +1177,8 @@ impl Shell {
             "compact": self.flags.compact,
             "wordCountShown": self.flags.words,
             "pagesSideBySide": self.flags.pages.word(),
+            "commentsMode": self.flags.comments.word(),
+            "commentsPaneOpen": app.session.view.comments_pane,
             "pageCols": app.canvas.cols,
             "canvasRect": app.canvas.canvas_rect.map(|r| [r.min.x, r.min.y, r.width(), r.height()]),
             "pageRects": app.canvas.page_rects.iter().map(|r| [r.min.x, r.min.y, r.width(), r.height()]).collect::<Vec<_>>(),
@@ -1151,6 +1229,7 @@ impl Shell {
             app.set_menu_paste(Some(crate::pasting::menu_paste));
         }
         self.flags.sync(before);
+        self.settle_comments(app);
         crate::pasting::frame(app, ui.ctx());
         self.keys(app, ui.ctx());
         egui::Panel::top("stardocs_head")
@@ -1902,7 +1981,9 @@ impl Shell {
                 ui.add_space(8.0);
                 flat(ui);
                 let open = is_on(app, &self.flags, "commentsPane");
-                if icon_button(ui, "comment", open).on_hover_text("Show all comments").clicked() {
+                let r = icon_button(ui, "comment", open).on_hover_text("Show all comments");
+                target(ui.ctx(), "comments-button", r.rect);
+                if r.clicked() {
                     run(app, "view.commentsPane", json!({}));
                 }
                 // The save-state icon, in the same place as Sheets and Slides draw it (Sheets:
@@ -2543,4 +2624,31 @@ fn palette<'a>(ui: &mut Ui, colours: impl Iterator<Item = (&'a str, &'a str)>, m
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn should_guard_unload(dirty: bool, save_pending: bool, server_unsaved: bool) -> bool {
     dirty || save_pending || server_unsaved
+}
+
+impl Shell {
+    /// Keeps View › Comments options and WordCraft in step, every frame. A choice just made in
+    /// the menu, or restored for a document just opened, is given to WordCraft: the side-bar open
+    /// or shut, and cards, icons or nothing right of the page. After that WordCraft's own changes
+    /// are followed: the comments button and the side-bar's close button open and shut the
+    /// side-bar (closing it goes back to the choice before it), and a comment added while
+    /// comments are hidden shows them again.
+    fn settle_comments(&mut self, app: &mut WordApp) {
+        let doc = app.session.document_id();
+        let mut pick = self.flags.comments;
+        if self.comments_given.at != Some((doc, pick)) {
+            app.session.view.comments_pane = pick == Comments::SideBar;
+            app.set_comments_beside(pick.beside());
+        } else if app.session.view.comments_pane != (pick == Comments::SideBar) {
+            pick = if app.session.view.comments_pane { Comments::SideBar } else { self.comments_given.back };
+            app.set_comments_beside(pick.beside());
+        } else if pick == Comments::Hidden && app.comments_beside() != CommentsBeside::Hidden {
+            pick = Comments::Expanded;
+        }
+        if pick != Comments::SideBar {
+            self.comments_given.back = pick;
+        }
+        self.flags.comments = pick;
+        self.comments_given.at = Some((doc, pick));
+    }
 }
