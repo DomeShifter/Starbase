@@ -161,6 +161,10 @@ pub(super) struct FilePreview {
     got: Arc<Mutex<Vec<(String, Got)>>>,
     /// Where the × was drawn, for the test hook's real clicks.
     close_rect: Rect,
+    /// The browser's player reported an error: a message with Download is shown instead.
+    cant_play: bool,
+    /// Download was clicked on that message; [`FilePreview::ui`] turns it into the action.
+    want_download: bool,
     #[cfg(target_arch = "wasm32")]
     element: Option<Element>,
 }
@@ -193,6 +197,8 @@ impl FilePreview {
             content: Content::Loading,
             got: Arc::default(),
             close_rect: Rect::NOTHING,
+            cant_play: false,
+            want_download: false,
             #[cfg(target_arch = "wasm32")]
             element: None,
         };
@@ -262,7 +268,7 @@ impl FilePreview {
         #[cfg(not(target_arch = "wasm32"))]
         let element: Option<String> = None;
         serde_json::json!({
-            "id": self.id, "name": self.name, "shown": self.shown.label(), "content": content, "element": element,
+            "id": self.id, "name": self.name, "shown": self.shown.label(), "content": content, "element": element, "cant_play": self.cant_play,
             "zoom": self.zoom, "scale": self.scale, "info": self.info, "index": self.at.0, "count": self.at.1,
             "close": [self.close_rect.min.x, self.close_rect.min.y, self.close_rect.max.x, self.close_rect.max.y],
         })
@@ -325,6 +331,9 @@ impl FilePreview {
             let right = if self.info { INFO_W } else { 0.0 };
             area = Rect::from_min_max(pos2(rect.left() + 80.0, rect.top() + BAR + 8.0), pos2(rect.right() - 80.0 - right, rect.bottom() - 24.0));
             self.content_ui(ui, &resp, area, ctx);
+            if std::mem::take(&mut self.want_download) {
+                act = Some(Act::Download(self.id.clone(), self.name.clone()));
+            }
             // The bar at the top.
             let bar = Rect::from_min_size(rect.min, vec2(rect.width(), BAR));
             let mut b = ui.new_child(
@@ -402,6 +411,9 @@ impl FilePreview {
         match &self.content {
             Content::Loading => {
                 painter.text(area.center(), egui::Align2::CENTER_CENTER, "Loading…", egui::FontId::proportional(16.0), grey);
+            }
+            Content::Element if self.cant_play => {
+                self.want_download = super::video::cant_play_card(ui, area, self.shown == Shown::Audio);
             }
             Content::Element => {}
             Content::Image(t) => {
@@ -596,8 +608,15 @@ fn refocus_canvas(el: &web_sys::HtmlElement) {
 impl FilePreview {
     fn place_element(&mut self, ctx: &egui::Context, area: Rect) {
         use wasm_bindgen::JsCast;
-        if !matches!(self.content, Content::Element) {
+        if !matches!(self.content, Content::Element) || self.cant_play {
             self.element = None;
+            return;
+        }
+        // The browser's player gave up (format or codec it can't play): drop it and show the card.
+        if self.element.as_ref().is_some_and(|e| e.tag != "iframe" && super::video::poll(&e.el, ctx)) {
+            self.cant_play = true;
+            self.element = None;
+            ctx.request_repaint();
             return;
         }
         if self.element.is_none() {

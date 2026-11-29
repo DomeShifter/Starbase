@@ -153,6 +153,7 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         "menuOpen": egui::Popup::is_id_open(ctx, menu_id()),
         "avatar": crate::avatar::test_state(),
         "linkPreviewChecked": LINK_PREVIEW_SHOWN.with(std::cell::Cell::get),
+        "folders": FOLDERS_STATE.with(|s| s.borrow().clone()),
         "next": crate::continueto::from_address(),
     })
 }
@@ -300,8 +301,9 @@ enum Reply {
     /// Backup settings and how the last one went (GET /api/backup).
     Backup(Json),
     FaceSettings(Json),
-    LibraryRoots(Json, bool),
-    LibraryFolders(String, String, Vec<String>),
+    LibraryRoots(Json),
+    Paths(Json, Option<String>),
+    PathFolders(String, String, Vec<String>),
     FaceSettingsChanged(Json),
     FaceModels,
     BackupEnabled(bool),
@@ -487,40 +489,20 @@ enum Dialog {
     Devices,
 }
 
-#[derive(PartialEq)]
-enum PhotoSource {
-    SameAsMyFiles,
-    Folder,
-    Mount(String),
+/// The folder picker under Settings > Folders: which list, which entry (none = adding), where
+/// it is looking now and what it found there.
+struct PathEditor {
+    kind: &'static str,
+    id: Option<String>,
+    /// "" = your own My Files, otherwise the id of an assigned folder.
+    root: String,
+    at: String,
+    children: Vec<String>,
 }
 
-struct LibrarySettings {
-    mounts: std::collections::BTreeMap<String, String>,
-    my_files: String,
-    photos: PhotoSource,
-    folder: String,
-    browser: Option<(String, Vec<String>)>,
-}
-
-impl LibrarySettings {
-    fn from_reply(value: &Json) -> Self {
-        let selected = &value["selected"];
-        let photos = &selected["photos"];
-        let folder = photos["folder"].as_str().unwrap_or_default().to_string();
-        Self {
-            mounts: serde_json::from_value(value["mounts"].clone()).unwrap_or_default(),
-            my_files: selected["my_files"].as_str().unwrap_or_default().to_string(),
-            photos: if let Some(id) = photos["mount"].as_str() {
-                PhotoSource::Mount(id.to_string())
-            } else if photos["folder"].is_string() {
-                PhotoSource::Folder
-            } else {
-                PhotoSource::SameAsMyFiles
-            },
-            folder,
-            browser: None,
-        }
-    }
+thread_local! {
+    /// What the Folders tab shows, for the test hook.
+    static FOLDERS_STATE: RefCell<Json> = const { RefCell::new(Json::Null) };
 }
 
 #[derive(Default)]
@@ -584,7 +566,10 @@ pub struct Account {
     /// backups made before, and the backup a "Restore" was clicked on once.
     settings_tab: usize,
     face_settings: Option<Json>,
-    library_settings: Option<LibrarySettings>,
+    /// Settings > Folders: the lists, the assigned folders you may pick from, the open picker.
+    paths: Option<Json>,
+    mounts: std::collections::BTreeMap<String, String>,
+    path_editor: Option<PathEditor>,
     backup: Option<Json>,
     backup_list: Option<Vec<Json>>,
     backup_to: String,
@@ -826,19 +811,21 @@ impl Account {
                     }
                 }
                 Reply::FaceSettings(v) => self.face_settings = Some(v),
-                Reply::LibraryRoots(value, saved) => {
-                    self.library_settings = Some(LibrarySettings::from_reply(&value));
-                    if saved {
-                        self.done = Some("Library locations saved.".to_string());
+                Reply::LibraryRoots(value) => self.mounts = serde_json::from_value(value["mounts"].clone()).unwrap_or_default(),
+                Reply::Paths(value, said) => {
+                    self.paths = Some(value);
+                    if said.is_some() {
+                        self.path_editor = None;
+                        self.done = said;
                         ctx.data_mut(|data| data.insert_temp(egui::Id::unique(LIBRARY_SETTINGS_CHANGED), true));
                     }
                 }
-                Reply::LibraryFolders(mount, path, children) => {
-                    if let Some(form) = self.library_settings.as_mut()
-                        && form.my_files == mount
-                        && form.photos == PhotoSource::Folder
+                Reply::PathFolders(root, at, children) => {
+                    if let Some(editor) = self.path_editor.as_mut()
+                        && editor.root == root
+                        && editor.at == at
                     {
-                        form.browser = Some((path, children));
+                        editor.children = children;
                     }
                 }
                 Reply::FaceSettingsChanged(v) => {
@@ -903,16 +890,18 @@ impl Account {
                     let owner = me().is_some_and(|m| m.owner);
                     self.settings_tab = match req.as_str() {
                         "photos-settings" => 1,
-                        "backups" if owner => 2,
-                        "server-settings" if owner => 3,
-                        "storage" if owner => 4,
+                        "folders" => 2,
+                        "backups" if owner => 3,
+                        "server-settings" if owner => 4,
+                        "storage" if owner => 5,
                         _ => 0,
                     };
                     self.face_settings = None;
                     call(&self.inbox, ctx, Method::Get, "api/photos/faces", None, Reply::FaceSettings);
-                    self.library_settings = None;
-                    if self.settings_tab == 1 {
-                        self.load_library_settings(ctx);
+                    self.paths = None;
+                    self.path_editor = None;
+                    if self.settings_tab == 2 {
+                        self.load_paths(ctx);
                     }
                     self.backup = None;
                     self.backup_list = None;
@@ -1200,13 +1189,13 @@ impl Account {
     /// then into a new folder; nothing is overwritten). See the server's backup.rs.
     fn load_owner_tab(&mut self, ctx: &egui::Context) {
         match self.settings_tab {
-            3 => {
+            4 => {
                 self.server_signup_loaded = false;
                 self.server_preview_loaded = false;
                 call(&self.inbox, ctx, Method::Get, "api/signup/settings", None, signup_reply);
                 call(&self.inbox, ctx, Method::Get, "api/link-preview/settings", None, link_preview_reply);
             }
-            4 => self.load_storage(ctx),
+            5 => self.load_storage(ctx),
             _ => {}
         }
     }
@@ -1272,8 +1261,11 @@ impl Account {
     }
 
     fn settings_tabs(&mut self, ui: &mut Ui) -> bool {
-        let labels: &[&str] =
-            if me().is_some_and(|m| m.owner) { &["Appearance", "Photos", "Backups", "Server", "Storage"] } else { &["Appearance", "Photos"] };
+        let labels: &[&str] = if me().is_some_and(|m| m.owner) {
+            &["Appearance", "Photos", "Folders", "Backups", "Server", "Storage"]
+        } else {
+            &["Appearance", "Photos", "Folders"]
+        };
         if self.settings_tab >= labels.len() {
             self.settings_tab = 0;
         }
@@ -1288,9 +1280,9 @@ impl Account {
     fn settings_ui(&mut self, ctx: &egui::Context) {
         if me().is_some_and(|m| m.owner) {
             match self.settings_tab {
-                2 => return self.backups_ui(ctx),
-                3 => return self.server_settings_ui(ctx),
-                4 => return self.storage_ui(ctx),
+                3 => return self.backups_ui(ctx),
+                4 => return self.server_settings_ui(ctx),
+                5 => return self.storage_ui(ctx),
                 _ => {}
             }
         }
@@ -1298,8 +1290,10 @@ impl Account {
         house::dialog(ctx, "starsheets_settings", 560.0, "Settings", Some(&mut close), |ui| {
             if self.settings_tabs(ui) {
                 if self.settings_tab == 1 {
-                    self.load_library_settings(ctx);
                     call(&self.inbox, ctx, Method::Get, "api/photos/faces", None, Reply::FaceSettings);
+                }
+                if self.settings_tab == 2 {
+                    self.load_paths(ctx);
                 }
                 return;
             }
@@ -1311,6 +1305,8 @@ impl Account {
                     crate::theme::set_drive_dark(dark);
                 }
                 house::note(ui, "This setting is saved in this browser. Photos always uses the dark appearance.");
+            } else if self.settings_tab == 2 {
+                self.folders_ui(ui, ctx);
             } else {
                 self.photos_settings_ui(ui, ctx);
             }
@@ -1321,128 +1317,182 @@ impl Account {
         }
     }
 
-    fn load_library_settings(&self, ctx: &egui::Context) {
+    fn load_paths(&self, ctx: &egui::Context) {
         if me().is_some() {
-            call(&self.inbox, ctx, Method::Get, "api/library-roots", None, |value| Reply::LibraryRoots(value, false));
+            call(&self.inbox, ctx, Method::Get, "api/library-roots", None, Reply::LibraryRoots);
+            call(&self.inbox, ctx, Method::Get, "api/library-paths", None, |value| Reply::Paths(value, None));
         }
     }
 
-    fn library_settings_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let Some(form) = self.library_settings.as_mut() else { return };
-        let mounts = &form.mounts;
-        let previous_mount = form.my_files.clone();
-        ui.label("My Files location");
-        let current =
-            if form.my_files.is_empty() { "Account folder" } else { mounts.get(&form.my_files).map_or("Unavailable mount", String::as_str) };
-        let location = egui::ComboBox::from_id_salt("my_files_location").selected_text(current).show_ui(ui, |ui| {
-            let account = ui.selectable_value(&mut form.my_files, String::new(), "Account folder");
-            house::target(ctx, "settings:my-files-account", account.rect);
-            for (id, path) in mounts {
-                let mount = ui.selectable_value(&mut form.my_files, id.clone(), path);
-                house::target(ctx, &format!("settings:my-files-choice:{id}"), mount.rect);
-            }
+    /// Asks which folders are inside `at` in one place (own My Files or an assigned folder).
+    fn browse_path(inbox: &Rc<RefCell<Vec<Reply>>>, ctx: &egui::Context, root: &str, at: &str) {
+        let (root, at) = (root.to_string(), at.to_string());
+        let payload = json!({"my_files": (!root.is_empty()).then_some(&root), "folder": at});
+        call(inbox, ctx, Method::Post, "api/library-folders", Some(payload), move |value| {
+            Reply::PathFolders(root, at, serde_json::from_value(value).unwrap_or_default())
         });
+    }
 
-        house::target(ctx, "settings:my-files-location", location.response.rect);
-        if previous_mount != form.my_files {
-            form.browser = None;
-        }
+    fn path_call(&mut self, ctx: &egui::Context, method: Method, url: String, body: Option<Json>, said: &'static str) {
+        self.busy = true;
+        self.error = None;
+        self.done = None;
+        call(&self.inbox, ctx, method, &url, body, move |value| Reply::Paths(value, Some(said.to_string())));
+    }
 
-        ui.label("Photos location");
-        let current = match &form.photos {
-            PhotoSource::SameAsMyFiles => "Same as My Files",
-            PhotoSource::Folder => "Folder in My Files",
-            PhotoSource::Mount(id) => mounts.get(id).map_or("Unavailable mount", String::as_str),
+    /// Settings > Folders: two separate lists, each person's own.
+    fn folders_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let Some(paths) = self.paths.clone() else {
+            house::note(ui, "Loading folders…");
+            return;
         };
-        let location = egui::ComboBox::from_id_salt("photos_location").selected_text(current).show_ui(ui, |ui| {
-            ui.selectable_value(&mut form.photos, PhotoSource::SameAsMyFiles, "Same as My Files");
-            let folder = ui.selectable_value(&mut form.photos, PhotoSource::Folder, "Folder in My Files");
-            house::target(ctx, "settings:photos-folder-choice", folder.rect);
-            for (id, path) in mounts {
-                ui.selectable_value(&mut form.photos, PhotoSource::Mount(id.clone()), path);
-            }
-        });
-        house::target(ctx, "settings:photos-location", location.response.rect);
-        if form.photos == PhotoSource::Folder {
-            {
-                let field = Self::field(ui, &mut form.folder, "Folder path within My Files", false);
-                house::target(ctx, "settings:photos-folder", field.rect);
-                let browse = ui.add_enabled(!self.busy, egui::Button::new("Browse folders"));
-                house::target(ctx, "settings:photos-browse", browse.rect);
-                if browse.clicked() {
-                    Self::browse_library(&self.inbox, ctx, &mut self.busy, &mut self.error, &form.my_files, String::new());
-                }
-            }
-            let mut next = None;
-            let mut select = None;
-            if let Some((path, children)) = &form.browser {
-                ui.label(if path.is_empty() { "My Files".to_string() } else { format!("My Files / {path}") });
-                ui.add_enabled_ui(!self.busy, |ui| {
-                    ui.horizontal(|ui| {
-                        let up = ui.add_enabled(!path.is_empty(), egui::Button::new("Up"));
-                        house::target(ctx, "settings:photos-browse-up", up.rect);
-                        if up.clicked() {
-                            next = Some(path.rsplit_once('/').map_or("", |(parent, _)| parent).to_string());
+        let username = me().map(|m| m.username).unwrap_or_default();
+        let lists = [
+            ("drive", "Drive folders", "These are the folders Drive shows as My Files."),
+            ("photos", "Photos folders", "Photos looks for pictures in these folders."),
+        ];
+        let mut state = json!({"editor": null});
+        for (kind, title, about) in lists {
+            let heading = ui.label(RichText::new(title).strong().color(theme::text()));
+            house::target(ctx, &format!("settings:folders:{kind}"), heading.rect);
+            house::note(ui, about);
+            let entries: Vec<Json> = paths[kind].as_array().cloned().unwrap_or_default();
+            let mut shown = Vec::new();
+            for entry in &entries {
+                let (id, path) = (entry["id"].as_str().unwrap_or_default().to_string(), entry["path"].as_str().unwrap_or_default().to_string());
+                let name = crate::folderlist::show_path(&username, &path);
+                let label = entry["label"].as_str().unwrap_or_default();
+                shown.push(json!({"path": path, "label": label, "available": entry["available"]}));
+                ui.horizontal(|ui| {
+                    let text = if label.is_empty() { name.clone() } else { format!("{label} ({name})") };
+                    let text = if entry["available"].as_bool() == Some(false) { format!("{text} (not available)") } else { text };
+                    let row = ui.label(RichText::new(text).color(theme::text()));
+                    house::target(ctx, &format!("settings:folders:{kind}:row:{path}"), row.rect);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let remove = ui
+                            .add_enabled(!self.busy, house::secondary("Remove"))
+                            .on_hover_text("Takes the folder out of this list. Your files are not deleted.");
+                        house::target(ctx, &format!("settings:folders:{kind}:remove:{path}"), remove.rect);
+                        if remove.clicked() {
+                            self.path_call(
+                                ctx,
+                                Method::Delete,
+                                format!("api/library-paths/{kind}/{id}"),
+                                None,
+                                "Folder removed. Your files are untouched.",
+                            );
                         }
-                        let choose = ui.add_enabled(!path.is_empty(), egui::Button::new("Use this folder"));
-                        house::target(ctx, "settings:photos-browse-use", choose.rect);
-                        if choose.clicked() {
-                            select = Some(path.clone());
+                        let edit = ui.add_enabled(!self.busy, house::secondary("Edit"));
+                        house::target(ctx, &format!("settings:folders:{kind}:edit:{path}"), edit.rect);
+                        if edit.clicked() {
+                            let (root, at) = crate::folderlist::split_root(&username, &self.mounts, &path);
+                            Self::browse_path(&self.inbox, ctx, &root, &at);
+                            self.path_editor = Some(PathEditor { kind, id: Some(id.clone()), root, at, children: Vec::new() });
                         }
                     });
-                    egui::ScrollArea::vertical().id_salt("library_folder_browser").max_height(160.0).show(ui, |ui| {
-                        for name in children {
-                            let row = ui.button(name);
-                            house::target(ctx, &format!("settings:photos-browse:{name}"), row.rect);
-                            if row.clicked() {
-                                next = Some(if path.is_empty() { name.clone() } else { format!("{path}/{name}") });
-                            }
-                        }
-                    });
-                    if children.is_empty() {
-                        ui.label("No subfolders");
-                    }
                 });
             }
-            if let Some(path) = select {
-                form.folder = path;
-                form.browser = None;
+            if entries.is_empty() {
+                house::note(ui, "No folders in this list.");
             }
-            if let Some(path) = next {
-                Self::browse_library(&self.inbox, ctx, &mut self.busy, &mut self.error, &form.my_files, path);
+            let open_here = self.path_editor.as_ref().is_some_and(|e| e.kind == kind);
+            if open_here {
+                self.picker_ui(ui, ctx, &username);
+            } else {
+                let add = ui.add_enabled(!self.busy, house::secondary("Add folder"));
+                house::target(ctx, &format!("settings:folders:{kind}:add"), add.rect);
+                if add.clicked() {
+                    Self::browse_path(&self.inbox, ctx, "", "");
+                    self.path_editor = Some(PathEditor { kind, id: None, root: String::new(), at: String::new(), children: Vec::new() });
+                }
             }
-        } else {
-            form.browser = None;
+            state[kind] = json!(shown);
+            house::gap(ui);
         }
-
-        let valid = form.photos != PhotoSource::Folder || !form.folder.is_empty();
-        let save = ui.add_enabled(valid && !self.busy, egui::Button::new("Save library locations"));
-        house::target(ctx, "settings:save-library", save.rect);
-        if save.clicked() {
-            let files = (!form.my_files.is_empty()).then_some(form.my_files.as_str());
-            let photos = match &form.photos {
-                PhotoSource::SameAsMyFiles => Json::Null,
-                PhotoSource::Folder => json!({"folder": form.folder}),
-                PhotoSource::Mount(id) => json!({"mount": id}),
-            };
-            self.busy = true;
-            self.error = None;
-            self.done = None;
-            call(&self.inbox, ctx, Method::Put, "api/library-roots", Some(json!({"my_files": files, "photos": photos})), |value| {
-                Reply::LibraryRoots(value, true)
-            });
+        if let Some(e) = &self.path_editor {
+            state["editor"] = json!({"kind": e.kind, "editing": e.id.is_some(), "root": e.root, "at": e.at, "folders": e.children});
         }
-        house::gap(ui);
+        FOLDERS_STATE.with(|s| *s.borrow_mut() = state);
+        house::note(ui, "Removing a folder only takes it off the list. Files stay where they are, and Photos keeps the names you gave to faces.");
     }
 
-    fn browse_library(inbox: &Rc<RefCell<Vec<Reply>>>, ctx: &egui::Context, busy: &mut bool, error: &mut Option<String>, mount: &str, path: String) {
-        *busy = true;
-        *error = None;
-        let mount = mount.to_string();
-        let payload = json!({"my_files": (!mount.is_empty()).then_some(&mount), "folder": path});
-        call(inbox, ctx, Method::Post, "api/library-folders", Some(payload), move |value| {
-            Reply::LibraryFolders(mount, path, serde_json::from_value(value).unwrap_or_default())
+    /// The folder picker: choose where to look, open folders, then use the one shown.
+    fn picker_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, username: &str) {
+        let Some(editor) = self.path_editor.as_mut() else { return };
+        let (kind, mounts) = (editor.kind, &self.mounts);
+        let mut go: Option<(String, String)> = None;
+        let mut chosen = false;
+        let mut cancel = false;
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            let title = if editor.id.is_some() { "Change folder" } else { "Add a folder" };
+            let t = ui.label(RichText::new(title).color(theme::text()));
+            house::target(ctx, &format!("settings:folders:{kind}:editor"), t.rect);
+            house::note(ui, "You can pick from your own files and from folders the owner gave you.");
+            let current = if editor.root.is_empty() { "My Files".to_string() } else { mounts.get(&editor.root).cloned().unwrap_or_default() };
+            let combo = egui::ComboBox::from_id_salt(("folder_root", kind)).selected_text(current).show_ui(ui, |ui| {
+                let own = ui.selectable_label(editor.root.is_empty(), "My Files");
+                house::target(ctx, &format!("settings:folders:{kind}:root:mine"), own.rect);
+                if own.clicked() {
+                    go = Some((String::new(), String::new()));
+                }
+                for (id, path) in mounts {
+                    let r = ui.selectable_label(&editor.root == id, path);
+                    house::target(ctx, &format!("settings:folders:{kind}:root:{id}"), r.rect);
+                    if r.clicked() {
+                        go = Some((id.clone(), String::new()));
+                    }
+                }
+            });
+            house::target(ctx, &format!("settings:folders:{kind}:place"), combo.response.rect);
+            let here = crate::folderlist::join_root(username, mounts, &editor.root, &editor.at).unwrap_or_default();
+            house::text(ui, &crate::folderlist::show_path(username, &here));
+            ui.horizontal(|ui| {
+                let up = ui.add_enabled(!editor.at.is_empty(), house::secondary("Up"));
+                house::target(ctx, &format!("settings:folders:{kind}:up"), up.rect);
+                if up.clicked() {
+                    go = Some((editor.root.clone(), editor.at.rsplit_once('/').map_or("", |(parent, _)| parent).to_string()));
+                }
+                let use_it = ui.add(house::primary(if editor.id.is_some() { "Use this folder" } else { "Add this folder" }));
+                house::target(ctx, &format!("settings:folders:{kind}:use"), use_it.rect);
+                chosen = use_it.clicked();
+                let no = ui.add(house::secondary("Cancel"));
+                house::target(ctx, &format!("settings:folders:{kind}:cancel"), no.rect);
+                cancel = no.clicked();
+            });
+            egui::ScrollArea::vertical().id_salt(("folder_picker", kind)).max_height(160.0).show(ui, |ui| {
+                for name in &editor.children {
+                    let row = ui.button(name);
+                    house::target(ctx, &format!("settings:folders:{kind}:browse:{name}"), row.rect);
+                    if row.clicked() {
+                        go = Some((editor.root.clone(), if editor.at.is_empty() { name.clone() } else { format!("{}/{name}", editor.at) }));
+                    }
+                }
+                if editor.children.is_empty() {
+                    ui.label("No subfolders");
+                }
+            });
         });
+        if let Some((root, at)) = go {
+            Self::browse_path(&self.inbox, ctx, &root, &at);
+            if let Some(e) = self.path_editor.as_mut() {
+                (e.root, e.at, e.children) = (root, at, Vec::new());
+            }
+        }
+        if cancel {
+            self.path_editor = None;
+        }
+        if chosen
+            && let Some(e) = &self.path_editor
+            && let Some(path) = crate::folderlist::join_root(username, &self.mounts, &e.root, &e.at)
+        {
+            let (kind, id) = (e.kind, e.id.clone());
+            match id {
+                Some(id) => {
+                    self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}/{id}"), Some(json!({"path": path})), "Folder changed.")
+                }
+                None => self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}"), Some(json!({"path": path})), "Folder added."),
+            }
+        }
     }
 
     fn photos_settings_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -1454,7 +1504,6 @@ impl Account {
         {
             let _ = storage.set_item(PHOTOS_AVAILABLE, if enabled { "1" } else { "0" });
         }
-        self.library_settings_ui(ui, ctx);
         let Some(state) = &self.face_settings else {
             house::note(ui, "Loading face recognition settings…");
             return;

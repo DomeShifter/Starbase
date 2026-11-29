@@ -136,6 +136,10 @@ enum View {
     Storage,
     /// The server owner's view of every folder ("" = everyone's folders).
     Everyone(String),
+    /// A file-type page of the app selector (card 68): every spreadsheet, document or presentation
+    /// I can open ("sheet", "doc", "slides", as in the Type chip), newest first, with a New button.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    Kind(&'static str),
 }
 
 enum Reply {
@@ -935,6 +939,11 @@ impl Home {
                 files.truncate(60);
                 return (Vec::new(), files);
             }
+            Some(View::Kind(kind)) => {
+                let mut files: Vec<FileRow> = drive_files().filter(|f| filters::kind_of(&f.name) == kind).cloned().collect();
+                files.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
+                return (Vec::new(), files);
+            }
             Some(View::Storage) => {
                 let mut files: Vec<FileRow> = drive_files().filter(|f| !self.accounts || f.owner == self.space).cloned().collect();
                 files.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name)));
@@ -1097,6 +1106,7 @@ impl Home {
             Some(View::Starred) => parts.push(("Starred".into(), None)),
             Some(View::Bin) => parts.push(("Bin".into(), None)),
             Some(View::Storage) => parts.push(("Storage".into(), None)),
+            Some(View::Kind(kind)) => parts.push((filters::kind_label(kind).into(), None)),
             None => {}
         }
         parts
@@ -1397,7 +1407,13 @@ impl Home {
     fn top_ui(&mut self, ui: &mut Ui) {
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             #[cfg(target_arch = "wasm32")]
-            self.workspace_menu(ui, header::Workspace::Drive);
+            {
+                let current = match self.view {
+                    Some(View::Kind(kind)) => header::Workspace::of_kind(kind).unwrap_or(header::Workspace::Drive),
+                    _ => header::Workspace::Drive,
+                };
+                self.workspace_menu(ui, current);
+            }
             #[cfg(not(target_arch = "wasm32"))]
             header::brand(ui, crate::icons::drive_logo(36.0), "Starbase Drive", None);
             self.new_ui(ui);
@@ -1427,6 +1443,7 @@ impl Home {
 
     #[cfg(target_arch = "wasm32")]
     fn workspace_menu(&mut self, ui: &mut Ui, current: header::Workspace) {
+        header::set_slides(self.store.has_slides());
         if let Some(next) = header::workspace(ui, current, self.can_open_photos(), true) {
             self.switch_workspace(ui.ctx(), next);
         }
@@ -1455,6 +1472,14 @@ impl Home {
         if next == Workspace::Notes {
             self.show_notes();
             self.refresh(ctx);
+        }
+        if let Some(kind) = next.kind() {
+            self.navigate(View::Kind(kind));
+        } else if next == Workspace::Drive
+            && matches!(self.view, None | Some(View::Kind(_)))
+            && let Some(root) = self.mine_root().map(str::to_string)
+        {
+            self.navigate(View::Mine(root));
         }
         ctx.request_repaint();
     }
