@@ -39,8 +39,9 @@ def stop_edit(s):
 
 
 def settings(s, tab="Spelling"):
-    s.click_text("account:avatar")
-    s.click_text("Settings…")
+    s.click_xy(71, 44)  # File menu (DOM menu bar)
+    time.sleep(0.5)
+    s.click_text("Settings")
     s.click_text(f"tab:{tab}")
     waitfor(s, lambda: s.snapshot("targets.spell:on") is not None, "Spelling tab shown")
 
@@ -54,13 +55,15 @@ def check(browser, testn):
         s.sign_in("ada")
         # Old browser-only list (must move to the account once, then be deleted from localStorage).
         s.open("sheets")
+        # Re-runnable: start from an empty word list (earlier runs leave words on the account).
+        s.pg.evaluate("fetch('/api/words').then(r=>r.json()).then(j=>Promise.all((j.words||[]).map(w=>fetch('/api/words/'+encodeURIComponent(w),{method:'DELETE'}))))")
         s.pg.evaluate("localStorage.setItem('starsheets_words','zebrafishx\\nkanbanx')")
         s.pg.evaluate("localStorage.removeItem('starsheets.spell')")
         s.open("sheets")
 
         # 1. UK default: colour fine, wrld marked, London not marked in a cell.
         type_in_cell(s, "colour wrld London")
-        waitfor(s, lambda: s.snapshot("spell.loaded") == "en-gb" and s.snapshot("spell.source") == "Server", "UK dictionary + words loaded")
+        waitfor(s, lambda: s.snapshot("spell.loaded") == "en-GB" and s.snapshot("spell.source") == "Server", "UK dictionary + words loaded")
         waitfor(s, lambda: marked(s) == ["wrld"], "only wrld marked (colour right in UK, London skipped)")
         # 8. old localStorage list migrated (after the 200), and gone from the browser.
         waitfor(s, lambda: s.snapshot("spell.migrated") is True, "old list migrated")
@@ -70,9 +73,19 @@ def check(browser, testn):
         # 4. Suggestion: click the marked word, pick "world"; then Add to dictionary for another word.
         stop_edit(s)
         s.key("Escape")
+        # Pick a suggestion: the cell text must change to the chosen word.
+        type_in_cell(s, "wrld")
+        s.click_xy(CELL[0] - 40, CELL[1] - 6)
+        time.sleep(0.5)
+        s.shot("underline-menu")
+        s.click_text("world")
+        s.key("Return")
+        s.key("Up")
+        waitfor(s, lambda: s.snapshot("cell.input") == "world", "suggestion replaced the cell text")
+        s.key("Escape")
         # Add to dictionary through the menu (click on the word in the cell being edited).
         type_in_cell(s, "wrld")
-        s.click_xy(CELL[0] - 80, CELL[1] + 6)  # inside the cell text; the grid moves the caret to the click
+        s.click_xy(CELL[0] - 40, CELL[1] - 6)  # inside the cell text; the grid moves the caret to the click
         time.sleep(0.5)
         s.click_text("Add “wrld” to dictionary")
         waitfor(s, lambda: "wrld" in (s.snapshot("spell.words") or []), "wrld added to the account")
@@ -89,12 +102,13 @@ def check(browser, testn):
 
         # 3. Settings: US switch marks "colour"; UK back; add/remove/import; off = no underlines.
         settings(s)
+        s.shot("spelling-tab")
         s.click_text("select:spell_lang")
         s.click_text("select:spell_lang:American English (US)")
-        waitfor(s, lambda: s.snapshot("spell.lang") == "en-us", "US chosen")
+        waitfor(s, lambda: s.snapshot("spell.lang") == "en-US", "US chosen")
         close_settings(s)
         type_in_cell(s, "colour")
-        waitfor(s, lambda: s.snapshot("spell.loaded") == "en-us" and marked(s) == ["colour"], "US marks colour")
+        waitfor(s, lambda: s.snapshot("spell.loaded") == "en-US" and marked(s) == ["colour"], "US marks colour")
         stop_edit(s)
 
         settings(s)
@@ -126,7 +140,7 @@ def check(browser, testn):
         s.sign_in("bob")
         s.open("sheets")
         type_in_cell(s, "wrld")
-        waitfor(s, lambda: s.snapshot("spell.source") == "Server" and s.snapshot("spell.loaded") == "en-gb", "bob loaded")
+        waitfor(s, lambda: s.snapshot("spell.source") == "Server" and s.snapshot("spell.loaded") == "en-GB", "bob loaded")
         words = s.snapshot("spell.words")
         assert "wrld" not in words and "quuxa" not in words, words
         waitfor(s, lambda: marked(s) == ["wrld"], "wrld is marked for bob")
@@ -138,6 +152,6 @@ p.add_argument("--testn", type=int, required=True)
 p.add_argument("--remote", action="store_true")
 a = p.parse_args()
 if not a.remote:
-    sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/spell-sheets-input"))
+    sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/spell-sheets-input", shots_to=str(Path.home() / ".cache/starbase-shots/sp4")))
 for browser in ("chromium", "firefox"):
     check(browser, a.testn)
