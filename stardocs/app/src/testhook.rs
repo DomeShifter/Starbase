@@ -225,6 +225,18 @@ fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egu
         "format": format,
         "view": view,
         "words": words,
+        // Spelling (words.rs): language, and the account words load/sends.
+        "spell": {
+            "defaultLanguage": app.session.prefs.default_language,
+            "userWords": wordcraft_engine::proof::user_dictionary(),
+            "generation": wordcraft_engine::proof::dictionary_generation(),
+            "load": crate::words::info().load,
+            "sentAdd": crate::words::info().sent_add,
+            "sentRemove": crate::words::info().sent_remove,
+            "failed": crate::words::info().failed,
+            // Is the full English dictionary in the build? Each word checked as UK / US English.
+            "probe": ["colour", "color", "organise", "aardvark", "wrld", "teh"].iter().map(|w| json!({ "word": w, "gb": wordcraft_engine::proof::is_correct_for(w, Some("en-GB")), "us": wordcraft_engine::proof::is_correct_for(w, Some("en-US")) })).collect::<Vec<_>>(),
+        },
         "text": text,
         "textTruncated": truncated,
         "dirty": app.session.dirty,
