@@ -480,6 +480,8 @@ mod locked_tests;
 mod people_tests;
 #[path = "scan_now_tests.rs"]
 mod scan_now_tests;
+#[path = "tags_api_tests.rs"]
+mod tags_api_tests;
 
 mod http {
     use super::*;
