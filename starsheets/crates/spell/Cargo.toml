@@ -12,8 +12,15 @@ publish = false
 # Bake the en-GB and en-US data into the binary (desktop builds, tests). The web build leaves
 # it off and fetches data/<lang>/spelling.{aff,dic} the first time a word is checked.
 embed = []
+# The browser side (src/web.rs): the fetch calls for the dictionaries and /api/words. The
+# answer-reading helpers there are always built (and tested natively); the apps' wasm builds turn this on.
+web = ["dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
 
 [dependencies]
 # The same craft-libs commit Docs pins (stardocs/Cargo.toml). Only its Hunspell reader and
 # suggester are used, so no CRAFT_I18N_DIR is needed: the data comes from data/ here.
 craft-proof = { git = "https://github.com/storytold/craft-libs", rev = "01315d9c92b5b0e69082d35ca56099461a1efd45", version = "=0.1.0" }
+serde_json = { workspace = true }
+wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+web-sys = { version = "0.3", optional = true, features = ["Window", "Request", "RequestInit", "Response", "Headers"] }
