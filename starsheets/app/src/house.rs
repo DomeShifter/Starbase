@@ -807,3 +807,34 @@ pub fn show_toast(ctx: &egui::Context) {
         });
     ctx.request_repaint_after(std::time::Duration::from_millis(200));
 }
+
+/// A shared side panel's remembered state (`starbase_design::ui::side_panel`, card #54). On the web
+/// the first call per panel puts back what [`remember_side`] saved in local storage, so the open
+/// state and width survive a reload (desktop: eframe persists egui memory).
+pub fn side_state(ctx: &egui::Context, id: &str) -> starbase_design::ui::SideState {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let done = egui::Id::unique(("side-panel-restored", id));
+        if !ctx.data(|d| d.get_temp::<bool>(done).unwrap_or(false)) {
+            ctx.data_mut(|d| d.insert_temp(done, true));
+            if let Some(s) = web_sys::window()
+                .and_then(|w| w.local_storage().ok().flatten())
+                .and_then(|s| s.get_item(&format!("starbase.side.{id}")).ok().flatten())
+                .and_then(|t| starbase_design::ui::SideState::from_text(&t))
+            {
+                starbase_design::ui::set_side_state(ctx, id, s);
+            }
+        }
+    }
+    starbase_design::ui::side_state(ctx, id)
+}
+
+/// Saves a side panel's open state and width for the next visit (web: local storage).
+pub fn remember_side(ctx: &egui::Context, id: &str) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = s.set_item(&format!("starbase.side.{id}"), &starbase_design::ui::side_state(ctx, id).to_text());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (ctx, id);
+}
