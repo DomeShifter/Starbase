@@ -71,10 +71,10 @@ def main():
     d4 = []
     for cellref in ("D4", "D5"):
         S.hook("selection.set", range=cellref); time.sleep(0.5); d4.append(S.snapshot("cell.input"))
-    # Opening the box commits the half-typed cell ("hi"); after Esc the grid has focus again, so "yo" is typed into a cell
-    rec("sheets: half-typed text kept, no '/' typed", d4[0] == "hi" and not any("/" in (x or "") for x in d4), d4)
-    # After Esc the page focus is handed back to the canvas (crates/cmdsearch keys_to_canvas), so "yo" lands in a cell
-    rec("sheets: keys after Esc reach a cell without a click", "yo" in d4, d4)
+    # The half-typed cell stays open under the box; after Esc the cell editor gets the keyboard back
+    # (crates/cmdsearch give_back), so "yo" carries on the same edit: D4 = "hiyo", as in Google Sheets.
+    rec("sheets: half-typed text kept, no '/' typed", d4[0].startswith("hi") and not any("/" in (x or "") for x in d4), d4)
+    rec("sheets: keys after Esc reach the cell without a click", d4[0] == "hiyo", d4)
     S.key("alt+slash"); type_("share"); r = box().get("results", []); S.key("Escape")
     print("INFO sheets 'share' ->", r, flush=True)
     S.shot(f"{br}-sheets")
