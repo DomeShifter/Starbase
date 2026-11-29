@@ -172,7 +172,15 @@ pub fn photo_scope(store: &Store, user: &User) -> Option<Vec<Root>> {
         return None;
     }
     match saved_paths(store, user) {
-        Some(saved) => Some(paths_with(store, user, Kind::Photos, &saved, &mount_table()).into_iter().map(|(_, root)| root).collect()),
+        Some(saved) => {
+            // Photos listed as just the account's own space is the same as never choosing: shared-with-me pictures stay visible.
+            if let [only] = saved.photos.as_slice()
+                && only.path == user.username
+            {
+                return None;
+            }
+            Some(paths_with(store, user, Kind::Photos, &saved, &mount_table()).into_iter().map(|(_, root)| root).collect())
+        }
         None => configured_roots(store, user).map(|roots| vec![roots.photos]),
     }
 }
@@ -233,11 +241,27 @@ pub fn face_model(store: &Store, user: Option<&User>, model: &str) -> String {
 fn legacy_face_scope(store: &Store, user: &User) -> Option<String> {
     use sha2::{Digest as _, Sha256};
 
-    let root = configured_roots(store, user)?.photos;
+    // From the stored selection, whether or not its mount is up right now: the scope must not change when a mount is down.
+    let (_, root) = stored_roots(store, user)?;
     let prefs = spaces::prefs(store, &user.username);
     let Some(key) = prefs.get(KEY).and_then(Value::as_str).filter(|key| valid_key(key)) else { return Some("unavailable".into()) };
-    let Root::Available(root) = root else { return Some("unavailable".into()) };
     Some(hex::encode(Sha256::digest(format!("{key}\0{}\0{root}", user.username))))
+}
+
+/// The My Files and Photos paths of the saved single-root selection, available or not.
+fn stored_roots(store: &Store, user: &User) -> Option<(String, String)> {
+    if !store.spaces || !valid_account_name(store, user) {
+        return None;
+    }
+    let prefs = spaces::prefs(store, &user.username);
+    let saved = serde_json::from_value::<SavedRoots>(prefs.get(SELECTION)?.clone()).ok()?;
+    let files = saved.my_files.as_ref().map_or_else(|| user.username.clone(), |a| a.path.clone());
+    let photos = match &saved.photos {
+        None => files.clone(),
+        Some(SavedPhotos::Mount(a)) => a.path.clone(),
+        Some(SavedPhotos::Folder(f)) => store::join(&files, f),
+    };
+    Some((files, photos))
 }
 
 fn resolve_saved(store: &Store, user: &User, selection: &Value, choices: &BTreeMap<String, String>) -> Roots {
@@ -256,6 +280,7 @@ pub fn set_roots(store: &Store, user: &User, my_files: Option<&str>, photos: Opt
 
 fn set_with(store: &Store, user: &User, my_files: Option<&str>, photos: Option<PhotosChoice>, table: &MountTable) -> io::Result<Roots> {
     let mut prefs = spaces::prefs(store, &user.username);
+    let first_scope = saved_paths(store, user).is_none().then(|| legacy_face_scope(store, user));
     let choices = choices_with(store, user, prefs.get(KEY), table);
     let assigned = |id: &str| -> io::Result<Assignment> {
         choices
@@ -293,6 +318,13 @@ fn set_with(store: &Store, user: &User, my_files: Option<&str>, photos: Option<P
         list.drive = one(&resolved.my_files, &list.drive);
         list.photos = one(&resolved.photos, &list.photos);
         prefs.insert(PATHS.to_string(), json!(list));
+    } else if let Some(face_scope) = first_scope {
+        // First change through the old form: write the lists now, keeping the face scope it had before this change.
+        let one = |root: &Root| match root {
+            Root::Available(path) => vec![LibraryPath { id: store::random_hex(4), path: path.clone(), label: String::new() }],
+            Root::Unavailable => Vec::new(),
+        };
+        prefs.insert(PATHS.to_string(), json!(SavedPaths { drive: one(&resolved.my_files), photos: one(&resolved.photos), face_scope }));
     }
     spaces::save_prefs(store, &user.username, &prefs)?;
     Ok(resolved)
@@ -411,7 +443,17 @@ fn library_paths_with(store: &Store, user: &User, kind: Kind, table: &MountTable
         Kind::Drive => legacy.my_files,
         Kind::Photos => legacy.photos,
     };
-    let path = if let Root::Available(path) = &root { path.clone() } else { String::new() };
+    let path = match (&root, stored_roots(store, user)) {
+        (Root::Available(path), _) => path.clone(),
+        (_, Some((files, photos))) => {
+            if kind == Kind::Drive {
+                files
+            } else {
+                photos
+            }
+        }
+        _ => String::new(),
+    };
     vec![(LibraryPath { id: "main".into(), path, label: String::new() }, root)]
 }
 
@@ -421,9 +463,10 @@ fn materialise(store: &Store, user: &User, table: &MountTable) -> SavedPaths {
         return saved;
     }
     let keep = |kind| -> Vec<LibraryPath> {
-        library_paths_with(store, user, kind, table).into_iter().filter(|(_, root)| *root != Root::Unavailable).map(|(entry, _)| entry).collect()
+        // An unavailable old library stays in the list (as unavailable) so it comes back with its mount.
+        library_paths_with(store, user, kind, table).into_iter().map(|(entry, _)| entry).collect()
     };
-    SavedPaths { drive: keep(Kind::Drive), photos: keep(Kind::Photos), face_scope: legacy_face_scope(store, user).filter(|s| s != "unavailable") }
+    SavedPaths { drive: keep(Kind::Drive), photos: keep(Kind::Photos), face_scope: legacy_face_scope(store, user) }
 }
 
 fn overlaps(a: &str, b: &str) -> bool {
@@ -860,7 +903,8 @@ mod tests {
         // A saved single Photos folder becomes the first entry, the Drive root stays.
         set_with(&f.store, &f.ann, None, Some(PhotosChoice::Folder("Library".into())), &MountTable::new()).unwrap();
         let scope_before = face_model(&f.store, Some(&f.ann), "m");
-        assert!(scope_before.starts_with("m:") && scope_before.len() > 10);
+        // The old PUT form no longer changes the face scope (it was the plain model before).
+        assert_eq!(scope_before, "m");
         add(&f, &f.ann, Kind::Photos, "ann/Other").unwrap();
         let photos: Vec<_> = library_paths(&f.store, &f.ann, Kind::Photos).unwrap().into_iter().map(|(e, _)| e.path).collect();
         assert_eq!(photos, ["ann/Library", "ann/Other"]);
@@ -991,5 +1035,52 @@ mod tests {
         fs::remove_dir(f.store.full("ann/Pics")).unwrap();
         assert_eq!(library_paths(&f.store, &f.ann, Kind::Photos).unwrap()[0].1, Root::Unavailable);
         assert!(!photo_allows(photo_scope(&f.store, &f.ann).as_deref(), "ann/Pics/a.jpg"));
+    }
+
+    #[test]
+    fn first_change_while_the_old_library_is_unavailable_keeps_its_faces() {
+        let f = Fixture::new();
+        f.directory("ann/Lib");
+        f.directory("ann/Other");
+        let ann_key = account_key(&f.store, &f.ann).unwrap();
+        set_with(&f.store, &f.ann, None, Some(PhotosChoice::Folder("Lib".into())), &MountTable::new()).unwrap();
+        // Undo the list the PUT wrote, to model an account saved before lists existed.
+        let mut prefs = spaces::prefs(&f.store, "ann");
+        prefs.remove(PATHS);
+        spaces::save_prefs(&f.store, "ann", &prefs).unwrap();
+        let before = face_model(&f.store, Some(&f.ann), "m");
+        assert!(before.starts_with("m:"), "{before} {ann_key}");
+        fs::remove_dir(f.store.full("ann/Lib")).unwrap();
+        add_path_with(&f.store, &f.ann, Kind::Drive, "ann/Other", "", &MountTable::new()).ok();
+        assert_eq!(face_model(&f.store, Some(&f.ann), "m"), before);
+        let photos = library_paths(&f.store, &f.ann, Kind::Photos).unwrap();
+        assert_eq!((photos[0].0.path.as_str(), &photos[0].1), ("ann/Lib", &Root::Unavailable));
+        f.directory("ann/Lib");
+        assert_eq!(library_paths(&f.store, &f.ann, Kind::Photos).unwrap()[0].1, Root::Available("ann/Lib".into()));
+    }
+
+    #[test]
+    fn the_old_put_form_keeps_the_face_scope_of_an_account_without_lists() {
+        let f = Fixture::new();
+        f.directory("ann/Lib");
+        assert_eq!(face_model(&f.store, Some(&f.ann), "m"), "m");
+        set_with(&f.store, &f.ann, None, Some(PhotosChoice::Folder("Lib".into())), &MountTable::new()).unwrap();
+        assert_eq!(face_model(&f.store, Some(&f.ann), "m"), "m");
+        set_with(&f.store, &f.ann, None, None, &MountTable::new()).unwrap();
+        assert_eq!(face_model(&f.store, Some(&f.ann), "m"), "m");
+    }
+
+    #[test]
+    fn a_drive_only_change_leaves_photos_scope_unset() {
+        let f = Fixture::new();
+        f.directory("ann/Docs");
+        assert_eq!(photo_scope(&f.store, &f.ann), None);
+        // Drive: replace the whole space by a folder; Photos was never chosen.
+        let main = library_paths(&f.store, &f.ann, Kind::Drive).unwrap()[0].0.id.clone();
+        remove_path(&f.store, &f.ann, Kind::Drive, &main).unwrap();
+        add_path_with(&f.store, &f.ann, Kind::Drive, "ann/Docs", "", &MountTable::new()).unwrap();
+        // None: pictures other people shared with ann (outside ann/) are still covered.
+        assert_eq!(photo_scope(&f.store, &f.ann), None);
+        assert!(photo_allows(photo_scope(&f.store, &f.ann).as_deref(), "bob/Shared/x.jpg"));
     }
 }
