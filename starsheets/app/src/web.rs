@@ -341,7 +341,12 @@ impl eframe::App for WebShell {
             return;
         }
         let open = (!self.home.active).then(|| self.app.session.active().map(|d| d.display_title())).flatten();
-        set_tab_title(open.as_deref(), self.home.active && self.home.in_photo_mode(), self.home.active && self.home.in_kanban());
+        set_tab_title(
+            open.as_deref(),
+            self.home.active && self.home.in_photo_mode(),
+            self.home.active && self.home.in_kanban(),
+            self.home.active && self.home.in_notes(),
+        );
         if self.home.active {
             let ctx = ui.ctx().clone();
             self.home.ui(ui);
@@ -1010,7 +1015,7 @@ fn install_wake(ctx: &egui::Context) {
 /// the StarSheets icon, as Google Sheets' tab shows the file's name; "Starbase Drive" with the
 /// Starbase Drive icon on the home screen. eframe's web runner ignores `ViewportCommand::Title`, so the
 /// page's own `document.title` and icon links (index.html) are set here, and only when they change.
-fn set_tab_title(file: Option<&str>, photos: bool, kanban: bool) {
+fn set_tab_title(file: Option<&str>, photos: bool, kanban: bool, notes: bool) {
     thread_local!(static SHOWN: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) });
     let title = match file {
         Some(name) => {
@@ -1023,6 +1028,7 @@ fn set_tab_title(file: Option<&str>, photos: bool, kanban: bool) {
         }
         None if photos => "Starbase Photos".to_string(),
         None if kanban => "Starbase Kanban".to_string(),
+        None if notes => "Starbase Notes".to_string(),
         None => "Starbase Drive".to_string(),
     };
     let icon = if file.is_some() {
@@ -1031,6 +1037,8 @@ fn set_tab_title(file: Option<&str>, photos: bool, kanban: bool) {
         "starphotos"
     } else if kanban {
         "starkanban"
+    } else if notes {
+        "starnotes"
     } else {
         "stardrive"
     };

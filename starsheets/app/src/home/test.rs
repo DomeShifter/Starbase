@@ -24,8 +24,13 @@ impl Home {
         let kanban = self.kanban.as_ref().map(|k| k.test_state());
         #[cfg(not(target_arch = "wasm32"))]
         let kanban: Option<Json> = None;
+        #[cfg(target_arch = "wasm32")]
+        let notes = self.notes.as_ref().map(|n| n.test_state());
+        #[cfg(not(target_arch = "wasm32"))]
+        let notes: Option<Json> = None;
         json!({
             "kanban": kanban,
+            "notes": notes,
             // The "+ New" button of the top bar (targets "New" in Drive, "photos:new" in Photos).
             "new": json!({ "menu_open": self.new_open }),
             "preview": self.file_preview.as_ref().map(|p| p.test_state()),
