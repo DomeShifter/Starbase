@@ -40,11 +40,11 @@ mod photos;
 pub(crate) use photos::decode_web;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use photos::said;
-#[cfg(target_arch = "wasm32")]
 mod commands;
 mod sharing;
 mod sidebar;
 mod templates;
+#[cfg(target_arch = "wasm32")]
 mod test;
 pub(crate) mod textpreview;
 mod undo;
