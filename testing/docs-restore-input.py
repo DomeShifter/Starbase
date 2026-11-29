@@ -20,32 +20,54 @@ def saved(s, secs=60):
     return False
 
 
-def run(testn):
+def typ(txt):
+    subprocess.run(["xdotool", "type", "--delay", "60", txt])
+
+
+BROWSERS = ["chromium", "firefox"]
+
+
+def run(base, testn, rowxy):
     fails = 0
-    for br in ("chromium", "firefox"):
+    for br in BROWSERS:
         try:
-            with Session(br, testn=testn, outdir="shots") as s:
+            with Session(br, testn=testn, base=base, outdir="shots") as s:
                 s.sign_in("ada"); s.open("docs"); time.sleep(3)
-                s.click_xy(640, 420); subprocess.run(["xdotool", "type", "--delay", "60", "first"])
-                ok1 = saved(s)
-                time.sleep(2)
-                subprocess.run(["xdotool", "type", "--delay", "60", " second"])
+                s.click_xy(640, 420); typ("first")
+                ok1 = saved(s); time.sleep(2)
+                typ(" second")
                 ok2 = saved(s)
                 x, y = s._locate("save-icon")
-                right = x > 640  # the 1280 px window: the icon is in the right-hand group, as in Sheets
+                right = x > 640  # 1280 px window: the icon is in the right-hand group, as in Sheets
                 s.click_xy(x, y, settle=3)
-                opened = s.snapshot("shell.versionHistory") is True
-                # the versions list: the oldest version is the last row; pick it by its date line (first row after "Current version")
+                opened = s.snapshot("shell.dialogs.versionHistory") is True
                 s.shot(f"{br}-history")
-                s.click_xy(1150, 200, settle=2)  # first earlier version row in the panel
-                s.click_text("Restore this version", settle=4)
-                closed = s.snapshot("shell.versionHistory") is False
+                s.click_xy(*rowxy, settle=2); s.shot(f"{br}-picked")
+                shown = s.snapshot("text")
+                s.click_xy(1190, 33, settle=4)  # the "Restore this version" pill (no hook target)
+                # the app reloads the document after a restore: the hook is briefly gone, so wait for it to come back
+                for _ in range(40):
+                    try:
+                        if s.snapshot("shell.mode"): break
+                    except Exception: pass
+                    time.sleep(0.5)
+                s.shot(f"{br}-after-restore"); print(f"[{br}] url after restore: {s.pg.url}", flush=True)
+                closed = s.snapshot("shell.dialogs.versionHistory") is False
                 mode = s.snapshot("shell.mode")
-                s.click_xy(640, 420); subprocess.run(["xdotool", "type", "--delay", "60", "X"])
-                time.sleep(1)
+                restored = s.snapshot("text")
+                s.click_xy(640, 420); typ("X"); time.sleep(1)
+                after = s.snapshot("text")
+                typed = "X" in (after or "")
+                saved(s); s.pg.reload(); reloaded = None
+                for _ in range(40):
+                    time.sleep(1)
+                    try: reloaded = s.snapshot("text")
+                    except Exception: continue
+                    if reloaded is not None: break
                 s.shot(f"{br}-restored")
-                ok = ok1 and ok2 and right and opened and closed and mode == "editing"
-                print(f"{'PASS' if ok else 'FAIL'} [{br}] saved={ok1,ok2} iconRight={right} opened={opened} closed={closed} mode={mode}", flush=True)
+                ok = ok1 and ok2 and right and opened and closed and mode == "editing" and typed and (restored or "").strip().lower() == "first"
+                print(f"{'PASS' if ok else 'FAIL'} [{br}] saved={ok1,ok2} iconRight={right} opened={opened} shownInHistory={shown!r} closed={closed} mode={mode} "
+                      f"restoredText={restored!r} typedAfter={typed} afterTyping={after!r} afterReload={reloaded!r}", flush=True)
                 fails += not ok
         except Exception as e:
             fails += 1; print(f"FAIL [{br}] {type(e).__name__}: {str(e)[:200]}", flush=True)
@@ -54,8 +76,12 @@ def run(testn):
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    testn = int(a[a.index("--testn") + 1])
+    arg = lambda k, d=None: a[a.index(k) + 1] if k in a else d
+    testn = int(arg("--testn", 0)) or None
+    base = arg("--base")  # e.g. the main test server, to reproduce the bug without the fix
+    rowxy = (float(arg("--rowx", 1150)), float(arg("--rowy", 250)))
+    if arg("--browsers"): BROWSERS[:] = arg("--browsers").split(",")
     if "--remote" not in a:
-        out = os.environ.get("SHOTS", "/tmp/docs-restore-shots")
+        out = os.environ.get("SHOTS", os.path.expanduser("~/.cache/starbase-shots/dcr"))
         sys.exit(ship_and_run(os.path.abspath(__file__), a, "/tmp/docsrestore", pyname="docs_restore_input.py", shots_to=out))
-    sys.exit(1 if run(testn) else 0)
+    sys.exit(1 if run(base, testn, rowxy) else 0)
