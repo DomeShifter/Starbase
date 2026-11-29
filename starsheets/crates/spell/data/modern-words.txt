@@ -1,0 +1,23 @@
+# Starbase's modern-words add-on: words the 2020 SCOWL lists lack, added to every language.
+# One word per line, any case (matching ignores case), '#' starts a comment. Plurals and
+# -ed/-ing/-er forms are accepted automatically. Product and personal names stay out: the
+# user's own dictionary is the place for those.
+heteroscedasticity
+kanban
+starbase
+unfollow
+# Common tech words the SCOWL data lacks (checked 2026-11-29, en-GB and en-US alike).
+async
+changelog
+devops
+gif
+homelab
+kubernetes
+localhost
+navbar
+selfhosted
+subreddit
+tooltip
+wasm
+webassembly
+webhook
