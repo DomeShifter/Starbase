@@ -565,3 +565,138 @@ fn new_pictures_are_not_rechecked() {
     assert!(faces::recheck_todo(&ix, "auraface", 10).unwrap().is_empty());
     assert_eq!(faces::recheck_progress(&ix, "auraface"), (1, 1));
 }
+
+// ---- Card 27: names after pictures are moved on disk with a file manager ----
+
+fn faces_of(svc: &super::Photos, key: &str) -> Vec<faces::Face> {
+    let model = svc.face_model().to_string();
+    svc.with_db(|ix| faces::faces(ix, &model)).unwrap().into_iter().filter(|f| f.thumb == key).collect()
+}
+
+fn write_edit(svc_store: &crate::store::Store, path: &str) {
+    let e: super::model::Edits = serde_json::from_str(r#"{"exposure": 0.5}"#).unwrap();
+    let g = super::sidecar::Geo { width: 800, height: 600, orientation: 1 };
+    let super::sidecar::Merged::Write(b) = super::sidecar::merge(None, Some(&e), &g).unwrap() else { panic!("no write") };
+    std::fs::write(svc_store.full(&format!("{path}.xmp")), b).unwrap();
+}
+
+/// Names a picture's face (keyed as the face worker keys it) and returns the person's id.
+fn name_face(svc: &super::Photos, key: &str, who: &str) -> i64 {
+    let model = svc.face_model().to_string();
+    svc.with_db(|ix| faces::keep(ix, key, &model, &[found(near(0, 0, 0.1)), found(near(0, 1, 0.1))])).unwrap();
+    faces::regroup(svc.db_lock(), &model).unwrap();
+    let f = faces_of(svc, key).remove(0);
+    svc.with_db(|ix| faces::name(ix, Who::of(&f).unwrap_or(Who::Group(f.id)), "ann", who)).unwrap()
+}
+
+/// (a) A plain move keeps the name; (b) an edited picture moved WITHOUT its sidecar loses it (the
+/// picture's key changes with its edits); (c) moved WITH its sidecar keeps it.
+#[test]
+fn names_survive_moves_on_disk() {
+    let (store, svc) = super::tests::with_pictures();
+    svc.enable("ann/Trip", "ann").unwrap();
+    std::fs::create_dir_all(store.full("ann/Trip/Moved")).unwrap();
+    super::tests::rescan(&svc);
+    super::tests::settle(&svc);
+    let key = |p: &str| svc.row(p).and_then(|r| r.thumb_key().map(str::to_string));
+    // (a) unedited, moved.
+    let beach = key("ann/Trip/beach.jpg").unwrap();
+    let p = name_face(&svc, &beach, "Beach");
+    std::fs::rename(store.full("ann/Trip/beach.jpg"), store.full("ann/Trip/Moved/beach.jpg")).unwrap();
+    // (b) and (c): edited in Photos (a sidecar), then read again.
+    for n in ["sunset.JPG", "map.png"] {
+        write_edit(&store, &format!("ann/Trip/{n}"));
+    }
+    super::tests::rescan(&svc);
+    super::tests::settle(&svc);
+    assert_eq!(key("ann/Trip/Moved/beach.jpg"), Some(beach.clone()), "(a) same key after the move");
+    assert!(faces_of(&svc, &beach).iter().any(|f| f.person == Some(p)), "(a) the name is still there");
+    let (sunset, map) = (key("ann/Trip/sunset.JPG").unwrap(), key("ann/Trip/map.png").unwrap());
+    let model0 = svc.face_model().to_string();
+    svc.with_db(|ix| faces::add_new(ix, &sunset, &model0, &[found(near(0, 0, 0.1)), found(near(0, 1, 0.1))])).unwrap();
+    faces::regroup(svc.db_lock(), &model0).unwrap();
+    let f0 = faces_of(&svc, &sunset).remove(0);
+    let ps = svc.with_db(|ix| faces::name(ix, Who::of(&f0).unwrap_or(Who::Group(f0.id)), "ann", "Sunset")).unwrap();
+    let pm = name_face(&svc, &map, "Map");
+    std::fs::rename(store.full("ann/Trip/sunset.JPG"), store.full("ann/Trip/Moved/sunset.JPG")).unwrap(); // (b) no sidecar
+    std::fs::rename(store.full("ann/Trip/map.png"), store.full("ann/Trip/Moved/map.png")).unwrap(); // (c) with it
+    std::fs::rename(store.full("ann/Trip/map.png.xmp"), store.full("ann/Trip/Moved/map.png.xmp")).unwrap();
+    for _ in 0..3 {
+        super::tests::rescan(&svc);
+        super::tests::settle(&svc);
+    }
+    let (sunset2, map2) = (key("ann/Trip/Moved/sunset.JPG").unwrap(), key("ann/Trip/Moved/map.png").unwrap());
+    eprintln!("REPRO (b) key {sunset} -> {sunset2}; faces under old key {}, new {}", faces_of(&svc, &sunset).len(), faces_of(&svc, &sunset2).len());
+    eprintln!("REPRO (c) key {map} -> {map2}; faces under old key {}, new {}", faces_of(&svc, &map).len(), faces_of(&svc, &map2).len());
+    assert!(faces_of(&svc, &map2).iter().any(|f| f.person == Some(pm)), "(c) moved with its sidecar: the name stays");
+    // (b) The face worker finds the faces again under the new key (as it does for any new key).
+    let model = svc.face_model().to_string();
+    svc.with_db(|ix| faces::keep(ix, &sunset2, &model, &[found(near(0, 0, 0.1)), found(near(0, 1, 0.1))])).unwrap();
+    assert!(faces_of(&svc, &sunset).is_empty(), "the old key's faces moved over, none left behind");
+    assert!(faces_of(&svc, &sunset2).iter().any(|f| f.person == Some(ps)), "(b) moved without its sidecar: the name stays");
+}
+
+/// Two named people and one "ignored" face in one picture: after its key changes, each new face
+/// gets exactly one of them (a person is never given to two faces), marks carry over too.
+#[test]
+fn a_changed_key_gives_each_orphan_to_one_new_face() {
+    let (store, svc) = super::tests::with_pictures();
+    svc.enable("ann/Trip", "ann").unwrap();
+    super::tests::rescan(&svc);
+    super::tests::settle(&svc);
+    let key = |p: &str| svc.row(p).and_then(|r| r.thumb_key().map(str::to_string)).unwrap();
+    write_edit(&store, "ann/Trip/sunset.JPG");
+    super::tests::rescan(&svc);
+    super::tests::settle(&svc);
+    let old = key("ann/Trip/sunset.JPG");
+    let model = svc.face_model().to_string();
+    let set = vec![
+        found_at(near(0, 0, 0.1), 0.05),
+        found_at(near(0, 1, 0.1), 0.2),
+        found_at(near(1, 0, 0.1), 0.4),
+        found_at(near(1, 1, 0.1), 0.55),
+        found_at(near(2, 0, 0.1), 0.75),
+    ];
+    svc.with_db(|ix| faces::keep(ix, &old, &model, &set)).unwrap();
+    faces::regroup(svc.db_lock(), &model).unwrap();
+    let fs = faces_of(&svc, &old);
+    let who = |i: usize| Who::of(&fs[i]).unwrap_or(Who::Group(fs[i].id));
+    let (pa, pb) = svc
+        .with_db(|ix| Ok::<_, rusqlite::Error>((faces::name(ix, who(0), "ann", "A").unwrap(), faces::name(ix, who(2), "ann", "B").unwrap())))
+        .unwrap();
+    assert_ne!(pa, pb);
+    svc.with_db(|ix| faces::mark(ix, &[fs[4].id], faces::IGNORED)).unwrap();
+    std::fs::remove_file(store.full("ann/Trip/sunset.JPG.xmp")).unwrap();
+    super::tests::rescan(&svc);
+    super::tests::settle(&svc);
+    let new = key("ann/Trip/sunset.JPG");
+    assert_ne!(new, old);
+    let mut again = set.clone();
+    again.reverse(); // found in another order
+    svc.with_db(|ix| faces::keep(ix, &new, &model, &again)).unwrap();
+    let all = svc.with_db(|ix| faces::faces(ix, &model)).unwrap();
+    let count = |p: i64| all.iter().filter(|f| f.thumb == new && f.person == Some(p)).count();
+    assert_eq!((count(pa), count(pb)), (2, 2), "each orphan went to exactly one new face");
+    let marked = svc.with_db(|ix| faces::marked(ix, &model)).unwrap();
+    assert_eq!(marked.iter().filter(|f| f.thumb == new && f.state == faces::IGNORED).count(), 1, "the mark carried over");
+    assert!(all.iter().all(|f| f.thumb != old), "none left behind");
+}
+
+#[test]
+fn v7_migration_fills_hash_also_for_a_stale_pre_edit_key() {
+    // A face found before the picture was edited sits under the picture's old key (= its content hash);
+    // the photo's `thumb` is the edit-based key now. Both rows must get the content hash.
+    let c = rusqlite::Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "CREATE TABLE photos(hash TEXT, thumb TEXT);
+         CREATE TABLE faces(id INTEGER PRIMARY KEY, thumb TEXT);
+         INSERT INTO photos VALUES('h1', NULL), ('h2', 't2-edited');
+         INSERT INTO faces(thumb) VALUES('h1'), ('t2-edited'), ('h2');",
+    )
+    .unwrap();
+    c.execute_batch(faces::SCHEMA_V7).unwrap();
+    let nulls: i64 = c.query_row("SELECT COUNT(*) FROM faces WHERE hash IS NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(nulls, 0);
+    let h: String = c.query_row("SELECT hash FROM faces WHERE thumb = 'h2'", [], |r| r.get(0)).unwrap();
+    assert_eq!(h, "h2");
+}

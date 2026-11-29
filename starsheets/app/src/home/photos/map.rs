@@ -21,11 +21,11 @@ use crate::store::Backend;
 use crate::theme;
 
 /// The map's own palette: dark, so Photo Mode's dark theme carries on into it.
-const SEA: Color32 = Color32::from_rgb(0x17, 0x1A, 0x1F);
-const LAND: Color32 = Color32::from_rgb(0x2B, 0x30, 0x37);
-const COAST: Color32 = Color32::from_rgb(0x5F, 0x66, 0x70);
-const BORDER: Color32 = Color32::from_rgb(0x4A, 0x50, 0x58);
-const LABEL: Color32 = Color32::from_rgb(0x9A, 0xA0, 0xA6);
+const SEA: Color32 = crate::theme::rgb(starbase_design::current::photos::MAP_SEA);
+const LAND: Color32 = crate::theme::rgb(starbase_design::current::photos::MAP_LAND);
+const COAST: Color32 = crate::theme::rgb(starbase_design::current::photos::MAP_COAST);
+const BORDER: Color32 = crate::theme::rgb(starbase_design::current::photos::MAP_BORDER);
+const LABEL: Color32 = crate::theme::rgb(starbase_design::current::photos::MAP_LABEL);
 /// Stacks closer than this on screen (points) become one.
 const CLUSTER: f32 = 72.0;
 /// A stack's cover side.

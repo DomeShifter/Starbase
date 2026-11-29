@@ -6829,6 +6829,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "starbase-design"
+version = "0.4.0"
+
+[[package]]
 name = "starbase-open"
 version = "0.4.0"
 dependencies = [
@@ -6859,6 +6863,10 @@ name = "starbase-spell"
 version = "0.4.0"
 dependencies = [
  "craft-proof",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -6891,6 +6899,7 @@ dependencies = [
  "serde_json",
  "starbase-clipboard",
  "starbase-connect",
+ "starbase-design",
  "starbase-photo-edit",
  "starbase-savestate",
  "starbase-templates",

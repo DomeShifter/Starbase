@@ -1,0 +1,479 @@
+//! The one source of every Starbase look value (design language, card #50).
+//!
+//! Colours are plain `0xRRGGBB` numbers (no egui here, so every app can use this crate whatever egui
+//! build it links); each app turns them into its own colour type with a one-line `rgb()` helper.
+//!
+//! Two sets live here:
+//! - [`current`]: the values the apps draw with today, moved here unchanged from each app's
+//!   `theme.rs` / `house.rs`. Changing one of these changes what users see.
+//! - [`deep_space`], [`grid`] and [`guide`]: the approved "Deep Space" design guide (2026-11-29):
+//!   colours light and dark, alignment edges and icon boxes for Comfortable and Compact, and the
+//!   guide's spacing, corner and text-size tables. Data only for now: no app reads them yet.
+
+/// A colour as `0xRRGGBB`.
+pub type Hex = u32;
+
+/// A colour with transparency, not premultiplied: `[r, g, b, a]`.
+pub type Rgba = [u8; 4];
+
+/// The red, green and blue parts of a [`Hex`] colour.
+pub const fn parts(hex: Hex) -> [u8; 3] {
+    [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8]
+}
+
+/// Today's look, as the apps draw it.
+pub mod current {
+    use super::{Hex, Rgba};
+
+    /// The 4 px spacing scale (`house::XS` … `house::XL`).
+    pub mod space {
+        pub const XS: f32 = 4.0;
+        pub const S: f32 = 8.0;
+        pub const M: f32 = 12.0;
+        pub const L: f32 = 16.0;
+        pub const XL: f32 = 24.0;
+    }
+
+    /// Text sizes in points.
+    pub mod text {
+        pub const TITLE: f32 = 22.0;
+        pub const LABEL: f32 = 14.0;
+        pub const BODY: f32 = 14.0;
+        pub const NOTE: f32 = 12.0;
+        pub const CAPS: f32 = 11.0;
+        /// The Drive / Photos search box.
+        pub const SEARCH: f32 = 16.0;
+    }
+
+    /// Corner radii in pixels.
+    pub mod radius {
+        pub const PANEL: u8 = 8;
+        pub const FIELD: u8 = 4;
+        pub const BUTTON: u8 = 18;
+    }
+
+    /// Fixed heights and boxes in pixels.
+    pub mod size {
+        pub const BUTTON_HEIGHT: f32 = 36.0;
+        pub const FIELD_HEIGHT: f32 = 36.0;
+        pub const ROW_HEIGHT: f32 = 32.0;
+        pub const SCROLL_ROOM: f32 = 14.0;
+        pub const MENU_INSET: i8 = 16;
+        pub const VIEW_BAR_HEIGHT: f32 = 56.0;
+        pub const ICON: f32 = 24.0;
+    }
+
+    /// Sheets' chrome (the GridCraft tokens it overrides) and the Drive / Photos / Kanban shell.
+    pub mod sheets {
+        use super::{Hex, Rgba};
+        pub const BLUE: Hex = 0x1A73E8;
+        pub const PAGE: Hex = 0xF9FBFD;
+        pub const TOOLBAR: Hex = 0xEDF2FA;
+        pub const SHARE: Hex = 0xC2E7FF;
+        pub const TEXT: Hex = 0x1F1F1F;
+        pub const TEXT_DIM: Hex = 0x444746;
+        pub const HOVER: Hex = 0xDDE3EA;
+        pub const MENU_HOVER: Hex = 0xF1F3F4;
+        pub const DIVIDER: Hex = 0xDADCE0;
+        pub const PRESSED: Hex = 0xC9D3DF;
+        pub const ON: Hex = 0xD3E3FD;
+        pub const BOX: Hex = 0x747775;
+        pub const ACTIVE_TAB: Hex = 0xE1E9F7;
+        pub const RIBBON_BORDER: Hex = 0xE1E3E1;
+        pub const ACCENT_DARK: Hex = 0x0B57D0;
+        pub const ACCENT_SOFT: Hex = 0xD3E3FD;
+        pub const GRIDLINE: Hex = 0xE2E3E3;
+        pub const HEADER_BG: Hex = 0xF8F9FA;
+        pub const HEADER_LINE: Hex = 0xC4C7C5;
+        pub const HEADER_SEL_BG: Hex = 0xD3E3FD;
+        pub const HEADER_SEL_TEXT: Hex = 0x0B57D0;
+        pub const HEADER_ALL_BG: Hex = 0xD3E3FD;
+        pub const SEL_FILL: Rgba = [0x1A, 0x73, 0xE8, 0x1A];
+        pub const ACTIVE_ROW: Rgba = [0x1A, 0x73, 0xE8, 0x26];
+        pub const ERROR_CHECK_GREEN: Hex = 0x188038;
+        pub const ON_ACCENT: Hex = 0xFFFFFF;
+        pub const CARD: Hex = 0xFFFFFF;
+
+        /// Drive / Photos / Kanban in dark mode (the light side is the constant above).
+        pub mod dark {
+            use crate::Hex;
+            pub const TEXT: Hex = 0xE8EAED;
+            pub const TEXT_DIM: Hex = 0xA6ABB1;
+            pub const SHARE: Hex = 0x2B4465;
+            pub const EDGE: Hex = 0x5F6368;
+            pub const DIVIDER: Hex = 0x3C4043;
+            pub const PAGE: Hex = 0x101114;
+            pub const MENU_HOVER: Hex = 0x2A2D32;
+            pub const HOVER: Hex = 0x33363B;
+            pub const CARD: Hex = 0x1B1D21;
+            pub const DRIVE_SURFACE: Hex = 0x2B3038;
+            pub const DRIVE_SELECTION: Hex = 0x34516D;
+        }
+    }
+
+    /// The shared house style of Sheets, Drive, Photos and Kanban (`house.rs`).
+    pub mod house {
+        use super::Hex;
+        pub const GREEN: Hex = 0x146C2E;
+        pub const BLUE: Hex = 0x0B57D0;
+        pub const SELECTED: Hex = 0xE8F0FE;
+        pub const SCROLL_HANDLE: Hex = 0xDADCE0;
+        pub const ERROR: Hex = 0xB3261E;
+        /// Drive's "Delete forever" red.
+        pub const DELETE: Hex = 0xC53929;
+        pub const TIP_BG: Hex = 0x3C4043;
+        pub const TIP_PICKED: Hex = 0x0B57D0;
+        pub const TIP_HOVER: Hex = 0x5F6368;
+        /// Premultiplied, as egui stores it.
+        pub const TIP_EDGE_PREMULTIPLIED: [u8; 4] = [70, 70, 70, 70];
+        pub const VIEW_BAR: Hex = 0x202124;
+        pub const VIEW_BAR_TEXT: Hex = 0xFFFFFF;
+        /// Premultiplied, as egui stores it.
+        pub const VIEW_BAR_HOVER_PREMULTIPLIED: [u8; 4] = [31, 31, 31, 31];
+        pub const VIEW_BAR_DIM: Hex = 0xBDC1C6;
+        pub const VIEW_BAR_LINK: Hex = 0x8AB4F8;
+        /// Folder colours a user can pick, in menu order.
+        pub const FOLDER_COLOURS: [(&str, Hex); 14] = [
+            ("Slate", 0x5B6B7F),
+            ("Ink", 0x34495E),
+            ("Ocean", 0x2E7DA3),
+            ("Periwinkle", 0x6C7FD1),
+            ("Lavender", 0x8E7CC3),
+            ("Plum", 0x8E4A87),
+            ("Rose", 0xC2577A),
+            ("Coral", 0xE07A5F),
+            ("Terracotta", 0xB5523B),
+            ("Sand", 0xB08D57),
+            ("Mustard", 0xC9A227),
+            ("Olive", 0x8A9A3B),
+            ("Sage", 0x6E9E75),
+            ("Teal", 0x2A9D8F),
+        ];
+    }
+
+    /// Photos: the map view, the grey box drawn while a picture loads and the dark box behind a video.
+    pub mod photos {
+        use super::Hex;
+        pub const MAP_SEA: Hex = 0x171A1F;
+        pub const MAP_LAND: Hex = 0x2B3037;
+        pub const MAP_COAST: Hex = 0x5F6670;
+        pub const MAP_BORDER: Hex = 0x4A5058;
+        pub const MAP_LABEL: Hex = 0x9AA0A6;
+        pub const LOADING: Hex = 0xE8EAED;
+        pub const VIDEO_BOX: Hex = 0x3C4043;
+    }
+
+    /// Docs' interface palette, light and dark.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct DocsPalette {
+        pub page: Hex,
+        pub toolbar: Hex,
+        pub card: Hex,
+        pub text: Hex,
+        pub text_dim: Hex,
+        pub meta: Hex,
+        pub divider: Hex,
+        pub menu_line: Hex,
+        pub hover: Hex,
+        pub pressed: Hex,
+        pub menu_hover: Hex,
+        pub active: Hex,
+        pub share: Hex,
+        pub accent: Hex,
+        pub notice: Hex,
+        pub error: Hex,
+    }
+
+    pub mod docs {
+        use super::{DocsPalette, Hex};
+        /// The page surround (and the strip behind the rulers).
+        pub const SURROUND: Hex = 0xF9FBFD;
+        pub const TIP_BG: Hex = 0x3C4043;
+        pub const TIP_PICKED: Hex = 0x0B57D0;
+        pub const TIP_HOVER: Hex = 0x5F6368;
+        pub const LIGHT: DocsPalette = DocsPalette {
+            page: SURROUND,
+            toolbar: 0xEDF2FA,
+            card: 0xFFFFFF,
+            text: 0x1F1F1F,
+            text_dim: 0x444746,
+            meta: 0x5F6368,
+            divider: 0xC7C7C7,
+            menu_line: 0xDADCE0,
+            hover: 0xDDE3EA,
+            pressed: 0xC9D3DF,
+            menu_hover: 0xF1F3F4,
+            active: 0xD3E3FD,
+            share: 0xC2E7FF,
+            accent: 0x0B57D0,
+            notice: 0x8A5A00,
+            error: 0xB3261E,
+        };
+        pub const DARK: DocsPalette = DocsPalette {
+            page: 0x1B1B1B,
+            toolbar: 0x2D2F31,
+            card: 0x2D2F31,
+            text: 0xE3E3E3,
+            text_dim: 0xC4C7C5,
+            meta: 0x9AA0A6,
+            divider: 0x5F6368,
+            menu_line: 0x44474A,
+            hover: 0x3C4043,
+            pressed: 0x4A4E51,
+            menu_hover: 0x3C4043,
+            active: 0x004A77,
+            share: 0x2B4465,
+            accent: 0xA8C7FA,
+            notice: 0xF6C35B,
+            error: 0xF2B8B5,
+        };
+    }
+
+    /// Slides' interface palette, light and dark.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct SlidesPalette {
+        pub head: Hex,
+        pub toolbar: Hex,
+        pub text: Hex,
+        pub text_dim: Hex,
+        pub icon: Hex,
+        pub divider: Hex,
+        pub hover: Hex,
+        pub pressed: Hex,
+        pub on: Hex,
+        pub menu: Hex,
+        pub menu_hover: Hex,
+        pub menu_line: Hex,
+        pub keys: Hex,
+        pub present: Hex,
+        pub present_text: Hex,
+        pub error: Hex,
+        pub notice: Hex,
+        pub link: Hex,
+        pub on_link: Hex,
+    }
+
+    pub mod slides {
+        use super::SlidesPalette;
+        pub const LIGHT: SlidesPalette = SlidesPalette {
+            head: 0xF9FBFD,
+            toolbar: 0xEDF2FA,
+            text: 0x1F1F1F,
+            text_dim: 0x444746,
+            icon: 0x444746,
+            divider: 0xC7C7C7,
+            hover: 0xDDE3EA,
+            pressed: 0xC9D3DF,
+            on: 0xD3E3FD,
+            menu: 0xFFFFFF,
+            menu_hover: 0xF1F3F4,
+            menu_line: 0xDADCE0,
+            keys: 0x5F6368,
+            present: 0xFEEFC3,
+            present_text: 0x1F1F1F,
+            error: 0xB3261E,
+            notice: 0x8A5A00,
+            link: 0x0B57D0,
+            on_link: 0xFFFFFF,
+        };
+        pub const DARK: SlidesPalette = SlidesPalette {
+            head: 0x1B1B1B,
+            toolbar: 0x2D2F31,
+            text: 0xE3E3E3,
+            text_dim: 0xC4C7C5,
+            icon: 0xC4C7C5,
+            divider: 0x5F6368,
+            hover: 0x3C4043,
+            pressed: 0x4A4E51,
+            on: 0x004A77,
+            menu: 0x2D2F31,
+            menu_hover: 0x3C4043,
+            menu_line: 0x44474A,
+            keys: 0x9AA0A6,
+            present: 0x5C4500,
+            present_text: 0xFEEFC3,
+            error: 0xF2B8B5,
+            notice: 0xF6C35B,
+            link: 0xA8C7FA,
+            on_link: 0x062E6F,
+        };
+    }
+}
+
+/// The approved Deep Space colours (design guide, tokens.json "A-deep-space"). Not used yet (#55).
+pub mod deep_space {
+    use super::Hex;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Palette {
+        pub accent: Hex,
+        pub fill: Hex,
+        pub on: Hex,
+        pub hover: Hex,
+        pub pressed: Hex,
+        pub sel: Hex,
+        pub sel_text: Hex,
+        pub focus: Hex,
+        pub bg: Hex,
+        pub chrome: Hex,
+        pub pill: Hex,
+        pub line: Hex,
+        pub text: Hex,
+        pub muted: Hex,
+    }
+
+    pub const LIGHT: Palette = Palette {
+        accent: 0x25338F,
+        fill: 0x25338F,
+        on: 0xFFFFFF,
+        hover: 0x1E2A78,
+        pressed: 0x18215F,
+        sel: 0xE4E7F8,
+        sel_text: 0x1A2470,
+        focus: 0x4F5FD6,
+        bg: 0xFFFFFF,
+        chrome: 0xF4F5FA,
+        pill: 0xE9EBF5,
+        line: 0xDADDEA,
+        text: 0x161A2E,
+        muted: 0x5A6078,
+    };
+
+    pub const DARK: Palette = Palette {
+        accent: 0xAEB8FF,
+        fill: 0xAEB8FF,
+        on: 0x101A4A,
+        hover: 0xC3CBFF,
+        pressed: 0x97A2F0,
+        sel: 0x26305F,
+        sel_text: 0xD7DCFF,
+        focus: 0xC3CBFF,
+        bg: 0x0E1226,
+        chrome: 0x151A33,
+        pill: 0x1F2543,
+        line: 0x2C3254,
+        text: 0xE8EAF6,
+        muted: 0xA0A6C2,
+    };
+}
+
+/// Alignment edges and icon boxes for a 1280 px window (design guide, grid.json). Not used yet (#55).
+pub mod grid {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Grid {
+        /// E1: outer left edge (logo, + New, side-menu rows, editor toolbar).
+        pub gutter: f32,
+        /// E1i: inner left edge (the first icon inside anything on E1).
+        pub inner: f32,
+        /// Side-menu text edge.
+        pub text: f32,
+        /// E2: content edge (search box, page title, first card).
+        pub col: f32,
+        /// Card column width.
+        pub col_w: f32,
+        /// Gap between card columns.
+        pub col_gap: f32,
+        /// E3: right edge for a 1280 px window (W minus the gutter).
+        pub right: f32,
+        /// Title edge (app or file name next to the logo).
+        pub top: f32,
+        /// Centre line of the top row.
+        pub cy: f32,
+        /// Square box of every icon button.
+        pub icon_box: f32,
+        /// Icon size inside that box.
+        pub icon: f32,
+        /// Gap between neighbouring buttons.
+        pub gap: f32,
+        pub logo: f32,
+        /// Editor toolbar row height.
+        pub toolbar_row: f32,
+        pub pill: f32,
+        pub formula: f32,
+        /// Right-hand side panel width.
+        pub panel: f32,
+        /// + New button height.
+        pub new_h: f32,
+        /// Side-menu row height.
+        pub nav_row: f32,
+    }
+
+    pub const COMFORTABLE: Grid = Grid {
+        gutter: 16.0,
+        inner: 24.0,
+        text: 52.0,
+        col: 256.0,
+        col_w: 240.0,
+        col_gap: 16.0,
+        right: 1264.0,
+        top: 64.0,
+        cy: 32.0,
+        icon_box: 32.0,
+        icon: 20.0,
+        gap: 8.0,
+        logo: 36.0,
+        toolbar_row: 52.0,
+        pill: 40.0,
+        formula: 32.0,
+        panel: 340.0,
+        new_h: 40.0,
+        nav_row: 40.0,
+    };
+
+    pub const COMPACT: Grid = Grid {
+        gutter: 12.0,
+        inner: 16.0,
+        text: 40.0,
+        col: 232.0,
+        col_w: 246.0,
+        col_gap: 12.0,
+        right: 1268.0,
+        top: 52.0,
+        cy: 26.0,
+        icon_box: 28.0,
+        icon: 16.0,
+        gap: 4.0,
+        logo: 28.0,
+        toolbar_row: 44.0,
+        pill: 32.0,
+        formula: 28.0,
+        panel: 300.0,
+        new_h: 32.0,
+        nav_row: 32.0,
+    };
+}
+
+/// The guide's spacing, corner and text-size tables. Not used yet (#55).
+pub mod guide {
+    /// All spacing is a multiple of 4 px.
+    pub mod space {
+        pub const XS: f32 = 4.0;
+        pub const S: f32 = 8.0;
+        pub const M: f32 = 12.0;
+        pub const L: f32 = 16.0;
+        pub const XL: f32 = 24.0;
+        pub const XXL: f32 = 32.0;
+    }
+
+    pub mod radius {
+        pub const NONE: u8 = 0;
+        pub const SMALL: u8 = 4;
+        pub const MEDIUM: u8 = 8;
+        pub const LARGE: u8 = 12;
+        /// Fully round (egui clamps a radius to half the shape's height).
+        pub const PILL: u8 = 255;
+    }
+
+    pub mod text {
+        pub const PAGE_TITLE: f32 = 22.0;
+        pub const FILE_NAME: f32 = 18.0;
+        /// Bold.
+        pub const SECTION_TITLE: f32 = 16.0;
+        pub const BODY: f32 = 14.0;
+        pub const SMALL: f32 = 12.0;
+        pub const TINY: f32 = 11.0;
+    }
+}
+
+#[cfg(test)]
+mod tests;

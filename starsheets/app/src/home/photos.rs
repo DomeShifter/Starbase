@@ -1188,7 +1188,7 @@ impl PhotoMode {
         let p = &self.pics[i];
         let (name, date, state) = (p.name.clone(), date_label(p.taken.as_deref(), p.modified), p.state.clone());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0, Color32::from_rgb(0xE8, 0xEA, 0xED));
+        painter.rect_filled(rect, 0, crate::theme::rgb(starbase_design::current::photos::LOADING));
         if let Some((t, _)) = self.best(i, SMALL) {
             let [w, h] = t.size();
             painter.image(t.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
@@ -1200,7 +1200,7 @@ impl PhotoMode {
                 self.ratios.insert(id, real);
             }
         } else if self.pics[i].is_video() {
-            painter.rect_filled(rect, 0, Color32::from_rgb(0x3C, 0x40, 0x43));
+            painter.rect_filled(rect, 0, crate::theme::rgb(starbase_design::current::photos::VIDEO_BOX));
         } else if state == "failed" || state == "unsupported" {
             if let Some(img) = crate::icons::icon("image") {
                 img.paint_at(ui, Rect::from_center_size(rect.center() - vec2(0.0, 10.0), vec2(40.0, 40.0)));

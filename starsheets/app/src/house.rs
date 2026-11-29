@@ -5,52 +5,59 @@
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
 
 use crate::theme;
+use crate::theme::rgb;
+use starbase_design::current as d;
+
+/// A premultiplied `[r, g, b, a]` from the design crate (all look values live in crates/design).
+const fn premultiplied([r, g, b, a]: [u8; 4]) -> Color32 {
+    Color32::from_rgba_premultiplied(r, g, b, a)
+}
 
 // ── Spacing: a 4 px scale ────────────────────────────────────────────────────────────────
-pub const XS: f32 = 4.0;
-pub const S: f32 = 8.0;
-pub const M: f32 = 12.0;
-pub const L: f32 = 16.0;
-pub const XL: f32 = 24.0;
+pub const XS: f32 = d::space::XS;
+pub const S: f32 = d::space::S;
+pub const M: f32 = d::space::M;
+pub const L: f32 = d::space::L;
+pub const XL: f32 = d::space::XL;
 
 // ── Type ─────────────────────────────────────────────────────────────────────────────────
 /// Dialog titles.
-pub const TITLE: f32 = 22.0;
+pub const TITLE: f32 = d::text::TITLE;
 /// Field labels and section headings inside dialogs and panels.
-pub const LABEL: f32 = 14.0;
+pub const LABEL: f32 = d::text::LABEL;
 /// Everything else people read: menu rows, values, buttons.
-pub const BODY: f32 = 14.0;
+pub const BODY: f32 = d::text::BODY;
 /// Help text under a label.
-pub const NOTE: f32 = 12.0;
+pub const NOTE: f32 = d::text::NOTE;
 /// Small capitals headings, such as STANDARD and CUSTOM in the colour menu.
-pub const CAPS: f32 = 11.0;
+pub const CAPS: f32 = d::text::CAPS;
 
 // ── Colours (on top of theme.rs) ─────────────────────────────────────────────────────────
 /// Sheets' green for the main button in a dialog, and the text of the others.
-pub const GREEN: Color32 = Color32::from_rgb(0x14, 0x6C, 0x2E);
+pub const GREEN: Color32 = rgb(d::house::GREEN);
 /// Google's blue: the Share dialog's buttons and Starbase Drive's accent (as in Starbase Docs).
-pub const BLUE: Color32 = Color32::from_rgb(0x0B, 0x57, 0xD0);
+pub const BLUE: Color32 = rgb(d::house::BLUE);
 /// The soft blue behind a selected item (a chosen list row, a picked chip).
-pub const SELECTED: Color32 = Color32::from_rgb(0xE8, 0xF0, 0xFE);
+pub const SELECTED: Color32 = rgb(d::house::SELECTED);
 /// The scroll bar handle (and egui's resting widget fill outside forms).
-pub const SCROLL_HANDLE: Color32 = Color32::from_rgb(0xDA, 0xDC, 0xE0);
+pub const SCROLL_HANDLE: Color32 = rgb(d::house::SCROLL_HANDLE);
 /// Error text.
-pub const ERROR: Color32 = Color32::from_rgb(0xB3, 0x26, 0x1E);
+pub const ERROR: Color32 = rgb(d::house::ERROR);
 
 // ── Shapes ───────────────────────────────────────────────────────────────────────────────
 /// Dialogs, menus and cards.
-pub const PANEL_RADIUS: u8 = 8;
+pub const PANEL_RADIUS: u8 = d::radius::PANEL;
 /// Text boxes, drop-downs and chips.
-pub const FIELD_RADIUS: u8 = 4;
+pub const FIELD_RADIUS: u8 = d::radius::FIELD;
 /// Buttons are pills: half their 36 px height.
-pub const BUTTON_RADIUS: u8 = 18;
-pub const BUTTON_HEIGHT: f32 = 36.0;
-pub const FIELD_HEIGHT: f32 = 36.0;
+pub const BUTTON_RADIUS: u8 = d::radius::BUTTON;
+pub const BUTTON_HEIGHT: f32 = d::size::BUTTON_HEIGHT;
+pub const FIELD_HEIGHT: f32 = d::size::FIELD_HEIGHT;
 /// Menu rows and list rows.
-pub const ROW_HEIGHT: f32 = 32.0;
+pub const ROW_HEIGHT: f32 = d::size::ROW_HEIGHT;
 /// Extra width a side panel keeps for its scroll bar (10 px bar and a gap), so content never
 /// shifts or is cut when the panel starts to scroll.
-pub const SCROLL_ROOM: f32 = 14.0;
+pub const SCROLL_ROOM: f32 = d::size::SCROLL_ROOM;
 /// How tall a side panel's scrolling part may be: down to the sheet-tab bar (40 px) and the
 /// panel's own padding, so a long panel scrolls instead of being cut off.
 pub fn panel_scroll_height(ui: &Ui) -> f32 {
@@ -58,7 +65,7 @@ pub fn panel_scroll_height(ui: &Ui) -> f32 {
 }
 
 /// The space between a menu's edge and anything in it that isn't a row (palettes, headings).
-pub const MENU_INSET: i8 = 16;
+pub const MENU_INSET: i8 = d::size::MENU_INSET;
 
 // ---------------------------------------------------------------- menus
 
@@ -152,29 +159,23 @@ pub fn field<'t>(text: &'t mut dyn egui::TextBuffer, size: f32) -> egui::TextEdi
 }
 
 /// Text size in search bars.
-pub const SEARCH_TEXT: f32 = 16.0;
+pub const SEARCH_TEXT: f32 = d::text::SEARCH;
 
 // ---------------------------------------------------------------- folder colours
 
 /// The colours a folder can have (right-click › Folder colour). Muted, distinct from each other,
 /// readable on white and on the light card fill; no plain primaries. A folder without a colour
 /// is drawn as an outline in the text grey.
-pub const FOLDER_COLOURS: [(&str, Color32); 14] = [
-    ("Slate", Color32::from_rgb(0x5B, 0x6B, 0x7F)),
-    ("Ink", Color32::from_rgb(0x34, 0x49, 0x5E)),
-    ("Ocean", Color32::from_rgb(0x2E, 0x7D, 0xA3)),
-    ("Periwinkle", Color32::from_rgb(0x6C, 0x7F, 0xD1)),
-    ("Lavender", Color32::from_rgb(0x8E, 0x7C, 0xC3)),
-    ("Plum", Color32::from_rgb(0x8E, 0x4A, 0x87)),
-    ("Rose", Color32::from_rgb(0xC2, 0x57, 0x7A)),
-    ("Coral", Color32::from_rgb(0xE0, 0x7A, 0x5F)),
-    ("Terracotta", Color32::from_rgb(0xB5, 0x52, 0x3B)),
-    ("Sand", Color32::from_rgb(0xB0, 0x8D, 0x57)),
-    ("Mustard", Color32::from_rgb(0xC9, 0xA2, 0x27)),
-    ("Olive", Color32::from_rgb(0x8A, 0x9A, 0x3B)),
-    ("Sage", Color32::from_rgb(0x6E, 0x9E, 0x75)),
-    ("Teal", Color32::from_rgb(0x2A, 0x9D, 0x8F)),
-];
+pub const FOLDER_COLOURS: [(&str, Color32); 14] = {
+    let mut out = [("", Color32::WHITE); 14];
+    let mut i = 0;
+    while i < 14 {
+        let (name, hex) = d::house::FOLDER_COLOURS[i];
+        out[i] = (name, rgb(hex));
+        i += 1;
+    }
+    out
+};
 
 /// "#RRGGBB" for a colour (how folder colours are stored).
 pub fn hex(c: Color32) -> String {
@@ -227,22 +228,22 @@ pub fn keep(ctx: &egui::Context) {
 
 /// Tooltips: dark grey with white text (Google's look). egui draws them in the menu frame, so the
 /// tooltip layer is restyled after the frame is painted: call once per frame, after all UI.
-pub const TIP_BG: Color32 = Color32::from_rgb(0x3C, 0x40, 0x43);
+pub const TIP_BG: Color32 = rgb(d::house::TIP_BG);
 /// The bar above the grid while a filter view is open (Google's near-black grey), its text, its
 /// text boxes and a hovered icon (white at about 12%). The bar is darker than [`TIP_BG`] so its
 /// tooltips stand out from it.
-pub const VIEW_BAR: Color32 = Color32::from_rgb(0x20, 0x21, 0x24);
-pub const VIEW_BAR_TEXT: Color32 = Color32::WHITE;
+pub const VIEW_BAR: Color32 = rgb(d::house::VIEW_BAR);
+pub const VIEW_BAR_TEXT: Color32 = rgb(d::house::VIEW_BAR_TEXT);
 pub const VIEW_BAR_FIELD: Color32 = TIP_BG;
-pub const VIEW_BAR_HOVER: Color32 = Color32::from_rgba_premultiplied(31, 31, 31, 31);
+pub const VIEW_BAR_HOVER: Color32 = premultiplied(d::house::VIEW_BAR_HOVER_PREMULTIPLIED);
 /// Grey text on the dark bar and panel (labels, counts, the date under a name).
-pub const VIEW_BAR_DIM: Color32 = Color32::from_rgb(0xBD, 0xC1, 0xC6);
+pub const VIEW_BAR_DIM: Color32 = rgb(d::house::VIEW_BAR_DIM);
 /// A link on the dark bar and panel (Google's light blue, readable on near-black).
-pub const VIEW_BAR_LINK: Color32 = Color32::from_rgb(0x8A, 0xB4, 0xF8);
+pub const VIEW_BAR_LINK: Color32 = rgb(d::house::VIEW_BAR_LINK);
 /// The dark bar's height (the photo viewer's, a file preview's).
-pub const VIEW_BAR_HEIGHT: f32 = 56.0;
+pub const VIEW_BAR_HEIGHT: f32 = d::size::VIEW_BAR_HEIGHT;
 /// An icon's size inside an [`icon_button`].
-pub const ICON: f32 = 24.0;
+pub const ICON: f32 = d::size::ICON;
 
 /// Styles a Ui on the dark bar or panel: white text, and the hovered / lit fills of its buttons
 /// from the `VIEW_BAR_*` colours (so [`icon_button`] looks right there in both themes).
@@ -366,11 +367,11 @@ pub fn secondary_dark(text: &str) -> egui::Button<'static> {
         .min_size(vec2(88.0, BUTTON_HEIGHT))
 }
 /// A tooltip's faint light edge: unseen on white, it parts a tooltip from a dark bar under it.
-const TIP_EDGE: Color32 = Color32::from_rgba_premultiplied(70, 70, 70, 70);
+const TIP_EDGE: Color32 = premultiplied(d::house::TIP_EDGE_PREMULTIPLIED);
 /// The picked row in a dark popup (white text stays readable on it).
-pub const TIP_PICKED: Color32 = Color32::from_rgb(0x0B, 0x57, 0xD0);
+pub const TIP_PICKED: Color32 = rgb(d::house::TIP_PICKED);
 /// A hovered row in a dark popup.
-pub const TIP_HOVER: Color32 = Color32::from_rgb(0x5F, 0x63, 0x68);
+pub const TIP_HOVER: Color32 = rgb(d::house::TIP_HOVER);
 
 pub fn style_tooltips(ctx: &egui::Context) {
     let layers: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().filter(|l| l.order == egui::Order::Tooltip).collect());
