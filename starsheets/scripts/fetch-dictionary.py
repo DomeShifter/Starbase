@@ -3,7 +3,7 @@
 lists (sizes 10 to 70, the common English words plus the British spellings, with their plurals and
 other forms) from the wordlist-english package, into app/dictionary/en-GB.txt (one word per line),
 with SCOWL's copyright and permission notice beside it as LICENSE.txt. Run before `trunk build`."""
-import json, os, urllib.request
+import json, os, time, urllib.request
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app")
 OUT = os.path.join(ROOT, "dictionary")
@@ -12,8 +12,15 @@ SIZES = (10, 20, 35, 40, 50, 55, 60, 70)
 
 
 def get(name):
-    with urllib.request.urlopen(BASE + name, timeout=60) as r:
-        return r.read()
+    # The CDN sometimes drops a connection (SSL EOF); a few retries keep one blip from failing main CI.
+    for attempt in range(5):
+        try:
+            with urllib.request.urlopen(BASE + name, timeout=60) as r:
+                return r.read()
+        except OSError:
+            if attempt == 4:
+                raise
+            time.sleep(2 * (attempt + 1))
 
 
 def main():
