@@ -96,13 +96,15 @@ pub fn frame(app: &mut WordApp, ctx: &egui::Context) {
     #[cfg(target_arch = "wasm32")]
     CTX.with(|c| *c.borrow_mut() = Some(ctx.clone()));
     #[cfg(target_arch = "wasm32")]
-    clip::suppress_prompt(false);
-    let caught = clip::take_prompt_paste();
-    clip::suppress_prompt(caught.is_some());
-    if let Some(text) = READ.with(|r| r.borrow_mut().take()).or(caught)
-        && let Err(e) = app.run("edit.paste", json!({ "text": text }))
     {
-        app.status(e);
+        clip::suppress_prompt(false);
+        let caught = clip::take_prompt_paste();
+        clip::suppress_prompt(caught.is_some());
+        if let Some(text) = READ.with(|r| r.borrow_mut().take()).or(caught)
+            && let Err(e) = app.run("edit.paste", json!({ "text": text }))
+        {
+            app.status(e);
+        }
     }
     if clip::prompt_shown() {
         let pasted = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
