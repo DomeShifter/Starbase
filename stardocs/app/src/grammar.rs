@@ -19,7 +19,13 @@ pub struct Grammar {
     dialect: Dialect,
     /// Handed out by the engine, waiting for the worker to be ready.
     waiting: Vec<String>,
+    /// The newest answers (paragraph, its findings' rules and byte ranges), for the test hook:
+    /// the counts below only ever grow, so "this text is clean" needs the answer itself.
+    recent: std::collections::VecDeque<serde_json::Value>,
 }
+
+/// How many answers the test hook keeps.
+const RECENT: usize = 16;
 
 thread_local! {
     /// For the test hook's snapshot (`grammar`).
@@ -49,6 +55,11 @@ impl Grammar {
         let mut marked = false;
         for (text, found) in self.checker.poll() {
             marked |= !found.is_empty();
+            if self.recent.len() == RECENT {
+                self.recent.pop_front();
+            }
+            let marks: Vec<_> = found.iter().map(|f| serde_json::json!({"rule": f.rule, "start": f.start, "end": f.end})).collect();
+            self.recent.push_back(serde_json::json!({"text": text, "marks": marks}));
             let issues = found
                 .into_iter()
                 .map(|f| engine::ExternalIssue { start: f.start, end: f.end, message: f.message, suggestions: f.suggestions })
@@ -99,6 +110,7 @@ impl Grammar {
         let v = serde_json::json!({
             "on": on, "dialect": self.dialect.code(), "state": self.checker.state().name(),
             "sent": f.sent, "answered": f.answered, "findings": f.findings, "waiting": self.waiting.len(), "error": f.error,
+            "recent": self.recent,
         });
         INFO.with(|i| *i.borrow_mut() = v);
     }
