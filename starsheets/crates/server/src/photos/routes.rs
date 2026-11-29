@@ -63,6 +63,15 @@ pub async fn route(
     if m == "GET" && p.len() == 5 && p[1] == "people" && p[2] == "face" {
         return Some(super::people::face_image(app, me, &p[3], p[4].clone(), q.get("v").map(String::as_str)).await);
     }
+    // A picture shared with me in an album (`?album=OWNER/ID`): the album pass, only for people
+    // with no Drive access of their own (shared_albums.rs).
+    if m == "GET" && p.len() == 3 && (p[1] == "faces" || p[1] == "info") {
+        if let Some(album) = q.get("album") {
+            if let Some(r) = super::shared_albums::details(app, me.clone(), album.clone(), p[2].clone(), p[1] == "faces").await {
+                return Some(r);
+            }
+        }
+    }
     if p.len() >= 2 && (p[1] == "people" || p[1] == "faces") {
         return Some(super::people::route(app, m, p, q, me, body).await);
     }
@@ -93,7 +102,7 @@ pub async fn route(
         2 if post => switch(app, q, me, p[1] == "enable").await,
         2 if p[1] == "status" => status(app, me).await,
         2 if p[1] == "duplicates" => duplicates(app, q, me).await,
-        4 if p[1] == "thumb" => thumb(app, me, p[2].clone(), &p[3], q.get("v").map(String::as_str), q.get("fmt").map(String::as_str), headers).await,
+        4 if p[1] == "thumb" => thumb(app, me, p[2].clone(), &p[3], q, headers).await,
         _ => error(404, "not found"),
     })
 }
@@ -511,16 +520,10 @@ type Found = (Vec<u8>, &'static str, String, String);
 /// copy (2560). The screen copy comes in the best format the browser said it can show
 /// (`fmt=best`; JPEG otherwise); while it is being made the answer is 202 (the viewer shows the
 /// 1024 one meanwhile). The original is never needed just to look at a picture.
-#[allow(clippy::too_many_arguments)] // the route's own parts, each used once
-async fn thumb(
-    app: &Shared,
-    me: Option<auth::User>,
-    id: String,
-    size: &str,
-    v: Option<&str>,
-    fmt: Option<&str>,
-    headers: &HeaderMap,
-) -> Response<Body> {
+async fn thumb(app: &Shared, me: Option<auth::User>, id: String, size: &str, q: &HashMap<String, String>, headers: &HeaderMap) -> Response<Body> {
+    let (v, fmt) = (q.get("v").map(String::as_str), q.get("fmt").map(String::as_str));
+    // `album=OWNER/ID`: a picture shared with me in that album (shared_albums.rs, the album pass).
+    let album = q.get("album").cloned();
     let Some(size) = size.parse::<u32>().ok().filter(|s| decode::SIZES.contains(s) || *s == decode::SCREEN) else {
         return error(400, "size is 256, 1024 or 2560");
     };
@@ -529,7 +532,10 @@ async fn thumb(
     let path = blocking(app, move |a| -> Result<String, Response<Body>> {
         let acc = sharing::Access::with_locked(&a.store, a.auth, me.as_ref());
         if acc.file_role(&id) < sharing::Role::View {
-            return Err(error(403, "You don't have access to that."));
+            return match album.as_deref() {
+                Some(al) => super::shared_albums::pass(a, &me, al, &id).map(|(path, _)| path).ok_or_else(|| error(404, "no such album")),
+                None => Err(error(403, "You don't have access to that.")),
+            };
         }
         let path = acc.file_paths.get(&id).cloned().ok_or_else(|| error(404, "no such file"))?;
         if !acc.photo_allowed(&a.store, &path) {
