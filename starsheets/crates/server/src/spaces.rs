@@ -120,6 +120,7 @@ pub fn retire(store: &Store, username: &str) -> io::Result<Option<String>> {
     sharing::forget_person(store, username)?;
     crate::commenting::forget_person(store, username);
     let _ = fs::remove_file(prefs_path(store, username));
+    crate::words::forget(store, username);
     let owner = sharing::server_owner(store);
     if !store.spaces || username.is_empty() || owner.is_empty() || owner == username || !store.full(username).is_dir() {
         return Ok(None);

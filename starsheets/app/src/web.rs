@@ -91,6 +91,7 @@ pub fn start() {
                     egui_extras::install_image_loaders(&cc.egui_ctx);
                     install_wake(&cc.egui_ctx);
                     starbase_clipboard::watch_focus();
+                    starbase_clipboard::install_copy_bridge();
                     // `?test`: window.starsheets for agents and scripts (testhook.rs, TESTING.md).
                     let test = crate::testhook::TestHook::install(&cc.egui_ctx);
                     Ok(Box::new(WebShell { test, ..WebShell::new(app, inbox, prefs) }))
@@ -431,7 +432,7 @@ impl eframe::App for WebShell {
 }
 
 /// On plain http eframe can't copy (it needs a secure context): take this frame's copied text
-/// and give it to the page's copy bridge (`__ssCopy` in index.html) instead.
+/// and give it to the shared copy bridge (`starbase_clipboard::copy`) instead.
 /// Remembers this frame's copied text for menu Paste (crate starbase-clipboard, which forgets it
 /// once the tab loses the focus: `watch_focus`).
 fn note_copies(ctx: &egui::Context) {
@@ -465,14 +466,10 @@ fn copy_without_https(ctx: &egui::Context) {
     }
 }
 
-/// Calls the page's copy bridge; true when the text reached the clipboard.
+/// Puts text (and HTML) on the clipboard through the shared copy bridge (works on plain http);
+/// true when the text reached the clipboard.
 fn page_copy(text: &str, html: Option<&str>) -> bool {
-    let Some(w) = web_sys::window() else { return false };
-    let Ok(f) = js_sys::Reflect::get(&w, &"__ssCopy".into()).and_then(|f| f.dyn_into::<js_sys::Function>()) else {
-        return false;
-    };
-    let html = html.map_or(JsValue::UNDEFINED, JsValue::from_str);
-    f.call2(&JsValue::NULL, &JsValue::from_str(text), &html).is_ok_and(|v| v.is_truthy())
+    starbase_clipboard::copy(text, html)
 }
 
 /// What a page clipboard read gave: text and HTML, or nothing.

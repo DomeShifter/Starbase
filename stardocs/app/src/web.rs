@@ -94,6 +94,16 @@ pub fn start() {
                     });
                     // Pasted pictures wait apart from dropped files: the app inserts one only when the page is the edit target (#1349).
                     app.services.pasted = Some(pasted);
+                    // The Paste standard: Docs' own copy is forgotten once the tab loses the focus.
+                    starbase_clipboard::watch_focus();
+                    {
+                        let ctx = cc.egui_ctx.clone();
+                        starbase_clipboard::install_prompt_paste(move || ctx.request_repaint());
+                    }
+                    // Copying works on plain http too (#20): Ctrl+C/X and menu Copy fill the
+                    // clipboard through the shared bridge, with the formatting as HTML.
+                    starbase_clipboard::install_copy_bridge();
+                    app.services.set_clipboard_rich = Some(Box::new(|text, html, _rtf, _mathml| starbase_clipboard::copy(text, Some(html))));
                     app.autosave = false;
                     // Preferences from an earlier visit (#2132), as the desktop app reads `ui.json`.
                     let stored = stored_prefs();
@@ -271,6 +281,33 @@ impl eframe::App for WebShell {
         }
         self.shell.ui(&mut self.app, ui, self.link.as_ref());
         self.app.ui(ui);
+        // The page's right-click menu entries as test targets ("context: Copy", …).
+        let items = ui.ctx().data_mut(|d| d.remove_temp::<Vec<(String, egui::Rect)>>(egui::Id::unique(wordcraft_ui_egui::CONTEXT_MENU_ITEMS)));
+        for (label, rect) in items.unwrap_or_default() {
+            crate::shell::target(ui.ctx(), &format!("context: {label}"), rect);
+        }
+        copy_without_https(ui.ctx());
+    }
+}
+
+/// On plain http eframe can't copy (it needs a secure context, #20): take this frame's copied
+/// text and give it to the shared copy bridge (`starbase_clipboard::copy`) instead.
+fn copy_without_https(ctx: &egui::Context) {
+    if web_sys::window().is_none_or(|w| w.is_secure_context()) {
+        return;
+    }
+    let mut texts = Vec::new();
+    ctx.output_mut(|o| {
+        o.commands.retain(|c| match c {
+            egui::OutputCommand::CopyText(t) => {
+                texts.push(t.clone());
+                false
+            }
+            _ => true,
+        });
+    });
+    if let Some(t) = texts.pop() {
+        starbase_clipboard::copy(&t, None);
     }
 }
 
