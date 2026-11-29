@@ -990,8 +990,7 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
     ui.horizontal(|ui| {
         // The app logo: a click opens the app switcher (card #51, the same seven apps as Drive's).
         let look = theme::look();
-        let sw =
-            starbase_design::topbar::app_switcher(ui, look, icons::logo(starbase_design::topbar::LOGO), "sheets");
+        let sw = starbase_design::topbar::app_switcher(ui, look, icons::logo(starbase_design::topbar::LOGO), "sheets");
         for (name, rect) in &sw.targets {
             house::target(ui.ctx(), name, *rect);
         }
