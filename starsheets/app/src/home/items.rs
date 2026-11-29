@@ -108,6 +108,10 @@ impl Home {
             self.bin_ui(ui);
             return;
         }
+        if self.view == Some(View::Sharing) && self.search.trim().is_empty() {
+            self.sharing_ui(ui);
+            return;
+        }
         if self.view == Some(View::Storage) {
             self.storage_header(ui);
         }
@@ -755,7 +759,7 @@ pub(super) fn file_kind(name: &str) -> &'static str {
     match ext {
         "png" | "jpg" | "jpeg" | "jfif" | "gif" | "webp" | "avif" | "bmp" | "ico" | "tif" | "tiff" => "image",
         "mp3" | "wav" | "ogg" | "oga" | "opus" | "flac" | "m4a" | "aac" => "audio",
-        "mp4" | "m4v" | "webm" | "ogv" | "mov" => "video",
+        "mp4" | "m4v" | "webm" | "ogv" | "mov" | "mkv" => "video",
         "pdf" => "pdf",
         "txt" | "text" | "md" | "markdown" | "log" | "json" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf" | "env" | "tsv" | "rs" | "py"
         | "js" | "mjs" | "ts" | "tsx" | "jsx" | "c" | "h" | "cc" | "cpp" | "hpp" | "java" | "kt" | "go" | "rb" | "php" | "sh" | "bash" | "zsh"
@@ -833,7 +837,7 @@ fn shown_name(name: &str) -> &str {
 }
 
 /// `text` on one line, at most `width` wide: cut short with "…" when longer (as Drive does).
-fn one_line(p: &egui::Painter, text: String, size: f32, colour: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+pub(super) fn one_line(p: &egui::Painter, text: String, size: f32, colour: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text, FontId::proportional(size), colour);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
     p.layout_job(job)

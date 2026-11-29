@@ -289,7 +289,8 @@ fn scanner_reconciles_an_enabled_parent_with_the_selected_library() {
     crate::mounts::set_roots(&store, &ann, None, Some(crate::mounts::PhotosChoice::Folder("Trip".into()))).unwrap();
     rescan(&svc);
     assert!(!svc.rows("ann/Trip", true).is_empty());
-    assert!(svc.rows("ann/Private", true).is_empty());
+    // Out of the library, but the rows stay (hidden), so a folder added back finds them again.
+    assert!(!svc.rows("ann/Private", true).is_empty());
     svc.stop();
 }
 

@@ -112,8 +112,10 @@ pub(in crate::home) struct Timeline {
     built: Built,
     scroll_to: Option<f32>,
     offset: f32,
-    /// The scrubber is being dragged: where the bubble shows.
+    /// The scrubber is being dragged or pointed at: where the bubble shows.
     bubble: Option<(f32, String)>,
+    /// The bubble shows because the pointer rests on the scrubber (no button held).
+    hovering: bool,
     /// Where the scrubber and the first tile on screen were drawn (points), for the test hook.
     scrub: Option<Rect>,
     tile0: Option<Rect>,
@@ -183,6 +185,17 @@ fn build(pics: &[Pic], width: f32) -> Built {
     }
     b.total = y;
     b
+}
+
+/// The picture (index into the sorted set of `n`) at fraction `f` down the scrubber.
+fn pic_at(n: usize, f: f32) -> usize {
+    ((f.clamp(0.0, 0.9999) * n as f32) as usize).min(n.saturating_sub(1))
+}
+
+/// The month the scrubber names at fraction `f` of its height (`n` pictures in all).
+fn month_at(months: &[Month], n: usize, f: f32) -> Option<&Month> {
+    let idx = pic_at(n, f);
+    months.iter().rev().find(|m| m.first <= idx).or(months.first())
 }
 
 fn sig(pics: &[Pic]) -> (usize, String) {
@@ -279,6 +292,7 @@ impl super::PhotoMode {
             return;
         }
         let resp = ui.interact(rect, ui.scope_id().with("tl-scrub"), Sense::click_and_drag());
+        house::target(ui.ctx(), "timeline:scrubber", rect);
         let painter = ui.painter_at(rect);
         let pad = 10.0;
         let (y0, span) = (rect.min.y + pad, rect.height() - 2.0 * pad);
@@ -297,17 +311,21 @@ impl super::PhotoMode {
         // Where the view is now.
         let cur = (self.tl.offset / total.max(1.0)).clamp(0.0, 1.0);
         painter.rect_filled(Rect::from_center_size(pos2(rect.max.x - 2.0, y0 + span * cur + 8.0), vec2(4.0, 16.0)), 2, theme::share());
-        if (resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on())
-            && let Some(p) = resp.interact_pointer_pos()
+        // Pressed or dragged: jump there. Only hovering: the same bubble, so the strip reads as a control.
+        let pressed = resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on();
+        let at = if pressed { resp.interact_pointer_pos() } else { resp.hover_pos() };
+        self.tl.hovering = !pressed && at.is_some();
+        if let Some(p) = at
+            && let Some(m) = month_at(&b.months, n, (p.y - y0) / span.max(1.0))
         {
-            let f = ((p.y - y0) / span.max(1.0)).clamp(0.0, 0.9999);
-            let idx = ((f * n as f32) as usize).min(n - 1);
-            if let Some(m) = b.months.iter().rev().find(|m| m.first <= idx).or(b.months.first()) {
-                let to = (b.row_y.get(idx).copied().unwrap_or(m.y) - 40.0).clamp(0.0, (total - view_h).max(0.0));
-                self.tl.bubble = Some((p.y, m.label.clone()));
-                self.tl.scroll_to = Some(to);
-                ui.ctx().request_repaint();
+            self.tl.bubble = Some((p.y.clamp(rect.min.y + 14.0, rect.max.y - 14.0), m.label.clone()));
+            if pressed {
+                let idx = pic_at(n, (p.y - y0) / span.max(1.0));
+                self.tl.scroll_to = Some((b.row_y.get(idx).copied().unwrap_or(m.y) - 40.0).clamp(0.0, (total - view_h).max(0.0)));
+            } else {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
+            ui.ctx().request_repaint();
         } else {
             self.tl.bubble = None;
         }
@@ -328,6 +346,7 @@ impl Timeline {
         serde_json::json!({
             "offset": self.offset, "total": self.built.total, "scrub": r(&self.scrub), "tile0": r(&self.tile0),
             "bubble": self.bubble.as_ref().map(|b| &b.1),
+            "bubbleHover": self.hovering && self.bubble.is_some(),
             "months": self.built.months.iter().map(|m| serde_json::json!([m.label, m.count])).collect::<Vec<_>>(),
         })
     }
@@ -366,5 +385,24 @@ mod tests {
         assert_eq!(b.months[0].count, 2);
         assert_eq!(b.months[1].label, "October 2026");
         assert!(b.total > 0.0);
+    }
+
+    #[test]
+    fn the_scrubber_names_the_month_under_the_pointer() {
+        let pics = vec![pic(Some("2026-11-25T10:00:00"), 0), pic(Some("2026-11-25T09:00:00"), 0), pic(Some("2026-10-02T09:00:00"), 0)];
+        let b = build(&pics, 800.0);
+        // Three pictures: the top two thirds are November, the last third October; outside clamps.
+        for (f, want) in [
+            (-0.5, "November 2026"),
+            (0.0, "November 2026"),
+            (0.6, "November 2026"),
+            (0.7, "October 2026"),
+            (1.0, "October 2026"),
+            (3.0, "October 2026"),
+        ] {
+            assert_eq!(month_at(&b.months, 3, f).map(|m| m.label.as_str()), Some(want), "at {f}");
+        }
+        assert!(month_at(&[], 0, 0.5).is_none());
+        assert_eq!(pic_at(0, 0.5), 0);
     }
 }
