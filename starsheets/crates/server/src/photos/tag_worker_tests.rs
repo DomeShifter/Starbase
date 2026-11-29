@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use super::index::Index;
-use super::tag_worker::{self, SIZE, TagState, Tagger, WORDS_FILE, WORDS_MAGIC, Words, WordsSource};
+use super::tag_worker::{self, SIZE, TagState, Tagger, WORDS_FILE, WORDS_MAGIC, WORDS_SHA256, WORDS_URL, Words, WordsSource};
 use super::tags::{self, FINGERPRINT_LEN, MAX_TAGS, TAG_CUTOFF};
 
 const MODEL: &str = "siglip2-light";
@@ -113,7 +113,7 @@ fn the_word_file_is_found_checked_and_missing_is_not_a_crash() {
     let models = dir();
     let plain = WordsSource::default();
     assert_eq!(plain.path(&models), models.join(WORDS_FILE));
-    // Not hosted yet: no file is an error to show, never a panic.
+    // No file is an error to show, never a panic.
     let why = Words::load(&plain, &models).unwrap_err();
     assert!(why.contains("isn't there yet"), "{why}");
     let bytes = file(&eight());
@@ -132,6 +132,10 @@ fn the_word_file_is_found_checked_and_missing_is_not_a_crash() {
     assert_eq!(Words::load(&at, &models).unwrap().len(), 8);
     let web = WordsSource { at: Some("https://example.org/words.bin".into()), sha256: None };
     assert_eq!((web.url(), web.path(&models)), (Some("https://example.org/words.bin"), models.join(WORDS_FILE)));
+    // No other file named: ours, an asset of one release of this project, with a pinned checksum.
+    assert_eq!(plain.url(), Some(WORDS_URL));
+    assert!(WORDS_URL.starts_with("https://github.com/DomeShifter/Starbase/releases/download/models-") && WORDS_URL.ends_with(WORDS_FILE));
+    assert!(WORDS_SHA256.len() == 64 && WORDS_SHA256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
     // A broken file says which file and why.
     std::fs::write(&own, b"junk").unwrap();
     assert!(Words::load(&at, &models).unwrap_err().contains("my-words.bin"));

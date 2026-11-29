@@ -11,10 +11,11 @@
 //!   gives way to new thumbnails, to face work and to the server stopping.
 //! - **A picture is looked at once.** Its fingerprint is kept, so a picture marked at an older
 //!   [`TAGS_VERSION`] is tagged again from the stored fingerprint, without the model.
-//! - **The word file** ([`Words`]) is not part of the program. It is read from the models folder
-//!   (`tag_words.bin`), from another path, or fetched once from an `https://` address
-//!   (`STARBASE_TAGS_WORDS`), and checked against a SHA-256 (`STARBASE_TAGS_WORDS_SHA256`, or
-//!   [`WORDS_SHA256`] once a file is pinned). Without it the step says so once and does nothing.
+//! - **The word file** ([`Words`]) is not part of the program. It is fetched once into the models
+//!   folder (`tag_words.bin`) from this project's release ([`WORDS_URL`]) and must have the
+//!   pinned SHA-256 ([`WORDS_SHA256`]). `STARBASE_TAGS_WORDS` names another file instead: a path
+//!   (a checksum is optional) or an `https://` address (`STARBASE_TAGS_WORDS_SHA256` required).
+//!   Without a word file the step says so once and does nothing.
 #![cfg_attr(not(feature = "ml"), allow(dead_code))]
 
 use std::collections::{HashMap, HashSet};
@@ -32,9 +33,12 @@ use super::tags::{self, FINGERPRINT_LEN, TAGS_VERSION};
 
 /// The word file's name in the models folder.
 pub const WORDS_FILE: &str = "tag_words.bin";
-/// The SHA-256 (hex) of the word file this version expects, once one is published. `None`: no
-/// file is pinned yet, so only `STARBASE_TAGS_WORDS_SHA256` is checked.
-pub const WORDS_SHA256: Option<&str> = None;
+/// Where the word file comes from unless `STARBASE_TAGS_WORDS` names another: an asset of one
+/// release of this project, made by `scripts/photos-models/convert_siglip2.py`.
+pub const WORDS_URL: &str = "https://github.com/DomeShifter/Starbase/releases/download/models-2026-11/tag_words.bin";
+/// The SHA-256 (hex) of the file at [`WORDS_URL`]. A new word file gets a new address and
+/// checksum here, and a higher [`TAGS_VERSION`] so pictures are tagged again.
+pub const WORDS_SHA256: &str = "2f4777f7c2f7d046ac9d13e36eb08cda954009371168e78f1f732783a7fd0545";
 /// The first word of a word file's header line.
 pub const WORDS_MAGIC: &str = "starbase-tag-words";
 /// The biggest word file read or fetched.
@@ -61,15 +65,19 @@ pub struct WordsSource {
 impl WordsSource {
     pub fn from_env() -> WordsSource {
         let var = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-        WordsSource {
-            at: var("STARBASE_TAGS_WORDS"),
-            sha256: var("STARBASE_TAGS_WORDS_SHA256").map(|s| s.to_ascii_lowercase()).or_else(|| WORDS_SHA256.map(String::from)),
-        }
+        let at = var("STARBASE_TAGS_WORDS");
+        // The pinned checksum belongs to our own file only: another file brings its own.
+        let pinned = at.is_none().then(|| WORDS_SHA256.to_string());
+        WordsSource { at, sha256: var("STARBASE_TAGS_WORDS_SHA256").map(|s| s.to_ascii_lowercase()).or(pinned) }
     }
 
-    /// The address to fetch the file from, when it is one.
+    /// The address to fetch the file from: ours ([`WORDS_URL`]) unless another file is named,
+    /// which is fetched only when it is an address.
     pub fn url(&self) -> Option<&str> {
-        self.at.as_deref().filter(|a| a.contains("://"))
+        match self.at.as_deref() {
+            Some(a) => Some(a).filter(|a| a.contains("://")),
+            None => Some(WORDS_URL),
+        }
     }
 
     /// The file on disk (`models`: the models folder).
@@ -326,11 +334,14 @@ fn fetch_words(url: &str, sha256: &str, dest: &Path) -> Result<(), String> {
 
 impl Photos {
     /// The words to tag with, fetching the file first when it comes from an address and is not
-    /// here yet (a failed fetch is tried again after [`RETRY`]).
+    /// here yet, or is our own file from an older version (a failed fetch is tried again after
+    /// [`RETRY`]).
     fn tag_words(&self) -> Result<Words, String> {
         let (src, dir) = (WordsSource::from_env(), self.models_dir());
         let path = src.path(&dir);
-        if let Some(url) = src.url().filter(|_| !path.is_file()) {
+        // Our own file from an older version (another checksum) is fetched again.
+        let old = src.at.is_none() && src.sha256.as_ref().is_some_and(|want| std::fs::read(&path).is_ok_and(|b| sha256_hex(&b) != *want));
+        if let Some(url) = src.url().filter(|_| old || !path.is_file()) {
             let mut failed = self.ml.tags.failed.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((_, why)) = failed.as_ref().filter(|(at, _)| at.elapsed() < RETRY) {
                 return Err(why.clone());
