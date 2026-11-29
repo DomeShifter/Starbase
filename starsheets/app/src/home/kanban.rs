@@ -561,8 +561,7 @@ impl Kanban {
                                                                         egui::Layout::left_to_right(egui::Align::Center),
                                                                         |ui| ui.add(egui::Label::new(&title).truncate().sense(egui::Sense::click())),
                                                                     )
-                                                                    .inner
-                                                                    .on_hover_text(&title);
+                                                                    .inner;
                                                                 house::target(ui.ctx(), &format!("kanban:card:{index}:{card_index}"), response.rect);
                                                                 if writable && response.double_clicked() {
                                                                     self.renaming = Some((position, card.title.clone()));
