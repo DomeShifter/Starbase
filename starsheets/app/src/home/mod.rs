@@ -26,6 +26,7 @@ mod activity;
 mod bin;
 mod filepreview;
 mod filters;
+mod folder_upload;
 mod header;
 mod history;
 mod input;
