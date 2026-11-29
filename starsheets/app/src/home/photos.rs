@@ -1085,7 +1085,7 @@ impl PhotoMode {
             Some(true) => {}
         }
         if self.alb.selected.is_empty() {
-            self.bar_ui(ui, store, folder);
+            self.bar_ui(ui);
             if super::LOCKED_PHOTOS_VISIBLE && self.in_library() {
                 self.locked_hint_ui(ui, store);
             }
@@ -1293,8 +1293,7 @@ impl PhotoMode {
     }
 
     /// The grid bar: how many pictures (the toolbar above holds Upload, View and Slideshow).
-    fn bar_ui(&mut self, ui: &mut Ui, store: &Backend, folder: &str) {
-        let ctx = ui.ctx().clone();
+    fn bar_ui(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             let n = self.pics.len();
             let mut text = format!("{n} {}", if n == 1 { "picture" } else { "pictures" });
@@ -1302,15 +1301,6 @@ impl PhotoMode {
                 text.push_str(&format!(" · preparing {}", self.waiting));
             }
             ui.label(RichText::new(text).size(house::NOTE).color(theme::text_dim()));
-            if self.can_disable {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(link("Turn off Photos here")).on_hover_text("Forget this folder's thumbnails; the pictures stay as they are").clicked()
-                    {
-                        self.switch(&ctx, store, folder, false);
-                        self.set_on(store, false);
-                    }
-                });
-            }
         });
     }
 
