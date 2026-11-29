@@ -649,6 +649,7 @@ pub fn select(ui: &mut Ui, id: &str, width: f32, current: &mut usize, labels: &[
         .corner_radius(CornerRadius::same(FIELD_RADIUS))
         .min_size(vec2(width, FIELD_HEIGHT));
     let r = ui.add(field);
+    target(ui.ctx(), &format!("select:{id}"), r.rect);
     let mut changed = false;
     egui::Popup::menu(&r).id(egui::Id::unique(id)).show(|ui| {
         crate::shell::menu_style_width(ui, width.max(200.0));
@@ -662,6 +663,7 @@ pub fn select(ui: &mut Ui, id: &str, width: f32, current: &mut usize, labels: &[
                         .frame_when_inactive(false)
                         .min_size(vec2(0.0, ROW_HEIGHT)),
                 );
+                target(ui.ctx(), &format!("select:{id}:{label}"), row.rect);
                 if i == *current {
                     ui.painter().text(
                         row.rect.left_center() + vec2(L, 0.0),

@@ -6902,6 +6902,7 @@ dependencies = [
  "starbase-design",
  "starbase-photo-edit",
  "starbase-savestate",
+ "starbase-spell",
  "starbase-templates",
  "starsheets-sync",
  "trash",
