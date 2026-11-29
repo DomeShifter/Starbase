@@ -24,6 +24,14 @@ pub(crate) enum Method {
     Delete,
 }
 
+/// What a Paste found on the computer's clipboard: how it went ("ok", "none", "mine": Starbase's
+/// own Copy is there, "denied", "insecure": plain http) and the pictures (name, bytes).
+#[derive(Debug, Default)]
+pub(crate) struct Pasted {
+    pub status: String,
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
 /// The answer to one call: the status and the body, or why there was none.
 pub(crate) type Answer = Result<(u16, Vec<u8>), String>;
 /// What to do with the answer; it runs on the UI thread, during [`Store::poll`] or straight away.
@@ -60,9 +68,17 @@ pub(crate) trait Store {
     fn pick_media(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
         self.pick_files(got);
     }
-    /// Pictures on the computer's clipboard, as files (`got` gets each: name, bytes). Only a
-    /// browser that lets the page read the clipboard has any; otherwise nothing happens.
-    fn paste_pictures(&self, _got: Box<dyn Fn(String, Vec<u8>)>) {}
+    /// Pictures on the computer's clipboard (`from_key`: the Ctrl+V paste event's). `got` is called
+    /// once with what came (status "ok", "none", "mine", "denied" or "insecure"; see index.html).
+    fn paste_pictures(&self, _from_key: bool, got: Box<dyn FnOnce(Pasted)>) {
+        got(Pasted { status: "none".into(), files: Vec::new() });
+    }
+    /// Starbase's own Copy happened: put `text` on the computer's clipboard to stand for it.
+    fn clip_mark(&self, _text: &str) {}
+    /// Whether a menu's Paste may read pictures from the computer's clipboard (https pages).
+    fn can_read_clipboard(&self) -> bool {
+        false
+    }
     /// Hands a downloaded file to the person (the browser's download, or a Save dialog).
     fn download(&self, name: &str, bytes: &[u8]) -> Result<(), String>;
     /// A small per-person setting (grid or list, sort order); missing means the default.
@@ -297,8 +313,16 @@ impl Store for ServerStore {
         crate::web::pick_media(got);
     }
 
-    fn paste_pictures(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
-        crate::web::paste_pictures(got);
+    fn paste_pictures(&self, from_key: bool, got: Box<dyn FnOnce(Pasted)>) {
+        crate::web::paste_pictures(from_key, got);
+    }
+
+    fn clip_mark(&self, text: &str) {
+        crate::web::clip_mark(text);
+    }
+
+    fn can_read_clipboard(&self) -> bool {
+        crate::web::can_read_clipboard()
     }
 
     fn download(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
