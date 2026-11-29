@@ -69,19 +69,6 @@ impl Sync {
         self.server = now;
         plan
     }
-
-    /// A send failed (offline, 5xx): forget that the server has/lacks the word, so the next change
-    /// of the list tries it again (not every frame: that would hammer a server that is down).
-    pub fn failed(&mut self, word: &str) {
-        if !self.server.remove(word) {
-            self.server.insert(word.to_string());
-        }
-    }
-
-    /// Words the server holds as far as known (test hook).
-    pub fn server_words(&self) -> usize {
-        self.server.len()
-    }
 }
 
 #[cfg(test)]
@@ -108,15 +95,5 @@ mod tests {
         assert_eq!(p, Plan { add: w(&["wrld"]), remove: w(&["zed"]) });
         assert_eq!(s.plan(6, || w(&["kanban", "wrld"])), Plan::default(), "same generation: nothing");
         assert_eq!(s.plan(7, || w(&["kanban", "wrld"])), Plan::default(), "moved but no change");
-    }
-
-    #[test]
-    fn a_failed_send_is_tried_again_on_the_next_change() {
-        let mut s = Sync::default();
-        s.loaded(w(&[]), 1);
-        assert_eq!(s.plan(2, || w(&["wrld"])).add, w(&["wrld"]));
-        s.failed("wrld");
-        assert_eq!(s.plan(2, || w(&["wrld"])), Plan::default(), "not again in the same generation");
-        assert_eq!(s.plan(3, || w(&["wrld"])).add, w(&["wrld"]));
     }
 }

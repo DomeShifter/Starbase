@@ -213,6 +213,10 @@ fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egu
     let pages: Vec<Value> = app.canvas.page_rects.iter().map(r4).collect();
     let pane_cards: Vec<Value> = app.canvas.pane_card_rects.iter().map(|(id, r)| json!({ "id": id, "rect": r4(r) })).collect();
     let balloons: Vec<Value> = app.canvas.balloon_rects.iter().map(|(id, r)| json!({ "id": id, "rect": r4(r) })).collect();
+    let probe: Vec<Value> = ["colour", "color", "organise", "aardvark", "wrld", "teh"]
+        .iter()
+        .map(|w| json!({ "word": w, "gb": wordcraft_engine::proof::is_correct_for(w, Some("en-GB")), "us": wordcraft_engine::proof::is_correct_for(w, Some("en-US")) }))
+        .collect();
     json!({
         "shell": shell_state,
         "targets": crate::shell::targets(ctx),
@@ -235,7 +239,7 @@ fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egu
             "sentRemove": crate::words::info().sent_remove,
             "failed": crate::words::info().failed,
             // Is the full English dictionary in the build? Each word checked as UK / US English.
-            "probe": ["colour", "color", "organise", "aardvark", "wrld", "teh"].iter().map(|w| json!({ "word": w, "gb": wordcraft_engine::proof::is_correct_for(w, Some("en-GB")), "us": wordcraft_engine::proof::is_correct_for(w, Some("en-US")) })).collect::<Vec<_>>(),
+            "probe": probe,
         },
         "text": text,
         "textTruncated": truncated,

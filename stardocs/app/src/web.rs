@@ -150,7 +150,18 @@ pub fn start() {
                             ctx.request_repaint();
                         });
                     }
-                    Ok(Box::new(WebShell { app, inbox, messages, prefs, shell: crate::shell::Shell::default(), link, test, dark, words: crate::words::Sync::default(), words_inbox }))
+                    Ok(Box::new(WebShell {
+                        app,
+                        inbox,
+                        messages,
+                        prefs,
+                        shell: crate::shell::Shell::default(),
+                        link,
+                        test,
+                        dark,
+                        words: crate::words::Sync::default(),
+                        words_inbox,
+                    }))
                 }),
             )
             .await;
