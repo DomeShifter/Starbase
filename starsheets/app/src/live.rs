@@ -35,6 +35,15 @@ thread_local! {
     static STATUS: RefCell<Option<LiveStatus>> = const { RefCell::new(None) };
     /// The document live editing looks after (the tab's own autosave leaves it alone).
     static HANDLED: RefCell<Option<u64>> = const { RefCell::new(None) };
+    /// A new spreadsheet whose first edits are not with the server yet (see `new_file_unsent`).
+    static NEW_UNSENT: RefCell<Option<u64>> = const { RefCell::new(None) };
+}
+
+/// Whether `doc` is a new spreadsheet that is on the server as it was before its first edits,
+/// with those edits still waiting for live editing to connect. A tab that closes now must save
+/// them itself (files.rs), or they are lost.
+pub fn new_file_unsent(doc: u64) -> bool {
+    NEW_UNSENT.with(|n| *n.borrow() == Some(doc))
 }
 
 /// The live status of `doc`, if live editing looks after it.
@@ -80,6 +89,9 @@ struct Pending {
 }
 
 pub struct Live {
+    /// The open file is a new spreadsheet whose first edits were kept to be sent as changes, and
+    /// live editing has not connected since.
+    new_file: bool,
     /// Too much was done to a spreadsheet that isn't on the server yet to keep it as steps.
     new_file_full: bool,
     /// The file is in the bin (saving waits until it is restored).
@@ -133,6 +145,7 @@ pub struct Live {
 impl Default for Live {
     fn default() -> Self {
         Live {
+            new_file: false,
             new_file_full: false,
             binned: false,
             file: None,
@@ -217,9 +230,11 @@ impl Live {
             if let Some((doc, _)) = &target
                 && let Some((_, steps)) = app.session.sync_log.as_ref().and_then(|l| sync::new_file_plan(l, *doc))
             {
+                self.new_file = !steps.is_empty();
                 app.session.sync_log = Some(steps);
             }
         }
+        NEW_UNSENT.with(|n| *n.borrow_mut() = None);
         let Some((doc, _)) = self.file.clone() else {
             // Not on the server yet (a new spreadsheet): what is done meanwhile is kept, and sent
             // as changes once the file is there (`new_file_base`), so the server can undo it.
@@ -337,6 +352,9 @@ impl Live {
         };
         let status = LiveStatus { doc, status: SaveStatus::new(state, text), unsaved, saved_at: self.saved_at, last_edit: self.last_edit.clone() };
         STATUS.with(|s| *s.borrow_mut() = Some(status));
+        // Once connected the edits have been sent (Welcome sends everything pending).
+        self.new_file &= !self.joined && !self.pending.is_empty();
+        NEW_UNSENT.with(|n| *n.borrow_mut() = self.new_file.then_some(doc));
         if !self.open {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
