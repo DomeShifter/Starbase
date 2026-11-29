@@ -13,4 +13,13 @@ Licence: every sentence was written for Starbase (CC0). Nothing was copied from 
 comparisons. A few mistake sentences contain a second slip on purpose ("Its Johns turn."); marks there that
 miss the listed span are reported as "other marks", not false alarms.
 
-Engine runners (Harper, LanguageTool, a GEC model) are added in the card #77 build PRs.
+Engine runners (`runners/`, each writes a findings file for `score.py`):
+- `harper/`: Harper 3.2.0, `starbase` (exactly what the apps show) or `all` (every rule, every kind).
+  Standalone crate: `cargo build --release` in that folder, then `grammar-bench-harper starbase < bench.jsonl`.
+- `languagetool.py URL bench.jsonl out-prefix`: a LanguageTool server's `/v2/check` (e.g. the
+  `erikvl87/languagetool` Docker image, with or without the English n-gram data). Standard library only.
+- `gector_run.py`: GECToR on CPU via the MIT `gector` package (github.com/gotutiyan/gector). Use Grammarly's
+  own Apache-2.0 weights (`roberta_1_gectorv2.th` + `output_vocabulary/` from github.com/grammarly/gector);
+  the Hugging Face `gotutiyan/gector-*` weights are non-commercial only.
+- `combine.py`: unions several findings files, to score layered setups.
+Each runner prints its timings (cold start, warm per sentence, warm per 5-sentence paragraph).
