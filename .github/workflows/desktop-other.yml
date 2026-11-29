@@ -5,9 +5,8 @@
 # Status and known gaps: docs/research/windows-mac-status.md.
 name: Desktop (Windows, macOS)
 on:
-  push:
-    branches: [main]
-    paths: ["starsheets/**", "stardocs/**", "packaging/**", ".github/workflows/desktop.yml", ".github/workflows/desktop-other.yml"]
+  # No push trigger on main (2026-11-29): desktop packaging is out of scope and these runs
+  # held GitHub's runners while the web build that CT100 deploys waited. Run by hand if needed.
   # The slowest workflow (17-25 min): on pull requests only when platform-specific code changes.
   # Otherwise main, once a week (Monday 04:00 UTC) and by hand.
   pull_request:

@@ -210,7 +210,7 @@ pub(crate) fn has_data(wb: &Workbook) -> bool {
 /// file (cells carry it while open: the server's and this tab's copies are read the same way).
 pub(crate) fn xlsx(wb: &Workbook, name: &str) -> Result<Vec<u8>, String> {
     let mut wb = wb.clone();
-    starsheets_sync::clip_into_host(&mut wb);
+    starsheets_sync::into_host(&mut wb);
     gridcraft_engine::io::save_bytes(&wb, name).map_err(|e| e.to_string())
 }
 
