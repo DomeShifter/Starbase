@@ -1515,7 +1515,12 @@ impl Shell {
             hover: chrome_palette().menu_hover,
             radius: 8,
         };
-        if let Some(i) = self.palette.ui(ctx, &look, &commands)
+        let picked = self.palette.ui(ctx, &look, &commands);
+        if !self.palette.is_open() {
+            // The page takes the keyboard back once the box has gone (canvas.rs waits for modals).
+            app.canvas.want_focus = true;
+        }
+        if let Some(i) = picked
             && let Some((_, id, p, _)) = i.parse::<usize>().ok().and_then(|i| all.get(i))
         {
             run_menu(app, ctx, &mut self.flags, link, id, params(p));

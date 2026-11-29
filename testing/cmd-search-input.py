@@ -3,6 +3,7 @@
   cmd-search-input.py http://<host>:<port> --browser chromium|firefox [--user NAME]
 Drive: Alt+/ opens the box with every command; typing narrows; Enter runs (Go > Recent);
 reopened, the used command is listed first; Esc closes; Ctrl+/ lists only commands with keys.
+STARBASE_THEME=dark: Drive only (box screenshot), Sheets/Docs are light only.
 Sheets and Docs: Alt+/ opens the box; Enter on a typed command closes it and runs it.
 Reads state from the test hook: Drive/Sheets `cmdsearch`, Docs `shell.dialogs.cmdsearch`; box names
 in `targets` are cmdsearch:box and cmdsearch:row:<n>."""
@@ -35,10 +36,16 @@ def main():
     S.key("alt+slash"); b = box()
     rec("drive: used command is first", b.get("results", [""])[0] == "Go › Recent", b.get("results", [])[:2])
     S.key("Escape"); rec("drive: Esc closes", not box().get("open"))
+    v0 = S.snapshot("home.view")
+    S.key("alt+slash"); type_("forward"); b = box(); S.key("Return"); time.sleep(1)
+    rec("drive: greyed 'Go › Forward' refuses to run", box().get("open") and S.snapshot("home.view") == v0, (b.get("results"), S.snapshot("home.view")))
+    S.key("Escape")
     S.key("ctrl+slash"); b = box()
     rec("drive: Ctrl+/ shows the shortcut list", b.get("open") and b.get("mode") == "shortcuts" and len(b.get("results", [])) == 2, b.get("results"))
     S.key("Escape")
-    S.shot(f"{br}-drive")
+    S.key("alt+slash"); time.sleep(0.5); S.shot(f"{br}-drive-box-{os.environ.get('STARBASE_THEME', 'light')}"); S.key("Escape")
+    if os.environ.get("STARBASE_THEME") == "dark":
+        sys.exit(0 if all(res) else 1)  # Sheets/Docs: light only
     # Sheets: commands really run, typing is not eaten, focus returns
     def run_cmd(path, q):
         S.key("alt+slash"); type_(q); b = box(path); r = b.get("results", [])
@@ -66,8 +73,8 @@ def main():
         S.hook("selection.set", range=cellref); time.sleep(0.5); d4.append(S.snapshot("cell.input"))
     # Opening the box commits the half-typed cell ("hi"); after Esc the grid has focus again, so "yo" is typed into a cell
     rec("sheets: half-typed text kept, no '/' typed", d4[0] == "hi" and not any("/" in (x or "") for x in d4), d4)
-    # KNOWN GAP (2026-11-29): after Esc the grid does not take keys until clicked ("yo" is lost); egui focus restore did not help
-    print("INFO sheets: keys after Esc reach a cell:", "yo" in d4, flush=True)
+    # After Esc the page focus is handed back to the canvas (crates/cmdsearch keys_to_canvas), so "yo" lands in a cell
+    rec("sheets: keys after Esc reach a cell without a click", "yo" in d4, d4)
     S.key("alt+slash"); type_("share"); r = box().get("results", []); S.key("Escape")
     print("INFO sheets 'share' ->", r, flush=True)
     S.shot(f"{br}-sheets")
@@ -82,11 +89,9 @@ def main():
     for c in "ab": S.key(c, settle=0.2)
     S.key("alt+slash"); S.key("Escape")
     for c in "cd": S.key(c, settle=0.2)
-    st = S.snapshot() or {}
-    print("INFO docs keys", [k for k in st][:40], flush=True)
     txt = repr(S.snapshot("text") or S.snapshot("doc") or "")
     rec("docs: typed text kept, no '/' typed", txt.startswith("'ab") and "/" not in txt, txt[:120])
-    print("INFO docs: keys after Esc reach the page (known gap, needs a click):", "abcd" in txt, flush=True)
+    rec("docs: keys after Esc reach the page without a click", "abcd" in txt, txt[:120])
     type_("") ; S.key("alt+slash"); type_("bold"); S.key("Return"); time.sleep(1)
     rec("docs: Enter closes the box", not box(path).get("open"))
     S.shot(f"{br}-docs")

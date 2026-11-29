@@ -69,6 +69,10 @@ pub struct Palette {
     focus: bool,
     /// The widget that had the keyboard when the box opened; it gets it back when the box closes.
     before: Option<Id>,
+    /// Set when the box shut: the focus goes back on the NEXT frame. egui drops any focus below a
+    /// modal at the end of a frame the modal was drawn in, so giving it back in the closing frame is
+    /// undone (the grid or page then ignored keys until clicked).
+    give_back: Option<Id>,
     recents: Vec<String>,
 }
 
@@ -100,9 +104,18 @@ impl Palette {
         self.mode = None;
     }
 
+    /// Gives the keyboard back to the widget that had it, one frame after the box shut. `keys` and
+    /// `ui` call it; an app that calls neither while the box is shut calls it every frame.
+    pub fn settle(&mut self, ctx: &Context) {
+        if let Some(id) = self.give_back.take() {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
+    }
+
     /// Alt+/ and Ctrl+/. Take them before the app's own keys; `shortcuts_too` is false for apps
     /// that keep their own Ctrl+/ window (Sheets, Docs).
     pub fn keys(&mut self, ctx: &Context, shortcuts_too: bool) {
+        self.settle(ctx);
         let (search, list) = ctx.input_mut(|i| (i.consume_shortcut(&SEARCH_KEYS), shortcuts_too && i.consume_shortcut(&SHORTCUT_KEYS)));
         if search {
             self.open(Mode::Search);
@@ -146,6 +159,7 @@ impl Palette {
 
     /// Draws the box when open. Returns the id of a command to run (it is now the newest recent).
     pub fn ui(&mut self, ctx: &Context, look: &Look, commands: &[Command]) -> Option<String> {
+        self.settle(ctx);
         let mode = self.mode?;
         if self.focus {
             self.before = ctx.memory(|m| m.focused());
@@ -246,9 +260,8 @@ impl Palette {
         }
         if chosen.is_some() || quit {
             self.mode = None;
-            if let Some(id) = self.before.take() {
-                ctx.memory_mut(|m| m.request_focus(id));
-            }
+            self.give_back = self.before.take();
+            ctx.request_repaint();
         }
         if let Some(id) = &chosen {
             self.note_run(id);

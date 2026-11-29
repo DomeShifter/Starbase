@@ -187,6 +187,7 @@ impl Help {
     }
 
     fn search_ui(&mut self, app: &SheetApp, ctx: &egui::Context) -> Option<Entry> {
+        self.palette.settle(ctx);
         if !self.palette.is_open() {
             return None;
         }
