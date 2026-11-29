@@ -141,7 +141,7 @@ const RADIUS: u8 = starbase_design::guide::radius::MEDIUM;
 fn app_button(ui: &mut Ui, id: &str, label: &str, size: f32, enabled: bool) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
-    let response = ui.interact(rect, egui::Id::new(("app_button", id)), sense).on_hover_text(label);
+    let response = ui.interact(rect, egui::Id::unique("app_button").with(id), sense).on_hover_text(label);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     if response.hovered() || response.has_focus() {
         ui.painter().rect_filled(rect, RADIUS, theme::menu_hover());
@@ -196,7 +196,7 @@ pub(super) fn workspace(ui: &mut Ui, current: Workspace, photos: bool, enabled: 
     paint_apps_mark(bar.painter(), more.rect.center());
     house::target(ui.ctx(), "workspace:switch", more.rect);
     house::target(ui.ctx(), "workspace:apps", more.rect);
-    let mut popup = egui::Popup::menu(&more).id(egui::Id::new("apps_panel"));
+    let mut popup = egui::Popup::menu(&more).id(egui::Id::unique("apps_panel"));
     if !enabled {
         popup = popup.open(false);
     }

@@ -138,6 +138,7 @@ enum View {
     Everyone(String),
     /// A file-type page of the app selector (card 68): every spreadsheet, document or presentation
     /// I can open ("sheet", "doc", "slides", as in the Type chip), newest first, with a New button.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     Kind(&'static str),
 }
 
