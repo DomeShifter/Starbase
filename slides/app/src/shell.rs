@@ -426,9 +426,7 @@ impl Shell {
             ui.add_space(4.0);
             // The app switcher (card #51): the same logo button and seven-app panel as Sheets and Drive.
             let look = starbase_design::ui::Look::pick(pal.dark);
-            let sw = starbase_design::topbar::app_switcher(ui, look, Some(icons::logo(starbase_design::topbar::LOGO)), "slides", &|slug, px| {
-                (slug == "slides").then(|| icons::logo(px))
-            });
+            let sw = starbase_design::topbar::app_switcher(ui, look, Some(icons::logo(starbase_design::topbar::LOGO)), "slides");
             ui.add_space(6.0);
             for (name, rect) in &sw.targets {
                 target(ui.ctx(), name, *rect);

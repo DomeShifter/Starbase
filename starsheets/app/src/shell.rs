@@ -984,27 +984,6 @@ pub(crate) fn header_name(app: &SheetApp) -> String {
     std::path::Path::new(&shown).file_stem().map_or(shown.clone(), |s| s.to_string_lossy().into_owned())
 }
 
-/// An app's logo for the app switcher.
-#[cfg(not(target_arch = "wasm32"))]
-fn app_logo(_slug: &str, _px: f32) -> Option<egui::Image<'static>> {
-    None
-}
-
-/// An app's logo for the app switcher.
-#[cfg(target_arch = "wasm32")]
-fn app_logo(slug: &str, px: f32) -> Option<egui::Image<'static>> {
-    match slug {
-        "drive" => icons::drive_logo(px),
-        "photos" => icons::photos_logo(px),
-        "sheets" => icons::app_logo("starsheets", px),
-        "docs" => icons::app_logo("stardocs", px),
-        "slides" => icons::app_logo("starslides", px),
-        "kanban" => icons::kanban_logo(px),
-        "notes" => icons::notes_logo(px),
-        _ => None,
-    }
-}
-
 fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<String>) {
     let name = header_name(app);
     let dirty = app.session.active().is_some_and(|d| d.is_dirty());
@@ -1012,7 +991,7 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
         // The app logo: a click opens the app switcher (card #51, the same seven apps as Drive's).
         let look = theme::look();
         let sw =
-            starbase_design::topbar::app_switcher(ui, look, icons::logo(starbase_design::topbar::LOGO), "sheets", &|slug, px| app_logo(slug, px));
+            starbase_design::topbar::app_switcher(ui, look, icons::logo(starbase_design::topbar::LOGO), "sheets");
         for (name, rect) in &sw.targets {
             house::target(ui.ctx(), name, *rect);
         }

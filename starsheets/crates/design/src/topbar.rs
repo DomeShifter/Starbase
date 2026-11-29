@@ -193,15 +193,30 @@ pub struct SwitchOut {
     pub targets: Vec<(String, Rect)>,
 }
 
-/// The app logo top left; a click opens the switcher panel with the seven apps (logo or a letter
-/// tile, and the name). `logos` gives an app's logo at a size when the app has one built in.
-pub fn app_switcher(
-    ui: &mut Ui,
-    look: &Look,
-    logo: Option<egui::Image<'static>>,
-    current: &str,
-    logos: &dyn Fn(&str, f32) -> Option<egui::Image<'static>>,
-) -> SwitchOut {
+/// The seven app logos, one copy for every editor (the SVGs in starsheets/app/icons), by [`APPS`] slug.
+const APP_LOGOS: [(&str, &str, &[u8]); 7] = [
+    ("drive", "stardrive", include_bytes!("../../../app/icons/stardrive.svg")),
+    ("photos", "starphotos", include_bytes!("../../../app/icons/starphotos.svg")),
+    ("sheets", "starsheets", include_bytes!("../../../app/icons/starsheets.svg")),
+    ("docs", "stardocs", include_bytes!("../../../app/icons/stardocs.svg")),
+    ("slides", "starslides", include_bytes!("../../../app/icons/starslides.svg")),
+    ("kanban", "starkanban", include_bytes!("../../../app/icons/starkanban.svg")),
+    ("notes", "starnotes", include_bytes!("../../../app/icons/starnotes.svg")),
+];
+
+/// An app's logo by its [`APPS`] slug (drive, photos, sheets, …) at `px` px, in colour. Needs the
+/// app to have installed egui_extras' image loaders (every editor does).
+pub fn app_logo(slug: &str, px: f32) -> Option<egui::Image<'static>> {
+    let (_, name, bytes) = APP_LOGOS.iter().find(|(s, _, _)| *s == slug)?;
+    Some(
+        egui::Image::new(egui::ImageSource::Bytes { uri: format!("bytes://starbase_design/{name}_app_logo.svg").into(), bytes: (*bytes).into() })
+            .fit_to_exact_size(vec2(px, px)),
+    )
+}
+
+/// The app logo top left; a click opens the switcher panel with the seven apps (their shared
+/// logo from [`app_logo`], and the name).
+pub fn app_switcher(ui: &mut Ui, look: &Look, logo: Option<egui::Image<'static>>, current: &str) -> SwitchOut {
     let mut out = SwitchOut::default();
     let (rect, _) = ui.allocate_exact_size(vec2(LOGO, LOGO), Sense::hover());
     let button = ui.interact(rect, ui.scope_id().with("bar_logo"), Sense::click()).on_hover_text("Starbase apps");
@@ -228,7 +243,7 @@ pub fn app_switcher(
                     ui.painter().rect_filled(cell, 8.0, look.hover);
                 }
                 let icon = Rect::from_center_size(cell.center() - vec2(0.0, 10.0), vec2(40.0, 40.0));
-                match logos(slug, 40.0) {
+                match app_logo(slug, 40.0) {
                     Some(img) => img.paint_at(ui, icon),
                     None => letter_tile(ui.painter(), icon, look, slug),
                 }
