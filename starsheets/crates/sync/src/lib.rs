@@ -807,6 +807,33 @@ pub fn fingerprint(wb: &Workbook) -> String {
     format!("{:016x}", h.0)
 }
 
+/// What the server answers an Undo / Redo that has nothing to act on. A tab shows nothing for
+/// these (as in Google Sheets); every other Message is shown.
+pub const NOTHING_TO_UNDO: &str = "Nothing to undo.";
+pub const NOTHING_TO_REDO: &str = "Nothing to redo.";
+
+/// A new spreadsheet's first trip to the server. `log` holds what the tab did before the file
+/// existed there. Returns the workbook to upload (`doc` as it was before those steps) and the steps
+/// to send afterwards as ordinary changes, so the server's undo history holds them: uploading the
+/// edited workbook instead left the first edit with nothing to undo it (2026-11-29). An undo or
+/// redo among the steps makes them one step (whole state). None: nothing was done to `doc`.
+pub fn new_file_plan(log: &[gridcraft_engine::SyncStep], doc: u64) -> Option<(Arc<Workbook>, Vec<gridcraft_engine::SyncStep>)> {
+    let mut steps: Vec<gridcraft_engine::SyncStep> = log.iter().filter(|s| s.doc == doc).cloned().collect();
+    let (first, last) = (steps.first()?.clone(), steps.last()?.clone());
+    if steps.iter().any(|s| s.id == "edit.undo" || s.id == "edit.redo") {
+        steps = if Arc::ptr_eq(&first.before, &last.after) {
+            Vec::new()
+        } else {
+            vec![gridcraft_engine::SyncStep { id: NEW_FILE_STATE.into(), params: Json::Null, after: last.after, ..first.clone() }]
+        };
+    }
+    Some((first.before, steps))
+}
+
+/// The id of the one step `new_file_plan` makes of steps it can't send singly ("file." is never replayable,
+/// so it travels as the finished state).
+pub const NEW_FILE_STATE: &str = "file.newFileState";
+
 // ---------------------------------------------------------------- IMPORTRANGE
 
 fn calls_importrange(cell: Option<&Cell>) -> bool {

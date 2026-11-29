@@ -544,8 +544,19 @@ impl Files {
     fn autosave(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
         let now = gridcraft_ui_egui::monotonic_ms();
         let Some(d) = app.session.active() else { return };
+        // A new spreadsheet that has just arrived on the server as it was before its first edits:
+        // those edits are live editing's to send (as changes the server can undo), in a moment.
+        // Saving here too put them in the file first, and the first edit could not be undone.
+        // Only a tab that is closing or hidden before live editing connected saves them itself.
+        let waiting = self.link.as_ref().is_some_and(|l| l.doc == d.uid)
+            && app.session.sync_log.as_ref().is_some_and(|steps| steps.iter().any(|s| s.doc == d.uid));
+        let leaving_new = (waiting || crate::live::new_file_unsent(d.uid)) && flush_flag();
+        if waiting && !leaving_new {
+            ctx.request_repaint();
+            return;
+        }
         // A file open for live editing is saved by the server.
-        if crate::live::handles(d.uid) {
+        if crate::live::handles(d.uid) && !leaving_new {
             return;
         }
         let key = (d.uid, Arc::as_ptr(&d.wb) as usize);
@@ -562,7 +573,8 @@ impl Files {
             return;
         }
         // The tab is closing or being hidden (index.html sets the flag): save now, don't wait.
-        let flush = take_flush_flag() || now_wanted;
+        let closing = take_flush_flag();
+        let flush = closing || now_wanted;
         if now - self.changed_at < SAVE_AFTER && !flush {
             ctx.request_repaint_after(std::time::Duration::from_millis(400));
             return;
@@ -602,7 +614,20 @@ impl Files {
                     }
                 });
             }
-            None => post_new(doc, sent, bytes, title, &self.new_folder, self.inbox.clone(), ctx.clone()),
+            None => {
+                // A new spreadsheet goes up as it was before its first edits, which then follow as
+                // live changes, so the server can undo them (live.rs). Not while the tab closes:
+                // then everything goes now.
+                let base = if closing { None } else { crate::live::new_file_base(app, doc) };
+                let (sent, bytes) = match base.map(|b| xlsx(&b, "book.xlsx").map(|x| (b, x))) {
+                    Some(Ok(pair)) => pair,
+                    Some(Err(_)) | None => {
+                        app.session.sync_log = None;
+                        (sent, bytes)
+                    }
+                };
+                post_new(doc, sent, bytes, title, &self.new_folder, self.inbox.clone(), ctx.clone());
+            }
         }
     }
 
@@ -1071,10 +1096,15 @@ fn open_tab(id: &str) -> bool {
     web_sys::window().and_then(|w| w.open_with_url_and_target(&page_url(id), "_blank").ok().flatten()).is_some()
 }
 
+/// Whether the page asked for an immediate save (closing or hiding the tab).
+fn flush_flag() -> bool {
+    web_sys::window().is_some_and(|w| js_sys::Reflect::get(&w, &"__ssFlushNow".into()).is_ok_and(|v| v.is_truthy()))
+}
+
 /// Whether the page asked for an immediate save (closing or hiding the tab); clears the request.
 fn take_flush_flag() -> bool {
     let Some(w) = web_sys::window() else { return false };
-    let on = js_sys::Reflect::get(&w, &"__ssFlushNow".into()).is_ok_and(|v| v.is_truthy());
+    let on = flush_flag();
     if on {
         let _ = js_sys::Reflect::set(&w, &"__ssFlushNow".into(), &false.into());
     }
