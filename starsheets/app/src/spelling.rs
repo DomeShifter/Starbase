@@ -18,7 +18,8 @@ use starbase_spell::{Language, Options, Speller};
 
 use crate::spellprefs::{self, SpellPrefs};
 
-/// Where the words come from.
+/// Where the words come from (the desktop app never loads them from a server).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     /// Not asked for yet.
@@ -62,7 +63,7 @@ pub fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 
 impl State {
     /// Installs a loaded language (with the account's words) unless the language changed meanwhile.
-    #[cfg(any(target_arch = "wasm32", test))]
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     fn install(&mut self, mut sp: Speller) {
         if sp.language() == self.prefs.lang {
             sp.set_user_words(&self.words);
@@ -175,6 +176,7 @@ pub fn request_words() {
 
 /// Call each frame: when a cell is being edited (the first need) and spelling is on, fetches the
 /// language's dictionary and the account's words, once each.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn logic(app: &gridcraft_ui_egui::SheetApp, _ctx: &egui::Context) {
     if app.editor.is_none() {
         return;
@@ -364,6 +366,7 @@ mod net {
 mod net {
     use super::*;
 
+    #[allow(dead_code)]
     pub fn load_dictionary() {
         with(|s| {
             if s.prefs.on && s.speller.is_none() {

@@ -2,11 +2,16 @@
 //! the pure rules for the account's word list: what the old `starsheets_words` list becomes on
 //! import, and how many words fit. Each app keeps its own key, so Sheets, Docs and Slides can differ.
 
+// The desktop app has no browser storage and no account: part of this is web-only.
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+
 use starbase_spell::{Language, MAX_WORD_CHARS};
 
 /// `localStorage` key of this app's choices.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub const KEY: &str = "starsheets.spell";
 /// The old browser-only word list (one word per line), moved to the account the first time.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub const OLD_WORDS_KEY: &str = "starsheets_words";
 /// Most words an account can keep (the server's limit, `MAX_WORDS` in its words.rs).
 pub const MAX_WORDS: usize = 5000;
