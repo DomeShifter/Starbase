@@ -23,6 +23,7 @@ pub(crate) struct Palette {
     pub pressed: Color32,
     pub menu_hover: Color32,
     pub active: Color32,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub share: Color32,
     pub accent: Color32,
     pub notice: Color32,
@@ -84,6 +85,14 @@ thread_local! {
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn browser_dark() -> bool {
     BROWSER_DARK.with(std::cell::Cell::get)
+}
+
+/// Whether the bars draw dark (the browser asked for dark).
+pub(crate) fn is_dark() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return browser_dark();
+    #[cfg(not(target_arch = "wasm32"))]
+    false
 }
 
 pub(crate) fn palette() -> &'static Palette {

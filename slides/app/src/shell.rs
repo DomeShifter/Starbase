@@ -347,6 +347,8 @@ pub struct Shell {
     pub mode: Mode,
     /// The rename box's text while renaming.
     renaming: Option<String>,
+    /// The top bar's save state and its word, for the test hook (card #51).
+    bar: Option<(&'static str, &'static str)>,
     /// DeckCraft's built-in themes, read once (`design.themes`).
     themes: Option<Vec<String>>,
     /// View › Presenter view asked for this show's presenter window: the browser build's
@@ -422,18 +424,15 @@ impl Shell {
     fn title_and_menus(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
         ui.horizontal(|ui| {
             ui.add_space(4.0);
-            let logo = ui.add(icons::logo(36.0).sense(egui::Sense::click()));
+            // The app switcher (card #51): the same logo button and seven-app panel as Sheets and Drive.
+            let look = starbase_design::ui::Look::pick(pal.dark);
+            let sw = starbase_design::topbar::app_switcher(ui, look, Some(icons::logo(starbase_design::topbar::LOGO)), "slides");
             ui.add_space(6.0);
-            match drive {
-                Some(d) => {
-                    let tip = if d.desktop() { "Open a presentation" } else { "Starbase home" };
-                    if logo.on_hover_text(tip).clicked() {
-                        d.home();
-                    }
-                }
-                None => {
-                    let _ = logo.on_hover_text("Starbase Slides");
-                }
+            for (name, rect) in &sw.targets {
+                target(ui.ctx(), name, *rect);
+            }
+            if let (Some(slug), Some(d)) = (sw.chosen, drive) {
+                go_app(d, slug);
             }
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -467,31 +466,42 @@ impl Shell {
                 }
                 ui.add_space(8.0);
                 flat(ui, pal);
-                // Share (as in Sheets: blue pill) and the way back to Drive; both need the server.
-                if let Some(d) = drive {
-                    let can = d.file_id().is_some() && !d.desktop();
-                    let share = Button::image_and_text(
-                        icons::icon("share", pal.present_text).unwrap_or_else(|| icons::logo(20.0)),
-                        RichText::new("Share").size(14.0).color(pal.present_text),
-                    )
-                    .fill(pal.present)
-                    .corner_radius(18.0)
-                    .min_size(vec2(96.0, 36.0));
-                    let r = ui.add_enabled(can, share);
-                    named(ui, &r, "Share");
-                    if r.on_hover_text("Share with people or by link").clicked() {
-                        d.share();
-                    }
-                    ui.add_space(8.0);
-                    flat(ui, pal);
-                    let tip = if d.desktop() { "Open a presentation" } else { "Starbase Drive (all your files)" };
-                    if icon_button(ui, "home", false, pal).on_hover_text(tip).clicked() {
-                        d.home();
+                // The shared right-hand cluster (card #51), in the guide's one order: save state,
+                // version history, comments, Share (Slides has no account button; Slideshow stays
+                // rightmost as before).
+                let info = drive.map_or_else(
+                    || starbase_savestate::SaveInfo { kind: starbase_savestate::SaveKind::Offline, ..Default::default() },
+                    |d| save_info(app, d),
+                );
+                let bar = starbase_design::topbar::Right {
+                    save: &info,
+                    dark: pal.dark,
+                    page: pal.head,
+                    history: drive.is_some() && info.history,
+                    comments: Some(app.ui.pane.as_deref() == Some("comments")),
+                    share: drive.map(|d| d.file_id().is_some() && !d.desktop()),
+                };
+                let out = starbase_design::topbar::right_cluster(ui, look, &bar, |_| {});
+                for (name, rect) in &out.targets {
+                    target(ui.ctx(), name, *rect);
+                }
+                // The old names the tests and scripts know.
+                for (old, new) in [("save-icon", "bar:save"), ("Share", "bar:share")] {
+                    if let Some((_, r)) = out.targets.iter().find(|t| t.0 == new) {
+                        target(ui.ctx(), old, *r);
                     }
                 }
-                let open = app.ui.pane.as_deref() == Some("comments");
-                if icon_button(ui, "comment", open, pal).on_hover_text("Show all comments").clicked() {
+                self.bar = Some((info.kind.word(), out.word.unwrap_or("")));
+                if out.comments {
                     self.run(app, drive, "view.pane", json!({"pane": "comments", "toggle": true}));
+                }
+                if let Some(d) = drive {
+                    if out.history {
+                        d.history();
+                    }
+                    if out.share {
+                        d.share();
+                    }
                 }
             });
         });
@@ -521,28 +531,10 @@ impl Shell {
                 self.renaming = Some(stem.clone());
             }
         }
-        if let Some(d) = drive {
-            // The save-state icon shared with Sheets and Docs (to-do 3 row 38); its card says what
-            // the old text beside the name said, shorter. A click opens Version history.
-            ui.add_space(6.0);
-            let info = save_info(app, d);
-            let pal_icon = starbase_savestate::SavePalette::house(pal.text_dim, pal.head);
-            let out = starbase_savestate::save_icon(ui, &info, &pal_icon);
-            // Screen readers (and the window tests) read the card's first line.
-            let said = starbase_savestate::card_lines(&info)[0].clone();
-            out.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &said));
-            target(ui.ctx(), "save-icon", out.response.rect);
-            if let Some(card) = out.card {
-                target(ui.ctx(), "save-icon-card", card);
-            }
-            if out.response.clicked() && info.history {
-                d.history();
-            }
-            if let Some(notice) = d.notice() {
-                ui.add_space(10.0);
-                ui.add(egui::Label::new(RichText::new(&notice).size(13.0).color(pal.notice)).truncate()).on_hover_text(&notice);
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
-            }
+        if let Some(notice) = drive.and_then(|d| d.notice()) {
+            ui.add_space(10.0);
+            ui.add(egui::Label::new(RichText::new(&notice).size(13.0).color(pal.notice)).truncate()).on_hover_text(&notice);
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
         }
     }
 
@@ -994,6 +986,7 @@ impl Shell {
             "viewOnly": drive.is_some_and(|d| d.view_only()),
             "picking": drive.is_some_and(|d| d.picking()),
             "saveIcon": drive.map(|d| save_info(app, d).kind.word()),
+            "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
             "historyOpen": drive.is_some_and(|d| d.history_open()),
         })
     }
@@ -1201,6 +1194,22 @@ fn bar(ui: &mut Ui, pal: &Palette) {
     let (r, _) = ui.allocate_exact_size(vec2(1.0, 20.0), egui::Sense::hover());
     ui.painter().rect_filled(r, 0.0, pal.divider);
     ui.add_space(4.0);
+}
+
+/// The app switcher's pick: Drive's page for that app (`../?app=<slug>`). The desktop program has
+/// no Drive, so there the logo opens a presentation as before.
+fn go_app(d: &dyn Drive, slug: &str) {
+    #[cfg(target_arch = "wasm32")]
+    if !d.desktop() {
+        if slug != "slides"
+            && let Some(w) = web_sys::window()
+        {
+            let _ = w.location().set_href(&starbase_design::topbar::switch_url("../", slug));
+        }
+        return;
+    }
+    let _ = slug;
+    d.home();
 }
 
 fn icon_button(ui: &mut Ui, name: &str, on: bool, pal: &Palette) -> egui::Response {

@@ -500,6 +500,8 @@ pub mod guide {
 mod tests;
 
 #[cfg(feature = "egui")]
+pub mod topbar;
+#[cfg(feature = "egui")]
 pub mod ui;
 
 #[cfg(test)]
