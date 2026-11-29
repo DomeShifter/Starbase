@@ -152,6 +152,8 @@ pub(super) struct FilePreview {
     pub shown: Shown,
     pub info: bool,
     pub zoom: f32,
+    /// Shown size over the picture's own size (1.0 = 100%); for the test hook.
+    pub scale: f32,
     pub pan: Vec2,
     /// Where we are in the files the arrows go through, and how many there are.
     pub at: (usize, usize),
@@ -185,6 +187,7 @@ impl FilePreview {
             shown,
             info: false,
             zoom: 1.0,
+            scale: 1.0,
             pan: Vec2::ZERO,
             at,
             content: Content::Loading,
@@ -260,7 +263,7 @@ impl FilePreview {
         let element: Option<String> = None;
         serde_json::json!({
             "id": self.id, "name": self.name, "shown": self.shown.label(), "content": content, "element": element,
-            "zoom": self.zoom, "info": self.info, "index": self.at.0, "count": self.at.1,
+            "zoom": self.zoom, "scale": self.scale, "info": self.info, "index": self.at.0, "count": self.at.1,
             "close": [self.close_rect.min.x, self.close_rect.min.y, self.close_rect.max.x, self.close_rect.max.y],
         })
     }
@@ -413,7 +416,8 @@ impl FilePreview {
                     self.pan += resp.drag_delta();
                 }
                 let [w, h] = t.size().map(|v| v as f32);
-                let fit = (area.width() / w).min(area.height() / h).min(1.0);
+                let fit = fit_scale(area.size(), vec2(w, h));
+                self.scale = fit * self.zoom;
                 let size = vec2(w, h) * fit * self.zoom;
                 let room = ((size - area.size()) / 2.0).max(Vec2::ZERO);
                 self.pan = self.pan.clamp(-room, room);
@@ -426,7 +430,7 @@ impl FilePreview {
                 if icon_button(&mut z, "white_zoom_out", "Zoom out (−)") {
                     self.zoom_by(1.0 / 1.5);
                 }
-                z.label(RichText::new(format!("{:.0}%", self.zoom * 100.0)).size(13.0).color(Color32::WHITE));
+                z.label(RichText::new(format!("{:.0}%", fit * self.zoom * 100.0)).size(13.0).color(Color32::WHITE));
                 if icon_button(&mut z, "white_zoom_in", "Zoom in (+)") {
                     self.zoom_by(1.5);
                 }
@@ -474,6 +478,12 @@ impl FilePreview {
 }
 
 /// A modification time (Unix seconds) as a UTC date.
+/// Scale that shows a picture whole: 1.0 (one image pixel per CSS pixel) unless it is too big for
+/// the window, then scaled down to fit. Small pictures are never scaled up.
+pub(super) fn fit_scale(area: Vec2, img: Vec2) -> f32 {
+    (area.x / img.x).min(area.y / img.y).min(1.0)
+}
+
 fn chrono_like(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
     // Civil from days (Howard Hinnant).
@@ -768,6 +778,12 @@ mod tests {
         let big = keep_head(vec![b'x'; textpreview::MAX_BYTES + 500]);
         assert_eq!(big.len(), textpreview::MAX_BYTES + 1);
         assert!(TEXT_MAX as usize > textpreview::MAX_BYTES);
+    }
+
+    #[test]
+    fn small_pictures_stay_at_100_and_big_ones_shrink() {
+        assert_eq!(fit_scale(vec2(1000.0, 800.0), vec2(200.0, 100.0)), 1.0);
+        assert_eq!(fit_scale(vec2(1000.0, 800.0), vec2(2000.0, 400.0)), 0.5);
     }
 
     #[test]

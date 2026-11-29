@@ -773,6 +773,12 @@ impl Home {
         self.photo_folder().is_some()
     }
 
+    /// A Kanban board is open (the browser tab then shows the Starbase Kanban logo).
+    #[cfg(target_arch = "wasm32")]
+    pub fn in_kanban(&self) -> bool {
+        self.kanban.is_some()
+    }
+
     fn photos_available(&self) -> bool {
         #[cfg(target_arch = "wasm32")]
         if !crate::account::photos_available() {
