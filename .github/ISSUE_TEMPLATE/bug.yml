@@ -15,4 +15,4 @@ body:
   - type: input
     attributes:
       label: Version and where you use it
-      description: e.g. 0.1.0, Docker, Firefox 145 on Windows
+      description: e.g. 0.2.0, Docker, Firefox 145 on Windows
