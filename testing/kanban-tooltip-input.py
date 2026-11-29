@@ -53,11 +53,30 @@ def check(browser, testn):
         assert tooltips(s) == 0, tooltips(s)
         for key, want in (("kanban:card:0:0", 0), ("kanban:card:0:1", 1)):
             rect = t[key]
-            hover(s, (rect[0] + 20, rect[1] + 4))
+            hover(s, (rect[0], rect[1]))
             got = tooltips(s)
             s.shot(f"{browser}-{key.replace(':', '-')}")
             assert got == want, f"{key}: {got} tooltips, wanted {want}"
-        print(f"PASS {browser}: short title no tooltip, long title exactly one", flush=True)
+        grip = t["kanban:grip:0:0"]
+        hover(s, (grip[0], grip[1]))
+        got = tooltips(s)
+        s.shot(f"{browser}-grip")
+        assert got == 1, f"grip: {got} tooltips, wanted 1"
+        hover(s, (5, 700))
+        s.click_text("kanban:expand:0:1")
+        assert s.wait_text("kanban:card-title")
+        s.key("Escape")
+        assert s.wait_for(lambda: "kanban:card-title" not in s.snapshot("targets"))
+        t = s.snapshot("targets")
+        assert "kanban:card:0:1" in t, "board not back after dialog"
+        start, end = t["kanban:grip:0:0"], t["kanban:drop:1"]
+        ox, oy = s.origin()
+        xp = lambda p: [str(round(ox + p[0])), str(round(oy + p[1]))]
+        mid = ((start[0] + end[0]) / 2, (start[1] + end[1]) / 2)
+        subprocess.run(["xdotool", "mousemove", *xp(start), "mousedown", "1", "sleep", "0.1", "mousemove", *xp(mid),
+                        "sleep", "0.1", "mousemove", *xp(end), "sleep", "0.15", "mouseup", "1"], check=True)
+        assert s.wait_for(lambda: [c["title"] for c in s.pg.request.get(api).json()["columns"][1]["cards"]] == ["Short"])
+        print(f"PASS {browser}: short title no tooltip, long title exactly one, grip tooltip, dialog round trip, drag", flush=True)
 
 
 if __name__ == "__main__":
