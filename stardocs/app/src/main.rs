@@ -60,6 +60,9 @@ mod share;
 mod testhook;
 #[cfg(target_arch = "wasm32")]
 mod web;
+// The account's own spelling words (words.rs): the bookkeeping builds natively for its tests.
+#[cfg(any(target_arch = "wasm32", test))]
+mod words;
 
 // The desktop: the document is a local file (`localfile` stands where the browser's server link
 // does), and there is no Share dialog without a server.

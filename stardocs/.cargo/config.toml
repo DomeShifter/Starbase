@@ -1,0 +1,8 @@
+# craft-proof (Docs spelling) embeds the English dictionaries from this craft-i18n checkout, which
+# scripts/fetch-upstream.sh fetches at the rev in upstream/wordcraft/craft-i18n.rev. Without it the
+# build silently falls back to a small word list. English only: keeps the wasm small.
+[env]
+CRAFT_I18N_DIR = { value = "upstream/craft-i18n", relative = true }
+CRAFT_PROOF_EMBED = "en"
+# A missing or empty upstream/craft-i18n fails the build instead of quietly using the small word list.
+CRAFT_I18N_REQUIRED = "1"
