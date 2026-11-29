@@ -2,7 +2,7 @@
 //! place cards, an opened album or place (the same grid), and picking pictures to add to an
 //! album (selecting itself, the menu and the album picker are pick.rs). The server side is `crates/server/src/photos/albums.rs`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use egui::{Color32, RichText, Sense, Ui, vec2};
@@ -63,6 +63,63 @@ pub(in crate::home) struct Card {
     pub face: Option<i64>,
     /// An album's pictures (ids), so the Info panel can say which albums a picture is in.
     pub files: Vec<String>,
+    /// An album shared with me: its owner's username and name, and my role (manager, editor,
+    /// viewer). Empty for my own albums.
+    pub owner: String,
+    pub owner_name: String,
+    pub role: String,
+}
+
+impl Card {
+    /// How the server knows the album: its id, or OWNER/ID for one shared with me.
+    pub fn key(&self) -> String {
+        if self.owner.is_empty() { self.id.clone() } else { format!("{}/{}", self.owner, self.id) }
+    }
+
+    /// The album's address on the server (`api/photos/albums/ID` or `…/OWNER/ID`).
+    pub fn api(&self) -> String {
+        format!("api/photos/albums/{}", album_path(&self.key()))
+    }
+}
+
+/// An album key (ID or OWNER/ID) as a path, each part encoded.
+pub(in crate::home) fn album_path(key: &str) -> String {
+    key.split('/').map(enc).collect::<Vec<_>>().join("/")
+}
+
+/// One person in an album's member list (the owner first).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::home) struct Member {
+    pub username: String,
+    pub name: String,
+    pub role: String,
+}
+
+pub(super) fn members(v: &Json) -> Vec<Member> {
+    v["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| Member {
+            username: m["username"].as_str().unwrap_or("").into(),
+            name: m["name"].as_str().unwrap_or("").into(),
+            role: m["role"].as_str().unwrap_or("viewer").into(),
+        })
+        .collect()
+}
+
+/// A role as the album page says it.
+pub(super) fn role_words(role: &str) -> &'static str {
+    match role {
+        "manager" => "You can manage it",
+        "editor" => "You can add pictures",
+        _ => "You can view",
+    }
+}
+
+/// What my role in an album lets me do: (add and remove pictures, share and rename).
+pub(super) fn may(role: &str) -> (bool, bool) {
+    (matches!(role, "editor" | "manager"), role == "manager")
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -89,6 +146,16 @@ pub(in crate::home) struct Albums {
     text: String,
     ask: Ask,
     pub ppl: super::people::People,
+    /// Albums other people shared with me ("Shared with me").
+    pub(super) shared: Vec<Card>,
+    /// Pictures I see only through a shared album: picture id → the album (OWNER/ID), sent as
+    /// `?album=` with its thumbnail, info and faces (the server's album pass).
+    pub(super) pass: HashMap<String, String>,
+    /// The opened album's member list (the owner first) and my role in it ("manager" for my own).
+    pub(super) members: Vec<Member>,
+    pub(super) role: String,
+    /// The album's Share dialog (share.rs).
+    pub(super) share: super::share::AlbumShare,
 }
 
 /// One row of the left list.
@@ -139,6 +206,9 @@ pub(super) fn cards(v: &Json, key: &str) -> Vec<Card> {
             }),
             face: c["cover"]["face"].as_i64(),
             files: c["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect(),
+            owner: c["owner"].as_str().unwrap_or("").to_string(),
+            owner_name: c["owner_name"].as_str().or(c["owner"].as_str()).unwrap_or("").to_string(),
+            role: c["role"].as_str().unwrap_or("").to_string(),
         })
         .collect()
 }
@@ -211,7 +281,15 @@ impl Albums {
 
     pub fn take_cards(&mut self, t: Tab, v: &Json) {
         match t {
-            Tab::Albums => self.albums = cards(v, "albums"),
+            Tab::Albums => {
+                self.albums = cards(v, "albums");
+                self.shared = cards(v, "shared").into_iter().filter(|c| !c.owner.is_empty()).collect();
+                for c in &self.shared {
+                    if let Some((id, _)) = &c.cover {
+                        self.pass.insert(id.clone(), c.key());
+                    }
+                }
+            }
             Tab::Places => self.places = cards(v, "places"),
             Tab::People => self.ppl.take(v),
             Tab::Events => self.events = cards(v, "events"),
@@ -225,7 +303,8 @@ impl Albums {
         if let Some(c) = self.open.clone()
             && self.tab == Tab::Albums
         {
-            get(ctx, store, inbox, &format!("api/photos/albums/{}", c.id), move |v| Got::Opened(Tab::Albums, c.id, v));
+            let (url, key) = (c.api(), c.key());
+            get(ctx, store, inbox, &url, move |v| Got::Opened(Tab::Albums, key, v));
         }
     }
 
@@ -238,7 +317,11 @@ impl Albums {
         sel.sort();
         json!({
             "tab": self.tab.name(), "albums": c(&self.albums), "places": c(&self.places), "events": c(&self.events),
-            "open": self.open.as_ref().map(|c| json!({"id": c.id, "name": c.name})),
+            "open": self.open.as_ref().map(|c| json!({"id": c.id, "name": c.name, "owner": c.owner, "role": self.role,
+                "members": self.members.iter().map(|m| json!([m.username, m.role])).collect::<Vec<_>>()})),
+            "shared": self.shared.iter().map(|c| json!({"id": c.id, "name": c.name, "owner": c.owner, "owner_name": c.owner_name,
+                "role": c.role, "count": c.count})).collect::<Vec<_>>(),
+            "share": self.share.test_state(),
             "selecting": !self.selected.is_empty(), "selected": sel,
         })
     }
@@ -251,6 +334,7 @@ impl PhotoMode {
             self.alb.open = None;
             self.clear_selection();
             self.alb.ask = Ask::None;
+            self.alb.share.close();
             self.dups.reset();
             self.lk.reset();
             self.reset_folder();
@@ -258,8 +342,12 @@ impl PhotoMode {
     }
 
     pub(super) fn take_opened(&mut self, t: Tab, key: &str, v: &Json) {
-        if self.alb.tab != t || self.alb.open.as_ref().map(|c| c.id.as_str()) != Some(key) {
+        if self.alb.tab != t || self.alb.open.as_ref().map(Card::key).as_deref() != Some(key) {
             return;
+        }
+        if t == Tab::Albums {
+            self.alb.members = members(v);
+            self.alb.role = v["role"].as_str().unwrap_or("manager").to_string();
         }
         self.loading = false;
         self.waiting = v["waiting"].as_u64().unwrap_or(0);
@@ -270,6 +358,11 @@ impl PhotoMode {
             }
         }
         let pics = Self::parse_pics(v);
+        if t == Tab::Albums && key.contains('/') {
+            for p in &pics {
+                self.alb.pass.insert(p.id.clone(), key.to_string());
+            }
+        }
         self.alb.selected.retain(|id| pics.iter().any(|p| &p.id == id));
         self.set_pics(pics);
     }
@@ -281,12 +374,14 @@ impl PhotoMode {
         self.alb.ask = Ask::None;
         self.loading = true;
         let t = self.alb.tab;
+        self.alb.members.clear();
+        self.alb.role = if c.owner.is_empty() { "manager".into() } else { c.role.clone() };
         let url = match t {
-            Tab::Albums => format!("api/photos/albums/{}", c.id),
+            Tab::Albums => c.api(),
             Tab::Events => format!("api/photos/events?event={}", enc(&c.id)),
             _ => format!("api/photos/places?place={}", enc(&c.id)),
         };
-        let key = c.id.clone();
+        let key = c.key();
         self.alb.open = Some(c);
         get(ctx, store, &self.library_inbox, &url, move |v| Got::Opened(t, key, v));
     }
@@ -294,6 +389,7 @@ impl PhotoMode {
     /// The album and place cards, or the opened one.
     pub(super) fn cards_ui(&mut self, ui: &mut Ui, store: &Backend) {
         let ctx = ui.ctx().clone();
+        self.alb.share.ui(&ctx, store, &self.library_inbox);
         if let Some(e) = self.error.clone()
             && house::status_line(ui, house::Status::Error, &e)
         {
@@ -328,15 +424,36 @@ impl PhotoMode {
                         self.create(ui.ctx(), store, &c.name, true);
                     }
                     if t == Tab::Albums {
-                        if self.pill(ui, "Add photos", false) {
+                        let (edit, manage) = may(&self.alb.role);
+                        if edit && self.pill(ui, "Add photos", false) {
                             self.open_picker(ui.ctx(), store);
                         }
-                        if self.pill(ui, "Rename", false) {
+                        if manage && self.pill(ui, "Share", false) {
+                            self.alb.share.open(ui.ctx(), store, &self.library_inbox, &c);
+                        }
+                        if manage && self.pill(ui, "Rename", false) {
                             self.alb.text = c.name.clone();
                             self.alb.ask = Ask::Rename;
                         }
-                        if self.pill(ui, "Delete album", false) {
+                        // Only the owner deletes an album (it never deletes the pictures).
+                        if c.owner.is_empty() && self.pill(ui, "Delete album", false) {
                             self.alb.ask = Ask::Delete;
+                        }
+                        if !c.owner.is_empty() {
+                            let r = ui.label(
+                                RichText::new(format!("Shared by {} · {}", c.owner_name, role_words(&self.alb.role)))
+                                    .size(house::NOTE)
+                                    .color(theme::text_dim()),
+                            );
+                            house::target(ui.ctx(), "album:shared_by", r.rect);
+                        } else if self.alb.members.len() > 1 {
+                            let n = self.alb.members.len() - 1;
+                            let r = ui.label(
+                                RichText::new(format!("Shared with {n} {}", if n == 1 { "person" } else { "people" }))
+                                    .size(house::NOTE)
+                                    .color(theme::text_dim()),
+                            );
+                            house::target(ui.ctx(), "album:shared_with", r.rect);
                         }
                     }
                 });
@@ -347,7 +464,7 @@ impl PhotoMode {
                 if self.loading {
                     ui.add_space(house::XL);
                     house::status_line(ui, house::Status::Loading, "Loading…");
-                } else if t == Tab::Albums {
+                } else if t == Tab::Albums && may(&self.alb.role).0 {
                     if house::empty_state(
                         ui,
                         Some("photo_library"),
@@ -398,7 +515,8 @@ impl PhotoMode {
             Tab::Events => self.alb.events.clone(),
             _ => self.alb.places.clone(),
         };
-        if list.is_empty() {
+        let shared = if t == Tab::Albums { self.alb.shared.clone() } else { Vec::new() };
+        if list.is_empty() && shared.is_empty() {
             let (icon, title, hint) = if t == Tab::Albums {
                 ("collections", "No albums yet", "Click New album, or right-click pictures in Photos and choose Add to album.")
             } else if t == Tab::Events {
@@ -411,14 +529,29 @@ impl PhotoMode {
         }
         let mut open = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(house::L, house::L);
-                for c in &list {
-                    if self.card_ui(ui, &ctx, store, c) {
-                        open = Some(c.clone());
+            // Albums: mine, then the ones other people shared with me (as Google Photos).
+            for (part, cards) in [("My albums", &list), ("Shared with me", &shared)] {
+                if !shared.is_empty() {
+                    let r = ui.label(RichText::new(part).size(house::BODY).strong().color(theme::text()));
+                    house::target(&ctx, &format!("albums:{part}"), r.rect);
+                    ui.add_space(house::S);
+                    if cards.is_empty() {
+                        house::note(ui, "You haven't made an album yet.");
                     }
                 }
-            });
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(house::L, house::L);
+                    for c in cards.iter() {
+                        if self.card_ui(ui, &ctx, store, c) {
+                            open = Some(c.clone());
+                        }
+                    }
+                });
+                if shared.is_empty() {
+                    break;
+                }
+                ui.add_space(house::XL);
+            }
         });
         if let Some(c) = open {
             self.open_card(&ctx, store, c);
@@ -451,7 +584,11 @@ impl PhotoMode {
         }
         let name: String = if c.name.chars().count() > 24 { c.name.chars().take(22).chain("…".chars()).collect() } else { c.name.clone() };
         p.text(rect.min + vec2(2.0, side + 6.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(house::BODY), theme::text());
-        let n = format!("{} {}", c.count, if c.count == 1 { "picture" } else { "pictures" });
+        house::target(ctx, &format!("album-card:{}", c.name), rect);
+        let mut n = format!("{} {}", c.count, if c.count == 1 { "picture" } else { "pictures" });
+        if !c.owner.is_empty() {
+            n = format!("{} · {n}", c.owner_name);
+        }
         p.text(rect.min + vec2(2.0, side + 24.0), egui::Align2::LEFT_TOP, n, egui::FontId::proportional(house::NOTE), theme::text_dim());
         resp.clicked()
     }
@@ -472,7 +609,7 @@ impl PhotoMode {
                         let name = self.alb.text.trim().to_string();
                         if self.alb.ask == Ask::Rename {
                             if let Some(c) = &open {
-                                self.rename(&ctx, store, &c.id, &name);
+                                self.rename(&ctx, store, &c.key(), &name);
                             }
                         } else {
                             self.create(&ctx, store, &name, false);
@@ -509,7 +646,7 @@ impl PhotoMode {
     }
 
     fn rename(&mut self, ctx: &egui::Context, store: &Backend, id: &str, name: &str) {
-        post(ctx, store, &self.library_inbox, &format!("api/photos/albums/{id}/rename"), json!({"name": name}));
+        post(ctx, store, &self.library_inbox, &format!("api/photos/albums/{}/rename", album_path(id)), json!({"name": name}));
         if let Some(c) = &mut self.alb.open {
             c.name = name.to_string();
         }
@@ -568,7 +705,7 @@ impl PhotoMode {
                 self.create(ctx, store, &n, false);
             }
             "home:photos:album:open" => {
-                let c = find(&self.alb.albums, &s("album")).ok_or("no such album")?;
+                let c = find(&self.alb.albums, &s("album")).or_else(|| find(&self.alb.shared, &s("album"))).ok_or("no such album")?;
                 self.alb.tab = Tab::Albums;
                 self.open_card(ctx, store, c);
             }
@@ -604,8 +741,9 @@ impl PhotoMode {
                         let ids = self.selection();
                         self.act(ctx, store, super::pick::Act::Remove, ids, None);
                     }
-                    "home:photos:album:rename" => self.rename(ctx, store, &c.id, &s("name")),
+                    "home:photos:album:rename" => self.rename(ctx, store, &c.key(), &s("name")),
                     "home:photos:album:delete" => self.delete(ctx, store, &c.id),
+                    "home:photos:album:share" => self.alb.share.open(ctx, store, &self.library_inbox, &c),
                     _ => return Err(format!("unknown command `{id}`")),
                 }
             }

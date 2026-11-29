@@ -1,0 +1,225 @@
+//! An album's Share dialog (shared albums, card #69): the look of the Drive Share dialog
+//! (`crate::share`), with the album roles Manager, Editor and Viewer and no "anyone with the
+//! link". Only named people with an account on this server. The server side is
+//! `crates/server/src/photos/shared_albums.rs` (`POST albums/OWNER/ID/members`).
+
+use egui::RichText;
+use serde_json::{Value as Json, json};
+
+use super::Got;
+use super::albums::{Card, Inbox, Member, album_path, get, members, post};
+use crate::house;
+use crate::store::Backend;
+use crate::theme;
+
+/// The roles as shown, then as the server says them. "Remove access" takes a person off.
+const ROLES: [&str; 4] = ["Viewer", "Editor", "Manager", "Remove access"];
+const ROLE_NAMES: [&str; 4] = ["viewer", "editor", "manager", "remove"];
+
+fn role_index(r: &str) -> usize {
+    ROLE_NAMES.iter().position(|n| *n == r).unwrap_or(0)
+}
+
+/// One account on this server (for "Add people").
+#[derive(Clone, Debug, Default)]
+struct User {
+    username: String,
+    name: String,
+    colour: String,
+}
+
+#[derive(Default)]
+pub(in crate::home) struct AlbumShare {
+    open: bool,
+    /// The album as OWNER/ID and its name.
+    key: String,
+    name: String,
+    loaded: bool,
+    /// The owner first (always a Manager, can't be changed), then the members as shown.
+    people: Vec<Member>,
+    /// Role picks per person (index in ROLES).
+    picks: Vec<usize>,
+    users: Vec<User>,
+    add: usize,
+    add_role: usize,
+    error: Option<String>,
+}
+
+/// The member list sent to the server: everyone but the owner (first) and the people removed.
+fn to_send(people: &[Member], picks: &[usize]) -> Json {
+    let list: Vec<Json> = people
+        .iter()
+        .zip(picks)
+        .skip(1)
+        .filter(|(_, i)| **i < 3)
+        .map(|(p, i)| json!([p.username, ROLE_NAMES[*i]]))
+        .collect();
+    json!({ "members": list })
+}
+
+impl AlbumShare {
+    /// Opens the dialog for album `c` and asks for its members and the accounts on this server.
+    pub fn open(&mut self, ctx: &egui::Context, store: &Backend, inbox: &Inbox, c: &Card) {
+        let owner = if c.owner.is_empty() { crate::account::me().map(|m| m.username).unwrap_or_default() } else { c.owner.clone() };
+        let key = format!("{owner}/{}", c.id);
+        *self = AlbumShare { open: true, key: key.clone(), name: c.name.clone(), ..AlbumShare::default() };
+        get(ctx, store, inbox, &format!("api/photos/albums/{}", album_path(&key)), move |v| Got::AlbumMembers(key, v));
+        get(ctx, store, inbox, "api/users", Got::AlbumUsers);
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+    }
+
+    pub fn take_members(&mut self, key: &str, v: &Json) {
+        if self.open && key == self.key {
+            self.people = members(v);
+            self.picks = self.people.iter().map(|p| role_index(&p.role)).collect();
+            self.loaded = true;
+        }
+    }
+
+    pub fn take_users(&mut self, v: &Json) {
+        self.users = v
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|u| User {
+                username: u["username"].as_str().unwrap_or("").into(),
+                name: u["name"].as_str().unwrap_or("").into(),
+                colour: u["colour"].as_str().unwrap_or("#5F6368").into(),
+            })
+            .collect();
+    }
+
+    pub fn failed(&mut self, e: &str) {
+        if self.open {
+            self.error = Some(e.to_string());
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn test_state(&self) -> Json {
+        json!({
+            "open": self.open, "loaded": self.loaded, "album": self.key,
+            "people": self.people.iter().zip(&self.picks).map(|(p, i)| json!([p.username, ROLE_NAMES[*i]])).collect::<Vec<_>>(),
+            "error": self.error,
+        })
+    }
+
+    pub fn ui(&mut self, ctx: &egui::Context, store: &Backend, inbox: &Inbox) {
+        if !self.open {
+            return;
+        }
+        let (mut close, mut save) = (false, false);
+        let title = format!("Share \"{}\"", self.name);
+        house::dialog(ctx, "photos_album_share", 520.0, &title, None, |ui| {
+            house::target(ctx, "albumshare:dialog", egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(ui.max_rect().width(), 24.0)));
+            if let Some(e) = &self.error {
+                ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
+            }
+            if !self.loaded {
+                house::note(ui, "Loading…");
+                if house::actions_in(ui, &["Close"], house::BLUE).is_some() {
+                    close = true;
+                }
+                return;
+            }
+            let others: Vec<User> = self.users.iter().filter(|u| !self.people.iter().any(|p| p.username == u.username)).cloned().collect();
+            if others.is_empty() {
+                house::label(ui, "Add people", "Everyone with an account on this server is on the list below.");
+            } else {
+                house::label(ui, "Add people", "People with an account on this server.");
+                ui.horizontal(|ui| {
+                    let labels: Vec<String> = others.iter().map(|u| format!("{} ({})", u.name, u.username)).collect();
+                    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                    self.add = self.add.min(refs.len().saturating_sub(1));
+                    house::select(ui, "albumshare_add", 250.0, &mut self.add, &refs, &[]);
+                    house::select(ui, "albumshare_add_role", 110.0, &mut self.add_role, &ROLES[..3], &[]);
+                    let r = ui.add(house::secondary_in("Add", house::BLUE));
+                    house::target(ctx, "albumshare:add", r.rect);
+                    if r.clicked()
+                        && let Some(u) = others.get(self.add)
+                    {
+                        let i = self.add_role.min(2);
+                        self.people.push(Member { username: u.username.clone(), name: u.name.clone(), role: ROLE_NAMES[i].into() });
+                        self.picks.push(i);
+                    }
+                });
+            }
+            house::gap(ui);
+            house::label(ui, "People with access", "");
+            for (i, p) in self.people.iter().enumerate() {
+                let colour = self.users.iter().find(|u| u.username == p.username).map_or("#5F6368", |u| u.colour.as_str());
+                let row = ui.horizontal(|ui| {
+                    crate::avatar::show(ui, &p.username, &p.name, colour, 30.0);
+                    ui.add_space(house::S);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(RichText::new(&p.name).size(house::BODY).color(theme::text()));
+                        house::note(ui, &p.username);
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if i == 0 {
+                            house::note(ui, "Owner");
+                        } else {
+                            house::select(ui, &format!("albumshare_role_{}", p.username), 150.0, &mut self.picks[i], &ROLES, &[2]);
+                        }
+                    });
+                });
+                house::target(ctx, &format!("albumshare:person:{}", p.username), row.response.rect);
+                ui.add_space(house::XS);
+            }
+            house::gap(ui);
+            house::note(ui, "Viewers see the pictures. Editors also add and remove pictures. Managers also rename the album and share it.");
+            house::note(ui, "Your folders are never shown to the people you share with.");
+            match house::actions_in(ui, &["Cancel", "Done"], house::BLUE) {
+                Some(0) => close = true,
+                Some(_) => save = true,
+                None => {}
+            }
+        });
+        if save {
+            post(ctx, store, inbox, &format!("api/photos/albums/{}/members", album_path(&self.key)), to_send(&self.people, &self.picks));
+            house::toast(ctx, "Sharing saved");
+            close = true;
+        }
+        if close {
+            self.open = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn m(u: &str, r: &str) -> Member {
+        Member { username: u.into(), name: u.into(), role: r.into() }
+    }
+
+    /// The owner is never sent; "Remove access" leaves a person out; the rest keep their role.
+    #[test]
+    fn the_member_list_sent_skips_the_owner_and_the_removed() {
+        let people = [m("ann", "manager"), m("bob", "viewer"), m("cat", "editor"), m("dan", "viewer")];
+        let picks = [2, 0, 3, 2];
+        assert_eq!(to_send(&people, &picks), json!({"members": [["bob", "viewer"], ["dan", "manager"]]}));
+    }
+
+    #[test]
+    fn roles_read_back_to_their_choice() {
+        assert_eq!(ROLES[role_index("manager")], "Manager");
+        assert_eq!(ROLES[role_index("editor")], "Editor");
+        assert_eq!(ROLES[role_index("viewer")], "Viewer");
+        assert_eq!(role_index("strange"), 0);
+    }
+
+    /// A member's album page: Viewers only look, Editors add and remove, Managers also share.
+    #[test]
+    fn what_each_role_may_do() {
+        use super::super::albums::may;
+        assert_eq!(may("viewer"), (false, false));
+        assert_eq!(may("editor"), (true, false));
+        assert_eq!(may("manager"), (true, true));
+    }
+}

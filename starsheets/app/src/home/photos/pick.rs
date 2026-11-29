@@ -115,6 +115,12 @@ pub(super) fn menu_rows(in_album: bool, in_locked: bool) -> Vec<(Act, &'static s
     v
 }
 
+/// In an album shared with me, only what the album pass allows: open and look (Info), and
+/// Remove from album for Editors and Managers. The rest (stars, downloads, the bin) is PR 3.
+pub(super) fn guest_may(act: Act, edit: bool) -> bool {
+    matches!(act, Act::Open | Act::Info | Act::SelectAll) || (edit && act == Act::Remove)
+}
+
 /// The selection bar: (command, icon, label, shown on the bar). The first four stay on the bar;
 /// the rest sit in its More menu. "Remove from album" only in an album.
 pub(super) fn sel_rows(in_album: bool) -> Vec<(Act, &'static str, &'static str, bool)> {
@@ -264,8 +270,18 @@ impl PhotoMode {
         }
     }
 
+    /// In an album shared with me: Some(whether I may add and remove pictures). None elsewhere.
+    pub(in crate::home) fn guest(&self) -> Option<bool> {
+        self.open_album().filter(|c| !c.owner.is_empty()).map(|_| super::albums::may(&self.alb.role).0)
+    }
+
     /// Runs `act` on `ids` (square `at` for Open).
     pub(in crate::home) fn act(&mut self, ctx: &egui::Context, store: &Backend, act: Act, ids: Vec<String>, at: Option<usize>) {
+        if let Some(edit) = self.guest()
+            && !guest_may(act, edit)
+        {
+            return;
+        }
         if ids.is_empty() && act != Act::SelectAll {
             return;
         }
@@ -315,11 +331,11 @@ impl PhotoMode {
             Act::RotateLeft | Act::RotateRight => self.rotate(ctx, store, ids, act == Act::RotateLeft),
             Act::Remove => {
                 let Some(c) = self.open_album() else { return };
-                post(ctx, store, &self.library_inbox, &format!("api/photos/albums/{}/remove", c.id), json!({ "files": ids }));
+                post(ctx, store, &self.library_inbox, &format!("{}/remove", c.api()), json!({ "files": ids }));
                 let n = ids.len();
                 self.pics.retain(|p| !ids.contains(&p.id));
                 self.clear_selection();
-                self.out.push(Out::Did(format!("Removed from {}", c.name), vec![crate::home::undo::Step::AlbumRemove { album: c.id.clone(), ids }]));
+                self.out.push(Out::Did(format!("Removed from {}", c.name), vec![crate::home::undo::Step::AlbumRemove { album: c.key(), ids }]));
                 self.say_undo(ctx, format!("Removed {n} from {}", c.name));
             }
         }
@@ -333,7 +349,7 @@ impl PhotoMode {
         store.call(
             ctx,
             Method::Post,
-            &format!("api/photos/albums/{}/add", enc(&c.id)),
+            &format!("{}/add", c.api()),
             Some(json!({ "files": ids }).to_string().into_bytes()),
             Box::new(move |a| PhotoMode::push(&inbox, &ctx2, answer(a, id, name, asked))),
         );
@@ -406,6 +422,9 @@ impl PhotoMode {
                 let mut rows = sel_rows(self.open_album().is_some());
                 if !self.in_library() {
                     rows.retain(|(act, _, _, _)| *act != Act::AddTo);
+                }
+                if let Some(edit) = self.guest() {
+                    rows.retain(|(act, _, _, _)| guest_may(*act, edit));
                 }
                 let more = house::icon_button(ui, "more_vert", "More", false);
                 house::target(&ctx, "photos:sel:more", more.rect);
@@ -1019,6 +1038,14 @@ mod tests {
             Got::Error(e) => assert_eq!(e, "Too many"),
             _ => panic!("not an error"),
         }
+    }
+
+    /// Guests in a shared album: Viewers only open and look; Editors may also remove.
+    #[test]
+    fn a_guest_gets_only_what_the_album_pass_allows() {
+        let shown = |edit: bool| menu_rows(true, false).into_iter().filter(|r| guest_may(r.0, edit)).map(|r| r.2).collect::<Vec<_>>();
+        assert_eq!(shown(false), ["Open", "Info"]);
+        assert_eq!(shown(true), ["Open", "Info", "Remove from album"]);
     }
 
     fn card(id: &str, name: &str) -> Card {
