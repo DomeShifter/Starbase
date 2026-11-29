@@ -579,6 +579,12 @@ impl Files {
         };
         self.busy = true;
         match self.link.clone().filter(|l| l.doc == doc) {
+            // A file whose version is unknown cannot be saved over: the server would refuse, and
+            // sending it without could overwrite someone else's changes.
+            Some(l) if l.version.is_empty() => {
+                self.busy = false;
+                self.error = Some("Not saved: this file's version is unknown, so saving could overwrite someone else's changes. Open it again from the home screen.".into());
+            }
             Some(l) => {
                 let inbox = self.inbox.clone();
                 let (sent2, bytes2) = (sent.clone(), bytes.clone());

@@ -844,6 +844,12 @@ impl Link {
             (s.id.clone(), s.version.clone(), s.name.clone(), s.folder.clone(), s.generation, ids)
         };
         let r = match &id {
+            // Saving over a server file must name the version it was opened at; without one the
+            // server would (rightly) refuse, and a retry cannot help. Say so instead of dropping it.
+            Some(_) if version.is_empty() => {
+                self.fail("Not saved: this file's version is unknown, so saving could overwrite someone else's changes. Open it again from the home screen.");
+                return Ok(());
+            }
             Some(id) => {
                 let extra = (!ids.is_empty()).then_some(("X-Comment-Ids", ids.as_str()));
                 fetch_with("PUT", &api(&format!("api/files/{id}")), Some(&version), extra, Some(&bytes)).await
