@@ -170,6 +170,18 @@ def check(browser, testn):
         assert s.wait_for(lambda: saved() and nt().get("id") == book), "reload left the notebook"
         assert nt()["labels"] == ["Home", "School", "Work"] and titles() == [f"Last {tag}"]
         print(f"PASS {browser}: labels (manage, add to note x3), label view, search, label+colour filters, archive, bin (restore/forever/empty), wall/list, reload", flush=True)
+        return book, tag
+
+
+def bob_sees_nothing(browser, testn, book, tag):
+    """A second user never sees ada's notebook or its notes and labels."""
+    with Session(browser, testn=testn) as b:
+        b.sign_in(user="bob")
+        r = b.pg.request.get(f"{b.base}/api/files/{book}")
+        assert r.status in (403, 404) and tag not in r.text() and "Home" not in r.text(), f"bob read ada's notebook: {r.status}"
+        b.open("drive")
+        assert tag not in str(b.snapshot("home") or ""), "bob's Drive lists ada's notebook"
+        print(f"PASS {browser}: bob sees no ada notebook, notes or labels", flush=True)
 
 
 if __name__ == "__main__":
@@ -181,4 +193,4 @@ if __name__ == "__main__":
     if not args.remote:
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/notes-labels-input", env="set -o pipefail &&", shots_to=str(Path.home() / ".cache/starbase-shots/nt3")))
     for browser in [args.browser] if args.browser else ["chromium", "firefox"]:
-        check(browser, args.testn)
+        bob_sees_nothing(browser, args.testn, *check(browser, args.testn))
