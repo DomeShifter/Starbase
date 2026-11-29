@@ -16,6 +16,7 @@ gridcraft-ui-egui = { workspace = true }
 # The save-state icon on the title row (shared with Docs and Slides).
 starbase-savestate = { path = "../crates/savestate" }
 starbase-design = { path = "../crates/design" }
+starbase-cmdsearch = { path = "../crates/cmdsearch" }
 gridcraft-chart = { workspace = true }
 # SVG loader for the toolbar icons (resvg).
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }

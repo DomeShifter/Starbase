@@ -44,6 +44,7 @@ mod sharing;
 mod sidebar;
 mod templates;
 #[cfg(target_arch = "wasm32")]
+mod commands;
 mod test;
 pub(crate) mod textpreview;
 mod undo;
@@ -240,6 +241,8 @@ pub struct Home {
     /// Details › Versions: the file's history (file id, answer).
     versions: Option<(String, Json)>,
     search: String,
+    /// Alt+/ (search every command) and Ctrl+/ (keyboard shortcuts): commands.rs.
+    palette: starbase_cmdsearch::Palette,
     /// Files whose text holds the search words (id → snippet), for the search in `found_for`.
     found: HashMap<String, String>,
     found_for: String,
@@ -1340,6 +1343,7 @@ impl Home {
             return;
         }
         crate::prefetch::tick(&ctx, self.loading, ui.input(|i| i.time));
+        self.commands_ui(&ctx);
         self.templates_ui(&ctx);
         let photo_mode = self.photo_folder().is_some();
         ui.painter().rect_filled(ui.max_rect(), 0, theme::page());

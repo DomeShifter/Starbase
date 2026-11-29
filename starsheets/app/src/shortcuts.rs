@@ -98,6 +98,7 @@ pub fn groups(filter: &str) -> Vec<(String, Vec<(String, String)>)> {
 }
 
 /// Menu entries whose name (with its menu path) holds every word of `query`.
+#[cfg(test)]
 pub fn search(query: &str) -> Vec<Entry> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     if words.is_empty() {
@@ -109,30 +110,26 @@ pub fn search(query: &str) -> Vec<Entry> {
 #[derive(Default)]
 pub struct Help {
     shortcuts: Option<String>,
-    search: Option<String>,
-    /// The highlighted search result (arrow keys move it).
-    pick: usize,
+    /// Alt+/: the shared command search (crates/cmdsearch).
+    pub palette: starbase_cmdsearch::Palette,
     focus: bool,
 }
 
 impl Help {
     /// Draws whichever window is open; a picked search result comes back to run.
     pub fn ui(&mut self, app: &SheetApp, ctx: &egui::Context) -> Option<Entry> {
-        for (key, slot) in [(SHORTCUTS_REQUEST, &mut self.shortcuts), (SEARCH_REQUEST, &mut self.search)] {
-            if ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(key))).is_some() {
-                *slot = Some(String::new());
-                self.focus = true;
-                self.pick = 0;
-            }
+        if ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(SHORTCUTS_REQUEST))).is_some() {
+            self.shortcuts = Some(String::new());
+            self.focus = true;
+        }
+        if ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(SEARCH_REQUEST))).is_some() {
+            self.palette.open(starbase_cmdsearch::Mode::Search);
         }
         if self.shortcuts.is_some() {
             self.shortcuts_ui(ctx);
             return None;
         }
-        if self.search.is_some() {
-            return self.search_ui(app, ctx);
-        }
-        None
+        self.search_ui(app, ctx)
     }
 
     fn shortcuts_ui(&mut self, ctx: &egui::Context) {
@@ -175,63 +172,27 @@ impl Help {
         }
     }
 
-    fn search_ui(&mut self, app: &SheetApp, ctx: &egui::Context) -> Option<Entry> {
-        let query = self.search.as_mut()?;
-        let mut closed = false;
-        let mut quit = false;
-        let mut chosen = None;
-        let focus = std::mem::take(&mut self.focus);
-        let pick = &mut self.pick;
-        house::dialog(ctx, "starsheets_menu_search", 480.0, "Search the menus", Some(&mut closed), |ui| {
-            let r = ui.add(house::field(query, house::SEARCH_TEXT).hint_text("Search the menus (Alt+/)").desired_width(480.0));
-            if focus || (r.lost_focus() && !ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape))) {
-                r.request_focus();
-            }
-            if r.changed() {
-                *pick = 0;
-            }
-            let found = search(query);
-            let n = found.len().min(12);
-            ui.input_mut(|i| {
-                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) && n > 0 {
-                    *pick = (*pick + 1) % n;
-                }
-                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) && n > 0 {
-                    *pick = (*pick + n - 1) % n;
-                }
-            });
-            ui.add_space(house::S);
-            crate::shell::menu_style_width(ui, 480.0);
-            for (i, e) in found.iter().take(12).enumerate() {
-                let on = crate::shell::entry_enabled(app, e.id);
+    /// The command list the shared search shows: every menu entry, its id the position in
+    /// `entries()` (menu entries can share an id with different parameters).
+    pub fn commands(app: &SheetApp) -> Vec<starbase_cmdsearch::Command> {
+        entries()
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
                 let label = crate::menuactions::label(&app.session, &e.path);
                 let keys = if is_keys(e.keys) { e.keys } else { "" };
-                let b = egui::Button::new(RichText::new(label).size(house::BODY).color(theme::TEXT))
-                    .shortcut_text(RichText::new(keys).size(house::NOTE).color(theme::TEXT_DIM))
-                    .fill(if i == *pick { theme::MENU_HOVER } else { egui::Color32::TRANSPARENT })
-                    .frame_when_inactive(i == *pick)
-                    .min_size(vec2(480.0, house::ROW_HEIGHT));
-                if ui.add_enabled(on, b).clicked() {
-                    chosen = Some(e.clone());
-                }
-            }
-            if !query.trim().is_empty() && found.is_empty() {
-                house::note(ui, "No menu items match your search.");
-            }
-            if ui.input(|i| i.key_pressed(egui::Key::Enter))
-                && let Some(e) = found.get(*pick)
-                && crate::shell::entry_enabled(app, e.id)
-            {
-                chosen = Some(e.clone());
-            }
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                quit = true;
-            }
-        });
-        if closed || quit || chosen.is_some() {
-            self.search = None;
+                starbase_cmdsearch::Command::new(i.to_string(), label, keys).enabled(crate::shell::entry_enabled(app, e.id))
+            })
+            .collect()
+    }
+
+    fn search_ui(&mut self, app: &SheetApp, ctx: &egui::Context) -> Option<Entry> {
+        if !self.palette.is_open() {
+            return None;
         }
-        chosen
+        let look = theme::cmd_look();
+        let id = self.palette.ui(ctx, &look, &Self::commands(app))?;
+        entries().into_iter().nth(id.parse::<usize>().ok()?)
     }
 }
 

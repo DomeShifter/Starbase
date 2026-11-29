@@ -342,7 +342,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         return json!({ "screen": "signin", "account": crate::account::test_state(ctx) });
     }
     if p.home.active {
-        return json!({ "screen": "home", "home": p.home.test_state(), "tooltips": tooltip_count(ctx), "account": crate::account::test_state(ctx), "targets": crate::house::targets(ctx) });
+        return json!({ "screen": "home", "home": p.home.test_state(), "tooltips": tooltip_count(ctx), "account": crate::account::test_state(ctx), "targets": crate::house::targets(ctx), "cmdsearch": crate::house::cmdsearch_state(ctx) });
     }
     let Some(doc) = p.app.session.active() else {
         return json!({ "screen": "sheet", "file": null, "mention": crate::notes::mentions::test_state() });
@@ -416,6 +416,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "pastePromptShown": starbase_clipboard::prompt_shown(),
         "ownCopyCurrent": starbase_clipboard::own_copy_current(),
         "targets": crate::house::targets(ctx),
+        "cmdsearch": crate::house::cmdsearch_state(ctx),
         "account": crate::account::test_state(ctx),
         "file": doc.display_title(),
         "fileId": linked.map(|(_, id)| id),

@@ -40,6 +40,7 @@ impl Home {
             // Drive's left list has the "Locked" entry (target "drive:locked").
             "lockedEntry": LOCKED_PHOTOS_VISIBLE && self.photos_available(),
             "view": view,
+            "sort": self.commands_state(),
             "list": self.list,
             "view_opts": json!({ "cols": self.vo.cols_str(), "grid": self.vo.grid_str() }),
             // Grid card height / picture height for the current size and date setting.
@@ -141,6 +142,11 @@ impl Home {
                 self.preview(ctx, &id);
             }
             "home:preview:close" => self.file_preview = None,
+            // The command search (commands.rs): `home:command` {id} runs a command as picking it would.
+            "home:command" => {
+                let id = text("id").ok_or("home:command needs {id}")?;
+                self.run_command(ctx, &id);
+            }
             "home:recent" => self.navigate(View::Recent),
             "home:storage" => {
                 self.navigate(View::Storage);
