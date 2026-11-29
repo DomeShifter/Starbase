@@ -109,7 +109,9 @@ mod tests {
     fn locate_finds_the_picture_and_its_month() {
         // 2 pictures in the newest month, 6 in the next, 2 in the oldest: 10 in all.
         let months = [(2025, 2), (2025, 6), (2024, 2)];
-        for (f, want) in [(-1.0, (0, 0)), (0.0, (0, 0)), (0.15, (1, 0)), (0.2, (2, 1)), (0.5, (5, 1)), (0.79, (7, 1)), (0.8, (8, 2)), (1.0, (9, 2)), (7.0, (9, 2))] {
+        for (f, want) in
+            [(-1.0, (0, 0)), (0.0, (0, 0)), (0.15, (1, 0)), (0.2, (2, 1)), (0.5, (5, 1)), (0.79, (7, 1)), (0.8, (8, 2)), (1.0, (9, 2)), (7.0, (9, 2))]
+        {
             assert_eq!(locate(&months, f), Some(want), "at {f}");
         }
         assert_eq!(locate(&[], 0.5), None);
