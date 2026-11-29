@@ -788,7 +788,9 @@ pub(crate) fn pick_media(got: Box<dyn Fn(String, Vec<u8>)>) {
 pub(crate) fn paste_pictures(from_key: bool, got: Box<dyn FnOnce(crate::store::Pasted)>) {
     let fail = crate::store::Pasted { status: "denied".into(), files: Vec::new() };
     let Some(w) = web_sys::window() else { return got(fail) };
-    let Some(f) = js_sys::Reflect::get(&w, &"__sbPasteImages".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) else { return got(fail) };
+    let Some(f) = js_sys::Reflect::get(&w, &"__sbPasteImages".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) else {
+        return got(fail);
+    };
     let Ok(promise) = f.call1(&JsValue::NULL, &JsValue::from_bool(from_key)).and_then(|p| p.dyn_into::<js_sys::Promise>()) else { return got(fail) };
     wasm_bindgen_futures::spawn_local(async move {
         let Ok(res) = wasm_bindgen_futures::JsFuture::from(promise).await else { return got(fail) };
