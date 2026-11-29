@@ -29,10 +29,13 @@ with U.Session(br, base=base, outdir="shots") as s:
         s.ctx = s.b.new_context(viewport={"width": W, "height": H})
     s.pg = s.ctx.new_page()
     s.sign_in("ada"); s.open("docs", path="/docs/?new=1&test"); time.sleep(3)
+    def shell():
+        """The hook state, with the shell's own fields (commentsMode, commentsPaneOpen) at the top level."""
+        st = s.snapshot(); return {**st, **(st.get("shell") or {})}
     call = lambda e: s._call("stardocs." + e)
     def choose(label):
-        s.click_text("menu:View"); time.sleep(0.6); s.click_text("Comments options"); time.sleep(0.6); s.click_text(label); time.sleep(1.2)
-        return s.snapshot()
+        s.click_text("menu:View"); time.sleep(0.6); s.click_text("Comments options"); time.sleep(0.6); s.shot(f"menu-before-{label.split()[0].lower()}-{br}"); s.click_text(label); time.sleep(1.2)
+        return shell()
     def rects(st): return [c["rect"] for c in (st.get("balloons") or [])]
     # A long document: a comment near the top and one far down, so the side-bar click has to scroll.
     call('type("First line with a note.")')
@@ -41,7 +44,7 @@ with U.Session(br, base=base, outdir="shots") as s:
     s.hook("caret.docStart"); s.key("shift+End"); s.hook("review.newComment", text="Top comment"); time.sleep(1); s.key("Escape")
     s.hook("caret.docEnd"); s.key("shift+Home"); s.hook("review.newComment", text="Bottom comment"); time.sleep(1); s.key("Escape")
     s.hook("caret.docStart"); time.sleep(1)
-    st = s.snapshot(); page = (st.get("pages") or [[0, 0, 0, 0]])[0]
+    st = shell(); page = (st.get("pages") or [[0, 0, 0, 0]])[0]
     check("starts expanded", st.get("commentsMode") == "commentsExpand", st.get("commentsMode"))
     s.click_xy(page[0] + page[2] / 2, page[1] + 300); time.sleep(0.8)  # caret off the commented text
     # 1. Expand comments: full cards right of the page.
@@ -95,7 +98,7 @@ with U.Session(br, base=base, outdir="shots") as s:
     # Remembered per browser: reload and the choice (Minimise) is still set; then leave things expanded.
     choose("Minimise comments"); url = s.pg.url
     s.pg.goto(url if "test" in url else url + "&test", wait_until="commit"); time.sleep(6)
-    st = s.snapshot(); check("reload keeps the choice", st.get("commentsMode") == "commentsMinimise", st.get("commentsMode"))
+    st = shell(); check("reload keeps the choice", st.get("commentsMode") == "commentsMinimise", st.get("commentsMode"))
     choose("Expand comments")
 print("RESULT", tag, ("FAIL " + ", ".join(fails)) if fails else "ALL PASS", flush=True)
 sys.exit(1 if fails else 0)

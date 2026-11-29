@@ -2272,7 +2272,9 @@ fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item],
             Toggle(_, id, key, _) => {
                 // A tick in the icon column when it is on, as Docs' View menu shows.
                 let tick = is_on(app, flags, key).then_some("check");
-                if ui.add_enabled(!greyed(app, id), menu_row(tick, column, label, keys, width)).clicked() {
+                let r = ui.add_enabled(!greyed(app, id), menu_row(tick, column, label, keys, width));
+                target(ui.ctx(), label, r.rect);
+                if r.clicked() {
                     run_menu(app, ui.ctx(), flags, link, id, json!({}));
                     ui.close();
                 }
@@ -2296,7 +2298,8 @@ fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item],
             }
             Sub(_, sub) => {
                 let b = sub_row(icons::menu_icon_name(label), column, label, width);
-                egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| menu_items(app, ui, flags, sub, link));
+                let (r, _) = egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| menu_items(app, ui, flags, sub, link));
+                target(ui.ctx(), label, r.rect);
             }
             Sep => menu_sep(ui, width),
         }
