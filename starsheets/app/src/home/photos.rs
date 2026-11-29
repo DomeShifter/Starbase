@@ -108,6 +108,15 @@ pub(super) struct Pic {
     pub duration: Option<f64>,
     /// Camera RAW files stacked under this JPEG (same base name, same folder).
     pub stack: Vec<StackFile>,
+    /// The labels people typed (Info panel), as the listing carries them.
+    pub labels: Vec<String>,
+    /// Its AI tags, best first: only while AI tags are on, never a removed one (the listing's `ai`).
+    pub ai: Vec<String>,
+}
+
+/// A JSON list of words (`labels`, `ai`), blanks dropped.
+fn words(v: &Json) -> Vec<String> {
+    v.as_array().into_iter().flatten().filter_map(|w| w.as_str()).map(str::trim).filter(|w| !w.is_empty()).map(str::to_string).collect()
 }
 
 /// A file stacked under a picture: its RAW twin.
@@ -704,8 +713,19 @@ impl PhotoMode {
                         size: f["size"].as_u64().unwrap_or(0),
                     })
                     .collect(),
+                labels: words(&p["labels"]),
+                ai: words(&p["ai"]),
             })
             .collect()
+    }
+
+    /// The picture with id `id` in the full list and the shown one (search hits change with its
+    /// labels or AI tags), changed by `f`; the search runs again.
+    pub(super) fn edit_pic(&mut self, id: &str, f: impl Fn(&mut Pic)) {
+        for p in self.shell.full.iter_mut().filter(|p| p.id == id) {
+            f(p);
+        }
+        self.refilter();
     }
 
     /// Shows the new star state at once (the listing isn't fetched again for it).
@@ -767,6 +787,8 @@ impl PhotoMode {
                 }
                 Got::InfoSaved(id, r) => match r {
                     Ok((etag, info)) => {
+                        let labels = words(&info["labels"]);
+                        self.edit_pic(&id, |p| p.labels = labels.clone());
                         if let Some((_, d)) = self.info_detail.as_mut().filter(|f| f.0 == id) {
                             d["etag"] = serde_json::json!(etag);
                             d["info"] = info;
@@ -1028,6 +1050,13 @@ impl PhotoMode {
     pub(super) fn ai_tag(&mut self, ctx: &egui::Context, store: &Backend, id: &str, word: &str, keep: bool) {
         let Some((_, d)) = self.info_detail.as_mut().filter(|f| f.0 == id) else { return };
         *d = super::viewer::ai_tag_applied(d, word, keep);
+        // Search sees it at once: a removed tag no longer finds the picture, a kept one is a label.
+        self.edit_pic(id, |p| {
+            p.ai.retain(|w| !w.eq_ignore_ascii_case(word));
+            if keep && !p.labels.iter().any(|l| l.eq_ignore_ascii_case(word)) {
+                p.labels.push(word.to_string());
+            }
+        });
         let (inbox, ctx2, id2) = (self.inbox.clone(), ctx.clone(), id.to_string());
         let body = serde_json::to_vec(&serde_json::json!({ "word": word })).unwrap_or_default();
         let what = if keep { "keep" } else { "remove" };
@@ -1529,6 +1558,8 @@ impl PhotoMode {
             "types": self.shell.types.iter().enumerate().filter(|(_, t)| **t).map(|(i, _)| shell::KINDS[i]).collect::<Vec<_>>(),
             "dark": crate::theme::photo_dark(),
             "query": self.shell.query,
+            // The search results' names in order (own-word hits first), at most 50.
+            "searchHits": self.pics.iter().take(50).map(|p| p.name.as_str()).collect::<Vec<_>>(),
             "total": self.shell.full.len(),
             "newestFirst": self.newest_first,
             "loading": self.loading,

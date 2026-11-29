@@ -201,7 +201,11 @@ async fn save_first(app: &Shared, me: Option<auth::User>, id: String, first: Loo
             }
         };
         let edits = out.as_deref().and_then(|b| sidecar::read(b).ok()).map(|p| p.edits).unwrap_or_default();
-        Ok((sidecar::etag(out.as_deref()), l.path, Side { edits: sidecar::edits_hash(&edits), stat }))
+        Ok((
+            sidecar::etag(out.as_deref()),
+            l.path,
+            Side { edits: sidecar::edits_hash(&edits), stat, labels: out.as_deref().and_then(sidecar::labels_of) },
+        ))
     })
     .await
     .unwrap_or_else(|| Err(error(500, "server error")));
