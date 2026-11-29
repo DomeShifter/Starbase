@@ -654,6 +654,7 @@ impl Shell {
             .frame(Frame::NONE.fill(theme::page()).inner_margin(Margin { left: 12, right: 12, top: 4, bottom: 6 }))
             .show(ui, |ui| self.toolbar(app, ui));
         crate::external::bar(ui);
+        crate::importbar::bar(ui);
         self.views.ui(app, ui);
     }
 

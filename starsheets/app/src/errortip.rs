@@ -77,11 +77,22 @@ fn cells_in(formula: &str) -> Vec<CellRef> {
     out
 }
 
+thread_local! {
+    /// The text of the tip drawn last (for the `&test` hook; cleared when no tip shows).
+    static SHOWN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The error tip showing now, if any (for the `&test` hook).
+pub fn shown() -> Option<String> {
+    SHOWN.with_borrow(Clone::clone)
+}
+
 #[derive(Default)]
 pub struct ErrorTip;
 
 impl ErrorTip {
     pub fn ui(&mut self, app: &SheetApp, ctx: &egui::Context) {
+        SHOWN.with_borrow_mut(|s| *s = None);
         if app.editor.is_some() || ctx.dragged_id().is_some() {
             return;
         }
@@ -97,7 +108,18 @@ impl ErrorTip {
             return;
         }
         let mut text = explain(&e).to_string();
-        if let Some(f) = sh.cell(cell).and_then(|c| c.formula.as_ref()) {
+        let mut title = "Error";
+        // A #REF! that IMPORTRANGE shows: why (needs Allow, not found, loading …), importbar.rs.
+        let import = if e == CellError::Ref { crate::importbar::cell_state(&format!("{}!{}", sh.name, cell.a1())) } else { None };
+        if let Some(st) = &import {
+            text = crate::importbar::explain(st).to_string();
+            if st == "waiting" {
+                title = "Loading";
+            }
+        }
+        if let Some(f) = sh.cell(cell).and_then(|c| c.formula.as_ref())
+            && import.is_none()
+        {
             let broken: Vec<String> =
                 cells_in(&f.text).into_iter().filter(|c| *c != cell && matches!(sh.value(*c), Value::Error(_))).map(|c| c.a1()).take(3).collect();
             if !broken.is_empty() {
@@ -116,12 +138,13 @@ impl ErrorTip {
         }
         let (at, pivot) =
             if has_note { (rect.left_top() - vec2(0.0, 6.0), Align2::LEFT_BOTTOM) } else { (rect.right_top() + vec2(6.0, 0.0), Align2::LEFT_TOP) };
+        SHOWN.with_borrow_mut(|s| *s = Some(format!("{title}: {text}")));
         egui::Area::new(egui::Id::unique("starsheets_error_tip")).fixed_pos(at).pivot(pivot).order(egui::Order::Tooltip).interactable(false).show(
             ctx,
             |ui| {
                 house::card_frame().inner_margin(egui::Margin::same(house::M as i8)).show(ui, |ui| {
                     ui.set_max_width(300.0);
-                    ui.label(RichText::new("Error").size(house::BODY).strong().color(house::ERROR));
+                    ui.label(RichText::new(title).size(house::BODY).strong().color(house::ERROR));
                     ui.add_space(house::XS);
                     ui.add(egui::Label::new(RichText::new(text).size(house::BODY).color(theme::TEXT)).wrap());
                 });

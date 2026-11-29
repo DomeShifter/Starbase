@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Real-input check of IMPORTRANGE (steps E1 + H0/H1) in desktop Chromium and Firefox.
+"""Real-input check of IMPORTRANGE (steps E1 + H0-H3) in desktop Chromium and Firefox.
 
-The server reads the other file for the person who typed the formula, if that person may open it: ada's formula must show
-her source file's values (and behave like any formula for dependents, undo/redo, copy/paste, save/reload); a missing file,
+The server reads the other file only after someone who may edit this file and may open the other one presses Allow in
+the bar under the toolbar (H2/H3): ada's formula first shows #REF! and the bar; hovering the cell explains why; after
+she clicks Allow (real click) it must show her source file's values (and behave like any formula for dependents, undo/redo, copy/paste, save/reload); a missing file,
 a wrong range and the file's own link must show #REF!; bob, who cannot open ada's file, must get #REF! and none of her
 data (bob's cells and every live-editing message his tab receives are searched for her values). Also: a second tab, a
 range over the cell limit, and what the file shows after everyone left and it is opened again (printed, not judged).
-Not built yet, so not checked here: the "Allow access" bar, refresh when the source changes, hover texts.
+bob's Allow for ada's file must be refused with the server's words. Not built yet: refresh when the source changes.
 
     importrange-input.py --testn 67 [--browsers chromium,firefox]
 """
@@ -99,6 +100,25 @@ def open_file(s, fid):
     s.click_xy(700, 500)
 
 
+def imports(s):
+    return s.snapshot("imports") or {}
+
+
+def hover_tip(s, a1):
+    """Real mouse over a cell (via the hook's cell position), returns the error tip's text."""
+    s.hook("selection.set", range=a1); time.sleep(0.4)
+    xy = s.snapshot("activeXY")
+    if xy: s.pg.mouse.move(xy[0] + 5, xy[1] + 2); time.sleep(1.2)
+    return s.snapshot("errorTip") or ""
+
+
+def allow(s):
+    """Waits for the Allow bar, clicks Allow with the real mouse, returns whether Loading was seen."""
+    assert s.wait_for(lambda: imports(s).get("bar") == "allow", 20), f"no Allow bar: {imports(s)}"
+    s.click_text("imports:allow")
+    return bool(s.wait_for(lambda: imports(s).get("loading") or imports(s).get("bar") == "loading", 5, 0.1))
+
+
 def check(br, testn, base):
     res = {}
 
@@ -125,8 +145,14 @@ def check(br, testn, base):
         new_sheet(s)
         # The very first edit of a new file cannot be undone (also true without IMPORTRANGE), so it is not the formula.
         enter(s, "M9", "start")
-        enter(s, "A1", formula)
+        enter(s, "A1", formula); time.sleep(3)
+        note("0 before Allow: #REF!, the bar names the source", cell(s, "A1")[0] == "#REF!" and imports(s).get("need") == [link], imports(s))
+        tip = hover_tip(s, "A1"); s.shot(f"{br}-needs-allow")
+        note("0b hovering the #REF! cell says it needs Allow", "Allow" in tip, tip)
+        seen = allow(s)
         ok, got = arrives(s, BLOCK, VALS); s.shot(f"{br}-imported")
+        print(f"  INFO [{br}] Loading state seen after Allow: {seen}", flush=True)
+        note("0c the bar is gone once the values are in", imports(s).get("bar") == "none", imports(s))
         note("1 ada's formula shows her source file's values", ok and "IMPORTRANGE" in cell(s, "A1")[1].upper(), got)
         note("1b ada's tab received the values over live editing (proves the recorder sees them)", leaked(ada_log) == sorted(VALS), leaked(ada_log))
         dst = s.wait_for(lambda: s.snapshot("fileId"), 30)
@@ -196,6 +222,10 @@ def check(br, testn, base):
         enter(s, "A1", f'=IMPORTRANGE("{s.base}/?file={src}","{RANGE}")'); time.sleep(6)
         vals = cells(s, BLOCK); s.shot(f"{br}-bob")
         note("bob gets an error, not ada's data", vals[0] == "#REF!" and not any(v in VALS for v in vals), vals)
+        allow(s); time.sleep(3); s.shot(f"{br}-bob-refused")
+        note("bob's Allow is refused with the server's words", "can't open" in (imports(s).get("refused") or ""), imports(s))
+        vals = cells(s, BLOCK)
+        note("still no data for bob after his Allow", not any(v in VALS for v in vals), vals)
         # Typed again (a second try), and as a bare id: still nothing.
         enter(s, "E1", f'=IMPORTRANGE("{src}","A1:B3")'); time.sleep(6)
         vals = cells(s, ("E1", "F1", "E2", "F2", "A1", "B2"))
