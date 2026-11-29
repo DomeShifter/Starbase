@@ -31,6 +31,12 @@ def main():
     pe = lambda: S.snapshot("home.photos.people") or {}
     tg = lambda: S.snapshot("targets") or {}
     api = lambda p: pg.request.get(f"{S.base}{p}").json()
+    if pe().get("can_download"):
+        for _ in range(30):  # status loads when People opens: re-click the tab until the button shows
+            if any("Download face models" in k for k in tg()): break
+            S.hook("home:photos:tab", tab="photos"); time.sleep(1); S.hook("home:photos:tab", tab="people"); time.sleep(3)
+        S.click_text("Download face models and turn on")
+        rec("models downloaded", S.wait_for(lambda: not pe().get("missing") and not (pe().get("download") or {}).get("busy"), secs=400))
     if "Turn on" in tg(): S.click_text("Turn on")
     S.wait_for(lambda: pe().get("on") is True, secs=30)
     loose = lambda: [g for g in pe().get("groups", []) if str(g["id"]).startswith("f")]
