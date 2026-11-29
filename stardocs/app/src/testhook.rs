@@ -236,6 +236,11 @@ fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egu
         "spell": {
             "defaultLanguage": app.session.prefs.default_language,
             "proofing": app.session.view.proofing,
+            // Words of the text the checker marks (not in the dictionary for the default language, own words included).
+            "misspelled": text
+                .split(|c: char| !c.is_alphabetic() && c != '\'')
+                .filter(|w| !w.is_empty() && !wordcraft_engine::proof::is_correct_for(w, app.session.prefs.default_language.as_deref()))
+                .collect::<Vec<_>>(),
             "userWords": wordcraft_engine::proof::user_dictionary(),
             "generation": wordcraft_engine::proof::dictionary_generation(),
             "load": crate::words::info().load,
