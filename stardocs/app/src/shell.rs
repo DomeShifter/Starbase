@@ -1324,6 +1324,10 @@ impl Shell {
         if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(ctrl_alt | Modifiers::SHIFT, Key::H))) {
             self.flags.history = true;
         }
+        // Escape leaves the version history, like its back arrow (the naming dialog takes its own Escape).
+        if self.history.open && !self.history.naming() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.history.close();
+        }
         // Ctrl+Enter on a selected picture, shape or chart: Docs keeps the object and breaks the
         // page after it. WordCraft would type the break over the selection (deleting the object),
         // so move the caret off it first; WordCraft's own Ctrl+Enter then inserts the break.
@@ -2042,7 +2046,7 @@ struct Targets(std::collections::BTreeMap<String, (u64, egui::Rect)>);
 
 /// Remembers where a menu or menu entry was drawn, for the test hook's `targets`: real-click
 /// tests read the spot from there instead of guessing positions (as in Starbase Sheets).
-fn target(ctx: &egui::Context, label: &str, rect: egui::Rect) {
+pub(crate) fn target(ctx: &egui::Context, label: &str, rect: egui::Rect) {
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Targets>(egui::Id::NULL).0.insert(label.to_owned(), (pass, rect)));
 }

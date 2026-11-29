@@ -693,7 +693,10 @@ impl Link {
             return;
         }
         self.state.borrow_mut().preview = Preview::Returning;
-        if let Some(inbox) = self.state.borrow().inbox.clone() {
+        // Bound first: a borrow held in the `if let` line would still be live inside `open`, which
+        // borrows the state again, and the app panicked (the history's back arrow did nothing).
+        let inbox = self.state.borrow().inbox.clone();
+        if let Some(inbox) = inbox {
             self.open(inbox);
         }
     }
@@ -708,7 +711,8 @@ impl Link {
             match fetch("POST", &api(&format!("api/files/{id}/versions/{}/restore", enc(&v))), None, None).await {
                 Ok((200, ..)) => {
                     link.state.borrow_mut().preview = Preview::Returning;
-                    if let Some(inbox) = link.state.borrow().inbox.clone() {
+                    let inbox = link.state.borrow().inbox.clone();
+                    if let Some(inbox) = inbox {
                         link.open(inbox);
                     }
                     link.news(format!("Restored the version from {label}"));

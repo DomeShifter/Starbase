@@ -138,7 +138,7 @@ impl History {
         self.naming = None;
     }
 
-    fn close(&mut self) {
+    pub fn close(&mut self) {
         self.open = false;
         self.selected = CURRENT.to_string();
         self.asks.push(Ask::Close);
@@ -161,6 +161,7 @@ impl History {
             };
             let r = ui.add(back.frame(false).min_size(vec2(40.0, 40.0)));
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Back"));
+            crate::shell::target(ui.ctx(), "history-back", r.rect);
             if r.on_hover_text("Back to the document").clicked() {
                 self.close();
             }
@@ -169,7 +170,9 @@ impl History {
             if self.selected != CURRENT {
                 let id = self.selected.clone();
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if crate::looks::pill(ui, "Restore this version", true).clicked() {
+                    let restore = crate::looks::pill(ui, "Restore this version", true);
+                    crate::shell::target(ui.ctx(), "history-restore", restore.rect);
+                    if restore.clicked() {
                         self.asks.push(Ask::Restore(id.clone()));
                     }
                     if crate::looks::pill(ui, "Make a copy", false).clicked() {
