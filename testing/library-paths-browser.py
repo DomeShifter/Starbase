@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Real input for card #24 PR 1: with the default single root (no list = `main`), Drive and Photos still open
+and list ada's files and photos, in Chromium and Firefox. Run testing/library-paths-api.py first (it seeds
+photos and puts ada back on her whole space). Prints list sizes from the hook snapshot per browser."""
+import argparse
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path.home() / ".claude/tools"))
+from starbase_ui import Session, ship_and_run  # noqa: E402
+
+
+def sizes(d, pre=""):
+    out = {}
+    if isinstance(d, dict):
+        for k, v in d.items():
+            if isinstance(v, list):
+                out[pre + k] = len(v)
+            elif isinstance(v, dict) and pre.count(".") < 2:
+                out.update(sizes(v, pre + k + "."))
+    return out
+
+
+def check(browser, testn):
+    with Session(browser, testn=testn) as s:
+        s.sign_in("ada")
+        s.open("drive")
+        time.sleep(3)
+        print(browser, "drive", {k: n for k, n in sizes(s.snapshot("home") or {}).items() if n})
+        s.open("drive", tab="photos")
+        time.sleep(5)
+        print(browser, "photos", {k: n for k, n in sizes(s.snapshot("home.photos") or {}).items() if n})
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--testn", type=int, required=True)
+    parser.add_argument("--remote", action="store_true")
+    args = parser.parse_args()
+    if not args.remote:
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-library-paths-browser", env="set -o pipefail &&"))
+    for browser in ("chromium", "firefox"):
+        check(browser, args.testn)
