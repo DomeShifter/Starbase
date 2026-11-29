@@ -9,7 +9,7 @@ use wordcraft_ui_egui::WordApp;
 use wordcraft_ui_egui::theme::{Appearance, Tokens};
 
 /// Google Docs' page surround (and the strip behind the rulers): the top bar's near-white.
-pub const SURROUND: Color32 = Color32::from_rgb(0xF9, 0xFB, 0xFD);
+pub const SURROUND: Color32 = rgb(d::SURROUND);
 pub(crate) struct Palette {
     pub page: Color32,
     pub toolbar: Color32,
@@ -29,47 +29,51 @@ pub(crate) struct Palette {
     pub error: Color32,
 }
 
+use starbase_design::current::docs as d;
+
+/// A design-crate colour (`0xRRGGBB`) as an egui colour (all look values live in crates/design).
 const fn rgb(colour: u32) -> Color32 {
-    Color32::from_rgb((colour >> 16) as u8, (colour >> 8) as u8, colour as u8)
+    let [r, g, b] = starbase_design::parts(colour);
+    Color32::from_rgb(r, g, b)
 }
 
 static LIGHT: Palette = Palette {
-    page: SURROUND,
-    toolbar: rgb(0xedf2fa),
-    card: Color32::WHITE,
-    text: rgb(0x1f1f1f),
-    text_dim: rgb(0x444746),
-    meta: rgb(0x5f6368),
-    divider: rgb(0xc7c7c7),
-    menu_line: rgb(0xdadce0),
-    hover: rgb(0xdde3ea),
-    pressed: rgb(0xc9d3df),
-    menu_hover: rgb(0xf1f3f4),
-    active: rgb(0xd3e3fd),
-    share: rgb(0xc2e7ff),
-    accent: rgb(0x0b57d0),
-    notice: rgb(0x8a5a00),
-    error: rgb(0xb3261e),
+    page: rgb(d::LIGHT.page),
+    toolbar: rgb(d::LIGHT.toolbar),
+    card: rgb(d::LIGHT.card),
+    text: rgb(d::LIGHT.text),
+    text_dim: rgb(d::LIGHT.text_dim),
+    meta: rgb(d::LIGHT.meta),
+    divider: rgb(d::LIGHT.divider),
+    menu_line: rgb(d::LIGHT.menu_line),
+    hover: rgb(d::LIGHT.hover),
+    pressed: rgb(d::LIGHT.pressed),
+    menu_hover: rgb(d::LIGHT.menu_hover),
+    active: rgb(d::LIGHT.active),
+    share: rgb(d::LIGHT.share),
+    accent: rgb(d::LIGHT.accent),
+    notice: rgb(d::LIGHT.notice),
+    error: rgb(d::LIGHT.error),
 };
 
 #[cfg(target_arch = "wasm32")]
 static DARK: Palette = Palette {
-    page: rgb(0x1b1b1b),
-    toolbar: rgb(0x2d2f31),
-    card: rgb(0x2d2f31),
-    text: rgb(0xe3e3e3),
-    text_dim: rgb(0xc4c7c5),
-    meta: rgb(0x9aa0a6),
-    divider: rgb(0x5f6368),
-    menu_line: rgb(0x44474a),
-    hover: rgb(0x3c4043),
-    pressed: rgb(0x4a4e51),
-    menu_hover: rgb(0x3c4043),
-    active: rgb(0x004a77),
-    share: rgb(0x2b4465),
-    accent: rgb(0xa8c7fa),
-    notice: rgb(0xf6c35b),
-    error: rgb(0xf2b8b5),
+    page: rgb(d::DARK.page),
+    toolbar: rgb(d::DARK.toolbar),
+    card: rgb(d::DARK.card),
+    text: rgb(d::DARK.text),
+    text_dim: rgb(d::DARK.text_dim),
+    meta: rgb(d::DARK.meta),
+    divider: rgb(d::DARK.divider),
+    menu_line: rgb(d::DARK.menu_line),
+    hover: rgb(d::DARK.hover),
+    pressed: rgb(d::DARK.pressed),
+    menu_hover: rgb(d::DARK.menu_hover),
+    active: rgb(d::DARK.active),
+    share: rgb(d::DARK.share),
+    accent: rgb(d::DARK.accent),
+    notice: rgb(d::DARK.notice),
+    error: rgb(d::DARK.error),
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -99,11 +103,11 @@ pub(crate) fn set_browser_dark(app: &mut WordApp, dark: bool) {
 }
 
 /// Tooltips: dark grey with white text, 4 px corners (Google's look, as StarSheets has).
-pub const TIP_BG: Color32 = Color32::from_rgb(0x3C, 0x40, 0x43);
+pub const TIP_BG: Color32 = rgb(d::TIP_BG);
 /// The picked row in a dark pop-up on the tooltip layer (white text stays readable on it).
-const TIP_PICKED: Color32 = Color32::from_rgb(0x0B, 0x57, 0xD0);
+const TIP_PICKED: Color32 = rgb(d::TIP_PICKED);
 /// A hovered row in a dark pop-up.
-const TIP_HOVER: Color32 = Color32::from_rgb(0x5F, 0x63, 0x68);
+const TIP_HOVER: Color32 = rgb(d::TIP_HOVER);
 
 /// How many surround shapes the last frame repainted (for [`state`]).
 fn drawn_id() -> egui::Id {
