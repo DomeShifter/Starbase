@@ -65,6 +65,9 @@ mod web;
 mod dict;
 #[cfg(any(target_arch = "wasm32", test))]
 mod words;
+// Grammar checking through Starbase's shared background checker (web only).
+#[cfg(target_arch = "wasm32")]
+mod grammar;
 
 // The desktop: the document is a local file (`localfile` stands where the browser's server link
 // does), and there is no Share dialog without a server.

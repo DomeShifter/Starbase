@@ -33,5 +33,6 @@ fn main() {
         eat(&fs::read(f).unwrap_or_default());
     }
     let out = Path::new(&env::var("OUT_DIR").unwrap()).join("dict_hash.rs");
-    fs::write(out, format!("/// Hash of the dictionary files this build ships (16 hex digits).\npub const DICT_HASH: &str = \"{h:016x}\";\n")).unwrap();
+    fs::write(out, format!("/// Hash of the dictionary files this build ships (16 hex digits).\npub const DICT_HASH: &str = \"{h:016x}\";\n"))
+        .unwrap();
 }
