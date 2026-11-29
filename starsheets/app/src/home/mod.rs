@@ -329,14 +329,30 @@ fn call_any(
     body: Option<Vec<u8>>,
     then: impl FnOnce(Result<Vec<u8>, (u16, String)>) -> Reply + 'static,
 ) {
+    call_any_if(store, inbox, ctx, method, url, body, None, then);
+}
+
+/// As [`call_any`], with an `If-Match` header (`*` = replace the file on purpose).
+#[allow(clippy::too_many_arguments)]
+fn call_any_if(
+    store: &Backend,
+    inbox: &Rc<RefCell<Vec<Reply>>>,
+    ctx: &egui::Context,
+    method: Method,
+    url: String,
+    body: Option<Vec<u8>>,
+    if_match: Option<String>,
+    then: impl FnOnce(Result<Vec<u8>, (u16, String)>) -> Reply + 'static,
+) {
     let (inbox2, ctx2) = (inbox.clone(), ctx.clone());
     // Kept for the console line below, so an error on screen can be traced to its request.
     let (what, path) = (format!("{method:?}"), url.split('?').next().unwrap_or("").to_string());
-    store.call(
+    store.call_if(
         ctx,
         method,
         &url,
         body,
+        if_match,
         Box::new(move |answer| {
             match &answer {
                 Ok((s, _)) if *s >= 400 => log::warn!("request {what} /{path} failed: {s}"),

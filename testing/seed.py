@@ -29,11 +29,13 @@ class Client:
         self.base = base.rstrip("/") + "/"
         self.op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
-    def call(self, method, path, body=None, ctype=None):
+    def call(self, method, path, body=None, ctype=None, if_match=None):
         data = body if isinstance(body, bytes) else (json.dumps(body).encode() if body is not None else None)
         req = urllib.request.Request(self.base + path, data=data, method=method)
         if data is not None:
             req.add_header("Content-Type", ctype or "application/json")
+        if if_match:
+            req.add_header("If-Match", if_match)
         try:
             with self.op.open(req, timeout=60) as r:
                 raw = r.read()

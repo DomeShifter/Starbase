@@ -245,7 +245,10 @@ impl RemoteDoc {
     /// the server since: saved as a conflicted copy beside it instead, which this window carries
     /// on with (`Ok(Some(name))`).
     pub fn save(&mut self, bytes: &[u8]) -> Result<Option<String>, String> {
-        let r = self.server.call("PUT", &format!("api/files/{}", enc(&self.id)), Some(bytes), self.etag.as_deref())?;
+        let Some(etag) = self.etag.as_deref() else {
+            return Err("this file's version is unknown, so saving could overwrite someone else's changes; open it again".into());
+        };
+        let r = self.server.call("PUT", &format!("api/files/{}", enc(&self.id)), Some(bytes), Some(etag))?;
         match r.status {
             200 => {
                 self.etag = r.json()["version"].as_str().map(str::to_string);
