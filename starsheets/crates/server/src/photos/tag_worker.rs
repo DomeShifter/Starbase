@@ -367,18 +367,18 @@ impl Photos {
     /// Which pictures may be tagged: with per-user libraries, only pictures inside their owner's
     /// Photos folder (as for faces).
     fn tags_allow(&self) -> impl Fn(&str) -> bool {
-        let libraries: HashMap<String, crate::mounts::Root> = if self.store.spaces {
+        let libraries: HashMap<String, Vec<crate::mounts::Root>> = if self.store.spaces {
             crate::auth::users(&self.store)
                 .into_iter()
                 .filter_map(|user| {
-                    let root = crate::mounts::configured_photos(&self.store, &user)?;
-                    Some((user.username, root))
+                    let scope = crate::mounts::photo_scope(&self.store, &user)?;
+                    Some((user.username, scope))
                 })
                 .collect()
         } else {
             HashMap::new()
         };
-        move |path: &str| libraries.is_empty() || Self::library_allows(path, libraries.get(crate::store::space_of(path)))
+        move |path: &str| libraries.is_empty() || Self::library_allows(path, libraries.get(crate::store::space_of(path)).map(Vec::as_slice))
     }
 
     /// AI tags are on and their picture model isn't in the models folder: starts its download
