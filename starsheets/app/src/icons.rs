@@ -195,13 +195,19 @@ pub fn icon(name: &str) -> Option<Image<'static>> {
     )
 }
 
+/// The SVG text with its `#444746` fill swapped for `colour`, and the colour's hex.
+fn filled(bytes: &[u8], colour: egui::Color32) -> (String, String) {
+    let hex = format!("#{:02X}{:02X}{:02X}", colour.r(), colour.g(), colour.b());
+    let svg = String::from_utf8_lossy(bytes).replace("#444746", &hex);
+    (hex, svg)
+}
+
 /// The icon called `name` filled with `colour` (white on the dark filter view bar, blue for a
 /// ticked box). The SVGs are filled `#444746`, and a tint only multiplies colours, so it can
 /// darken an icon but never lighten it or turn it blue: the fill itself is swapped instead.
 pub fn icon_in(name: &str, colour: egui::Color32) -> Option<Image<'static>> {
     let (n, bytes) = ICONS.iter().find(|(n, _)| *n == name)?;
-    let hex = format!("#{:02X}{:02X}{:02X}", colour.r(), colour.g(), colour.b());
-    let svg = String::from_utf8_lossy(bytes).replace("#444746", &hex);
+    let (hex, svg) = filled(bytes, colour);
     let bytes: std::sync::Arc<[u8]> = svg.into_bytes().into();
     Some(
         Image::new(ImageSource::Bytes { uri: format!("bytes://starsheets/{n}-{}.svg", &hex[1..]).into(), bytes: egui::load::Bytes::Shared(bytes) })
@@ -266,4 +272,21 @@ pub fn photos_logo(size: f32) -> Option<Image<'static>> {
         Image::new(ImageSource::Bytes { uri: "bytes://starsheets/starphotos_logo.svg".into(), bytes: (*bytes).into() })
             .fit_to_exact_size(vec2(size, size)),
     )
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::*;
+
+    /// The "+ New" button's "+" is the label's colour: the SVG's grey fill is swapped, not tinted (card 79).
+    #[test]
+    fn add_icon_takes_the_requested_fill() {
+        let (_, bytes) = ICONS.iter().find(|(n, _)| *n == "add").unwrap();
+        assert!(String::from_utf8_lossy(bytes).contains("#444746"));
+        for (colour, hex) in [(egui::Color32::WHITE, "#FFFFFF"), (egui::Color32::from_rgb(0x12, 0x34, 0xAB), "#1234AB")] {
+            let (h, svg) = filled(bytes, colour);
+            assert_eq!(h, hex);
+            assert!(svg.contains(hex) && !svg.contains("#444746"), "{svg}");
+        }
+    }
 }
