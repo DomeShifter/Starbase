@@ -67,6 +67,8 @@ pub struct Palette {
     query: String,
     pick: usize,
     focus: bool,
+    /// The widget that had the keyboard when the box opened; it gets it back when the box closes.
+    before: Option<Id>,
     recents: Vec<String>,
 }
 
@@ -145,6 +147,9 @@ impl Palette {
     /// Draws the box when open. Returns the id of a command to run (it is now the newest recent).
     pub fn ui(&mut self, ctx: &Context, look: &Look, commands: &[Command]) -> Option<String> {
         let mode = self.mode?;
+        if self.focus {
+            self.before = ctx.memory(|m| m.focused());
+        }
         let seen = self.state(commands);
         // Read the pass number BEFORE data_mut: asking the context inside it re-locks it (a wasm panic).
         let pass = ctx.cumulative_pass_nr();
@@ -239,11 +244,14 @@ impl Palette {
         if m.should_close() {
             quit = true;
         }
+        if chosen.is_some() || quit {
+            self.mode = None;
+            if let Some(id) = self.before.take() {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+        }
         if let Some(id) = &chosen {
             self.note_run(id);
-            self.mode = None;
-        } else if quit {
-            self.mode = None;
         }
         chosen
     }

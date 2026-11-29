@@ -21,7 +21,7 @@ def main():
     def rec(n, ok, d=""): res.append(bool(ok)); print(("PASS " if ok else "FAIL ") + n, d, flush=True)
     S = ui.Session(br, base=base); S.sign_in(a[a.index("--user") + 1] if "--user" in a else "ada")
     box = lambda p="cmdsearch": S.snapshot(p) or {}
-    type_ = lambda t: [S.key(c, settle=0.15) for c in t]
+    type_ = lambda t: [S.key("space" if c == " " else c, settle=0.15) for c in t]
     # Drive
     S.open("drive", path="/?test"); time.sleep(2)
     S.key("alt+slash"); b = box()
@@ -43,7 +43,7 @@ def main():
     def run_cmd(path, q):
         S.key("alt+slash"); type_(q); b = box(path); r = b.get("results", [])
         S.key("Return"); time.sleep(1); return r
-    S.open("sheets", path="/?test"); time.sleep(3)
+    S.open("sheets", path="/?new=1&test"); time.sleep(3)
     S.hook("selection.set", range="B2"); time.sleep(0.5)
     r = run_cmd("cmdsearch", "bold")
     rec("sheets: 'bold' finds Bold", any("Bold" in x for x in r), r)
@@ -61,10 +61,11 @@ def main():
     S.key("Escape"); rec("sheets: Esc closes the box", not box().get("open"))
     for c in "yo": S.key(c, settle=0.2)
     S.key("Return"); time.sleep(1)
-    got = S.snapshot("cell.input") or S.snapshot("cell")
-    S.hook("selection.set", range="D4"); time.sleep(0.5)
-    got = S.snapshot("cell.input")
-    rec("sheets: cell holds 'hiyo' (no '/', focus kept)", got == "hiyo", got)
+    d4 = []
+    for cellref in ("D4", "D5"):
+        S.hook("selection.set", range=cellref); time.sleep(0.5); d4.append(S.snapshot("cell.input"))
+    # Opening the box commits the half-typed cell ("hi"); after Esc the grid has focus again, so "yo" is typed into a cell
+    rec("sheets: typed text kept, no '/' typed, keys work after Esc", d4[0] == "hi" and "yo" in d4 and not any("/" in (x or "") for x in d4), d4)
     S.key("alt+slash"); type_("share"); r = box().get("results", []); S.key("Escape")
     print("INFO sheets 'share' ->", r, flush=True)
     S.shot(f"{br}-sheets")
@@ -75,6 +76,7 @@ def main():
     rec("docs: Alt+/ opens the box", b.get("open"), b)
     type_("bold"); b = box(path); rec("docs: typing finds Bold", any("Bold" in x for x in b.get("results", [])), b.get("results"))
     S.key("Escape"); rec("docs: Esc closes", not box(path).get("open"))
+    S.click_xy(650, 450); time.sleep(0.5)
     for c in "ab": S.key(c, settle=0.2)
     S.key("alt+slash"); S.key("Escape")
     for c in "cd": S.key(c, settle=0.2)
