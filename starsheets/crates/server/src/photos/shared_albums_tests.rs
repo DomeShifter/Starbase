@@ -3,7 +3,7 @@
 
 use super::http::{Got, get, send};
 use super::*;
-use crate::{Shared, auth};
+use crate::{Shared, auth, sharing};
 
 async fn post(app: &Shared, uri: &str, who: &str, body: Value) -> Got {
     send(app, "POST", uri, Some(who), &[], &body.to_string()).await
