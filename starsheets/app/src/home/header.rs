@@ -107,11 +107,34 @@ pub(super) fn apps_open() -> bool {
     APPS_OPEN.with(|c| c.get())
 }
 
-/// The Deep Space accent: #25338F in the light look, #AEB8FF in the dark one.
+/// The approved Deep Space palette (design guide, shared token package): light or dark look.
+#[cfg(target_arch = "wasm32")]
+fn palette() -> &'static starbase_design::deep_space::Palette {
+    if theme::photo_dark() { &starbase_design::deep_space::DARK } else { &starbase_design::deep_space::LIGHT }
+}
+
+/// The Deep Space accent (#25338F light, #AEB8FF dark), from the token package.
 #[cfg(target_arch = "wasm32")]
 fn accent() -> egui::Color32 {
-    if theme::photo_dark() { egui::Color32::from_rgb(0xAE, 0xB8, 0xFF) } else { egui::Color32::from_rgb(0x25, 0x33, 0x8F) }
+    let [r, g, b] = starbase_design::parts(palette().accent);
+    egui::Color32::from_rgb(r, g, b)
 }
+
+/// The Deep Space focus ring colour.
+#[cfg(target_arch = "wasm32")]
+fn focus() -> egui::Color32 {
+    let [r, g, b] = starbase_design::parts(palette().focus);
+    egui::Color32::from_rgb(r, g, b)
+}
+
+/// Top-bar sizes from the design guide's Comfortable grid: every app button shares one box,
+/// logos at the guide's logo size, the guide's gap between them.
+#[cfg(target_arch = "wasm32")]
+const GRID: starbase_design::grid::Grid = starbase_design::grid::COMFORTABLE;
+#[cfg(target_arch = "wasm32")]
+const BOX: f32 = GRID.new_h;
+#[cfg(target_arch = "wasm32")]
+const RADIUS: u8 = starbase_design::guide::radius::MEDIUM;
 
 /// One square app button of the top bar: hover and keyboard-focus tint, then the caller paints inside.
 #[cfg(target_arch = "wasm32")]
@@ -121,10 +144,10 @@ fn app_button(ui: &mut Ui, id: &str, label: &str, size: f32, enabled: bool) -> e
     let response = ui.interact(rect, egui::Id::new(("app_button", id)), sense).on_hover_text(label);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     if response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, 10, theme::menu_hover());
+        ui.painter().rect_filled(rect, RADIUS, theme::menu_hover());
     }
     if response.has_focus() {
-        ui.painter().rect_stroke(rect, 10, egui::Stroke::new(2.0, accent()), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, RADIUS, egui::Stroke::new(2.0, focus()), egui::StrokeKind::Inside);
     }
     response
 }
@@ -132,11 +155,13 @@ fn app_button(ui: &mut Ui, id: &str, label: &str, size: f32, enabled: bool) -> e
 /// The "other apps" mark: four rounded squares outlined in the accent colour.
 #[cfg(target_arch = "wasm32")]
 fn paint_apps_mark(painter: &egui::Painter, centre: egui::Pos2) {
-    let (side, gap) = (12.0, 4.0);
-    let stroke = egui::Stroke::new(2.5, accent());
+    // Fills the guide's icon size (20 px): two 8 px squares and a 4 px gap each way.
+    let gap = starbase_design::guide::space::XS;
+    let side = (GRID.icon - gap) / 2.0;
+    let stroke = egui::Stroke::new(2.0, accent());
     for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
         let c = centre + vec2(dx * (side + gap) / 2.0, dy * (side + gap) / 2.0);
-        painter.rect_stroke(egui::Rect::from_center_size(c, vec2(side, side)), 4, stroke, egui::StrokeKind::Middle);
+        painter.rect_stroke(egui::Rect::from_center_size(c, vec2(side, side)), starbase_design::guide::radius::SMALL / 2, stroke, egui::StrokeKind::Middle);
     }
 }
 
@@ -146,17 +171,17 @@ fn paint_apps_mark(painter: &egui::Painter, centre: egui::Pos2) {
 #[cfg(target_arch = "wasm32")]
 pub(super) fn workspace(ui: &mut Ui, current: Workspace, photos: bool, enabled: bool) -> Option<Workspace> {
     let compact = ui.available_width() < 740.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(if compact { 140.0 } else { LEFT - 24.0 }, 48.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(if compact { 3.0 * BOX + 2.0 * GRID.gap } else { LEFT - 24.0 }, 48.0), egui::Sense::hover());
     let mut bar =
         ui.new_child(egui::UiBuilder::new().id_salt("workspace_title").max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    bar.spacing_mut().item_spacing.x = 2.0;
+    bar.spacing_mut().item_spacing.x = GRID.gap;
     let mut choice = None;
     for app in [Workspace::Drive, Workspace::Photos] {
         let available = enabled && (app != Workspace::Photos || photos);
-        let button = app_button(&mut bar, app.slug(), app.name(), 44.0, available);
-        if let Some(logo) = app.logo(34.0) {
+        let button = app_button(&mut bar, app.slug(), app.name(), BOX, available);
+        if let Some(logo) = app.logo(GRID.logo) {
             let logo = if available || app == current { logo } else { logo.tint(egui::Color32::from_white_alpha(110)) };
-            let logo_rect = egui::Rect::from_center_size(button.rect.center(), vec2(34.0, 34.0));
+            let logo_rect = egui::Rect::from_center_size(button.rect.center(), vec2(GRID.logo, GRID.logo));
             logo.paint_at(&bar, logo_rect);
             if app == Workspace::Photos {
                 house::target(ui.ctx(), "photo-logo", logo_rect);
@@ -167,7 +192,7 @@ pub(super) fn workspace(ui: &mut Ui, current: Workspace, photos: bool, enabled: 
             choice = Some(app);
         }
     }
-    let more = app_button(&mut bar, "apps", "Other apps", 44.0, enabled);
+    let more = app_button(&mut bar, "apps", "Other apps", BOX, enabled);
     paint_apps_mark(bar.painter(), more.rect.center());
     house::target(ui.ctx(), "workspace:switch", more.rect);
     house::target(ui.ctx(), "workspace:apps", more.rect);
@@ -176,17 +201,17 @@ pub(super) fn workspace(ui: &mut Ui, current: Workspace, photos: bool, enabled: 
         popup = popup.open(false);
     }
     let shown = popup.show(|ui| {
-        house::menu(ui, 180.0);
+        house::menu(ui, 3.0 * (GRID.logo + GRID.gap * 2.0) + 2.0 * GRID.gap);
         let slides = SLIDES.with(|c| c.get());
         let apps: Vec<Workspace> = OTHER_APPS.into_iter().filter(|a| *a != Workspace::Slides || slides).collect();
-        egui::Grid::new("apps_grid").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
+        egui::Grid::new("apps_grid").spacing(vec2(GRID.gap, GRID.gap)).show(ui, |ui| {
             for (i, app) in apps.into_iter().enumerate() {
-                let cell = app_button(ui, &format!("other:{}", app.slug()), app.name(), 56.0, true);
+                let cell = app_button(ui, &format!("other:{}", app.slug()), app.name(), GRID.logo + GRID.gap * 2.0, true);
                 if app == current {
-                    ui.painter().rect_filled(cell.rect, 10, theme::drive_selection());
+                    ui.painter().rect_filled(cell.rect, RADIUS, theme::drive_selection());
                 }
-                if let Some(logo) = app.logo(40.0) {
-                    logo.paint_at(ui, egui::Rect::from_center_size(cell.rect.center(), vec2(40.0, 40.0)));
+                if let Some(logo) = app.logo(GRID.logo) {
+                    logo.paint_at(ui, egui::Rect::from_center_size(cell.rect.center(), vec2(GRID.logo, GRID.logo)));
                 }
                 house::target(ui.ctx(), &format!("apps:{}", app.slug()), cell.rect);
                 if cell.clicked() {
