@@ -1544,9 +1544,10 @@ impl Account {
             }
             None => {}
         }
-        let tagging = self.tag_settings.as_ref().is_some_and(|s| {
-            s["on"].as_bool() == Some(true) && s["progress"]["done"].as_u64() < s["progress"]["all"].as_u64()
-        });
+        let tagging = self
+            .tag_settings
+            .as_ref()
+            .is_some_and(|s| s["on"].as_bool() == Some(true) && s["progress"]["done"].as_u64() < s["progress"]["all"].as_u64());
         if downloading || tagging {
             let every = if downloading { 1.0 } else { 5.0 };
             if ctx.input(|i| i.time) - self.tags_polled > every {
