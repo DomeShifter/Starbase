@@ -821,9 +821,9 @@ pub fn new_file_plan(log: &[gridcraft_engine::SyncStep], doc: u64) -> Option<(Ar
     Some((first.before, steps))
 }
 
-/// The id of the one step `new_file_plan` makes of steps it can't send singly (never replayable,
+/// The id of the one step `new_file_plan` makes of steps it can't send singly ("file." is never replayable,
 /// so it travels as the finished state).
-pub const NEW_FILE_STATE: &str = "starsheets.newFileState";
+pub const NEW_FILE_STATE: &str = "file.newFileState";
 
 #[cfg(test)]
 mod tests;
