@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-# Last updated: 2026-11-29T12:22:14Z
+# Last updated: 2026-11-29T12:33:15Z
 """Real-input check of the Photos > Places panel (the strip that opens under the map when a
 stack is clicked): three rows of small pictures, newest first, scrolls up and down with the
 wheel, a click opens the viewer on that picture, the viewer pages in the same order, x closes.
+A stack with more than three rows has Timeline's date slider on its right edge: pressing it
+shows a month bubble and jumps there; a small stack has no slider.
 
 Pictures with GPS: seed the `stack` set first (40 photos at one spot, so one stack fills more
 than three rows):
@@ -95,6 +97,38 @@ def main():
     rec("the viewer pages in the panel's order", v2.get("index") == k + 1, f"index={v2.get('index')}")
     S.key("Escape"); time.sleep(1.5)
     rec("back on the map with the panel still open", S.snapshot("home.photos.viewer") is None and m().get("open") == n)
+
+    # The date slider: there for this big stack; press two thirds of the way down (held, so the
+    # bubble can be read), then let go.
+    S.hook("home:photos:map", strip_scroll=0); time.sleep(1)
+    sl = m().get("strip_slider"); months = [x[0] for x in m().get("strip_months") or []]
+    rec("date slider shown for a big stack", bool(sl) and len(months) >= 2 and sum(x[1] for x in m()["strip_months"]) == n, f"months={months}")
+    if sl:
+        S.shot(f"{p}-5-slider")
+        S._at(sl[0] + sl[2] / 2, sl[1] + sl[3] * 0.66)
+        subprocess.run(["xdotool", "mousedown", "1"], check=True); time.sleep(1.2)
+        held = m(); S.shot(f"{p}-6-slider-held")
+        subprocess.run(["xdotool", "mouseup", "1"], check=True); time.sleep(1.2)
+        after = m()
+        rec("pressing the slider names a month", held.get("strip_bubble") in months, f"bubble={held.get('strip_bubble')}")
+        rec("the bubble goes when the button is let go", after.get("strip_bubble") is None)
+        MON = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+        f0 = after.get("strip_first") or 0
+        on_screen = [o["taken"] or "" for o in after["strip_order"][f0:f0 + len(after["strip"])]]
+        labels = {f"{MON[int(t[5:7]) - 1]} {t[:4]}" for t in on_screen if len(t) >= 7}
+        rec("the panel jumped to that month", after["strip_scroll"] > 20 and held.get("strip_bubble") in labels, f"scroll={after['strip_scroll']} months on screen={sorted(labels)} checked={len(on_screen)}")
+
+    # A small stack (zoomed right in, so the big one splits) has no slider.
+    S.hook("home:photos:map", close=True, lat=53.9599, lon=-1.0873, zoom=22); time.sleep(2.5)
+    small = [s for s in m().get("stacks") or [] if s["count"] <= 3 and s["rect"][1] > view[1] + 40]
+    rec("zoomed in: small stacks on screen", len(small) > 0, f"small={len(small)} of {len(m().get('stacks') or [])}")
+    if small:
+        x, y, w, h = small[0]["rect"]; S.click_xy(x + w / 2, y + h / 2); time.sleep(1.5)
+        sm = m()
+        rec("a small stack opens with no slider", sm.get("open") == small[0]["count"] and sm.get("strip_slider") is None and (sm.get("strip_rows") or 9) <= 3, f"open={sm.get('open')} rows={sm.get('strip_rows')} slider={sm.get('strip_slider')}")
+        S.shot(f"{p}-7-small")
+    else:
+        S.hook("home:photos:map", stack=0); time.sleep(1.5)
 
     # x closes the panel.
     S.click_text("places-strip-close"); time.sleep(1.5)

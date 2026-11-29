@@ -26,6 +26,7 @@ mod map;
 mod people;
 mod pick;
 mod scan;
+mod scrub;
 pub(super) mod shell;
 mod timeline;
 mod upload;
@@ -1471,7 +1472,7 @@ pub(super) fn best_format() -> Option<bool> {
 /// The browser decodes (createImageBitmap: off the main thread, EXIF orientation applied), then
 /// the pixels come back through a canvas.
 #[cfg(target_arch = "wasm32")]
-pub(super) async fn decode_web(bytes: Vec<u8>, max: u32) -> Option<egui::ColorImage> {
+pub(crate) async fn decode_web(bytes: Vec<u8>, max: u32) -> Option<egui::ColorImage> {
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
     let w = web_sys::window()?;

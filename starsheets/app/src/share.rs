@@ -8,7 +8,7 @@ use std::rc::Rc;
 use egui::{RichText, vec2};
 use serde_json::{Value as Json, json};
 
-use crate::account::{Me, avatar};
+use crate::account::Me;
 use crate::files::{Method, fetch};
 use crate::house;
 use crate::theme;
@@ -292,7 +292,7 @@ impl Share {
             house::label(ui, "People with access", "");
             for (i, p) in self.people.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    avatar(ui, &p.name, &p.colour, 30.0);
+                    crate::avatar::show(ui, &p.username, &p.name, &p.colour, 30.0);
                     ui.add_space(house::S);
                     ui.vertical(|ui| {
                         // Name and user name close together, as in Docs.

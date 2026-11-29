@@ -2,7 +2,8 @@
 //! built by scripts/worldmap.py into assets/worldmap.bin), optional detailed tiles fetched through
 //! the server (`STARBASE_MAP_TILES`), and the pictures stacked where they were taken. Clicking a
 //! stack opens it in a panel along the bottom of the map: three rows of small pictures, newest
-//! first, scrolling up and down; a picture there opens the viewer.
+//! first, scrolling up and down, with Timeline's date slider on the right when the stack has more
+//! than three rows; a picture there opens the viewer.
 
 // The stack and strip rects are kept for the web test hook only.
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -16,7 +17,7 @@ use serde_json::Value as Json;
 #[cfg(target_arch = "wasm32")]
 use serde_json::json;
 
-use super::{Got, PhotoMode, Pic, SMALL, Viewer};
+use super::{Got, PhotoMode, Pic, SMALL, Viewer, scrub};
 use crate::house;
 use crate::store::Backend;
 use crate::theme;
@@ -287,6 +288,8 @@ pub(in crate::home) struct PlacesMap {
     seen: StripSeen,
     /// Scroll the open strip to this offset on the next frame.
     strip_to: Option<f32>,
+    /// The strip's date slider is pressed: where its bubble shows, and the month it names.
+    bubble: Option<(f32, String)>,
     view: Option<Rect>,
 }
 
@@ -300,6 +303,9 @@ struct StripSeen {
     row_h: f32,
     offset: f32,
     total: f32,
+    /// The date slider, when the stack is big enough to have one, and its months (label, pictures).
+    slider: Option<Rect>,
+    months: Vec<(String, usize)>,
 }
 
 /// Puts a stack's pictures newest first (taken date, else modified), the same order as Timeline.
@@ -423,6 +429,8 @@ impl PlacesMap {
             "open": self.open.as_ref().map(Vec::len), "strip": self.strip.iter().map(r).collect::<Vec<_>>(),
             "strip_body": self.seen.body.as_ref().map(r), "strip_first": self.seen.first, "strip_rows": self.seen.rows,
             "strip_row_h": self.seen.row_h, "strip_scroll": self.seen.offset, "strip_total": self.seen.total,
+            "strip_slider": self.seen.slider.as_ref().map(r), "strip_bubble": self.bubble.as_ref().map(|b| &b.1),
+            "strip_months": self.seen.months.iter().map(|m| json!([m.0, m.1])).collect::<Vec<_>>(),
             "strip_order": self.open.iter().flatten().map(|&i| json!({"name": self.pics[i].name, "taken": self.pics[i].taken})).collect::<Vec<_>>(),
         })
     }
@@ -523,6 +531,7 @@ impl PhotoMode {
         self.map.strip.clear();
         if self.map.open.is_none() {
             self.map.seen = StripSeen::default();
+            self.map.bubble = None;
         }
         if self.map.open.is_some() {
             self.strip_ui(ui, &ctx, store, strip);
@@ -721,14 +730,21 @@ impl PhotoMode {
         let body = Rect::from_min_max(pos2(strip.min.x + house::S, head.max.y), strip.max - vec2(house::S, house::S));
         // The panel keeps its size; the pictures are small enough for three rows with a gap between.
         let h = ((body.height() - STRIP_GAP * (STRIP_ROWS - 1.0)) / STRIP_ROWS).max(24.0);
-        let width = (body.width() - house::SCROLL_ROOM).max(60.0);
+        let mut width = (body.width() - house::SCROLL_ROOM).max(60.0);
         let ratios: Vec<f32> = ix.iter().map(|&i| strip_ratio(&self.map.pics[i])).collect();
-        let rows = strip_rows(&ratios, width, h, STRIP_GAP);
+        let mut rows = strip_rows(&ratios, width, h, STRIP_GAP);
+        // The date slider is only for a stack with more than the three rows on screen.
+        let slider = (rows.len() as f32 > STRIP_ROWS).then(|| Rect::from_min_max(pos2(body.max.x - scrub::WIDTH, body.min.y), body.max));
+        if slider.is_some() {
+            width = (width - scrub::WIDTH).max(60.0);
+            rows = strip_rows(&ratios, width, h, STRIP_GAP);
+        }
         let total = (rows.len() as f32 * (h + STRIP_GAP) - STRIP_GAP).max(1.0);
         house::target(ctx, "places-strip", body);
         let mut open = None;
         let mut first = None;
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
+        let pictures = Rect::from_min_max(body.min, pos2(body.min.x + width + house::SCROLL_ROOM, body.max.y));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(pictures));
         let mut sa = egui::ScrollArea::vertical().id_salt("map-strip").auto_shrink([false, false]);
         if let Some(o) = self.map.strip_to.take() {
             sa = sa.vertical_scroll_offset(o.clamp(0.0, (total - body.height()).max(0.0)));
@@ -770,7 +786,31 @@ impl PhotoMode {
             }
             vp.min.y
         });
-        self.map.seen = StripSeen { body: Some(body), first, rows: rows.len(), row_h: h, offset: out.inner, total };
+        let mut months = Vec::new();
+        if let Some(rect) = slider {
+            let spans = scrub::months(ix.iter().map(|&i| &self.map.pics[i]));
+            months = spans.iter().map(|&(y, m, n)| (scrub::label(y, m), n)).collect();
+            let counts: Vec<(i32, usize)> = spans.iter().map(|&(y, _, n)| (y, n)).collect();
+            // The marker follows the first picture on screen, as the ticks are spaced by pictures.
+            let cur = first.unwrap_or(0) as f32 / ix.len().max(1) as f32;
+            house::target(ctx, "places-strip-slider", rect);
+            // A hover (`pressed` false) is not acted on here.
+            match scrub::show(ui, rect, "map-strip-scrub", &counts, cur).filter(|hit| hit.pressed) {
+                Some(hit) => {
+                    let row = rows.iter().position(|r| hit.index < r.1).unwrap_or(0);
+                    self.map.strip_to = Some(row as f32 * (h + STRIP_GAP));
+                    self.map.bubble = Some((hit.y, months[hit.month].0.clone()));
+                    ctx.request_repaint();
+                }
+                None => self.map.bubble = None,
+            }
+            if let Some((y, label)) = &self.map.bubble {
+                scrub::bubble(ui, rect, *y, label);
+            }
+        } else {
+            self.map.bubble = None;
+        }
+        self.map.seen = StripSeen { body: Some(body), first, rows: rows.len(), row_h: h, offset: out.inner, total, slider, months };
         if let Some(k) = open {
             self.open_from_map(k);
         }
