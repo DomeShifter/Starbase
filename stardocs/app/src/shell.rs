@@ -1424,9 +1424,18 @@ impl Shell {
             return;
         }
         let all = menu_commands();
-        let commands: Vec<starbase_cmdsearch::Command> =
-            all.iter().enumerate().map(|(i, (label, id, _, keys))| starbase_cmdsearch::Command::new(i.to_string(), label.clone(), *keys).enabled(!greyed(app, id))).collect();
-        let look = starbase_cmdsearch::Look { card: palette_card(), text: chrome_palette().text, dim: chrome_palette().text_dim, hover: chrome_palette().menu_hover, radius: 8 };
+        let commands: Vec<starbase_cmdsearch::Command> = all
+            .iter()
+            .enumerate()
+            .map(|(i, (label, id, _, keys))| starbase_cmdsearch::Command::new(i.to_string(), label.clone(), *keys).enabled(!greyed(app, id)))
+            .collect();
+        let look = starbase_cmdsearch::Look {
+            card: palette_card(),
+            text: chrome_palette().text,
+            dim: chrome_palette().text_dim,
+            hover: chrome_palette().menu_hover,
+            radius: 8,
+        };
         if let Some(i) = self.palette.ui(ctx, &look, &commands)
             && let Some((_, id, p, _)) = i.parse::<usize>().ok().and_then(|i| all.get(i))
         {
