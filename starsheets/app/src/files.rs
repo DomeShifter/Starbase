@@ -471,11 +471,11 @@ impl Files {
                             app.session.close_document(i);
                         }
                         let doc = app.session.active().map_or(0, |d| d.uid);
+                        // As the server does on opening (Google Sheets' Clip and the imports,
+                        // kept in StarSheets' section of the file), so both have the same
+                        // workbook and the server needn't send it again (live.rs Hello `have`).
+                        starsheets_sync::from_host_recalc(&mut app.session);
                         if let Some(d) = app.session.active_mut() {
-                            // As the server does on opening (Google Sheets' Clip, kept in
-                            // StarSheets' section of the file), so both have the same workbook and
-                            // the server needn't send it again (live.rs Hello `have`).
-                            starsheets_sync::clip_from_host(Arc::make_mut(&mut d.wb));
                             d.title = stem(&name);
                             d.path = None;
                             d.saved = d.wb.clone();
@@ -1295,8 +1295,11 @@ fn server_error(status: u16, body: &[u8], what: &str) -> String {
 fn version_preview(app: &SheetApp, name: &str, bytes: &[u8]) -> Result<SheetApp, String> {
     let (mut wb, _) = gridcraft_engine::io::open_bytes(name, bytes).map_err(|e| gridcraft_ui_egui::clean_error(&e.to_string()))?;
     // As a file opened for editing gets (Google's Clip, from StarSheets' part of the file).
-    starsheets_sync::clip_from_host(&mut wb);
-    let doc = gridcraft_engine::DocState::from_saved(wb, None, stem(name), gridcraft_engine::Trust::FromFile);
+    let imports = starsheets_sync::from_host(&mut wb);
+    let mut doc = gridcraft_engine::DocState::from_saved(wb, None, stem(name), gridcraft_engine::Trust::FromFile);
+    if imports {
+        doc.calc.recalc_all(Arc::make_mut(&mut doc.wb));
+    }
     Ok(version_app(app, doc))
 }
 

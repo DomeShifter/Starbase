@@ -208,12 +208,19 @@ def check(br, testn, base):
         enter(s, "A20", f'=IMPORTRANGE("{src}","A1:B3")'); time.sleep(6)
         vals = cells(s, ("A20", "B20", "A21", "B21")); s.shot(f"{br}-bob-in-shared")
         note("bob's own formula in ada's shared file gets nothing", vals == ["#REF!", "", "", ""], vals)
-    # Everyone has left; the room closes after 10 s. What does the file show when opened again? (reported, not judged)
+    # E2: everyone has left; the room closes 10 s later and saves. Opened again, the imports come
+    # back from the file (StarSheets' section), dependents included, with nothing fetched.
     time.sleep(25)
     with Session(br, testn=testn, base=base, outdir="shots") as s:
         s.sign_in("ada"); open_file(s, dst)
-        got = cells(s, BLOCK + ("D1",)); s.shot(f"{br}-reopened")
-        print(f"  INFO [{br}] after close and reopen, A1:B3 + D1 show: {got} (survived: {got == VALS + ['741164']}); A1 holds {cell(s, 'A1')[1][:40]!r}", flush=True)
+        ok, got = arrives(s, BLOCK + ("D1",), VALS + ["741164"], secs=30); s.shot(f"{br}-reopened")
+        note("after close and reopen ada's import and its dependent still show the values", ok, got)
+    # Close again, then bob (who can't open the source) opens the file first: he sees what the file saved.
+    time.sleep(25)
+    with Session(br, testn=testn, base=base, outdir="shots") as s:
+        s.sign_in("bob"); open_file(s, dst)
+        ok, got = arrives(s, BLOCK, VALS, secs=30); s.shot(f"{br}-bob-reopened")
+        note("bob opening the closed file first sees the saved import values", ok, got)
     assert len(res) >= 12, f"only {len(res)} checks ran"
     for k, ok in res.items(): print(f"{'PASS' if ok else 'FAIL'} [{br}] {k}", flush=True)
     return sum(not ok for ok in res.values())
