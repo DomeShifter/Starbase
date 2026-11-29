@@ -409,6 +409,8 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
     let linked = p.files.linked().filter(|(uid, _)| *uid == doc.uid);
     json!({
         "screen": "sheet",
+        // The top bar (card #51): the save icon's state and the word beside it.
+        "bar": ctx.data(|m| m.get_temp::<(&'static str, &'static str)>(egui::Id::new("starbase_bar_state"))).map(|(k, w)| json!({"save": k, "word": w})),
         "mention": crate::notes::mentions::test_state(),
         "spell": crate::spelling::test_state(p.app.editor.as_ref().map(|e| e.text.as_str())),
         "datePicker": crate::datepicker::test_state(ctx),

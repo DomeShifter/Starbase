@@ -1,0 +1,310 @@
+//! The editors' top bar (card #51): the same pieces, sizes and order in Sheets, Docs and Slides,
+//! as the design guide's mockups (proposed-sheets-light/dark) draw it.
+//!
+//! - Top left: the app logo; a click opens the app switcher (the same seven apps as Drive's).
+//! - Top right, ONE order: save state (floppy coloured by status, a short word while something is
+//!   happening), version history (clock), comments (speech bubble; Docs and Slides), Share (filled
+//!   accent pill), account.
+//!
+//! Each app passes its own state in and gets the clicks and the rects back (the rects go into the
+//! app's test hook as `bar:save`, `bar:history`, `bar:comments`, `bar:share`, `bar:account`,
+//! `bar:logo`, `bar:apps-panel`, `bar:app:<slug>`).
+
+use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2};
+use starbase_savestate::{SaveInfo, SaveKind, SavePalette};
+
+use crate::ui::Look;
+
+/// Every icon button's square box (save, history, comments), and the logo box.
+pub const ICON_BOX: f32 = 36.0;
+/// The drawn icon inside the box.
+pub const ICON: f32 = 20.0;
+/// The gap between the right-hand pieces.
+pub const GAP: f32 = 8.0;
+/// The Share pill.
+pub const SHARE: [f32; 2] = [96.0, 36.0];
+/// The app logo top left.
+pub const LOGO: f32 = 36.0;
+/// How long "Saved" stays beside the icon after a save, in seconds.
+pub const SAVED_WORD_SECS: f64 = 4.0;
+
+/// The apps of the switcher, in Drive's order: (slug, name).
+pub const APPS: [(&str, &str); 7] = [
+    ("drive", "Drive"),
+    ("photos", "Photos"),
+    ("sheets", "Sheets"),
+    ("docs", "Docs"),
+    ("slides", "Slides"),
+    ("kanban", "Kanban"),
+    ("notes", "Notes"),
+];
+
+/// The guide's status colours (make_guide.py STATUS): ochre, green, red; grey for offline / view only.
+pub fn save_palette(dark: bool, look: &Look, page: Color32) -> SavePalette {
+    let (ochre, green, red) = if dark {
+        (Color32::from_rgb(0xE7, 0xB3, 0x4A), Color32::from_rgb(0x6F, 0xD3, 0x9A), Color32::from_rgb(0xFF, 0x8E, 0x85))
+    } else {
+        (Color32::from_rgb(0x8A, 0x5A, 0x00), Color32::from_rgb(0x1E, 0x7A, 0x46), Color32::from_rgb(0xB3, 0x26, 0x1E))
+    };
+    SavePalette { ochre, green, red, grey: look.dim, page }
+}
+
+/// The word beside the save icon: shown while something is happening, and for a few seconds after
+/// a save; none once it has been saved for a while (the guide's answer to its own question).
+pub fn save_word(kind: SaveKind, secs_since_saved: f64) -> Option<&'static str> {
+    match kind {
+        SaveKind::Unsaved | SaveKind::Saving => Some("Saving…"),
+        SaveKind::Saved if secs_since_saved < SAVED_WORD_SECS => Some("Saved"),
+        SaveKind::Saved => None,
+        SaveKind::Offline => Some("Offline"),
+        SaveKind::Problem => Some("Not saved"),
+        SaveKind::ViewOnly => Some("View only"),
+    }
+}
+
+/// What the right-hand cluster shows.
+pub struct Right<'a> {
+    pub save: &'a SaveInfo,
+    pub dark: bool,
+    /// The page colour behind the bar (the offline dot's ring).
+    pub page: Color32,
+    /// Version history exists for this file (a server file).
+    pub history: bool,
+    /// `Some(open)` shows the comments button (Docs, Slides); `None` hides it (Sheets).
+    pub comments: Option<bool>,
+    /// `Some(enabled)` shows Share; `None` hides it (desktop files).
+    pub share: Option<bool>,
+}
+
+/// What was clicked, and where everything is (for the test hook).
+#[derive(Default)]
+pub struct RightOut {
+    pub history: bool,
+    pub comments: bool,
+    pub share: bool,
+    pub word: Option<&'static str>,
+    pub targets: Vec<(&'static str, Rect)>,
+}
+
+/// The right-hand cluster. Call it inside a right-to-left layout; `account` draws the app's own
+/// account button (it differs per app) and goes rightmost.
+pub fn right_cluster(ui: &mut Ui, look: &Look, bar: &Right, account: impl FnOnce(&mut Ui)) -> RightOut {
+    let mut out = RightOut::default();
+    ui.spacing_mut().item_spacing.x = 0.0;
+    let acc = ui.scope(account).response.rect;
+    out.targets.push(("bar:account", acc));
+    if let Some(enabled) = bar.share {
+        ui.add_space(GAP);
+        let pill = egui::Button::new(RichText::new("Share").size(14.0).strong().color(look.on_accent))
+            .fill(look.accent)
+            .corner_radius(SHARE[1] / 2.0)
+            .min_size(vec2(SHARE[0], SHARE[1]));
+        let r = ui.add_enabled(enabled, pill).on_hover_text("Share with people or by link");
+        out.share = r.clicked();
+        out.targets.push(("bar:share", r.rect));
+    }
+    if let Some(open) = bar.comments {
+        ui.add_space(GAP);
+        let r = icon_button(ui, look, "bar_comments", open, true, "Comments (Ctrl+Alt+M)", speech_bubble);
+        out.comments = r.clicked();
+        out.targets.push(("bar:comments", r.rect));
+    }
+    ui.add_space(GAP);
+    let r = icon_button(ui, look, "bar_history", false, bar.history, "Version history (Ctrl+Alt+Shift+H)", clock);
+    out.history = r.clicked();
+    out.targets.push(("bar:history", r.rect));
+    ui.add_space(GAP);
+    // The save icon, then its word to its left.
+    let pal = save_palette(bar.dark, look, bar.page);
+    let icon = starbase_savestate::disk_save_icon(ui, bar.save, &pal);
+    let said = starbase_savestate::card_lines(bar.save)[0].clone();
+    icon.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &said));
+    if icon.response.clicked() && bar.save.history {
+        out.history = true;
+    }
+    out.targets.push(("bar:save", icon.response.rect));
+    let now = ui.input(|i| i.time);
+    let id = egui::Id::new("starbase_bar_saved_at");
+    let since = ui.ctx().data_mut(|d| {
+        let at = d.get_temp_mut_or_insert_with(id, || (bar.save.kind, now));
+        if at.0 != bar.save.kind {
+            *at = (bar.save.kind, now);
+        }
+        now - at.1
+    });
+    out.word = save_word(bar.save.kind, since);
+    if let Some(word) = out.word {
+        ui.add_space(6.0);
+        let colour = match bar.save.kind {
+            SaveKind::Unsaved | SaveKind::Saving => pal.ochre,
+            SaveKind::Saved => pal.green,
+            SaveKind::Problem => pal.red,
+            SaveKind::Offline | SaveKind::ViewOnly => pal.grey,
+        };
+        let w = ui.add(egui::Label::new(RichText::new(word).size(12.0).color(colour)).selectable(false));
+        out.targets.push(("bar:save-word", w.rect));
+        if bar.save.kind == SaveKind::Saved {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((SAVED_WORD_SECS - since).max(0.1)));
+        }
+    }
+    out
+}
+
+/// One square icon button of the bar: hover tint, a selected tint when its panel is open.
+fn icon_button(ui: &mut Ui, look: &Look, id: &str, open: bool, enabled: bool, tip: &str, draw: fn(&egui::Painter, Rect, Color32)) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(vec2(ICON_BOX, ICON_BOX), Sense::hover());
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let r = ui.interact(rect, ui.id().with(id), sense).on_hover_text(tip);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
+    if open {
+        ui.painter().circle_filled(rect.center(), ICON_BOX / 2.0, look.selected);
+    } else if r.hovered() && enabled {
+        ui.painter().circle_filled(rect.center(), ICON_BOX / 2.0, look.hover);
+    }
+    let colour = if enabled { look.text } else { look.dim };
+    draw(ui.painter(), Rect::from_center_size(rect.center(), vec2(ICON, ICON)), colour);
+    r
+}
+
+/// The version-history clock: a ring and two hands.
+pub fn clock(p: &egui::Painter, r: Rect, c: Color32) {
+    let s = Stroke::new(1.8, c);
+    let centre = r.center();
+    p.circle_stroke(centre, r.width() * 0.42, s);
+    p.line_segment([centre, centre + vec2(0.0, -r.height() * 0.26)], s);
+    p.line_segment([centre, centre + vec2(r.width() * 0.2, r.height() * 0.1)], s);
+}
+
+/// The comments speech bubble: a rounded box with a tail at the bottom left.
+pub fn speech_bubble(p: &egui::Painter, r: Rect, c: Color32) {
+    let s = Stroke::new(1.8, c);
+    let body = Rect::from_min_max(r.min + vec2(1.0, 2.0), Pos2::new(r.max.x - 1.0, r.max.y - 5.0));
+    p.rect_stroke(body, 3.0, s, egui::StrokeKind::Middle);
+    let a = Pos2::new(body.min.x + 4.0, body.max.y);
+    p.line_segment([a, a + vec2(0.0, 4.0)], s);
+    p.line_segment([a + vec2(0.0, 4.0), a + vec2(5.0, 0.0)], s);
+}
+
+/// What the logo / app switcher did.
+#[derive(Default)]
+pub struct SwitchOut {
+    /// The app picked in the panel (a slug of [`APPS`]).
+    pub chosen: Option<&'static str>,
+    pub targets: Vec<(String, Rect)>,
+}
+
+/// The app logo top left; a click opens the switcher panel with the seven apps (logo or a letter
+/// tile, and the name). `logos` gives an app's logo at a size when the app has one built in.
+pub fn app_switcher(
+    ui: &mut Ui,
+    look: &Look,
+    logo: Option<egui::Image<'static>>,
+    current: &str,
+    logos: &dyn Fn(&str, f32) -> Option<egui::Image<'static>>,
+) -> SwitchOut {
+    let mut out = SwitchOut::default();
+    let (rect, _) = ui.allocate_exact_size(vec2(LOGO, LOGO), Sense::hover());
+    let button = ui.interact(rect, ui.id().with("bar_logo"), Sense::click()).on_hover_text("Starbase apps");
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Starbase apps"));
+    if button.hovered() || button.has_focus() {
+        ui.painter().rect_filled(rect.expand(2.0), 8.0, look.hover);
+    }
+    match logo {
+        Some(img) => img.paint_at(ui, rect),
+        None => letter_tile(ui.painter(), rect, look, current),
+    }
+    out.targets.push(("bar:logo".into(), rect));
+    const CELL: f32 = 88.0;
+    let shown = egui::Popup::menu(&button).id(ui.id().with("bar_apps_panel")).show(|ui| {
+        ui.set_min_width(3.0 * CELL + 2.0 * GAP);
+        egui::Grid::new("bar_apps_grid").spacing(vec2(GAP, GAP)).show(ui, |ui| {
+            for (i, (slug, name)) in APPS.iter().enumerate() {
+                let (cell, _) = ui.allocate_exact_size(vec2(CELL, CELL), Sense::hover());
+                let r = ui.interact(cell, ui.id().with(("bar_app", *slug)), Sense::click()).on_hover_text(*name);
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *name));
+                if *slug == current {
+                    ui.painter().rect_filled(cell, 8.0, look.selected);
+                } else if r.hovered() || r.has_focus() {
+                    ui.painter().rect_filled(cell, 8.0, look.hover);
+                }
+                let icon = Rect::from_center_size(cell.center() - vec2(0.0, 10.0), vec2(40.0, 40.0));
+                match logos(slug, 40.0) {
+                    Some(img) => img.paint_at(ui, icon),
+                    None => letter_tile(ui.painter(), icon, look, slug),
+                }
+                ui.painter().text(
+                    Pos2::new(cell.center().x, cell.max.y - 12.0),
+                    egui::Align2::CENTER_CENTER,
+                    *name,
+                    egui::FontId::proportional(12.0),
+                    look.text,
+                );
+                out.targets.push((format!("bar:app:{slug}"), cell));
+                if r.clicked() {
+                    out.chosen = Some(slug);
+                    ui.close();
+                }
+                if i % 3 == 2 {
+                    ui.end_row();
+                }
+            }
+        });
+    });
+    if let Some(shown) = shown {
+        out.targets.push(("bar:apps-panel".into(), shown.response.rect));
+    }
+    out
+}
+
+/// A rounded accent tile with the app's first letter, for an app without a built-in logo.
+fn letter_tile(p: &egui::Painter, r: Rect, look: &Look, slug: &str) {
+    p.rect_filled(r, 8.0, look.accent);
+    let letter: String = slug.chars().next().map(|c| c.to_ascii_uppercase()).into_iter().collect();
+    p.text(r.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(r.height() * 0.5), look.on_accent);
+}
+
+/// The address an editor goes to for a picked app: Drive's home with `?app=<slug>` (Drive opens
+/// that app's page), relative to the editor's own folder (`../` from /docs/, /slides/; `./` from
+/// Sheets, which shares Drive's page).
+pub fn switch_url(home: &str, slug: &str) -> String {
+    if slug == "drive" { home.to_string() } else { format!("{home}?app={slug}") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_save_kind_has_the_guide_word() {
+        let rows = [
+            (SaveKind::Unsaved, 0.0, Some("Saving…")),
+            (SaveKind::Saving, 0.0, Some("Saving…")),
+            (SaveKind::Saved, 0.0, Some("Saved")),
+            (SaveKind::Saved, SAVED_WORD_SECS + 0.1, None),
+            (SaveKind::Offline, 99.0, Some("Offline")),
+            (SaveKind::Problem, 99.0, Some("Not saved")),
+            (SaveKind::ViewOnly, 99.0, Some("View only")),
+        ];
+        for (kind, secs, want) in rows {
+            assert_eq!(save_word(kind, secs), want, "{kind:?} after {secs}s");
+        }
+    }
+
+    #[test]
+    fn guide_status_colours() {
+        for dark in [false, true] {
+            let p = save_palette(dark, Look::pick(dark), Color32::WHITE);
+            let rgb = |c: Color32| u32::from_be_bytes([0, c.r(), c.g(), c.b()]);
+            let want = if dark { [0xE7B34A, 0x6FD39A, 0xFF8E85] } else { [0x8A5A00, 0x1E7A46, 0xB3261E] };
+            assert_eq!([rgb(p.ochre), rgb(p.green), rgb(p.red)], want);
+        }
+    }
+
+    #[test]
+    fn switcher_lists_every_app_once_and_links_home() {
+        let slugs: Vec<_> = APPS.iter().map(|a| a.0).collect();
+        assert_eq!(slugs, ["drive", "photos", "sheets", "docs", "slides", "kanban", "notes"]);
+        assert_eq!(switch_url("../", "drive"), "../");
+        assert_eq!(switch_url("../", "docs"), "../?app=docs");
+    }
+}

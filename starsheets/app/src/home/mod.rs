@@ -293,6 +293,9 @@ pub struct Home {
     error: Option<String>,
     /// A folder to open once the list arrives (?dir= in the address).
     open_dir: Option<String>,
+    /// An app page to open once the list arrives (?app= in the address, card #51).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    open_app: Option<String>,
     /// The desktop app's "Connect to a server…" (remote.rs).
     #[cfg(not(target_arch = "wasm32"))]
     connect: crate::remote::Connect,
@@ -1138,6 +1141,7 @@ impl Home {
                 self.mixed = b[2] == b'1';
             }
             self.open_dir = self.store.start_dir();
+            self.open_app = self.store.start_app();
             if self.store.start_templates() {
                 let folder = self.open_dir.clone().unwrap_or_else(|| self.space.clone());
                 templates::open(ctx, &folder);
@@ -1474,6 +1478,12 @@ impl Home {
     #[cfg(target_arch = "wasm32")]
     fn workspace_menu(&mut self, ui: &mut Ui, current: header::Workspace) {
         header::set_slides(self.store.has_slides());
+        if self.view.is_some()
+            && let Some(slug) = self.open_app.take()
+            && let Some(next) = header::Workspace::of_slug(&slug)
+        {
+            self.switch_workspace(ui.ctx(), next);
+        }
         if let Some(next) = header::workspace(ui, current, self.can_open_photos(), true) {
             self.switch_workspace(ui.ctx(), next);
         }
