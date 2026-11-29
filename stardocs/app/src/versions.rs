@@ -128,6 +128,16 @@ impl History {
         std::mem::take(&mut self.asks)
     }
 
+    /// "Restore this version" was clicked: the history is done with (as in Google Docs), so the
+    /// panel and its bar go and the document comes back, editable. No [`Ask::Close`]: the
+    /// restore itself ends the preview, and an early close would reread the document before the
+    /// server has put the old version back.
+    pub fn restoring(&mut self) {
+        self.open = false;
+        self.selected = CURRENT.to_string();
+        self.naming = None;
+    }
+
     fn close(&mut self) {
         self.open = false;
         self.selected = CURRENT.to_string();
@@ -450,6 +460,23 @@ mod tests {
         h.run();
         assert_eq!(h.state_mut().take_asks(), vec![Ask::Close]);
         assert!(!h.state().open);
+    }
+
+    #[test]
+    fn restoring_leaves_the_history() {
+        let mut h = panel(history());
+        h.get_by_label_contains("Final draft").click();
+        h.run();
+        h.get_by_label("Restore this version").click();
+        h.run();
+        assert_eq!(h.state_mut().take_asks().last(), Some(&Ask::Restore("b.docx".into())));
+        // The shell answers a restore by leaving the history (bug #21: it stayed open on the
+        // "current version", the document stuck read-only behind it).
+        h.state_mut().restoring();
+        h.run();
+        assert!(!h.state().open && h.state().selected == CURRENT);
+        assert!(h.state_mut().take_asks().is_empty(), "no Close: the restore ends the preview itself");
+        assert!(h.query_by_label("Restore this version").is_none());
     }
 
     #[test]
