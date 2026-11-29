@@ -137,6 +137,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("text_rotation_none", include_bytes!("../icons/text_rotation_none.svg")),
     ("undo", include_bytes!("../icons/undo.svg")),
     ("upload", include_bytes!("../icons/upload.svg")),
+    ("drive_folder_upload", include_bytes!("../icons/drive_folder_upload.svg")),
     ("vertical_align_bottom", include_bytes!("../icons/vertical_align_bottom.svg")),
     ("vertical_align_center", include_bytes!("../icons/vertical_align_center.svg")),
     ("vertical_align_top", include_bytes!("../icons/vertical_align_top.svg")),

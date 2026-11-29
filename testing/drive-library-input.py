@@ -57,7 +57,7 @@ def upload(session, temp, name):
     path = temp / name
     path.write_text("Drive library browser test\n")
     session.click_text("New")
-    session.upload(str(path), target="Upload files…")
+    session.upload(str(path), target="Upload file")
 
 
 def check(browser, testn):

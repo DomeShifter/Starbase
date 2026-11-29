@@ -50,6 +50,9 @@ pub(crate) trait Store {
     fn new_file(&self, folder: &str, document: bool) -> Result<(), String>;
     /// Asks which files to upload; `got` gets each one picked (name, bytes).
     fn pick_files(&self, got: Box<dyn Fn(String, Vec<u8>)>);
+    /// Asks for a folder to upload; `got` gets all its files at once, named by path from the folder
+    /// picked (`Pics/2024/a.jpg`). Only the web app offers it.
+    fn pick_folder(&self, _got: Box<dyn Fn(Vec<(String, Vec<u8>)>)>) {}
     /// Asks for pictures and videos (a phone offers its camera roll and camera); default: any file.
     fn pick_media(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
         self.pick_files(got);
@@ -278,6 +281,10 @@ impl Store for ServerStore {
     fn pick_files(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
         // The Drive keeps any kind of file.
         crate::web::pick_any(got);
+    }
+
+    fn pick_folder(&self, got: Box<dyn Fn(Vec<(String, Vec<u8>)>)>) {
+        crate::web::pick_folder(got);
     }
 
     fn pick_media(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
