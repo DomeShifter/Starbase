@@ -170,6 +170,7 @@ fn snapshot(app: &mut SlideApp, shell: &Shell, drive: Option<&dyn Drive>, ctx: &
         "presenterView": app.ui.presenter_view,
         "perf": {"frameMs": app.perf.frame_ms, "renderMs": app.perf.render_ms, "fps": app.perf.fps},
         "theme": crate::theme::state(app, shell.mode, ctx),
+        "spelling": crate::spelling::state(),
     })
 }
 

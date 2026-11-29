@@ -128,19 +128,25 @@ mod net {
         words_call("POST", &format!("{WORDS_API}/import"), Some(import_body(words))).await
     }
 
-    /// Fetches and parses a language's dictionary. Lazy: call it the first time a word is checked.
-    pub async fn fetch_dictionary(lang: Language) -> Result<Speller, String> {
+    /// Fetches a language's Hunspell files as text: (`.aff`, `.dic`). For an engine that has its
+    /// own parser (Slides).
+    pub async fn fetch_dictionary_files(lang: Language) -> Result<(String, String), String> {
         let get = |ext: &'static str| async move {
             let (status, text) = request("GET", &dict_url(lang, ext), None).await?;
             if status == 200 { Ok(text) } else { Err(format!("the {} dictionary answered {status}", lang.dir())) }
         };
-        let (aff, dic) = (get("aff").await?, get("dic").await?);
+        Ok((get("aff").await?, get("dic").await?))
+    }
+
+    /// Fetches and parses a language's dictionary. Lazy: call it the first time a word is checked.
+    pub async fn fetch_dictionary(lang: Language) -> Result<Speller, String> {
+        let (aff, dic) = fetch_dictionary_files(lang).await?;
         speller_from(lang, &aff, &dic)
     }
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
-pub use net::{add, fetch_dictionary, import, list, remove};
+pub use net::{add, fetch_dictionary, fetch_dictionary_files, import, list, remove};
 
 #[cfg(test)]
 mod tests {

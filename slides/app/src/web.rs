@@ -96,6 +96,7 @@ pub fn start() {
                     let hook = crate::testhook::TestHook::install(&cc.egui_ctx);
                     let fonts = Rc::new(Cell::new(0));
                     crate::fonts::fetch_more(fonts.clone(), cc.egui_ctx.clone());
+                    crate::spelling::start(cc.egui_ctx.clone());
                     Ok(Box::new(WebShell {
                         app,
                         inbox,
