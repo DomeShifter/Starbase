@@ -11,10 +11,13 @@
 //! it already has, or when the server replies). Every button and row registers a `house::target`
 //! under the caller's prefix, and [`FolderPick::snapshot`] gives the state for the test hook.
 
+// Only the web app's Settings uses it so far; the desktop build has no caller yet.
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+
 use egui::{Align, Align2, FontId, Key, Layout, RichText, Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
 use starbase_design::ui as blocks;
-use starbase_design::{space, text};
+use starbase_design::current::{space, text};
 
 use crate::{house, theme};
 
@@ -403,7 +406,7 @@ impl FolderPick {
                         self.select(i);
                     }
                     if f.inside {
-                        let hit = ui.interact(arrow, ui.id().with(("folderpick-in", i)), Sense::click());
+                        let hit = ui.interact(arrow, ui.scope_id().with(("folderpick-in", i)), Sense::click());
                         let colour = if hit.hovered() { look.text } else { look.dim };
                         match crate::icons::icon_in("chevron_right", colour) {
                             Some(img) => img.paint_at(ui, egui::Rect::from_center_size(arrow.center(), vec2(18.0, 18.0))),
