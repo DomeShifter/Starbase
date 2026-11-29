@@ -681,3 +681,22 @@ fn a_changed_key_gives_each_orphan_to_one_new_face() {
     assert_eq!(marked.iter().filter(|f| f.thumb == new && f.state == faces::IGNORED).count(), 1, "the mark carried over");
     assert!(all.iter().all(|f| f.thumb != old), "none left behind");
 }
+
+#[test]
+fn v7_migration_fills_hash_also_for_a_stale_pre_edit_key() {
+    // A face found before the picture was edited sits under the picture's old key (= its content hash);
+    // the photo's `thumb` is the edit-based key now. Both rows must get the content hash.
+    let c = rusqlite::Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "CREATE TABLE photos(hash TEXT, thumb TEXT);
+         CREATE TABLE faces(id INTEGER PRIMARY KEY, thumb TEXT);
+         INSERT INTO photos VALUES('h1', NULL), ('h2', 't2-edited');
+         INSERT INTO faces(thumb) VALUES('h1'), ('t2-edited'), ('h2');",
+    )
+    .unwrap();
+    c.execute_batch(faces::SCHEMA_V7).unwrap();
+    let nulls: i64 = c.query_row("SELECT COUNT(*) FROM faces WHERE hash IS NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(nulls, 0);
+    let h: String = c.query_row("SELECT hash FROM faces WHERE thumb = 'h2'", [], |r| r.get(0)).unwrap();
+    assert_eq!(h, "h2");
+}

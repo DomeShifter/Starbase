@@ -81,7 +81,7 @@ pub const SCHEMA_V6: &str = "BEGIN;
 pub const SCHEMA_V7: &str = "BEGIN;
     ALTER TABLE faces ADD COLUMN hash TEXT;
     CREATE INDEX IF NOT EXISTS faces_hash ON faces(hash);
-    UPDATE faces SET hash = (SELECT p.hash FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces.thumb LIMIT 1);
+    UPDATE faces SET hash = (SELECT p.hash FROM photos p WHERE COALESCE(p.thumb, p.hash) = faces.thumb OR p.hash = faces.thumb LIMIT 1);
     PRAGMA user_version = 7;
     COMMIT;";
 
