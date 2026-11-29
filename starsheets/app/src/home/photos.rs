@@ -384,6 +384,8 @@ pub(super) struct PhotoMode {
     pub out: Vec<Out>,
     /// The folder's empty-space right-click menu is open (test hook).
     bg_open: bool,
+    /// Last frame the grid took keys (nothing focused, no viewer or dialog): test hook.
+    keys_free: bool,
 }
 
 impl Default for PhotoMode {
@@ -432,6 +434,7 @@ impl Default for PhotoMode {
             tl: timeline::Timeline::default(),
             out: Vec::new(),
             bg_open: false,
+            keys_free: false,
         }
     }
 }
@@ -1207,6 +1210,7 @@ impl PhotoMode {
         // Esc clears the selection, Ctrl/⌘-A selects every picture listed (when no viewer, dialog
         // or text box has the keys).
         let free = self.viewer.is_none() && self.pick.dialog.is_none() && self.pick.picker.is_none() && ctx.memory(|m| m.focused().is_none());
+        self.keys_free = free;
         if free && !self.alb.selected.is_empty() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.clear_selection();
         }
@@ -1397,6 +1401,7 @@ impl PhotoMode {
         json!({
             "on": self.on,
             "bgMenuOpen": self.bg_open,
+            "keysFree": self.keys_free,
             "shown": shown,
             "folder": self.folder,
             "enabled": self.enabled,

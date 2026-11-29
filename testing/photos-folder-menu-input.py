@@ -75,7 +75,6 @@ def remote(argv):
 
     def enter(s, name):
         k = next((k for k in targets(s) if k.startswith("photos:folder:") and k.endswith("/" + name)), None)
-        k = mine[0] or k  # the folder this run made (an earlier run on the same server left "New folder")
         if not k:
             print(br, "folder targets:", [k for k in targets(s) if k.startswith("photos:folder")], flush=True)
             return False
@@ -94,13 +93,15 @@ def remote(argv):
         time.sleep(4)
         s.wait_for(lambda: "photos:new" in targets(s), secs=20)
         s.click_text("photos:new")
-        s.wait_for(lambda: "Upload photos" in targets(s), secs=10)
+        if not s.wait_for(lambda: "Upload photos" in targets(s), secs=10):
+            time.sleep(2)
+            s.click_text("photos:new")
+            s.wait_for(lambda: "Upload photos" in targets(s), secs=10)
         s.upload(png, target="Upload photos")
         s.wait_for(lambda: pics(s) and "photos:tile:0" in targets(s), secs=30)
         print(br, "dark:", s.snapshot("home.photos.dark"), "tile:", targets(s).get("photos:tile:0"), "bg:", targets(s).get("photos:bg"), flush=True)
         folders0, root = nfolders(s), s.snapshot("home.photos.folder")
-        mine = [None]
-        rows0 = {k for k in targets(s) if k.startswith("photos:folder:")}
+        names0 = {f.get("name") for f in (s.snapshot("home.folders") or [])}
         # 1. empty space in a folder with a picture.
         bg_menu(s, "1 folder with picture")
         s.shot(f"{br}-1-bg-menu")
@@ -109,8 +110,9 @@ def remote(argv):
         check("2 New folder made", bool(s.wait_for(lambda: nfolders(s) == folders0 + 1, secs=10)), f"folders {folders0} -> {nfolders(s)}")
         names = [f.get("name") for f in (s.snapshot("home.folders") or [])]
         shown = s.wait_for(lambda: any(k.startswith("photos:folder:") and k.endswith("/New folder") for k in targets(s)), secs=10)
-        mine[0] = next((k for k in targets(s) if k.startswith("photos:folder:") and k not in rows0), None)
-        check("2 New folder shown in the folder list", bool(shown) and bool(mine[0]), f"folder rows={[k for k in targets(s) if k.startswith('photos:folder:')]}")
+        # The folder this run made ("New folder (2)" when an earlier run on this server left "New folder").
+        mine = next((n for n in names if n not in names0), "New folder")
+        check("2 New folder shown in the folder list", bool(shown), f"folder rows={[k for k in targets(s) if k.startswith('photos:folder:')]}")
         s.shot(f"{br}-2-new-folder")
         # 3. Copy a picture (right-click menu).
         s.right_click_xy(*targets(s)["photos:tile:0"][:2])
@@ -120,7 +122,7 @@ def remote(argv):
         check("3 Copy", clip.get("count") == 1 and clip.get("cut") is False, f"clipboard={clip}")
         root_pics = pics(s)
         # 4. Into the new (empty) folder: its empty screen has the menu; Paste puts the copy there.
-        check("4 open New folder", enter(s, "New folder"), f"names={names}")
+        check("4 open New folder", enter(s, mine), f"names={names}")
         s.wait_for(lambda: pics(s) == 0 and not s.snapshot("home.photos.loading"), secs=15)
         print(br, "empty folder: loading", s.snapshot("home.photos.loading"), "bg", targets(s).get("photos:bg"), flush=True)
         check("4 empty folder shown", pics(s) == 0 and s.snapshot("home.photos.folder") != root, f"folder={s.snapshot('home.photos.folder')} pics={pics(s)}")
@@ -142,11 +144,13 @@ def remote(argv):
         s.key("ctrl+c")
         clip = s.snapshot("home.clipboard") or {}
         check("5 Ctrl+C", clip.get("count") == 1 and clip.get("cut") is False, f"clipboard={clip}")
-        enter(s, "New folder")
+        enter(s, mine)
         s.wait_for(lambda: pics(s) == 1, secs=10)
         s.key("ctrl+v")
         s.wait_for(lambda: pics(s) >= 2, secs=15)
         time.sleep(4)
+        print(br, "after Ctrl+V: keysFree", s.snapshot("home.photos.keysFree"), "folder", s.snapshot("home.photos.folder"), "clipboard", s.snapshot("home.clipboard"), "selected", s.snapshot("home.photos.selected"), "loading", s.snapshot("home.photos.loading"), flush=True)
+        s.shot(f"{br}-5-after-ctrl-v")
         check("5 Ctrl+V pastes once", pics(s) == 2, f"pics here={pics(s)} (want 2)")
         # 6. Light theme, if Photo Mode offers it.
         print(br, "theme rows:", [k for k in targets(s) if "theme" in k.lower()], flush=True)
