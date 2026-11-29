@@ -58,7 +58,7 @@ pub const ACTIVE_TAB: Color32 = rgb(ds::ACTIVE_TAB);
 
 /// The look of the shared command search (crates/cmdsearch), Deep Space like the other dialogs.
 pub fn cmd_look() -> starbase_cmdsearch::Look {
-    starbase_cmdsearch::Look { card: card(), text: TEXT, dim: TEXT_DIM, hover: MENU_HOVER, radius: 8 }
+    starbase_cmdsearch::Look { card: card(), text: text(), dim: text_dim(), hover: menu_hover(), radius: 8 }
 }
 
 pub fn light() -> Tokens {

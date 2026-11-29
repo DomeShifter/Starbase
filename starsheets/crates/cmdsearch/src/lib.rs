@@ -236,9 +236,14 @@ impl Palette {
             if mode == Mode::Search && query.trim().is_empty() && !found.is_empty() {
                 ui.label(RichText::new("Recent first").size(12.0).color(look.dim));
             }
+            let moved = ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
             for (i, c) in found.iter().enumerate() {
                 let (rect, resp) = ui.allocate_exact_size(vec2(WIDTH, ROW), Sense::click());
-                let on = i == *pick || (resp.hovered() && c.enabled);
+                // One highlight: moving the mouse over a row picks it; a resting pointer does not.
+                if moved && resp.hovered() && c.enabled {
+                    *pick = i;
+                }
+                let on = i == *pick;
                 if on {
                     ui.painter().rect_filled(rect, 4.0, look.hover);
                 }

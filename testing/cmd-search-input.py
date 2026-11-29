@@ -25,6 +25,10 @@ def main():
     type_ = lambda t: [S.key("space" if c == " " else c, settle=0.15) for c in t]
     # Drive
     S.open("drive", path="/?test"); time.sleep(2)
+    if os.environ.get("STARBASE_THEME") == "dark":  # the real switch: right-click avatar -> "Dark appearance"
+        S.click_text("account:avatar", button=3)
+        S.wait_for(lambda: (S.snapshot().get("targets") or {}).get("settings:dark"), secs=8)
+        S.click_text("settings:dark"); S.key("Escape"); time.sleep(1)
     S.key("alt+slash"); b = box()
     rec("drive: Alt+/ opens the box", b.get("open") and b.get("mode") == "search", b.get("mode"))
     rec("drive: lists every command", len(b.get("results", [])) >= 12, len(b.get("results", [])))
@@ -43,7 +47,11 @@ def main():
     S.key("ctrl+slash"); b = box()
     rec("drive: Ctrl+/ shows the shortcut list", b.get("open") and b.get("mode") == "shortcuts" and len(b.get("results", [])) == 2, b.get("results"))
     S.key("Escape")
-    S.key("alt+slash"); time.sleep(0.5); S.shot(f"{br}-drive-box-{os.environ.get('STARBASE_THEME', 'light')}"); S.key("Escape")
+    S.key("alt+slash"); time.sleep(0.5)
+    if (S.snapshot().get("targets") or {}).get("cmdsearch:row:2"):  # moving the pointer over row 2 picks it
+        x, y = S._locate("cmdsearch:row:2"); S._at(x, y); S._at(x + 6, y); time.sleep(0.4)
+        rec("drive: moving the pointer over a row picks it", box().get("pick") == 2, box().get("pick"))
+    S.shot(f"{br}-drive-box-{os.environ.get('STARBASE_THEME', 'light')}"); S.key("Escape")
     if os.environ.get("STARBASE_THEME") == "dark":
         sys.exit(0 if all(res) else 1)  # Sheets/Docs: light only
     # Sheets: commands really run, typing is not eaten, focus returns
