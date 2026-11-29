@@ -52,7 +52,8 @@ def main():
     unnamed = lambda: [g for g in pe().get("groups", [])]
     cnt = lambda c: sum(x["count"] for x in c)
     nf = (pe().get("progress") or {}).get("faces")  # faces the Info panels count, distinct people-to-be: one entry each
-    rec("a card for every detected face", len(pe().get("named", [])) + len(pe().get("groups", [])) + (pe().get("ignored_count") or 0) + (pe().get("notfaces_count") or 0) >= nf, f"cards={len(pe().get('named', [])) + len(pe().get('groups', []))} faces={nf}")
+    # fresh user per browser run: every picture is new, so entries == faces (one per face) before anything is named/merged
+    rec("a card for every detected face", len(pe().get("named", [])) + len(pe().get("groups", [])) + (pe().get("ignored_count") or 0) + (pe().get("notfaces_count") or 0) == nf, f"cards={len(pe().get('named', [])) + len(pe().get('groups', []))} faces={nf}")
     d1 = api("/api/photos/people?groups=1")
     rec("?groups=N never cuts below a page, total is right", d1.get("groups_total") == st.get("groups_total") and len(d1.get("groups", [])) == min(d1.get("groups_total"), len(d1.get("groups", []))), f"{len(d1.get('groups', []))}/{d1.get('groups_total')}")
     first = len(st.get("named", [])); idx = first + [g["id"] for g in st["groups"]].index(loose()[0]["id"])
