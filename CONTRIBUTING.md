@@ -30,6 +30,10 @@ into `## [X.Y.Z] - <date>` and deletes them; `changes/assemble.py --unreleased` 
 release would say. The `Release` workflow (`vX.Y.Z` tag) runs the same script on its own copy, so
 fragments that are still in `changes/` are in the release notes even if nobody ran it first.
 
+Entries only about the desktop programs wait in `changes/desktop/` while releases are server only
+(`assemble.py` reads only the files directly in `changes/`); move them back up for the first
+release that ships the desktop programs (`DESKTOP_RELEASE` repository variable, see release.yml).
+
 ## Continuous integration
 
 Each app has its own workflow, started only when its folder changes; a newer push to the same

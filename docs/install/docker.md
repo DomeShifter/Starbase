@@ -205,7 +205,7 @@ docker rm -f starbase   # your files stay in the data folder
 
 With Compose: `docker compose pull && docker compose up -d`.
 
-To stay on one version, use a tag such as `ghcr.io/domeshifter/starbase:0.1.0` instead of `latest`.
+To stay on one version, use a tag such as `ghcr.io/domeshifter/starbase:0.2.0` instead of `latest`.
 
 ## From outside your home
 
