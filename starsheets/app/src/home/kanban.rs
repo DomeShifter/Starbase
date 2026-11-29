@@ -393,7 +393,7 @@ impl Kanban {
             "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(), "landing": self.landing,
             "dirty": self.dirty, "pending": self.pending, "cardDialog": self.editor.is_some(),
             "changedElsewhere": self.remote.is_some(), "polls": self.polls, "reloads": self.reloads,
-            "urlBoard": query_board(), "columns": columns,
+            "urlBoard": query_board(), "columns": columns, "spell": super::kanban_spell::test_state(),
         })
     }
 
@@ -655,7 +655,10 @@ impl Kanban {
     }
 
     fn edit_ui(&mut self, ctx: &egui::Context) {
-        let (Some(board), Some((from, index, to, card))) = (&mut self.board, &mut self.editor) else { return };
+        let (Some(board), Some((from, index, to, card))) = (&mut self.board, &mut self.editor) else {
+            super::kanban_spell::clear();
+            return;
+        };
         let mut close = false;
         let mut save = false;
         let mut trash = false;
@@ -672,11 +675,11 @@ impl Kanban {
             }
             ui.add_enabled_ui(self.writable, |ui| {
                 ui.label("Title");
-                let title = ui.text_edit_singleline(&mut card.title);
+                let title = super::kanban_spell::edit(ui, "title", &mut card.title, super::kanban_spell::Kind::Line);
                 house::target(ui.ctx(), "kanban:card-title", title.rect);
                 ui.label("Description");
                 egui::ScrollArea::vertical().id_salt("kanban_description").max_height(124.0).show(ui, |ui| {
-                    let description = ui.add(egui::TextEdit::multiline(&mut card.description).desired_rows(4).desired_width(f32::INFINITY));
+                    let description = super::kanban_spell::edit(ui, "description", &mut card.description, super::kanban_spell::Kind::Multi);
                     let visible = description.rect.intersect(ui.clip_rect());
                     house::target(ui.ctx(), "kanban:card-description", visible);
                 });
@@ -692,7 +695,7 @@ impl Kanban {
                     for (i, (done, text)) in card.checklist.iter_mut().enumerate() {
                         ui.horizontal(|ui| {
                             ui.checkbox(done, "");
-                            let item = ui.text_edit_singleline(text);
+                            let item = super::kanban_spell::edit(ui, &format!("checklist:{i}"), text, super::kanban_spell::Kind::Line);
                             house::target(ui.ctx(), &format!("kanban:checklist:{i}"), item.rect);
                             if ui.small_button("Remove").clicked() {
                                 remove = Some(i);
