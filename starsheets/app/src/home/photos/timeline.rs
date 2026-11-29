@@ -88,12 +88,11 @@ struct Item {
     kind: Kind,
 }
 
-/// A month on the scrubber: label, year, offset of its header, first picture, how many pictures.
+/// A month on the scrubber: label, year, offset of its header, how many pictures.
 struct Month {
     label: String,
     year: i32,
     y: f32,
-    first: usize,
     count: usize,
 }
 
@@ -158,7 +157,7 @@ fn build(pics: &[Pic], width: f32) -> Built {
         if cur_month != (yr, mo) {
             cur_month = (yr, mo);
             let label = format!("{} {yr}", MONTHS[mo as usize - 1]);
-            b.months.push(Month { label: label.clone(), year: yr, y, first: i, count: 0 });
+            b.months.push(Month { label: label.clone(), year: yr, y, count: 0 });
             b.items.push(Item { y, h: MONTH_H, kind: Kind::Month(label) });
             y += MONTH_H;
         }
