@@ -927,6 +927,10 @@ mod tests {
         f.directory("ann/A");
         f.directory("ann/B");
         set_with(&f.store, &f.ann, None, Some(PhotosChoice::Folder("A".into())), &MountTable::new()).unwrap();
+        // An account saved before lists existed: a selection and no list.
+        let mut prefs = spaces::prefs(&f.store, "ann");
+        prefs.remove(PATHS);
+        spaces::save_prefs(&f.store, "ann", &prefs).unwrap();
         let first = face_model(&f.store, Some(&f.ann), "m");
         let b = add(&f, &f.ann, Kind::Photos, "ann/B").unwrap();
         assert_eq!(face_model(&f.store, Some(&f.ann), "m"), first);
@@ -1051,7 +1055,9 @@ mod tests {
         let before = face_model(&f.store, Some(&f.ann), "m");
         assert!(before.starts_with("m:"), "{before} {ann_key}");
         fs::remove_dir(f.store.full("ann/Lib")).unwrap();
-        add_path_with(&f.store, &f.ann, Kind::Drive, "ann/Other", "", &MountTable::new()).ok();
+        let main = library_paths_with(&f.store, &f.ann, Kind::Drive, &MountTable::new())[0].0.id.clone();
+        remove_path(&f.store, &f.ann, Kind::Drive, &main).unwrap();
+        add_path_with(&f.store, &f.ann, Kind::Drive, "ann/Other", "", &MountTable::new()).unwrap();
         assert_eq!(face_model(&f.store, Some(&f.ann), "m"), before);
         let photos = library_paths(&f.store, &f.ann, Kind::Photos).unwrap();
         assert_eq!((photos[0].0.path.as_str(), &photos[0].1), ("ann/Lib", &Root::Unavailable));
