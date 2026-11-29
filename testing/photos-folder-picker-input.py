@@ -15,32 +15,29 @@ def check(browser, testn):
     with Session(browser, testn=testn, outdir="shots") as s:
         s.sign_in("ada")
         s.open("drive")
-        api = s.base + "/api/library-roots"
         name = f"00 Picker {browser} {uuid4().hex[:6]}"
         folder = s.pg.request.post(s.base + "/api/folders?" + urlencode({"name": name})).json()["path"]
         child = s.pg.request.post(s.base + "/api/folders?" + urlencode({"path": folder, "name": "Nested"})).json()["path"]
+        tg = lambda: s.snapshot("targets") or {}  # noqa: E731
+        state = lambda: (s.snapshot("account.folders") or {})  # noqa: E731
         s.click_text("account:avatar", button=3)
-        s.click_text("tab:Photos")
-        s.click_text("settings:photos-location")
-        s.click_text("settings:photos-folder-choice")
-        s.click_text("settings:photos-folder")
-        s.pg.keyboard.press("Control+a")
-        s.pg.keyboard.type("/" + name)
-        s.click_text("settings:save-library")
-        assert s.wait_for(lambda: s.pg.request.get(api).json()["selected"]["photos"] == {"folder": name}, secs=15)
-        s.click_text("settings:photos-browse")
-        assert s.wait_text(f"settings:photos-browse:{name}")
-        s.click_text(f"settings:photos-browse:{name}")
-        assert s.wait_text("settings:photos-browse:Nested")
-        s.click_text("settings:photos-browse:Nested")
-        assert s.wait_for(lambda: "settings:photos-browse:Nested" not in (s.snapshot("targets") or {}))
-        s.click_text("settings:photos-browse-up")
-        assert s.wait_text("settings:photos-browse:Nested")
-        s.click_text("settings:photos-browse:Nested")
-        assert s.wait_for(lambda: "settings:photos-browse:Nested" not in (s.snapshot("targets") or {}))
-        s.click_text("settings:photos-browse-use")
-        s.click_text("settings:save-library")
-        assert s.wait_for(lambda: s.pg.request.get(api).json()["roots"]["photos"] == child, secs=15)
+        s.click_text("tab:Folders")
+        assert s.wait_for(lambda: "settings:folders:photos" in tg(), secs=8), "Folders tab missing"
+        for row in [r["path"] for r in state().get("photos", [])]:  # start from an empty Photos list
+            s.click_text(f"settings:folders:photos:remove:{row}")
+        assert s.wait_for(lambda: not state().get("photos"), secs=8)
+        s.click_text("settings:folders:photos:add")
+        assert s.wait_text(f"settings:folders:photos:browse:{name}"), "picker shows no new folder"
+        s.click_text(f"settings:folders:photos:browse:{name}")
+        assert s.wait_text("settings:folders:photos:browse:Nested")
+        s.click_text("settings:folders:photos:browse:Nested")
+        assert s.wait_for(lambda: "settings:folders:photos:browse:Nested" not in tg())
+        s.click_text("settings:folders:photos:up")
+        assert s.wait_text("settings:folders:photos:browse:Nested")
+        s.click_text("settings:folders:photos:browse:Nested")
+        assert s.wait_for(lambda: "settings:folders:photos:browse:Nested" not in tg())
+        s.click_text("settings:folders:photos:use")
+        assert s.wait_for(lambda: any(r["path"] == child for r in state().get("photos", [])), secs=15), state()
         s.key("Escape")
         s.click_text("drive:photo_mode")
         assert s.wait_for(lambda: s.snapshot("home.photos.folder") == child, secs=15)
