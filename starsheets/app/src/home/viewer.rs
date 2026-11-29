@@ -1237,11 +1237,6 @@ fn info_heading(c: &mut egui::Ui, heading: &str, icon: &str) {
     c.add_space(house::M);
 }
 
-/// The Info panel: a title row with a close button, then the groups of [`info_groups`] as
-/// two-column rows (dim label, value), then the Locked folder button. Returns the album whose name
-/// was clicked, whether "Move to Locked folder" (inside Locked, "Move out") was clicked, and
-/// whether the panel's close button was.
-#[allow(clippy::too_many_arguments)]
 /// After the shared side panel ran: test-hook state, test targets, and saving its state when it changed.
 fn info_seen<R>(ctx: &egui::Context, v: &mut Viewer, sp: &starbase_design::ui::SideOut<R>) {
     v.info_width = if v.info { sp.width } else { 0.0 };
@@ -1260,7 +1255,11 @@ fn info_seen<R>(ctx: &egui::Context, v: &mut Viewer, sp: &starbase_design::ui::S
     }
 }
 
-/// The Info panel's body, inside the shared side panel (header and close come from there).
+/// The Info panel's body inside the shared side panel (its title row and close button come from
+/// there): the groups of [`info_groups`] as two-column rows (dim label, value), then the Locked
+/// folder button. Returns the album whose name was clicked and whether "Move to Locked folder"
+/// (inside Locked, "Move out") was clicked.
+#[allow(clippy::too_many_arguments)]
 fn info_panel(
     c: &mut egui::Ui,
     p: &super::photos::Pic,

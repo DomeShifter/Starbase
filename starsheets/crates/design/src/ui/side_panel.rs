@@ -247,19 +247,23 @@ mod tests {
         let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 900.0));
         let mut open = true;
         let mut out = None;
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             out = Some(side_panel(ui, &Look::DARK, "p", "Info", area, &mut open, |_| 7));
-        });
+        })
+        .textures_delta
+        .clear();
         let out = out.unwrap();
         assert_eq!(out.inner, Some(7));
         assert!(out.changed && out.pushed);
         assert_eq!(out.rect.width(), SIDE_PANEL_WIDTH);
         assert!(side_state(&ctx, "p").open);
         open = false;
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             let o = side_panel(ui, &Look::DARK, "p", "Info", area, &mut open, |_| 7);
             assert!(o.inner.is_none() && o.changed);
-        });
+        })
+        .textures_delta
+        .clear();
         assert!(!side_state(&ctx, "p").open);
     }
 }
