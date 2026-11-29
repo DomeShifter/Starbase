@@ -10,7 +10,7 @@ Scenes, each in Chromium + Firefox, light + dark:
   settings      Settings (buttons)
   sheets-dlg    Sheets, Find and replace (Ctrl+H) dialog (dialog buttons: Cancel left of the main one, right-aligned)
 Needs ~/.claude/tools/starbase_ui.py, user "ada" with files in Drive (seed.py --set docs) on BOTH servers.
-Run: python3 testing/ui-blocks-no-change.py --testn 30 --basen <main server n> [--shots DIR]"""
+Run: python3 testing/ui-blocks-no-change.py --testn 30 --basen <main server n> [--which base|test|both|pairs] [--shots DIR]"""
 import os
 import subprocess
 import sys
@@ -22,6 +22,10 @@ import starbase_ui as ui  # noqa: E402
 SCENES = ["drive-new", "drive-menu", "drive-empty", "photos-empty", "settings", "sheets-dlg"]
 
 
+if "--only" in sys.argv:  # a comma list of scenes, to redo some
+    SCENES = sys.argv[sys.argv.index("--only") + 1].split(",")
+
+
 def scene(s, name, br, theme):
     folder = f"Empty {br} {theme}"  # fixed per browser+theme: the same on both servers
     if name == "drive-new":
@@ -31,27 +35,25 @@ def scene(s, name, br, theme):
     elif name == "drive-menu":
         s.open("drive")
         s.wait_text("New")
-        s.right_click_xy(520, 260)  # the first row of the file list
+        s.click_text("item:Savings.csv", button=3)  # a file card: hook target rect, not a guessed position
     elif name == "drive-empty":
         s.open("drive")
         s.wait_text("New")
         s.click_text("New")
         s.click_text("New folder")
         s.pg.keyboard.type(folder)
-        s.key("Enter")
-        s.click_text(folder)
-        s.click_text(folder)  # double-click opens it
+        s.key("Return")
+        s.double_click_text(f"item:{folder}")  # real double-click opens it
     elif name == "photos-empty":
         s.open("drive")  # drive-empty made the folder; open it again, then switch to the Photos view
-        s.wait_text(folder)
-        s.click_text(folder)
-        s.click_text(folder)
+        s.wait_text(f"item:{folder}")
+        s.double_click_text(f"item:{folder}")
         s.hook("home:photos", on=True)
     elif name == "settings":
         s.open("drive")  # Settings has no URL of its own: open it from the avatar menu at the top right
         s.wait_text("New")
-        s.click_xy(1250, 28)
-        s.click_text("Settings")
+        s.click_text("account:avatar")
+        s.click_text("Settings…")  # the menu row's label, with the ellipsis
     elif name == "sheets-dlg":
         s.open("sheets")
         s.key("Control+h")
@@ -82,13 +84,23 @@ def pair(a, b, name):
     print(f"{name}: AE={n} side by side: {os.path.basename(side)}", flush=True)
 
 
-def run(br, testn, basen):
+def run(br, testn, basen, which):
+    """which: base = only the main-server shots, test = only the branch shots (the shot files stay in `shots`), both = shoot both
+    and write the side-by-side pairs. One test server (TESTN) can serve main first, then the branch: run base, `up` the
+    branch on the same n, run test, then `--which pairs`."""
     ok = True
     for theme in ("light", "dark"):
-        base = shots(br, theme, basen, "base")
-        test = shots(br, theme, testn, "test")
-        for name in SCENES:
-            if name in base and name in test:
+        base = shots(br, theme, basen, "base") if which in ("base", "both") else {}
+        test = shots(br, theme, testn, "test") if which in ("test", "both") else {}
+        for name in SCENES if which in ("both", "pairs") else []:
+            if which == "pairs":
+                a, b = f"shots/{br}-{theme}-{name}-base.png", f"shots/{br}-{theme}-{name}-test.png"
+                if os.path.exists(a) and os.path.exists(b):
+                    pair(a, b, f"{br} {theme} {name}")
+                else:
+                    print(f"{br} {theme} {name}: missing shot", flush=True)
+                    ok = False
+            elif name in base and name in test:
                 pair(base[name], test[name], f"{br} {theme} {name}")
             else:
                 ok = False
@@ -99,7 +111,8 @@ if __name__ == "__main__":
     a = sys.argv
     testn = int(a[a.index("--testn") + 1])
     basen = int(a[a.index("--basen") + 1])
+    which = a[a.index("--which") + 1] if "--which" in a else "both"
     if "--remote" in a:
-        sys.exit(0 if all([run(b, testn, basen) for b in ("chromium", "firefox")]) else 1)
+        sys.exit(0 if all([run(b, testn, basen, which) for b in ("chromium", "firefox")]) else 1)
     out = a[a.index("--shots") + 1] if "--shots" in a else None
-    sys.exit(ui.ship_and_run(__file__, ["--testn", str(testn), "--basen", str(basen)], rd="/tmp/bb80-blocks", shots_to=out))
+    sys.exit(ui.ship_and_run(__file__, ["--testn", str(testn), "--basen", str(basen), "--which", which] + (["--only", a[a.index("--only") + 1]] if "--only" in a else []), rd="/tmp/bb80-blocks", shots_to=out))
