@@ -75,7 +75,7 @@ fn an_older_index_gains_the_tables_and_keeps_its_data() {
         super::faces::set_setting(&ix, "faces", "on").unwrap();
         ix.conn()
             .execute_batch(
-                "DROP TABLE ai_tags; DROP TABLE ai_tags_done; DROP TABLE ai_tags_removed; DROP TABLE ai_fingerprints; PRAGMA user_version = 7;",
+                "DROP TABLE ai_tags; DROP TABLE ai_tags_done; DROP TABLE ai_tags_removed; DROP TABLE ai_fingerprints; ALTER TABLE photos DROP COLUMN labels; PRAGMA user_version = 7;",
             )
             .unwrap();
     }
