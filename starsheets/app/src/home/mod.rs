@@ -774,7 +774,7 @@ impl Home {
     }
 
     /// A Kanban board is open (the browser tab then shows the Starbase Kanban logo).
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    #[cfg(target_arch = "wasm32")]
     pub fn in_kanban(&self) -> bool {
         self.kanban.is_some()
     }

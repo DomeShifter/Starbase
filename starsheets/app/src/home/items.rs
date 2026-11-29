@@ -782,7 +782,7 @@ pub(super) fn photo_preview(name: &str) -> bool {
 
 /// The icon of a file's type.
 pub(super) fn kind_icon(name: &str) -> &'static str {
-    if super::kanban::is_board(name) {
+    if name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("kanban")) {
         return "starkanban";
     }
     match file_kind(name) {
@@ -888,7 +888,19 @@ mod tests {
         for n in ["a.html", "a.svg", "a.exe", "README"] {
             assert_eq!((kind_icon(n), opens_as(n)), ("draft", Opens::Download), "{n}");
         }
-        for icon in ["starsheets", "stardocs", "starslides", "starphotos", "starkanban", "image", "picture_as_pdf", "movie", "music_note", "description", "draft"] {
+        for icon in [
+            "starsheets",
+            "stardocs",
+            "starslides",
+            "starphotos",
+            "starkanban",
+            "image",
+            "picture_as_pdf",
+            "movie",
+            "music_note",
+            "description",
+            "draft",
+        ] {
             assert!(crate::icons::has(icon), "{icon}");
         }
     }

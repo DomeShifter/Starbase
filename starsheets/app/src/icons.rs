@@ -227,6 +227,7 @@ pub fn drive_logo(size: f32) -> Option<Image<'static>> {
 }
 
 /// The Starbase Kanban logo (app/icons/starkanban.svg; app/starkanban.svg is the same, as a board's tab icon) at `size` px, in colour.
+#[cfg(target_arch = "wasm32")]
 pub fn kanban_logo(size: f32) -> Option<Image<'static>> {
     let (_, bytes) = ICONS.iter().find(|(n, _)| *n == "starkanban")?;
     Some(
