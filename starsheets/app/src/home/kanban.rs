@@ -1119,6 +1119,17 @@ impl Home {
         self.kanban = Some(Kanban { create_in: Some(folder.into()), writable: true, ..Kanban::default() });
     }
 
+    /// A click on a board in a file list (Drive, search, recent): like `open_kanban`, but the board goes in the
+    /// address with a history entry, so reload keeps it and Back returns to the list.
+    pub(super) fn open_kanban_from_click(&mut self, ctx: &egui::Context, id: &str) -> bool {
+        if !self.open_kanban(ctx, id) {
+            return false;
+        }
+        set_board_url(Some(id), true);
+        true
+    }
+
+    /// Opens without touching the address: used at start-up and by Back/Forward, where the address already names the board.
     pub(super) fn open_kanban(&mut self, ctx: &egui::Context, id: &str) -> bool {
         let Some(file) = self.file(id).filter(|file| is_board(&file.name)) else { return false };
         self.kanban = Some(Kanban::open(ctx, id, &file.name, super::may_edit(&file.role)));
