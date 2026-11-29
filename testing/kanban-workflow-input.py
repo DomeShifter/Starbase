@@ -76,6 +76,9 @@ def check(browser, testn):
         assert abs(tile1[0] - tile2[0]) < 1 and tile2[1] > tile1[1], (tile1, tile2)
         assert first[1] > positions["kanban:column-edit:0"][1]
         assert first[1] > positions["kanban:add:0"][1]
+        gear, add, count = positions["kanban:column-edit:0"], positions["kanban:add:0"], positions["kanban:count:0"]
+        assert gear[0] < add[0] < count[0], (gear, add, count)
+        assert "kanban:back" not in positions
         assert positions["kanban:grip:0:0"][0] < first[0] < positions["kanban:expand:0:0"][0]
 
         s._at(*first)
@@ -132,7 +135,8 @@ def check(browser, testn):
         card("Third")
         assert s.wait_for(lambda: [c["number"] for c in board()["columns"][0]["cards"]] == [2, 3])
         assert s.pg.request.get(api + "/versions").json() == []
-        s.click_text("kanban:back")
+        s.click_text("workspace:switch")
+        s.click_text("workspace:drive")
         s.click_text(f"item:{name}.kanban")
         s.key("Return")
         assert s.wait_text("kanban:card:0:1")

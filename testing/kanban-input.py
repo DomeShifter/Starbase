@@ -37,7 +37,8 @@ def check(browser, testn):
         row = next(row for row in s.pg.request.get(api).json()["files"] if row["name"] == f"{name}.kanban")
         assert s.wait_for(lambda: bool(s.pg.request.get(f"{api}/{row['id']}").json()["columns"][1]["cards"]))
         assert s.pg.request.get(f"{api}/{row['id']}").json()["columns"][1]["cards"][0]["title"] == "Review launch"
-        s.click_text("kanban:back")
+        s.click_text("workspace:switch")
+        s.click_text("workspace:drive")
         assert s.wait_text(f"item:{name}.kanban")
         s.click_text(f"item:{name}.kanban")
         s.key("Return")
