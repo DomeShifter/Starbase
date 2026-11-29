@@ -4,3 +4,10 @@ target = "index.html"
 dist = "../dist"
 public_url = "./"
 filehash = true
+
+# The grammar worker (crates/grammar-worker, see index.html) is fetched by Docs and Slides too, by
+# a fixed address, so its two files lose Trunk's hash: spell/grammar/grammar.js + grammar_bg.wasm.
+[[hooks]]
+stage = "post_build"
+command = "sh"
+command_arguments = ["-c", "cd \"$TRUNK_STAGING_DIR/spell/grammar\" && for f in grammar-*_bg.wasm; do [ -e \"$f\" ] && mv \"$f\" grammar_bg.wasm; done; for f in grammar-*.js; do [ -e \"$f\" ] && mv \"$f\" grammar.js; done; test -s grammar.js && test -s grammar_bg.wasm && test -s worker.js"]
