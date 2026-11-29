@@ -1,0 +1,28 @@
+[package]
+name = "starbase-grammar-worker"
+description = "Starbase's grammar checker itself: Harper, built as ONE separate wasm file (the `grammar` binary) that every app loads in a background worker from /spell/grammar/, on first use"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "grammar"
+path = "src/main.rs"
+
+[dependencies]
+starbase-grammar = { path = "../grammar" }
+# Harper (Automattic, Apache-2.0): pinned exactly, it changes weekly. No default features: that
+# drops the thesaurus and threading, neither of which a browser worker can use.
+harper-core = { version = "=3.2.0", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["DedicatedWorkerGlobalScope", "MessageEvent"] }
+# Harper's dependencies use getrandom; in a browser its JavaScript source of randomness has to be
+# switched on, or the wasm build fails. (Only 0.3 is in the wasm build as of harper-core 3.2.0; a
+# Harper update that brings in 0.2 or 0.4 needs the same line with `js` / `wasm_js` for that version.)
+getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
