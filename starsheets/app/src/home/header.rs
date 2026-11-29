@@ -284,13 +284,7 @@ pub(super) fn new_button(ui: &mut Ui, target: &str) -> egui::Response {
         .shadow(egui::epaint::Shadow { offset: [0, 1], blur: 4, spread: 0, color: egui::Color32::from_black_alpha(36) })
         .show(ui, |ui| {
             ui.spacing_mut().button_padding = vec2(house::L, house::S);
-            ui.add(
-                button
-                    .fill(look.accent)
-                    .corner_radius(16)
-                    .min_size(vec2(0.0, NEW_HEIGHT))
-                    .stroke(egui::Stroke::NONE),
-            )
+            ui.add(button.fill(look.accent).corner_radius(16).min_size(vec2(0.0, NEW_HEIGHT)).stroke(egui::Stroke::NONE))
         })
         .inner;
     house::target(ui.ctx(), target, new.rect);
