@@ -163,15 +163,13 @@ mod tests {
         assert!(cant_play_title(true).contains("sound"));
         assert!(cant_play_reason().contains("Download"));
         // Drawn once: both test-hook targets exist, and nothing was clicked.
-        let ctx = egui::Context::default();
         let mut clicked = true;
-        for _ in 0..2 {
-            let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    clicked = cant_play_card(ui, Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0)), false);
-                });
-            });
-        }
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)).build_ui(|ui| {
+            clicked = cant_play_card(ui, Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0)), false);
+        });
+        h.run();
+        let ctx = h.ctx.clone();
+        drop(h);
         assert!(!clicked);
         let t = crate::house::targets(&ctx);
         assert!(t.get("cant_play_card").is_some() && t.get("cant_play_download").is_some(), "{t}");

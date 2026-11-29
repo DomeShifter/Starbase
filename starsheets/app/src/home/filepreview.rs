@@ -197,9 +197,9 @@ impl FilePreview {
             content: Content::Loading,
             got: Arc::default(),
             close_rect: Rect::NOTHING,
-            #[cfg(target_arch = "wasm32")]
             cant_play: false,
             want_download: false,
+            #[cfg(target_arch = "wasm32")]
             element: None,
         };
         p.content = match shown {
