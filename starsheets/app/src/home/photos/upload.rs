@@ -75,7 +75,7 @@ impl Uploads {
 
 impl PhotoMode {
     /// Opens the device's picker (pictures and videos).
-    pub(super) fn upload_pick(&self, ctx: &egui::Context, store: &Backend) {
+    pub(in crate::home) fn upload_pick(&self, ctx: &egui::Context, store: &Backend) {
         let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
         store.pick_media(Box::new(move |name, bytes| PhotoMode::push(&inbox, &ctx, Got::Picked(name, bytes))));
     }

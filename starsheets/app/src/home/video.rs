@@ -103,6 +103,6 @@ mod imp {
     pub fn hide() {}
 }
 
-pub(super) use imp::{hide, show};
 #[cfg(target_arch = "wasm32")]
 pub(super) use imp::release;
+pub(super) use imp::{hide, show};

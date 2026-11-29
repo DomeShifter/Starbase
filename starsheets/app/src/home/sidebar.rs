@@ -325,7 +325,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn locked_entry_opens_over_a_folder() {
         let mine = |p: &str| View::Mine(p.into());
