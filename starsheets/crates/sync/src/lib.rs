@@ -31,7 +31,10 @@ use serde_json::Value as Json;
 /// shared with you while it's open.
 /// 9: sheets have a grid size (`grid_rows`/`grid_cols`), in fingerprints and in sheet JSON; an
 /// older tab would drop it and turn a sized sheet back into a full grid.
-pub const PROTOCOL: u32 = 9;
+/// 10: IMPORTRANGE: the workbook's imports (what other files' ranges held when the server read
+/// them) are in the whole-file fingerprint and travel in the workbook's JSON; an older tab
+/// would neither show nor keep them.
+pub const PROTOCOL: u32 = 10;
 
 pub const BUILD: &str = match option_env!("STARSHEETS_BUILD") {
     Some(b) => b,
@@ -795,7 +798,121 @@ pub fn fingerprint(wb: &Workbook) -> String {
     }
     h.json(&wb.names);
     h.bytes(&(wb.styles.len() as u64).to_le_bytes());
+    // What IMPORTRANGE shows is data the server delivered, the same for every tab (unlike other
+    // formula results): a tab holding another snapshot must notice.
+    if !wb.imports.is_empty() {
+        h.bytes(b"imports");
+        h.json(&wb.imports);
+    }
     format!("{:016x}", h.0)
+}
+
+// ---------------------------------------------------------------- IMPORTRANGE
+
+fn calls_importrange(cell: Option<&Cell>) -> bool {
+    const NAME: &[u8] = b"IMPORTRANGE";
+    cell.and_then(|c| c.formula.as_ref()).is_some_and(|f| f.text.as_bytes().windows(NAME.len()).any(|w| w.eq_ignore_ascii_case(NAME)))
+}
+
+/// Most cells [`importrange_written`] names.
+const WRITTEN_MAX: usize = 1_000;
+
+/// The cells (`Sheet1!B2`, as `imports.list` names them) where a change wrote a formula that
+/// calls IMPORTRANGE: a new or changed formula, not one whose result alone moved. The server
+/// fetches an import only for the person whose change wrote its formula.
+pub fn importrange_written(before: &Workbook, after: &Workbook) -> Vec<String> {
+    let mut out = Vec::new();
+    for sh in &after.sheets {
+        if before.sheets.iter().any(|b| Arc::ptr_eq(b, sh)) {
+            continue;
+        }
+        let mut note = |at: CellRef, cell: Option<&Cell>| {
+            if out.len() < WRITTEN_MAX && calls_importrange(cell) {
+                out.push(format!("{}!{}", sh.name, at.a1()));
+            }
+        };
+        match before.sheets.iter().find(|b| b.uid.get() == sh.uid.get()) {
+            Some(b) => {
+                for at in sh.cells.diff(&b.cells) {
+                    let (old, new) = (b.cells.get(at), sh.cells.get(at));
+                    let text = |c: Option<&Cell>| c.and_then(|c| c.formula.as_ref()).map(|f| f.text.clone());
+                    if old.is_none() || text(old) != text(new) {
+                        note(at, new);
+                    }
+                }
+            }
+            None => {
+                for (at, cell) in sh.cells.iter() {
+                    note(at, Some(cell));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// An import the workbook's formulas ask for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WantedImport {
+    pub source: String,
+    pub range: String,
+    /// The first cells asking for it (`Sheet1!B2`).
+    pub cells: Vec<String>,
+    /// Whether the workbook holds a snapshot for it (not waiting, not an error).
+    pub ready: bool,
+}
+
+/// The imports the open workbook's formulas ask for. Imports no formula asks for any more are
+/// forgotten on the way (the second answer says whether any were), so deleted formulas don't
+/// use up the workbook's 50.
+pub fn wanted_imports(s: &mut Session) -> (Vec<WantedImport>, bool) {
+    let Ok(list) = s.execute("imports.list", serde_json::json!({})) else { return (Vec::new(), false) };
+    let text = |v: &Json, k: &str| v[k].as_str().unwrap_or_default().to_string();
+    let wanted = list["imports"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|i| WantedImport {
+                    source: text(i, "source"),
+                    range: text(i, "range"),
+                    cells: i["cells"].as_array().map(|c| c.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+                    ready: i["state"] == "ready",
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut forgot = false;
+    for u in list["unused"].as_array().into_iter().flatten() {
+        let p = serde_json::json!({"source": u["source"], "range": u["range"], "clear": true});
+        forgot |= s.execute("imports.set", p).is_ok_and(|r| r["changed"] == true);
+    }
+    (wanted, forgot)
+}
+
+/// Gives the open workbook what the server read for IMPORTRANGE(source, range): `Ok` the rows of
+/// values (as `imports.set` takes them), `Err` the error's name (`notFound`, `badRange`, …).
+/// Says whether the workbook changed.
+pub fn set_import(s: &mut Session, source: &str, range: &str, got: &Result<Json, String>) -> Result<bool, String> {
+    let mut p = serde_json::json!({"source": source, "range": range});
+    match got {
+        Ok(values) => p["values"] = values.clone(),
+        Err(name) => p["error"] = Json::String(name.clone()),
+    }
+    s.execute("imports.set", p).map(|r| r["changed"] == true).map_err(|e| e.to_string())
+}
+
+/// Imports are the server's, not an edit: after a change put the open workbook in place of
+/// another (undo, redo, a tab's finished state made before a snapshot arrived), this gives it
+/// the imports `now` holds again and recalculates. Says whether it had to.
+pub fn keep_imports(s: &mut Session, now: &Workbook) -> bool {
+    let Some(d) = s.active() else { return false };
+    if (d.wb.imports.is_empty() && now.imports.is_empty()) || d.wb.imports == now.imports {
+        return false;
+    }
+    let mut wb = (*d.wb).clone();
+    wb.imports = now.imports.clone();
+    set_workbook_recalc(s, wb);
+    true
 }
 
 #[cfg(test)]
