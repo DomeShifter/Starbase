@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use egui::{Color32, RichText, Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
 
-use super::{Got, PhotoMode, SMALL, link};
+use super::{Got, PhotoMode, SMALL};
 use crate::house;
 use crate::store::{Backend, Method, enc};
 use crate::theme;
@@ -400,21 +400,25 @@ impl PhotoMode {
             if !self.alb.selected.is_empty() {
                 self.sel_bar_ui(ui, store);
             } else {
+                let back = ui.add(house::quiet_with(
+                    Some("chevron_left"),
+                    match t {
+                        Tab::Albums => "Albums",
+                        Tab::Events => "Moments",
+                        _ => "Places",
+                    },
+                    false,
+                ));
+                house::target(&ctx, "album:back", back.rect);
+                if back.clicked() {
+                    self.alb.open = None;
+                    self.clear_selection();
+                    self.alb.ask = Ask::None;
+                    self.pics.clear();
+                    self.viewer = None;
+                }
+                ui.add_space(house::S);
                 ui.horizontal(|ui| {
-                    if ui
-                        .add(link(match t {
-                            Tab::Albums => "‹ Albums",
-                            Tab::Events => "‹ Moments",
-                            _ => "‹ Places",
-                        }))
-                        .clicked()
-                    {
-                        self.alb.open = None;
-                        self.clear_selection();
-                        self.alb.ask = Ask::None;
-                        self.pics.clear();
-                        self.viewer = None;
-                    }
                     ui.label(RichText::new(&c.name).size(house::TITLE).color(theme::text()));
                     let n = self.pics.len();
                     ui.label(

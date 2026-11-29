@@ -12,7 +12,7 @@ use serde_json::{Value as Json, json};
 use super::albums::{Card, Tab, get, post};
 use super::{Got, PhotoMode, Pic, SMALL};
 use crate::house;
-use crate::store::{Backend, Method, enc};
+use crate::store::{Backend, Method};
 use crate::theme;
 
 /// How long the note at the bottom stays (s).
@@ -455,12 +455,13 @@ impl PhotoMode {
         }
     }
 
-    /// "Add photos" in the open album: lists the Photos folder (with subfolders) to choose from.
+    /// "Add photos" in the open album: lists the whole library to choose from.
     pub(super) fn open_picker(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some(album) = self.open_album() else { return };
-        let folder = self.folder.clone().unwrap_or_default();
-        let url = format!("api/photos?folder={}&sort=taken&desc=1&sub=1", enc(&folder));
-        get(ctx, store, &self.library_inbox, &url, Got::Picker);
+        // The whole library the person may see: an album gathers pictures from any folder, and an
+        // Editor's Drive home has Photos switched off, so `folder=<home>` would come back empty.
+        let url = "api/photos?all=1&sort=taken&desc=1";
+        get(ctx, store, &self.library_inbox, url, Got::Picker);
         self.pick.picker = Some(Picker { album, loading: true, ..Default::default() });
     }
 
@@ -603,10 +604,11 @@ impl PhotoMode {
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                    for (x, t) in p.pics.iter().zip(&tex) {
+                    for (i, (x, t)) in p.pics.iter().zip(&tex).enumerate() {
                         // Already in the album: ticked, and can't be taken off here.
                         let locked = have.contains(&x.id);
                         let (rect, resp) = ui.allocate_exact_size(vec2(PICK_TILE, PICK_TILE), Sense::click());
+                        house::target(ctx, &format!("picker:tile:{i}"), rect);
                         let painter = ui.painter_at(rect);
                         painter.rect_filled(rect, 0, Color32::from_rgb(0xE8, 0xEA, 0xED));
                         if let Some(t) = t {

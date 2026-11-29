@@ -109,7 +109,7 @@ def run(browser, testn, theme):
         for g in ("pill-Add photos", "pill-Share", "pill-Rename", "pill-Delete album"):
             assert g not in t, f"Viewer sees {g}"
         b.shot("4-viewer-album")
-        b._at(415, 218)
+        b._at(*b._locate("photos:tile:0"))
         import subprocess
         subprocess.run(["xdotool", "click", "--repeat", "2", "--delay", "120", "1"], check=True)
         assert b.wait_for(lambda: "viewer:bar" in tg(b)), "viewer did not open"
@@ -135,17 +135,36 @@ def run(browser, testn, theme):
         assert b.wait_for(lambda: "pill-Add photos" in tg(b)), "Editor has no Add photos"
         assert "pill-Share" not in tg(b) and "pill-Rename" not in tg(b)
         b.shot("6-editor-album")
-        b.right_click_xy(415, 218)
+        tx, ty = b._locate("photos:tile:0")
+        b.right_click_xy(tx, ty)
+        time.sleep(1)
+        click(b, "photos:sel:more")
         time.sleep(1)
         b.shot("7-editor-menu")
         assert any("Remove from album" in k for k in tg(b)), [k for k in tg(b) if len(k) < 30]
         b.key("Escape")
+        b.key("Escape")
+        # Editor adds one of HIS OWN pictures (the picker lists his library).
+        click(b, "pill-Add photos")
+        time.sleep(2)
+        b.shot("6a-after-add-click")
+        assert b.wait_for(lambda: "picker:tile:0" in tg(b)), [k for k in tg(b) if len(k) < 30]
+        time.sleep(1)
+        b.shot("6b-editor-picker")
+        click(b, "picker:tile:0")
+        b.click_text("Add 1")
+        n = b.wait_for(lambda: len(dig(b.snapshot(), "home", "photos", "items") or []) == 3 or None)
+        assert n, "Editor's own photo did not join the album"
+        b.shot("6c-editor-added")
     print(f"PASS bob (Editor): Add photos + Remove from album, no Share/Rename ({browser} {theme})", flush=True)
     with Session(browser, testn=testn, outdir=out, theme=theme) as s:
         s.sign_in("ada").open("drive", tab="photos")
         light(s, theme)
         to_albums(s)
         open_first_album(s)
+        assert s.wait_for(lambda: len(dig(s.snapshot(), "home", "photos", "items") or []) == 3 or None), "ada does not see bob's photo"
+        s.shot("6d-owner-sees-bobs-photo")
+        print(f"PASS ada sees the picture bob added ({browser} {theme})", flush=True)
         share_dialog(s)
         set_role(s, "bob", "Remove access")
         click(s, "Done")
