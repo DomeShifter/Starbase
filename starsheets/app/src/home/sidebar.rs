@@ -1,4 +1,4 @@
-//! The home screen's left side: My files, Shared with me, Recent, Starred, Bin and the folder tree.
+//! The home screen's left side: My files, Shared with me, Sharing, Recent, Starred, Bin and the folder tree.
 
 use super::*;
 
@@ -84,6 +84,11 @@ impl Home {
                         self.tree(ui, &top, 1, "shared", &|p| View::Shared(Some(p)));
                     }
                 }
+            }
+            if self.accounts {
+                let top = ui.cursor().min;
+                self.node(ui, "Sharing", "group", Some(View::Sharing), None, "sharing");
+                house::target(ui.ctx(), "drive:sharing", Rect::from_min_size(top, vec2(ui.available_width(), 34.0)));
             }
             self.node(ui, "Recent", "schedule", Some(View::Recent), None, "recent");
             self.node(ui, "Starred", "star", Some(View::Starred), None, "starred");
@@ -281,6 +286,7 @@ mod tests {
         for (view, want) in [
             (None, Some(mine("ada"))),
             (Some(View::Recent), Some(mine("ada"))),
+            (Some(View::Sharing), Some(mine("ada"))),
             (Some(View::Starred), Some(mine("ada"))),
             (Some(View::Bin), Some(mine("ada"))),
             (Some(View::Storage), Some(mine("ada"))),
