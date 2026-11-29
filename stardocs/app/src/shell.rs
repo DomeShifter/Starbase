@@ -545,6 +545,8 @@ pub struct Shell {
     fonts: Option<Vec<String>>,
     /// The title being typed over (server documents: the file's name).
     renaming: Option<String>,
+    /// The top bar's save state and its word, for the test hook (card #51).
+    bar: Option<(&'static str, &'static str)>,
     share: crate::share::Share,
     flags: Flags,
     comments_given: CommentsGiven,
@@ -1196,6 +1198,7 @@ impl Shell {
             "saved": saved,
             "notice": link.and_then(Link::notice),
             "saveIcon": link.map(|l| self.save_info(app, l).kind.word()),
+            "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
             "viewOnly": link.is_some_and(Link::view_only),
             "commentOnly": link.is_some_and(Link::comment_only),
             "mode": match Mode::of(app) {
@@ -1972,14 +1975,17 @@ impl Shell {
     fn title_and_menus(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) {
         ui.horizontal(|ui| {
             ui.add_space(4.0);
-            let logo = ui.add(icons::logo(36.0).sense(egui::Sense::click()));
+            // The app switcher (card #51): the same logo button and seven-app panel as Sheets and Drive.
+            let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+            let sw = starbase_design::topbar::app_switcher(ui, look, Some(icons::logo(starbase_design::topbar::LOGO)), "docs", &|slug, px| {
+                (slug == "docs").then(|| icons::logo(px))
+            });
             ui.add_space(6.0);
-            if let Some(link) = link {
-                if logo.on_hover_text(Link::HOME_TIP).clicked() {
-                    link.home();
-                }
-            } else {
-                logo.on_hover_text("Starbase Docs");
+            for (name, rect) in &sw.targets {
+                target(ui.ctx(), name, *rect);
+            }
+            if let Some(slug) = sw.chosen {
+                go_app(link, slug);
             }
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -1994,77 +2000,72 @@ impl Shell {
                 });
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // Your avatar at the far right, as in Starbase Sheets and Slides: a small menu
-                // with who you are and the way back to the home screen.
-                #[cfg(target_arch = "wasm32")]
-                if let Some((name, username, colour)) = link.and_then(Link::me) {
-                    ui.add_space(8.0);
-                    let r = crate::share::avatar(ui, &name, &colour, 32.0).on_hover_text(format!("{name} ({username})"));
-                    egui::Popup::menu(&r).show(|ui| {
-                        ui.set_min_width(240.0);
-                        ui.add_space(6.0);
-                        ui.vertical_centered(|ui| {
-                            crate::share::avatar(ui, &name, &colour, 56.0);
-                            ui.label(RichText::new(format!("Hi, {name}!")).size(18.0).color(chrome_palette().text));
-                            ui.label(RichText::new(&username).size(13.0).color(chrome_palette().text_dim));
-                        });
-                        ui.add_space(6.0);
-                        if ui.button(RichText::new("Starbase home").size(14.0).color(chrome_palette().text)).clicked() {
-                            if let Some(l) = link {
-                                l.home();
+                // The shared right-hand cluster (card #51), in the guide's one order: save state,
+                // version history, comments, Share, account (starbase_design::topbar).
+                let info = link
+                    .map(|l| self.save_info(app, l))
+                    .unwrap_or_else(|| starbase_savestate::SaveInfo { kind: starbase_savestate::SaveKind::Offline, ..Default::default() });
+                let share = match link {
+                    // Opening failed (or hasn't finished), or a share is being saved: greyed.
+                    Some(l) if l.id().is_some() && l.name().is_empty() => Some(false),
+                    Some(_) if self.share.waiting() => Some(false),
+                    // A document on this computer (the desktop program's local mode): no Share.
+                    Some(l) if !l.can_share() => None,
+                    Some(_) => Some(true),
+                    None => Some(false),
+                };
+                let bar = starbase_design::topbar::Right {
+                    save: &info,
+                    dark: crate::theme::is_dark(),
+                    page: chrome_palette().page,
+                    history: link.is_some() && info.history,
+                    comments: Some(is_on(app, &self.flags, "commentsPane")),
+                    share,
+                };
+                let out = starbase_design::topbar::right_cluster(ui, look, &bar, |ui| {
+                    // Your avatar: who you are and the way back to the home screen.
+                    #[cfg(target_arch = "wasm32")]
+                    if let Some((name, username, colour)) = link.and_then(Link::me) {
+                        let r = crate::share::avatar(ui, &name, &colour, 32.0).on_hover_text(format!("{name} ({username})"));
+                        egui::Popup::menu(&r).show(|ui| {
+                            ui.set_min_width(240.0);
+                            ui.add_space(6.0);
+                            ui.vertical_centered(|ui| {
+                                crate::share::avatar(ui, &name, &colour, 56.0);
+                                ui.label(RichText::new(format!("Hi, {name}!")).size(18.0).color(chrome_palette().text));
+                                ui.label(RichText::new(&username).size(13.0).color(chrome_palette().text_dim));
+                            });
+                            ui.add_space(6.0);
+                            if ui.button(RichText::new("Starbase home").size(14.0).color(chrome_palette().text)).clicked() {
+                                if let Some(l) = link {
+                                    l.home();
+                                }
+                                ui.close();
                             }
-                            ui.close();
-                        }
-                    });
-                    ui.add_space(8.0);
+                        });
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let _ = ui;
+                });
+                for (name, rect) in &out.targets {
+                    target(ui.ctx(), name, *rect);
                 }
-                let label = if self.share.waiting() { "Saving…" } else { "Share" };
-                let share = Button::new(RichText::new(label).size(14.0).color(chrome_palette().text))
-                    .fill(chrome_palette().share)
-                    .corner_radius(18.0)
-                    .min_size(vec2(84.0, 36.0));
-                match link {
-                    // Opening failed (or hasn't finished): nothing to share yet.
-                    Some(link) if link.id().is_some() && link.name().is_empty() && !self.share.waiting() => {
-                        ui.add_enabled(false, share).on_disabled_hover_text("The document isn't open");
-                    }
-                    // A document on this computer (the desktop program's local mode): no one to
-                    // share with, so no button.
-                    Some(link) if !link.can_share() => {}
-                    Some(link) => {
-                        if ui.add(share).on_hover_text("Share this document with people on this server").clicked() {
-                            self.share.ask(app, link, ui.ctx());
-                        }
-                    }
-                    None => {
-                        ui.add_enabled(false, share)
-                            .on_disabled_hover_text("Sharing needs a Starbase server: open the document from the home screen");
+                // The old names the tests and scripts know.
+                for (old, new) in [("save-icon", "bar:save"), ("comments-button", "bar:comments")] {
+                    if let Some((_, r)) = out.targets.iter().find(|t| t.0 == new) {
+                        target(ui.ctx(), old, *r);
                     }
                 }
-                // Docs' comment history button: opens WordCraft's comments panel.
-                ui.add_space(8.0);
-                flat(ui);
-                let open = is_on(app, &self.flags, "commentsPane");
-                let r = icon_button(ui, "comment", open).on_hover_text("Show all comments");
-                target(ui.ctx(), "comments-button", r.rect);
-                if r.clicked() {
+                self.bar = Some((info.kind.word(), out.word.unwrap_or("")));
+                if out.comments {
                     run(app, "view.commentsPane", json!({}));
                 }
-                // The save-state icon, in the same place as Sheets and Slides draw it (Sheets:
-                // starsheets/app/src/shell.rs `save_symbol`): the leftmost of the right-hand group,
-                // left of the comments button here and left of Files there. Ochre floppy while
-                // unsaved or saving, green clock once saved; one shared widget (starbase_savestate).
-                if let Some(link) = link {
-                    ui.add_space(8.0);
-                    let info = self.save_info(app, link);
-                    let pal = starbase_savestate::SavePalette::house(chrome_palette().text_dim, chrome_palette().page);
-                    let out = starbase_savestate::save_icon(ui, &info, &pal);
-                    target(ui.ctx(), "save-icon", out.response.rect);
-                    if let Some(card) = out.card {
-                        target(ui.ctx(), "save-icon-card", card);
-                    }
-                    if out.response.clicked() && info.history {
-                        self.flags.history = true;
+                if out.history {
+                    self.flags.history = true;
+                }
+                if out.share {
+                    if let Some(l) = link {
+                        self.share.ask(app, l, ui.ctx());
                     }
                 }
             });
@@ -2483,6 +2484,27 @@ fn bar(ui: &mut Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(1.0, 20.0), egui::Sense::hover());
     ui.painter().rect_filled(r, 0.0, chrome_palette().divider);
     ui.add_space(4.0);
+}
+
+/// The app switcher's pick: Drive's page for that app (`../?app=<slug>`). The desktop program has
+/// no Drive, so there the logo opens a document as before.
+fn go_app(link: Option<&Link>, slug: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = link;
+        if slug != "docs" {
+            if let Some(w) = web_sys::window() {
+                let _ = w.location().set_href(&starbase_design::topbar::switch_url("../", slug));
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = slug;
+        if let Some(l) = link {
+            l.home();
+        }
+    }
 }
 
 fn icon_button(ui: &mut Ui, name: &str, on: bool) -> egui::Response {

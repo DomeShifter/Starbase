@@ -86,6 +86,14 @@ pub(crate) fn browser_dark() -> bool {
     BROWSER_DARK.with(std::cell::Cell::get)
 }
 
+/// Whether the bars draw dark (the browser asked for dark).
+pub(crate) fn is_dark() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return browser_dark();
+    #[cfg(not(target_arch = "wasm32"))]
+    false
+}
+
 pub(crate) fn palette() -> &'static Palette {
     #[cfg(target_arch = "wasm32")]
     if browser_dark() {
