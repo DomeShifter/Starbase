@@ -1,0 +1,2 @@
+### Added
+- Photos settings: a new "AI" part holding face recognition and AI tags. AI tags can be turned on (off by default), the model chosen from a table that shows what each costs (Standard, the default: 372 MB, about 0.8 GB memory, about 22 minutes per 10,000 photos on a modern 4-core processor; Light: 95 MB, about 0.3 GB, about 17 minutes), the model downloaded with a progress bar, and tagging progress followed (card 31).
