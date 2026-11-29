@@ -80,7 +80,7 @@ def check(browser, testn):
 
         # 6. Back returns to Drive (the page the notebook was opened from); Forward reopens it.
         s.pg.go_back()
-        assert s.wait_for(lambda: not s.snapshot("home.notes")), "Back should leave Notes for Drive"
+        assert s.wait_for(lambda: s.pg.title() == "Starbase Drive"), s.pg.title()
         assert s.pg.title() == "Starbase Drive", s.pg.title()
         s.pg.go_forward()
         assert s.wait_for(lambda: saved() and nt().get("id") == first), "Forward lost the notebook"

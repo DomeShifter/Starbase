@@ -151,6 +151,22 @@ pub mod current {
         ];
     }
 
+    /// Notes: the soft tints a note card can have. A note stores the name; the light and the dark
+    /// look each draw their own shade: `(name, light, dark)`.
+    pub mod notes {
+        use super::Hex;
+        pub const COLOURS: [(&str, Hex, Hex); 8] = [
+            ("blue", 0xD9E6FA, 0x1F3556),
+            ("teal", 0xD3EEEA, 0x12403C),
+            ("sage", 0xDBEFD9, 0x21452A),
+            ("amber", 0xFBEBCB, 0x4F3A12),
+            ("red", 0xF8DAD9, 0x552326),
+            ("pink", 0xF8DAE8, 0x51233A),
+            ("purple", 0xE4DCF5, 0x35295A),
+            ("grey", 0xE9EBEE, 0x3A3D42),
+        ];
+    }
+
     /// Photos: the map view, the grey box drawn while a picture loads and the dark box behind a video.
     pub mod photos {
         use super::Hex;

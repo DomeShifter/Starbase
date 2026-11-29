@@ -177,3 +177,35 @@ pub fn remove(ix: &Index, thumb: &str, word: &str) -> rusqlite::Result<()> {
     c.execute("DELETE FROM ai_tags WHERE thumb = ?1 AND word = ?2", params![thumb, word])?;
     Ok(())
 }
+
+/// (pictures `model` has looked at, all ready pictures, tags given) for the progress line.
+pub fn progress(ix: &Index, model: &str) -> (u64, u64, u64) {
+    let c = ix.conn();
+    let q = |sql: &str, args: &[&dyn rusqlite::ToSql]| -> u64 { c.query_row(sql, args, |r| r.get::<_, i64>(0)).unwrap_or(0) as u64 };
+    let all = q("SELECT COUNT(DISTINCT COALESCE(thumb, hash)) FROM photos WHERE state = 1", &[]);
+    let done = q("SELECT COUNT(*) FROM ai_tags_done WHERE model = ?1 AND version >= ?2", &[&model, &TAGS_VERSION]);
+    let tags = q("SELECT COUNT(*) FROM ai_tags WHERE model = ?1", &[&model]);
+    (done.min(all), all, tags)
+}
+
+/// The AI tag words of the pictures whose thumbnail keys start with the given 16-character tags
+/// (the `v` of the picture lists), best first.
+pub fn words_by_tag<'a>(ix: &Index, model: &str, want: impl Iterator<Item = &'a str>) -> std::collections::HashMap<String, Vec<String>> {
+    let mut out = std::collections::HashMap::new();
+    let Ok(mut st) = ix.conn().prepare_cached("SELECT word FROM ai_tags WHERE thumb >= ?1 AND thumb < ?2 AND model = ?3 ORDER BY score DESC, word")
+    else {
+        return out;
+    };
+    for t in want {
+        if t.is_empty() || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        // Keys are lowercase hex: every key that starts with `t` lies between `t` and `t` + "g".
+        let words: Vec<String> =
+            st.query_map(params![t, format!("{t}g"), model], |r| r.get(0)).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default();
+        if !words.is_empty() {
+            out.insert(t.to_string(), words);
+        }
+    }
+    out
+}
