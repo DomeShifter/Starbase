@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 sys.path.insert(0, ".")
 import starbase_ui as ui  # noqa: E402
 
-APPS = [("drive", None), ("photos", "photos"), ("kanban", "kanban"), ("sheets", None), ("docs", None), ("slides", None)]
+APPS = [("drive", None), ("photos", "photos"), ("sheets", None), ("docs", None), ("slides", None), ("kanban", None)]
 
 
 def shots(br, theme, testn, tag):
@@ -22,7 +22,16 @@ def shots(br, theme, testn, tag):
         s.sign_in("ada")
         for app, tab in APPS:
             try:
-                if app in ("drive", "photos", "kanban"):
+                if app == "kanban":  # a board has no tab: make one with a fixed name, as a person would
+                    s.open("drive")
+                    s.wait_text("New")
+                    s.click_text("New")
+                    s.click_text("New Kanban board")
+                    s.click_text("kanban:board-name")
+                    s.pg.keyboard.type("Design check")
+                    s.click_text("kanban:create")
+                    s.wait_text("kanban:add:0")
+                elif app in ("drive", "photos"):
                     s.open("drive", tab=tab)
                 else:
                     s.open(app)
@@ -34,6 +43,14 @@ def shots(br, theme, testn, tag):
 
 
 def ae(a, b):
+    # The Drive sidebar's "x KB used of y GB free" line depends on the server's data, not on design: blank it in
+    # copies of both shots (a 260x24 box at the left edge, 550-580 px down).
+    m = []
+    for f in (a, b):
+        g = f.replace(".png", "-m.png")
+        subprocess.run(["magick", f, "-fill", "black", "-draw", "rectangle 0,550 260,580", g], check=True)
+        m.append(g)
+    a, b = m
     r = subprocess.run(["magick", "compare", "-metric", "AE", a, b, "null:"], capture_output=True, text=True)
     try:
         return int(float(r.stderr.split()[0]))
