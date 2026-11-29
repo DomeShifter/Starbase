@@ -142,7 +142,7 @@ fn prompt_ui(ctx: &egui::Context) {
             looks::dialog_frame().inner_margin(egui::Margin::same(16)).show(ui, |ui| {
                 ui.set_max_width(360.0);
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(clip::PROMPT_TITLE).size(16.0).strong().color(crate::shell::TEXT));
+                    ui.label(egui::RichText::new(clip::PROMPT_TITLE).size(16.0).strong().color(crate::theme::palette().text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let x = match crate::icons::icon_px("close", 20.0) {
                             Some(img) => egui::Button::image(img),
@@ -155,7 +155,7 @@ fn prompt_ui(ctx: &egui::Context) {
                     });
                 });
                 if clip::explain() {
-                    ui.label(egui::RichText::new(clip::PROMPT_REASON).size(13.0).color(crate::shell::TEXT));
+                    ui.label(egui::RichText::new(clip::PROMPT_REASON).size(13.0).color(crate::theme::palette().text));
                     let mut off = false;
                     let r = ui.checkbox(&mut off, clip::DONT_EXPLAIN);
                     crate::shell::target(ui.ctx(), "paste prompt: don't explain again", r.rect);

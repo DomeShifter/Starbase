@@ -278,7 +278,7 @@ impl eframe::App for WebShell {
         self.shell.ui(&mut self.app, ui, self.link.as_ref());
         self.app.ui(ui);
         // The page's right-click menu entries as test targets ("context: Copy", …).
-        let items = ui.ctx().data_mut(|d| d.remove_temp::<Vec<(String, egui::Rect)>>(egui::Id::new(wordcraft_ui_egui::CONTEXT_MENU_ITEMS)));
+        let items = ui.ctx().data_mut(|d| d.remove_temp::<Vec<(String, egui::Rect)>>(egui::Id::unique(wordcraft_ui_egui::CONTEXT_MENU_ITEMS)));
         for (label, rect) in items.unwrap_or_default() {
             crate::shell::target(ui.ctx(), &format!("context: {label}"), rect);
         }
