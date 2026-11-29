@@ -136,7 +136,35 @@ pub fn start() {
                     }
                     // `?test`: window.stardocs for agents and scripts (testhook.rs, TESTING.md).
                     let test = crate::testhook::TestHook::install(&cc.egui_ctx);
-                    Ok(Box::new(WebShell { app, inbox, messages, prefs, shell: crate::shell::Shell::default(), link, test, dark }))
+                    // UK English unless the account chose US (the shared choice always wins, so Docs and Sheets agree).
+                    // One spelling choice for all of Starbase: the key Sheets' Spelling tab writes.
+                    let (spell_on, spell_lang) = spell_prefs();
+                    app.session.prefs.default_language = Some(spell_lang);
+                    // Either way: Off must not stay saved in Docs' own prefs once Sheets turns it back on.
+                    app.session.prefs.check_spelling = spell_on;
+                    app.session.view.proofing = spell_on;
+                    // The account's own words, from the server (words.rs).
+                    let words_inbox: WordsInbox = Rc::new(RefCell::new(None));
+                    crate::words::update_info(|i| i.load = "pending".into());
+                    {
+                        let (slot, ctx) = (words_inbox.clone(), cc.egui_ctx.clone());
+                        wasm_bindgen_futures::spawn_local(async move {
+                            *slot.borrow_mut() = Some(starbase_spell::web::list().await);
+                            ctx.request_repaint();
+                        });
+                    }
+                    Ok(Box::new(WebShell {
+                        app,
+                        inbox,
+                        messages,
+                        prefs,
+                        shell: crate::shell::Shell::default(),
+                        link,
+                        test,
+                        dark,
+                        words: crate::words::Sync::default(),
+                        words_inbox,
+                    }))
                 }),
             )
             .await;
@@ -177,6 +205,22 @@ struct WebShell {
     /// `window.stardocs`, only when the URL has `test` (testhook.rs).
     test: Option<crate::testhook::TestHook>,
     dark: Rc<Cell<bool>>,
+    /// The account's own spelling words (words.rs).
+    words: crate::words::Sync,
+    words_inbox: WordsInbox,
+}
+
+/// The answer of the start-up `GET /api/words`, filled by the async load.
+type WordsInbox = Rc<RefCell<Option<Result<Vec<String>, starbase_spell::web::WordsError>>>>;
+
+/// Starbase's one spelling choice (`{"on":bool,"lang":"en-GB"|"en-US"}` under `starsheets.spell`,
+/// written by the Spelling tab in Sheets; same format as starsheets/app/src/spellprefs.rs).
+/// Unreadable or missing: on, British English.
+fn spell_prefs() -> (bool, String) {
+    let stored = local_storage().and_then(|s| s.get_item("starsheets.spell").ok().flatten());
+    let v: serde_json::Value = stored.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or(serde_json::Value::Null);
+    let lang = v["lang"].as_str().and_then(starbase_spell::Language::from_code).unwrap_or(starbase_spell::Language::EnGb);
+    (v["on"].as_bool().unwrap_or(true), lang.code().to_string())
 }
 
 fn local_storage() -> Option<web_sys::Storage> {
@@ -212,6 +256,49 @@ fn stored_prefs() -> Option<String> {
     local_storage()?.get_item(crate::prefs::KEY).ok()?
 }
 
+impl WebShell {
+    /// Own spelling words: apply the server's list once it arrives, then send each change of the
+    /// engine's list (right-click "Add to Dictionary", the Proofing tab) back to the account.
+    fn sync_words(&mut self, ctx: &egui::Context) {
+        use wordcraft_engine::proof;
+        let answer = self.words_inbox.borrow_mut().take();
+        if let Some(answer) = answer {
+            match answer {
+                Ok(list) => {
+                    for w in &list {
+                        proof::add_word(w);
+                    }
+                    self.words.loaded(list, proof::dictionary_generation());
+                    crate::words::update_info(|i| i.load = "ok".into());
+                }
+                Err(e) => {
+                    // Signed out or no server: this visit's words stay in memory. Sending starts
+                    // only after a successful load, so nothing is posted to a server that said no.
+                    log::info!("spelling words: not loaded ({e})");
+                    crate::words::update_info(|i| i.load = if e.signed_out() { "signed-out" } else { "offline" }.into());
+                }
+            }
+            ctx.request_repaint();
+        }
+        let plan = self.words.plan(proof::dictionary_generation(), proof::user_dictionary);
+        for (word, add) in plan.add.into_iter().map(|w| (w, true)).chain(plan.remove.into_iter().map(|w| (w, false))) {
+            let ctx = ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = if add { starbase_spell::web::add(&word).await } else { starbase_spell::web::remove(&word).await };
+                crate::words::update_info(|i| match (&result, add) {
+                    (Ok(_), true) => i.sent_add += 1,
+                    (Ok(_), false) => i.sent_remove += 1,
+                    (Err(_), _) => i.failed += 1,
+                });
+                if let Err(e) = result {
+                    log::warn!("spelling words: could not {} {word:?}: {e}", if add { "save" } else { "remove" });
+                }
+                ctx.request_repaint();
+            });
+        }
+    }
+}
+
 impl eframe::App for WebShell {
     /// Runs one browser frame: forwards queued host messages to the status bar, advances the app,
     /// then writes changed preferences to browser storage immediately, because a reload or closed
@@ -222,6 +309,7 @@ impl eframe::App for WebShell {
             self.app.status(msg);
         }
         crate::theme::set_browser_dark(&mut self.app, self.dark.get());
+        self.sync_words(ctx);
         self.app.logic(ctx);
         if let Some(link) = &self.link {
             // Comments and tracked changes are signed with the server account's name; the name

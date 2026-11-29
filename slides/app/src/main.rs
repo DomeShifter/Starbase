@@ -38,6 +38,8 @@ mod host;
 mod presenter;
 #[cfg(target_arch = "wasm32")]
 mod server;
+#[cfg(any(target_arch = "wasm32", test))]
+mod spelling;
 #[cfg(target_arch = "wasm32")]
 mod testhook;
 #[cfg(target_arch = "wasm32")]
