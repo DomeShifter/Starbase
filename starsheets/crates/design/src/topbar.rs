@@ -124,7 +124,7 @@ pub fn right_cluster(ui: &mut Ui, look: &Look, bar: &Right, account: impl FnOnce
     }
     out.targets.push(("bar:save", icon.response.rect));
     let now = ui.input(|i| i.time);
-    let id = egui::Id::new("starbase_bar_saved_at");
+    let id = egui::Id::unique("starbase_bar_saved_at");
     let since = ui.ctx().data_mut(|d| {
         let at = d.get_temp_mut_or_insert_with(id, || (bar.save.kind, now));
         if at.0 != bar.save.kind {
@@ -154,7 +154,7 @@ pub fn right_cluster(ui: &mut Ui, look: &Look, bar: &Right, account: impl FnOnce
 fn icon_button(ui: &mut Ui, look: &Look, id: &str, open: bool, enabled: bool, tip: &str, draw: fn(&egui::Painter, Rect, Color32)) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(vec2(ICON_BOX, ICON_BOX), Sense::hover());
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let r = ui.interact(rect, ui.id().with(id), sense).on_hover_text(tip);
+    let r = ui.interact(rect, ui.scope_id().with(id), sense).on_hover_text(tip);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
     if open {
         ui.painter().circle_filled(rect.center(), ICON_BOX / 2.0, look.selected);
@@ -204,7 +204,7 @@ pub fn app_switcher(
 ) -> SwitchOut {
     let mut out = SwitchOut::default();
     let (rect, _) = ui.allocate_exact_size(vec2(LOGO, LOGO), Sense::hover());
-    let button = ui.interact(rect, ui.id().with("bar_logo"), Sense::click()).on_hover_text("Starbase apps");
+    let button = ui.interact(rect, ui.scope_id().with("bar_logo"), Sense::click()).on_hover_text("Starbase apps");
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Starbase apps"));
     if button.hovered() || button.has_focus() {
         ui.painter().rect_filled(rect.expand(2.0), 8.0, look.hover);
@@ -215,12 +215,12 @@ pub fn app_switcher(
     }
     out.targets.push(("bar:logo".into(), rect));
     const CELL: f32 = 88.0;
-    let shown = egui::Popup::menu(&button).id(ui.id().with("bar_apps_panel")).show(|ui| {
+    let shown = egui::Popup::menu(&button).id(ui.scope_id().with("bar_apps_panel")).show(|ui| {
         ui.set_min_width(3.0 * CELL + 2.0 * GAP);
         egui::Grid::new("bar_apps_grid").spacing(vec2(GAP, GAP)).show(ui, |ui| {
             for (i, (slug, name)) in APPS.iter().enumerate() {
                 let (cell, _) = ui.allocate_exact_size(vec2(CELL, CELL), Sense::hover());
-                let r = ui.interact(cell, ui.id().with(("bar_app", *slug)), Sense::click()).on_hover_text(*name);
+                let r = ui.interact(cell, ui.scope_id().with(("bar_app", *slug)), Sense::click()).on_hover_text(*name);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *name));
                 if *slug == current {
                     ui.painter().rect_filled(cell, 8.0, look.selected);

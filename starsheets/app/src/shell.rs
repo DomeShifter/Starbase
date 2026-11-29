@@ -985,6 +985,13 @@ pub(crate) fn header_name(app: &SheetApp) -> String {
 }
 
 /// An app's logo for the app switcher.
+#[cfg(not(target_arch = "wasm32"))]
+fn app_logo(_slug: &str, _px: f32) -> Option<egui::Image<'static>> {
+    None
+}
+
+/// An app's logo for the app switcher.
+#[cfg(target_arch = "wasm32")]
 fn app_logo(slug: &str, px: f32) -> Option<egui::Image<'static>> {
     match slug {
         "drive" => icons::drive_logo(px),
@@ -1063,7 +1070,7 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
             if let Some((_, r)) = out.targets.iter().find(|t| t.0 == "bar:save") {
                 house::target(ui.ctx(), "save-icon", *r);
             }
-            ui.ctx().data_mut(|m| m.insert_temp(egui::Id::new("starbase_bar_state"), (info.kind.word(), out.word.unwrap_or(""))));
+            ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starbase_bar_state"), (info.kind.word(), out.word.unwrap_or(""))));
             if out.history {
                 ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starsheets_files_request"), "versions".to_string()));
             }
