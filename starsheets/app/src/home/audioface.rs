@@ -47,7 +47,7 @@ pub(super) fn face(has_art: bool) -> Face {
 /// wide, the picture (half as tall as it is wide, or what room is left) above the controls, the
 /// pair centred. Depends on nothing else, so the player never moves while it plays.
 pub(super) fn layout(area: Rect) -> (Rect, Rect) {
-    let w = area.width().min(MAX_W).max(0.0);
+    let w = area.width().clamp(0.0, MAX_W);
     let gap = house::M;
     let pic_h = (w * 0.5).min(area.height() - CONTROLS_H - gap).max(0.0);
     let total = pic_h + if pic_h > 0.0 { gap } else { 0.0 } + CONTROLS_H;
