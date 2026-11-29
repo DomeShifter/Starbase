@@ -47,8 +47,12 @@ impl Step {
         match self {
             Step::Star { id, on } => (Method::Post, format!("api/files/{id}/star"), Some(format!("{{\"on\":{}}}", !on).into_bytes())),
             Step::Rotate { id, left } => (Method::Post, format!("api/photos/rotate/{id}"), Some(rotate_body(!left))),
-            Step::AlbumAdd { album, ids } => (Method::Post, format!("api/photos/albums/{}/remove", enc(album)), files(ids)),
-            Step::AlbumRemove { album, ids } => (Method::Post, format!("api/photos/albums/{}/add", enc(album)), files(ids)),
+            Step::AlbumAdd { album, ids } => {
+                (Method::Post, format!("api/photos/albums/{}/remove", crate::home::photos::albums::album_path(album)), files(ids))
+            }
+            Step::AlbumRemove { album, ids } => {
+                (Method::Post, format!("api/photos/albums/{}/add", crate::home::photos::albums::album_path(album)), files(ids))
+            }
             _ => {
                 let (m, u) = self.drive_request();
                 (m, u, None)

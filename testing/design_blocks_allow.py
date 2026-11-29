@@ -24,8 +24,12 @@ def count(source):
             n = 0
             for needle in needles:
                 for m in re.finditer(re.escape(needle), line):
-                    if kind != "text-size" or line[m.end():m.end() + 1].isdigit():
-                        n += 1
+                    if kind == "text-size" and not line[m.end():m.end() + 1].isdigit():
+                        continue
+                    # whole names only: RadioButton::new( is not Button::new( (same as blocks_check.rs)
+                    if needle[0].isalpha() and m.start() and (line[m.start() - 1].isalnum() or line[m.start() - 1] == "_"):
+                        continue
+                    n += 1
             if n:
                 out[kind] = out.get(kind, 0) + n
     return out

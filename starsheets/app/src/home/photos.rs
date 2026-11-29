@@ -27,6 +27,7 @@ mod people;
 mod pick;
 mod scan;
 mod scrub;
+mod share;
 pub(super) mod shell;
 mod timeline;
 mod upload;
@@ -53,7 +54,7 @@ const GAP: f32 = 4.0;
 const RETRY: f64 = 2.0;
 /// How often the listing is asked for again while pictures are still being read (s).
 const RELIST: f64 = 3.0;
-/// How long after a paste the open folder keeps being listed again (see `relist_until`).
+/// How long after a paste or an upload the open folder keeps being listed again (see `relist_until`).
 pub(super) const PASTE_RELIST_FOR: f64 = 12.0;
 
 /// Whether the open folder should be listed again: pictures still being prepared, a paste just
@@ -223,6 +224,10 @@ pub(super) enum Got {
     /// The Duplicates list for a folder (dups.rs).
     Dups(String, Json),
     Opened(albums::Tab, String, Json),
+    /// An album's Share dialog (share.rs): its members (album OWNER/ID, the album), and the
+    /// accounts on this server.
+    AlbumMembers(String, Json),
+    AlbumUsers(Json),
     /// An album changed: ask again.
     Changed,
     /// A person changed (people.rs): what the opened one is called now.
@@ -244,9 +249,13 @@ pub(super) enum Got {
     InfoDetail(String, Json),
     /// A save of the Info panel's fields: the picture, then the new etag and fields, or what went wrong.
     InfoSaved(String, Result<(String, Json), String>),
+    /// An AI tag kept or removed in the Info panel: the picture, then nothing or what went wrong.
+    AiTagDone(String, Result<(), String>),
     Nothing,
     /// A file picked for upload (name, bytes), and the answer for upload number n (true: a duplicate).
     Picked(String, Vec<u8>),
+    /// What a Paste found on the computer's clipboard (pictures, or why none).
+    OsPaste(crate::store::Pasted),
     Uploaded(usize, Result<bool, String>),
 }
 
@@ -411,6 +420,9 @@ pub(super) struct PhotoMode {
     keys_free: bool,
     /// Ctrl/⌘-V presses the grid acted on (test hook: tells a lost key from a lost paste).
     paste_keys: u32,
+    /// The folder menu's Paste has something to take (Starbase's own Copy, or an https page that may
+    /// read the computer's clipboard); set by the Drive around Photos every frame. Greyed otherwise.
+    pub can_paste: bool,
 }
 
 impl Default for PhotoMode {
@@ -462,6 +474,7 @@ impl Default for PhotoMode {
             bg_open: false,
             keys_free: false,
             paste_keys: 0,
+            can_paste: false,
         }
     }
 }
@@ -732,6 +745,8 @@ impl PhotoMode {
                 Got::Cards(t, v) => self.alb.take_cards(t, &v),
                 Got::Map(v) => self.map.take(&v),
                 Got::Opened(t, key, v) => self.take_opened(t, &key, &v),
+                Got::AlbumMembers(key, v) => self.alb.share.take_members(&key, &v),
+                Got::AlbumUsers(v) => self.alb.share.take_users(&v),
                 Got::Dups(f, v) => self.dups.take(&f, &v),
                 Got::Changed => self.alb.changed(ctx, store, &self.library_inbox),
                 Got::PersonIs(id) => self.people_changed(ctx, store, id),
@@ -765,6 +780,14 @@ impl PhotoMode {
                         }
                     }
                 },
+                Got::AiTagDone(id, r) => {
+                    if let Err(e) = r {
+                        crate::house::toast(ctx, &e);
+                    }
+                    // Read again: a kept tag changed the picture's tags (and so the details' etag);
+                    // after a failure this puts the row right.
+                    self.refresh_info(ctx, store, &id);
+                }
                 Got::InPhoto(id, v) => {
                     if self.info_faces.as_ref().is_some_and(|f| f.0 == id) {
                         self.info_faces = Some((id, v));
@@ -774,6 +797,18 @@ impl PhotoMode {
                 Got::Picked(name, bytes) => {
                     let f = folder.clone().or_else(|| self.folder.clone()).unwrap_or_default();
                     self.upload_add(&f, name, bytes);
+                }
+                Got::OsPaste(got) => {
+                    let f = folder.clone().or_else(|| self.folder.clone()).unwrap_or_default();
+                    if got.files.is_empty() {
+                        self.out.push(Out::PasteOwn(got.status));
+                    } else {
+                        let n = got.files.len();
+                        for (name, bytes) in got.files {
+                            self.upload_add(&f, name, bytes);
+                        }
+                        self.say(ctx, if n == 1 { "Pasting 1 picture".into() } else { format!("Pasting {n} pictures") }, None);
+                    }
                 }
                 Got::Uploaded(i, r) => self.upload_answer(i, r, now),
                 Got::Listed(request, result) => {
@@ -814,6 +849,7 @@ impl PhotoMode {
                     ctx.request_repaint_after(std::time::Duration::from_secs_f64(RETRY));
                 }
                 Got::Error(e) => {
+                    self.alb.share.failed(&e);
                     self.loading = false;
                     self.error = Some(e);
                 }
@@ -876,6 +912,9 @@ impl PhotoMode {
         } else if id.starts_with("face/") {
             // People's sharp face pictures: "face/FACE/FILE".
             format!("api/photos/people/{id}?v={}", v.unwrap_or(""))
+        } else if size == ORIGINAL && self.alb.pass.contains_key(id) {
+            // Shared with me through an album: the album pass gives the screen size, not the file.
+            format!("api/photos/thumb/{id}/{SCREEN}?v={}", v.unwrap_or(""))
         } else if size == ORIGINAL {
             format!("api/files/{id}/raw")
         } else if self.browse_my_files() && size == SMALL {
@@ -901,6 +940,11 @@ impl PhotoMode {
                 Some(v) => format!("api/photos/thumb/{id}/{size}?v={v}"),
                 None => format!("api/photos/thumb/{id}/{size}"),
             }
+        };
+        let url = if url.starts_with("api/photos/thumb/") {
+            format!("{url}{}", self.album_pass(id, if url.contains('?') { '&' } else { '?' }))
+        } else {
+            url
         };
         self.asking.insert(k.clone());
         self.image_requests += 1;
@@ -930,7 +974,7 @@ impl PhotoMode {
         store.call(
             ctx,
             Method::Get,
-            &format!("api/photos/faces/{}", enc(id)),
+            &format!("api/photos/faces/{}{}", enc(id), self.album_pass(id, '?')),
             None,
             Box::new(move |a| {
                 let v = match a {
@@ -942,6 +986,12 @@ impl PhotoMode {
         );
     }
 
+    /// `?album=OWNER/ID` (after `sep`) for a picture I see only through an album shared with me
+    /// (the server's album pass); nothing for my own pictures.
+    pub(super) fn album_pass(&self, id: &str, sep: char) -> String {
+        self.alb.pass.get(id).map_or_else(String::new, |a| format!("{sep}album={}", enc(a)))
+    }
+
     /// Asks for picture `id`'s details for the Info panel, once per picture.
     pub(super) fn ask_info(&mut self, ctx: &egui::Context, store: &Backend, id: &str) {
         if self.info_detail.as_ref().is_some_and(|f| f.0 == id) {
@@ -949,11 +999,19 @@ impl PhotoMode {
         }
         self.info_detail = Some((id.to_string(), Json::Null));
         self.info_edit = None;
+        self.refresh_info(ctx, store, id);
+    }
+
+    /// Reads picture `id`'s details again, keeping the ones shown until the answer comes.
+    fn refresh_info(&mut self, ctx: &egui::Context, store: &Backend, id: &str) {
+        if !self.info_detail.as_ref().is_some_and(|f| f.0 == id) {
+            return;
+        }
         let (inbox, ctx2, id2) = (self.inbox.clone(), ctx.clone(), id.to_string());
         store.call(
             ctx,
             Method::Get,
-            &format!("api/photos/info/{}", enc(id)),
+            &format!("api/photos/info/{}{}", enc(id), self.album_pass(id, '?')),
             None,
             Box::new(move |a| {
                 let v = match a {
@@ -961,6 +1019,33 @@ impl PhotoMode {
                     _ => serde_json::json!({}),
                 };
                 Self::push(&inbox, &ctx2, Got::InfoDetail(id2, v));
+            }),
+        );
+    }
+
+    /// Keeps (`keep`: it becomes one of the picture's tags) or removes (wrong, for everyone) the AI
+    /// tag `word` of picture `id`. Shown at once; read again when the server answers.
+    pub(super) fn ai_tag(&mut self, ctx: &egui::Context, store: &Backend, id: &str, word: &str, keep: bool) {
+        let Some((_, d)) = self.info_detail.as_mut().filter(|f| f.0 == id) else { return };
+        *d = super::viewer::ai_tag_applied(d, word, keep);
+        let (inbox, ctx2, id2) = (self.inbox.clone(), ctx.clone(), id.to_string());
+        let body = serde_json::to_vec(&serde_json::json!({ "word": word })).unwrap_or_default();
+        let what = if keep { "keep" } else { "remove" };
+        store.call(
+            ctx,
+            Method::Post,
+            &format!("api/photos/tags/{}/{what}", enc(id)),
+            Some(body),
+            Box::new(move |a| {
+                let r = match a {
+                    Ok((200, _)) => Ok(()),
+                    Ok((_, b)) => Err(serde_json::from_slice::<Json>(&b)
+                        .ok()
+                        .and_then(|v| v["error"].as_str().map(str::to_string))
+                        .unwrap_or_else(|| "The AI tag couldn't be changed.".into())),
+                    Err(e) => Err(format!("The AI tag couldn't be changed: {e}")),
+                };
+                Self::push(&inbox, &ctx2, Got::AiTagDone(id2, r));
             }),
         );
     }
@@ -1169,9 +1254,18 @@ impl PhotoMode {
                 ui.close();
             }
             house::menu_sep(ui);
-            if house::menu_row(ui, Some("content_paste"), "Paste", "Ctrl+V", true) {
-                chosen = Some(Out::Paste);
+            if house::menu_row(ui, Some("content_paste"), "Paste", "Ctrl+V", self.can_paste) {
+                chosen = Some(Out::Paste(false));
                 ui.close();
+            }
+            if !self.can_paste {
+                // Greyed on plain http: the browser lets only Ctrl+V hand over other apps' pictures.
+                ui.horizontal(|ui| {
+                    ui.add_space(f32::from(house::MENU_INSET) + 20.0 + ui.spacing().icon_spacing);
+                    let hint = "Use Ctrl+V to paste from other apps";
+                    let r = ui.label(RichText::new(hint).size(house::NOTE).color(theme::text_dim()));
+                    house::target(ui.ctx(), hint, r.rect);
+                });
             }
         });
         self.bg_open = resp.context_menu_opened();
@@ -1264,7 +1358,7 @@ impl PhotoMode {
             }
             if paste {
                 self.paste_keys += 1;
-                self.out.push(Out::Paste);
+                self.out.push(Out::Paste(true));
             }
         }
         if free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
@@ -1328,6 +1422,9 @@ impl PhotoMode {
             house::menu(ui, 240.0);
             for (act, icon, label) in pick::menu_rows(in_album, self.locked_tab()) {
                 if !self.in_library() && matches!(act, Act::AddTo | Act::Lock) {
+                    continue;
+                }
+                if self.guest().is_some_and(|edit| !pick::guest_may(act, edit)) {
                     continue;
                 }
                 if house::menu_row(ui, Some(icon), label, "", true) {
@@ -1421,6 +1518,7 @@ impl PhotoMode {
             "bgMenuOpen": self.bg_open,
             "keysFree": self.keys_free,
             "pasteKeys": self.paste_keys,
+            "canPaste": self.can_paste,
             "shown": shown,
             "folder": self.folder,
             "enabled": self.enabled,

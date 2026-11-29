@@ -12,7 +12,7 @@ use serde_json::{Value as Json, json};
 use super::albums::{Card, Tab, get, post};
 use super::{Got, PhotoMode, Pic, SMALL};
 use crate::house;
-use crate::store::{Backend, Method, enc};
+use crate::store::{Backend, Method};
 use crate::theme;
 
 /// How long the note at the bottom stays (s).
@@ -118,6 +118,12 @@ pub(super) fn menu_rows(in_album: bool, in_locked: bool) -> Vec<(Act, &'static s
     v
 }
 
+/// In an album shared with me, only what the album pass allows: open and look (Info), and
+/// Remove from album for Editors and Managers. The rest (stars, downloads, the bin) is PR 3.
+pub(super) fn guest_may(act: Act, edit: bool) -> bool {
+    matches!(act, Act::Open | Act::Info | Act::SelectAll) || (edit && act == Act::Remove)
+}
+
 /// The selection bar: (command, icon, label, shown on the bar). The first four stay on the bar;
 /// the rest sit in its More menu. "Remove from album" only in an album.
 pub(super) fn sel_rows(in_album: bool) -> Vec<(Act, &'static str, &'static str, bool)> {
@@ -144,7 +150,11 @@ pub(in crate::home) enum Out {
     Copy(Vec<String>),
     /// Right-click in the folder: New folder, Paste (Starbase's copy, else pictures on the computer's clipboard).
     NewFolder,
-    Paste,
+    /// Paste (true: Ctrl+V, whose paste event carries the computer's pictures; false: the menu).
+    Paste(bool),
+    /// The computer's clipboard had no picture: paste Starbase's own Copy, else say why not
+    /// (the status from `store::Pasted`).
+    PasteOwn(String),
     /// A Photos action that is done, for Ctrl+Z (label, steps).
     Did(String, Vec<crate::home::undo::Step>),
     /// The note's Undo button (or Ctrl+Z in the viewer).
@@ -194,6 +204,20 @@ pub(super) fn added_text(name: &str, added: u64, asked: u64) -> String {
         (0, n) => format!("All {n} were already in {name}"),
         (a, 1) => format!("{a} added to {name}, 1 was already there"),
         (a, n) => format!("{a} added to {name}, {n} were already there"),
+    }
+}
+
+/// The picker's main button: "Add" while nothing is chosen (greyed out), then "Add N".
+pub(super) fn add_label(n: usize) -> String {
+    if n == 0 { "Add".to_string() } else { format!("Add {n}") }
+}
+
+/// The picker footer's count line.
+pub(super) fn chosen_text(n: usize) -> String {
+    match n {
+        0 => "Click pictures to choose them".to_string(),
+        1 => "1 picture chosen".to_string(),
+        _ => format!("{n} pictures chosen"),
     }
 }
 
@@ -272,8 +296,18 @@ impl PhotoMode {
         }
     }
 
+    /// In an album shared with me: Some(whether I may add and remove pictures). None elsewhere.
+    pub(in crate::home) fn guest(&self) -> Option<bool> {
+        self.open_album().filter(|c| !c.owner.is_empty()).map(|_| super::albums::may(&self.alb.role).0)
+    }
+
     /// Runs `act` on `ids` (square `at` for Open).
     pub(in crate::home) fn act(&mut self, ctx: &egui::Context, store: &Backend, act: Act, ids: Vec<String>, at: Option<usize>) {
+        if let Some(edit) = self.guest()
+            && !guest_may(act, edit)
+        {
+            return;
+        }
         if ids.is_empty() && act != Act::SelectAll {
             return;
         }
@@ -328,11 +362,11 @@ impl PhotoMode {
             Act::RotateLeft | Act::RotateRight => self.rotate(ctx, store, ids, act == Act::RotateLeft),
             Act::Remove => {
                 let Some(c) = self.open_album() else { return };
-                post(ctx, store, &self.library_inbox, &format!("api/photos/albums/{}/remove", c.id), json!({ "files": ids }));
+                post(ctx, store, &self.library_inbox, &format!("{}/remove", c.api()), json!({ "files": ids }));
                 let n = ids.len();
                 self.pics.retain(|p| !ids.contains(&p.id));
                 self.clear_selection();
-                self.out.push(Out::Did(format!("Removed from {}", c.name), vec![crate::home::undo::Step::AlbumRemove { album: c.id.clone(), ids }]));
+                self.out.push(Out::Did(format!("Removed from {}", c.name), vec![crate::home::undo::Step::AlbumRemove { album: c.key(), ids }]));
                 self.say_undo(ctx, format!("Removed {n} from {}", c.name));
             }
         }
@@ -346,7 +380,7 @@ impl PhotoMode {
         store.call(
             ctx,
             Method::Post,
-            &format!("api/photos/albums/{}/add", enc(&c.id)),
+            &format!("{}/add", c.api()),
             Some(json!({ "files": ids }).to_string().into_bytes()),
             Box::new(move |a| PhotoMode::push(&inbox, &ctx2, answer(a, id, name, asked))),
         );
@@ -420,6 +454,9 @@ impl PhotoMode {
                 if !self.in_library() {
                     rows.retain(|(act, _, _, _)| *act != Act::AddTo);
                 }
+                if let Some(edit) = self.guest() {
+                    rows.retain(|(act, _, _, _)| guest_may(*act, edit));
+                }
                 let more = house::icon_button(ui, "more_vert", "More", false);
                 house::target(&ctx, "photos:sel:more", more.rect);
                 egui::Popup::menu(&more).show(|ui| {
@@ -449,12 +486,13 @@ impl PhotoMode {
         }
     }
 
-    /// "Add photos" in the open album: lists the Photos folder (with subfolders) to choose from.
+    /// "Add photos" in the open album: lists the whole library to choose from.
     pub(super) fn open_picker(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some(album) = self.open_album() else { return };
-        let folder = self.folder.clone().unwrap_or_default();
-        let url = format!("api/photos?folder={}&sort=taken&desc=1&sub=1", enc(&folder));
-        get(ctx, store, &self.library_inbox, &url, Got::Picker);
+        // The whole library the person may see: an album gathers pictures from any folder, and an
+        // Editor's Drive home has Photos switched off, so `folder=<home>` would come back empty.
+        let url = "api/photos?all=1&sort=taken&desc=1";
+        get(ctx, store, &self.library_inbox, url, Got::Picker);
         self.pick.picker = Some(Picker { album, loading: true, ..Default::default() });
     }
 
@@ -597,10 +635,11 @@ impl PhotoMode {
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                    for (x, t) in p.pics.iter().zip(&tex) {
+                    for (i, (x, t)) in p.pics.iter().zip(&tex).enumerate() {
                         // Already in the album: ticked, and can't be taken off here.
                         let locked = have.contains(&x.id);
                         let (rect, resp) = ui.allocate_exact_size(vec2(PICK_TILE, PICK_TILE), Sense::click());
+                        house::target(ctx, &format!("picker:tile:{i}"), rect);
                         let painter = ui.painter_at(rect);
                         painter.rect_filled(rect, 0, Color32::from_rgb(0xE8, 0xEA, 0xED));
                         if let Some(t) = t {
@@ -623,18 +662,15 @@ impl PhotoMode {
                     }
                 });
             });
-            ui.add_space(house::L);
-            ui.horizontal(|ui| {
-                let n = p.chosen.len();
-                let label = if n == 0 { "Add".to_string() } else { format!("Add {n}") };
-                let b = if n > 0 { house::primary(&label) } else { house::primary_off(&label) };
-                if ui.add(b).clicked() && n > 0 {
-                    add = true;
-                }
-                if ui.add(house::secondary("Cancel")).clicked() {
-                    cancel = true;
-                }
-            });
+            // Footer: "N chosen" on the left; Cancel and the main "Add N" at the bottom right.
+            let n = p.chosen.len();
+            let label = add_label(n);
+            house::note(ui, &chosen_text(n));
+            match house::actions_gated(ui, &["Cancel", &label], n > 0) {
+                Some(0) => cancel = true,
+                Some(_) => add = true,
+                None => {}
+            }
         });
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             close = true;
@@ -725,7 +761,7 @@ impl Pick {
         json!({
             "anchor": self.anchor,
             "dialog": self.dialog.as_ref().map(|d| json!({"ids": d.ids, "naming": d.naming, "text": d.text, "search": d.search, "cursor": d.cursor})),
-            "picker": self.picker.as_ref().map(|p| json!({"album": p.album.id, "loading": p.loading, "count": p.pics.len(), "chosen": p.chosen})),
+            "picker": self.picker.as_ref().map(|p| json!({"album": p.album.id, "loading": p.loading, "count": p.pics.len(), "chosen": p.chosen, "ids": p.pics.iter().map(|x| &x.id).collect::<Vec<_>>(), "add": add_label(p.chosen.len())})),
             "note": self.note.as_ref().map(|n| json!({"text": n.text, "album": n.album.as_ref().map(|c| &c.id)})),
             "recent": self.recent,
         })
@@ -890,6 +926,15 @@ fn download(href: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The picker footer: greyed "Add" at 0, then "Add N" and a count line.
+    #[test]
+    fn the_picker_footer_counts_the_choice() {
+        assert_eq!(add_label(0), "Add");
+        assert_eq!(add_label(1), "Add 1");
+        assert_eq!(add_label(3), "Add 3");
+        assert_eq!(chosen_text(1), "1 picture chosen");
+        assert_eq!(chosen_text(2), "2 pictures chosen");
+    }
     /// The selection bar shows four commands; the rest (Remove from album, Info) are under More.
     #[test]
     fn the_selection_bar_shows_four_then_more() {
@@ -1035,6 +1080,14 @@ mod tests {
             Got::Error(e) => assert_eq!(e, "Too many"),
             _ => panic!("not an error"),
         }
+    }
+
+    /// Guests in a shared album: Viewers only open and look; Editors may also remove.
+    #[test]
+    fn a_guest_gets_only_what_the_album_pass_allows() {
+        let shown = |edit: bool| menu_rows(true, false).into_iter().filter(|r| guest_may(r.0, edit)).map(|r| r.2).collect::<Vec<_>>();
+        assert_eq!(shown(false), ["Open", "Info"]);
+        assert_eq!(shown(true), ["Open", "Info", "Remove from album"]);
     }
 
     fn card(id: &str, name: &str) -> Card {

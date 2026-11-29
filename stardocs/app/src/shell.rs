@@ -549,6 +549,8 @@ pub struct Shell {
     flags: Flags,
     comments_given: CommentsGiven,
     shortcuts: crate::shortcuts::Shortcuts,
+    /// Alt+/: the shared command search (crates/cmdsearch).
+    palette: starbase_cmdsearch::Palette,
     word_count: crate::wordcount::WordCount,
     /// The colour being mixed in the Custom colour dialog, while it is open.
     custom: Option<Color32>,
@@ -1019,6 +1021,35 @@ pub fn docs_look(doc: &mut wordcraft_doc::Document) {
     (s.margin_top, s.margin_bottom, s.margin_left, s.margin_right) = (72.0, 72.0, 72.0, 72.0);
 }
 
+/// Every menu command as (menu path, id, parameters, keys), in menu order, for the command search.
+fn menu_commands() -> Vec<(String, &'static str, &'static str, &'static str)> {
+    fn walk(items: &[Item], path: &str, out: &mut Vec<(String, &'static str, &'static str, &'static str)>) {
+        for item in items {
+            match item {
+                Cmd(label, id, p, keys) => out.push((format!("{path} › {label}"), id, p, keys)),
+                Toggle(label, id, _, keys) => out.push((format!("{path} › {label}"), id, NO, keys)),
+                Flip(off, _, id, _) => out.push((format!("{path} › {off}"), id, NO, "")),
+                Sub(label, sub) => walk(sub, &format!("{path} › {label}"), out),
+                Sep | TableGrid => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (menu, items) in MENUS {
+        walk(items, menu, &mut out);
+    }
+    out
+}
+
+fn cmdsearch_state(ctx: &egui::Context) -> Value {
+    let s = starbase_cmdsearch::last_state(ctx);
+    json!({ "open": s.open, "mode": s.mode, "query": s.query, "pick": s.pick, "results": s.results, "recents": s.recents })
+}
+
+fn palette_card() -> egui::Color32 {
+    crate::theme::palette().card
+}
+
 fn params(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|_| json!({}))
 }
@@ -1188,6 +1219,7 @@ impl Shell {
                 "versionHistory": self.history.open,
                 "nameVersion": self.history.naming(),
                 "shortcuts": self.shortcuts.open,
+                "cmdsearch": self.ctx.as_ref().map_or(Value::Null, cmdsearch_state),
                 "customColour": self.custom.is_some(),
                 "restartNumbering": self.restart.is_some(),
                 "emoji": self.emoji.open,
@@ -1269,6 +1301,7 @@ impl Shell {
         }
         self.emoji.ui(app, ui.ctx());
         self.shortcuts.ui(ui.ctx(), MENUS);
+        self.command_search(app, ui.ctx(), link);
         if self.flags.words {
             self.word_count.ui(app, ui.ctx());
         }
@@ -1460,6 +1493,37 @@ impl Shell {
         }
         if help {
             self.flags.shortcuts = true;
+        }
+    }
+
+    /// Alt+/: every menu command in one searchable list (the shared box); a pick runs as the menu would.
+    fn command_search(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>) {
+        self.palette.keys(ctx, false);
+        if !self.palette.is_open() {
+            return;
+        }
+        let all = menu_commands();
+        let commands: Vec<starbase_cmdsearch::Command> = all
+            .iter()
+            .enumerate()
+            .map(|(i, (label, id, _, keys))| starbase_cmdsearch::Command::new(i.to_string(), label.clone(), *keys).enabled(!greyed(app, id)))
+            .collect();
+        let look = starbase_cmdsearch::Look {
+            card: palette_card(),
+            text: chrome_palette().text,
+            dim: chrome_palette().text_dim,
+            hover: chrome_palette().menu_hover,
+            radius: 8,
+        };
+        let picked = self.palette.ui(ctx, &look, &commands);
+        if !self.palette.is_open() {
+            // The page takes the keyboard back once the box has gone (canvas.rs waits for modals).
+            app.canvas.want_focus = true;
+        }
+        if let Some(i) = picked
+            && let Some((_, id, p, _)) = i.parse::<usize>().ok().and_then(|i| all.get(i))
+        {
+            run_menu(app, ctx, &mut self.flags, link, id, params(p));
         }
     }
 
@@ -2143,8 +2207,11 @@ pub(crate) fn target(ctx: &egui::Context, label: &str, rect: egui::Rect) {
 pub fn targets(ctx: &egui::Context) -> serde_json::Value {
     let all = ctx.data(|d| d.get_temp::<Targets>(egui::Id::NULL)).unwrap_or_default().0;
     let last = all.values().map(|(p, _)| *p).max().unwrap_or(0);
-    let map: serde_json::Map<String, serde_json::Value> =
+    let mut map: serde_json::Map<String, serde_json::Value> =
         all.into_iter().filter(|(_, (p, _))| p + 1 >= last).map(|(k, (_, r))| (k, serde_json::json!([r.center().x, r.center().y]))).collect();
+    for (name, x, y) in starbase_cmdsearch::targets(ctx) {
+        map.insert(name, serde_json::json!([x, y]));
+    }
     serde_json::Value::Object(map)
 }
 

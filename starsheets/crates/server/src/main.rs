@@ -31,6 +31,7 @@ mod log;
 mod mounts;
 mod oidc;
 mod photos;
+mod playable;
 mod preview;
 mod publicdeck;
 mod publiclink;
@@ -2480,6 +2481,13 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     // (preview.rs says how they are kept safe).
     if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "preview" {
         return preview::preview(&app, me, p[1].clone(), &headers).await;
+    }
+    // A playable copy of a video the browser can't play as it is (playable.rs).
+    if (m == "GET" || m == "POST") && p.len() == 3 && p[0] == "files" && p[2] == "playable" {
+        return playable::route(&app, me, p[1].clone(), m == "POST").await;
+    }
+    if m == "GET" && p.len() == 4 && p[0] == "files" && p[2] == "playable" && p[3] == "raw" {
+        return playable::raw(&app, me, p[1].clone(), &headers).await;
     }
     if m == "GET" && p.len() == 1 && p[0] == "zip" {
         return zipdl::zip(&app, me, &q).await;

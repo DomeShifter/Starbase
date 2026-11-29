@@ -132,12 +132,22 @@ pub fn target(ctx: &egui::Context, label: &str, rect: egui::Rect) {
 
 /// The controls drawn in the latest pass: label → centre `[x, y]` in points (CSS pixels at 100%).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn cmdsearch_state(ctx: &egui::Context) -> serde_json::Value {
+    let s = starbase_cmdsearch::last_state(ctx);
+    serde_json::json!({ "open": s.open, "mode": s.mode, "query": s.query, "pick": s.pick, "results": s.results, "recents": s.recents })
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn targets(ctx: &egui::Context) -> serde_json::Value {
     let all = ctx.data(|d| d.get_temp::<Targets>(egui::Id::NULL)).unwrap_or_default().0;
     let last = all.values().map(|(p, _)| *p).max().unwrap_or(0);
     // A control counts when it was drawn in the last pass or the one before (menus draw a pass late).
     let map: serde_json::Map<String, serde_json::Value> =
         all.into_iter().filter(|(_, (p, _))| p + 1 >= last).map(|(k, (_, r))| (k, serde_json::json!([r.center().x, r.center().y]))).collect();
+    let mut map = map;
+    for (name, x, y) in starbase_cmdsearch::targets(ctx) {
+        map.insert(name, serde_json::json!([x, y]));
+    }
     serde_json::Value::Object(map)
 }
 
@@ -611,15 +621,30 @@ pub fn actions(ui: &mut Ui, labels: &[&str]) -> Option<usize> {
 
 /// A dialog's buttons in another accent.
 pub fn actions_in(ui: &mut Ui, labels: &[&str], accent: Color32) -> Option<usize> {
+    actions_with(ui, labels, accent, true)
+}
+
+/// A dialog's buttons with the main (last) one greyed out and not clickable while `main_on` is
+/// false, e.g. "Add" before anything is chosen.
+pub fn actions_gated(ui: &mut Ui, labels: &[&str], main_on: bool) -> Option<usize> {
+    actions_with(ui, labels, GREEN, main_on)
+}
+
+fn actions_with(ui: &mut Ui, labels: &[&str], accent: Color32, main_on: bool) -> Option<usize> {
     ui.add_space(XL - S);
     let mut hit = None;
     ui.allocate_ui_with_layout(vec2(ui.available_width(), BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = S;
         for (i, l) in labels.iter().enumerate().rev() {
-            let b = if i + 1 == labels.len() { primary_in(l, accent) } else { secondary_in(l, accent) };
+            let main = i + 1 == labels.len();
+            let b = match (main, main_on) {
+                (true, true) => primary_in(l, accent),
+                (true, false) => primary_off(l),
+                _ => secondary_in(l, accent),
+            };
             let r = ui.add(b);
             target(ui.ctx(), l, r.rect);
-            if r.clicked() {
+            if r.clicked() && (main_on || !main) {
                 hit = Some(i);
             }
         }

@@ -6,7 +6,7 @@ slides/app/src/connect.rs text-size 10
 slides/app/src/dialogs.rs raw-button 3
 slides/app/src/dialogs.rs raw-textbox 2
 slides/app/src/dialogs.rs text-size 15
-slides/app/src/shell.rs raw-button 13
+slides/app/src/shell.rs raw-button 12
 slides/app/src/shell.rs raw-textbox 1
 slides/app/src/shell.rs text-size 15
 stardocs/app/src/connect.rs raw-button 5
@@ -21,7 +21,7 @@ stardocs/app/src/pasting.rs text-size 2
 stardocs/app/src/share.rs raw-button 2
 stardocs/app/src/share.rs raw-textbox 1
 stardocs/app/src/share.rs text-size 9
-stardocs/app/src/shell.rs raw-button 22
+stardocs/app/src/shell.rs raw-button 21
 stardocs/app/src/shell.rs raw-textbox 3
 stardocs/app/src/shell.rs text-size 21
 stardocs/app/src/shortcuts.rs raw-button 1
@@ -130,13 +130,13 @@ starsheets/app/src/remote.rs raw-textbox 1
 starsheets/app/src/remote.rs text-size 2
 starsheets/app/src/settings.rs raw-button 1
 starsheets/app/src/settings.rs raw-textbox 1
-starsheets/app/src/shell.rs raw-button 13
+starsheets/app/src/shell.rs raw-button 11
 starsheets/app/src/shell.rs raw-textbox 2
 starsheets/app/src/shell.rs text-size 18
 starsheets/app/src/shell/filterviews.rs raw-button 1
-starsheets/app/src/shortcuts.rs raw-button 1
 starsheets/app/src/smartfill.rs raw-button 1
 starsheets/app/src/smartfill.rs text-size 1
 starsheets/app/src/textmenu.rs raw-button 2
 starsheets/app/src/versions.rs raw-button 2
 starsheets/app/src/versions.rs text-size 1
+starsheets/app/src/aitags.rs raw-button 1

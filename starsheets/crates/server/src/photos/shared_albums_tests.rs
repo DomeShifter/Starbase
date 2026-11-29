@@ -88,6 +88,10 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
     assert_eq!(post(&app, &format!("{url}/members"), "ann", json!({"members": [["bob", "boss"]]})).await.status, 400);
     let g = post(&app, &format!("{url}/members"), "ann", json!({"members": [["bob", "viewer"], ["cat", "editor"]]})).await;
     assert_eq!(g.status, 200, "{}", g.json);
+    // The owner's own view (by ID only) lists the members too: the Share dialog and the album header read it there.
+    let g = get(&app, &format!("/api/photos/albums/{al}"), Some("ann"), &[]).await;
+    let who: Vec<&str> = g.json["members"].as_array().unwrap().iter().map(|m| m["username"].as_str().unwrap()).collect();
+    assert_eq!(who, ["ann", "bob", "cat"], "{}", g.json);
 
     // Bob sees the album: four pictures, no folders, places shown by default (James 2026-11-29).
     let g = get(&app, &url, Some("bob"), &[]).await;

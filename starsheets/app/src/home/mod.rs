@@ -41,6 +41,7 @@ mod photos;
 pub(crate) use photos::decode_web;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use photos::said;
+mod commands;
 mod sharing;
 mod sidebar;
 mod templates;
@@ -247,6 +248,8 @@ pub struct Home {
     /// Details › Versions: the file's history (file id, answer).
     versions: Option<(String, Json)>,
     search: String,
+    /// Alt+/ (search every command) and Ctrl+/ (keyboard shortcuts): commands.rs.
+    palette: starbase_cmdsearch::Palette,
     /// Files whose text holds the search words (id → snippet), for the search in `found_for`.
     found: HashMap<String, String>,
     found_for: String,
@@ -1298,6 +1301,7 @@ impl Home {
         theme::sync_dark(ctx, folder.is_some() || theme::drive_dark());
         let query = if folder.is_some() { self.search.as_str() } else { "" };
         self.photos.shell_query(query);
+        self.photos.can_paste = self.clipboard.is_some() || self.store.can_read_clipboard();
         self.photos.logic(ctx, &self.store, folder);
     }
 
@@ -1376,6 +1380,7 @@ impl Home {
             return;
         }
         crate::prefetch::tick(&ctx, self.loading, ui.input(|i| i.time));
+        self.commands_ui(&ctx);
         self.templates_ui(&ctx);
         let photo_mode = self.photo_folder().is_some();
         ui.painter().rect_filled(ui.max_rect(), 0, theme::page());
