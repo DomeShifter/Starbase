@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-# Last updated: 2026-11-29T15:54:32Z
-"""Real-input check of the new App Selector (card 68). UNRUN when written: the verify helper runs it.
+# Last updated: 2026-11-29T18:27:27Z
+"""Real-input check of the new App Selector (card 68). Passed in Chromium + Firefox, light + dark (PR #245 verify).
 Run:  app-selector-input.py http://<host>:<port> --browser chromium|firefox [--user NAME] [--dark]
 Steps and expectations (targets come from house::target, state from the test hook's "apps_open"/"view"):
  1. Drive: top-left shows Drive logo, Photos logo, then the four-rounded-squares button ("workspace:apps").
  2. Click workspace:apps -> panel opens (apps_open true), icons only: apps:sheets, apps:docs, apps:slides, apps:kanban, apps:notes.
  3. Esc -> panel closes. Reopen, click outside (search bar) -> closes.
- 4. Reopen, Tab -> keyboard focus reaches the first icon (focus ring), Enter/Space on it opens that app.
+ 4. Tab from the page reaches the apps button; Enter opens the panel with focus on the first icon; Tab/Shift+Tab move, Enter opens.
+    Esc closes and leaves focus on the button. Hover shows the tooltip (shot 5); Photos page (shot 6).
  5. Click apps:sheets -> view {kind: sheet}, crumb "Spreadsheets", button target kind:new; same for docs/slides.
  6. apps:kanban -> Kanban board picker; there the bar looks the same; workspace:drive -> back to My files.
 Screenshots: <browser>-<theme>-aps-{0-bar,1-panel,2-sheets,3-kanban}."""
@@ -59,6 +60,18 @@ def main():
     state = lambda k: find(S.snapshot(), k)
     rec("bar has drive/photos/apps", all(k in tg() for k in ("workspace:drive", "workspace:photos", "workspace:apps")))
     S.shot(f"{br}-{theme}-aps-0-bar")
+    # Keyboard from the page: Tab until the app button has focus (hook target "focused:apps"), then Enter opens the panel.
+    S.click_text("drive:search"); S.key("Escape")
+    for n in range(1, 25):
+        S.key("Tab", settle=0.3)
+        if "focused:apps" in tg():
+            break
+    rec("Tab reaches the app button", "focused:apps" in tg(), f"after {n} Tab presses")
+    S.key("Return"); rec("Enter on the focused button opens the panel", state("apps_open") is True)
+    S.key("Escape"); rec("Esc keeps focus on the button", "focused:apps" in tg())
+    x, y = tg()["workspace:apps"]; S._at(x, y); time.sleep(1.5)
+    S.shot(f"{br}-{theme}-aps-5-tooltip")  # look: "Other apps" tooltip under the button
+    x, y = tg()["drive:search"]; S._at(x, y)
     click("workspace:apps")
     rec("panel opens", state("apps_open") is True)
     rec("panel icons", all(f"apps:{s}" in tg() for s in ("sheets", "docs", "kanban", "notes")), str([k for k in tg() if k.startswith("apps:")]))
@@ -66,8 +79,11 @@ def main():
     S.key("Escape"); rec("Esc closes", state("apps_open") is False)
     S.key("Return"); rec("Enter on the button reopens (focus returned)", state("apps_open") is True); S.key("Escape")
     click("workspace:apps"); click("drive:search"); rec("click outside closes", state("apps_open") is False)
-    click("workspace:apps"); S.key("Tab"); S.key("Enter"); time.sleep(1)
-    rec("Tab+Enter opens first icon (Sheets)", state("view") == {"kind": "sheet"}, str(state("view")))
+    click("workspace:apps"); S.key("Escape"); S.key("Return")  # opened by keyboard: focus moves to the first icon
+    rec("keyboard-opened panel focuses the first icon", "focused:other:sheets" in tg(), str([k for k in tg() if k.startswith("focused:")]))
+    S.key("Tab"); rec("Tab moves to the next icon", "focused:other:docs" in tg())
+    S.key("shift+Tab"); S.key("Return"); time.sleep(1)
+    rec("Enter on the first icon opens Sheets", state("view") == {"kind": "sheet"}, str(state("view")))
     if state("apps_open"):
         S.key("Escape")  # keyboard step failed: close the panel so the click steps still run
     for slug, kind in (("docs", "doc"), ("sheets", "sheet"), ("slides", "slides")):
@@ -83,6 +99,9 @@ def main():
     click("workspace:apps"); click("apps:kanban"); time.sleep(2)
     rec("kanban has same bar", "workspace:apps" in tg() and "workspace:drive" in tg())
     S.shot(f"{br}-{theme}-aps-3-kanban")
+    click("workspace:photos"); time.sleep(3)
+    rec("Photos opens", "workspace:apps" in tg() and "photo-logo" in tg())
+    S.shot(f"{br}-{theme}-aps-6-photos")
     click("workspace:drive"); time.sleep(2)
     rec("back to Drive", isinstance(state("view"), dict) and "mine" in state("view"), str(state("view")))
     print(f"{sum(res)}/{len(res)} passed", flush=True)

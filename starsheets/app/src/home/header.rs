@@ -35,19 +35,6 @@ impl Workspace {
         }
     }
 
-    /// The title beside the app buttons, on one line ("Starbase Drive").
-    fn title(self) -> &'static str {
-        match self {
-            Self::Drive => "Starbase Drive",
-            Self::Photos => "Starbase Photos",
-            Self::Sheets => "Starbase Sheets",
-            Self::Docs => "Starbase Docs",
-            Self::Slides => "Starbase Slides",
-            Self::Kanban => "Starbase Kanban",
-            Self::Notes => "Starbase Notes",
-        }
-    }
-
     fn logo(self, size: f32) -> Option<egui::Image<'static>> {
         match self {
             Self::Drive => crate::icons::drive_logo(size),
@@ -94,6 +81,8 @@ thread_local! {
     static SLIDES: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// Whether the other-apps panel was open in the last frame (for the test hook).
     static APPS_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Esc closed the apps panel: focus goes back to its button on the next pass.
+    static REFOCUS_APPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -148,6 +137,8 @@ fn app_button(ui: &mut Ui, id: &str, label: &str, size: f32, enabled: bool) -> e
     }
     if response.has_focus() {
         ui.painter().rect_stroke(rect, RADIUS, egui::Stroke::new(2.0, focus()), egui::StrokeKind::Inside);
+        // For the test hook: which app button has keyboard focus.
+        house::target(ui.ctx(), &format!("focused:{id}"), rect);
     }
     response
 }
@@ -229,14 +220,28 @@ pub(super) fn workspace(ui: &mut Ui, current: Workspace, photos: bool, enabled: 
             }
         });
     });
-    APPS_OPEN.with(|c| c.set(shown.is_some()));
+    // Keyboard: a panel just opened by Enter/Space takes focus on its first icon (after every widget of this pass
+    // handled its input, so the Enter that opened it does not also press the icon). Esc gives focus back
+    // to the button, so Enter reopens it.
+    let was_open = APPS_OPEN.with(|c| c.replace(shown.is_some()));
+    let by_key = ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+    if shown.is_some() && !was_open && by_key {
+        let first = OTHER_APPS[0].slug();
+        ui.ctx().memory_mut(|m| m.request_focus(egui::Id::unique(("app_button", format!("other:{first}").as_str()))));
+    }
+    if (was_open || shown.is_some()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        REFOCUS_APPS.with(|c| c.set(true));
+    }
+    if shown.is_none() && REFOCUS_APPS.with(|c| c.take()) {
+        more.request_focus();
+    }
     if let Some(shown) = &shown {
         house::target(ui.ctx(), "apps:panel", shown.response.rect);
     }
     if !compact {
         bar.add_space(house::S);
         bar.add(
-            egui::Label::new(RichText::new(current.title()).size(17.0).line_height(Some(20.0)).color(theme::text()))
+            egui::Label::new(RichText::new(current.name()).size(17.0).line_height(Some(20.0)).color(theme::text()))
                 .wrap_mode(egui::TextWrapMode::Extend),
         );
     }
