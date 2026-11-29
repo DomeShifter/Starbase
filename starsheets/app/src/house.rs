@@ -111,7 +111,7 @@ pub fn fit_width<'a>(ui: &Ui, labels: impl IntoIterator<Item = &'a str>, icon_co
 /// right. Returns true when clicked.
 pub fn menu_row(ui: &mut Ui, icon: Option<&str>, label: &str, keys: &str, enabled: bool) -> bool {
     let look = look();
-    let r = match icon.map(|i| crate::icons::icon(i)) {
+    let r = match icon.map(crate::icons::icon) {
         Some(Some(img)) => ui::menu_row(ui, &look, Some(img), label, keys, enabled),
         // A named icon that isn't in the set: keep the label in line with the other rows.
         Some(None) => ui::menu_row(ui, &look, None, &format!("       {label}"), keys, enabled),
