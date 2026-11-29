@@ -102,8 +102,8 @@ impl Home {
         }
         let events = ctx.input(|i| i.events.clone());
         for ev in events {
-            match ev {
-                egui::Event::Key { key, pressed: true, repeat, modifiers, .. } => match key {
+            if let egui::Event::Key { key, pressed: true, repeat, modifiers, .. } = ev {
+                match key {
                     Key::Enter if self.selected.len() == 1 => {
                         let item = self.selected[0].clone();
                         self.activate(ctx, &item);
@@ -125,8 +125,7 @@ impl Home {
                     // One undo per press: holding Ctrl+Z doesn't run through the whole list.
                     Key::Z if modifiers.command && !modifiers.shift && !repeat => self.undo(ctx),
                     _ => {}
-                },
-                _ => {}
+                }
             }
         }
     }
