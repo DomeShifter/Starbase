@@ -410,6 +410,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
     json!({
         "screen": "sheet",
         "mention": crate::notes::mentions::test_state(),
+        "spell": crate::spelling::test_state(p.app.editor.as_ref().map(|e| e.text.as_str())),
         "datePicker": crate::datepicker::test_state(ctx),
         // The Paste standard (crate starbase-clipboard).
         "pastePromptShown": starbase_clipboard::prompt_shown(),
