@@ -39,6 +39,11 @@ PHOTO_ROWS = ["New folder", "Upload photos"]
 MEDIA_COUNT = "document.querySelectorAll('audio,video').length"
 
 
+def fset(s):
+    """The folders now listed, by path. PROD mode: production already holds folders, so compare what is NEW, not counts."""
+    return {(f.get("path") or f.get("name")) if isinstance(f, dict) else str(f) for f in (s.snapshot("home.folders") or [])}
+
+
 def remote(argv):
     from starbase_ui import Session
     br = argv[argv.index("--browser") + 1] if "--browser" in argv else "chromium"
@@ -98,10 +103,10 @@ def remote(argv):
         check("2 Drive menu rows", not missing, f"compared {len(DRIVE_ROWS)} rows, missing={missing}")
         s.shot(f"{br}-2-drive-menu")
         # 3. New folder, then Upload files.
-        folders0 = len(s.snapshot("home.folders") or [])
+        folders0 = fset(s)
         s.click_text("New folder")
-        got = s.wait_for(lambda: len(s.snapshot("home.folders") or []) == folders0 + 1, secs=10)
-        check("3 Drive New folder", bool(got), f"folders {folders0} -> {len(s.snapshot('home.folders') or [])}")
+        got = s.wait_for(lambda: len(fset(s) - folders0) >= 1, secs=10)
+        check("3 Drive New folder", bool(got), f"folders before {len(folders0)}, new {sorted(fset(s) - folders0)}, now {sorted(fset(s))[:6]}")
         s.shot(f"{br}-2b-after-new-folder")
         s.key("Escape")  # leave the rename box
         s.shot(f"{br}-2c-after-escape")
@@ -192,11 +197,11 @@ def remote(argv):
         s.upload(png, target="Upload photos")
         got = s.wait_for(lambda: (s.snapshot("home.photos.upload.total") or 0) > total0, secs=15)
         check("6 Photos upload", bool(got), f"upload.total {total0} -> {s.snapshot('home.photos.upload.total')}")
-        folders0 = len(s.snapshot("home.folders") or [])
+        folders0 = fset(s)
         open_menu(s, "photos:new", "New folder")
         s.click_text("New folder")
-        got = s.wait_for(lambda: len(s.snapshot("home.folders") or []) == folders0 + 1, secs=10)
-        check("6 Photos New folder", bool(got), f"folders {folders0} -> {len(s.snapshot('home.folders') or [])}")
+        got = s.wait_for(lambda: len(fset(s) - folders0) >= 1, secs=10)
+        check("6 Photos New folder", bool(got), f"folders before {len(folders0)}, new {sorted(fset(s) - folders0)}, now {sorted(fset(s))[:6]}")
         s.shot(f"{br}-6-photos-after")
     print(br, "PASS" if not fails else f"FAIL: {fails}")
     sys.exit(0 if not fails else 1)

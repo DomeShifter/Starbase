@@ -2,7 +2,7 @@
 //!
 //! The layout carries a `format` number so later versions can upgrade old files, and every note has
 //! its own `id` and `modified` time so two people's edits can be merged note by note later on.
-//! Fields this version does not use yet (checklist items, colour, labels, pin, archive) are read and
+//! Fields this version does not use yet (labels, archive) are read and
 //! written back untouched, and so is anything a newer version adds.
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,21 @@ pub(super) const FORMAT: u32 = 1;
 /// Cheap bounds on what one notebook may hold (the file is saved whole on every edit).
 pub(super) const MAX_NOTES: usize = 5000;
 pub(super) const MAX_TEXT: usize = 100_000;
+/// A checklist's rows, and the length of one row.
+pub(super) const MAX_ITEMS: usize = 500;
+pub(super) const MAX_ITEM: usize = 1000;
+
+/// One checklist row: ticked, and its words.
+pub(super) type Item = (bool, String);
+
+/// The colours a note can have, by name, each with a light and a dark shade.
+pub(super) use starbase_design::current::notes::COLOURS;
+
+/// The shade a named colour is drawn in. A name this version does not know has none (the note is
+/// drawn plain and keeps its name in the file).
+pub(super) fn shade(name: &str, dark: bool) -> Option<[u8; 3]> {
+    COLOURS.iter().find(|c| c.0 == name).map(|c| starbase_design::parts(if dark { c.2 } else { c.1 }))
+}
 
 type Extra = serde_json::Map<String, serde_json::Value>;
 
@@ -43,7 +58,7 @@ pub(super) struct Note {
     pub text: String,
     /// A checklist's rows (ticked, text). Filled = the note is a checklist; empty = a text note.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub items: Vec<(bool, String)>,
+    pub items: Vec<Item>,
     /// A colour by name, so light and dark mode can each pick their own shade.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub colour: Option<String>,
@@ -78,10 +93,54 @@ impl Default for Notebook {
     }
 }
 
-fn clip(text: &str) -> String {
-    match text.char_indices().nth(MAX_TEXT) {
+fn clip_to(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
         Some((at, _)) => text[..at].to_string(),
         None => text.to_string(),
+    }
+}
+
+fn clip(text: &str) -> String {
+    clip_to(text, MAX_TEXT)
+}
+
+/// Checklist rows as they are kept: trimmed, blank rows dropped, bounded in length and number.
+pub(super) fn tidy(items: &[Item]) -> Vec<Item> {
+    items.iter().filter(|item| !item.1.trim().is_empty()).take(MAX_ITEMS).map(|item| (item.0, clip_to(item.1.trim(), MAX_ITEM))).collect()
+}
+
+/// A text note turned into a checklist: one row for every line with words in it.
+pub(super) fn to_items(text: &str) -> Vec<Item> {
+    tidy(&text.lines().map(|line| (false, line.to_string())).collect::<Vec<_>>())
+}
+
+/// A checklist turned back into text: one line per row (the ticks are dropped).
+pub(super) fn to_text(items: &[Item]) -> String {
+    items.iter().map(|item| item.1.trim()).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+/// The order a checklist's rows are shown in: rows still to do first, ticked rows sunk below them.
+/// Each group keeps its order in the file. The numbers are places in `items`.
+pub(super) fn shown_order(items: &[Item]) -> Vec<usize> {
+    let open = items.iter().enumerate().filter(|(_, item)| !item.0);
+    let done = items.iter().enumerate().filter(|(_, item)| item.0);
+    open.chain(done).map(|(i, _)| i).collect()
+}
+
+/// Dragging a row onto another: the dragged row takes that row's place and the rows between move up
+/// or down by one.
+pub(super) fn move_item(items: &mut Vec<Item>, from: usize, to: usize) -> bool {
+    if from == to || from >= items.len() || to >= items.len() {
+        return false;
+    }
+    let item = items.remove(from);
+    items.insert(to, item);
+    true
+}
+
+impl Note {
+    pub(super) fn is_list(&self) -> bool {
+        !self.items.is_empty()
     }
 }
 
@@ -136,6 +195,11 @@ impl Notebook {
         self.notes.iter().filter(|n| n.state == State::Active)
     }
 
+    /// The wall's order: the pinned notes first, then the others, each group newest first.
+    pub(super) fn wall_order(&self) -> Vec<&Note> {
+        self.active().filter(|n| n.pinned).chain(self.active().filter(|n| !n.pinned)).collect()
+    }
+
     pub(super) fn count(&self, state: State) -> usize {
         self.notes.iter().filter(|n| n.state == state).count()
     }
@@ -158,15 +222,73 @@ impl Notebook {
         true
     }
 
+    /// Adds a checklist in front. With no rows that have words it is added as a text note (or not at all).
+    pub(super) fn add_list(&mut self, id: &str, title: &str, items: &[Item], now: &str) -> bool {
+        let items = tidy(items);
+        if !self.add(id, if items.is_empty() { title } else { "-" }, "", now) {
+            return false;
+        }
+        if !items.is_empty() {
+            self.notes[0].title = clip(title.trim());
+            self.notes[0].items = items;
+        }
+        true
+    }
+
     /// Changes a note's title and text; `modified` moves only when something really changed.
+    /// A checklist given text becomes a text note: a note is one or the other.
     pub(super) fn edit(&mut self, id: &str, title: &str, text: &str, now: &str) -> bool {
         let (title, text) = (clip(title.trim()), clip(text.trim_end()));
         let Some(note) = self.get_mut(id) else { return false };
-        if note.title == title && note.text == text {
+        if note.title == title && note.text == text && note.items.is_empty() {
             return false;
         }
         note.title = title;
         note.text = text;
+        note.items.clear();
+        note.modified = now.into();
+        true
+    }
+
+    /// Changes a checklist's title and rows (a text note given rows becomes a checklist). With no
+    /// rows that have words nothing changes: use `edit` to make it a text note.
+    pub(super) fn edit_list(&mut self, id: &str, title: &str, items: &[Item], now: &str) -> bool {
+        let (title, items) = (clip(title.trim()), tidy(items));
+        let Some(note) = self.get_mut(id) else { return false };
+        if items.is_empty() || (note.title == title && note.items == items && note.text.is_empty()) {
+            return false;
+        }
+        note.title = title;
+        note.text.clear();
+        note.items = items;
+        note.modified = now.into();
+        true
+    }
+
+    /// Ticks or unticks one checklist row (its place in `items`).
+    pub(super) fn tick(&mut self, id: &str, index: usize, now: &str) -> bool {
+        let Some(note) = self.get_mut(id) else { return false };
+        let Some(item) = note.items.get_mut(index) else { return false };
+        item.0 = !item.0;
+        note.modified = now.into();
+        true
+    }
+
+    /// Pins a note to the top of the wall, or lets it go.
+    pub(super) fn pin(&mut self, id: &str, on: bool, now: &str) -> bool {
+        let Some(note) = self.get_mut(id).filter(|n| n.pinned != on) else { return false };
+        note.pinned = on;
+        note.modified = now.into();
+        true
+    }
+
+    /// Gives a note one of the named colours, or none. A name that is not a colour changes nothing.
+    pub(super) fn colour(&mut self, id: &str, name: Option<&str>, now: &str) -> bool {
+        if name.is_some_and(|name| shade(name, false).is_none()) {
+            return false;
+        }
+        let Some(note) = self.get_mut(id).filter(|n| n.colour.as_deref() != name) else { return false };
+        note.colour = name.map(str::to_string);
         note.modified = now.into();
         true
     }
@@ -294,6 +416,93 @@ mod tests {
         assert_eq!((old["colour"].as_str(), old["pinned"].as_bool(), old["state"].as_str()), (Some("sage"), Some(true), Some("archived")));
         assert_eq!(old["reminder"]["at"], "later");
         assert_eq!(book.active().count(), 1, "an archived note is not on the wall");
+    }
+
+    #[test]
+    fn checklists() {
+        let mut book = Notebook::default();
+        let rows = [(false, " milk ".to_string()), (false, "  ".to_string()), (true, "eggs".to_string())];
+        assert!(book.add_list("l", "Shop", &rows, "t1"));
+        assert!(!book.add_list("e", " ", &[(false, " ".into())], "t1"), "no title and no rows: nothing to keep");
+        assert!(book.add_list("t", "Only a title", &[], "t1"));
+        assert!(!book.get("t").unwrap().is_list());
+        let list = book.get("l").unwrap();
+        assert!(list.is_list() && list.text.is_empty());
+        assert_eq!((list.title.as_str(), list.items.clone()), ("Shop", vec![(false, "milk".to_string()), (true, "eggs".to_string())]));
+        let json: serde_json::Value = serde_json::from_slice(&book.to_bytes().unwrap()).unwrap();
+        assert_eq!(json["notes"][1]["items"], serde_json::json!([[false, "milk"], [true, "eggs"]]));
+
+        assert!(book.tick("l", 0, "t2") && !book.tick("l", 9, "t3") && !book.tick("zz", 0, "t3"));
+        assert_eq!((book.get("l").unwrap().items[0].0, book.get("l").unwrap().modified.as_str()), (true, "t2"));
+        assert!(book.tick("l", 0, "t4"));
+        assert!(!book.get("l").unwrap().items[0].0, "a second tick unticks");
+
+        let same = book.get("l").unwrap().items.clone();
+        assert!(!book.edit_list("l", "Shop", &same, "t5"), "no change");
+        assert!(book.edit_list("l", "Shop", &[(false, "bread".into()), (false, "milk".into())], "t6"));
+        assert_eq!(book.get("l").unwrap().modified, "t6");
+        assert!(!book.edit_list("l", "Shop", &[(false, " ".into())], "t7"), "a list is never left with no rows");
+
+        // One or the other: text makes it a text note, rows make it a checklist.
+        assert!(book.edit("l", "Shop", "bread\nmilk", "t8"));
+        assert!(!book.get("l").unwrap().is_list());
+        assert!(book.edit_list("l", "Shop", &to_items("bread\n\n milk "), "t9"));
+        let list = book.get("l").unwrap();
+        assert_eq!((list.text.as_str(), to_text(&list.items)), ("", "bread\nmilk".to_string()));
+
+        let many: Vec<Item> = (0..MAX_ITEMS + 5).map(|i| (false, format!("{i}"))).collect();
+        assert_eq!(tidy(&many).len(), MAX_ITEMS);
+        assert_eq!(tidy(&[(true, "é".repeat(MAX_ITEM + 3))])[0].1.chars().count(), MAX_ITEM);
+    }
+
+    #[test]
+    fn done_rows_sink_and_rows_move() {
+        let rows = |marks: &[(bool, &str)]| marks.iter().map(|(on, text)| (*on, text.to_string())).collect::<Vec<Item>>();
+        let mut items = rows(&[(true, "a"), (false, "b"), (true, "c"), (false, "d")]);
+        assert_eq!(shown_order(&items), [1, 3, 0, 2], "to do first, done below, each in file order");
+        assert_eq!(shown_order(&[]), Vec::<usize>::new());
+        for (from, to, want) in [(1, 3, "acdb"), (3, 1, "adbc"), (0, 0, "abcd"), (0, 4, "abcd"), (4, 0, "abcd"), (0, 3, "bcda")] {
+            let mut moved = rows(&[(false, "a"), (false, "b"), (false, "c"), (false, "d")]);
+            assert_eq!(move_item(&mut moved, from, to), want != "abcd", "{from} -> {to}");
+            assert_eq!(moved.iter().map(|item| item.1.as_str()).collect::<String>(), want, "{from} -> {to}");
+        }
+        assert!(move_item(&mut items, 3, 1));
+        assert_eq!(shown_order(&items), [1, 2, 0, 3]);
+    }
+
+    #[test]
+    fn pin_and_colour() {
+        let mut book = Notebook::default();
+        for (id, at) in [("a", "t1"), ("b", "t2"), ("c", "t3")] {
+            assert!(book.add(id, id, "", at));
+        }
+        let order = |book: &Notebook| book.wall_order().iter().map(|n| n.id.clone()).collect::<String>();
+        assert_eq!(order(&book), "cba");
+        assert!(book.pin("a", true, "t4") && !book.pin("a", true, "t5") && !book.pin("zz", true, "t5"));
+        assert!(book.pin("b", true, "t6"));
+        assert_eq!(order(&book), "bac", "pinned first, each group newest first");
+        assert_eq!(book.get("a").unwrap().modified, "t4");
+        assert!(book.bin("b", "t7"));
+        assert_eq!(order(&book), "ac", "a binned note is not on the wall, pinned or not");
+        assert!(book.pin("a", false, "t8"));
+        assert_eq!(order(&book), "ca");
+
+        // Every colour: kept by name, each with a light and a dark shade that differ.
+        let mut names = std::collections::HashSet::new();
+        for (name, light, dark) in COLOURS {
+            assert!(names.insert(name) && !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase()), "{name}");
+            assert!(book.colour("c", Some(name), name), "{name}");
+            assert!(!book.colour("c", Some(name), "again"), "{name}: no change");
+            assert_eq!((book.get("c").unwrap().colour.as_deref(), book.get("c").unwrap().modified.as_str()), (Some(name), name));
+            assert_eq!(shade(name, false), Some(starbase_design::parts(light)));
+            assert_eq!(shade(name, true), Some(starbase_design::parts(dark)));
+            assert_ne!(light, dark, "{name}");
+        }
+        assert!(shade("sage", false).is_some(), "the plan's example colour exists");
+        assert!(!book.colour("c", Some("no-such-colour"), "t9") && shade("no-such-colour", false).is_none());
+        assert!(book.colour("c", None, "t10") && !book.colour("c", None, "t11"));
+        let json: serde_json::Value = serde_json::from_slice(&book.to_bytes().unwrap()).unwrap();
+        assert!(json["notes"][0].get("colour").is_none() && json["notes"][0].get("pinned").is_none());
     }
 
     #[test]
