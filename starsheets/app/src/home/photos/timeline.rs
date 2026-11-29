@@ -11,16 +11,16 @@
 
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
 
-use super::{GAP, Pic, SMALL};
+use super::{GAP, Pic, SMALL, scrub};
 use crate::house;
 use crate::store::Backend;
 use crate::theme;
 
-const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+pub(super) const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const MONTH_H: f32 = 46.0;
 const DAY_H: f32 = 30.0;
-const SCRUB_W: f32 = 36.0;
+const SCRUB_W: f32 = scrub::WIDTH;
 
 /// (year, month 1-12, day 1-31, seconds into the day) of a picture: taken date, else modified.
 pub(super) fn when(p: &Pic) -> (i32, u32, u32, u32) {
@@ -271,51 +271,24 @@ impl super::PhotoMode {
         }
     }
 
-    /// The right edge: ticks per month spaced by picture count; click or drag to jump.
+    /// The right edge: the shared date slider (scrub.rs); click or drag to jump.
     fn scrubber(&mut self, ui: &mut Ui, rect: Rect, total: f32, view_h: f32) {
         let b = &self.tl.built;
-        let n: usize = b.months.iter().map(|m| m.count).sum();
-        if n == 0 {
-            return;
-        }
-        let resp = ui.interact(rect, ui.scope_id().with("tl-scrub"), Sense::click_and_drag());
-        let painter = ui.painter_at(rect);
-        let pad = 10.0;
-        let (y0, span) = (rect.min.y + pad, rect.height() - 2.0 * pad);
-        let mut last_year = i32::MIN;
-        let mut seen = 0usize;
-        for m in &b.months {
-            let y = y0 + span * seen as f32 / n as f32;
-            seen += m.count;
-            if m.year != last_year {
-                last_year = m.year;
-                painter.text(pos2(rect.max.x - 4.0, y), Align2::RIGHT_TOP, m.year.to_string(), FontId::proportional(house::NOTE), theme::text_dim());
-            } else {
-                painter.line_segment([pos2(rect.max.x - 10.0, y + 1.0), pos2(rect.max.x - 4.0, y + 1.0)], (1.0, theme::text_dim()));
-            }
-        }
-        // Where the view is now.
+        let months: Vec<(i32, usize)> = b.months.iter().map(|m| (m.year, m.count)).collect();
         let cur = (self.tl.offset / total.max(1.0)).clamp(0.0, 1.0);
-        painter.rect_filled(Rect::from_center_size(pos2(rect.max.x - 2.0, y0 + span * cur + 8.0), vec2(4.0, 16.0)), 2, theme::share());
-        if (resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on())
-            && let Some(p) = resp.interact_pointer_pos()
-        {
-            let f = ((p.y - y0) / span.max(1.0)).clamp(0.0, 0.9999);
-            let idx = ((f * n as f32) as usize).min(n - 1);
-            if let Some(m) = b.months.iter().rev().find(|m| m.first <= idx).or(b.months.first()) {
-                let to = (b.row_y.get(idx).copied().unwrap_or(m.y) - 40.0).clamp(0.0, (total - view_h).max(0.0));
-                self.tl.bubble = Some((p.y, m.label.clone()));
+        // A hover (`pressed` false) is not acted on here.
+        match scrub::show(ui, rect, "tl-scrub", &months, cur).filter(|h| h.pressed) {
+            Some(h) => {
+                let m = &b.months[h.month];
+                let to = (b.row_y.get(h.index).copied().unwrap_or(m.y) - 40.0).clamp(0.0, (total - view_h).max(0.0));
+                self.tl.bubble = Some((h.y, m.label.clone()));
                 self.tl.scroll_to = Some(to);
                 ui.ctx().request_repaint();
             }
-        } else {
-            self.tl.bubble = None;
+            None => self.tl.bubble = None,
         }
         if let Some((y, label)) = &self.tl.bubble {
-            let galley = ui.painter().layout_no_wrap(label.clone(), FontId::proportional(house::BODY), Color32::WHITE);
-            let r = Rect::from_min_size(pos2(rect.min.x - galley.size().x - 24.0, y - 14.0), galley.size() + vec2(16.0, 10.0));
-            ui.painter().rect_filled(r, 8, Color32::from_black_alpha(220));
-            ui.painter().galley(r.min + vec2(8.0, 5.0), galley, Color32::WHITE);
+            scrub::bubble(ui, rect, *y, label);
         }
     }
 }
