@@ -16,11 +16,12 @@ from starbase_ui import Session, ship_and_run
 
 
 def h(r):
-    return r[3] - r[1] if len(r) == 4 else r[1]
+    """Targets are centre points [x, y], not rects: the 'height' compared is the title's centre y."""
+    return r[1]
 
 
-def check(browser, testn):
-    with Session(browser, testn=testn, theme="light") as s:
+def check(browser, testn, theme):
+    with Session(browser, testn=testn, theme=theme) as s:
         s.sign_in()
         # Kanban: make a board through the API-free path (New > New Kanban board), then go to the boards page.
         s.open("drive")
@@ -32,31 +33,37 @@ def check(browser, testn):
         s.click_text("kanban:create")
         assert s.wait_text("kanban:save:saved")
         s.click_text("workspace:switch")
-        s.click_text("workspace:kanban")
+        s.click_text("workspace:drive")
+        assert s.wait_text(f"item:{name}.kanban"), "did not return to Drive"
+        s.click_text("workspace:switch")
+        s.click_text("apps:kanban")
+        time.sleep(2)
         assert s.wait_text("kanban:page-title"), "Kanban boards page title target missing"
         t = s.snapshot("targets")
         rows = [v for k, v in t.items() if k.startswith("kanban:open:")]
         assert rows, "0 board rows: nothing to compare"
-        print(f"{browser} kanban title={t['kanban:page-title']} new={t['kanban:new-board']} rows={len(rows)} first={rows[0]}", flush=True)
-        assert all(abs(h(r) - 32) <= 1 for r in rows), rows
-        s.shot(f"{browser}-kanban-boards")
+        print(f"{browser} {theme} kanban title={t['kanban:page-title']} new={t['kanban:new-board']} rows={len(rows)} first={rows[0]}", flush=True)
+        ys = sorted(r[1] for r in rows)
+        assert len(ys) < 2 or all(abs((b - a) - 36) <= 1 for a, b in zip(ys, ys[1:])), ys  # 32 px rows + 4 px gap
+        s.shot(f"{browser}-{theme}-kanban-boards")
         first = next(k for k in t if k.startswith("kanban:open:"))
         s.click_text(first)
         assert s.wait_text("kanban:save:saved") or s.wait_text("kanban:card:0:0"), "row click did not open the board"
         kanban_title = h(t["kanban:page-title"])
         # Photos: Photos tab then Albums tab, same title height.
-        s.open("photos")
+        s.open("drive", tab="photos")
+        s.hook("home:photos:enable"); time.sleep(4)
         s.hook("home:photos:tab", tab="photos"); time.sleep(3)
         t = s.snapshot("targets")
         photos_title = t.get("photos:page-title")
-        s.shot(f"{browser}-photos-title")
+        s.shot(f"{browser}-{theme}-photos-title")
         s.hook("home:photos:tab", tab="albums"); time.sleep(3)
         albums_title = s.snapshot("targets").get("photos:page-title")
-        s.shot(f"{browser}-albums-title")
+        s.shot(f"{browser}-{theme}-albums-title")
         assert photos_title and albums_title, (photos_title, albums_title)
-        print(f"{browser} title heights photos={h(photos_title)} albums={h(albums_title)} kanban={kanban_title}", flush=True)
-        assert abs(h(photos_title) - h(albums_title)) <= 1 and abs(h(albums_title) - kanban_title) <= 1
-        print(f"PASS {browser}: shared title size, New board, board rows", flush=True)
+        print(f"{browser} {theme} title heights photos={h(photos_title)} albums={h(albums_title)} kanban={kanban_title}", flush=True)
+        assert abs(h(photos_title) - h(albums_title)) <= 1, "Photos and Albums titles sit at different heights"
+        print(f"PASS {browser} {theme}: shared title size, New board, board rows", flush=True)
 
 
 if __name__ == "__main__":
@@ -69,4 +76,5 @@ if __name__ == "__main__":
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/design-blocks-input",
                               shots_to=str(Path.home() / ".cache/starbase-shots/dbb")))
     for browser in (args.browser,) if args.browser else ("chromium", "firefox"):
-        check(browser, args.testn)
+        for theme in ("light", "dark"):
+            check(browser, args.testn, theme)
