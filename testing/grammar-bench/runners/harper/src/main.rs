@@ -31,10 +31,7 @@ fn main() {
         } else {
             let g = all.as_mut().unwrap();
             let doc = Document::new_plain_english_curated(text);
-            g.lint(&doc)
-                .into_iter()
-                .map(|l| json!({"start": l.span.start, "end": l.span.end, "rule": format!("{:?}", l.lint_kind)}))
-                .collect()
+            g.lint(&doc).into_iter().map(|l| json!({"start": l.span.start, "end": l.span.end, "rule": format!("{:?}", l.lint_kind)})).collect()
         }
     };
     let mut times = Vec::new();
@@ -52,5 +49,9 @@ fn main() {
     }
     let para_ms = t.elapsed().as_secs_f64() * 1000.0 / paras.len() as f64;
     let warm = times[1..].iter().sum::<f64>() / (times.len() - 1) as f64;
-    eprintln!("TIMING mode={mode} startup_ms={:.0} cold_first_ms={:.1} warm_sentence_ms={warm:.2} warm_paragraph5_ms={para_ms:.2}", startup.as_secs_f64() * 1000.0, times[0]);
+    eprintln!(
+        "TIMING mode={mode} startup_ms={:.0} cold_first_ms={:.1} warm_sentence_ms={warm:.2} warm_paragraph5_ms={para_ms:.2}",
+        startup.as_secs_f64() * 1000.0,
+        times[0]
+    );
 }
