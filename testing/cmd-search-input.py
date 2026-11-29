@@ -39,16 +39,52 @@ def main():
     rec("drive: Ctrl+/ shows the shortcut list", b.get("open") and b.get("mode") == "shortcuts" and len(b.get("results", [])) == 2, b.get("results"))
     S.key("Escape")
     S.shot(f"{br}-drive")
-    # Sheets and Docs: a new file from the hook is not needed; the apps open a blank document
-    for app, path in (("sheets", "cmdsearch"), ("docs", "shell.dialogs.cmdsearch")):
-        S.open(app, path="/?test" if app == "sheets" else None); time.sleep(3)
-        S.key("alt+slash"); b = box(path)
-        rec(f"{app}: Alt+/ opens the box", b.get("open"), b)
-        type_("bold"); b = box(path)
-        rec(f"{app}: typing finds Bold", any("Bold" in r for r in b.get("results", [])), b.get("results"))
-        S.key("Return"); time.sleep(1)
-        rec(f"{app}: Enter closes the box", not box(path).get("open"))
-        S.shot(f"{br}-{app}")
+    # Sheets: commands really run, typing is not eaten, focus returns
+    def run_cmd(path, q):
+        S.key("alt+slash"); type_(q); b = box(path); r = b.get("results", [])
+        S.key("Return"); time.sleep(1); return r
+    S.open("sheets", path="/?test"); time.sleep(3)
+    S.hook("selection.set", range="B2"); time.sleep(0.5)
+    r = run_cmd("cmdsearch", "bold")
+    rec("sheets: 'bold' finds Bold", any("Bold" in x for x in r), r)
+    rec("sheets: Enter applied bold to B2", S.snapshot("format.bold") is True, S.snapshot("format"))
+    rows0 = S.snapshot("grid.rows")
+    r = run_cmd("cmdsearch", "insert row")
+    rec("sheets: 'insert row' finds a row command", any("row" in x.lower() for x in r), r)
+    rows1 = S.snapshot("grid.rows")
+    rec("sheets: a row was really inserted", rows1 == rows0 + 1, (rows0, rows1))
+    # Alt+/ while typing in a cell: no "/" typed, typing continues after Esc
+    S.hook("selection.set", range="D4"); time.sleep(0.5)
+    for c in "hi": S.key(c, settle=0.2)
+    S.key("alt+slash"); b = box()
+    rec("sheets: Alt+/ opens while a cell is being typed", b.get("open"), b)
+    S.key("Escape"); rec("sheets: Esc closes the box", not box().get("open"))
+    for c in "yo": S.key(c, settle=0.2)
+    S.key("Return"); time.sleep(1)
+    got = S.snapshot("cell.input") or S.snapshot("cell")
+    S.hook("selection.set", range="D4"); time.sleep(0.5)
+    got = S.snapshot("cell.input")
+    rec("sheets: cell holds 'hiyo' (no '/', focus kept)", got == "hiyo", got)
+    S.key("alt+slash"); type_("share"); r = box().get("results", []); S.key("Escape")
+    print("INFO sheets 'share' ->", r, flush=True)
+    S.shot(f"{br}-sheets")
+    # Docs
+    S.open("docs", path="/docs/?new=1&test"); time.sleep(3)
+    path = "shell.dialogs.cmdsearch"
+    S.key("alt+slash"); b = box(path)
+    rec("docs: Alt+/ opens the box", b.get("open"), b)
+    type_("bold"); b = box(path); rec("docs: typing finds Bold", any("Bold" in x for x in b.get("results", [])), b.get("results"))
+    S.key("Escape"); rec("docs: Esc closes", not box(path).get("open"))
+    for c in "ab": S.key(c, settle=0.2)
+    S.key("alt+slash"); S.key("Escape")
+    for c in "cd": S.key(c, settle=0.2)
+    st = S.snapshot() or {}
+    print("INFO docs keys", [k for k in st][:40], flush=True)
+    txt = repr(S.snapshot("text") or S.snapshot("doc") or "")
+    rec("docs: text 'abcd' and no '/'", "abcd" in txt and "/" not in txt.replace("//", ""), txt[:120])
+    type_("") ; S.key("alt+slash"); type_("bold"); S.key("Return"); time.sleep(1)
+    rec("docs: Enter closes the box", not box(path).get("open"))
+    S.shot(f"{br}-docs")
     sys.exit(0 if all(res) else 1)
 
 if __name__ == "__main__":
