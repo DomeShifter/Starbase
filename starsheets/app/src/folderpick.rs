@@ -16,8 +16,8 @@
 
 use egui::{Align, Align2, FontId, Key, Layout, RichText, Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
-use starbase_design::ui as blocks;
 use starbase_design::current::{space, text};
+use starbase_design::ui as blocks;
 
 use crate::{house, theme};
 
@@ -350,11 +350,7 @@ impl FolderPick {
                 if i > 0 {
                     ui.label(RichText::new("›").size(text::BODY).color(theme::text_dim()));
                 }
-                let r = if i == last {
-                    ui.label(RichText::new(c).size(text::BODY).strong().color(theme::text()))
-                } else {
-                    ui.add(house::link(c))
-                };
+                let r = if i == last { ui.label(RichText::new(c).size(text::BODY).strong().color(theme::text())) } else { ui.add(house::link(c)) };
                 house::target(ui.ctx(), &format!("{p}:crumb:{i}"), r.rect);
                 if i < last && r.clicked() {
                     *ask = Some(self.go(self.place, self.at[..i].to_vec()));

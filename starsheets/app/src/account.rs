@@ -1448,7 +1448,9 @@ impl Account {
                 }
                 let Some(path) = crate::folderlist::join_root(username, &self.mounts, &place, &at) else { return };
                 match id {
-                    Some(id) => self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}/{id}"), Some(json!({"path": path})), "Folder changed."),
+                    Some(id) => {
+                        self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}/{id}"), Some(json!({"path": path})), "Folder changed.")
+                    }
                     None => self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}"), Some(json!({"path": path})), "Folder added."),
                 }
             }
