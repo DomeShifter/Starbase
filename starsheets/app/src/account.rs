@@ -309,6 +309,8 @@ pub fn others_ui(ui: &mut Ui) {
 }
 
 enum Reply {
+    /// Server folders (card 116, owner) and what to say; or this account's one-time notes (`true`).
+    ServerFolders(Json, Option<String>, bool),
     /// A settings save was refused (409): another device changed them first. The answer holds what is there now (`current` = backups, `user` = account).
     Conflict(Json),
     /// The account details as the server has them now (read when the window regains focus).
@@ -661,6 +663,11 @@ pub struct Account {
     /// Undo for the folder change on its way to the server, then for the snackbar showing it.
     undo_next: Option<PathUndo>,
     path_undo: Option<PathUndo>,
+    /// Card 116: `GET api/server-folders` (owner), the folder to give again on Undo, notes for me.
+    server_folders: Option<Json>,
+    server_undo: Option<String>,
+    server_undo_next: Option<String>,
+    shared_notes: Vec<String>,
     backup: Option<Json>,
     backup_list: Option<Vec<Json>>,
     backup_to: String,
@@ -1034,6 +1041,20 @@ impl Account {
                         self.path_undo = self.undo_next.take();
                         house::snackbar(ctx, &said, self.path_undo.is_some().then_some("Undo"));
                         ctx.data_mut(|data| data.insert_temp(egui::Id::unique(LIBRARY_SETTINGS_CHANGED), true));
+                    }
+                }
+                Reply::ServerFolders(value, said, notes) => {
+                    if notes {
+                        self.shared_notes = serde_json::from_value(value["folders"].clone()).unwrap_or_default();
+                    } else {
+                        self.server_folders = Some(value);
+                        self.busy = false;
+                        if let Some(said) = said {
+                            self.server_undo = self.server_undo_next.take();
+                            house::snackbar(ctx, &said, self.server_undo.is_some().then_some("Undo"));
+                            // The account's own lists see the new folder at once.
+                            self.load_paths(ctx);
+                        }
                     }
                 }
                 Reply::PathFolders(root, at, children) => {
@@ -1612,7 +1633,11 @@ impl Account {
     }
 
     fn load_paths(&self, ctx: &egui::Context) {
+        if me().is_some_and(|m| m.owner) {
+            call(&self.inbox, ctx, Method::Get, "api/server-folders", None, |v| Reply::ServerFolders(v, None, false));
+        }
         if me().is_some() {
+            call(&self.inbox, ctx, Method::Get, "api/server-folders/notice", None, |v| Reply::ServerFolders(v, None, true));
             self.paths_asked.set(true);
             call(&self.inbox, ctx, Method::Get, "api/library-roots", None, Reply::LibraryRoots);
             call(&self.inbox, ctx, Method::Get, "api/library-paths", None, |value| Reply::Paths(value, None));
@@ -1677,6 +1702,7 @@ impl Account {
         // Scrolls inside the fixed-height dialog when there are many folders (12+ assigned places).
         let room = SETTINGS_HEIGHT.min((ctx.content_rect().height() - 160.0).max(240.0)) - 150.0;
         egui::ScrollArea::vertical().id_salt("settings-folders").max_height(room).auto_shrink([false, true]).show(ui, |ui| {
+            self.shared_notes_ui(ui, ctx);
             for (n, (kind, title, help)) in lists.into_iter().enumerate() {
                 if n > 0 {
                     house::divider(ui);
@@ -1770,10 +1796,21 @@ impl Account {
                 let heading = egui::Rect::from_min_max(egui::pos2(ui.min_rect().left(), top), egui::pos2(ui.min_rect().right(), top + 20.0));
                 house::target(ctx, &format!("settings:folders:{kind}"), heading);
             }
+            if me().is_some_and(|m| m.owner) {
+                house::divider(ui);
+                self.server_folders_ui(ui, ctx);
+            }
         });
         if house::show_snackbar(ctx) {
-            self.undo_path(ctx);
+            if let Some(path) = self.server_undo.take() {
+                self.server_call(ctx, Method::Post, &path, "Folder given back.", None);
+            } else {
+                self.undo_path(ctx);
+            }
         }
+        state["server"] = self.server_folders.as_ref().map_or(Json::Null, |v| v["folders"].clone());
+        state["notes"] = json!(self.shared_notes);
+        state["server_undo"] = json!(self.server_undo);
         self.picker_ui(ctx, &username);
         if let Some(e) = &self.path_editor {
             let mut editor = e.pick.snapshot();
@@ -1784,6 +1821,76 @@ impl Account {
         }
         state["undo"] = json!(self.path_undo.as_ref().map(|u| json!({"kind": u.kind, "path": u.path, "change": u.id.is_some()})));
         FOLDERS_STATE.with(|s| *s.borrow_mut() = state);
+    }
+
+    /// One-time notes: "The owner shared “Media” with you." with "Got it" (card 116, James answer b).
+    fn shared_notes_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        if self.shared_notes.is_empty() {
+            return;
+        }
+        let names = self.shared_notes.iter().map(|n| format!("\u{201c}{n}\u{201d}")).collect::<Vec<_>>().join(", ");
+        let text = format!("The owner shared {names} with you.");
+        let r = house::button_row(ui, "settings:folders:notice:ok", &text, "Choose it with Add folder below, under Drive or Photos.", "Got it", true);
+        if r.clicked() {
+            self.shared_notes.clear();
+            call(&self.inbox, ctx, Method::Delete, "api/server-folders/notice", None, |v| Reply::ServerFolders(v, None, true));
+        }
+        house::divider(ui);
+    }
+
+    fn server_call(&mut self, ctx: &egui::Context, method: Method, path: &str, said: &'static str, undo: Option<String>) {
+        self.busy = true;
+        self.error = None;
+        self.server_undo_next = undo;
+        let body = json!({"path": path, "access": "change"});
+        call(&self.inbox, ctx, method, "api/server-folders", Some(body), move |v| Reply::ServerFolders(v, Some(said.to_string()), false));
+    }
+
+    /// Server folders (owner, card 116 step 1): each folder the server was given, whose it is,
+    /// and Add (that account can then pick it under Drive or Photos) or Remove (Undo for 10 s).
+    fn server_folders_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let help = "Folders the server was given to share (set up in the server's setup file). Remove only takes a folder off that person's list; it never deletes it.";
+        let folders: Vec<Json> = self.server_folders.as_ref().and_then(|v| v["folders"].as_array().cloned()).unwrap_or_default();
+        let mut act: Option<(bool, String)> = None;
+        house::settings_section(ui, "Server folders", help, |ui| {
+            house::list(ui, "settings:folders:server:list", |ui| {
+                for f in &folders {
+                    let path = f["path"].as_str().unwrap_or_default().to_string();
+                    let name = f["name"].as_str().unwrap_or_default();
+                    let account = f["account"].as_str().unwrap_or_default();
+                    let given = f["given"].as_bool() == Some(true);
+                    let mounted = f["mounted"].as_bool() != Some(false);
+                    let mut detail = if given { format!("In {account}'s folders") } else { format!("For {account}, not added yet") };
+                    if !mounted {
+                        detail = "Missing. Put it back, or remove it.".into();
+                    } else if f["network"].as_bool() == Some(true) {
+                        detail.push_str(" · network drive, not in backups");
+                    }
+                    let t = format!("settings:folders:server:row:{path}");
+                    if given || !mounted {
+                        let actions = [(house::Action::Remove, "Remove")];
+                        let row = house::Row { icon: Some("folder"), name, detail: &detail, problem: !mounted, actions: &actions };
+                        let clicked = ui.add_enabled_ui(!self.busy, |ui| house::list_row(ui, &t, &row)).inner;
+                        if clicked == Some(house::Action::Remove) {
+                            act = Some((false, path));
+                        }
+                    } else {
+                        let r = house::button_row(ui, &format!("{t}:add"), name, &detail, &format!("Add to {account}"), !self.busy);
+                        if r.clicked() {
+                            act = Some((true, path));
+                        }
+                    }
+                }
+                if folders.is_empty() {
+                    house::list_empty(ui, "The server wasn't given any folders");
+                }
+            });
+        });
+        match act {
+            Some((true, path)) => self.server_call(ctx, Method::Post, &path, "Folder added.", None),
+            Some((false, path)) => self.server_call(ctx, Method::Delete, &path.clone(), "Folder removed.", Some(path)),
+            None => {}
+        }
     }
 
     /// Opens the folder picker (card #71) for list `kind`, looking at `at` in place `root`.
