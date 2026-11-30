@@ -32,6 +32,32 @@ impl Home {
             self.preview(ui.ctx(), &id);
             ui.close();
         }
+        // Music rows: only on a sound file's own menu (never on a folder or other file), so Drive shows no music anywhere else.
+        let file_song = matches!(item, Item::File(id) if self.file(id).is_some_and(|f| super::items::file_kind(&f.name) == "audio"));
+        if file_song {
+            let files: Vec<Item> = targets.iter().filter(|t| matches!(t, Item::File(_))).cloned().collect();
+            let songs = self.songs_of(&files);
+            house::menu_sep(ui);
+            if row(ui, "play_arrow", "Play", "", true) {
+                self.play_songs(ui.ctx(), songs.clone());
+                ui.close();
+            }
+            if let Item::File(id) = item
+                && single
+                && row(ui, "music_note", "Play folder", "", true)
+            {
+                self.play_music(ui.ctx(), id);
+                ui.close();
+            }
+            if row(ui, "", "Play next", "", true) {
+                self.queue_songs(ui.ctx(), songs.clone(), true);
+                ui.close();
+            }
+            if row(ui, "", "Add to queue", "", true) {
+                self.queue_songs(ui.ctx(), songs, false);
+                ui.close();
+            }
+        }
         house::menu_sep(ui);
         if self.accounts && row(ui, "person_add", "Share…", "", single && !is_space) {
             let (folder, key) = match item {
