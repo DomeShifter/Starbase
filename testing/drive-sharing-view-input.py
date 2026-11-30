@@ -15,9 +15,9 @@ Steps, all real clicks, per browser:
     and NOT the private file. Counted against this run's names, never an absolute number.
  3. Click "Manage" on the bob row (target sharing:manage:<id>) -> the Share dialog opens
     (target share:dialog); Escape closes it; the row is unchanged.
- 4. Click "Stop sharing" (sharing:stop:<id>) -> dialog (home.sharing.confirm_stop); Cancel (sharing:confirm:cancel) keeps it; again + red button (sharing:confirm:ok) removes it
-    is that id and the row is still there; click again -> the row is gone, the file still exists in
-    My files (API list), and its `sharing` is gone.
+ 4. Click "Stop sharing" (sharing:stop:<id>) -> the "Stop sharing?" dialog (home.sharing.confirm_stop == id).
+    Cancel (sharing:confirm:cancel): row still there and the file's `sharing` still set (API). Again, then the
+    red button (sharing:confirm:ok): row gone, file still in My files, its `sharing` gone.
  5. bob: "Shared with me" no longer has the file; bob's "Sharing" view has none of ada's rows
     (bob must only ever see his own shares), and the API list gives bob no `sharing` on ada's files.
  Also a folder (one file inside) shared with bob (can view): its row, Manage, Stop sharing, and bob
@@ -60,8 +60,11 @@ def stop(s, fid, name, tag, file_id=None):
     asked = s.wait_for(lambda: s.snapshot("home.sharing.confirm_stop") == fid, secs=10)
     s.click_text("sharing:confirm:cancel", settle=1)
     cancelled = s.wait_for(lambda: not s.snapshot("home.sharing.confirm_stop"), secs=10) and name in rows(s, tag)
+    still = [x for x in files(s) if x["id"] == (file_id or fid)]
+    cancelled = cancelled and (file_id is not None or (len(still) == 1 and bool(still[0].get("sharing"))))  # Cancel left a file share in place (a folder share sits on the folder, not the file inside)
     s.click_text(f"sharing:stop:{fid}", settle=1)
     s.wait_for(lambda: s.snapshot("home.sharing.confirm_stop") == fid, secs=10)
+    s.shot("dialog-" + name.split("-")[-1].split(".")[0])
     s.click_text("sharing:confirm:ok", settle=1.5)
     gone = s.wait_for(lambda: name not in rows(s, tag) and not s.snapshot("home.loading"), secs=20)
     f = [x for x in files(s) if x["id"] == (file_id or fid)]  # a folder row: the file inside it must still be there
