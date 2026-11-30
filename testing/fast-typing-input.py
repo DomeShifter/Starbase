@@ -115,7 +115,7 @@ def docs(s, delays, strings):
             typ(text, d); key("Return"); time.sleep(0.2)
             lines = (s.snapshot("text") or "").split("\n")
             got = lines[-2] if len(lines) >= 2 else ""
-            lo, ex = lost_extra(text, got, ("docs", s.br, d))
+            lo, ex = (0, 0) if got.lower() == text.lower() else lost_extra(text.lower(), got.lower(), ("docs", s.br, d))  # Docs capitalises letters itself
             tot["lost"] += lo; tot["extra"] += ex; tot["n"] += 1
             if got == "" or len(lines) < 2: tot["commits_lost"] += 1
         res[d] = tot
@@ -128,9 +128,11 @@ def drive(s, delays, strings):
     for d in delays:
         tot = {"lost": 0, "extra": 0, "commits_lost": 0, "n": 0}
         for text in strings:
-            s.click_text("drive:search"); time.sleep(0.3)
+            s.click_text("workspace:search"); time.sleep(0.3)
+            before = s.snapshot("home.search") or ""  # the box may keep earlier text: judge only what this run added
             typ(text, d); time.sleep(0.2)
-            got = s.snapshot("home.search")
+            got = s.snapshot("home.search") or ""
+            if got.startswith(before): got = got[len(before):]
             lo, ex = lost_extra(text, got, ("drive", s.br, d))
             tot["lost"] += lo; tot["extra"] += ex; tot["n"] += 1
             key("ctrl+a"); key("BackSpace"); key("Escape")
@@ -168,7 +170,7 @@ def smoke_sheets(s):
         SMOKE.append(ok)
         print(f"SMOKE {s.br}: {'pass' if ok else 'FAIL'}: {name} {'' if ok else info}")
     try:
-        s.pg.goto(s.pg.url, wait_until="commit"); time.sleep(4)
+        open_app(s, "sheets"); time.sleep(3)
         a0 = s.snapshot("active"); s.click_xy(400, 400); a1 = s.snapshot("active")
         check("a click moves the active cell", a1 and a1 != a0, (a0, a1))
         s.pg.keyboard.type("smoke132", delay=0); s.pg.keyboard.press("Enter"); time.sleep(1)
