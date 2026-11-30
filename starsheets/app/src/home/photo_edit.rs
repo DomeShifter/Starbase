@@ -803,6 +803,7 @@ impl Editor {
         let mut held_compare = false;
         let mut save_key = false;
         let asking = self.ask.is_some();
+        let ruler_focus = ctx.memory(|m| m.has_focus(egui::Id::new("photo_edit_ruler")));
         ctx.input_mut(|i| {
             if !asking {
                 if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || i.consume_key(Modifiers::COMMAND, Key::Y) {
@@ -840,6 +841,10 @@ impl Editor {
                 }
                 for (key, dx, dy) in [(Key::ArrowLeft, -1.0, 0.0), (Key::ArrowRight, 1.0, 0.0), (Key::ArrowUp, 0.0, -1.0), (Key::ArrowDown, 0.0, 1.0)]
                 {
+                    // With the ruler focused, Left / Right step the angle instead (see ruler_ui).
+                    if ruler_focus && dy == 0.0 {
+                        continue;
+                    }
                     // Shift first: a bare arrow also matches Shift+arrow.
                     for (mods, step) in [(Modifiers::SHIFT, 5.0 * NUDGE), (Modifiers::NONE, NUDGE)] {
                         if i.consume_key(mods, key) {
@@ -1606,7 +1611,11 @@ fn ratio_row(ui: &mut Ui, label: &str, on: bool) -> (bool, Rect) {
 /// The straighten ruler: ticks every degree (longer every five), -45 to +45 across its width. A
 /// click or drag puts the angle where the pointer is (to a tenth, sticking at 0); a double click is 0.
 fn ruler_ui(ui: &mut Ui, r: Rect, angle: &mut f32) -> bool {
-    let resp = ui.interact(r, egui::Id::unique("photo_edit_ruler"), Sense::click_and_drag());
+    let resp = ui.interact(r, egui::Id::new("photo_edit_ruler"), Sense::click_and_drag());
+    // A press focuses the ruler; then Left / Right step the angle by one degree (Shift = five).
+    if resp.is_pointer_button_down_on() || resp.clicked() {
+        resp.request_focus();
+    }
     resp.widget_info(|| egui::WidgetInfo::slider(true, f64::from(*angle), "Straighten"));
     let (x0, x1) = (r.left() + 8.0, r.right() - 8.0);
     let at = |deg: f32| x0 + (x1 - x0) * ((deg + 45.0) / 90.0);
@@ -1632,6 +1641,28 @@ fn ruler_ui(ui: &mut Ui, r: Rect, angle: &mut f32) -> bool {
         let deg = ((pos.x - x0) / (x1 - x0).max(1.0) * 90.0 - 45.0).clamp(-45.0, 45.0);
         let deg = (deg * 10.0).round() / 10.0;
         *angle = if deg.abs() < 0.4 { 0.0 } else { deg };
+    }
+    if resp.has_focus() {
+        // Keep Left / Right for the ruler instead of letting egui move the focus along.
+        ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
+        let step = ui.input_mut(|i| {
+            let mut n = 0.0;
+            for (mods, k) in [(Modifiers::SHIFT, 5.0), (Modifiers::NONE, 1.0)] {
+                if i.consume_key(mods, Key::ArrowRight) {
+                    n += k;
+                }
+                if i.consume_key(mods, Key::ArrowLeft) {
+                    n -= k;
+                }
+            }
+            n
+        });
+        if step != 0.0 {
+            *angle = (angle.round() + step).clamp(-45.0, 45.0);
+        }
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(r.expand(2.0), 4.0, Stroke::new(1.0, paint::accent()), egui::StrokeKind::Outside);
     }
     *angle != before
 }
@@ -2355,7 +2386,17 @@ mod tests {
         assert!(after.crop.is_full());
         assert_eq!((after.rot90, after.flip_h, after.angle, after.contrast), (before.rot90, before.flip_h, before.angle, before.contrast));
         // The ruler is a slider named Straighten; its end stops are +-45.
-        h.get_by_label("Straighten");
+        h.get_by_label("Straighten").click();
+        h.run();
+        let (a0, l0) = (h.state().ed.edits.angle, h.state().ed.edits.crop.l);
+        h.key_press(Key::ArrowRight);
+        h.run();
+        assert!((h.state().ed.edits.angle - (a0.round() + 1.0)).abs() < 1e-4, "ruler Right = +1 degree");
+        assert_eq!(h.state().ed.edits.crop.l, l0, "and the box does not move");
+        h.key_press(Key::ArrowLeft);
+        h.run();
+        let back = h.state().ed.edits.angle;
+        assert!((back - a0.round()).abs() < 1e-4, "ruler Left = -1 degree: {back} from {a0}");
     }
 
     #[test]

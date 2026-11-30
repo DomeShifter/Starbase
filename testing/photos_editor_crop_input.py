@@ -5,7 +5,7 @@ Seed first: python3 -I testing/seed.py --url <URL> --password adapassword --set 
 Run: photos_editor_crop_input.py http://<host>:<port> --browser chromium|firefox
 Checks (each is a Done-when): the Crop tab shows the ruler, Rotate left, Flip, the seven ratios, Wide / Tall and
 Reset crop; a real click on 4:3 then Tall turns the box on its side and Wide back; a real click on the ruler's
-right and left halves sets a positive / negative angle and a click in the middle sets 0; R rotates, H flips;
+right and left halves sets a positive / negative angle and a click in the middle sets 0; Left / Right on the focused ruler step one degree; R rotates, H flips;
 the arrow keys nudge the box (Shift = five times as far); Reset crop puts back the full picture and leaves the
 angle, turn and flip alone. Shots: <browser>-pe5-N-*."""
 import os, sys, time
@@ -59,7 +59,16 @@ def main():
     rec("a click left of the middle gives a negative angle", ang < -5, str(ang))
     S.shot(f"{p}-3-straightened")
     S.click_xy(r[0], r[1]); time.sleep(1)
-    rec("a click in the middle gives 0", ((ed().get("edits") or {}).get("angle") or 0) == 0)
+    rec("a click in the middle gives about 0 (the target point is a few pixels off the true centre)", abs((ed().get("edits") or {}).get("angle") or 0) < 2.0, str((ed().get("edits") or {}).get("angle")))
+    # Keyboard on the ruler: a click focuses it, then Right / Left step the angle by one degree and the box stays put.
+    S.click_xy(r[0] + w * 0.2, r[1]); time.sleep(0.8)
+    a1 = (ed().get("edits") or {}).get("angle") or 0; l1 = crop().get("l")
+    S.key("Right"); time.sleep(0.5)
+    a2 = (ed().get("edits") or {}).get("angle") or 0
+    rec("Right on the focused ruler adds one degree and leaves the box", abs(a2 - (round(a1) + 1)) < 0.01 and crop().get("l") == l1, f"{a1} -> {a2}")
+    S.key("Left"); time.sleep(0.5)
+    rec("Left takes it back", abs(((ed().get("edits") or {}).get("angle") or 0) - round(a1)) < 0.01)
+    S.click_xy(r[0], r[1]); time.sleep(0.8)
     # R and H.
     rot0 = (ed().get("edits") or {}).get("rot90") or 0
     S.key("r"); time.sleep(0.5)
