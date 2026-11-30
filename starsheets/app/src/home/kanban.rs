@@ -1070,7 +1070,7 @@ impl Kanban {
                     ui.horizontal(|ui| {
                         let label = ui.label(notice);
                         house::target(ui.ctx(), "kanban:merge-notice", label.rect);
-                        let ok = ui.button("OK");
+                        let ok = ui.add(blocks::secondary_button(theme::look(), "Dismiss note"));
                         if target(ui, "kanban:merge-notice-ok", ok) {
                             self.notice = None;
                         }
