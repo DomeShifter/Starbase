@@ -155,6 +155,8 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         "linkPreviewChecked": LINK_PREVIEW_SHOWN.with(std::cell::Cell::get),
         "folders": FOLDERS_STATE.with(|s| s.borrow().clone()),
         "storage": STORAGE_STATE.with(|s| s.borrow().clone()),
+        "backupFolders": BACKUP_FOLDERS_STATE.with(|s| s.borrow().clone()),
+        "backupNote": BACKUP_NOTE_STATE.with(|s| s.borrow().clone()),
         "aiTags": crate::aitags::test_state(),
         "next": crate::continueto::from_address(),
     })
@@ -508,6 +510,11 @@ thread_local! {
     /// The test hook's view of Where files are kept / first-time setup: the folder chosen,
     /// "use" or "move", and the open picker's snapshot (null when closed).
     static STORAGE_STATE: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
+    /// The test hook's view of Settings > Backups > Extra folders as last drawn: each folder's
+    /// account, name, path, included and why (null until the tab has been shown).
+    static BACKUP_NOTE_STATE: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
+    /// (see above) the done message and error shown on the Backups tab, for the test hook.
+    static BACKUP_FOLDERS_STATE: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
 }
 
 #[derive(Default)]
@@ -878,7 +885,13 @@ impl Account {
                     self.error = None;
                     self.load_devices(ctx);
                 }
-                Reply::Error(e) => self.error = Some(e),
+                Reply::Error(e) => {
+                    self.error = Some(e);
+                    // A failed save must not leave a switch (Backups > Extra folders) in the new position.
+                    if self.backup.is_some() {
+                        call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
+                    }
+                }
                 Reply::Done(msg) => {
                     self.done = Some(msg);
                     self.error = None;
@@ -1614,6 +1627,7 @@ impl Account {
         let mut restore = None;
         let mut master = None;
         let mut show_key = false;
+        let mut folder_switch: Option<(String, bool)> = None;
         let Some(v) = self.backup.clone() else {
             house::dialog(ctx, "starsheets_settings", 560.0, "Settings", Some(&mut close), |ui| {
                 if self.settings_tabs(ui) {
@@ -1731,6 +1745,35 @@ impl Account {
                     ui.add_space(house::S);
                     Self::field(ui, &mut self.backup_old_key, "Recovery key (xxxx-xxxx-…)", false);
                 }
+            }
+            if let Some(folders) = v["folders"].as_array().filter(|f| !f.is_empty()) {
+                BACKUP_FOLDERS_STATE.with(|s| *s.borrow_mut() = json!(folders));
+                BACKUP_NOTE_STATE.with(|s| *s.borrow_mut() = json!({ "done": self.done, "error": self.error }));
+                house::gap(ui);
+                house::section(ui, "Extra folders");
+                house::note(
+                    ui,
+                    "Folders the server's administrator connected to an account. Big folders on a NAS are usually better left to the NAS's own snapshots.",
+                );
+                ui.add_space(house::S);
+                for (i, f) in folders.iter().enumerate() {
+                    let path = f["path"].as_str().unwrap_or("");
+                    let mut on = f["included"].as_bool().unwrap_or(true);
+                    let hint = match (on, f["network"].as_bool().unwrap_or(false)) {
+                        (true, _) => "Included in Starbase's backup",
+                        (false, true) => "Not included: on a network share, which keeps its own snapshots",
+                        (false, false) => "Not included in Starbase's backup",
+                    };
+                    let label = format!("{} › {}", f["account"].as_str().unwrap_or(""), f["name"].as_str().unwrap_or(""));
+                    if house::switch_row(ui, &format!("backups:folder:{path}"), &label, hint, &mut on, !self.busy).changed() {
+                        folder_switch = Some((path.to_string(), on));
+                        if let Some(b) = &mut self.backup {
+                            b["folders"][i]["included"] = json!(on);
+                        }
+                    }
+                }
+            } else {
+                BACKUP_FOLDERS_STATE.with(|s| *s.borrow_mut() = json!([]));
             }
             if set_up {
                 house::gap(ui);
@@ -1864,6 +1907,16 @@ impl Account {
                     v["files"].as_u64().unwrap_or(0),
                     v["folder"].as_str().unwrap_or("")
                 ))
+            });
+        } else if let Some((path, included)) = folder_switch {
+            self.busy = true;
+            self.error = None;
+            call(&self.inbox, ctx, Method::Post, "api/backup/folder", Some(json!({ "path": path, "included": included })), move |_| {
+                Reply::BackupDone(if included {
+                    "That folder is now in the backups.".into()
+                } else {
+                    "That folder is now left out of the backups.".into()
+                })
             });
         } else if show_key {
             call(&self.inbox, ctx, Method::Get, "api/backup/key", None, |v| Reply::BackupKey(v["key"].as_str().unwrap_or("").to_string()));
