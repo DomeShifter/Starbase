@@ -27,6 +27,7 @@ mod people;
 mod pick;
 pub(crate) mod scan;
 mod scrub;
+pub(super) mod search;
 mod share;
 pub(super) mod shell;
 mod timeline;
@@ -231,6 +232,8 @@ pub(super) enum Got {
     Cards(albums::Tab, Json),
     /// Every picture with a position, for the Places map (map.rs).
     Map(Json),
+    /// A person's pictures, for their search chip (search.rs).
+    PersonPics(String, Json),
     /// The Duplicates list for a folder (dups.rs).
     Dups(String, Json),
     Opened(albums::Tab, String, Json),
@@ -434,6 +437,8 @@ pub(super) struct PhotoMode {
     keys_free: bool,
     /// The grid's ⋮ menu (View options, Slideshow) is open (card 127).
     pub(super) more_open: bool,
+    /// The search suggestions under "Search photos" are showing (card 127 step 5).
+    pub(super) suggest_open: bool,
     /// Ctrl/⌘-V presses the grid acted on (test hook: tells a lost key from a lost paste).
     paste_keys: u32,
     /// The folder menu's Paste has something to take (Starbase's own Copy, or an https page that may
@@ -492,6 +497,7 @@ impl Default for PhotoMode {
             bg_open: false,
             keys_free: false,
             more_open: false,
+            suggest_open: false,
             paste_keys: 0,
             can_paste: false,
         }
@@ -786,6 +792,11 @@ impl PhotoMode {
             match g {
                 Got::Cards(t, v) => self.alb.take_cards(t, &v),
                 Got::Map(v) => self.map.take(&v),
+                Got::PersonPics(id, v) => {
+                    let ids = Self::parse_pics(&v).into_iter().map(|p| p.id).collect();
+                    self.shell.people_files.insert(id, ids);
+                    self.refilter();
+                }
                 Got::Opened(t, key, v) => self.take_opened(t, &key, &v),
                 Got::AlbumMembers(key, v) => self.alb.share.take_members(&key, &v),
                 Got::AlbumUsers(v) => self.alb.share.take_users(&v),
@@ -1268,6 +1279,7 @@ impl PhotoMode {
         self.pick_ui(ui, store);
         self.upload_ui(ui);
         ui.add_space(house::S);
+        self.search_chips_ui(ui, store);
         if self.pics.is_empty() {
             if self.loading {
                 ui.add_space(house::XL);
@@ -1625,6 +1637,12 @@ impl PhotoMode {
             "dark": crate::theme::photo_dark(),
             "query": self.shell.query,
             // The search results' names in order (own-word hits first), at most 50.
+            // Card 127 step 5: the suggestions under the search box (group + label + key, in order)
+            // and the filter chips on the results.
+            "suggestOpen": self.suggest_open,
+            "suggestions": self.suggestions().iter().map(|c| json!({ "group": c.group(), "label": c.label(), "key": c.key() })).collect::<Vec<_>>(),
+            "chips": self.shell.chips.iter().map(|c| json!({ "label": c.label(), "key": c.key() })).collect::<Vec<_>>(),
+            "searching": self.shell.searching(),
             "searchHits": self.pics.iter().take(50).map(|p| p.name.as_str()).collect::<Vec<_>>(),
             "total": self.shell.full.len(),
             "newestFirst": self.newest_first,
@@ -1646,7 +1664,7 @@ impl PhotoMode {
             "bestFormat": match best_format() { Some(true) => "jxl", Some(false) => "jpeg", None => "unknown" },
             "textures": { "count": self.tex.len(), "bytes": self.tex.total, "budget": self.tex.budget, "asking": self.asking.len(), "requests": self.image_requests },
             "items": self.pics.iter().take(60).map(|p| json!({
-                "id": p.id, "name": p.name, "starred": p.starred, "taken": p.taken, "state": p.state, "v": p.v, "media": p.media, "width": p.width, "height": p.height, "duration": p.duration, "stack": p.stack.iter().map(|f| &f.name).collect::<Vec<_>>(),
+                "id": p.id, "name": p.name, "starred": p.starred, "taken": p.taken, "place": p.place, "state": p.state, "v": p.v, "media": p.media, "width": p.width, "height": p.height, "duration": p.duration, "stack": p.stack.iter().map(|f| &f.name).collect::<Vec<_>>(),
                 "thumb": has(&p.id, SMALL), "large": has(&p.id, LARGE), "screen": has(&p.id, SCREEN), "original": has(&p.id, ORIGINAL),
             })).collect::<Vec<_>>(),
             "photo_edit": self.editor.as_ref().map_or_else(|| json!({ "open": false }), |e| e.test_state()),

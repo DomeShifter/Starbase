@@ -1469,7 +1469,7 @@ impl Home {
         }
         theme::sync_dark(ctx, folder.is_some() || theme::drive_dark());
         let query = if folder.is_some() { self.search.as_str() } else { "" };
-        self.photos.shell_query(query);
+        self.photos.shell_query(ctx, &self.store, query);
         self.photos.can_paste = self.clipboard.is_some() || self.store.can_read_clipboard();
         self.photos.logic(ctx, &self.store, folder);
     }

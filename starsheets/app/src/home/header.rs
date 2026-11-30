@@ -305,7 +305,8 @@ pub(super) fn pill_button(ui: &mut Ui, target: &str, icon: &str, word: &str) -> 
 /// Height of the "+ New" button: a little under the 48 px search bar beside it.
 pub(super) const NEW_HEIGHT: f32 = 44.0;
 
-pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &str, target: &str) {
+/// The search box; returns the text field's response (Photos hangs its suggestions under it).
+pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &str, target: &str) -> egui::Response {
     let room = ui.available_width();
     let reserve = if room < 770.0 { 218.0 } else { 490.0 };
     let width = (room - reserve).clamp(100.0, 600.0);
@@ -319,18 +320,20 @@ pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &st
         .min_size(vec2(0.0, 24.0))
         .desired_width((width - 57.0).max(40.0));
     let surface = if theme::photo_dark() { theme::menu_hover() } else { theme::drive_surface() };
-    egui::Frame::NONE.fill(surface).corner_radius(24).inner_margin(egui::Margin::symmetric(16, 12)).show(&mut search, |ui| {
+    let input = egui::Frame::NONE.fill(surface).corner_radius(24).inner_margin(egui::Margin::symmetric(16, 12)).show(&mut search, |ui| {
         if let Some(img) = crate::icons::icon("search") {
             ui.add(img.fit_to_exact_size(vec2(20.0, 20.0)));
         }
         ui.add_space(house::S);
         let input = ui.add(field);
         house::target(ui.ctx(), target, input.rect);
+        input
     });
     house::target(ui.ctx(), "workspace:search", rect);
     if target == "photo-search" {
         house::target(ui.ctx(), target, rect);
     }
+    input.inner
 }
 
 pub(super) fn switch(ui: &mut Ui, label: &str, target: &str, enabled: bool) -> bool {
