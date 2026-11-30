@@ -401,7 +401,7 @@ const HISTORY_PANEL: &str = "docs-versions";
 fn restore_side(ctx: &egui::Context) {
     #[cfg(target_arch = "wasm32")]
     {
-        let done = egui::Id::new("docs-versions-side-restored");
+        let done = egui::Id::unique("docs-versions-side-restored");
         if !ctx.data(|d| d.get_temp::<bool>(done).unwrap_or(false)) {
             ctx.data_mut(|d| d.insert_temp(done, true));
             if let Some(s) = web_sys::window()
