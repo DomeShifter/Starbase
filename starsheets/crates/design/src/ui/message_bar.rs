@@ -114,7 +114,7 @@ fn bar_row(ui: &mut Ui, words: &str, action: Option<&str>, inner: f32, fg: Color
     let font = egui::FontId::proportional(text::BODY);
     let button_w = |s: &str| ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), fg).size().x) + 2.0 * space::S;
     let close_w = button_w("\u{2715}");
-    let action_w = action.map_or(0.0, |a| button_w(a));
+    let action_w = action.map_or(0.0, button_w);
     let text_w = (inner - close_w - action_w - space::S).max(40.0);
     ui.horizontal(|ui| {
         ui.allocate_ui(vec2(text_w, 0.0), |ui| {
