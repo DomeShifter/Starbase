@@ -1372,15 +1372,19 @@ impl Editor {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::hover());
         house::target(ui.ctx(), "photo_edit:histogram", rect);
         let p = ui.painter();
-        p.rect_filled(rect, 4.0, Color32::from_white_alpha(10));
+        p.rect_filled(rect, 4.0, theme::menu_hover());
         if let Some(h) = &self.hist {
             let top = h.iter().flatten().copied().max().unwrap_or(1).max(1) as f32;
             let at = |i: usize, v: u32| {
                 pos2(rect.left() + rect.width() * (i as f32 + 0.5) / 256.0, rect.bottom() - 2.0 - (rect.height() - 4.0) * (v as f32 / top).sqrt())
             };
             for (i, &n) in h[0].iter().enumerate() {
-                p.line_segment([pos2(at(i, 0).x, rect.bottom() - 2.0), at(i, n)], Stroke::new(rect.width() / 256.0, Color32::from_white_alpha(70)));
+                p.line_segment(
+                    [pos2(at(i, 0).x, rect.bottom() - 2.0), at(i, n)],
+                    Stroke::new(rect.width() / 256.0, theme::text_dim().gamma_multiply(0.6)),
+                );
             }
+            // The red/green/blue lines name the channels, so they are fixed colours on purpose.
             for (c, col) in [(1, Color32::from_rgb(230, 90, 90)), (2, Color32::from_rgb(90, 200, 110)), (3, Color32::from_rgb(100, 140, 240))] {
                 let line: Vec<egui::Pos2> = (0..256).map(|i| at(i, h[c][i])).collect();
                 p.add(egui::Shape::line(line, Stroke::new(1.0, col.gamma_multiply(0.8))));
