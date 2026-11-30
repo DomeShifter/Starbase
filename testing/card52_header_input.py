@@ -56,6 +56,19 @@ def search_open(s):
     return bool(v or st(s, "palette"))
 
 
+def drawn_height(path, c):
+    """Height in px of what is drawn in the column through centre c (pixels unlike the header background)."""
+    from PIL import Image
+    if not c:
+        return None
+    im = Image.open(path).convert("RGB")
+    x, cy = int(c[0]), int(c[1])
+    top = max(0, cy - 24)
+    bg = im.getpixel((x, top))
+    ys = [y for y in range(top, cy + 25) if sum(abs(a - b) for a, b in zip(im.getpixel((x, y)), bg)) > 30]
+    return (ys[-1] - ys[0] + 1) if ys else None
+
+
 def tgt(s, name):
     t = (s.snapshot() or {}).get("targets") or {}
     return t.get(name)
@@ -138,6 +151,10 @@ for app, theme in [(a, t) for a in APPS for t in ("light", "dark")]:
             check(f"{w}: menus shown or in More", bool(shown) and (shown == total or t.get("menu:More") is not None), hdr)
             check(f"{w}: no 'Menu' fold", t.get("menu:Menu") is None)
             s.pg.screenshot(path=f"shots/header-{app}-{theme}-{w}.png")
+            if w == 1280:
+                hs = {k: drawn_height(f"shots/header-{app}-{theme}-{w}.png", t.get(k)) for k in ("bar:search", "bar:share", "bar:account")}
+                ok = all(hs.values()) and max(hs.values()) - min(hs.values()) <= 2 and all(abs(v - 32) <= 2 for v in hs.values())
+                check("Search, Share and account one height (32 px)", ok, hs)
         resize(s, 1280)
         # The chip = version history.
         click(s, "bar:save")

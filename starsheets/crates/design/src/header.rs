@@ -27,6 +27,8 @@ use crate::ui::Look;
 
 /// The Search menus box height (same as Share and the account picture).
 pub const SEARCH_H: f32 = topbar::CONTROL_H;
+/// The header's Share button height (same line, same height).
+pub const SHARE_H: f32 = topbar::CONTROL_H;
 /// The header's height: two 28 px lines and a little air (design A5).
 pub const HEIGHT: f32 = 64.0;
 /// One line of the left block.
@@ -327,7 +329,7 @@ fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn 
     if let Some(share) = bar.share {
         ui.add_space(topbar::GAP);
         let wide = headerfit::share_wide(window);
-        let size = if wide { vec2(104.0, 36.0) } else { vec2(40.0, 36.0) };
+        let size = if wide { vec2(104.0, SHARE_H) } else { vec2(40.0, SHARE_H) };
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         let sense = if share.enabled { Sense::click() } else { Sense::hover() };
         let r = ui.interact(rect, ui.scope_id().with("header_share"), sense).on_hover_text("Share with people or by link");

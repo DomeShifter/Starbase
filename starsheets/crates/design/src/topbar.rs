@@ -306,6 +306,7 @@ mod tests {
     fn share_search_and_account_share_one_height() {
         assert_eq!(SHARE[1], CONTROL_H);
         assert_eq!(ACCOUNT, CONTROL_H);
+        assert_eq!(crate::header::SHARE_H, CONTROL_H);
         assert_eq!(crate::header::SEARCH_H, CONTROL_H);
     }
 
