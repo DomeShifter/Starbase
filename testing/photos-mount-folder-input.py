@@ -92,11 +92,11 @@ def check(browser, testn):
         sub = [e for e in listed if "/starbase-mounts/Media/Images/" in e.get("path", "")]
         assert sub and all(e.get("available") for e in sub), listed
         assert s.wait_for(lambda: SUB_MARK in api("/api/photos?all=1"), secs=300, every=5), "Sub pictures never appeared"
-        s.pg.reload(); s.open("drive"); s.click_text("drive:photo_mode"); time.sleep(4)
+        s.pg.reload(); s.open("drive", tab="photos"); time.sleep(5)
         ok("4 Photo Mode shows pictures", (s.snapshot("home.photos.count") or 0) > 0 or "photos" in json.dumps(s.snapshot().get("home") or {}), s.snapshot("home.photos"))
         s.shot(f"{browser}-4-photos")
-        # smoke + step 5 (Drive wording)
-        s.open("drive")
+        # smoke + step 5 (Drive wording): reload leaves Photo Mode and lands on the Drive file list
+        s.open("drive"); s.hook("home:photos", on=False); time.sleep(2); s.wait_for(lambda: "drive:search" in (s.snapshot("targets") or {}), secs=20)
         body = s.pg.inner_text("body") + json.dumps(s.snapshot())
         ok("5 Drive says Starbase Drive, never My files", "Starbase Drive" in body and "My files" not in body, body[:200])
         s.shot(f"{browser}-5-drive")
