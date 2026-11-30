@@ -346,11 +346,12 @@ impl Kanban {
 
     /// Swaps in a newer board without touching scroll position, filter or an untouched card dialog.
     fn take_board(&mut self, board: Board, version: String) {
-        if let Some((from, index, to, _)) = &self.editor {
-            let fits = |c: usize| c < board.columns.len();
-            if !(fits(*from) && fits(*to) && index.is_none_or(|i| i < board.columns[*from].cards.len())) {
-                self.editor = None;
-            }
+        // An open card panel keeps its (maybe unsaved) text: it follows its card into the new board,
+        // or becomes a new card if that card is gone (card #112).
+        if let Some((from, index, to, card)) = self.editor.take() {
+            let old = self.board.as_ref();
+            let place = old.and_then(|old| merge::relocate(old, &board, (from, index, to)));
+            self.editor = place.map(|(from, index, to)| (from, index, to, card));
         }
         if self.delete_from_archive.is_some_and(|i| i >= board.archive.len()) {
             self.delete_from_archive = None;
@@ -376,7 +377,7 @@ impl Kanban {
     /// Combines someone else's newer board with this tab's unsaved edits (card #112); the result is
     /// saved again by the normal autosave. Nothing either person did is dropped.
     fn merge_in(&mut self, theirs: Board, version: String) {
-        let Some(mine) = self.board.take() else { return self.take_board(theirs, version) };
+        let Some(mine) = self.board.clone() else { return self.take_board(theirs, version) };
         let base = self.base.take().unwrap_or_else(|| mine.clone());
         let merged = merge::merge(&base, &mine, &theirs, &mut new_uid);
         if !merged.conflicts.is_empty() {
@@ -387,8 +388,8 @@ impl Kanban {
             ));
         }
         self.merges += 1;
-        self.take_board(theirs, version.clone());
-        self.board = Some(merged.board);
+        self.take_board(merged.board, version);
+        self.base = Some(theirs);
         self.dirty = true;
         self.error = None;
     }
@@ -447,7 +448,6 @@ impl Kanban {
 
     fn reload_remote(&mut self) {
         if let Some((board, version)) = self.remote.take() {
-            self.editor = None;
             self.column = None;
             self.renaming = None;
             self.dragging = None;

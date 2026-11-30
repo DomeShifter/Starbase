@@ -150,6 +150,19 @@ pub(super) fn merge(base: &Board, mine: &Board, theirs: &Board, new_uid: &mut dy
     Merged { board: out, conflicts }
 }
 
+/// Where an open card panel `(from, index, to)` belongs once `new` replaces `old`: the same card
+/// found again, or (when it vanished) a new card, so the typed text is never dropped.
+/// `None` only when the new board has no columns at all.
+pub(super) fn relocate(old: &Board, new: &Board, (from, index, to): (usize, Option<usize>, usize)) -> Option<(usize, Option<usize>, usize)> {
+    let last = new.columns.len().checked_sub(1)?;
+    let clamp = |c: usize| c.min(last);
+    let found = index.and_then(|i| old.columns.get(from)?.cards.get(i)).and_then(|card| find(new, card));
+    Some(match found {
+        Some((Some(column), i)) => (column, Some(i), clamp(to)),
+        _ => (clamp(from), None, clamp(to)),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +276,19 @@ mod tests {
         let numbers: std::collections::HashSet<_> = cards(&m.board).filter_map(|(_, c)| c.number).collect();
         assert_eq!(numbers.len(), 3);
         assert_eq!(m.board.archive.len(), 1);
+    }
+
+    #[test]
+    fn reload_keeps_open_editor() {
+        let old = board(&[&[card(1, "a"), card(2, "b")], &[]]);
+        // Someone added a card above "b" and deleted "a".
+        let new = board(&[&[card(3, "t"), card(2, "b")], &[]]);
+        assert_eq!(relocate(&old, &new, (0, Some(1), 1)), Some((0, Some(1), 1)));
+        // The edited card is gone: the panel stays open as a new card.
+        assert_eq!(relocate(&old, &new, (0, Some(0), 0)), Some((0, None, 0)));
+        // An unsaved new card stays a new card, columns clamped to the new board.
+        let small = board(&[&[]]);
+        assert_eq!(relocate(&old, &small, (1, None, 1)), Some((0, None, 0)));
     }
 
     #[test]
