@@ -44,14 +44,8 @@ def set_role(s, who, role):
 
 
 def light(s, theme):
-    """Photos has its own theme (default dark): the account menu's "Light theme" row."""
-    if theme == "light":
-        click(s, "photos:view-menu")
-        row = [t for t in tg(s) if "ight theme" in t or "heme" in t]
-        assert row, [t for t in tg(s) if len(t) < 40]
-        s.click_text(row[0])
-        if "ight theme" not in row[0] and "heme" in row[0]:
-            pass
+    """Photo Mode is always dark (no Light theme row since #188): nothing to switch."""
+    return
 
 
 def to_albums(s):

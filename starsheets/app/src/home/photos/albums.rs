@@ -13,6 +13,8 @@ use crate::house;
 use crate::store::{Backend, Method, enc};
 use crate::theme;
 
+const RADIUS: u8 = starbase_design::guide::radius::LARGE;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::home) enum Tab {
     #[default]
@@ -658,7 +660,7 @@ impl PhotoMode {
         let img = egui::Rect::from_min_size(rect.min, vec2(CARD_W, COVER_H));
         let p = ui.painter_at(rect);
         // Photos is dark only: an empty cover is a dark grey rounded box.
-        p.rect_filled(img, 12, Color32::from_gray(0x30));
+        p.rect_filled(img, RADIUS, Color32::from_gray(0x30));
         if let Some((id, v)) = &c.cover {
             self.want_id(ctx, store, id, Some(v), SMALL);
             let frame = self.frame;
@@ -666,12 +668,12 @@ impl PhotoMode {
                 let [w, h] = t.size();
                 egui::Image::from_texture(egui::load::SizedTexture::new(t.id(), img.size()))
                     .uv(fill_uv(w as f32, h as f32, CARD_W / COVER_H))
-                    .corner_radius(12)
+                    .corner_radius(RADIUS)
                     .paint_at(ui, img);
             }
         }
         if resp.hovered() {
-            p.rect_filled(img, 12, Color32::from_black_alpha(40));
+            p.rect_filled(img, RADIUS, Color32::from_black_alpha(40));
         }
         let name: String = if c.name.chars().count() > 26 { c.name.chars().take(24).chain("…".chars()).collect() } else { c.name.clone() };
         p.text(rect.min + vec2(2.0, COVER_H + 8.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(house::BODY), theme::text());
@@ -797,11 +799,12 @@ impl PhotoMode {
                     ui.label(
                         RichText::new(if self.alb.ask == Ask::New { "Album name" } else { "New name" }).size(house::BODY).color(theme::text_dim()),
                     );
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.alb.text).desired_width(220.0));
+                    let r = ui.add_sized([220.0, house::FIELD_HEIGHT], house::field(&mut self.alb.text, house::BODY));
                     if !r.lost_focus() && ui.memory(|m| m.focused().is_none()) {
                         r.request_focus(); // typing works straight away, without a second click
                     }
-                    let go = self.pill(ui, "OK", false) || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                    let verb = if self.alb.ask == Ask::New { "Create album" } else { "Rename album" };
+                    let go = self.pill(ui, verb, false) || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                     if go && !self.alb.text.trim().is_empty() {
                         let name = self.alb.text.trim().to_string();
                         if self.alb.ask == Ask::Rename {
