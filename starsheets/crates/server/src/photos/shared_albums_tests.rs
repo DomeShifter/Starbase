@@ -93,6 +93,10 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
     let g = get(&app, &format!("/api/photos/albums/{al}"), Some("ann"), &[]).await;
     let who: Vec<&str> = g.json["members"].as_array().unwrap().iter().map(|m| m["username"].as_str().unwrap()).collect();
     assert_eq!(who, ["ann", "bob", "cat"], "{}", g.json);
+    // The owner's Albums page marks it shared (card 127 step 7: "4 pictures · shared").
+    let g = get(&app, "/api/photos/albums", Some("ann"), &[]).await;
+    let card = g.json["albums"].as_array().unwrap().iter().find(|c| c["id"] == json!(al)).cloned().unwrap_or_default();
+    assert_eq!(card["shared"], json!(true), "{}", g.json);
 
     // Bob sees the album: four pictures, no folders, places shown by default (James 2026-11-29).
     let g = get(&app, &url, Some("bob"), &[]).await;
