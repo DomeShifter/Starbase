@@ -251,3 +251,19 @@ fn slim_panel_at_640_keeps_rows_and_names() {
     assert_eq!(target(&out, "history:row-8").height(), ROW_HEIGHT);
     assert!(target(&out, "history:menu-8").right() <= out.rect.right());
 }
+
+#[test]
+fn content_rect_leaves_room_for_panel_and_strip() {
+    for w in [1280.0, 640.0] {
+        let area = Rect::from_min_size(pos2(0.0, 80.0), vec2(w, 600.0));
+        let mut st = HistoryState::new(TODAY);
+        assert_eq!(content_rect(area, &st, 40.0), area, "closed = whole page");
+        st.open = true;
+        let r = content_rect(area, &st, 0.0);
+        assert_eq!(r.right(), w - panel_width(w));
+        assert_eq!(r.top(), area.top());
+        let r = content_rect(area, &st, 40.0);
+        assert_eq!(r.top(), 120.0);
+        assert!(r.width() > 0.0 && r.height() > 0.0);
+    }
+}
