@@ -836,7 +836,8 @@ impl Editor {
 
         // The middle group, centred on the stage (the picture), as in the mockup.
         let mid_w = 2.0 * house::BUTTON_HEIGHT + 140.0;
-        let cx = ((top.left() + top.right() - starbase_design::ui::side_width(ctx, PANEL_ID, top.width())) / 2.0).max(name.rect.right() + mid_w / 2.0 + house::M);
+        let cx = ((top.left() + top.right() - starbase_design::ui::side_width(ctx, PANEL_ID, top.width())) / 2.0)
+            .max(name.rect.right() + mid_w / 2.0 + house::M);
         let mid = Rect::from_center_size(pos2(cx, top.center().y), vec2(mid_w, top.height()));
         let mut m = ui.new_child(egui::UiBuilder::new().max_rect(mid).layout(Layout::left_to_right(Align::Center)));
         house::form_style(&mut m);
@@ -1054,7 +1055,11 @@ impl Editor {
         if !open {
             // The panel's × is the editor's one way out too: same as ✕ and Esc.
             self.cancel();
-            starbase_design::ui::set_side_state(ui.ctx(), PANEL_ID, starbase_design::ui::SideState { open: true, ..starbase_design::ui::side_state(ui.ctx(), PANEL_ID) });
+            starbase_design::ui::set_side_state(
+                ui.ctx(),
+                PANEL_ID,
+                starbase_design::ui::SideState { open: true, ..starbase_design::ui::side_state(ui.ctx(), PANEL_ID) },
+            );
         }
     }
 
@@ -1468,11 +1473,6 @@ mod paint {
     /// Behind the picture.
     pub fn stage() -> Color32 {
         if theme::photo_dark() { theme::rgb(tok::EDIT_STAGE) } else { theme::MENU_HOVER }
-    }
-
-    /// A chip or Compare while it is on.
-    pub fn selected() -> Color32 {
-        if theme::photo_dark() { theme::share() } else { crate::house::SELECTED }
     }
 
     /// For the test hook: the colours being painted now, so a check can prove there is no light area.
