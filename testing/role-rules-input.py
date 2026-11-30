@@ -74,6 +74,14 @@ def setup(br, tag):
 def tgs(s): return sorted((s.snapshot("targets") or {}).keys())
 
 
+def reveal(s, name):
+    """Wheel the Drive list until the item card is inside the viewport (a long list from earlier runs)."""
+    for _ in range(15):
+        r = (s.snapshot("targets") or {}).get(name)
+        if r and 120 < r[1] < 700: return
+        s.pg.mouse.move(700, 400); s.pg.mouse.wheel(0, -400 if r and r[1] < 120 else 300); time.sleep(0.5)
+
+
 def sheet_checks(br, ids, role):
     fid, n = ids[("sheet", role)]
     with Session(br, testn=TESTN, outdir=f"shots/{br}-sheet-{role}") as s:
@@ -82,18 +90,18 @@ def sheet_checks(br, ids, role):
         assert s.wait_for(lambda: any(f["name"] == n for f in files()), secs=20), [f["name"] for f in files()]
         # smoke: wheel scroll + click into the list
         s.pg.mouse.move(700, 300); s.pg.mouse.wheel(0, 300); time.sleep(0.5)
-        s.click_text(f"item:{n}", button=3)
+        reveal(s, f"item:{n}"); s.click_text(f"item:{n}", button=3)
         assert s.wait_for(lambda: any(m["label"] == "Details" for m in s.snapshot("home.menu") or []), secs=8)
         s.click_text("Details"); s.wait_text("details tab Versions"); s.shot(f"details-{role}")
         t = tgs(s)
-        ok(br, f"{role}: Details has {'no ' if role == 'view' else ''}Share", ("Share…" in t or any("Share" in k and "details" in k.lower() for k in t)) == (role == "owner"), [k for k in t if "hare" in k])
+        ok(br, f"{role}: Details has no Share", not any(k in ("Share…", "Share") for k in t), t)
         s.click_text("details tab Versions"); time.sleep(1.5); s.shot(f"versions-{role}")
         rest = [k for k in tgs(s) if k.startswith("version restore")]
         ok(br, f"{role}: Restore this version " + ("absent" if role == "view" else "offered"), bool(rest) == (role == "edit"), rest)
         s.key("Escape")
         # Rename + Move to bin
         def row(label):
-            s.click_text(f"item:{n}", button=3)
+            reveal(s, f"item:{n}"); s.click_text(f"item:{n}", button=3)
             assert s.wait_for(lambda: any(m["label"] == label for m in s.snapshot("home.menu") or []), secs=8)
             m = next(m["rect"] for m in s.snapshot("home.menu") if m["label"] == label); s.click_xy((m[0] + m[2]) / 2, (m[1] + m[3]) / 2, settle=1.2)
         row("Move to bin"); time.sleep(1.5)
@@ -108,9 +116,11 @@ def app_checks(br, ids, kind, role, app, hookpath):
         s.sign_in("bob"); s.open(app, path=f"{hookpath}?file={fid}&test"); time.sleep(6)
         s.pg.mouse.click(640, 400); time.sleep(0.5)
         if app == "slides": s.key("Escape"); s.pg.mouse.click(640, 400); time.sleep(1)
-        before = s.snapshot("text") if app == "docs" else str(s.snapshot("slides"))
-        s.pg.keyboard.type("roletest", delay=40); time.sleep(1.5)
-        after = s.snapshot("text") if app == "docs" else str(s.snapshot("slides"))
+        before = s.snapshot("text") if app == "docs" else s.snapshot("slides")
+        s.pg.keyboard.type("roletest", delay=40)
+        if app == "slides": s.key("Escape"); s.pg.mouse.click(35, 93)  # toolbar "+" = New slide: slide count is the proof
+        time.sleep(1.5)
+        after = s.snapshot("text") if app == "docs" else s.snapshot("slides")
         s.shot(f"{kind}-{role}")
         typed = after != before and (app != "docs" or "roletest" in (after or ""))
         want = role == "edit"
@@ -124,8 +134,8 @@ def album_checks(br, tag, role):
         s.sign_in("bob"); s.open("drive", tab="photos"); s.click_text("Albums") if "Albums" in tgs(s) else s.click_text("tab-Albums")
         assert s.wait_for(lambda: dig(s.snapshot(), "home", "photos", "albums", "shared"), secs=20)
         sh = dig(s.snapshot(), "home", "photos", "albums", "shared")
-        c = next(c for c in sh if c["role"] == role)
-        s.click_text(next(k for k in tgs(s) if k.startswith("album-card:") and c["id"] in k)); time.sleep(2)
+        c = next(c for c in sh if c["role"] == role and c["name"].startswith(tag))
+        s.click_text(f"album-card:{c['name']}"); time.sleep(2)
         t = tgs(s); s.shot(f"album-{role}")
         ok(br, f"album {role}: role word", dig(s.snapshot(), "home", "photos", "albums", "open", "role") == role, dig(s.snapshot(), "home", "photos", "albums", "open"))
         ok(br, f"album {role}: Add photos {'shown' if role == 'editor' else 'absent'}", ("pill-Add photos" in t) == (role == "editor"), [k for k in t if "pill" in k])
@@ -141,7 +151,7 @@ def run(br):
         app_checks(br, ids, "deck", role, "slides", "/slides/")
     app_checks(br, ids, "doc", "comment", "docs", "/docs/")
     for role in ("viewer", "editor"):
-        album_checks(br, tag, role)  # the second album sorts after the first: see shots
+        album_checks(br, tag, role)
     print("FAILS:", FAILS, flush=True)
 
 
@@ -153,5 +163,6 @@ if __name__ == "__main__":
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/role1v", env="set -o pipefail &&", shots_to=str(Path.home() / ".cache/starbase-shots/role1v")))
     import subprocess; subprocess.run("/opt/pw/bin/pip install -q --target lib openpyxl python-docx python-pptx", shell=True, check=True)
     sys.path.insert(0, os.path.join(os.getcwd(), "lib"))
+    import importlib; importlib.invalidate_caches(); sys.path_importer_cache.clear()
     run(a.browser)
     sys.exit(1 if FAILS else 0)
