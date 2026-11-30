@@ -196,6 +196,10 @@ impl eframe::App for WebShell {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         crate::emacs_keys::strip(ctx, raw);
+        if crate::shell::take_alt_slash(&mut raw.events) {
+            self.shell.search_key = true;
+            ctx.request_repaint();
+        }
         // Browsers cannot read dropped files synchronously: consume this pass's drops here and
         // deliver them through the inbox once read.
         for f in std::mem::take(&mut raw.dropped_files) {

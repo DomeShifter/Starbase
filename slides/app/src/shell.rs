@@ -352,6 +352,8 @@ pub const MENUS: &[(&str, &[Item])] = &[
 #[derive(Default)]
 pub struct Shell {
     pub mode: Mode,
+    /// Alt+/ was taken out of the raw input (see [`take_alt_slash`]): open the menu search.
+    pub search_key: bool,
     /// The rename box's text while renaming.
     renaming: Option<String>,
     /// The top bar's save state and its word, for the test hook (card #51).
@@ -440,7 +442,7 @@ impl Shell {
             self.set_compact(!self.compact);
         }
         // Alt+/ opens the menu search, as in Docs and Sheets.
-        if ctx.input_mut(|i| i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::ALT, egui::Key::Slash))) {
+        if std::mem::take(&mut self.search_key) {
             self.run(app, drive, "app.palette", json!({}));
         }
         egui::Panel::top("slides_head")
@@ -1432,6 +1434,30 @@ pub(crate) fn should_guard_unload(dirty: bool, server_unsaved: bool) -> bool {
     dirty || server_unsaved
 }
 
+/// Takes Alt+/ (and the "/" the browser types before it) out of this pass's raw input. Done in
+/// `raw_input_hook`, before DeckCraft's slide editor sees the keys: after a click on the slide or
+/// thumbnail area the editor took them, so a check in `Shell::ui` never fired (card 52).
+pub fn take_alt_slash(events: &mut Vec<egui::Event>) -> bool {
+    let mut hit = false;
+    let mut i = 0;
+    while i < events.len() {
+        let alt_slash = matches!(&events[i], egui::Event::Key { key: egui::Key::Slash, modifiers: m, .. } if m.alt && !m.ctrl && !m.command);
+        if alt_slash {
+            if matches!(&events[i], egui::Event::Key { pressed: true, .. }) {
+                hit = true;
+            }
+            events.remove(i);
+            if i > 0 && matches!(&events[i - 1], egui::Event::Text(t) if t == "/") {
+                events.remove(i - 1);
+                i -= 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    hit
+}
+
 #[cfg(test)]
 pub fn menu_ids() -> Vec<&'static str> {
     fn walk(items: &[Item], out: &mut Vec<&'static str>) {
@@ -1461,4 +1487,27 @@ pub(crate) fn avatar(ui: &mut Ui, name: &str, colour: &str, size: f32) -> egui::
     let letter: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
     p.text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(size * 0.5), Color32::WHITE);
     r
+}
+
+#[cfg(test)]
+mod alt_slash_tests {
+    use egui::{Event, Key, Modifiers};
+
+    fn key(pressed: bool, m: Modifiers) -> Event {
+        Event::Key { key: Key::Slash, physical_key: None, pressed, repeat: false, modifiers: m }
+    }
+
+    #[test]
+    fn alt_slash_is_taken_with_its_text() {
+        let mut ev = vec![Event::Text("/".into()), key(true, Modifiers::ALT), key(false, Modifiers::ALT)];
+        assert!(super::take_alt_slash(&mut ev));
+        assert!(ev.is_empty());
+    }
+
+    #[test]
+    fn plain_slash_is_left_alone() {
+        let mut ev = vec![Event::Text("/".into()), key(true, Modifiers::NONE)];
+        assert!(!super::take_alt_slash(&mut ev));
+        assert_eq!(ev.len(), 2);
+    }
 }

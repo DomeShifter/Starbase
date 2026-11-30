@@ -152,7 +152,13 @@ for app, theme in [(a, t) for a in APPS for t in ("light", "dark")]:
         check("compact by shortcut", st(s, "compact") is True and tgt(s, "menu:View") is None)
         s.pg.screenshot(path=f"shots/header-{app}-{theme}-compact.png")
         click(s, "toolbar:compact")
-        time.sleep(1.5)
+        # Menu targets are recorded one frame after the menus come back: wait for them (nudging
+        # the mouse so egui draws another frame) instead of a fixed sleep.
+        for k in range(40):
+            if st(s, "compact") is False and tgt(s, "menu:View") is not None:
+                break
+            s.pg.mouse.move(700 + k % 2, 300)
+            time.sleep(0.25)
         check("'Show menus' brings them back", st(s, "compact") is False and tgt(s, "menu:View") is not None)
         # F10 + arrows + Enter opens a menu (look at the shot: Edit open).
         s.pg.keyboard.press("F10")
