@@ -13,6 +13,10 @@ sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, ship_and_run
 
 
+def server_title(requests, base, file_id):
+    return requests.get(f"{base}/api/photos/info/{file_id}").json()["info"]["title"]
+
+
 def run(browser, testn):  # Photos has no light theme: dark only
     from PIL import Image
 
@@ -76,8 +80,9 @@ def run(browser, testn):  # Photos has no light theme: dark only
         subprocess.run(["xdotool", "type", "--delay", "40", "Smoke title"]); time.sleep(0.5)
         s.shot("photos-info-typed-" + browser)
         s.click_text("viewer:info:edit:caption")  # leaving the field saves it
-        ok = s.wait_for(lambda: "Smoke title" in str(s.snapshot("home.photos.viewer")), secs=10)
+        ok = s.wait_for(lambda: server_title(requests, base, file_id) == "Smoke title", secs=10)
         print(f"SMOKE {browser}: typed title reached the saved info = {bool(ok)}", flush=True)
+        print("DBG server title after click-away:", repr(server_title(requests, base, file_id)), flush=True)
         s.shot("photos-info-saved-" + browser)
         # the hook reports viewer=None while a save is in flight; the saved Title is checked in the shot below
         # #380 follow-up: leaving the Title box must NOT close the viewer (it used to land on the folder link).
@@ -100,8 +105,15 @@ def run(browser, testn):  # Photos has no light theme: dark only
         # Tab saves the typed Title and moves on to the next box; Escape on that box cancels without closing.
         s.click_text("viewer:info:edit:title")
         subprocess.run(["xdotool", "key", "ctrl+a"]); subprocess.run(["xdotool", "type", "--delay", "40", "Tabbed"]); time.sleep(0.3)
+        s.shot("photos-info-before-tab-" + browser)
+        print("DBG before Tab: viewer=", s.snapshot("home.photos.viewer") is not None, "edit=", s.snapshot("home.photos.viewer.info_edit"), flush=True)
         s.key("Tab")
-        ok = s.wait_for(lambda: "Tabbed" in str(s.snapshot("home.photos.viewer.info_rows")), secs=10)
+        time.sleep(0.3)
+        print("DBG just after Tab: viewer=", s.snapshot("home.photos.viewer") is not None, "edit=", s.snapshot("home.photos.viewer.info_edit"), flush=True)
+        s.shot("photos-info-just-after-tab-" + browser)
+        ok = s.wait_for(lambda: server_title(requests, base, file_id) == "Tabbed", secs=10)
+        time.sleep(1)
+        s.shot("photos-info-tab-saved-" + browser)  # LOOK: the Title box shows "Tabbed"
         ed = s.snapshot("home.photos.viewer.info_edit")
         print("DBG after Tab: detail title=", str(s.snapshot("home.photos.viewer.info_detail"))[:400], flush=True)
         print(f"SMOKE {browser}: Tab saved title={bool(ok)} next edit={ed}", flush=True)
