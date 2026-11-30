@@ -127,8 +127,9 @@ impl Home {
                     };
                     let (label, view) = crumbs[i].clone();
                     let r = ui.add(
-                        egui::Button::new(RichText::new(&label).size(22.0).color(if i == last { theme::text() } else { theme::text_dim() })).frame(false)
-                        .wrap_mode(egui::TextWrapMode::Truncate),
+                        egui::Button::new(RichText::new(&label).size(22.0).color(if i == last { theme::text() } else { theme::text_dim() }))
+                            .frame(false)
+                            .wrap_mode(egui::TextWrapMode::Truncate),
                     );
                     let folder = match &view {
                         Some(View::Mine(p) | View::Everyone(p)) if !p.is_empty() => Some(p.clone()),

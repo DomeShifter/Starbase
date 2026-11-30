@@ -12,7 +12,7 @@ Real input, Chromium + Firefox, light + dark, 1280 wide:
   5. Types "zzz" in Find a folder: "No folders match" (home.tree.no_match).
 Loading/Failed server folders need a server mount (mounts.json), not set up here: covered by the kittest
 failed_and_loading_server_folder in home/sidebar.rs.
-Part 2 (run_more, 1280 and 640 wide): a 6-level path with a 150-character folder: the crumbs fold into "… ▾"
+Part 2 (run_more, 1280 and 640 wide; fixes: crumbs clear of Sort, tree names cut to one line): a 6-level path with a 150-character folder: the crumbs fold into "… ▾"
 (drive:crumb:more) and a click on a crumb navigates; at 640 the "Menu" pill opens the drawer and picking a
 folder closes it; bob views a view-only shared folder (Share greyed with its reason, switch present,
 New greyed, view_only true); smoke: click an item (selected), type in search (search text), wheel-scroll the list (item moves).
@@ -83,6 +83,12 @@ def run_more(browser, theme, testn):
             assert s.wait_for(lambda: s.snapshot("home.view") == {"mine": cur}, secs=10), s.snapshot("home.view")
             assert s.wait_for(lambda: "drive:crumb:more" in tg(s), secs=10), [k for k in tg(s) if "crumb" in k]
             s.shot(f"crumbs-{width}-{browser}-{theme}")
+            # Fix 1 (#371 design): the fold sits left of Sort/Grid/List, never under them.
+            t = tg(s)
+            assert "drive:crumbs" in t and t["drive:crumb:more"][0] < t["Sort"][0] - 30, (t.get("drive:crumb:more"), t.get("Sort"))
+            # Fix 2: at 1280 the 150-character folder's tree row is cut to one line ("…"), full name on hover.
+            if width >= 760:
+                assert any(k.startswith("drive:tree:cut:") for k in t), [k for k in t if "tree:" in k][:20]
             s.click_text("drive:crumb:more")
             time.sleep(0.5)
             s.shot(f"crumbs-open-{width}-{browser}-{theme}")

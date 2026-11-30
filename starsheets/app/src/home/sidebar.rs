@@ -641,10 +641,14 @@ mod tests {
             home.folders.push(FolderRow { path: p.into(), role: "owner".into(), ..Default::default() });
         }
         home.view = Some(View::Mine("a/b/c/d/A folder with a really very long name indeed".into()));
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(640.0, 480.0))
-            .with_accessibility_check(false)
-            .build_ui_state(|ui, h: &mut Home| h.main_ui(ui), home);
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(640.0, 480.0)).with_accessibility_check(false).build_ui_state(
+            |ui, h: &mut Home| {
+                // "▾" is in the app's fonts but not the harness's defaults.
+                ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                h.main_ui(ui)
+            },
+            home,
+        );
         h.run();
         h.run();
         let (c, s) = (house::targets(&h.ctx), house::target_sizes(&h.ctx));
