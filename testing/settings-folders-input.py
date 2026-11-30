@@ -7,7 +7,7 @@ Run:  python3 testing/settings-folders-input.py --testn N [--folder FolderTwo]
 
 Real clicks: right-click the avatar > Settings > Folders; Add folder under Drive folders, pick FolderTwo, Add this
 folder; same under Photos folders; both rows show; Remove one; the files are still on disk (API listing) and the
-removed folder can be added again. Cleans up its list entries. Look at the shots (light + dark: STARBASE_THEME=dark)."""
+removed folder can be added again. Card 139 1c: pencil = Change, X asks "Are you sure?" in the row (Cancel keeps it), Add shows an Undo snackbar, 13 roots scroll. Cleans up its list entries. Look at the shots (light + dark: STARBASE_THEME=dark)."""
 import argparse
 import os
 import sys
@@ -22,6 +22,49 @@ FETCH = """async ([method, path, body]) => {
                                body: body === null ? undefined : JSON.stringify(body)});
   return [r.status, await r.json().catch(() => null)];
 }"""
+
+
+def remove_row(s, kind, row):
+    """X in the row, then the in-row "Are you sure?" Remove (card 139 1c: no more one-click remove)."""
+    s.click_text(f"settings:folders:{kind}:remove:{row}")
+    assert s.wait_for(lambda: (s.snapshot("account.folders") or {}).get("confirm", {}) and s.snapshot("targets").get(f"settings:folders:{kind}:remove-ok:{row}"), secs=6), "no in-row confirm"
+    s.click_text(f"settings:folders:{kind}:remove-ok:{row}")
+    assert s.wait_for(lambda: all(r["path"] != row for r in (s.snapshot("account.folders") or {}).get(kind, [])), secs=8), f"{kind}: {row} not removed"
+
+
+def check_scroll(browser, testn):
+    """12+ roots: the Folders tab scrolls (wheel moves the list; the last row becomes reachable). Photos list too."""
+    with Session(browser, testn=testn) as s:
+        s.sign_in("ada")
+        s.open("drive")
+        call = lambda *a: s.pg.evaluate(FETCH, list(a))  # noqa: E731
+        tg = lambda: s.snapshot("targets") or {}  # noqa: E731
+        added = []
+        for i in range(13):
+            name = f"Scroll{i:02d}"
+            call("POST", f"api/folders?name={name}", None)
+            r = call("POST", "api/library-paths/drive", {"path": f"ada/{name}"})
+            assert r[0] == 200, r
+            added.append(name)
+        s.pg.reload(); s.open("drive")
+        s.click_text("account:avatar", button=3)
+        assert s.wait_for(lambda: tg().get("settings:dark"), secs=6), "Settings did not open"
+        s.click_text("tab:Folders")
+        assert s.wait_for(lambda: tg().get("settings:folders:drive:list"), secs=8)
+        rows = lambda: [k for k in tg() if k.startswith("settings:folders:drive:row:") and k.count(":") == 4]  # noqa: E731
+        y0 = tg()["settings:folders:drive:list"][1]
+        s.shot(f"{browser}-folders-many-top")
+        first = tg()["settings:folders:drive:list"]
+        s.pg.mouse.move(640, 400); s.pg.mouse.wheel(0, 1200); time.sleep(0.8)
+        s.shot(f"{browser}-folders-many-scrolled")
+        assert tg()["settings:folders:drive:list"][1] != y0, ("wheel did not scroll the Folders tab", first)
+        s.pg.mouse.wheel(0, 4000); time.sleep(0.8)
+        assert tg().get("settings:folders:photos:add") or tg().get("settings:folders:drive:add"), "Add folder not reachable after scrolling"
+        s.key("Escape")
+        for e in call("GET", "api/library-paths", None)[1]["drive"]:
+            if any(e["path"] == f"ada/{n}" for n in added):
+                call("DELETE", f"api/library-paths/drive/{e['id']}", None)
+    return True
 
 
 def check(browser, testn, folder):
@@ -50,7 +93,7 @@ def check(browser, testn, folder):
         print(browser, "lists at start:", saved)
         for kind, rows in saved.items():
             for row in rows:
-                s.click_text(f"settings:folders:{kind}:remove:{row}")
+                remove_row(s, kind, row)
                 assert s.wait_for(lambda: all(r["path"] != row for r in state().get(kind, [])), secs=8), f"{kind}: {row} not removed"
         for kind in ("drive", "photos"):
             s.click_text(f"settings:folders:{kind}:add")
@@ -65,8 +108,14 @@ def check(browser, testn, folder):
         assert any(e["path"] == mine for e in listed["drive"]) and any(e["path"] == mine for e in listed["photos"]), listed
         before = call("GET", f"api/photos?folder={mine}", None)[1]
         # Remove the Photos entry: files stay, the entry is gone, and adding it back works.
+        # Card 139 1c: X opens the in-row "Are you sure?"; Cancel keeps the row, Remove takes it off + Undo-less snackbar.
         s.click_text(f"settings:folders:photos:remove:{mine}")
-        assert s.wait_for(lambda: all(r["path"] != mine for r in state().get("photos", [])), secs=8), "not removed"
+        assert s.wait_for(lambda: (state().get("confirm") or {}).get("path") == mine, secs=6), ("no in-row confirm", state().get("confirm"))
+        s.shot(f"{browser}-folders-confirm")
+        s.click_text(f"settings:folders:photos:remove-cancel:{mine}")
+        assert s.wait_for(lambda: not state().get("confirm"), secs=6), "Cancel left the confirm open"
+        assert any(r["path"] == mine for r in state().get("photos", [])), "Cancel removed the row"
+        remove_row(s, "photos", mine)
         assert any(r["path"] == mine for r in state().get("drive", [])), "Drive list lost its entry"
         listing = call("GET", f"api/files?folder={mine}", None)
         print(browser, "files still there after remove: API", listing[0], "photos index before:", len((before or {}).get("photos", [])))
@@ -78,11 +127,23 @@ def check(browser, testn, folder):
         s.wait_for(lambda: state().get("editor", {}).get("selected") == folder, secs=6)
         s.click_text("settings:folders:photos:use")
         assert s.wait_for(lambda: any(r["path"] == mine for r in state().get("photos", [])), secs=8), "re-add failed"
+        # Card 139 1c: "Folder added." is a snackbar with Undo; Undo takes the folder off again, Add puts it back.
+        assert s.wait_for(lambda: "added" in ((s.snapshot("snackbar") or {}).get("text") or "").lower(), secs=6), ("no snackbar", s.snapshot("snackbar"))
+        assert tg("snackbar:action"), "snackbar has no Undo"
+        s.shot(f"{browser}-folders-added-snackbar")
+        s.click_text("snackbar:action")
+        assert s.wait_for(lambda: all(r["path"] != mine for r in state().get("photos", [])), secs=8), "Undo did not remove the added folder"
+        s.click_text("settings:folders:photos:add")
+        assert s.wait_for(lambda: tg(f"settings:folders:photos:browse:{folder}"), secs=8)
+        s.click_text(f"settings:folders:photos:browse:{folder}")
+        s.wait_for(lambda: state().get("editor", {}).get("selected") == folder, secs=6)
+        s.click_text("settings:folders:photos:use")
+        assert s.wait_for(lambda: any(r["path"] == mine for r in state().get("photos", [])), secs=8), "re-add after Undo failed"
         # Edit: move the Drive entry from <folder> to <folder>B (breadcrumb back, select <folder>B, Use <folder>B).
         other = f"00 {folder}B"  # sorts first, so it is visible without scrolling the picker
         if f"ada/{other}" not in call("GET", "api/files?folder=ada", None)[1]["folders"]:  # POST on an existing name makes "x (2)"
             call("POST", f"api/folders?name={other}", None)
-        s.click_text(f"settings:folders:drive:edit:{mine}")
+        s.click_text(f"settings:folders:drive:edit:{mine}")  # the pencil (Change folder) in the row
         assert s.wait_for(lambda: state().get("editor", {}).get("editing") and state()["editor"].get("at") == folder, secs=8), state()
         s.click_text("settings:folders:drive:crumb:0")  # breadcrumb back to My Files
         assert s.wait_for(lambda: tg(f"settings:folders:drive:browse:{other}"), secs=8), "edit: Up shows no sibling"
@@ -189,6 +250,6 @@ if __name__ == "__main__":
     if not args.remote:
         shots = str(Path.home() / ".cache/starbase-shots" / os.environ.get("SHOTS", "settings-folders"))
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-settings-folders", env="set -o pipefail &&", shots_to=shots))
-    ok = [check(b, args.testn, args.folder) and check_bob(b, args.testn, args.folder) for b in ("chromium", "firefox")]
+    ok = [check(b, args.testn, args.folder) and check_scroll(b, args.testn) and check_bob(b, args.testn, args.folder) for b in ("chromium", "firefox")]
     print("PASS" if all(ok) else "FAIL")
     sys.exit(0 if all(ok) else 1)

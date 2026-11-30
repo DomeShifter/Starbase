@@ -88,6 +88,8 @@ def check(browser, testn):
         s.click_text("tab:Folders")
         assert s.wait_for(lambda: tg().get(f"{P}:remove:{OTHER}"), secs=8), [k for k in tg() if "settings:folders" in k]
         s.click_text(f"{P}:remove:{OTHER}")
+        assert s.wait_for(lambda: tg().get(f"{P}:remove-ok:{OTHER}"), secs=6), "no in-row Remove confirm"
+        s.click_text(f"{P}:remove-ok:{OTHER}")
         ok("Remove took it out of the Drive list", s.wait_for(lambda: OTHER not in [e["path"] for e in lst("drive")], secs=8))
         s.key("Escape"); time.sleep(0.6)
         ok("gone from Drive at once (no reload)", s.wait_for(lambda: extra() == [] and not tg().get("drive:extra:Other Files"), secs=8), extra())
