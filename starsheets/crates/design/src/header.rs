@@ -177,7 +177,7 @@ pub fn two_line(ui: &mut Ui, look: &Look, bar: &Bar, titles: &[&str], draw: &mut
         menu_row(ui, look, titles, line2.width(), draw, &mut out)
     });
     let targets = out.targets.clone();
-    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(TARGETS_KEY), targets));
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(TARGETS_KEY), targets));
     out
 }
 
@@ -185,7 +185,7 @@ const TARGETS_KEY: &str = "starbase_header_targets";
 
 /// Where the header drew each piece last frame (test hooks and the apps' kittests).
 pub fn last_targets(ctx: &egui::Context) -> Vec<(String, Rect)> {
-    ctx.data(|d| d.get_temp(egui::Id::new(TARGETS_KEY))).unwrap_or_default()
+    ctx.data(|d| d.get_temp(egui::Id::unique(TARGETS_KEY))).unwrap_or_default()
 }
 
 /// The header panel's frame: every app uses it, so the header sits at the same x/y everywhere.
@@ -196,9 +196,18 @@ pub fn frame(fill: Color32, bottom: i8) -> egui::Frame {
 
 /// The header's own area: exactly [`HEIGHT`] tall, full width, at the top of the panel made
 /// with [`frame`]. Apps put nothing above it.
-pub fn place<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn place<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> (R, Rect) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
-    ui.scope_builder(UiBuilder::new().max_rect(rect), add).inner
+    (ui.scope_builder(UiBuilder::new().max_rect(rect), add).inner, rect)
+}
+
+const ROOT_KEY: &str = "starbase_header_root";
+
+/// Kittests: remember the app's root area (the harness adds its own margin), so
+/// [`check_app`] builds the reference in the same place.
+pub fn note_root(ui: &Ui) {
+    let r = ui.max_rect();
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(ROOT_KEY), r));
 }
 
 /// The pieces whose place must not depend on the app or the file: (name, compare whole rect).
@@ -208,23 +217,25 @@ pub const FIXED: &[(&str, bool)] =
 
 /// The reference header at `w` px: the shared panel, frame and place, with the given Share and
 /// account. Each app's kittest compares its real frame against this (same window, same data).
-pub fn reference(w: f32, share: Option<Share>, me: bool) -> Vec<(String, Rect)> {
+pub fn reference(w: f32, root: Rect, share: Option<Share>, me: bool) -> Vec<(String, Rect)> {
     let ctx = egui::Context::default();
     let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, 800.0))), ..Default::default() };
     let titles = ["File"];
     let mut frame = ctx.run_ui(input, |ui| {
-        egui::Panel::top("ref").show_separator_line(false).frame(frame(Color32::WHITE, 0)).show(ui, |ui| {
-            place(ui, |ui| {
-                let info = SaveInfo { kind: SaveKind::Saved, ..Default::default() };
-                let me = me.then(|| crate::account::Me { name: "Ada", username: "ada", colour: "#3366cc", ..Default::default() });
-                let bar = Bar { save: &info, dark: false, page: Color32::WHITE, comments: None, share, search: true, app: "sheets", me };
-                two_line(ui, &Look::LIGHT, &bar, &titles, &mut |ui, part| match part {
-                    Part::Name(_) => {
-                        ui.label(RichText::new("x").size(NAME_TEXT));
-                        None
-                    }
-                    Part::Menu(_) => Some(ui.button("File")),
-                    _ => None,
+        ui.scope_builder(UiBuilder::new().max_rect(root), |ui| {
+            egui::Panel::top("ref").show_separator_line(false).frame(frame(Color32::WHITE, 0)).show(ui, |ui| {
+                place(ui, |ui| {
+                    let info = SaveInfo { kind: SaveKind::Saved, ..Default::default() };
+                    let me = me.then(|| crate::account::Me { name: "Ada", username: "ada", colour: "#3366cc", ..Default::default() });
+                    let bar = Bar { save: &info, dark: false, page: Color32::WHITE, comments: None, share, search: true, app: "sheets", me };
+                    two_line(ui, &Look::LIGHT, &bar, &titles, &mut |ui, part| match part {
+                        Part::Name(_) => {
+                            ui.label(RichText::new("x").size(NAME_TEXT));
+                            None
+                        }
+                        Part::Menu(_) => Some(ui.button("File")),
+                        _ => None,
+                    });
                 });
             });
         });
@@ -242,7 +253,8 @@ pub fn check_app(ctx: &egui::Context, w: f32) -> Vec<String> {
     }
     let has = |n: &str| got.iter().any(|t| t.0 == n);
     let share = has("bar:share").then_some(Share { enabled: true, shared_with: None });
-    compare(&got, &reference(w, share, has("bar:account")))
+    let root = ctx.data(|d| d.get_temp(egui::Id::unique(ROOT_KEY))).unwrap_or_else(|| Rect::from_min_size(Pos2::ZERO, vec2(w, 800.0)));
+    compare(&got, &reference(w, root, share, has("bar:account")))
 }
 
 /// Compares an app's real header (`got`, from [`last_targets`]) with [`reference`]; returns the

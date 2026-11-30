@@ -2087,7 +2087,7 @@ impl Shell {
             me: me.as_ref().map(|(name, username, colour)| starbase_design::account::Me { name, username, colour, ..Default::default() }),
         };
         let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
-        let out = starbase_design::header::place(ui, |ui| {
+        let (out, rect) = starbase_design::header::place(ui, |ui| {
             starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
                 starbase_design::header::Part::Name(room) => {
                     ui.scope(|ui| {

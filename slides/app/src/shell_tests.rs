@@ -200,6 +200,7 @@ impl Drive for FakeDrive {
 fn harness_on_server(view_only: bool) -> Harness<'static, (State, FakeDrive)> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
         |ui, (s, d): &mut (State, FakeDrive)| {
+            starbase_design::header::note_root(ui);
             s.app.logic(ui.ctx());
             s.shell.ui(&mut s.app, ui, Some(&*d));
             s.app.ui(ui);

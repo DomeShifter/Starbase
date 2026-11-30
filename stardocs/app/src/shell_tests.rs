@@ -38,6 +38,7 @@ fn window(width: f32) -> Harness<'static, Win> {
     let win = Win { app, shell: Shell::default(), toolbar: Vec::new() };
     let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
         |ui, w: &mut Win| {
+            starbase_design::header::note_root(ui);
             egui_extras::install_image_loaders(ui.ctx());
             w.app.logic(ui.ctx());
             w.shell.ui(&mut w.app, ui, None);

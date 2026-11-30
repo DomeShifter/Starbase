@@ -715,7 +715,7 @@ impl Shell {
             egui::Panel::top("starsheets_title")
                 .show_separator_line(false)
                 .frame(starbase_design::header::frame(theme::page(), 2))
-                .show(ui, |ui| self.menus_folded = starbase_design::header::place(ui, |ui| title_and_menus(app, ui, &mut self.title_draft)));
+                .show(ui, |ui| self.menus_folded = starbase_design::header::place(ui, |ui| title_and_menus(app, ui, &mut self.title_draft)).0);
         } else {
             self.menus_folded = false;
         }
@@ -2211,7 +2211,10 @@ mod tests {
         for w in [1280.0, 640.0] {
             let mut app = SheetApp::new(Session::new(), Services::default());
             let mut shell = Shell { started: true, ..Default::default() };
-            let mut h = egui_kittest::Harness::builder().with_size(vec2(w, 600.0)).allow_missing_glyphs().build_ui(|ui| shell.ui(&mut app, ui));
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(w, 600.0)).allow_missing_glyphs().build_ui(|ui| {
+                starbase_design::header::note_root(ui);
+                shell.ui(&mut app, ui)
+            });
             h.run();
             let bad = starbase_design::header::check_app(&h.ctx, w);
             assert!(bad.is_empty(), "Sheets {w}: {bad:?}");
