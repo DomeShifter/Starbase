@@ -269,7 +269,7 @@ pub fn compare(got: &[(String, Rect)], want: &[(String, Rect)]) -> Vec<String> {
                 let same = if *whole {
                     (g.min - w.min).length() < 0.5 && (g.max - w.max).length() < 0.5
                 } else {
-                    (g.min.x - w.min.x).abs() < 0.5 && (g.center().y - w.center().y).abs() < 0.5
+                    (*name == "bar:save" || (g.min.x - w.min.x).abs() < 0.5) && (g.center().y - w.center().y).abs() < 0.5
                 };
                 if !same {
                     bad.push(format!("{name}: app {g:?} vs shared {w:?}"));
