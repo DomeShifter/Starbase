@@ -49,29 +49,46 @@ def col(i):
     return "ABCDEFGHIJ"[i]
 
 
+def open_app(s, app, **kw):
+    """s.open, retried: the app may navigate once more right after the first load (context destroyed / hook missing)."""
+    for i in range(4):
+        try:
+            return s.open(app, **kw)
+        except Exception as e:
+            if i == 3: raise
+            print(f"open {app} retry {i + 1}: {str(e)[:60]}", file=sys.stderr); time.sleep(4)
+
+
 def sheets(s, delays, strings):
     res = {}
-    s.open("sheets"); time.sleep(3)
+    open_app(s, "sheets"); time.sleep(3)
     s.click_xy(400, 330); time.sleep(0.5)  # focus the grid
     for k, d in enumerate(delays):
         tot = {"lost": 0, "extra": 0, "commits_lost": 0, "n": 0}
-        for r, text in enumerate(strings, start=1):
+        try:
+          for r, text in enumerate(strings, start=1):
             for j, commit in enumerate(("Return", "Tab")):
                 cell = f"{col(2 * k + j)}{r}"
-                s.hook("selection.set", range=cell); time.sleep(0.05)
+                s.hook("selection.set", range=cell)
+                time.sleep(0.05)
                 typ(text, d); key(commit); time.sleep(0.15)
-                s.hook("selection.set", range=cell); time.sleep(0.05)
+                s.hook("selection.set", range=cell)
+                time.sleep(0.05)
                 got = s.snapshot("cell.input")
                 lo, ex = lost_extra(text, got)
                 tot["lost"] += lo; tot["extra"] += ex; tot["n"] += 1
                 if not got: tot["commits_lost"] += 1
+        except Exception as e:  # the page reloaded / lost its hook mid-run: that is a result, not a script error
+            tot["crashed"] = str(e)[:60]
+            try: open_app(s, "sheets"); time.sleep(3); s.click_xy(400, 330); time.sleep(0.5)
+            except Exception: pass
         res[d] = tot
     return res
 
 
 def docs(s, delays, strings):
     res = {}
-    s.open("docs", path="/docs/?new=1&test"); time.sleep(4)
+    open_app(s, "docs", path="/docs/?new=1&test"); time.sleep(4)
     s.click_xy(640, 420); time.sleep(0.5)
     for d in delays:
         tot = {"lost": 0, "extra": 0, "commits_lost": 0, "n": 0}
@@ -88,7 +105,7 @@ def docs(s, delays, strings):
 
 def drive(s, delays, strings):
     res = {}
-    s.open("drive"); time.sleep(3)
+    open_app(s, "drive"); time.sleep(3)
     for d in delays:
         tot = {"lost": 0, "extra": 0, "commits_lost": 0, "n": 0}
         for text in strings:
@@ -111,6 +128,7 @@ def main():
     p.add_argument("--runs", type=int, default=30)
     p.add_argument("--delays", default="0,5,15,30")
     p.add_argument("--apps", default="sheets,docs,drive")
+    p.add_argument("--browsers", default="chromium,firefox")
     p.add_argument("--remote", action="store_true")
     a = p.parse_args()
     if not a.remote:
@@ -119,7 +137,7 @@ def main():
     strings = make_strings(a.runs)
     rows = []
     for app in a.apps.split(","):
-        for br in ("chromium", "firefox"):
+        for br in a.browsers.split(","):
             with Session(br, testn=a.testn, outdir="shots") as s:
                 s.sign_in("ada")
                 for d, t in APPS[app](s, delays, strings).items():
@@ -127,7 +145,9 @@ def main():
     print("| app | browser | ms/key | strings | letters lost | extra | commits lost |\n|---|---|---|---|---|---|---|")
     for app, br, d, t in rows:
         print(f"| {app} | {br} | {d} | {t['n']} | {t['lost']} | {t['extra']} | {t['commits_lost']} |")
-    bad = [r for r in rows if r[2] >= 5 and (r[3]["lost"] or r[3]["commits_lost"])]
+    for r in rows:
+        if r[3].get("crashed"): print(f"NOTE {r[0]}/{r[1]}/{r[2]}ms: page reloaded / hook lost after {r[3]['n']} strings ({r[3]['crashed']})")
+    bad = [r for r in rows if r[2] >= 5 and (r[3]["lost"] or r[3]["commits_lost"] or r[3].get("crashed"))]
     print("LOSS AT >=5 ms: " + ("YES: " + ", ".join(f"{r[0]}/{r[1]}/{r[2]}ms" for r in bad) if bad else "none"))
 
 
