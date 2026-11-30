@@ -644,27 +644,29 @@ impl Browser {
     }
 
     fn bin_ui(&mut self, ui: &mut Ui, out: &mut Vec<Action>) {
+        if let Some(which) = self.confirm_purge.clone() {
+            let line = if which.is_none() { "Everything in the bin will be gone. This can't be undone." } else { "This can't be undone." };
+            match crate::house::confirm(ui.ctx(), "files_purge", "Delete forever?", line, "Delete forever") {
+                starbase_design::ui::Confirm::Yes => {
+                    out.push(Action::Purge(which));
+                    self.confirm_purge = None;
+                }
+                starbase_design::ui::Confirm::Cancel => self.confirm_purge = None,
+                starbase_design::ui::Confirm::Open => {}
+            }
+        }
         ui.horizontal(|ui| {
             if ui.add(egui::Button::new(RichText::new("‹  Back to my files").color(GREEN)).frame(false)).clicked() {
                 self.in_bin = false;
                 self.confirm_purge = None;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let sure = self.confirm_purge == Some(None);
-                let label = if sure { "Click again to empty the bin" } else { "Empty bin" };
-                if ui
-                    .add_enabled(
-                        !self.bin.is_empty(),
-                        egui::Button::new(RichText::new(label).color(crate::theme::rgb(starbase_design::current::house::DELETE))).frame(false),
-                    )
-                    .clicked()
-                {
-                    if sure {
-                        out.push(Action::Purge(None));
-                        self.confirm_purge = None;
-                    } else {
-                        self.confirm_purge = Some(None);
-                    }
+                let r = ui.add_enabled(
+                    !self.bin.is_empty(),
+                    egui::Button::new(RichText::new("Empty bin").color(crate::theme::rgb(starbase_design::current::house::DELETE))).frame(false),
+                );
+                if r.clicked() {
+                    self.confirm_purge = Some(None);
                 }
             });
         });
@@ -696,23 +698,10 @@ impl Browser {
                 if ui.put(restore, egui::Button::new(RichText::new("Restore").color(GREEN))).clicked() {
                     out.push(Action::Restore(b.name.clone()));
                 }
-                let sure = self.confirm_purge.as_ref() == Some(&Some(b.name.clone()));
-                if ui
-                    .put(
-                        purge,
-                        egui::Button::new(
-                            RichText::new(if sure { "Sure? Click again" } else { "Delete forever" })
-                                .color(crate::theme::rgb(starbase_design::current::house::DELETE)),
-                        ),
-                    )
-                    .clicked()
-                {
-                    if sure {
-                        out.push(Action::Purge(Some(b.name.clone())));
-                        self.confirm_purge = None;
-                    } else {
-                        self.confirm_purge = Some(Some(b.name.clone()));
-                    }
+                let r = ui
+                    .put(purge, egui::Button::new(RichText::new("Delete forever").color(crate::theme::rgb(starbase_design::current::house::DELETE))));
+                if r.clicked() {
+                    self.confirm_purge = Some(Some(b.name.clone()));
                 }
             }
         });

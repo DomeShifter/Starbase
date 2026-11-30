@@ -330,7 +330,6 @@ pub fn empty_state(ui: &mut Ui, icon: Option<&str>, title: &str, hint: &str, but
 /// [`empty_state`] whose one button is outlined (a secondary pill), not the main one: for a page
 /// whose way forward is somewhere else ("Face recognition is off" → open Settings), so the
 /// page's main action stays the toolbar's. Targeted `empty:<label>`; true when clicked.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // only the browser People page uses it
 pub fn empty_state_outlined(ui: &mut Ui, icon: Option<&str>, title: &str, hint: &str, button: Option<&str>) -> bool {
     empty_state(ui, icon, title, hint, None);
     let Some(label) = button else { return false };
@@ -340,6 +339,49 @@ pub fn empty_state_outlined(ui: &mut Ui, icon: Option<&str>, title: &str, hint: 
     });
     target(ui.ctx(), &format!("empty:{label}"), r.inner.rect);
     r.inner.clicked()
+}
+
+/// The shared "can't be undone" dialog (guide section 9): `title`, one `line`, Cancel and a red
+/// `action` button. Draw it every frame while it is open. Its buttons are targets `confirm:Cancel`
+/// and `confirm:<action>`.
+pub fn confirm(ctx: &egui::Context, id: &str, title: &str, line: &str, action: &str) -> ui::Confirm {
+    let (answer, [cancel, yes]) = ui::confirm_dialog_at(ctx, &look(), id, title, line, action);
+    target(ctx, "confirm:Cancel", cancel);
+    target(ctx, &format!("confirm:{action}"), yes);
+    answer
+}
+
+/// A Drive page with nothing on it: the shared empty state with an outlined "Upload files"
+/// button (when `upload`) and, under an "or" line, a plain "New folder" link (when `folder`).
+/// Targets `empty:Upload files` and `empty:New folder`. Returns which was clicked.
+pub fn empty_page(ui: &mut Ui, icon: &str, title: &str, hint: &str, upload: bool, folder: bool) -> Option<EmptyPick> {
+    let mut pick = None;
+    if empty_state_outlined(ui, Some(icon), title, hint, upload.then_some("Upload files")) {
+        pick = Some(EmptyPick::Upload);
+    }
+    if folder {
+        ui.vertical_centered(|ui| {
+            if upload {
+                ui.add_space(S);
+                ui.label(RichText::new("or").size(NOTE).color(theme::text_dim()));
+            } else {
+                ui.add_space(L);
+            }
+            let r = ui.add(link("New folder"));
+            target(ui.ctx(), "empty:New folder", r.rect);
+            if r.clicked() {
+                pick = Some(EmptyPick::NewFolder);
+            }
+        });
+    }
+    pick
+}
+
+/// What was clicked on an [`empty_page`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmptyPick {
+    Upload,
+    NewFolder,
 }
 
 /// What a [`status_line`] says.
@@ -779,6 +821,63 @@ mod tests {
         });
         h.run();
         assert!(h.query_by_label("Open face recognition settings").is_none());
+    }
+
+    /// Card 83: Drive's empty page has the outlined Upload files button and the New folder link
+    /// under "or"; a page where nothing can be added has neither.
+    #[test]
+    fn empty_page_upload_and_new_folder() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let picked = std::cell::Cell::new(None);
+        let mut h = Harness::builder().with_size(egui::vec2(800.0, 500.0)).build_ui(|ui| {
+            if let Some(p) = super::empty_page(ui, "folder_open", "This folder is empty", "Hint", true, true) {
+                picked.set(Some(p));
+            }
+        });
+        h.run();
+        h.get_by_label("This folder is empty");
+        h.get_by_label("or");
+        let up = h.get_by_label("Upload files");
+        assert!((up.rect().center().x - 400.0).abs() < 2.0, "upload centred: {:?}", up.rect());
+        up.click();
+        h.run();
+        assert_eq!(picked.get(), Some(super::EmptyPick::Upload));
+        h.get_by_label("New folder").click();
+        h.run();
+        assert_eq!(picked.get(), Some(super::EmptyPick::NewFolder));
+        drop(h);
+        let mut h = Harness::builder().with_size(egui::vec2(800.0, 500.0)).build_ui(|ui| {
+            assert!(super::empty_page(ui, "star", "Nothing starred yet", "Hint", false, false).is_none());
+        });
+        h.run();
+        assert!(h.query_by_label("Upload files").is_none() && h.query_by_label("New folder").is_none() && h.query_by_label("or").is_none());
+    }
+
+    /// Card 83: the shared confirm dialog says "Delete forever?", Cancel closes it without
+    /// the action, the red button answers Yes, and both are named targets.
+    #[test]
+    fn delete_forever_confirm_dialog() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let answer = std::cell::Cell::new(starbase_design::ui::Confirm::Open);
+        let mut h = Harness::builder().with_size(egui::vec2(800.0, 500.0)).build_ui(|ui| {
+            let a = super::confirm(ui.ctx(), "t", "Delete forever?", "This can't be undone.", "Delete forever");
+            if a != starbase_design::ui::Confirm::Open {
+                answer.set(a);
+            }
+        });
+        h.run();
+        h.get_by_label("Delete forever?");
+        h.get_by_label("This can't be undone.");
+        let t = super::targets(&h.ctx);
+        assert!(t.get("confirm:Cancel").is_some() && t.get("confirm:Delete forever").is_some(), "targets: {t}");
+        h.get_by_label("Cancel").click();
+        h.run();
+        assert_eq!(answer.get(), starbase_design::ui::Confirm::Cancel);
+        h.get_by_label("Delete forever").click();
+        h.run();
+        assert_eq!(answer.get(), starbase_design::ui::Confirm::Yes);
     }
 }
 

@@ -397,6 +397,12 @@ pub enum Confirm {
 /// A confirm dialog for something that can't be undone ("Delete forever"): a title, one line,
 /// then Cancel and the red `action` button at the bottom right. [`DIALOG_RADIUS`] corners.
 pub fn confirm_dialog(ctx: &egui::Context, look: &Look, id: &str, title: &str, line: &str, action: &str) -> Confirm {
+    confirm_dialog_at(ctx, look, id, title, line, action).0
+}
+
+/// [`confirm_dialog`] that also returns the screen rectangles of Cancel and the red button (in
+/// that order), so an app can register them as test targets.
+pub fn confirm_dialog_at(ctx: &egui::Context, look: &Look, id: &str, title: &str, line: &str, action: &str) -> (Confirm, [egui::Rect; 2]) {
     let frame = Frame::new()
         .fill(look.card)
         .inner_margin(Margin::same(space::XL as i8))
@@ -410,13 +416,16 @@ pub fn confirm_dialog(ctx: &egui::Context, look: &Look, id: &str, title: &str, l
         let labels = ["Cancel", action];
         footer(ui, &labels, |i, l| if i == 1 { (danger_button(look, l), true) } else { (secondary_button(look, l), true) })
     });
-    if shown.inner.get(1).is_some_and(Response::clicked) {
+    let rect = |i: usize| shown.inner.get(i).map_or(egui::Rect::NOTHING, |r| r.rect);
+    let rects = [rect(0), rect(1)];
+    let answer = if shown.inner.get(1).is_some_and(Response::clicked) {
         Confirm::Yes
     } else if shown.inner.first().is_some_and(Response::clicked) || shown.should_close() {
         Confirm::Cancel
     } else {
         Confirm::Open
-    }
+    };
+    (answer, rects)
 }
 
 #[cfg(test)]

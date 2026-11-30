@@ -29,6 +29,26 @@ impl PhotoNew {
 }
 
 impl Home {
+    /// Picks files from this computer and uploads them into `folder` (as they are).
+    pub(super) fn upload_files_to(&self, ctx: &egui::Context, folder: &str) {
+        let (store, inbox, ctx, folder) = (self.store.clone(), self.inbox.clone(), ctx.clone(), folder.to_string());
+        self.store.pick_files(Box::new(move |name, bytes| {
+            let url = format!("api/files?name={}&folder={}&as_is=1", enc(&name), enc(&folder));
+            call(&store, &inbox, &ctx, Method::Post, url, Some(bytes), refresh_after);
+        }));
+    }
+
+    /// Makes "New folder" in `folder`; `go` opens `folder` first (when no folder is shown).
+    pub(super) fn new_folder_in(&mut self, ctx: &egui::Context, folder: &str, go: bool) {
+        call(&self.store, &self.inbox, ctx, Method::Post, format!("api/folders?path={}&name=New%20folder", enc(folder)), None, |b| {
+            let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+            Reply::NewFolder(v["path"].as_str().unwrap_or("").to_string())
+        });
+        if go {
+            self.navigate(View::Mine(folder.to_string()));
+        }
+    }
+
     /// The top bar's "+ New" button and its menu: a spreadsheet, a document, a folder, or files
     /// from this computer, made in the folder shown (or in My files).
     pub(super) fn new_ui(&mut self, ui: &mut Ui) {
@@ -42,11 +62,7 @@ impl Home {
             };
             // Top to bottom: uploads, a folder, then the apps, each with its own icon.
             if house::menu_row(ui, Some("upload"), "Upload file", "", true) {
-                let (store, inbox, ctx, folder) = (self.store.clone(), self.inbox.clone(), ui.ctx().clone(), folder.clone());
-                self.store.pick_files(Box::new(move |name, bytes| {
-                    let url = format!("api/files?name={}&folder={}&as_is=1", enc(&name), enc(&folder));
-                    call(&store, &inbox, &ctx, Method::Post, url, Some(bytes), refresh_after);
-                }));
+                self.upload_files_to(ui.ctx(), &folder);
             }
             #[cfg(target_arch = "wasm32")]
             if house::menu_row(ui, Some("drive_folder_upload"), "Upload folder", "", true) {
@@ -55,13 +71,7 @@ impl Home {
             }
             house::menu_sep(ui);
             if house::menu_row(ui, Some("create_new_folder"), "New folder", "", true) {
-                call(&self.store, &self.inbox, ui.ctx(), Method::Post, format!("api/folders?path={}&name=New%20folder", enc(&folder)), None, |b| {
-                    let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                    Reply::NewFolder(v["path"].as_str().unwrap_or("").to_string())
-                });
-                if here.is_none() {
-                    self.navigate(View::Mine(folder.clone()));
-                }
+                self.new_folder_in(ui.ctx(), &folder, here.is_none());
             }
             house::menu_sep(ui);
             if house::menu_row(ui, Some("starsheets"), "New spreadsheet", "", true) {

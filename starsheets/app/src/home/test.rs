@@ -52,6 +52,12 @@ impl Home {
             // Drive's left list has the "Locked" entry (target "drive:locked").
             "lockedEntry": LOCKED_PHOTOS_VISIBLE && self.photos_available(),
             "view": view,
+            // Which empty page was drawn ("folder", "recent", "starred", "search", "shared", "kind", "bin") or null;
+            // buttons are targets "empty:Upload files" / "empty:New folder". The bin's "Delete forever?" dialog:
+            // null, "all" (Empty bin) or the item's name; its buttons are targets "confirm:Cancel" / "confirm:Delete forever".
+            "empty": self.empty_kind,
+            "bin_confirm": self.confirm_purge.as_ref().map(|c| c.clone().unwrap_or_else(|| "all".into())),
+            "bin_count": self.bin.len(),
             "sort": self.commands_state(),
             "list": self.list,
             "view_opts": json!({ "cols": self.vo.cols_str(), "grid": self.vo.grid_str() }),
