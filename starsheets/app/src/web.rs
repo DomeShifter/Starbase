@@ -340,6 +340,11 @@ impl eframe::App for WebShell {
                 menus_folded: self.shell.menus_folded,
             };
             test.process(ui.ctx(), parts);
+            // `?gallery&test`: the house style's component gallery (house_kit.rs), no sign-in needed.
+            if query().contains("gallery") {
+                crate::house::gallery(ui);
+                return;
+            }
         }
         // Signed out, or not yet known: the sign-in page (index.html) or first-time setup and
         // sign-up (account.rs dialogs) on a plain page, with nothing of Drive or a file behind.

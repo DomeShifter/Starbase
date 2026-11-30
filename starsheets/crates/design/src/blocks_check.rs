@@ -4,7 +4,13 @@
 //! It counts, per app source file, three kinds of hand-made UI:
 //! - `text-size`: a text size written as a number (`.size(14.0)`, `FontId::proportional(13.0)`);
 //! - `raw-button`: `Button::new(`, `.button(`, `.small_button(`;
-//! - `raw-textbox`: `TextEdit::singleline(` / `multiline(`, `text_edit_singleline(` / `multiline(`.
+//! - `raw-textbox`: `TextEdit::singleline(` / `multiline(`, `text_edit_singleline(` / `multiline(`;
+//! - `raw-colour`: `Color32::from_rgb(` and the other `Color32::from_…` makers (house style: colours
+//!   come from `deep_space` only);
+//! - `raw-radius`: a corner written as a number (`CornerRadius::same(8)`, `.corner_radius(6`);
+//! - `raw-shadow`: a hand-made `Shadow {` (use `deep_space::shadow`);
+//! - `raw-loading`: `Spinner::new(`, `.spinner(`, a `"Loading…` string (house::loading comes in step 8);
+//! - `ok-button`: an `"OK"` label (say the action, or Dismiss).
 //!
 //! Every place that existed when the check came in is listed in `blocks-allow.txt` (file, kind,
 //! count). The test fails only when a file has MORE than its allowance: use `ui::page_title`,
@@ -17,10 +23,29 @@ use std::path::{Path, PathBuf};
 
 const APP_DIRS: [&str; 3] = ["starsheets/app/src", "stardocs/app/src", "slides/app/src"];
 
-const KINDS: [(&str, &[&str]); 3] = [
+/// Kinds that count only when a number follows the needle (`.size(14.0)`, not `.size(BODY)`).
+const NUMBER_ONLY: [&str; 2] = ["text-size", "raw-radius"];
+
+const KINDS: [(&str, &[&str]); 8] = [
     ("text-size", &[".size(", "FontId::proportional("]),
     ("raw-button", &["Button::new(", ".button(", ".small_button("]),
     ("raw-textbox", &["TextEdit::singleline(", "TextEdit::multiline(", "text_edit_singleline(", "text_edit_multiline("]),
+    (
+        "raw-colour",
+        &[
+            "Color32::from_rgb(",
+            "Color32::from_rgba_unmultiplied(",
+            "Color32::from_rgba_premultiplied(",
+            "Color32::from_gray(",
+            "Color32::from_black_alpha(",
+            "Color32::from_white_alpha(",
+            "Color32::from_hex(",
+        ],
+    ),
+    ("raw-radius", &["CornerRadius::same(", ".corner_radius("]),
+    ("raw-shadow", &["Shadow {"]),
+    ("raw-loading", &["Spinner::new(", ".spinner(", "\"Loading"]),
+    ("ok-button", &["\"OK\""]),
 ];
 
 /// How often `kind` appears in one line of code.
@@ -29,7 +54,7 @@ fn count_in_line(kind: &str, needles: &[&str], line: &str) -> usize {
         .iter()
         .map(|needle| {
             line.match_indices(needle)
-                .filter(|(at, _)| kind != "text-size" || line[at + needle.len()..].starts_with(|c: char| c.is_ascii_digit()))
+                .filter(|(at, _)| !NUMBER_ONLY.contains(&kind) || line[at + needle.len()..].starts_with(|c: char| c.is_ascii_digit()))
                 // whole names only: `RadioButton::new(` is not `Button::new(` (2026-11-29, main went red on aitags.rs)
                 .filter(|(at, _)| {
                     !needle.starts_with(|c: char| c.is_ascii_alphabetic()) || !line[..*at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
@@ -83,6 +108,13 @@ fn line_counting() {
     assert_eq!(n("egui::TextEdit::singleline(&mut s); ui.text_edit_multiline(&mut t)"), "raw-textbox=2");
     assert_eq!(n("// ui.button(\"old\")"), "");
     assert_eq!(n("egui::RadioButton::new(on, \"x\")"), "");
+    assert_eq!(n("Color32::from_rgb(1, 2, 3); egui::Color32::from_gray(9)"), "raw-colour=2");
+    assert_eq!(n("rgb(deep_space::LIGHT.fill)"), "");
+    assert_eq!(n("CornerRadius::same(8); .corner_radius(radius::LARGE)"), "raw-radius=1");
+    assert_eq!(n("egui::epaint::Shadow { offset: [0, 2] }"), "raw-shadow=1");
+    assert_eq!(n(r#"ui.spinner(); ui.label("Loading…")"#), "raw-loading=2");
+    assert_eq!(n(r#"house::primary("OK")"#), "ok-button=1");
+    assert_eq!(n(r#"house::primary("Okay")"#), "");
 }
 
 #[test]
@@ -116,8 +148,9 @@ fn no_new_hand_made_ui() {
     assert!(checked > 100, "only {checked} app files found: the check is not looking in the right place");
     assert!(
         over.is_empty(),
-        "New hand-made UI (card #70). Use starbase_design::ui pieces (page_title, primary_button, text_field, \
-         search_field, list_row, empty_state) or a token text size instead:\n  {}",
+        "New hand-made UI (card #70, house style card 139). Use starbase_design::ui / house pieces (page_title, \
+         primary_button, text_field, list_row, snackbar…), token sizes, deep_space colours and shadows, guide::radius, \
+         and say the action instead of OK:\n  {}",
         over.join("\n  ")
     );
 }
