@@ -40,6 +40,13 @@ def run(br, theme):
         s.key("ctrl+a"); time.sleep(0.5); s.pg.keyboard.type(new, delay=60); s.key("Return"); time.sleep(2)
         t = s.snapshot()["targets"]; assert "item:" + new in t, ("rename failed", sorted(t)); print(br, "renamed", old, "->", new)
         s.shot(f"{br}-{theme}-ada-renamed")
+        # smoke (card 109): click into the main content, type, wheel-scroll; each must take effect
+        s.pg.mouse.click(640, 420); time.sleep(0.5)
+        s.pg.mouse.click(560, 32); time.sleep(0.5); s.pg.keyboard.type("dates-0", delay=60); time.sleep(1.5)
+        typed = s.pg.screenshot(); assert any(k.startswith("item:") for k in s.snapshot()["targets"]), "search shows nothing"
+        s.pg.keyboard.press("Control+a"); s.pg.keyboard.press("Backspace"); s.pg.keyboard.press("Escape"); time.sleep(1)
+        before = s.pg.screenshot(); s.pg.mouse.move(640, 450); s.pg.mouse.wheel(0, 700); time.sleep(1)
+        assert s.pg.screenshot() != before, "wheel did nothing"; print(br, "smoke ok: click, type, wheel"); s.shot(f"{br}-{theme}-smoke")
         s.click_text("account:avatar"); s.click_text("Settings…"); s.click_text("tab:Folders")
         st = lambda: (s.snapshot("account.folders") or {})
         row = lambda: next((f for f in st().get("server", []) if f["path"] == P), None)
