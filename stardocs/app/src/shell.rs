@@ -1378,7 +1378,7 @@ impl Shell {
                 ui.set_min_size(area.size());
                 ui.set_max_size(area.size());
                 starbase_design::ui::side_panel(ui, look, ID, "Comments", area, &mut open, |c| {
-                    let r = c.button("Add a comment");
+                    let r = c.add(starbase_design::ui::secondary_button(look, "Add a comment"));
                     target(c.ctx(), "comments:add", r.rect);
                     add = r.clicked();
                     c.add_space(8.0);
