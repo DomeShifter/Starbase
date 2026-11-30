@@ -195,7 +195,15 @@ pub fn side_panel<R>(ui: &mut Ui, look: &Look, id: &str, title: &str, area: Rect
 
 /// [`side_panel`] on its own layer above the app's panels, so it lies over content that is drawn
 /// after it (an overlaying panel stays on top). Same arguments and result as [`side_panel`].
-pub fn side_panel_on_top<R>(ctx: &egui::Context, look: &Look, id: &str, title: &str, area: Rect, open: &mut bool, body: impl FnOnce(&mut Ui) -> R) -> SideOut<R> {
+pub fn side_panel_on_top<R>(
+    ctx: &egui::Context,
+    look: &Look,
+    id: &str,
+    title: &str,
+    area: Rect,
+    open: &mut bool,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> SideOut<R> {
     egui::Area::new(key(id).with("layer"))
         .order(egui::Order::Middle)
         .fixed_pos(area.min)
@@ -214,7 +222,12 @@ pub fn reserve_side_room(ui: &mut Ui, id: &str, open: bool) -> f32 {
     let area = ui.available_rect_before_wrap();
     let room = side_room(ui.ctx(), id, area.width(), open);
     if room > 0.0 {
-        egui::Panel::right(key(id).with("room")).resizable(false).show_separator_line(false).exact_size(room).frame(egui::Frame::NONE).show(ui, |_| ());
+        egui::Panel::right(key(id).with("room"))
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(room)
+            .frame(egui::Frame::NONE)
+            .show(ui, |_| ());
     }
     room
 }
