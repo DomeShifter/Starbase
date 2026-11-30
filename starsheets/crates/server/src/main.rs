@@ -2735,8 +2735,17 @@ async fn serve() {
         }
     }
     let import_index = imports::ImportIndex::load(&store);
-    let app =
-        Arc::new(App { store, base, lock: Mutex::new(()), location: env("LOCATION", "the server"), auth, site, rooms: live::Rooms::default(), imports: import_index, oidc });
+    let app = Arc::new(App {
+        store,
+        base,
+        lock: Mutex::new(()),
+        location: env("LOCATION", "the server"),
+        auth,
+        site,
+        rooms: live::Rooms::default(),
+        imports: import_index,
+        oidc,
+    });
     if let Err(e) = std::fs::create_dir_all(app.store.meta()) {
         eprintln!("Can't use the folder {}: {e}", app.store.root.display());
         std::process::exit(1);
@@ -2858,7 +2867,17 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store { root: dir.clone(), keep: 3, spaces: auth };
         std::fs::create_dir_all(store.meta()).unwrap();
-        Arc::new(App { store, base: dir, lock: Mutex::new(()), location: "here".into(), auth, site: None, rooms: live::Rooms::default(), imports: Default::default(), oidc: None })
+        Arc::new(App {
+            store,
+            base: dir,
+            lock: Mutex::new(()),
+            location: "here".into(),
+            auth,
+            site: None,
+            rooms: live::Rooms::default(),
+            imports: Default::default(),
+            oidc: None,
+        })
     }
 
     /// A made-up address per call site, so the try limits of one test don't touch another's.
