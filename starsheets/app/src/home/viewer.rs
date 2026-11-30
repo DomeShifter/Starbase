@@ -1444,11 +1444,14 @@ pub(super) fn zoom_label(scale: f32) -> String {
 
 /// Zoom − / how big / + as round buttons whose bottom right corner is at `corner`
 /// (`viewer:zoom-out`, `viewer:zoom-level`, `viewer:zoom-in`). A click on the level fits.
+/// One id for the whole run: a fresh id every frame would lose a click between press and release.
+static ZOOM_AREA: std::sync::OnceLock<egui::Id> = std::sync::OnceLock::new();
+
 fn zoom_buttons(ctx: &egui::Context, v: &mut Viewer, corner: egui::Pos2) {
     let d = house::BUTTON_HEIGHT;
     let w = 3.0 * d + 24.0 + 2.0 * house::XS;
     let at = Rect::from_min_max(corner - vec2(w, d), corner);
-    egui::Area::new(egui::Id::new("photo_viewer_zoom")).order(Order::Tooltip).fixed_pos(at.min).show(ctx, |ui| {
+    egui::Area::new(*ZOOM_AREA.get_or_init(|| egui::Id::unique("photo_viewer_zoom"))).order(Order::Tooltip).fixed_pos(at.min).show(ctx, |ui| {
         house::view_bar_style(ui);
         ui.spacing_mut().item_spacing.x = house::XS;
         ui.horizontal(|ui| {
