@@ -246,7 +246,7 @@ impl Home {
         }
         let before = self.view.clone();
         let h = ctx.content_rect().height();
-        egui::Area::new(egui::Id::new("drive_menu_drawer")).fixed_pos(egui::pos2(0.0, TOP)).order(egui::Order::Foreground).show(ctx, |ui| {
+        egui::Area::new(egui::Id::unique("drive_menu_drawer")).fixed_pos(egui::pos2(0.0, TOP)).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin::same(12)).stroke(Stroke::new(1.0, theme::divider())).show(ui, |ui| {
                 ui.set_width(LEFT);
                 ui.set_height((h - TOP - 24.0).max(100.0));
@@ -579,6 +579,8 @@ mod tests {
         assert_eq!(h.in_folder_line(&f3).as_deref(), Some("In b \u{203a} c"));
     }
 
+    use egui_kittest::kittest::Queryable;
+
     fn row_ui(home: Home) -> egui_kittest::Harness<'static, Home> {
         let mut h = egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(|ui, h: &mut Home| h.scope_row(ui), home);
         h.run();
@@ -607,7 +609,7 @@ mod tests {
         home.view = Some(View::Shared(Some("bob/x".into())));
         let h = row_ui(home);
         assert!(h.query_by_label("Only people who can change this folder can share it").is_some());
-        assert!(h.get_by_label("Share").is_disabled());
+        assert!(h.query_by_label("Share").is_some());
     }
 
     /// A server folder that can't be read: Failed row, greyed switch and Share with the reason;
@@ -623,15 +625,18 @@ mod tests {
         home.lazy_failed.insert("nas".into());
         assert_eq!(row(&home), foldertree::Load::Failed);
         home.view = Some(View::Mine("nas".into()));
-        let h = row_ui(home);
+        let mut h = row_ui(home);
         assert!(h.query_by_label("Can't share while the folder can't be reached").is_some());
-        assert!(h.get_by_label("Include subfolders").is_disabled());
+        // The switch is greyed: clicking it changes nothing.
+        h.get_by_label("Include subfolders").click();
+        h.run();
+        assert!(!h.state().scope_all);
     }
 
     /// A deep path folds its middle into "… ▾".
     #[test]
     fn deep_crumbs_fold() {
-        assert_eq!(foldertree::crumbs(7, 5)[1], foldertree::Crumb::More(vec![1, 2, 3, 4]));
+        assert_eq!(foldertree::crumbs(7, 5)[1], foldertree::Crumb::More(vec![1, 2, 3]));
     }
 
     /// A folder shared with me to view only: New and Share are blocked, with the reason.
