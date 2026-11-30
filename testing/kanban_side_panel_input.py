@@ -80,10 +80,17 @@ def run_app(s, br, app, res):
     if app == "kanban":
         name, bid = kanban_board(s)
     else:
+        t0 = time.time() - 5
         s.open(app); time.sleep(4)
-        s.click_xy(640, 420 if app == "docs" else 300); subprocess.run(["xdotool", "type", "hello" if app == "docs" else "5\n"]); time.sleep(3)
+        s.click_xy(640, 420 if app == "docs" else 300); subprocess.run(["xdotool", "type", "hello" if app == "docs" else "5"]); time.sleep(1); subprocess.run(["xdotool", "key", "Return"]) if app == "sheets" else None; time.sleep(3)
         if app == "sheets":
-            s.click_xy(700, 300); subprocess.run(["xdotool", "type", "6\n"]); time.sleep(15)
+            s.click_xy(700, 300); subprocess.run(["xdotool", "type", "6"]); time.sleep(1); subprocess.run(["xdotool", "key", "Return"])
+            # Wait until the server really holds a saved earlier version of the new sheet (not a fixed sleep).
+            def saved():
+                for f in s.pg.request.get(s.base + "/api/files").json()["files"]:
+                    if f["modified"] >= t0 and f["name"].endswith(".xlsx") and s.pg.request.get(s.base + f"/api/files/{f['id']}/versions").json():
+                        return True
+            assert poll(saved, 90), "sheet never reached a saved version"
         poll(lambda: "save-icon" in tg(), 30); time.sleep(5)
     ok = open_it()
     w = width()
