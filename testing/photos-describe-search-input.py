@@ -1,49 +1,103 @@
 #!/usr/bin/env python3
-"""Card 144 real-input check: the "Search by description" switch in Settings > Photos > AI tags.
+"""Real-input check, card 144: the "Search by description" switch (Settings > Photos) and Photos search with it OFF.
 
-Owner: the switch is shown, OFF by default, with its explanation (1.1 GB, memory, this server
-only). A non-owner: the switch is not shown. Off: the Photos search box offers no
-"Photos of ..." suggestion. Turning it ON is NOT done here: it would start a 1.1 GB download
-(skipped on test boxes; say so in the report).
-
-Usage: python3 -I testing/photos-describe-search-input.py --url <ready: URL> --browser chromium|firefox
-Reads state through the &test hook: account.aiTags.describe and photos.describeOn.
+Seed first: python3 -I testing/seed.py --url <URL> --password adapassword --set gps
+Run (from a worktree, ships itself to CT105): photos-describe-search-input.py http://<host>:<port> [--browser chromium|firefox]
+  (no --browser = both, Chromium then Firefox)
+1. ada (owner): avatar right-click > Settings > tab Photos: the switch (target settings:ai-describe) is shown,
+   OFF, and its explanation (account.aiTags.describe.help) mentions 1.1 GB, memory and "this server only".
+2. ada, Photo Mode: click photo-search, type a word of a picture's name: hits as before (searchHits non-empty,
+   contains that picture), no "Description" suggestion, describeOn false. Smoke: wheel-scroll + tile click work.
+3. bob (not owner): Settings > Photos: AI part loads, no describe switch (shown false, no target).
+Turning it ON is NOT done: it would start a 1.1 GB download. Shots: ~/.cache/starbase-shots/ds144/<browser>-*.
 """
-import argparse, os, sys
+import os, sys, time
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
-import starbase_ui as ui  # shared click library (sign in, open app/tab, waitjs)
+import starbase_ui as ui
 
-ap = argparse.ArgumentParser()
-ap.add_argument("--url", required=True)
-ap.add_argument("--browser", default="chromium")
-a = ap.parse_args()
-fails = 0
-def check(name, ok, got=""):
-    global fails
-    print(("PASS " if ok else "FAIL ") + name + (f" ({got})" if got else ""))
-    fails += 0 if ok else 1
 
-# 1. Owner: Settings > Photos: the describe row is shown, off, with the explanation.
-with ui.Session(a.url, browser=a.browser, user="owner") as s:
-    s.open_settings("Photos")
-    d = s.waitjs("snapshot().account?.aiTags?.describe", timeout=30)
-    check("owner sees the switch", bool(d and d.get("shown")), d)
-    check("off by default", d and d.get("on") is False, d)
-    help_ = (d or {}).get("help", "")
-    for w in ("1.1 GB", "memory", "this server only"):
-        check(f"explanation mentions {w!r}", w in help_)
-    check("switch has a target", s.has_target("settings:ai-describe"))
-    # 2. Off: the Photos search offers no descriptive suggestion; typing still works (smoke).
-    s.open_app("photos")
-    s.type_in_search("red car at night")
-    snap = s.waitjs("snapshot().photos", timeout=20) or {}
-    check("describe not offered while off", snap.get("describeOn") is False, snap.get("describeOn"))
-    check("no 'Photos of' suggestion", not s.has_target("photos:suggest:describe:red car at night"))
-# 3. Non-owner: no switch.
-with ui.Session(a.url, browser=a.browser, user="second") as s:
-    s.open_settings("Photos")
-    d = s.waitjs("snapshot().account?.aiTags?.describe", timeout=30)
-    check("non-owner does not see the switch", d is not None and d.get("shown") is False, d)
-print("SKIP turning it on: downloads 1.1 GB (not on test boxes)")
-print("RESULT", "PASS" if fails == 0 else f"FAIL ({fails})")
-sys.exit(1 if fails else 0)
+def launcher():
+    sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/pdesc", pyname="p.py",
+                             shots_to=os.path.expanduser("~/.cache/starbase-shots/ds144")))
+
+
+def settings_photos(S):
+    tg = lambda: S.snapshot("targets") or {}
+    S.click_text("account:avatar", button=3)
+    assert S.wait_for(lambda: tg().get("settings:dark"), secs=8), "Settings did not open"
+    S.click_text("tab:Photos")
+    assert S.wait_for(lambda: (S.snapshot("account.aiTags") or {}).get("loaded"), secs=10), "AI part missing"
+    time.sleep(1)
+    return S.snapshot("account.aiTags") or {}
+
+
+def run(br, base, rec):
+    p = f"{br}-desc"
+    S = ui.Session(br, base=base)
+    try:
+        S.sign_in("ada"); S.open("drive")
+        tg = lambda: S.snapshot("targets") or {}
+        ai = settings_photos(S)
+        d = ai.get("describe") or {}
+        rec(f"{br}: owner sees the switch", d.get("shown") is True and bool(tg().get("settings:ai-describe")), str(d.get("shown")))
+        rec(f"{br}: off by default", d.get("on") is False, str(d.get("on")))
+        for w in ("1.1 GB", "memory", "this server only"):
+            rec(f"{br}: explanation mentions {w!r}", w in (d.get("help") or ""))
+        S.shot(f"{p}-1-owner-settings")
+        S.key("Escape"); time.sleep(1)
+        # 2. Photos search with the switch off: works as before.
+        S.hook("home:folder", path="ada/seed-gps"); time.sleep(2)
+        S.hook("home:photos", on=True); time.sleep(2.5); S.hook("home:photos:enable"); time.sleep(5)
+        S.hook("home:photos:tab", tab="photos"); time.sleep(3)
+        ph = lambda: S.snapshot("home.photos") or {}
+        items = ph().get("items") or []
+        rec(f"{br}: photos in grid", len(items) >= 2, f"count={ph().get('count')}")
+        t0 = str(tg().get("photos:tile:0"))
+        S.pg.mouse.move(700, 500); S.pg.mouse.wheel(0, 2500); time.sleep(1.5)
+        rec(f"{br}: smoke: wheel scrolled the grid", str(tg().get("photos:tile:0")) != t0 or len(items) < 12, f"{t0} -> {tg().get('photos:tile:0')}")
+        S.pg.mouse.wheel(0, -9000); time.sleep(1)
+        S.click_text("photos:tile:0"); time.sleep(2)
+        rec(f"{br}: smoke: tile click opens the viewer", (ph().get("viewer") or {}).get("index") == 0)
+        S.pg.keyboard.press("Escape"); time.sleep(1)
+        name = (items[0].get("name") or "x") if items else "x"
+        word = os.path.splitext(name)[0][:12]
+        S.click_text("photo-search"); time.sleep(0.5); S.pg.keyboard.type(word); time.sleep(2.5)
+        s = ph()
+        rec(f"{br}: typing reached the search", s.get("query") == word, str(s.get("query")))
+        rec(f"{br}: search finds the picture as before", name in (s.get("searchHits") or []), f"{word!r} -> {len(s.get('searchHits') or [])} hits")
+        rec(f"{br}: describe not offered while off", s.get("describeOn") is False, str(s.get("describeOn")))
+        groups = [x.get("group") for x in s.get("suggestions") or []]
+        rec(f"{br}: no 'Photos of' suggestion", "Description" not in groups and not any(k.startswith("photos:suggest:describe:") for k in tg()), str(groups))
+        S.shot(f"{p}-2-search-off")
+        for _ in word: S.pg.keyboard.press("Backspace")
+    finally:
+        S.close()
+    # 3. Non-owner: no switch.
+    S = ui.Session(br, base=base)
+    try:
+        S.sign_in("bob"); S.open("drive")
+        d = (settings_photos(S).get("describe") or {})
+        rec(f"{br}: non-owner does not see the switch", d.get("shown") is False and not (S.snapshot("targets") or {}).get("settings:ai-describe"), str(d.get("shown")))
+        S.shot(f"{p}-3-bob-settings")
+    finally:
+        S.close()
+
+
+def main():
+    a = sys.argv[1:]; a.remove("--remote"); base = a[0]
+    brs = [a[a.index("--browser") + 1]] if "--browser" in a else ["chromium", "firefox"]
+    res = []
+    def rec(n, ok, d=""): res.append(ok); print(("PASS " if ok else "FAIL ") + n, d, flush=True)
+    for br in brs:
+        try:
+            run(br, base, rec)
+        except Exception as e:
+            rec(f"{br}: ran to the end", False, repr(e))
+    print("SKIP turning it on: downloads 1.1 GB (not on test boxes)")
+    print(f"checks: {len(res)}")
+    ok = bool(res) and all(res)
+    print("RESULT", "PASS" if ok else "FAIL"); sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main() if "--remote" in sys.argv else launcher()

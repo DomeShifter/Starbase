@@ -85,10 +85,10 @@ pub(in crate::home) struct Shell {
     /// A person's picture ids, asked for when their chip is added.
     pub people_files: HashMap<String, HashSet<String>>,
     /// Descriptive search (card 144): offered when the server says it is usable; a phrase's
-    /// matching picture ids once the server answered (`None` in the map = not yet).
+    /// matching picture ids with their scores once the server answered (missing = not yet).
     pub describe_on: bool,
     pub describe_asked: bool,
-    pub described: HashMap<String, HashSet<String>>,
+    pub described: HashMap<String, HashMap<String, f32>>,
     /// An album's picture ids (from the album list).
     pub album_files: HashMap<String, HashSet<String>>,
     /// The set shown before a search widened it to Everything (put back when it is cleared).
@@ -153,15 +153,28 @@ impl Shell {
     /// only through an AI tag (each group keeps the list's order).
     /// Takes a descriptive search's answer: the ids of the listed pictures whose `v` it found.
     pub fn take_described(&mut self, q: &str, v: &serde_json::Value) {
-        let vs: HashSet<&str> = v["found"].as_array().into_iter().flatten().filter_map(|f| f["v"].as_str()).collect();
-        let ids = self.full.iter().filter(|p| p.v.as_deref().is_some_and(|x| vs.contains(x))).map(|p| p.id.clone()).collect();
+        let vs: HashMap<&str, f32> =
+            v["found"].as_array().into_iter().flatten().filter_map(|f| Some((f["v"].as_str()?, f["score"].as_f64().unwrap_or(0.0) as f32))).collect();
+        let ids = self.full.iter().filter_map(|p| Some((p.id.clone(), *vs.get(p.v.as_deref()?)?))).collect();
         self.described.insert(q.to_string(), ids);
     }
 
+    /// A picture's descriptive-search score: the sum over the description chips (0 without any).
+    fn described_score(&self, p: &Pic) -> f32 {
+        self.chips
+            .iter()
+            .filter_map(|c| match c {
+                Chip::Described(q) => self.described.get(q).and_then(|s| s.get(&p.id)).copied(),
+                _ => None,
+            })
+            .sum()
+    }
+
+    /// The hits: by rank, then (with a description chip) best description score first.
     pub fn filtered(&self) -> Vec<Pic> {
-        let mut hits: Vec<(u8, &Pic)> = self.full.iter().filter_map(|p| self.rank(p).map(|r| (r, p))).collect();
-        hits.sort_by_key(|h| h.0);
-        hits.into_iter().map(|h| h.1.clone()).collect()
+        let mut hits: Vec<(u8, f32, &Pic)> = self.full.iter().filter_map(|p| self.rank(p).map(|r| (r, self.described_score(p), p))).collect();
+        hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)));
+        hits.into_iter().map(|h| h.2.clone()).collect()
     }
 
     pub fn filtering(&self) -> bool {

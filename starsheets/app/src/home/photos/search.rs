@@ -240,14 +240,15 @@ fn date_suggestions(q: &str, pics: &[Pic]) -> Vec<DateQ> {
     out
 }
 
-/// The search words still to match by text once the query is a date: a date query is handled
-/// by its date alone ("2023" must not also need "2023" in the file name).
 /// The descriptive-search suggestion for a query (card 144): only when the server offers it, and
 /// for at least 3 letters that are not a date.
 pub(in crate::home) fn describe_suggestion(q: &str, on: bool) -> Option<Chip> {
     let q = q.trim();
     (on && q.chars().count() >= 3 && q.chars().count() <= 120 && parse_date(q).is_none()).then(|| Chip::Described(q.to_string()))
 }
+
+/// The search words still to match by text once the query is a date: a date query is handled
+/// by its date alone ("2023" must not also need "2023" in the file name).
 
 pub(in crate::home) fn text_part(q: &str) -> &str {
     if parse_date(q).is_some() { "" } else { q }
@@ -459,6 +460,26 @@ mod tests {
         assert!(sh.filtered().is_empty(), "nothing until the server answered");
         sh.take_described("red car", &serde_json::json!({"found": [{"v": "0123456789abcdef", "score": 0.2}]}));
         assert_eq!(sh.filtered().iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a"]);
+    }
+
+    #[test]
+    fn described_results_best_score_first() {
+        let mut sh = super::super::shell::Shell::default();
+        let mut a = pic("a", None, None, &[], "image/jpeg");
+        a.v = Some("0123456789abcdef".into());
+        let mut b = pic("b", None, None, &[], "image/jpeg");
+        b.v = Some("fedcba9876543210".into());
+        let mut c = pic("c", None, None, &[], "image/jpeg");
+        c.v = Some("00000000000000cc".into());
+        sh.full = vec![a, b, c];
+        sh.chips.push(Chip::Described("red car".into()));
+        let found = serde_json::json!({"found": [
+            {"v": "0123456789abcdef", "score": 0.11},
+            {"v": "00000000000000cc", "score": 0.31},
+            {"v": "fedcba9876543210", "score": 0.2},
+        ]});
+        sh.take_described("red car", &found);
+        assert_eq!(sh.filtered().iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["c", "b", "a"]);
     }
 
     fn pic(id: &str, taken: Option<&str>, place: Option<&str>, ai: &[&str], media: &str) -> Pic {
