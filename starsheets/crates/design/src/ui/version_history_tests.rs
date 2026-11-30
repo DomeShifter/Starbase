@@ -1,0 +1,239 @@
+use super::*;
+
+const TODAY: Ymd = Ymd::new(2026, 11, 30);
+
+fn v(v: u64, date: Ymd, time: &str, mark: Mark, name: Option<&str>) -> VersionRow {
+    VersionRow { v, date, time: time.into(), who: "James".into(), name: name.map(Into::into), summary: Some("Edited 14 cells".into()), mark }
+}
+
+/// Current, a named one, a run of 4 plain saves yesterday, a before-restore.
+fn sample() -> Vec<VersionRow> {
+    let y = Ymd::new(2026, 11, 29);
+    vec![
+        v(9, TODAY, "16:40", Mark::Current, None),
+        v(8, TODAY, "06:40", Mark::Saved, Some("Before tidy-up")),
+        v(7, y, "17:10", Mark::Saved, None),
+        v(6, y, "15:00", Mark::Saved, None),
+        v(5, y, "12:00", Mark::Saved, None),
+        v(4, y, "09:00", Mark::Saved, None),
+        v(3, Ymd::new(2025, 10, 2), "08:00", Mark::BeforeRestore, None),
+    ]
+}
+
+fn state() -> HistoryState {
+    let mut st = HistoryState::new(TODAY);
+    st.open = true;
+    st
+}
+
+fn frame(ctx: &egui::Context, events: Vec<egui::Event>, f: impl FnOnce(&egui::Context) -> HistoryOut) -> HistoryOut {
+    frame_ui(ctx, events, |ui| f(&ui.ctx().clone()))
+}
+
+fn frame_ui(ctx: &egui::Context, events: Vec<egui::Event>, f: impl FnOnce(&mut Ui) -> HistoryOut) -> HistoryOut {
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() };
+    let mut out = None;
+    let mut f = Some(f);
+    ctx.run_ui(input, |ui| {
+        if let Some(f) = f.take() {
+            out = Some(f(ui));
+        }
+    })
+    .textures_delta
+    .clear();
+    out.unwrap()
+}
+
+fn area() -> Rect {
+    Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))
+}
+
+fn click(ctx: &egui::Context, at: Pos2, rows: &[VersionRow], st: &mut HistoryState) -> HistoryOut {
+    let look = Look::DARK;
+    let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    frame(ctx, vec![egui::Event::PointerMoved(at)], |c| version_history(c, &look, area(), rows, st));
+    frame(ctx, vec![press(true)], |c| version_history(c, &look, area(), rows, st));
+    frame(ctx, vec![press(false)], |c| version_history(c, &look, area(), rows, st))
+}
+
+fn target(out: &HistoryOut, name: &str) -> Rect {
+    out.targets
+        .iter()
+        .find(|t| t.0 == name)
+        .unwrap_or_else(|| panic!("no target {name}: {:?}", out.targets.iter().map(|t| &t.0).collect::<Vec<_>>()))
+        .1
+}
+
+#[test]
+fn headings_and_dates() {
+    assert_eq!(heading(TODAY, TODAY), "Today");
+    assert_eq!(heading(Ymd::new(2026, 11, 29), TODAY), "Yesterday");
+    assert_eq!(heading(Ymd::new(2026, 11, 3), TODAY), "3 Nov");
+    assert_eq!(heading(Ymd::new(2026, 9, 3), TODAY), "September");
+    assert_eq!(heading(Ymd::new(2025, 10, 2), TODAY), "October 2025");
+    assert_eq!(heading(Ymd::new(2025, 12, 31), Ymd::new(2026, 1, 1)), "Yesterday");
+    assert_eq!(bar_date(&sample()[1], TODAY), "30 Nov, 06:40");
+    assert_eq!(bar_date(&sample()[6], TODAY), "2 Oct 2025, 08:00");
+}
+
+#[test]
+fn plain_saves_group_and_expand() {
+    let rows = sample();
+    let mut st = state();
+    let l = lines(&rows, &st);
+    assert!(l.contains(&Line::Group { key: 7, count: 4, from: "09:00".into(), to: "17:10".into(), open: false }), "{l:?}");
+    assert!(!l.contains(&Line::Row(4)));
+    st.expanded.push(7);
+    let l = lines(&rows, &st);
+    assert!(l.contains(&Line::Row(4)) && l.contains(&Line::Row(6)));
+    st.named_only = true;
+    let rows_shown: Vec<_> = lines(&rows, &st).into_iter().filter(|l| matches!(l, Line::Row(_))).collect();
+    assert_eq!(rows_shown, vec![Line::Row(0), Line::Row(1)]);
+}
+
+#[test]
+fn one_version_error_and_paging_lines() {
+    let one = vec![sample()[0].clone()];
+    let mut st = state();
+    assert_eq!(lines(&one, &st).last(), Some(&Line::Note(ONE_VERSION_NOTE)));
+    st.error = true;
+    assert_eq!(lines(&one, &st)[0], Line::Heading("Current version".into()));
+    st.error = false;
+    st.has_more = true;
+    // 500 versions: groups keep the list short, Load more at the end.
+    let many: Vec<VersionRow> = (0..500u64)
+        .map(|i| v(500 - i, Ymd::new(2026, 11, 29 - (i / 100) as u8), "10:00", if i == 0 { Mark::Current } else { Mark::Saved }, None))
+        .collect();
+    let l = lines(&many, &st);
+    assert!(l.len() < 20, "{}", l.len());
+    assert_eq!(l.last(), Some(&Line::LoadMore));
+}
+
+#[test]
+fn viewer_menu_has_no_restore_or_naming() {
+    let mut st = state();
+    assert_eq!(menu_items(&st, false), vec!["Name this version", "Compare with current version", "Make a copy", "Restore"]);
+    assert_eq!(menu_items(&st, true), vec!["Name this version", "Make a copy"]);
+    st.can_restore = false;
+    assert_eq!(menu_items(&st, false), vec!["Compare with current version", "Make a copy"]);
+    st.can_copy = false;
+    assert_eq!(menu_items(&st, false), vec!["Compare with current version"]);
+}
+
+#[test]
+fn width_is_a_quarter_between_260_and_320() {
+    assert_eq!(panel_width(1280.0), 320.0);
+    assert_eq!(panel_width(1600.0), 320.0);
+    assert_eq!(panel_width(1100.0), 275.0);
+    assert_eq!(panel_width(960.0), 260.0);
+}
+
+#[test]
+fn tints_follow_the_look() {
+    assert_eq!(selected_tint(&Look::DARK), c(crate::history::DARK.selected));
+    assert_eq!(selected_tint(&Look::LIGHT), c(crate::history::LIGHT.selected));
+    assert_eq!(changed_tint(&Look::DARK), c(crate::history::DARK.changed));
+}
+
+#[test]
+fn rows_are_even_and_menu_column_is_stable() {
+    let rows = sample();
+    let ctx = egui::Context::default();
+    for look in [Look::DARK, Look::LIGHT] {
+        let mut st = state();
+        st.expanded.push(7);
+        let out = frame(&ctx, vec![], |c| version_history(c, &look, area(), &rows, &mut st));
+        assert!(out.rect.width() <= PANEL_MAX_WIDTH + 0.5, "{}", out.rect.width());
+        let row_h: Vec<f32> = out.targets.iter().filter(|t| t.0.starts_with("history:row-")).map(|t| t.1.height()).collect();
+        assert_eq!(row_h.len(), 7);
+        assert!(row_h.iter().all(|h| *h == ROW_HEIGHT));
+        let before = target(&out, "history:menu-8");
+        st.selected = Some(8);
+        let out = frame(&ctx, vec![], |c| version_history(c, &look, area(), &rows, &mut st));
+        assert_eq!(target(&out, "history:menu-8"), before, "⋮ column moved on select");
+    }
+}
+
+#[test]
+fn long_name_clips_in_row() {
+    let mut rows = sample();
+    rows[1].name = Some("x ".repeat(75));
+    let ctx = egui::Context::default();
+    let mut st = state();
+    let out = frame(&ctx, vec![], |c| version_history(c, &Look::DARK, area(), &rows, &mut st));
+    assert_eq!(target(&out, "history:row-8").height(), ROW_HEIGHT);
+}
+
+#[test]
+fn clicks_emit_actions() {
+    let rows = sample();
+    let ctx = egui::Context::default();
+    let mut st = state();
+    let out = frame(&ctx, vec![], |c| version_history(c, &Look::DARK, area(), &rows, &mut st));
+    let row = target(&out, "history:row-8");
+    let out = click(&ctx, row.center(), &rows, &mut st);
+    assert!(out.actions.contains(&Action::Select(8)), "{:?}", out.actions);
+    assert_eq!(st.selected, Some(8));
+    // ⋮ → Restore.
+    click(&ctx, target(&out, "history:menu-8").center(), &rows, &mut st);
+    assert_eq!(st.menu.map(|m| m.0), Some(8));
+    let out2 = frame(&ctx, vec![], |c| version_history(c, &Look::DARK, area(), &rows, &mut st));
+    let restore = target(&out2, "history:menu:restore");
+    let out = click(&ctx, restore.center(), &rows, &mut st);
+    assert!(out.actions.contains(&Action::Restore(8)), "{:?}", out.actions);
+    assert!(st.restoring);
+    // Group toggles.
+    let g = target(&out, "history:group-7");
+    click(&ctx, g.center(), &rows, &mut st);
+    assert_eq!(st.expanded, vec![7]);
+    // Chip.
+    let out = frame(&ctx, vec![], |c| version_history(c, &Look::DARK, area(), &rows, &mut st));
+    click(&ctx, target(&out, "history:named-chip").center(), &rows, &mut st);
+    assert!(st.named_only);
+}
+
+#[test]
+fn keyboard_moves_shows_and_closes() {
+    let rows = sample();
+    let ctx = egui::Context::default();
+    let mut st = state();
+    let key = |k| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+    frame(&ctx, vec![key(egui::Key::ArrowDown)], |c| version_history(c, &Look::DARK, area(), &rows, &mut st));
+    frame(&ctx, vec![key(egui::Key::ArrowDown)], |c| version_history(c, &Look::DARK, area(), &rows, &mut st));
+    assert_eq!(st.cursor, Some(8));
+    let out = frame(&ctx, vec![key(egui::Key::Enter)], |c| version_history(c, &Look::DARK, area(), &rows, &mut st));
+    assert_eq!(out.actions, vec![Action::Select(8)]);
+    let out = frame(&ctx, vec![key(egui::Key::Escape)], |c| version_history(c, &Look::DARK, area(), &rows, &mut st));
+    assert_eq!(out.actions, vec![Action::Close]);
+    assert!(!st.open && st.selected.is_none());
+}
+
+#[test]
+fn viewer_bar_strip_toast_and_retry() {
+    let rows = sample();
+    let ctx = egui::Context::default();
+    let mut st = state();
+    st.selected = Some(8);
+    st.can_restore = false;
+    let out = frame_ui(&ctx, vec![], |ui| history_bar(ui, &Look::LIGHT, &rows, &mut st));
+    target(&out, "history:viewer-note");
+    assert!(!out.targets.iter().any(|t| t.0 == "history:restore"));
+    st.can_restore = true;
+    let out = frame_ui(&ctx, vec![], |ui| {
+        let mut o = history_bar(ui, &Look::DARK, &rows, &mut st);
+        o.targets.extend(read_only_strip(ui, &Look::DARK, Some(5), &mut st).targets);
+        o
+    });
+    target(&out, "history:restore");
+    target(&out, "history:bar-name");
+    target(&out, "history:show-changes");
+    st.restored(&rows[1]);
+    assert!(!st.open && st.toast.as_deref() == Some("06:40"));
+    let out = frame(&ctx, vec![], |c| restore_toast(c, &Look::DARK, area(), &mut st));
+    target(&out, "history:undo");
+    st.open = true;
+    st.error = true;
+    let out = frame(&ctx, vec![], |c| version_history(c, &Look::DARK, area(), &rows[..1], &mut st));
+    target(&out, "history:retry");
+    assert!(st.snapshot().contains("\"error\":true") && st.snapshot().starts_with('{'));
+}
