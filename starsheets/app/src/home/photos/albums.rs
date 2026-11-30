@@ -136,7 +136,7 @@ pub(super) fn may(role: &str) -> (bool, bool) {
     (matches!(role, "editor" | "manager"), role == "manager")
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Ask {
     #[default]
     None,
