@@ -59,6 +59,7 @@ impl Home {
             if self.view_only_here() {
                 // Card 116: shown, but greyed, with the reason.
                 house::menu_row(ui, Some("upload"), "Upload file", "", false);
+                house::menu_row(ui, Some("drive_folder_upload"), "Upload folder", "", false);
                 house::menu_row(ui, Some("create_new_folder"), "New folder", "", false);
                 ui.label(super::VIEW_ONLY);
                 return;
