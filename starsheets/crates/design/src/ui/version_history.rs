@@ -347,7 +347,7 @@ pub fn reserve_room(ui: &mut Ui, st: &HistoryState, strip: f32) -> Rect {
     let want = content_rect(area, st, strip);
     let right = area.right() - want.right();
     if right > 0.0 {
-        egui::Panel::right(egui::Id::new(PANEL_ID).with("room"))
+        egui::Panel::right(egui::Id::unique(PANEL_ID).with("room"))
             .resizable(false)
             .show_separator_line(false)
             .exact_size(right)
@@ -356,7 +356,7 @@ pub fn reserve_room(ui: &mut Ui, st: &HistoryState, strip: f32) -> Rect {
     }
     let top = want.top() - area.top();
     if top > 0.0 {
-        egui::Panel::top(egui::Id::new(PANEL_ID).with("strip-room"))
+        egui::Panel::top(egui::Id::unique(PANEL_ID).with("strip-room"))
             .resizable(false)
             .show_separator_line(false)
             .exact_size(top)
