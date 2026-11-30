@@ -506,6 +506,7 @@ pub fn gallery_state() -> Value {
             "radio": g.radio,
             "switch": g.switch,
             "confirming": g.confirming,
+            "field": g.field,
             "last": g.last,
             "columns": ["light", "dark"],
         })

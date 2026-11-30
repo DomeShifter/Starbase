@@ -44,6 +44,11 @@ with Session(a.browser, testn=a.testn) as s:
 
     def click(name):
         x, y = s.snapshot()["targets"][name]
+        if y > 700 or y < 60:  # off screen: wheel it to the middle first (targets move with the page)
+            s.pg.mouse.move(600, 400)
+            s.pg.mouse.wheel(0, y - 400)
+            time.sleep(0.8)
+            x, y = s.snapshot()["targets"][name]
         s.click_xy(x, y)
         return s.snapshot()
 
@@ -69,8 +74,10 @@ with Session(a.browser, testn=a.testn) as s:
     click("gallery:light:field")
     s.pg.keyboard.type("Reports")
     time.sleep(0.5)
+    check(s.snapshot()["gallery"].get("field") == "Reports", f"typed text reached the field: {s.snapshot()['gallery'].get('field')}")
     s.shot("gallery-typed")
     y0 = s.snapshot()["targets"]["gallery:light:primary"][1]
+    s.pg.mouse.move(600, 300)
     s.pg.mouse.wheel(0, 400)
     time.sleep(0.8)
     y1 = s.snapshot()["targets"]["gallery:light:primary"][1]
