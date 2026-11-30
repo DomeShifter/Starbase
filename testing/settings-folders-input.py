@@ -56,7 +56,7 @@ def check(browser, testn, folder):
             s.click_text(f"settings:folders:{kind}:add")
             assert s.wait_for(lambda: tg(f"settings:folders:{kind}:browse:{folder}"), secs=8), f"{kind}: picker shows no {folder}"
             s.click_text(f"settings:folders:{kind}:browse:{folder}")
-            s.wait_for(lambda: state().get("editor", {}).get("at") == folder, secs=6)
+            s.wait_for(lambda: state().get("editor", {}).get("selected") == folder, secs=6)
             s.shot(f"{browser}-folders-{kind}-picker")
             s.click_text(f"settings:folders:{kind}:use")
             assert s.wait_for(lambda: any(r["path"] == mine for r in state().get(kind, [])), secs=8), f"{kind}: {mine} not listed"
@@ -75,19 +75,19 @@ def check(browser, testn, folder):
         s.click_text("settings:folders:photos:add")
         assert s.wait_for(lambda: tg(f"settings:folders:photos:browse:{folder}"), secs=8)
         s.click_text(f"settings:folders:photos:browse:{folder}")
-        s.wait_for(lambda: state().get("editor", {}).get("at") == folder, secs=6)
+        s.wait_for(lambda: state().get("editor", {}).get("selected") == folder, secs=6)
         s.click_text("settings:folders:photos:use")
         assert s.wait_for(lambda: any(r["path"] == mine for r in state().get("photos", [])), secs=8), "re-add failed"
-        # Edit: move the Drive entry from <folder> to <folder>B (Up, open <folder>B, Use this folder).
+        # Edit: move the Drive entry from <folder> to <folder>B (breadcrumb back, select <folder>B, Use <folder>B).
         other = f"00 {folder}B"  # sorts first, so it is visible without scrolling the picker
         if f"ada/{other}" not in call("GET", "api/files?folder=ada", None)[1]["folders"]:  # POST on an existing name makes "x (2)"
             call("POST", f"api/folders?name={other}", None)
         s.click_text(f"settings:folders:drive:edit:{mine}")
         assert s.wait_for(lambda: state().get("editor", {}).get("editing") and state()["editor"].get("at") == folder, secs=8), state()
-        s.click_text("settings:folders:drive:up")
+        s.click_text("settings:folders:drive:crumb:0")  # breadcrumb back to My Files
         assert s.wait_for(lambda: tg(f"settings:folders:drive:browse:{other}"), secs=8), "edit: Up shows no sibling"
         s.click_text(f"settings:folders:drive:browse:{other}")
-        moved = s.wait_for(lambda: state().get("editor", {}).get("at") == other, secs=6)
+        moved = s.wait_for(lambda: state().get("editor", {}).get("selected") == other, secs=6)
         s.shot(f"{browser}-folders-edit-picker")
         assert moved, ("edit: picker did not open", other, state().get("editor"))
         s.click_text("settings:folders:drive:use")
@@ -111,14 +111,10 @@ def check(browser, testn, folder):
         s.shot(f"{browser}-photos-bar")
         assert "Turn off Photos here" not in (s.snapshot("targets") or {})
         s.hook("home:photos:tab", tab="people")
-        assert s.wait_for(lambda: tg("people:fr-menu"), secs=20), "People: no face recognition menu button"
-        s.click_text("people:fr-menu")
-        time.sleep(1)
+        assert s.wait_for(lambda: tg("people:title"), secs=20), "People: no title row"
         t = s.snapshot("targets") or {}
-        rows = [k for k in t if "face recognition" in k.lower()]
-        print(browser, "People menu rows mentioning face recognition:", rows, "privacy note:", "people:fr-note" in t)
-        s.shot(f"{browser}-people-menu")
-        assert "people:fr-note" in t and not any(k in t for k in ("Turn off face recognition", "Turn on face recognition")), rows
+        s.shot(f"{browser}-people-page")
+        assert "people:fr-menu" not in t, "People: the face recognition menu is back (it lives only in Settings)"
         s.key("Escape")
         return True
 
@@ -154,12 +150,12 @@ def check_bob(browser, testn, folder):
         assert not any(f"ada/{folder}" in k for k in (s.snapshot("targets") or {})), "bob sees ada's row"
         mounts = call("GET", "api/library-roots", None)[1].get("mounts", {})
         s.click_text("settings:folders:drive:add")
-        assert s.wait_for(lambda: tg("settings:folders:drive:place"), secs=8)
-        s.click_text("settings:folders:drive:place")
-        assert s.wait_for(lambda: tg("settings:folders:drive:root:mine"), secs=6), "no My Files in picker"
+        assert s.wait_for(lambda: tg("settings:folders:drive:editor"), secs=8), "the folder picker did not open"
+        # The picker shows "My Files" plus one button per grant only when bob has grants; the breadcrumb is the way back up.
         roots = sorted(k for k in (s.snapshot("targets") or {}) if k.startswith("settings:folders:drive:root:") and not k.endswith(":mine"))
         print(browser, "bob picker roots:", roots, "mounts given to bob:", mounts)
         assert len(roots) == len(mounts), (roots, mounts)
+        assert (tg("settings:folders:drive:root:mine") is not None) == bool(mounts), "My Files button should show only with grants"
         s.shot(f"{browser}-bob-picker")
         s.key("Escape")
         # bob adds and removes his own entry.

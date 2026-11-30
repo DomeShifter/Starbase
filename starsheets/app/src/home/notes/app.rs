@@ -176,6 +176,8 @@ pub(in crate::home) struct Notes {
     pub(super) editor: Option<Editor>,
     /// The note deleted last, for the "Undo" line.
     pub(super) undo: Option<String>,
+    /// A delete-forever waiting for the confirm dialog's answer.
+    pub(super) confirm: Option<Sure>,
     /// The "New notebook" dialog's name field, and the folder it was asked for in (else My Files).
     naming: Option<String>,
     create_in: Option<String>,
@@ -486,7 +488,7 @@ impl Notes {
             "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error,
             "noteDialog": self.editor.as_ref().map(|e| e.id.clone()), "newNotebookDialog": self.naming.is_some(),
             "draftOpen": self.draft_open, "draftList": self.draft_list,
-            "noteList": self.editor.as_ref().map(|e| e.list), "noteItems": self.editor.as_ref().map(|e| e.items.clone()), "undo": self.undo, "urlNotes": query_notes(), "notes": notes,
+            "noteList": self.editor.as_ref().map(|e| e.list), "noteItems": self.editor.as_ref().map(|e| e.items.clone()), "undo": self.undo, "confirm": self.confirm.as_ref().map(Sure::name), "urlNotes": query_notes(), "notes": notes,
             "binned": self.book.as_ref().map(|b| b.count(State::Binned)),
             "archived": self.book.as_ref().map(|b| b.count(State::Archived)),
             "labels": self.book.as_ref().map(|b| b.labels.clone()),
@@ -605,5 +607,23 @@ impl Home {
         set_notes_url(Some(id), push);
         self.notes = Some(app);
         true
+    }
+}
+
+/// What the confirm dialog is asking about.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Sure {
+    /// Delete this binned note (its id) for good.
+    Forever(String),
+    /// Empty the whole bin.
+    EmptyBin,
+}
+
+impl Sure {
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            Sure::Forever(_) => "forever",
+            Sure::EmptyBin => "empty-bin",
+        }
     }
 }

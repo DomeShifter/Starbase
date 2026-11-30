@@ -14,7 +14,7 @@ use egui::{Align, Color32, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::Value;
 
-use crate::{house, icons, theme};
+use crate::{house, theme};
 
 /// The id the server gives the file as it is now.
 pub const CURRENT: &str = "current";
@@ -193,12 +193,7 @@ impl History {
             .frame(egui::Frame::NONE.fill(theme::PAGE).stroke(Stroke::new(1.0, theme::DIVIDER)).inner_margin(Margin::symmetric(house::L as i8, 0)))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let back = match icons::icon("arrow_back") {
-                        Some(img) => egui::Button::image(img.fit_to_exact_size(vec2(24.0, 24.0))),
-                        None => egui::Button::new(RichText::new("←").size(20.0)),
-                    };
-                    let back = back.frame_when_inactive(false).corner_radius(20.0).min_size(vec2(40.0, 40.0));
-                    if ui.add(back).on_hover_text("Back to editing").clicked() {
+                    if house::icon_button(ui, "arrow_back", "Back to editing", false).clicked() {
                         self.close();
                     }
                     ui.add_space(house::S);
@@ -302,12 +297,7 @@ impl History {
         let mut on_menu = false;
         if selected || r.hovered() {
             let at = egui::Rect::from_min_size(egui::pos2(rect.right() - 44.0, rect.top() + 4.0), vec2(32.0, 32.0));
-            let more = match icons::icon("more_vert") {
-                Some(img) => egui::Button::image(img.fit_to_exact_size(vec2(20.0, 20.0))),
-                None => egui::Button::new("⋮"),
-            }
-            .frame_when_inactive(false)
-            .corner_radius(16.0);
+            let more = house::quiet_with(Some("more_vert"), "", false);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at));
             let (resp, _) = egui::containers::menu::MenuButton::from_button(more).ui(&mut child, |ui| {
                 house::menu(ui, 240.0);

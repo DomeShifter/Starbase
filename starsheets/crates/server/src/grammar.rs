@@ -178,13 +178,7 @@ pub(crate) fn split(texts: &[String], v: &Value) -> Vec<Vec<Finding>> {
         let f = Finding {
             start,
             end,
-            message: m
-                .get("shortMessage")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .or_else(|| m.get("message").and_then(Value::as_str))
-                .unwrap_or("")
-                .to_string(),
+            message: heading(m),
             suggestions: m
                 .get("replacements")
                 .and_then(Value::as_array)
@@ -205,3 +199,24 @@ pub(crate) fn split(texts: &[String], v: &Value) -> Vec<Vec<Finding>> {
 #[cfg(test)]
 #[path = "grammar_tests.rs"]
 mod tests;
+
+/// LanguageTool's short messages that say nothing about the finding ("Possible typo" covers
+/// "Their is" and "a apple" alike); for these the full message is shown instead.
+const VAGUE: [&str; 2] = ["possible typo", "typo"];
+/// The longest right-click menu heading, in characters.
+const HEADING_MAX: usize = 48;
+
+/// The one-line heading for a match: its short message, or, when that is missing or vague, the
+/// first sentence of the full one, cut to fit the menu.
+fn heading(m: &Value) -> String {
+    let get = |k: &str| m.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("");
+    let short = get("shortMessage");
+    let text = if short.is_empty() || VAGUE.contains(&short.to_lowercase().as_str()) { get("message") } else { short };
+    let text = if text.is_empty() { short } else { text };
+    let first = text.split_inclusive(['.', '?', '!']).next().unwrap_or(text).trim();
+    if first.chars().count() <= HEADING_MAX {
+        return first.to_string();
+    }
+    let cut: String = first.chars().take(HEADING_MAX - 1).collect();
+    format!("{}…", cut.trim_end())
+}
