@@ -8,9 +8,16 @@ restore it.", no Upload button, nothing to restore.
 import os, subprocess, sys, time
 
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
-from starbase_ui import Session, ship_and_run  # noqa: E402
+from starbase_ui import Session as _Session, ship_and_run  # noqa: E402
+
+
+def Session(*a, **k):
+    s = _Session(*a, **k)
+    s.pg.set_viewport_size({"width": WIDTH, "height": 800})
+    return s
 
 BROWSERS = ["chromium", "firefox"]
+WIDTH = int(os.environ.get("WIDTH", "1280"))  # 1280 or 640 (narrow dialog check)
 ROW = (388, 340)
 
 
@@ -31,8 +38,12 @@ def open_versions(s, name, theme="light"):
     s.open("drive"); time.sleep(2)
     s.pg.evaluate(f"localStorage.setItem('starbase_drive_dark','{1 if theme == 'dark' else 0}')")
     s.pg.reload(); time.sleep(4)
-    s.click_xy(500, 32); subprocess.run(["xdotool", "type", "--delay", "40", name[:-5]]); s.key("Return"); time.sleep(3)
-    s.right_click_xy(*ROW); time.sleep(1)
+    s.click_text("drive:search"); subprocess.run(["xdotool", "type", "--delay", "40", name[:-5]]); s.key("Return"); time.sleep(3)
+    files = s.snapshot("home.files") or []
+    r0 = next((f["rect"] for f in files if f.get("rect")), None)
+    if r0 and WIDTH != 1280: s.right_click_xy((r0[0] + r0[2]) / 2, (r0[1] + r0[3]) / 2)
+    else: s.right_click_xy(*ROW)
+    time.sleep(1)
     s.click_text("Version history"); time.sleep(2)
     s.wait_for(lambda: s.snapshot("home.versions"), secs=20)
 
@@ -49,13 +60,13 @@ def smoke(s, rec, br, theme):
     if r0:
         s.click_xy((r0[0] + r0[2]) / 2, (r0[1] + r0[3]) / 2); time.sleep(1)
     rec(br, f"{theme}: smoke click selects a file", s.snapshot("home.selected") == 1, s.snapshot("home.selected"))
-    s.click_xy(500, 32); subprocess.run(["xdotool", "type", "--delay", "40", "smoke-1"]); time.sleep(2)
+    s.click_text("drive:search"); subprocess.run(["xdotool", "type", "--delay", "40", "smoke-1"]); time.sleep(2)
     rec(br, f"{theme}: smoke typing reaches search", (s.snapshot("home.search") or "").startswith("smoke-1"), s.snapshot("home.search"))
-    s.click_xy(500, 32); s.key("ctrl+a"); s.key("BackSpace"); time.sleep(2)
+    s.click_text("drive:search"); s.key("ctrl+a"); s.key("BackSpace"); time.sleep(2)
     files = s.snapshot("home.files") or []
     rects = [f["rect"] for f in files if f.get("rect")]
     top = rects[0][1] if rects else None
-    s._at(640, 340)
+    s._at(WIDTH // 2, 340)
     subprocess.run(["xdotool", "click", "--repeat", "5", "--delay", "80", "5"], check=True); time.sleep(1.5)
     after = [f["rect"] for f in (s.snapshot("home.files") or []) if f.get("rect")]
     moved = bool(after) and top is not None and after[0][1] != top
@@ -132,8 +143,10 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     arg = lambda k, d=None: a[a.index(k) + 1] if k in a else d
     testn = int(arg("--testn", 0)) or None
+    WIDTH = int(arg("--width", WIDTH))
     if arg("--browsers"): BROWSERS[:] = arg("--browsers").split(",")
     if "--remote" not in a:
         out = os.environ.get("SHOTS", os.path.expanduser("~/.cache/starbase-shots/drive-history"))
+        a += ["--width", str(WIDTH)]
         sys.exit(ship_and_run(os.path.abspath(__file__), a, "/tmp/drivehist", pyname="drive_hist_input.py", shots_to=out))
     sys.exit(1 if run(arg("--base"), testn) else 0)
