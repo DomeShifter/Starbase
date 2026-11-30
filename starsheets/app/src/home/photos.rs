@@ -1553,8 +1553,12 @@ impl PhotoMode {
 
     /// The grid bar: how many pictures (the toolbar above holds Upload, View and Slideshow).
     fn bar_ui(&mut self, ui: &mut Ui) {
-        // `horizontal` centres the count on the folder filter's line (wrapped rows top-align it).
+        // `horizontal` centres each widget on the row height known when it is placed, so the row
+        // takes the folder filter's height first: the count then sits on the chip's centre line.
         ui.horizontal(|ui| {
+            if self.folder_chip.is_some() {
+                ui.set_min_height(house::BUTTON_HEIGHT);
+            }
             let n = self.pics.len();
             let mut text = format!("{n} {}", if n == 1 { "picture" } else { "pictures" });
             if self.waiting > 0 {
