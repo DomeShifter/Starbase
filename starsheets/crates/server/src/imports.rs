@@ -392,6 +392,11 @@ pub fn fetch_allowed(app: &Shared, dest: &str, source: &str, range: &str) -> Res
         return Err(Fail::Circular);
     }
     let by = allowed_by(&app.store, dest, &id).ok_or(Fail::NeedsAccess)?;
+    // An allowed source that is gone (binned or deleted) answers notFound, not needsAccess.
+    // Only after the allow check: a pair nobody allowed can't be used to probe which ids exist.
+    if app.store.path_of(&id).ok().flatten().is_none() {
+        return Err(Fail::NotFound);
+    }
     let user = if app.auth { Some(crate::auth::users(&app.store).into_iter().find(|u| u.username == by).ok_or(Fail::NeedsAccess)?) } else { None };
     if sharing::file_role(&app.store, app.auth, user.as_ref(), &id) < Role::View {
         return Err(Fail::NeedsAccess);
