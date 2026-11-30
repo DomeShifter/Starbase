@@ -24,6 +24,7 @@ async fn identical_pictures_form_one_group() {
         auth: true,
         site: None,
         rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
         oidc: None,
     });
     assert_eq!(get(&app, "/api/photos/duplicates?folder=ann/Trip", None, &[]).await.status, 401);

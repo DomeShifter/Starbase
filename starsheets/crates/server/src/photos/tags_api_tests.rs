@@ -34,6 +34,7 @@ async fn ai_tags_are_the_owners_switch_and_stay_apart_from_labels() {
         auth: true,
         site: None,
         rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
         oidc: None,
     });
     for (u, f) in [("ada", "ada/Pics"), ("bob", "bob/Mine")] {
