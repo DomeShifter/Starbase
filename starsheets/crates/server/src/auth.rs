@@ -703,7 +703,10 @@ mod tests {
         let owner = add(&s, " James ", "James", "correct horse").unwrap();
         assert!(owner.owner && owner.username == "james");
         let other = add(&s, "aurelie", "Aurélie", "another one").unwrap();
-        assert!(!other.owner && other.colour == starbase_design::people::css(starbase_design::people::person_colour("aurelie")), "a new account's colour comes from its username");
+        assert!(
+            !other.owner && other.colour == starbase_design::people::css(starbase_design::people::person_colour("aurelie")),
+            "a new account's colour comes from its username"
+        );
         let renamed = update(&s, "aurelie", Some("Aurélie R"), None, None).unwrap();
         assert_eq!(renamed.colour, other.colour, "a rename keeps the colour");
         assert_eq!(colour_of(&s, "aurelie"), other.colour);
