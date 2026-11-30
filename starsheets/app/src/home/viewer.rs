@@ -1353,8 +1353,18 @@ fn info_panel(
     let mut ai = None;
     let mut folder = None;
     let mut lock = false;
+    let secs = info_sections(p, albums, d, names);
+    // Each Info field's saved value: a click on another field can take the edit before the field
+    // being left sees its lost focus (the browser order), so it is saved from here.
+    let saved: Vec<(&str, String)> = secs
+        .iter()
+        .filter_map(|s| match s {
+            Sec::Edit(f, _, _, v, _) => Some((*f, v.clone())),
+            _ => None,
+        })
+        .collect();
     egui::ScrollArea::vertical().auto_shrink([false, true]).show(c, |c| {
-        for sec in info_sections(p, albums, d, names) {
+        for sec in secs {
             let (heading, icon, rows) = match sec {
                 Sec::Facts(h, i, rows) => (h, i, rows),
                 Sec::Albums => ("Albums", "photo_library", vec![("Albums", String::new())]),
@@ -1388,6 +1398,13 @@ fn info_panel(
                                 save = Some((field.to_string(), typed));
                             }
                         } else if !editing && (r.has_focus() || r.changed()) {
+                            // Another field still holds typed text: keep it (clicking away saves, like Tab).
+                            if let Some((f, typed)) = edit.take()
+                                && let Some((_, was)) = saved.iter().find(|s| s.0 == f)
+                                && typed.trim() != was.trim()
+                            {
+                                save = Some((f, typed));
+                            }
                             *edit = Some((field.to_string(), shown));
                         }
                     } else {
@@ -1873,6 +1890,16 @@ mod tests {
             assert!(h.state().folders.is_empty(), "{width}: the click must not open the folder (closing the viewer)");
             assert_eq!(h.state().edit, None, "{width}");
             assert_eq!(h.state().rects["caption"], d, "{width}: leaving the box does not move the panel");
+            // A click straight into the Description box (what a person does): the box takes the
+            // keys in the same frame the Title lets go, and the typed Title is still saved.
+            let mut h = info_harness(width);
+            type_title(&mut h);
+            let d = h.state().rects["caption"];
+            click_at(&mut h, d.center());
+            h.run();
+            assert_eq!(h.state().saves, vec![("title".to_string(), "Bay".to_string())], "{width}: clicking Description saves the Title");
+            assert_eq!(h.state().edit.as_ref().map(|e| e.0.as_str()), Some("caption"), "{width}: Description takes over");
+            assert!(!h.state().closed && h.state().folders.is_empty(), "{width}");
             // Tab: saved, and the Description box takes over.
             let mut h = info_harness(width);
             type_title(&mut h);
