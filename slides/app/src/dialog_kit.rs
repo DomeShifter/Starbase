@@ -2,6 +2,7 @@
 //! same text box, list row, secondary button and footer as the other apps, each one named for the
 //! test hook's `targets`. Kept apart from `dialogs.rs` (web only) so it is tested natively.
 
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "used by the web-only dialogs"))]
 use egui::{Response, Ui};
 use starbase_design::ui::{self, Look};
 
