@@ -1985,6 +1985,11 @@ impl Account {
                 self.error = None;
                 call(&self.inbox, ctx, Method::Post, "api/photos/tags", Some(json!({"model": key})), Reply::TagSettings);
             }
+            Some(crate::aitags::Ask::Describe(on)) => {
+                self.busy = true;
+                self.error = None;
+                call(&self.inbox, ctx, Method::Post, "api/photos/tags", Some(json!({"describe": on})), Reply::TagSettings);
+            }
             Some(crate::aitags::Ask::Download) => {
                 self.busy = true;
                 self.error = None;
