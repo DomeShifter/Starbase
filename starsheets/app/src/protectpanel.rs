@@ -12,13 +12,13 @@
 //!   its "except" cells as that allowed range;
 //! - "Show a warning" asks before an edit starts in the range (Google's "Heads up!").
 
-use egui::{RichText, Stroke, Ui, vec2};
+use egui::Ui;
 use gridcraft_engine::core::{CellRef, RangeRef};
 use gridcraft_ui_egui::SheetApp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{house, theme};
+use crate::house;
 
 /// Asks for the panel; the value is a sheet index to start "Protect sheet" on, or -1 for the list.
 pub const REQUEST: &str = "starsheets_protect";
@@ -194,36 +194,23 @@ impl ProtectPanel {
         if !self.open {
             return;
         }
-        egui::Panel::right("starsheets_protect").exact_size(PANEL_W + 32.0 + house::SCROLL_ROOM).resizable(false).frame(house::panel_frame()).show(
-            ui,
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Protected sheets and ranges").size(16.0).color(theme::TEXT));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if house::close_button(ui) {
-                            self.close();
-                        }
-                    });
-                });
-                if !self.open {
-                    return;
-                }
-                ui.add_space(house::S);
-                egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(house::panel_scroll_height(ui)).show(ui, |ui| {
-                    house::form_style(ui);
-                    ui.set_width(PANEL_W);
-                    if self.draft.is_some() {
-                        self.editor(app, ui);
-                    } else {
-                        self.list(app, ui);
-                    }
-                });
-            },
-        );
+        let closed = crate::panels::framed(ui, "starsheets_protect", "Protected sheets and ranges", "protect", |ui| {
+            ui.set_width(PANEL_W);
+            if self.draft.is_some() {
+                self.editor(app, ui);
+            } else {
+                self.list(app, ui);
+            }
+        });
+        if closed {
+            self.close();
+        }
     }
 
     fn list(&mut self, app: &mut SheetApp, ui: &mut Ui) {
-        if ui.add(house::link("+ Add a sheet or range")).clicked() {
+        let add = ui.add(house::link("+ Add a sheet or range"));
+        house::target(ui.ctx(), "protect:add", add.rect);
+        if add.clicked() {
             self.new_draft(app, None);
             return;
         }
@@ -239,13 +226,8 @@ impl ProtectPanel {
             let what = if e.meta.sheet { sheet_name(app, e.sheet) } else { format!("{}!{}", sheet_name(app, e.sheet), e.range.a1()) };
             let title = if e.meta.d.is_empty() { what.clone() } else { e.meta.d.clone() };
             let how = if e.meta.warn { "Warning" } else { "Restricted" };
-            let r = ui.add(
-                egui::Button::new(RichText::new(&title).size(house::BODY).strong().color(theme::TEXT))
-                    .right_text(RichText::new(format!("{what} · {how}")).size(house::NOTE).color(theme::TEXT_DIM))
-                    .frame_when_inactive(false)
-                    .min_size(vec2(PANEL_W, 44.0)),
-            );
-            ui.painter().hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(1.0, theme::DIVIDER));
+            let r = house::pick_row(ui, &title, Some(&format!("{what} · {how}")));
+            house::target(ui.ctx(), &format!("protect:row:{title}"), r.rect);
             if r.clicked() {
                 self.draft = Some(Draft {
                     old: Some(e.name.clone()),
@@ -265,29 +247,11 @@ impl ProtectPanel {
         let sheets: Vec<String> = app.session.active().map(|d| d.wb.sheets.iter().map(|s| s.name.clone()).collect()).unwrap_or_default();
         let Some(d) = self.draft.as_mut() else { return };
         house::label(ui, "Description", "");
-        ui.add(
-            egui::TextEdit::singleline(&mut d.desc).desired_width(PANEL_W).margin(vec2(house::M, house::S + 1.0)).hint_text("Enter a description"),
-        );
+        house::text_box(ui, "protect:desc", &mut d.desc, "Enter a description");
         house::gap(ui);
         let mut mode = usize::from(d.sheet_mode);
-        ui.horizontal(|ui| {
-            for (i, label) in ["Range", "Sheet"].iter().enumerate() {
-                let on = mode == i;
-                let r = ui.add(
-                    egui::Button::new(RichText::new(*label).size(house::BODY).color(if on { house::GREEN } else { theme::TEXT_DIM }))
-                        .frame(false)
-                        .min_size(vec2(PANEL_W / 2.0 - 4.0, 36.0)),
-                );
-                if on {
-                    ui.painter().hline(r.rect.x_range().shrink(8.0), r.rect.bottom(), Stroke::new(3.0, house::GREEN));
-                }
-                if r.clicked() {
-                    mode = i;
-                }
-            }
-        });
+        house::tabs(ui, &mut mode, &["Range", "Sheet"]);
         d.sheet_mode = mode == 1;
-        ui.add_space(house::S);
         if d.sheet_mode {
             let labels: Vec<&str> = sheets.iter().map(String::as_str).collect();
             if !labels.is_empty() {
@@ -296,20 +260,10 @@ impl ProtectPanel {
             }
             ui.checkbox(&mut d.except_on, "Except certain cells");
             if d.except_on {
-                ui.add(
-                    egui::TextEdit::singleline(&mut d.except)
-                        .desired_width(PANEL_W)
-                        .margin(vec2(house::M, house::S + 1.0))
-                        .hint_text("e.g. A1:B10, D2:D20"),
-                );
+                house::text_box(ui, "protect:except", &mut d.except, "e.g. A1:B10, D2:D20");
             }
         } else {
-            ui.add(
-                egui::TextEdit::singleline(&mut d.range)
-                    .desired_width(PANEL_W)
-                    .margin(vec2(house::M, house::S + 1.0))
-                    .hint_text("e.g. Sheet1!A1:D10"),
-            );
+            house::text_box(ui, "protect:range", &mut d.range, "e.g. Sheet1!A1:D10");
         }
         house::gap(ui);
         house::label(ui, "When someone edits it", "");

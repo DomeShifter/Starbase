@@ -7,7 +7,7 @@ use gridcraft_engine::model::{Color, Visibility};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
-use crate::{icons, theme};
+use crate::{house, icons, theme};
 
 /// What the quick-sum box shows.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -324,6 +324,8 @@ impl Bottom {
             let name = ui.add(Button::new(text).frame(false).min_size(vec2(56.0, 30.0)).sense(egui::Sense::click_and_drag()));
             let arrow =
                 ui.add(Button::new(RichText::new("▾").size(12.0).color(colour)).frame(false).min_size(vec2(20.0, 30.0))).on_hover_text("Sheet menu");
+            house::target(ui.ctx(), &format!("tab:{}", tab.name), name.rect);
+            house::target(ui.ctx(), &format!("tab:menu:{}", tab.name), arrow.rect);
             (name, arrow)
         });
         let (name, arrow) = shown.inner;
@@ -510,11 +512,11 @@ impl Bottom {
         let width = crate::shell::menu_style(ui, false);
         let row = |label: &str| crate::shell::menu_row(label, "", false).min_size(vec2(width, 32.0));
         let s = tab.index;
-        if ui.add_enabled(count > 1, row("Delete")).clicked() {
+        if house::menu_row(ui, None, "Delete", "", count > 1) {
             self.confirm_delete = Some(tab.name.clone());
             ui.close();
         }
-        if ui.add(row("Duplicate")).clicked() {
+        if house::menu_row(ui, None, "Duplicate", "", true) {
             app.run_or_alert("sheet.move", json!({ "sheet": s, "to": s + 1, "copy": true }));
             ui.close();
         }
@@ -530,7 +532,7 @@ impl Bottom {
                 }
             }
         });
-        if ui.add(row("Rename")).clicked() {
+        if house::menu_row(ui, None, "Rename", "", true) {
             self.renaming = Some((s, tab.name.clone()));
             ui.close();
         }
@@ -539,20 +541,20 @@ impl Bottom {
         egui::containers::menu::SubMenuButton::from_button(colour).ui(ui, |ui| {
             crate::colourpicker::menu_for(app, ui, "sheet.tabColor", json!({ "sheet": s }), "none", now, false);
         });
-        if ui.add(row("Protect sheet")).clicked() {
+        if house::menu_row(ui, None, "Protect sheet", "", true) {
             ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::protectpanel::REQUEST), s as i64));
             ui.close();
         }
-        if ui.add_enabled(count > 1, row("Hide sheet")).clicked() {
+        if house::menu_row(ui, None, "Hide sheet", "", count > 1) {
             app.run_or_alert("sheet.hide", json!({ "sheet": s }));
             ui.close();
         }
         crate::shell::menu_sep_width(ui, width);
-        if ui.add_enabled(s + 1 < count, row("Move right")).clicked() {
+        if house::menu_row(ui, None, "Move right", "", s + 1 < count) {
             app.run_or_alert("sheet.move", json!({ "sheet": s, "to": s + 1 }));
             ui.close();
         }
-        if ui.add_enabled(s > 0, row("Move left")).clicked() {
+        if house::menu_row(ui, None, "Move left", "", s > 0) {
             app.run_or_alert("sheet.move", json!({ "sheet": s, "to": s - 1 }));
             ui.close();
         }
@@ -601,11 +603,13 @@ impl Bottom {
 }
 
 fn icon_button(ui: &mut Ui, name: &str, tip: &str) -> egui::Response {
-    match icons::icon(name) {
+    let r = match icons::icon(name) {
         Some(img) => ui.add(Button::image(img).frame(false).min_size(vec2(30.0, 30.0))),
         None => ui.add(Button::new(name).frame(false).min_size(vec2(30.0, 30.0))),
     }
-    .on_hover_text(tip)
+    .on_hover_text(tip);
+    house::target(ui.ctx(), &format!("tabs:{name}"), r.rect);
+    r
 }
 
 /// Goes to another sheet. Like Sheets, a cell being typed into is saved first (GridCraft keeps
