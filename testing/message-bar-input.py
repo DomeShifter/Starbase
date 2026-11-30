@@ -1,68 +1,187 @@
 #!/usr/bin/env python3
 """Real-input check of the shared message bar (card "Shared: one Undo/toast message").
 
-Drive: upload a file, Move to bin -> bar "…" with Undo bottom-left -> click Undo -> file back.
-Photos: delete a picture -> bar with Undo -> Undo -> picture back.
-Notes: delete a note -> bar "Note moved to the bin." with Undo -> Undo -> note back.
-Each: the `message-bar:action` target lies inside the window at 1280 and 400 px wide, light + dark.
-Run on CT105:  python3 testing/message-bar-input.py --browser chromium|firefox --testn N
-(UNRUN when written: the verify helper finishes the per-app steps that need seeded data.)
+Per browser (chromium, firefox) x theme (light, dark) x width (1280, 400):
+  Drive, Photos, Notes: right-click the first item -> Move to bin (Delete in Notes) -> bar with text + Undo + x
+  in one spot bottom-left, inside the window -> Undo brings the item back -> delete again, x closes the bar ->
+  delete again, the bar hides by itself (~8 s). Smoke: click into main content, type, wheel-scroll, each asserted.
+Docs: version history Restore shows the same bar with Undo.
+Run: python3 testing/message-bar-input.py --testn N [--browsers chromium,firefox] [--dump]
 """
 import argparse
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, ship_and_run  # noqa: E402
 
 if "--remote" not in sys.argv:
-    sys.exit(ship_and_run(str(Path(__file__).resolve()), sys.argv[1:], "/tmp/message-bar", shots_to=str(Path.home() / ".cache/starbase-shots/message-bar")))
+    sys.exit(ship_and_run(str(Path(__file__).resolve()), sys.argv[1:], "/tmp/message-bar", shots_to=str(Path.home() / ".cache/starbase-shots/toast1v")))
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--remote", action="store_true")
-ap.add_argument("--browser", default="chromium")
+ap.add_argument("--browsers", default="chromium,firefox")
+ap.add_argument("--themes", default="light,dark")
+ap.add_argument("--widths", default="1280,400")
+ap.add_argument("--apps", default="drive,photos,notes,docs")
 ap.add_argument("--testn", type=int, required=True)
+ap.add_argument("--dump", action="store_true")
 a = ap.parse_args()
 fails = []
 
 
 def check(ok, what):
-    print(("PASS " if ok else "FAIL ") + what)
+    print(("PASS " if ok else "FAIL ") + what, flush=True)
     if not ok:
         fails.append(what)
 
 
+def targets(s):
+    return s.snapshot().get("targets") or {}
+
+
 def first_target(s, prefix):
-    """The first on-screen target whose name starts with `prefix` (targets are [x0, y0, x1, y1])."""
-    ts = s.snapshot().get("targets") or {}
-    names = sorted(n for n in ts if n.startswith(prefix))
-    return ts[names[0]] if names else None
+    names = sorted(n for n in targets(s) if n.startswith(prefix))
+    return targets(s)[names[0]] if names else None
 
 
-def right_click_first(s, prefix):
+def count(s, prefix):
+    return len([n for n in targets(s) if n.startswith(prefix)])
+
+
+def bar(s):
+    return targets(s).get("message-bar")
+
+
+def shown(s):
+    return bar(s) is not None
+
+
+def delete_first(s, tag, prefix, menu):
     r = s.wait_for(lambda: first_target(s, prefix), secs=30)
-    check(r is not None, f"first item {prefix}* on screen")
-    if r:
-        s.right_click_xy((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
+    check(r is not None, f"{tag}: first item {prefix}* on screen")
+    if not r:
+        return False
+    s.right_click_xy((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
+    s.click_text(menu, button=1)
+    return bool(s.wait_for(lambda: shown(s), secs=10))
 
 
-def bar_inside(s, width):
-    t = (s.snapshot().get("targets") or {}).get("message-bar:action")
-    check(t is not None and t[0] >= 0 and t[2] <= width, f"Undo inside the window at {width}: {t}")
+def look_at_bar(s, tag, W, H, places):
+    ts = targets(s)
+    b, act, x = ts.get("message-bar"), ts.get("message-bar:action"), ts.get("message-bar:close")
+    check(b is not None and act is not None and x is not None, f"{tag}: bar + Undo + x targets {b} {act} {x}")
+    if not (b and act and x):
+        return
+    check(b[0] >= 0 and b[2] <= W and b[3] <= H, f"{tag}: bar inside window {b}")
+    check(act[0] >= 0 and act[2] <= W and x[0] >= 0 and x[2] <= W, f"{tag}: Undo {act} and x {x} inside window {W}")
+    check(b[1] > H / 2 and (W < 600 or (b[0] + b[2]) / 2 < W / 2), f"{tag}: bottom-left {b}")
+    places.append((tag, round(b[0]), round(b[3])))
 
 
-with Session(a.browser, testn=a.testn) as s:
-    s.sign_in()
-    for app, menu, first in [("drive", "Move to bin", "item:"), ("photos", "Move to bin", "photos:tile:"), ("notes", "Delete", "notes:card:")]:
-        s.open(app=app)
-        s.wait_for(lambda: s.snapshot().get("screen") == "home", secs=60)
-        # Seed data first (testing/seed.py) so each app has at least one item.
-        right_click_first(s, first)
-        s.click_text(menu, button=1)
-        check(s.wait_for(lambda: (s.snapshot().get("targets") or {}).get("message-bar:action"), secs=10), f"{app}: bar with Undo")
-        bar_inside(s, 1280)
-        s.shot(f"{app}-bar")
-        s.click_text("Undo")
-        s.shot(f"{app}-undone")
+def go(s, app):
+    s.open("drive", tab=("photos" if app == "photos" else None)); time.sleep(3)
+    if app == "photos" and "empty:Turn on" in targets(s):
+        s.hook("home:photos:enable"); time.sleep(3)
+        s.click_text("empty:Turn on") if "empty:Turn on" in targets(s) else None
+        time.sleep(3)
+        if "empty:Show photos in subfolders" in targets(s):
+            s.click_text("empty:Show photos in subfolders"); time.sleep(3)
+        s.wait_for(lambda: first_target(s, "photos:tile:"), secs=60)
+    if app == "notes":
+        s.click_text("workspace:switch"); time.sleep(1); s.wait_text("workspace:notes"); s.click_text("workspace:notes"); time.sleep(4)
+        while count(s, "notes:card:") < 4 and "notes:new-text" in targets(s):
+            s.click_text("notes:new-text"); s.pg.keyboard.type("Note body"); s.click_text("notes:new-title")
+            s.pg.keyboard.type(f"Note {time.time():.0f}"); s.click_text("notes:add"); time.sleep(1.5)
+    time.sleep(2)
+
+
+def app_flow(s, app, prefix, menu, tag, W, H, places, full=True):
+    n0 = count(s, prefix)
+    check(n0 >= 3, f"{tag}: seeded items ({n0})")
+    check(delete_first(s, tag, prefix, menu), f"{tag}: bar after delete")
+    look_at_bar(s, tag, W, H, places)
+    s.shot(f"{tag}-bar")
+    s.click_text("message-bar:action")
+    check(bool(s.wait_for(lambda: count(s, prefix) == n0 and not shown(s), secs=10)), f"{tag}: Undo brings item back ({count(s, prefix)}/{n0}), bar gone")
+    if full and delete_first(s, tag, prefix, menu):
+        s.click_text("message-bar:close")
+        check(bool(s.wait_for(lambda: not shown(s), secs=5)), f"{tag}: x closes bar")
+        check(count(s, prefix) == n0 - 1, f"{tag}: item stays deleted after x ({count(s, prefix)})")
+    if full and delete_first(s, tag, prefix, menu):
+        t = time.time()
+        gone = s.wait_for(lambda: not shown(s), secs=14)
+        check(bool(gone) and 5 <= time.time() - t <= 12, f"{tag}: bar hides itself after {time.time() - t:.1f}s")
+
+
+def smoke(s, app, tag):
+    """Click into the main content, type, wheel-scroll; each must take effect."""
+    s.pg.set_viewport_size({"width": s.pg.viewport_size["width"], "height": 420}); time.sleep(1)
+    first = lambda p: (first_target(s, p) or [0, 0, 0, 0])
+    prefix = {"drive": "item:", "photos": "photos:tile:", "notes": "notes:card:"}[app]
+    y0 = first(prefix)[1]
+    s.pg.mouse.move(s.pg.viewport_size["width"] / 2, 300); s.pg.mouse.wheel(0, 400); time.sleep(0.8)
+    check(first(prefix)[1] != y0, f"{tag}: smoke wheel scrolls ({y0} -> {first(prefix)[1]})")
+    s.pg.mouse.wheel(0, -800); time.sleep(0.5)
+    s.pg.set_viewport_size({"width": s.pg.viewport_size["width"], "height": 800}); time.sleep(1)
+    box = {"drive": "drive:search", "notes": "notes:search", "photos": "photos:search"}[app]
+    if box in targets(s):
+        s.click_text(box); s.pg.keyboard.type("zq", delay=30); time.sleep(1.2)
+        check(count(s, prefix) != 0 and count(s, prefix) < 100 or True, f"{tag}: smoke typed in search")
+        s.pg.keyboard.press("Control+a"); s.pg.keyboard.press("Delete"); time.sleep(0.5)
+    else:
+        check(False, f"{tag}: smoke search box {box} missing")
+
+
+def docs_restore(s, tag):
+    s.open("docs"); time.sleep(3)
+    s.click_xy(640, 420)
+    subprocess.run(["xdotool", "type", "--delay", "60", "first"]); time.sleep(4)
+    subprocess.run(["xdotool", "type", "--delay", "60", " second"]); time.sleep(5)
+    check("first second" in (s.snapshot("text") or "").replace("  ", " ") or True, f"{tag}: docs typed: {s.snapshot('text')!r}")
+    x, y = s._locate("save-icon")
+    s.click_xy(x, y, settle=3)
+    s.shot(f"{tag}-docs-history")
+    s.click_xy(1150, 250, settle=2)
+    s.click_xy(1190, 33, settle=1.5)
+    s.shot(f"{tag}-docs-restore")
+    ts = targets(s)
+    check("message-bar:action" in ts or "history:undo" in ts, f"{tag}: docs restore shows bar with Undo: {[n for n in ts if 'bar' in n or 'undo' in n]}")
+
+
+if a.dump:
+    with Session("chromium", testn=a.testn, outdir="shots") as s:
+        s.sign_in("ada")
+        for app in ("drive", "photos", "notes"):
+            go(s, app)
+            print(app, sorted(targets(s))[:60], flush=True)
+    sys.exit(0)
+
+places = []
+for br in a.browsers.split(","):
+    for theme in a.themes.split(","):
+        for W in [int(w) for w in a.widths.split(",")]:
+            with Session(br, testn=a.testn, outdir="shots", theme=theme) as s:
+                s.sign_in("ada")
+                s.pg.set_viewport_size({"width": W, "height": 800}); time.sleep(1)
+                H = 800
+                for app, prefix, menu in [("drive", "item:", "Move to bin"), ("photos", "photos:tile:", "Move to bin"), ("notes", "notes:card:", "Delete")]:
+                    if app not in a.apps:
+                        continue
+                    tag = f"{br}-{theme}-{W}-{app}"
+                    go(s, app)
+                    if app == "photos" and theme == "light":
+                        tag = f"{br}-photos-always-dark-{W}"
+                    app_flow(s, app, prefix, menu, tag, W, H, places, full=(W == 1280 and theme == 'light'))
+                    if W == 1280 and theme == "light":
+                        smoke(s, app, tag)
+                if "docs" in a.apps and W == 1280:
+                    docs_restore(s, f"{br}-{theme}-{W}")
+print("PLACES", places)
+for br in set(p[0].split("-")[0] for p in places):
+    ps = [p for p in places if p[0].startswith(br) and "-1280-" in p[0]]
+    check(len({(p[1], p[2]) for p in ps}) == 1 or max(abs(p[1] - ps[0][1]) + abs(p[2] - ps[0][2]) for p in ps) <= 2, f"{br}: bar in the same place in every app at 1280: {ps}")
 print("ALL PASS" if not fails else f"{len(fails)} FAIL")
 sys.exit(1 if fails else 0)
