@@ -814,10 +814,7 @@ impl Shell {
             Menu(icon, tip, items) => {
                 let r = match icons::icon(icon) {
                     Some(img) => ui.menu_button(img, |ui| tool_menu(app, ui, items)).response,
-                    None => {
-                        ui.menu_button(RichText::new(*icon).size(14.0).color(theme::text_dim()), |ui| tool_menu(app, ui, items))
-                            .response
-                    }
+                    None => ui.menu_button(RichText::new(*icon).size(14.0).color(theme::text_dim()), |ui| tool_menu(app, ui, items)).response,
                 };
                 r.on_hover_text(*tip);
             }
@@ -845,9 +842,7 @@ impl Shell {
                                 // Capitals already match Roboto's height; also meet Roboto's width halfway,
                                 // so narrow fonts (Impact) and wide ones (Verdana) look about as big.
                                 Some(p) => {
-                                    let width = |id: egui::FontId| {
-                                        ui.painter().layout_no_wrap(f.to_string(), id, theme::text()).size().x.max(1.0)
-                                    };
+                                    let width = |id: egui::FontId| ui.painter().layout_no_wrap(f.to_string(), id, theme::text()).size().x.max(1.0);
                                     let k = (width(base.clone()) / width(p.clone())).sqrt().clamp(0.85, 1.25);
                                     egui::FontId::new(p.size * k, p.family)
                                 }

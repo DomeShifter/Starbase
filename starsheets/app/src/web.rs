@@ -331,7 +331,11 @@ impl eframe::App for WebShell {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if let Some(test) = &self.test {
-            let parts = crate::testhook::Parts { app: &mut self.app, home: &mut self.home, files: &self.files, compact: self.shell.compact,
+            let parts = crate::testhook::Parts {
+                app: &mut self.app,
+                home: &mut self.home,
+                files: &self.files,
+                compact: self.shell.compact,
                 toolbar_hidden: self.shell.toolbar_hidden,
                 menus_folded: self.shell.menus_folded,
             };
