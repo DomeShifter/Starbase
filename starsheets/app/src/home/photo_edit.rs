@@ -1016,7 +1016,7 @@ impl Editor {
         // not while the red-eye tool is armed (a press there marks an eye).
         let red_eye = self.tab == Tab::Adjust && self.red_eye_on && self.red_eye_possible();
         let hold_ok = self.tab != Tab::Crop && !red_eye && self.ask.is_none();
-        let held = hold_ok && ui.interact(area, ui.id().with("photo_edit_hold"), Sense::drag()).is_pointer_button_down_on();
+        let held = hold_ok && ui.interact(area, ui.scope_id().with("photo_edit_hold"), Sense::drag()).is_pointer_button_down_on();
         if held != self.picture_hold {
             self.picture_hold = held;
             ui.ctx().request_repaint();
