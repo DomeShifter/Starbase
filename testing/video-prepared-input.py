@@ -3,11 +3,11 @@
 played (cards #29/#30, step 4). The test server must have ffmpeg (see PR #264 for how).
 
 Files (made here with ffmpeg):
-  prep-mpeg4.avi  MPEG-4 Part 2 in AVI, 20 s: no browser plays it -> "Preparing a playable copy… N%"
+  prep-mpeg4.mkv  MPEG-4 Part 2 in MKV (the app lists .mkv as video, not .avi), 20 s: no browser plays it -> "Preparing a playable copy… N%"
                   -> plays api/files/ID/playable/raw.
   prep-hevc.mkv   HEVC in MKV, 20 s: Chromium may play it as it is (then no card is fine); Firefox
                   can't -> preparing -> plays.
-  prep-long.avi   3 h 05 min at 1 frame a second (tiny): over 3 hours -> "This video is too long to
+  prep-long.mkv   3 h 05 min at 1 frame a second (tiny): over 3 hours -> "This video is too long to
                   prepare (over 3 hours or 4 GB). Download to watch." with Download.
 
 Real input: double-click each file in Drive, watch the card (snapshot home.preview.playable =
@@ -32,9 +32,9 @@ from starbase_ui import Session, ship_and_run
 PREFIX = "prep-"
 SRC = lambda secs, rate=15: ["-f", "lavfi", "-i", f"testsrc=duration={secs}:size=320x240:rate={rate}"]
 FILES = {
-    "mpeg4.avi": SRC(20) + ["-c:v", "mpeg4"],
+    "mpeg4.mkv": SRC(20) + ["-c:v", "mpeg4"],
     "hevc.mkv": SRC(20) + ["-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p"],
-    "long.avi": ["-f", "lavfi", "-i", "color=c=0x3155c0:s=64x48:r=1:d=11100", "-c:v", "mpeg4", "-q:v", "31"],
+    "long.mkv": ["-f", "lavfi", "-i", "color=c=0x3155c0:s=64x48:r=1:d=11100", "-c:v", "mpeg4", "-q:v", "31"],
 }
 PROBE = "() => { const e = document.querySelector('video'); return e ? {src: e.getAttribute('src'), err: e.error ? e.error.code : 0, t: e.currentTime} : null; }"
 
@@ -68,7 +68,7 @@ def follow(s, where, name, wrong, tag):
     ok = s.wait_for(settled, secs=240)
     p, probe = s.snapshot(where + ".playable"), s.pg.evaluate(PROBE)
     print(tag, name, "playable", p, "player", probe, "progress seen", seen_progress[:3], seen_progress[-1:], flush=True)
-    if short == "long.avi":
+    if short == "long.mkv":
         if not p or p.get("state") != "too_big":
             wrong.append(f"{tag} {name}: expected too_big, got {p}")
             return
@@ -78,7 +78,7 @@ def follow(s, where, name, wrong, tag):
         s.shot(f"prep-toobig-{tag}")
         with s.pg.expect_download(timeout=15000) as dl:
             s.click_text("cant_play_download")
-        if not dl.value.suggested_filename.endswith("long.avi"):
+        if not dl.value.suggested_filename.endswith("long.mkv"):
             wrong.append(f"{tag} {name}: downloaded as {dl.value.suggested_filename!r}")
         return
     if not ok:
@@ -112,7 +112,7 @@ def run(browser, testn, here, theme):
             s.key("Escape")
             s.wait_for(lambda: s.snapshot("home.preview") is None, secs=10)
         # Second time: a ready copy plays at once, no card.
-        n = PREFIX + "mpeg4.avi"
+        n = PREFIX + "mpeg4.mkv"
         s.double_click_text("item:" + n)
         quick = s.wait_for(lambda: ((s.pg.evaluate(PROBE) or {}).get("t") or 0) > 0.3, secs=10)
         probe = s.pg.evaluate(PROBE)
