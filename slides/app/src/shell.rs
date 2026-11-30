@@ -522,13 +522,13 @@ impl Shell {
                         // Right to left: your avatar (who you are, the way home), then Slideshow to its left.
                         let mut acc = None;
                         if let Some((name, username, colour)) = drive.and_then(|d| d.me()) {
-                            let r = crate::dialogs::avatar(ui, &name, &colour, 32.0).on_hover_text(format!("{name} ({username})"));
+                            let r = avatar(ui, &name, &colour, 32.0).on_hover_text(format!("{name} ({username})"));
                             acc = Some(r.rect);
                             egui::Popup::menu(&r).show(|ui| {
                                 ui.set_min_width(240.0);
                                 ui.add_space(6.0);
                                 ui.vertical_centered(|ui| {
-                                    crate::dialogs::avatar(ui, &name, &colour, 56.0);
+                                    avatar(ui, &name, &colour, 56.0);
                                     ui.label(RichText::new(format!("Hi, {name}!")).size(18.0).color(pal.text));
                                     ui.label(RichText::new(&username).size(13.0).color(pal.text_dim));
                                 });
@@ -1435,4 +1435,17 @@ pub fn menu_ids() -> Vec<&'static str> {
         walk(items, &mut out);
     }
     out
+}
+
+pub(crate) fn parse_colour(c: &str) -> Color32 {
+    Color32::from_hex(c).unwrap_or(Color32::from_rgb(0x5F, 0x63, 0x68))
+}
+
+pub(crate) fn avatar(ui: &mut Ui, name: &str, colour: &str, size: f32) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(size, size), egui::Sense::click());
+    let p = ui.painter();
+    p.circle_filled(rect.center(), size / 2.0, parse_colour(colour));
+    let letter: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(size * 0.5), Color32::WHITE);
+    r
 }
