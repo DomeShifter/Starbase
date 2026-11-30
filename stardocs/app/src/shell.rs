@@ -547,6 +547,8 @@ pub struct Shell {
     renaming: Option<String>,
     /// The top bar's save state and its word, for the test hook (card #51).
     bar: Option<(&'static str, &'static str)>,
+    /// Card 52: the header's state for the test hook: (chip words, menus shown, menus in all, gap).
+    header: Option<(String, usize, usize, f32)>,
     share: crate::share::Share,
     flags: Flags,
     comments_given: CommentsGiven,
@@ -1195,6 +1197,7 @@ impl Shell {
             "notice": link.and_then(Link::notice),
             "saveIcon": link.map(|l| self.save_info(app, l).kind.word()),
             "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
+            "header": self.header.as_ref().map(|(chip, shown, all, gap)| json!({"chip": chip, "menus_shown": shown, "menus": all, "gap": gap})),
             "viewOnly": link.is_some_and(Link::view_only),
             "commentOnly": link.is_some_and(Link::comment_only),
             "mode": match Mode::of(app) {
@@ -1271,7 +1274,7 @@ impl Shell {
         crate::pasting::frame(app, ui.ctx());
         self.keys(app, ui.ctx());
         egui::Panel::top("stardocs_head")
-            .frame(egui::Frame::NONE.fill(chrome_palette().page).inner_margin(egui::Margin { left: 12, right: 16, top: 8, bottom: 6 }))
+            .frame(egui::Frame::NONE.fill(chrome_palette().page).inner_margin(egui::Margin { left: 12, right: 16, top: 2, bottom: 6 }))
             .show(ui, |ui| {
                 self.share.logic(link, ui.ctx());
                 // Version history is a mode of its own, as in Google Docs: its bar replaces the
@@ -1655,7 +1658,13 @@ impl Shell {
                         } else {
                             ("keyboard_arrow_up", "Hide the menus (Ctrl+Shift+F)")
                         };
-                        let arrow = icon_button(ui, icon, false).on_hover_text(tip);
+                        // Card 52: in compact mode the way back is labelled ("Show menus").
+                        let arrow = if flags.compact {
+                            let b = egui::Button::new(RichText::new("Show menus").size(14.0).color(chrome_palette().text)).frame_when_inactive(false);
+                            ui.add(b.min_size(vec2(32.0, 28.0))).on_hover_text(tip)
+                        } else {
+                            icon_button(ui, icon, false).on_hover_text(tip)
+                        };
                         target(ui.ctx(), "toolbar:compact", arrow.rect);
                         if arrow.clicked() {
                             flags.compact = !flags.compact;
@@ -1818,7 +1827,6 @@ fn picture_wrap(app: &WordApp) -> Option<&'static str> {
 /// Room kept for the mode box and the compact-mode arrow, and for the ⋮ button.
 const RIGHT_END: f32 = 170.0;
 /// Below this width the menus fold into one "Menu" button (the right-hand buttons keep their room).
-const NARROW_MENUS: f32 = 880.0;
 
 /// What the toolbar's groups draw with.
 struct Tools<'a> {
@@ -2040,122 +2048,128 @@ fn font_names(app: &mut WordApp) -> Vec<String> {
 }
 
 impl Shell {
+    /// Card 52 (design A5, shared with Sheets and Slides: starbase_design::header): logo spanning
+    /// two lines; line 1 = name (middle truncated, full name on hover, click to rename) + save chip
+    /// (= version history); line 2 = the menus, overflowing into "More"; right block = Search
+    /// menus, comments, Share, account, always visible.
     fn title_and_menus(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) {
-        let row = ui.horizontal(|ui| {
-            ui.add_space(4.0);
-            // The app switcher (card #51): the same logo button and seven-app panel as Sheets and Drive.
-            let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
-            let sw = starbase_design::topbar::app_switcher(ui, look, Some(icons::logo(starbase_design::topbar::LOGO)), "docs");
-            ui.add_space(6.0);
-            for (name, rect) in &sw.targets {
-                target(ui.ctx(), name, *rect);
-            }
-            if let Some(slug) = sw.chosen {
-                go_app(link, slug);
-            }
-            // One row, as Google Docs: the name, then the menus (card 52). The name gives way
-            // (cut with "...") when the window is narrow.
-            let narrow = ui.available_width() < NARROW_MENUS;
-            let name_room = (ui.available_width() - 760.0).clamp(90.0, 300.0);
-            ui.scope(|ui| {
-                ui.set_max_width(name_room);
-                self.title(app, ui, link);
-            });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                flat(ui);
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.spacing_mut().button_padding = vec2(7.0, 2.0);
-                if narrow {
-                    // Too narrow for the menus beside the right-hand buttons: one "Menu" button
-                    // holds them all, so nothing overlaps.
-                    menu_bar_menu(ui, "Menu", |ui| {
-                        for (title, items) in MENUS {
-                            ui.menu_button(*title, |ui| menu_items(app, ui, &mut self.flags, items, link));
+        let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+        let info = link
+            .map(|l| self.save_info(app, l))
+            .unwrap_or_else(|| starbase_savestate::SaveInfo { kind: starbase_savestate::SaveKind::Offline, ..Default::default() });
+        let share = match link {
+            // Opening failed (or hasn't finished), or a share is being saved: greyed.
+            Some(l) if l.id().is_some() && l.name().is_empty() => Some(false),
+            Some(_) if self.share.waiting() => Some(false),
+            // A document on this computer (the desktop program's local mode), or a viewer: no Share.
+            Some(l) if !l.can_share() || l.view_only() => None,
+            Some(_) => Some(true),
+            None => Some(false),
+        }
+        .map(|enabled| starbase_design::header::Share { enabled, shared_with: None });
+        let bar = starbase_design::header::Bar {
+            save: &info,
+            dark: crate::theme::is_dark(),
+            page: chrome_palette().page,
+            comments: Some(is_on(app, &self.flags, "commentsPane")),
+            share,
+            search: true,
+        };
+        let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
+        let mut switch = None;
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), starbase_design::header::HEIGHT), egui::Sense::hover());
+        let out = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
+                    starbase_design::header::Part::Logo => {
+                        // The app switcher (card #51): the same logo button and seven-app panel as Sheets and Drive.
+                        let sw = starbase_design::topbar::app_switcher(ui, look, Some(icons::logo(starbase_design::topbar::LOGO)), "docs");
+                        for (name, rect) in &sw.targets {
+                            target(ui.ctx(), name, *rect);
                         }
-                    });
-                } else {
-                    for (title, items) in MENUS {
-                        menu_bar_menu(ui, title, |ui| menu_items(app, ui, &mut self.flags, items, link));
+                        switch = sw.chosen;
+                        None
                     }
-                }
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // The shared right-hand cluster (card #51), in the guide's one order: save state,
-                // version history, comments, Share, account (starbase_design::topbar).
-                let info = link
-                    .map(|l| self.save_info(app, l))
-                    .unwrap_or_else(|| starbase_savestate::SaveInfo { kind: starbase_savestate::SaveKind::Offline, ..Default::default() });
-                let share = match link {
-                    // Opening failed (or hasn't finished), or a share is being saved: greyed.
-                    Some(l) if l.id().is_some() && l.name().is_empty() => Some(false),
-                    Some(_) if self.share.waiting() => Some(false),
-                    // A document on this computer (the desktop program's local mode): no Share.
-                    Some(l) if !l.can_share() => None,
-                    Some(_) => Some(true),
-                    None => Some(false),
-                };
-                let bar = starbase_design::topbar::Right {
-                    save: &info,
-                    dark: crate::theme::is_dark(),
-                    page: chrome_palette().page,
-                    history: link.is_some() && info.history,
-                    comments: Some(is_on(app, &self.flags, "commentsPane")),
-                    share,
-                };
-                let out = starbase_design::topbar::right_cluster(ui, look, &bar, |ui| {
-                    // Your avatar: who you are and the way back to the home screen.
-                    #[cfg(target_arch = "wasm32")]
-                    if let Some((name, username, colour)) = link.and_then(Link::me) {
-                        let r = crate::share::avatar(ui, &name, &colour, 32.0).on_hover_text(format!("{name} ({username})"));
-                        egui::Popup::menu(&r).show(|ui| {
-                            ui.set_min_width(240.0);
-                            ui.add_space(6.0);
-                            ui.vertical_centered(|ui| {
-                                crate::share::avatar(ui, &name, &colour, 56.0);
-                                ui.label(RichText::new(format!("Hi, {name}!")).size(18.0).color(chrome_palette().text));
-                                ui.label(RichText::new(&username).size(13.0).color(chrome_palette().text_dim));
-                            });
-                            ui.add_space(6.0);
-                            if ui.button(RichText::new("Starbase home").size(14.0).color(chrome_palette().text)).clicked() {
-                                if let Some(l) = link {
-                                    l.home();
-                                }
-                                ui.close();
-                            }
+                    starbase_design::header::Part::Name(room) => {
+                        ui.scope(|ui| {
+                            ui.set_max_width(room);
+                            self.title(app, ui, link, room);
                         });
+                        None
                     }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let _ = ui;
-                });
-                for (name, rect) in &out.targets {
-                    target(ui.ctx(), name, *rect);
-                }
-                // The old names the tests and scripts know.
-                for (old, new) in [("save-icon", "bar:save"), ("comments-button", "bar:comments")] {
-                    if let Some((_, r)) = out.targets.iter().find(|t| t.0 == new) {
-                        target(ui.ctx(), old, *r);
+                    starbase_design::header::Part::Menu(i) => {
+                        flat(ui);
+                        ui.spacing_mut().button_padding = vec2(starbase_design::header::MENU_PAD, 2.0);
+                        let (title, items) = MENUS[i];
+                        Some(menu_bar_menu(ui, title, |ui| menu_items(app, ui, &mut self.flags, items, link)))
                     }
-                }
-                self.bar = Some((info.kind.word(), out.word.unwrap_or("")));
-                if out.comments {
-                    run(app, "view.commentsPane", json!({}));
-                }
-                if out.history {
-                    self.flags.history = true;
-                }
-                if out.share
-                    && let Some(l) = link
-                {
-                    self.share.ask(app, l, ui.ctx());
-                }
-            });
-        });
-        target(ui.ctx(), "chrome:title-menus", row.response.rect);
+                    starbase_design::header::Part::MoreGroup(i) => {
+                        menu_items(app, ui, &mut self.flags, MENUS[i].1, link);
+                        None
+                    }
+                    starbase_design::header::Part::Account => {
+                        // Your avatar: who you are and the way back to the home screen.
+                        #[cfg(target_arch = "wasm32")]
+                        if let Some((name, username, colour)) = link.and_then(Link::me) {
+                            let r = crate::share::avatar(ui, &name, &colour, 32.0).on_hover_text(format!("{name} ({username})"));
+                            egui::Popup::menu(&r).show(|ui| {
+                                ui.set_min_width(240.0);
+                                ui.add_space(6.0);
+                                ui.vertical_centered(|ui| {
+                                    crate::share::avatar(ui, &name, &colour, 56.0);
+                                    ui.label(RichText::new(format!("Hi, {name}!")).size(18.0).color(chrome_palette().text));
+                                    ui.label(RichText::new(&username).size(13.0).color(chrome_palette().text_dim));
+                                });
+                                ui.add_space(6.0);
+                                if ui.button(RichText::new("Starbase home").size(14.0).color(chrome_palette().text)).clicked() {
+                                    if let Some(l) = link {
+                                        l.home();
+                                    }
+                                    ui.close();
+                                }
+                            });
+                            return Some(r);
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let _ = ui;
+                        None
+                    }
+                })
+            })
+            .inner;
+        if let Some(slug) = switch {
+            go_app(link, slug);
+        }
+        for (name, rect) in &out.targets {
+            target(ui.ctx(), name, *rect);
+        }
+        // The old names the tests and scripts know.
+        for (old, new) in [("save-icon", "bar:save"), ("comments-button", "bar:comments")] {
+            if let Some((_, r)) = out.targets.iter().find(|t| t.0 == new) {
+                target(ui.ctx(), old, *r);
+            }
+        }
+        target(ui.ctx(), "chrome:title-menus", rect);
+        self.bar = Some((info.kind.word(), ""));
+        self.header = Some((out.chip.clone(), out.menus_shown, MENUS.len(), out.gap));
+        if out.comments {
+            run(app, "view.commentsPane", json!({}));
+        }
+        if out.history && link.is_some() && info.history {
+            self.flags.history = true;
+        }
+        if out.search {
+            self.palette.open(starbase_cmdsearch::Mode::Search);
+        }
+        if out.share
+            && let Some(l) = link
+        {
+            self.share.ask(app, l, ui.ctx());
+        }
     }
 
     /// The document's name (click to rename a server document) and, beside it, how saving is going.
-    fn title(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) {
+    fn title(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>, room: f32) {
         let server_name = link.map(Link::name).filter(|n| !n.is_empty());
         let stem = match &server_name {
             Some(n) => n.rsplit_once('.').map_or(n.as_str(), |(s, _)| s).to_string(),
@@ -2208,8 +2222,12 @@ impl Shell {
                 self.renaming = None;
             }
         } else {
-            let label = ui.add(egui::Label::new(RichText::new(&stem).size(18.0).color(chrome_palette().text)).truncate().sense(egui::Sense::click()));
-            if (server_name.is_some() || new_doc) && label.on_hover_text("Rename").clicked() {
+            // Card 52: cut in the middle to fit; the full name on hover and in the rename box.
+            let shown = starbase_design::header::fit_name(ui, &stem, room);
+            let label = ui.add(
+                egui::Label::new(RichText::new(shown).size(starbase_design::header::NAME_TEXT).color(chrome_palette().text)).sense(egui::Sense::click()),
+            );
+            if (server_name.is_some() || new_doc) && label.on_hover_text(&stem).clicked() {
                 self.renaming = Some(stem.clone());
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(RENAME), true));
             }
@@ -2268,10 +2286,11 @@ fn docs_menu_style() -> egui::style::StyleModifier {
 }
 
 /// One of the menu bar's menus with [`docs_menu_style`].
-fn menu_bar_menu(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+fn menu_bar_menu(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) -> egui::Response {
     let config = egui::containers::menu::MenuConfig::new().style(docs_menu_style());
     let (r, _) = egui::containers::menu::MenuButton::new(RichText::new(title).size(14.0).color(chrome_palette().text)).config(config).ui(ui, add);
     target(ui.ctx(), &format!("menu:{title}"), r.rect);
+    r
 }
 
 /// Where the labelled controls were last drawn, keyed by label, with the pass that drew them.

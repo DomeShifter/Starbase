@@ -399,7 +399,10 @@ fn a_narrow_window_moves_tool_groups_into_the_more_menu() {
     assert!(narrow > 1, "{st}");
     let t = crate::shell::targets(&h.ctx);
     assert!(t.get("toolbar:more").is_some(), "{t}");
-    assert!(t.get("menu:Menu").is_some() && t.get("menu:View").is_none(), "menus fold into one button: {t}");
+    // Card 52 (A5): no one-button fold; the menus stay under the name (extra ones go into More).
+    assert!(t.get("menu:Menu").is_none() && t.get("menu:File").is_some(), "menus stay in the header: {t}");
+    assert!(t["menu:File"][1].as_f64().unwrap() > t["header:name"][1].as_f64().unwrap() + 15.0, "menus under the name: {t}");
+    assert_eq!(st["header"]["menus"].as_u64(), Some(crate::shell::MENUS.len() as u64), "{st}");
     h.set_size(egui::vec2(1400.0, 900.0));
     h.run_steps(6);
     let st = h.state().shell.state(&h.state().app, None);

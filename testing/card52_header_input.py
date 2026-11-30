@@ -1,10 +1,11 @@
-"""Card 52 design A5: the two-line editor header (Sheets), with real input, via starbase_ui (on the build box).
-Args: BASE_URL --browser chromium|firefox [--shots DIR]. Runs light, then dark.
+"""Card 52 design A5: the two-line editor header (Sheets, Docs, Slides: one shared design), with real input,
+via starbase_ui (on the build box).
+Args: BASE_URL --browser chromium|firefox [--apps sheets,docs,slides] [--shots DIR]. Runs light, then dark.
 Checks: a 150-character file name keeps the menus under the name and Share, account, save chip and
 "Search menus" on screen at 1280, 960 and 640 px (the gap between the blocks is kept; menus that do
 not fit are in "More"); the save chip opens version history; Ctrl+Shift+F and the labelled
 "Show menus" control hide/show the menus; F10 puts the keyboard on the menu row; Alt+/ and the
-Search menus box open the command search. Shots: header-<theme>-<width>.png (look at them against
+Search menus box open the command search. Shots: header-<app>-<theme>-<width>.png (look at them against
 starsheets/docs/house-style.md; dark: menu hover/open contrast).
 Not run by the build helper (verify helper next). Targets are centre points [x, y]."""
 import os, sys, time
@@ -21,15 +22,38 @@ base = next(a for a in args if a.startswith("http"))
 br = args[args.index("--browser") + 1] if "--browser" in args else "chromium"
 fails = []
 tag = ""
-KEY = "starbase.compact.sheets"
+APPS = (args[args.index("--apps") + 1] if "--apps" in args else "sheets,docs,slides").split(",")
+# app -> (open path, hook global, rightmost block target)
+OPEN = {
+    "sheets": ("/?new=1&test", "window.starsheets", "bar:account"),
+    "docs": ("/docs/?new=1&test", "window.stardocs", "bar:account"),
+    # Slides has no account button: Slideshow is its rightmost.
+    "slides": (None, "window.starslides", "Slideshow"),
+}
+app = "sheets"
 LONG = ("Allotment association budget for the spring and summer season with every plot, shed, "
         "water butt and compost bay listed v3 final draft")[:150].ljust(150, "x")
 
 
 def check(name, ok, detail=""):
-    print(("PASS " if ok else "FAIL ") + f"[{br} {tag}] {name}" + ("" if ok else f"  {detail}"), flush=True)
+    print(("PASS " if ok else "FAIL ") + f"[{br} {app} {tag}] {name}" + ("" if ok else f"  {detail}"), flush=True)
     if not ok:
         fails.append(name)
+
+
+def st(s, key):
+    """A snapshot value at the top level or under "shell" (Docs and Slides keep theirs there)."""
+    snap = s.snapshot() or {}
+    v = snap.get(key)
+    return v if v is not None else (snap.get("shell") or {}).get(key)
+
+
+def search_open(s):
+    """The command search is open (Sheets/Docs: shared cmdsearch state; Slides: DeckCraft's palette, if reported)."""
+    v = st(s, "cmdsearch")
+    if isinstance(v, dict):
+        return bool(v.get("open"))
+    return bool(v or st(s, "palette"))
 
 
 def tgt(s, name):
@@ -52,13 +76,16 @@ def resize(s, w):
 
 def reload(s):
     s.pg.reload(wait_until="commit")
-    s.pg.wait_for_function("window.starsheets", timeout=180000)
+    s.pg.wait_for_function(OPEN[app][1], timeout=180000)
     time.sleep(3)
     set_theme(s)
 
 
 def set_theme(s):
-    """Sheets keeps its own theme (the browser colour preference alone left the dark shots light): ask for it."""
+    """Sheets keeps its own theme (the browser colour preference alone left the dark shots light): ask for it.
+    Docs and Slides follow the browser's colour preference (the Session's theme)."""
+    if app != "sheets":
+        return
     try:
         s.hook("view.theme", mode=tag)
     except Exception as e:
@@ -66,13 +93,16 @@ def set_theme(s):
     time.sleep(1)
 
 
-for theme in ("light", "dark"):
+for app, theme in [(a, t) for a in APPS for t in ("light", "dark")]:
     tag = theme
     with U.Session(br, base=base, outdir="shots", theme=theme) as s:
         s.sign_in("ada")
-        s.open("sheets", path="/?new=1&test")
+        if OPEN[app][0]:
+            s.open(app, path=OPEN[app][0])
+        else:
+            s.open(app)
         time.sleep(2)
-        s.pg.evaluate(f"localStorage.removeItem('{KEY}')")
+        s.pg.evaluate(f"localStorage.removeItem('starbase.compact.{app}')")
         reload(s)
         resize(s, 1280)
         # Rename to a 150-character name through the name itself.
@@ -85,46 +115,48 @@ for theme in ("light", "dark"):
             resize(s, w)
             snap = s.snapshot() or {}
             t = snap.get("targets") or {}
-            hdr = snap.get("header") or {}
+            hdr = snap.get("header") or (snap.get("shell") or {}).get("header") or {}
             name, file_ = t.get("header:name"), t.get("menu:File")
             check(f"{w}: menus under the name", bool(name and file_) and file_[1] > name[1] + 15, (name, file_))
-            for k in ("bar:save", "bar:search", "bar:share", "bar:account"):
+            for k in ("bar:save", "bar:search", "bar:share", OPEN[app][2]):
                 p = t.get(k)
                 check(f"{w}: {k} on screen", bool(p) and 0 < p[0] < w and 0 < p[1] < 80, p)
             check(f"{w}: gap kept", hdr.get("gap") == (32 if w >= 960 else 24), hdr)
             shown, total = hdr.get("menus_shown"), hdr.get("menus")
             check(f"{w}: menus shown or in More", bool(shown) and (shown == total or t.get("menu:More") is not None), hdr)
             check(f"{w}: no 'Menu' fold", t.get("menu:Menu") is None)
-            s.pg.screenshot(path=f"shots/header-{theme}-{w}.png")
+            s.pg.screenshot(path=f"shots/header-{app}-{theme}-{w}.png")
         resize(s, 1280)
         # The chip = version history.
         click(s, "bar:save")
         time.sleep(2)
-        s.pg.screenshot(path=f"shots/header-{theme}-history.png")
+        s.pg.screenshot(path=f"shots/header-{app}-{theme}-history.png")
         s.pg.keyboard.press("Escape")
         reload(s)
         # Compact: shortcut, then the labelled control.
         s.pg.keyboard.press("Control+Shift+F")
         time.sleep(1)
-        check("compact by shortcut", s.snapshot("compact") is True and tgt(s, "menu:View") is None)
-        s.pg.screenshot(path=f"shots/header-{theme}-compact.png")
+        check("compact by shortcut", st(s, "compact") is True and tgt(s, "menu:View") is None)
+        s.pg.screenshot(path=f"shots/header-{app}-{theme}-compact.png")
         click(s, "toolbar:compact")
-        check("'Show menus' brings them back", s.snapshot("compact") is False and tgt(s, "menu:View") is not None)
+        check("'Show menus' brings them back", st(s, "compact") is False and tgt(s, "menu:View") is not None)
         # F10 + arrows + Enter opens a menu (look at the shot: Edit open).
         s.pg.keyboard.press("F10")
         s.pg.keyboard.press("ArrowRight")
         s.pg.keyboard.press("Enter")
         time.sleep(1)
-        s.pg.screenshot(path=f"shots/header-{theme}-f10.png")
+        s.pg.screenshot(path=f"shots/header-{app}-{theme}-f10.png")
         s.pg.keyboard.press("Escape")
         s.pg.keyboard.press("Escape")
         # Search menus: the box, then Alt+/.
         click(s, "bar:search")
-        check("Search menus box opens the search", bool((s.snapshot() or {}).get("cmdsearch")), s.snapshot("cmdsearch"))
+        check("Search menus box opens the search", search_open(s), st(s, "cmdsearch"))
         s.pg.keyboard.press("Escape")
         s.pg.keyboard.press("Alt+Slash")
         time.sleep(1)
-        check("Alt+/ opens the search", bool((s.snapshot() or {}).get("cmdsearch")), s.snapshot("cmdsearch"))
+        check("Alt+/ opens the search", search_open(s), st(s, "cmdsearch"))
+        if app != "sheets":
+            continue  # the smoke below is the grid's; Docs and Slides have their own working-space scripts
         # Smoke (card 109): click into the grid, type, wheel-scroll; each must take effect.
         s.pg.keyboard.press("Escape")
         resize(s, 1280)
