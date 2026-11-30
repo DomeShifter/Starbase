@@ -4,8 +4,8 @@ The one style guide for every Starbase app: Drive, Photos, Sheets, Docs, Slides,
 Settings. It replaces the three card 139 design plans (actions, navigation, states). When code and this page
 disagree, this page wins and the code gets a card.
 
-- **Reference:** Google Workspace and Material 3, with a look of our own: Roboto, a navy main colour
-  (the Deep Space palette).
+- **Design:** our own, from the [Principles](#principles) below, then compared with Google, Microsoft and
+  others. The look is Roboto and a navy main colour (the Deep Space palette).
 - **Dark mode:** follows the system ("Match system") by default. Photos is always dark.
 - **Where the values live:** colours, spacing, corners and text sizes are in `crates/design` (`deep_space`,
   `guide`). The pieces built from them are in `app/src/house.rs` (Sheets, Drive, Photos, Notes, Kanban, Music,
@@ -20,6 +20,51 @@ Mockups:
 |---|---|
 | [Settings > Folders](images/style/settings-folders.svg) | Settings section, list card, list rows, icon buttons, confirm in the row, snackbar (dark, 800 px) |
 | [Move to… dialog](images/style/move-dialog-tree.svg) | Size M dialog in a 600 px high window, pinned title and buttons, folded breadcrumbs, folder tree, scroll bar, edge shades (dark) |
+
+## Principles
+
+We make our own designs from the person's point of view first, then compare them with Google, Microsoft,
+Apple, Linear, Figma and others to see whether they found a better way (James, 2026-11-30). Copying is not
+the goal; sometimes ours is better (the "+ New" button is one example). The look is our own (Roboto, the
+navy Deep Space colours); placement and behaviour follow the principles below, which often, but not
+always, agree with Google and Microsoft.
+
+| # | Principle | Test question (the answer must be yes) |
+|---|---|---|
+| P1 | **Content first.** The person's work (sheet, page, photos) gets the space; every control earns its place by how often it is used. | Is every always-visible control used often enough to deserve its spot? Could anything rarer move into a menu, search or a side panel? |
+| P2 | **Stable places.** Things don't jump, vanish or reflow when the name, window width, mode or data changes. | At 1280, 960 and 640 px wide, with a 150-character name, does every control stay reachable and in the same relative place? |
+| P3 | **Always a way back.** Every hide, delete, mode or accident can be undone from something visible on screen, not only a shortcut. | If I press the shortcut by accident, or delete by mistake, can I see how to get back? |
+| P4 | **Two ways to everything.** Each action has a visible home and can also be found by search, the command palette or the keyboard. | Can this action be found both by looking and by typing? |
+| P5 | **One pattern per job across the suite.** Same thing, same place, same word, same icon in every app. | Does this reuse the [pattern library](#pattern-library) entry for this job? If not, is the new pattern argued for and going to James? |
+| P6 | **Show state, never hide it.** Saved or not, who can see this, what is selected, what is loading, what failed. | Can the person always see save state, sharing, selection and errors without hunting? |
+| P7 | **Habits are a cost, not a law.** Breaking a strong habit (Ctrl+C, the File menu, right-click) must buy a clear gain and needs a bridge: the old route still works or points to the new one. | If this differs from what people know elsewhere, is the gain stated, and does the old habit still lead somewhere sensible? |
+| P8 | **Fewer, clearer choices.** Sensible defaults; advanced options one step away; plain words, no jargon. | Can a first-time user do the main job without reading anything or opening settings? |
+| P9 | **Respond at once, forgive mistakes.** Visible feedback within about 100 ms; a destructive action confirms in place or offers Undo. | Does every click show a response at once? Is every destructive action undoable or confirmed? |
+| P10 | **Everyone, everywhere.** Keyboard only, touch (targets at least 32 px, nothing only on hover), light and dark (text contrast at least 4.5:1), viewer, editor and owner. | Does it work by keyboard, by touch, in dark, and for a viewer who can't edit? |
+
+**Stress cases.** Every design and every click-through test tries:
+
+1. A 150-character file, album or board name.
+2. Windows 1280, 960 and 640 px wide (960 × 600 must fully work; below that things may scroll).
+3. Empty, one item, 10,000 items.
+4. Viewer, editor, owner, and someone on a shared link who isn't signed in.
+5. Keyboard only.
+6. Touch.
+7. Light and dark.
+8. Slow loading, a failure, being offline.
+9. An accidental shortcut or click: is there a way back?
+
+**Process for anything people see or use.** Bug fixes and invisible work skip steps 1 to 5.
+
+| Step | Who | Result |
+|---|---|---|
+| 1 Jobs | Designer | Who uses it, how often, what they are trying to do; ranked |
+| 2 Options | Designer | Two or three designs made from the principles (at least one bold), mock-ups at 1280, 960 and 640 px, light and dark, with a long name |
+| 3 Compare | Designer | Score each option against P1 to P10; then how Google, Microsoft, Apple, Linear, Figma and others solve the same job, with sources. Take what is better, keep ours where ours is better, and say why |
+| 4 Critics | Two reviewers who did not design it: one asks "will people be confused?", the other "is this too timid?" | Problems, most serious first, with sources; verdict: build, build with changes, or rethink |
+| 5 Decide | Claude if it reuses a pattern library entry; **James** if it is a new pattern (one mock-up and three lines of reasoning) | Go-ahead |
+| 6 Build and test | Builder and checker | The real-input test includes the stress cases above |
+| 7 Learn | Claude | After James has tried it: a pattern library entry |
 
 ## Decisions already taken
 
@@ -456,6 +501,80 @@ shows as an image diff in its PR. Every new piece adds a row here.
 ---
 
 # 3. Patterns
+
+## Pattern library
+
+One entry per settled pattern. New designs start from these entries (P5); a new pattern is argued for and
+goes to James. Each entry: the problem, our solution, why, the stress cases it has passed, what others do,
+and James's verdict (blank until he has tried it).
+The "what others do" lines are a first look; add sources when a pattern
+is revisited (process step 3).
+
+### "+ New" button
+
+| | |
+|---|---|
+| Problem | People need one obvious place to make or add something, in every app, without hunting. |
+| Our solution | One "+ New" button in the top bar, where the search bar used to start, with the search bar to its right. It is only as wide as its icon and word need. The menu under it lists what this app can make. Only one filled main button per screen. |
+| Why | P5 (same place in every app), P2 (it doesn't move when the side bar is hidden or narrow), P1 (no extra row). It sits next to search, where the eye already is. |
+| Stress cases | Not yet run as a full set. |
+| What others do | Google Drive and OneDrive put New / Create at the top of the left side bar; Linear and Figma put a compose or + button in the side bar header. Ours stays put when the side bar is hidden. |
+| James's verdict | Works really well (2026-11-30). |
+
+### Folder tree arrows
+
+| | |
+|---|---|
+| Problem | In a folder tree, people must tell "open this folder here" from "go into this folder". |
+| Our solution | Filled triangles (▸ closed, ▾ open) open and close a folder in the tree. Chevrons (›) keep meaning "go into". The triangle shows on every folder whose contents aren't known yet and disappears if it turns out empty. |
+| Why | P5 (one meaning per symbol), P7 (people know triangles from file managers). |
+| Stress cases | Not yet run as a full set. |
+| What others do | Google Drive, Windows Explorer and macOS Finder use triangles or small arrows for open/close. |
+| James's verdict | Chosen (see [Decisions already taken](#decisions-already-taken)). |
+
+### List rows
+
+| | |
+|---|---|
+| Problem | Lists of settings and lists of files need to be easy to scan and act on, and names can be very long. |
+| Our solution | Settings and dialog lists: one outlined card with 48 px rows (56 px with a second line). Content lists (Drive, Photos): a table header and 48 px rows (40 px Compact) or a grid. Names never wrap; they end in … with the full name as a tooltip. At most two icon buttons on a row, then ⋮. See [List card and list row](#list-card-and-list-row-houselist-houselist_row). |
+| Why | P2 (rows keep one height with long names), P1 (dense content lists show actions only on hover or focus), P10 (keyboard focus shows the actions too). |
+| Stress cases | Long name and empty list planned in the Settings > Folders test. |
+| What others do | Google settings pages and Material 3 lists use outlined cards with dividers; Drive uses 48 px rows. |
+| James's verdict | |
+
+### Confirm in the row
+
+| | |
+|---|---|
+| Problem | A rare action with large consequences inside a settings list (removing a folder from Settings > Folders) needs a check, but a pop-up dialog takes people away from the list. |
+| Our solution | The row itself turns into the question, says what stays safe, and offers Cancel and the action in a red button. See [Confirm and Undo](#confirm-and-undo). |
+| Why | P9 (confirmed in place), P3 (Cancel is right there), and James's rule: ask only when an action is rare AND has large consequences. |
+| Stress cases | Not yet run as a full set. |
+| What others do | Most apps use a dialog for this. |
+| James's verdict | |
+
+### Snackbar with Undo
+
+| | |
+|---|---|
+| Problem | Frequent, small actions (move to bin, take a photo out of an album) should happen at once, but a mistake must be easy to put back. |
+| Our solution | Do it at once and show one message at the bottom left ("Moved to Reports") with Undo for 8 s; Ctrl+Z also undoes it. Never used for errors that need a fix. See [Snackbar](#snackbar-housesnackbar). |
+| Why | P9 (no question for small things, Undo instead), P3 (a visible way back), P6 (the person sees what happened). |
+| Stress cases | Not yet run as a full set. |
+| What others do | Gmail, Google Drive and Material 3 use the same bottom-left snackbar with Undo. |
+| James's verdict | |
+
+### Empty state
+
+| | |
+|---|---|
+| Problem | An empty page or list looks broken unless it says what goes there and how to start. |
+| Our solution | A 48 px grey icon, a bold heading saying what goes here, one line saying how, and at most one main button. Inside a card: one grey line. A search with no results is not an empty state: "No results for 'x'" and a Clear search link. See [Empty states](#empty-states-houseempty_state-empty_page-uiempty_state_with_icon). |
+| Why | P8 (the first-time user knows what to do), P6 (empty is shown as empty, not as loading or failed). |
+| Stress cases | Not yet run as a full set. |
+| What others do | Google Drive, Notion and Linear show an illustration or icon with one line and one button. |
+| James's verdict | |
 
 ## Lists
 
