@@ -674,7 +674,6 @@ impl Shell {
             });
         });
         target(ui.ctx(), "chrome:toolbar", framed.response.rect);
-        drop(cell);
         self.tools_split = split;
         if flip {
             self.set_compact(!self.compact);
