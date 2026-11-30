@@ -185,6 +185,7 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         "photosScan": ctx
             .data(|d| d.get_temp::<(String, bool, Option<f32>)>(egui::Id::unique(PHOTOS_SCAN_SAID)))
             .map(|(said, running, _)| json!({"said": said, "running": running})),
+        "photosForget": PHOTOS_FORGET_STATE.with(|s| s.borrow().clone()),
         "settingsDialog": SETTINGS_DIALOG.with(|s| s.borrow().clone()),
         "next": crate::continueto::from_address(),
     })
@@ -345,6 +346,8 @@ enum Reply {
     PathFolders(String, String, Vec<String>),
     FaceSettingsChanged(Json),
     FaceModels,
+    /// A Settings > Photos delete finished (card 147): "faces" or "tags".
+    Forgot(&'static str),
     BackupEnabled(bool),
     SettingsSaved(String),
     /// The backups kept (GET /api/backup/list).
@@ -549,6 +552,8 @@ struct PathUndo {
 thread_local! {
     /// What the Folders tab shows, for the test hook.
     static FOLDERS_STATE: RefCell<Json> = const { RefCell::new(Json::Null) };
+    /// Settings > Photos delete dialogs (card 147): `{"ask": null|{"kind", "everyone"}, "said"}`.
+    static PHOTOS_FORGET_STATE: RefCell<Json> = const { RefCell::new(Json::Null) };
     /// The test hook's view of Where files are kept / first-time setup: the folder chosen,
     /// "use" or "move", and the open picker's snapshot (null when closed).
     static STORAGE_STATE: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
@@ -625,6 +630,9 @@ pub struct Account {
     /// "Scan for new photos now" (card 127): runs here, so it works without Photos open.
     photos_scan: crate::home::PhotosScan,
     tag_settings: Option<Json>,
+    /// The open "Delete all face data / AI tags?" dialog: kind ("faces"/"tags") and "for everyone".
+    forget_ask: Option<(&'static str, bool)>,
+    forget_said: Option<String>,
     /// Settings > Folders: the lists, the assigned folders you may pick from, the open picker.
     paths: Option<Json>,
     /// The Folders lists were asked for since Settings opened (so "Loading folders…" can ask again if nothing was sent).
@@ -991,6 +999,15 @@ impl Account {
                 }
                 Reply::FaceSettings(v) => self.face_settings = Some(v),
                 Reply::TagSettings(v) => self.tag_settings = Some(v),
+                Reply::Forgot(kind) => {
+                    self.busy = false;
+                    let said = if kind == "faces" { "Face data deleted" } else { "AI tags deleted" };
+                    house::snackbar(ctx, said, None);
+                    self.forget_said = Some(said.to_string());
+                    call(&self.inbox, ctx, Method::Get, "api/photos/faces", None, Reply::FaceSettings);
+                    call(&self.inbox, ctx, Method::Get, "api/photos/tags", None, Reply::TagSettings);
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FACES_SETTINGS_CHANGED), true));
+                }
                 Reply::LibraryRoots(value) => self.mounts = serde_json::from_value(value["mounts"].clone()).unwrap_or_default(),
                 Reply::Paths(value, said) => {
                     self.paths = Some(value);
@@ -1827,7 +1844,81 @@ impl Account {
         house::gap(ui);
         self.faces_settings_ui(ui, ctx);
         house::gap(ui);
+        self.forget_row(ui, ctx, "faces");
+        house::gap(ui);
         self.tags_settings_ui(ui, ctx);
+        house::gap(ui);
+        self.forget_row(ui, ctx, "tags");
+        self.forget_dialog(ctx);
+        PHOTOS_FORGET_STATE.with(|s| {
+            *s.borrow_mut() = json!({
+                "ask": self.forget_ask.map(|(kind, everyone)| json!({"kind": kind, "everyone": everyone})),
+                "said": self.forget_said,
+            })
+        });
+    }
+
+    /// "Delete all face data…" / "Delete all AI tags…" (card 147): a row with a red-outlined
+    /// button that opens the confirm.
+    fn forget_row(&mut self, ui: &mut Ui, ctx: &egui::Context, kind: &'static str) {
+        let (label, hint, button, name) = if kind == "faces" {
+            ("Face data", "Faces found and the names you gave people. Your photos stay.", "Delete all face data…", "settings:photos:delete-faces")
+        } else {
+            ("Suggested tags", "Tags suggested by AI. Tags you typed yourself stay.", "Delete all AI tags…", "settings:photos:delete-tags")
+        };
+        let busy = self.busy;
+        let clicked = house::setting_row(ui, label, hint, |ui| {
+            let r = ui.add_enabled(!busy, house::secondary_in(button, house::ERROR));
+            house::target(ctx, name, r.rect);
+            r.clicked()
+        });
+        if clicked {
+            self.forget_ask = Some((kind, false));
+            self.forget_said = None;
+        }
+    }
+
+    fn forget_dialog(&mut self, ctx: &egui::Context) {
+        let Some((kind, mut everyone)) = self.forget_ask else { return };
+        let owner = me().is_some_and(|m| m.owner);
+        let whose = if everyone { "everyone's photos on this server" } else { "your photos" };
+        let (title, line, action, name) = if kind == "faces" {
+            (
+                "Delete all face data?",
+                format!(
+                    "Every face found in {whose}, the names you gave people, merges and 'not this person' choices are deleted. Your photos are never touched. Face recognition is turned off for {whose} so it doesn't rebuild straight away (turn it on again to start over)."
+                ),
+                "Delete face data",
+                "settings:photos:delete-faces-confirm",
+            )
+        } else {
+            (
+                "Delete all AI tags?",
+                format!(
+                    "Every suggested tag on {whose} is deleted. Tags you typed yourself stay, and your photos are never touched. AI tags are turned off for {whose} so they don't come straight back (turn them on again to start over)."
+                ),
+                "Delete AI tags",
+                "settings:photos:delete-tags-confirm",
+            )
+        };
+        let answer = house::confirm_with(ctx, name, title, &line, action, |ui| {
+            if owner {
+                ui.add_space(house::M);
+                let r = house::checkbox(ui, &mut everyone, "For everyone on this server");
+                house::target(ctx, &format!("{name}:everyone"), r.rect);
+            }
+        });
+        match answer {
+            starbase_design::ui::Confirm::Open => self.forget_ask = Some((kind, everyone)),
+            starbase_design::ui::Confirm::Cancel => self.forget_ask = None,
+            starbase_design::ui::Confirm::Yes => {
+                self.forget_ask = None;
+                self.busy = true;
+                self.error = None;
+                let url = if kind == "faces" { "api/photos/faces/delete" } else { "api/photos/tags/delete" };
+                call(&self.inbox, ctx, Method::Post, url, Some(json!({"everyone": everyone})), move |_| Reply::Forgot(kind));
+            }
+        }
     }
 
     /// "Scan for new photos now" (card 127, was "Scan now" in the Photos toolbar): calls the

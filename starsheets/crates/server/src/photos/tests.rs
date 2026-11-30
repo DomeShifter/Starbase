@@ -472,6 +472,8 @@ mod dups_tests;
 mod edits_tests;
 #[path = "export_tests.rs"]
 mod export_tests;
+#[path = "forget_tests.rs"]
+mod forget_tests;
 #[path = "info_tests.rs"]
 mod info_tests;
 #[path = "locked_tests.rs"]
