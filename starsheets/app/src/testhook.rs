@@ -464,6 +464,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "peers": others.len(),
         "people": others,
         "compact": p.compact,
+        "fullscreen": starbase_design::browser::is_fullscreen(),
     })
 }
 
