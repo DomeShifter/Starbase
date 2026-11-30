@@ -322,6 +322,13 @@ impl Files {
                 }
                 None => go_to(""),
             },
+            // The app switcher (card #51): Drive's home at that app's page.
+            app if app.starts_with("app:") => {
+                let url = starbase_design::topbar::switch_url(&page_url(""), &app[4..]);
+                if let Some(w) = web_sys::window() {
+                    let _ = w.location().set_href(&url);
+                }
+            }
             "versions" => {
                 if self.link.is_some() {
                     self.history.show();

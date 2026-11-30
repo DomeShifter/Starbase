@@ -262,6 +262,9 @@ fn spelling_tab(ui: &mut egui::Ui, new_word: &mut String, import: &mut String) {
     let (mut p, words, source, error) = spelling::with(|s| (s.prefs, s.words.clone(), s.source, s.error.clone()));
     let r = ui.checkbox(&mut p.on, "Check spelling while typing");
     house::target(&ctx, "spell:on", r.rect);
+    // Grammar (Docs): blue underlines from the server's checker, while spelling is on.
+    let r = ui.add_enabled(p.on, egui::Checkbox::new(&mut p.grammar, "Grammar check (Docs)"));
+    house::target(&ctx, "spell:grammar", r.rect);
     house::gap(ui);
     house::label(ui, "Language", "British English is the default. Words with a capital letter (names) are never marked in cells.");
     let mut k = usize::from(p.lang == starbase_spell::Language::EnUs);

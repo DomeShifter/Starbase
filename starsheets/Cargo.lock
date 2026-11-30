@@ -9045,6 +9045,7 @@ name = "starbase-design"
 version = "0.4.0"
 dependencies = [
  "egui",
+ "starbase-savestate",
 ]
 
 [[package]]

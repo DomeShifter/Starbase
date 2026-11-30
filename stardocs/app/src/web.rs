@@ -352,7 +352,9 @@ impl eframe::App for WebShell {
         }
         crate::theme::set_browser_dark(&mut self.app, self.dark.get());
         self.sync_words(ctx);
-        self.grammar.tick(ctx);
+        // Grammar is asked only for a document this person can change (signed in, not view-only).
+        let editable = self.link.as_ref().is_some_and(|l| !l.view_only());
+        self.grammar.tick(ctx, editable);
         self.app.logic(ctx);
         if let Some(link) = &self.link {
             // Comments and tracked changes are signed with the server account's name; the name

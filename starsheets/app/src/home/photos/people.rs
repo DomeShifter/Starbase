@@ -790,9 +790,11 @@ impl PhotoMode {
                 self.face_ui(ctx, store, &p, (&q.a.id, &q.a.v, q.a.bx), Some(q.a.face), r.left_center() + vec2(rad, 0.0), rad);
                 self.face_ui(ctx, store, &p, (&q.b.id, &q.b.v, q.b.bx), Some(q.b.face), r.right_center() - vec2(rad, 0.0), rad);
                 ui.label(RichText::new(format!("Is this {}?", who_label(&q.name))).size(house::BODY).color(theme::text()));
-                for (label, act, button) in
-                    [("Yes", Some(true), house::primary("Yes")), ("No", Some(false), house::secondary("No")), ("Skip", None, house::quiet("Skip"))]
-                {
+                for (label, act, button) in [
+                    ("Yes", Some(true), Box::new(|ui: &mut Ui| ui.add(house::primary("Yes"))) as Box<dyn FnOnce(&mut Ui) -> egui::Response>),
+                    ("No", Some(false), Box::new(|ui: &mut Ui| ui.add(house::secondary("No")))),
+                    ("Skip", None, Box::new(|ui: &mut Ui| ui.add(house::quiet("Skip")))),
+                ] {
                     let b = ui.add(button);
                     let name = format!("people:same-{}", label.to_lowercase());
                     house::target(ctx, &format!("{name}:{k}"), b.rect);
