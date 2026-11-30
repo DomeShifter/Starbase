@@ -586,7 +586,10 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         // the ⋮ menu, and the slideshow's speed and shuffle live on its own strip at the bottom.
         let guest = pm.guest();
         let rows = more_rows(guest, pm.in_library(), pm.open_album().is_some());
+        let words = bar_ui.max_rect().width() >= BAR_WORDS_MIN;
+        let name = pm.pics.get(v.index()).map(|p| p.name.clone()).unwrap_or_default();
         bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = BAR_GAP;
             if guest.is_none() && button(ui, "white_delete", "Move to bin (Delete)") {
                 acts.push(super::photos::Act::Delete);
             }
@@ -610,10 +613,13 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                 download(&id);
                 crate::house::toast(ctx, "Downloading the original");
             }
-            if toggle(ui, "white_info", "Info (I)", v.info) {
+            if guest.is_none() && bar_pill(ui, "share", "Share", 100.0, "Share", false, words, "viewer:share") {
+                crate::share::share_item(ctx, false, &id, &name);
+            }
+            if bar_round(ui, "info", "Info (I)", v.info) {
                 v.info = !v.info;
             }
-            if guest.is_none() && bar_text(ui, Some("edit"), "Edit", "Edit (E)", true, "viewer:edit").clicked() {
+            if guest.is_none() && bar_pill(ui, "edit", "Edit", 88.0, "Edit (E)", true, words, "viewer:edit") {
                 edit = true;
             }
             if raw_file.is_some() {
@@ -786,6 +792,10 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             if let Some((f, t)) = o.save {
                 pm.save_info(ctx, store, &p.id, info_with(&d, &f, &t));
             }
+            if let Some(f) = o.folder {
+                pm.out.push(super::photos::Out::Folder(f, false));
+                open = false;
+            }
             if let Some((word, keep)) = o.ai {
                 pm.ai_tag(ctx, store, &p.id, &word, keep);
             }
@@ -911,13 +921,21 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
     let default_title = match (people.is_empty(), &year) {
         (false, Some(y)) => format!("{} / {y}", people.join(", ")),
         (false, None) => people.join(", "),
-        (true, Some(y)) => format!("Add a title ({y})"),
         _ => "Add a title".into(),
     };
-    let mut out = vec![
-        Sec::Edit("title", "Title", "edit", text(&i["title"]), default_title),
-        Sec::Edit("caption", "Caption", "description", text(&i["caption"]), x["description"].as_str().map_or("Add a caption".into(), str::to_string)),
+    // Facts first (when, where, who, camera, file), then what people type (card-info, option A).
+    // "Description" is the word Google Photos and Immich use; the stored field stays `caption`.
+    let words = [
+        Sec::Edit("title", "Title", "format_size", text(&i["title"]), default_title),
+        Sec::Edit(
+            "caption",
+            "Description",
+            "description",
+            text(&i["caption"]),
+            x["description"].as_str().map_or("Add a description".into(), str::to_string),
+        ),
     ];
+    let mut out = vec![];
     let format = p.name.rsplit_once('.').map(|(_, e)| e.to_uppercase()).unwrap_or_default();
     let mut file = vec![("Name", p.name.clone())];
     if let Some(f) = d["folder"].as_str().filter(|f| !f.is_empty()) {
@@ -931,7 +949,7 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
         files.extend(p.stack.iter().map(|f| format!("{}, {}", f.name, human(f.size))));
         file.push(("Files", files.join("\n")));
     }
-    out.push(Sec::Facts("File", "image", file));
+    let file_sec = Sec::Facts("File", "image", file);
     let mut date = vec![];
     if let Some(t) = p.taken.as_deref().filter(|t| t.len() >= 10)
         && let (Ok(y), Ok(m), Ok(dd)) = (t[..4].parse::<i32>(), t[5..7].parse::<u32>(), t[8..10].parse::<u32>())
@@ -943,6 +961,19 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
         date.push(("Time zone", format!("UTC{z}")));
     }
     out.push(Sec::Facts("Date", "event", date));
+    if let Some((lat, lon)) = p.gps {
+        let mut place = vec![];
+        if let Some(pl) = &p.place {
+            place.push(("Place", pl.clone()));
+        }
+        place.push(("Position", format!("{lat:.4}, {lon:.4}")));
+        if let Some(a) = num(&x["alt"]) {
+            place.push(("Altitude", format!("{a:.0} m")));
+        }
+        out.push(Sec::Facts("Place", "location_on", place));
+        out.push(Sec::Map(lat, lon));
+    }
+    out.push(Sec::People);
     let mut cam = vec![];
     let camera = [x["make"].as_str(), x["model"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(" ");
     if !camera.is_empty() {
@@ -971,19 +1002,7 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
         lens.push(("Optics", optics.join(", ")));
     }
     out.push(Sec::Facts("Lens", "zoom_in", lens));
-    if let Some((lat, lon)) = p.gps {
-        let mut place = vec![];
-        if let Some(pl) = &p.place {
-            place.push(("Place", pl.clone()));
-        }
-        place.push(("Position", format!("{lat:.4}, {lon:.4}")));
-        if let Some(a) = num(&x["alt"]) {
-            place.push(("Altitude", format!("{a:.0} m")));
-        }
-        out.push(Sec::Facts("Place", "location_on", place));
-        out.push(Sec::Map(lat, lon));
-    }
-    out.push(Sec::People);
+    out.push(file_sec);
     if !albums.is_empty() {
         out.push(Sec::Albums);
     }
@@ -993,10 +1012,11 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
     if !ai.is_empty() {
         out.push(Sec::AiTags(ai));
     }
+    out.extend(words);
     for (k, label, icon, exif) in [
         ("subject", "Subject", "sticky_note_2", None),
-        ("copyright", "Copyright", "description", x["copyright"].as_str()),
-        ("artist", "Artist", "group", x["artist"].as_str()),
+        ("copyright", "Copyright", "copyright", x["copyright"].as_str()),
+        ("artist", "Artist", "palette", x["artist"].as_str()),
         ("licence", "Licence", "language", None),
     ] {
         out.push(Sec::Edit(k, label, icon, text(&i[k]), exif.map_or_else(|| format!("Add {}", label.to_lowercase()), str::to_string)));
@@ -1149,6 +1169,18 @@ const FACE_D: f32 = 28.0;
 
 /// How wide the labels' column is in the Info panel.
 const INFO_LABEL_W: f32 = 88.0;
+/// Section headings (card-info, option A): 15 px, strong, light grey, sentence case, an accent icon.
+const INFO_HEAD: f32 = 15.0;
+const INFO_HEAD_ICON: f32 = 18.0;
+const INFO_HEAD_TEXT: Color32 = Color32::from_rgb(0xE8, 0xEA, 0xED);
+/// The viewer bar (card-info round 3): 40 px buttons and pills, 8 px apart, 24 px icons.
+const BAR_BTN: f32 = 40.0;
+const BAR_GAP: f32 = 8.0;
+const BAR_HOVER: Color32 = Color32::from_rgb(0x3C, 0x40, 0x43);
+const BAR_ON: Color32 = Color32::from_rgb(0x39, 0x44, 0x57);
+const BAR_OUTLINE: Color32 = Color32::from_rgb(0x80, 0x86, 0x8B);
+/// Below this bar width the Edit and Share pills show their icon only.
+const BAR_WORDS_MIN: f32 = 960.0;
 
 /// One fact row in the Info panel: dim label, then the value (album names as links).
 fn info_row(
@@ -1158,6 +1190,7 @@ fn info_row(
     v: &str,
     albums: &[&super::photos::albums::Card],
     go: &mut Option<super::photos::albums::Card>,
+    folder: &mut Option<String>,
 ) {
     c.horizontal_top(|row| {
         row.spacing_mut().item_spacing.x = 0.0;
@@ -1184,6 +1217,28 @@ fn info_row(
                         *go = Some((*a).clone());
                     }
                 }
+            } else if k == "Folder" {
+                // The folder's own name as a link (opens it in Photos' folder view), the server
+                // folders above it on a grey line so two folders of the same name differ.
+                let (name, above) = folder_label(v);
+                let r = val.horizontal(|h| {
+                    h.spacing_mut().item_spacing.x = house::XS;
+                    if let Some(img) = crate::icons::icon_in("folder", house::VIEW_BAR_LINK) {
+                        h.add(img.fit_to_exact_size(vec2(house::BODY + 2.0, house::BODY + 2.0)));
+                    }
+                    h.add(egui::Label::new(RichText::new(name).size(house::BODY).color(house::VIEW_BAR_LINK)).sense(Sense::click()))
+                });
+                let r = r.inner.on_hover_text("Open this folder in Photos").on_hover_cursor(egui::CursorIcon::PointingHand);
+                house::target(ctx, "viewer:info:folder", r.rect);
+                if r.hovered() {
+                    val.painter().hline(r.rect.x_range(), r.rect.bottom(), egui::Stroke::new(1.0, house::VIEW_BAR_LINK));
+                }
+                if r.clicked() {
+                    *folder = Some(v.to_string());
+                }
+                if !above.is_empty() {
+                    val.label(RichText::new(above).size(house::NOTE).color(house::VIEW_BAR_DIM));
+                }
             } else {
                 val.add(egui::Label::new(RichText::new(v).size(house::BODY).color(house::VIEW_BAR_TEXT)).wrap());
             }
@@ -1205,6 +1260,18 @@ struct InfoOut {
     map: Option<(Rect, f64, f64)>,
     /// An AI tag's button pressed: (word, true = Keep, false = Remove).
     ai: Option<(String, bool)>,
+    /// The folder link clicked: its server path (opens in Photos' folder view).
+    folder: Option<String>,
+}
+
+/// A folder path as the Info panel shows it: (the folder's own name, the folders above it joined
+/// with " › "). `ann/Trip/Day 1` → ("Day 1", "ann › Trip").
+pub(super) fn folder_label(path: &str) -> (String, String) {
+    let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    match parts.split_last() {
+        Some((last, above)) => (last.to_string(), above.join(" › ")),
+        None => (String::new(), String::new()),
+    }
 }
 
 /// A section heading in the Info panel: its icon, then the name in capitals.
@@ -1213,7 +1280,7 @@ struct InfoOut {
 /// tags) and Remove (wrong: gone for everyone). Targets: `viewer:info:ai-tags` (the row),
 /// `viewer:info:ai-tag:N`, `viewer:info:ai-keep:N`, `viewer:info:ai-remove:N`.
 fn ai_tags_row(c: &mut egui::Ui, ctx: &egui::Context, tags: &[(String, f64)], writable: bool, out: &mut Option<(String, bool)>) {
-    info_heading(c, "AI tags", "label");
+    info_heading(c, "AI tags", "photo_filter");
     let top = c.cursor().top();
     let chip = |ui: &mut egui::Ui, n: usize, word: &str, score: f64| {
         let r = egui::Frame::new()
@@ -1262,10 +1329,10 @@ fn info_heading(c: &mut egui::Ui, heading: &str, icon: &str) {
     c.add_space(house::L);
     c.horizontal(|h| {
         h.spacing_mut().item_spacing.x = house::S;
-        if let Some(img) = crate::icons::icon_in(icon, house::VIEW_BAR_DIM) {
-            h.add(img.fit_to_exact_size(vec2(house::BODY + 2.0, house::BODY + 2.0)));
+        if let Some(img) = crate::icons::icon_in(icon, house::VIEW_BAR_LINK) {
+            h.add(img.fit_to_exact_size(vec2(INFO_HEAD_ICON, INFO_HEAD_ICON)));
         }
-        h.label(RichText::new(heading.to_uppercase()).size(house::CAPS).strong().color(house::VIEW_BAR_DIM));
+        h.label(RichText::new(heading).size(INFO_HEAD).strong().color(INFO_HEAD_TEXT));
     });
     c.add_space(house::M);
 }
@@ -1310,6 +1377,7 @@ fn info_panel(
     let mut go = None;
     let mut who = None;
     let mut ai = None;
+    let mut folder = None;
     let mut lock = false;
     egui::ScrollArea::vertical().auto_shrink([false, true]).show(c, |c| {
         for sec in info_sections(p, albums, d, names) {
@@ -1425,7 +1493,7 @@ fn info_panel(
                 if i > 0 {
                     c.add_space(house::S);
                 }
-                info_row(c, &ctx, k, v, albums, &mut go);
+                info_row(c, &ctx, k, v, albums, &mut go, &mut folder);
             }
         }
         if crate::home::LOCKED_PHOTOS_VISIBLE {
@@ -1438,7 +1506,7 @@ fn info_panel(
             lock = r.clicked();
         }
     });
-    InfoOut { go, lock, who, save, map, ai }
+    InfoOut { go, lock, who, save, map, ai, folder }
 }
 
 /// A white icon button on the dark bar (its hook target is `viewer:<icon>`).
@@ -1448,8 +1516,58 @@ fn button(ui: &mut egui::Ui, icon: &str, tip: &str) -> bool {
 
 /// A white icon button on the dark bar, lit when `on`.
 fn toggle(ui: &mut egui::Ui, icon: &str, tip: &str, on: bool) -> bool {
-    let r = house::icon_button(ui, icon, tip, on);
-    house::target(ui.ctx(), &format!("viewer:{}", icon.trim_start_matches("white_")), r.rect);
+    bar_round(ui, icon, tip, on)
+}
+
+/// The hover fill and focus ring every viewer bar control shares (card-info round 3).
+fn bar_back(ui: &egui::Ui, r: &egui::Response, fill: Option<Color32>) {
+    let rad = egui::CornerRadius::same((BAR_BTN / 2.0) as u8);
+    if let Some(f) = fill.or(r.hovered().then_some(BAR_HOVER)) {
+        ui.painter().rect_filled(r.rect, rad, f);
+    }
+    if r.has_focus() {
+        ui.painter().rect_stroke(r.rect, rad, egui::Stroke::new(2.0, house::VIEW_BAR_LINK), egui::StrokeKind::Outside);
+    }
+}
+
+/// A 40 px round toggle on the viewer bar (Info): open = navy fill and an accent icon, closed = no
+/// fill and a white icon. Target `viewer:<icon>`.
+fn bar_round(ui: &mut egui::Ui, icon: &str, tip: &str, on: bool) -> bool {
+    let (rect, r) = ui.allocate_exact_size(vec2(BAR_BTN, BAR_BTN), Sense::click());
+    let r = r.on_hover_text(tip);
+    bar_back(ui, &r, on.then_some(BAR_ON));
+    if let Some(img) = crate::icons::icon_in(icon, if on { house::VIEW_BAR_LINK } else { house::VIEW_BAR_TEXT }) {
+        img.paint_at(ui, Rect::from_center_size(rect.center(), vec2(house::ICON, house::ICON)));
+    }
+    house::target(ui.ctx(), &format!("viewer:{}", icon.trim_start_matches("white_")), rect);
+    r.clicked()
+}
+
+/// A 40 px pill on the viewer bar: icon + word (`width` wide), or the icon alone in a 40 px circle
+/// when the bar is narrow. `outline`: a 1 px grey outline (Edit; never drawn "selected").
+#[allow(clippy::too_many_arguments)]
+fn bar_pill(ui: &mut egui::Ui, icon: &str, label: &str, width: f32, tip: &str, outline: bool, words: bool, target: &str) -> bool {
+    let w = if words { width } else { BAR_BTN };
+    let (rect, r) = ui.allocate_exact_size(vec2(w, BAR_BTN), Sense::click());
+    let r = r.on_hover_text(tip);
+    bar_back(ui, &r, None);
+    if outline {
+        ui.painter().rect_stroke(
+            rect.shrink(0.5),
+            egui::CornerRadius::same((BAR_BTN / 2.0) as u8),
+            egui::Stroke::new(1.0, BAR_OUTLINE),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let icon_at = if words { rect.left() + 12.0 + house::ICON / 2.0 } else { rect.center().x };
+    if let Some(img) = crate::icons::icon_in(icon, house::VIEW_BAR_TEXT) {
+        img.paint_at(ui, Rect::from_center_size(pos2(icon_at, rect.center().y), vec2(house::ICON, house::ICON)));
+    }
+    if words {
+        let x = rect.left() + 12.0 + house::ICON + BAR_GAP;
+        ui.painter().text(pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.0), house::VIEW_BAR_TEXT);
+    }
+    house::target(ui.ctx(), target, rect);
     r.clicked()
 }
 
@@ -1498,7 +1616,7 @@ mod tests {
         };
         assert_eq!(
             heads(&info_sections(&p, &[], &json!({}), &[])),
-            ["Title", "Caption", "File", "Date", "People", "Tags", "Subject", "Copyright", "Artist", "Licence"]
+            ["Date", "People", "File", "Tags", "Title", "Description", "Subject", "Copyright", "Artist", "Licence"]
         );
         p.width = 4032;
         p.height = 3024;
@@ -1511,16 +1629,16 @@ mod tests {
         assert_eq!(
             heads(&s),
             [
-                "Title",
-                "Caption",
-                "File",
                 "Date",
-                "Camera",
-                "Lens",
                 "Place",
                 "map",
                 "People",
+                "Camera",
+                "Lens",
+                "File",
                 "Tags",
+                "Title",
+                "Description",
                 "Subject",
                 "Copyright",
                 "Artist",
@@ -1535,8 +1653,40 @@ mod tests {
         assert_eq!((get("Exposure"), get("Optics")), ("ISO 640, 1/12 s".into(), "6.9 mm, ƒ/1.8, 26 mm (35 mm equiv.)".into()));
         assert_eq!((get("Position"), get("Altitude"), get("Size")), ("38.7200, -9.1400".into(), "12 m".into(), "JPG, 4032 × 3024 px, 3.1 MB".into()));
         assert_eq!(get("Keywords"), "Lisbon · Portugal · Trip · sea");
-        assert!(matches!(&s[0], Sec::Edit("title", _, _, v, _) if v == "Bay"));
+        assert!(s.iter().any(|x| matches!(x, Sec::Edit("title", _, _, v, _) if v == "Bay")));
+        // No year in the empty title's hint (it read like part of the instruction).
+        assert!(info_sections(&p, &[], &json!({}), &[]).iter().any(|x| matches!(x, Sec::Edit("title", _, _, _, h) if h == "Add a title")));
+        assert!(
+            info_sections(&p, &[], &json!({}), &[])
+                .iter()
+                .any(|x| matches!(x, Sec::Edit("caption", "Description", _, _, h) if h == "Add a description"))
+        );
         assert_eq!(info_with(&d, "labels", "sea, , boats ")["labels"], json!(["sea", "boats"]));
+    }
+
+    #[test]
+    fn the_folder_shows_its_own_name_and_the_folders_above() {
+        for (path, name, above) in [("ann/Trip/Day 1", "Day 1", "ann › Trip"), ("Trip", "Trip", ""), ("/a//b/", "b", "a"), ("", "", "")] {
+            assert_eq!(folder_label(path), (name.to_string(), above.to_string()), "{path}");
+        }
+    }
+
+    #[test]
+    fn every_info_heading_has_its_own_icon() {
+        let mut p = super::super::photos::Pic { width: 10, height: 10, ..Default::default() };
+        p.gps = Some((1.0, 2.0));
+        let d = json!({"exif": {"model": "X", "lens": "L"}, "ai_tags": [{"word": "sky", "score": 0.9}]});
+        let mut seen: Vec<&str> = vec![];
+        for x in info_sections(&p, &[], &d, &[]) {
+            let icon = match x {
+                Sec::Facts(_, i, _) | Sec::Edit(_, _, i, ..) => i,
+                Sec::AiTags(..) => "photo_filter",
+                _ => continue,
+            };
+            assert!(!seen.contains(&icon), "{icon} used twice");
+            assert!(crate::icons::icon(icon).is_some(), "{icon} missing");
+            seen.push(icon);
+        }
     }
 
     #[test]
