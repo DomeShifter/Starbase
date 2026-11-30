@@ -358,18 +358,7 @@ impl History {
 
 /// A person's colour dot: one of a few clear colours, the same for a name every time.
 fn person_colour(name: &str) -> Color32 {
-    const COLOURS: [Color32; 8] = [
-        Color32::from_rgb(0x1A, 0x73, 0xE8),
-        Color32::from_rgb(0xD9, 0x30, 0x25),
-        Color32::from_rgb(0x18, 0x80, 0x38),
-        Color32::from_rgb(0xE3, 0x74, 0x00),
-        Color32::from_rgb(0x9C, 0x27, 0xB0),
-        Color32::from_rgb(0x00, 0x89, 0x7B),
-        Color32::from_rgb(0xC2, 0x18, 0x5B),
-        Color32::from_rgb(0x5F, 0x63, 0x68),
-    ];
-    let h = name.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
-    COLOURS[h as usize % COLOURS.len()]
+    starbase_design::ui::person_colour("", name)
 }
 
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];

@@ -639,6 +639,8 @@ pub mod history {
     };
 }
 
+pub mod people;
+
 #[cfg(test)]
 mod tests;
 

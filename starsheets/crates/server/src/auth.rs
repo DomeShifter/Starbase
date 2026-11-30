@@ -17,10 +17,6 @@ use crate::store::{Store, now, random_hex};
 
 pub const SESSION_DAYS: u64 = 30;
 
-/// Colours given to people in turn (cursors and avatars), readable on white. No blues: blue is
-/// how your own selection looks.
-pub const COLOURS: [&str; 8] = ["#D93025", "#188038", "#E37400", "#9334E6", "#007B83", "#E52592", "#B06000", "#5F6368"];
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct User {
     pub username: String,
@@ -260,7 +256,7 @@ pub fn add_hashed(store: &Store, username: &str, name: &str, hash: String) -> Re
         return Err("That username is taken.".into());
     }
     let owner = users.is_empty();
-    let colour = COLOURS[users.len() % COLOURS.len()].to_string();
+    let colour = starbase_design::people::css(starbase_design::people::person_colour(&name));
     let mut u = Map::new();
     u.insert("username".into(), json!(username));
     u.insert("name".into(), json!(name));
@@ -485,7 +481,7 @@ pub fn add_linked(store: &Store, wanted: &str, name: &str, iss: &str, sub: &str,
     if users.iter().any(|u| has_link(u, iss, sub)) {
         return Err("That sign-in is already linked to another account.".into());
     }
-    let colour = COLOURS[users.len() % COLOURS.len()].to_string();
+    let colour = starbase_design::people::css(starbase_design::people::person_colour(&name));
     let mut u = Map::new();
     u.insert("username".into(), json!(clean_username(&username)?));
     u.insert("name".into(), json!(name));

@@ -4,7 +4,7 @@
 //! (Ctrl+Alt+M) opens an empty card to write a new one. Everything runs GridCraft's `review.*`
 //! commands, so comments are undoable, live-synced and saved in the .xlsx as threaded comments.
 
-use egui::{Align, Align2, Color32, Layout, Rect, RichText, Sense, Ui, vec2};
+use egui::{Align, Align2, Layout, Rect, RichText, Ui, vec2};
 use gridcraft_engine::core::CellRef;
 use gridcraft_engine::model::Comment;
 use gridcraft_ui_egui::SheetApp;
@@ -16,17 +16,6 @@ use crate::{house, theme};
 pub const REQUEST: &str = "starsheets_comment";
 const WIDTH: f32 = 300.0;
 const AVATAR: f32 = 28.0;
-/// Avatar colours for people who aren't the one signed in (the server hands out the same ones).
-const COLOURS: [Color32; 8] = [
-    Color32::from_rgb(0xD9, 0x30, 0x25),
-    Color32::from_rgb(0x18, 0x80, 0x38),
-    Color32::from_rgb(0xE3, 0x74, 0x00),
-    Color32::from_rgb(0x93, 0x34, 0xE6),
-    Color32::from_rgb(0x00, 0x7B, 0x83),
-    Color32::from_rgb(0xE5, 0x25, 0x92),
-    Color32::from_rgb(0xB0, 0x60, 0x00),
-    Color32::from_rgb(0x5F, 0x63, 0x68),
-];
 
 /// What the box on the card is being written for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,12 +61,6 @@ fn my_name() -> Option<String> {
 /// Who wrote it, as the card shows it.
 fn shown_name(author: &str) -> &str {
     if author.trim().is_empty() { "Unknown" } else { author }
-}
-
-/// The same colour for the same name every time.
-fn colour_for(name: &str) -> Color32 {
-    let h = name.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
-    COLOURS[h as usize % COLOURS.len()]
 }
 
 /// The parameters that sign a command with my name, when there is one.
@@ -288,10 +271,7 @@ fn header(ui: &mut Ui, author: &str, tag: Option<&str>, controls: bool) -> (bool
     let mut hit = None;
     ui.horizontal(|ui| {
         let name = shown_name(author);
-        let (rect, _) = ui.allocate_exact_size(vec2(AVATAR, AVATAR), Sense::hover());
-        ui.painter().circle_filled(rect.center(), AVATAR / 2.0, colour_for(name));
-        let letter: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, letter, egui::FontId::proportional(AVATAR * 0.5), Color32::WHITE);
+        starbase_design::ui::avatar(ui, name, "", AVATAR);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.label(RichText::new(name).size(house::BODY).strong().color(theme::TEXT));
@@ -361,7 +341,6 @@ mod tests {
 
     #[test]
     fn names_get_steady_colours() {
-        assert_eq!(colour_for("Ann"), colour_for("Ann"));
         assert_eq!(shown_name(""), "Unknown");
     }
 

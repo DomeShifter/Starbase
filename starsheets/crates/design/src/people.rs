@@ -1,0 +1,102 @@
+//! One colour per person, in every app (card "Shared: one colour per person everywhere").
+//!
+//! Avatars, live cursors, presence dots, comment avatars and version-history author dots all take
+//! their colour from [`PALETTE`]: an account's saved colour when the app has it ([`fill`]), or
+//! [`person_colour`] of the name when it only has a name. The server gives a new account
+//! `person_colour(display name)`, so a person's saved colour and their hashed colour start out the same.
+//!
+//! The initials are drawn in white in light and dark looks alike, so every palette colour must give
+//! white text at least 4.5:1 (WCAG AA): the test below checks it. No blues: blue is your own selection.
+//! The design-blocks check fails a new hand-made palette in app or server code.
+
+use crate::Hex;
+
+/// The people palette. Two colours of the old server list were darkened for 4.5:1 with white
+/// (orange 0xE37400 -> 0xB45309, pink 0xE52592 -> 0xC2185B); saved accounts with the old ones are
+/// shown in the new shade ([`fill`]).
+pub const PALETTE: [Hex; 8] = [0xD93025, 0x188038, 0xB45309, 0x9334E6, 0x007B83, 0xC2185B, 0xB06000, 0x5F6368];
+
+/// The colour of the initials on a person's colour.
+pub const INITIALS: Hex = 0xFFFFFF;
+
+/// Old saved colours and the palette colour that replaces them.
+const RENAMED: [(Hex, Hex); 2] = [(0xE37400, 0xB45309), (0xE52592, 0xC2185B)];
+
+/// The same palette colour for the same user id or name, every time, in every app.
+pub fn person_colour(key: &str) -> Hex {
+    let h = key.trim().bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
+    PALETTE[h as usize % PALETTE.len()]
+}
+
+/// `#RRGGBB`, the way accounts store a colour.
+pub fn css(hex: Hex) -> String {
+    format!("#{hex:06X}")
+}
+
+/// `#RRGGBB` (or `RRGGBB`) to a colour; None when it isn't one.
+pub fn parse(c: &str) -> Option<Hex> {
+    let s = c.trim().trim_start_matches('#');
+    if s.len() == 6 { Hex::from_str_radix(s, 16).ok() } else { None }
+}
+
+/// A person's colour: their saved one (`saved`, `#RRGGBB`) when it is valid, an old palette colour
+/// moved to its readable shade, else [`person_colour`] of `key` (username or name).
+pub fn fill(saved: &str, key: &str) -> Hex {
+    match parse(saved) {
+        Some(h) => RENAMED.iter().find(|r| r.0 == h).map_or(h, |r| r.1),
+        None => person_colour(key),
+    }
+}
+
+/// The first letter or digit of a name, upper case ("?" when there is none).
+pub fn initial(name: &str) -> String {
+    name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into())
+}
+
+/// WCAG contrast ratio between two colours (1.0 to 21.0).
+pub fn contrast(a: Hex, b: Hex) -> f32 {
+    fn lum(h: Hex) -> f32 {
+        let c = crate::parts(h).map(|v| {
+            let x = f32::from(v) / 255.0;
+            if x <= 0.039_28 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+        });
+        0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    }
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_id_same_colour() {
+        for k in ["ada", "Ada Lovelace", "Guest 3", "", "bob"] {
+            assert_eq!(person_colour(k), person_colour(k));
+            assert!(PALETTE.contains(&person_colour(k)));
+        }
+        assert_eq!(person_colour(" ada "), person_colour("ada"));
+    }
+
+    #[test]
+    fn initials_readable_on_every_colour() {
+        for c in PALETTE {
+            assert!(contrast(c, INITIALS) >= 4.5, "{c:06X}: {:.2}", contrast(c, INITIALS));
+        }
+        for (_, new) in RENAMED {
+            assert!(PALETTE.contains(&new));
+        }
+    }
+
+    #[test]
+    fn saved_colour_wins_and_old_shades_move() {
+        assert_eq!(fill("#188038", "x"), 0x188038);
+        assert_eq!(fill("#E37400", "x"), 0xB45309);
+        assert_eq!(fill("", "ada"), person_colour("ada"));
+        assert_eq!(fill("nonsense", "ada"), person_colour("ada"));
+        assert_eq!(css(0x007B83), "#007B83");
+        assert_eq!(initial(" ada"), "A");
+        assert_eq!(initial("--"), "?");
+    }
+}

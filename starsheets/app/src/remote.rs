@@ -339,13 +339,7 @@ pub(crate) struct Connect {
 
 /// A round avatar with the first letter of `name`.
 fn avatar(ui: &mut Ui, name: &str, colour: &str) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::click());
-    let c = u32::from_str_radix(colour.trim_start_matches('#'), 16).ok().filter(|_| colour.len() == 7).unwrap_or(0x5F6368);
-    let fill = egui::Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
-    ui.painter().circle_filled(rect.center(), 16.0, fill);
-    let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(15.0), egui::Color32::WHITE);
-    r
+    starbase_design::ui::avatar(ui, name, colour, 32.0)
 }
 
 impl Connect {

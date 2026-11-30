@@ -358,16 +358,7 @@ fn row_height(v: &Version) -> f32 {
 
 /// A steady colour per person, for the dot beside their name.
 fn author_colour(name: &str) -> Color32 {
-    const DOTS: [Color32; 6] = [
-        Color32::from_rgb(0x1A, 0x73, 0xE8),
-        Color32::from_rgb(0xD9, 0x30, 0x25),
-        Color32::from_rgb(0x18, 0x80, 0x38),
-        Color32::from_rgb(0xE3, 0x74, 0x00),
-        Color32::from_rgb(0x98, 0x1E, 0xB4),
-        Color32::from_rgb(0x00, 0x7B, 0x83),
-    ];
-    let n = name.bytes().fold(0_usize, |h, b| h.wrapping_mul(31).wrapping_add(usize::from(b)));
-    DOTS[n % DOTS.len()]
+    starbase_design::ui::person_colour("", name)
 }
 
 /// "25 Nov 2026, 14:05" in the browser's time zone (UTC on the desktop's tests).

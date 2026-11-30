@@ -876,4 +876,30 @@ mod tests {
         state = *h.state();
         assert_eq!(state, (1, true));
     }
+
+    /// One colour per person: the shared avatar's initial is readable (4.5:1) on its colour in
+    /// light and dark, and the same person gets the same colour each time.
+    #[test]
+    fn avatar_initials_readable_light_and_dark() {
+        use egui_kittest::kittest::Queryable;
+        use starbase_design::people;
+        for dark in [false, true] {
+            let mut h = Harness::builder().with_size(vec2(400.0, 120.0)).build_ui(move |ui| {
+                ui.ctx().set_visuals(if dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+                ui.horizontal(|ui| {
+                    starbase_design::ui::avatar(ui, "Ada Lovelace", "", 32.0);
+                    starbase_design::ui::avatar(ui, "Old Orange", "#E37400", 32.0);
+                });
+            });
+            h.run();
+            h.get_by_label("Avatar Ada Lovelace");
+            let drawn = starbase_design::ui::avatars_drawn();
+            for (name, css) in &drawn {
+                let fill = people::parse(css).unwrap();
+                assert!(people::contrast(fill, people::INITIALS) >= 4.5, "{name} {css} (dark {dark})");
+            }
+            let ada = drawn.iter().find(|d| d.0 == "Ada Lovelace").unwrap();
+            assert_eq!(people::parse(&ada.1), Some(people::person_colour("Ada Lovelace")));
+        }
+    }
 }

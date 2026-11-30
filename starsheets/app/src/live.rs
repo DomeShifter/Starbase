@@ -668,7 +668,7 @@ impl Live {
             if *s != sheet {
                 continue;
             }
-            let colour = crate::account::parse_colour(&p.colour);
+            let colour = starbase_design::ui::person_colour(&p.colour, &p.name);
             for r in &sel.ranges {
                 if let (Some(a), Some(b)) = (crate::linkcard::cell_rect(app, r.start), crate::linkcard::cell_rect(app, r.end)) {
                     let rect = a.union(b);

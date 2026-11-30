@@ -825,3 +825,38 @@ mod tests {
 pub fn small_round(img: egui::Image<'_>) -> egui::Image<'_> {
     img.corner_radius(4)
 }
+
+thread_local! {
+    /// Avatars drawn in the last frames, `(name, #RRGGBB)`: for the apps' test hooks (one colour per person).
+    static AVATARS: std::cell::RefCell<std::collections::BTreeMap<String, String>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// The colour of a person (see [`crate::people`]): their saved `#RRGGBB` when valid, else hashed from `key`.
+pub fn person_colour(saved: &str, key: &str) -> Color32 {
+    rgb(crate::people::fill(saved, key))
+}
+
+/// A person's round letter icon: the first letter of `name` in white on their colour (`saved`,
+/// else hashed from `name`). The one avatar every app draws; its colour passes 4.5:1 for the letter.
+pub fn avatar(ui: &mut Ui, name: &str, saved: &str, size: f32) -> Response {
+    let fill = crate::people::fill(saved, name);
+    let (rect, r) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let p = ui.painter();
+    p.circle_filled(rect.center(), size / 2.0, rgb(fill));
+    p.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        crate::people::initial(name),
+        egui::FontId::proportional(size * 0.5),
+        rgb(crate::people::INITIALS),
+    );
+    let label = format!("Avatar {name}");
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+    AVATARS.with(|a| a.borrow_mut().insert(name.to_string(), crate::people::css(fill)));
+    r
+}
+
+/// The avatars drawn so far, name -> `#RRGGBB` (test hooks: the same person has the same colour in every app).
+pub fn avatars_drawn() -> Vec<(String, String)> {
+    AVATARS.with(|a| a.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+}
