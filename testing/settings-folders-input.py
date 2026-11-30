@@ -154,12 +154,12 @@ def check_bob(browser, testn, folder):
         assert not any(f"ada/{folder}" in k for k in (s.snapshot("targets") or {})), "bob sees ada's row"
         mounts = call("GET", "api/library-roots", None)[1].get("mounts", {})
         s.click_text("settings:folders:drive:add")
-        assert s.wait_for(lambda: tg("settings:folders:drive:place"), secs=8)
-        s.click_text("settings:folders:drive:place")
-        assert s.wait_for(lambda: tg("settings:folders:drive:root:mine"), secs=6), "no My Files in picker"
+        assert s.wait_for(lambda: tg("settings:folders:drive:editor"), secs=8), "the folder picker did not open"
+        # The picker shows "My Files" plus one button per grant only when bob has grants; the breadcrumb is the way back up.
         roots = sorted(k for k in (s.snapshot("targets") or {}) if k.startswith("settings:folders:drive:root:") and not k.endswith(":mine"))
         print(browser, "bob picker roots:", roots, "mounts given to bob:", mounts)
         assert len(roots) == len(mounts), (roots, mounts)
+        assert (tg("settings:folders:drive:root:mine") is not None) == bool(mounts), "My Files button should show only with grants"
         s.shot(f"{browser}-bob-picker")
         s.key("Escape")
         # bob adds and removes his own entry.

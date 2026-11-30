@@ -284,6 +284,18 @@ impl FolderPick {
             }
             out
         });
+        // The picker sits on top of Settings: keep Esc and the arrows from also reaching the window underneath.
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                !matches!(
+                    e,
+                    egui::Event::Key {
+                        key: Key::Escape | Key::Backspace | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight | Key::Enter,
+                        ..
+                    }
+                )
+            })
+        });
         let mut ask = None;
         for p in presses {
             if let Some(a) = self.press(p) {
@@ -398,6 +410,7 @@ impl FolderPick {
                     };
                     if row.double_clicked() {
                         *ask = self.enter(i);
+                        return; // going in empties the list: stop drawing the old rows
                     } else if row.clicked() {
                         self.select(i);
                     }
@@ -413,6 +426,7 @@ impl FolderPick {
                         house::target(ui.ctx(), &format!("{p}:open:{}", f.name), arrow);
                         if hit.on_hover_text(format!("Open {}", f.name)).clicked() {
                             *ask = self.enter(i);
+                            return;
                         }
                     }
                 }
