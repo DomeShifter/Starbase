@@ -21,14 +21,15 @@ pub const PANEL_ID: &str = "version-history";
 pub const ROW_HEIGHT: f32 = 60.0;
 /// The fixed ⋮ column on the right of each row, so a row's width never changes on select.
 pub const MENU_COLUMN: f32 = 36.0;
-/// The panel's width: a quarter of the window, between these (design notes section 10). Under
-/// 960 px the design is a bottom strip, not built yet (being redrawn).
+/// The panel's width: a quarter of the window, between these (design notes section 10); under
+/// [`NARROW`] the same panel, slimmer ([`SLIM_WIDTH`]), names cut with … and shown in full on hover.
 pub const PANEL_MIN_WIDTH: f32 = 260.0;
 pub const PANEL_MAX_WIDTH: f32 = 320.0;
 /// Share of the window the panel takes before the min/max.
 pub const PANEL_SHARE: f32 = 0.25;
-/// Under this the planned bottom strip takes over (not built yet; the panel shows meanwhile).
+/// Under this window width the panel is [`SLIM_WIDTH`] wide (no second layout).
 pub const NARROW: f32 = 960.0;
+pub const SLIM_WIDTH: f32 = 210.0;
 /// A run of this many plain saves in one day collapses into "▸ N earlier saves".
 pub const GROUP_FROM: usize = 3;
 /// The rail's x offset inside a row.
@@ -320,10 +321,10 @@ pub fn lines(rows: &[VersionRow], st: &HistoryState) -> Vec<Line> {
 
 /// The panel width for a window `width` wide.
 pub fn panel_width(width: f32) -> f32 {
-    (width * PANEL_SHARE).clamp(PANEL_MIN_WIDTH, PANEL_MAX_WIDTH)
+    if width < NARROW { SLIM_WIDTH.min(width) } else { (width * PANEL_SHARE).clamp(PANEL_MIN_WIDTH, PANEL_MAX_WIDTH) }
 }
 
-/// Narrow layout (bottom strip) is not built yet: always false for now.
+/// The old two-step narrow flow is dropped (one layout, slimmer panel): always false.
 pub fn is_narrow(_width: f32) -> bool {
     false
 }
@@ -398,9 +399,7 @@ pub fn version_history(ctx: &egui::Context, look: &Look, area: Rect, rows: &[Ver
     let narrow = false;
     let mut open = st.open;
     // Fixed width (James 2026-11-30: the document must stay visible while picking).
-    let mut side = super::side_state(ctx, PANEL_ID);
-    side.width = panel_width(area.width());
-    super::set_side_state(ctx, PANEL_ID, side);
+    super::set_side_fixed(ctx, PANEL_ID, Some(panel_width(area.width())));
     let side = side_panel_on_top(ctx, look, PANEL_ID, "Version history", area, &mut open, |ui| body(ui, look, rows, st, &mut out));
     if let Some(x) = &side.close {
         out.target("history:close", x.rect);
@@ -586,7 +585,7 @@ fn row(ui: &mut Ui, look: &Look, r: &VersionRow, st: &mut HistoryState, out: &mu
         let w2 = line2.size().x;
         p.galley(pos2(rect.left() + TEXT_X, y2), line2, col);
         // The current row always offers naming (when allowed).
-        if r.mark == Mark::Current && !named && st.can_restore {
+        if r.mark == Mark::Current && !named && st.can_restore && w2 + space::S + 120.0 <= width {
             let link = Rect::from_min_size(pos2(rect.left() + TEXT_X + w2 + space::S, y2), vec2(130.0, 18.0));
             let lr = ui.interact(link, egui::Id::unique(("history-name-link", r.v)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             p.text(link.left_top(), Align2::LEFT_TOP, "Name this version", FontId::proportional(text::NOTE), look.accent);

@@ -121,11 +121,13 @@ fn viewer_menu_has_no_restore_or_naming() {
 }
 
 #[test]
-fn width_is_a_quarter_between_260_and_320() {
+fn width_is_a_quarter_between_260_and_320_slim_below_960() {
     assert_eq!(panel_width(1280.0), 320.0);
     assert_eq!(panel_width(1600.0), 320.0);
     assert_eq!(panel_width(1100.0), 275.0);
     assert_eq!(panel_width(960.0), 260.0);
+    assert_eq!(panel_width(959.0), SLIM_WIDTH);
+    assert_eq!(panel_width(640.0), SLIM_WIDTH);
 }
 
 #[test]
@@ -236,4 +238,16 @@ fn viewer_bar_strip_toast_and_retry() {
     let out = frame(&ctx, vec![], |c| version_history(c, &Look::DARK, area(), &rows[..1], &mut st));
     target(&out, "history:retry");
     assert!(st.snapshot().contains("\"error\":true") && st.snapshot().starts_with('{'));
+}
+
+#[test]
+fn slim_panel_at_640_keeps_rows_and_names() {
+    let rows = sample();
+    let ctx = egui::Context::default();
+    let mut st = state();
+    let small = Rect::from_min_size(Pos2::ZERO, vec2(640.0, 800.0));
+    let out = frame(&ctx, vec![], |c| version_history(c, &Look::LIGHT, small, &rows, &mut st));
+    assert_eq!(out.rect.width(), SLIM_WIDTH);
+    assert_eq!(target(&out, "history:row-8").height(), ROW_HEIGHT);
+    assert!(target(&out, "history:menu-8").right() <= out.rect.right());
 }

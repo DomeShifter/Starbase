@@ -75,6 +75,20 @@ fn key(id: &str) -> Id {
     Id::unique(("starbase-side-panel", id))
 }
 
+/// Gives panel `id` a set width (no drag-resize, no min/max): the version history panel sizes
+/// itself to the window (card 151). `None` = the normal remembered, resizable width.
+pub fn set_side_fixed(ctx: &egui::Context, id: &str, width: Option<f32>) {
+    ctx.data_mut(|d| d.insert_temp(key(id).with("fixed"), width));
+}
+
+fn fixed(ctx: &egui::Context, id: &str) -> Option<f32> {
+    ctx.data(|d| d.get_temp::<Option<f32>>(key(id).with("fixed"))).flatten().filter(|w| w.is_finite())
+}
+
+fn width_of(ctx: &egui::Context, id: &str, stored: f32, area_width: f32) -> f32 {
+    fixed(ctx, id).map_or_else(|| clamp_side_width(stored, area_width), |w| w.clamp(0.0, area_width.max(0.0)))
+}
+
 /// The panel's remembered state (the default when never opened).
 pub fn side_state(ctx: &egui::Context, id: &str) -> SideState {
     ctx.data_mut(|d| d.get_persisted::<(bool, f32)>(key(id))).map_or_else(SideState::default, |(open, width)| SideState { open, width })
@@ -88,12 +102,12 @@ pub fn set_side_state(ctx: &egui::Context, id: &str, s: SideState) {
 /// How much room to leave free on the right of an area this wide for panel `id`: its width when
 /// it is `open` and pushes, else 0 (closed, or lying over the content).
 pub fn side_room(ctx: &egui::Context, id: &str, area_width: f32, open: bool) -> f32 {
-    if open && side_pushes(area_width) { clamp_side_width(side_state(ctx, id).width, area_width) } else { 0.0 }
+    if open && side_pushes(area_width) { width_of(ctx, id, side_state(ctx, id).width, area_width) } else { 0.0 }
 }
 
 /// The width panel `id` takes in an area this wide when open (pushing or not).
 pub fn side_width(ctx: &egui::Context, id: &str, area_width: f32) -> f32 {
-    clamp_side_width(side_state(ctx, id).width, area_width)
+    width_of(ctx, id, side_state(ctx, id).width, area_width)
 }
 
 /// What [`side_panel`] did this frame.
@@ -129,7 +143,7 @@ pub fn side_panel<R>(ui: &mut Ui, look: &Look, id: &str, title: &str, area: Rect
         close: None,
         grip: None,
         pushed,
-        width: clamp_side_width(st.width, area.width()),
+        width: width_of(&ctx, id, st.width, area.width()),
         changed: false,
     };
     if !*open {
@@ -154,7 +168,7 @@ pub fn side_panel<R>(ui: &mut Ui, look: &Look, id: &str, title: &str, area: Rect
     let g = ui.interact(grip, key(id).with("grip"), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
     let edge = if g.hovered() || g.dragged() { Stroke::new(2.0, look.accent) } else { Stroke::new(1.0, look.edge) };
     ui.painter().vline(rect.left(), rect.y_range(), edge);
-    if g.dragged() {
+    if g.dragged() && fixed(&ctx, id).is_none() {
         let w = clamp_side_width(width - g.drag_delta().x, area.width());
         if w != st.width {
             st.width = w;
@@ -193,7 +207,7 @@ pub fn side_panel<R>(ui: &mut Ui, look: &Look, id: &str, title: &str, area: Rect
     if changed {
         set_side_state(&ctx, id, st);
     }
-    SideOut { inner: Some(inner), rect, close, grip: Some(grip), pushed, width: clamp_side_width(st.width, area.width()), changed }
+    SideOut { inner: Some(inner), rect, close, grip: Some(grip), pushed, width: width_of(&ctx, id, st.width, area.width()), changed }
 }
 
 /// [`side_panel`] on its own layer above the app's panels, so it lies over content that is drawn
