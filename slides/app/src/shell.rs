@@ -172,6 +172,9 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd("Zoom in", "view.zoomIn", NO, "Ctrl++"),
             Cmd("Zoom out", "view.zoomOut", NO, "Ctrl+-"),
             Cmd("Fit", "view.fit", NO, ""),
+            Sep,
+            Check("Show the menus", "slides.compact", NO, "menus"),
+            Cmd("Full screen", "slides.fullscreen", NO, "F11"),
         ],
     ),
     (
@@ -357,7 +360,21 @@ pub struct Shell {
     presenter: Rc<Cell<bool>>,
     /// A show has been seen since [`Self::presenter`] was set (it is cleared when that show ends).
     presenting: bool,
+    /// Compact mode: the name and menus row hidden, only the toolbar shown (Ctrl+Shift+F), kept
+    /// per browser under the shared key `starbase.compact.slides`.
+    compact: bool,
+    /// The remembered compact flag has been read.
+    compact_loaded: bool,
+    /// Toolbar groups last frame: (in the bar, in the "..." menu), for the test hook.
+    tools_split: (usize, usize),
 }
+
+/// The app name in the shared compact-mode key (`starbase.compact.slides`).
+const COMPACT_APP: &str = "slides";
+/// Below this width the menus fold into one "Menu" button (the right-hand buttons keep their room).
+const NARROW_MENUS: f32 = 880.0;
+/// Room kept at the toolbar's right end for the compact-mode arrow.
+const ARROW_ROOM: f32 = 40.0;
 
 /// Where the Slideshow button was drawn last (egui points, which are CSS pixels), in egui's
 /// temporary data: the browser build asks for full screen when a click lands there (`fullscreen`).
@@ -405,11 +422,24 @@ impl Shell {
         if app.show.is_some() {
             return;
         }
+        if !self.compact_loaded {
+            self.compact_loaded = true;
+            self.compact = starbase_design::browser::load_compact(COMPACT_APP).unwrap_or(false);
+            // F11 = View > Full screen (once; nothing off the browser).
+            starbase_design::browser::install_f11();
+        }
+        // Ctrl+Shift+F hides or shows the menus, as in Docs and Google Slides.
+        let flip = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F);
+        if ctx.input_mut(|i| i.consume_shortcut(&flip)) {
+            self.set_compact(!self.compact);
+        }
         egui::Panel::top("slides_head")
             .frame(egui::Frame::NONE.fill(pal.head).inner_margin(egui::Margin { left: 12, right: 16, top: 8, bottom: 6 }))
             .show(ui, |ui| {
-                self.title_and_menus(app, ui, drive, &pal);
-                ui.add_space(6.0);
+                if !self.compact {
+                    self.title_and_menus(app, ui, drive, &pal);
+                    ui.add_space(6.0);
+                }
                 self.toolbar(app, ui, drive, &pal);
             });
         if let Some(d) = drive {
@@ -421,8 +451,16 @@ impl Shell {
         }
     }
 
+    /// Hides or shows the menus and remembers the choice in this browser.
+    fn set_compact(&mut self, on: bool) {
+        if on != self.compact {
+            self.compact = on;
+            starbase_design::browser::save_compact(COMPACT_APP, on);
+        }
+    }
+
     fn title_and_menus(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
-        ui.horizontal(|ui| {
+        let row = ui.horizontal(|ui| {
             ui.add_space(4.0);
             // The app switcher (card #51): the same logo button and seven-app panel as Sheets and Drive.
             let look = starbase_design::ui::Look::pick(pal.dark);
@@ -434,20 +472,32 @@ impl Shell {
             if let (Some(slug), Some(d)) = (sw.chosen, drive) {
                 go_app(d, slug);
             }
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.horizontal(|ui| self.title(app, ui, drive, pal));
-                ui.horizontal(|ui| {
-                    flat(ui, pal);
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.spacing_mut().button_padding = vec2(7.0, 2.0);
+            // One row, as Google Slides (card 52): the name, then the menus. The name gives way
+            // (cut with "...") when the window is narrow.
+            let narrow = ui.available_width() < NARROW_MENUS;
+            let name_room = (ui.available_width() - 760.0).clamp(90.0, 300.0);
+            ui.scope(|ui| {
+                ui.set_max_width(name_room);
+                self.title(app, ui, drive, pal);
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                flat(ui, pal);
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.spacing_mut().button_padding = vec2(7.0, 2.0);
+                if narrow {
+                    // Too narrow for the menus beside the right-hand buttons: one "Menu" button
+                    // holds them all, so nothing overlaps.
+                    menu_bar_menu(ui, "Menu", pal, |ui| {
+                        for (title, items) in MENUS {
+                            ui.menu_button(*title, |ui| self.menu_items(app, ui, drive, items, pal));
+                        }
+                    });
+                } else {
                     for (title, items) in MENUS {
-                        let config = egui::containers::menu::MenuConfig::new().style(menu_style(*pal));
-                        let _ = egui::containers::menu::MenuButton::new(RichText::new(*title).size(14.0).color(pal.text))
-                            .config(config)
-                            .ui(ui, |ui| self.menu_items(app, ui, drive, items, pal));
+                        menu_bar_menu(ui, title, pal, |ui| self.menu_items(app, ui, drive, items, pal));
                     }
-                });
+                }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let present = Button::image_and_text(
@@ -506,6 +556,7 @@ impl Shell {
                 }
             });
         });
+        target(ui.ctx(), "chrome:title-menus", row.response.rect);
     }
 
     /// The presentation's name (click to rename one on the server) and how saving is going.
@@ -527,7 +578,7 @@ impl Shell {
                 self.renaming = None;
             }
         } else {
-            let label = ui.add(egui::Label::new(RichText::new(&stem).size(18.0).color(pal.text)).sense(egui::Sense::click()));
+            let label = ui.add(egui::Label::new(RichText::new(&stem).size(18.0).color(pal.text)).truncate().sense(egui::Sense::click()));
             if drive.is_some() && label.on_hover_text("Rename").clicked() {
                 self.renaming = Some(stem.clone());
             }
@@ -550,30 +601,83 @@ impl Shell {
 
     fn toolbar(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
         let may_edit = !drive.is_some_and(|d| d.view_only());
-        egui::Frame::NONE.fill(pal.toolbar).corner_radius(24.0).inner_margin(egui::Margin::symmetric(10, 3)).show(ui, |ui| {
+        let look = starbase_design::ui::Look::pick(pal.dark);
+        let compact = self.compact;
+        let mut flip = false;
+        let mut split = (0, 0);
+        // The groups draw through one RefCell so each item's closure can borrow the window and app.
+        let cell = std::cell::RefCell::new((&mut *self, &mut *app));
+        let framed = egui::Frame::NONE.fill(pal.toolbar).corner_radius(24.0).inner_margin(egui::Margin::symmetric(10, 3)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 flat(ui, pal);
                 let s = ui.spacing_mut();
                 s.item_spacing.x = 2.0;
                 s.button_padding = vec2(4.0, 2.0);
-                ui.add_enabled_ui(may_edit, |ui| self.tools_history(app, ui, drive, pal));
-                bar(ui, pal);
-                self.tools_zoom(app, ui, drive, pal);
-                bar(ui, pal);
-                ui.add_enabled_ui(may_edit, |ui| {
-                    self.tools_insert(app, ui, drive, pal);
-                    bar(ui, pal);
-                    self.tools_font(app, ui, drive, pal);
-                    bar(ui, pal);
-                    self.tools_text(app, ui, drive, pal);
-                    bar(ui, pal);
-                    self.tools_look(app, ui, drive, pal);
-                    bar(ui, pal);
-                    self.tools_slide(app, ui, drive, pal);
+                // As many groups as fit, in order; the rest go into the "..." menu (the shared
+                // overflow_toolbar), leaving room at the right end for the compact-mode arrow.
+                let mut items: Vec<starbase_design::ui::ToolbarItem> = TOOL_GROUPS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| {
+                        let cell = &cell;
+                        starbase_design::ui::ToolbarItem {
+                            name,
+                            draw: Box::new(move |ui: &mut Ui, place| {
+                                let mut g = cell.borrow_mut();
+                                let (me, app) = &mut *g;
+                                let draw = |ui: &mut Ui, me: &mut Shell, app: &mut SlideApp| match i {
+                                    0 => ui.add_enabled_ui(may_edit, |ui| me.tools_history(app, ui, drive, pal)).response,
+                                    1 => ui.scope(|ui| me.tools_zoom(app, ui, drive, pal)).response,
+                                    2 => ui.add_enabled_ui(may_edit, |ui| me.tools_insert(app, ui, drive, pal)).response,
+                                    3 => ui.add_enabled_ui(may_edit, |ui| me.tools_font(app, ui, drive, pal)).response,
+                                    4 => ui.add_enabled_ui(may_edit, |ui| me.tools_text(app, ui, drive, pal)).response,
+                                    5 => ui.add_enabled_ui(may_edit, |ui| me.tools_look(app, ui, drive, pal)).response,
+                                    _ => ui.add_enabled_ui(may_edit, |ui| me.tools_slide(app, ui, drive, pal)).response,
+                                };
+                                match place {
+                                    starbase_design::ui::Place::Bar => {
+                                        draw(ui, me, app);
+                                        if i + 1 < TOOL_GROUPS.len() {
+                                            bar(ui, pal);
+                                        }
+                                    }
+                                    starbase_design::ui::Place::Menu => {
+                                        ui.horizontal(|ui| {
+                                            flat(ui, pal);
+                                            draw(ui, me, app);
+                                        });
+                                    }
+                                }
+                            }),
+                        }
+                    })
+                    .collect();
+                let out = starbase_design::ui::overflow_toolbar(ui, look, "slides-tools", ARROW_ROOM, icons::icon("more_vert", pal.text), &mut items);
+                split = (out.shown, out.hidden);
+                if let Some(r) = out.more {
+                    target(ui.ctx(), "toolbar:more", r);
+                }
+                // The right end: the compact-mode arrow ("Hide the menus").
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (icon, tip) = if compact {
+                        ("keyboard_arrow_down", "Show the menus (Ctrl+Shift+F)")
+                    } else {
+                        ("keyboard_arrow_up", "Hide the menus (Ctrl+Shift+F)")
+                    };
+                    let r = icon_button(ui, icon, false, pal).on_hover_text(tip);
+                    target(ui.ctx(), "toolbar:compact", r.rect);
+                    if r.clicked() {
+                        flip = true;
+                    }
                 });
             });
         });
+        target(ui.ctx(), "chrome:toolbar", framed.response.rect);
+        self.tools_split = split;
+        if flip {
+            self.set_compact(!self.compact);
+        }
     }
 
     /// New slide, Undo, Redo.
@@ -776,7 +880,9 @@ impl Shell {
                     // The desktop program opens files on this computer.
                     let (label, keys) =
                         if *id == "slides.home" && drive.is_some_and(|d| d.desktop()) { ("Open…", "Ctrl+O") } else { (*label, *keys) };
-                    if ui.add_enabled(enabled, row(menu_icon(id, label), label, keys, width, pal)).clicked() {
+                    let r = ui.add_enabled(enabled, row(menu_icon(id, label), label, keys, width, pal));
+                    target(ui.ctx(), &format!("item:{label}"), r.rect);
+                    if r.clicked() {
                         self.run(app, drive, id, params(p));
                         ui.close();
                     }
@@ -882,6 +988,7 @@ impl Shell {
             "comments" => app.ui.pane.as_deref() == Some("comments"),
             "ruler" => app.ui.ruler,
             "guides" => app.ui.guides,
+            "menus" => !self.compact,
             "hidden" => app.session.active().is_some_and(|d| d.doc.slides.get(d.selection.slide).is_some_and(|s| s.hidden)),
             k => k.strip_prefix("theme:").is_some_and(|m| Mode::parse(m) == self.mode),
         }
@@ -905,6 +1012,8 @@ impl Shell {
     /// Our own commands.
     fn own(&mut self, app: &mut SlideApp, drive: Option<&dyn Drive>, id: &str, p: Value) -> Result<Value, String> {
         match id {
+            "compact" => self.set_compact(!self.compact),
+            "fullscreen" => starbase_design::browser::toggle_fullscreen(),
             "new" => match drive {
                 Some(d) => d.new_presentation(),
                 None => {
@@ -989,6 +1098,9 @@ impl Shell {
             "saveIcon": drive.map(|d| save_info(app, d).kind.word()),
             "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
             "historyOpen": drive.is_some_and(|d| d.history_open()),
+            "compact": self.compact,
+            "fullscreen": starbase_design::browser::is_fullscreen(),
+            "toolbar": {"groupsInBar": self.tools_split.0, "groupsInMoreMenu": self.tools_split.1},
         })
     }
 }
@@ -1007,6 +1119,16 @@ fn save_info(app: &SlideApp, d: &dyn Drive) -> starbase_savestate::SaveInfo {
     // Version history lives on the server (the same rule as its menu entry).
     let history = d.file_id().is_some() && !d.desktop() && !d.view_only();
     SaveInfo { kind, when: None, version: None, detail, local: d.saved_text().contains("this computer"), history }
+}
+
+/// The toolbar's groups, left to right (names for the test hook).
+const TOOL_GROUPS: [&str; 7] = ["history", "zoom", "insert", "font", "text", "look", "slide"];
+
+/// One of the menu bar's menus, in the window's menu style; its place is a test-hook target.
+fn menu_bar_menu(ui: &mut Ui, title: &str, pal: &Palette, add: impl FnOnce(&mut Ui)) {
+    let config = egui::containers::menu::MenuConfig::new().style(menu_style(*pal));
+    let (r, _) = egui::containers::menu::MenuButton::new(RichText::new(title).size(14.0).color(pal.text)).config(config).ui(ui, add);
+    target(ui.ctx(), &format!("menu:{title}"), r.rect);
 }
 
 #[derive(Clone, Default)]
@@ -1033,6 +1155,8 @@ pub fn targets(ctx: &egui::Context) -> Value {
 const READ_ONLY_OK: &[&str] = &[
     "slides.download",
     "slides.theme",
+    "slides.compact",
+    "slides.fullscreen",
     "slides.home",
     "slides.new",
     "slides.templates",
