@@ -386,6 +386,11 @@ const SHOW_MENUS_ROOM: f32 = 120.0;
 
 /// Where the Slideshow button was drawn last (egui points, which are CSS pixels), in egui's
 /// temporary data: the browser build asks for full screen when a click lands there (`fullscreen`).
+/// Drops the stored Slideshow button rect (the menus are hidden, so there is no button).
+pub fn forget_slideshow_rect(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<egui::Rect>(slideshow_rect_id()));
+}
+
 pub fn slideshow_rect_id() -> egui::Id {
     egui::Id::unique("starslides_slideshow_rect")
 }
@@ -451,6 +456,10 @@ impl Shell {
                 if !self.compact {
                     self.title_and_menus(app, ui, drive, &pal);
                     ui.add_space(6.0);
+                } else {
+                    // The Slideshow button isn't drawn: forget its rect, or the browser's
+                    // full-screen click listener (fullscreen.rs) starts a show on "Show menus".
+                    forget_slideshow_rect(ui.ctx());
                 }
                 self.toolbar(app, ui, drive, &pal);
             });

@@ -25,6 +25,8 @@ use crate::headerfit;
 use crate::topbar::{self, ICON_BOX};
 use crate::ui::Look;
 
+/// The Search menus box height (same as Share and the account picture).
+pub const SEARCH_H: f32 = topbar::CONTROL_H;
 /// The header's height: two 28 px lines and a little air (design A5).
 pub const HEIGHT: f32 = 64.0;
 /// One line of the left block.
@@ -375,7 +377,7 @@ fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn 
         ui.add_space(topbar::GAP);
         let wide = headerfit::search_wide(window);
         let w = if wide { if window >= 1100.0 { 200.0 } else { 160.0 } } else { 32.0 };
-        let (rect, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(vec2(w, SEARCH_H), Sense::hover());
         let r = ui.interact(rect, ui.scope_id().with("header_search"), Sense::click()).on_hover_text("Search menus (Alt+/)");
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Search menus (Alt+/)"));
         ui.painter().rect(rect, 16.0, if r.hovered() { look.hover } else { look.card }, Stroke::new(1.0, look.edge), egui::StrokeKind::Inside);
