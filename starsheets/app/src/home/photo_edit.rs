@@ -36,8 +36,8 @@ const PREVIEW: u32 = 1024;
 const COARSE: u32 = 512;
 /// The filter tiles' pictures.
 const TILE: u32 = 96;
-/// The right-hand panel, the bars.
-const PANEL: f32 = 360.0;
+/// The shared side panel's id (its width is remembered per id), and the top bar's height.
+const PANEL_ID: &str = "photo_edit_panel";
 const TOP: f32 = 56.0;
 /// The one-line message strip under the top bar (only while there is a message).
 const STRIP: f32 = 32.0;
@@ -767,6 +767,14 @@ impl Editor {
                     self.cancel();
                 }
             }
+            if !asking {
+                // C / A / F pick the tab (the editor has no text field a letter could belong to).
+                for (key, tab) in [(Key::C, Tab::Crop), (Key::A, Tab::Adjust), (Key::F, Tab::Filters)] {
+                    if i.consume_key(Modifiers::NONE, key) {
+                        self.tab = tab;
+                    }
+                }
+            }
             held_compare = i.key_down(Key::Backslash);
         });
         if save_key {
@@ -782,7 +790,10 @@ impl Editor {
         egui::Area::new(egui::Id::unique("photo_edit")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click());
             ui.painter().rect_filled(rect, 0, theme::page());
-            let panel = Rect::from_min_max(pos2(rect.right() - PANEL, rect.top() + TOP), rect.max);
+            // The shared side panel keeps its own width (drag its edge); the picture is always
+            // pushed aside, never covered.
+            let panel_w = starbase_design::ui::side_width(ctx, PANEL_ID, rect.width());
+            let panel = Rect::from_min_max(pos2(rect.right() - panel_w, rect.top() + TOP), rect.max);
             let top = Rect::from_min_size(rect.min, vec2(rect.width(), TOP));
             let strip_h = if self.error.is_some() || self.message.is_some() { STRIP } else { 0.0 };
             let strip = Rect::from_min_max(pos2(rect.left(), top.bottom()), pos2(panel.left(), top.bottom() + strip_h));
@@ -792,7 +803,7 @@ impl Editor {
             if strip_h > 0.0 {
                 self.strip_ui(ui, strip);
             }
-            self.panel_ui(ui, panel);
+            self.panel_ui(ui, Rect::from_min_max(pos2(rect.left(), panel.top()), rect.max));
         });
         self.ask_ui(ctx, store);
         self.settle(ctx.input(|i| i.pointer.any_down()));
@@ -818,14 +829,14 @@ impl Editor {
             self.cancel();
         }
         bar.add_space(house::S);
-        bar.label(RichText::new("Edit photo").size(18.0).color(theme::text()));
+        bar.label(RichText::new("Edit photo").size(house::TITLE).color(theme::text()));
         bar.add_space(house::M);
         let name = bar.add(egui::Label::new(RichText::new(&self.name).size(house::BODY).color(theme::text_dim())).truncate());
         house::target(bar.ctx(), "photo_edit:title", name.rect);
 
         // The middle group, centred on the stage (the picture), as in the mockup.
         let mid_w = 2.0 * house::BUTTON_HEIGHT + 140.0;
-        let cx = ((top.left() + top.right() - PANEL) / 2.0).max(name.rect.right() + mid_w / 2.0 + house::M);
+        let cx = ((top.left() + top.right() - starbase_design::ui::side_width(ctx, PANEL_ID, top.width())) / 2.0).max(name.rect.right() + mid_w / 2.0 + house::M);
         let mid = Rect::from_center_size(pos2(cx, top.center().y), vec2(mid_w, top.height()));
         let mut m = ui.new_child(egui::UiBuilder::new().max_rect(mid).layout(Layout::left_to_right(Align::Center)));
         house::form_style(&mut m);
@@ -909,7 +920,7 @@ impl Editor {
         let tex = if self.comparing { self.original.as_ref() } else { self.preview.as_ref() };
         let Some(tex) = tex else {
             let text = if self.error.is_some() && self.src.is_none() { "" } else { "Loading…" };
-            painter.text(stage.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(16.0), theme::text_dim());
+            painter.text(stage.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(house::BODY), theme::text_dim());
             return;
         };
         let [w, h] = tex.size();
@@ -1007,31 +1018,44 @@ impl Editor {
         }
     }
 
-    fn panel_ui(&mut self, ui: &mut Ui, panel: Rect) {
-        ui.painter().rect_filled(panel, 0, theme::card());
-        ui.painter().vline(panel.left(), panel.y_range(), Stroke::new(1.0, theme::divider()));
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(panel.shrink(house::L)).layout(Layout::top_down(Align::Min)));
-        house::form_style(&mut ui);
-        let mut tab = [Tab::Crop, Tab::Adjust, Tab::Filters].iter().position(|t| *t == self.tab).unwrap_or(1);
-        if house::tabs(&mut ui, &mut tab, &["Crop", "Adjust", "Filters"]) {
-            self.tab = [Tab::Crop, Tab::Adjust, Tab::Filters][tab];
-        }
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut ui, |ui| {
-            ui.set_width(ui.available_width() - house::SCROLL_ROOM);
-            match self.tab {
-                Tab::Crop => self.crop_panel(ui),
-                Tab::Adjust => self.adjust_panel(ui),
-                Tab::Filters => self.filters_panel(ui),
+    /// The shared side panel on the right of `area` (the editor under its top bar).
+    fn panel_ui(&mut self, ui: &mut Ui, area: Rect) {
+        let look = starbase_design::ui::Look::DARK;
+        let mut open = true;
+        let sp = starbase_design::ui::side_panel(ui, &look, PANEL_ID, "Edit", area, &mut open, |ui| {
+            house::form_style(ui);
+            let tabs = [Tab::Crop, Tab::Adjust, Tab::Filters];
+            let mut tab = tabs.iter().position(|t| *t == self.tab).unwrap_or(1);
+            let items = [("crop", "Crop", "C"), ("tune", "Adjust", "A"), ("photo_filter", "Filters", "F")];
+            if house::icon_tabs(ui, &mut tab, &items) {
+                self.tab = tabs[tab];
             }
-            // Back to the original (one undo step). Out of the top bar so one slip can't lose
-            // everything next to Compare; card 95 PR 4 moves it into the panel's ⋯ menu.
-            house::gap(ui);
-            let reset = ui.add_enabled(!self.edits.is_identity(), house::quiet_in("Reset all edits", paint::accent()));
-            house::target(ui.ctx(), "photo_edit:reset", reset.rect);
-            if reset.on_hover_text("Back to the original picture (Undo brings the edits back)").clicked() {
-                self.reset();
-            }
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_width(ui.available_width() - house::SCROLL_ROOM);
+                match self.tab {
+                    Tab::Crop => self.crop_panel(ui),
+                    Tab::Adjust => self.adjust_panel(ui),
+                    Tab::Filters => self.filters_panel(ui),
+                }
+                // Back to the original (one undo step). Out of the top bar so one slip can't lose
+                // everything next to Compare; card 95 PR 4 moves it into the panel's ⋯ menu.
+                house::gap(ui);
+                let reset = ui.add_enabled(!self.edits.is_identity(), house::quiet_in("Reset all edits", paint::accent()));
+                house::target(ui.ctx(), "photo_edit:reset", reset.rect);
+                if reset.on_hover_text("Back to the original picture (Undo brings the edits back)").clicked() {
+                    self.reset();
+                }
+            });
         });
+        if let Some(c) = &sp.close {
+            house::target(ui.ctx(), "photo_edit:panel_close", c.rect);
+        }
+        house::target(ui.ctx(), "photo_edit:panel", sp.rect);
+        if !open {
+            // The panel's × is the editor's one way out too: same as ✕ and Esc.
+            self.cancel();
+            starbase_design::ui::set_side_state(ui.ctx(), PANEL_ID, starbase_design::ui::SideState { open: true, ..starbase_design::ui::side_state(ui.ctx(), PANEL_ID) });
+        }
     }
 
     fn crop_panel(&mut self, ui: &mut Ui) {
@@ -1357,20 +1381,13 @@ fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, min: f32, max: f32, default
     *v != before
 }
 
-/// A pill-shaped choice (aspect presets).
+/// A pill-shaped choice (aspect presets, Red eye): the shared quiet button, lit when `on`.
 fn chip(ui: &mut Ui, label: &str, on: bool) -> bool {
     chip_rect(ui, label, on).0
 }
 
 fn chip_rect(ui: &mut Ui, label: &str, on: bool) -> (bool, Rect) {
-    let r = ui.add(
-        egui::Button::new(RichText::new(label).size(house::BODY).color(if on { paint::accent() } else { theme::text() }))
-            .fill(if on { paint::selected() } else { theme::card() })
-            .stroke(Stroke::new(1.0, if on { paint::accent() } else { theme::edge() }))
-            .corner_radius(16)
-            .min_size(vec2(0.0, 32.0))
-            .selected(on),
-    );
+    let r = ui.add(house::quiet_with(None, label, on));
     (r.clicked(), r.rect)
 }
 
@@ -1515,6 +1532,8 @@ impl Editor {
             "uploads": self.uploads,
             "preview": match &self.shown { None => "none", Some((_, true)) => "coarse", Some(_) => "full" },
             "colours": paint::snapshot(),
+            // Card 95 PR 3: the panel is the shared side panel (targets photo_edit:panel, tab:<name>).
+            "panel": { "shared": true, "tabs": ["Crop", "Adjust", "Filters"], "tabKeys": ["C", "A", "F"], "current": self.tab.name() },
             // Card 95 PR 2: every action is in the top bar; these say what it shows.
             "bar": {
                 "bottomBar": false,
@@ -1953,6 +1972,17 @@ mod tests {
         h.run();
         h.run();
         assert_eq!(h.state().ed.renders, renders, "nothing rendered again when nothing changed");
+    }
+
+    #[test]
+    fn the_panel_tabs_have_icons_and_c_a_f_keys() {
+        let mut h = harness(reply(true, &[]));
+        for (key, tab) in [(Key::C, Tab::Crop), (Key::F, Tab::Filters), (Key::A, Tab::Adjust)] {
+            h.key_press(key);
+            h.run();
+            assert_eq!(h.state().ed.tab, tab, "{key:?}");
+        }
+        assert!(["crop", "tune", "photo_filter"].iter().all(|n| crate::icons::has(n)));
     }
 
     #[test]

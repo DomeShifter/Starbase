@@ -68,8 +68,6 @@ starsheets/app/src/home/mod.rs raw-button 1
 starsheets/app/src/home/notes/app.rs raw-button 1
 starsheets/app/src/home/notes/wall.rs raw-button 1
 starsheets/app/src/home/notes/wall.rs raw-textbox 2
-starsheets/app/src/home/photo_edit.rs raw-button 1
-starsheets/app/src/home/photo_edit.rs text-size 2
 starsheets/app/src/home/photos.rs raw-button 1
 starsheets/app/src/home/photos.rs text-size 1
 starsheets/app/src/home/photos/albums.rs raw-textbox 1
