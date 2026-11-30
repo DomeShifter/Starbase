@@ -11,7 +11,14 @@ KINDS = [
     ("text-size", [".size(", "FontId::proportional("]),
     ("raw-button", ["Button::new(", ".button(", ".small_button("]),
     ("raw-textbox", ["TextEdit::singleline(", "TextEdit::multiline(", "text_edit_singleline(", "text_edit_multiline("]),
+    ("raw-colour", ["Color32::from_rgb(", "Color32::from_rgba_unmultiplied(", "Color32::from_rgba_premultiplied(",
+                    "Color32::from_gray(", "Color32::from_black_alpha(", "Color32::from_white_alpha(", "Color32::from_hex("]),
+    ("raw-radius", ["CornerRadius::same(", ".corner_radius("]),
+    ("raw-shadow", ["Shadow {"]),
+    ("raw-loading", ["Spinner::new(", ".spinner(", '"Loading']),
+    ("ok-button", ['"OK"']),
 ]
+NUMBER_ONLY = ("text-size", "raw-radius")
 OUT = ROOT / "starsheets/crates/design/blocks-allow.txt"
 
 
@@ -24,7 +31,7 @@ def count(source):
             n = 0
             for needle in needles:
                 for m in re.finditer(re.escape(needle), line):
-                    if kind == "text-size" and not line[m.end():m.end() + 1].isdigit():
+                    if kind in NUMBER_ONLY and not line[m.end():m.end() + 1].isdigit():
                         continue
                     # whole names only: RadioButton::new( is not Button::new( (same as blocks_check.rs)
                     if needle[0].isalpha() and m.start() and (line[m.start() - 1].isalnum() or line[m.start() - 1] == "_"):
