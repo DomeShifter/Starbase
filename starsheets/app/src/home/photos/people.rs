@@ -932,7 +932,6 @@ impl PhotoMode {
                     .on_hover_cursor(egui::CursorIcon::Text)
                     .on_hover_text("Click to rename");
                 house::target(ctx, "people:title", t.rect);
-        house::target(ctx, "photos:page-title", t.rect);
                 if t.clicked() {
                     self.start_naming(c);
                 }
