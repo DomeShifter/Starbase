@@ -86,6 +86,8 @@ struct State {
     /// Who is signed in: name, username, avatar colour (for the account button).
     me: Option<(String, String, String)>,
     view_only: bool,
+    /// The server says this person may only comment (or view): Share is greyed for them.
+    cannot_change: bool,
     /// Files read from the server, waiting to open in the app on the next frame.
     opened: Vec<(String, Vec<u8>)>,
     /// When the first-slide preview picture is due (ms), and when the last one went.
@@ -167,10 +169,12 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok((200, _, body)) = fetch("GET", &url, None, None).await {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                if v["you"].as_str() == Some("view") {
+                let you = v["you"].as_str().unwrap_or("view");
+                if you == "view" {
                     link.state.borrow_mut().view_only = true;
-                    link.ctx.request_repaint();
                 }
+                link.state.borrow_mut().cannot_change = !starbase_design::share_rule::can_share(you);
+                link.ctx.request_repaint();
             }
         });
     }
@@ -570,6 +574,11 @@ impl crate::shell::Drive for Link {
 
     fn view_only(&self) -> bool {
         self.state.borrow().view_only
+    }
+
+    fn can_change(&self) -> bool {
+        let s = self.state.borrow();
+        !s.view_only && !s.cannot_change
     }
 
     fn me(&self) -> Option<(String, String, String)> {

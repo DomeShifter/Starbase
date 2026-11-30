@@ -1149,7 +1149,8 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
     let info = save_info(ui.ctx(), dirty);
     let viewer = info.kind == starbase_savestate::SaveKind::ViewOnly;
     #[cfg(target_arch = "wasm32")]
-    let share = (!viewer).then(|| starbase_design::header::Share { enabled: crate::share::can_share(), shared_with: None });
+    // Greyed, never hidden, for viewers and commenters (share_rule, James 2026-11-30).
+    let share = Some(starbase_design::header::Share { enabled: !viewer && crate::share::can_share(), shared_with: None });
     #[cfg(not(target_arch = "wasm32"))]
     let share = None;
     let bar = starbase_design::header::Bar { save: &info, dark: theme::photo_dark(), page: theme::page(), comments: None, share, search: true };

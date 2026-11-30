@@ -46,7 +46,7 @@ pub struct Bar<'a> {
     pub page: Color32,
     /// `Some(open)` shows the comments button (Docs, Slides); `None` hides it (Sheets).
     pub comments: Option<bool>,
-    /// `None`: no Share (viewers, desktop files).
+    /// `None`: no Share (desktop files only). Viewers and commenters get it greyed (share_rule).
     pub share: Option<Share>,
     /// Shows the "Search menus" box.
     pub search: bool,
@@ -81,6 +81,8 @@ pub struct Out {
     pub history: bool,
     pub retry: bool,
     pub share: bool,
+    /// The greyed Share's note is showing (hover, or a recent click or tap).
+    pub share_note: bool,
     pub comments: bool,
     pub search: bool,
     /// The chip's words ("Saved 2 min ago").
@@ -331,8 +333,10 @@ fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn 
         let wide = headerfit::share_wide(window);
         let size = if wide { vec2(104.0, SHARE_H) } else { vec2(40.0, SHARE_H) };
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        let sense = if share.enabled { Sense::click() } else { Sense::hover() };
-        let r = ui.interact(rect, ui.scope_id().with("header_share"), sense).on_hover_text("Share with people or by link");
+        // Greyed Share still senses clicks: a click or tap shows the note (crate::share_rule).
+        let id = ui.scope_id().with("header_share");
+        let r = ui.interact(rect, id, Sense::click());
+        let r = if share.enabled { r.on_hover_text("Share with people or by link") } else { r };
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, share.enabled, "Share"));
         let fill = if !share.enabled {
             look.dim
@@ -362,8 +366,12 @@ fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn 
             Some(n) if !wide => count_badge(ui.painter(), Pos2::new(rect.max.x - 4.0, rect.min.y + 4.0), n, look),
             _ => {}
         }
-        out.share = r.clicked();
+        out.share = share.enabled && r.clicked();
         out.at("bar:share", rect);
+        if !share.enabled && crate::share_rule::note_on(ui, &r, id) {
+            out.share_note = true;
+            out.at("share:note", rect);
+        }
         if let Some(n) = share.shared_with.filter(|n| *n > 0 && wide) {
             ui.add_space(6.0);
             faces(ui, n, look);
@@ -552,11 +560,15 @@ mod tests {
 
     /// Runs the header in a headless egui frame `w` wide with a long name and 8 menus.
     fn run(w: f32, share: Option<Share>) -> Out {
-        let ctx = egui::Context::default();
+        run_in(&egui::Context::default(), w, share, Vec::new())
+    }
+
+    /// [`run`] on a given context with input events (for clicks).
+    fn run_in(ctx: &egui::Context, w: f32, share: Option<Share>, events: Vec<egui::Event>) -> Out {
         let mut got = Out::default();
         let titles = ["File", "Edit", "View", "Insert", "Format", "Data", "Tools", "Help"];
         let name = "A".repeat(150);
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, 800.0))), ..Default::default() };
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, 800.0))), events, ..Default::default() };
         let mut frame = ctx.run_ui(input, |ui| {
             egui::Panel::top("h").exact_size(HEIGHT).show(ui, |ui| {
                 let info = SaveInfo { kind: SaveKind::Saved, ..Default::default() };
@@ -602,8 +614,35 @@ mod tests {
         }
     }
 
+    /// James 2026-11-30: a greyed Share (viewer, commenter, failed item) shows the note on hover
+    /// and stays showing after a click or tap (touch has no hover); it never opens the dialog.
     #[test]
-    fn viewers_get_no_share() {
+    fn greyed_share_shows_the_note_on_click_and_never_opens() {
+        let ctx = egui::Context::default();
+        let greyed = Some(Share { enabled: false, shared_with: None });
+        let first = run_in(&ctx, 1280.0, greyed, Vec::new());
+        assert!(!first.share_note, "no note before any pointer");
+        let at = rect(&first, "bar:share").center();
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let hover = run_in(&ctx, 1280.0, greyed, vec![egui::Event::PointerMoved(at)]);
+        assert!(hover.share_note, "note on hover");
+        run_in(&ctx, 1280.0, greyed, vec![button(true)]);
+        let click = run_in(&ctx, 1280.0, greyed, vec![button(false)]);
+        assert!(!click.share, "a greyed Share never opens the dialog");
+        let gone = run_in(&ctx, 1280.0, greyed, vec![egui::Event::PointerGone]);
+        assert!(gone.share_note, "the note stays after a tap, with no hover");
+        assert!(gone.targets.iter().any(|t| t.0 == "share:note"));
+        // Enabled (editor, owner): opens, no note.
+        let ctx = egui::Context::default();
+        let on = Some(Share { enabled: true, shared_with: None });
+        run_in(&ctx, 1280.0, on, Vec::new());
+        run_in(&ctx, 1280.0, on, vec![egui::Event::PointerMoved(at), button(true)]);
+        let click = run_in(&ctx, 1280.0, on, vec![button(false)]);
+        assert!(click.share && !click.share_note);
+    }
+
+    #[test]
+    fn desktop_files_get_no_share() {
         let out = run(1280.0, None);
         assert!(out.targets.iter().all(|t| t.0 != "bar:share"));
     }

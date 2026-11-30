@@ -235,9 +235,16 @@ pub(super) enum More {
 /// What an opened album offers (card 127 step 7): Share (the main button) for a manager,
 /// Slideshow when it has pictures, Add photos for an editor; the ⋮ menu holds Rename (manager),
 /// Download all (my own album, with pictures) and Delete album (only the owner).
+/// Who may share an album: its managers (the album's owners); the server refuses everyone else,
+/// who see Share greyed with the note.
+pub(super) fn album_share_allowed(role: &str) -> bool {
+    may(role).1
+}
+
 pub(super) fn album_head(role: &str, mine: bool, has_pics: bool) -> (Vec<Head>, Vec<More>) {
     let (edit, manage) = may(role);
-    let head = [(Head::Share, manage), (Head::Slideshow, has_pics), (Head::AddPhotos, edit)];
+    // Share is always shown, greyed for non-managers (starbase_design::share_rule, James 2026-11-30).
+    let head = [(Head::Share, true), (Head::Slideshow, has_pics), (Head::AddPhotos, edit)];
     let more = [(More::Rename, manage), (More::DownloadAll, mine && has_pics), (More::Delete, mine)];
     (head.into_iter().filter(|x| x.1).map(|x| x.0).collect(), more.into_iter().filter(|x| x.1).map(|x| x.0).collect())
 }
@@ -453,7 +460,7 @@ impl Albums {
             "ask": format!("{:?}", self.ask), "more": self.more,
             "head": self.open.as_ref().map(|c| {
                 let (h, m) = album_head(&self.role, c.owner.is_empty(), c.count > 0);
-                json!({"buttons": h.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>(), "menu": m.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>()})
+                json!({"buttons": h.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>(), "menu": m.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>(), "share_enabled": album_share_allowed(&self.role)})
             }),
         })
     }
@@ -771,10 +778,16 @@ impl PhotoMode {
                     let (r, names): (egui::Response, &[&str]) = match h {
                         Head::AddPhotos => (ui.add(house::secondary("Add photos")), &["album:add", "pill-Add photos"]),
                         Head::Slideshow => (ui.add(house::secondary("Slideshow")), &["album:slideshow"]),
-                        Head::Share => (ui.add(house::primary("Share")), &["album:share", "pill-Share"]),
+                        Head::Share => (ui.add_enabled(album_share_allowed(&self.alb.role), house::primary("Share")), &["album:share", "pill-Share"]),
                     };
                     for n in names {
                         house::target(&ctx, n, r.rect);
+                    }
+                    if *h == Head::Share
+                        && !album_share_allowed(&self.alb.role)
+                        && starbase_design::share_rule::note(ui, r.rect, ui.id().with("album_share_note"))
+                    {
+                        house::target(&ctx, "share:note", r.rect);
                     }
                     if r.clicked() {
                         match h {
@@ -987,12 +1000,14 @@ mod tests {
             ("manager", true, true, &[Share, Slideshow, AddPhotos], &[Rename, DownloadAll, Delete]),
             ("manager", true, false, &[Share, AddPhotos], &[Rename, Delete]),
             ("manager", false, true, &[Share, Slideshow, AddPhotos], &[Rename]),
-            ("editor", false, true, &[Slideshow, AddPhotos], &[]),
-            ("editor", false, false, &[AddPhotos], &[]),
-            ("viewer", false, true, &[Slideshow], &[]),
-            ("viewer", false, false, &[], &[]),
-            ("", false, true, &[Slideshow], &[]),
+            ("editor", false, true, &[Share, Slideshow, AddPhotos], &[]),
+            ("editor", false, false, &[Share, AddPhotos], &[]),
+            ("viewer", false, true, &[Share, Slideshow], &[]),
+            ("viewer", false, false, &[Share], &[]),
+            ("", false, true, &[Share, Slideshow], &[]),
         ];
+        assert!(album_share_allowed("manager"), "manager enabled");
+        assert!(!album_share_allowed("editor") && !album_share_allowed("viewer"), "others greyed");
         for (role, mine, pics, h, m) in cases {
             assert_eq!(album_head(role, mine, pics), (h.to_vec(), m.to_vec()), "{role} mine={mine} pics={pics}");
         }

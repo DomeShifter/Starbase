@@ -59,7 +59,19 @@ impl Home {
             }
         }
         house::menu_sep(ui);
-        if self.accounts && row(ui, "person_add", "Share…", "", single && !is_space) {
+        // One Share rule (starbase_design::share_rule, James 2026-11-30): editors and owners
+        // share; viewers and commenters see it greyed, with the note on hover and on click/tap.
+        let may_share = drive_share_allowed(self.role_of(item));
+        let share_row = self.accounts && row(ui, "person_add", "Share…", "", single && !is_space && may_share);
+        if self.accounts && single && !is_space && !may_share {
+            let r = rects.borrow().last().map(|(_, r)| *r);
+            if let Some(r) = r
+                && starbase_design::share_rule::note(ui, r, ui.id().with("drive_share_note"))
+            {
+                house::target(ui.ctx(), "share:note", r);
+            }
+        }
+        if share_row {
             let (folder, key) = match item {
                 Item::Folder(p) => (true, p.clone()),
                 Item::File(id) => (false, id.clone()),
@@ -709,7 +721,7 @@ impl Home {
                     }
                 });
             }
-            let can_share = self.accounts && self.role_of(&item) == "owner" && !matches!(&item, Item::Folder(p) if !p.contains('/'));
+            let can_share = self.accounts && drive_share_allowed(self.role_of(&item)) && !matches!(&item, Item::Folder(p) if !p.contains('/'));
             let labels: &[&str] = if can_share { &["Share…", "Close"] } else { &["Close"] };
             match house::actions_in(ui, labels, ACCENT) {
                 Some(0) if can_share => share = true,
@@ -821,6 +833,11 @@ pub(super) fn paste_message(status: &str) -> &'static str {
     }
 }
 
+/// The one Share rule for Drive items (starbase_design::share_rule): editors and owners.
+fn drive_share_allowed(role: &str) -> bool {
+    starbase_design::share_rule::can_share(role)
+}
+
 #[cfg(test)]
 mod paste_message_tests {
     #[test]
@@ -840,6 +857,14 @@ mod move_folders_tests {
 
     fn row(path: &str, role: &str) -> FolderRow {
         FolderRow { path: path.into(), role: role.into(), ..FolderRow::default() }
+    }
+
+    #[test]
+    fn share_rule_viewer_and_commenter_greyed_editor_enabled() {
+        assert!(!super::drive_share_allowed("view"), "viewer greyed");
+        assert!(!super::drive_share_allowed("comment"), "commenter greyed");
+        assert!(super::drive_share_allowed("edit"), "editor enabled");
+        assert!(super::drive_share_allowed("owner"), "owner enabled");
     }
 
     #[test]

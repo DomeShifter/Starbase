@@ -2067,8 +2067,10 @@ impl Shell {
             // Opening failed (or hasn't finished), or a share is being saved: greyed.
             Some(l) if l.id().is_some() && l.name().is_empty() => Some(false),
             Some(_) if self.share.waiting() => Some(false),
-            // A document on this computer (the desktop program's local mode), or a viewer: no Share.
-            Some(l) if !l.can_share() || l.view_only() => None,
+            // A document on this computer (the desktop program's local mode): no Share.
+            Some(l) if !l.can_share() => None,
+            // Viewers and commenters: greyed with the note, never hidden (share_rule, James 2026-11-30).
+            Some(l) if !share_allowed(l.view_only(), l.comment_only()) => Some(false),
             Some(_) => Some(true),
             None => Some(false),
         }
@@ -2882,5 +2884,22 @@ impl Shell {
         }
         self.flags.comments = pick;
         self.comments_given.at = Some((doc, pick));
+    }
+}
+
+/// The one Share rule (starbase_design::share_rule): only editors and owners may share.
+fn share_allowed(view_only: bool, comment_only: bool) -> bool {
+    !view_only && !comment_only
+}
+
+#[cfg(test)]
+mod share_rule_tests {
+    use super::share_allowed;
+
+    #[test]
+    fn viewer_and_commenter_greyed_editor_enabled() {
+        assert!(!share_allowed(true, false), "viewer greyed");
+        assert!(!share_allowed(false, true), "commenter greyed");
+        assert!(share_allowed(false, false), "editor/owner enabled");
     }
 }
