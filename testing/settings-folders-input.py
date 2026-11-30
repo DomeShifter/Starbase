@@ -40,6 +40,14 @@ def check_scroll(browser, testn):
         call = lambda *a: s.pg.evaluate(FETCH, list(a))  # noqa: E731
         tg = lambda: s.snapshot("targets") or {}  # noqa: E731
         added = []
+        def sweep():  # Scroll folders (and "Scroll00 (2)" leftovers) would push the mounted folders out of Drive's left list
+            for f in call("GET", "api/files", None)[1].get("folders", []):
+                if f.startswith("ada/Scroll"):
+                    call("DELETE", "api/folders?path=" + f.replace("/", "%2F").replace(" ", "%20"), None)
+        sweep()
+        saved = call("GET", "api/library-paths", None)[1]["drive"]
+        for e in saved:  # the default root "ada" would overlap every ada/ScrollNN
+            call("DELETE", f"api/library-paths/drive/{e['id']}", None)
         for i in range(13):
             name = f"Scroll{i:02d}"
             call("POST", f"api/folders?name={name}", None)
@@ -64,6 +72,9 @@ def check_scroll(browser, testn):
         for e in call("GET", "api/library-paths", None)[1]["drive"]:
             if any(e["path"] == f"ada/{n}" for n in added):
                 call("DELETE", f"api/library-paths/drive/{e['id']}", None)
+        for e in saved:
+            call("POST", "api/library-paths/drive", {"path": e["path"]})
+        sweep()
     return True
 
 
@@ -220,7 +231,7 @@ def check_bob(browser, testn, folder):
         s.shot(f"{browser}-bob-picker")
         s.key("Escape")
         # bob adds and removes his own entry.
-        if "bob/BobDocs" not in call("GET", "api/files?folder=bob", None)[1]["folders"]:
+        if "bob/BobDocs" not in (call("GET", "api/files", None)[1] or {}).get("folders", []):
             call("POST", "api/folders?name=BobDocs", None)
         own = [e for e in call("GET", "api/library-paths", None)[1]["drive"]]
         for e in own:  # "My Files" (bob) would overlap bob/BobDocs
