@@ -172,6 +172,8 @@ enum Reply {
     Undone(Result<Option<(String, Option<String>)>, String>),
     /// The files whose text matches a search: (the search, [(file id, snippet)]).
     Found(String, Vec<(String, String)>),
+    /// One folder inside an extra folder (or a search in it), read when opened.
+    Lazy(Json),
     Error(String),
 }
 
@@ -228,6 +230,13 @@ pub struct Home {
     /// Absent before configuration; a configured but missing library has no path.
     photo_library: Option<Option<String>>,
     my_files_library: Option<Option<String>>,
+    /// The extra folders granted to me (card 133): Drive lists them on the left. Their contents
+    /// come one folder at a time when opened (`api/files?folder=`), never with the whole list.
+    extra_folders: Vec<String>,
+    /// Extra-folder listings asked for ("folder\nsearch"), and whether the last one stopped early.
+    lazy_asked: HashSet<String>,
+    /// The searches whose answer was cut short (each answer says so, replies can arrive in any order).
+    lazy_capped: HashSet<String>,
     admin: bool,
     accounts: bool,
     shared_folders: Vec<String>,
@@ -319,6 +328,57 @@ pub struct Home {
 /// How often the desktop's Drive lists the files again (ms).
 #[cfg(not(target_arch = "wasm32"))]
 const RELIST_MS: f64 = 10_000.0;
+
+/// Whether a path is inside someone's extra folders (`<account>/starbase-mounts/…`).
+fn in_extra(path: &str) -> bool {
+    path.split('/').nth(1) == Some("starbase-mounts")
+}
+
+/// The file and folder rows of a files listing (the whole Drive, or one extra folder).
+fn parse_rows(v: &Json) -> (Vec<FileRow>, Vec<FolderRow>) {
+    let s = |x: &Json, k: &str| x[k].as_str().unwrap_or("").to_string();
+    let files: Vec<FileRow> = v["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| FileRow {
+            id: s(f, "id"),
+            name: s(f, "name"),
+            folder: s(f, "folder"),
+            modified: f["modified"].as_i64().unwrap_or(0),
+            size: f["size"].as_u64().unwrap_or(0),
+            version: s(f, "version"),
+            owner: s(f, "owner"),
+            role: f["role"].as_str().unwrap_or("owner").into(),
+            starred: f["starred"].as_bool().unwrap_or(false),
+            shared: f["shared"].as_bool().unwrap_or(false),
+            sharing: sharing::MyShare::parse(&f["sharing"]),
+            opened: f["opened"].as_i64(),
+            changed_by: s(f, "changed_by"),
+            mentioned_by: s(f, "mentioned_by"),
+        })
+        .collect();
+    let info = v["folder_info"].as_object().cloned().unwrap_or_default();
+    let folders: Vec<FolderRow> = v["folders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f.as_str())
+        .map(|p| {
+            let i = info.get(p).cloned().unwrap_or_default();
+            FolderRow {
+                path: p.into(),
+                owner: s(&i, "owner"),
+                role: i["role"].as_str().unwrap_or("owner").into(),
+                starred: i["starred"].as_bool().unwrap_or(false),
+                shared: i["shared"].as_bool().unwrap_or(false),
+                sharing: sharing::MyShare::parse(&i["sharing"]),
+                colour: house::folder_colour(i["colour"].as_str().unwrap_or("")),
+            }
+        })
+        .collect();
+    (files, folders)
+}
 
 fn name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
@@ -482,6 +542,56 @@ impl Home {
         self.load_storage(ctx);
     }
 
+    /// Reads one folder of an extra folder (or searches below it), once per folder and search.
+    fn ask_lazy(&mut self, ctx: &egui::Context, folder: &str, q: &str) {
+        if !self.lazy_asked.insert(format!("{folder}\n{q}")) {
+            return;
+        }
+        let search = if q.is_empty() { String::new() } else { format!("&q={}", enc(q)) };
+        let url = format!("api/files?folder={}{search}", enc(folder));
+        call(&self.store, &self.inbox, ctx, Method::Get, url, None, |b| Reply::Lazy(serde_json::from_slice(&b).unwrap_or_default()));
+    }
+
+    /// The folder shown, when it is inside an extra folder, is read when it is opened; a search
+    /// there looks below the folder (the server stops at a few hundred matches).
+    fn lazy_tick(&mut self, ctx: &egui::Context) {
+        let Some(View::Mine(p)) = self.view.clone() else { return };
+        if !self.accounts || !in_extra(&p) {
+            return;
+        }
+        let q = self.search.trim().to_string();
+        if q.chars().count() == 1 {
+            return;
+        }
+        self.ask_lazy(ctx, &p, &q);
+    }
+
+    fn take_lazy(&mut self, v: Json) {
+        let Some(folder) = v["lazy"].as_str().map(str::to_string) else { return };
+        let searched = !v["q"].as_str().unwrap_or("").is_empty();
+        if v["capped"].as_bool().unwrap_or(false) {
+            self.lazy_capped.insert(v["q"].as_str().unwrap_or("").to_string());
+        }
+        let (files, folders) = parse_rows(&v);
+        if !searched {
+            self.files.retain(|f| f.folder != folder);
+            self.folders.retain(|f| f.path != folder && parent_of(&f.path) != folder);
+        }
+        let ids: HashSet<String> = self.files.iter().map(|f| f.id.clone()).collect();
+        let paths: HashSet<String> = self.folders.iter().map(|f| f.path.clone()).collect();
+        self.files.extend(files.into_iter().filter(|f| !ids.contains(&f.id)));
+        self.folders.extend(folders.into_iter().filter(|f| !paths.contains(&f.path)));
+    }
+
+    /// Where a search looks: inside the extra folder shown (only there), else everywhere but
+    /// the extra folders (their rows are only the parts opened so far).
+    fn search_scope(&self) -> Option<&str> {
+        match &self.view {
+            Some(View::Mine(p)) if in_extra(p) => Some(p.as_str()),
+            _ => None,
+        }
+    }
+
     fn load_storage(&mut self, ctx: &egui::Context) {
         call(&self.store, &self.inbox, ctx, Method::Get, "api/usage".into(), None, |b| {
             let v: Json = serde_json::from_slice(&b).unwrap_or_default();
@@ -548,46 +658,15 @@ impl Home {
         }
         self.my_files_library = library("my_files_library");
         self.admin = v["admin"].as_bool().unwrap_or(!self.accounts);
-        self.files = v["files"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|f| FileRow {
-                id: s(f, "id"),
-                name: s(f, "name"),
-                folder: s(f, "folder"),
-                modified: f["modified"].as_i64().unwrap_or(0),
-                size: f["size"].as_u64().unwrap_or(0),
-                version: s(f, "version"),
-                owner: s(f, "owner"),
-                role: f["role"].as_str().unwrap_or("owner").into(),
-                starred: f["starred"].as_bool().unwrap_or(false),
-                shared: f["shared"].as_bool().unwrap_or(false),
-                sharing: sharing::MyShare::parse(&f["sharing"]),
-                opened: f["opened"].as_i64(),
-                changed_by: s(f, "changed_by"),
-                mentioned_by: s(f, "mentioned_by"),
-            })
-            .collect();
-        let info = v["folder_info"].as_object().cloned().unwrap_or_default();
-        self.folders = v["folders"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|f| f.as_str())
-            .map(|p| {
-                let i = info.get(p).cloned().unwrap_or_default();
-                FolderRow {
-                    path: p.into(),
-                    owner: s(&i, "owner"),
-                    role: i["role"].as_str().unwrap_or("owner").into(),
-                    starred: i["starred"].as_bool().unwrap_or(false),
-                    shared: i["shared"].as_bool().unwrap_or(false),
-                    sharing: sharing::MyShare::parse(&i["sharing"]),
-                    colour: house::folder_colour(i["colour"].as_str().unwrap_or("")),
-                }
-            })
-            .collect();
+        let (files, folders) = parse_rows(&v);
+        // Rows read from extra folders aren't in the whole list: keep them; the folder shown is
+        // read again (below).
+        let kept_files: Vec<FileRow> = std::mem::take(&mut self.files).into_iter().filter(|f| in_extra(&f.folder)).collect();
+        let kept_folders: Vec<FolderRow> = std::mem::take(&mut self.folders).into_iter().filter(|f| in_extra(&f.path)).collect();
+        self.files = files.into_iter().filter(|f| !in_extra(&f.folder)).chain(kept_files).collect();
+        self.folders = folders.into_iter().filter(|f| !in_extra(&f.path)).chain(kept_folders).collect();
+        self.extra_folders = v["extra_folders"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
+        self.lazy_asked.clear();
         let list = |k: &str| v["shared"][k].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>();
         self.shared_folders = list("folders");
         self.shared_files = list("files");
@@ -852,7 +931,7 @@ impl Home {
     }
 
     fn drive_path(&self, path: &str) -> bool {
-        if !self.accounts || space_of(path) != self.space {
+        if !self.accounts || space_of(path) != self.space || self.extra_folders.iter().any(|top| under(path, top)) {
             return true;
         }
         self.mine_root().is_some_and(|root| {
@@ -863,7 +942,7 @@ impl Home {
     /// The folder above this one, if there is one to go up to.
     fn up_view(&self) -> Option<View> {
         match self.view.clone()? {
-            View::Mine(p) if self.mine_root() != Some(p.as_str()) => Some(View::Mine(parent_of(&p).to_string())),
+            View::Mine(p) if self.mine_root() != Some(p.as_str()) && !self.extra_folders.contains(&p) => Some(View::Mine(parent_of(&p).to_string())),
             View::Shared(Some(p)) if self.shared_folders.contains(&p) => Some(View::Shared(None)),
             View::Shared(Some(p)) => Some(View::Shared(Some(parent_of(&p).to_string()))),
             View::Everyone(p) if !p.is_empty() => Some(View::Everyone(parent_of(&p).to_string())),
@@ -987,6 +1066,14 @@ impl Home {
         let q = self.search.trim().to_lowercase();
         if !q.is_empty() {
             let fl = &self.filters;
+            let scope = self.search_scope();
+            let root_extra = self.mine_root().is_some_and(in_extra);
+            let in_scope = |path: &str| match scope {
+                Some(top) => under(path, top),
+                None => root_extra || !in_extra(path),
+            };
+            let drive_folders = || drive_folders().filter(|f| in_scope(&f.path) && Some(f.path.as_str()) != scope);
+            let drive_files = || drive_files().filter(|f| in_scope(&f.folder));
             let folders = drive_folders()
                 .filter(|f| name_of(&f.path).to_lowercase().contains(&q) && Some(f.path.as_str()) != self.mine_root() && f.path.contains('/'))
                 .filter(|f| !fl.any() || fl.folder_ok(f, &self.space, self.folder_stats(&f.path).0))
@@ -1157,7 +1244,15 @@ impl Home {
                 parts.push((p.to_string(), Some(make(acc.clone()))));
             }
         }
+        let extra = match &self.view {
+            Some(View::Mine(p)) if self.mine_root().is_none_or(|root| !under(p, root) || !in_extra(root)) => {
+                self.extra_folders.iter().find(|top| under(p, top)).cloned()
+            }
+            _ => None,
+        };
         match self.view.clone() {
+            // Inside an extra folder: its own name, then the folders below it.
+            Some(View::Mine(p)) if let Some(top) = extra => walk(&mut parts, &top, name_of(&top).to_string(), &p, &View::Mine),
             Some(View::Mine(p)) => walk(
                 &mut parts,
                 self.mine_root().unwrap_or(&self.space),
@@ -1242,6 +1337,7 @@ impl Home {
         #[cfg(target_arch = "wasm32")]
         self.follow_notes_history(ctx);
         self.ask_text_matches(ctx);
+        self.lazy_tick(ctx);
         let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
         for r in replies {
             match r {
@@ -1337,6 +1433,7 @@ impl Home {
                         self.error = Some(e);
                     }
                 }
+                Reply::Lazy(v) => self.take_lazy(v),
                 Reply::Found(q, hits) => {
                     if q == self.search.trim() {
                         self.found = hits.into_iter().collect();

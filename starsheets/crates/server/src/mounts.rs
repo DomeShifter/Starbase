@@ -85,7 +85,7 @@ struct SavedRoots {
     photos: Option<SavedPhotos>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Mount {
     device: Vec<u8>,
     source: PathBuf,
@@ -722,7 +722,24 @@ pub fn backup_excludes(folders: &[ExtraFolder]) -> Vec<String> {
 }
 
 fn mount_table() -> MountTable {
-    fs::read("/proc/self/mountinfo").map_or_else(|_| HashMap::new(), |info| parse_mount_table(&info))
+    #[allow(unused_mut)]
+    let mut table = fs::read("/proc/self/mountinfo").map_or_else(|_| HashMap::new(), |info| parse_mount_table(&info));
+    #[cfg(test)]
+    table.extend(FAKE_MOUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().map(|(k, v)| (k.clone(), v.clone())));
+    table
+}
+
+/// Mounts that tests in other modules pretend exist. Keyed by full path, so parallel tests
+/// with their own temporary stores never see each other's entries.
+#[cfg(test)]
+static FAKE_MOUNTS: std::sync::LazyLock<std::sync::Mutex<MountTable>> = std::sync::LazyLock::new(Default::default);
+
+/// Pretend a real mount sits at `path` (store-relative), the way `choices` checks a grant.
+#[cfg(test)]
+pub fn fake_mount(store: &Store, path: &str) {
+    let full = fs::canonicalize(&store.root).unwrap().join(path);
+    let mount = Mount { device: b"8:1".to_vec(), source: PathBuf::from("/sources/fixture"), fstype: b"ext4".to_vec() };
+    FAKE_MOUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(full, Some(mount));
 }
 
 fn parse_mount_table(info: &[u8]) -> MountTable {
@@ -810,7 +827,9 @@ mod tests {
         f.directory(folder);
         let path = store::join(folder, "Photo.png");
         fs::write(f.store.full(&path), b"fixture").unwrap();
-        let id = f.store.synced_index().unwrap().into_iter().find(|(_, p)| p == &path).unwrap().0;
+        // `walk` never enters an extra folder; an id comes from a lazy listing.
+        let id = f.store.give_id(&path);
+        assert_eq!(f.store.synced_index().unwrap().get(&id), Some(&path), "a private id survives a sync");
 
         for (auth, user) in [(true, Some(&f.ann)), (true, Some(&f.bob)), (false, None)] {
             let access = Access::new(&f.store, auth, user);

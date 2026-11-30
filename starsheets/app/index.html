@@ -198,6 +198,7 @@
     window.__ssFlushNow = false;
     window.addEventListener('beforeunload', (e) => { if (window.__ssUnsaved) { window.__ssFlushNow = true; e.preventDefault(); e.returnValue = ''; } });
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && window.__ssUnsaved) window.__ssFlushNow = true; });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') window.__ssShown = true; });
     // Pasting: the clipboard's HTML flavour, for the app to read with the paste (eframe passes on
     // only the plain text). Another Starbase Sheets tab's copy carries its cells there, so they
     // paste with formulas, formatting and data validation. Set on every paste, so it is never an

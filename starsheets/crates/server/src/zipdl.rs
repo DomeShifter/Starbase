@@ -81,6 +81,10 @@ fn plan(app: &crate::App, me: Option<&auth::User>, ids: &[String], folders: &[St
     }
     for f in folders {
         let f = store::rel(Some(f)).map_err(|b| error(b.code, &b.msg))?;
+        if crate::mounts::private_path(&f) {
+            extra_folder(app, me, &f, &mut taken, &mut entries, &mut dirs)?;
+            continue;
+        }
         if f.is_empty() || !all_folders.contains(&f) {
             return Err(error(404, "no such folder"));
         }
@@ -119,6 +123,40 @@ fn plan(app: &crate::App, me: Option<&auth::User>, ids: &[String], folders: &[St
         _ => format!("Starbase-{}.zip", &store::readable_stamp()[..10]),
     };
     Ok(Plan { name, entries, dirs })
+}
+
+/// Card 133: an extra folder (or a folder inside one) is never in `walk`, so it is read here,
+/// on its own, for the one account it is granted to. Over [`MAX_ENTRIES`] entries → a clear 413.
+fn extra_folder(
+    app: &crate::App,
+    me: Option<&auth::User>,
+    f: &str,
+    taken: &mut HashSet<String>,
+    entries: &mut Vec<Entry>,
+    dirs: &mut Vec<String>,
+) -> Result<(), Response<Body>> {
+    let granted = me.is_some_and(|u| crate::mounts::choices(&app.store, u).values().any(|root| crate::mounts::within(f, root)));
+    let is_dir = std::fs::symlink_metadata(app.store.full(f)).is_ok_and(|m| m.is_dir());
+    if !granted || !is_dir {
+        return Err(error(404, "no such folder"));
+    }
+    let Some((files, folders)) = app.store.walk_below(f, MAX_ENTRIES) else {
+        return Err(error(
+            413,
+            &format!("That folder has more than {MAX_ENTRIES} files and folders, too many for one zip. Download a folder inside it instead."),
+        ));
+    };
+    let top = unique(taken, &store::base_of(f));
+    let prefix = format!("{f}/");
+    for path in &files {
+        let Ok(meta) = std::fs::metadata(app.store.full(path)) else { continue };
+        entries.push(Entry { name: format!("{top}/{}", &path[prefix.len()..]), path: path.clone(), strip: false, size: meta.len() });
+    }
+    dirs.extend(folders.iter().map(|d| format!("{top}/{}/", &d[prefix.len()..])));
+    if files.is_empty() {
+        dirs.push(format!("{top}/"));
+    }
+    Ok(())
 }
 
 /// Builds the zip into a file made for it in the store's own folder and unlinked at once (so it

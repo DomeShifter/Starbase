@@ -200,6 +200,7 @@ impl Share {
                             name: u["name"].as_str().unwrap_or("").into(),
                             colour: u["colour"].as_str().unwrap_or("").into(),
                             owner: false,
+                            version: String::new(),
                         })
                         .collect(),
                 )
