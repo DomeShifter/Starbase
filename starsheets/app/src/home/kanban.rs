@@ -743,7 +743,7 @@ impl Kanban {
                     }
                     ui.add_space(house::M);
                     let labels: &[&str] = if index.is_some() { &["Archive card", "Apply card"] } else { &["Apply card"] };
-                    let hits = blocks::dialog_footer(ui, &theme::look(), labels, !card.title.trim().is_empty());
+                    let hits = blocks::dialog_footer(ui, theme::look(), labels, !card.title.trim().is_empty());
                     if let Some(apply) = hits.last() {
                         house::target(ui.ctx(), "kanban:apply-card", apply.rect);
                         save |= apply.clicked();
@@ -842,11 +842,12 @@ impl Kanban {
                     if ui.add_enabled(i + 1 < board.columns.len(), house::quiet("Move right")).clicked() {
                         shift = Some(i + 1);
                     }
-                    remove = ui.add_enabled(board.columns.len() > 1 && board.columns[i].cards.is_empty(), house::quiet("Remove empty column")).clicked();
+                    remove =
+                        ui.add_enabled(board.columns.len() > 1 && board.columns[i].cards.is_empty(), house::quiet("Remove empty column")).clicked();
                 });
             }
             ui.add_space(house::M);
-            let hits = blocks::dialog_footer(ui, &theme::look(), &["Apply column"], !name.trim().is_empty());
+            let hits = blocks::dialog_footer(ui, theme::look(), &["Apply column"], !name.trim().is_empty());
             house::target(ui.ctx(), "kanban:column-apply", hits[0].rect);
             save = hits[0].clicked();
         });
@@ -1027,8 +1028,8 @@ impl Kanban {
                             // "Number cards" is a choice for this board: a ticked row in the board's "..." menu.
                             let look = theme::look();
                             let more = match crate::icons::icon("more_vert") {
-                                Some(img) => ui.add(blocks::quiet_button(&look, Some(img), "", false)),
-                                None => ui.add(blocks::quiet_button(&look, None, "More", false)),
+                                Some(img) => ui.add(blocks::quiet_button(look, Some(img), "", false)),
+                                None => ui.add(blocks::quiet_button(look, None, "More", false)),
                             };
                             house::target(ui.ctx(), "kanban:board-menu", more.rect);
                             let mut toggled = false;
@@ -1036,8 +1037,8 @@ impl Kanban {
                                 house::menu(ui, 220.0);
                                 // Unticked rows keep the label in line with the ticked one (as house::menu_row does).
                                 let row = match crate::icons::icon("check").filter(|_| board.numbering) {
-                                    Some(tick) => blocks::menu_row(ui, &look, Some(tick), "Number cards", "", true),
-                                    None => blocks::menu_row(ui, &look, None, "       Number cards", "", true),
+                                    Some(tick) => blocks::menu_row(ui, look, Some(tick), "Number cards", "", true),
+                                    None => blocks::menu_row(ui, look, None, "       Number cards", "", true),
                                 };
                                 house::target(ui.ctx(), "kanban:numbering", row.rect);
                                 house::target(ui.ctx(), "Number cards", row.rect);
