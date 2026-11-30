@@ -857,6 +857,8 @@ pub fn greyed(app: &WordApp, id: &str) -> bool {
         "table.merge" => wordcraft_engine::cmd::table::selected_cells(&app.session).len() < 2,
         "stardocs.restartNumbering" => !in_numbered_list(app),
         "stardocs.useMyStyles" => !crate::mystyles::have_saved(),
+        // The browser's full screen is ours, not an engine command: the engine would grey it out.
+        "view.fullScreen" => false,
         // Format › Image: WordCraft's crop mode, and the items it keys to a selected picture.
         "ui.crop" => !wordcraft_ui_egui::widgets::enabled(app, id),
         "ui.changePicture" | "view.altTextPane" => app.session.why_disabled("picture.reset").is_some(),

@@ -459,6 +459,7 @@ impl Shell {
                 .min_size(vec2(118.0, 36.0));
                 let r = ui.add_enabled(deckcraft_ui_egui::ribbon::enabled(app, "show.fromStart"), present);
                 named(ui, &r, "Slideshow");
+                target(ui.ctx(), "Slideshow", r.rect);
                 // For the browser's full screen, which must be asked for in the click itself.
                 ui.ctx().data_mut(|d| d.insert_temp(slideshow_rect_id(), r.rect));
                 if r.on_hover_text("Present from the current slide (Ctrl+Enter); from the start: Ctrl+Shift+Enter").clicked() {
