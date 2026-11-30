@@ -130,9 +130,12 @@ impl Panel {
     /// JSON for the test hook (`"history": {…}`): the panel's state plus what Slides knows.
     pub fn snapshot(&self) -> String {
         let st = self.st.snapshot();
+        // The panel's own keys at the top level (the shared real-input script reads them there).
+        let st = st.strip_suffix('}').unwrap_or("{");
         let ids: Vec<&str> = self.list.ids.iter().map(|i| i.1.as_str()).collect();
         format!(
-            "{{\"panel\":{st},\"versions\":{},\"previewing\":{},\"undo\":{},\"note\":{}}}",
+            "{},\"versions\":{},\"previewing\":{},\"undo\":{},\"note\":{}}}",
+            st,
             serde_json::to_string(&ids).unwrap_or_default(),
             self.previewing(),
             self.undo_to.is_some(),
