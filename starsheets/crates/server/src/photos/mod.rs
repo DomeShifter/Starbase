@@ -973,8 +973,10 @@ impl Photos {
     /// is on for. Returns how many picture files were found; new or changed ones are queued.
     /// Runs on the scanner thread (tests call it directly).
     fn scan(&self, scopes: &[(String, bool)]) -> usize {
-        self.follow_libraries();
-        let scopes = self.covered_scopes(scopes);
+        // A folder just switched on from the list is scanned in this same pass, not an hour later.
+        let mut wanted = scopes.to_vec();
+        wanted.extend(self.follow_libraries().into_iter().map(|f| (f, true)));
+        let scopes = self.covered_scopes(&wanted);
         let libraries: HashMap<_, _> = if self.store.spaces {
             crate::auth::users(&self.store)
                 .into_iter()
