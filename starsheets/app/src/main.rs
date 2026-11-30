@@ -54,7 +54,6 @@ mod home;
 mod hostdata;
 mod house;
 mod icons;
-mod tabicon;
 #[cfg(target_arch = "wasm32")]
 mod images;
 mod importbar;
@@ -91,6 +90,7 @@ mod smartfill;
 mod spelling;
 mod spellprefs;
 mod store;
+mod tabicon;
 #[cfg(target_arch = "wasm32")]
 mod testhook;
 #[cfg(target_arch = "wasm32")]
