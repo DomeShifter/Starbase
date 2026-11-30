@@ -329,7 +329,7 @@ pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &st
 }
 
 pub(super) fn switch(ui: &mut Ui, label: &str, target: &str, enabled: bool) -> bool {
-    let button = ui.add_enabled_ui(enabled, |ui| ui.add_sized(vec2(126.0, 34.0), house::quiet_with(None, label, false))).inner;
+    let button = ui.add_enabled_ui(enabled, |ui| ui.add_sized(vec2(126.0, house::BUTTON_HEIGHT), house::quiet_with(None, label, false))).inner;
     house::target(ui.ctx(), target, button.rect);
     button.clicked()
 }
