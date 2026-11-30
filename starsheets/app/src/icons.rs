@@ -112,6 +112,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("numbers_123", include_bytes!("../icons/numbers_123.svg")),
     ("percent", include_bytes!("../icons/percent.svg")),
     ("pivot_table_chart", include_bytes!("../icons/pivot_table_chart.svg")),
+    ("fit_screen", include_bytes!("../icons/fit_screen.svg")),
     ("print", include_bytes!("../icons/print.svg")),
     ("redo", include_bytes!("../icons/redo.svg")),
     ("remove", include_bytes!("../icons/remove.svg")),
