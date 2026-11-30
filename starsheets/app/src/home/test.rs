@@ -45,6 +45,8 @@ impl Home {
             "photoPaste": self.photo_paste_log,
             "move_to": self.move_to.as_ref().map(|m| { let mut j = m.pick.snapshot(); j["cut"] = json!(m.cut); j["count"] = json!(m.items.len()); j }),
             "clipboard": self.clipboard.as_ref().map(|(items, cut)| json!({ "count": items.len(), "cut": cut })),
+            // The music bar (musicbar.rs): null while closed.
+            "musicBar": self.music.as_ref().map(|m| m.test_state()),
             "preview": self.file_preview.as_ref().map(|p| p.test_state()),
             // The last right-click menu's rows: [{label, rect: [x0, y0, x1, y1]}].
             "menu": self.menu_rects.iter().map(|(l, r)| json!({ "label": l, "rect": [r.min.x, r.min.y, r.max.x, r.max.y] })).collect::<Vec<_>>(),
@@ -160,6 +162,13 @@ impl Home {
                 self.file(&id).ok_or("no such file listed")?;
                 self.preview(ctx, &id);
             }
+            // `home:music` {id} plays a listed sound file in the bar as a double-click would.
+            "home:music" => {
+                let id = text("id").ok_or("home:music needs {id}")?;
+                self.file(&id).ok_or("no such file listed")?;
+                self.play_music(ctx, &id);
+            }
+            "home:music:close" => self.music = None,
             "home:preview:close" => self.file_preview = None,
             // The command search (commands.rs): `home:command` {id} runs a command as picking it would.
             "home:command" => {
