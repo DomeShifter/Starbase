@@ -118,15 +118,18 @@ pub(crate) fn ui(ui: &mut Ui, ctx: &egui::Context, state: Option<&Json>, blocked
     let downloading = download_progress(state);
     let free = !blocked && downloading.is_none() && !face_busy;
     let mut on = state["on"].as_bool().unwrap_or(false);
-    let r = ui.add_enabled(can_toggle && free, egui::Checkbox::new(&mut on, "AI tags"));
-    house::target(ctx, "settings:ai-tags", r.rect);
+    let r = house::switch_row(
+        ui,
+        "settings:ai-tags",
+        "AI tags",
+        "Suggests words for what is in each picture (beach, dog, cake…), so the search box finds them. Runs on this server only. Kept apart from your own labels.",
+        &mut on,
+        can_toggle && free,
+    );
     if r.changed() {
         ask = Some(Ask::On(on));
     }
-    house::note(
-        ui,
-        "Suggests words for what is in each picture (beach, dog, cake…), so the search box finds them. Runs on this server only. Kept apart from your own labels.",
-    );
+    house::gap(ui);
     let current = current_model(state);
     egui::Grid::new("ai_tags_models").num_columns(5).spacing([14.0, 6.0]).striped(false).show(ui, |ui| {
         for h in ["Model", "Download", "Memory while tagging", "10,000 photos", "Good for"] {
@@ -147,11 +150,11 @@ pub(crate) fn ui(ui: &mut Ui, ctx: &egui::Context, state: Option<&Json>, blocked
         }
     });
     house::note(ui, "Times are for a modern 4-core processor; an older server may take 2 to 4 times as long. ✔ = downloaded.");
+    house::gap(ui);
     let can_download = state["can_download"].as_bool() == Some(true);
     let have = have_model(state, current);
     if can_download && !have && downloading.is_none() {
-        let r = ui.add_enabled(free, house::secondary("Download model"));
-        house::target(ctx, "settings:ai-tags-download", r.rect);
+        let r = house::button_row(ui, "settings:ai-tags-download", "Model", "The chosen model is not on this server yet.", "Download model", free);
         if r.clicked() {
             ask = Some(Ask::Download);
         }

@@ -493,9 +493,7 @@ fn make(store: &Store, id: &str, path: &str, version: &str, tools: Tools) -> Res
 
 /// Video file names a copy may be made of.
 pub fn is_video_name(name: &str) -> bool {
-    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-    matches!(crate::preview::kind(name), crate::preview::Kind::Video(_))
-        || matches!(ext.as_str(), "avi" | "wmv" | "mpg" | "mpeg" | "ts" | "m2ts" | "mts" | "3gp" | "flv")
+    starsheets_sync::is_video_name(name)
 }
 
 /// The file `id` for `me` (who must be able to view it): (path, version, name).

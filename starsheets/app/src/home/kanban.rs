@@ -166,6 +166,8 @@ pub(super) struct Kanban {
     last_poll: f64,
     polls: u32,
     reloads: u32,
+    /// The card details panel as last drawn: width in points, and whether it pushed the board aside.
+    card_panel: (f32, bool),
     /// Someone else saved a newer board while this tab had edits of its own: the newer board waits
     /// here until the user picks "Reload".
     remote: Option<(Board, String)>,
@@ -230,6 +232,9 @@ pub(super) fn listen_for_history(ctx: &egui::Context) {
     let _ = w.add_event_listener_with_callback("popstate", on_pop.as_ref().unchecked_ref());
     on_pop.forget();
 }
+
+/// The card details side panel's id (its remembered width).
+const CARD_PANEL: &str = "kanban-card";
 
 fn same_card(a: &Card, b: &Card) -> bool {
     a.title == b.title && a.description == b.description && a.label == b.label && a.due == b.due && a.checklist == b.checklist
@@ -393,6 +398,7 @@ impl Kanban {
         serde_json::json!({
             "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(), "landing": self.landing,
             "dirty": self.dirty, "pending": self.pending, "cardDialog": self.editor.is_some(),
+            "cardPanel": { "width": self.card_panel.0, "pushed": self.card_panel.1 },
             "changedElsewhere": self.remote.is_some(), "polls": self.polls, "reloads": self.reloads,
             "urlBoard": query_board(), "columns": columns, "spell": super::kanban_spell::test_state(),
         })
@@ -655,87 +661,111 @@ impl Kanban {
         }
     }
 
-    fn edit_ui(&mut self, ctx: &egui::Context) {
+    /// The card details, in the shared right-hand side panel (card #54) over `area`.
+    fn edit_ui(&mut self, ui: &mut Ui, area: egui::Rect) {
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
         let (Some(board), Some((from, index, to, card))) = (&mut self.board, &mut self.editor) else {
+            if house::side_state(ui.ctx(), CARD_PANEL).open {
+                // Closed by Apply, Archive or Esc: keep the shared panel's memory in step.
+                let mut shut = false;
+                starbase_design::ui::side_panel_on_top(ui.ctx(), theme::look(), CARD_PANEL, "Card", area, &mut shut, |_| ());
+                house::remember_side(ui.ctx(), CARD_PANEL);
+            }
             super::kanban_spell::clear();
             return;
         };
-        let mut close = false;
+        let mut open = true;
         let mut save = false;
         let mut trash = false;
         let has_remote = self.remote.is_some();
         let mut reload = false;
-        house::dialog(ctx, "kanban_card", 420.0, if index.is_some() { "Card" } else { "New card" }, Some(&mut close), |ui| {
-            if has_remote {
-                ui.label("Board changed by someone else. Your edits are kept until you reload.");
-                let button = ui.button("Reload");
-                if target(ui, "kanban:reload-dialog", button) {
-                    reload = true;
-                }
-                ui.separator();
-            }
-            ui.add_enabled_ui(self.writable, |ui| {
-                ui.label("Title");
-                let title = super::kanban_spell::edit(ui, "title", &mut card.title, super::kanban_spell::Kind::Line);
-                house::target(ui.ctx(), "kanban:card-title", title.rect);
-                ui.label("Description");
-                egui::ScrollArea::vertical().id_salt("kanban_description").max_height(124.0).show(ui, |ui| {
-                    let description = super::kanban_spell::edit(ui, "description", &mut card.description, super::kanban_spell::Kind::Multi);
-                    let visible = description.rect.intersect(ui.clip_rect());
-                    house::target(ui.ctx(), "kanban:card-description", visible);
-                });
-                ui.label("Label");
-                let label = ui.text_edit_singleline(&mut card.label);
-                house::target(ui.ctx(), "kanban:card-label", label.rect);
-                ui.label("Due date");
-                let due = ui.add(egui::TextEdit::singleline(&mut card.due).hint_text("YYYY-MM-DD"));
-                house::target(ui.ctx(), "kanban:card-due", due.rect);
-                ui.label("Checklist");
-                let mut remove = None;
-                egui::ScrollArea::vertical().max_height(145.0).show(ui, |ui| {
-                    for (i, (done, text)) in card.checklist.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.checkbox(done, "");
-                            let item = super::kanban_spell::edit(ui, &format!("checklist:{i}"), text, super::kanban_spell::Kind::Line);
-                            house::target(ui.ctx(), &format!("kanban:checklist:{i}"), item.rect);
-                            if ui.small_button("Remove").clicked() {
-                                remove = Some(i);
-                            }
-                        });
+        let title = if index.is_some() { "Card" } else { "New card" };
+        let sp = starbase_design::ui::side_panel_on_top(ctx, theme::look(), CARD_PANEL, title, area, &mut open, |ui| {
+            egui::ScrollArea::vertical().id_salt("kanban_card_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                if has_remote {
+                    ui.label("Board changed by someone else. Your edits are kept until you reload.");
+                    let button = ui.button("Reload");
+                    if target(ui, "kanban:reload-dialog", button) {
+                        reload = true;
                     }
-                });
-                if let Some(i) = remove {
-                    card.checklist.remove(i);
+                    ui.separator();
                 }
-                let add_item = ui.button("Add checklist item");
-                if target(ui, "kanban:add-checklist", add_item) {
-                    card.checklist.push((false, String::new()));
-                }
-                if index.is_some() && board.columns.len() > 1 {
-                    ui.label("Move to column");
-                    let valid = !card.title.trim().is_empty();
-                    let menu = egui::ComboBox::from_id_salt("kanban_card_column").selected_text(&board.columns[*to].name).show_ui(ui, |ui| {
-                        for (i, column) in board.columns.iter().enumerate().filter(|(i, _)| *i != *from) {
-                            let option = ui.add_enabled(valid, egui::Button::new(&column.name).frame(false));
-                            if target(ui, &format!("kanban:move-to:{i}"), option) {
-                                *to = i;
-                                save = true;
-                                ui.close();
-                            }
+                ui.add_enabled_ui(self.writable, |ui| {
+                    ui.label("Title");
+                    let title = super::kanban_spell::edit(ui, "title", &mut card.title, super::kanban_spell::Kind::Line);
+                    house::target(ui.ctx(), "kanban:card-title", title.rect);
+                    ui.label("Description");
+                    egui::ScrollArea::vertical().id_salt("kanban_description").max_height(124.0).show(ui, |ui| {
+                        let description = super::kanban_spell::edit(ui, "description", &mut card.description, super::kanban_spell::Kind::Multi);
+                        let visible = description.rect.intersect(ui.clip_rect());
+                        house::target(ui.ctx(), "kanban:card-description", visible);
+                    });
+                    ui.label("Label");
+                    let label = ui.text_edit_singleline(&mut card.label);
+                    house::target(ui.ctx(), "kanban:card-label", label.rect);
+                    ui.label("Due date");
+                    let due = ui.add(egui::TextEdit::singleline(&mut card.due).hint_text("YYYY-MM-DD"));
+                    house::target(ui.ctx(), "kanban:card-due", due.rect);
+                    ui.label("Checklist");
+                    let mut remove = None;
+                    egui::ScrollArea::vertical().max_height(145.0).show(ui, |ui| {
+                        for (i, (done, text)) in card.checklist.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(done, "");
+                                let item = super::kanban_spell::edit(ui, &format!("checklist:{i}"), text, super::kanban_spell::Kind::Line);
+                                house::target(ui.ctx(), &format!("kanban:checklist:{i}"), item.rect);
+                                if ui.small_button("Remove").clicked() {
+                                    remove = Some(i);
+                                }
+                            });
                         }
                     });
-                    house::target(ui.ctx(), "kanban:move", menu.response.rect);
-                }
-                ui.horizontal(|ui| {
-                    let apply = ui.add_enabled(!card.title.trim().is_empty(), egui::Button::new("Apply card"));
-                    save |= target(ui, "kanban:apply-card", apply);
-                    if index.is_some() {
-                        let archive = ui.button("Archive card");
-                        trash = target(ui, "kanban:archive-card", archive);
+                    if let Some(i) = remove {
+                        card.checklist.remove(i);
                     }
+                    let add_item = ui.button("Add checklist item");
+                    if target(ui, "kanban:add-checklist", add_item) {
+                        card.checklist.push((false, String::new()));
+                    }
+                    if index.is_some() && board.columns.len() > 1 {
+                        ui.label("Move to column");
+                        let valid = !card.title.trim().is_empty();
+                        let menu = egui::ComboBox::from_id_salt("kanban_card_column").selected_text(&board.columns[*to].name).show_ui(ui, |ui| {
+                            for (i, column) in board.columns.iter().enumerate().filter(|(i, _)| *i != *from) {
+                                let option = ui.add_enabled(valid, egui::Button::new(&column.name).frame(false));
+                                if target(ui, &format!("kanban:move-to:{i}"), option) {
+                                    *to = i;
+                                    save = true;
+                                    ui.close();
+                                }
+                            }
+                        });
+                        house::target(ui.ctx(), "kanban:move", menu.response.rect);
+                    }
+                    ui.horizontal(|ui| {
+                        let apply = ui.add_enabled(!card.title.trim().is_empty(), egui::Button::new("Apply card"));
+                        save |= target(ui, "kanban:apply-card", apply);
+                        if index.is_some() {
+                            let archive = ui.button("Archive card");
+                            trash = target(ui, "kanban:archive-card", archive);
+                        }
+                    });
                 });
             });
         });
+        if let Some(c) = &sp.close {
+            house::target(ctx, "kanban:card-close", c.rect);
+        }
+        if let Some(g) = sp.grip {
+            house::target(ctx, "kanban:card-panel-grip", g);
+        }
+        house::target(ctx, "kanban:card-panel", sp.rect);
+        if sp.changed {
+            house::remember_side(ctx, CARD_PANEL);
+        }
+        self.card_panel = (sp.width, sp.pushed);
+        let close = !open;
         if reload {
             self.reload_remote();
             return;
@@ -933,6 +963,10 @@ impl Kanban {
                 });
             });
 
+        // The card details panel (card #54): on a wide window it pushes the board aside.
+        let side_area = ui.available_rect_before_wrap();
+        house::side_state(&ctx, CARD_PANEL);
+        starbase_design::ui::reserve_side_room(ui, CARD_PANEL, self.editor.is_some());
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme::card()).corner_radius(16).inner_margin(egui::Margin::symmetric(24, 16)))
             .show(ui, |ui| {
@@ -1013,7 +1047,7 @@ impl Kanban {
             set_board_url(Some(&file.id), true);
             *self = Kanban::open(&ctx, &file.id, &file.name, super::may_edit(&file.role));
         }
-        self.edit_ui(&ctx);
+        self.edit_ui(ui, side_area);
         self.column_ui(&ctx);
         self.confirm_delete(&ctx);
         if self.dirty

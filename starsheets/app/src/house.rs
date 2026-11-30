@@ -721,6 +721,83 @@ fn footer(ui: &mut Ui, labels: &[&str], look: &ui::Look, ready: bool) -> Option<
     hit
 }
 
+/// Space between two sections of a dialog (24 px, guide section 4).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn section_gap(ui: &mut Ui) {
+    ui.add_space(XL);
+}
+
+/// The title of a section inside a dialog (`ui::section_title`).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn section(ui: &mut Ui, title: &str) -> egui::Response {
+    ui::section_title(ui, &look(), title)
+}
+
+/// An on/off switch (a pill with a knob); `name` is what a screen reader says. `on` flips on a click and the response reports `changed`.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> egui::Response {
+    let (rect, mut r) = ui.allocate_exact_size(vec2(40.0, 22.0), Sense::click());
+    if r.clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    let look = look();
+    let enabled = ui.is_enabled();
+    let how = if *on { 1.0 } else { 0.0 };
+    let off_fill = if ui.visuals().dark_mode { Color32::from_gray(70) } else { Color32::from_gray(190) };
+    let fill = off_fill.lerp_to_gamma(look.accent, how);
+    let fill = if enabled { fill } else { fill.gamma_multiply(0.5) };
+    let radius = rect.height() / 2.0;
+    ui.painter().rect_filled(rect, radius, fill);
+    let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how);
+    ui.painter().circle_filled(egui::pos2(x, rect.center().y), radius - 3.0, Color32::WHITE);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, *on, name));
+    r
+}
+
+/// One setting: its label on the left with a grey hint below, `control` on the right. The
+/// control's response is returned (the whole row is kept 16 px from the next with [`gap`]).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn setting_row<R>(ui: &mut Ui, label: &str, hint: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut out = None;
+    egui::containers::Sides::new().shrink_left().show(
+        ui,
+        |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = XS;
+                ui.label(RichText::new(label).size(LABEL).strong().color(theme::text()));
+                if !hint.is_empty() {
+                    note(ui, hint);
+                }
+            });
+        },
+        |ui| out = Some(control(ui)),
+    );
+    out.expect("the control was drawn")
+}
+
+/// A setting with an on/off switch; `target` names the switch for the test hook.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn switch_row(ui: &mut Ui, target_name: &str, label: &str, hint: &str, on: &mut bool, enabled: bool) -> egui::Response {
+    let ctx = ui.ctx().clone();
+    setting_row(ui, label, hint, |ui| {
+        let r = ui.add_enabled_ui(enabled, |ui| switch(ui, on, &format!("{label} switch"))).inner;
+        target(&ctx, target_name, r.rect);
+        r
+    })
+}
+
+/// A setting with a button on the right (`secondary`, never filled); `target_name` for the test hook.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn button_row(ui: &mut Ui, target_name: &str, label: &str, hint: &str, button: &str, enabled: bool) -> egui::Response {
+    let ctx = ui.ctx().clone();
+    setting_row(ui, label, hint, |ui| {
+        let r = ui.add_enabled(enabled, secondary(button));
+        target(&ctx, target_name, r.rect);
+        r
+    })
+}
+
 /// Space between two groups of fields in a dialog or panel.
 pub fn gap(ui: &mut Ui) {
     ui.add_space(L);
@@ -1004,4 +1081,49 @@ pub fn remember_side(ctx: &egui::Context, id: &str) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = (ctx, id);
+}
+
+#[cfg(test)]
+mod switch_tests {
+    /// Card 84: a settings row has its label and hint on the left, the switch on the right, and
+    /// the switch flips on a click.
+    #[test]
+    fn switch_row_puts_label_left_switch_right_and_flips() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let on = std::cell::Cell::new(false);
+        let mut h = Harness::builder().with_size(egui::vec2(520.0, 200.0)).build_ui(|ui| {
+            let mut v = on.get();
+            super::switch_row(ui, "t:switch", "Dark appearance", "A grey hint.", &mut v, true);
+            on.set(v);
+        });
+        h.run();
+        let label = h.get_by_label("Dark appearance").rect();
+        let hint = h.get_by_label("A grey hint.").rect();
+        assert!(hint.top() >= label.bottom(), "hint sits below the label: {label:?} {hint:?}");
+        let sw = h.get_by_role(egui::Role::CheckBox).rect();
+        assert!(sw.left() > label.right() + 100.0, "switch on the right: {sw:?}");
+        assert!((sw.width() - 40.0).abs() < 1.0 && (sw.height() - 22.0).abs() < 1.0, "{sw:?}");
+        h.get_by_role(egui::Role::CheckBox).click();
+        h.run();
+        drop(h);
+        assert!(on.get(), "one click turns it on");
+    }
+
+    #[test]
+    fn disabled_switch_does_not_flip() {
+        use egui_kittest::Harness;
+        let on = std::cell::Cell::new(false);
+        let mut h = Harness::builder().with_size(egui::vec2(520.0, 200.0)).build_ui(|ui| {
+            let mut v = on.get();
+            super::switch_row(ui, "t:switch", "Face recognition", "", &mut v, false);
+            on.set(v);
+        });
+        h.run();
+        use egui_kittest::kittest::Queryable;
+        h.get_by_role(egui::Role::CheckBox).click();
+        h.run();
+        drop(h);
+        assert!(!on.get());
+    }
 }

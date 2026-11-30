@@ -111,6 +111,12 @@ pub fn media_of(name: &str) -> Option<(&'static str, bool)> {
         "webm" => ("video/webm", false),
         "mkv" => ("video/x-matroska", false),
         "ogv" => ("video/ogg", false),
+        "avi" => ("video/x-msvideo", false),
+        "wmv" => ("video/x-ms-wmv", false),
+        "mpg" | "mpeg" => ("video/mpeg", false),
+        "m2ts" | "mts" => ("video/mp2t", false),
+        "3gp" => ("video/3gpp", false),
+        "flv" => ("video/x-flv", false),
         _ => return None,
     })
 }
