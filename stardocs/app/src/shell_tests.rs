@@ -33,6 +33,7 @@ fn window(width: f32) -> Harness<'static, Win> {
     crate::shell::docs_defaults(&mut doc);
     let mut app = WordApp::new(Session::new(doc), Services::default()).with_chrome(HostChrome { title_bar: false, ribbon: false, status_bar: false });
     app.ui.language = "en".into();
+    crate::looks::apply(&mut app);
     app.autosave = false;
     let win = Win { app, shell: Shell::default(), toolbar: Vec::new() };
     let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
@@ -631,7 +632,7 @@ fn comment_cards_reply_resolve_and_delete_are_reachable() {
     run(&mut h, "review.newComment", json!({"text": "Look here"}));
     run(&mut h, "view.commentsPane", json!({"value": true}));
     steps(&mut h, 3);
-    for label in ["Reply", "Resolve", "Delete"] {
+    for label in ["Resolve", "More options"] {
         assert!(h.query_all(By::new().label(label)).next().is_some(), "the comments panel shows {label}");
     }
 }
@@ -1321,4 +1322,36 @@ fn a_click_anywhere_on_a_side_bar_comment_goes_to_its_text() {
         assert_eq!(at_caret(&h), Some(id), "a click at {pos:?} of {rect:?} puts the caret in the commented text, which highlights it");
         assert_eq!(h.state_mut().state()["commentsMode"], "commentsSideBar");
     }
+}
+
+#[test]
+fn comments_open_in_the_shared_side_panel() {
+    // Wide window: the panel pushes the page aside; the empty state is the shared one.
+    let mut h = window(1400.0);
+    run(&mut h, "view.commentsPane", json!({"value": true}));
+    steps(&mut h, 4);
+    let st = h.state_mut().state();
+    assert_eq!(st["commentsPanel"]["open"], true);
+    assert_eq!(st["commentsPanel"]["pushed"], true, "a wide window pushes the page aside");
+    assert!(st["commentsPanel"]["width"].as_f64().unwrap() >= 280.0);
+    h.get_by_label("No comments yet");
+    h.get_by_label("Add a comment");
+    // A comment replaces the empty state and keeps its actions.
+    type_text(&mut h, "Some words");
+    run(&mut h, "select.all", json!({}));
+    run(&mut h, "review.newComment", json!({"text": "Look here"}));
+    steps(&mut h, 4);
+    assert!(h.query_by_label("No comments yet").is_none());
+    for label in ["Resolve", "More options"] {
+        assert!(h.query_all(By::new().label(label)).next().is_some(), "the panel shows {label}");
+    }
+    // Closed through the command, the panel goes.
+    run(&mut h, "view.commentsPane", json!({"value": false}));
+    steps(&mut h, 3);
+    assert_eq!(h.state_mut().state()["commentsPanel"]["open"], false);
+    // Narrow window: it lies over the page instead.
+    let mut n = window(900.0);
+    run(&mut n, "view.commentsPane", json!({"value": true}));
+    steps(&mut n, 4);
+    assert_eq!(n.state_mut().state()["commentsPanel"]["pushed"], false);
 }
