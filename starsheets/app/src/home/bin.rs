@@ -3,25 +3,34 @@
 use super::*;
 
 impl Home {
+    /// The shared "Delete forever?" dialog for one bin item or the whole bin.
+    fn purge_dialog(&mut self, ctx: &egui::Context) {
+        let Some(which) = self.confirm_purge.clone() else { return };
+        let line = if which.is_none() { "Everything in the bin will be gone. This can't be undone." } else { "This can't be undone." };
+        match house::confirm(ctx, "bin_purge", "Delete forever?", line, "Delete forever") {
+            starbase_design::ui::Confirm::Yes => {
+                let url = match &which {
+                    Some(name) => format!("api/bin?name={}", enc(name)),
+                    None => "api/bin".to_string(),
+                };
+                call(&self.store, &self.inbox, ctx, Method::Delete, url, None, refresh_after);
+                self.confirm_purge = None;
+            }
+            starbase_design::ui::Confirm::Cancel => self.confirm_purge = None,
+            starbase_design::ui::Confirm::Open => {}
+        }
+    }
+
     pub(super) fn bin_ui(&mut self, ui: &mut Ui) {
+        self.empty_kind = None;
+        self.purge_dialog(ui.ctx());
         ui.horizontal(|ui| {
             house::note(ui, "Things in the bin are deleted for good after 30 days.");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let sure = self.confirm_purge == Some(None);
-                if ui
-                    .add_enabled(
-                        !self.bin.is_empty(),
-                        egui::Button::new(RichText::new(if sure { "Click again to empty the bin" } else { "Empty bin" }).color(house::ERROR))
-                            .frame(false),
-                    )
-                    .clicked()
-                {
-                    if sure {
-                        call(&self.store, &self.inbox, ui.ctx(), Method::Delete, "api/bin".into(), None, refresh_after);
-                        self.confirm_purge = None;
-                    } else {
-                        self.confirm_purge = Some(None);
-                    }
+                let r = ui.add_enabled(!self.bin.is_empty(), egui::Button::new(RichText::new("Empty bin").color(house::ERROR)).frame(false));
+                house::target(ui.ctx(), "bin:empty", r.rect);
+                if r.clicked() {
+                    self.confirm_purge = Some(None);
                 }
             });
         });
@@ -30,7 +39,8 @@ impl Home {
             if self.loading && self.bin.is_empty() {
                 ui.label(RichText::new("Loading…").color(theme::TEXT_DIM));
             } else if self.bin.is_empty() {
-                ui.label(RichText::new("The bin is empty.").color(theme::TEXT_DIM));
+                self.empty_kind = Some("bin");
+                house::empty_state(ui, Some("delete"), "The bin is empty", "Things you delete wait here for 30 days.", None);
             }
             let w = ui.available_width() - 8.0;
             for b in self.bin.clone() {
@@ -58,20 +68,10 @@ impl Home {
                 if ui.put(restore, house::secondary_in("Restore", ACCENT)).clicked() {
                     call(&self.store, &self.inbox, ui.ctx(), Method::Post, format!("api/bin/restore?name={}", enc(&b.name)), None, refresh_after);
                 }
-                let sure = self.confirm_purge.as_ref() == Some(&Some(b.name.clone()));
-                if ui
-                    .put(
-                        purge,
-                        egui::Button::new(RichText::new(if sure { "Sure? Click again" } else { "Delete forever" }).color(house::ERROR)).frame(false),
-                    )
-                    .clicked()
-                {
-                    if sure {
-                        call(&self.store, &self.inbox, ui.ctx(), Method::Delete, format!("api/bin?name={}", enc(&b.name)), None, refresh_after);
-                        self.confirm_purge = None;
-                    } else {
-                        self.confirm_purge = Some(Some(b.name.clone()));
-                    }
+                let r = ui.put(purge, egui::Button::new(RichText::new("Delete forever").color(house::ERROR)).frame(false));
+                house::target(ui.ctx(), &format!("bin:purge:{}", b.name), r.rect);
+                if r.clicked() {
+                    self.confirm_purge = Some(Some(b.name.clone()));
                 }
             }
         });

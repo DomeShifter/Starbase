@@ -3,6 +3,48 @@
 use super::*;
 
 impl Home {
+    /// Drive's one empty page (folder, Recent, Starred, a search, Shared, a kind): the shared
+    /// empty state, with Upload files and New folder where files can be added.
+    fn empty_page(&mut self, ui: &mut Ui, a_folder: bool) {
+        if self.loading {
+            self.empty_kind = None;
+            ui.add_space(house::XL);
+            ui.vertical_centered(|ui| ui.label(RichText::new("Loading…").color(theme::text_dim())));
+            return;
+        }
+        let here = self.here();
+        let (kind, icon, title, hint): (&'static str, &str, &str, &str) = if !self.search.trim().is_empty() {
+            ("search", "search", "Nothing matches", "Try other words, or clear the filters.")
+        } else {
+            match &self.view {
+                Some(View::Recent) => ("recent", "history", "No recent files", "Files you open show here."),
+                Some(View::Starred) => ("starred", "star", "Nothing starred yet", "Right-click a file or folder and choose Star to keep it here."),
+                Some(View::Shared(None)) => {
+                    ("shared", "folder_shared", "Nothing shared with you yet", "When someone shares a file or folder with you, it shows here.")
+                }
+                Some(View::Kind(_)) => ("kind", "description", "None yet", "Use the New button above to make one."),
+                _ if a_folder && here.is_some() => ("folder", "folder_open", "This folder is empty", "Drop files here, or upload them."),
+                _ if a_folder => ("folder", "folder_open", "This folder is empty", "Files and folders added here will show up here."),
+                _ => ("other", "folder_open", "Nothing here yet", ""),
+            }
+        };
+        self.empty_kind = Some(kind);
+        let can_add = kind == "folder" && here.is_some();
+        match house::empty_page(ui, icon, title, hint, can_add, can_add) {
+            Some(house::EmptyPick::Upload) => {
+                if let Some(folder) = here {
+                    self.upload_files_to(ui.ctx(), &folder);
+                }
+            }
+            Some(house::EmptyPick::NewFolder) => {
+                if let Some(folder) = here {
+                    self.new_folder_in(ui.ctx(), &folder, false);
+                }
+            }
+            None => {}
+        }
+    }
+
     pub(super) fn main_ui(&mut self, ui: &mut Ui) {
         if let Some(folder) = self.photo_folder() {
             self.photo_main_ui(ui, &folder);
@@ -125,31 +167,8 @@ impl Home {
         let mut clicked_item = false;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let a_folder = matches!(self.view, Some(View::Mine(_) | View::Everyone(_) | View::Shared(Some(_))));
-            if folders.is_empty() && files.is_empty() && a_folder && !self.loading && self.search.trim().is_empty() {
-                let here = self.here();
-                if empty_folder(ui, here.is_some())
-                    && let Some(folder) = here
-                {
-                    super::templates::open(ui.ctx(), &folder);
-                }
-            } else if folders.is_empty() && files.is_empty() {
-                let empty = if self.loading {
-                    "Loading…"
-                } else if !self.search.trim().is_empty() {
-                    "Nothing matches."
-                } else {
-                    match self.view {
-                        Some(View::Shared(None)) => {
-                            "Nothing has been shared with you yet. When someone shares a file or folder with you, it shows here."
-                        }
-                        Some(View::Starred) => "Nothing starred yet. Right-click a file or folder and choose Star to keep it here.",
-                        Some(View::Recent) => "Files you open show here.",
-                        Some(View::Kind(_)) => "None yet. Use the New button above to make one.",
-                        _ => "Nothing here yet.",
-                    }
-                };
-                ui.add_space(house::XL);
-                ui.label(RichText::new(empty).size(house::BODY).color(theme::text_dim()));
+            if folders.is_empty() && files.is_empty() {
+                self.empty_page(ui, a_folder);
             }
             let order = self.shown(&folders, &files);
             self.card_sub = files.iter().any(|f| !self.card_sub_text(f).is_empty());
@@ -878,34 +897,6 @@ pub(super) fn one_line(p: &egui::Painter, text: String, size: f32, colour: Color
 
 /// An empty folder, as in Google Drive: a round picture, "Drop files here" and how else to add
 /// something; for a folder you can only view, just that it is empty.
-/// The empty folder's picture and words; `true` when "Start from a template" was clicked.
-fn empty_folder(ui: &mut Ui, can_add: bool) -> bool {
-    ui.vertical_centered(|ui| {
-        ui.add_space(64.0);
-        let (r, _) = ui.allocate_exact_size(vec2(120.0, 120.0), Sense::hover());
-        ui.painter().circle_filled(r.center(), 60.0, theme::drive_surface());
-        if let Some(img) = crate::icons::icon(if can_add { "upload" } else { "folder_open" }) {
-            img.fit_to_exact_size(vec2(56.0, 56.0)).paint_at(ui, Rect::from_center_size(r.center(), vec2(56.0, 56.0)));
-        }
-        ui.add_space(house::L);
-        let (head, sub) = if can_add {
-            ("Drop files here", "or use the New button to make a spreadsheet, a document or a folder")
-        } else {
-            ("This folder is empty", "Files and folders added here will show up here.")
-        };
-        ui.label(RichText::new(head).size(house::TITLE).color(theme::text()));
-        ui.add_space(house::XS);
-        ui.label(RichText::new(sub).size(house::BODY).color(theme::text_dim()));
-        can_add && {
-            ui.add_space(house::S);
-            let r = ui.add(house::link("Start from a template"));
-            house::target(ui.ctx(), "Start from a template", r.rect);
-            r.clicked()
-        }
-    })
-    .inner
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Opens, kind_icon, opens_as, shown_name};
