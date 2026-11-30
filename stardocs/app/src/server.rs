@@ -520,7 +520,9 @@ impl Link {
             (s.preview_applied, was)
         };
         if previewing {
-            if !was_applied {
+            // Every frame, not only the first: the earlier version arrives as a new session (not
+            // viewing), after this first ran in Chromium.
+            if !app.session.view.viewing {
                 crate::shell::set_mode(app, crate::shell::Mode::Viewing);
             }
             app.session.dirty = false;

@@ -86,6 +86,8 @@ pub enum Ask {
     /// Show this version (read-only), or [`CURRENT`] to go back to the document.
     Show(String),
     Restore(String),
+    /// Undo of a restore: put back the "Before restore" copy, with no new "Restored …" message.
+    Undo(String),
     Copy(String),
     /// Name a version ([`CURRENT`] for the file as it is now); an empty name removes it.
     Name(String, String),
@@ -278,7 +280,7 @@ impl History {
                     // Undo = put back the copy the server kept just before the restore.
                     self.state().toast = None;
                     if let Some(v) = self.list.iter().flatten().find(|v| v.auto == "before-restore") {
-                        self.asks.push(Ask::Restore(v.id.clone()));
+                        self.asks.push(Ask::Undo(v.id.clone()));
                     }
                 }
                 vh::Action::ShowChanges(on) => self.state().show_changes = on,
@@ -541,7 +543,10 @@ mod tests {
         assert!(h.state().st.as_ref().unwrap().toast.is_some());
         assert!(h.state_mut().take_asks().is_empty(), "no Close: the restore ends the preview itself");
         h.state_mut().act(vec![vh::Action::Undo]);
-        assert_eq!(h.state_mut().take_asks(), vec![Ask::Restore("c.docx".into())], "Undo puts back the Before restore copy");
+        assert_eq!(h.state_mut().take_asks(), vec![Ask::Undo("c.docx".into())], "Undo puts back the Before restore copy");
+        // The shell answers Undo without `restoring`: no second "Restored …" message.
+        h.run();
+        assert!(h.state().st.as_ref().unwrap().toast.is_none(), "no Restored message after Undo");
     }
 
     #[test]

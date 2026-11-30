@@ -1437,3 +1437,24 @@ fn the_page_takes_clicks_and_the_wheel_with_the_comments_panel_shut_or_open() {
         assert!(page(&mut h).min.y < top - 1.0, "open={open}: the wheel over the page scrolls it ({top} -> {})", page(&mut h).min.y);
     }
 }
+
+/// Chromium (James's verify run, PR #378): the older version arrived as a new session after the
+/// history had already switched to Viewing, so it came back editable and typing changed it. Any
+/// order of events: while the history is open, the page stays read-only.
+#[test]
+fn older_version_is_read_only_whatever_the_order() {
+    let mut h = window(1200.0);
+    type_text(&mut h, "first");
+    h.state_mut().shell.open_history();
+    steps(&mut h, 3);
+    assert_eq!(h.state_mut().state()["mode"], json!("viewing"), "{}", h.state_mut().state());
+    // The older version lands afterwards as a fresh session (not viewing), the editor still focused.
+    let mut doc = wordcraft_engine::blank_document(&Default::default());
+    crate::shell::docs_defaults(&mut doc);
+    h.state_mut().app.session = Session::new(doc);
+    steps(&mut h, 3);
+    let before = body_text(&mut h);
+    type_text(&mut h, "zzz");
+    assert_eq!(body_text(&mut h), before, "typing must not change an older version");
+    assert_eq!(h.state_mut().state()["mode"], json!("viewing"));
+}
