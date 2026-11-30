@@ -782,12 +782,7 @@ impl Shell {
                         };
                         // Card 52: in compact mode the way back is labelled ("Show menus").
                         let arrow = if self.compact {
-                            ui.add(
-                                Button::new(RichText::new("Show menus").size(crate::house::BODY).color(theme::text()))
-                                    .corner_radius(14.0)
-                                    .min_size(vec2(32.0, 28.0)),
-                            )
-                            .on_hover_text(tip)
+                            ui.add(house::quiet_with(None, "Show menus", false).min_size(vec2(32.0, 28.0))).on_hover_text(tip)
                         } else {
                             icon_or_text(ui, icon, tip)
                         };
