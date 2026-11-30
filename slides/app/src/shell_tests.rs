@@ -218,7 +218,7 @@ fn harness_on_server(view_only: bool) -> Harness<'static, (State, FakeDrive)> {
 fn the_title_row_shows_the_server_name_without_pptx_and_the_save_state() {
     let h = harness_on_server(false);
     assert!(h.query_by_label("Quarterly plan").is_some(), "name without .pptx");
-    assert!(h.query_all_by_label("Saved").next().is_some(), "the save-state icon says it is saved");
+    assert!(h.query_by_label_contains("saved").is_some() || h.query_by_label_contains("Saved").is_some(), "the save chip says it is saved");
 }
 
 #[test]
@@ -399,9 +399,23 @@ fn a_narrow_window_moves_tool_groups_into_the_more_menu() {
     assert!(narrow > 1, "{st}");
     let t = crate::shell::targets(&h.ctx);
     assert!(t.get("toolbar:more").is_some(), "{t}");
-    assert!(t.get("menu:Menu").is_some() && t.get("menu:View").is_none(), "menus fold into one button: {t}");
+    // Card 52 (A5): no one-button fold; the menus stay under the name (extra ones go into More).
+    assert!(t.get("menu:Menu").is_none() && t.get("menu:File").is_some(), "menus stay in the header: {t}");
+    assert!(t["menu:File"][1].as_f64().unwrap() > t["header:name"][1].as_f64().unwrap() + 15.0, "menus under the name: {t}");
+    assert_eq!(st["header"]["menus"].as_u64(), Some(crate::shell::MENUS.len() as u64), "{st}");
     h.set_size(egui::vec2(1400.0, 900.0));
     h.run_steps(6);
     let st = h.state().shell.state(&h.state().app, None);
     assert!(st["toolbar"]["groupsInMoreMenu"].as_u64().unwrap() < narrow, "a wide window shows more groups: {st}");
+}
+
+/// Card 52: with the menus hidden no Slideshow rect may stay stored, or a click on
+/// "Show menus" (same place) starts a show through the full-screen listener.
+#[test]
+fn hidden_menus_forget_slideshow_rect() {
+    let ctx = egui::Context::default();
+    let id = crate::shell::slideshow_rect_id();
+    ctx.data_mut(|d| d.insert_temp(id, egui::Rect::from_min_size(egui::pos2(1150.0, 4.0), egui::vec2(118.0, 36.0))));
+    crate::shell::forget_slideshow_rect(&ctx);
+    assert!(ctx.data(|d| d.get_temp::<egui::Rect>(id)).is_none());
 }

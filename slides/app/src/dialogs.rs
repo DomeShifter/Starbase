@@ -13,6 +13,7 @@ use starbase_design::current::{radius, space, text};
 
 use crate::dialog_kit::{self as kit, look};
 use crate::server::{api, fetch};
+use crate::shell::avatar;
 
 const TEXT: Color32 = Color32::from_rgb(0x20, 0x21, 0x24);
 const TEXT_DIM: Color32 = Color32::from_rgb(0x5F, 0x63, 0x68);
@@ -101,19 +102,6 @@ fn person(p: &Json) -> Person {
         colour: p["colour"].as_str().unwrap_or("#5F6368").into(),
         role: p["role"].as_str().unwrap_or("view").into(),
     }
-}
-
-fn parse_colour(c: &str) -> Color32 {
-    Color32::from_hex(c).unwrap_or(Color32::from_rgb(0x5F, 0x63, 0x68))
-}
-
-pub(crate) fn avatar(ui: &mut Ui, name: &str, colour: &str, size: f32) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(vec2(size, size), egui::Sense::click());
-    let p = ui.painter();
-    p.circle_filled(rect.center(), size / 2.0, parse_colour(colour));
-    let letter: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
-    p.text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(size * 0.5), Color32::WHITE);
-    r
 }
 
 fn pick(ui: &mut Ui, id: &str, width: f32, current: &mut usize, labels: &[&str]) {

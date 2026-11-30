@@ -114,6 +114,10 @@ const VERSIONS_META: &str = "versions.json";
 
 /// The longest version name.
 const MAX_VERSION_NAME: usize = 100;
+/// Biggest file (bytes) whose versions get a change summary.
+const SUMMARY_MAX_FILE: u64 = 16 * 1024 * 1024;
+/// Versions per page of `history` (`limit` changes it).
+const HISTORY_PAGE: usize = 100;
 
 const DAY: i64 = 86_400;
 
@@ -134,6 +138,11 @@ fn version_stem(name: &str) -> &str {
     name.split_once('.').map_or(name, |(s, _)| s)
 }
 
+/// A version file's lower-case extension with its dot ("" if none).
+fn version_ext(p: &Path) -> String {
+    p.extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default()
+}
+
 /// Thins a file's versions the way Google Docs does: every version from the last day, the newest
 /// of each hour for a week, and the newest of each day before that. Named versions are always
 /// kept. At most `keep` unnamed ones stay: past that, the one closest in time to the next newer
@@ -147,7 +156,8 @@ fn thin(folder: &Path, meta: &mut Map<String, Value>, keep: usize, now: i64) -> 
     for n in version_names(folder).into_iter().rev() {
         let e = meta.get(&n);
         let saved = e.and_then(|e| e["saved"].as_i64()).or_else(|| fs::metadata(folder.join(&n)).ok().map(|m| mtime(&m).0)).unwrap_or(0);
-        let named = e.and_then(|e| e["name"].as_str()).is_some_and(|s| !s.is_empty());
+        // Named versions and the automatic "Before restore" copies are never thinned out.
+        let named = e.is_some_and(|e| ["name", "auto"].iter().any(|k| e[*k].as_str().is_some_and(|s| !s.is_empty())));
         let age = now - saved;
         let bucket = if age < DAY {
             None
@@ -978,6 +988,16 @@ impl Store {
         let mut meta = self.load_json(&folder.join(VERSIONS_META));
         // Numbered before the new copy exists, so older unnumbered versions come first.
         let number = take_number(&folder, &mut meta);
+        // What this save changed since the version before it ("Edited 14 cells"); none for other
+        // formats, a first version or anything too big (summary.rs).
+        let summary = existing.last().and_then(|prev| {
+            let small = |p: &Path| fs::metadata(p).is_ok_and(|m| m.len() <= SUMMARY_MAX_FILE);
+            let prev = folder.join(prev);
+            if version_ext(&prev) != ext || !small(&prev) || !small(path) {
+                return None;
+            }
+            crate::summary::summarize(&fs::read(&prev).ok()?, &fs::read(path).ok()?, &ext)
+        });
         fs::copy(path, folder.join(&file))?;
         let current = match meta.remove("current") {
             Some(Value::Object(m)) => m,
@@ -986,8 +1006,11 @@ impl Store {
         let mut entry = Map::new();
         entry.insert("n".into(), json!(number));
         entry.insert("saved".into(), json!(saved));
+        if let Some(s) = summary {
+            entry.insert("summary".into(), json!(s));
+        }
         entry.insert("author".into(), json!(crate::spaces::last_change(self, fid).map(|c| c.0).unwrap_or_default()));
-        for key in ["name", "restored_from"] {
+        for key in ["name", "restored_from", "auto"] {
             if let Some(v) = current.get(key).filter(|v| !v.is_null()) {
                 entry.insert(key.into(), v.clone());
             }
@@ -1013,6 +1036,8 @@ impl Store {
                 "author": e.and_then(|e| e["author"].as_str()).unwrap_or(""),
                 "name": e.and_then(|e| e["name"].as_str()).unwrap_or(""),
                 "restored_from": e.and_then(|e| e.get("restored_from")).cloned().unwrap_or(Value::Null),
+                "auto": e.and_then(|e| e["auto"].as_str()).unwrap_or(""),
+                "summary": e.and_then(|e| e["summary"].as_str()).unwrap_or(""),
             }));
         }
         Ok(out)
@@ -1393,7 +1418,18 @@ impl Store {
                 Ok(Reply::File { data, name: base_of(&path), version: String::new(), folder: String::new(), modified: 0 })
             }
             // Version history in one reply: the file as it is now, and its earlier versions.
+            // Paged with `before=<v>` (versions older than v) and `limit` (default 100, at most
+            // 500); `more` says whether older ones are left. `can_restore` comes from the caller's
+            // role (main.rs sets it), so the app never guesses.
             (["history"], "GET") => {
+                let limit = qs(q, "limit").and_then(|l| l.parse::<usize>().ok()).unwrap_or(HISTORY_PAGE).clamp(1, 500);
+                let mut all = self.version_list(fid)?;
+                if let Some(b) = qs(q, "before") {
+                    let at = all.iter().position(|e| e["v"] == b).ok_or_else(|| Bad::new(404, "no such version"))?;
+                    all.drain(..=at);
+                }
+                let more = all.len() > limit;
+                all.truncate(limit);
                 let m = fs::metadata(&fpath)?;
                 let meta = self.load_json(&self.versions().join(fid).join(VERSIONS_META));
                 let cur = meta.get("current");
@@ -1404,7 +1440,9 @@ impl Store {
                         "name": cur.and_then(|c| c["name"].as_str()).unwrap_or(""),
                         "restored_from": cur.and_then(|c| c.get("restored_from")).cloned().unwrap_or(Value::Null),
                     },
-                    "versions": self.version_list(fid)?,
+                    "versions": all,
+                    "more": more,
+                    "can_restore": qs(q, "can_restore") != Some("0"),
                 }))
             }
             (["versions", v, "name"], "POST") => {
@@ -1419,7 +1457,15 @@ impl Store {
                     return Err(Bad::new(404, "no such version"));
                 }
                 let data = fs::read(vdir.join(v))?;
-                let from = self.load_json(&vdir.join(VERSIONS_META)).get(*v).and_then(|e| e["saved"].as_i64());
+                let mut meta = self.load_json(&vdir.join(VERSIONS_META));
+                let from = meta.get(*v).and_then(|e| e["saved"].as_i64());
+                // The file as it was just before the restore is kept as a "Before restore"
+                // version (never thinned), so the app's Undo restores that one.
+                if let Value::Object(c) = meta.entry("current").or_insert_with(|| json!({})) {
+                    c.insert("auto".into(), json!("before-restore"));
+                }
+                fs::create_dir_all(&vdir)?;
+                self.save_json(&vdir.join(VERSIONS_META), &Value::Object(meta))?;
                 self.keep_version(fid, &fpath)?;
                 self.write_file(&fpath, &data)?;
                 let mut meta = self.load_json(&vdir.join(VERSIONS_META));
@@ -1783,6 +1829,31 @@ mod tests {
         // The name moved with the version: the file as it is now has none.
         assert!(store.load_json(&store.versions().join(&id).join(VERSIONS_META)).get("current").is_none());
         assert!(store.name_version(&id, "nope.docx", "x").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Card 151: a kept version says what that save changed since the version before it; the
+    /// first one, and formats without a summary, say nothing.
+    #[test]
+    fn keep_version_notes_what_changed() {
+        use std::io::Write;
+        let doc = |ps: &str| {
+            let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            w.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+            w.write_all(format!("<document><body>{ps}</body></document>").as_bytes()).unwrap();
+            w.finish().unwrap().into_inner()
+        };
+        let dir = std::env::temp_dir().join(format!("starsheets-sum-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("Letter.docx");
+        fs::write(&f, doc("<p><t>One</t></p>")).unwrap();
+        let store = Store { root: dir.clone(), keep: 5, spaces: false };
+        let id = store.synced_index().unwrap().keys().next().unwrap().clone();
+        store.keep_version(&id, &f).unwrap();
+        fs::write(&f, doc("<p><t>One</t></p><p><t>Two</t></p>")).unwrap();
+        store.keep_version(&id, &f).unwrap();
+        let list = store.version_list(&id).unwrap();
+        assert_eq!((list[0]["summary"].as_str(), list[1]["summary"].as_str()), (Some("Changed 1 paragraph"), Some("")), "{list:?}");
         let _ = fs::remove_dir_all(&dir);
     }
 
