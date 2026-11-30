@@ -157,6 +157,86 @@ fn read_cells(wb: &Workbook, index: usize, cells: &str) -> Result<Json, Fail> {
     Ok(Json::Array(rows))
 }
 
+// ---------------------------------------------------------------- following source changes
+
+/// Most cells one announcement names; more counts as "everything changed".
+pub const CHANGED_MAX: usize = 1_000;
+
+/// What changed in a source file since it last announced (card #73): the importing rooms read
+/// again only the imports whose range touches it. Carries cell positions and names only, never
+/// values: values are still read through `fetch_allowed` with the allower's rights.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SourceChange {
+    /// Too much to name, a sheet added, removed, renamed or moved, or a named range changed.
+    Everything,
+    Cells {
+        /// (sheet name, sheet position, the cells): one cell, or from a spilling formula to the
+        /// sheet's end (what it spills into can't be told from the cell alone).
+        cells: Vec<(String, usize, RangeRef)>,
+        /// The source's named ranges that cover any of those cells.
+        names: Vec<String>,
+    },
+}
+
+/// What changed between two versions of a source workbook. Cells whose result changed count:
+/// a formula's cached result is part of the cell.
+pub fn source_change(before: &Workbook, after: &Workbook) -> SourceChange {
+    let same_sheets = before.sheets.len() == after.sheets.len()
+        && before.sheets.iter().zip(&after.sheets).all(|(b, a)| b.uid.get() == a.uid.get() && b.name == a.name);
+    if !same_sheets || before.names != after.names {
+        return SourceChange::Everything;
+    }
+    let mut cells = Vec::new();
+    for (index, (b, a)) in before.sheets.iter().zip(&after.sheets).enumerate() {
+        if Arc::ptr_eq(a, b) {
+            continue;
+        }
+        for at in a.cells.diff(&b.cells) {
+            if cells.len() >= CHANGED_MAX {
+                return SourceChange::Everything;
+            }
+            let spills = |c: Option<&gridcraft_engine::model::Cell>| c.is_some_and(|c| matches!(c.value, Value::Array(_)));
+            let end = if spills(b.cells.get(at)) || spills(a.cells.get(at)) { CellRef::new(MAX_ROWS - 1, MAX_COLS - 1) } else { at };
+            cells.push((a.name.clone(), index, RangeRef::new(at, end)));
+        }
+    }
+    let names = after
+        .names
+        .iter()
+        .filter(|n| {
+            let (sheet, part) = split_range(n.formula.trim());
+            let (Some(sheet), Some(r)) = (sheet, parse_cells(part)) else { return false };
+            cells.iter().any(|(name, _, c)| name.eq_ignore_ascii_case(&sheet) && meet(c, &r))
+        })
+        .map(|n| n.name.clone())
+        .collect();
+    SourceChange::Cells { cells, names }
+}
+
+/// Whether two ranges share a cell (either may be written corner to corner either way round).
+fn meet(a: &RangeRef, b: &RangeRef) -> bool {
+    let span = |r: &RangeRef| (r.start.row.min(r.end.row), r.start.row.max(r.end.row), r.start.col.min(r.end.col), r.start.col.max(r.end.col));
+    let ((t1, b1, l1, r1), (t2, b2, l2, r2)) = (span(a), span(b));
+    t1 <= b2 && t2 <= b1 && l1 <= r2 && l2 <= r1
+}
+
+/// Whether an import of `range` (as its formula writes it: `Sheet1!A1:C9`, `A:C`, `2:5`,
+/// `A2:C`, a named range) may read something `change` changed. A range that can't be read is
+/// left alone (it stays an error until a sheet or name changes, which is "everything").
+pub fn overlaps(range: &str, change: &SourceChange) -> bool {
+    let SourceChange::Cells { cells, names } = change else { return true };
+    let (sheet, part) = split_range(range);
+    let Some(r) = parse_cells(part) else {
+        return sheet.is_none() && names.iter().any(|n| n.eq_ignore_ascii_case(part));
+    };
+    cells.iter().any(|(name, index, c)| {
+        let here = match &sheet {
+            Some(s) => name.eq_ignore_ascii_case(s),
+            None => *index == 0,
+        };
+        here && meet(c, &r)
+    })
+}
 /// The source's workbook: as people have it open right now (changes not saved yet included),
 /// else as it is on disk.
 fn workbook(app: &Shared, id: &str) -> Result<Arc<Workbook>, Fail> {
@@ -244,8 +324,6 @@ impl ImportIndex {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    // Read by the announcement code in the next PR of card 73.
-    #[allow(dead_code)]
     /// The files that import from `source` (sorted).
     pub fn importers(&self, source: &str) -> Vec<String> {
         self.map().get(source).map(|s| s.iter().cloned().collect()).unwrap_or_default()
@@ -452,6 +530,76 @@ mod tests {
         wb
     }
 
+    /// Card #73: which imports a source change touches, every way to write a range in one table.
+    #[test]
+    fn a_change_touches_the_ranges_that_cover_it() {
+        let at = |a: &str| CellRef::parse(a).unwrap();
+        let one = |sheet: &str, index: usize, cell: &str| (sheet.to_string(), index, RangeRef::new(at(cell), at(cell)));
+        let change = SourceChange::Cells { cells: vec![one("Sheet1", 0, "B3"), one("Data", 1, "D1")], names: vec!["cityPop".into()] };
+        for (range, want) in [
+            ("A1:C10", true),
+            ("C10:A1", true),
+            ("B3", true),
+            ("A1", false),
+            ("Sheet1!B3", true),
+            ("sheet1!A:C", true),
+            ("'Sheet1'!B3", true),
+            ("A:A", false),
+            ("B:B", true),
+            ("C:D", false),
+            ("2:5", true),
+            ("4:5", false),
+            ("A2:C", true),
+            ("A4:C", false),
+            ("A2:5", true),
+            ("C2:5", false),
+            ("D1", false), // no sheet name: the first sheet
+            ("Data!D1", true),
+            ("Data!A:C", false),
+            ("Other!B3", false),
+            ("cityPop", true),
+            ("CITYPOP", true),
+            ("townPop", false),
+            ("Sheet1!cityPop", false),
+            ("", false),
+        ] {
+            assert_eq!(overlaps(range, &change), want, "{range}");
+        }
+        assert!(overlaps("Nowhere!Z99", &SourceChange::Everything));
+        assert!(!overlaps("A:Z", &SourceChange::Cells { cells: Vec::new(), names: Vec::new() }));
+    }
+
+    /// The changed cells include formula results that moved (B2 = A1×2, edit A1), and the named
+    /// ranges over them; a sheet renamed or a name changed is "everything".
+    #[test]
+    fn a_source_change_names_the_cells_and_ranges_it_touched() {
+        let mut s = Session::new();
+        s.execute("file.new", json!({})).unwrap();
+        for (cell, input) in [("A1", "1"), ("B2", "=A1*2"), ("D9", "x")] {
+            s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        }
+        let sheet = s.active().unwrap().wb.sheets[0].name.clone();
+        let before = Arc::new(named(&s.active().unwrap().wb, &[("doubled", None, &format!("{sheet}!B2")), ("far", None, &format!("{sheet}!Z1:Z9"))]));
+        starsheets_sync::set_workbook(&mut s, (*before).clone());
+        s.execute("cell.set", json!({"cell": "A1", "input": "5"})).unwrap();
+        let after = s.active().unwrap().wb.clone();
+        let SourceChange::Cells { cells, names } = source_change(&before, &after) else { panic!("cells expected") };
+        let mut got: Vec<String> = cells.iter().map(|(n, i, r)| format!("{n}:{i}:{}", r.start.a1())).collect();
+        got.sort();
+        assert_eq!(got, [format!("{sheet}:0:A1"), format!("{sheet}:0:B2")]);
+        assert_eq!(names, ["doubled"]);
+        assert!(overlaps("B1:B5", &source_change(&before, &after)));
+        assert!(!overlaps("D9", &source_change(&before, &after)));
+        assert_eq!(source_change(&after, &after), SourceChange::Cells { cells: Vec::new(), names: Vec::new() });
+        let mut renamed = (*after).clone();
+        let mut first = (*renamed.sheets[0]).clone();
+        first.name = "Renamed".into();
+        renamed.sheets[0] = Arc::new(first);
+        assert_eq!(source_change(&after, &renamed), SourceChange::Everything);
+        let mut fewer_names = (*after).clone();
+        fewer_names.names.clear();
+        assert_eq!(source_change(&after, &fewer_names), SourceChange::Everything);
+    }
     /// Card #72: the second part may be a named range of the source file.
     #[test]
     fn a_named_range_is_read_like_its_cells() {
