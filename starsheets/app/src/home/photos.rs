@@ -1599,7 +1599,7 @@ impl PhotoMode {
         let line = if self.can_enable {
             "Starbase makes small previews of the pictures in this folder and the folders inside it. The pictures themselves don't change."
         } else {
-            "Ask the folder's owner to turn on Photos here."
+            "Only someone who can change this folder can turn on Photos here. Ask them to."
         };
         let main = self.can_enable.then_some("Turn on");
         match house::empty_view(ui, "ask", "photo_library", "Show this folder as photos?", line, main, Some("Show as files")) {

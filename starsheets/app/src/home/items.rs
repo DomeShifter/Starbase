@@ -231,7 +231,7 @@ impl Home {
                     house::menu_row(ui, Some("description"), "New document", "", false);
                     house::menu_row(ui, Some("create_new_folder"), "New folder", "", false);
                     house::menu_row(ui, Some("content_paste"), "Paste", "", false);
-                    ui.label(super::VIEW_ONLY);
+                    super::view_only_note(ui);
                     return;
                 }
                 let here = self.here();

@@ -3115,6 +3115,13 @@ mod tests {
         assert_eq!(std::fs::read(app.store.full(&file)).unwrap(), b"hello", "the file is unchanged");
         assert!(app.store.full(&format!("{root}/Old")).is_dir() && !app.store.full(&format!("{root}/Made")).exists());
 
+        // Photos shows the Can view folder's pictures straight away, with no switch offered.
+        let shown = send(&app, &ip, "GET", &format!("/api/photos?folder={p}"), bob, &[], vec![]).await;
+        assert_eq!(shown.status, 200, "{:?}", shown.json);
+        assert_eq!((shown.json["enabled"].as_bool(), shown.json["can_enable"].as_bool()), (Some(true), Some(false)), "{}", shown.json);
+        let switch = send(&app, &ip, "POST", &format!("/api/photos/enable?folder={p}"), bob, &[], vec![]).await;
+        assert_eq!(switch.status, 403, "bob may not turn Photos on himself");
+
         // Ada ("Can change") still can.
         assert_eq!(send(&app, &ip, "POST", &format!("/api/folders/rename?path={o}&name=Renamed"), ada, &[], vec![]).await.status, 200);
         assert_eq!(send(&app, &ip, "POST", &format!("{f}/rename?name=Ada.txt"), ada, &[], vec![]).await.status, 200);

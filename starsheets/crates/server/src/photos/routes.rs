@@ -187,7 +187,7 @@ async fn status(app: &Shared, me: Option<auth::User>) -> Response<Body> {
 
 /// A folder checked for a listing: its path, the store's ids of the files in it (path → id), my
 /// role there, and whether that role is mine by name (not through a link).
-type Checked = (String, HashMap<String, String>, sharing::Role, bool);
+type Checked = (String, HashMap<String, String>, sharing::Role, bool, bool);
 
 /// Lists media from Drive without registering a Photos folder or queuing index work.
 async fn browse_my_files(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>, deep: bool, sort: String, desc: bool) -> Response<Body> {
@@ -288,11 +288,13 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
             parent == folder || (deep && (folder.is_empty() || parent.starts_with(&format!("{folder}/"))))
         };
         let ids = acc.file_paths.iter().filter(|(_, p)| inside(p)).map(|(id, p)| (p.clone(), id.clone())).collect();
-        Ok((folder, ids, role, named))
+        // A server folder given to me as "Can view" shows its pictures without asking (card 116).
+        let given_view = acc.view_only(&folder);
+        Ok((folder, ids, role, named, given_view))
     })
     .await
     .unwrap_or_else(|| Err(error(500, "server error")));
-    let (folder, ids, role, named) = match checked {
+    let (folder, ids, role, named, given_view) = match checked {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -300,6 +302,10 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     let f2 = folder.clone();
     let got = off(move || {
         let svc = service(&a.store)?;
+        if !svc.covers(&f2) && given_view {
+            // Previews only: the pictures themselves don't change, so a viewer needn't ask.
+            svc.enable(&f2, "server").ok()?;
+        }
         if !svc.covers(&f2) {
             return Some((false, Vec::new(), HashMap::new(), 0));
         }

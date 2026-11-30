@@ -1757,6 +1757,15 @@ fn size_text(n: u64) -> String {
 /// Whether a role from the server may change a file or add to a folder: "comment" (documents
 /// only) and "view" may not.
 /// Why nothing can be added, renamed, moved or deleted in a "Can view" folder (card 116).
+/// The greyed menus' reason line (card 116): left-aligned, muted 13 px, with the menu rows' inset.
+pub(crate) fn view_only_note(ui: &mut egui::Ui) {
+    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(crate::house::MENU_INSET, 8)).show(ui, |ui| {
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(VIEW_ONLY).size(13.0).color(crate::theme::text_dim())).wrap().halign(egui::Align::Min));
+        });
+    });
+}
+
 pub(crate) const VIEW_ONLY: &str = "You can only view this folder. Ask the owner for \"Can change\" to add or change things here.";
 
 /// Whether the folder at `path` is "Can view" for me, from (path, role) of the listed folders

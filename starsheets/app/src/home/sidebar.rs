@@ -61,7 +61,7 @@ impl Home {
                 house::menu_row(ui, Some("upload"), "Upload file", "", false);
                 house::menu_row(ui, Some("drive_folder_upload"), "Upload folder", "", false);
                 house::menu_row(ui, Some("create_new_folder"), "New folder", "", false);
-                ui.label(super::VIEW_ONLY);
+                super::view_only_note(ui);
                 return;
             }
             let Some(folder) = here.clone().or_else(|| self.mine_root().map(str::to_string)) else {
