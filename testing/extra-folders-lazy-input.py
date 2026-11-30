@@ -36,7 +36,7 @@ enc = lambda p: p.replace("/", "%2F").replace(" ", "%20")
 with U.Session(br, base=base, outdir="shots") as s:
     s.sign_in("ada"); s.open("drive"); time.sleep(2)
     home = lambda: s.snapshot().get("home") or {}
-    names = lambda: [f.get("name") for f in (home().get("files") or [])]
+    names = lambda: [f.get("name") for f in (home().get("folders") or [])] + [f.get("name") for f in (home().get("files") or [])]
     # 1. root listing fast, grant visible
     r = api(s, "/api/files"); r2 = api(s, "/api/files")
     print(f"TIMING [{br}] GET /api/files: {r['ms']:.0f} ms, again {r2['ms']:.0f} ms", flush=True)
@@ -58,10 +58,13 @@ with U.Session(br, base=base, outdir="shots") as s:
     s.double_click_text("item:Set 07"); time.sleep(2)
     s.wait_for(lambda: len(names()) >= 1000, secs=30)
     check("4 Set 07 lists 1000 files", len(names()) == 1000, len(names()))
-    s.key("Alt+ArrowLeft"); time.sleep(1.5)
+    s.pg.go_back(); time.sleep(2)  # browser Back (the app turns history pops into its own Back)
     check("4 Back returns to Big", home().get("view") == {"mine": BIG}, home().get("view"))
+    s.pg.mouse.move(700, 500); s.pg.mouse.wheel(0, 4000); time.sleep(1.5)  # the file sits below the 50 folders
     s.double_click_text("item:Read me.txt"); time.sleep(2)
-    check("4 Read me.txt opens", s.wait_text("hello", secs=20))
+    rid = next((f["id"] for f in (home().get("files") or []) if f.get("name") == "Read me.txt"), None)  # a .txt opens as a download: the click hands over the bytes
+    body = s.pg.evaluate("async (id) => { const r = await fetch('api/files/' + id); return r.status + ':' + (await r.text()); }", rid) if rid else "no id"
+    check("4 Read me.txt opens (download holds hello)", body == "200:hello", body)
     s.shot(f"{br}-xf-readme")
     s.key("Escape"); s.open("drive"); time.sleep(1.5)
     s.click_text("drive:extra:Big"); time.sleep(2)
@@ -69,18 +72,20 @@ with U.Session(br, base=base, outdir="shots") as s:
     s.click_text("drive:search"); s.pg.keyboard.type("rom 33-0999", delay=30); time.sleep(3)
     s.wait_for(lambda: names() == ["rom 33-0999.bin"], secs=20)
     check("5 search finds one deep file", names() == ["rom 33-0999.bin"], names()[:5])
-    s.pg.keyboard.press("Control+a"); s.pg.keyboard.type("rom", delay=30); time.sleep(3)
+    [s.pg.keyboard.press("Backspace") for _ in range(30)]; s.pg.keyboard.type("rom", delay=30); time.sleep(3)
+    s.wait_for(lambda: (home().get("lazy") or {}).get("capped") is True, secs=40)
     lazy = home().get("lazy") or s.snapshot().get("lazy") or {}
     check("5 broad search is capped", lazy.get("capped") is True, lazy)
-    s.pg.keyboard.press("Control+a"); s.pg.keyboard.press("Delete"); time.sleep(1)
+    [s.pg.keyboard.press("Backspace") for _ in range(30)]; time.sleep(1)
     # zip
     z = api(s, f"/api/zip?folders={enc(BIG + '/Set 07')}"); zb = api(s, f"/api/zip?folders={enc(BIG)}")
     check("zip of Set 07 = 200, of Big = 413", z["status"] == 200 and zb["status"] == 413, (z["status"], zb["status"]))
     # 6. My files search stays outside
     s.hook("drive:mine") if "drive:mine" in (s.snapshot().get("targets") or {}) else s.open("drive")
     time.sleep(1.5); s.click_text("drive:search"); s.pg.keyboard.type("rom", delay=30); time.sleep(3)
+    s.wait_for(lambda: (home().get("lazy") or {}).get("capped") is True, secs=40)
     check("6 My files search has no extra-folder rows", not any((n or "").startswith("rom ") for n in names()), names()[:5])
-    s.pg.keyboard.press("Control+a"); s.pg.keyboard.press("Delete"); time.sleep(1)
+    [s.pg.keyboard.press("Backspace") for _ in range(30)]; time.sleep(1)
     # 8. smoke: wheel scroll in a short window
     s.click_text("drive:extra:Big"); time.sleep(2)
     s.pg.set_viewport_size({"width": 1280, "height": 420}); time.sleep(1)

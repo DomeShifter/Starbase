@@ -232,7 +232,8 @@ pub struct Home {
     extra_folders: Vec<String>,
     /// Extra-folder listings asked for ("folder\nsearch"), and whether the last one stopped early.
     lazy_asked: HashSet<String>,
-    lazy_capped: bool,
+    /// The searches whose answer was cut short (each answer says so, replies can arrive in any order).
+    lazy_capped: HashSet<String>,
     admin: bool,
     accounts: bool,
     shared_folders: Vec<String>,
@@ -565,7 +566,9 @@ impl Home {
     fn take_lazy(&mut self, v: Json) {
         let Some(folder) = v["lazy"].as_str().map(str::to_string) else { return };
         let searched = !v["q"].as_str().unwrap_or("").is_empty();
-        self.lazy_capped = v["capped"].as_bool().unwrap_or(false);
+        if v["capped"].as_bool().unwrap_or(false) {
+            self.lazy_capped.insert(v["q"].as_str().unwrap_or("").to_string());
+        }
         let (files, folders) = parse_rows(&v);
         if !searched {
             self.files.retain(|f| f.folder != folder);
