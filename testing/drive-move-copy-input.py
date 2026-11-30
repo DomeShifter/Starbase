@@ -31,17 +31,23 @@ def check(browser, testn):
     with Session(browser, testn=testn) as s:
         s.sign_in("ada")
         s.open("drive")
+        tg = lambda n=None: (s.snapshot("targets") or {}) if n is None else (s.snapshot("targets") or {}).get(n)  # noqa: E731
+        if os.environ.get("STARBASE_THEME") == "dark":  # the real switch: avatar menu > Dark appearance
+            s.click_text("account:avatar", button=3)
+            assert s.wait_for(lambda: tg("settings:dark"), secs=8)
+            s.click_text("settings:dark"); s.key("Escape")
         call = lambda *a: s.pg.evaluate(FETCH, list(a))  # noqa: E731
         mv = lambda: s.snapshot("home.move_to") or {}  # noqa: E731
         files = lambda: s.snapshot("home.files") or []  # noqa: E731
+        call("DELETE", "api/folders?path=ada%2FMC", None)  # leftovers of a failed run
         for parent, leaf in (("ada", "MC"), ("ada/MC", "Src"), ("ada/MC", "Dest"), ("ada/MC/Dest", "Deep")):
             call("POST", f"api/folders?path={parent.replace('/', '%2F')}&name={leaf}", None)
-        s.pg.evaluate("""async () => { const fd = new FormData();
-            fd.append('file', new Blob(['hello'], {type: 'text/plain'}), 'note.txt');
-            await fetch('api/upload?folder=ada%2FMC%2FSrc&as_is=1', {method: 'POST', body: fd}); }""")
+        up = s.pg.request.post(s.base + "/api/files?folder=ada%2FMC%2FSrc&name=note.txt&as_is=1", data=b"hello")
+        assert up.ok, up.status
 
         def right_click_file(name, folder):
-            s.hook({"open": {"mine": folder}})
+            s.hook("home:folder", path=folder)
+            s.hook("home:refresh")
             assert s.wait_for(lambda: any(f["name"] == name and f.get("rect") for f in files()), secs=10), (name, files())
             r = next(f["rect"] for f in files() if f["name"] == name)
             s.right_click_xy((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
@@ -62,9 +68,10 @@ def check(browser, testn):
         s.click_text("drive:move:browse:Deep")
         assert s.wait_for(lambda: mv().get("main") == "Move to Deep", secs=6), mv()
         s.click_text("drive:move:use")
-        moved = lambda: call("GET", "api/files?folder=ada/MC/Dest/Deep", None)[1]  # noqa: E731
-        assert s.wait_for(lambda: any(f["name"] == "note.txt" for f in moved()["files"]), secs=10), "move failed"
-        assert not any(f["name"] == "note.txt" for f in call("GET", "api/files?folder=ada/MC/Src", None)[1]["files"])
+        in_folder = lambda d: [f for f in call("GET", "api/files", None)[1]["files"] if f["folder"] == d]  # noqa: E731
+        moved = lambda: in_folder("ada/MC/Dest/Deep")  # noqa: E731
+        assert s.wait_for(lambda: any(f["name"] == "note.txt" for f in moved()), secs=10), "move failed"
+        assert not any(f["name"] == "note.txt" for f in in_folder("ada/MC/Src"))
 
         right_click_file("note.txt", "ada/MC/Dest/Deep")
         menu("Copy to…")
@@ -75,11 +82,25 @@ def check(browser, testn):
         assert s.wait_for(lambda: mv().get("main") == "Copy to Src", secs=6), mv()
         s.shot(f"{browser}-copy-selected")
         s.click_text("drive:copy:use")
-        src = lambda: call("GET", "api/files?folder=ada/MC/Src", None)[1]["files"]  # noqa: E731
+        src = lambda: in_folder("ada/MC/Src")  # noqa: E731
         assert s.wait_for(lambda: any(f["name"].startswith("note") for f in src()), secs=10), "copy failed"
-        assert any(f["name"] == "note.txt" for f in moved()["files"]), "original gone after Copy"
+        assert any(f["name"] == "note.txt" for f in moved()), "original gone after Copy"
         print(browser, "OK: moved + copied")
         call("DELETE", "api/folders?path=ada%2FMC", None)
+        # Settings > Storage > Choose folder…: dim notes, no New folder
+        s.click_text("account:avatar", button=3)
+        assert s.wait_for(lambda: tg("settings:dark"), secs=6), "Settings did not open"
+        s.click_text("tab:Storage")
+        assert s.wait_for(lambda: tg("settings:storage:choose"), secs=8), "no Choose folder…"
+        s.click_text("settings:storage:choose")
+        st = lambda: s.snapshot("account.storage") or {}  # noqa: E731
+        assert s.wait_for(lambda: st() and not st().get("loading"), secs=8), st()
+        s.shot(f"{browser}-storage-picker")
+        notes = [n[1] for n in st().get("notes", [])]
+        print(browser, "storage picker notes:", notes, "targets with new:", [k for k in tg() if "new" in k.lower()])
+        assert set(notes) <= {"in use", "has Starbase files"} and st().get("picker"), st()  # the test server has no folders to annotate (unit-tested in account.rs)
+        assert not [k for k in tg() if "new" in k.lower() and "storage" in k], "New folder shown"
+        s.key("Escape")
         return True
 
 
