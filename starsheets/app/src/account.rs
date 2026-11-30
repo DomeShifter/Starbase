@@ -1864,7 +1864,7 @@ impl Account {
         let (label, hint, button, name) = if kind == "faces" {
             ("Face data", "Faces found and the names you gave people. Your photos stay.", "Delete all face data…", "settings:photos:delete-faces")
         } else {
-            ("AI tags", "Tags suggested by AI. Tags you typed yourself stay.", "Delete all AI tags…", "settings:photos:delete-tags")
+            ("Suggested tags", "Tags suggested by AI. Tags you typed yourself stay.", "Delete all AI tags…", "settings:photos:delete-tags")
         };
         let busy = self.busy;
         let clicked = house::setting_row(ui, label, hint, |ui| {
