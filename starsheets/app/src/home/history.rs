@@ -78,6 +78,8 @@ pub(super) fn new_state() -> HistoryState {
     st.can_compare = false;
     st.can_copy = false;
     st.can_download = true;
+    // Upload / Download sit on the shared panel's one action row, shown only when usable.
+    st.can_upload = true;
     st
 }
 
@@ -117,34 +119,15 @@ pub(super) fn rows(list: &Json) -> Vec<String> {
 pub(super) fn ui(ui: &mut egui::Ui, list: Option<&Json>, st: &mut HistoryState) -> Option<Act> {
     let mut act = None;
     let Some(list) = list else {
-        ui.label(RichText::new("Loading…").size(house::BODY).color(theme::TEXT_DIM));
+        ui.label(RichText::new("Loading…").size(house::BODY).color(theme::look().dim));
         return None;
     };
     st.error = list.get("error").is_some();
     st.can_restore = list["can_restore"].as_bool().unwrap_or(false);
     st.has_more = list["more"].as_bool().unwrap_or(false);
     st.restoring = false;
-    if st.can_restore {
-        let up = ui.add(house::secondary("Upload new version…"));
-        house::target(ui.ctx(), "versions upload", up.rect);
-        if up.clicked() {
-            act = Some(Act::Upload);
-        }
-    } else {
-        ui.label(RichText::new(vh::VIEWER_NOTE).size(house::BODY).color(theme::TEXT_DIM));
-    }
     let (rows, ids) = version_rows(list, tz_offset());
     let id_of = |v: u64| ids.get(v as usize).cloned().unwrap_or_default();
-    // Download the picked earlier version (the current file downloads from its own menu).
-    let picked = st.selected.map(id_of).filter(|v| !v.is_empty());
-    ui.add_space(house::XS);
-    let d = ui.add_enabled(picked.is_some(), house::secondary("Download"));
-    house::target(ui.ctx(), "versions download", d.rect);
-    if d.clicked()
-        && let Some(v) = picked
-    {
-        act = Some(Act::Download(v));
-    }
     ui.add_space(house::S);
     let look = theme::look();
     let out = ui.allocate_ui(egui::vec2(ui.available_width(), 340.0), |ui| vh::version_list(ui, look, &rows, st)).inner;
@@ -159,6 +142,7 @@ pub(super) fn ui(ui: &mut egui::Ui, list: Option<&Json>, st: &mut HistoryState) 
             Action::LoadMore => ids.last().cloned().map(Act::LoadMore),
             Action::Download(v) if !id_of(v).is_empty() => Some(Act::Download(id_of(v))),
             Action::Retry => Some(Act::Retry),
+            Action::Upload if st.can_restore => Some(Act::Upload),
             _ => act,
         };
     }

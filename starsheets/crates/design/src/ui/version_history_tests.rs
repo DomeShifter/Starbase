@@ -278,3 +278,81 @@ fn download_item_only_for_older_versions_and_empty_menu_has_no_dots() {
     assert!(menu_items(&st, true).is_empty());
     assert!(st.snapshot().contains("\"can_download\":true"));
 }
+
+/// WCAG 2 contrast of two egui colours.
+fn ratio(a: Color32, b: Color32) -> f32 {
+    let lum = |c: Color32| {
+        let f = |v: u8| {
+            let x = f32::from(v) / 255.0;
+            if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+fn list_at(width: f32, look: &Look, st: &mut HistoryState, rows: &[VersionRow]) -> HistoryOut {
+    let ctx = egui::Context::default();
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 800.0))), ..Default::default() };
+    let mut out = None;
+    for _ in 0..2 {
+        ctx.run_ui(input.clone(), |ui| {
+            ui.set_width(panel_width(width));
+            out = Some(version_list(ui, look, rows, st));
+        })
+        .textures_delta
+        .clear();
+    }
+    out.unwrap()
+}
+
+#[test]
+fn note_and_menu_text_pass_4_5_in_dark_and_light() {
+    for look in [Look::DARK, Look::LIGHT] {
+        assert!(ratio(look.text, look.card) >= 4.5, "text on card {}", ratio(look.text, look.card));
+    }
+}
+
+#[test]
+fn drive_actions_share_one_row_and_hide_when_unusable() {
+    let rows = sample();
+    for width in [1280.0, 640.0] {
+        for look in [Look::DARK, Look::LIGHT] {
+            // Editor, nothing picked: chip + Upload on one row, no Download, no inline naming.
+            let mut st = state();
+            (st.can_compare, st.can_copy, st.can_download, st.can_upload) = (false, false, true, true);
+            let out = list_at(width, &look, &mut st, &rows);
+            let chip = target(&out, "history:named-chip");
+            let up = target(&out, "history:upload");
+            assert!((chip.center().y - up.center().y).abs() < 1.0, "{width}: {chip:?} {up:?}");
+            assert!(!out.targets.iter().any(|t| t.0 == "history:download" || t.0 == "history:name-current" || t.0 == "history:viewer-note"));
+            assert!(st.snapshot().contains("\"can_upload\":true"));
+            // An older version picked: Download joins the row, above every row.
+            st.selected = Some(8);
+            let out = list_at(width, &look, &mut st, &rows);
+            let d = target(&out, "history:download");
+            assert!(d.bottom() <= target(&out, "history:row-9").top() + 0.5, "{width}: {d:?}");
+            assert!((d.center().y - chip.center().y).abs() < 40.0, "{width}: Download wrapped far {d:?}");
+            // The current version picked: no Download.
+            st.selected = Some(9);
+            let out = list_at(width, &look, &mut st, &rows);
+            assert!(!out.targets.iter().any(|t| t.0 == "history:download"));
+            // Viewer: no Upload, the note in full text colour under the row.
+            st.can_restore = false;
+            st.selected = None;
+            let out = list_at(width, &look, &mut st, &rows);
+            assert!(!out.targets.iter().any(|t| t.0 == "history:upload"));
+            assert!(target(&out, "history:viewer-note").top() >= chip.bottom());
+        }
+    }
+}
+
+#[test]
+fn naming_lives_only_in_the_menu() {
+    let rows = sample();
+    let mut st = state();
+    let out = list_at(1280.0, &Look::DARK, &mut st, &rows);
+    assert!(!out.targets.iter().any(|t| t.0 == "history:name-current"));
+    assert!(menu_items(&st, true).contains(&"Name this version"));
+}

@@ -82,6 +82,9 @@ def run(base, testn):
                     rows = s.snapshot("home.versions") or []
                     rec(br, f"{theme}: three rows, current first", len(rows) == 3 and rows[0].endswith("Current version"), rows)
                     s.shot(f"{br}-{theme}-editor-list")
+                    tg = list((s.snapshot().get("targets") or {}))
+                    rec(br, f"{theme}: Upload on the action row, no Download before a pick, no inline name link",
+                        "history:upload" in tg and "history:download" not in tg and "history:name-current" not in tg, [x for x in tg if x.startswith("history:")])
                     # ⋮ on the oldest row: Name this version + Restore only.
                     s.click_text("history:menu-2"); time.sleep(1)
                     st = s.snapshot("home.version_panel") or {}
@@ -99,6 +102,8 @@ def run(base, testn):
                     rec(br, f"{theme}: Before restore row", any(r.endswith("Before restore") or "Before restore" in r for r in rows) or len(rows) == 4, rows)
                     s.click_text("history:row-1"); time.sleep(1)
                     rec(br, f"{theme}: picked row", (s.snapshot("home.version_panel") or {}).get("selected") == 1)
+                    tg = s.snapshot().get("targets") or {}
+                    rec(br, f"{theme}: Download appears beside Upload after a pick", "history:download" in tg, list(tg))
                     s.shot(f"{br}-{theme}-editor-restored")
                     smoke(s, rec, br, theme)
                 with Session(br, testn=testn, base=base, outdir="shots", theme=theme) as s:
@@ -109,6 +114,7 @@ def run(base, testn):
                     rec(br, f"{theme}: viewer sees list", len(rows) >= 3, rows)
                     rec(br, f"{theme}: viewer cannot restore", st.get("can_restore") is False, st)
                     tg = list((s.snapshot().get("targets") or {}))
+                    rec(br, f"{theme}: viewer has no Upload/Download buttons", "history:upload" not in tg and "history:download" not in tg, tg)
                     rec(br, f"{theme}: viewer current row has no dots", "history:menu-0" not in tg, [x for x in tg if x.startswith("history:")])
                     s.click_text("history:menu-2"); time.sleep(1)
                     tg = list((s.snapshot().get("targets") or {}))

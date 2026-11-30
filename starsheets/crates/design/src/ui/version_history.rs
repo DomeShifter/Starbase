@@ -132,6 +132,8 @@ pub enum Action {
     Compare(u64),
     /// Download this version (Drive: the app has no side-by-side view or copy).
     Download(u64),
+    /// "Upload new version…" on the panel's action row (Drive only).
+    Upload,
     /// Close history and go back to the current version (panel ×, Esc).
     Close,
     LoadMore,
@@ -169,6 +171,8 @@ pub struct HistoryState {
     pub can_compare: bool,
     /// "Download" in ⋮ for an older version (Drive only).
     pub can_download: bool,
+    /// "Upload new version…" on the action row (Drive, editors only; hidden otherwise).
+    pub can_upload: bool,
     pub error: bool,
     pub restoring: bool,
     pub has_more: bool,
@@ -192,6 +196,7 @@ impl HistoryState {
             can_copy: true,
             can_compare: true,
             can_download: false,
+            can_upload: false,
             error: false,
             restoring: false,
             has_more: false,
@@ -212,7 +217,7 @@ impl HistoryState {
         let opt = |o: Option<u64>| o.map_or("null".to_string(), |v| v.to_string());
         let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
         format!(
-            "{{\"open\":{},\"selected\":{},\"cursor\":{},\"named_only\":{},\"show_changes\":{},\"expanded\":{:?},\"menu\":{},\"naming\":{},\"preview\":{},\"toast\":{},\"can_restore\":{},\"can_copy\":{},\"can_compare\":{},\"can_download\":{},\"error\":{},\"restoring\":{},\"has_more\":{}}}",
+            "{{\"open\":{},\"selected\":{},\"cursor\":{},\"named_only\":{},\"show_changes\":{},\"expanded\":{:?},\"menu\":{},\"naming\":{},\"preview\":{},\"toast\":{},\"can_restore\":{},\"can_copy\":{},\"can_compare\":{},\"can_download\":{},\"can_upload\":{},\"error\":{},\"restoring\":{},\"has_more\":{}}}",
             self.open,
             opt(self.selected),
             opt(self.cursor),
@@ -227,6 +232,7 @@ impl HistoryState {
             self.can_copy,
             self.can_compare,
             self.can_download,
+            self.can_upload,
             self.error,
             self.restoring,
             self.has_more,
@@ -410,7 +416,7 @@ pub fn version_history(ctx: &egui::Context, look: &Look, area: Rect, rows: &[Ver
     let mut open = st.open;
     // Fixed width (James 2026-11-30: the document must stay visible while picking).
     super::set_side_fixed(ctx, PANEL_ID, Some(panel_width(area.width())));
-    let side = side_panel_on_top(ctx, look, PANEL_ID, "Version history", area, &mut open, |ui| body(ui, look, rows, st, &mut out));
+    let side = side_panel_on_top(ctx, look, PANEL_ID, "Version history", area, &mut open, |ui| body(ui, look, rows, st, false, &mut out));
     if let Some(x) = &side.close {
         out.target("history:close", x.rect);
     }
@@ -462,7 +468,7 @@ pub fn version_history(ctx: &egui::Context, look: &Look, area: Rect, rows: &[Ver
 pub fn version_list(ui: &mut Ui, look: &Look, rows: &[VersionRow], st: &mut HistoryState) -> HistoryOut {
     let mut out = HistoryOut::default();
     let top = ui.cursor().min;
-    body(ui, look, rows, st, &mut out);
+    body(ui, look, rows, st, true, &mut out);
     let ctx = ui.ctx().clone();
     menu(&ctx, look, rows, st, &mut out);
     out.rect = Rect::from_min_max(top, ui.min_rect().max);
@@ -479,9 +485,13 @@ fn select(st: &mut HistoryState, v: u64, narrow: bool, out: &mut HistoryOut) {
     out.actions.push(Action::Select(v));
 }
 
-fn body(ui: &mut Ui, look: &Look, rows: &[VersionRow], st: &mut HistoryState, out: &mut HistoryOut) {
-    // The chip: the diamond is the key to the rail.
-    ui.horizontal(|ui| {
+/// `list`: drawn inside another surface (Drive), so the viewer note sits under the action row
+/// (the full panel shows it in the bottom bar instead).
+fn body(ui: &mut Ui, look: &Look, rows: &[VersionRow], st: &mut HistoryState, list: bool, out: &mut HistoryOut) {
+    // One action row: the chip (the diamond is the key to the rail), then only the actions this
+    // person can use right now (James 2026-11-30: no disabled buttons stacked above the list).
+    let older_picked = st.selected.filter(|v| rows.iter().any(|r| r.v == *v && r.mark != Mark::Current));
+    ui.horizontal_wrapped(|ui| {
         let label = "◆ Named versions";
         let pill = if st.named_only { primary_button(look, label) } else { secondary_button(look, label) };
         let chip = ui.add(pill.min_size(vec2(0.0, 32.0)));
@@ -489,7 +499,29 @@ fn body(ui: &mut Ui, look: &Look, rows: &[VersionRow], st: &mut HistoryState, ou
         if chip.clicked() {
             st.named_only = !st.named_only;
         }
+        if st.can_upload && st.can_restore {
+            let up = ui.add(secondary_button(look, "Upload new version…").min_size(vec2(0.0, 32.0)));
+            out.target("history:upload", up.rect);
+            if up.clicked() {
+                out.actions.push(Action::Upload);
+            }
+        }
+        if st.can_download
+            && let Some(v) = older_picked
+        {
+            let d = ui.add(secondary_button(look, "Download").min_size(vec2(0.0, 32.0)));
+            out.target("history:download", d.rect);
+            if d.clicked() {
+                out.actions.push(Action::Download(v));
+            }
+        }
     });
+    if list && !st.can_restore {
+        ui.add_space(space::S);
+        // Full text colour: the dim grey failed 4.5:1 on the dark card.
+        let note = ui.label(egui::RichText::new(VIEWER_NOTE).size(text::BODY).color(look.text));
+        out.target("history:viewer-note", note.rect);
+    }
     ui.add_space(space::S);
     if st.error {
         let w = ui.available_width();
@@ -604,17 +636,7 @@ fn row(ui: &mut Ui, look: &Look, r: &VersionRow, st: &mut HistoryState, out: &mu
         let named = r.name.is_some();
         let col = if picked || named { look.text } else { look.dim };
         let line2 = clipped(ui, &r.second_line(), text::BODY, col, width, 1);
-        let w2 = line2.size().x;
         p.galley(pos2(rect.left() + TEXT_X, y2), line2, col);
-        // The current row always offers naming (when allowed).
-        if r.mark == Mark::Current && !named && st.can_restore && w2 + space::S + 120.0 <= width {
-            let link = Rect::from_min_size(pos2(rect.left() + TEXT_X + w2 + space::S, y2), vec2(130.0, 18.0));
-            let lr = ui.interact(link, egui::Id::unique(("history-name-link", r.v)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            p.text(link.left_top(), Align2::LEFT_TOP, "Name this version", FontId::proportional(text::NOTE), look.accent);
-            out.target("history:name-current", link);
-            if lr.clicked() {
-                st.naming = Some((r.v, String::new()));
-            }
         }
     }
     // The fixed ⋮ column, centred on the two lines.
@@ -678,7 +700,7 @@ fn menu(ctx: &egui::Context, look: &Look, rows: &[VersionRow], st: &mut HistoryS
     let items = menu_items(st, current);
     let shown =
         egui::Area::new(egui::Id::unique(PANEL_ID).with("menu")).order(egui::Order::Foreground).fixed_pos(at + vec2(-200.0, 0.0)).show(ctx, |ui| {
-            egui::Frame::menu(ui.style()).fill(look.card).show(ui, |ui| {
+            egui::Frame::menu(ui.style()).fill(look.card).stroke(Stroke::new(1.0, look.edge)).show(ui, |ui| {
                 menu_style(ui, look, 230.0);
                 for item in &items {
                     let resp = menu_row(ui, look, None, item, "", true);
