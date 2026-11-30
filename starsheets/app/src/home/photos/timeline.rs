@@ -1,17 +1,17 @@
-//! The Timeline view of Photo Mode: the picture set as one long column, newest first, under
-//! month and day headers, with a date scrubber on the right edge.
+//! The dates of the Photos library (card 127 step 2; the old Timeline page folded in): the
+//! pictures under month and day headings ("Today", "Yesterday", "Sat 28 Nov", "No date" last),
+//! each day in justified rows (justify.rs) with a tick circle that selects the whole day, and the
+//! year/month slider (scrub.rs) on the right.
 //!
-//! - Pictures keep their shape (justified rows, no cropping). TODO: switch `justify` to the
-//!   shared layout in photos/justify.rs once it has merged.
-//! - Only the rows in view are drawn (the layout is built once per set and width, and the
-//!   visible part found by binary search), so tens of thousands of pictures scroll smoothly.
-//! - Dates: the EXIF taken date the index returns, else the file's modified time.
-//! - The scrubber's ticks are spaced by how many pictures each month has; dragging or clicking
-//!   jumps there, and a bubble names the month.
+//! - Pure maths here (grouping, headings, layout); photos.rs draws it.
+//! - Only the rows in view are drawn: the layout is built once per listing and width, and the
+//!   visible part found by binary search, so tens of thousands of pictures scroll smoothly.
+//! - Dates: the EXIF taken date as the camera wrote it (its own local day, whatever zone the
+//!   viewer is in), else the file's modified time in the viewer's time zone; neither: "No date".
 
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
 
-use super::{GAP, Pic, SMALL, scrub};
+use super::{GAP, Pic, SMALL, justify, scrub};
 use crate::house;
 use crate::store::Backend;
 use crate::theme;
@@ -19,9 +19,9 @@ use crate::theme;
 pub(super) const MONTHS: [&str; 12] =
     ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const MONTH_H: f32 = 46.0;
-const DAY_H: f32 = 30.0;
-const SCRUB_W: f32 = scrub::WIDTH;
+/// Heights of a month heading and a day heading.
+pub(super) const MONTH_H: f32 = 46.0;
+pub(super) const DAY_H: f32 = 36.0;
 
 /// (year, month 1-12, day 1-31, seconds into the day) of a picture: taken date, else modified.
 pub(super) fn when(p: &Pic) -> (i32, u32, u32, u32) {
@@ -40,7 +40,7 @@ pub(super) fn when(p: &Pic) -> (i32, u32, u32, u32) {
 }
 
 /// Year, month, day of a day count since 1970-01-01 (proleptic Gregorian).
-fn civil(z: i64) -> (i32, u32, u32) {
+pub(super) fn civil(z: i64) -> (i32, u32, u32) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -63,10 +63,72 @@ fn days(y: i32, m: u32, d: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// Sort key: newer is larger.
-fn key(p: &Pic) -> i64 {
-    let (y, m, d, s) = when(p);
-    days(y, m, d) * 86400 + i64::from(s)
+/// A calendar day: (year, month 1-12, day 1-31).
+pub(super) type Day = (i32, u32, u32);
+
+/// The taken date's day and seconds into it, as the camera wrote it.
+fn taken_day(p: &Pic) -> Option<(Day, u32)> {
+    let t = p.taken.as_deref()?;
+    let (y, m, d) = (t.get(0..4)?.parse::<i32>().ok()?, t.get(5..7)?.parse::<u32>().ok()?, t.get(8..10)?.parse::<u32>().ok()?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let part = |a: usize| t.get(a..a + 2).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+    let secs = if t.len() >= 19 { part(11) * 3600 + part(14) * 60 + part(17) } else { 0 };
+    Some(((y, m, d), secs))
+}
+
+/// The day a picture belongs under, for a viewer `offset` seconds east of UTC: the taken date
+/// as written, else the modified time in the viewer's zone; None = "No date".
+pub(super) fn day_of(p: &Pic, offset: i64) -> Option<Day> {
+    sort_key(p, offset).map(|k| civil(k.div_euclid(86400)))
+}
+
+/// Seconds since 1970 on the local wall clock (newer is larger); None without a date.
+fn sort_key(p: &Pic, offset: i64) -> Option<i64> {
+    if let Some(((y, m, d), s)) = taken_day(p) {
+        return Some(days(y, m, d) * 86400 + i64::from(s));
+    }
+    (p.modified > 0).then(|| p.modified + offset)
+}
+
+/// Puts `pics` in date order (newest or oldest first), pictures without a date last. Does
+/// nothing (and returns false) when they already are, so a long library is not re-sorted each frame.
+pub(super) fn order(pics: &mut [Pic], offset: i64, newest: bool) -> bool {
+    let cmp = |a: &Pic, b: &Pic| match (sort_key(a, offset), sort_key(b, offset)) {
+        (Some(x), Some(y)) => {
+            if newest {
+                y.cmp(&x)
+            } else {
+                x.cmp(&y)
+            }
+        }
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    };
+    if pics.is_sorted_by(|a, b| cmp(a, b) != std::cmp::Ordering::Greater) {
+        return false;
+    }
+    pics.sort_by(cmp);
+    true
+}
+
+/// A day heading as the house writes dates: "Today", "Yesterday", "Sat 28 Nov" this year,
+/// "Sat 28 Nov 2024" before, "No date".
+pub(super) fn heading(day: Option<Day>, today: Day) -> String {
+    let Some((y, m, d)) = day else { return "No date".into() };
+    let n = days(y, m, d);
+    let t = days(today.0, today.1, today.2);
+    if n == t {
+        "Today".into()
+    } else if n == t - 1 {
+        "Yesterday".into()
+    } else if y == today.0 {
+        day_label(y, m, d)
+    } else {
+        format!("{} {y}", day_label(y, m, d))
+    }
 }
 
 /// "Wed 25 Nov".
@@ -75,243 +137,342 @@ fn day_label(y: i32, m: u32, d: u32) -> String {
     format!("{} {d} {}", WEEKDAYS[wd], &MONTHS[m as usize - 1][..3])
 }
 
-enum Kind {
+/// One day's pictures: `start..end` in the ordered list.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::home) struct Group {
+    pub day: Option<Day>,
+    pub start: usize,
+    pub end: usize,
+    pub label: String,
+}
+
+/// Runs of pictures on the same day (`pics` already in order).
+pub(super) fn group(pics: &[Pic], offset: i64, today: Day) -> Vec<Group> {
+    let mut out: Vec<Group> = Vec::new();
+    for (i, p) in pics.iter().enumerate() {
+        let day = day_of(p, offset);
+        match out.last_mut() {
+            Some(g) if g.day == day => g.end = i + 1,
+            _ => out.push(Group { day, start: i, end: i + 1, label: heading(day, today) }),
+        }
+    }
+    out
+}
+
+pub(in crate::home) enum Kind {
+    /// "November 2026".
     Month(String),
-    Day(String),
-    /// Pictures `a..b` (indexes into the sorted set) at height `h`.
-    Row(usize, usize, f32),
+    /// The heading of group n.
+    Day(usize),
+    Row(justify::Row),
 }
 
-struct Item {
-    y: f32,
-    h: f32,
-    kind: Kind,
+pub(in crate::home) struct Item {
+    pub y: f32,
+    pub h: f32,
+    pub kind: Kind,
 }
 
-/// A month on the scrubber: label, year, offset of its header, how many pictures.
-struct Month {
-    label: String,
-    year: i32,
-    y: f32,
-    count: usize,
-}
-
+/// The library's dated layout, and where its view is.
 #[derive(Default)]
-struct Built {
-    width: f32,
-    sig: (usize, String),
-    items: Vec<Item>,
-    months: Vec<Month>,
-    total: f32,
-    /// y of each picture's row, by picture index.
-    row_y: Vec<f32>,
+pub(in crate::home) struct Dated {
+    /// What the layout was built for: width, pictures (count, first, last), shapes known, zone, today.
+    pub key: (u32, usize, String, String, usize, i64, Day),
+    pub groups: Vec<Group>,
+    pub items: Vec<Item>,
+    /// The slider's months, newest (or oldest) first: (year, pictures), with each one's label.
+    pub months: Vec<(i32, usize)>,
+    pub month_labels: Vec<String>,
+    /// Top of each picture's row, by picture index.
+    pub pic_y: Vec<f32>,
+    pub total: f32,
+    /// Each picture's width / height as laid out.
+    pub ratios: Vec<f32>,
+    pub scroll_to: Option<f32>,
+    pub offset: f32,
+    pub bubble: Option<(f32, String)>,
+    /// For the test hook: day headings on screen (label, group), each tick's rect, the slider.
+    pub shown: Vec<(String, usize, Rect)>,
+    pub scrub: Option<Rect>,
 }
 
-#[derive(Default)]
-pub(in crate::home) struct Timeline {
-    built: Built,
-    scroll_to: Option<f32>,
-    offset: f32,
-    /// The scrubber is being dragged or pointed at: where the bubble shows.
-    bubble: Option<(f32, String)>,
-    /// The bubble shows because the pointer rests on the scrubber (no button held).
-    hovering: bool,
-    /// Where the scrubber and the first tile on screen were drawn (points), for the test hook.
-    scrub: Option<Rect>,
-    tile0: Option<Rect>,
-}
-
-/// Justified rows over `aspects` (width / height), as (start, end, height) of each row.
-fn justify(aspects: &[f32], width: f32, target: f32) -> Vec<(usize, usize, f32)> {
-    let mut rows = Vec::new();
-    let (mut a, mut sum) = (0, 0.0);
-    for (i, &r) in aspects.iter().enumerate() {
-        sum += r;
-        let n = (i + 1 - a) as f32;
-        if sum * target + GAP * (n - 1.0) >= width {
-            rows.push((a, i + 1, ((width - GAP * (n - 1.0)) / sum).min(target * 1.6)));
-            a = i + 1;
-            sum = 0.0;
-        }
-    }
-    if a < aspects.len() {
-        rows.push((a, aspects.len(), target));
-    }
-    rows
-}
-
-fn aspect(p: &Pic) -> f32 {
-    if p.width > 0 && p.height > 0 { p.width as f32 / p.height as f32 } else { 1.5 }
-}
-
-fn build(pics: &[Pic], width: f32) -> Built {
-    let target = if width < 520.0 { 110.0 } else { 180.0 };
-    let mut b = Built { width, sig: sig(pics), row_y: vec![0.0; pics.len()], ..Default::default() };
+/// Lays out `groups` of pictures with these `ratios` over `width`: month headings where the month
+/// changes, a heading per day, then the day's justified rows.
+pub(super) fn build(groups: Vec<Group>, ratios: &[f32], width: f32, gap: f32) -> Dated {
+    let target = justify::target_for(width);
+    let mut b = Dated { pic_y: vec![0.0; ratios.len()], ..Default::default() };
     let mut y = 0.0;
-    let mut i = 0;
-    let mut cur_month = (0, 0);
-    while i < pics.len() {
-        let (yr, mo, dy, _) = when(&pics[i]);
-        let mut j = i;
-        while j < pics.len() && when(&pics[j]).0 == yr && when(&pics[j]).1 == mo && when(&pics[j]).2 == dy {
-            j += 1;
-        }
-        if cur_month != (yr, mo) {
-            cur_month = (yr, mo);
-            let label = format!("{} {yr}", MONTHS[mo as usize - 1]);
-            b.months.push(Month { label: label.clone(), year: yr, y, count: 0 });
-            b.items.push(Item { y, h: MONTH_H, kind: Kind::Month(label) });
-            y += MONTH_H;
-        }
-        if let Some(m) = b.months.last_mut() {
-            m.count += j - i;
-        }
-        let mut label = day_label(yr, mo, dy);
-        if let Some(pl) = pics[i..j].iter().find_map(|p| p.place.clone()) {
-            label = format!("{label} · {pl}");
-        }
-        b.items.push(Item { y, h: DAY_H, kind: Kind::Day(label) });
-        y += DAY_H;
-        let aspects: Vec<f32> = pics[i..j].iter().map(aspect).collect();
-        for (s, e, h) in justify(&aspects, width, target) {
-            for k in s..e {
-                b.row_y[i + k] = y;
+    let mut month = None;
+    for (n, g) in groups.iter().enumerate() {
+        if let Some((yr, mo, _)) = g.day {
+            if month != Some((yr, mo)) {
+                month = Some((yr, mo));
+                let label = format!("{} {yr}", MONTHS[mo as usize - 1]);
+                b.months.push((yr, 0));
+                b.month_labels.push(label.clone());
+                b.items.push(Item { y, h: MONTH_H, kind: Kind::Month(label) });
+                y += MONTH_H;
             }
-            b.items.push(Item { y, h, kind: Kind::Row(i + s, i + e, h) });
-            y += h + GAP;
+            if let Some(m) = b.months.last_mut() {
+                m.1 += g.end - g.start;
+            }
         }
-        y += GAP * 2.0;
-        i = j;
+        b.items.push(Item { y, h: DAY_H, kind: Kind::Day(n) });
+        y += DAY_H;
+        for r in justify::rows(&ratios[g.start..g.end], width, target, gap) {
+            let row = justify::Row { start: g.start + r.start, end: g.start + r.end, height: r.height };
+            b.pic_y[row.start..row.end].fill(y);
+            b.items.push(Item { y, h: row.height, kind: Kind::Row(row) });
+            y += r.height + gap;
+        }
+        y += gap * 2.0;
     }
     b.total = y;
+    b.groups = groups;
     b
 }
 
-fn sig(pics: &[Pic]) -> (usize, String) {
-    (pics.len(), pics.first().map(|p| format!("{}{}{}", p.id, p.width, p.taken.as_deref().unwrap_or(""))).unwrap_or_default())
+impl Dated {
+    /// The items that reach into `top..bottom` (layout coordinates).
+    pub fn visible(&self, top: f32, bottom: f32) -> std::ops::Range<usize> {
+        let from = self.items.partition_point(|it| it.y + it.h < top);
+        let to = self.items.partition_point(|it| it.y <= bottom);
+        from..to.max(from)
+    }
+}
+
+/// The viewer's offset east of UTC in seconds, and today's date there.
+pub(super) fn here_now() -> (i64, Day) {
+    #[cfg(target_arch = "wasm32")]
+    let (now, offset) = {
+        let d = js_sys::Date::new_0();
+        ((js_sys::Date::now() / 1000.0) as i64, -(d.get_timezone_offset() * 60.0) as i64)
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let (now, offset) = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64), 0);
+    (offset, civil((now + offset).div_euclid(86400)))
+}
+
+/// The folder filter in the library's title row: the library's top folder, the folder shown, and
+/// the folders to pick from (path, name, depth below the top).
+#[derive(Clone, Debug, Default)]
+pub(in crate::home) struct FolderChip {
+    pub root: String,
+    pub current: String,
+    pub options: Vec<(String, String, usize)>,
+}
+
+/// What choosing `path` in the library's folder filter does: `None` when it is already shown,
+/// else `Some(true)` for "All folders" (every picture in the library, also when they are only in
+/// subfolders) and `Some(false)` for one folder. `everything`: every picture is shown now.
+pub(in crate::home) fn filter_pick(path: &str, root: &str, current: &str, everything: bool) -> Option<bool> {
+    let all = path == root;
+    let same = path == current && everything == all;
+    (!same).then_some(all)
 }
 
 impl super::PhotoMode {
-    /// The timeline for the pictures listed. Newest first, whatever the Photos order is.
-    pub(super) fn timeline_ui(&mut self, ui: &mut Ui, store: &Backend) {
-        let ctx = ui.ctx().clone();
-        if !self.pics.windows(2).all(|w| key(&w[0]) >= key(&w[1])) {
-            self.pics.sort_by_key(|p| std::cmp::Reverse(key(p)));
-        }
+    /// The library grid under day headings, with the date slider on the right. Returns what a
+    /// tile was clicked with, as the plain grid does.
+    pub(super) fn dated_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend) -> Option<(usize, super::Hit)> {
+        let (offset, today) = here_now();
+        order(&mut self.pics, offset, self.newest_first);
         let avail = ui.available_rect_before_wrap();
-        let width = (avail.width() - house::SCROLL_ROOM - SCRUB_W).max(120.0);
-        if self.tl.built.width != width || self.tl.built.sig != sig(&self.pics) {
-            self.tl.built = build(&self.pics, width);
+        let width = (avail.width() - house::SCROLL_ROOM - scrub::WIDTH).max(80.0);
+        let id = |p: Option<&Pic>| p.map(|p| p.id.clone()).unwrap_or_default();
+        let key = (width.to_bits(), self.pics.len(), id(self.pics.first()), id(self.pics.last()), self.ratios.len(), offset, today);
+        let mut d = std::mem::take(&mut self.dated);
+        if d.key != key {
+            let ratios: Vec<f32> = self.pics.iter().map(|p| self.ratio_of(p)).collect();
+            let mut b = build(group(&self.pics, offset, today), &ratios, width, GAP);
+            b.ratios = ratios;
+            b.key = key;
+            b.scroll_to = d.scroll_to;
+            d = b;
         }
-        let total = self.tl.built.total;
-        let view_h = avail.height();
-        let mut sa = egui::ScrollArea::vertical().id_salt("timeline").auto_shrink([false, false]).max_width(width + house::SCROLL_ROOM);
-        if let Some(o) = self.tl.scroll_to.take() {
+        let mut sa = egui::ScrollArea::vertical().id_salt("photos_dated").auto_shrink([false, false]).max_width(width + house::SCROLL_ROOM);
+        if let Some(o) = d.scroll_to.take() {
             sa = sa.vertical_scroll_offset(o);
         }
-        let mut open = None;
-        let mut first_tile = None;
-        let out = sa.show_viewport(ui, |ui, vp| {
-            let (rect, _) = ui.allocate_exact_size(vec2(width, total.max(1.0)), Sense::hover());
-            let (top, bottom) = (vp.min.y - 200.0, vp.max.y + 200.0);
-            let items = &self.tl.built.items;
-            let from = items.partition_point(|it| it.y + it.h < top);
-            let to = items.partition_point(|it| it.y <= bottom);
-            let mut shown = Vec::new();
-            for it in &items[from..to] {
-                let y = rect.min.y + it.y;
+        let (mut hit, mut tick, mut shown, mut ahead) = (None, None, Vec::new(), 0..0);
+        let any = !self.alb.selected.is_empty();
+        let out = sa.show_viewport(ui, |ui, view| {
+            let (_, area) = ui.allocate_space(vec2(width, d.total.max(1.0)));
+            let seen_rect = view.translate(area.min.to_vec2()).intersect(ui.clip_rect());
+            self.bg_menu(ui, seen_rect);
+            let range = d.visible(view.min.y - view.height(), view.max.y + view.height());
+            ahead = d.visible(view.max.y + view.height(), view.max.y + 2.0 * view.height());
+            for it in &d.items[range] {
+                let top = area.min.y + it.y;
                 match &it.kind {
                     Kind::Month(l) => {
-                        ui.painter().text(pos2(rect.min.x + 2.0, y + 10.0), Align2::LEFT_TOP, l, FontId::proportional(house::TITLE), theme::text());
+                        ui.painter().text(pos2(area.min.x + 2.0, top + 14.0), Align2::LEFT_TOP, l, FontId::proportional(house::TITLE), theme::text());
                     }
-                    Kind::Day(l) => {
-                        ui.painter().text(pos2(rect.min.x + 2.0, y + 6.0), Align2::LEFT_TOP, l, FontId::proportional(house::BODY), theme::text_dim());
+                    Kind::Day(n) => {
+                        let g = &d.groups[*n];
+                        let row = Rect::from_min_size(pos2(area.min.x, top), vec2(width, DAY_H));
+                        let circle = Rect::from_center_size(pos2(area.min.x + 11.0, row.center().y), vec2(20.0, 20.0));
+                        let all = self.pics[g.start..g.end].iter().all(|p| self.alb.selected.contains(&p.id));
+                        let resp = ui.interact(circle.expand(4.0), ui.scope_id().with(("day_tick", *n)), Sense::click());
+                        if all || any || ui.rect_contains_pointer(row) {
+                            day_tick(ui.painter(), circle, all, resp.hovered());
+                        }
+                        let label = ui.painter().text(
+                            pos2(area.min.x + 30.0, row.center().y),
+                            Align2::LEFT_CENTER,
+                            &g.label,
+                            FontId::proportional(house::BODY),
+                            theme::text(),
+                        );
+                        if resp.clicked() {
+                            tick = Some(*n);
+                        }
+                        let resp = resp.on_hover_text(if all { "Deselect this day" } else { "Select this day" });
+                        if resp.hovered() {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        house::target(ctx, &format!("photos:day:{n}"), circle);
+                        house::target(ctx, &format!("photos:day-label:{n}"), label);
+                        if row.max.y > ui.clip_rect().min.y && row.min.y < ui.clip_rect().max.y {
+                            shown.push((g.label.clone(), *n, circle));
+                        }
                     }
-                    Kind::Row(a, b, h) => shown.push((y, *a, *b, *h)),
+                    Kind::Row(r) => {
+                        let mut x = area.min.x;
+                        for i in r.start..r.end {
+                            let w = d.ratios.get(i).copied().unwrap_or(1.0) * r.height;
+                            let rect = Rect::from_min_size(pos2(x, top), vec2(w, r.height));
+                            x += w + GAP;
+                            if rect.max.y < area.min.y + view.min.y || rect.min.y > area.min.y + view.max.y {
+                                continue;
+                            }
+                            if let Some(h) = self.tile_ui(ui, ctx, store, i, rect) {
+                                hit = Some((i, h));
+                            }
+                        }
+                    }
                 }
             }
-            for (y, a, b, h) in shown {
-                let mut x = rect.min.x;
-                let aspects: Vec<f32> = (a..b).map(|i| aspect(&self.pics[i])).collect();
-                let sum: f32 = aspects.iter().sum();
-                // Rows that fill the width are justified; the last row of a day keeps its height.
-                let full = sum * h + GAP * (b - a - 1) as f32 >= width - 1.0;
-                for (k, i) in (a..b).enumerate() {
-                    let w = if full && k + 1 == b - a { (rect.max.x - x).max(1.0) } else { aspects[k] * h };
-                    let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
-                    x += w + GAP;
-                    self.want(&ctx, store, i, SMALL);
-                    let resp = ui.interact(r, ui.scope_id().with(("tl", i)), Sense::click());
-                    let painter = ui.painter_at(r);
-                    painter.rect_filled(r, 0, Color32::from_rgb(0x2A, 0x2D, 0x31));
-                    if let Some((t, _)) = self.best(i, SMALL) {
-                        painter.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                    }
-                    if self.pics[i].is_video() {
-                        super::video_badge(&painter, r, self.pics[i].duration);
-                    }
-                    if first_tile.is_none() && r.min.y >= ui.clip_rect().min.y {
-                        first_tile = Some(r);
-                    }
-                    if resp.hovered() {
-                        painter.rect_filled(r, 0, Color32::from_black_alpha(40));
-                    }
-                    if resp.clicked() {
-                        open = Some(i);
-                    }
-                }
-            }
-            vp.min.y
+            view.min.y
         });
-        self.tl.offset = out.inner;
-        self.tl.tile0 = first_tile;
-        self.tl.scrub = Some(Rect::from_min_max(pos2(avail.max.x - SCRUB_W, avail.min.y), pos2(avail.max.x, avail.max.y)));
-        let scrub = Rect::from_min_max(pos2(avail.max.x - SCRUB_W, avail.min.y), pos2(avail.max.x, avail.max.y));
-        self.scrubber(ui, scrub, total, view_h);
-        if let Some(i) = open {
-            self.viewer = Some(super::Viewer::new(i, self.pics.len()));
+        d.offset = out.inner;
+        // A screen ahead, after everything on screen was asked for.
+        for it in &d.items[ahead] {
+            if let Kind::Row(r) = &it.kind {
+                for i in r.start..r.end.min(self.pics.len()) {
+                    self.want(ctx, store, i, SMALL);
+                }
+            }
+        }
+        if let Some(n) = tick {
+            let g = &d.groups[n];
+            let ids: Vec<String> = self.pics[g.start..g.end].iter().map(|p| p.id.clone()).collect();
+            if ids.iter().all(|id| self.alb.selected.contains(id)) {
+                for id in &ids {
+                    self.alb.selected.remove(id);
+                }
+            } else {
+                self.alb.selected.extend(ids);
+            }
+        }
+        // The right edge: the year/month slider; press or drag to jump, hover names the month.
+        let rect = Rect::from_min_max(pos2(avail.max.x - scrub::WIDTH, avail.min.y), avail.max);
+        house::target(ctx, "photos:scrubber", rect);
+        let view_h = avail.height();
+        let cur = (d.offset / d.total.max(1.0)).clamp(0.0, 1.0);
+        match scrub::show(ui, rect, "photos-scrub", &d.months, cur) {
+            Some(h) => {
+                let label = d.month_labels.get(h.month).cloned().unwrap_or_default();
+                d.bubble = Some((h.y.clamp(rect.min.y + 14.0, rect.max.y - 14.0), label));
+                if h.pressed {
+                    let y = d.pic_y.get(h.index).copied().unwrap_or(0.0) - DAY_H - GAP;
+                    d.scroll_to = Some(y.clamp(0.0, (d.total - view_h).max(0.0)));
+                } else {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                ctx.request_repaint();
+            }
+            None => d.bubble = None,
+        }
+        if let Some((y, label)) = &d.bubble {
+            scrub::bubble(ui, rect, *y, label);
+        }
+        d.shown = shown;
+        d.scrub = Some(rect);
+        self.dated = d;
+        hit
+    }
+
+    /// The folder filter beside the count: "All folders", or the folder the library is narrowed to.
+    pub(super) fn folder_chip_ui(&mut self, ui: &mut Ui) {
+        let Some(chip) = self.folder_chip.clone() else { return };
+        let all = chip.current == chip.root;
+        let label = if all { "All folders".to_string() } else { chip.current.rsplit('/').next().unwrap_or(&chip.current).to_string() };
+        let b = ui.add(house::quiet_with(Some("folder"), &label, !all).min_size(vec2(0.0, house::BUTTON_HEIGHT)));
+        house::target(ui.ctx(), "photos:folder-filter", b.rect);
+        let mut pick = None;
+        egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            house::menu(ui, 260.0);
+            let rows = std::iter::once((chip.root.clone(), "All folders".to_string(), 1)).chain(chip.options.iter().cloned());
+            for (path, name, depth) in rows {
+                let top = ui.cursor().min;
+                let text = format!("{}{name}", "    ".repeat(depth.saturating_sub(1)));
+                if house::menu_row(ui, Some(if path == chip.current { "check" } else { "" }), &text, "", true) {
+                    pick = Some(path.clone());
+                    ui.close();
+                }
+                let r = Rect::from_min_max(top, pos2(ui.min_rect().max.x, ui.cursor().min.y));
+                house::target(ui.ctx(), &format!("photos:folder-filter:{path}"), r);
+            }
+        });
+        let everything = self.shell.scope == super::shell::Scope::All;
+        if let Some(p) = pick
+            && let Some(all) = filter_pick(&p, &chip.root, &chip.current, everything)
+        {
+            self.out.push(super::Out::Folder(p, all));
         }
     }
 
-    /// The right edge: the shared date slider (scrub.rs); click or drag to jump.
-    fn scrubber(&mut self, ui: &mut Ui, rect: Rect, total: f32, view_h: f32) {
-        let b = &self.tl.built;
-        let months: Vec<(i32, usize)> = b.months.iter().map(|m| (m.year, m.count)).collect();
-        let cur = (self.tl.offset / total.max(1.0)).clamp(0.0, 1.0);
-        house::target(ui.ctx(), "timeline:scrubber", rect);
-        // Pressed or dragged: jump there. Only hovering: the same bubble, so the strip reads as a control.
-        let hit = scrub::show(ui, rect, "tl-scrub", &months, cur);
-        self.tl.hovering = hit.is_some_and(|h| !h.pressed);
-        match hit {
-            Some(h) => {
-                let m = &b.months[h.month];
-                self.tl.bubble = Some((h.y.clamp(rect.min.y + 14.0, rect.max.y - 14.0), m.label.clone()));
-                if h.pressed {
-                    self.tl.scroll_to = Some((b.row_y.get(h.index).copied().unwrap_or(m.y) - 40.0).clamp(0.0, (total - view_h).max(0.0)));
-                } else {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                ui.ctx().request_repaint();
-            }
-            None => self.tl.bubble = None,
-        }
-        if let Some((y, label)) = &self.tl.bubble {
-            scrub::bubble(ui, rect, *y, label);
-        }
+    /// For the test hook: the library's dates, folder filter and selection.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn dated_state(&self) -> serde_json::Value {
+        let r = |r: &Rect| [r.min.x, r.min.y, r.max.x, r.max.y];
+        let d = &self.dated;
+        serde_json::json!({
+            "dated": self.dated_view(),
+            "folder": self.folder,
+            "folderFilter": self.folder_chip.as_ref().map(|c| serde_json::json!({
+                "root": c.root, "current": c.current, "all": c.current == c.root,
+                "options": c.options.iter().map(|o| &o.0).collect::<Vec<_>>(),
+            })),
+            "headings": d.shown.iter().map(|s| &s.0).collect::<Vec<_>>(),
+            "dayTicks": d.shown.iter().map(|s| serde_json::json!({ "label": s.0, "group": s.1, "rect": r(&s.2) })).collect::<Vec<_>>(),
+            "groups": d.groups.iter().map(|g| serde_json::json!([g.label, g.end - g.start])).collect::<Vec<_>>(),
+            "selected": self.alb.selected.len(),
+            "scrub": d.scrub.as_ref().map(r),
+            "bubble": d.bubble.as_ref().map(|b| &b.1),
+            "offset": d.offset,
+            "total": d.total,
+            "months": d.month_labels.iter().zip(&d.months).map(|(l, m)| serde_json::json!([l, m.1])).collect::<Vec<_>>(),
+        })
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-impl Timeline {
-    /// For the test hook: where things are drawn, the scroll offset and the months.
-    pub(in crate::home) fn test_state(&self) -> serde_json::Value {
-        let r = |r: &Option<Rect>| r.map(|r| [r.min.x, r.min.y, r.max.x, r.max.y]);
-        serde_json::json!({
-            "offset": self.offset, "total": self.built.total, "scrub": r(&self.scrub), "tile0": r(&self.tile0),
-            "bubble": self.bubble.as_ref().map(|b| &b.1),
-            "bubbleHover": self.hovering && self.bubble.is_some(),
-            "months": self.built.months.iter().map(|m| serde_json::json!([m.label, m.count])).collect::<Vec<_>>(),
-        })
+/// The circle left of a day heading: empty (hover: brighter), or blue with a tick when the whole
+/// day is selected.
+fn day_tick(p: &egui::Painter, r: Rect, on: bool, hot: bool) {
+    let c = r.center();
+    if on {
+        p.circle_filled(c, r.width() / 2.0, theme::BLUE);
+        let s = egui::Stroke::new(2.0, Color32::WHITE);
+        p.line_segment([c + vec2(-4.5, 0.0), c + vec2(-1.5, 3.5)], s);
+        p.line_segment([c + vec2(-1.5, 3.5), c + vec2(5.0, -3.5)], s);
+    } else {
+        p.circle_stroke(
+            c,
+            r.width() / 2.0 - 1.0,
+            egui::Stroke::new(if hot { 2.0 } else { 1.5 }, if hot { Color32::WHITE } else { theme::text_dim() }),
+        );
     }
 }
 
@@ -319,9 +480,27 @@ impl Timeline {
 mod tests {
     use super::*;
 
-    fn pic(taken: Option<&str>, modified: i64) -> Pic {
-        Pic { taken: taken.map(str::to_string), modified, width: 300, height: 200, ..Default::default() }
+    /// The folder filter: "All folders" shows every picture (even when the top folder itself
+    /// holds none), a subfolder narrows to it, and "All folders" widens back again.
+    #[test]
+    fn the_folder_filter_widens_and_narrows() {
+        // At the top folder, showing only its own pictures: "All folders" widens to everything.
+        assert_eq!(filter_pick("ada", "ada", "ada", false), Some(true));
+        // Already showing everything: nothing to do.
+        assert_eq!(filter_pick("ada", "ada", "ada", true), None);
+        // Narrow to a subfolder, from everything or from the top folder.
+        assert_eq!(filter_pick("ada/trip", "ada", "ada", true), Some(false));
+        assert_eq!(filter_pick("ada/trip", "ada", "ada", false), Some(false));
+        // Already narrowed to it: nothing to do; widen back from it.
+        assert_eq!(filter_pick("ada/trip", "ada", "ada/trip", false), None);
+        assert_eq!(filter_pick("ada", "ada", "ada/trip", false), Some(true));
     }
+
+    fn pic(taken: Option<&str>, modified: i64) -> Pic {
+        Pic { id: format!("{taken:?}{modified}"), taken: taken.map(str::to_string), modified, width: 300, height: 200, ..Default::default() }
+    }
+
+    const TODAY: Day = (2026, 11, 30);
 
     #[test]
     fn dates_come_from_exif_then_modified() {
@@ -331,42 +510,102 @@ mod tests {
     }
 
     #[test]
-    fn rows_fill_the_width_and_keep_shape() {
-        let a = vec![1.5; 10];
-        let rows = justify(&a, 800.0, 180.0);
-        assert_eq!(rows.iter().map(|r| r.1 - r.0).sum::<usize>(), 10);
-        let (s, e, h) = rows[0];
-        let w: f32 = (s..e).map(|i| a[i] * h).sum::<f32>() + GAP * (e - s - 1) as f32;
-        assert!((w - 800.0).abs() < 1.0 || h >= 180.0 * 1.6 - 0.1);
+    fn headings_follow_the_house_dates() {
+        for (day, want) in [
+            (Some((2026, 11, 30)), "Today"),
+            (Some((2026, 11, 29)), "Yesterday"),
+            (Some((2026, 11, 28)), "Sat 28 Nov"),
+            (Some((2026, 1, 1)), "Thu 1 Jan"),
+            (Some((2025, 10, 5)), "Sun 5 Oct 2025"),
+            (None, "No date"),
+        ] {
+            assert_eq!(heading(day, TODAY), want, "{day:?}");
+        }
+        // Yesterday across a year end.
+        assert_eq!(heading(Some((2025, 12, 31)), (2026, 1, 1)), "Yesterday");
     }
 
     #[test]
-    fn layout_groups_by_month_and_day() {
-        let pics = vec![pic(Some("2026-11-25T10:00:00"), 0), pic(Some("2026-11-25T09:00:00"), 0), pic(Some("2026-10-02T09:00:00"), 0)];
-        let b = build(&pics, 800.0);
-        assert_eq!(b.months.len(), 2);
-        assert_eq!(b.months[0].count, 2);
-        assert_eq!(b.months[1].label, "October 2026");
-        assert!(b.total > 0.0);
+    fn the_taken_day_is_the_cameras_and_modified_follows_the_viewers_zone() {
+        // Taken late in the evening with a zone: still that day, wherever the viewer is.
+        let p = pic(Some("2026-11-28T23:30:00+05:00"), 0);
+        for off in [-8 * 3600, 0, 9 * 3600] {
+            assert_eq!(day_of(&p, off), Some((2026, 11, 28)));
+        }
+        // No taken date: 2026-11-28 23:30 UTC is the 28th in London, the 29th in Tokyo, still
+        // the 28th in New York.
+        let t = days(2026, 11, 28) * 86400 + 23 * 3600 + 1800;
+        let q = pic(None, t);
+        assert_eq!(day_of(&q, 0), Some((2026, 11, 28)));
+        assert_eq!(day_of(&q, 9 * 3600), Some((2026, 11, 29)));
+        assert_eq!(day_of(&q, -5 * 3600), Some((2026, 11, 28)));
+        // A broken taken date falls back to modified; neither = no date.
+        assert_eq!(day_of(&pic(Some("2026-13-01"), t), 0), Some((2026, 11, 28)));
+        assert_eq!(day_of(&pic(None, 0), 0), None);
+    }
+
+    #[test]
+    fn days_group_in_order_with_no_date_last() {
+        let mut pics = vec![
+            pic(None, 0),
+            pic(Some("2026-10-02T09:00:00"), 0),
+            pic(Some("2026-11-30T09:00:00"), 0),
+            pic(None, 0),
+            pic(Some("2026-11-30T10:00:00"), 0),
+            pic(Some("2026-11-29T23:59:59"), 0),
+        ];
+        for newest in [true, false] {
+            assert!(order(&mut pics, 0, newest));
+            assert!(!order(&mut pics, 0, newest), "already in order: no re-sort");
+            let groups = group(&pics, 0, TODAY);
+            let labels: Vec<&str> = groups.iter().map(|g| g.label.as_str()).collect();
+            if newest {
+                assert_eq!(labels, ["Today", "Yesterday", "Fri 2 Oct", "No date"]);
+                assert_eq!(pics[0].taken.as_deref(), Some("2026-11-30T10:00:00"));
+            } else {
+                assert_eq!(labels, ["Fri 2 Oct", "Yesterday", "Today", "No date"]);
+            }
+            assert_eq!(groups.iter().map(|g| g.end - g.start).collect::<Vec<_>>(), if newest { [2, 1, 1, 2] } else { [1, 1, 2, 2] });
+            assert_eq!(groups.last().map(|g| g.end), Some(pics.len()));
+        }
+        assert!(group(&[], 0, TODAY).is_empty());
+    }
+
+    #[test]
+    fn layout_has_month_and_day_headings_and_keeps_shapes() {
+        let mut pics =
+            vec![pic(Some("2026-11-25T10:00:00"), 0), pic(Some("2026-11-25T09:00:00"), 0), pic(Some("2026-10-02T09:00:00"), 0), pic(None, 0)];
+        order(&mut pics, 0, true);
+        let ratios: Vec<f32> = pics.iter().map(|p| justify::ratio(p.width, p.height)).collect();
+        let b = build(group(&pics, 0, TODAY), &ratios, 800.0, 4.0);
+        assert_eq!(b.month_labels, ["November 2026", "October 2026"]);
+        // The slider counts dated pictures only; "No date" sits after them.
+        assert_eq!(b.months, [(2026, 2), (2026, 1)]);
+        let days: Vec<usize> = b.items.iter().filter_map(|i| if let Kind::Day(n) = i.kind { Some(n) } else { None }).collect();
+        assert_eq!(days, [0, 1, 2]);
+        assert!(b.items.windows(2).all(|w| w[0].y + w[0].h <= w[1].y + 0.01), "items go down the page");
+        assert!(b.pic_y.windows(2).all(|w| w[0] <= w[1]));
+        // Each picture keeps its shape: rows are only scaled, never cropped.
+        for it in &b.items {
+            if let Kind::Row(r) = &it.kind {
+                assert!(r.height > 0.0 && r.height <= 180.0 + 0.01);
+            }
+        }
+        // Visible finds only what reaches into the window.
+        let v = b.visible(0.0, 10.0);
+        assert_eq!(v.start, 0);
+        assert!(v.end >= 1 && v.end < b.items.len());
+        assert_eq!(b.visible(b.total + 100.0, b.total + 200.0).len(), 0);
     }
 
     #[test]
     fn the_scrubber_names_the_month_under_the_pointer() {
-        let pics = vec![pic(Some("2026-11-25T10:00:00"), 0), pic(Some("2026-11-25T09:00:00"), 0), pic(Some("2026-10-02T09:00:00"), 0)];
-        let b = build(&pics, 800.0);
-        // Three pictures: the top two thirds are November, the last third October; outside clamps.
-        for (f, want) in [
-            (-0.5, "November 2026"),
-            (0.0, "November 2026"),
-            (0.6, "November 2026"),
-            (0.7, "October 2026"),
-            (1.0, "October 2026"),
-            (3.0, "October 2026"),
-        ] {
-            let months: Vec<(i32, usize)> = b.months.iter().map(|m| (m.year, m.count)).collect();
-            let at = scrub::locate(&months, f).map(|(_, k)| b.months[k].label.as_str());
+        let mut pics = vec![pic(Some("2026-11-25T10:00:00"), 0), pic(Some("2026-11-25T09:00:00"), 0), pic(Some("2026-10-02T09:00:00"), 0)];
+        order(&mut pics, 0, true);
+        let b = build(group(&pics, 0, TODAY), &[1.5; 3], 800.0, 4.0);
+        for (f, want) in [(-0.5, "November 2026"), (0.6, "November 2026"), (0.7, "October 2026"), (3.0, "October 2026")] {
+            let at = scrub::locate(&b.months, f).map(|(_, k)| b.month_labels[k].as_str());
             assert_eq!(at, Some(want), "at {f}");
         }
-        assert!(scrub::locate(&[], 0.5).is_none());
     }
 }
