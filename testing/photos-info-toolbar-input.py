@@ -80,6 +80,16 @@ def run(browser, testn):  # Photos has no light theme: dark only
         print(f"SMOKE {browser}: typed title reached the saved info = {bool(ok)}", flush=True)
         s.shot("photos-info-saved-" + browser)
         # the hook reports viewer=None while a save is in flight; the saved Title is checked in the shot below
+        # #380 follow-up: leaving the Title box must NOT close the viewer (it used to land on the folder link).
+        time.sleep(3)
+        assert s.snapshot("home.photos.viewer") is not None, "leaving the Title box closed the viewer"
+        # The boxes are dark with light text (were white boxes with invisible text): look at this shot.
+        s.click_text("viewer:info:field:caption")
+        subprocess.run(["xdotool", "type", "--delay", "40", "draft"]); time.sleep(0.3)
+        s.shot("photos-info-caption-typing-" + browser)
+        s.key("Escape")  # Escape drops the typing (nothing saved) and keeps the viewer open
+        time.sleep(1)
+        assert s.snapshot("home.photos.viewer.info_edit") is None and s.snapshot("home.photos.viewer") is not None
         # Share opens the file's Share dialog.
         s.click_text("viewer:share")
         s.wait_text("Share")

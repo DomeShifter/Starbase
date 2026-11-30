@@ -1355,34 +1355,37 @@ fn info_panel(
                 }
                 Sec::Edit(field, label, icon, value, ph) => {
                     info_heading(c, label, icon);
-                    let id = egui::Id::unique(("info_field", field));
-                    if let Some(e) = edit.as_mut().filter(|e| e.0 == field) {
-                        let te = if field == "caption" {
-                            egui::TextEdit::multiline(&mut e.1).desired_rows(2)
-                        } else {
-                            egui::TextEdit::singleline(&mut e.1)
+                    if writable {
+                        // Always the shared boxed field (dark colours), so leaving it does not
+                        // change the panel's height: the click that ends typing lands where it
+                        // was aimed (a shorter panel used to slide the folder link under it).
+                        let look = sui::Look::DARK;
+                        let editing = edit.as_ref().is_some_and(|e| e.0 == field);
+                        let mut shown = value.clone();
+                        let buf = match edit.as_mut().filter(|e| e.0 == field) {
+                            Some(e) => &mut e.1,
+                            None => &mut shown,
                         };
-                        let r = c.add(te.id(id).desired_width(f32::INFINITY).font(egui::FontId::proportional(house::BODY)).hint_text(ph.as_str()));
+                        let salt = format!("info_field:{field}");
+                        let r = if field == "caption" {
+                            sui::text_area(c, &look, &salt, buf, &ph)
+                        } else {
+                            sui::text_field(c, &look, &salt, buf, &ph)
+                        };
                         house::target(&ctx, &format!("viewer:info:field:{field}"), r.rect);
-                        if r.lost_focus() {
-                            if !ctx.input(|i| i.key_pressed(egui::Key::Escape)) && e.1.trim() != value.trim() {
-                                save = Some((field.to_string(), e.1.clone()));
+                        house::target(&ctx, &format!("viewer:info:edit:{field}"), r.rect);
+                        if editing && r.lost_focus() {
+                            let typed = edit.take().map(|e| e.1).unwrap_or_default();
+                            if !ctx.input(|i| i.key_pressed(egui::Key::Escape)) && typed.trim() != value.trim() {
+                                save = Some((field.to_string(), typed));
                             }
-                            *edit = None;
-                        } else if !r.has_focus() {
-                            r.request_focus();
+                        } else if !editing && (r.has_focus() || r.changed()) {
+                            *edit = Some((field.to_string(), shown));
                         }
                     } else {
                         let (shown, colour) = if value.is_empty() { (ph, house::VIEW_BAR_DIM) } else { (value.clone(), house::VIEW_BAR_TEXT) };
-                        let sense = if writable { Sense::click() } else { Sense::hover() };
-                        let r = c.add(egui::Label::new(RichText::new(shown).size(house::BODY).color(colour)).wrap().sense(sense));
+                        let r = c.add(egui::Label::new(RichText::new(shown).size(house::BODY).color(colour)).wrap());
                         house::target(&ctx, &format!("viewer:info:edit:{field}"), r.rect);
-                        if writable {
-                            let r = r.on_hover_cursor(egui::CursorIcon::Text).on_hover_text(format!("Edit {}", label.to_lowercase()));
-                            if r.clicked() {
-                                *edit = Some((field.to_string(), value));
-                            }
-                        }
                     }
                     continue;
                 }
@@ -1780,4 +1783,92 @@ mod tests {
         v.fit_list(4);
         assert_eq!((v.index(), v.order.len()), (3, 4));
     }
+
+    /// The Info panel alone in a dark kittest: what it asked for, and where its fields were.
+    struct InfoSt {
+        edit: Option<(String, String)>,
+        saves: Vec<(String, String)>,
+        folders: Vec<String>,
+        rects: std::collections::HashMap<String, Rect>,
+    }
+
+    fn info_harness(width: f32) -> egui_kittest::Harness<'static, InfoSt> {
+        let st = InfoSt { edit: None, saves: vec![], folders: vec![], rects: Default::default() };
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(width, 420.0)).build_ui_state(
+            |ui, st: &mut InfoSt| {
+                ui.ctx().set_visuals(egui::Visuals::dark());
+                let p = super::super::photos::Pic { id: "p1".into(), name: "IMG_1.jpg".into(), ..Default::default() };
+                let d = json!({"writable": true, "folder": "ann/Trip", "info": {"title": "", "caption": ""}});
+                let col = Rect::from_min_size(ui.max_rect().min, vec2(360.0_f32.min(ui.available_width()), ui.available_height()));
+                let o = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(col), |c| {
+                        house::view_bar_style(c);
+                        c.spacing_mut().item_spacing = vec2(house::S, 0.0);
+                        info_panel(c, &p, &[], false, &InfoPeople::OutsideLibrary, &d, &[], &mut st.edit)
+                    })
+                    .inner;
+                for f in ["title", "caption"] {
+                    if let Some(r) = house::target_rect(ui.ctx(), &format!("viewer:info:field:{f}")) {
+                        st.rects.insert(f.into(), r);
+                    }
+                }
+                st.saves.extend(o.save);
+                st.folders.extend(o.folder);
+            },
+            st,
+        );
+        h.run();
+        h
+    }
+
+    fn click_at(h: &mut egui_kittest::Harness<'static, InfoSt>, at: egui::Pos2) {
+        h.event(egui::Event::PointerMoved(at));
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run();
+        }
+    }
+
+    fn type_title(h: &mut egui_kittest::Harness<'static, InfoSt>) {
+        let r = h.state().rects["title"];
+        click_at(h, r.center());
+        h.event(egui::Event::Text("Bay".into()));
+        h.run();
+        assert_eq!(h.state().edit, Some(("title".into(), "Bay".into())), "typing goes into the Title box");
+    }
+
+    #[test]
+    fn info_fields_leave_by_click_tab_and_escape_without_closing() {
+        for width in [1280.0, 640.0] {
+            // A click on the Description heading (between the two boxes) ends typing: saved,
+            // and nothing else under the pointer (the folder link) fires.
+            let mut h = info_harness(width);
+            let before = h.state().rects["caption"];
+            type_title(&mut h);
+            let (t, d) = (h.state().rects["title"], h.state().rects["caption"]);
+            assert_eq!(d, before, "{width}: the boxes keep their place while typing");
+            click_at(&mut h, egui::pos2(d.center().x, (t.bottom() + d.top()) / 2.0));
+            assert_eq!(h.state().saves, vec![("title".to_string(), "Bay".to_string())], "{width}");
+            assert!(h.state().folders.is_empty(), "{width}: the click must not open the folder (closing the viewer)");
+            assert_eq!(h.state().edit, None, "{width}");
+            assert_eq!(h.state().rects["caption"], d, "{width}: leaving the box does not move the panel");
+            // Tab: saved, and the Description box takes over.
+            let mut h = info_harness(width);
+            type_title(&mut h);
+            h.key_press(egui::Key::Tab);
+            h.run();
+            assert_eq!(h.state().saves, vec![("title".to_string(), "Bay".to_string())], "{width}: Tab saves");
+            assert_eq!(h.state().edit.as_ref().map(|e| e.0.as_str()), Some("caption"), "{width}: Tab moves on");
+            assert!(h.state().folders.is_empty());
+            // Escape: nothing saved, the box let go.
+            let mut h = info_harness(width);
+            type_title(&mut h);
+            h.key_press(egui::Key::Escape);
+            h.run();
+            assert!(h.state().saves.is_empty(), "{width}: Escape keeps the old text");
+            assert_eq!(h.state().edit, None, "{width}");
+        }
+    }
+
 }
