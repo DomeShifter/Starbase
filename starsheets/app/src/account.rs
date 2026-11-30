@@ -173,6 +173,7 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         "avatar": crate::avatar::test_state(),
         "linkPreviewChecked": LINK_PREVIEW_SHOWN.with(std::cell::Cell::get),
         "folders": FOLDERS_STATE.with(|s| s.borrow().clone()),
+        "storageStored": storage_stored(),
         "storage": STORAGE_STATE.with(|s| s.borrow().clone()),
         "backupFolders": BACKUP_FOLDERS_STATE.with(|s| s.borrow().clone()),
         "backupNote": BACKUP_NOTE_STATE.with(|s| s.borrow().clone()),
@@ -203,6 +204,22 @@ pub fn open_menu(ctx: &egui::Context) -> Result<(), String> {
 /// What the avatar menu asked for (in egui memory, picked up by `Account::logic`).
 pub(crate) const FACES_SETTINGS_CHANGED: &str = "starbase_faces_settings_changed";
 pub(crate) const LIBRARY_SETTINGS_CHANGED: &str = "starbase_library_settings_changed";
+thread_local! {
+    /// The Storage tab's "Stored on the server in …" line, for the test hook.
+    static STORAGE_STORED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// The test hook's copy of the Storage tab's "Stored on the server in …" line.
+pub(crate) fn storage_stored() -> String {
+    STORAGE_STORED.with(|s| s.borrow().clone())
+}
+
+/// "Stored on the server in <data folder name>/<user>": only the last part of the data folder.
+fn stored_line(location: &str, username: &str) -> String {
+    let folder = location.trim_end_matches('/').rsplit('/').next().filter(|f| !f.is_empty()).unwrap_or("the data folder");
+    if username.is_empty() { format!("Stored on the server in {folder}") } else { format!("Stored on the server in {folder}/{username}") }
+}
+
 const PHOTOS_AVAILABLE: &str = "starbase_photos_available";
 use crate::house::PHOTOS_SCAN_SAID;
 
@@ -529,7 +546,7 @@ enum Dialog {
 }
 
 /// The folder picker under Settings > Folders: which list, which entry (none = adding), and the
-/// shared picker (card #71) whose places are "" = your own My Files, otherwise the id of an
+/// shared picker (card #71) whose places are "" = your own Starbase Drive, otherwise the id of an
 /// assigned folder.
 struct PathEditor {
     kind: &'static str,
@@ -1365,6 +1382,12 @@ impl Account {
             let here = |p: &str| if p.is_empty() { location.to_string() } else { format!("{location} › {}", p.replace('/', " › ")) };
             let heading = house::section(ui, "Where files are kept");
             house::target(ctx, "settings:storage", heading.rect);
+            // Card #145: where this account's Starbase Drive really is, by the data folder's own name (never a host path).
+            let username = me().map(|m| m.username).unwrap_or_default();
+            let stored = stored_line(location, &username);
+            let line = ui.label(RichText::new(&stored).size(text::SMALL).color(theme::text_dim()));
+            house::target(ctx, "settings:storage:stored", line.rect);
+            STORAGE_STORED.with(|s| *s.borrow_mut() = stored);
             house::gap(ui);
             let pick = self.storage_pick.clone().unwrap_or_default();
             let hint = if pick == current {
@@ -1630,7 +1653,7 @@ impl Account {
         };
         let username = me().map(|m| m.username).unwrap_or_default();
         let lists = [
-            ("drive", "Drive folders", "Drive shows these folders as My Files. Taking one off the list never deletes files."),
+            ("drive", "Drive folders", "Drive shows these folders as Starbase Drive. Taking one off the list never deletes files."),
             ("photos", "Photos folders", "Photos looks for pictures in these folders. Names you gave to faces are kept if you take one off."),
         ];
         let mut state = json!({"editor": null, "confirm": null});
@@ -1749,10 +1772,12 @@ impl Account {
     /// Opens the folder picker (card #71) for list `kind`, looking at `at` in place `root`.
     fn open_picker(&mut self, ctx: &egui::Context, kind: &'static str, id: Option<String>, root: &str, at: &str) {
         use crate::folderpick::{Ask, FolderPick, Place};
-        let mut places = vec![Place { id: String::new(), label: "My Files".into() }];
-        places.extend(self.mounts.iter().map(|(id, path)| Place { id: id.clone(), label: path.clone() }));
+        // Card #145: the folders the owner assigned (Media, Study, ...) come first, Starbase Drive after them.
+        let mut places: Vec<Place> = self.mounts.iter().map(|(id, path)| Place { id: id.clone(), label: path.clone() }).collect();
+        places.push(Place { id: String::new(), label: "Starbase Drive".into() });
         let list = if kind == "photos" { "Photos" } else { "Drive" };
-        let (title, verb) = if id.is_some() { (format!("Change a folder for {list}"), "Use") } else { (format!("Add a folder for {list}"), "Add") };
+        let (title, verb) =
+            if id.is_some() { (format!("Change the folder for {list}"), "Use") } else { (format!("Choose a folder for {list} to show"), "Add") };
         let pick = FolderPick::new(&title, verb, &format!("settings:folders:{kind}"), places, root, at);
         if let Ask::Browse { place, at } = pick.browse() {
             Self::browse_path(&self.inbox, ctx, &place, &at);
@@ -2753,7 +2778,7 @@ impl FolderRow {
     fn new(username: &str, path: &str, label: &str, available: bool) -> Self {
         let place = crate::folderlist::show_path(username, path);
         let name = if !label.is_empty() { label.to_string() } else { place.rsplit(" \u{203a} ").next().unwrap_or(&place).to_string() };
-        let detail = if available { place } else { "Not available: the folder was moved or the drive is not connected".to_string() };
+        let detail = if available { place } else { "Can't use this folder: it was moved, its drive is not connected, or it is not one of your folders".to_string() };
         FolderRow { name, detail }
     }
 }
@@ -2820,17 +2845,19 @@ mod folder_row_tests {
     #[test]
     fn name_is_the_label_or_the_last_folder() {
         let r = FolderRow::new("ann", "ann/Documents", "", true);
-        assert_eq!(r, FolderRow { name: "Documents".into(), detail: "My Files \u{203a} Documents".into() });
+        assert_eq!(r, FolderRow { name: "Documents".into(), detail: "Starbase Drive \u{203a} Documents".into() });
         let r = FolderRow::new("ann", "shared/Family/Photos", "Family photos", true);
         assert_eq!(r.name, "Family photos");
         assert_eq!(r.detail, "shared \u{203a} Family \u{203a} Photos");
-        assert_eq!(FolderRow::new("ann", "ann", "", true).name, "My Files");
+        assert_eq!(FolderRow::new("ann", "ann", "", true).name, "Starbase Drive");
     }
 
     #[test]
     fn a_missing_folder_says_why() {
         let r = FolderRow::new("ann", "ann/Old phone", "", false);
         assert_eq!(r.name, "Old phone");
-        assert!(r.detail.starts_with("Not available: "));
+        assert!(r.detail.starts_with("Can't use this folder"));
+        assert_eq!(stored_line("/srv/data", "ann"), "Stored on the server in data/ann");
+        assert_eq!(stored_line("", "ann"), "Stored on the server in the data folder/ann");
     }
 }

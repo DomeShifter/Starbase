@@ -202,7 +202,7 @@ pub fn photo_allows(scope: Option<&[Root]>, path: &str) -> bool {
 /// List only immediate, selectable folders inside the proposed My Files root.
 pub fn browse(store: &Store, user: &User, mount: Option<&str>, folder: &str) -> io::Result<Vec<String>> {
     check_account(store, user)?;
-    let unavailable = || io::Error::new(io::ErrorKind::InvalidInput, "Choose an existing folder inside My Files.");
+    let unavailable = || io::Error::new(io::ErrorKind::InvalidInput, "Choose an existing folder inside Starbase Drive.");
     let root = match mount {
         None => user.username.clone(),
         Some(id) => choices(store, user).remove(id).ok_or_else(unavailable)?,
@@ -211,7 +211,8 @@ pub fn browse(store: &Store, user: &User, mount: Option<&str>, folder: &str) -> 
         return Err(unavailable());
     }
     let path = if folder.is_empty() { root.clone() } else { store::join(&root, folder) };
-    let allowed = |path: &str| (!private_path(path) || private_path(&root)) && safe_folder(store, path);
+    let mine = choices(store, user);
+    let allowed = |path: &str| (!private_path(path) || private_path(&root) || in_own_mount(path, &mine)) && safe_folder(store, path);
     if !allowed(&path) {
         return Err(unavailable());
     }
@@ -299,7 +300,7 @@ fn set_with(store: &Store, user: &User, my_files: Option<&str>, photos: Option<P
     let saved = SavedRoots { my_files, photos };
     let resolved = resolve(store, user, &saved, &choices);
     if resolved.my_files == Root::Unavailable || resolved.photos == Root::Unavailable {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Choose an existing Photos folder inside My Files or an assigned mount."));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Choose an existing Photos folder inside Starbase Drive or an assigned mount."));
     }
     if saved.my_files.is_none() && saved.photos.is_none() {
         prefs.remove(SELECTION);
@@ -345,7 +346,8 @@ fn resolve(store: &Store, user: &User, saved: &SavedRoots, choices: &BTreeMap<St
                 && is_relative(folder)
             {
                 let path = store::join(base, folder);
-                if (!private_path(&path) || private_path(base)) && safe_folder(store, &path) { Root::Available(path) } else { Root::Unavailable }
+                let allowed = !private_path(&path) || private_path(base) || in_own_mount(&path, choices);
+                if allowed && safe_folder(store, &path) { Root::Available(path) } else { Root::Unavailable }
             } else {
                 Root::Unavailable
             }
@@ -410,7 +412,7 @@ fn reachable(store: &Store, user: &User, path: &str, choices: &BTreeMap<String, 
     is_relative(path)
         && store::space_of(path) == user.username
         && safe_folder(store, path)
-        && (!private_path(path) || choices.values().any(|mount| within(path, mount)))
+        && (!private_path(path) || in_own_mount(path, choices))
 }
 
 fn paths_with(store: &Store, user: &User, kind: Kind, saved: &SavedPaths, table: &MountTable) -> Vec<(LibraryPath, Root)> {
@@ -582,6 +584,12 @@ fn valid_key(key: &str) -> bool {
 
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Whether `path` lies inside one of the mounts assigned to this account (`choices`). Other
+/// accounts' mounts and unassigned folders under `starbase-mounts` never count.
+fn in_own_mount(path: &str, choices: &BTreeMap<String, String>) -> bool {
+    choices.values().any(|mount| within(path, mount))
 }
 
 fn is_relative(path: &str) -> bool {
@@ -928,6 +936,35 @@ mod tests {
         assert_eq!(choices_with(&f.store, &f.ann, prefs.get(KEY), &table), BTreeMap::from([("valid".into(), "ann/starbase-mounts/Media".into())]));
         assert!(set_with(&f.store, &f.ann, Some("wrong-account"), None, &table).is_err());
         assert!(spaces::prefs(&f.store, "ann").get(SELECTION).is_none());
+    }
+
+    #[test]
+    fn a_folder_inside_an_assigned_mount_is_usable_but_not_unassigned_or_other_accounts() {
+        let f = Fixture::new();
+        let key = account_key(&f.store, &f.ann).unwrap();
+        f.provision(json!({(key.as_str()): {"media": "ann/starbase-mounts/Media"}}));
+        for path in ["ann/starbase-mounts/Media/Images/Avatars", "ann/starbase-mounts/Loose/Pics", "bob/starbase-mounts/BobFiles/Pics"] {
+            f.directory(path);
+        }
+        let table = f.table(&[("ann/starbase-mounts/Media", "/media"), ("bob/starbase-mounts/BobFiles", "/bob")]);
+        // Inside an own mount: Available, for the single-folder form and the lists alike.
+        let inside = Some(PhotosChoice::Folder("starbase-mounts/Media/Images/Avatars".into()));
+        let roots = set_with(&f.store, &f.ann, None, inside, &table).unwrap();
+        assert_eq!(roots.photos, Root::Available("ann/starbase-mounts/Media/Images/Avatars".into()));
+        let choices = choices_with(&f.store, &f.ann, spaces::prefs(&f.store, "ann").get(KEY), &table);
+        assert!(reachable(&f.store, &f.ann, "ann/starbase-mounts/Media/Images/Avatars", &choices));
+        assert!(photo_allows(Some(&[roots.photos.clone()]), "ann/starbase-mounts/Media/Images/Avatars/me.jpg"));
+        // An unassigned folder under starbase-mounts, or another account's: refused.
+        for folder in ["starbase-mounts/Loose/Pics", "starbase-mounts/Loose", "../bob/starbase-mounts/BobFiles/Pics"] {
+            assert!(set_with(&f.store, &f.ann, None, Some(PhotosChoice::Folder(folder.into())), &table).is_err(), "{folder}");
+        }
+        assert!(!reachable(&f.store, &f.ann, "ann/starbase-mounts/Loose/Pics", &choices));
+        assert!(!reachable(&f.store, &f.ann, "bob/starbase-mounts/BobFiles/Pics", &choices));
+        // Browsing the own space walks into the assigned mount only.
+        fake_mount(&f.store, "ann/starbase-mounts/Media");
+        assert_eq!(browse(&f.store, &f.ann, None, "starbase-mounts/Media/Images").unwrap(), ["Avatars"]);
+        assert!(browse(&f.store, &f.ann, None, "starbase-mounts/Loose").is_err());
+        assert!(browse(&f.store, &f.ann, None, "../bob/starbase-mounts/BobFiles").is_err());
     }
 
     #[test]

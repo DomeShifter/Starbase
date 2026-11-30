@@ -3,17 +3,21 @@
 
 use std::collections::BTreeMap;
 
-/// A stored folder path in words: "My Files › Pictures", or the assigned folder's own path.
+/// A stored folder path in words: "Starbase Drive › Pictures", or the assigned folder's own path.
 pub fn show_path(username: &str, path: &str) -> String {
     let words = |p: &str| p.replace('/', " › ");
+    // An assigned folder reads by its own name: "<user>/starbase-mounts/Media/Images" is "Media › Images".
+    if let Some(inside) = path.strip_prefix(username).and_then(|r| r.strip_prefix("/starbase-mounts/")).filter(|r| !username.is_empty() && !r.is_empty()) {
+        return words(inside.trim_end_matches('/'));
+    }
     match path.strip_prefix(username) {
-        Some("") => "My Files".to_string(),
-        Some(rest) if !username.is_empty() && rest.starts_with('/') => format!("My Files{}", words(rest)),
+        Some("") => "Starbase Drive".to_string(),
+        Some(rest) if !username.is_empty() && rest.starts_with('/') => format!("Starbase Drive{}", words(rest)),
         _ => words(path),
     }
 }
 
-/// Which place a stored path lives in ("" = your own My Files, otherwise an assigned folder's
+/// Which place a stored path lives in ("" = your own Starbase Drive, otherwise an assigned folder's
 /// id) and the rest of the path below that place. The longest assigned folder wins.
 pub fn split_root(username: &str, mounts: &BTreeMap<String, String>, path: &str) -> (String, String) {
     let below = |root: &str| -> Option<String> {
@@ -52,8 +56,11 @@ mod tests {
 
     #[test]
     fn paths_read_in_words() {
-        assert_eq!(show_path("ada", "ada"), "My Files");
-        assert_eq!(show_path("ada", "ada/Pics/2024"), "My Files › Pics › 2024");
+        assert_eq!(show_path("ada", "ada"), "Starbase Drive");
+        assert_eq!(show_path("ada", "ada/Pics/2024"), "Starbase Drive › Pics › 2024");
+        assert_eq!(show_path("ada", "ada/starbase-mounts/Media/Images/Avatars"), "Media › Images › Avatars");
+        assert_eq!(show_path("ada", "ada/starbase-mounts/Media"), "Media");
+        assert!(!show_path("ada", "ada/starbase-mounts/Study/").contains("starbase-mounts"));
         assert_eq!(show_path("ada", "shared/Family"), "shared › Family");
         assert_eq!(show_path("ada", "adam/Pics"), "adam › Pics");
     }

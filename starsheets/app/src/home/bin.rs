@@ -52,7 +52,7 @@ impl Home {
                 p.text(r.left_center() + vec2(44.0, -8.0), Align2::LEFT_CENTER, name_of(&b.original), FontId::proportional(14.0), theme::TEXT);
                 let from = parent_of(&b.original);
                 let from = if from.is_empty() || from == self.space {
-                    "My files".to_string()
+                    "Starbase Drive".to_string()
                 } else {
                     from.strip_prefix(&format!("{}/", self.space)).unwrap_or(from).to_string()
                 };
