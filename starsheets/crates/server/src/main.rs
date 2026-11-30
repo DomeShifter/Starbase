@@ -14,6 +14,7 @@
 #![allow(clippy::result_large_err)]
 
 mod activity;
+mod audiotags;
 mod auth;
 mod avatar;
 mod backup;
@@ -32,7 +33,6 @@ mod log;
 mod mounts;
 mod oidc;
 mod photos;
-mod audiotags;
 mod playable;
 mod preview;
 mod publicdeck;

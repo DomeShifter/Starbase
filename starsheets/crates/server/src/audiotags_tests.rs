@@ -71,7 +71,12 @@ async fn routes() {
         let g = send(&app, &ip, "GET", &format!("/api/files/{f}/tags"), &boss, &[], vec![]).await;
         assert_eq!(g.status, 200, "{ext}: {}", g.json);
         if ext != "wav" {
-            assert_eq!((g.json["title"].as_str(), g.json["artist"].as_str(), g.json["album"].as_str()), (Some("Tune"), Some("The Band"), Some("First Album")), "{ext}: {}", g.json);
+            assert_eq!(
+                (g.json["title"].as_str(), g.json["artist"].as_str(), g.json["album"].as_str()),
+                (Some("Tune"), Some("The Band"), Some("First Album")),
+                "{ext}: {}",
+                g.json
+            );
             assert_eq!(g.json["track"], 4, "{ext}");
         }
         assert!((g.json["length"].as_f64().unwrap() - 1.0).abs() < 0.2, "{ext}: {}", g.json);

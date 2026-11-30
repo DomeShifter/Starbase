@@ -40,7 +40,11 @@ pub fn is_audio_name(name: &str) -> bool {
 /// names match in any case.
 fn tag(v: &Value, key: &str) -> Option<String> {
     let find = |t: &Value| {
-        t.as_object()?.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).and_then(|(_, x)| x.as_str()).map(|x| x.trim().chars().take(MAX_TEXT).collect::<String>())
+        t.as_object()?
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .and_then(|(_, x)| x.as_str())
+            .map(|x| x.trim().chars().take(MAX_TEXT).collect::<String>())
     };
     let from_stream = || v["streams"].as_array()?.iter().find_map(|s| find(&s["tags"]));
     find(&v["format"]["tags"]).filter(|t| !t.is_empty()).or_else(|| from_stream().filter(|t| !t.is_empty()))
