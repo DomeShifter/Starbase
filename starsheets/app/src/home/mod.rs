@@ -151,6 +151,8 @@ enum View {
 
 enum Reply {
     Listed(Json),
+    /// Settings > Folders (`api/library-paths`).
+    PhotoPaths(Json),
     Bin(Vec<BinRow>),
     /// Storage figures: used, in the bin, free on the disk (None: unknown).
     Storage(u64, u64, Option<u64>),
@@ -230,6 +232,8 @@ pub struct Home {
     /// Absent before configuration; a configured but missing library has no path.
     photo_library: Option<Option<String>>,
     my_files_library: Option<Option<String>>,
+    /// The other folders picked for Photos (Settings > Folders), besides the main one.
+    photo_extras: Vec<String>,
     /// The extra folders granted to me (card 133): Drive lists them on the left. Their contents
     /// come one folder at a time when opened (`api/files?folder=`), never with the whole list.
     extra_folders: Vec<String>,
@@ -540,6 +544,29 @@ impl Home {
             self.load_bin(ctx);
         }
         self.load_storage(ctx);
+    }
+
+    /// Takes the Photos folder list: every available folder besides the main one. With more than
+    /// one folder, the library starts on all of them.
+    fn take_photo_paths(&mut self, v: &Json) {
+        let root = self.photos_root().unwrap_or("").to_string();
+        let extras: Vec<String> = v["photos"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| e["available"].as_bool() != Some(false))
+            .filter_map(|e| e["path"].as_str().map(str::to_string))
+            .filter(|p| !p.is_empty() && !(under(p, &root) && in_extra(p) == in_extra(&root)))
+            .collect();
+        if extras != self.photo_extras {
+            let first = self.photo_extras.is_empty();
+            self.photo_extras = extras;
+            if first && !self.photo_extras.is_empty() && self.photo_nav.photos_folder.is_none() {
+                self.photos.shell.scope = photos::shell::Scope::All;
+                self.photos.sub = true;
+                self.photos.reset_folder();
+            }
+        }
     }
 
     /// Reads one folder of an extra folder (or searches below it), once per folder and search.
@@ -1037,7 +1064,9 @@ impl Home {
     }
 
     fn photo_folder_listed(&self, root: &str, path: &str) -> bool {
-        self.photo_nav_path(root, path) && (root == path || self.folder(path).is_some())
+        let known = |r: &str| r == path || self.folder(path).is_some();
+        (self.photo_nav_path(root, path) && known(root))
+            || (root == self.photos_root().unwrap_or_default() && self.photo_extras.iter().any(|e| under(path, e) && known(e)))
     }
 
     /// Only folders from the selected tree. The account's mount registry is a
@@ -1341,8 +1370,14 @@ impl Home {
         let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
         for r in replies {
             match r {
+                Reply::PhotoPaths(v) => self.take_photo_paths(&v),
                 Reply::Listed(v) => {
                     self.take_list(v);
+                    if self.accounts {
+                        call(&self.store, &self.inbox, ctx, Method::Get, "api/library-paths".into(), None, |b| {
+                            Reply::PhotoPaths(serde_json::from_slice(&b).unwrap_or_default())
+                        });
+                    }
                     #[cfg(target_arch = "wasm32")]
                     self.open_pending_board(ctx);
                     #[cfg(target_arch = "wasm32")]
@@ -1468,6 +1503,11 @@ impl Home {
             self.photos.reset_folder();
         }
         theme::sync_dark(ctx, folder.is_some() || theme::drive_dark());
+        let tab = self.photos.alb.tab;
+        if photos::search_left(self.photos.search_tab, tab, &self.search) {
+            self.search.clear();
+        }
+        self.photos.search_tab = tab;
         let query = if folder.is_some() { self.search.as_str() } else { "" };
         self.photos.shell_query(ctx, &self.store, query);
         self.photos.can_paste = self.clipboard.is_some() || self.store.can_read_clipboard();
@@ -1762,5 +1802,27 @@ mod public_link_tests {
         assert_eq!(public_note(false), Some("Turn this on to get a public link."));
         assert_eq!(public_note(true), None);
         assert!(!SIGN_IN_LINK.contains("public"));
+    }
+}
+
+#[cfg(test)]
+mod photo_folder_tests {
+    use super::*;
+
+    /// A second Photos folder inside a server folder (starbase-mounts) is part of the library:
+    /// it can be picked in Photos > Photos, and the library starts on every folder.
+    #[test]
+    fn a_picked_server_folder_is_listed_in_photos() {
+        let extra = "ada/starbase-mounts/Media/Images/Avatars & Profile Pics";
+        let mut home = Home { accounts: true, photo_library: Some(Some("ada/Photos".into())), ..Default::default() };
+        assert!(!home.photo_folder_listed("ada/Photos", extra));
+        home.take_photo_paths(&serde_json::json!({"photos": [
+            {"id": "1", "path": "ada/Photos"},
+            {"id": "2", "path": extra},
+            {"id": "3", "path": "ada/gone", "available": false},
+        ]}));
+        assert_eq!(home.photo_extras, [extra]);
+        assert!(home.photo_folder_listed("ada/Photos", extra));
+        assert_eq!(home.photos.shell.scope, photos::shell::Scope::All);
     }
 }

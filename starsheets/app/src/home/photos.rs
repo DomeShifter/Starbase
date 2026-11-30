@@ -362,6 +362,8 @@ pub const LOCKED_HINT: &str = "Hide private pictures: right-click a picture and 
 pub(super) struct PhotoMode {
     /// The switch: show folders as photos.
     pub on: bool,
+    /// The view the search text was typed in: leaving it clears the search (review #11).
+    pub search_tab: albums::Tab,
     /// The shared viewer opened from Drive, independently of the photo library.
     pub drive_viewer: bool,
     booted: bool,
@@ -453,6 +455,7 @@ pub(super) struct PhotoMode {
 impl Default for PhotoMode {
     fn default() -> PhotoMode {
         PhotoMode {
+            search_tab: albums::Tab::default(),
             on: false,
             drive_viewer: false,
             booted: false,
@@ -506,6 +509,12 @@ impl Default for PhotoMode {
             can_paste: false,
         }
     }
+}
+
+/// True when the search text should be cleared: the user moved to another view (Places,
+/// People, ...) since typing it, so it must not silently filter that view (review #11, #12).
+pub(super) fn search_left(typed_in: albums::Tab, now: albums::Tab, query: &str) -> bool {
+    typed_in != now && !query.trim().is_empty()
 }
 
 impl PhotoMode {
@@ -1808,6 +1817,15 @@ pub(crate) async fn decode_web(bytes: Vec<u8>, max: u32) -> Option<egui::ColorIm
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn leaving_search_clears_it() {
+        use super::albums::Tab;
+        assert!(super::search_left(Tab::Photos, Tab::Places, "gpszzzzq"));
+        assert!(super::search_left(Tab::Photos, Tab::Favourites, "x"));
+        assert!(!super::search_left(Tab::Photos, Tab::Photos, "x"));
+        assert!(!super::search_left(Tab::Photos, Tab::Places, "  "));
+    }
+
     use super::*;
 
     /// Remembers settings like a browser's local storage; nothing else.

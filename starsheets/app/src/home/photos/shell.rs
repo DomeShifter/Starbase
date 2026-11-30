@@ -503,7 +503,21 @@ impl Home {
             .max_height((height - house::BUTTON_HEIGHT).max(house::BUTTON_HEIGHT))
             .show(ui, |ui| {
                 let key = if tab == Tab::MyFiles { "photos:my-files:" } else { "photos:library:" };
+                let extras = if tab == Tab::Photos { self.photo_extras.clone() } else { Vec::new() };
+                if !extras.is_empty() {
+                    // Every picked folder at once, and the way back to it after picking one.
+                    let all = self.photos.shell.scope == Scope::All;
+                    let top = ui.cursor().min;
+                    if self.row(ui, "All photos", "photo_library", None, 0, all, false, "photos:library:all", None) && !all {
+                        self.photo_filter_folder(ui.ctx(), &root, true);
+                    }
+                    house::target(ui.ctx(), "photos:folder:all", egui::Rect::from_min_size(top, vec2(ui.available_width(), 34.0)));
+                }
+                let current = if !extras.is_empty() && self.photos.shell.scope == Scope::All { "" } else { current };
                 self.photo_tree_row(ui, &root, &root, current, key, 0);
+                for extra in &extras {
+                    self.photo_tree_row(ui, extra, extra, current, key, 0);
+                }
             });
     }
 
@@ -555,6 +569,10 @@ impl Home {
 
     fn photo_tree_row(&mut self, ui: &mut Ui, root: &str, path: &str, current: &str, key: &str, depth: usize) {
         let key_for_path = format!("{key}{path}");
+        // Folders inside a server folder are read when shown (once each).
+        if self.accounts && crate::home::in_extra(path) {
+            self.ask_lazy(ui.ctx(), path, "");
+        }
         let children = self.folder_children(path).into_iter().filter(|p| self.photo_nav_path(root, p)).collect::<Vec<_>>();
         let colour = self.folder(path).and_then(|f| f.colour);
         let label = if path.is_empty() { "All folders" } else { name_of(path) };
