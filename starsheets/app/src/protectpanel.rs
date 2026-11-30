@@ -12,13 +12,13 @@
 //!   its "except" cells as that allowed range;
 //! - "Show a warning" asks before an edit starts in the range (Google's "Heads up!").
 
-use egui::{RichText, Stroke, Ui, vec2};
+use egui::Ui;
 use gridcraft_engine::core::{CellRef, RangeRef};
 use gridcraft_ui_egui::SheetApp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{house, theme};
+use crate::house;
 
 /// Asks for the panel; the value is a sheet index to start "Protect sheet" on, or -1 for the list.
 pub const REQUEST: &str = "starsheets_protect";

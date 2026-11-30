@@ -6,7 +6,7 @@ use egui::{RichText, Ui};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
-use crate::{house, theme};
+use crate::house;
 
 const PANEL_W: f32 = 320.0;
 
