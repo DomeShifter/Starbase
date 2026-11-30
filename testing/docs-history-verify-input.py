@@ -3,7 +3,7 @@
 Ada: new Doc, two saves; clock icon (target save-icon) opens the shared panel (no Back arrow); row 2 = read-only strip;
 Restore closes the panel + Undo toast; Undo works; Esc and the panel X close. Bob (doc shared view): list, no Restore.
 Smoke (card 109): click into the page, type, wheel-scroll, each must take effect (also after the panel closed).
-Run:  docs-history-verify-input.py --testn 48 [--shots DIR]
+Run:  docs-history-verify-input.py --testn 48 [--theme light|dark] [--shots DIR]
 """
 import json, os, subprocess, sys, time
 
@@ -14,6 +14,7 @@ if "--remote" not in sys.argv:
     sys.exit(U.ship_and_run(os.path.abspath(__file__), a, "/tmp/dhv-in", pyname="p.py", shots_to=(a[a.index("--shots") + 1] if "--shots" in a else None)))
 
 BROWSERS = (sys.argv[sys.argv.index("--browsers") + 1] if "--browsers" in sys.argv else "chromium,firefox").split(",")
+THEME = sys.argv[sys.argv.index("--theme") + 1] if "--theme" in sys.argv else "light"
 fails = 0
 
 
@@ -53,7 +54,7 @@ def smoke(s, tag):
 
 for br in BROWSERS:
     testn = int(sys.argv[sys.argv.index("--testn") + 1])
-    with U.Session(br, testn=testn, outdir="shots") as s:
+    with U.Session(br, testn=testn, outdir="shots", theme=THEME) as s:
         h = lambda k: (s.snapshot("shell.history") or {}).get(k)
         tg = lambda: s.snapshot("targets") or {}
         saved = lambda: poll(lambda: s.snapshot("shell.saveIcon") == "saved", 60)
@@ -69,7 +70,7 @@ for br in BROWSERS:
             check(f"{t} clock opens panel", poll(lambda: h("open") is True))
             check(f"{t} no Back arrow", "history-back" not in tg())
             check(f"{t} rows>=2", poll(lambda: "history:row-1" in tg()))
-            s.shot(f"{br}-{w}-list")
+            s.shot(f"{br}-{THEME}-{w}-list")
             full = str(s.snapshot("text") or "")
             s.click_text("history:row-1")
             check(f"{t} row 2 = read-only strip", poll(lambda: h("selected") == 1) and "history:show-changes" in tg() and True)
@@ -77,14 +78,14 @@ for br in BROWSERS:
                 check(f"{t} older version shown in Viewing", poll(lambda: s.snapshot("shell.mode") == "viewing"))
                 s.click_xy(500, 400, settle=1); before = str(s.snapshot("text") or ""); typ("zzz"); time.sleep(1.5)
                 check(f"{t} row 2 read-only: typing does not change text", str(s.snapshot("text") or "") == before and "zzz" not in str(s.snapshot("text") or ""))
-            s.shot(f"{br}-{w}-older")
+            s.shot(f"{br}-{THEME}-{w}-older")
             if w == 1280:
                 s.click_text("history:restore")
                 poll(lambda: h("toast") is not None, 30); txt_restored = str(s.snapshot("text") or "")
                 check(f"{t} restore closes + toast", poll(lambda: h("toast") is not None and h("open") is False, 30))
-                s.shot(f"{br}-{w}-toast")
+                s.shot(f"{br}-{THEME}-{w}-toast")
                 s.click_text("history:undo")
-                s.shot(f"{br}-afterundo")
+                s.shot(f"{br}-{THEME}-afterundo")
                 check(f"{t} undo removes toast", poll(lambda: h("toast") is None, 30))
                 time.sleep(4)
                 check(f"{t} no second Restored message after undo", h("toast") is None)
@@ -102,7 +103,7 @@ for br in BROWSERS:
         fid = s.pg.url.split("file=")[1].split("&")[0]
         r = s.ctx.request.post(s.base + f"/api/files/{fid}/sharing", data=json.dumps({"people": {"bob": "view"}}), headers={"content-type": "application/json"})
         check(f"{br} share to bob", r.status == 200, r.status)
-    with U.Session(br, testn=testn, outdir="shots") as s:
+    with U.Session(br, testn=testn, outdir="shots", theme=THEME) as s:
         h = lambda k: (s.snapshot("shell.history") or {}).get(k)
         tg = lambda: s.snapshot("targets") or {}
         s.sign_in("bob"); s.open("docs", path=f"/docs/?file={fid}&test"); time.sleep(4)
@@ -114,6 +115,6 @@ for br in BROWSERS:
         s.click_text("history:row-1") if "history:row-1" in tg() else None
         time.sleep(1)
         check(f"{br} bob no Restore", "history:restore" not in tg(), h("can_restore"))
-        s.shot(f"{br}-bob")
+        s.shot(f"{br}-{THEME}-bob")
 print("ALL PASS" if fails == 0 else f"{fails} FAIL")
 sys.exit(1 if fails else 0)
