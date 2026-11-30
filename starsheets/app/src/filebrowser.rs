@@ -225,7 +225,7 @@ impl Browser {
                 drop_target = Some(parent_of(&self.cwd).to_string());
             }
             ui.add_space(4.0);
-            let mut parts: Vec<(String, String)> = vec![("My files".into(), String::new())];
+            let mut parts: Vec<(String, String)> = vec![("Starbase Drive".into(), String::new())];
             let mut acc = String::new();
             for p in self.cwd.split('/').filter(|p| !p.is_empty()) {
                 acc = if acc.is_empty() { p.to_string() } else { format!("{acc}/{p}") };
@@ -656,7 +656,7 @@ impl Browser {
             }
         }
         ui.horizontal(|ui| {
-            if ui.add(egui::Button::new(RichText::new("‹  Back to my files").color(GREEN)).frame(false)).clicked() {
+            if ui.add(egui::Button::new(RichText::new("‹  Back to Starbase Drive").color(GREEN)).frame(false)).clicked() {
                 self.in_bin = false;
                 self.confirm_purge = None;
             }
@@ -685,7 +685,7 @@ impl Browser {
                     img.paint_at(ui, egui::Rect::from_center_size(r.left_center() + vec2(20.0, 0.0), vec2(22.0, 22.0)));
                 }
                 p.text(r.left_center() + vec2(44.0, -7.0), Align2::LEFT_CENTER, name_of(&b.original), FontId::proportional(14.0), theme::TEXT);
-                let from = if parent_of(&b.original).is_empty() { "My files".to_string() } else { parent_of(&b.original).to_string() };
+                let from = if parent_of(&b.original).is_empty() { "Starbase Drive".to_string() } else { parent_of(&b.original).to_string() };
                 p.text(
                     r.left_center() + vec2(44.0, 9.0),
                     Align2::LEFT_CENTER,
