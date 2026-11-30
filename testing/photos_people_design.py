@@ -38,25 +38,22 @@ def main():
     tg = lambda: S.snapshot("targets") or {}
     # 1. Off: one empty state with one main button; the menu button says Off.
     t = tg(); S.shot(f"{br}-1-off")
-    rec("off page = empty state with Turn on", "empty:Turn on face recognition" in t, str([k for k in t if k.startswith(("empty:", "people:"))]))
-    rec("menu button shown when off", "people:fr-menu" in t)
-    S.click_text("empty:Turn on face recognition")
+    rec("off page = empty state with Open settings button, no menu", "empty:Open face recognition settings" in t and "people:fr-menu" not in t, str([k for k in t if k.startswith(("empty:", "people:"))]))
+    # Turning on now lives in Settings (photos-house-buttons.py covers the button); switch on through the API.
+    pg.request.post(f"{S.base}/api/photos/faces", data=json.dumps({"on": True}), headers={"Content-Type": "application/json"})
     rec("turned on by the button", S.wait_for(lambda: pe().get("on") is True, secs=30))
     S.wait_for(lambda: (pe().get("progress") or {}).get("done") == (pe().get("progress") or {}).get("all") and pe().get("named", []) + pe().get("groups", []), secs=600, every=5)
     time.sleep(3); t = tg(); S.shot(f"{br}-2-people")
-    rec("header: menu + Scan now", "people:fr-menu" in t and "photos:scan-now" in t, str([k for k in t if k.startswith(("people:", "photos:scan"))]))
+    rec("header: Scan now, no menu", "people:fr-menu" not in t and "photos:scan-now" in t, str([k for k in t if k.startswith(("people:", "photos:scan"))]))
     rec("cards + inline name", "person:0" in t and "people:name:0" in t)
     if pe().get("groups"):
         rec("Unnamed groups heading", "people:groups-heading" in t)
     # 2. The one menu: turn off, privacy note.
-    S.click_text("people:fr-menu"); time.sleep(1); t = tg(); S.shot(f"{br}-3-menu")
-    rec("menu: privacy note (no on/off item since card 42)", "Turn off face recognition" not in t and "people:fr-note" in t)
-    key("Escape"); time.sleep(1)
     # 3. Strip on Photos: heading row, See all, faces.
     S.hook("home:photos:tab", tab="photos"); time.sleep(3); t = tg(); S.shot(f"{br}-4-strip")
     rec("strip heading + See all + face", all(k in t for k in ("people:strip-heading", "people:see-all", "pill-See all", "people-strip:0")))
     S.click_text("people:see-all"); time.sleep(2)
-    rec("See all opens People", "people:fr-menu" in tg())
+    rec("See all opens People", "people:title" in tg())
     # 4. Person page: click the title, type, Enter saves; More has Merge.
     k = len(pe().get("named", []))
     S.click_text(f"person:{k if pe().get('groups') else 0}"); time.sleep(3)

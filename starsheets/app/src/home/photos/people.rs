@@ -407,54 +407,12 @@ impl PhotoMode {
         }
     }
 
-    /// The page title row: "People" on the left; Scan now and the one "Face recognition" menu
-    /// button (on/off, download models, the privacy note) on the right.
-    fn people_header(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, st: &Json) {
-        let on = st["on"].as_bool() == Some(true);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("People").size(house::TITLE).color(theme::text()));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = house::S;
-                if !st.is_null() && (on || st["can_toggle"].as_bool() == Some(true)) {
-                    let b = ui.add(house::quiet_with(Some("expand_more"), fr_label(st), false));
-                    house::target(ctx, "people:fr-menu", b.rect);
-                    egui::Popup::menu(&b).show(|ui| {
-                        house::menu(ui, 320.0);
-                        self.fr_menu_ui(ui, ctx, store, st);
-                    });
-                }
-                if on {
-                    self.alb.ppl.scan.ui(ui, store);
-                }
-            });
-        });
-    }
-
-    /// The rows of the face recognition menu.
-    fn fr_menu_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, st: &Json) {
-        let on = st["on"].as_bool() == Some(true);
-        let busy = st["download"]["busy"].as_bool() == Some(true);
-        #[cfg(target_arch = "wasm32")]
-        if st["can_toggle"].as_bool() == Some(true) && house::menu_row(ui, Some("settings"), "Face recognition settings…", "", true) {
-            let _ = crate::account::request(ctx, "photos-settings");
-        }
-        if needs_models(st) && !busy && house::menu_row(ui, Some("download"), "Download face models", "", true) {
-            self.people_post(ctx, store, "api/photos/faces/models", json!({}));
-        }
-        house::menu_sep(ui);
-        let r = egui::Frame::NONE
-            .inner_margin(egui::Margin::symmetric(house::MENU_INSET, 6))
-            .show(ui, |ui| {
-                let dim = |ui: &mut Ui, t: &str| ui.label(RichText::new(t).size(house::NOTE).color(theme::text_dim()));
-                if on {
-                    let note = st["note"].as_str().unwrap_or("");
-                    dim(ui, format!("{} faces found. {note}", st["progress"]["faces"].as_u64().unwrap_or(0)).trim_end());
-                    ui.add_space(house::XS);
-                }
-                dim(ui, PRIVACY);
-            })
-            .response;
-        house::target(ctx, "people:fr-note", r.rect);
+    /// The page title row: only the page title (Guide rule 6, "Settings live in Settings": face
+    /// recognition on/off and the model download are in Settings → Photos; Scan now is in the
+    /// toolbar).
+    fn people_header(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let t = starbase_design::ui::page_title(ui, theme::look(), "People");
+        house::target(ctx, "people:title", t.rect);
     }
 
     /// Work in progress and problems under the title: the model download, missing model files,
@@ -471,7 +429,7 @@ impl PhotoMode {
                 if st["download"]["busy"].as_bool() != Some(true) {
                     let files: Vec<String> =
                         m.iter().map(|f| format!("{} ({})", f["what"].as_str().unwrap_or(""), f["licence"].as_str().unwrap_or(""))).collect();
-                    let t = format!("Face recognition needs model files: {}. Download them from the Face recognition menu.", files.join(", "));
+                    let t = format!("Face recognition needs model files: {}. Download them in Settings, under Photos.", files.join(", "));
                     ui.label(RichText::new(t).size(house::NOTE).color(theme::text_dim()));
                 }
             } else {
@@ -558,7 +516,7 @@ impl PhotoMode {
             return;
         }
         let st = self.alb.ppl.state.clone();
-        self.people_header(ui, &ctx, store, &st);
+        self.people_header(ui, &ctx);
         ui.add_space(house::S);
         if st.is_null() {
             house::status_line(ui, house::Status::Loading, "Loading…");
@@ -567,12 +525,13 @@ impl PhotoMode {
         self.people_working(ui, &ctx, &st);
         if st["on"].as_bool() != Some(true) {
             let (title, hint, button) = off_view(&st);
+            // In the browser the switch lives in Settings → Photos: an outlined button opens it.
             #[cfg(target_arch = "wasm32")]
-            let button = button.map(|_| "Open face recognition settings");
-            if house::empty_state(ui, Some("groups"), title, hint, button) {
-                #[cfg(target_arch = "wasm32")]
+            if house::empty_state_outlined(ui, Some("groups"), title, hint, button.map(|_| SETTINGS_BUTTON)) {
                 let _ = crate::account::request(&ctx, "photos-settings");
-                #[cfg(not(target_arch = "wasm32"))]
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if house::empty_state(ui, Some("groups"), title, hint, button) {
                 self.turn_on(&ctx, store, &st);
             }
             return;
@@ -1060,6 +1019,7 @@ const MARK_W: f32 = 128.0;
 /// A tile button's height.
 const MARK_BTN: f32 = 28.0;
 /// Said wherever face recognition is offered.
+#[cfg(test)]
 const PRIVACY: &str = "It runs on this server only; nothing is sent anywhere.";
 
 /// "Ignore …" and "Not a face" in a right-click or More menu: the server action picked.
@@ -1123,16 +1083,10 @@ fn needs_models(st: &Json) -> bool {
     st["can_download"].as_bool() == Some(true) && st["missing"].as_array().is_some_and(|m| !m.is_empty())
 }
 
-/// The face recognition menu button's words.
-fn fr_label(st: &Json) -> &'static str {
-    if st["download"]["busy"].as_bool() == Some(true) {
-        "Face recognition: downloading"
-    } else if st["on"].as_bool() == Some(true) {
-        "Face recognition: On"
-    } else {
-        "Face recognition: Off"
-    }
-}
+/// The off page's button in the browser: it opens Settings → Photos, where face recognition is
+/// switched on.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+const SETTINGS_BUTTON: &str = "Open face recognition settings";
 
 /// The off page (an empty state): title, hint and the one main button (none while the models
 /// download, or for someone who may not turn it on).
@@ -1183,17 +1137,14 @@ mod tests {
     #[test]
     fn face_menu_and_off_page() {
         let owner = json!({"on": false, "can_toggle": true, "can_download": true, "missing": [{"file": "a"}], "download": {}});
-        assert_eq!(fr_label(&owner), "Face recognition: Off");
         assert_eq!(off_view(&owner).2, Some("Download face models and turn on"));
         let ready = json!({"on": false, "can_toggle": true, "can_download": true, "missing": [], "download": {}});
         assert_eq!(off_view(&ready).2, Some("Turn on face recognition"));
         let busy = json!({"on": false, "can_toggle": true, "download": {"busy": true}});
-        assert_eq!(fr_label(&busy), "Face recognition: downloading");
         assert_eq!(off_view(&busy).2, None);
         let guest = json!({"on": false, "can_toggle": false});
         assert_eq!(off_view(&guest).2, None);
         assert!(off_view(&guest).1.contains("owner"));
-        assert_eq!(fr_label(&json!({"on": true})), "Face recognition: On");
         assert!(off_view(&ready).1.contains(PRIVACY));
     }
 

@@ -258,7 +258,8 @@ impl Home {
                 if !self.photos.browse_my_files() {
                     self.photos.alb.ppl.scan.ui(ui, &self.store);
                 }
-                let view = ui.add(house::quiet_with(Some("filter_list"), "View", lit));
+                // Every top-bar button is BUTTON_HEIGHT tall with the same round corners (card 75).
+                let view = ui.add(house::quiet_with(Some("filter_list"), "View", lit).min_size(vec2(0.0, house::BUTTON_HEIGHT)));
                 house::target(&ctx, "photos:view-menu", view.rect);
                 egui::Popup::menu(&view).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                     house::menu(ui, 280.0);
