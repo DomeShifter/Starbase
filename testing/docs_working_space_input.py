@@ -53,11 +53,16 @@ for theme in ("light", "dark"):
         if row and bar and view:
             check("1280: menus are in the name row", abs(view[1] - row[1]) < 20, (view, row))
             check("1280: toolbar is a second row below", bar[1] > row[1] + 20, (bar, row))
-        check("1280: no '...' button (everything fits)", tgt(s, "toolbar:more") is None and s.snapshot("toolbar.groupsInMoreMenu") == 0)
+        check("1280: no 'Menu' fold (menus are in the row)", tgt(s, "menu:Menu") is None)
         s.shot(f"docs-1280-{theme}")
         # 700 px: extra tools move into "...", and one works from there.
         resize(s, 700)
-        hidden = s.snapshot("toolbar.groupsInMoreMenu")
+        check("700: menus fold into one Menu button", tgt(s, "menu:Menu") is not None and tgt(s, "menu:View") is None)
+        right = [tgt(s, n) for n in ("bar:save", "bar:share", "bar:account")]
+        mn = tgt(s, "menu:Menu")
+        if mn and all(right):
+            check("700: Menu ends left of the right-hand buttons", mn[0] + 30 < min(r[0] for r in right), (mn, right))
+        hidden = s.snapshot("shell.toolbar.groupsInMoreMenu")
         more = tgt(s, "toolbar:more")
         check("700: some groups are in '...'", bool(hidden) and hidden > 0 and more is not None, (hidden, more))
         if more:
@@ -66,24 +71,24 @@ for theme in ("light", "dark"):
             s.shot(f"docs-700-more-{theme}")
             # The menu holds the last groups (lists, alignment): its first button works (here: a click
             # inside the menu must not close the document or throw; look at the shot for the layout).
-            check("700: '...' menu opens", s.snapshot("toolbar.groupsInMoreMenu") == hidden)
+            check("700: '...' menu opens", s.snapshot("shell.toolbar.groupsInMoreMenu") == hidden)
             s.key("Escape")
         resize(s, 1280)
         # Ctrl+Shift+F hides the menus, survives a reload, and brings them back.
         s.key("ctrl+shift+f")
-        check("compact: menus hidden", s.snapshot("compact") is True and tgt(s, "menu:View") is None, s.snapshot("compact"))
+        check("compact: menus hidden", s.snapshot("shell.compact") is True and tgt(s, "menu:View") is None, s.snapshot("shell.compact"))
         s.pg.reload(wait_until="commit")
         s.pg.wait_for_function("window.stardocs", timeout=180000)
         time.sleep(3)
-        check("compact survives a reload", s.snapshot("compact") is True and tgt(s, "menu:View") is None, s.snapshot("compact"))
+        check("compact survives a reload", s.snapshot("shell.compact") is True and tgt(s, "menu:View") is None, s.snapshot("shell.compact"))
         s.shot(f"docs-compact-{theme}")
         s.key("ctrl+shift+f")
-        check("compact: menus back", s.snapshot("compact") is False and tgt(s, "menu:View") is not None)
+        check("compact: menus back", s.snapshot("shell.compact") is False and tgt(s, "menu:View") is not None)
         # Full screen: View > Full screen, then F11, each left with Esc.
         s.click_text("menu:View")
         s.click_text("Full screen")
         check("View > Full screen enters", bool(s.wait_for(lambda: fs(s), secs=8)))
-        check("snapshot says fullscreen", s.snapshot("fullscreen") is True)
+        check("snapshot says fullscreen", s.snapshot("shell.fullscreen") is True)
         s.key("Escape")
         check("Esc leaves (menu entry)", bool(s.wait_for(lambda: not fs(s), secs=8)))
         s.key("F11")

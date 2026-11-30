@@ -1822,6 +1822,8 @@ fn picture_wrap(app: &WordApp) -> Option<&'static str> {
 }
 /// Room kept for the mode box and the compact-mode arrow, and for the ⋮ button.
 const RIGHT_END: f32 = 170.0;
+/// Below this width the menus fold into one "Menu" button (the right-hand buttons keep their room).
+const NARROW_MENUS: f32 = 880.0;
 
 /// What the toolbar's groups draw with.
 struct Tools<'a> {
@@ -2058,6 +2060,7 @@ impl Shell {
             }
             // One row, as Google Docs: the name, then the menus (card 52). The name gives way
             // (cut with "...") when the window is narrow.
+            let narrow = ui.available_width() < NARROW_MENUS;
             let name_room = (ui.available_width() - 760.0).clamp(90.0, 300.0);
             ui.scope(|ui| {
                 ui.set_max_width(name_room);
@@ -2068,8 +2071,22 @@ impl Shell {
                 flat(ui);
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.spacing_mut().button_padding = vec2(7.0, 2.0);
-                for (title, items) in MENUS {
-                    menu_bar_menu(ui, title, |ui| menu_items(app, ui, &mut self.flags, items, link));
+                if narrow {
+                    // Too narrow for the menus beside the right-hand buttons: one "Menu" button
+                    // holds them all, so nothing overlaps.
+                    let config = egui::containers::menu::MenuConfig::new().style(docs_menu_style());
+                    let (r, _) = egui::containers::menu::MenuButton::new(RichText::new("Menu").size(14.0).color(chrome_palette().text))
+                        .config(config)
+                        .ui(ui, |ui| {
+                            for (title, items) in MENUS {
+                                ui.menu_button(*title, |ui| menu_items(app, ui, &mut self.flags, items, link));
+                            }
+                        });
+                    target(ui.ctx(), "menu:Menu", r.rect);
+                } else {
+                    for (title, items) in MENUS {
+                        menu_bar_menu(ui, title, |ui| menu_items(app, ui, &mut self.flags, items, link));
+                    }
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
