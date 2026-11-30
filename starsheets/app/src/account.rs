@@ -492,15 +492,13 @@ enum Dialog {
     Devices,
 }
 
-/// The folder picker under Settings > Folders: which list, which entry (none = adding), where
-/// it is looking now and what it found there.
+/// The folder picker under Settings > Folders: which list, which entry (none = adding), and the
+/// shared picker (card #71) whose places are "" = your own My Files, otherwise the id of an
+/// assigned folder.
 struct PathEditor {
     kind: &'static str,
     id: Option<String>,
-    /// "" = your own My Files, otherwise the id of an assigned folder.
-    root: String,
-    at: String,
-    children: Vec<String>,
+    pick: crate::folderpick::FolderPick,
 }
 
 thread_local! {
@@ -827,11 +825,9 @@ impl Account {
                     }
                 }
                 Reply::PathFolders(root, at, children) => {
-                    if let Some(editor) = self.path_editor.as_mut()
-                        && editor.root == root
-                        && editor.at == at
-                    {
-                        editor.children = children;
+                    if let Some(editor) = self.path_editor.as_mut() {
+                        let folders = children.into_iter().map(crate::folderpick::Folder::named).collect();
+                        editor.pick.set_folders(&root, &at, folders);
                     }
                 }
                 Reply::FaceSettingsChanged(v) => {
@@ -1395,8 +1391,7 @@ impl Account {
                         house::target(ctx, &format!("settings:folders:{kind}:edit:{path}"), edit.rect);
                         if edit.clicked() {
                             let (root, at) = crate::folderlist::split_root(&username, &self.mounts, &path);
-                            Self::browse_path(&self.inbox, ctx, &root, &at);
-                            self.path_editor = Some(PathEditor { kind, id: Some(id.clone()), root, at, children: Vec::new() });
+                            self.open_picker(ctx, kind, Some(id.clone()), &root, &at);
                         }
                     });
                 });
@@ -1404,102 +1399,60 @@ impl Account {
             if entries.is_empty() {
                 house::note(ui, "No folders in this list.");
             }
-            let open_here = self.path_editor.as_ref().is_some_and(|e| e.kind == kind);
-            if open_here {
-                self.picker_ui(ui, ctx, &username);
-            } else {
-                let add = ui.add_enabled(!self.busy, house::secondary("Add folder"));
-                house::target(ctx, &format!("settings:folders:{kind}:add"), add.rect);
-                if add.clicked() {
-                    Self::browse_path(&self.inbox, ctx, "", "");
-                    self.path_editor = Some(PathEditor { kind, id: None, root: String::new(), at: String::new(), children: Vec::new() });
-                }
+            let add = ui.add_enabled(!self.busy && self.path_editor.is_none(), house::secondary("Add folder"));
+            house::target(ctx, &format!("settings:folders:{kind}:add"), add.rect);
+            if add.clicked() {
+                self.open_picker(ctx, kind, None, "", "");
             }
             state[kind] = json!(shown);
             house::gap(ui);
         }
+        self.picker_ui(ctx, &username);
         if let Some(e) = &self.path_editor {
-            state["editor"] = json!({"kind": e.kind, "editing": e.id.is_some(), "root": e.root, "at": e.at, "folders": e.children});
+            let mut editor = e.pick.snapshot();
+            editor["kind"] = json!(e.kind);
+            editor["editing"] = json!(e.id.is_some());
+            editor["root"] = editor["place"].clone();
+            state["editor"] = editor;
         }
         FOLDERS_STATE.with(|s| *s.borrow_mut() = state);
         house::note(ui, "Removing a folder only takes it off the list. Files stay where they are, and Photos keeps the names you gave to faces.");
     }
 
-    /// The folder picker: choose where to look, open folders, then use the one shown.
-    fn picker_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, username: &str) {
+    /// Opens the folder picker (card #71) for list `kind`, looking at `at` in place `root`.
+    fn open_picker(&mut self, ctx: &egui::Context, kind: &'static str, id: Option<String>, root: &str, at: &str) {
+        use crate::folderpick::{Ask, FolderPick, Place};
+        let mut places = vec![Place { id: String::new(), label: "My Files".into() }];
+        places.extend(self.mounts.iter().map(|(id, path)| Place { id: id.clone(), label: path.clone() }));
+        let list = if kind == "photos" { "Photos" } else { "Drive" };
+        let (title, verb) = if id.is_some() { (format!("Change a folder for {list}"), "Use") } else { (format!("Add a folder for {list}"), "Add") };
+        let pick = FolderPick::new(&title, verb, &format!("settings:folders:{kind}"), places, root, at);
+        if let Ask::Browse { place, at } = pick.browse() {
+            Self::browse_path(&self.inbox, ctx, &place, &at);
+        }
+        self.path_editor = Some(PathEditor { kind, id, pick });
+    }
+
+    /// The open folder picker: browse, cancel, or save the chosen folder to the list.
+    fn picker_ui(&mut self, ctx: &egui::Context, username: &str) {
+        use crate::folderpick::Ask;
         let Some(editor) = self.path_editor.as_mut() else { return };
-        let (kind, mounts) = (editor.kind, &self.mounts);
-        let mut go: Option<(String, String)> = None;
-        let mut chosen = false;
-        let mut cancel = false;
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            let title = if editor.id.is_some() { "Change folder" } else { "Add a folder" };
-            let t = ui.label(RichText::new(title).color(theme::text()));
-            house::target(ctx, &format!("settings:folders:{kind}:editor"), t.rect);
-            house::note(ui, "You can pick from your own files and from folders the owner gave you.");
-            let current = if editor.root.is_empty() { "My Files".to_string() } else { mounts.get(&editor.root).cloned().unwrap_or_default() };
-            let combo = egui::ComboBox::from_id_salt(("folder_root", kind)).selected_text(current).show_ui(ui, |ui| {
-                let own = ui.selectable_label(editor.root.is_empty(), "My Files");
-                house::target(ctx, &format!("settings:folders:{kind}:root:mine"), own.rect);
-                if own.clicked() {
-                    go = Some((String::new(), String::new()));
+        match editor.pick.show(ctx) {
+            None => {}
+            Some(Ask::Browse { place, at }) => Self::browse_path(&self.inbox, ctx, &place, &at),
+            Some(Ask::Cancel) => self.path_editor = None,
+            Some(Ask::Use { place, at }) => {
+                let (kind, id) = (editor.kind, editor.id.clone());
+                if self.busy {
+                    return;
                 }
-                for (id, path) in mounts {
-                    let r = ui.selectable_label(&editor.root == id, path);
-                    house::target(ctx, &format!("settings:folders:{kind}:root:{id}"), r.rect);
-                    if r.clicked() {
-                        go = Some((id.clone(), String::new()));
+                let Some(path) = crate::folderlist::join_root(username, &self.mounts, &place, &at) else { return };
+                match id {
+                    Some(id) => {
+                        self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}/{id}"), Some(json!({"path": path})), "Folder changed.")
                     }
+                    None => self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}"), Some(json!({"path": path})), "Folder added."),
                 }
-            });
-            house::target(ctx, &format!("settings:folders:{kind}:place"), combo.response.rect);
-            let here = crate::folderlist::join_root(username, mounts, &editor.root, &editor.at).unwrap_or_default();
-            house::text(ui, &crate::folderlist::show_path(username, &here));
-            ui.horizontal(|ui| {
-                let up = ui.add_enabled(!editor.at.is_empty(), house::secondary("Up"));
-                house::target(ctx, &format!("settings:folders:{kind}:up"), up.rect);
-                if up.clicked() {
-                    go = Some((editor.root.clone(), editor.at.rsplit_once('/').map_or("", |(parent, _)| parent).to_string()));
-                }
-                let use_it = ui.add(house::primary(if editor.id.is_some() { "Use this folder" } else { "Add this folder" }));
-                house::target(ctx, &format!("settings:folders:{kind}:use"), use_it.rect);
-                chosen = use_it.clicked();
-                let no = ui.add(house::secondary("Cancel"));
-                house::target(ctx, &format!("settings:folders:{kind}:cancel"), no.rect);
-                cancel = no.clicked();
-            });
-            egui::ScrollArea::vertical().id_salt(("folder_picker", kind)).max_height(160.0).show(ui, |ui| {
-                for name in &editor.children {
-                    let row = ui.button(name);
-                    house::target(ctx, &format!("settings:folders:{kind}:browse:{name}"), row.rect);
-                    if row.clicked() {
-                        go = Some((editor.root.clone(), if editor.at.is_empty() { name.clone() } else { format!("{}/{name}", editor.at) }));
-                    }
-                }
-                if editor.children.is_empty() {
-                    ui.label("No subfolders");
-                }
-            });
-        });
-        if let Some((root, at)) = go {
-            Self::browse_path(&self.inbox, ctx, &root, &at);
-            if let Some(e) = self.path_editor.as_mut() {
-                (e.root, e.at, e.children) = (root, at, Vec::new());
-            }
-        }
-        if cancel {
-            self.path_editor = None;
-        }
-        if chosen
-            && let Some(e) = &self.path_editor
-            && let Some(path) = crate::folderlist::join_root(username, &self.mounts, &e.root, &e.at)
-        {
-            let (kind, id) = (e.kind, e.id.clone());
-            match id {
-                Some(id) => {
-                    self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}/{id}"), Some(json!({"path": path})), "Folder changed.")
-                }
-                None => self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}"), Some(json!({"path": path})), "Folder added."),
             }
         }
     }

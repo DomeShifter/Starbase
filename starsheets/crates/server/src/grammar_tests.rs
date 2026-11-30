@@ -153,3 +153,12 @@ async fn through_the_router_for_signed_in_people_only() {
         assert_eq!((g.status, g.json["off"].clone(), g.json["results"].clone()), (200, json!(true), json!([[], []])), "{:?}", g.json);
     }
 }
+
+#[test]
+fn heading_replaces_a_vague_short_message() {
+    let h = |short: &str, long: &str| super::heading(&json!({"shortMessage": short, "message": long}));
+    assert_eq!(h("Wrong article", "Use \"an\" before a vowel."), "Wrong article");
+    assert_eq!(h("Possible typo", "Did you mean \"there is\"? Their is a place."), "Did you mean \"there is\"?");
+    assert_eq!(h("", "Only the long one."), "Only the long one.");
+    assert!(h("Possible typo", &"x".repeat(200)).chars().count() <= 48);
+}
