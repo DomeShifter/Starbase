@@ -803,7 +803,7 @@ impl Editor {
         let mut held_compare = false;
         let mut save_key = false;
         let asking = self.ask.is_some();
-        let ruler_focus = ctx.memory(|m| m.has_focus(egui::Id::new("photo_edit_ruler")));
+        let ruler_focus = ctx.memory(|m| m.has_focus(egui::Id::NULL.with("photo_edit_ruler")));
         ctx.input_mut(|i| {
             if !asking {
                 if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || i.consume_key(Modifiers::COMMAND, Key::Y) {
@@ -1611,7 +1611,7 @@ fn ratio_row(ui: &mut Ui, label: &str, on: bool) -> (bool, Rect) {
 /// The straighten ruler: ticks every degree (longer every five), -45 to +45 across its width. A
 /// click or drag puts the angle where the pointer is (to a tenth, sticking at 0); a double click is 0.
 fn ruler_ui(ui: &mut Ui, r: Rect, angle: &mut f32) -> bool {
-    let resp = ui.interact(r, egui::Id::new("photo_edit_ruler"), Sense::click_and_drag());
+    let resp = ui.interact(r, egui::Id::NULL.with("photo_edit_ruler"), Sense::click_and_drag());
     // A press focuses the ruler; then Left / Right step the angle by one degree (Shift = five).
     if resp.is_pointer_button_down_on() || resp.clicked() {
         resp.request_focus();
