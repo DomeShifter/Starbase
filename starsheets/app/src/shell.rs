@@ -681,7 +681,7 @@ fn icon_or_text(ui: &mut Ui, name: &str, tip: &str) -> egui::Response {
 fn tool_button(ui: &mut Ui, name: &str, tip: &str, on: bool) -> egui::Response {
     let b = match icons::icon(name) {
         Some(img) => Button::image(img),
-        None => Button::new(RichText::new(name).size(14.0).color(theme::text_dim())),
+        None => Button::new(RichText::new(name).size(crate::house::BODY).color(theme::text_dim())),
     };
     // A set fill replaces the hover and pressed fills too: only a button that is on has one.
     let b = if on { b.fill(if theme::photo_dark() { theme::drive_selection() } else { theme::ON }) } else { b };
@@ -706,11 +706,11 @@ impl Shell {
             starbase_design::browser::install_f11();
         }
         // Ctrl+Shift+F: hide/show the menus (taken before the grid sees it); View › Show the menus.
-        let asked = ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::new(COMPACT_REQUEST))).is_some();
+        let asked = ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(COMPACT_REQUEST))).is_some();
         if asked || ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {
             self.set_compact(!self.compact);
         }
-        ctx.data_mut(|m| m.insert_temp(egui::Id::new(COMPACT_STATE), self.compact));
+        ctx.data_mut(|m| m.insert_temp(egui::Id::unique(COMPACT_STATE), self.compact));
         if !self.compact {
             // No separator lines: Sheets' title, menus and toolbar sit on one plain background.
             // Card 52: the name and the menus share one row.
@@ -814,7 +814,10 @@ impl Shell {
             Menu(icon, tip, items) => {
                 let r = match icons::icon(icon) {
                     Some(img) => ui.menu_button(img, |ui| tool_menu(app, ui, items)).response,
-                    None => ui.menu_button(RichText::new(*icon).size(14.0).color(theme::text_dim()), |ui| tool_menu(app, ui, items)).response,
+                    None => {
+                        ui.menu_button(RichText::new(*icon).size(crate::house::BODY).color(theme::text_dim()), |ui| tool_menu(app, ui, items))
+                            .response
+                    }
                 };
                 r.on_hover_text(*tip);
             }
@@ -901,10 +904,10 @@ impl Shell {
         match tool {
             Btn(icon, tip, id, p) | Txt(icon, tip, id, p) => {
                 let (label, keys) = split_tip(tip);
-                let text = RichText::new(label).size(14.0).color(theme::text());
+                let text = RichText::new(label).size(crate::house::BODY).color(theme::text());
                 let b = match icons::icon(icon) {
                     Some(img) => Button::image_and_text(img, text),
-                    None => Button::new(RichText::new(format!("{icon}   {label}")).size(14.0).color(theme::text())),
+                    None => Button::new(RichText::new(format!("{icon}   {label}")).size(crate::house::BODY).color(theme::text())),
                 };
                 let b = b.shortcut_text(RichText::new(keys).size(13.0).color(MENU_GREY)).frame_when_inactive(false);
                 let r = ui.add(b.min_size(vec2(ui.available_width(), 32.0)));
@@ -922,7 +925,7 @@ impl Shell {
                 let r = ui.horizontal(|ui| {
                     flat(ui);
                     self.tool(app, ui, tool, cur);
-                    ui.label(RichText::new(tool_tip(tool)).size(14.0).color(theme::text()));
+                    ui.label(RichText::new(tool_tip(tool)).size(crate::house::BODY).color(theme::text()));
                 });
                 house::target(ui.ctx(), &format!("more:{}", tool_name(tool)), r.response.rect);
             }
@@ -1161,10 +1164,12 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
             ui.spacing_mut().button_padding = vec2(7.0, 2.0);
             if narrow {
                 let r = ui
-                    .menu_button(RichText::new("Menu").size(14.0).color(theme::text()), |ui| {
+                    .menu_button(RichText::new("Menu").size(crate::house::BODY).color(theme::text()), |ui| {
                         menu_style(ui, false);
                         for (title, items) in MENUS {
-                            let r = ui.menu_button(RichText::new(*title).size(14.0).color(theme::text()), |ui| menu_items(app, ui, items)).response;
+                            let r = ui
+                                .menu_button(RichText::new(*title).size(crate::house::BODY).color(theme::text()), |ui| menu_items(app, ui, items))
+                                .response;
                             house::target(ui.ctx(), &format!("menu:{title}"), r.rect);
                         }
                     })
@@ -1172,7 +1177,8 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
                 house::target(ui.ctx(), "menu:Menu", r.rect);
             } else {
                 for (title, items) in MENUS {
-                    let r = ui.menu_button(RichText::new(*title).size(14.0).color(theme::text()), |ui| menu_items(app, ui, items)).response;
+                    let r =
+                        ui.menu_button(RichText::new(*title).size(crate::house::BODY).color(theme::text()), |ui| menu_items(app, ui, items)).response;
                     house::target(ui.ctx(), &format!("menu:{title}"), r.rect);
                 }
             }
@@ -1421,7 +1427,7 @@ const MENU_GREY: egui::Color32 = egui::Color32::from_rgb(0x80, 0x86, 0x8B);
 /// One menu row: icon (or the same space blank when the menu has icons), 14 px label, and the
 /// shortcut in grey on the right. Rows are 32 px tall and fill the menu's width.
 pub fn menu_row(label: &str, keys: &str, with_icons: bool) -> Button<'static> {
-    let text = RichText::new(label.to_string()).size(14.0).color(theme::text());
+    let text = RichText::new(label.to_string()).size(crate::house::BODY).color(theme::text());
     let b = match (menu_icon(label).filter(|_| with_icons), with_icons) {
         (Some(img), _) => Button::image_and_text(img, text),
         // Keeps the label lined up with its iconed neighbours.
@@ -1503,7 +1509,7 @@ pub const MENU_LOOK: gridcraft_ui_egui::MenuLook = gridcraft_ui_egui::MenuLook {
     sep: |ui| menu_sep_width(ui, ui.min_rect().width().max(1.0)),
     list_style,
     // The empty shortcut's stretch keeps the label at the left (as in menu_row).
-    list_row: |label| Button::new(RichText::new(label.to_string()).size(14.0).color(theme::text())).shortcut_text(""),
+    list_row: |label| Button::new(RichText::new(label.to_string()).size(crate::house::BODY).color(theme::text())).shortcut_text(""),
     list_item: Some(list_item),
 };
 
@@ -1676,7 +1682,7 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
     } else if id == "panel:fullscreen" {
         starbase_design::browser::toggle_fullscreen();
     } else if id == "panel:compact" {
-        ctx.data_mut(|m| m.insert_temp(egui::Id::new(COMPACT_REQUEST), true));
+        ctx.data_mut(|m| m.insert_temp(egui::Id::unique(COMPACT_REQUEST), true));
     } else if id == "panel:chart" {
         ctx.data_mut(|m| m.insert_temp(egui::Id::unique(crate::chartpanel::REQUEST), true));
     } else if id == "panel:dropdown" {
@@ -1882,7 +1888,7 @@ fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[Item]) -> f32 {
                 let r = ui.add_enabled_ui(on, |ui| ui.add_sized([width, 32.0], menu_row(&text, keys, with_icons))).inner;
                 house::target(ui.ctx(), &text, r.rect);
                 // View › Show the menus: a tick while the menus show (card 52).
-                if *id == "panel:compact" && !ui.ctx().data(|m| m.get_temp::<bool>(egui::Id::new(COMPACT_STATE))).unwrap_or(false) {
+                if *id == "panel:compact" && !ui.ctx().data(|m| m.get_temp::<bool>(egui::Id::unique(COMPACT_STATE))).unwrap_or(false) {
                     ui.painter().text(
                         r.rect.left_center() + vec2(ui.spacing().button_padding.x + 9.0, 0.0),
                         egui::Align2::CENTER_CENTER,
