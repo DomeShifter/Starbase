@@ -120,7 +120,7 @@ fn line_counting() {
     assert_eq!(n(r#"house::primary("OK")"#), "ok-button=1");
     assert_eq!(n(r#"house::primary("Okay")"#), "");
     assert_eq!(n("const DOTS: [Color32; 6] = ["), "person-palette=1");
-    assert_eq!(n(r#"const C: [&str; 2] = ["#D93025", "#188038"];"#), "person-palette=1");
+    assert_eq!(n(r##"const C: [&str; 2] = ["#D93025", "#188038"];"##), "person-palette=1");
 }
 
 #[test]

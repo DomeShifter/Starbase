@@ -851,7 +851,7 @@ pub fn avatar(ui: &mut Ui, name: &str, saved: &str, size: f32) -> Response {
         rgb(crate::people::INITIALS),
     );
     let label = format!("Avatar {name}");
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     AVATARS.with(|a| a.borrow_mut().insert(name.to_string(), crate::people::css(fill)));
     r
 }
