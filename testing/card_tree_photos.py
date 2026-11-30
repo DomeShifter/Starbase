@@ -12,7 +12,7 @@ import starbase_ui as ui
 
 
 def launcher():
-    sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/pctree", pyname="p.py", shots_to=os.path.expanduser("~/.cache/starbase-shots/tree3v2")))
+    sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/pctree", pyname="p.py", shots_to=os.path.expanduser("~/.cache/starbase-shots/tree3v4")))
 
 
 def main():
