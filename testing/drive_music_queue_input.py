@@ -7,6 +7,7 @@ import argparse
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -40,14 +41,17 @@ def run(browser, testn, files):
     with Session(browser, testn=testn, outdir="shots") as s:
         s.sign_in("ada")
         base, req = s.base, s.pg.request
-        parent = req.post(f"{base}/api/folders?name=Albums%20{browser}").json()["path"]
-        folder = req.post(f"{base}/api/folders?name=Rock&parent={quote(parent)}").json()["path"]
+        rock = f"Rock {browser} {int(time.time())}"
+        folder = req.post(f"{base}/api/folders?name={quote(rock)}").json()["path"]
         for name, data in files.items():
             req.post(f"{base}/api/files?folder={quote(folder)}&name={name}&as_is=1", data=data)
         s.open("drive", path=f"/?test&dir={quote(folder)}")
         s.wait_text("item:tone1.mp3")
         # No music UI before a song: the menu of a non-sound item has no music rows; the bar is absent.
         assert s.snapshot("home.musicBar") is None
+        MUSIC = {"Play", "Play folder", "Play next", "Add to queue"}
+        labels = lambda: {m["label"] for m in (s.snapshot("home.menu") or [])}
+        # A folder's own menu never has music rows, even when it holds songs (checked from the parent below).
         # Add to queue with no bar: starts the bar with just that song.
         s.right_click_xy(*s._locate("item:tone2.mp3"))
         s.click_text("Add to queue")
@@ -77,22 +81,35 @@ def run(browser, testn, files):
         s.click_text("Play folder")
         assert s.wait_for(lambda: len(names(s)) == 4 and s.snapshot("home.musicBar.name") == "tone3.mp3", secs=10), s.snapshot("home.musicBar")
         # Dark mode look (Settings > Appearance > Dark).
-        s.open("drive", path=f"/?test&dark&dir={quote(folder)}")
+        s.key("Escape")
+        s.click_text("account:avatar", button=3)
+        assert s.wait_for(lambda: (s.snapshot("targets") or {}).get("settings:dark"), secs=8)
+        s.click_text("settings:dark")
+        s.key("Escape")
         s.double_click_text("item:tone1.mp3")
         assert s.wait_for(lambda: s.snapshot("home.musicBar") is not None, secs=20)
-        s.click_xy(*center(s, "music_queue"))
-        s.wait_for(lambda: s.snapshot("home.musicBar.queueOpen") is True, secs=5)
+        if s.snapshot("home.musicBar.queueOpen") is not True:
+            s.click_xy(*center(s, "music_queue"))
+        assert s.wait_for(lambda: s.snapshot("home.musicBar.queueOpen") is True, secs=5)
         s.shot(f"queue-{browser}-dark")  # look: dark panel, readable rows
-        # Play on a folder row (go up one level): "Play folder" on the Rock folder.
-        s.open("drive", path=f"/?test&dir={quote(parent)}")
-        s.wait_text("item:Rock")
-        s.right_click_xy(*s._locate("item:Rock"))
-        s.click_text("Play folder")
-        assert s.wait_for(lambda: len(names(s) or []) == 4, secs=10), names(s)
-        # A plain folder without sound has no music rows: right-click the parent's other items is not needed;
-        # just close and check the element goes.
+        # Folder menu (parent, with the Rock folder full of songs): no music rows.
         s.click_xy(*center(s, "music_close"))
         assert s.wait_for(lambda: s.snapshot("home.musicBar") is None, secs=5)
+        s.open("drive", path="/?test")
+        s.wait_text(f"item:{rock}")
+        time.sleep(2)
+        assert s.wait_for(lambda: (s.snapshot("targets") or {}).get(f"item:{rock}"), secs=15), sorted((s.snapshot("targets") or {}))
+        s.right_click_xy(*s._locate(f"item:{rock}"))
+        s.shot(f"foldermenu-{browser}")
+        assert s.wait_for(lambda: labels(), secs=10), "no menu rows"
+        assert labels() and not (labels() & MUSIC), labels()
+        s.key("Escape")
+        s.open("drive", path=f"/?test&dir={quote(folder)}")
+        s.wait_text("item:tone1.mp3")
+        s.right_click_xy(*s._locate("item:tone1.mp3"))
+        assert s.wait_for(lambda: labels(), secs=10), "no menu rows"
+        assert MUSIC <= labels(), labels()
+        s.key("Escape")
         assert s.pg.evaluate(AUDIO) == 0
         print("PASS", browser, flush=True)
 
