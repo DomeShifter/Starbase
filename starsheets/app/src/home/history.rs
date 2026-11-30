@@ -43,7 +43,7 @@ pub(super) fn ui(ui: &mut egui::Ui, list: Option<&Json>, can_edit: bool) -> Opti
         ui.label(RichText::new("Only people who can edit this file see its versions.").size(house::BODY).color(theme::TEXT_DIM));
         return None;
     }
-    let up = ui.button("Upload new version…");
+    let up = ui.add(house::secondary("Upload new version…"));
     house::target(ui.ctx(), "versions upload", up.rect);
     if up.clicked() {
         act = Some(Act::Upload);
@@ -63,12 +63,12 @@ pub(super) fn ui(ui: &mut egui::Ui, list: Option<&Json>, can_edit: bool) -> Opti
                 // Row 0 is the file as it is now; the others are earlier versions.
                 if let Some(e) = i.checked_sub(1).and_then(|k| earlier.get(k)) {
                     let v = e["v"].as_str().unwrap_or("").to_string();
-                    let d = ui.small_button("Download");
+                    let d = ui.add(house::secondary("Download"));
                     house::target(ui.ctx(), &format!("version download {i}"), d.rect);
                     if d.clicked() {
                         act = Some(Act::Download(v.clone()));
                     }
-                    let b = ui.small_button("Restore this version");
+                    let b = ui.add(house::secondary("Restore this version"));
                     house::target(ui.ctx(), &format!("version restore {i}"), b.rect);
                     if b.clicked() {
                         act = Some(Act::Restore(v));

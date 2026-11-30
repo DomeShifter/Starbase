@@ -161,6 +161,9 @@ pub(super) struct FilePreview {
     got: Arc<Mutex<Vec<(String, Got)>>>,
     /// Where the × was drawn, for the test hook's real clicks.
     close_rect: Rect,
+    /// Test hook: lines wrapped in the text preview, and the "..." menu is drawn (as of the last frame).
+    wrap: bool,
+    more_menu: bool,
     /// The browser's player reported an error: a message with Download is shown instead.
     cant_play: bool,
     /// A video the browser can't play: the server's playable copy being got (`video::Preparer`).
@@ -201,6 +204,8 @@ impl FilePreview {
             content: Content::Loading,
             got: Arc::default(),
             close_rect: Rect::NOTHING,
+            wrap: false,
+            more_menu: false,
             cant_play: false,
             prep: None,
             want_download: false,
@@ -279,6 +284,7 @@ impl FilePreview {
             "id": self.id, "name": self.name, "shown": self.shown.label(), "content": content, "element": element, "cant_play": self.cant_play,
             "playable": self.prep.as_ref().map(|p| p.snapshot()),
             "zoom": self.zoom, "scale": self.scale, "info": self.info, "index": self.at.0, "count": self.at.1,
+            "wrap": self.wrap, "more_menu": self.more_menu,
             "close": [self.close_rect.min.x, self.close_rect.min.y, self.close_rect.max.x, self.close_rect.max.y],
             "audio": audio,
         })
@@ -294,6 +300,8 @@ impl FilePreview {
     /// One frame. Takes every key while open.
     pub(super) fn ui(&mut self, ctx: &egui::Context) -> Option<Act> {
         self.take_got(ctx);
+        self.wrap = textpreview::wrap_on(ctx);
+        self.more_menu = matches!(&self.content, Content::Text(b) if textpreview::has_menu_rows(ctx, &self.name, b));
         let mut act = None;
         ctx.input_mut(|i| {
             if i.consume_key(Modifiers::NONE, Key::Escape) {
@@ -371,15 +379,27 @@ impl FilePreview {
                     act = Some(Act::Download(self.id.clone(), self.name.clone()));
                 }
                 ui.menu_button(RichText::new("Open with  ▾").size(house::BODY).color(house::VIEW_BAR_TEXT), |ui| {
-                    if cfg!(target_arch = "wasm32") && ui.button("A new tab (the browser's own viewer)").clicked() {
+                    house::menu(ui, 320.0);
+                    if cfg!(target_arch = "wasm32") && house::menu_row(ui, None, "A new tab (the browser's own viewer)", "", true) {
                         act = Some(Act::NewTab(self.id.clone()));
                         ui.close();
                     }
-                    if ui.button("Download, then open on this computer").clicked() {
+                    if house::menu_row(ui, None, "Download, then open on this computer", "", true) {
                         act = Some(Act::Download(self.id.clone(), self.name.clone()));
                         ui.close();
                     }
                 });
+                // The "..." menu: the view switches of a text file (Wrap lines), not drawn in the content.
+                if let Content::Text(bytes) = &self.content
+                    && textpreview::has_menu_rows(ui.ctx(), &self.name, bytes)
+                {
+                    let more = house::icon_button(ui, "white_more_vert", "More options", false);
+                    house::target(ui.ctx(), "preview:more", more.rect);
+                    egui::Popup::menu(&more).id(egui::Id::unique("file_preview_more")).show(|ui| {
+                        house::menu(ui, 220.0);
+                        textpreview::menu_rows(ui, &self.name, bytes);
+                    });
+                }
                 if self.at.1 > 1 {
                     ui.label(RichText::new(format!("{} of {}", self.at.0 + 1, self.at.1)).size(house::NOTE).color(house::VIEW_BAR_DIM));
                 }
