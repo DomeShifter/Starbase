@@ -372,13 +372,15 @@ impl FilePreview {
                 if close.clicked() {
                     act = Some(Act::Close);
                 }
-                if icon_toggle(ui, "white_info", "Details", self.info) {
+                let det = house::icon_button(ui, "white_info", "Details", self.info);
+                house::target(ui.ctx(), "preview:details", det.rect);
+                if det.clicked() {
                     self.info = !self.info;
                 }
                 if icon_button(ui, "white_download", "Download") {
                     act = Some(Act::Download(self.id.clone(), self.name.clone()));
                 }
-                ui.menu_button(RichText::new("Open with  ▾").size(house::BODY).color(house::VIEW_BAR_TEXT), |ui| {
+                let open_with = ui.menu_button(RichText::new("Open with  ▾").size(house::BODY).color(house::VIEW_BAR_TEXT), |ui| {
                     house::menu(ui, 320.0);
                     if cfg!(target_arch = "wasm32") && house::menu_row(ui, None, "A new tab (the browser's own viewer)", "", true) {
                         act = Some(Act::NewTab(self.id.clone()));
@@ -389,6 +391,7 @@ impl FilePreview {
                         ui.close();
                     }
                 });
+                house::target(ui.ctx(), "preview:open_with", open_with.response.rect);
                 // The "..." menu: the view switches of a text file (Wrap lines), not drawn in the content.
                 if let Content::Text(bytes) = &self.content
                     && textpreview::has_menu_rows(ui.ctx(), &self.name, bytes)

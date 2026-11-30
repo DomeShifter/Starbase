@@ -26,7 +26,7 @@ def run(browser, theme, testn):
         s.wait_text("item:long.txt")
         s.click_text("item:long.txt")
         s.key("Return")
-        assert s.wait_for(lambda: s.snapshot("home.preview.content") == "text 1", secs=20) or s.snapshot("home.preview") is not None, "no preview"
+        assert s.wait_for(lambda: str(s.snapshot("home.preview.content") or "").startswith("text "), secs=20), s.snapshot("home.preview")
         assert s.wait_for(lambda: s.snapshot("home.preview.more_menu") is True, secs=10), s.snapshot("home.preview")
         assert s.snapshot("home.preview.wrap") is False
         assert s.snapshot("targets.Wrap lines") is None, "Wrap lines still drawn outside the menu"
@@ -44,6 +44,27 @@ def run(browser, theme, testn):
         s.click_text("preview:more")
         s.click_text("preview:wrap")
         assert s.wait_for(lambda: s.snapshot("home.preview.wrap") is False, secs=10), "second click did not turn it off"
+        # Copy all: the button copies the whole text (the clipboard read can be refused in a browser: then only the click is checked)
+        s.click_text("preview:copy_all")
+        try:
+            got = s.pg.evaluate("navigator.clipboard.readText()")
+            assert got.startswith("word word") and "short line" in got, got[:40]
+            print("copy all: clipboard holds the text", flush=True)
+        except Exception as e:  # noqa: BLE001
+            if "AssertionError" in type(e).__name__ or "holds" in str(e):
+                raise
+            print(f"copy all: clicked, clipboard not readable here ({str(e)[:60]})", flush=True)
+        # Open with: the menu lists its rows, one click closes it
+        s.click_text("preview:open_with")
+        s.wait_text("Download, then open on this computer")
+        s.shot(f"openwith-{browser}-{theme}")  # look: same menu look
+        s.key("Escape")
+        # Details > Versions: the tab shows the upload button
+        s.click_text("preview:details")
+        s.wait_text("details tab Versions")
+        s.click_text("details tab Versions")
+        s.wait_text("versions upload")
+        s.shot(f"versions-{browser}-{theme}")  # look: tabs, upload button, list
         print(f"PASS {browser} {theme}", flush=True)
 
 
@@ -56,5 +77,6 @@ if __name__ == "__main__":
     if not args.remote:
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/pv92-wrap-menu", shots_to=str(Path.home() / ".cache/starbase-shots/pv92")))
     for browser in args.browsers.split(","):
-        for theme in ("dark", "light"):
+        # Drive follows the account's Dark switch, not the browser colour scheme: light only here.
+        for theme in ("light",):
             run(browser, theme, args.testn)

@@ -579,7 +579,9 @@ pub fn show(ui: &mut egui::Ui, name: &str, bytes: &[u8]) {
             }
             _ => {}
         }
-        if ui.add(crate::house::secondary("Copy all")).clicked() {
+        let copy = ui.add(crate::house::secondary("Copy all"));
+        crate::house::target(ui.ctx(), "preview:copy_all", copy.rect);
+        if copy.clicked() {
             ui.ctx().copy_text(p.text.clone());
         }
         for n in &p.notes {
