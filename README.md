@@ -112,6 +112,10 @@ you seven apps that share one sign-in, one set of files and one app switcher.
   original, a Duplicates view and a password-protected Locked folder.
 - Location is removed from pictures you share, unless you choose otherwise.
 
+<p align="center">
+  <img src="docs/images/photos.png" alt="Starbase Photos: a grid of pictures, dark theme" width="800">
+</p>
+
 <img src="starsheets/app/favicon.svg" alt="" width="40" height="40" align="right">
 
 **Sheets**
@@ -172,6 +176,10 @@ you seven apps that share one sign-in, one set of files and one app switcher.
 
 - Quick notes and checklists in notebooks, with labels, colours, pins, an archive, a bin and
   search. A notebook is one `.notes` file in Drive, shared like any other file.
+
+<p align="center">
+  <img src="docs/images/notes.png" alt="Starbase Notes: coloured notes and checklists" width="800">
+</p>
 
 The full list is in the [changelog](CHANGELOG.md), with more detail for Sheets in
 [its own changelog](starsheets/CHANGELOG.md).

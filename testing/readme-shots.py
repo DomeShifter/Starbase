@@ -93,11 +93,11 @@ def remote(testn):
         s.click_text("workspace:switch"); time.sleep(1.5); s.shot("hero"); s.key("Escape")
         s.open("drive", path=f"/?file={ids['xlsx']}&test"); time.sleep(4); s.shot("sheets")
         s.open("docs", path=f"/docs/?file={ids['docx']}&test"); time.sleep(4); s.shot("docs")
-        s.open("slides", path=f"/slides/?file={ids['pptx']}&test"); time.sleep(4); s.shot("slides")
+        s.open("slides", path=f"/slides/?file={ids['pptx']}&test"); time.sleep(4); s.key("Escape"); s.pg.mouse.click(640, 400); time.sleep(8); s.shot("slides")
         s.open("drive", path=f"/?board={ids['kanban']}&test"); time.sleep(4); s.shot("kanban")
-        s.open("drive", tab="notes"); time.sleep(4); s.shot("notes")  # check it shows Ideas.notes; else open it from Drive
+        s.open("drive", path=f"/?notes={ids['notes']}&test"); time.sleep(4); s.shot("notes")
     with Session("chromium", testn=testn, outdir=out, theme="dark") as s:
-        s.sign_in("ada"); s.open("drive", tab="photos"); time.sleep(5); s.shot("photos")
+        s.sign_in("ada"); s.open("drive", tab="photos"); s.hook("home:photos:enable"); time.sleep(4); s.click_text("empty:Show all photos"); time.sleep(10); s.shot("photos")
 
 
 if __name__ == "__main__":
