@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+# Last updated: 2026-11-30T04:31:29Z
+"""Real-input check, card 95 PR 4 (Photos editor, Adjust groups).
+Seed first: python3 -I testing/seed.py --url <URL> --password adapassword --set gps
+Run: photos_editor_adjust_input.py http://<host>:<port> --browser chromium|firefox
+Checks: Light and Colour group heads; a real click folds a group; a real click on a slider's left half
+sets a negative value; the group Reset shows only then and zeroes only its group; Tab to a slider and
+the arrow keys nudge it (Shift = 10 steps); Auto fix and Red eye both exist; "Reset all edits" is in the
+panel's menu (not loose) and works from there. Shots: <browser>-pe4-N-*."""
+import os, sys, time
+sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
+import starbase_ui as ui
+
+
+def launcher():
+    sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/pe4", pyname="p.py", shots_to=os.path.expanduser("~/.cache/starbase-shots/pe4")))
+
+
+def main():
+    a = sys.argv[1:]; a.remove("--remote"); base = a[0]; br = a[a.index("--browser") + 1] if "--browser" in a else "chromium"
+    p = f"{br}-pe4"; res = []
+    def rec(n, ok, d=""): res.append(ok); print(("PASS " if ok else "FAIL ") + n, d, flush=True)
+    def ed(): return (S.snapshot("home.photos") or {}).get("photo_edit") or {}
+    def tgt(n): return (S.snapshot("targets") or {}).get(n)
+    def grp(k): return next((g for g in (ed().get("adjust") or {}).get("groups", []) if g["key"] == k), {})
+    S = ui.Session(br, base=base); S.sign_in("ada")
+    S.open("drive"); S.hook("home:folder", path="ada/seed-gps"); time.sleep(2)
+    S.hook("home:photos", on=True); time.sleep(2.5); S.hook("home:photos:enable"); time.sleep(5)
+    S.hook("home:photos:tab", tab="photos"); time.sleep(3)
+    S.hook("home:photos:open", index=0); time.sleep(3)
+    S.hook("home:photos:edit", open=True); time.sleep(4)
+    S.click_text("tab:Adjust"); time.sleep(1)
+    for t in ("photo_edit:group:light", "photo_edit:group:colour", "photo_edit:auto", "photo_edit:red_eye", "photo_edit:menu", "photo_edit:slider:contrast", "photo_edit:slider:tint"):
+        rec(f"target {t}", bool(tgt(t)))
+    rec("no loose Reset all edits", not tgt("photo_edit:reset"))
+    rec("no group Reset while unchanged", not tgt("photo_edit:group_reset:light"))
+    S.shot(f"{p}-1-adjust")
+    # Real click in the left quarter of the Contrast slider, and in the right quarter of Tint.
+    c = tgt("photo_edit:slider:contrast"); t = tgt("photo_edit:slider:tint")
+    S.click_xy(c[0] + (c[2] - c[0]) * 0.2, (c[1] + c[3]) / 2); time.sleep(1)
+    S.click_xy(t[0] + (t[2] - t[0]) * 0.8, (t[1] + t[3]) / 2); time.sleep(1)
+    e = ed().get("edits") or {}
+    rec("click left of middle gives a negative contrast", (e.get("contrast") or 0) < 0, str(e.get("contrast")))
+    rec("click right of middle gives a positive tint", (e.get("tint") or 0) > 0, str(e.get("tint")))
+    rec("both groups show Reset", bool(tgt("photo_edit:group_reset:light")) and bool(tgt("photo_edit:group_reset:colour")))
+    S.shot(f"{p}-2-fill-from-middle")
+    S.click_text("photo_edit:group_reset:light"); time.sleep(1)
+    e = ed().get("edits") or {}
+    rec("Light reset to 0", e.get("contrast") == 0, str(e.get("contrast")))
+    rec("Colour kept", (e.get("tint") or 0) > 0, str(e.get("tint")))
+    rec("Light's Reset gone, Colour's stays", not tgt("photo_edit:group_reset:light") and bool(tgt("photo_edit:group_reset:colour")))
+    # Fold.
+    S.click_text("photo_edit:group:light"); time.sleep(1)
+    rec("Light folds (its sliders leave)", bool(grp("light").get("folded")) and not tgt("photo_edit:slider:contrast"))
+    S.shot(f"{p}-3-folded")
+    S.click_text("photo_edit:group:light"); time.sleep(1)
+    rec("Light unfolds", not grp("light").get("folded") and bool(tgt("photo_edit:slider:contrast")))
+    # Arrow keys on a focused slider: click its handle area (middle), then press arrows.
+    c = tgt("photo_edit:slider:contrast")
+    S.click_xy((c[0] + c[2]) / 2, (c[1] + c[3]) / 2); time.sleep(0.8)
+    v0 = (ed().get("edits") or {}).get("contrast") or 0
+    S.key("ArrowRight"); S.key("ArrowRight"); S.key("ArrowRight")
+    v1 = (ed().get("edits") or {}).get("contrast") or 0
+    rec("arrow right x3 raises the focused slider by 3", v1 - v0 == 3, f"{v0} -> {v1}")
+    S.key("Shift+ArrowLeft")
+    v2 = (ed().get("edits") or {}).get("contrast") or 0
+    rec("Shift+arrow left moves ten steps", v1 - v2 == 10, f"{v1} -> {v2}")
+    # Reset all lives in the menu.
+    S.click_text("photo_edit:menu"); time.sleep(1)
+    rec("menu has Reset all edits", bool(tgt("Reset all edits")))
+    S.shot(f"{p}-4-menu")
+    S.click_text("Reset all edits"); time.sleep(1)
+    e = ed().get("edits") or {}
+    rec("Reset all edits clears every slider", all((e.get(k) or 0) == 0 for k in ("contrast", "tint", "saturation", "shadows")))
+    S.hook("home:photos:edit", open=False); time.sleep(1)
+    print("RESULT", "PASS" if all(res) else "FAIL"); sys.exit(0 if all(res) else 1)
+
+
+if __name__ == "__main__":
+    main() if "--remote" in sys.argv else launcher()

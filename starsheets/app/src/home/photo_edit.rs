@@ -109,6 +109,10 @@ pub(super) fn knobs() -> [Knob; 8] {
     ]
 }
 
+/// The Adjust groups: name, slider keys. Light first, then Colour.
+pub(super) const GROUPS: [(&str, &str, [&str; 4]); 2] =
+    [("light", "Light", ["exposure", "contrast", "highlights", "shadows"]), ("colour", "Colour", ["saturation", "vibrance", "temperature", "tint"])];
+
 /// A question over the editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Ask {
@@ -208,6 +212,8 @@ pub(super) struct Editor {
     grab: Option<Grab>,
     /// The red-eye tool is on: a click or drag on the picture fixes an eye.
     pub red_eye_on: bool,
+    /// Adjust groups folded away: Light, Colour.
+    folded: [bool; 2],
     /// Where the Auto button, the Red eye chip and the picture were last drawn (test hook).
     hits: [Option<Rect>; 3],
     /// The folder should be listed again (a copy was made).
@@ -271,6 +277,7 @@ impl Editor {
             uploads: 0,
             grab: None,
             red_eye_on: false,
+            folded: [false; 2],
             hits: [None; 3],
             relist: false,
             copy_of: None,
@@ -492,6 +499,19 @@ impl Editor {
     pub fn reset(&mut self) {
         self.edits = Edits::default();
         self.settle(false);
+    }
+
+    /// Puts one Adjust group's sliders back to 0 and leaves everything else (one undo step).
+    pub fn reset_group(&mut self, group: usize) {
+        for k in knobs().iter().filter(|k| GROUPS[group].2.contains(&k.key)) {
+            (k.set)(&mut self.edits, 0.0);
+        }
+        self.settle(false);
+    }
+
+    /// True when any slider of the group is off zero.
+    fn group_changed(&self, group: usize) -> bool {
+        knobs().iter().filter(|k| GROUPS[group].2.contains(&k.key)).any(|k| (k.get)(&self.edits) != 0.0)
     }
 
     /// Cancel: closes, or asks first when there are changes.
@@ -1025,6 +1045,7 @@ impl Editor {
         let mut open = true;
         let sp = starbase_design::ui::side_panel(ui, &look, PANEL_ID, "Edit", area, &mut open, |ui| {
             house::form_style(ui);
+            self.more_menu(ui);
             let tabs = [Tab::Crop, Tab::Adjust, Tab::Filters];
             let mut tab = tabs.iter().position(|t| *t == self.tab).unwrap_or(1);
             let items = [("crop", "Crop", "C"), ("tune", "Adjust", "A"), ("photo_filter", "Filters", "F")];
@@ -1037,14 +1058,6 @@ impl Editor {
                     Tab::Crop => self.crop_panel(ui),
                     Tab::Adjust => self.adjust_panel(ui),
                     Tab::Filters => self.filters_panel(ui),
-                }
-                // Back to the original (one undo step). Out of the top bar so one slip can't lose
-                // everything next to Compare; card 95 PR 4 moves it into the panel's ⋯ menu.
-                house::gap(ui);
-                let reset = ui.add_enabled(!self.edits.is_identity(), house::quiet_in("Reset all edits", paint::accent()));
-                house::target(ui.ctx(), "photo_edit:reset", reset.rect);
-                if reset.on_hover_text("Back to the original picture (Undo brings the edits back)").clicked() {
-                    self.reset();
                 }
             });
         });
@@ -1060,6 +1073,27 @@ impl Editor {
                 PANEL_ID,
                 starbase_design::ui::SideState { open: true, ..starbase_design::ui::side_state(ui.ctx(), PANEL_ID) },
             );
+        }
+    }
+
+    /// The panel's "⋯" menu, right-aligned above the tabs: "Reset all edits" (back to the original;
+    /// one undo step, so a slip is not lost).
+    fn more_menu(&mut self, ui: &mut Ui) {
+        let mut reset = false;
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), house::BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
+            let more = house::icon_button(ui, "more_vert", "More", false);
+            house::target(ui.ctx(), "photo_edit:menu", more.rect);
+            let enabled = !self.edits.is_identity();
+            egui::Popup::menu(&more).show(|ui| {
+                house::menu(ui, 220.0);
+                if house::menu_row(ui, None, "Reset all edits", "", enabled) {
+                    reset = true;
+                    ui.close();
+                }
+            });
+        });
+        if reset {
+            self.reset();
         }
     }
 
@@ -1085,7 +1119,7 @@ impl Editor {
         });
         house::gap(ui);
         let mut angle = self.edits.angle;
-        if slider_row(ui, "Straighten", &mut angle, -45.0, 45.0, 0.0, |v| format!("{v:+.1}°")) {
+        if slider_row(ui, "Straighten", &mut angle, -45.0, 45.0, (0.0, 0.1), |v| format!("{v:+.1}°")).0 {
             self.edits.angle = angle.clamp(-45.0, 45.0);
         }
         house::gap(ui);
@@ -1096,14 +1130,16 @@ impl Editor {
         house::caps(ui, "Quick fixes");
         ui.horizontal_wrapped(|ui| {
             let auto =
-                ui.add(house::secondary_in("Auto", paint::accent())).on_hover_text("Set brightness, contrast and colour balance from the picture");
+                ui.add(house::quiet_with(None, "Auto fix", false)).on_hover_text("Set brightness, contrast and colour balance from the picture");
             self.hits[0] = Some(auto.rect);
+            house::target(ui.ctx(), "photo_edit:auto", auto.rect);
             if auto.clicked() {
                 self.auto();
             }
             let possible = self.red_eye_possible();
             let (clicked, rect) = chip_rect(ui, "Red eye", self.red_eye_on && possible);
             self.hits[1] = Some(rect);
+            house::target(ui.ctx(), "photo_edit:red_eye", rect);
             if clicked && possible {
                 self.red_eye_on = !self.red_eye_on;
             }
@@ -1113,15 +1149,44 @@ impl Editor {
         } else if self.red_eye_on {
             house::note(ui, "Click an eye, or drag a circle around it. Undo takes it back.");
         }
-        house::gap(ui);
-        for k in knobs() {
-            let mut v = (k.get)(&self.edits);
-            let exposure = k.key == "exposure";
-            let fmt = move |v: f32| shown(exposure, v);
-            if slider_row(ui, k.label, &mut v, k.min, k.max, 0.0, fmt) {
-                (k.set)(&mut self.edits, v);
+        for g in 0..GROUPS.len() {
+            house::gap(ui);
+            let key = GROUPS[g].0;
+            let changed = self.group_changed(g);
+            let mut reset = false;
+            ui.horizontal(|ui| {
+                let icon = if self.folded[g] { "chevron_right" } else { "expand_more" };
+                let head = ui.add(house::quiet_with(Some(icon), GROUPS[g].1, false)).on_hover_text("Fold or unfold this group");
+                house::target(ui.ctx(), &format!("photo_edit:group:{key}"), head.rect);
+                if head.clicked() {
+                    self.folded[g] = !self.folded[g];
+                }
+                if changed {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let r = ui.add(house::quiet_in("Reset", paint::accent())).on_hover_text("Put this group's sliders back to 0");
+                        house::target(ui.ctx(), &format!("photo_edit:group_reset:{key}"), r.rect);
+                        reset = r.clicked();
+                    });
+                }
+            });
+            if reset {
+                self.reset_group(g);
             }
-            ui.add_space(house::XS);
+            if self.folded[g] {
+                continue;
+            }
+            for k in knobs().iter().filter(|k| GROUPS[g].2.contains(&k.key)) {
+                let mut v = (k.get)(&self.edits);
+                let exposure = k.key == "exposure";
+                let fmt = move |v: f32| shown(exposure, v);
+                let step = if exposure { 0.05 } else { 1.0 };
+                let (changed, rect) = slider_row(ui, k.label, &mut v, k.min, k.max, (0.0, step), fmt);
+                house::target(ui.ctx(), &format!("photo_edit:slider:{}", k.key), rect);
+                if changed {
+                    (k.set)(&mut self.edits, v);
+                }
+                ui.add_space(house::XS);
+            }
         }
         // Room under the last slider so it never sits against the panel's edge.
         ui.add_space(house::XL);
@@ -1177,7 +1242,7 @@ impl Editor {
         if let Some(f) = &mut self.edits.filter {
             house::gap(ui);
             let mut a = f.amount * 100.0;
-            if slider_row(ui, "Strength", &mut a, 0.0, 100.0, 100.0, |v| format!("{}", v.round() as i32)) {
+            if slider_row(ui, "Strength", &mut a, 0.0, 100.0, (100.0, 1.0), |v| format!("{}", v.round() as i32)).0 {
                 f.amount = (a / 100.0).clamp(0.0, 1.0);
             }
         }
@@ -1359,7 +1424,7 @@ fn shown(exposure: bool, v: f32) -> String {
 
 /// A slider row: the label, its value at the right, the slider under them. A double click puts
 /// it back to `default`. True when the value changed.
-fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, min: f32, max: f32, default: f32, fmt: impl Fn(f32) -> String) -> bool {
+fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, min: f32, max: f32, (default, step): (f32, f64), fmt: impl Fn(f32) -> String) -> (bool, Rect) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).size(house::BODY).color(theme::text()));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1370,20 +1435,45 @@ fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, min: f32, max: f32, default
     let w = ui.available_width();
     let r = ui.scope(|ui| {
         ui.spacing_mut().slider_width = w;
+        // The rail is dim; the fill (from the middle mark) and the handle are painted below.
         let vis = &mut ui.visuals_mut().widgets;
         for s in [&mut vis.inactive, &mut vis.hovered, &mut vis.active] {
-            s.bg_fill = paint::accent();
+            s.bg_fill = Color32::from_white_alpha(46);
             s.fg_stroke = Stroke::new(1.0, paint::accent());
         }
-        ui.visuals_mut().selection.bg_fill = paint::accent();
-        ui.add(egui::Slider::new(v, min..=max).show_value(false).trailing_fill(true).text(""))
+        // One arrow press moves one step; Shift adds nine more (below).
+        ui.add(egui::Slider::new(v, min..=max).step_by(step).show_value(false).trailing_fill(false).text(""))
     });
     let r = r.inner.on_hover_text("Double-click to reset");
     r.widget_info(|| egui::WidgetInfo::slider(true, *v as f64, label));
     if r.double_clicked() {
         *v = default;
     }
-    *v != before
+    if r.has_focus() {
+        let (dir, shift) = r.ctx.input(|i| {
+            let n = i.key_pressed(egui::Key::ArrowRight) as i32 + i.key_pressed(egui::Key::ArrowUp) as i32
+                - i.key_pressed(egui::Key::ArrowLeft) as i32
+                - i.key_pressed(egui::Key::ArrowDown) as i32;
+            (n, i.modifiers.shift)
+        });
+        if dir != 0 && shift {
+            *v = (*v + dir as f32 * 9.0 * step as f32).clamp(min, max);
+        }
+    }
+    // Fill from the middle mark to the handle, then the handle on top of it.
+    let radius = r.rect.height() / 2.5;
+    let (x0, x1) = (r.rect.left() + radius, r.rect.right() - radius);
+    let at = |val: f32| x0 + (x1 - x0) * ((val - min) / (max - min)).clamp(0.0, 1.0);
+    let centred = min < 0.0 && max > 0.0;
+    let (mid, now) = (at(if centred { 0.0 } else { min }), at(*v));
+    let y = r.rect.center().y;
+    let p = ui.painter_at(r.rect.expand(2.0));
+    p.rect_filled(Rect::from_min_max(pos2(mid.min(now), y - 2.0), pos2(mid.max(now), y + 2.0)), 0.0, paint::accent());
+    if centred {
+        p.line_segment([pos2(mid, y - 5.0), pos2(mid, y + 5.0)], Stroke::new(1.0, Color32::from_white_alpha(110)));
+    }
+    p.circle_filled(pos2(now, y), radius + if r.hovered() || r.dragged() { 1.0 } else { 0.0 }, paint::accent());
+    (*v != before, r.rect)
 }
 
 /// A pill-shaped choice (aspect presets, Red eye): the shared quiet button, lit when `on`.
@@ -1534,6 +1624,13 @@ impl Editor {
             "colours": paint::snapshot(),
             // Card 95 PR 3: the panel is the shared side panel (targets photo_edit:panel, tab:<name>).
             "panel": { "shared": true, "tabs": ["Crop", "Adjust", "Filters"], "tabKeys": ["C", "A", "F"], "current": self.tab.name() },
+            // Card 95 PR 4: Adjust groups (targets photo_edit:group:<g>, group_reset:<g>, slider:<key>, menu, auto, red_eye).
+            "adjust": {
+                "groups": GROUPS.iter().enumerate().map(|(i, g)| json!({"key": g.0, "folded": self.folded[i], "changed": self.group_changed(i)})).collect::<Vec<_>>(),
+                "sliderFrom": "middle",
+                "arrowStep": 1,
+                "resetAllIn": "menu",
+            },
             // Card 95 PR 2: every action is in the top bar; these say what it shows.
             "bar": {
                 "bottomBar": false,
@@ -1570,6 +1667,10 @@ impl Editor {
             "undo" => self.do_undo(),
             "redo" => self.do_redo(),
             "reset" => self.reset(),
+            "group_reset" => {
+                let g = s("group").and_then(|g| GROUPS.iter().position(|x| x.0 == g)).ok_or("group_reset needs {group: light|colour}")?;
+                self.reset_group(g);
+            }
             "compare" => self.compare_held = params.get("on").and_then(Json::as_bool).unwrap_or(true),
             "cancel" => self.cancel(),
             "ask_copy" => self.ask_copy(),
@@ -1784,6 +1885,43 @@ mod tests {
     }
 
     #[test]
+    fn a_group_reset_puts_back_only_its_group() {
+        let mut h = harness(reply(true, &[]));
+        let c = egui::Context::default();
+        let store = h.state().store.clone();
+        for (k, v) in [("contrast", 30), ("shadows", -10), ("saturation", 25), ("tint", 5)] {
+            h.state_mut().ed.test_run(&c, &store, "slider", &json!({"key": k, "value": v})).unwrap();
+        }
+        h.run();
+        let before = h.state().ed.undo.len();
+        h.get_all_by_label("Reset").next().unwrap().click();
+        h.run();
+        let e = &h.state().ed.edits;
+        assert_eq!((e.contrast, e.shadows, e.exposure), (0, 0, 0.0), "Light is back");
+        assert_eq!((e.saturation, e.tint), (25, 5), "Colour untouched");
+        assert_eq!(h.state().ed.undo.len(), before + 1, "one undo step");
+        assert!(h.state().ed.test_state()["adjust"]["groups"][0]["changed"] == false);
+        // Reset all edits lives in the panel's menu, not as a loose button.
+        assert!(h.query_by_label("Reset all edits").is_none());
+    }
+
+    #[test]
+    fn an_arrow_key_nudges_the_focused_slider() {
+        let mut h = harness(reply(true, &[]));
+        h.run();
+        let s = h.get_all_by_role(egui::accesskit::Role::Slider).nth(1).unwrap();
+        s.focus();
+        h.run();
+        h.key_press(Key::ArrowRight);
+        h.run();
+        assert_eq!(h.state().ed.edits.contrast, 1, "one step right");
+        h.key_press(Key::ArrowLeft);
+        h.key_press(Key::ArrowLeft);
+        h.run();
+        assert_eq!(h.state().ed.edits.contrast, -1);
+    }
+
+    #[test]
     fn cancel_with_changes_asks_first() {
         let mut h = harness(reply(true, &[]));
         let c = egui::Context::default();
@@ -1965,6 +2103,8 @@ mod tests {
         h.get_by_label("Flip").click();
         h.run();
         assert!(h.state().ed.edits.flip_h);
+        h.get_by_label("More").click();
+        h.run();
         h.get_by_label("Reset all edits").click();
         h.run();
         assert!(h.state().ed.edits.is_identity());
