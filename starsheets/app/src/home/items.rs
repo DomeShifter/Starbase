@@ -73,6 +73,18 @@ impl Home {
                     .on_disabled_hover_text(tip)
                     .clicked()
             };
+            // Narrow window: the folders live in the "Menu" drawer.
+            if ui.ctx().content_rect().width() < 760.0 {
+                let b = match crate::icons::icon("menu") {
+                    Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(20.0, 20.0)), "Menu"),
+                    None => egui::Button::new("Menu"),
+                };
+                let r = ui.add(b);
+                house::target(ui.ctx(), "drive:menu", r.rect);
+                if r.clicked() {
+                    self.menu_open = !self.menu_open;
+                }
+            }
             if nav(ui, "arrow_back", !self.back.is_empty(), "Back (your mouse's back button)") {
                 self.go_back();
             }
@@ -84,10 +96,31 @@ impl Home {
             }
             ui.add_space(house::S);
             let last = crumbs.len().saturating_sub(1);
-            for (i, (label, view)) in crumbs.into_iter().enumerate() {
-                if i > 0 {
+            // A deep path folds its middle into "… ▾" (a menu of the folded folders).
+            let max = if ui.ctx().content_rect().width() < 760.0 { 3 } else { 5 };
+            for (k, c) in crate::foldertree::crumbs(crumbs.len(), max).into_iter().enumerate() {
+                if k > 0 {
                     ui.label(RichText::new("›").size(20.0).color(theme::text_dim()));
                 }
+                let i = match c {
+                    crate::foldertree::Crumb::Part(i) => i,
+                    crate::foldertree::Crumb::More(hidden) => {
+                        let r = ui.add(egui::Button::new(RichText::new("… ▾").size(22.0).color(theme::text_dim())).frame(false));
+                        house::target(ui.ctx(), "drive:crumb:more", r.rect);
+                        egui::Popup::menu(&r).show(|ui| {
+                            house::menu(ui, 220.0);
+                            for h in hidden {
+                                if house::menu_row(ui, Some("folder"), &crumbs[h].0, "", true)
+                                    && let Some(v) = crumbs[h].1.clone()
+                                {
+                                    self.navigate(v);
+                                }
+                            }
+                        });
+                        continue;
+                    }
+                };
+                let (label, view) = crumbs[i].clone();
                 let r = ui.add(
                     egui::Button::new(RichText::new(&label).size(22.0).color(if i == last { theme::text() } else { theme::text_dim() })).frame(false),
                 );
@@ -513,14 +546,12 @@ impl Home {
             return;
         };
         let (here, all) = self.scope_counts(&top);
-        let why = if self.view_only() {
-            crate::foldertree::share_blocked(crate::foldertree::Access::CanView, crate::foldertree::Load::Ready)
-        } else {
-            None
-        };
+        let (access, load) = self.shown_state();
+        let why = crate::foldertree::share_blocked(access, load);
+        let failed = load == crate::foldertree::Load::Failed;
         ui.horizontal_wrapped(|ui| {
             let mut scope = self.scope();
-            if crate::foldertree::scope_ui(ui, "drive", &mut scope, true) {
+            if crate::foldertree::scope_ui(ui, "drive", &mut scope, !failed) {
                 self.scope_all = scope == crate::foldertree::Scope::WithSubfolders;
                 self.store.set_setting("tree_scope_drive", if self.scope_all { "all" } else { "this" });
             }
@@ -528,6 +559,15 @@ impl Home {
             let r = ui
                 .label(RichText::new(crate::foldertree::count_line(scope, here, all, ("item", "items"))).size(house::NOTE).color(theme::text_dim()));
             house::target(ui.ctx(), "drive:scope:count", r.rect);
+            if self.accounts {
+                ui.add_space(house::S);
+                let r = ui.add_enabled(why.is_none(), egui::Button::new("Share"));
+                house::target(ui.ctx(), "drive:share", r.rect);
+                if r.clicked() {
+                    #[cfg(target_arch = "wasm32")]
+                    crate::share::share_item(ui.ctx(), true, &top, &self.folder_label(&top));
+                }
+            }
             if let Some(why) = why {
                 ui.add_space(house::S);
                 let r = ui.label(RichText::new(why).size(house::NOTE).color(theme::text_dim()));

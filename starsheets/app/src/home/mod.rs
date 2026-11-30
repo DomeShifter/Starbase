@@ -255,6 +255,11 @@ pub struct Home {
     ftree: crate::foldertree::Tree,
     /// Drive's "how much to show" switch: true = Include subfolders (remembered, `tree_scope_drive`).
     scope_all: bool,
+    /// Extra folders whose first listing came back, or failed (the tree's Loading / Failed rows).
+    lazy_done: HashSet<String>,
+    lazy_failed: HashSet<String>,
+    /// The narrow-window "Menu" drawer (folders; Drive's pages join it later) is open.
+    menu_open: bool,
     list: bool,
     /// List columns and grid cards (viewopts.rs).
     vo: viewopts::ViewOpts,
@@ -585,7 +590,11 @@ impl Home {
         }
         let search = if q.is_empty() { String::new() } else { format!("&q={}", enc(q)) };
         let url = format!("api/files?folder={}{search}", enc(folder));
-        call(&self.store, &self.inbox, ctx, Method::Get, url, None, |b| Reply::Lazy(serde_json::from_slice(&b).unwrap_or_default()));
+        let failed = serde_json::json!({ "lazy_failed": folder });
+        call_any(&self.store, &self.inbox, ctx, Method::Get, url, None, move |r| match r {
+            Ok(b) => Reply::Lazy(serde_json::from_slice(&b).unwrap_or(failed)),
+            Err(_) => Reply::Lazy(failed),
+        });
     }
 
     /// The folder shown, when it is inside an extra folder, is read when it is opened; a search
@@ -603,7 +612,13 @@ impl Home {
     }
 
     fn take_lazy(&mut self, v: Json) {
+        if let Some(f) = v["lazy_failed"].as_str() {
+            self.lazy_failed.insert(f.to_string());
+            return;
+        }
         let Some(folder) = v["lazy"].as_str().map(str::to_string) else { return };
+        self.lazy_failed.remove(&folder);
+        self.lazy_done.insert(folder.clone());
         let searched = !v["q"].as_str().unwrap_or("").is_empty();
         if v["capped"].as_bool().unwrap_or(false) {
             self.lazy_capped.insert(v["q"].as_str().unwrap_or("").to_string());
@@ -1639,7 +1654,9 @@ impl Home {
             .frame(egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin::symmetric(16, 0)))
             .show(ui, |ui| if photo_mode { self.photo_top_ui(ui) } else { self.top_ui(ui) });
         let separate_sidebar = ui.available_width() >= 760.0;
-        if !photo_mode || separate_sidebar {
+        if !photo_mode && !separate_sidebar {
+            self.menu_drawer_ui(ui.ctx());
+        } else if separate_sidebar {
             egui::Panel::left("home_left")
                 .show_separator_line(false)
                 .exact_size(LEFT)

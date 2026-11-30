@@ -37,6 +37,9 @@ impl Home {
         let mut tree = self.ftree.snapshot();
         tree["scope"] = json!(if self.scope_all { "all" } else { "this" });
         tree["view_only"] = json!(self.view_only());
+        tree["menu_open"] = json!(self.menu_open);
+        let (access, load) = self.shown_state();
+        tree["share_blocked"] = json!(crate::foldertree::share_blocked(access, load));
         json!({
             // The left-bar folder tree and the scope switch (card tree, PR 2).
             "tree": tree,

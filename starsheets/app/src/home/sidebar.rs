@@ -191,6 +191,12 @@ impl Home {
         if let Some(e) = foldertree::tree_ui(ui, "drive", &mut self.ftree) {
             match e {
                 foldertree::Event::Open(id) => {
+                    // A server folder that could not be read: opening it tries again.
+                    if let Some(p) = id.strip_prefix("x:")
+                        && self.lazy_failed.remove(p)
+                    {
+                        self.lazy_asked.remove(&format!("{p}\n"));
+                    }
                     if let Some(v) = id_view(&id) {
                         self.navigate(v);
                     }
@@ -205,6 +211,60 @@ impl Home {
         // Extra folders read their first level straight away, so their arrow shows.
         for top in extra {
             self.ask_lazy(ui.ctx(), &top, "");
+        }
+    }
+
+    /// Loading / Failed for server (extra) folders, read one level at a time; others are Ready.
+    pub(super) fn load_of(&self, pre: &str, path: &str) -> foldertree::Load {
+        if pre != "x" {
+            foldertree::Load::Ready
+        } else if self.lazy_failed.contains(path) {
+            foldertree::Load::Failed
+        } else if self.lazy_asked.contains(&format!("{path}\n")) && !self.lazy_done.contains(path) {
+            foldertree::Load::Loading
+        } else {
+            foldertree::Load::Ready
+        }
+    }
+
+    /// The shown folder's access and load, for Share and the switch.
+    pub(super) fn shown_state(&self) -> (foldertree::Access, foldertree::Load) {
+        let p = match self.view.as_ref() {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => p.as_str(),
+            _ => return (foldertree::Access::OnlyYou, foldertree::Load::Ready),
+        };
+        let access = if self.view_only() { foldertree::Access::CanView } else { foldertree::Access::OnlyYou };
+        let extra = self.extra_tops().iter().any(|t| under(p, t));
+        (access, if extra { self.load_of("x", p) } else { foldertree::Load::Ready })
+    }
+
+    /// The "Menu" drawer of a narrow window (below 760 px): a close button, then the folder
+    /// tree. Opening a folder closes it. Targets: `drive:menu:close`, the tree's `drive:tree:*`.
+    pub(super) fn menu_drawer_ui(&mut self, ctx: &egui::Context) {
+        if !self.menu_open {
+            return;
+        }
+        let before = self.view.clone();
+        let h = ctx.content_rect().height();
+        egui::Area::new(egui::Id::new("drive_menu_drawer")).fixed_pos(egui::pos2(0.0, TOP)).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin::same(12)).stroke(Stroke::new(1.0, theme::divider())).show(ui, |ui| {
+                ui.set_width(LEFT);
+                ui.set_height((h - TOP - 24.0).max(100.0));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Menu").size(house::BODY).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let r = ui.add(house::quiet("Close"));
+                        house::target(ui.ctx(), "drive:menu:close", r.rect);
+                        if r.clicked() {
+                            self.menu_open = false;
+                        }
+                    });
+                });
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.folder_tree_ui(ui));
+            });
+        });
+        if self.view != before || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.menu_open = false;
         }
     }
 
@@ -244,6 +304,7 @@ impl Home {
             while let Some((path, name, parent)) = stack.pop() {
                 let id = format!("{pre}:{path}");
                 let kids = self.folder_children(&path);
+                let load = self.load_of(pre, &path);
                 out.push(foldertree::Node {
                     id: id.clone(),
                     parent,
@@ -251,7 +312,7 @@ impl Home {
                     section,
                     access: access(&path),
                     count: count(&path),
-                    load: foldertree::Load::Ready,
+                    load,
                     has_children: !kids.is_empty(),
                 });
                 for k in kids {
@@ -516,6 +577,61 @@ mod tests {
         assert_eq!(h.contents().1.len(), 3);
         let f3 = h.files[2].clone();
         assert_eq!(h.in_folder_line(&f3).as_deref(), Some("In b \u{203a} c"));
+    }
+
+    fn row_ui(home: Home) -> egui_kittest::Harness<'static, Home> {
+        let mut h = egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(|ui, h: &mut Home| h.scope_row(ui), home);
+        h.run();
+        h
+    }
+
+    /// kittest: the switch flips the count line on screen.
+    #[test]
+    fn kittest_switch_flips_count_line() {
+        let mut home = seeded();
+        home.view = Some(View::Mine("a".into()));
+        let mut h = row_ui(home);
+        assert!(h.query_by_label("2 items in this folder · 5 with subfolders").is_some());
+        h.get_by_label("Include subfolders").click();
+        h.run();
+        assert!(h.state().scope_all);
+        assert!(h.query_by_label("5 items with subfolders · 2 in this folder").is_some());
+    }
+
+    /// kittest: a view-only folder greys Share and says why.
+    #[test]
+    fn kittest_viewer_reason_shown() {
+        let mut home = seeded();
+        home.accounts = true;
+        home.folders.push(FolderRow { path: "bob/x".into(), role: "view".into(), ..Default::default() });
+        home.view = Some(View::Shared(Some("bob/x".into())));
+        let h = row_ui(home);
+        assert!(h.query_by_label("Only people who can change this folder can share it").is_some());
+        assert!(h.get_by_label("Share").is_disabled());
+    }
+
+    /// A server folder that can't be read: Failed row, greyed switch and Share with the reason;
+    /// while it is being read: Loading.
+    #[test]
+    fn failed_and_loading_server_folder() {
+        let mut home = seeded();
+        home.accounts = true;
+        home.extra_folders = vec!["nas".into()];
+        home.lazy_asked.insert("nas\n".into());
+        let row = |h: &Home| h.tree_nodes().into_iter().find(|n| n.id == "x:nas").expect("nas row").load;
+        assert_eq!(row(&home), foldertree::Load::Loading);
+        home.lazy_failed.insert("nas".into());
+        assert_eq!(row(&home), foldertree::Load::Failed);
+        home.view = Some(View::Mine("nas".into()));
+        let h = row_ui(home);
+        assert!(h.query_by_label("Can't share while the folder can't be reached").is_some());
+        assert!(h.get_by_label("Include subfolders").is_disabled());
+    }
+
+    /// A deep path folds its middle into "… ▾".
+    #[test]
+    fn deep_crumbs_fold() {
+        assert_eq!(foldertree::crumbs(7, 5)[1], foldertree::Crumb::More(vec![1, 2, 3, 4]));
     }
 
     /// A folder shared with me to view only: New and Share are blocked, with the reason.
