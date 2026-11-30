@@ -18,7 +18,8 @@ use crate::{house, theme};
 
 /// The id the server gives the file as it is now.
 pub const CURRENT: &str = "current";
-const PANEL_WIDTH: f32 = 300.0;
+/// The version history side panel's id (its remembered width, card #54).
+const HISTORY_PANEL: &str = "sheets-versions";
 const BAR_HEIGHT: f32 = 64.0;
 
 /// One version: [`CURRENT`] or the server's id for an earlier one.
@@ -145,11 +146,28 @@ impl History {
             return;
         }
         self.top_bar(ui);
-        egui::Panel::right("starsheets_versions")
-            .resizable(false)
-            .exact_size(PANEL_WIDTH)
-            .frame(egui::Frame::NONE.fill(Color32::WHITE).stroke(Stroke::new(1.0, theme::DIVIDER)).inner_margin(Margin::symmetric(0, house::L as i8)))
-            .show(ui, |ui| self.panel(ui));
+        // The versions list in the shared side panel (card #54); it pushes the version aside when wide.
+        let area = ui.available_rect_before_wrap();
+        house::side_state(ui.ctx(), HISTORY_PANEL);
+        starbase_design::ui::reserve_side_room(ui, HISTORY_PANEL, true);
+        let mut open = true;
+        let sp = starbase_design::ui::side_panel_on_top(ui.ctx(), theme::look(), HISTORY_PANEL, "Version history", area, &mut open, |ui| {
+            egui::ScrollArea::vertical().id_salt("starsheets_versions_scroll").auto_shrink([false, false]).show(ui, |ui| self.panel(ui));
+        });
+        if let Some(c) = &sp.close {
+            house::target(ui.ctx(), "versions:close", c.rect);
+        }
+        if let Some(g) = sp.grip {
+            house::target(ui.ctx(), "versions:grip", g);
+        }
+        house::target(ui.ctx(), "versions:panel", sp.rect);
+        if sp.changed {
+            house::remember_side(ui.ctx(), HISTORY_PANEL);
+        }
+        if !open {
+            self.close();
+            return;
+        }
         match self.preview.as_mut() {
             Some(p) => {
                 self.bottom.ui(p, ui);
@@ -195,11 +213,6 @@ impl History {
     }
 
     fn panel(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.add_space(house::L);
-            ui.label(RichText::new("Version history").size(house::TITLE - 4.0).color(theme::TEXT));
-        });
-        ui.add_space(house::S);
         if let Some(e) = self.error.clone() {
             ui.horizontal_wrapped(|ui| {
                 ui.add_space(house::L);
