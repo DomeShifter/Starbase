@@ -30,7 +30,17 @@ pub fn is_video(media: &str) -> bool {
 }
 
 /// Extracts a single, aspect-preserving PNG from an already checked, open file.
-pub fn extract_poster(mut file: File) -> Result<Vec<u8>, String> {
+pub fn extract_poster(file: File) -> Result<Vec<u8>, String> {
+    extract_image(file, "0:V:0")
+}
+
+/// The picture stored inside a sound file (an attached cover), same limits as a poster.
+pub fn extract_cover(file: File) -> Result<Vec<u8>, String> {
+    extract_image(file, "0:v:0")
+}
+
+/// One PNG from the stream `map` of an open file.
+fn extract_image(mut file: File, map: &str) -> Result<Vec<u8>, String> {
     if !file.metadata().is_ok_and(|m| m.is_file()) {
         return Err("The video must be a regular file.".into());
     }
@@ -55,7 +65,7 @@ pub fn extract_poster(mut file: File) -> Result<Vec<u8>, String> {
             "-i",
             "fd:",
             "-map",
-            "0:V:0",
+            map,
             "-an",
             "-sn",
             "-dn",

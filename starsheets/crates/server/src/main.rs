@@ -32,6 +32,7 @@ mod log;
 mod mounts;
 mod oidc;
 mod photos;
+mod audiotags;
 mod playable;
 mod preview;
 mod publicdeck;
@@ -2490,6 +2491,13 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     // A playable copy of a video the browser can't play as it is (playable.rs).
     if (m == "GET" || m == "POST") && p.len() == 3 && p[0] == "files" && p[2] == "playable" {
         return playable::route(&app, me, p[1].clone(), m == "POST").await;
+    }
+    // Tags and cover of a sound file (audiotags.rs).
+    if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "tags" {
+        return audiotags::tags(&app, me, p[1].clone()).await;
+    }
+    if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "cover" {
+        return audiotags::cover(&app, me, p[1].clone()).await;
     }
     if m == "GET" && p.len() == 4 && p[0] == "files" && p[2] == "playable" && p[3] == "raw" {
         return playable::raw(&app, me, p[1].clone(), &headers).await;
