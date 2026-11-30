@@ -25,8 +25,8 @@ def main():
     def sz(n): return (S.snapshot("target_sizes") or {}).get(n) or [0, 0]
     def crop(): return (ed().get("edits") or {}).get("crop") or {}
     def picture_centre():
-        t = tgt("photo_edit:picture"); w, h = sz("photo_edit:picture")
-        return t[0] + w / 2, t[1] + h / 2
+        t = tgt("photo_edit:picture")  # a target's point is already its centre
+        return t[0], t[1]
     def hold(x, y, move=0):
         S._at(x, y); subprocess.run(["xdotool", "mousedown", "1"], check=True); time.sleep(0.8)
         if move:
@@ -65,6 +65,14 @@ def main():
     S.click_text("Keyboard shortcuts"); time.sleep(0.8)
     rec("the ⋯ menu's Keyboard shortcuts opens it too", ed().get("ask") == "shortcuts")
     S.key("Escape"); time.sleep(0.5)
+    # The other keys on the list.
+    for k, tab in [("a", "adjust"), ("f", "filters"), ("c", "crop")]:
+        S.key(k); time.sleep(0.6); rec(f"key {k} opens the {tab} tab", ed().get("tab") == tab, str(ed().get("tab")))
+    a0 = (ed().get("edits") or {}).get("angle") or 0; r0 = (ed().get("edits") or {}).get("rot90") or 0
+    S.key("r"); time.sleep(0.6); rot = (ed().get("edits") or {}).get("rot90") or 0; rec("R rotates", rot != r0, str(rot))
+    S.key("h"); time.sleep(0.6); rec("H flips", bool((ed().get("edits") or {}).get("flip_h")), str((ed().get("edits") or {}).get("flip_h")))
+    S.key("ctrl+z"); time.sleep(0.6); rec("Ctrl+Z undoes the flip", not (ed().get("edits") or {}).get("flip_h"))
+    S.key("ctrl+shift+z"); time.sleep(0.6); rec("Ctrl+Shift+Z redoes it", bool((ed().get("edits") or {}).get("flip_h")))
     S.hook("home:photos:edit", open=False); time.sleep(1)
     print("RESULT", "PASS" if all(res) else "FAIL"); sys.exit(0 if all(res) else 1)
 
