@@ -1011,7 +1011,9 @@ mod tests {
         let got = std::cell::Cell::new(None);
         let mut h = Harness::builder().with_size(egui::vec2(800.0, 400.0)).build_ui(|ui| {
             ui.ctx().set_visuals(egui::Visuals::dark());
-            if let Some(c) = super::empty_view(ui, "ask", "photo_library", "Show this folder as photos?", "Line", Some("Turn on"), Some("Show as files")) {
+            if let Some(c) =
+                super::empty_view(ui, "ask", "photo_library", "Show this folder as photos?", "Line", Some("Turn on"), Some("Show as files"))
+            {
                 got.set(Some(c));
             }
         });

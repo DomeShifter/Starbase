@@ -253,7 +253,8 @@ impl Home {
         let lit = pm.shell.filtering() || pm.shell.scope != Scope::Folder;
         let top = ui.max_rect().right_top();
         let rect = egui::Rect::from_min_max(top - vec2(house::BUTTON_HEIGHT, 0.0), top + vec2(0.0, house::BUTTON_HEIGHT));
-        let mut row = ui.new_child(egui::UiBuilder::new().id_salt("photos_more").max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        let mut row =
+            ui.new_child(egui::UiBuilder::new().id_salt("photos_more").max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
         let b = house::icon_button(&mut row, "more_vert", "View options and more", lit);
         house::target(&ctx, "photos:more", b.rect);
         let open = egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
