@@ -615,6 +615,48 @@ pub mod guide {
     }
 }
 
+/// Version history panel tints (card 151, contrast in the design notes: all pairs >= 4.5:1).
+pub mod history {
+    use super::Hex;
+
+    /// One theme's version history tints.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Tints {
+        /// The picked row.
+        pub selected: Hex,
+        /// The error box.
+        pub warn: Hex,
+        /// The "Read only" strip over an older version.
+        pub read_only: Hex,
+        /// A changed cell, paragraph or slide.
+        pub changed: Hex,
+        /// The "Restored … Undo" message: background, text and the Undo word.
+        pub toast: Hex,
+        pub toast_text: Hex,
+        pub toast_accent: Hex,
+    }
+
+    pub const LIGHT: Tints = Tints {
+        selected: 0xE3E6FA,
+        warn: 0xFCEEEE,
+        read_only: 0xEEF0FB,
+        changed: 0xFFF0B3,
+        toast: 0x303134,
+        toast_text: 0xE8EAED,
+        toast_accent: 0xAEB8FF,
+    };
+
+    pub const DARK: Tints = Tints {
+        selected: 0x2B3566,
+        warn: 0x3A2A20,
+        read_only: 0x26283A,
+        changed: 0x4A3F12,
+        toast: 0xE8EAED,
+        toast_text: 0x1F1F1F,
+        toast_accent: 0x25338F,
+    };
+}
+
 #[cfg(test)]
 mod tests;
 
