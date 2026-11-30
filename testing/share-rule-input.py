@@ -16,6 +16,7 @@ import os, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 import starbase_ui as U  # noqa: E402
+from starbase_ui import dig  # noqa: E402
 
 args = sys.argv[1:]
 if "--remote" not in args:
@@ -26,6 +27,7 @@ user = args[args.index("--as") + 1] if "--as" in args else "bob"
 cases = [c.split(":", 2) for c in args[args.index("--cases") + 1].split(",")]
 TARGET = {"sheets": "bar:share", "docs": "bar:share", "slides": "bar:share", "album": "album:share", "details": "Share…"}
 fails = []
+DIALOG = ("share:dialog", "share: done", "share: link", "Copy link", "Share link", "Done", "Cancel")
 
 
 def check(name, ok, detail=""):
@@ -40,10 +42,68 @@ def targets(s):
     return t
 
 
-with U.Session(base, browser=br) as s:
+import json  # noqa: E402
+
+
+def api(s, method, path, body=None, raw=None):
+    data = raw if raw is not None else (json.dumps(body) if body is not None else None)
+    r = s.ctx.request.fetch(s.base + "/" + path, method=method, data=data,
+                            headers={"content-type": "application/octet-stream" if raw is not None else "application/json"})
+    assert r.status < 400, f"{method} {path}: {r.status} {r.text()[:200]}"
+    try:
+        return r.json()
+    except Exception:
+        return None
+
+
+if "--auto" in args:
+    # Self-contained run: ada makes a Sheet, a Doc and a Slides file twice (shared to bob as view/comment, and as edit),
+    # a Drive file and three albums (bob Viewer/Editor/Manager); then bob (and ada, the owner) are checked.
+    tag = str(int(time.time()))[-6:]
+    fid = {}
+    with U.Session(browser=br, base=base) as a:
+        a.sign_in("ada")
+        for app, path, role in (("sheets", "/?new=1&test", "view"), ("sheets", "/?new=1&test", "edit"),
+                                ("docs", "/docs/?new=1&test", "comment"), ("docs", "/docs/?new=1&test", "edit"),
+                                ("slides", "/slides/?new=1&test", "view"), ("slides", "/slides/?new=1&test", "edit")):
+            a.open(app, path=path)
+            a.click_xy(700, 500)
+            for ch in ("h", "i", "Return"):
+                a.key(ch)
+            f = a.wait_for(lambda: a.snapshot("fileId") or (a.pg.url.split("file=")[1].split("&")[0] if "file=" in a.pg.url else None), 40)
+            assert f, f"no file id ({a.pg.url})"
+            api(a, "POST", f"api/files/{f}/sharing", {"people": {"bob": role}})
+            fid[(app, role)] = f
+            print("made", app, role, flush=True)
+        for nm, role in (("rule-view", "view"), ("rule-edit", "edit")):
+            r = api(a, "POST", f"api/files?name={nm}-{tag}.txt&folder=ada&as_is=1", raw="hello " + nm)
+            fl = [f for f in api(a, "GET", "api/files")["files"] if f["name"] == f"{nm}-{tag}.txt"][0]
+            api(a, "POST", f"api/files/{fl['id']}/sharing", {"people": {"bob": role}})
+        ids = [p["id"] for p in a.pg.request.get(a.base + "/api/photos?all=1").json()["photos"][:2]]
+        assert len(ids) == 2, "seed Photos first (testing/seed.py --set gps)"
+        for al in a.pg.request.get(a.base + "/api/photos/albums").json()["albums"]:
+            a.pg.request.post(f"{a.base}/api/photos/albums/{al['id']}/delete", data={})
+        for role in ("viewer", "editor", "manager"):
+            r = a.pg.request.post(a.base + "/api/photos/albums", data={"name": f"Rule {role}", "files": ids})
+            aid = r.json().get("id") or r.json().get("album", {}).get("id")
+            a.pg.request.post(f"{a.base}/api/photos/albums/ada/{aid}/members", data={"members": [["bob", role]]})
+            fid[("album", role)] = aid
+    cases = [("sheets", f"/?file={fid[('sheets','view')]}&test", "greyed"), ("sheets", f"/?file={fid[('sheets','edit')]}&test", "enabled"),
+             ("docs", f"/docs/?file={fid[('docs','comment')]}&test", "greyed"), ("docs", f"/docs/?file={fid[('docs','edit')]}&test", "enabled"),
+             ("slides", f"/slides/?file={fid[('slides','view')]}&test", "greyed"), ("slides", f"/slides/?file={fid[('slides','edit')]}&test", "enabled")]
+    cases = [list(c) for c in cases]
+    TAG = tag
+    AUTO = fid
+else:
+    AUTO = None
+
+with U.Session(browser=br, base=base) as s:
     s.sign_in(user)
     for app, path, expect in cases:
-        s.pg.goto(s.base + path, wait_until="commit")
+        if app in ("sheets", "docs", "slides"):
+            s.open(app, path=path)
+        else:
+            s.pg.goto(s.base + path, wait_until="commit")
         time.sleep(4)
         if app in ("drive", "details"):
             check(f"{app} {expect}: right-click the item, then hover the Share… row", True)
@@ -66,6 +126,73 @@ with U.Session(base, browser=br) as s:
             check(f"{app}: note stays after click/tap", tap_note)
         else:
             check(f"{app}: no note for editors/owners", not hover_note and not tap_note)
+            check(f"{app}: Share opens the share window", any(k in targets(s) for k in DIALOG), sorted(targets(s)))
+        if expect == "greyed":
+            check(f"{app}: no share window opened", not any(k in targets(s) for k in DIALOG))
         s.shot(f"share-{app}-{expect}")
+def share_target(s):
+    return next((k for k in ("album:share", "pill-Share") if k in targets(s)), None)
+
+
+if AUTO:
+    for role, expect in (() if "--skipalbums" in args else (("viewer", "greyed"), ("editor", "greyed"), ("manager", "enabled"))):
+        with U.Session(browser=br, base=base) as b:
+            b.sign_in("bob").open("drive", tab="photos")
+            b.wait_text("Albums", 20)
+            b.click_text("Albums")
+            b.wait_text(f"album-card:Rule {role}", 20)
+            b.click_text(f"album-card:Rule {role}")
+            b.wait_for(lambda: share_target(b), 20)
+            name = share_target(b)
+            check(f"album {role}: Share is shown ({expect})", name is not None, sorted(targets(b))[:30])
+            if name is None:
+                continue
+            x, y = targets(b)[name]
+            b.pg.mouse.move(x, y)
+            time.sleep(0.6)
+            hover = "share:note" in targets(b)
+            b.click_xy(x, y)
+            b.pg.mouse.move(5, 5)
+            time.sleep(1.0)
+            tap = "share:note" in targets(b)
+            dlg = bool(dig(b.snapshot(), "home", "photos", "albums", "share", "loaded")) or any(k in targets(b) for k in DIALOG + ("albumshare:add",))
+            if expect == "greyed":
+                check(f"album {role}: note on hover", hover)
+                check(f"album {role}: note stays after click", tap)
+                check(f"album {role}: no share window", not dlg)
+            else:
+                check(f"album {role}: no note", not hover and not tap)
+                check(f"album {role}: Share opens the share window", dlg)
+            b.shot(f"share-album-{role}-{expect}")
+    # Drive details: bob, "Shared with me", right-click the file, Details
+    with U.Session(browser=br, base=base) as b:
+        b.sign_in("bob").open("drive")
+        b.click_text("Shared with me"); time.sleep(3)
+        for nm, expect in (("rule-view", "greyed"), ("rule-edit", "enabled")):
+            item = f"item:{nm}-{TAG}.txt"
+            b.wait_for(lambda: item in targets(b), 20)
+            for via in ("menu", "details"):
+                b.right_click_xy(*targets(b)[item]); time.sleep(1.5)
+                if via == "details":
+                    b.click_text("Details"); time.sleep(1.5)
+                nm_t = "Share…"
+                if nm_t not in targets(b):
+                    check(f"drive {via} {expect}: Share… is shown", False, [k for k in targets(b) if len(k) < 40][-30:])
+                    b.key("Escape"); continue
+                x, y = targets(b)[nm_t]
+                b.pg.mouse.move(x, y); time.sleep(0.6)
+                hover = "share:note" in targets(b)
+                b.click_xy(x, y); b.pg.mouse.move(5, 5); time.sleep(1.0)
+                tap = "share:note" in targets(b)
+                dlg = any(k in targets(b) for k in DIALOG)
+                if expect == "greyed":
+                    check(f"drive {via} {expect}: note on hover", hover)
+                    check(f"drive {via} {expect}: note stays after click", tap)
+                    check(f"drive {via} {expect}: no share window", not dlg)
+                else:
+                    check(f"drive {via} {expect}: no note, Share opens the share window", not hover and not tap and dlg)
+                b.shot(f"share-drive-{via}-{expect}")
+                b.key("Escape"); time.sleep(0.5); b.key("Escape"); time.sleep(0.5)
+
 print("ALL PASS" if not fails else f"FAILED: {fails}")
 sys.exit(1 if fails else 0)
