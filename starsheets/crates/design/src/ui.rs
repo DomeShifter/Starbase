@@ -408,13 +408,20 @@ pub fn menu_style(ui: &mut Ui, look: &Look, width: f32) {
 
 fn row(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, label: &str, keys: &str, enabled: bool, colour: Color32) -> Response {
     let text = RichText::new(label).size(text::BODY).color(colour);
+    let has_icon = icon.is_some();
     let b = match icon {
         Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(ICON_SIZE, ICON_SIZE)), text),
         None => egui::Button::new(text),
     };
+    // A menu row is always one line: a long label (a 150-character folder name) is cut with "..."
+    // and the whole name shows on hover.
+    let b = b.wrap_mode(egui::TextWrapMode::Truncate);
+    let room = ui.available_width() - 2.0 * MENU_INSET - if has_icon { ICON_SIZE + 14.0 } else { 0.0 };
+    let full = ui.painter().layout_no_wrap(label.to_owned(), egui::FontId::proportional(text::BODY), colour).size().x;
     // The shortcut column: grey, at the right edge of the row.
     let b = if keys.is_empty() { b } else { b.shortcut_text(RichText::new(keys).size(text::NOTE).color(look.dim)) };
-    ui.add_enabled(enabled, b.min_size(vec2(ui.available_width(), MENU_ROW_HEIGHT)))
+    let r = ui.add_enabled(enabled, b.min_size(vec2(ui.available_width(), MENU_ROW_HEIGHT)));
+    if full > room { r.on_hover_text(label) } else { r }
 }
 
 /// One menu row: an optional icon, the label, and its keyboard shortcut grey at the right. A row

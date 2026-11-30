@@ -3,3 +3,4 @@
 
 ### Fixed
 - Drive: in a narrow window the folder path no longer slides under the Sort and view buttons; long folder names in the folder tree stay on one line with "…" and show in full on hover.
+- Drive: a long folder name in the "…" path menu is one line cut with "...", full name on hover (all menus share this).

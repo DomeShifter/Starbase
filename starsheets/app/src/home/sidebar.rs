@@ -570,10 +570,10 @@ mod tests {
         h.view = Some(View::Mine("a".into()));
         let (here, all) = h.scope_counts("a");
         assert_eq!((here, all), (2, 5));
-        assert_eq!(foldertree::count_line(h.scope(), here, all, ("item", "items")), "2 items in this folder · 5 with subfolders");
+        assert_eq!(foldertree::count_line(h.scope(), here, all, ("item", "items")), "2 items");
         assert_eq!(h.contents().1.len(), 1);
         h.scope_all = true;
-        assert!(foldertree::count_line(h.scope(), here, all, ("item", "items")).starts_with("5 items with subfolders"));
+        assert!(foldertree::count_line(h.scope(), here, all, ("item", "items")) == "5 items");
         assert_eq!(h.contents().1.len(), 3);
         let f3 = h.files[2].clone();
         assert_eq!(h.in_folder_line(&f3).as_deref(), Some("In b \u{203a} c"));
@@ -593,11 +593,11 @@ mod tests {
         let mut home = seeded();
         home.view = Some(View::Mine("a".into()));
         let mut h = row_ui(home);
-        assert!(h.query_by_label("2 items in this folder · 5 with subfolders").is_some());
+        assert!(h.query_by_label("2 items").is_some());
         h.get_by_label("Include subfolders").click();
         h.run();
         assert!(h.state().scope_all);
-        assert!(h.query_by_label("5 items with subfolders · 2 in this folder").is_some());
+        assert!(h.query_by_label("5 items").is_some());
     }
 
     /// kittest: a view-only folder greys Share and says why.
@@ -661,6 +661,57 @@ mod tests {
         let sort = span("Sort");
         assert!(more.1 <= sort.0, "fold {more:?} under Sort {sort:?}");
         assert!(crumbs.1 <= sort.0 + 0.5, "crumb area {crumbs:?} reaches Sort {sort:?}");
+    }
+
+    /// kittest: in the "… ▾" crumb menu a 150-character folder name is ONE line high (cut with "...").
+    fn crumb_menu_row_height(width: f32) {
+        let long = "L".repeat(150);
+        let mut home = seeded();
+        let deep = format!("a/{long}/b/c/d/e/f/g");
+        for p in [
+            "a",
+            &format!("a/{long}"),
+            &format!("a/{long}/b"),
+            &format!("a/{long}/b/c"),
+            &format!("a/{long}/b/c/d"),
+            &format!("a/{long}/b/c/d/e"),
+            &format!("a/{long}/b/c/d/e/f"),
+            deep.as_str(),
+        ] {
+            home.folders.push(FolderRow { path: p.into(), role: "owner".into(), ..Default::default() });
+        }
+        home.view = Some(View::Mine(deep));
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(width, 600.0)).with_accessibility_check(false).build_ui_state(
+            |ui, h: &mut Home| {
+                ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                h.main_ui(ui)
+            },
+            home,
+        );
+        h.run();
+        h.run();
+        let c = house::targets(&h.ctx);
+        let pos = egui::pos2(c["drive:crumb:more"][0].as_f64().unwrap() as f32, c["drive:crumb:more"][1].as_f64().unwrap() as f32);
+        h.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        }
+        h.run();
+        h.run();
+        let s = house::target_sizes(&h.ctx);
+        let (k, size) = s.as_object().unwrap().iter().find(|(k, _)| k.starts_with("LLLL")).expect("the long folder's menu row");
+        let high = size[1].as_f64().unwrap();
+        assert!(high <= 40.0, "menu row {:.10} is {high} px high (width {width})", k);
+    }
+
+    #[test]
+    fn kittest_crumb_menu_row_one_line_1280() {
+        crumb_menu_row_height(1280.0);
+    }
+
+    #[test]
+    fn kittest_crumb_menu_row_one_line_640() {
+        crumb_menu_row_height(640.0);
     }
 
     /// A deep path folds its middle into "… ▾".

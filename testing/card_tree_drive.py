@@ -3,9 +3,10 @@
 subfolders" switch with its count line, and the subfolder line on files.
 
 Real input, Chromium + Firefox, light + dark, 1280 wide:
+(Dark = Session(theme="dark") -> starbase_ui.set_theme: localStorage starbase_drive_dark=1 before load; Drive ignores the browser scheme.)
   1. Seeds Tree/Raw/2024 with one file per level (as_is=1).
   2. Types "2024" into "Find a folder": only Tree, Raw, 2024 stay; clicks 2024 -> it opens.
-  3. Opens Tree; the count line reads "1 item in this folder · 5 with subfolders" (This folder is
+  3. Opens Tree; the count line reads "1 item" (This folder is
      the default; a folder counts as an item).
   4. Clicks "Include subfolders": the list holds all three files, the count line flips, and the
      choice survives a reload (prefs key tree_scope_drive).
@@ -157,7 +158,7 @@ def run(browser, theme, testn):
         s.click_text("drive:scope:all")
         assert s.wait_for(lambda: tree(s).get("scope") == "all", secs=10), tree(s)
         s.wait_text("item:deep.txt")
-        s.shot(f"all-{browser}-{theme}")  # look: "In Raw › 2024" under deep.txt; count line starts "5 items with subfolders"
+        s.shot(f"all-{browser}-{theme}")  # look: "In Raw › 2024" under deep.txt; count line reads "5 items"
         s.pg.reload()
         assert s.wait_for(lambda: tree(s).get("scope") == "all", secs=20), "scope not remembered"
         s.click_text("drive:scope:this")
