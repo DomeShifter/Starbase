@@ -81,6 +81,19 @@ pub trait Drive {
     fn history_open(&self) -> bool {
         false
     }
+    /// Draws the Version history panel (card 151) over `area`; returns its test targets.
+    fn history_panel(&self, _ctx: &egui::Context, _look: &starbase_design::ui::Look, _area: egui::Rect) -> Vec<(String, egui::Rect)> {
+        Vec::new()
+    }
+    /// Reserves room in `ui` for the Version history panel and read-only strip, before the
+    /// slide engine draws (so the slide re-fits beside them); returns the slide's area.
+    fn history_room(&self, ui: &mut Ui) -> egui::Rect {
+        ui.available_rect_before_wrap()
+    }
+    /// The Version history panel's state as JSON, for the test hook.
+    fn history_snapshot(&self) -> String {
+        "null".into()
+    }
     /// Draws the Share and Version history dialogs when open (every frame).
     fn dialogs(&self, _ctx: &egui::Context) {}
     /// Insert › Image › From Drive: opens the picker of the person's Drive pictures.
@@ -465,6 +478,14 @@ impl Shell {
             });
         if let Some(d) = drive {
             d.dialogs(&ctx);
+            let look = starbase_design::ui::Look::pick(pal.dark);
+            let top = ui.available_rect_before_wrap().top();
+            let page = egui::Rect::from_min_max(egui::pos2(ctx.content_rect().left(), top), ctx.content_rect().max);
+            let room = d.history_room(ui);
+            target(&ctx, "history:content", room);
+            for (name, rect) in d.history_panel(&ctx, look, page) {
+                target(&ctx, &name, rect);
+            }
             if let Some((name, bytes)) = d.take_picture() {
                 let data = deckcraft_engine::cmd::base64_encode(&bytes);
                 self.run(app, drive, "insert.picture", json!({"name": name, "data": data}));
@@ -1045,7 +1066,7 @@ impl Shell {
             return match own {
                 "rename" | "home" | "new" => drive.is_some() || own == "new",
                 "share" => drive.is_some_and(|d| d.file_id().is_some() && !d.desktop()),
-                "history" => drive.is_some_and(|d| d.file_id().is_some() && !d.desktop() && !d.view_only()),
+                "history" => drive.is_some_and(|d| d.file_id().is_some() && !d.desktop()),
                 _ => true,
             };
         }
@@ -1172,6 +1193,7 @@ impl Shell {
             "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
             "header": self.header.as_ref().map(|(chip, shown, all, gap)| json!({"chip": chip, "menus_shown": shown, "menus": all, "gap": gap})),
             "historyOpen": drive.is_some_and(|d| d.history_open()),
+            "history": drive.map_or(Value::Null, |d| serde_json::from_str(&d.history_snapshot()).unwrap_or(Value::Null)),
             "compact": self.compact,
             "fullscreen": starbase_design::browser::is_fullscreen(),
             "toolbar": {"groupsInBar": self.tools_split.0, "groupsInMoreMenu": self.tools_split.1},
@@ -1191,7 +1213,7 @@ fn save_info(app: &SlideApp, d: &dyn Drive) -> starbase_savestate::SaveInfo {
         Saved::Done | Saved::Nothing => (SaveKind::Saved, String::new()),
     };
     // Version history lives on the server (the same rule as its menu entry).
-    let history = d.file_id().is_some() && !d.desktop() && !d.view_only();
+    let history = d.file_id().is_some() && !d.desktop();
     SaveInfo { kind, when: None, version: None, detail, local: d.saved_text().contains("this computer"), history }
 }
 
