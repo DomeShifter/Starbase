@@ -134,7 +134,7 @@ struct State {
     preview: Preview,
     preview_applied: bool,
     /// The server's version history reply, for the panel ([`Link::take_history`]).
-    history: Option<Result<Vec<crate::versions::Version>, String>>,
+    history: Option<Result<crate::versions::Listing, String>>,
 }
 
 #[derive(Default, Clone, PartialEq)]
@@ -637,14 +637,15 @@ impl Link {
     }
 
     /// Asks the server for the version history; the answer comes through [`Self::take_history`].
-    pub fn load_history(&self) {
+    /// `all`: after "Load more", up to 500 versions instead of the first 100.
+    pub fn load_history(&self, all: bool) {
         let Some(id) = self.id() else {
-            self.state.borrow_mut().history = Some(Ok(Vec::new()));
+            self.state.borrow_mut().history = Some(Ok(crate::versions::Listing::default()));
             return;
         };
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let r = match fetch("GET", &api(&format!("api/files/{id}/history")), None, None).await {
+            let r = match fetch("GET", &api(&format!("api/files/{id}/history{}", if all { "?limit=500" } else { "" })), None, None).await {
                 Ok((200, _, body)) => Ok(crate::versions::parse(&serde_json::from_slice(&body).unwrap_or_default())),
                 Ok((403, ..)) => Err("Only people who can edit this document can see its version history.".to_string()),
                 Ok((code, _, body)) => Err(format!("Couldn't load the version history ({}).", reason(code, &body))),
@@ -655,7 +656,7 @@ impl Link {
         });
     }
 
-    pub fn take_history(&self) -> Option<Result<Vec<crate::versions::Version>, String>> {
+    pub fn take_history(&self) -> Option<Result<crate::versions::Listing, String>> {
         self.state.borrow_mut().history.take()
     }
 
@@ -704,7 +705,8 @@ impl Link {
     pub fn restore_version(&self, v: &str, label: &str) {
         let Some(id) = self.id() else { return };
         let link = self.clone();
-        let (v, label) = (v.to_string(), label.to_string());
+        let v = v.to_string();
+        let _ = label;
         wasm_bindgen_futures::spawn_local(async move {
             match fetch("POST", &api(&format!("api/files/{id}/versions/{}/restore", enc(&v))), None, None).await {
                 Ok((200, ..)) => {
@@ -713,8 +715,7 @@ impl Link {
                     if let Some(inbox) = inbox {
                         link.open(inbox);
                     }
-                    link.news(format!("Restored the version from {label}"));
-                    link.load_history();
+                    link.load_history(false);
                 }
                 // The history is already closed: the document comes back as it is now.
                 Ok((code, _, body)) => {
@@ -772,7 +773,7 @@ impl Link {
         let url = api(&format!("api/files/{id}/versions/{}/name?name={}", enc(v), enc(name)));
         wasm_bindgen_futures::spawn_local(async move {
             match fetch("POST", &url, None, None).await {
-                Ok((200, ..)) => link.load_history(),
+                Ok((200, ..)) => link.load_history(false),
                 Ok((code, _, body)) => link.news(format!("Couldn't name the version ({})", reason(code, &body))),
                 Err(e) => link.news(format!("Couldn't reach the server: {e}")),
             }

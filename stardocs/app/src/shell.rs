@@ -1215,6 +1215,8 @@ impl Shell {
             "pagesSideBySide": self.flags.pages.word(),
             "commentsMode": self.flags.comments.word(),
             "commentsPaneOpen": app.session.view.comments_pane,
+            // The shared Version history panel's state (card 151), as in every app.
+            "history": self.history.snapshot(),
             "commentsPanel": {
                 "open": self.comments_side.0,
                 "width": self.comments_side.1,
@@ -1248,6 +1250,7 @@ impl Shell {
             "versions": {
                 "listed": self.history.list.as_ref().map(Vec::len),
                 "selected": self.history.open.then(|| self.history.selected.clone()),
+                "panel": self.history.snapshot(),
                 "error": self.history.error,
                 "previewing": link.is_some_and(Link::previewing),
             },
@@ -1422,7 +1425,7 @@ impl Shell {
         self.history.dialog(ui.ctx());
         for ask in self.history.take_asks() {
             let Some(link) = server else {
-                if ask == Ask::Load {
+                if let Ask::Load(_) = ask {
                     self.history.loaded(Err(crate::versions::NO_SERVER.to_string()));
                 } else if let Ask::Name(..) = ask {
                     app.status(crate::versions::NO_SERVER.to_string());
@@ -1430,7 +1433,7 @@ impl Shell {
                 continue;
             };
             match ask {
-                Ask::Load => link.load_history(),
+                Ask::Load(all) => link.load_history(all),
                 Ask::Show(v) if v == crate::versions::CURRENT => link.end_preview(),
                 Ask::Show(v) => {
                     // Edits not saved yet go to the server before the earlier version is shown.
