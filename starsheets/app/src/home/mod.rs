@@ -273,7 +273,10 @@ pub struct Home {
     /// The "+ New" menu (Drive's or Photos') was open in the last frame (test hook).
     new_open: bool,
     dragging: Option<Vec<Item>>,
+    /// The bin's "Delete forever?" dialog: `Some(None)` = empty the whole bin, `Some(Some(name))` = one item.
     confirm_purge: Option<Option<String>>,
+    /// Which empty page was drawn in the last frame ("folder", "recent", "starred", "search", "bin", ...), for the test hook.
+    empty_kind: Option<&'static str>,
     /// "Sharing" view: the row whose "Stop sharing" was clicked once (the next click does it).
     confirm_stop: Option<Item>,
     pending_move: Option<PendingMove>,
