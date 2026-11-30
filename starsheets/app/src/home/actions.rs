@@ -145,7 +145,12 @@ impl Home {
         }
         if !can_edit {
             // Why Rename, Move and Move to bin are greyed out.
-            house::note(ui, VIEW_ONLY);
+            // Indented like the row labels, with a little air under the last row.
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(17.0);
+                house::note(ui, VIEW_ONLY);
+            });
         }
         self.menu_rects = rects.into_inner();
     }
