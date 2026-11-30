@@ -276,7 +276,10 @@ fn place(wb: &Workbook, text: &str) -> Option<(usize, RangeRef)> {
 
 /// The imports a workbook's formulas ask for: (source file id, range, where its values land).
 /// Where they land: from the formula's cell, as many rows and columns as the range has.
-fn imports_of(wb: &Workbook) -> Vec<(String, String, Vec<(usize, RangeRef)>)> {
+/// An import as the loop check sees it: (source file id, range, where its values land).
+type Landing = (String, String, Vec<(usize, RangeRef)>);
+
+fn imports_of(wb: &Workbook) -> Vec<Landing> {
     let mut s = Session::new();
     if s.execute("file.new", json!({})).is_err() {
         return Vec::new();
