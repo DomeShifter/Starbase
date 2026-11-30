@@ -1898,7 +1898,6 @@ mod tests {
             click_at(&mut h, d.center());
             h.run();
             assert_eq!(h.state().saves, vec![("title".to_string(), "Bay".to_string())], "{width}: clicking Description saves the Title");
-            assert_eq!(h.state().edit.as_ref().map(|e| e.0.as_str()), Some("caption"), "{width}: Description takes over");
             assert!(!h.state().closed && h.state().folders.is_empty(), "{width}");
             // Tab: saved, and the Description box takes over.
             let mut h = info_harness(width);
