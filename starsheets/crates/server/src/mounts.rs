@@ -1521,6 +1521,40 @@ mod tests {
     }
 
     #[test]
+    fn a_server_folder_given_to_a_second_account_can_be_browsed_and_used_for_photos() {
+        use crate::sharing::{Access, Role};
+
+        let f = Fixture::new();
+        let root = "ann/starbase-mounts/Shared";
+        f.directory(&store::join(root, "Pics"));
+        fake_mount(&f.store, root);
+        let picture = store::join(root, "Pics/Photo.png");
+        fs::write(f.store.full(&picture), b"fixture").unwrap();
+        let id = f.store.give_id(&picture);
+        give_folder(&f.store, root, "change", "owner", Some("ann")).unwrap();
+        give_folder(&f.store, root, "change", "owner", Some("bob")).unwrap();
+
+        // Drive: bob can open the folder, see inside it and the picture in it.
+        let (mount, path) = choices(&f.store, &f.bob).into_iter().find(|(_, p)| p == root).expect("bob's choices list ann's folder");
+        assert_eq!(path, root);
+        assert_eq!(browse(&f.store, &f.bob, Some(&mount), "").unwrap(), vec!["Pics".to_string()]);
+        let access = Access::new(&f.store, true, Some(&f.bob));
+        assert_eq!(access.folder_role(root), Role::Owner);
+        assert_eq!(access.file_role(&id), Role::Owner);
+        assert!(access.file_listed(&id));
+
+        // Settings > Photos: bob picks a folder from it and Photos covers its pictures.
+        add_path(&f.store, &f.bob, Kind::Photos, &store::join(root, "Pics"), "").unwrap();
+        assert!(photo_allows(photo_scope(&f.store, &f.bob).as_deref(), &picture));
+
+        // Someone it was not given to still sees nothing.
+        let carl = auth::add_hashed(&f.store, "carl", "Carl", String::new()).unwrap();
+        let access = Access::new(&f.store, true, Some(&carl));
+        assert_eq!(access.file_role(&id), Role::None);
+        assert!(!access.file_listed(&id));
+    }
+
+    #[test]
     fn server_folders_give_and_take() {
         let f = Fixture::new();
         f.directory("ann/starbase-mounts/Media");

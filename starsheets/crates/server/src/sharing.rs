@@ -273,6 +273,12 @@ impl Access {
         self.role_from(self.shares_above(relpath).cloned(), false)
     }
 
+    /// Inside a server folder given to me, even one that sits in another account's space
+    /// (one server folder can go to several accounts, card 116 step 3).
+    fn in_given_folder(&self, path: &str) -> bool {
+        crate::mounts::private_path(path) && self.private_roots.iter().any(|root| crate::mounts::within(path, root))
+    }
+
     /// What I may do with a file.
     pub fn file_role(&self, file: &str) -> Role {
         if self.hidden.contains(file) {
@@ -285,7 +291,7 @@ impl Access {
         if self.user.is_none() {
             return Role::None;
         }
-        if crate::store::space_of(path) == self.me() {
+        if crate::store::space_of(path) == self.me() || self.in_given_folder(path) {
             return Role::Owner;
         }
         let own = self.files.get(file).cloned().into_iter();
@@ -303,7 +309,7 @@ impl Access {
     /// in). A file opened only through its link isn't listed, as in Drive.
     pub fn file_listed(&self, file: &str) -> bool {
         let Some(path) = self.file_paths.get(file) else { return false };
-        if self.admin() || crate::store::space_of(path) == self.me() {
+        if self.admin() || crate::store::space_of(path) == self.me() || self.in_given_folder(path) {
             return true;
         }
         let own = self.files.get(file).cloned().into_iter();
