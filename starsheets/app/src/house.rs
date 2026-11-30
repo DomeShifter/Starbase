@@ -170,6 +170,13 @@ pub fn target(ctx: &egui::Context, label: &str, rect: egui::Rect) {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Targets>(egui::Id::NULL).0.insert(label.to_owned(), (pass, rect)));
 }
 
+/// Where `label` was drawn in this pass, if it was (to give a control a second, older name).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn target_rect(ctx: &egui::Context, label: &str) -> Option<egui::Rect> {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<Targets>(egui::Id::NULL)).and_then(|t| t.0.get(label).filter(|(p, _)| *p == pass).map(|(_, r)| *r))
+}
+
 /// The controls drawn in the latest pass: label → centre `[x, y]` in points (CSS pixels at 100%).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn cmdsearch_state(ctx: &egui::Context) -> serde_json::Value {
@@ -429,7 +436,7 @@ pub(crate) const PHOTOS_SCAN_SAID: &str = "starbase_photos_scan_said";
 pub fn empty_view(ui: &mut Ui, key: &str, icon: &str, heading: &str, line: &str, button: Option<&str>, second: Option<&str>) -> Option<EmptyClick> {
     let img = crate::icons::icon_in(icon, theme::text_dim());
     let top = ui.cursor().top();
-    let got = ui::empty_page(ui, &look_in(BLUE), img, heading, line, button, second);
+    let got = ui::empty_page(ui, &house_look(), img, heading, line, button, second);
     let ctx = ui.ctx().clone();
     target(&ctx, &format!("empty:{key}"), egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top()));
     let mut click = None;

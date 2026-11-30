@@ -224,6 +224,11 @@ pub fn list_row(ui: &mut Ui, target_name: &str, row: &Row) -> Option<Action> {
     let words = Rect::from_min_max(pos2(x, rect.top()), pos2((rect.right() - actions_w).max(x), rect.bottom()));
     let mut text_ui = ui.new_child(UiBuilder::new().max_rect(words).layout(Layout::top_down(Align::Min).with_main_align(Align::Center)));
     text_ui.spacing_mut().item_spacing.y = 2.0;
+    if row.detail.is_empty() {
+        // One line: the centred layout above does not centre in a child, so centre it by hand.
+        let line = text_ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(text::BODY)));
+        text_ui.add_space(((h - line) / 2.0).max(0.0));
+    }
     text_ui.add(egui::Label::new(RichText::new(row.name).size(text::BODY).color(c(p.text))).truncate());
     if !row.detail.is_empty() {
         let (ink, prefix) = if row.problem { (c(p.error), "⚠ ") } else { (c(p.muted), "") };
