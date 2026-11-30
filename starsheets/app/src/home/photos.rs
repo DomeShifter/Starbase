@@ -736,6 +736,7 @@ impl PhotoMode {
         for p in self.pics.iter_mut().chain(self.shell.full.iter_mut()).filter(|p| ids.contains(&p.id)) {
             p.starred = on;
         }
+        self.alb.starred(ids, on);
     }
 
     fn set_pics(&mut self, pics: Vec<Pic>) {

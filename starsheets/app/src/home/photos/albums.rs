@@ -158,6 +158,8 @@ pub(in crate::home) struct Albums {
     asked_favs: bool,
     /// Favourites card: how many pictures I starred, and the newest one (its cover).
     pub(super) fav: Card,
+    /// The library listing behind that card, kept so a star click updates it without asking again.
+    fav_lib: Vec<super::Pic>,
     /// The album or place opened.
     pub open: Option<Card>,
     pub selected: HashSet<String>,
@@ -277,6 +279,16 @@ pub(super) fn post(ctx: &egui::Context, store: &Backend, inbox: &Inbox, url: &st
 }
 
 impl Albums {
+    /// A star click: the Favourites card follows at once (no new library request).
+    pub(super) fn starred(&mut self, ids: &[String], on: bool) {
+        for p in self.fav_lib.iter_mut().filter(|p| ids.contains(&p.id)) {
+            p.starred = on;
+        }
+        if self.asked_favs {
+            self.fav = favourites_card(&self.fav_lib);
+        }
+    }
+
     /// The albums holding a picture (from the list asked for at start and after every change).
     pub(in crate::home) fn albums_of(&self, id: &str) -> Vec<&Card> {
         self.albums.iter().filter(|c| c.files.iter().any(|f| f == id)).collect()
@@ -316,7 +328,10 @@ impl Albums {
             Tab::Places => self.places = cards(v, "places"),
             Tab::People => self.ppl.take(v),
             Tab::Events => self.events = cards(v, "events"),
-            Tab::Favourites => self.fav = favourites_card(&PhotoMode::parse_pics(v)),
+            Tab::Favourites => {
+                self.fav_lib = PhotoMode::parse_pics(v);
+                self.fav = favourites_card(&self.fav_lib);
+            }
             Tab::Photos | Tab::MyFiles | Tab::Timeline | Tab::Duplicates | Tab::Locked => {}
         }
     }
@@ -362,8 +377,6 @@ impl PhotoMode {
             self.dups.reset();
             self.lk.reset();
             self.shell.starred_only = t == Tab::Favourites;
-            // The Albums page counts the favourites again (they may have changed since).
-            self.alb.asked_favs = false;
             self.reset_folder();
         }
     }
