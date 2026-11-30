@@ -746,7 +746,18 @@ impl Account {
             });
         }
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-        if focused && !self.was_focused {
+        // A tab switched back to counts as focus coming back (the window keeps its focus when only the tab changes).
+        let shown = web_sys::window()
+            .map(|w| {
+                let k = wasm_bindgen::JsValue::from_str("__ssShown");
+                let on = js_sys::Reflect::get(&w, &k).map(|v| v.is_truthy()).unwrap_or(false);
+                if on {
+                    let _ = js_sys::Reflect::set(&w, &k, &wasm_bindgen::JsValue::FALSE);
+                }
+                on
+            })
+            .unwrap_or(false);
+        if (focused && !self.was_focused) || shown {
             self.refocus(ctx);
         }
         self.was_focused = focused;

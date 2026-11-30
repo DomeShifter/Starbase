@@ -33,28 +33,12 @@ def open_settings(s, tab):
 def server_enabled(s): return api(s, "/api/backup")["json"].get("enabled")
 
 with U.Session(br, base=base, outdir="shots") as a:
-    # laptop B = a second browser process (own window, own cookies/storage), so the two windows can really lose/gain X focus
-    def wins():
-        r = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", ""], capture_output=True, text=True)
-        big = set()
-        for w in r.stdout.split():
-            g = subprocess.run(["xdotool", "getwindowgeometry", "--shell", w], capture_output=True, text=True).stdout
-            d = dict(l.split("=") for l in g.split() if "=" in l)
-            if 600 < int(d.get("WIDTH", 0)) < 1500: big.add(w)
-        return big
-    w0 = wins(); b = copy.copy(a)
-    b.b = (a.pw.firefox.launch(headless=False) if br == "firefox" else a.pw.chromium.launch(headless=False, args=["--window-size=1300,1000", "--window-position=0,0"]))
-    b.ctx = b.b.new_context(viewport={"width": 1280, "height": 900}); b.pg = b.ctx.new_page(); b.user = None
-    time.sleep(2); wB = sorted(wins() - w0); wA = sorted(w0)
-    print("X windows A:", wA, "B:", wB, flush=True)
-    def away(s):  # On the Xvfb box (no window manager) the browser never reports a real focus change (X focus moves, document.hasFocus() stays true), so fire the window's own blur/focus events, which the app listens to
-        s.pg.evaluate("window.dispatchEvent(new Event('blur'))")
-    def back(s):
-        s.pg.evaluate("window.dispatchEvent(new Event('focus'))")
-    def focus(ids):  # real X input focus: the other window gets a focus-out, this one a focus-in
-        for w in ids:
-            subprocess.run(["xdotool", "windowraise", w], capture_output=True); subprocess.run(["xdotool", "windowfocus", w], capture_output=True)
-        time.sleep(1)
+    # laptop B = a second browser process on its OWN X display (no window manager here: two windows on one display overlap)
+    xv = subprocess.Popen(["Xvfb", ":92", "-screen", "0", "1600x1000x24"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(2)
+    b = copy.copy(a)
+    benv = {**os.environ, "DISPLAY": ":92"}
+    b.b = (a.pw.firefox.launch(headless=False, env=benv) if br == "firefox" else a.pw.chromium.launch(headless=False, env=benv, args=["--window-size=1300,1000", "--window-position=0,0"]))
+    b.ctx = b.b.new_context(viewport={"width": 1280, "height": 800}); b.pg = b.ctx.new_page(); b.user = None
     for s in (a, b): s.sign_in("ada"); s.open("drive")
     time.sleep(2)
     cur = api(a, "/api/backup")["json"]
@@ -77,18 +61,16 @@ with U.Session(br, base=base, outdir="shots") as a:
     check("B toast: Changed on another device", "Changed on another device" in (toast or ""), toast)
     check("server still says off", server_enabled(a) is False)
     b.shot(f"{br}-3-B-after-conflict (must read Backups off)")
-    # 2. real window focus
-    focus(wB); time.sleep(1); r0 = sync(b).get("refreshes", 0)   # B in front and focused
-    away(b); time.sleep(1.5); focus(wA); a.pg.bring_to_front(); a.click_text("settings:backups-enabled")   # A takes the focus away from B
-    a.shot(f"{br}-4a-A-on"); print("A sync:", sync(a), "server:", api(a, "/api/backup")["json"].get("enabled"), flush=True)
+    # 2. refocus by tab switching: B's Settings tab goes to the background (a 2nd tab in front), A changes backups, B's tab comes back to the front
+    r0 = sync(b).get("refreshes", 0)
+    other = b.ctx.new_page(); other.goto("about:blank"); other.bring_to_front(); time.sleep(1.5)
+    check("B's Settings tab is hidden while away", b.pg.evaluate("document.visibilityState") == "hidden", b.pg.evaluate("document.visibilityState"))
+    a.pg.bring_to_front(); a.click_text("settings:backups-enabled")
+    a.shot(f"{br}-4a-A-on")
     check("A turned backups on again (server)", a.wait_for(lambda: server_enabled(a) is True, secs=8))
-    print("xfocus:", subprocess.run(["xdotool", "getwindowfocus"], capture_output=True, text=True).stdout.strip(), "A hasFocus:", a.pg.evaluate("document.hasFocus()"), flush=True)
-    print("B hasFocus while away:", b.pg.evaluate("document.hasFocus()"), flush=True)
-    b.pg.bring_to_front(); focus(wB); back(b); time.sleep(0.5)      # B comes back
-    check("B re-read on real focus (no hook, no reload)", b.wait_for(lambda: sync(b).get("refreshes", 0) > r0, secs=10), sync(b))
-    if sync(b).get("refreshes", 0) <= r0:  # real focus did not reach the app: check the same code path through the hook, labelled
-        b.hook("account:refocus"); time.sleep(2)
-        check("(hook fallback, NOT real focus) B re-read", sync(b).get("refreshes", 0) > r0, sync(b))
+    b.pg.bring_to_front()      # real tab switch: visibilitychange, no hook, no reload, no Save
+    check("B re-read on tab refocus (no hook, no reload)", b.wait_for(lambda: sync(b).get("refreshes", 0) > r0, secs=10), sync(b))
+    other.close(); time.sleep(1)
     b.shot(f"{br}-4-B-after-focus (must read Backups on)")
     # 3. name
     for s in (a, b): s.pg.keyboard.press("Escape"); time.sleep(0.5)
@@ -117,5 +99,6 @@ with U.Session(br, base=base, outdir="shots") as a:
     y1 = U.dig(a.snapshot(), "home", "files", default=[{}])[0].get("rect", [0, 0, 0, 0])[1]
     check("smoke: wheel scrolls the file list", y1 < y0 - 20, (y0, y1))
     a.shot(f"{br}-6-drive-smoke")
+xv.terminate()
 print("FAILS:", fails)
 sys.exit(1 if fails else 0)
