@@ -2173,7 +2173,11 @@ mod tests {
         use gridcraft_ui_egui::Services;
         let mut app = SheetApp::new(Session::new(), Services::default());
         let mut shell = Shell { started: true, compact, ..Default::default() };
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(width, 600.0)).build_ui(|ui| shell.ui(&mut app, ui));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(width, 600.0))
+            // The web fonts (with ▾ and friends) load in the browser; a bare harness has egui's only.
+            .allow_missing_glyphs()
+            .build_ui(|ui| shell.ui(&mut app, ui));
         h.run();
         let t = house::targets(&h.ctx);
         drop(h);
