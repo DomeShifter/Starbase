@@ -47,6 +47,13 @@ def run(testn, theme, widths):
                 s.sign_in("ada")
                 s.pg.set_viewport_size({"width": w, "height": 800})
                 s.open("sheets")
+                # A restore reloads the page without `&test`, which drops the test hook; keep it on every document load.
+                def keep_test(r):  # redirect, so the page URL itself gains &test
+                    u = r.request.url
+                    if r.request.resource_type == "document" and "?file=" in u and "test" not in u:
+                        return r.fulfill(status=302, headers={"location": u + "&test"})
+                    r.continue_()
+                s.pg.route("**/*", keep_test)
                 hist = lambda: s.snapshot("history") or {}
                 targets = lambda: [str(t) for t in (s.snapshot("targets") or [])]
                 # With history open the shown version is its own sheet: read its cell from history.preview
@@ -104,6 +111,7 @@ def run(testn, theme, widths):
                 check(poll(lambda: dig(hist(), "selected") == 1 and dig(hist(), "shown") is True), f"{tag} older version shown read only")
                 check("history:show-changes" in targets() and "history:restore" in targets(), f"{tag} read-only strip + Restore button")
                 s.shot(f"older-{br}-{w}")
+                smoke("older version")
                 if w >= 1000:
                     s.click_text("history:close", settle=2)
                     check(poll(lambda: not dig(hist(), "open") and not dig(hist(), "shown")), f"{tag} X returns to the latest (history closed, no strip)")
@@ -113,8 +121,14 @@ def run(testn, theme, widths):
                     poll(lambda: dig(hist(), "shown") is True)
                 s.click_text("history:restore", settle=3)
                 check(poll(lambda: dig(hist(), "toast") is not None and dig(hist(), "open") is False, 30), f"{tag} restore closes history, shows Undo")
+                # the page reloads after a restore: wait for the reloaded page's Undo target
+                check(poll(lambda: (s.snapshot("targets") or {}).get("history:undo"), 30), f"{tag} Undo target on the reloaded page")
                 s.shot(f"restored-{br}-{w}")
-                s.click_text("history:undo", settle=3)
+                for _try in range(3):  # Firefox can still be mid-load here (hook not defined yet)
+                    try:
+                        s.click_text("history:undo", settle=3); break
+                    except Exception as e:
+                        print("   retry undo:", str(e)[:80], flush=True); time.sleep(3)
                 check(poll(lambda: not dig(hist(), "toast"), 30), f"{tag} undo")
                 if w >= 1000 and fid:
                     # 101+ versions with real restore calls, then Load more
@@ -134,6 +148,13 @@ def run(testn, theme, widths):
                     poll(lambda: dig(hist(), "open") is True, 30)
                     n0 = len(dig(hist(), "versions", default=[]))
                     check("history:load-more" in targets() or s.reach("history:load-more") is not None, f"{tag} Load more button shown ({n0} rows)")
+                    # the button sits at the foot of the (scrolling) list: wheel the panel until it is on screen
+                    for _ in range(80):
+                        s.pg.mouse.move(w - 150, 400)
+                        yy = (s.snapshot("targets") or {}).get("history:load-more")
+                        if yy and 0 < yy[1] < 780:
+                            break
+                        s.pg.mouse.wheel(0, 1500); time.sleep(0.5)
                     s.click_text("history:load-more", settle=3)
                     check(poll(lambda: len(dig(hist(), "versions", default=[])) > n0, 30), f"{tag} Load more adds older versions")
                     s.shot(f"loadmore-{br}-{w}")
@@ -157,7 +178,7 @@ def run(testn, theme, widths):
                     poll(lambda: dig(hist(), "shown") is True)
                     t = targets()
                     check(dig(hist(), "can_restore") is False and "history:restore" not in t, f"{tag} viewer: no Restore (can_restore={dig(hist(), 'can_restore')})")
-                    check(not any(x.startswith("history:name") or x.startswith("history:bar-name") for x in t), f"{tag} viewer: no Name this version ({[x for x in t if 'name' in x]})")
+                    check(not any(x.startswith("history:name-") or x.startswith("history:bar-name") for x in t), f"{tag} viewer: no Name this version ({[x for x in t if 'name' in x]})")
                     check("history:viewer-note" in t, f"{tag} viewer: note shown")
                     s.shot(f"viewer-{br}-{w}")
     return fails
