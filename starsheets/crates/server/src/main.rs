@@ -364,10 +364,10 @@ async fn accounts(
         (["library-folders"], "POST") => {
             let Some(user) = me else { return Some(error(401, "Sign in first.")) };
             let (Some(files), Some(folder)) = (json.get("my_files"), json["folder"].as_str()) else {
-                return Some(error(400, "Choose a folder in My Files."));
+                return Some(error(400, "Choose a folder in Starbase Drive."));
             };
             let Ok(mount) = serde_json::from_value::<Option<String>>(files.clone()) else {
-                return Some(error(400, "Choose a My Files location."));
+                return Some(error(400, "Choose a Starbase Drive location."));
             };
             let folder = folder.to_string();
             blocking(app, move |a| match mounts::browse(&a.store, &user, mount.as_deref(), &folder) {
@@ -548,7 +548,7 @@ async fn accounts(
                         serde_json::from_value::<Option<mounts::PhotosChoice>>(photos.clone()).ok()?,
                     ))
                 });
-                let Some(parsed) = parsed else { return Some(error(400, "Choose both My Files and Photos.")) };
+                let Some(parsed) = parsed else { return Some(error(400, "Choose both Starbase Drive and Photos.")) };
                 Some(parsed)
             } else {
                 None
