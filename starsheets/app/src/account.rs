@@ -1711,38 +1711,8 @@ impl Account {
         let strip_h = if owner { 30.0 } else { 0.0 };
         let current = (0..sections.len()).rev().find(|&i| self.folder_tops[i] <= self.folders_offset + 4.0).unwrap_or(0);
         let strip_w = (ui.available_width() - ui.spacing().scroll.allocated_width()).max(0.0);
-        if owner {
-            let fill = ui.visuals().window_fill();
-            let strip = ui.allocate_ui_with_layout(egui::vec2(strip_w, strip_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.painter().rect_filled(ui.max_rect(), 0.0, fill);
-                ui.set_min_size(egui::vec2(strip_w, strip_h));
-                if self.folders_offset <= 1.0 {
-                    return;
-                }
-                // Each section name once: the jump links with the current one bold.
-                for (i, name) in sections.iter().enumerate() {
-                    ui.add_space(house::S);
-                    if i == current {
-                        let r = ui.label(RichText::new(*name).strong());
-                        house::target(ctx, &format!("settings:folders:jump:{i}"), r.rect);
-                    } else {
-                        let r = ui.add(house::link(name));
-                        house::target(ctx, &format!("settings:folders:jump:{i}"), r.rect);
-                        if r.clicked() {
-                            self.folders_jump = Some(self.folder_tops[i]);
-                        }
-                    }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let r = ui.add(house::link("Back to top"));
-                    house::target(ctx, "settings:folders:top", r.rect);
-                    if r.clicked() {
-                        self.folders_jump = Some(0.0);
-                    }
-                });
-            });
-            house::target(ctx, "settings:folders:strip", strip.response.rect);
-        }
+        // Room for the strip; it is drawn after the list (below), so its background covers whatever scrolls under it.
+        let strip_rect = ui.allocate_space(egui::vec2(strip_w, strip_h)).1;
         state["strip"] = json!({"shown": owner && self.folders_offset > 1.0, "section": sections[current]});
         let pending = owner && self.storage_pending();
         let bar_h = if pending { 44.0 } else { 0.0 };
@@ -1758,8 +1728,6 @@ impl Account {
         }
         let mut tops = [0.0f32; 3];
         let mut own_bar = None;
-        // Clip exactly at the list edge, so a heading scrolling up never peeks out above it.
-        ui.visuals_mut().clip_rect_margin = 0.0;
         let out = area.show(ui, |ui| {
             let origin = ui.min_rect().top();
             self.shared_notes_ui(ui, ctx);
@@ -1875,6 +1843,39 @@ impl Account {
         });
         self.folder_tops = tops;
         house::target(ctx, "settings:folders:list", out.inner_rect);
+        if owner {
+            // Opaque from the strip down to the list edge: a heading scrolling up never peeks out above the list.
+            let fill = ui.visuals().window_fill();
+            let cover = egui::Rect::from_min_max(strip_rect.min, egui::pos2(strip_rect.max.x, out.inner_rect.top().max(strip_rect.bottom())));
+            ui.painter().rect_filled(cover, 0.0, fill);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(strip_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                if self.folders_offset <= 1.0 {
+                    return;
+                }
+                // Each section name once: the jump links with the current one bold.
+                for (i, name) in sections.iter().enumerate() {
+                    ui.add_space(house::S);
+                    if i == current {
+                        let r = ui.label(RichText::new(*name).strong());
+                        house::target(ctx, &format!("settings:folders:jump:{i}"), r.rect);
+                    } else {
+                        let r = ui.add(house::link(name));
+                        house::target(ctx, &format!("settings:folders:jump:{i}"), r.rect);
+                        if r.clicked() {
+                            self.folders_jump = Some(self.folder_tops[i]);
+                        }
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r = ui.add(house::link("Back to top"));
+                    house::target(ctx, "settings:folders:top", r.rect);
+                    if r.clicked() {
+                        self.folders_jump = Some(0.0);
+                    }
+                });
+            });
+            house::target(ctx, "settings:folders:strip", strip_rect);
+        }
         self.folders_offset = out.state.clamped_offset().y;
         // Sticky Save bar: while the storage choice is open and its own bar is out of view.
         let bar_seen = own_bar.is_some_and(|r| out.inner_rect.contains_rect(r));
