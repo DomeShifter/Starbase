@@ -202,6 +202,27 @@ pub fn field<'t>(text: &'t mut dyn egui::TextBuffer, size: f32) -> egui::TextEdi
     egui::TextEdit::singleline(text).font(egui::FontId::proportional(size)).align(egui::Align2::LEFT_CENTER).margin(vec2(S, XS))
 }
 
+/// A one-line text box the shared way (rounded, padded, BODY text, dim hint). `salt` keeps two
+/// boxes in one dialog apart. Named as a house target so tests can find it.
+pub fn text_box(ui: &mut Ui, salt: &str, text: &mut dyn egui::TextBuffer, hint: &str) -> egui::Response {
+    let r = ui::text_field(ui, &look(), salt, text, hint);
+    target(ui.ctx(), salt, r.rect);
+    r
+}
+
+/// [`text_box`] for a password (dots instead of the text).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn password_box(ui: &mut Ui, salt: &str, text: &mut dyn egui::TextBuffer, hint: &str) -> egui::Response {
+    let r = ui::password_field(ui, &look(), salt, text, hint);
+    target(ui.ctx(), salt, r.rect);
+    r
+}
+
+/// One row of a pick list in a dialog: label at the left, a dim detail at the right.
+pub fn pick_row(ui: &mut Ui, label: &str, detail: Option<&str>) -> egui::Response {
+    ui::list_row(ui, &look(), label, detail, false)
+}
+
 /// Text size in search bars.
 pub const SEARCH_TEXT: f32 = d::text::SEARCH;
 
@@ -801,6 +822,33 @@ mod tests {
         });
         h.run();
         assert!(h.query_by_label("Open face recognition settings").is_none());
+    }
+
+    /// Card 86: a small dialog's footer puts Cancel left of the main button, the main button is
+    /// greyed while `main_on` is false, and its text box is a named target.
+    #[test]
+    fn dialog_footer_and_text_box() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let hit = std::cell::Cell::new(None);
+        let mut text = String::new();
+        let mut h = Harness::builder().with_size(egui::vec2(500.0, 300.0)).build_ui(|ui| {
+            super::text_box(ui, "Format code", &mut text, "e.g. #,##0.00");
+            if let Some(i) = super::actions_gated(ui, &["Cancel", "Apply"], !text.is_empty()) {
+                hit.set(Some(i));
+            }
+        });
+        h.run();
+        let t = super::targets(&h.ctx);
+        let (cancel, apply) = (t["Cancel"].as_array().unwrap()[0].as_f64().unwrap(), t["Apply"].as_array().unwrap()[0].as_f64().unwrap());
+        assert!(cancel < apply, "Cancel must sit left of Apply");
+        assert!(t.get("Format code").is_some(), "the text box is a named target");
+        h.get_by_label("Apply").click();
+        h.run();
+        assert_eq!(hit.get(), None, "a greyed main button does nothing");
+        h.get_by_label("Cancel").click();
+        h.run();
+        assert_eq!(hit.get(), Some(0));
     }
 }
 

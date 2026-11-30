@@ -1049,9 +1049,7 @@ impl Account {
     }
 
     fn field(ui: &mut Ui, text: &mut String, hint: &str, password: bool) -> egui::Response {
-        ui.add(
-            egui::TextEdit::singleline(text).password(password).hint_text(hint).desired_width(f32::INFINITY).margin(vec2(house::M, house::S + 1.0)),
-        )
+        if password { house::password_box(ui, hint, text, hint) } else { house::text_box(ui, hint, text, hint) }
     }
 
     fn messages(&self, ui: &mut Ui) {
