@@ -1,6 +1,7 @@
 //! The home screen's left side: My files, Shared with me, Sharing, Recent, Starred, Bin and the folder tree.
 
 use super::*;
+use crate::foldertree;
 
 /// A row of Photos' "+ New" menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +54,11 @@ impl Home {
     /// from this computer, made in the folder shown (or in My files).
     pub(super) fn new_ui(&mut self, ui: &mut Ui) {
         let here = self.here();
+        if self.view_only() {
+            // A folder I can only view: New is greyed; the reason is the line under the title.
+            ui.add_enabled_ui(false, |ui| header::new_button(ui, "New"));
+            return;
+        }
         let new = header::new_button(ui, "New");
         let open = egui::Popup::menu(&new).show(|ui| {
             house::menu(ui, 260.0);
@@ -137,20 +143,10 @@ impl Home {
 
     pub(super) fn left_ui(&mut self, ui: &mut Ui) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            if let Some(root) = self.mine_root().map(str::to_string) {
-                let mine_label = if self.accounts { "Starbase Drive" } else { "All files" };
-                self.node(ui, mine_label, "home_storage", Some(View::Mine(root.clone())), Some(&root), "mine");
-            }
-            self.extra_folders_ui(ui);
+            self.folder_tree_ui(ui);
+            ui.add_space(house::S);
             if self.accounts {
-                self.node(ui, "Shared with me", "folder_shared", Some(View::Shared(None)), None, "shared");
-                if self.expanded.contains("shared:") {
-                    for top in self.shared_folders.clone() {
-                        self.tree(ui, &top, 1, "shared", &|p| View::Shared(Some(p)));
-                    }
-                }
-            }
-            if self.accounts {
+                self.node(ui, "Shared with me", "folder_shared", Some(View::Shared(None)), None, "sharedlist");
                 let top = ui.cursor().min;
                 self.node(ui, "Sharing", "group", Some(View::Sharing), None, "sharing");
                 house::target(ui.ctx(), "drive:sharing", Rect::from_min_size(top, vec2(ui.available_width(), 34.0)));
@@ -179,31 +175,125 @@ impl Home {
                     ui.label(RichText::new(text).size(12.0).color(theme::text_dim()));
                 });
             }
-            if self.accounts && self.admin {
-                ui.add_space(house::S);
-                ui.separator();
-                self.node(ui, "Everyone's files", "groups", Some(View::Everyone(String::new())), Some(""), "every");
-            }
         });
     }
 
-    /// The other Drive folders of Settings > Folders (card 140): each one a top-level entry under
-    /// its own name, right after My files, read only when opened. Mounted folders that were not
-    /// added there are not shown. Target: `drive:extra:<name>` (each folder).
-    fn extra_folders_ui(&mut self, ui: &mut Ui) {
-        // An extra folder chosen as My files is already the top of the tree.
-        let tops: Vec<String> = self.extra_folders.iter().filter(|p| self.mine_root() != Some(p.as_str())).cloned().collect();
-        if !self.accounts || tops.is_empty() {
-            return;
+    /// The shared folder tree (card tree, PR 2): "Your folders" (My files and what is in it),
+    /// then "Server folders" (the extra folders of Settings > Folders, folders shared with me,
+    /// and Everyone's files for admins). Targets: `drive:tree:*` (foldertree.rs).
+    pub(super) fn folder_tree_ui(&mut self, ui: &mut Ui) {
+        self.ftree.nodes = self.tree_nodes();
+        let extra = self.extra_tops();
+        self.ftree.selected = self.view.as_ref().and_then(view_id).map(|id| match id.strip_prefix("m:") {
+            Some(p) if extra.iter().any(|t| under(p, t)) => format!("x:{p}"),
+            _ => id,
+        });
+        if let Some(e) = foldertree::tree_ui(ui, "drive", &mut self.ftree) {
+            match e {
+                foldertree::Event::Open(id) => {
+                    if let Some(v) = id_view(&id) {
+                        self.navigate(v);
+                    }
+                }
+                foldertree::Event::Expand(id) => {
+                    if let Some(p) = id.strip_prefix("x:") {
+                        self.ask_lazy(ui.ctx(), p, "");
+                    }
+                }
+            }
         }
-        for top in tops {
-            // Its first level is read straight away, so its arrow shows when it has folders.
+        // Extra folders read their first level straight away, so their arrow shows.
+        for top in extra {
             self.ask_lazy(ui.ctx(), &top, "");
-            let start = ui.cursor().min;
-            self.tree(ui, &top, 0, "extra", &View::Mine);
-            let name = top.rsplit('/').next().unwrap_or(&top).to_string();
-            house::target(ui.ctx(), &format!("drive:extra:{name}"), Rect::from_min_size(start, vec2(ui.available_width(), 34.0)));
         }
+    }
+
+    fn extra_tops(&self) -> Vec<String> {
+        if !self.accounts {
+            return Vec::new();
+        }
+        self.extra_folders.iter().filter(|p| self.mine_root() != Some(p.as_str())).cloned().collect()
+    }
+
+    /// Every row the tree may show (it only lists the expanded ones).
+    pub(super) fn tree_nodes(&self) -> Vec<foldertree::Node> {
+        let mut counts: HashMap<&str, u64> = HashMap::new();
+        for f in &self.files {
+            let mut at = f.folder.as_str();
+            loop {
+                *counts.entry(at).or_default() += 1;
+                match at.rfind('/') {
+                    Some(i) => at = &at[..i],
+                    None => break,
+                }
+            }
+        }
+        let count = |p: &str| Some(counts.get(p).copied().unwrap_or(0));
+        let access = |p: &str| match self.folder(p) {
+            Some(f) if !may_edit(&f.role) => foldertree::Access::CanView,
+            Some(f) => match &f.sharing {
+                Some(s) if !s.people.is_empty() => foldertree::Access::Shared(s.people.len() as u32),
+                _ if f.shared => foldertree::Access::Shared(1),
+                _ => foldertree::Access::OnlyYou,
+            },
+            None => foldertree::Access::OnlyYou,
+        };
+        let mut out = Vec::new();
+        let mut walk = |out: &mut Vec<foldertree::Node>, pre: &str, top: &str, name: String, section: foldertree::Section, parent: Option<String>| {
+            let mut stack = vec![(top.to_string(), name, parent)];
+            while let Some((path, name, parent)) = stack.pop() {
+                let id = format!("{pre}:{path}");
+                let kids = self.folder_children(&path);
+                out.push(foldertree::Node {
+                    id: id.clone(),
+                    parent,
+                    name,
+                    section,
+                    access: access(&path),
+                    count: count(&path),
+                    load: foldertree::Load::Ready,
+                    has_children: !kids.is_empty(),
+                });
+                for k in kids {
+                    stack.push((k.clone(), name_of(&k).to_string(), Some(id.clone())));
+                }
+            }
+        };
+        use foldertree::Section::{Server, Yours};
+        if let Some(root) = self.mine_root() {
+            let name = if self.accounts { "Starbase Drive" } else { "All files" };
+            walk(&mut out, "m", root, name.to_string(), Yours, None);
+        }
+        for top in self.extra_tops() {
+            walk(&mut out, "x", &top, name_of(&top).to_string(), Server, None);
+        }
+        if self.accounts {
+            for top in &self.shared_folders {
+                walk(&mut out, "s", top, name_of(top).to_string(), Server, None);
+            }
+            if self.admin {
+                out.push(foldertree::Node {
+                    id: "e:".into(),
+                    parent: None,
+                    name: "Everyone's files".into(),
+                    section: Server,
+                    access: foldertree::Access::Shared(self.people.len() as u32),
+                    count: None,
+                    load: foldertree::Load::Ready,
+                    has_children: self.folders.iter().any(|f| !f.path.is_empty() && !f.path.contains('/')),
+                });
+                let mut tops: Vec<&str> = self.folders.iter().map(|f| f.path.as_str()).filter(|p| !p.is_empty() && !p.contains('/')).collect();
+                tops.sort();
+                for t in tops {
+                    let name = match self.person(t) {
+                        p if p == "me" => "Starbase Drive".to_string(),
+                        p => p,
+                    };
+                    walk(&mut out, "e", t, name, Server, Some("e:".into()));
+                }
+            }
+        }
+        out
     }
 
     /// Drive's "Locked" entry: into Photo Mode at its Locked tab, from a folder (Starbase Drive when
@@ -350,6 +440,29 @@ impl Home {
     }
 }
 
+/// The tree row id of a view (`m:`/`x:` My files and extra folders, `s:` shared, `e:` everyone).
+pub(super) fn view_id(v: &View) -> Option<String> {
+    match v {
+        View::Mine(p) => Some(format!("m:{p}")),
+        View::Shared(Some(p)) => Some(format!("s:{p}")),
+        View::Everyone(p) if p.is_empty() => Some("e:".into()),
+        View::Everyone(p) => Some(format!("e:{p}")),
+        _ => None,
+    }
+}
+
+/// The view a tree row opens.
+pub(super) fn id_view(id: &str) -> Option<View> {
+    let (pre, p) = id.split_once(':')?;
+    let p = p.to_string();
+    match pre {
+        "m" | "x" => Some(View::Mine(p)),
+        "s" => Some(View::Shared(Some(p))),
+        "e" => Some(View::Everyone(p)),
+        _ => None,
+    }
+}
+
 /// Where Drive's "Locked" entry goes first: nowhere when a folder is shown (Photo Mode opens
 /// over it), else My files.
 fn locked_view(view: Option<&View>, space: &str) -> Option<View> {
@@ -363,6 +476,60 @@ fn locked_view(view: Option<&View>, space: &str) -> Option<View> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn seeded() -> Home {
+        let mut h = Home::default();
+        for p in ["a", "a/b", "a/b/c"] {
+            h.folders.push(FolderRow { path: p.into(), role: "owner".into(), ..Default::default() });
+        }
+        for (id, folder) in [("1", "a"), ("2", "a/b"), ("3", "a/b/c")] {
+            h.files.push(FileRow { id: id.into(), name: format!("f{id}.txt"), folder: folder.into(), ..Default::default() });
+        }
+        h
+    }
+
+    /// The tree lists My files' folders with counts that include subfolders.
+    #[test]
+    fn tree_rows_for_a_folder_set() {
+        let h = seeded();
+        let nodes = h.tree_nodes();
+        let a = nodes.iter().find(|n| n.id == "m:a").expect("row a");
+        assert_eq!(a.count, Some(3));
+        assert!(a.has_children);
+        assert_eq!(a.section, foldertree::Section::Yours);
+        let c = nodes.iter().find(|n| n.id == "m:a/b/c").expect("row c");
+        assert!(!c.has_children);
+        assert_eq!(c.parent.as_deref(), Some("m:a/b"));
+    }
+
+    /// The switch flips the count line and what the list holds.
+    #[test]
+    fn switch_flips_count_line() {
+        let mut h = seeded();
+        h.view = Some(View::Mine("a".into()));
+        let (here, all) = h.scope_counts("a");
+        assert_eq!((here, all), (2, 5));
+        assert_eq!(foldertree::count_line(h.scope(), here, all, ("item", "items")), "2 items in this folder · 5 with subfolders");
+        assert_eq!(h.contents().1.len(), 1);
+        h.scope_all = true;
+        assert!(foldertree::count_line(h.scope(), here, all, ("item", "items")).starts_with("5 items with subfolders"));
+        assert_eq!(h.contents().1.len(), 3);
+        let f3 = h.files[2].clone();
+        assert_eq!(h.in_folder_line(&f3).as_deref(), Some("In b \u{203a} c"));
+    }
+
+    /// A folder shared with me to view only: New and Share are blocked, with the reason.
+    #[test]
+    fn viewer_reason_shown() {
+        let mut h = seeded();
+        h.folders.push(FolderRow { path: "bob/x".into(), role: "view".into(), ..Default::default() });
+        h.view = Some(View::Shared(Some("bob/x".into())));
+        assert!(h.view_only());
+        h.view = Some(View::Mine("a".into()));
+        assert!(!h.view_only());
+        assert_eq!(id_view("s:bob/x"), Some(View::Shared(Some("bob/x".into()))));
+        assert_eq!(view_id(&View::Everyone(String::new())).as_deref(), Some("e:"));
+    }
 
     /// Photos' "+ New" menu: New folder, then Upload photos (spelt right), each with an icon.
     #[test]

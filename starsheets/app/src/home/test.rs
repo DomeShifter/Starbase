@@ -34,7 +34,12 @@ impl Home {
         let notes = self.notes.as_ref().map(|n| n.test_state());
         #[cfg(not(target_arch = "wasm32"))]
         let notes: Option<Json> = None;
+        let mut tree = self.ftree.snapshot();
+        tree["scope"] = json!(if self.scope_all { "all" } else { "this" });
+        tree["view_only"] = json!(self.view_only());
         json!({
+            // The left-bar folder tree and the scope switch (card tree, PR 2).
+            "tree": tree,
             "kanban": kanban,
             "notes": notes,
             // The "+ New" button of the top bar (targets "New" in Drive, "photos:new" in Photos).

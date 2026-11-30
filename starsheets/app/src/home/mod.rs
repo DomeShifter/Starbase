@@ -251,6 +251,10 @@ pub struct Home {
     back: Vec<View>,
     forward: Vec<View>,
     expanded: HashSet<String>,
+    /// The left-bar folder tree (card tree, PR 2): expanded rows, "Find a folder", focus.
+    ftree: crate::foldertree::Tree,
+    /// Drive's "how much to show" switch: true = Include subfolders (remembered, `tree_scope_drive`).
+    scope_all: bool,
     list: bool,
     /// List columns and grid cards (viewopts.rs).
     vo: viewopts::ViewOpts,
@@ -398,6 +402,11 @@ fn join(folder: &str, name: &str) -> String {
 
 fn space_of(path: &str) -> &str {
     path.split('/').next().unwrap_or("")
+}
+
+/// `path` is `top` or inside it; the empty top ("" = everything) holds every path.
+pub(super) fn in_scope(path: &str, top: &str) -> bool {
+    top.is_empty() || under(path, top)
 }
 
 fn under(path: &str, top: &str) -> bool {
@@ -1076,6 +1085,33 @@ impl Home {
             && (!self.accounts || path.split('/').nth(1) != Some("starbase-mounts") || root.split('/').nth(1) == Some("starbase-mounts"))
     }
 
+    /// The scope switch as the shared tree's word.
+    pub(super) fn scope(&self) -> crate::foldertree::Scope {
+        if self.scope_all { crate::foldertree::Scope::WithSubfolders } else { crate::foldertree::Scope::ThisFolder }
+    }
+
+    /// Files in the shown folder, and in it with its subfolders (the count line).
+    pub(super) fn scope_counts(&self, p: &str) -> (u64, u64) {
+        let files = self.files.iter().filter(|f| self.drive_path(&f.folder));
+        let (mut here, mut all) = (0, 0);
+        for f in files {
+            if f.folder == p {
+                here += 1;
+            }
+            if in_scope(&f.folder, p) {
+                all += 1;
+            }
+        }
+        let subs = self.folders.iter().filter(|f| f.path != p && !f.path.is_empty() && in_scope(&f.path, p)).count() as u64;
+        let kids = self.folders.iter().filter(|f| f.path != p && parent_of(&f.path) == p).count() as u64;
+        (here + kids, all + subs)
+    }
+
+    /// The shown folder is one I can only look at (shared with me as a viewer).
+    pub(super) fn view_only(&self) -> bool {
+        matches!(self.view.as_ref(), Some(View::Shared(Some(p))) if self.folder(p).is_some_and(|f| !may_edit(&f.role)))
+    }
+
     /// The folder new things go into from here (None: nowhere here, e.g. Recent).
     fn here(&self) -> Option<String> {
         match self.view.as_ref()? {
@@ -1116,6 +1152,10 @@ impl Home {
             return self.sorted(folders, files);
         }
         let (folders, files): (Vec<FolderRow>, Vec<FileRow>) = match self.view.clone() {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) if self.scope_all => (
+                Vec::new(),
+                drive_files().filter(|f| in_scope(&f.folder, &p)).cloned().collect(),
+            ),
             Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => (
                 drive_folders().filter(|f| parent_of(&f.path) == p && !f.path.is_empty() && f.path != p).cloned().collect(),
                 drive_files().filter(|f| f.folder == p).cloned().collect(),
@@ -1325,6 +1365,7 @@ impl Home {
             #[cfg(target_arch = "wasm32")]
             self.boot_notes(ctx);
             self.list = self.store.setting("starsheets_home_list") == Some("1".into());
+            self.scope_all = self.store.setting("tree_scope_drive") == Some("all".into());
             self.vo = viewopts::ViewOpts::load(&self.store);
             if let Some(s) = self.store.setting("starsheets_home_sort").filter(|s| s.len() == 3) {
                 let b = s.as_bytes();

@@ -140,6 +140,9 @@ impl Home {
                 self.sort_menu(ui);
             });
         });
+        if !searching {
+            self.scope_row(ui);
+        }
         if let Some(e) = self.error.clone() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
@@ -486,6 +489,9 @@ impl Home {
 
     /// A file card's second line: the date line (when shown), a search snippet, or the owner's name; empty when none applies.
     pub(super) fn card_sub_text(&self, f: &FileRow) -> String {
+        if let Some(line) = self.in_folder_line(f) {
+            return line;
+        }
         match (&self.view, f.opened) {
             (Some(View::Recent), Some(t)) if self.vo.dates => format!("You opened {}", ago(t)),
             _ if self.found_snippet(&f.id).is_some() => self.found_snippet(&f.id).unwrap_or_default().to_string(),
@@ -494,6 +500,47 @@ impl Home {
             _ if !self.vo.dates => String::new(),
             _ => format!("Modified {}", ago(f.modified)),
         }
+    }
+
+    /// The "This folder | Include subfolders" switch with its count line, under the title, for a
+    /// folder (not Recent, Starred, …). A view-only folder says why Share and New are greyed.
+    /// Targets: `drive:scope:this`, `drive:scope:all`, `drive:scope:count`, `drive:share:why`.
+    pub(super) fn scope_row(&mut self, ui: &mut Ui) {
+        let Some(top) = (match self.view.as_ref() {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => Some(p.clone()),
+            _ => None,
+        }) else {
+            return;
+        };
+        let (here, all) = self.scope_counts(&top);
+        let why = if self.view_only() { crate::foldertree::share_blocked(crate::foldertree::Access::CanView, crate::foldertree::Load::Ready) } else { None };
+        ui.horizontal_wrapped(|ui| {
+            let mut scope = self.scope();
+            if crate::foldertree::scope_ui(ui, "drive", &mut scope, true) {
+                self.scope_all = scope == crate::foldertree::Scope::WithSubfolders;
+                self.store.set_setting("tree_scope_drive", if self.scope_all { "all" } else { "this" });
+            }
+            ui.add_space(house::S);
+            let r = ui.label(RichText::new(crate::foldertree::count_line(scope, here, all, ("item", "items"))).size(house::NOTE).color(theme::text_dim()));
+            house::target(ui.ctx(), "drive:scope:count", r.rect);
+            if let Some(why) = why {
+                ui.add_space(house::S);
+                let r = ui.label(RichText::new(why).size(house::NOTE).color(theme::text_dim()));
+                house::target(ui.ctx(), "drive:share:why", r.rect);
+            }
+        });
+    }
+
+    /// With "Include subfolders" on, a file from a subfolder says where it is: "In Raw › 2024".
+    pub(super) fn in_folder_line(&self, f: &FileRow) -> Option<String> {
+        if !self.scope_all || !self.search.trim().is_empty() {
+            return None;
+        }
+        let top = match self.view.as_ref()? {
+            View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) => p,
+            _ => return None,
+        };
+        sub_folder_line(top, &f.folder)
     }
 
     /// The words around the match inside this file, while a search that found text in it is shown.
@@ -568,7 +615,7 @@ impl Home {
             .collect();
         for ListRow { item, name, icon, owner, modified, size, starred } in rows {
             let snippet = match &item {
-                Item::File(id) => self.found_snippet(id).map(str::to_string),
+                Item::File(id) => self.found_snippet(id).map(str::to_string).or_else(|| self.file(id).and_then(|f| self.in_folder_line(f))),
                 Item::Folder(_) => None,
             };
             let (r, resp) = ui.allocate_exact_size(vec2(w, ROW), Sense::click_and_drag());
@@ -1022,4 +1069,13 @@ mod missing_tests {
         assert!(!folder_missing(&Some(View::Recent), known));
         assert!(!folder_missing(&None, known));
     }
+}
+
+/// "In a › b" for a file in `folder`, below the shown folder `top`; none when it is `top` itself.
+pub(super) fn sub_folder_line(top: &str, folder: &str) -> Option<String> {
+    if folder == top {
+        return None;
+    }
+    let rest = if top.is_empty() { folder } else { folder.strip_prefix(top)?.strip_prefix('/')? };
+    Some(format!("In {}", rest.split('/').collect::<Vec<_>>().join(" \u{203a} ")))
 }
