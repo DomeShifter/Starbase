@@ -1688,11 +1688,7 @@ impl Account {
         };
         let username = me().map(|m| m.username).unwrap_or_default();
         let lists = [
-<<<<<<< HEAD
-            ("drive", "Drive folders", "Drive shows these folders as Starbase Drive. Taking one off the list never deletes files."),
-=======
-            ("drive", "Drive folders", "Drive shows these folders as My Files. Remove only takes a folder off this list; it never deletes it."),
->>>>>>> 0322ba23 (Settings: one Folders tab (Your folders, Server folders + Joining and links, Storage used), sticky strip/Save, Undo on the dialog (card 116 step 2))
+            ("drive", "Drive folders", "Drive shows these folders as Starbase Drive. Remove only takes a folder off this list; it never deletes it."),
             ("photos", "Photos folders", "Photos looks for pictures in these folders. Names you gave to faces are kept if you take one off."),
         ];
         let mut state = json!({"editor": null, "confirm": null});
