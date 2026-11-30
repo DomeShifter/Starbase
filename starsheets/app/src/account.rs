@@ -154,6 +154,7 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         "avatar": crate::avatar::test_state(),
         "linkPreviewChecked": LINK_PREVIEW_SHOWN.with(std::cell::Cell::get),
         "folders": FOLDERS_STATE.with(|s| s.borrow().clone()),
+        "storage": STORAGE_STATE.with(|s| s.borrow().clone()),
         "aiTags": crate::aitags::test_state(),
         "next": crate::continueto::from_address(),
     })
@@ -504,6 +505,9 @@ struct PathEditor {
 thread_local! {
     /// What the Folders tab shows, for the test hook.
     static FOLDERS_STATE: RefCell<Json> = const { RefCell::new(Json::Null) };
+    /// The test hook's view of Where files are kept / first-time setup: the folder chosen,
+    /// "use" or "move", and the open picker's snapshot (null when closed).
+    static STORAGE_STATE: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
 }
 
 #[derive(Default)]
@@ -557,6 +561,8 @@ pub struct Account {
     storage: Option<Json>,
     storage_pick: Option<String>,
     storage_use: bool,
+    /// The shared folder picker (card #71) over Where files are kept / first-time setup.
+    storage_picker: Option<crate::folderpick::FolderPick>,
     /// First-time setup: the setup code the folder list was last asked for with (the server
     /// lists folders only to someone with the code).
     storage_code: String,
@@ -1088,7 +1094,48 @@ impl Account {
         self.storage = None;
         self.storage_pick = None;
         self.storage_use = false;
+        self.storage_picker = None;
         call(&self.inbox, ctx, Method::Get, "api/storage", None, Reply::Storage);
+    }
+
+    /// Opens the folder picker over the folders the server can reach (`prefix`: test targets).
+    fn open_storage_picker(&mut self, prefix: &str) {
+        use crate::folderpick::{FolderPick, Place};
+        let Some(v) = &self.storage else { return };
+        let location = v["location"].as_str().unwrap_or("the server").to_string();
+        let at = self.storage_pick.clone().unwrap_or_default();
+        let at = if storage_folders(v, "folders").contains(&at) { at } else { String::new() };
+        let mut pick = FolderPick::new("Choose where files are kept", "Use", prefix, vec![Place { id: String::new(), label: location }], "", &at);
+        let (folders, here) = storage_children(v, &at);
+        pick.set_folders("", &at, folders);
+        pick.block_here("", &at, here);
+        self.storage_picker = Some(pick);
+    }
+
+    /// The open storage picker: browse (from the list the server already sent), cancel, or take
+    /// the chosen folder (the confirm button underneath still has to be pressed).
+    fn storage_picker_ui(&mut self, ctx: &egui::Context) {
+        use crate::folderpick::Ask;
+        STORAGE_STATE.with(|s| {
+            *s.borrow_mut() =
+                json!({ "pick": self.storage_pick, "use": self.storage_use, "picker": self.storage_picker.as_ref().map(|p| p.snapshot()) })
+        });
+        let (Some(pick), Some(v)) = (self.storage_picker.as_mut(), self.storage.as_ref()) else { return };
+        match pick.show(ctx) {
+            None => {}
+            Some(Ask::Browse { place, at }) => {
+                let (folders, here) = storage_children(v, &at);
+                pick.set_folders(&place, &at, folders);
+                pick.block_here(&place, &at, here);
+                ctx.request_repaint();
+            }
+            Some(Ask::Cancel) => self.storage_picker = None,
+            Some(Ask::Use { at, .. }) => {
+                self.storage_use = storage_has_files(v, &at);
+                self.storage_pick = Some(at);
+                self.storage_picker = None;
+            }
+        }
     }
 
     /// Where files are kept (owner): the folder in use, and a list of the folders the server can
@@ -1098,6 +1145,7 @@ impl Account {
         let mut close = false;
         let mut cancel = false;
         let mut go = false;
+        let mut choose = false;
         let v = self.storage.clone();
         house::dialog(ctx, "starsheets_settings", 560.0, "Settings", Some(&mut close), |ui| {
             if self.settings_tabs(ui) {
@@ -1113,44 +1161,19 @@ impl Account {
             let heading = ui.label(RichText::new("Where files are kept").strong().color(theme::text()));
             house::target(ctx, "settings:storage", heading.rect);
             house::text(ui, &format!("Now: {}", here(current)));
-            house::note(
-                ui,
-                "Choose another folder below. These are the folders the server can reach; to offer others, give the server a bigger folder when it's installed.",
-            );
+            house::note(ui, "These are the folders the server can reach; to offer others, give the server a bigger folder when it's installed.");
             house::gap(ui);
-            let folders: Vec<String> = v["folders"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
-            let with_files: Vec<String> = v["has_files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
             let pick = self.storage_pick.clone().unwrap_or_default();
-            egui::Frame::NONE.stroke(egui::Stroke::new(1.0, theme::divider())).corner_radius(8).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
-                egui::ScrollArea::vertical().max_height(280.0).min_scrolled_height(280.0).auto_shrink([false, false]).show(ui, |ui| {
-                    for f in std::iter::once(String::new()).chain(folders.iter().cloned()) {
-                        let depth = if f.is_empty() { 0 } else { f.matches('/').count() + 1 };
-                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
-                        let p = ui.painter().clone();
-                        if pick == f {
-                            p.rect_filled(r, 6, theme::drive_selection());
-                        } else if resp.hovered() {
-                            p.rect_filled(r, 6, theme::menu_hover());
-                        }
-                        let x = r.left() + 8.0 + depth as f32 * 18.0;
-                        if let Some(img) = crate::icons::icon("folder") {
-                            img.paint_at(ui, egui::Rect::from_center_size(egui::pos2(x + 10.0, r.center().y), vec2(18.0, 18.0)));
-                        }
-                        let mut label = if f.is_empty() { format!("{location} (the top)") } else { f.rsplit('/').next().unwrap_or(&f).to_string() };
-                        if f == current {
-                            label.push_str("  · in use");
-                        } else if with_files.contains(&f) || (f.is_empty() && v["top_has_files"].as_bool().unwrap_or(false)) {
-                            label.push_str("  · has Starbase files");
-                        }
-                        p.text(egui::pos2(x + 28.0, r.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.0), theme::text());
-                        if resp.clicked() {
-                            self.storage_pick = Some(f.clone());
-                            self.storage_use = with_files.contains(&f) || (f.is_empty() && v["top_has_files"].as_bool().unwrap_or(false));
-                        }
-                    }
-                });
+            ui.horizontal(|ui| {
+                let chosen = if pick == current { "Choose another folder:".to_string() } else { format!("Chosen: {}", here(&pick)) };
+                house::text(ui, &chosen);
+                let r = ui.add_enabled(!self.busy, house::secondary("Choose folder…"));
+                house::target(ctx, "settings:storage:choose", r.rect);
+                if r.clicked() {
+                    choose = true;
+                }
             });
-            let target_has = with_files.contains(&pick) || (pick.is_empty() && v["top_has_files"].as_bool().unwrap_or(false));
+            let target_has = storage_has_files(v, &pick);
             if pick != current {
                 house::gap(ui);
                 if target_has {
@@ -1174,6 +1197,14 @@ impl Account {
                 None => {}
             }
         });
+        if choose {
+            self.open_storage_picker("settings:storage");
+        }
+        let open = self.storage_picker.is_some();
+        self.storage_picker_ui(ctx);
+        if open {
+            return;
+        }
         if close || cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.dialog = Dialog::None;
         } else if go && !self.busy {
@@ -1877,6 +1908,7 @@ impl Account {
 
     fn setup(&mut self, ctx: &egui::Context) {
         let mut go = false;
+        let mut choose = false;
         house::dialog(ctx, "starsheets_setup", 400.0, "Welcome to Starbase", None, |ui| {
             house::note(ui, "This server has no accounts yet. Make yours: you'll be its owner and can add other people afterwards.");
             house::note(
@@ -1911,30 +1943,35 @@ impl Account {
             ui.add_space(house::S);
             let r = Self::field(ui, &mut self.password2, "Password again", true);
             go |= Self::enter(ui, &r);
-            // Where files go: the server's own folder, or a folder inside it.
-            let folders: Vec<String> = self
-                .storage
-                .as_ref()
-                .map(|v| v["folders"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect())
-                .unwrap_or_default();
-            if !folders.is_empty() {
+            // Where files go: the server's own folder, or a folder inside it (the shared picker).
+            if self.storage.as_ref().is_some_and(|v| !storage_folders(v, "folders").is_empty()) {
                 house::gap(ui);
                 house::label(
                     ui,
                     "Where to keep files",
                     "Your spreadsheets are saved here. You can change it later (your avatar › Where files are kept).",
                 );
-                let mut labels = vec!["The top folder".to_string()];
-                labels.extend(folders.iter().map(|f| f.replace('/', " › ")));
-                let mut i = self.storage_pick.as_ref().and_then(|p| folders.iter().position(|f| f == p)).map_or(0, |i| i + 1);
-                let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-                if house::select(ui, "starsheets_setup_folder", ui.available_width(), &mut i, &refs, &[0]) {
-                    self.storage_pick = Some(if i == 0 { String::new() } else { folders[i - 1].clone() });
-                }
+                let pick = self.storage_pick.clone().unwrap_or_default();
+                ui.horizontal(|ui| {
+                    house::text(ui, &if pick.is_empty() { "The top folder".to_string() } else { pick.replace('/', " › ") });
+                    let r = ui.add(house::secondary("Choose folder…"));
+                    house::target(ctx, "setup:storage:choose", r.rect);
+                    if r.clicked() {
+                        choose = true;
+                    }
+                });
             }
             self.messages(ui);
             go |= house::actions(ui, &["Create account"]).is_some();
         });
+        if choose {
+            self.open_storage_picker("setup:storage");
+        }
+        let open = self.storage_picker.is_some();
+        self.storage_picker_ui(ctx);
+        if open {
+            return;
+        }
         if go && !self.busy {
             if self.password != self.password2 {
                 self.error = Some("The two passwords are different.".into());
@@ -2285,5 +2322,61 @@ impl Account {
             let url = format!("api/users/sso?username={}", crate::files::enc(&who));
             call(&self.inbox, ctx, Method::Delete, &url, None, move |_| Reply::Done(format!("Removed {who}'s single sign-on link.")));
         }
+    }
+}
+
+/// A list of folder paths from the server's api/storage reply (`key`: "folders" or "has_files").
+fn storage_folders(v: &Json, key: &str) -> Vec<String> {
+    v[key].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect()
+}
+
+/// Whether folder `f` ("" = the top) already holds Starbase files.
+fn storage_has_files(v: &Json, f: &str) -> bool {
+    if f.is_empty() { v["top_has_files"].as_bool().unwrap_or(false) } else { storage_folders(v, "has_files").iter().any(|h| h == f) }
+}
+
+/// The folders inside `at` for the storage picker, with "in use" / "has Starbase files" as dim
+/// notes. The server's list is flat (every folder it can reach), so it is answered here.
+fn storage_children(v: &Json, at: &str) -> (Vec<crate::folderpick::Folder>, Option<String>) {
+    let all = storage_folders(v, "folders");
+    let current = v["current"].as_str().unwrap_or("");
+    let parent = |f: &str| f.rsplit_once('/').map_or("", |(p, _)| p).to_string();
+    let note = |f: &str| {
+        if f == current {
+            "in use".to_string()
+        } else if storage_has_files(v, f) {
+            "has Starbase files".to_string()
+        } else {
+            String::new()
+        }
+    };
+    let mut kids: Vec<crate::folderpick::Folder> = all
+        .iter()
+        .filter(|f| parent(f) == at)
+        .map(|f| crate::folderpick::Folder {
+            name: f.rsplit('/').next().unwrap_or(f).to_string(),
+            note: note(f),
+            inside: all.iter().any(|g| parent(g) == *f),
+            blocked: None,
+        })
+        .collect();
+    kids.sort_by_key(|f| f.name.to_lowercase());
+    (kids, None)
+}
+
+#[cfg(test)]
+mod storage_picker_tests {
+    use super::{storage_children, storage_has_files};
+    use serde_json::json;
+
+    #[test]
+    fn children_carry_the_dim_notes() {
+        let v = json!({ "current": "data", "folders": ["data", "old", "old/x", "b"], "has_files": ["old"], "top_has_files": true });
+        let (kids, here) = storage_children(&v, "");
+        let rows: Vec<(&str, &str, bool)> = kids.iter().map(|f| (f.name.as_str(), f.note.as_str(), f.inside)).collect();
+        assert_eq!(rows, [("b", "", false), ("data", "in use", false), ("old", "has Starbase files", true)]);
+        assert_eq!(here, None);
+        assert_eq!(storage_children(&v, "old").0.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["x"]);
+        assert!(storage_has_files(&v, "") && storage_has_files(&v, "old") && !storage_has_files(&v, "b"));
     }
 }

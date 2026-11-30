@@ -95,20 +95,11 @@ impl Home {
             ui.close();
         }
         if row(ui, "drive_file_move", "Move to…", "", can_edit && !is_space) {
-            // Start in the folder they're in now, opened up to it.
-            let here = match item {
-                Item::File(id) => self.file(id).map(|f| f.folder.clone()),
-                Item::Folder(p) => Some(parent_of(p).to_string()),
-            };
-            let mut expanded = HashSet::new();
-            if let Some(h) = &here {
-                let mut p = h.clone();
-                while !p.is_empty() {
-                    expanded.insert(p.clone());
-                    p = parent_of(&p).to_string();
-                }
-            }
-            self.move_to = Some(MoveTo { items: targets.clone(), target: None, expanded });
+            self.open_move_to(ui.ctx(), item, targets.clone(), true);
+            ui.close();
+        }
+        if row(ui, "content_copy", "Copy to…", "", !is_space) {
+            self.open_move_to(ui.ctx(), item, targets.clone(), false);
             ui.close();
         }
         if row(ui, "content_cut", "Cut", "Ctrl+X", can_edit && !is_space) {
@@ -346,25 +337,46 @@ impl Home {
         }
     }
 
-    /// Move to…: a folder tree (your folders, folders shared with you that you can edit, and for
-    /// the server's owner everyone's), pick one, Move here.
-    pub(super) fn move_to_ui(&mut self, ctx: &egui::Context) {
-        let Some(mv) = self.move_to.as_ref() else { return };
-        let (items, mut target, mut expanded) = (mv.items.clone(), mv.target.clone(), mv.expanded.clone());
-        let what = if items.len() == 1 {
-            let label = match &items[0] {
-                Item::Folder(f) => name_of(f).to_string(),
-                Item::File(id) => self.files.iter().find(|f| f.id == *id).map_or_else(String::new, |f| f.name.clone()),
-            };
-            format!("Move \u{201c}{label}\u{201d}")
-        } else {
-            format!("Move {} items", items.len())
+    /// Opens the shared folder picker (card #71) for Move to… (`cut`) or Copy to…, looking at
+    /// the folder `item` is in now.
+    fn open_move_to(&mut self, ctx: &egui::Context, item: &Item, items: Vec<Item>, cut: bool) {
+        use crate::folderpick::{FolderPick, Place};
+        let here = match item {
+            Item::File(id) => self.file(id).map(|f| f.folder.clone()).unwrap_or_default(),
+            Item::Folder(p) => parent_of(p).to_string(),
         };
-        // Where things can go: folders you can edit, not into a folder being moved.
-        let moving: Vec<String> = items.iter().filter_map(|i| if let Item::Folder(p) = i { Some(p.clone()) } else { None }).collect();
-        let ok = |path: &str, role: &str| may_edit(role) && !moving.iter().any(|m| under(path, m));
+        let places: Vec<Place> = self.move_places().into_iter().map(|(id, label)| Place { id, label }).collect();
+        // Start in the place holding `here` (the longest one it is under), at `here` inside it.
+        let (place, at) = places
+            .iter()
+            .filter(|p| p.id.is_empty() || under(&here, &p.id))
+            .max_by_key(|p| p.id.len())
+            .map(|p| (p.id.clone(), here.strip_prefix(&p.id).unwrap_or("").trim_start_matches('/').to_string()))
+            .unwrap_or_default();
+        let label = if items.len() == 1 {
+            match &items[0] {
+                Item::Folder(f) => format!("\u{201c}{}\u{201d}", name_of(f)),
+                Item::File(id) => format!("\u{201c}{}\u{201d}", self.file(id).map_or("", |f| f.name.as_str())),
+            }
+        } else {
+            format!("{} items", items.len())
+        };
+        let (title, verb, prefix) =
+            if cut { (format!("Move {label}"), "Move to", "drive:move") } else { (format!("Copy {label}"), "Copy to", "drive:copy") };
+        let mut pick = FolderPick::new(&title, verb, prefix, places, &place, &at);
+        let mut mv = MoveTo { items, cut, pick: FolderPick::new("", "", "", Vec::new(), "", "") };
+        let ask = pick.browse();
+        self.answer_move_browse(&mut pick, &mv, ask);
+        mv.pick = pick;
+        self.move_to = Some(mv);
+        ctx.request_repaint();
+    }
+
+    /// The top places of Move to… / Copy to…: (folder path, label). Your files, folders shared
+    /// with you that you can edit, and for the server's owner everyone's.
+    fn move_places(&self) -> Vec<(String, String)> {
         let mut tops: Vec<(String, String)> =
-            self.mine_root().map(|root| (root.to_string(), if self.accounts { "My files".into() } else { "All files".into() })).into_iter().collect();
+            self.mine_root().map(|root| (root.to_string(), if self.accounts { "My Files".into() } else { "All files".into() })).into_iter().collect();
         for t in &self.shared_folders {
             if self.folder(t).is_some_and(|f| may_edit(&f.role)) {
                 tops.push((t.clone(), format!("{} (shared by {})", name_of(t), self.person(space_of(t)))));
@@ -375,86 +387,35 @@ impl Home {
                 tops.push((f.path.clone(), format!("{}'s files", self.person(&f.path))));
             }
         }
-        let folders: Vec<_> = self.folders.iter().filter(|f| self.drive_path(&f.path)).cloned().collect();
-        let mut close = false;
-        let mut choice = None;
-        house::dialog(ctx, "home_move_to", 460.0, &what, Some(&mut close), |ui| {
-            house::note(ui, "Pick the folder to move to.");
-            ui.add_space(house::S);
-            egui::Frame::NONE.stroke(Stroke::new(1.0, theme::DIVIDER)).corner_radius(8).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
-                egui::ScrollArea::vertical().max_height(320.0).min_scrolled_height(320.0).auto_shrink([false, false]).show(ui, |ui| {
-                    fn rows(ui: &mut Ui, t: &mut PickTree, path: &str, label: &str, depth: usize) {
-                        let role = t.folders.iter().find(|f| f.path == path).map_or("owner", |f| f.role.as_str());
-                        let allowed = (t.ok)(path, role);
-                        let mut kids: Vec<&FolderRow> = t.folders.iter().filter(|f| parent_of(&f.path) == path && f.path != path).collect();
-                        kids.sort_by_key(|f| name_of(&f.path).to_lowercase());
-                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-                        let p = ui.painter().clone();
-                        let picked = t.target.as_deref() == Some(path);
-                        if picked {
-                            p.rect_filled(r, 6, theme::SHARE);
-                        } else if resp.hovered() && allowed {
-                            p.rect_filled(r, 6, theme::MENU_HOVER);
-                        }
-                        let x = r.left() + 4.0 + depth as f32 * 18.0;
-                        let arrow = Rect::from_center_size(egui::pos2(x + 10.0, r.center().y), vec2(20.0, 20.0));
-                        let open = t.expanded.contains(path);
-                        let mut toggled = false;
-                        if !kids.is_empty() {
-                            if let Some(img) = crate::icons::icon(if open { "expand_more" } else { "chevron_right" }) {
-                                img.paint_at(ui, arrow);
-                            }
-                            if resp.clicked() && ui.input(|i| i.pointer.interact_pos().is_some_and(|q| arrow.expand(4.0).contains(q))) {
-                                toggled = true;
-                                if open {
-                                    t.expanded.remove(path);
-                                } else {
-                                    t.expanded.insert(path.to_string());
-                                }
-                            }
-                        }
-                        let f = t.folders.iter().find(|f| f.path == path).cloned().unwrap_or_default();
-                        folder_icon(ui, &f, Rect::from_center_size(egui::pos2(x + 34.0, r.center().y), vec2(20.0, 20.0)));
-                        p.text(
-                            egui::pos2(x + 52.0, r.center().y),
-                            Align2::LEFT_CENTER,
-                            label,
-                            FontId::proportional(14.0),
-                            if allowed { theme::TEXT } else { theme::DIVIDER },
-                        );
-                        if resp.clicked() && !toggled && allowed {
-                            *t.target = Some(path.to_string());
-                        }
-                        if resp.double_clicked() && !kids.is_empty() {
-                            t.expanded.insert(path.to_string());
-                        }
-                        if t.expanded.contains(path) {
-                            for k in kids {
-                                rows(ui, t, &k.path, name_of(&k.path), depth + 1);
-                            }
-                        }
-                    }
-                    for (path, label) in &tops {
-                        rows(ui, &mut PickTree { folders: &folders, ok: &ok, target: &mut target, expanded: &mut expanded }, path, label, 0);
-                    }
-                });
-            });
-            choice = house::actions_in(ui, &["Cancel", "Move here"], ACCENT);
-        });
-        let mv = self.move_to.as_mut().expect("open");
-        mv.target = target.clone();
-        mv.expanded = expanded;
-        if close || choice == Some(0) || ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.move_to = None;
-        } else if choice == Some(1) {
-            match target {
-                Some(to) => {
-                    let items = self.move_to.take().map(|m| m.items).unwrap_or_default();
-                    self.send_to(ctx, items, to, true);
-                }
-                None => self.error = Some("Pick a folder to move to first.".into()),
+        tops
+    }
+
+    /// Answers the picker's "what's inside" from the folders Drive already has loaded.
+    fn answer_move_browse(&self, pick: &mut crate::folderpick::FolderPick, mv: &MoveTo, ask: crate::folderpick::Ask) {
+        let crate::folderpick::Ask::Browse { place, at } = ask else { return };
+        let full = join_path(&place, &at);
+        let moving: Vec<&str> = mv.items.iter().filter_map(|i| if let Item::Folder(p) = i { Some(p.as_str()) } else { None }).collect();
+        let (folders, here) = move_folders(&self.folders, &full, &moving, mv.cut, |p| self.drive_path(p));
+        pick.set_folders(&place, &at, folders);
+        pick.block_here(&place, &at, here);
+    }
+
+    /// The open Move to… / Copy to… picker.
+    pub(super) fn move_to_ui(&mut self, ctx: &egui::Context) {
+        use crate::folderpick::{Ask, FolderPick};
+        let Some(mut mv) = self.move_to.take() else { return };
+        let mut pick = std::mem::replace(&mut mv.pick, FolderPick::new("", "", "", Vec::new(), "", ""));
+        match pick.show(ctx) {
+            Some(ask @ Ask::Browse { .. }) => {
+                self.answer_move_browse(&mut pick, &mv, ask);
+                ctx.request_repaint();
             }
+            Some(Ask::Cancel) => return,
+            Some(Ask::Use { place, at }) => return self.send_to(ctx, mv.items, join_path(&place, &at), mv.cut),
+            None => {}
         }
+        mv.pick = pick;
+        self.move_to = Some(mv);
     }
 
     /// What Photos asked for (its menu and selection bar): stars, the bin (with Undo), Details.
@@ -760,12 +721,48 @@ impl Home {
     }
 }
 
-/// What the "Move to" folder tree reads and changes as it draws itself, row by row.
-struct PickTree<'a> {
-    folders: &'a [FolderRow],
-    ok: &'a dyn Fn(&str, &str) -> bool,
-    target: &'a mut Option<String>,
-    expanded: &'a mut HashSet<String>,
+/// "a" + "b/c" → "a/b/c" (either may be empty).
+fn join_path(place: &str, at: &str) -> String {
+    match (place.is_empty(), at.is_empty()) {
+        (true, _) => at.to_string(),
+        (_, true) => place.to_string(),
+        _ => format!("{place}/{at}"),
+    }
+}
+
+/// The folders inside `full` for the Move to… / Copy to… picker, and why `full` itself can't be
+/// used (if it can't). A folder you can only view, or one being moved/copied (or inside it), is
+/// greyed out with the reason; you can still go inside it.
+fn move_folders(
+    folders: &[FolderRow],
+    full: &str,
+    moving: &[&str],
+    cut: bool,
+    shown: impl Fn(&str) -> bool,
+) -> (Vec<crate::folderpick::Folder>, Option<String>) {
+    let why = |path: &str| {
+        let role = folders.iter().find(|f| f.path == path).map_or("owner", |f| f.role.as_str());
+        if !may_edit(role) {
+            Some("You can only view this folder".to_string())
+        } else if moving.iter().any(|m| under(path, m)) {
+            Some(format!("You can't {} a folder into itself", if cut { "move" } else { "copy" }))
+        } else {
+            None
+        }
+    };
+    let mut kids: Vec<crate::folderpick::Folder> = folders
+        .iter()
+        .filter(|f| !full.is_empty() || !f.path.is_empty())
+        .filter(|f| f.path != full && parent_of(&f.path) == full && shown(&f.path))
+        .map(|f| crate::folderpick::Folder {
+            name: name_of(&f.path).to_string(),
+            note: if f.shared { "shared".into() } else { String::new() },
+            inside: folders.iter().any(|g| parent_of(&g.path) == f.path && g.path != f.path),
+            blocked: why(&f.path),
+        })
+        .collect();
+    kids.sort_by_key(|f| f.name.to_lowercase());
+    (kids, why(full))
 }
 
 /// Asks again for a file's version list (after a restore or a new version).
@@ -795,5 +792,39 @@ mod paste_message_tests {
         }
         assert!(paste_message("insecure").contains("Ctrl+V"));
         assert_ne!(paste_message("denied"), paste_message("none"));
+    }
+}
+
+#[cfg(test)]
+mod move_folders_tests {
+    use super::{FolderRow, join_path, move_folders};
+
+    fn row(path: &str, role: &str) -> FolderRow {
+        FolderRow { path: path.into(), role: role.into(), ..FolderRow::default() }
+    }
+
+    #[test]
+    fn lists_children_sorted_with_reasons() {
+        let rows = [row("me", "owner"), row("me/b", "owner"), row("me/A", "owner"), row("me/A/x", "owner"), row("me/v", "view")];
+        let (kids, here) = move_folders(&rows, "me", &["me/b"], true, |_| true);
+        let names: Vec<&str> = kids.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["A", "b", "v"]);
+        assert!(kids[0].inside && !kids[1].inside, "only A has folders inside");
+        assert_eq!(kids[0].blocked, None);
+        assert_eq!(kids[1].blocked.as_deref(), Some("You can't move a folder into itself"));
+        assert_eq!(kids[2].blocked.as_deref(), Some("You can only view this folder"));
+        assert_eq!(here, None);
+        let (_, inside_moved) = move_folders(&rows, "me/b", &["me/b"], false, |_| true);
+        assert_eq!(inside_moved.as_deref(), Some("You can't copy a folder into itself"));
+    }
+
+    #[test]
+    fn hidden_folders_stay_out_and_paths_join() {
+        let rows = [row("me", "owner"), row("me/starbase-mounts", "owner")];
+        let (kids, _) = move_folders(&rows, "me", &[], true, |p| !p.ends_with("starbase-mounts"));
+        assert!(kids.is_empty());
+        assert_eq!(join_path("me", ""), "me");
+        assert_eq!(join_path("", "a/b"), "a/b");
+        assert_eq!(join_path("me", "a/b"), "me/a/b");
     }
 }
