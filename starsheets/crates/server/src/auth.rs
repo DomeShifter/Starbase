@@ -31,8 +31,26 @@ pub struct User {
 
 impl User {
     pub fn json(&self) -> Value {
-        json!({ "username": self.username, "name": self.name, "colour": self.colour, "owner": self.owner })
+        json!({ "username": self.username, "name": self.name, "colour": self.colour, "owner": self.owner, "version": self.version() })
     }
+
+    /// The version of the account details a settings window can edit (name, colour): a window
+    /// sends it back as `If-Match` so a save made from older values is refused (409).
+    pub fn version(&self) -> String {
+        fingerprint(&[&self.name, &self.colour])
+    }
+}
+
+/// A short stable fingerprint (FNV-1a, 64 bit) of some settings values: their "version".
+pub fn fingerprint(parts: &[&str]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for p in parts {
+        for b in p.bytes().chain(std::iter::once(0u8)) {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    format!("{h:016x}")
 }
 
 fn users_path(store: &Store) -> std::path::PathBuf {
