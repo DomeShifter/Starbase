@@ -147,6 +147,41 @@ def run_board(s, br, res):
     s.shot(f"{br}-board-3-card")
     s.click_text("kanban:apply-card")
     rec("Apply card saves label and due", poll(lambda: next((c for c in (s.pg.request.get(s.base + "/api/files/" + bid).json()["columns"][0]["cards"]) if c["label"] == "urgent" and c["due"] == "2026-12-24"), None) is not None, 20))
+    cols = lambda: s.pg.request.get(s.base + "/api/files/" + bid).json()
+    # column dialog: Apply column renames and saves
+    s.click_text("kanban:column-edit:0"); time.sleep(1)
+    rec("column dialog shows Apply column", "kanban:column-apply" in tg())
+    s.click_text("kanban:column-name"); s.pg.keyboard.press("Control+A"); s.pg.keyboard.type("Doing")
+    s.shot(f"{br}-board-4-column")
+    s.click_text("kanban:column-apply")
+    rec("Apply column renames", poll(lambda: cols()["columns"][0].get("name", cols()["columns"][0].get("title")) == "Doing", 20))
+    # Reload: a change by someone else shows the banner, Reload picks it up
+    d = cols(); row = next(r for r in s.pg.request.get(s.base + "/api/files").json()["files"] if r["id"] == bid)
+    d["columns"][0]["cards"].append({"title": "Remote card", "number": None, "description": "", "label": "", "due": "", "checklist": []})
+    assert s.pg.request.put(s.base + "/api/files/" + bid, data=d, headers={"If-Match": row["version"]}).ok
+    # no local edits: the board refreshes by itself (poll) and shows the remote card
+    rec("outside change shows without a click", poll(lambda: "kanban:card:0:1" in tg(), 30))
+    # with an open card being edited the notice + Reload button appear; Reload picks the outside change up
+    s.click_text("kanban:add:0"); s.click_text("kanban:card-title"); s.pg.keyboard.type("Typing")
+    d = cols(); row = next(r for r in s.pg.request.get(s.base + "/api/files").json()["files"] if r["id"] == bid)
+    d["columns"][0]["cards"].append({"title": "Second outside", "number": None, "description": "", "label": "", "due": "", "checklist": []})
+    assert s.pg.request.put(s.base + "/api/files/" + bid, data=d, headers={"If-Match": row["version"]}).ok
+    rec("Reload button appears (card being edited)", poll(lambda: "kanban:reload-dialog" in tg(), 30))
+    s.shot(f"{br}-board-4b-notice")
+    s.click_text("kanban:reload-dialog")
+    rec("Reload shows the outside card", poll(lambda: "Second outside" in str(s.snapshot("home.kanban.columns")), 15))
+    s.pg.keyboard.press("Escape"); time.sleep(1)
+    # untick Number cards again
+    s.click_text("kanban:board-menu"); time.sleep(1); s.click_text("kanban:numbering")
+    rec("numbering off", poll(lambda: s.snapshot("home.kanban.numbering") is False, 10))
+    s.pg.reload(wait_until="commit"); s.pg.wait_for_function("window.starsheets", timeout=180000); time.sleep(6)
+    rec("numbering off kept after reload", poll(lambda: s.snapshot("home.kanban.numbering") is False, 20))
+    # Archive card removes it
+    n0 = len(cols()["columns"][0]["cards"])
+    s.click_text("kanban:expand:0:1"); poll(lambda: "kanban:archive-card" in tg(), 10)
+    s.click_text("kanban:archive-card")
+    rec("Archive card removes the card", poll(lambda: len(cols()["columns"][0]["cards"]) == n0 - 1, 20), f"{n0} -> {len(cols()['columns'][0]['cards'])}")
+    s.shot(f"{br}-board-5-final")
 
 
 def check(br, testn, only):
@@ -173,6 +208,6 @@ if __name__ == "__main__":
     ap.add_argument("--browser", choices=("chromium", "firefox")); ap.add_argument("--remote", action="store_true")
     a = ap.parse_args()
     if not a.remote:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/ksp", env="set -o pipefail &&", shots_to=str(Path.home() / ".cache/starbase-shots/sp54")))
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/ksp", env="set -o pipefail &&", shots_to=str(Path.home() / ".cache/starbase-shots/kb88")))
     ok = all([check(b, a.testn, a.only) for b in ((a.browser,) if a.browser else ("chromium", "firefox"))])
     sys.exit(0 if ok else 1)
