@@ -172,15 +172,11 @@ pub fn settings_section<R>(ui: &mut Ui, title: &str, help: &str, body: impl FnOn
 /// One outlined list card: 12 px corners, 1 px `line`, `chrome` fill; rows inside sit flush, split by lines.
 pub fn list<R>(ui: &mut Ui, target_name: &str, body: impl FnOnce(&mut Ui) -> R) -> R {
     let p = palette();
-    let out = Frame::new()
-        .fill(c(p.chrome))
-        .stroke(Stroke::new(1.0, c(p.line)))
-        .corner_radius(CornerRadius::same(radius::LARGE))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.set_width(ui.available_width());
-            body(ui)
-        });
+    let out = Frame::new().fill(c(p.chrome)).stroke(Stroke::new(1.0, c(p.line))).corner_radius(CornerRadius::same(radius::LARGE)).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.set_width(ui.available_width());
+        body(ui)
+    });
     target(ui.ctx(), target_name, out.response.rect);
     out.inner
 }
@@ -449,12 +445,15 @@ pub fn show_snackbar(ctx: &egui::Context) -> bool {
     };
     let p = palette();
     let mut clicked = false;
-    let area = egui::Area::new(egui::Id::new("house_snackbar")).order(egui::Order::Foreground).anchor(Align2::LEFT_BOTTOM, vec2(space::XL, -space::XL)).show(ctx, |ui| {
-        if let Some(r) = snack_body(ui, &p, &words, action.as_deref()) {
-            target(ctx, "snackbar:action", r.rect);
-            clicked = r.clicked();
-        }
-    });
+    let area = egui::Area::new(egui::Id::new("house_snackbar"))
+        .order(egui::Order::Foreground)
+        .anchor(Align2::LEFT_BOTTOM, vec2(space::XL, -space::XL))
+        .show(ctx, |ui| {
+            if let Some(r) = snack_body(ui, &p, &words, action.as_deref()) {
+                target(ctx, "snackbar:action", r.rect);
+                clicked = r.clicked();
+            }
+        });
     target(ctx, "snackbar", area.response.rect);
     let mut snack = SNACK.lock().unwrap_or_else(|e| e.into_inner());
     if clicked {
@@ -578,13 +577,29 @@ fn column(ui: &mut Ui, dark: bool) {
         ui.label(RichText::new(if dark { "Dark (also Photos)" } else { "Light" }).size(text::SECTION_TITLE).strong().color(c(p.text)));
         ui.add_space(space::S);
         // Type: the six sizes.
-        for (name, size) in [("Page title 22", text::PAGE_TITLE), ("File name 18", text::FILE_NAME), ("Section 16", text::SECTION_TITLE), ("Body 14", text::BODY), ("Small 12", text::SMALL), ("Tiny 11", text::TINY)] {
+        for (name, size) in [
+            ("Page title 22", text::PAGE_TITLE),
+            ("File name 18", text::FILE_NAME),
+            ("Section 16", text::SECTION_TITLE),
+            ("Body 14", text::BODY),
+            ("Small 12", text::SMALL),
+            ("Tiny 11", text::TINY),
+        ] {
             ui.label(RichText::new(name).size(size).color(c(p.text)));
         }
         divider(ui);
         // Palette swatches with their contrast on the page.
         ui.horizontal_wrapped(|ui| {
-            for (name, h) in [("accent", p.accent), ("text", p.text), ("muted", p.muted), ("outline", p.outline), ("error", p.error), ("success", p.success), ("warning", p.warning), ("focus", p.focus)] {
+            for (name, h) in [
+                ("accent", p.accent),
+                ("text", p.text),
+                ("muted", p.muted),
+                ("outline", p.outline),
+                ("error", p.error),
+                ("success", p.success),
+                ("warning", p.warning),
+                ("focus", p.focus),
+            ] {
                 let (rect, _) = ui.allocate_exact_size(vec2(56.0, 40.0), Sense::hover());
                 ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(56.0, 20.0)), CornerRadius::same(radius::SMALL), c(h));
                 let words = format!("{name} {:.1}", contrast(h, p.bg));
@@ -618,14 +633,18 @@ fn column(ui: &mut Ui, dark: bool) {
             let confirming = with_gallery(|g| g.confirming);
             list(ui, &t("list"), |ui| {
                 let acts = [(Action::Edit, "Change folder"), (Action::Remove, "Remove from list")];
-                if let Some(a) = list_row(ui, &t("list_row:0"), &Row { icon: Some("folder"), name: "Photos", detail: "/Photos", problem: false, actions: &acts }) {
+                if let Some(a) =
+                    list_row(ui, &t("list_row:0"), &Row { icon: Some("folder"), name: "Photos", detail: "/Photos", problem: false, actions: &acts })
+                {
                     with_gallery(|g| {
                         g.last = t(&format!("list_row:0:{}", a.name()));
                         g.confirming = a == Action::Remove;
                     });
                 }
                 if confirming {
-                    if let Some(yes) = confirm_inline(ui, &t("confirm_inline"), "Take \"Music\" off this list?", "Your files stay where they are.", "Remove") {
+                    if let Some(yes) =
+                        confirm_inline(ui, &t("confirm_inline"), "Take \"Music\" off this list?", "Your files stay where they are.", "Remove")
+                    {
                         with_gallery(|g| {
                             g.confirming = false;
                             g.last = t(if yes { "confirm_inline:confirm" } else { "confirm_inline:cancel" });
@@ -634,7 +653,11 @@ fn column(ui: &mut Ui, dark: bool) {
                             snackbar(&ctx, "Removed \"Music\" from the list", Some("Undo"));
                         }
                     }
-                } else if let Some(a) = list_row(ui, &t("list_row:1"), &Row { icon: Some("folder"), name: "Music", detail: "Not available: the folder was moved", problem: true, actions: &acts }) {
+                } else if let Some(a) = list_row(
+                    ui,
+                    &t("list_row:1"),
+                    &Row { icon: Some("folder"), name: "Music", detail: "Not available: the folder was moved", problem: true, actions: &acts },
+                ) {
                     with_gallery(|g| {
                         g.last = t(&format!("list_row:1:{}", a.name()));
                         g.confirming = a == Action::Remove;

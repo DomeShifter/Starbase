@@ -128,7 +128,6 @@ starsheets/app/src/home/notes/wall.rs raw-radius 1
 starsheets/app/src/home/notes/wall.rs raw-textbox 2
 starsheets/app/src/home/photo_edit.rs raw-colour 8
 starsheets/app/src/home/photo_edit.rs raw-loading 2
-starsheets/app/src/home/photos.rs raw-button 1
 starsheets/app/src/home/photos.rs raw-colour 5
 starsheets/app/src/home/photos.rs raw-loading 2
 starsheets/app/src/home/photos.rs text-size 1
