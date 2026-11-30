@@ -26,13 +26,15 @@ def check(browser, testn, folder):
         path = f"ada/starbase-mounts/{folder}"
         state = lambda: (s.snapshot("account.folders") or {})  # noqa: E731
         row = lambda: next((f for f in (state().get("server") or []) if f.get("path") == path), None)  # noqa: E731
-        s.hook("settings", tab=2)
+        s.click_text("account:avatar")  # real clicks: the home screen has no `settings` hook
+        s.click_text("Settings\u2026")
+        s.click_text("tab:Folders")
         assert s.wait_for(lambda: row() is not None, secs=15), f"{browser}: {path} not in Server folders (is it mounted?)"
         if row().get("given"):
             s.click_text(f"settings:folders:server:row:{path}:remove")
             assert s.wait_for(lambda: not row()["given"], secs=8), "remove (cleanup) failed"
         s.click_text(f"settings:folders:server:row:{path}:add")
-        assert s.wait_for(lambda: row()["given"], secs=8), "Add did not give the folder"
+        assert s.wait_for(lambda: row()["given"], secs=8), f"Add did not give the folder: {state()}"
         s.shot(f"{browser}-given")
         s.click_text(f"settings:folders:server:row:{path}:remove")
         assert s.wait_for(lambda: not row()["given"] and state().get("server_undo") == path, secs=8), "Remove/undo state"
