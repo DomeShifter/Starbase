@@ -16,7 +16,16 @@ def check(browser, testn):
         print(browser, "keys", sorted(h)[:40])
         print(browser, "count", h.get("count"), "scope", h.get("scope"), "avatars-in-snapshot", txt.count("Avatars"))
         print(browser, "photos-snapshot", txt[:1500])
-        return "Avatars" in txt
+        # Photos > Photos lists the picked folder; clicking it narrows, "All photos" goes back.
+        s.click_text("Photos"); time.sleep(3)
+        row = "photos:folder:ada/starbase-mounts/Media/Images/Avatars & Profile Pics"
+        s.click_text(row); time.sleep(6)
+        narrowed = s.snapshot("home.photos") or {}
+        print(browser, "after folder click: count", narrowed.get("count"), "scope", narrowed.get("scope"))
+        s.click_text("photos:library:all"); time.sleep(6)
+        back = s.snapshot("home.photos") or {}
+        print(browser, "after All photos: count", back.get("count"), "scope", back.get("scope"))
+        return (h.get("count") or 0) > 4 and (narrowed.get("count") or 0) > 0 and (back.get("count") or 0) > (narrowed.get("count") or 0)
 
 
 if __name__ == "__main__":
