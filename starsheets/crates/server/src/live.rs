@@ -101,6 +101,9 @@ enum RoomMsg {
         change: crate::imports::SourceChange,
         chain: Vec<String>,
     },
+    /// Who may read what may have changed (sharing, an account removed, something moved): read
+    /// all this file's imports again, so one the allower can no longer read shows needsAccess.
+    RereadImports,
 }
 
 /// A source announces its changes once nothing changed for this long ...
@@ -176,6 +179,23 @@ impl Rooms {
             if let Some(tx) = map.get(dest) {
                 let _ = tx.send(RoomMsg::SourceChanged { source: source.to_string(), change: change.clone(), chain: chain.to_vec() });
             }
+        }
+    }
+
+    /// `source` was replaced as a whole (a save or upload through the files API, a version
+    /// restored) or binned: the open files importing from it read all their imports from it
+    /// again (card #73). A binned source then shows notFound.
+    pub fn source_replaced(&self, index: &crate::imports::ImportIndex, source: &str) {
+        self.source_changed(&index.importers(source), source, &crate::imports::SourceChange::Everything, &[source.to_string()]);
+    }
+
+    /// Access may have changed (sharing, an account removed, a file or folder moved or binned):
+    /// every open file reads all its imports again with the allower's rights now, so an import
+    /// whose allower lost the source shows needsAccess at once, not at the next open (card #73).
+    /// Files without imports read nothing.
+    pub fn reread_imports(&self) {
+        for tx in self.map.lock().unwrap_or_else(|e| e.into_inner()).values() {
+            let _ = tx.send(RoomMsg::RereadImports);
         }
     }
 
@@ -713,6 +733,7 @@ impl Room {
             RoomMsg::Imports { results } => self.imports_arrived(&results),
             RoomMsg::RefreshImports { source } => self.refresh_imports(Some(&source)),
             RoomMsg::SourceChanged { source, change, chain } => self.source_changed(&source, &change, chain),
+            RoomMsg::RereadImports => self.refresh_imports(None),
             // From a connection that isn't (or is no longer) in the room: nothing it says counts.
             RoomMsg::From { client, .. } if !self.clients.contains_key(&client) => {}
             RoomMsg::From { client, msg }
@@ -1379,17 +1400,17 @@ fn save_file(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::App;
     use crate::store::Store;
     use std::collections::HashMap;
     use tokio::sync::mpsc::UnboundedReceiver;
 
-    struct Tab {
+    pub(crate) struct Tab {
         name: String,
-        rx: UnboundedReceiver<String>,
-        session: Session,
+        pub(crate) rx: UnboundedReceiver<String>,
+        pub(crate) session: Session,
         seq: u64,
         cseq: u64,
         /// Who-is-here messages, kept aside.
@@ -1430,7 +1451,7 @@ mod tests {
         (app, id, dir)
     }
 
-    fn next(t: &mut Tab) -> ToClient {
+    pub(crate) fn next(t: &mut Tab) -> ToClient {
         for _ in 0..400 {
             if let Ok(m) = t.rx.try_recv() {
                 let m: ToClient = serde_json::from_str(&m).unwrap();
@@ -1450,7 +1471,7 @@ mod tests {
     }
 
     /// Joins as connection `name` (the server's name for it), from a tab with id `tab`.
-    fn join_as(app: &Shared, file: &str, name: &str, tab: &str, user: Option<crate::auth::User>, can_edit: bool) -> Tab {
+    pub(crate) fn join_as(app: &Shared, file: &str, name: &str, tab: &str, user: Option<crate::auth::User>, can_edit: bool) -> Tab {
         let (out, rx) = unbounded_channel();
         app.rooms.send(app, file, RoomMsg::Join { client: name.into(), tab: tab.into(), user, can_edit, out, have: None });
         let mut t = Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, seen: Vec::new() };
@@ -1467,7 +1488,7 @@ mod tests {
     }
 
     /// Runs a command in the tab and sends what it logged, as the web app does.
-    fn edit(app: &Shared, file: &str, t: &mut Tab, id: &str, p: serde_json::Value) {
+    pub(crate) fn edit(app: &Shared, file: &str, t: &mut Tab, id: &str, p: serde_json::Value) {
         t.session.execute(id, p).unwrap();
         for st in t.session.sync_log.replace(Vec::new()).unwrap() {
             let change = if sync::replayable(&st.id) && sync::server_allows(&st.id) {
@@ -1484,7 +1505,7 @@ mod tests {
     /// Takes one Applied: the sender just notes the revision, others apply the change. A "saved"
     /// notice on the way is skipped: the room saves on its own clock (SAVE_IDLE), so a test that
     /// waits a few seconds gets one in between (card #73).
-    fn take_applied(t: &mut Tab) -> (String, u64) {
+    pub(crate) fn take_applied(t: &mut Tab) -> (String, u64) {
         let mut m = next(t);
         while matches!(m, ToClient::Saved { .. }) {
             m = next(t);
