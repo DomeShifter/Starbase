@@ -2629,8 +2629,8 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             // every open file reads its imports again with the allower's rights now.
             if matches!(r, Ok(Reply::Json(_, 200))) && p2.first().is_some_and(|f| f == "files" || f == "folders" || f == "bin") {
                 match (m2.as_str(), p2.as_slice()) {
-                    ("PUT" | "DELETE", [f, id]) if f == "files" => app.rooms.source_replaced(&app.imports, id),
-                    ("POST", [f, id, _, _, _]) if f == "files" && restored => app.rooms.source_replaced(&app.imports, id),
+                    ("PUT" | "DELETE", [f, id]) if f == "files" => app.rooms.source_replaced(&app, id),
+                    ("POST", [f, id, _, _, _]) if f == "files" && restored => app.rooms.source_replaced(&app, id),
                     ("DELETE", _) => app.rooms.reread_imports(),
                     ("POST", [.., l]) if matches!(l.as_str(), "sharing" | "move" | "restore") => app.rooms.reread_imports(),
                     _ => {}

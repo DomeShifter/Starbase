@@ -1378,3 +1378,46 @@ fn title_and_menus_share_one_row_above_the_toolbar() {
     assert!((menu[1].as_f64().unwrap() - row[1].as_f64().unwrap()).abs() < 20.0, "menus in the title row: {t}");
     assert!(bar[1].as_f64().unwrap() > row[1].as_f64().unwrap() + 20.0, "toolbar below: {t}");
 }
+
+/// Card #109: the comments side panel's layer used to cover the whole page every frame (shut or
+/// open), so a click into the page or the mouse wheel over it reached the panel's layer instead:
+/// in the browser nothing could be typed or scrolled. Real pointer input over the page must reach
+/// the page, with the panel shut and with it open (wide window: it pushes the page aside).
+#[test]
+fn the_page_takes_clicks_and_the_wheel_with_the_comments_panel_shut_or_open() {
+    for open in [false, true] {
+        let mut h = window(1400.0);
+        run(&mut h, "view.commentsPane", json!({"value": open}));
+        steps(&mut h, 4);
+        let page = |h: &mut Harness<'static, Win>| {
+            let r = h.state_mut().state()["pageRects"][0].clone();
+            egui::Rect::from_min_size(
+                egui::pos2(r[0].as_f64().unwrap() as f32, r[1].as_f64().unwrap() as f32),
+                egui::vec2(r[2].as_f64().unwrap() as f32, r[3].as_f64().unwrap() as f32),
+            )
+        };
+        let before = page(&mut h);
+        let pos = egui::pos2(before.center().x, 400.0);
+        assert_eq!(h.ctx.layer_id_at(pos).map(|l| l.order), Some(egui::Order::Background), "open={open}: nothing lies over the page at {pos:?}");
+        // A click into the page, then typing, edits the document.
+        h.input_mut().events.push(Event::PointerMoved(pos));
+        steps(&mut h, 1);
+        for pressed in [true, false] {
+            h.input_mut().events.push(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            steps(&mut h, 1);
+        }
+        type_text(&mut h, "Typed after a click");
+        assert!(body_text(&mut h).contains("Typed after a click"), "open={open}: a click into the page lets the user type");
+        // The wheel over the page scrolls it.
+        let top = page(&mut h).min.y;
+        h.input_mut().events.push(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -240.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        steps(&mut h, 4);
+        assert!(page(&mut h).min.y < top - 1.0, "open={open}: the wheel over the page scrolls it ({top} -> {})", page(&mut h).min.y);
+    }
+}
