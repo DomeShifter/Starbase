@@ -339,7 +339,8 @@ impl Access {
 
     pub fn folder_listed(&self, relpath: &str) -> bool {
         if crate::mounts::private_path(relpath) {
-            return self.folder_role(relpath) == Role::Owner;
+            // The owner and anyone it was given to (Can view too) list its subfolders.
+            return self.folder_role(relpath) > Role::None;
         }
         if self.admin() || crate::store::space_of(relpath) == self.me() {
             return true;
