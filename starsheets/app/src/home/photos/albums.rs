@@ -19,6 +19,8 @@ pub(in crate::home) enum Tab {
     Photos,
     MyFiles,
     Timeline,
+    /// Every picture I starred, in the normal grid (the left list's "Favourites").
+    Favourites,
     Albums,
     Places,
     People,
@@ -29,7 +31,7 @@ pub(in crate::home) enum Tab {
 
 impl Tab {
     pub fn folder_grid(self) -> bool {
-        matches!(self, Self::MyFiles | Self::Photos | Self::Timeline)
+        matches!(self, Self::MyFiles | Self::Photos | Self::Timeline | Self::Favourites)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -38,6 +40,7 @@ impl Tab {
             Tab::Photos => "photos",
             Tab::MyFiles => "my-files",
             Tab::Timeline => "timeline",
+            Tab::Favourites => "favourites",
             Tab::Albums => "albums",
             Tab::Places => "places",
             Tab::People => "people",
@@ -80,6 +83,17 @@ impl Card {
     pub fn api(&self) -> String {
         format!("api/photos/albums/{}", album_path(&self.key()))
     }
+}
+
+/// The id of the fixed Favourites card on the Albums page (no real album has it).
+pub(in crate::home) const FAVOURITES: &str = "favourites";
+
+/// The Favourites card for a library listing (newest first): how many are starred, and the
+/// newest starred picture as the cover.
+pub(super) fn favourites_card(pics: &[super::Pic]) -> Card {
+    let mut starred = pics.iter().filter(|p| p.starred);
+    let cover = starred.clone().next().map(|p| (p.id.clone(), p.v.clone().unwrap_or_default()));
+    Card { id: FAVOURITES.into(), name: "Favourites".into(), count: starred.by_ref().count() as u64, cover, ..Card::default() }
 }
 
 /// An album key (ID or OWNER/ID) as a path, each part encoded.
@@ -140,6 +154,10 @@ pub(in crate::home) struct Albums {
     asked: bool,
     asked_places: bool,
     asked_events: bool,
+    /// The Albums page asked for the library once, to count and cover its Favourites card.
+    asked_favs: bool,
+    /// Favourites card: how many pictures I starred, and the newest one (its cover).
+    pub(super) fav: Card,
     /// The album or place opened.
     pub open: Option<Card>,
     pub selected: HashSet<String>,
@@ -173,6 +191,7 @@ pub(super) fn nav_rows(my_files: bool) -> Vec<NavRow> {
     use NavRow::*;
     let mut rows = vec![
         Go(Tab::Photos, "Photos", "photo_library"),
+        Go(Tab::Favourites, "Favourites", "star"),
         Go(Tab::Albums, "Albums", "folder"),
         Go(Tab::People, "People", "group"),
         Go(Tab::Places, "Places", "location_on"),
@@ -269,6 +288,10 @@ impl Albums {
             self.asked = true;
             get(ctx, store, inbox, "api/photos/albums", |v| Got::Cards(Tab::Albums, v));
         }
+        if self.tab == Tab::Albums && !self.asked_favs {
+            self.asked_favs = true;
+            get(ctx, store, inbox, "api/photos?all=1&sort=taken&desc=1", |v| Got::Cards(Tab::Favourites, v));
+        }
         if self.tab == Tab::Places && !self.asked_places {
             self.asked_places = true;
             get(ctx, store, inbox, "api/photos/places", |v| Got::Cards(Tab::Places, v));
@@ -293,6 +316,7 @@ impl Albums {
             Tab::Places => self.places = cards(v, "places"),
             Tab::People => self.ppl.take(v),
             Tab::Events => self.events = cards(v, "events"),
+            Tab::Favourites => self.fav = favourites_card(&PhotoMode::parse_pics(v)),
             Tab::Photos | Tab::MyFiles | Tab::Timeline | Tab::Duplicates | Tab::Locked => {}
         }
     }
@@ -316,7 +340,7 @@ impl Albums {
         let mut sel: Vec<&String> = self.selected.iter().collect();
         sel.sort();
         json!({
-            "tab": self.tab.name(), "albums": c(&self.albums), "places": c(&self.places), "events": c(&self.events),
+            "tab": self.tab.name(), "favourites": {"count": self.fav.count, "cover": self.fav.cover.as_ref().map(|c| &c.0)}, "albums": c(&self.albums), "places": c(&self.places), "events": c(&self.events),
             "open": self.open.as_ref().map(|c| json!({"id": c.id, "name": c.name, "owner": c.owner, "role": self.role,
                 "members": self.members.iter().map(|m| json!([m.username, m.role])).collect::<Vec<_>>()})),
             "shared": self.shared.iter().map(|c| json!({"id": c.id, "name": c.name, "owner": c.owner, "owner_name": c.owner_name,
@@ -337,6 +361,9 @@ impl PhotoMode {
             self.alb.share.close();
             self.dups.reset();
             self.lk.reset();
+            self.shell.starred_only = t == Tab::Favourites;
+            // The Albums page counts the favourites again (they may have changed since).
+            self.alb.asked_favs = false;
             self.reset_folder();
         }
     }
@@ -519,7 +546,8 @@ impl PhotoMode {
         }
         ui.add_space(house::S);
         let list = match t {
-            Tab::Albums => self.alb.albums.clone(),
+            // Favourites is always the first card of Albums: fixed, never renamed or deleted.
+            Tab::Albums => std::iter::once(Card { id: FAVOURITES.into(), name: "Favourites".into(), ..self.alb.fav.clone() }).chain(self.alb.albums.iter().cloned()).collect(),
             Tab::Events => self.alb.events.clone(),
             _ => self.alb.places.clone(),
         };
@@ -556,13 +584,21 @@ impl PhotoMode {
                     }
                 });
                 if shared.is_empty() {
+                    if t == Tab::Albums && self.alb.albums.is_empty() {
+                        ui.add_space(house::S);
+                        house::note(ui, "No albums yet. Click New album, or right-click pictures in Photos and choose Add to album.");
+                    }
                     break;
                 }
                 ui.add_space(house::XL);
             }
         });
         if let Some(c) = open {
-            self.open_card(&ctx, store, c);
+            if t == Tab::Albums && c.id == FAVOURITES {
+                self.go(Tab::Favourites);
+            } else {
+                self.open_card(&ctx, store, c);
+            }
         }
     }
 
@@ -678,13 +714,14 @@ impl PhotoMode {
                 let t = match s("tab").as_str() {
                     "photos" => Tab::Photos,
                     "timeline" => Tab::Timeline,
+                    "favourites" => Tab::Favourites,
                     "albums" => Tab::Albums,
                     "people" => Tab::People,
                     "places" => Tab::Places,
                     "events" => Tab::Events,
                     "duplicates" => Tab::Duplicates,
                     "locked" => Tab::Locked,
-                    _ => return Err("tab is photos, timeline, albums, people, places, events, duplicates or locked".into()),
+                    _ => return Err("tab is photos, timeline, favourites, albums, people, places, events, duplicates or locked".into()),
                 };
                 self.go(t);
             }
@@ -770,7 +807,7 @@ mod tests {
         let rows = nav_rows(false);
         let split = rows.iter().position(|r| *r == NavRow::Divider).unwrap();
         let names = |s: &[NavRow]| s.iter().filter_map(|r| if let NavRow::Go(_, l, _) = r { Some(*l) } else { None }).collect::<Vec<_>>();
-        assert_eq!(names(&rows[..split]), ["Photos", "Albums", "People", "Places", "Timeline", "Moments"]);
+        assert_eq!(names(&rows[..split]), ["Photos", "Favourites", "Albums", "People", "Places", "Timeline", "Moments"]);
         assert_eq!(names(&rows[split..]), ["Duplicates", "Locked"]);
         assert_eq!(rows.iter().filter(|r| **r == NavRow::Divider).count(), 1);
     }
