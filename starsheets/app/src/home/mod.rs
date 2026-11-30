@@ -638,14 +638,56 @@ impl Home {
     fn play_music(&mut self, ctx: &egui::Context, id: &str) {
         let Some(f) = self.file(id) else { return };
         let name = f.name.clone();
-        let queue: Vec<(String, String)> =
-            self.contents().1.into_iter().filter(|r| items::file_kind(&r.name) == "audio").map(|r| (r.id, r.name)).collect();
+        let queue = self.folder_songs(&f.folder.clone());
+        self.start_songs(ctx, queue, id, &name);
+    }
+
+    /// Replaces the queue with `queue` and plays `id` in it (opens the bar when it is not there).
+    fn start_songs(&mut self, ctx: &egui::Context, queue: Vec<(String, String)>, id: &str, name: &str) {
         match self.music.as_mut() {
-            Some(m) => {
-                m.start(ctx, id, &name);
-                m.set_queue(queue);
+            Some(m) => m.play_list(ctx, queue, id, name),
+            None => self.music = Some(musicbar::MusicBar::open(ctx, id, name, queue)),
+        }
+    }
+
+    /// The sound files of folder `path` in the order shown (name order).
+    fn folder_songs(&self, path: &str) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> =
+            self.files.iter().filter(|f| f.folder == path && items::file_kind(&f.name) == "audio").map(|f| (f.id.clone(), f.name.clone())).collect();
+        v.sort_by_key(|(_, n)| n.to_lowercase());
+        v
+    }
+
+    /// The sound files among `targets`: a file as itself, a folder as its sound files. Empty when
+    /// there are none: then the music rows are not in the right-click menu at all.
+    fn songs_of(&self, targets: &[Item]) -> Vec<(String, String)> {
+        let mut v = Vec::new();
+        for t in targets {
+            match t {
+                Item::File(id) => {
+                    if let Some(f) = self.file(id).filter(|f| items::file_kind(&f.name) == "audio") {
+                        v.push((f.id.clone(), f.name.clone()));
+                    }
+                }
+                Item::Folder(p) => v.extend(self.folder_songs(p)),
             }
-            None => self.music = Some(musicbar::MusicBar::open(ctx, id, &name, queue)),
+        }
+        v
+    }
+
+    /// "Play": these songs replace the queue and the first one starts.
+    fn play_songs(&mut self, ctx: &egui::Context, songs: Vec<(String, String)>) {
+        if let Some((id, name)) = songs.first().cloned() {
+            self.start_songs(ctx, songs, &id, &name);
+        }
+    }
+
+    /// "Play next" (`next`) or "Add to queue". With no bar yet the songs just start playing.
+    fn queue_songs(&mut self, ctx: &egui::Context, songs: Vec<(String, String)>, next: bool) {
+        match self.music.as_mut() {
+            Some(m) if next => m.play_next(songs),
+            Some(m) => m.add(songs),
+            None => self.play_songs(ctx, songs),
         }
     }
 
