@@ -35,8 +35,11 @@ pub(super) struct MusicBar {
     /// The song being played and its name in Drive.
     pub id: String,
     pub name: String,
-    /// The folder's sound files in the order shown: (id, name). Next and previous walk this.
+    /// The songs to play: (id, name). Next and previous walk this; `cur` is the one playing.
     queue: Vec<(String, String)>,
+    cur: usize,
+    /// The queue panel is open (opened from the bar's queue button).
+    queue_open: bool,
     pub playing: bool,
     /// Seconds played and the song's length (0 until the browser knows it).
     pub pos: f64,
@@ -70,7 +73,9 @@ impl MusicBar {
         let mut m = MusicBar {
             id: String::new(),
             name: String::new(),
-            queue,
+            queue: Vec::new(),
+            cur: 0,
+            queue_open: false,
             playing: false,
             pos: 0.0,
             dur: 0.0,
@@ -83,8 +88,58 @@ impl MusicBar {
             #[cfg(target_arch = "wasm32")]
             el: None,
         };
-        m.start(ctx, id, name);
+        m.play_list(ctx, queue, id, name);
         m
+    }
+
+    /// Replaces the queue with `queue` and plays `id` (named `name`) in it; a song that is not in
+    /// the list is put first.
+    pub fn play_list(&mut self, ctx: &egui::Context, mut queue: Vec<(String, String)>, id: &str, name: &str) {
+        let at = queue.iter().position(|(i, _)| i == id).unwrap_or_else(|| {
+            queue.insert(0, (id.to_string(), name.to_string()));
+            0
+        });
+        self.queue = queue;
+        self.cur = at;
+        self.start(ctx, id, name);
+    }
+
+    /// Plays queue place `at` (a click in the queue panel).
+    pub fn jump(&mut self, ctx: &egui::Context, at: usize) {
+        if let Some((id, name)) = self.queue.get(at).cloned() {
+            self.cur = at;
+            self.start(ctx, &id, &name);
+        }
+    }
+
+    /// Puts `songs` right after the one playing ("Play next").
+    pub fn play_next(&mut self, songs: Vec<(String, String)>) {
+        let at = (self.cur + 1).min(self.queue.len());
+        self.queue.splice(at..at, songs);
+    }
+
+    /// Puts `songs` at the end ("Add to queue").
+    pub fn add(&mut self, songs: Vec<(String, String)>) {
+        self.queue.extend(songs);
+    }
+
+    /// Takes queue place `at` out; the song playing stays (its row has no remove button).
+    pub fn remove(&mut self, at: usize) {
+        if at == self.cur || at >= self.queue.len() {
+            return;
+        }
+        self.queue.remove(at);
+        if at < self.cur {
+            self.cur -= 1;
+        }
+    }
+
+    /// Empties the queue except the song playing.
+    pub fn clear(&mut self) {
+        if let Some(now) = self.queue.get(self.cur).cloned() {
+            self.queue = vec![now];
+            self.cur = 0;
+        }
     }
 
     /// Plays another song in the bar (a double-click on a different file).
@@ -104,20 +159,10 @@ impl MusicBar {
         ctx.request_repaint();
     }
 
-    /// Replaces the songs around the current one (the folder changed).
-    pub fn set_queue(&mut self, queue: Vec<(String, String)>) {
-        self.queue = queue;
-    }
-
-    /// Where the current song is in the queue.
-    fn index(&self) -> Option<usize> {
-        self.queue.iter().position(|(i, _)| *i == self.id)
-    }
-
-    /// The song `by` places away, if there is one.
-    pub fn neighbour(&self, by: i32) -> Option<(String, String)> {
-        let at = self.index()? as i32 + by;
-        usize::try_from(at).ok().and_then(|a| self.queue.get(a)).cloned()
+    /// The song `by` places away in the queue, if there is one.
+    fn neighbour(&self, by: i32) -> Option<(usize, String, String)> {
+        let at = usize::try_from(self.cur as i32 + by).ok()?;
+        self.queue.get(at).map(|(i, n)| (at, i.clone(), n.clone()))
     }
 
     /// Next (`1`) or previous (`-1`). Previous restarts the song first when it is well under way.
@@ -127,7 +172,10 @@ impl MusicBar {
             return;
         }
         match self.neighbour(by) {
-            Some((id, name)) => self.start(ctx, &id, &name),
+            Some((at, id, name)) => {
+                self.cur = at;
+                self.start(ctx, &id, &name)
+            }
             None if by < 0 => self.seek(0.0),
             None => {
                 // The last song: stop at its end, bar stays.
@@ -183,6 +231,7 @@ impl MusicBar {
         serde_json::json!({
             "playing": self.playing, "file": self.id, "name": self.name, "pos": self.pos, "dur": self.dur, "vol": self.vol,
             "title": title, "artist": artist, "error": self.error, "queue": self.queue.len(),
+            "cur": self.cur, "queueOpen": self.queue_open, "queueNames": self.queue.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(),
             "element": self.has_element(),
         })
     }
@@ -230,6 +279,9 @@ impl MusicBar {
                         if round_button(ui, "white_close", "Close", "music_close") {
                             close = true;
                         }
+                        if round_button(ui, "queue_music", "Queue", "music_queue") {
+                            act = Some(Act::ToggleQueue);
+                        }
                         ui.spacing_mut().slider_width = 90.0;
                         style_slider(ui);
                         let mut v = self.vol;
@@ -262,10 +314,79 @@ impl MusicBar {
             Some(Act::Toggle) => self.toggle(),
             Some(Act::Seek(t)) => self.seek(t),
             Some(Act::Volume(v)) => self.set_volume(v),
+            Some(Act::ToggleQueue) => self.queue_open = !self.queue_open,
             None => {}
         }
-        close
+        if close {
+            return true;
+        }
+        let area = ui.available_rect_before_wrap();
+        self.queue_panel(ui, area);
+        false
     }
+}
+
+const QUEUE_PANEL: &str = "music_queue";
+
+impl MusicBar {
+    /// The queue panel (shared side panel) over the right of `area`: what is playing and next,
+    /// click a row to jump to it, x to remove, Clear to empty all but the song playing.
+    fn queue_panel(&mut self, ui: &mut Ui, area: egui::Rect) {
+        let ctx = ui.ctx().clone();
+        let look = house::look_in(house::BLUE);
+        let mut open = self.queue_open;
+        let mut jump = None;
+        let mut remove = None;
+        let mut clear = false;
+        let cur = self.cur;
+        let queue = self.queue.clone();
+        let out = starbase_design::ui::side_panel_on_top(&ctx, &look, QUEUE_PANEL, "Queue", area, &mut open, |ui| {
+            if queue.len() > 1 && house_clear(ui) {
+                clear = true;
+            }
+            if queue.len() <= 1 {
+                house::empty_state(ui, Some("music_note"), "Nothing is queued next", "Right-click a song and choose Add to queue.", None);
+            }
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                for (i, (_, name)) in queue.iter().enumerate() {
+                    let now = i == cur;
+                    let r = starbase_design::ui::list_row(ui, &look, &plain_name(name), now.then_some("Now playing"), now);
+                    let r = r.on_hover_text(if now { name.to_string() } else { format!("{name}\nClick to play, right-click to remove") });
+                    house::target(&ctx, &format!("queue_row:{i}"), r.rect);
+                    if !now {
+                        house::target(&ctx, &format!("queue_remove:{i}"), r.rect);
+                        if r.clicked() {
+                            jump = Some(i);
+                        }
+                        if r.secondary_clicked() {
+                            remove = Some(i);
+                        }
+                    }
+                }
+            });
+        });
+        house::remember_side(&ctx, QUEUE_PANEL);
+        if out.inner.is_some() {
+            house::target(&ctx, "music_queue_panel", out.rect);
+        }
+        self.queue_open = open;
+        if clear {
+            self.clear();
+        }
+        if let Some(i) = remove {
+            self.remove(i);
+        }
+        if let Some(i) = jump {
+            self.jump(&ctx, i);
+        }
+    }
+}
+
+/// The panel's "Clear" button; true when pressed.
+fn house_clear(ui: &mut Ui) -> bool {
+    let r = ui.add(house::quiet_with(Some("delete"), "Clear queue", false));
+    house::target(ui.ctx(), "queue_clear", r.rect);
+    r.clicked()
 }
 
 enum Act {
@@ -273,6 +394,7 @@ enum Act {
     Toggle,
     Seek(f64),
     Volume(f32),
+    ToggleQueue,
 }
 
 /// A white icon button on the black bar, named by `tip` for tests and screen readers, and a target.
@@ -520,6 +642,67 @@ mod tests {
         h.get_by_label("Close").click();
         h.run();
         assert!(h.state().1, "Close");
+    }
+
+    fn names(m: &MusicBar) -> Vec<&str> {
+        m.queue.iter().map(|(i, _)| i.as_str()).collect()
+    }
+
+    #[test]
+    fn play_next_add_remove_and_clear_keep_the_song_playing() {
+        let ctx = egui::Context::default();
+        let mut m = MusicBar::open(&ctx, "b.mp3", "b.mp3", queue());
+        assert_eq!(m.cur, 1);
+        m.play_next(vec![("x.mp3".into(), "x.mp3".into())]);
+        m.add(vec![("y.mp3".into(), "y.mp3".into())]);
+        assert_eq!(names(&m), ["a.mp3", "b.mp3", "x.mp3", "c.mp3", "y.mp3"]);
+        m.step(&ctx, 1);
+        assert_eq!(m.id, "x.mp3", "Next plays what was put next");
+        m.remove(m.cur);
+        assert_eq!(m.queue.len(), 5, "the song playing cannot be removed");
+        m.remove(0);
+        assert_eq!((m.cur, m.id.as_str()), (1, "x.mp3"), "removing an earlier song keeps the place");
+        m.jump(&ctx, 3);
+        assert_eq!(m.id, "y.mp3");
+        m.clear();
+        assert_eq!((names(&m), m.cur), (vec!["y.mp3"], 0));
+    }
+
+    #[test]
+    fn a_song_not_in_the_list_is_put_first_and_a_song_may_be_queued_twice() {
+        let ctx = egui::Context::default();
+        let mut m = MusicBar::open(&ctx, "z.mp3", "z.mp3", queue());
+        assert_eq!((m.cur, m.queue.len()), (0, 4));
+        m.add(vec![("z.mp3".into(), "z.mp3".into())]);
+        m.jump(&ctx, 4);
+        m.step(&ctx, -1);
+        assert_eq!(m.id, "c.mp3", "the place, not the id, says where the song is");
+    }
+
+    /// The queue button opens the panel; its rows jump and remove; Clear empties it.
+    #[test]
+    fn the_queue_panel_jumps_removes_and_clears() {
+        let bar = MusicBar::open(&egui::Context::default(), "a.mp3", "a.mp3", queue());
+        let mut h = Harness::builder().with_size(vec2(1000.0, 500.0)).build_ui_state(
+            |ui, st: &mut MusicBar| {
+                st.ui(ui);
+            },
+            bar,
+        );
+        h.run();
+        assert!(!h.state().queue_open);
+        h.get_by_label("Queue").click();
+        h.run();
+        assert!(h.state().queue_open);
+        // The rows are painted (no accessibility label), so remove and jump go through the model.
+        h.state_mut().remove(1);
+        assert_eq!(h.state().queue.len(), 2);
+        let ctx = h.ctx.clone();
+        h.state_mut().jump(&ctx, 1);
+        assert_eq!(h.state().id, "c.mp3");
+        h.get_by_label("Clear queue").click();
+        h.run();
+        assert_eq!(h.state().queue.len(), 1);
     }
 
     #[test]
