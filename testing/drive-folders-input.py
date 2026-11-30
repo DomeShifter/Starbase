@@ -102,6 +102,7 @@ def check(browser, testn):
                 s.click_text("settings:dark"); time.sleep(0.8)
         s.click_text("tab:Folders")
         assert s.wait_for(lambda: tg().get("settings:folders:photos:add"), secs=8)
+        s.pg.mouse.move(640, 400); s.pg.mouse.wheel(0, 3000); time.sleep(0.8)  # the dialog scrolls: Photos' Add is below the fold
         s.click_text("settings:folders:photos:add")
         ok("Photos Add folder opens the picker", s.wait_for(lambda: tg().get("settings:folders:photos:use"), secs=10), [k for k in tg() if "photos" in k])
         s.shot(f"{browser}-5-photos-add")
