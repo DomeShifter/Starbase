@@ -83,6 +83,7 @@ for theme in ("light", "dark"):
         time.sleep(3)
         check("compact survives a reload", s.snapshot("shell.compact") is True and tgt(s, "menu:View") is None, s.snapshot("shell.compact"))
         s.shot(f"slides-compact-{theme}")
+        s.click_xy(1262, 400)  # focus the page after the reload (Firefox ignores the key otherwise)
         s.key("ctrl+shift+f")
         check("compact: menus back", s.snapshot("shell.compact") is False and tgt(s, "menu:View") is not None)
         # Full screen: View > Full screen, then F11, each left with Esc.
@@ -109,6 +110,28 @@ for theme in ("light", "dark"):
             s.key("Escape")
             time.sleep(2)
             check("slideshow ended; editor chrome is back", tgt(s, "chrome:toolbar") is not None)
+
+        # Smoke: type into a slide text box, then wheel-scroll the slide list (needs more slides than fit).
+        s.pg.set_viewport_size({"width": 1280, "height": 800})
+        time.sleep(2)
+        s.click_xy(758, 320)
+        time.sleep(1)
+        s.pg.keyboard.type("Hello", delay=40)
+        time.sleep(1)
+        docs = s.snapshot("documents") or [{}]
+        check("typing into a text box marks the deck changed", bool(docs[0].get("dirty")), docs)
+        s.key("Escape")
+        for _ in range(9):
+            s.click_xy(36, 71)
+        time.sleep(1)
+        check("slides were added", (s.snapshot("slides") or 0) >= 8, s.snapshot("slides"))
+        clip = {"x": 0, "y": 96, "width": 235, "height": 700}
+        before = s.pg.screenshot(clip=clip)
+        s._at(120, 400)
+        s.pg.mouse.wheel(0, 600)
+        time.sleep(1)
+        check("wheel scrolls the slide list", s.pg.screenshot(clip=clip) != before)
+        s.shot(f"slides-list-{theme}")
 
 print("FAILED: " + ", ".join(fails) if fails else "ALL PASS")
 sys.exit(1 if fails else 0)
