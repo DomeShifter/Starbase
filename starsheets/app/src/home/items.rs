@@ -17,6 +17,12 @@ impl Home {
             ("search", "search", "Nothing matches", "Try other words, or clear the filters.")
         } else {
             match &self.view {
+                _ if a_folder && folder_missing(&self.view, |p| self.folder(p).is_some()) => (
+                    "missing",
+                    "folder_open",
+                    "This folder doesn't exist or was moved",
+                    "It may have been renamed, moved, deleted, or you may no longer have access. Go back to Starbase Drive.",
+                ),
                 Some(View::Recent) => ("recent", "history", "No recent files", "Files you open show here."),
                 Some(View::Starred) => ("starred", "star", "Nothing starred yet", "Right-click a file or folder and choose Star to keep it here."),
                 Some(View::Shared(None)) => {
@@ -989,5 +995,31 @@ impl Home {
             }
         });
         ui.add_space(house::M);
+    }
+}
+
+/// Whether the open folder view names a folder that isn't there (a typed or old address, a
+/// folder that was moved, deleted or unshared): the empty page then says so and offers no
+/// Upload or New folder, which would go nowhere. A space's own top ("ada") is never missing.
+pub(super) fn folder_missing(view: &Option<View>, known: impl Fn(&str) -> bool) -> bool {
+    match view {
+        Some(View::Mine(p)) | Some(View::Shared(Some(p))) | Some(View::Everyone(p)) => p.contains('/') && !known(p),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod missing_tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_that_is_not_listed_is_missing_but_a_space_top_never_is() {
+        let known = |p: &str| p == "ada/Team";
+        assert!(folder_missing(&Some(View::Mine("ada/nope".into())), known));
+        assert!(!folder_missing(&Some(View::Mine("ada/Team".into())), known));
+        assert!(!folder_missing(&Some(View::Mine("ada".into())), known));
+        assert!(folder_missing(&Some(View::Shared(Some("bob/gone".into()))), known));
+        assert!(!folder_missing(&Some(View::Recent), known));
+        assert!(!folder_missing(&None, known));
     }
 }
