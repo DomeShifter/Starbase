@@ -2753,7 +2753,13 @@ impl FolderRow {
     fn new(username: &str, path: &str, label: &str, available: bool) -> Self {
         let place = crate::folderlist::show_path(username, path);
         let name = if !label.is_empty() { label.to_string() } else { place.rsplit(" \u{203a} ").next().unwrap_or(&place).to_string() };
-        let detail = if available { place } else { "Not available: the folder was moved or the drive is not connected".to_string() };
+        let detail = if !available {
+            "Not available: the folder was moved or the drive is not connected".to_string()
+        } else if place == name {
+            String::new()
+        } else {
+            place
+        };
         FolderRow { name, detail }
     }
 }
@@ -2821,6 +2827,8 @@ mod folder_row_tests {
     fn name_is_the_label_or_the_last_folder() {
         let r = FolderRow::new("ann", "ann/Documents", "", true);
         assert_eq!(r, FolderRow { name: "Documents".into(), detail: "My Files \u{203a} Documents".into() });
+        let top = FolderRow::new("ann", "ann", "", true);
+        assert_ne!(top.name, top.detail, "a root must not show its name twice");
         let r = FolderRow::new("ann", "shared/Family/Photos", "Family photos", true);
         assert_eq!(r.name, "Family photos");
         assert_eq!(r.detail, "shared \u{203a} Family \u{203a} Photos");
