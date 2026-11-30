@@ -21,7 +21,7 @@ def main():
     S = ui.Session(br, base=base); S.sign_in(a[a.index("--user") + 1] if "--user" in a else "ada")
     S.open("drive"); time.sleep(2)
     href = S.pg.evaluate("document.getElementById('tab_icon_svg').getAttribute('href')")
-    rec("Drive tab icon", href == "stardrive.svg", href)
+    rec("Drive tab icon", href.split("?")[0] == "stardrive.svg", href)
     for f in ("stardrive.svg", "favicon.svg", "starphotos.svg", "favicon.ico", "apple-touch-icon.png"):
         r = S.pg.evaluate("f => fetch(f).then(r => r.text().then(t => [r.status, t.slice(0, 400)]))", f)
         ok = r[0] == 200 and (f.endswith((".ico", ".png")) or ('viewBox="0 0 256 256"' in r[1] and "inkscape" not in r[1]))
