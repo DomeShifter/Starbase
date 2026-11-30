@@ -3,8 +3,8 @@
 use egui::{Color32, RichText, Ui, vec2};
 
 use super::{
-    state::{Editor, Notes, Sure, new_id, now},
     book::{self, Note, State, View},
+    state::{Editor, Notes, Sure, new_id, now},
 };
 use crate::{house, theme};
 

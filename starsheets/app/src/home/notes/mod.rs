@@ -21,6 +21,6 @@ mod state;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod wall;
 
-#[cfg(target_arch = "wasm32")]
-pub(super) use app::Notes;
 pub(super) use book::is_notebook;
+#[cfg(target_arch = "wasm32")]
+pub(super) use state::Notes;

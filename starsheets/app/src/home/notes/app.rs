@@ -1,12 +1,10 @@
 //! The Notes app shell: which notebook is open (and the address bar that names it), loading and
 //! saving the whole file through Drive with a version check, the header, and the hooks in `Home`.
 
-use std::{cell::RefCell, rc::Rc};
-
 use egui::{RichText, Ui, vec2};
 
 use super::{
-    book::{self, Filter, Notebook, State, View},
+    book::{self, Notebook, State, View},
     state::*,
 };
 use crate::{
@@ -81,13 +79,6 @@ fn listen_for_history(ctx: &egui::Context) {
     let _ = w.add_event_listener_with_callback("popstate", on_pop.as_ref().unchecked_ref());
     on_pop.forget();
 }
-
-
-
-
-
-
-
 
 impl Notes {
     fn request(
@@ -498,5 +489,3 @@ impl Home {
         true
     }
 }
-
-
