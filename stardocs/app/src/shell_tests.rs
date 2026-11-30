@@ -1355,3 +1355,26 @@ fn comments_open_in_the_shared_side_panel() {
     steps(&mut n, 4);
     assert_eq!(n.state_mut().state()["commentsPanel"]["pushed"], false);
 }
+
+#[test]
+fn compact_mode_starts_from_the_shared_key_then_the_old_word() {
+    use crate::shell::initial_compact as c;
+    assert!(!c(None, None));
+    assert!(c(None, Some("words,compact")), "the old stored word is migrated");
+    assert!(!c(Some(false), Some("compact")), "the shared key wins once it exists");
+    assert!(c(Some(true), None));
+}
+
+#[test]
+fn title_and_menus_share_one_row_above_the_toolbar() {
+    let mut h = window(1280.0);
+    h.run();
+    let t = crate::shell::targets(&h.ctx);
+    let row = t["chrome:title-menus"].clone();
+    let bar = t["chrome:toolbar"].clone();
+    let menu = t["menu:View"].clone();
+    assert!(row.is_array() && bar.is_array() && menu.is_array(), "{t}");
+    // Row 1 holds the menus (same height as the row), row 2 is the toolbar below it.
+    assert!((menu[1].as_f64().unwrap() - row[1].as_f64().unwrap()).abs() < 20.0, "menus in the title row: {t}");
+    assert!(bar[1].as_f64().unwrap() > row[1].as_f64().unwrap() + 20.0, "toolbar below: {t}");
+}
