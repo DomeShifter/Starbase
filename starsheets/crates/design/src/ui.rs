@@ -379,6 +379,9 @@ pub enum Place {
     Menu,
 }
 
+/// A toolbar item's drawing closure.
+pub type DrawFn<'a> = Box<dyn FnMut(&mut Ui, Place) + 'a>;
+
 /// One unit of an [`overflow_toolbar`]: a single button (Sheets) or a whole group of buttons
 /// (Docs, Slides). A unit is never split: it is in the bar or in the menu, whole.
 pub struct ToolbarItem<'a> {
@@ -387,7 +390,7 @@ pub struct ToolbarItem<'a> {
     /// Draws the unit. In [`Place::Bar`] it is drawn inline; in [`Place::Menu`] it gets the menu's
     /// `Ui` (draw a [`menu_row`] with the same click action, label and icon, or the group itself,
     /// as Docs does).
-    pub draw: Box<dyn FnMut(&mut Ui, Place) + 'a>,
+    pub draw: DrawFn<'a>,
 }
 
 /// What [`overflow_toolbar`] did this frame, for the caller's test hook.
@@ -438,7 +441,7 @@ pub fn overflow_toolbar(
     more_icon: Option<egui::Image<'static>>,
     items: &mut [ToolbarItem<'_>],
 ) -> ToolbarOut {
-    let id = ui.id().with(("overflow_toolbar", id_salt));
+    let id = ui.scope_id().with(("overflow_toolbar", id_salt));
     let before: Option<Vec<f32>> = ui.data(|d| d.get_temp(id));
     let mut widths = before.clone().unwrap_or_default();
     widths.resize(items.len(), 0.0);
