@@ -341,7 +341,7 @@ pub fn thousands(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -401,19 +401,19 @@ pub fn tree_ui(ui: &mut Ui, p: &str, tree: &mut Tree) -> Option<Event> {
         match line {
             Line::Heading(s) => {
                 let r = ui.horizontal(|ui| {
-                    ui.label(RichText::new(s.heading()).size(12.0).strong().color(theme::text_dim()));
+                    ui.label(RichText::new(s.heading()).size(house::NOTE).strong().color(theme::text_dim()));
                     if s == Section::Yours {
                         if let Some(img) = crate::icons::icon("lock") {
                             ui.add(img.fit_to_exact_size(vec2(14.0, 14.0)));
                         }
-                        ui.label(RichText::new("Only you").size(12.0).color(theme::text_dim()));
+                        ui.label(RichText::new("Only you").size(house::NOTE).color(theme::text_dim()));
                     }
                 });
                 let key = if s == Section::Yours { "yours" } else { "server" };
                 house::target(ui.ctx(), &format!("{p}:tree:heading:{key}"), r.response.rect);
             }
             Line::NoMatch => {
-                ui.label(RichText::new("No folders match").size(13.0).color(theme::text_dim()));
+                ui.label(RichText::new("No folders match").size(house::NOTE).color(theme::text_dim()));
             }
             Line::Row { id, depth, arrow } => {
                 if let Some(e) = row_ui(ui, p, tree, &id, depth, arrow) {
@@ -487,10 +487,10 @@ fn row_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, depth: usize, arrow: 
         }
         right.push_str(&thousands(c));
     }
-    let side = painter.layout_no_wrap(right, FontId::proportional(12.0), theme::text_dim());
+    let side = painter.layout_no_wrap(right, FontId::proportional(house::NOTE), theme::text_dim());
     let side_w = side.size().x;
     painter.galley(egui::pos2(r.right() - 8.0 - side_w, r.center().y - side.size().y / 2.0), side, theme::text_dim());
-    let name = painter.layout(n.name.clone(), FontId::proportional(14.0), theme::text(), (r.right() - x - 64.0 - side_w).max(0.0));
+    let name = painter.layout(n.name.clone(), FontId::proportional(house::BODY), theme::text(), (r.right() - x - 64.0 - side_w).max(0.0));
     painter.galley(egui::pos2(x + 52.0, r.center().y - name.size().y.min(ROW_H) / 2.0), name, theme::text());
     if let Some(t) = toggled {
         return t;
@@ -518,7 +518,7 @@ pub fn scope_ui(ui: &mut Ui, p: &str, scope: &mut Scope, enabled: bool) -> bool 
         }
         if enabled
             && ui.input(|i| i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowRight))
-            && ui.memory(|m| m.focused().is_some_and(|f| f == ui.id()))
+            && ui.memory(|m| m.focused().is_some_and(|f| f == ui.scope_id()))
         {
             *scope = if *scope == Scope::ThisFolder { Scope::WithSubfolders } else { Scope::ThisFolder };
             changed = true;
