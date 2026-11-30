@@ -624,13 +624,7 @@ pub fn confirm_dialog_with(
 /// One line of text that never wraps: anything wider than `max_w` is cut with "…" (tree rows,
 /// list rows, any long name in a fixed-height row). Returns the galley and whether it was cut, so
 /// the caller can show the full text on hover.
-pub fn one_line(
-    painter: &egui::Painter,
-    text: &str,
-    font: egui::FontId,
-    color: Color32,
-    max_w: f32,
-) -> (std::sync::Arc<egui::Galley>, bool) {
+pub fn one_line(painter: &egui::Painter, text: &str, font: egui::FontId, color: Color32, max_w: f32) -> (std::sync::Arc<egui::Galley>, bool) {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(max_w.max(0.0));
     let g = painter.layout_job(job);
@@ -650,8 +644,8 @@ mod tests {
     #[test]
     fn one_line_cuts_long_names_with_an_ellipsis() {
         let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            let p = ctx.layer_painter(egui::LayerId::background());
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = ui.painter().clone();
             let font = egui::FontId::proportional(14.0);
             let long = "x".repeat(150);
             for w in [200.0, 600.0] {
@@ -666,7 +660,6 @@ mod tests {
             }
         });
     }
-
 
     fn lum(c: Color32) -> u32 {
         (u32::from(c.r()) * 3 + u32::from(c.g()) * 6 + u32::from(c.b())) / 10
