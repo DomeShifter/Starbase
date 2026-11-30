@@ -1375,9 +1375,11 @@ impl Editor {
         p.rect_filled(rect, 4.0, Color32::from_white_alpha(10));
         if let Some(h) = &self.hist {
             let top = h.iter().flatten().copied().max().unwrap_or(1).max(1) as f32;
-            let at = |i: usize, v: u32| pos2(rect.left() + rect.width() * (i as f32 + 0.5) / 256.0, rect.bottom() - 2.0 - (rect.height() - 4.0) * (v as f32 / top).sqrt());
-            for i in 0..256 {
-                p.line_segment([pos2(at(i, 0).x, rect.bottom() - 2.0), at(i, h[0][i])], Stroke::new(rect.width() / 256.0, Color32::from_white_alpha(70)));
+            let at = |i: usize, v: u32| {
+                pos2(rect.left() + rect.width() * (i as f32 + 0.5) / 256.0, rect.bottom() - 2.0 - (rect.height() - 4.0) * (v as f32 / top).sqrt())
+            };
+            for (i, &n) in h[0].iter().enumerate() {
+                p.line_segment([pos2(at(i, 0).x, rect.bottom() - 2.0), at(i, n)], Stroke::new(rect.width() / 256.0, Color32::from_white_alpha(70)));
             }
             for (c, col) in [(1, Color32::from_rgb(230, 90, 90)), (2, Color32::from_rgb(90, 200, 110)), (3, Color32::from_rgb(100, 140, 240))] {
                 let line: Vec<egui::Pos2> = (0..256).map(|i| at(i, h[c][i])).collect();

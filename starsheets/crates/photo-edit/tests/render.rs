@@ -477,7 +477,8 @@ fn dehaze_lifts_contrast_and_saturation_in_hazy_areas() {
     let tinted = flat(32, 32, [170, 178, 190]);
     let o = px(&render(&tinted, &Edits { dehaze: 100, ..Edits::default() }), 3, 3);
     assert!(o[2] as i32 - o[0] as i32 > 20 * 2, "saturation up: {o:?}");
-    let more = px(&render(&img, &Edits { dehaze: -100, ..Edits::default() }), 4, 32)[0] as i32 - px(&render(&img, &Edits { dehaze: -100, ..Edits::default() }), 60, 32)[0] as i32;
+    let more = px(&render(&img, &Edits { dehaze: -100, ..Edits::default() }), 4, 32)[0] as i32
+        - px(&render(&img, &Edits { dehaze: -100, ..Edits::default() }), 60, 32)[0] as i32;
     assert!(more < before, "negative adds haze: {more}");
 }
 
