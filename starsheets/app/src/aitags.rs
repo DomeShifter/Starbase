@@ -18,20 +18,8 @@ pub(crate) struct ModelCost {
 }
 
 pub(crate) const MODELS: [ModelCost; 2] = [
-    ModelCost {
-        key: "standard",
-        name: "Standard (recommended)",
-        download: "372 MB",
-        memory: "about 0.8 GB",
-        time: "~22 min",
-    },
-    ModelCost {
-        key: "light",
-        name: "Light (for small servers)",
-        download: "95 MB",
-        memory: "about 0.3 GB",
-        time: "~17 min",
-    },
+    ModelCost { key: "standard", name: "Standard (recommended)", download: "372 MB", memory: "about 0.8 GB", time: "~22 min" },
+    ModelCost { key: "light", name: "Light (for small servers)", download: "95 MB", memory: "about 0.3 GB", time: "~17 min" },
 ];
 
 /// "372 MB · about 0.8 GB memory · ~22 min per 10,000 photos", the grey line under a model.
