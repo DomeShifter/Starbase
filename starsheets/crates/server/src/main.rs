@@ -1713,7 +1713,8 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
 /// GET backup/list: the backups kept. POST backup {to, on, hour, key?}: choose the folder (an empty
 /// one is set up; one with backups in it opens with the key given, or this server's key).
 /// POST backup {enabled}: turn all new backups on or off, keeping settings and restore access.
-/// POST backup/run: one now. GET backup/people: whose folders the backups hold. POST
+/// POST backup/folder {path, included}: put an extra folder (mounts.rs) in the backups or leave it out
+/// (GET backup lists them as `folders`). POST backup/run: one now. GET backup/people: whose folders the backups hold. POST
 /// backup/restore {id, whose?}: copies a folder out of backup ID into a new folder "Restored from
 /// backup <when>" (backup::whose_folder, restore_into): the asker's own, or (the owner) anyone's
 /// or "" everyone's.
@@ -1745,7 +1746,21 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                         "last": s.get("last").cloned().unwrap_or(Value::Null),
                         "last_ok": s.get("last_ok").cloned().unwrap_or(Value::Null),
                         "suggest": suggest,
+                        "folders": mounts::extra_folders(&app.store),
                     }))
+                }
+                ("POST", "folder") => {
+                    let path = json.get("path").and_then(Value::as_str).ok_or_else(|| bad("Which folder?".into()))?;
+                    let included = json.get("included").and_then(Value::as_bool).ok_or_else(|| bad("Expected included: true or false.".into()))?;
+                    let folder = mounts::set_backup(&app.store, path, included).map_err(|e| match e.kind() {
+                        std::io::ErrorKind::NotFound => (404, "That folder isn't one of the extra folders.".to_string()),
+                        _ => (500, e.to_string()),
+                    })?;
+                    log::note(
+                        &app.store,
+                        &format!("backups: extra folder {} {} the backup", folder.path, if included { "included in" } else { "left out of" }),
+                    );
+                    Ok(json!({ "ok": true, "folder": folder }))
                 }
                 ("GET", "key") => Ok(json!({ "key": backup::load(&base).get("key").cloned().unwrap_or(Value::Null) })),
                 ("GET", "list") => backup::list(&base).map(|l| json!(l)).map_err(bad),
@@ -3064,6 +3079,30 @@ mod tests {
         assert_eq!(listed.json["can_enable"], false);
         assert_eq!(send(&app, &ip, "GET", browse, &boss, &[], vec![]).await.status, 403);
         assert_eq!(send(&app, &ip, "GET", "/api/photos?folder=vic", &vic, &[], vec![]).await.status, 403);
+    }
+
+    #[tokio::test]
+    async fn owner_lists_and_switches_extra_folders_in_backups() {
+        let (app, ip, boss) = owned().await;
+        std::fs::create_dir_all(app.store.full("boss/starbase-mounts/Docs")).unwrap();
+        app.store.save_json(&app.store.meta().join("mounts.json"), &json!({ "k1": { "docs": "boss/starbase-mounts/Docs" } })).unwrap();
+        let read = send(&app, &ip, "GET", "/api/backup", &boss, &[], vec![]).await;
+        let folder = &read.json["folders"][0];
+        assert_eq!((folder["account"].as_str(), folder["name"].as_str(), folder["included"].as_bool()), (Some("boss"), Some("Docs"), Some(true)));
+        assert_eq!(folder["why"], "local", "not a mount in the test: local by default");
+
+        let member = post(&app, &ip, "/api/users", &boss, json!({ "username": "vic", "name": "Vic", "password": "vicpassword" })).await;
+        assert_eq!(member.status, 200);
+        let login = post(&app, &ip, "/api/login", "", json!({ "username": "vic", "password": "vicpassword" })).await;
+        let member = cookie_of(&login);
+        let off = json!({ "path": "boss/starbase-mounts/Docs", "included": false });
+        assert_eq!(post(&app, &ip, "/api/backup/folder", &member, off.clone()).await.status, 403);
+        assert_eq!(post(&app, &ip, "/api/backup/folder", &boss, json!({ "path": "boss/Other", "included": false })).await.status, 404);
+        assert_eq!(post(&app, &ip, "/api/backup/folder", &boss, json!({ "path": "boss/starbase-mounts/Docs" })).await.status, 400);
+        let done = post(&app, &ip, "/api/backup/folder", &boss, off).await;
+        assert_eq!((done.status, done.json["folder"]["included"].as_bool(), done.json["folder"]["why"].as_str()), (200, Some(false), Some("owner")));
+        let read = send(&app, &ip, "GET", "/api/backup", &boss, &[], vec![]).await;
+        assert_eq!(read.json["folders"][0]["included"], false);
     }
 
     #[tokio::test]
