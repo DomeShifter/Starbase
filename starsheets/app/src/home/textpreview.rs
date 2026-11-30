@@ -3,7 +3,7 @@
 //! whether a name gets a text preview at all.
 //!
 //! - Plain text and code: monospace, syntax colours for common languages (egui_extras' built-in
-//!   highlighter, no extra crates), a "Wrap lines" switch and line numbers.
+//!   highlighter, no extra crates), line numbers (the "Wrap lines" switch is in the viewer's "..." menu).
 //! - Markdown: headings, lists, emphasis, code blocks, links (http/https/mailto only), tables,
 //!   block quotes, task lists (pulldown-cmark does the parsing).
 //! - CSV/TSV: a table with the first row as header, resizable columns, quoted fields with commas,
@@ -499,43 +499,89 @@ struct Opts {
     tree: bool,
 }
 
+const OPTS_ID: &str = "textpreview.opts";
+
+fn opts(ctx: &egui::Context) -> Opts {
+    ctx.data(|d| d.get_temp::<Opts>(Id::unique(OPTS_ID))).unwrap_or(Opts { wrap: false, numbers: true, tree: false })
+}
+
+/// Only the last file's preparation is kept, so big files don't pile up in memory.
+fn prepared(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Arc<Prepared> {
+    let cache_id = Id::unique("textpreview.cache");
+    let key = Id::unique(("textpreview", name, bytes));
+    match ctx.data(|d| d.get_temp::<(Id, Arc<Prepared>)>(cache_id)) {
+        Some((k, p)) if k == key => p,
+        _ => {
+            let p = Arc::new(prepare(name, bytes));
+            ctx.data_mut(|d| d.insert_temp(cache_id, (key, p.clone())));
+            p
+        }
+    }
+}
+
+/// Whether lines are wrapped now (the switch is remembered while the app runs).
+pub fn wrap_on(ctx: &egui::Context) -> bool {
+    opts(ctx).wrap
+}
+
+/// The rows this preview adds to the viewer's "..." menu: "Wrap lines" with a tick, for the views
+/// that have long lines (plain text, and JSON shown as text). Draws nothing for the others and
+/// returns whether it drew anything.
+pub fn menu_rows(ui: &mut egui::Ui, name: &str, bytes: &[u8]) -> bool {
+    let ctx = ui.ctx().clone();
+    let mut o = opts(&ctx);
+    let wraps = match &prepared(&ctx, name, bytes).body {
+        Body::Text(_) => true,
+        Body::Json(..) => !o.tree,
+        _ => false,
+    };
+    if !wraps || bytes.is_empty() {
+        return false;
+    }
+    let top = ui.cursor().top();
+    if crate::house::menu_row(ui, Some(if o.wrap { "check" } else { "" }), "Wrap lines", "", true) {
+        o.wrap = !o.wrap;
+        ctx.data_mut(|d| d.insert_temp(Id::unique(OPTS_ID), o));
+    }
+    let r = egui::Rect::from_min_max(egui::pos2(ui.min_rect().left(), top), egui::pos2(ui.min_rect().right(), ui.cursor().top()));
+    crate::house::target(&ctx, "preview:wrap", r);
+    true
+}
+
+/// Whether [`menu_rows`] has anything to show for this file.
+pub fn has_menu_rows(ctx: &egui::Context, name: &str, bytes: &[u8]) -> bool {
+    !bytes.is_empty()
+        && match &prepared(ctx, name, bytes).body {
+            Body::Text(_) => true,
+            Body::Json(..) => !opts(ctx).tree,
+            _ => false,
+        }
+}
+
 /// Shows `bytes` (the file `name`) as a read-only, scrollable, selectable preview.
 pub fn show(ui: &mut egui::Ui, name: &str, bytes: &[u8]) {
     if bytes.is_empty() {
         ui.weak("This file is empty.");
         return;
     }
-    // Only the last file's preparation is kept, so big files don't pile up in memory.
-    let cache_id = Id::unique("textpreview.cache");
-    let key = Id::unique(("textpreview", name, bytes));
-    let cached = ui.data(|d| d.get_temp::<(Id, Arc<Prepared>)>(cache_id));
-    let p = match cached {
-        Some((k, p)) if k == key => p,
-        _ => {
-            let p = Arc::new(prepare(name, bytes));
-            ui.data_mut(|d| d.insert_temp(cache_id, (key, p.clone())));
-            p
-        }
-    };
-    let opts_id = Id::unique("textpreview.opts");
-    let mut o = ui.data(|d| d.get_temp::<Opts>(opts_id)).unwrap_or(Opts { wrap: false, numbers: true, tree: false });
+    let p = prepared(ui.ctx(), name, bytes);
+    let opts_id = Id::unique(OPTS_ID);
+    let mut o = opts(ui.ctx());
 
     ui.horizontal_wrapped(|ui| {
         match &p.body {
             Body::Text(_) => {
-                ui.checkbox(&mut o.wrap, "Wrap lines");
                 ui.add_enabled(!o.wrap, egui::Checkbox::new(&mut o.numbers, "Line numbers"));
             }
             Body::Json(..) => {
                 ui.selectable_value(&mut o.tree, false, "Text");
                 ui.selectable_value(&mut o.tree, true, "Tree");
-                if !o.tree {
-                    ui.checkbox(&mut o.wrap, "Wrap lines");
-                }
             }
             _ => {}
         }
-        if ui.button("Copy all").clicked() {
+        let copy = ui.add(crate::house::secondary("Copy all"));
+        crate::house::target(ui.ctx(), "preview:copy_all", copy.rect);
+        if copy.clicked() {
             ui.ctx().copy_text(p.text.clone());
         }
         for n in &p.notes {
@@ -969,7 +1015,7 @@ mod tests {
             ("d.tsv", b"x\ty\n1\t2".to_vec(), "y"),
             ("a.json", br#"{"k":[1,2]}"#.to_vec(), "Tree"),
             ("bad.json", b"{".to_vec(), "Line numbers"),
-            ("m.rs", b"fn main() { let x = 1; } // hi".to_vec(), "Wrap lines"),
+            ("m.rs", b"fn main() { let x = 1; } // hi".to_vec(), "Line numbers"),
             ("m.go", b"package main".to_vec(), "Copy all"),
             ("e.txt", Vec::new(), "This file is empty."),
             // kittest panics on glyphs no font has (U+FFFD from lossy decoding): the app draws a box.
@@ -986,5 +1032,43 @@ mod tests {
                 assert!(h.query_by_label(label).is_some(), "{name}: no {label:?}");
             }
         }
+    }
+
+    /// "Wrap lines" is a ticked row in the "..." menu, not a tick box in the content.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn wrap_lines_is_a_menu_row() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let text = b"fn main() { let x = 1; }".to_vec();
+        // The content has no tick box any more.
+        let mut h = Harness::builder().with_size(egui::vec2(600.0, 400.0)).build_ui(|ui| show(ui, "m.rs", &text));
+        h.run();
+        assert!(h.query_by_label("Wrap lines").is_none());
+        assert!(h.query_by_label("Line numbers").is_some());
+        // The menu row toggles the saved setting; markdown and an empty file get no row.
+        let mut h = Harness::builder().with_size(egui::vec2(300.0, 200.0)).build_ui(|ui| {
+            menu_rows(ui, "m.rs", &text);
+        });
+        h.run();
+        assert!(!wrap_on(&h.ctx));
+        let click = |h: &mut Harness<'_>| {
+            let t = crate::house::targets(&h.ctx);
+            let c = t.get("preview:wrap").expect("the row is a target").clone();
+            let pos = egui::pos2(c[0].as_f64().unwrap() as f32, c[1].as_f64().unwrap() as f32);
+            h.event(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            }
+            h.run();
+        };
+        click(&mut h);
+        assert!(wrap_on(&h.ctx));
+        click(&mut h);
+        assert!(!wrap_on(&h.ctx));
+        let ctx = egui::Context::default();
+        assert!(has_menu_rows(&ctx, "a.json", b"{\"k\":1}"));
+        assert!(!has_menu_rows(&ctx, "README.md", b"# T"));
+        assert!(!has_menu_rows(&ctx, "e.txt", b""));
     }
 }
