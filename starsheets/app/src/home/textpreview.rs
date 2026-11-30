@@ -1050,11 +1050,19 @@ mod tests {
         });
         h.run();
         assert!(!wrap_on(&h.ctx));
-        h.get_by_label("Wrap lines").click();
-        h.run();
+        let click = |h: &mut Harness<'_>| {
+            let t = crate::house::targets(&h.ctx);
+            let c = t.get("preview:wrap").expect("the row is a target").clone();
+            let pos = egui::pos2(c[0].as_f64().unwrap() as f32, c[1].as_f64().unwrap() as f32);
+            h.event(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            }
+            h.run();
+        };
+        click(&mut h);
         assert!(wrap_on(&h.ctx));
-        h.get_by_label("Wrap lines").click();
-        h.run();
+        click(&mut h);
         assert!(!wrap_on(&h.ctx));
         let ctx = egui::Context::default();
         assert!(has_menu_rows(&ctx, "a.json", b"{\"k\":1}"));
