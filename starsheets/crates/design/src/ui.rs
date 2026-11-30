@@ -12,6 +12,9 @@
 use crate::current::{house, radius, size, space, text};
 use egui::{Color32, CornerRadius, Frame, Margin, Response, RichText, Sense, Stroke, Ui, vec2};
 
+mod side_panel;
+pub use side_panel::*;
+
 const fn rgb(hex: crate::Hex) -> Color32 {
     let [r, g, b] = crate::parts(hex);
     Color32::from_rgb(r, g, b)
