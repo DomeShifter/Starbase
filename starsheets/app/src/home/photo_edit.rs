@@ -838,7 +838,8 @@ impl Editor {
                 if i.consume_key(Modifiers::NONE, Key::H) {
                     self.flip();
                 }
-                for (key, dx, dy) in [(Key::ArrowLeft, -1.0, 0.0), (Key::ArrowRight, 1.0, 0.0), (Key::ArrowUp, 0.0, -1.0), (Key::ArrowDown, 0.0, 1.0)] {
+                for (key, dx, dy) in [(Key::ArrowLeft, -1.0, 0.0), (Key::ArrowRight, 1.0, 0.0), (Key::ArrowUp, 0.0, -1.0), (Key::ArrowDown, 0.0, 1.0)]
+                {
                     // Shift first: a bare arrow also matches Shift+arrow.
                     for (mods, step) in [(Modifiers::SHIFT, 5.0 * NUDGE), (Modifiers::NONE, NUDGE)] {
                         if i.consume_key(mods, key) {
@@ -1220,7 +1221,10 @@ impl Editor {
             self.reset_crop();
         }
         house::gap(ui);
-        house::note(ui, "Drag the corners or edges of the box on the picture, or drag inside it to move it. The arrow keys nudge the box (Shift for more).");
+        house::note(
+            ui,
+            "Drag the corners or edges of the box on the picture, or drag inside it to move it. The arrow keys nudge the box (Shift for more).",
+        );
     }
 
     fn adjust_panel(&mut self, ui: &mut Ui) {
@@ -1578,10 +1582,6 @@ fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, min: f32, max: f32, (defaul
 }
 
 /// A pill-shaped choice (aspect presets, Red eye): the shared quiet button, lit when `on`.
-fn chip(ui: &mut Ui, label: &str, on: bool) -> bool {
-    chip_rect(ui, label, on).0
-}
-
 fn chip_rect(ui: &mut Ui, label: &str, on: bool) -> (bool, Rect) {
     let r = ui.add(house::quiet_with(None, label, on));
     (r.clicked(), r.rect)
@@ -1614,7 +1614,11 @@ fn ruler_ui(ui: &mut Ui, r: Rect, angle: &mut f32) -> bool {
     for d in -45..=45 {
         let long = d % 5 == 0;
         let h = if long { 12.0 } else { 6.0 };
-        p.vline(at(d as f32), r.center().y - h / 2.0..=r.center().y + h / 2.0, Stroke::new(1.0, Color32::from_white_alpha(if long { 150 } else { 70 })));
+        p.vline(
+            at(d as f32),
+            r.center().y - h / 2.0..=r.center().y + h / 2.0,
+            Stroke::new(1.0, Color32::from_white_alpha(if long { 150 } else { 70 })),
+        );
     }
     let now = at(*angle);
     p.line_segment([pos2(now, r.top() + 2.0), pos2(now, r.bottom() - 2.0)], Stroke::new(2.0, paint::accent()));
