@@ -323,7 +323,9 @@ pub mod current {
     }
 }
 
-/// The approved Deep Space colours (design guide, tokens.json "A-deep-space"). Not used yet (#55).
+/// The approved Deep Space colours (design guide, tokens.json "A-deep-space"), extended by the house
+/// style (starsheets/docs/house-style.md, card 139 step 1). The house buttons use them; the rest of
+/// the apps move over app by app (#55). Contrast ratios are checked in `tests.rs`.
 pub mod deep_space {
     use super::Hex;
 
@@ -343,6 +345,26 @@ pub mod deep_space {
         pub line: Hex,
         pub text: Hex,
         pub muted: Hex,
+        /// Edges of text boxes, drop-downs, outlined buttons, chips (3:1 on `bg`).
+        pub outline: Hex,
+        /// Error text and outlines, the danger button's fill, dot badges.
+        pub error: Hex,
+        /// Text on a danger (`error`) button.
+        pub on_error: Hex,
+        /// "Valid" ticks and done states: text and icons only, never a button.
+        pub success: Hex,
+        /// Warning icons and lines.
+        pub warning: Hex,
+        /// Snackbar background (the inverse of the page), its text and its action (Undo).
+        pub toast_bg: Hex,
+        pub toast_text: Hex,
+        pub toast_action: Hex,
+        /// Tooltip background (white text), the same in both modes.
+        pub tip_bg: Hex,
+        /// Black behind a dialog, alpha 0–255.
+        pub scrim_alpha: u8,
+        /// Shadow alpha in percent of the light one (dark shows shadows less, so they are stronger there).
+        pub shadow_percent: u8,
     }
 
     pub const LIGHT: Palette = Palette {
@@ -360,6 +382,17 @@ pub mod deep_space {
         line: 0xDADDEA,
         text: 0x161A2E,
         muted: 0x5A6078,
+        outline: 0x767B93,
+        error: 0xB3261E,
+        on_error: 0xFFFFFF,
+        success: 0x1E6B3A,
+        warning: 0x8A5300,
+        toast_bg: 0x2E3350,
+        toast_text: 0xFFFFFF,
+        toast_action: 0xC3CBFF,
+        tip_bg: 0x3C4043,
+        scrim_alpha: 82,
+        shadow_percent: 100,
     };
 
     pub const DARK: Palette = Palette {
@@ -377,7 +410,63 @@ pub mod deep_space {
         line: 0x2C3254,
         text: 0xE8EAF6,
         muted: 0xA0A6C2,
+        outline: 0x7A80A6,
+        error: 0xF2B8B5,
+        on_error: 0x601410,
+        success: 0x8FD5A4,
+        warning: 0xF5C26B,
+        toast_bg: 0xE8EAF6,
+        toast_text: 0x161A2E,
+        toast_action: 0x25338F,
+        tip_bg: 0x3C4043,
+        scrim_alpha: 128,
+        shadow_percent: 150,
     };
+
+    /// The light or dark palette.
+    pub const fn palette(dark: bool) -> Palette {
+        if dark { DARK } else { LIGHT }
+    }
+
+    /// Disabled content is `text` at this many percent, a disabled container at `DISABLED_FILL`.
+    pub const DISABLED_TEXT: u8 = 38;
+    pub const DISABLED_FILL: u8 = 12;
+    /// State layers: the content colour at this many percent over the resting fill.
+    pub const STATE_HOVER: u8 = 8;
+    pub const STATE_PRESSED: u8 = 12;
+    pub const STATE_DRAGGED: u8 = 16;
+
+    /// A drop shadow: offset down, blur and black alpha (0–255) in the light look; dark multiplies
+    /// the alpha by `Palette::shadow_percent` %.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Shadow {
+        pub y: i8,
+        pub blur: u8,
+        pub alpha: u8,
+    }
+
+    pub mod shadow {
+        use super::Shadow;
+        /// Elevation 1: menus, cards, snackbars, the drag card.
+        pub const MENU: Shadow = Shadow { y: 2, blur: 6, alpha: 38 };
+        /// Elevation 2: dialogs.
+        pub const DIALOG: Shadow = Shadow { y: 8, blur: 24, alpha: 51 };
+    }
+
+    /// How long things move, in milliseconds. With "reduce motion" all are 0.
+    pub mod motion {
+        /// Hover and pressed fades; things leaving.
+        pub const FAST: u32 = 100;
+        /// Menus, tooltips, snackbars coming in (fade + 4 px slide).
+        pub const NORMAL: u32 = 150;
+        /// Side panels, dialogs.
+        pub const SLOW: u32 = 200;
+        /// Before a spinner may show.
+        pub const SPINNER_DELAY: u32 = 300;
+        /// Snackbar on screen: plain / with an action (Undo).
+        pub const SNACKBAR: u32 = 4000;
+        pub const SNACKBAR_ACTION: u32 = 8000;
+    }
 }
 
 /// Alignment edges and icon boxes for a 1280 px window (design guide, grid.json). Not used yet (#55).
