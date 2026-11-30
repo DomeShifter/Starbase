@@ -150,6 +150,35 @@ impl Default for History {
     }
 }
 
+const TOAST_KEY: &str = "starsheets-history-restored";
+
+#[cfg(target_arch = "wasm32")]
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window().and_then(|w| w.session_storage().ok().flatten())
+}
+
+/// Keep the toast across the reload that follows a restore.
+fn keep_toast(time: &str) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(s) = storage() {
+        let _ = s.set_item(TOAST_KEY, time);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (time, TOAST_KEY);
+}
+
+fn take_toast() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let s = storage()?;
+        let t = s.get_item(TOAST_KEY).ok().flatten();
+        let _ = s.remove_item(TOAST_KEY);
+        t
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    None
+}
+
 fn today() -> Ymd {
     let (y, m, d, ..) = parts(now());
     Ymd::new(i32::try_from(y).unwrap_or(1970), u8::try_from(m).unwrap_or(1), u8::try_from(d).unwrap_or(1))
@@ -238,6 +267,7 @@ impl History {
             Some(r) => self.panel.restored(&r),
             None => self.panel.toast = Some(String::new()),
         }
+        keep_toast(self.panel.toast.as_deref().unwrap_or(""));
     }
 
     /// The panel's rows, newest first.
