@@ -66,6 +66,9 @@ always, agree with Google and Microsoft.
 | 6 Build and test | Builder and checker | The real-input test includes the stress cases above |
 | 7 Learn | Claude | After James has tried it: a pattern library entry |
 
+Critics don't re-open what James has already decided (the table below, and choices like Photos being always
+dark, a deliberate exception to light and dark in P10); they flag only a new risk inside such a decision.
+
 ## Decisions already taken
 
 | Decision | Rule |
