@@ -3,3 +3,4 @@
 
 ### Added
 - Drive lists the extra folders granted to you on the left, under "EXTRA FOLDERS".
+- A zip download of an extra folder, or a folder inside one, now holds its files; past 20,000 files and folders it says so plainly.

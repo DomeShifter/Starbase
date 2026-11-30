@@ -501,6 +501,8 @@ type Index = BTreeMap<String, String>;
 
 /// Most entries one extra-folder listing or search reads.
 pub const LAZY_VISIT: usize = 10_000;
+/// A search below an extra folder reads names only (no stat), so it may look further.
+pub const LAZY_SEARCH_VISIT: usize = 100_000;
 /// Most matches one search inside an extra folder returns.
 pub const LAZY_HITS: usize = 200;
 
@@ -706,6 +708,40 @@ impl Store {
         ok(json!({"files": out, "folders": listed, "folder_ids": folder_ids, "lazy": folder, "q": q, "capped": capped}))
     }
 
+    /// Every file and folder below `folder` (an extra folder, which `walk` never enters), for a
+    /// zip download. `None` when there are more than `cap` entries: the caller says so rather
+    /// than reading a huge folder in full. Never through a symbolic link; hidden names skipped.
+    pub fn walk_below(&self, folder: &str, cap: usize) -> Option<(Vec<String>, Vec<String>)> {
+        if !self.no_links(folder) {
+            return None;
+        }
+        let (mut files, mut folders) = (Vec::new(), Vec::new());
+        let mut todo = std::collections::VecDeque::from([folder.to_string()]);
+        while let Some(here) = todo.pop_front() {
+            let Ok(rd) = fs::read_dir(self.full(&here)) else { continue };
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                }
+                let Ok(meta) = fs::symlink_metadata(e.path()) else { continue };
+                let path = join(&here, &name);
+                if meta.is_dir() {
+                    todo.push_back(path.clone());
+                    folders.push(path);
+                } else if meta.is_file() {
+                    files.push(path);
+                }
+                if files.len() + folders.len() > cap {
+                    return None;
+                }
+            }
+        }
+        files.sort();
+        folders.sort();
+        Some((files, folders))
+    }
+
     /// The paths in `folder` (or, searching, below it whose names hold `q`), at most
     /// [`LAZY_VISIT`] entries read; true when it stopped early.
     fn lazy_scan(&self, folder: &str, q: &str) -> (Vec<String>, Vec<String>, bool) {
@@ -715,15 +751,16 @@ impl Store {
             let Ok(rd) = fs::read_dir(self.full(&here)) else { continue };
             for e in rd.flatten() {
                 seen += 1;
-                if seen > LAZY_VISIT || (!q.is_empty() && files.len() + folders.len() >= LAZY_HITS) {
+                let limit = if q.is_empty() { LAZY_VISIT } else { LAZY_SEARCH_VISIT };
+                if seen > limit || (!q.is_empty() && files.len() + folders.len() >= LAZY_HITS) {
                     return (files, folders, true);
                 }
                 let name = e.file_name().to_string_lossy().into_owned();
                 if name.starts_with('.') {
                     continue;
                 }
-                // Never through a symbolic link (walk_dir says why).
-                let Ok(meta) = fs::symlink_metadata(e.path()) else { continue };
+                // Never through a symbolic link (walk_dir says why). The entry's own type: no stat.
+                let Ok(meta) = e.file_type() else { continue };
                 let path = join(&here, &name);
                 let hit = q.is_empty() || name.to_lowercase().contains(q);
                 if meta.is_dir() {
@@ -848,6 +885,17 @@ impl Store {
             self.save_index(&index)?;
         }
         Ok(index)
+    }
+
+    /// Tests: an id for a file `walk` never visits (one inside an extra folder, as a lazy listing
+    /// would hand out).
+    #[cfg(test)]
+    pub fn give_id(&self, path: &str) -> String {
+        let mut index = self.load_index();
+        let id = random_hex(8);
+        index.insert(id.clone(), path.to_string());
+        self.save_index(&index).unwrap();
+        id
     }
 
     pub fn version_of(&self, path: &Path) -> io::Result<String> {

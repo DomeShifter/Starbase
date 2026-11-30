@@ -3144,6 +3144,7 @@ mod tests {
         let me = auth::users(&app.store).into_iter().find(|u| u.username == "boss").unwrap();
         let key = mounts::account_key(&app.store, &me).unwrap();
         app.store.save_json(&app.store.meta().join("mounts.json"), &json!({ key: { "archive": big } })).unwrap();
+        mounts::fake_mount(&app.store, big);
 
         let started = std::time::Instant::now();
         let root = send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await;
@@ -3176,6 +3177,18 @@ mod tests {
         let many = send(&app, &ip, "GET", &format!("/api/files?folder={}&q=rom", enc(big)), &boss, &[], vec![]).await;
         assert_eq!((many.json["files"].as_array().unwrap().len(), many.json["capped"].as_bool()), (store::LAZY_HITS, Some(true)));
 
+        // A zip of a folder inside it holds its files; the whole 50,000 is too many, said plainly.
+        let zip = send(&app, &ip, "GET", &format!("/api/zip?folders={}", enc(&format!("{big}/Set 07"))), &boss, &[], vec![]).await;
+        assert_eq!(zip.status, 200);
+        let names: Vec<String> = {
+            let mut z = zip::ZipArchive::new(std::io::Cursor::new(&zip.bytes[..])).unwrap();
+            (0..z.len()).map(|i| z.by_index(i).unwrap().name().to_string()).collect()
+        };
+        assert_eq!(names.iter().filter(|n| n.starts_with("Set 07/rom 07-") && n.ends_with(".bin")).count(), 1000);
+        let whole = send(&app, &ip, "GET", &format!("/api/zip?folders={}", enc(big)), &boss, &[], vec![]).await;
+        assert_eq!(whole.status, 413);
+        assert!(whole.json.to_string().contains("too many for one zip"), "{:?}", whole.json);
+
         // The root listing stays fast with ids handed out, and the storage count leaves it out.
         let started = std::time::Instant::now();
         assert_eq!(send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await.status, 200);
@@ -3190,6 +3203,7 @@ mod tests {
         let vic = cookie_of(&login);
         assert_eq!(send(&app, &ip, "GET", &format!("/api/files?folder={}", enc(big)), &vic, &[], vec![]).await.status, 404);
         assert_eq!(send(&app, &ip, "GET", &format!("/api/files/{id}"), &vic, &[], vec![]).await.status / 100, 4);
+        assert_eq!(send(&app, &ip, "GET", &format!("/api/zip?folders={}", enc(big)), &vic, &[], vec![]).await.status, 404);
         assert_eq!(send(&app, &ip, "GET", "/api/files?folder=boss%2FDocs", &boss, &[], vec![]).await.status, 404);
     }
 
