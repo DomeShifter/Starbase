@@ -154,7 +154,9 @@ for app, tag in RUNS:
         check(app, tag, "switcher closed by Escape", "bar:apps-panel" not in targets(s))
         if app == "slides":
             sl = targets(s).get("Slideshow")
-            check(app, tag, "Slideshow left of the avatar", bool(sl) and sl[0] < (targets(s).get("bar:account") or [0])[0], sl)
+            check(app, tag, "Slideshow left of Search", bool(sl) and sl[0] < (targets(s).get("bar:search") or [0])[0], sl)
+        hdr = json.dumps((s.snapshot() or {}).get("header") or {})
+        check(app, tag, "save chip not Offline", "Offline" not in hdr, hdr)
         if PROBE:
             dump(s, f"{app} end")
 
@@ -166,8 +168,8 @@ for w in (1280, 640):
             vals = {a: (r or {}).get(k) for a, r in rows.items()}
             same = len({json.dumps([round(x) for x in v]) if v else "none" for v in vals.values()}) == 1
             check("all", tag, f"{w}: {k} identical", same, vals)
-        ys = {a: round(((r or {}).get("header:name") or [0, 0])[1]) for a, r in rows.items()}
-        check("all", tag, f"{w}: name on the same row", len(set(ys.values())) == 1, ys)
+        ys = {a: [round(x) for x in ((r or {}).get("header:name") or [0, 0])[:2]] for a, r in rows.items()}
+        check("all", tag, f"{w}: name at the same x/y", len({json.dumps(v) for v in ys.values()}) == 1, ys)
 
 print("RESULT", "PASS" if not fails else "FAIL " + "; ".join(fails), flush=True)
 sys.exit(1 if fails else 0)
