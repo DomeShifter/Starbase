@@ -365,6 +365,114 @@ pub fn menu_row_danger(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, 
     row(ui, look, icon, label, keys, enabled, look.danger)
 }
 
+// ---------------------------------------------------------------- overflow toolbar (card 52)
+
+/// Room kept for the "..." (More) button at the right end of an [`overflow_toolbar`]: Docs' `MORE`.
+pub const MORE_WIDTH: f32 = 34.0;
+/// Width assumed for an item that has not been drawn yet (before the first frame measures it).
+pub const GUESSED_ITEM_WIDTH: f32 = 40.0;
+
+/// Where an [`overflow_toolbar`] item is being drawn: in the bar, or in the "..." menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Bar,
+    Menu,
+}
+
+/// One unit of an [`overflow_toolbar`]: a single button (Sheets) or a whole group of buttons
+/// (Docs, Slides). A unit is never split: it is in the bar or in the menu, whole.
+pub struct ToolbarItem<'a> {
+    /// A stable name (for the caller's test-hook target).
+    pub name: &'a str,
+    /// Draws the unit. In [`Place::Bar`] it is drawn inline; in [`Place::Menu`] it gets the menu's
+    /// `Ui` (draw a [`menu_row`] with the same click action, label and icon, or the group itself,
+    /// as Docs does).
+    pub draw: Box<dyn FnMut(&mut Ui, Place) + 'a>,
+}
+
+/// What [`overflow_toolbar`] did this frame, for the caller's test hook.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ToolbarOut {
+    /// How many items (from the left) are in the bar.
+    pub shown: usize,
+    /// How many items went into the menu.
+    pub hidden: usize,
+    /// Where the "..." button was drawn (`None` when nothing is hidden). Register it as a target.
+    pub more: Option<egui::Rect>,
+}
+
+/// How many of the `widths` (left to right, each including its trailing gap) fit in `room` pixels.
+/// All of them when they fit; otherwise as many as fit in `room - more`, the rest overflowing from
+/// the last item backwards. Items are whole units, so groups are never cut. Never fewer than one
+/// when there is anything to show: "..." alone would hide every tool. An unmeasured item (width
+/// 0 or less) counts as [`GUESSED_ITEM_WIDTH`].
+pub fn fit_count(widths: &[f32], room: f32, more: f32) -> usize {
+    let w = |x: f32| if x > 0.0 { x } else { GUESSED_ITEM_WIDTH };
+    let total: f32 = widths.iter().map(|x| w(*x)).sum();
+    if total <= room {
+        return widths.len();
+    }
+    let room = room - more;
+    let mut used = 0.0;
+    let n = widths
+        .iter()
+        .take_while(|x| {
+            used += w(**x);
+            used <= room
+        })
+        .count();
+    n.max(1.min(widths.len()))
+}
+
+/// A toolbar that lays its `items` out left to right and, when the width runs out, moves the last
+/// ones into a "..." (More) button at the right end, like Docs' More menu. `reserve_right` is
+/// width kept free at the right (Docs' mode box and arrow). `more_icon` is the button's picture
+/// (Docs: `more_vert`; none = the text "..."). Item widths are measured as drawn and remembered in
+/// egui's memory under `id_salt`; the first frame uses guesses and repaints when a width changed,
+/// so a wrong guess lasts one frame. Clicks on hidden items act exactly like the bar's.
+pub fn overflow_toolbar(
+    ui: &mut Ui,
+    look: &Look,
+    id_salt: &str,
+    reserve_right: f32,
+    more_icon: Option<egui::Image<'static>>,
+    items: &mut [ToolbarItem<'_>],
+) -> ToolbarOut {
+    let id = ui.id().with(("overflow_toolbar", id_salt));
+    let before: Option<Vec<f32>> = ui.data(|d| d.get_temp(id));
+    let mut widths = before.clone().unwrap_or_default();
+    widths.resize(items.len(), 0.0);
+    let room = ui.available_width() - reserve_right;
+    let shown = fit_count(&widths, room, MORE_WIDTH);
+    let mut out = ToolbarOut { shown, hidden: items.len() - shown, more: None };
+    ui.horizontal(|ui| {
+        for (i, it) in items.iter_mut().take(shown).enumerate() {
+            let x = ui.cursor().left();
+            (it.draw)(ui, Place::Bar);
+            widths[i] = ui.cursor().left() - x;
+        }
+        if shown < items.len() {
+            let menu = |ui: &mut Ui| {
+                menu_style(ui, look, 320.0);
+                for it in items.iter_mut().skip(shown) {
+                    (it.draw)(ui, Place::Menu);
+                }
+            };
+            let r = match more_icon {
+                Some(img) => ui.menu_image_button(img.fit_to_exact_size(vec2(ICON_SIZE, ICON_SIZE)), menu).response,
+                None => ui.menu_button("...", menu).response,
+            };
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "More"));
+            out.more = Some(r.rect);
+        }
+    });
+    if before.as_deref() != Some(&widths[..]) {
+        ui.data_mut(|d| d.insert_temp(id, widths));
+        ui.ctx().request_repaint();
+    }
+    out
+}
+
 // ---------------------------------------------------------------- dialogs
 
 /// A dialog's buttons: [`space::XL`] - [`space::S`] above, right-aligned, [`space::S`] apart, in
@@ -550,5 +658,60 @@ mod tests {
         assert!(q.height() >= size::ROW_HEIGHT - 0.5 && q.width() >= size::ROW_HEIGHT - 0.5, "{q:?}");
         assert!(p.width() < BUTTON_MIN_WIDTH, "min_size replaces the usual minimum width: {p:?}");
         assert_eq!(danger_button(&Look::LIGHT, "Delete forever").label(), "Delete forever");
+    }
+
+    #[test]
+    fn fit_count_hides_from_the_last_item_and_keeps_groups_whole() {
+        // Docs' five groups (its remembered widths), 2000 px down to 300 px.
+        let g = [151.0, 79.0, 95.0, 125.0, 155.0];
+        let total: f32 = g.iter().sum();
+        assert_eq!(fit_count(&g, 2000.0, MORE_WIDTH), 5, "wide: nothing hidden");
+        assert_eq!(fit_count(&g, total, MORE_WIDTH), 5, "exactly enough room: nothing hidden");
+        assert_eq!(fit_count(&g, total - 1.0, MORE_WIDTH), 4, "one pixel short: the last group moves");
+        assert_eq!(fit_count(&g, 400.0, MORE_WIDTH), 3, "151+79+95 = 325 <= 366");
+        let mut last = 5;
+        for room in (300..=2000).rev().step_by(7) {
+            let n = fit_count(&g, room as f32, MORE_WIDTH);
+            assert!(n <= last, "narrowing never shows more items");
+            assert!((1..=5).contains(&n), "never zero shown, never more than there are");
+            let used: f32 = g[..n].iter().sum();
+            assert!(n == 5 || used <= room as f32 - MORE_WIDTH, "shown items fit beside the More button");
+            last = n;
+        }
+    }
+
+    #[test]
+    fn fit_count_edge_cases() {
+        assert_eq!(fit_count(&[], 100.0, MORE_WIDTH), 0);
+        assert_eq!(fit_count(&[200.0, 50.0], 10.0, MORE_WIDTH), 1, "one item always stays in the bar");
+        assert_eq!(fit_count(&[0.0, 0.0], 1000.0, MORE_WIDTH), 2, "unmeasured items use the guess");
+        assert_eq!(fit_count(&[0.0; 10], 200.0, MORE_WIDTH), 4, "10 guessed items of 40: 4 fit beside More");
+        assert_eq!(fit_count(&[30.0; 20], 500.0, MORE_WIDTH), 15, "single buttons (Sheets)");
+    }
+
+    #[test]
+    fn overflow_toolbar_puts_the_rest_in_more() {
+        let ctx = egui::Context::default();
+        let mut outs = Vec::new();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_max_width(200.0);
+                let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+                let mut items: Vec<ToolbarItem> = names
+                    .iter()
+                    .map(|n| ToolbarItem {
+                        name: n,
+                        draw: Box::new(move |ui: &mut Ui, _| {
+                            ui.add_sized([50.0, 24.0], egui::Button::new(*n));
+                        }),
+                    })
+                    .collect();
+                outs.push(overflow_toolbar(ui, &Look::LIGHT, "t", 0.0, None, &mut items));
+            });
+            out.textures_delta.clear();
+        }
+        let o = outs.last().unwrap();
+        assert!(o.shown >= 1 && o.shown < 8 && o.hidden == 8 - o.shown, "some items overflow: {o:?}");
+        assert!(o.more.is_some(), "the More button is drawn");
     }
 }
