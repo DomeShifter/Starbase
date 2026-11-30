@@ -24,10 +24,10 @@ def main():
     def rec(n, ok, d=""): res.append(ok); print(("PASS " if ok else "FAIL ") + n, d, flush=True)
     S = ui.Session(br, base=base); S.sign_in(user)
     S.open("drive"); time.sleep(2)
-    # a second folder per list with a path under its name = a two-line row (the first, the home folder, is one line)
+    # needs the Media bind mount (testing/photos-mount-nested-setup.sh, N=32 variant); a second folder per list with a path under its name = a two-line row (the first, the home folder, is one line)
     F = "async([m,u,b])=>{const r=await fetch(u,{method:m,headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined});return r.status}"
     for kind in ("drive", "photos"):
-        print("add", kind, S.pg.evaluate(F, ["POST", "api/library-paths/" + kind, {"path": "ada/Budgets"}]), flush=True)
+        print("add", kind, S.pg.evaluate(F, ["POST", "api/library-paths/" + kind, {"path": "ada/starbase-mounts/Media/Images/Avatars & Profile Pics"}]), flush=True)
     S.pg.reload(); S.open("drive"); time.sleep(2)
     def tg(): return (S.snapshot() or {}).get("targets") or {}
     def opn():
@@ -65,6 +65,16 @@ def main():
     y1 = [v[1] for k, v in tg().items() if k.endswith(":words")][:1]
     rec("smoke: wheel-scroll moves content", bool(y0 and y1 and abs(y0[0] - y1[0]) > 5), f"{y0} -> {y1}")
     tab("Photos"); rec("smoke: click switched tab", "settings:photos-enabled" in tg(), "Photos tab content missing")
+    # smoke on the main content: close Settings, type in Drive search (list filters), wheel-scroll the file list; Photos (always dark) shot
+    S.key("Escape"); time.sleep(1)
+    files = lambda: ((S.snapshot() or {}).get("home") or {}).get("files") or []
+    n0 = len(files()); S.click_text("drive:search"); S.pg.keyboard.type("Budg", delay=30); time.sleep(1.2)
+    names = [f["name"] for f in files()]
+    rec("smoke: typing in Drive search filters the list", bool(names) and len(names) < n0 and all("budg" in n.lower() for n in names), f"{n0} -> {names}")
+    S.pg.keyboard.press("Control+a"); S.pg.keyboard.press("Delete"); time.sleep(0.8)
+    S.pg.mouse.move(640, 450); S.pg.mouse.wheel(0, 300); time.sleep(0.5)
+    S.open("drive", tab="photos"); time.sleep(3); S.shot(f"{br}-Photos-dark")
+    rec("smoke: Photos tab opened", bool((S.snapshot() or {}).get("targets")))
     S.close(); sys.exit(0 if all(res) else 1)
 
 
