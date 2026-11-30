@@ -126,7 +126,7 @@ pub fn menu_row_danger(ui: &mut Ui, icon: Option<&str>, label: &str, keys: &str,
     let look = look();
     let img = icon.and_then(crate::icons::icon);
     let r = ui::menu_row_danger(ui, &look, img, label, keys, enabled);
-    target(ui.context(), label, r.rect);
+    target(ui.ctx(), label, r.rect);
     r.clicked()
 }
 

@@ -2,12 +2,12 @@
 
 use egui::{Color32, RichText, Ui, vec2};
 
+use super::app::Sure;
 use super::{
     app::{Editor, Notes, new_id, now},
     book::{self, Note, State, View},
 };
 use crate::{house, theme};
-use super::app::Sure;
 
 /// The narrowest a card gets before the wall drops a column.
 const CARD: f32 = 240.0;
@@ -922,10 +922,11 @@ mod tests {
     /// Drives `confirm_ui` through its two buttons (by their test-hook names) and answers the
     /// state it left.
     fn answer(sure: Sure, button: &str) -> Notes {
-        let mut h = Harness::builder().with_size(egui::vec2(700.0, 500.0)).build_state(
-            |ctx, notes: &mut Notes| notes.confirm_ui(ctx),
-            { let mut n = binned_notes(); n.confirm = Some(sure); n },
-        );
+        let mut h = Harness::builder().with_size(egui::vec2(700.0, 500.0)).build_state(|ctx, notes: &mut Notes| notes.confirm_ui(ctx), {
+            let mut n = binned_notes();
+            n.confirm = Some(sure);
+            n
+        });
         h.run();
         h.get_by_label(button).click();
         h.run();
