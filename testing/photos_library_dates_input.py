@@ -65,17 +65,31 @@ def main():
         S.click_text("photos:folder-filter"); time.sleep(1); S.click_text(f"photos:folder-filter:{want}"); time.sleep(4)
         L2 = lib(); rec("4 narrowed to the folder", (L2.get("folderFilter") or {}).get("current") == want and L2.get("dated") and len(L2.get("groups") or []) > 0, str((L2.get("folderFilter") or {}).get("current")))
         S.shot(f"{br}-dates-4-folder")
+        print("scope before All folders:", (S.snapshot("home.photos") or {}).get("scope"), flush=True)
         S.click_text("photos:folder-filter"); time.sleep(1); S.click_text(f"photos:folder-filter:{ff.get('root')}"); time.sleep(4)
+        print("scope after:", (S.snapshot("home.photos") or {}).get("scope"), "total", lib().get("total"), "groups", len(lib().get("groups") or []), flush=True)
         rec("4 All folders again", (lib().get("folderFilter") or {}).get("all") is True)
     else:
         rec("4 folder filter lists seed-dates", False, f"options={ff.get('options')}")
-    # Smoke: click into the content, a key, and wheel-scroll.
-    S.click_text("photos:tile:0"); time.sleep(2)
-    rec("5 click opens the viewer", bool((S.snapshot("home.photos") or {}).get("viewer")))
-    S.key("Escape"); time.sleep(1)
-    o0 = lib().get("offset", 0); tr = rect("photos:tile:0") or [400, 400, 500, 500]
-    S.pg.mouse.move((tr[0] + tr[2]) / 2, (tr[1] + tr[3]) / 2); S.pg.mouse.wheel(0, 600); time.sleep(1.5)
-    rec("5 wheel scrolls the grid", lib().get("offset", 0) > o0 or lib().get("total", 0) < 900, f"{o0}->{lib().get('offset')}")
+    # Smoke: click into the content, type in search, wheel-scroll (each asserted).
+    if "empty:Show all photos" in (S.snapshot("targets") or {}): S.click_text("empty:Show all photos"); time.sleep(4)  # All folders at an empty root = empty page
+    def tiles(): return sorted(k for k in (S.snapshot("targets") or {}) if k.startswith("photos:tile:"))
+    sc = lib().get("scrub")
+    if sc: S.click_xy((sc[0] + sc[2]) / 2, sc[1] + 2); time.sleep(1.5)  # back to the top so a tile is on screen
+    S.wait_for(tiles, secs=10); tl = tiles()
+    rec("5 a tile is on screen", bool(tl), f"{len(tl)} tiles; targets={sorted(S.snapshot('targets') or {})[:14]} off={lib().get('offset')}")
+    if tl:
+        S.click_text(tl[0]); time.sleep(2)
+        rec("5 click opens the viewer", bool((S.snapshot("home.photos") or {}).get("viewer")))
+        S.key("Escape"); time.sleep(1)
+        rec("5 Escape closes the viewer", not (S.snapshot("home.photos") or {}).get("viewer"))
+    S.click_text("photo-search"); time.sleep(0.5); S.pg.keyboard.type("seed"); time.sleep(2)
+    q = (S.snapshot("home.photos") or {}).get("query")
+    rec("5 typing reaches the search box", q == "seed", f"query={q!r}")
+    S.click_text("photo-search"); S.key("Control+a"); S.key("BackSpace"); time.sleep(1.5)
+    o0 = lib().get("offset", 0)
+    S.pg.mouse.move(700, 400); S.pg.mouse.wheel(0, 600); time.sleep(1.5)
+    rec("5 wheel scrolls the grid", lib().get("offset", 0) > o0, f"{o0}->{lib().get('offset')}")
     S.hook("home:photos:tab", tab="timeline"); time.sleep(2)
     rec("6 old timeline route opens Photos", lib().get("dated") is True)
     print("RESULT", "PASS" if all(res) else "FAIL"); sys.exit(0 if all(res) else 1)
