@@ -513,7 +513,11 @@ impl Home {
             return;
         };
         let (here, all) = self.scope_counts(&top);
-        let why = if self.view_only() { crate::foldertree::share_blocked(crate::foldertree::Access::CanView, crate::foldertree::Load::Ready) } else { None };
+        let why = if self.view_only() {
+            crate::foldertree::share_blocked(crate::foldertree::Access::CanView, crate::foldertree::Load::Ready)
+        } else {
+            None
+        };
         ui.horizontal_wrapped(|ui| {
             let mut scope = self.scope();
             if crate::foldertree::scope_ui(ui, "drive", &mut scope, true) {
@@ -521,7 +525,8 @@ impl Home {
                 self.store.set_setting("tree_scope_drive", if self.scope_all { "all" } else { "this" });
             }
             ui.add_space(house::S);
-            let r = ui.label(RichText::new(crate::foldertree::count_line(scope, here, all, ("item", "items"))).size(house::NOTE).color(theme::text_dim()));
+            let r = ui
+                .label(RichText::new(crate::foldertree::count_line(scope, here, all, ("item", "items"))).size(house::NOTE).color(theme::text_dim()));
             house::target(ui.ctx(), "drive:scope:count", r.rect);
             if let Some(why) = why {
                 ui.add_space(house::S);

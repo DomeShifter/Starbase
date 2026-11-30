@@ -1152,10 +1152,9 @@ impl Home {
             return self.sorted(folders, files);
         }
         let (folders, files): (Vec<FolderRow>, Vec<FileRow>) = match self.view.clone() {
-            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) if self.scope_all => (
-                Vec::new(),
-                drive_files().filter(|f| in_scope(&f.folder, &p)).cloned().collect(),
-            ),
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) if self.scope_all => {
+                (Vec::new(), drive_files().filter(|f| in_scope(&f.folder, &p)).cloned().collect())
+            }
             Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => (
                 drive_folders().filter(|f| parent_of(&f.path) == p && !f.path.is_empty() && f.path != p).cloned().collect(),
                 drive_files().filter(|f| f.folder == p).cloned().collect(),

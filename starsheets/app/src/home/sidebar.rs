@@ -239,7 +239,7 @@ impl Home {
             None => foldertree::Access::OnlyYou,
         };
         let mut out = Vec::new();
-        let mut walk = |out: &mut Vec<foldertree::Node>, pre: &str, top: &str, name: String, section: foldertree::Section, parent: Option<String>| {
+        let walk = |out: &mut Vec<foldertree::Node>, pre: &str, top: &str, name: String, section: foldertree::Section, parent: Option<String>| {
             let mut stack = vec![(top.to_string(), name, parent)];
             while let Some((path, name, parent)) = stack.pop() {
                 let id = format!("{pre}:{path}");
