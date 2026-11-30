@@ -114,7 +114,7 @@ pub struct SideOut<R> {
 }
 
 /// The right-hand side panel `id` inside `area` (its full height): a header with `title` and a
-/// close ×, then `body`. `open` is the caller's switch (the × clears it); its value and the width
+/// close × (none when `title` is empty), then `body`. `open` is the caller's switch (the × clears it); its value and the width
 /// are remembered per `id`. Leave [`side_room`] free in `area` before calling, so a pushing panel
 /// doesn't cover the content.
 pub fn side_panel<R>(ui: &mut Ui, look: &Look, id: &str, title: &str, area: Rect, open: &mut bool, body: impl FnOnce(&mut Ui) -> R) -> SideOut<R> {
@@ -163,24 +163,27 @@ pub fn side_panel<R>(ui: &mut Ui, look: &Look, id: &str, title: &str, area: Rect
     }
     let mut c = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(space::L)).layout(egui::Layout::top_down(egui::Align::Min)));
     let mut close = None;
-    c.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.add_space(space::S); // centres the title on the 36 px close button
-            ui.label(RichText::new(title).size(text::BODY).strong().color(look.text));
+    // An empty title means no header row (the caller has its own title bar and close).
+    if !title.is_empty() {
+        c.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.add_space(space::S); // centres the title on the 36 px close button
+                ui.label(RichText::new(title).size(text::BODY).strong().color(look.text));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (r, resp) = ui.allocate_exact_size(vec2(CLOSE, CLOSE), Sense::click());
+                if resp.hovered() {
+                    ui.painter().circle_filled(r.center(), CLOSE / 2.0, look.hover);
+                }
+                let s = 6.0;
+                let x = Stroke::new(1.5, look.text);
+                ui.painter().line_segment([r.center() + vec2(-s, -s), r.center() + vec2(s, s)], x);
+                ui.painter().line_segment([r.center() + vec2(-s, s), r.center() + vec2(s, -s)], x);
+                close = Some(resp.on_hover_text(format!("Close {title}")).on_hover_cursor(egui::CursorIcon::PointingHand));
+            });
         });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let (r, resp) = ui.allocate_exact_size(vec2(CLOSE, CLOSE), Sense::click());
-            if resp.hovered() {
-                ui.painter().circle_filled(r.center(), CLOSE / 2.0, look.hover);
-            }
-            let s = 6.0;
-            let x = Stroke::new(1.5, look.text);
-            ui.painter().line_segment([r.center() + vec2(-s, -s), r.center() + vec2(s, s)], x);
-            ui.painter().line_segment([r.center() + vec2(-s, s), r.center() + vec2(s, -s)], x);
-            close = Some(resp.on_hover_text(format!("Close {title}")).on_hover_cursor(egui::CursorIcon::PointingHand));
-        });
-    });
-    c.add_space(space::S);
+        c.add_space(space::S);
+    }
     let inner = body(&mut c);
     if close.as_ref().is_some_and(Response::clicked) {
         *open = false;

@@ -118,6 +118,18 @@ Starbase includes mounted files in its backup. The browser's Restore command
 skips private mount folders. Restore them with restic to staging storage, then
 copy them back to the original private mount with the container stopped.
 
+### Extra folders and Starbase's own backup
+
+Starbase's daily backup (Settings → Backups) covers every account's files, and by
+default also each extra folder you connected in `mounts.json`, **except** folders
+that are network shares (`cifs`, `smb3`, `nfs`, `nfs4`, read from the container's
+mount table): a NAS usually keeps its own snapshots, and a large share could fill
+the backup disk. The owner can switch each folder on or off under
+**Settings → Backups → Extra folders** ("<account> › <name>"). The choice is kept
+in `.starsheets/mount-backup.json` (`{"<account>/starbase-mounts/<name>": true|false}`);
+`mounts.json` itself is unchanged and keeps its plain string entries. Each backup
+records which extra folders it included (`last.folders` in `GET /api/backup`).
+
 ## Backups
 
 Starbase backs itself up once a day, encrypted, to the folder mounted as `/backups`. It keeps the

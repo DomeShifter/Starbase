@@ -30,6 +30,7 @@ mod scrub;
 mod share;
 pub(super) mod shell;
 mod timeline;
+pub(in crate::home) use timeline::FolderChip;
 mod upload;
 
 pub(super) use pick::{Act, Out};
@@ -417,8 +418,10 @@ pub(super) struct PhotoMode {
     pub pick: pick::Pick,
     /// The Locked tab (locked.rs).
     pub lk: locked::Locked,
-    /// The Timeline tab (timeline.rs).
-    pub tl: timeline::Timeline,
+    /// The library's day headings and date slider (timeline.rs).
+    pub dated: timeline::Dated,
+    /// The folder filter in the library's title row, filled by the shell each frame (None: not shown).
+    pub folder_chip: Option<FolderChip>,
     /// Upload from this device (upload.rs).
     pub up: upload::Uploads,
     /// Photo Mode's room: dark look, set of pictures, type filter, search (shell.rs).
@@ -483,7 +486,8 @@ impl Default for PhotoMode {
             dups: dups::Dups::default(),
             pick: pick::Pick::default(),
             lk: locked::Locked::default(),
-            tl: timeline::Timeline::default(),
+            dated: timeline::Dated::default(),
+            folder_chip: None,
             out: Vec::new(),
             bg_open: false,
             keys_free: false,
@@ -623,7 +627,7 @@ impl PhotoMode {
         self.list_request += 1;
         let order = if self.newest_first { "&desc=1" } else { "" };
         let extra = if self.browse_my_files() { "&browse=1" } else { "" };
-        let url = if self.shell.scope == shell::Scope::All {
+        let url = if self.shell.scope == shell::Scope::All || self.alb.tab == albums::Tab::Favourites {
             if self.browse_my_files() {
                 let root = self.shell.scope_root.as_deref().unwrap_or(folder);
                 format!("api/photos?folder={}&sub=1&sort=taken{order}{extra}", enc(root))
@@ -736,9 +740,10 @@ impl PhotoMode {
 
     /// Shows the new star state at once (the listing isn't fetched again for it).
     pub(super) fn set_starred(&mut self, ids: &[String], on: bool) {
-        for p in self.pics.iter_mut().filter(|p| ids.contains(&p.id)) {
+        for p in self.pics.iter_mut().chain(self.shell.full.iter_mut()).filter(|p| ids.contains(&p.id)) {
             p.starred = on;
         }
+        self.alb.starred(ids, on);
     }
 
     fn set_pics(&mut self, pics: Vec<Pic>) {
@@ -915,6 +920,10 @@ impl PhotoMode {
             && now - self.listed_at > RELIST
         {
             self.list(ctx, store, f);
+        }
+        // Favourites: a picture un-starred (and no picture open) leaves the grid.
+        if self.shell.starred_only && self.viewer.is_none() && self.pics.iter().any(|p| !p.starred) {
+            self.refilter();
         }
         if self.waiting > 0 || now < self.relist_until {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(RELIST));
@@ -1219,7 +1228,7 @@ impl PhotoMode {
             self.alb.boot_cards(ui.ctx(), store, &self.library_inbox);
         }
         match self.alb.tab {
-            albums::Tab::Photos | albums::Tab::MyFiles | albums::Tab::Timeline => self.folder_ui(ui, store, folder),
+            albums::Tab::Photos | albums::Tab::MyFiles | albums::Tab::Favourites => self.folder_ui(ui, store, folder),
             albums::Tab::People => self.people_ui(ui, store),
             albums::Tab::Duplicates => self.dups_ui(ui, store, folder),
             albums::Tab::Locked => self.locked_ui(ui, store),
@@ -1263,6 +1272,14 @@ impl PhotoMode {
             if self.loading {
                 ui.add_space(house::XL);
                 house::status_line(ui, house::Status::Loading, "Loading…");
+            } else if self.shell.starred_only && !self.shell.filtering() {
+                house::empty_state(
+                    ui,
+                    Some("star"),
+                    "No favourites yet",
+                    "Click the star on a picture, or in the open picture, to find it here.",
+                    None,
+                );
             } else if self.shell.filtering() && !self.shell.full.is_empty() {
                 house::empty_view(ui, "no-matches", "search", "No matches", "No pictures match the search or the type.", None, None);
             } else if self.shell.scope == shell::Scope::All {
@@ -1277,11 +1294,7 @@ impl PhotoMode {
             }
             return;
         }
-        if self.alb.tab == albums::Tab::Timeline {
-            self.timeline_ui(ui, store);
-        } else {
-            self.grid(ui, store);
-        }
+        self.grid(ui, store);
     }
 
     /// The right-click menu on the folder's empty space: New folder, Paste. The area is laid under
@@ -1326,6 +1339,21 @@ impl PhotoMode {
     /// The scrolling grid of `pics`: justified rows, every picture in its own aspect ratio.
     pub(super) fn grid(&mut self, ui: &mut Ui, store: &Backend) {
         let ctx = ui.ctx().clone();
+        let hit = if self.dated_view() { self.dated_ui(ui, &ctx, store) } else { self.flat_ui(ui, &ctx, store) };
+        self.grid_hit(&ctx, store, hit);
+    }
+
+    /// The library groups its pictures by day; albums, people, search results and My Files don't.
+    fn dated_view(&self) -> bool {
+        self.alb.tab == albums::Tab::Photos
+            && self.in_library()
+            && self.shell.query.trim().is_empty()
+            && self.open_album().is_none()
+            && !self.locked_tab()
+    }
+
+    /// The plain justified grid (no headings).
+    fn flat_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend) -> Option<(usize, Hit)> {
         let width = (ui.available_width() - house::SCROLL_ROOM).max(80.0);
         let ratios: Vec<f32> = self.pics.iter().map(|p| self.ratio_of(p)).collect();
         let rows = justify::rows(&ratios, width, justify::target_for(width), GAP);
@@ -1352,7 +1380,7 @@ impl PhotoMode {
                     if rect.max.y < area.min.y + view.min.y || rect.min.y > area.min.y + view.max.y {
                         continue;
                     }
-                    if let Some(h) = self.tile_ui(ui, &ctx, store, i, rect) {
+                    if let Some(h) = self.tile_ui(ui, ctx, store, i, rect) {
                         hit = Some((i, h));
                     }
                 }
@@ -1362,8 +1390,14 @@ impl PhotoMode {
         let n = self.pics.len();
         let ahead = rows.get(seen.end..).unwrap_or(&[]).iter().take(seen.len().max(1));
         for i in ahead.flat_map(|r| r.start..r.end.min(n)) {
-            self.want(&ctx, store, i, SMALL);
+            self.want(ctx, store, i, SMALL);
         }
+        hit
+    }
+
+    /// What a click, double-click or menu on a tile does, then the grid's keys.
+    fn grid_hit(&mut self, ctx: &egui::Context, store: &Backend, hit: Option<(usize, Hit)>) {
+        let ctx = ctx.clone();
         match hit {
             Some((i, Hit::Click(on_box))) => {
                 let m = ctx.input(|i| i.modifiers);
@@ -1454,6 +1488,13 @@ impl PhotoMode {
         if resp.hovered() {
             painter.rect_filled(rect, 0, Color32::from_black_alpha(40));
         }
+        let starred = self.pics[i].starred;
+        let star = star_rect(rect);
+        let over_star = resp.hovered() && ui.input(|inp| inp.pointer.hover_pos()).is_some_and(|p| star.expand(2.0).contains(p));
+        if resp.hovered() || starred {
+            star_paint(ui, &painter, star, starred, over_star);
+        }
+        house::target(ui.ctx(), &format!("photos:tile-star:{i}"), star);
         let on = self.alb.selected.contains(&self.pics[i].id);
         pick::check(&painter, rect, on, resp.hovered() || !self.alb.selected.is_empty());
         // Right-click: the picture joins (or becomes) the selection, and the menu acts on it all.
@@ -1486,6 +1527,9 @@ impl PhotoMode {
         if resp.double_clicked() && !self.alb.selected.is_empty() {
             return Some(Hit::Double);
         }
+        if resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| star.expand(2.0).contains(p)) {
+            return Some(Hit::Menu(Act::Favourite, vec![self.pics[i].id.clone()]));
+        }
         if resp.clicked() {
             let on_box = resp.interact_pointer_pos().is_some_and(|p| pick::box_rect(rect).contains(p));
             return Some(Hit::Click(on_box));
@@ -1513,13 +1557,19 @@ impl PhotoMode {
 
     /// The grid bar: how many pictures (the toolbar above holds Upload, View and Slideshow).
     fn bar_ui(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
+        // `horizontal` centres each widget on the row height known when it is placed, so the row
+        // takes the folder filter's height first: the count then sits on the chip's centre line.
+        ui.horizontal(|ui| {
+            if self.folder_chip.is_some() {
+                ui.set_min_height(house::BUTTON_HEIGHT);
+            }
             let n = self.pics.len();
             let mut text = format!("{n} {}", if n == 1 { "picture" } else { "pictures" });
             if self.waiting > 0 {
                 text.push_str(&format!(" · preparing {}", self.waiting));
             }
             ui.label(RichText::new(text).size(house::NOTE).color(theme::text_dim()));
+            self.folder_chip_ui(ui);
         });
     }
 
@@ -1582,7 +1632,8 @@ impl PhotoMode {
             "waiting": self.waiting,
             "error": self.error,
             "count": self.pics.len(),
-            "timeline": self.tl.test_state(),
+            "library": self.dated_state(),
+            "favourites": { "count": self.shell.full.iter().filter(|p| p.starred).count(), "view": if self.shell.starred_only { "favourites" } else { "library" }, "shown": self.pics.iter().filter(|p| p.starred).count() },
             "empty": self.empty_test_state(),
             "albums": self.alb.test_state(),
             "people": self.alb.ppl.test_state(),
@@ -1595,7 +1646,7 @@ impl PhotoMode {
             "bestFormat": match best_format() { Some(true) => "jxl", Some(false) => "jpeg", None => "unknown" },
             "textures": { "count": self.tex.len(), "bytes": self.tex.total, "budget": self.tex.budget, "asking": self.asking.len(), "requests": self.image_requests },
             "items": self.pics.iter().take(60).map(|p| json!({
-                "id": p.id, "name": p.name, "taken": p.taken, "state": p.state, "v": p.v, "media": p.media, "width": p.width, "height": p.height, "duration": p.duration, "stack": p.stack.iter().map(|f| &f.name).collect::<Vec<_>>(),
+                "id": p.id, "name": p.name, "starred": p.starred, "taken": p.taken, "state": p.state, "v": p.v, "media": p.media, "width": p.width, "height": p.height, "duration": p.duration, "stack": p.stack.iter().map(|f| &f.name).collect::<Vec<_>>(),
                 "thumb": has(&p.id, SMALL), "large": has(&p.id, LARGE), "screen": has(&p.id, SCREEN), "original": has(&p.id, ORIGINAL),
             })).collect::<Vec<_>>(),
             "photo_edit": self.editor.as_ref().map_or_else(|| json!({ "open": false }), |e| e.test_state()),
@@ -1617,6 +1668,26 @@ enum Hit {
     Double,
     /// A right-click menu command, on these pictures.
     Menu(pick::Act, Vec<String>),
+}
+
+/// The hover star at a square's bottom left (the checkbox is at the top left).
+fn star_rect(rect: Rect) -> Rect {
+    Rect::from_center_size(rect.left_bottom() + vec2(18.0, -18.0), vec2(28.0, 28.0))
+}
+
+/// The star: outline on a dark dot while hovering, filled when the picture is a favourite.
+fn star_paint(ui: &Ui, painter: &egui::Painter, rect: Rect, on: bool, hot: bool) {
+    if hot {
+        painter.circle_filled(rect.center(), 14.0, Color32::from_black_alpha(90));
+    }
+    if let Some(img) = crate::icons::icon(if on { "white_star_fill" } else { "white_star" }) {
+        img.paint_at(ui, Rect::from_center_size(rect.center(), vec2(20.0, 20.0)));
+    }
+}
+
+/// A text link in the Drive's blue (house::link is Sheets' green).
+fn link(text: &str) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text).size(house::BODY).color(super::ACCENT)).frame(false)
 }
 
 /// Decodes a picture and hands the result to the inbox (the browser on the web, a thread on
@@ -1792,6 +1863,29 @@ mod tests {
     #[test]
     fn video_lengths_read_like_a_player() {
         assert_eq!([duration_label(7.4), duration_label(750.0), duration_label(3723.0)], ["0:07", "12:30", "1:02:03"]);
+    }
+
+    #[test]
+    fn favourites_view_shows_only_starred_and_the_card_counts_them() {
+        let pic = |id: &str, starred| Pic { id: id.into(), starred, v: Some(format!("v-{id}")), ..Pic::default() };
+        let mut sh = shell::Shell { full: vec![pic("new", false), pic("a", true), pic("old", true)], ..Default::default() };
+        assert_eq!(sh.filtered().len(), 3);
+        sh.starred_only = true;
+        assert_eq!(sh.filtered().iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a", "old"]);
+        // The Albums card: count, and the newest favourite (the listing is newest first) as the cover.
+        let card = albums::favourites_card(&sh.full);
+        assert_eq!((card.count, card.cover), (2, Some(("a".to_string(), "v-a".to_string()))));
+        let none = albums::favourites_card(&[pic("x", false)]);
+        assert_eq!((none.count, none.cover), (0, None));
+    }
+
+    #[test]
+    fn the_hover_star_sits_bottom_left_clear_of_the_checkbox() {
+        let tile = Rect::from_min_size(pos2(100.0, 100.0), vec2(200.0, 150.0));
+        let (star, tick) = (star_rect(tile), pick::box_rect(tile));
+        assert!(!star.intersects(tick));
+        assert!(tile.contains_rect(star));
+        assert!(star.center().y > tile.center().y && star.center().x < tile.center().x);
     }
 
     #[test]

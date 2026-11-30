@@ -155,11 +155,14 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         "linkPreviewChecked": LINK_PREVIEW_SHOWN.with(std::cell::Cell::get),
         "folders": FOLDERS_STATE.with(|s| s.borrow().clone()),
         "storage": STORAGE_STATE.with(|s| s.borrow().clone()),
+        "backupFolders": BACKUP_FOLDERS_STATE.with(|s| s.borrow().clone()),
+        "backupNote": BACKUP_NOTE_STATE.with(|s| s.borrow().clone()),
         "aiTags": crate::aitags::test_state(),
         // Settings > Photos "Scan for new photos now": `{said, running}` (card 127).
         "photosScan": ctx
             .data(|d| d.get_temp::<(String, bool, Option<f32>)>(egui::Id::unique(PHOTOS_SCAN_SAID)))
             .map(|(said, running, _)| json!({"said": said, "running": running})),
+        "settingsDialog": SETTINGS_DIALOG.with(|s| s.borrow().clone()),
         "next": crate::continueto::from_address(),
     })
 }
@@ -513,6 +516,11 @@ thread_local! {
     /// The test hook's view of Where files are kept / first-time setup: the folder chosen,
     /// "use" or "move", and the open picker's snapshot (null when closed).
     static STORAGE_STATE: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
+    /// The test hook's view of Settings > Backups > Extra folders as last drawn: each folder's
+    /// account, name, path, included and why (null until the tab has been shown).
+    static BACKUP_NOTE_STATE: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
+    /// (see above) the done message and error shown on the Backups tab, for the test hook.
+    static BACKUP_FOLDERS_STATE: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
 }
 
 #[derive(Default)]
@@ -665,6 +673,40 @@ fn reload() {
     if let Some(w) = web_sys::window() {
         let _ = w.location().reload();
     }
+}
+
+/// The Settings dialog on every tab: centred (the modal does that), 560 px wide and the same
+/// height on every tab, so switching tabs does not make it jump (card 127 step 8). The height is
+/// what the tallest tab (Photos) needs, kept below the window's height.
+const SETTINGS_WIDTH: f32 = 560.0;
+const SETTINGS_HEIGHT: f32 = 640.0;
+
+thread_local! {
+    /// Size and place of the Settings dialog, for the test hook (`account.settingsDialog`).
+    static SETTINGS_DIALOG: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
+}
+
+fn settings_dialog<R>(ctx: &egui::Context, close: &mut bool, body: impl FnOnce(&mut Ui) -> R) -> R {
+    let screen = ctx.content_rect();
+    let height = SETTINGS_HEIGHT.min((screen.height() - 160.0).max(240.0));
+    house::dialog(ctx, "starsheets_settings", SETTINGS_WIDTH, "Settings", Some(close), |ui| {
+        let top = ui.min_rect().top();
+        let out = body(ui);
+        // Pad the body so the dialog is `height` tall in all (title row + tabs + content).
+        let used = ui.min_rect().bottom() - top;
+        if used < height {
+            ui.add_space(height - used);
+        }
+        let r = ui.min_rect();
+        SETTINGS_DIALOG.with(|s| {
+            *s.borrow_mut() = json!({
+                "width": r.width(),
+                "height": r.height(),
+                "centreOffset": [r.center().x - screen.center().x, (r.center().y + 20.0) - screen.center().y],
+            })
+        });
+        out
+    })
 }
 
 impl Account {
@@ -886,7 +928,13 @@ impl Account {
                     self.error = None;
                     self.load_devices(ctx);
                 }
-                Reply::Error(e) => self.error = Some(e),
+                Reply::Error(e) => {
+                    self.error = Some(e);
+                    // A failed save must not leave a switch (Backups > Extra folders) in the new position.
+                    if self.backup.is_some() {
+                        call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
+                    }
+                }
                 Reply::Done(msg) => {
                     self.done = Some(msg);
                     self.error = None;
@@ -1155,7 +1203,7 @@ impl Account {
         let mut go = false;
         let mut choose = false;
         let v = self.storage.clone();
-        house::dialog(ctx, "starsheets_settings", 560.0, "Settings", Some(&mut close), |ui| {
+        settings_dialog(ctx, &mut close, |ui| {
             if self.settings_tabs(ui) {
                 return;
             }
@@ -1245,7 +1293,7 @@ impl Account {
         let mut close = false;
         let mut save_signup = false;
         let mut save_preview = false;
-        house::dialog(ctx, "starsheets_settings", 560.0, "Settings", Some(&mut close), |ui| {
+        settings_dialog(ctx, &mut close, |ui| {
             if self.settings_tabs(ui) {
                 return;
             }
@@ -1334,7 +1382,7 @@ impl Account {
             }
         }
         let mut close = false;
-        house::dialog(ctx, "starsheets_settings", 560.0, "Settings", Some(&mut close), |ui| {
+        settings_dialog(ctx, &mut close, |ui| {
             if self.settings_tabs(ui) {
                 if self.settings_tab == 1 {
                     call(&self.inbox, ctx, Method::Get, "api/photos/faces", None, Reply::FaceSettings);
@@ -1363,7 +1411,9 @@ impl Account {
             } else if self.settings_tab == 2 {
                 self.folders_ui(ui, ctx);
             } else {
-                self.photos_settings_ui(ui, ctx);
+                // Scrolls inside the fixed-height dialog when the window is short.
+                let room = SETTINGS_HEIGHT.min((ctx.content_rect().height() - 160.0).max(240.0)) - 150.0;
+                egui::ScrollArea::vertical().max_height(room).auto_shrink([false, true]).show(ui, |ui| self.photos_settings_ui(ui, ctx));
             }
             self.messages(ui);
         });
@@ -1510,7 +1560,7 @@ impl Account {
 
     fn photos_settings_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let mut enabled = photos_available();
-        house::section(ui, "Photos in Drive");
+        house::caps(ui, "Photos in Drive");
         house::gap(ui);
         let r = house::switch_row(
             ui,
@@ -1528,7 +1578,7 @@ impl Account {
         house::gap(ui);
         self.scan_now_ui(ui, ctx);
         house::section_gap(ui);
-        house::section(ui, "AI");
+        house::caps(ui, "AI");
         house::note(ui, "Both run on this server and are off until you turn them on.");
         house::gap(ui);
         self.faces_settings_ui(ui, ctx);
@@ -1603,7 +1653,7 @@ impl Account {
         };
         let mut on = state["on"].as_bool().unwrap_or(false);
         let busy = state["download"]["busy"].as_bool() == Some(true);
-        let note = state["note"].as_str().unwrap_or("Turning off face recognition keeps names and groups.").to_string();
+        let note = state["note"].as_str().filter(|n| *n != "Off.").unwrap_or("Turning off face recognition keeps names and groups.").to_string();
         let can = state["can_toggle"].as_bool() == Some(true) && !self.busy && !busy;
         let r = house::switch_row(ui, "settings:faces", "Face recognition", &note, &mut on, can);
         if r.changed() {
@@ -1647,8 +1697,9 @@ impl Account {
         let mut restore = None;
         let mut master = None;
         let mut show_key = false;
+        let mut folder_switch: Option<(String, bool)> = None;
         let Some(v) = self.backup.clone() else {
-            house::dialog(ctx, "starsheets_settings", 560.0, "Settings", Some(&mut close), |ui| {
+            settings_dialog(ctx, &mut close, |ui| {
                 if self.settings_tabs(ui) {
                     return;
                 }
@@ -1689,7 +1740,7 @@ impl Account {
             self.backup_whose = 0;
         }
         let when = |iso: &str| format!("{} UTC", iso.replace('T', " ").chars().take(16).collect::<String>());
-        house::dialog(ctx, "starsheets_settings", 560.0, "Settings", Some(&mut close), |ui| {
+        settings_dialog(ctx, &mut close, |ui| {
             if self.settings_tabs(ui) {
                 return;
             }
@@ -1764,6 +1815,35 @@ impl Account {
                     ui.add_space(house::S);
                     Self::field(ui, &mut self.backup_old_key, "Recovery key (xxxx-xxxx-…)", false);
                 }
+            }
+            if let Some(folders) = v["folders"].as_array().filter(|f| !f.is_empty()) {
+                BACKUP_FOLDERS_STATE.with(|s| *s.borrow_mut() = json!(folders));
+                BACKUP_NOTE_STATE.with(|s| *s.borrow_mut() = json!({ "done": self.done, "error": self.error }));
+                house::gap(ui);
+                house::section(ui, "Extra folders");
+                house::note(
+                    ui,
+                    "Folders the server's administrator connected to an account. Big folders on a NAS are usually better left to the NAS's own snapshots.",
+                );
+                ui.add_space(house::S);
+                for (i, f) in folders.iter().enumerate() {
+                    let path = f["path"].as_str().unwrap_or("");
+                    let mut on = f["included"].as_bool().unwrap_or(true);
+                    let hint = match (on, f["network"].as_bool().unwrap_or(false)) {
+                        (true, _) => "Included in Starbase's backup",
+                        (false, true) => "Not included: on a network share, which keeps its own snapshots",
+                        (false, false) => "Not included in Starbase's backup",
+                    };
+                    let label = format!("{} › {}", f["account"].as_str().unwrap_or(""), f["name"].as_str().unwrap_or(""));
+                    if house::switch_row(ui, &format!("backups:folder:{path}"), &label, hint, &mut on, !self.busy).changed() {
+                        folder_switch = Some((path.to_string(), on));
+                        if let Some(b) = &mut self.backup {
+                            b["folders"][i]["included"] = json!(on);
+                        }
+                    }
+                }
+            } else {
+                BACKUP_FOLDERS_STATE.with(|s| *s.borrow_mut() = json!([]));
             }
             if set_up {
                 house::gap(ui);
@@ -1897,6 +1977,16 @@ impl Account {
                     v["files"].as_u64().unwrap_or(0),
                     v["folder"].as_str().unwrap_or("")
                 ))
+            });
+        } else if let Some((path, included)) = folder_switch {
+            self.busy = true;
+            self.error = None;
+            call(&self.inbox, ctx, Method::Post, "api/backup/folder", Some(json!({ "path": path, "included": included })), move |_| {
+                Reply::BackupDone(if included {
+                    "That folder is now in the backups.".into()
+                } else {
+                    "That folder is now left out of the backups.".into()
+                })
             });
         } else if show_key {
             call(&self.inbox, ctx, Method::Get, "api/backup/key", None, |v| Reply::BackupKey(v["key"].as_str().unwrap_or("").to_string()));

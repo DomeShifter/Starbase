@@ -1,7 +1,7 @@
 //! The pictures' "justified rows" layout (Google Photos, Flickr): every picture keeps its own
 //! aspect ratio (never cropped), each row is scaled so it fills the width exactly, and the last
 //! row is left at the target height instead of being stretched. Pure maths, no egui: the Photos
-//! grid and the Timeline use it.
+//! grid and its dated layout (timeline.rs) use it.
 
 /// A phone-width window (at 390 px the rows are shorter so more fit).
 pub(in crate::home) const PHONE_WIDTH: f32 = 520.0;

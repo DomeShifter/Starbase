@@ -2,7 +2,7 @@
 //! built by scripts/worldmap.py into assets/worldmap.bin), optional detailed tiles fetched through
 //! the server (`STARBASE_MAP_TILES`), and the pictures stacked where they were taken. Clicking a
 //! stack opens it in a panel along the bottom of the map: three rows of small pictures, newest
-//! first, scrolling up and down, with Timeline's date slider on the right when the stack has more
+//! first, scrolling up and down, with the library's date slider on the right when the stack has more
 //! than three rows; a picture there opens the viewer.
 
 // The stack and strip rects are kept for the web test hook only.
@@ -308,7 +308,7 @@ struct StripSeen {
     months: Vec<(String, usize)>,
 }
 
-/// Puts a stack's pictures newest first (taken date, else modified), the same order as Timeline.
+/// Puts a stack's pictures newest first (taken date, else modified), the same order as the library.
 pub(super) fn newest_first(pics: &[Pic], ix: &mut [usize]) {
     ix.sort_by_key(|&i| std::cmp::Reverse(super::timeline::when(&pics[i])));
 }

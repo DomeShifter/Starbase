@@ -74,13 +74,15 @@ pub(in crate::home) struct Shell {
     pub types: [bool; 7],
     /// The "Search photos" text.
     pub query: String,
+    /// The Favourites view: only the pictures I starred.
+    pub starred_only: bool,
     /// Everything the server listed; `PhotoMode::pics` is this, filtered.
     pub full: Vec<Pic>,
 }
 
 impl Default for Shell {
     fn default() -> Shell {
-        Shell { scope: Scope::Folder, scope_root: None, types: [false; 7], query: String::new(), full: Vec::new() }
+        Shell { scope: Scope::Folder, scope_root: None, types: [false; 7], query: String::new(), starred_only: false, full: Vec::new() }
     }
 }
 
@@ -93,6 +95,9 @@ impl Shell {
     /// None when `p` is filtered out; else where it goes in the results (0 first).
     fn rank(&self, p: &Pic) -> Option<u8> {
         if self.types.iter().any(|t| *t) && !kind_of(p).is_some_and(|k| self.types[k]) {
+            return None;
+        }
+        if self.starred_only && !p.starred {
             return None;
         }
         search_rank(p, &self.query)
@@ -219,6 +224,7 @@ impl Home {
     pub(in crate::home) fn photo_top_ui(&mut self, ui: &mut Ui) {
         let folder = self.photo_folder();
         let pm = &self.photos;
+        // Uploading, sorting and Slideshow belong to the picture grid (Photos and My Files).
         let grid = folder.is_some() && pm.enabled == Some(true) && pm.alb.tab.folder_grid();
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             #[cfg(target_arch = "wasm32")]
@@ -328,6 +334,7 @@ impl Home {
                 }
             });
         }
+        self.fill_folder_chip();
         if ui.ctx().content_rect().width() < 760.0 {
             ui.horizontal_wrapped(|ui| self.photo_nav_ui(ui));
             ui.separator();
@@ -432,6 +439,52 @@ impl Home {
             });
     }
 
+    /// Shows `path` in Photos (the folder list on the left, and the library's folder filter).
+    pub(in crate::home) fn photo_pick_folder(&mut self, ctx: &egui::Context, path: &str) {
+        if self.photos.shell.scope == Scope::All {
+            self.photos.shell.scope = Scope::Folder;
+            self.photos.sub = false;
+        }
+        let chosen = if self.photos.browse_my_files() { &mut self.photo_nav.my_files_folder } else { &mut self.photo_nav.photos_folder };
+        *chosen = Some(path.to_string());
+        self.photos.reset_folder();
+        ctx.request_repaint();
+    }
+
+    /// The library's folder filter chose `path`: every picture in the library when `all` ("All
+    /// folders", also when the top folder itself holds none), else just that folder.
+    pub(in crate::home) fn photo_filter_folder(&mut self, ctx: &egui::Context, path: &str, all: bool) {
+        self.photo_pick_folder(ctx, path);
+        if all {
+            self.photos.shell.scope = Scope::All;
+            self.photos.sub = true;
+        }
+    }
+
+    /// Fills the library's folder filter (the library's folders, a few levels deep) for this frame.
+    fn fill_folder_chip(&mut self) {
+        self.photos.folder_chip = None;
+        if self.photos.alb.tab != Tab::Photos {
+            return;
+        }
+        let (Some(root), Some(current)) = (self.photos_root().map(str::to_string), self.photo_folder()) else { return };
+        let mut options = Vec::new();
+        let mut stack = vec![(root.clone(), 0usize)];
+        while let Some((p, depth)) = stack.pop() {
+            if options.len() >= 300 {
+                break;
+            }
+            if p != root {
+                options.push((p.clone(), name_of(&p).to_string(), depth));
+            }
+            if depth < 4 {
+                let kids: Vec<String> = self.folder_children(&p).into_iter().filter(|c| self.photo_nav_path(&root, c)).collect();
+                stack.extend(kids.into_iter().rev().map(|k| (k, depth + 1)));
+            }
+        }
+        self.photos.folder_chip = Some(super::FolderChip { root, current, options });
+    }
+
     fn photo_tree_row(&mut self, ui: &mut Ui, root: &str, path: &str, current: &str, key: &str, depth: usize) {
         let key_for_path = format!("{key}{path}");
         let children = self.folder_children(path).into_iter().filter(|p| self.photo_nav_path(root, p)).collect::<Vec<_>>();
@@ -443,14 +496,7 @@ impl Home {
         if self.row(ui, label, icon, colour, depth, selected, !children.is_empty(), &key_for_path, None)
             && (!selected || self.photos.shell.scope == Scope::All)
         {
-            if self.photos.shell.scope == Scope::All {
-                self.photos.shell.scope = Scope::Folder;
-                self.photos.sub = false;
-            }
-            let chosen = if self.photos.browse_my_files() { &mut self.photo_nav.my_files_folder } else { &mut self.photo_nav.photos_folder };
-            *chosen = Some(path.to_string());
-            self.photos.reset_folder();
-            ui.ctx().request_repaint();
+            self.photo_pick_folder(ui.ctx(), path);
         }
         house::target(ui.ctx(), &format!("photos:folder:{path}"), egui::Rect::from_min_size(top, vec2(ui.available_width(), 34.0)));
         if self.expanded.contains(&key_for_path) {
