@@ -74,13 +74,15 @@ pub(in crate::home) struct Shell {
     pub types: [bool; 7],
     /// The "Search photos" text.
     pub query: String,
+    /// The Favourites view: only the pictures I starred.
+    pub starred_only: bool,
     /// Everything the server listed; `PhotoMode::pics` is this, filtered.
     pub full: Vec<Pic>,
 }
 
 impl Default for Shell {
     fn default() -> Shell {
-        Shell { scope: Scope::Folder, scope_root: None, types: [false; 7], query: String::new(), full: Vec::new() }
+        Shell { scope: Scope::Folder, scope_root: None, types: [false; 7], query: String::new(), starred_only: false, full: Vec::new() }
     }
 }
 
@@ -93,6 +95,9 @@ impl Shell {
     /// None when `p` is filtered out; else where it goes in the results (0 first).
     fn rank(&self, p: &Pic) -> Option<u8> {
         if self.types.iter().any(|t| *t) && !kind_of(p).is_some_and(|k| self.types[k]) {
+            return None;
+        }
+        if self.starred_only && !p.starred {
             return None;
         }
         search_rank(p, &self.query)
