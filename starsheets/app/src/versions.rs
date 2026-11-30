@@ -536,3 +536,92 @@ mod tests {
         assert_eq!(h.take_asks(), vec![Ask::Show(CURRENT.into()), Ask::Close]);
     }
 }
+
+#[cfg(test)]
+mod input_tests {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use serde_json::json;
+
+    use super::*;
+
+    /// An older version on show: History with two versions, the older one picked and drawn.
+    fn showing_older() -> History {
+        let mut h = History::default();
+        h.show();
+        let reply = json!({
+            "current": {"saved": 1_764_072_300, "author": "ann", "name": ""},
+            "versions": [{"v": "b.xlsx", "saved": 1_764_068_700, "author": "ann", "name": ""}],
+            "more": false, "can_restore": true,
+        });
+        h.loaded(Ok(parse(&reply)), false);
+        h.select("b.xlsx");
+        h.take_asks();
+        let mut open = SheetApp::new(gridcraft_engine::Session::new(), gridcraft_ui_egui::Services::default());
+        open.session.execute("file.new", json!({})).unwrap();
+        let rows: Vec<Vec<String>> = (1..=200).map(|r| vec![format!("r{r}"); 6]).collect();
+        open.session.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+        // As files.rs version_app sets a shown version up: read-only, no formula bar.
+        open.session.read_only = true;
+        open.session.prefs.formula_bar = false;
+        open.fonts_ready = true;
+        open.after_engine();
+        h.preview = Some(open);
+        h
+    }
+
+    fn active(h: &History) -> String {
+        let d = h.preview.as_ref().unwrap().session.active().unwrap();
+        format!("{:?}", d.selection.active)
+    }
+
+    /// Card 151 (verifier finding): with history open, clicks and the wheel on the shown version
+    /// reach its grid (typing stays blocked: it is read-only), so people can look through it.
+    #[test]
+    fn the_shown_version_takes_clicks_and_the_wheel() {
+        let mut hist = showing_older();
+        let before = active(&hist);
+        let ys = std::cell::Cell::new(None::<f32>);
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 700.0)).allow_missing_glyphs().build_ui(|ui| {
+            if let Some(p) = hist.preview.as_mut() {
+                p.logic(ui.ctx());
+            }
+            hist.ui(ui);
+            let p = hist.preview.as_ref().unwrap();
+            ys.set(crate::linkcard::cell_rect(p, p.session.active().unwrap().selection.active).map(|r| r.center().y));
+        });
+        h.run();
+        let at = egui::pos2(400.0, 400.0);
+        let layer = h.ctx.layer_id_at(at);
+        assert_eq!(layer.map(|l| l.order), Some(egui::Order::Background), "the grid's layer is under the pointer, not {layer:?}");
+        h.event(egui::Event::PointerMoved(at));
+        h.run();
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        h.run();
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        h.run();
+        let y0 = ys.get();
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -400.0), modifiers: Default::default(), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown });
+        h.run();
+        let y1 = ys.get();
+        drop(h);
+        assert_ne!(active(&hist), before, "a click picks a cell in the shown version");
+        assert!(y1.unwrap_or(f32::MIN) < y0.unwrap_or(0.0) - 20.0, "the wheel scrolls the shown version ({y0:?} -> {y1:?})");
+    }
+
+    /// Card 151: a restore closes history and puts "Restored … Undo" on the page, its Undo named
+    /// `history:undo` for tests.
+    #[test]
+    fn a_restore_closes_history_and_offers_undo() {
+        let mut hist = showing_older();
+        hist.preview = None;
+        hist.restored("b.xlsx");
+        assert!(!hist.open && !hist.panel.open, "history closed after a restore");
+        assert!(hist.panel.toast.as_deref().is_some_and(|t| !t.is_empty()), "toast set: {:?}", hist.panel.toast);
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 700.0)).allow_missing_glyphs().build_ui(|ui| hist.toast(ui.ctx()));
+        h.run();
+        let t = crate::house::targets(&h.ctx);
+        assert!(t.get("history:undo").is_some_and(|v| !v.is_null()), "history:undo target: {t}");
+        h.get_by_label_contains("Restored");
+    }
+}

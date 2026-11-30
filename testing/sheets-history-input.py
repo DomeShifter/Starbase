@@ -49,7 +49,9 @@ def run(testn, theme, widths):
                 s.open("sheets")
                 hist = lambda: s.snapshot("history") or {}
                 targets = lambda: [str(t) for t in (s.snapshot("targets") or [])]
-                snap = lambda: s.snapshot() or {}
+                # With history open the shown version is its own sheet: read its cell from history.preview
+                # (top-level active/activeXY stay the open file's, which history never touches).
+                snap = lambda: (lambda a: dict(a, **(dig(a, "history", "preview") or {})) if dig(a, "history", "open") else a)(s.snapshot() or {})
 
                 def key(k, settle=0.8):  # real browser key press (the xdotool key did not commit the cell)
                     s.pg.keyboard.press(k)
@@ -67,7 +69,10 @@ def run(testn, theme, widths):
                     time.sleep(0.5)
                     key("Enter", settle=1)
                     key("ArrowUp")
-                    check(poll(lambda: dig(snap(), "cell", "input") == "smk"), f"{tag} smoke {where}: typed text landed in the cell ({dig(snap(), 'cell', 'input')})")
+                    if where == "before":
+                        check(poll(lambda: dig(snap(), "cell", "input") == "smk"), f"{tag} smoke {where}: typed text landed in the cell ({dig(snap(), 'cell', 'input')})")
+                    else:  # history shows a read-only version: typing must change nothing
+                        check(dig(s.snapshot() or {}, "cell", "input") != "smk", f"{tag} smoke {where}: typing is blocked in history")
                     key("Control+Home")
                     y0 = (snap().get("activeXY") or [0, 0])[1]
                     s.pg.mouse.move(w // 3, 400)

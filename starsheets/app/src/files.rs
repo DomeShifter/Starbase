@@ -713,6 +713,13 @@ impl Files {
             m.insert("versions".into(), json!(ids));
             m.insert("rows".into(), json!(lines));
             m.insert("shown".into(), json!(self.history.preview.is_some()));
+            // The shown version's own active cell and where it sits on screen: clicks and the wheel
+            // move these (the open file underneath, reported at the top level, stays put).
+            let shown = self.history.preview.as_ref().and_then(|p| p.session.active().map(|d| (p, d.selection.active)));
+            m.insert(
+                "preview".into(),
+                shown.map_or(Json::Null, |(p, a)| json!({"active": a.a1(), "activeXY": crate::linkcard::cell_rect(p, a).map(|r| json!([r.center().x, r.center().y]))})),
+            );
             m.insert("error_text".into(), json!(self.history.error));
         }
         snap
