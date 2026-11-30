@@ -456,7 +456,7 @@ mod tests {
     }
 
     fn panel(h: History) -> Harness<'static, History> {
-        let mut harness = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+        let mut harness = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
             |ui, h: &mut History| {
                 egui::Panel::top("bar").show(ui, |ui| h.top_bar(ui));
                 h.panel(ui);
