@@ -148,6 +148,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: exiftool (the GPS-stripping test needs the reference reader) and ffmpeg (sound-file tag tests)
         run: sudo apt-get install -y -qq libimage-exiftool-perl ffmpeg
+      - name: Design words (guide section 6 "Not this" list)
+        run: python3 ../testing/design_words.py
       - name: Test
         run: cargo test -p starsheets -p starsheets-server -p starsheets-sync -p starbase-connect -p starbase-savestate -p starbase-open -p starbase-photo-edit -p starbase-spell -p starbase-grammar -p starbase-grammar-worker -p starbase-design
       # Web-only helpers (accounts, sharing, web fonts, the spelling list download) are behind
