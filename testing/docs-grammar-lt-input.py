@@ -92,6 +92,9 @@ def run(base, testn):
             tg = [k for k in targets(s) if k.startswith("context:")]
             print(f"{br} menu targets: {tg}")
             res["menu-has-ignore"] = "context: Ignore" in tg
+            heads = [k for k in tg if k.startswith("context: Heading: ")]
+            print(f"{br} menu heading: {heads} (card 77 polish: LanguageTool's own message, never a blanket \"Possible typo\")")
+            res["heading-is-the-finding-message"] = bool(heads) and all(k != "context: Heading: Possible typo" for k in heads)
             sug = [k for k in tg if k.startswith("context: Suggestion")]
             res["menu-has-suggestion"] = bool(sug)
             if sug:
