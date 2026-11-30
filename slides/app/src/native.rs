@@ -326,7 +326,7 @@ struct Desktop {
     close_refused: bool,
     /// The Starbase server this computer is connected to (File › Connect to a server…).
     server: Option<starbase_connect::Server>,
-    connect: crate::connect::ConnectDialog,
+    connect: starbase_connect::dialog::ConnectDialog,
 }
 
 impl Desktop {
@@ -358,7 +358,7 @@ impl Desktop {
             size_frames: if fit_screen { SIZE_FRAMES } else { 0 },
             close_refused: false,
             server,
-            connect: crate::connect::ConnectDialog::default(),
+            connect: starbase_connect::dialog::ConnectDialog::new("Starbase Slides", "Presentations"),
         }
     }
 
@@ -472,7 +472,7 @@ impl eframe::App for Desktop {
         self.app.ui(ui);
         let pal = self.shell.palette();
         let app = &mut self.app;
-        if let Some(server) = self.connect.ui(ui.ctx(), &pal, &mut |msg| app.set_status(msg)) {
+        if let Some(server) = self.connect.ui(ui.ctx(), &sign_in_look(&pal), &mut |msg| app.set_status(msg)) {
             self.link.set_server(server.as_ref().map(|s| s.url.clone()));
             self.server = server;
         }
@@ -503,5 +503,18 @@ mod tests {
         assert!(parse_args(["--server-file"].map(std::ffi::OsString::from)).is_err());
         assert_eq!(title(Some("Plan.pptx")), "Plan - Starbase Slides");
         assert_eq!(title(None), "Untitled presentation - Starbase Slides");
+    }
+}
+
+/// The sign-in dialog's colours (the shared `starbase_design::ui` pieces) from the Slides palette.
+fn sign_in_look(pal: &crate::theme::Palette) -> starbase_design::ui::Look {
+    starbase_design::ui::Look {
+        text: pal.text,
+        dim: pal.text_dim,
+        accent: pal.link,
+        on_accent: pal.on_link,
+        card: pal.menu,
+        danger: pal.error,
+        ..starbase_design::ui::Look::pick(false)
     }
 }

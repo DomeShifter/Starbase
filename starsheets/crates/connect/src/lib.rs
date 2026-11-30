@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 mod desktop;
+#[cfg(feature = "dialog")]
+pub mod dialog;
 pub use desktop::{attach_terminal, system_documents_dir};
 
 /// The keyring's name for Starbase's entries (one per server address).

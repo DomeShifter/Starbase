@@ -50,8 +50,6 @@ mod web;
 // The desktop: the presentation is a local file (`localfile`), or one on a Starbase server this
 // computer is connected to (`connect`, `serverfile`).
 #[cfg(not(target_arch = "wasm32"))]
-mod connect;
-#[cfg(not(target_arch = "wasm32"))]
 mod localfile;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;

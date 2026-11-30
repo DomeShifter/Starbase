@@ -72,8 +72,6 @@ mod grammar;
 // The desktop: the document is a local file (`localfile` stands where the browser's server link
 // does), and there is no Share dialog without a server.
 #[cfg(not(target_arch = "wasm32"))]
-mod connect;
-#[cfg(not(target_arch = "wasm32"))]
 mod localfile;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;

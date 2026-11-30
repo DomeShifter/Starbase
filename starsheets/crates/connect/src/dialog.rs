@@ -1,4 +1,5 @@
-//! File › Connect to a server… in the desktop program (from StarDocs' connect.rs): the server's address, then the code to
+//! The one sign-in dialog of the desktop Docs and Slides (File › Connect to a server…, card #90),
+//! built from the shared pieces (`starbase_design::ui`) so it matches Sheets' sign-in: the server's address, then the code to
 //! check in the browser while the app waits for the person to allow it there (starbase-connect
 //! does the sign-in on a thread of its own), then "Connected". Disconnect forgets the token here
 //! and removes it on the server, also on a thread.
@@ -6,13 +7,10 @@
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
-use egui::{Button, RichText};
-use starbase_connect::{Server, Step};
+use egui::RichText;
+use starbase_design::ui::{self, Look};
 
-use crate::theme::Palette;
-
-/// The app's name on the server's "Your devices" list.
-const APP: &str = "Starbase Slides";
+use crate::{Server, Step};
 
 enum Stage {
     /// Typing the address (and why the last try failed).
@@ -28,6 +26,10 @@ enum Stage {
 /// The dialog, while open.
 #[derive(Default)]
 pub struct ConnectDialog {
+    /// The app's name on the server's "Your devices" list ("Starbase Docs").
+    app: &'static str,
+    /// What the server's Drive holds for this app ("Documents"), for the "Connected" line.
+    things: &'static str,
     stage: Option<Stage>,
     address: String,
     focus: bool,
@@ -37,6 +39,11 @@ pub struct ConnectDialog {
 }
 
 impl ConnectDialog {
+    /// A closed dialog for the app called `app`, whose server files are `things`.
+    pub fn new(app: &'static str, things: &'static str) -> Self {
+        Self { app, things, ..Self::default() }
+    }
+
     /// Opens the dialog at the address box.
     pub fn open(&mut self) {
         self.stage = Some(Stage::Address(None));
@@ -55,8 +62,8 @@ impl ConnectDialog {
     }
 
     /// Each frame. Returns a server just connected to (`Some(Some(…))`), or a disconnect done
-    /// (`Some(None)`); `status` gets what to say in the status line.
-    pub fn ui(&mut self, ctx: &egui::Context, pal: &Palette, status: &mut dyn FnMut(String)) -> Option<Option<Server>> {
+    /// (`Some(None)`); `look` is the app's colours; `status` gets what to say in the status line.
+    pub fn ui(&mut self, ctx: &egui::Context, look: &Look, status: &mut dyn FnMut(String)) -> Option<Option<Server>> {
         let mut changed = None;
         if let Some(rx) = &self.disconnecting {
             match rx.try_recv() {
@@ -100,25 +107,24 @@ impl ConnectDialog {
             }
         }
         if self.stage.is_some() {
-            self.dialog(ctx, pal);
+            self.dialog(ctx, look);
         }
         changed
     }
 
-    fn dialog(&mut self, ctx: &egui::Context, pal: &Palette) {
-        let (ink, text_dim, blue, on_blue) = (pal.text, pal.text_dim, pal.link, pal.on_link);
+    fn dialog(&mut self, ctx: &egui::Context, look: &Look) {
         let (mut close, mut start) = (false, false);
-        let modal = egui::Modal::new(egui::Id::unique("starslides_connect"))
-            .frame(egui::Frame::popup(&ctx.global_style()).fill(pal.menu).corner_radius(8.0).inner_margin(20.0));
+        let modal = egui::Modal::new(egui::Id::new("starbase_connect_dialog"))
+            .frame(egui::Frame::popup(&ctx.global_style()).fill(look.card).corner_radius(12.0).inner_margin(20.0));
         let shown = modal.show(ctx, |ui| {
             ui.set_width(380.0);
-            ui.label(RichText::new("Connect to a server").size(18.0).color(ink));
+            ui::page_title(ui, look, "Connect to a server");
             ui.add_space(8.0);
             match &self.stage {
                 Some(Stage::Address(why)) => {
-                    ui.label(RichText::new("The address of your Starbase server, as you open it in the browser.").size(14.0).color(text_dim));
+                    ui.label(RichText::new("The address of your Starbase server, as you open it in the browser.").size(14.0).color(look.dim));
                     ui.add_space(6.0);
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.address).hint_text("https://files.example.org").desired_width(f32::INFINITY));
+                    let r = ui::text_field(ui, look, "connect_address", &mut self.address, "https://files.example.org");
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Server address"));
                     // Asked until it has it (the first frames of a new dialog can't take it yet).
                     if self.focus {
@@ -131,61 +137,49 @@ impl ConnectDialog {
                         ui.label(
                             RichText::new("http:// isn't encrypted: it works only for a server on your own network, never one on the internet.")
                                 .size(13.0)
-                                .color(text_dim),
+                                .color(look.dim),
                         );
                     }
                     if let Some(why) = why {
                         ui.add_space(6.0);
-                        ui.label(RichText::new(why).size(13.0).color(pal.error));
+                        ui.label(RichText::new(why).size(13.0).color(look.danger));
                     }
                     ui.add_space(10.0);
-                    let mut go = enter;
-                    ui.horizontal(|ui| {
-                        if ui.button("Cancel").clicked() {
-                            close = true;
-                        }
-                        if ui.add(Button::new(RichText::new("Connect").color(on_blue)).fill(blue)).clicked() {
-                            go = true;
-                        }
-                    });
-                    start = go && !self.address.trim().is_empty();
+                    let can = !self.address.trim().is_empty();
+                    let r = ui::dialog_footer(ui, look, &["Cancel", "Sign in"], can);
+                    close = r[0].clicked();
+                    start = (enter || r[1].clicked()) && can;
                 }
                 Some(Stage::Starting) => {
-                    ui.label(RichText::new("Asking the server…").size(14.0).color(text_dim));
+                    ui.label(RichText::new("Asking the server…").size(14.0).color(look.dim));
                     ui.add_space(10.0);
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
+                    close = ui::dialog_footer(ui, look, &["Cancel"], true)[0].clicked();
                 }
                 Some(Stage::Code { code, url, opened }) => {
                     let text = match opened {
-                        None => "We opened your browser. Sign in there if it asks, type this code, and allow Starbase Slides.",
-                        Some(_) => "Open this address in your browser, sign in if it asks, type this code, and allow Starbase Slides.",
+                        None => format!("We opened your browser. Sign in there if it asks, type this code, and allow {}.", self.app),
+                        Some(_) => format!("Open this address in your browser, sign in if it asks, type this code, and allow {}.", self.app),
                     };
-                    ui.label(RichText::new(text).size(14.0).color(text_dim));
+                    ui.label(RichText::new(text).size(14.0).color(look.dim));
                     ui.add_space(10.0);
-                    ui.vertical_centered(|ui| ui.label(RichText::new(code.as_str()).size(30.0).monospace().color(ink)));
+                    ui.vertical_centered(|ui| ui.label(RichText::new(code.as_str()).size(30.0).monospace().color(look.text)));
                     if opened.is_some() {
                         ui.add_space(6.0);
-                        ui.add(egui::Label::new(RichText::new(url.as_str()).size(13.0).color(blue)).selectable(true));
+                        ui.add(egui::Label::new(RichText::new(url.as_str()).size(13.0).color(look.accent)).selectable(true));
                     }
                     ui.add_space(10.0);
-                    ui.label(RichText::new("Waiting for you to allow it…").size(13.0).color(text_dim));
+                    ui.label(RichText::new("Waiting for you to allow it…").size(13.0).color(look.dim));
                     ui.add_space(10.0);
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
+                    close = ui::dialog_footer(ui, look, &["Cancel"], true)[0].clicked();
                 }
                 Some(Stage::Done(name)) => {
                     ui.label(
-                        RichText::new(format!("Connected as {name}. Presentations from the server's Drive now open here."))
+                        RichText::new(format!("Connected as {name}. {} from the server's Drive now open here.", self.things))
                             .size(14.0)
-                            .color(text_dim),
+                            .color(look.dim),
                     );
                     ui.add_space(10.0);
-                    if ui.add(Button::new(RichText::new("Done").color(on_blue)).fill(blue)).clicked() {
-                        close = true;
-                    }
+                    close = ui::dialog_footer(ui, look, &["Done"], true)[0].clicked();
                 }
                 None => {}
             }
@@ -194,7 +188,7 @@ impl ConnectDialog {
             close = true;
         }
         if start {
-            self.signing_in = Some(starbase_connect::connect(&self.address, APP));
+            self.signing_in = Some(crate::connect(&self.address, self.app));
             self.stage = Some(Stage::Starting);
         }
         if close {
@@ -202,5 +196,66 @@ impl ConnectDialog {
             self.signing_in = None;
             self.stage = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    fn harness(app: &'static str, things: &'static str) -> Harness<'static, ConnectDialog> {
+        let mut dialog = ConnectDialog::new(app, things);
+        dialog.open();
+        Harness::new_ui_state(
+            |ui, d: &mut ConnectDialog| {
+                d.ui(ui.ctx(), &Look::pick(false), &mut |_| {});
+            },
+            dialog,
+        )
+    }
+
+    #[test]
+    fn address_screen_has_one_sign_in_button_and_cancel() {
+        for (app, things) in [("Starbase Docs", "Documents"), ("Starbase Slides", "Presentations")] {
+            let mut h = harness(app, things);
+            h.run();
+            h.get_by_label("Connect to a server");
+            h.get_by_label("Server address");
+            h.get_by_label("Sign in");
+            h.get_by_label("Cancel");
+            assert!(h.query_by_label("Connect").is_none(), "no second main button");
+        }
+    }
+
+    #[test]
+    fn cancel_closes_it() {
+        let mut h = harness("Starbase Docs", "Documents");
+        h.run();
+        h.get_by_label("Cancel").click();
+        h.run();
+        assert!(h.query_by_label("Connect to a server").is_none());
+    }
+
+    #[test]
+    fn a_failed_try_shows_its_message() {
+        let mut h = harness("Starbase Slides", "Presentations");
+        h.state_mut().stage = Some(Stage::Address(Some("Wrong password.".into())));
+        h.run();
+        h.get_by_label("Wrong password.");
+    }
+
+    #[test]
+    fn code_and_done_screens_name_the_app() {
+        let mut h = harness("Starbase Slides", "Presentations");
+        h.state_mut().stage = Some(Stage::Code { code: "ABCD-1234".into(), url: "https://x".into(), opened: None });
+        h.run();
+        h.get_by_label_contains("allow Starbase Slides");
+        h.get_by_label("ABCD-1234");
+        h.state_mut().stage = Some(Stage::Done("Sam".into()));
+        h.run();
+        h.get_by_label_contains("Presentations from the server's Drive");
+        h.get_by_label("Done");
     }
 }
