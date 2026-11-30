@@ -63,6 +63,7 @@ def check(browser, testn):
             s.click_text("kanban:apply-card")
             assert s.wait_text("kanban:save:saved")
 
+        s.click_text("kanban:board-menu")
         s.click_text("kanban:numbering")
         assert s.wait_for(lambda: board()["numbering"])
         card("First", with_detail=True)

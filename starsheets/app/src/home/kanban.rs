@@ -884,7 +884,9 @@ impl Kanban {
         let Some(board) = &mut self.board else { return };
         let look = theme::look();
         if board.archive.is_empty() {
+            let top = ui.cursor().min;
             house::empty_state(ui, None, "No archived cards", "Cards you archive wait here until you restore or delete them.", None);
+            house::target(ui.ctx(), "kanban:archive-empty", egui::Rect::from_min_max(top, ui.cursor().min.max(top + egui::vec2(1.0, 1.0))));
             return;
         }
         let mut restore = None;
@@ -901,15 +903,15 @@ impl Kanban {
                 if !can_edit {
                     continue;
                 }
-                let area = row.rect.shrink2(vec2(6.0, 0.0));
+                let area = row.rect.shrink2(vec2(18.0, 0.0));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
                     ui.spacing_mut().item_spacing.x = house::S;
-                    let delete = ui.add(blocks::danger_button(look, "Delete forever"));
+                    let delete = ui.add(egui::Button::new(egui::RichText::new("Delete forever").color(house::ERROR)).frame(false));
                     if target(ui, &format!("kanban:delete:{index}"), delete) {
                         self.delete_from_archive = Some(index);
                     }
                     if let Some(first) = board.columns.first() {
-                        let button = ui.add(blocks::quiet_button(look, None, &format!("Restore to {}", first.name), false));
+                        let button = ui.add(blocks::secondary_button(look, &format!("Restore to {}", first.name)));
                         if target(ui, &format!("kanban:restore:{index}"), button) {
                             restore = Some(index);
                         }

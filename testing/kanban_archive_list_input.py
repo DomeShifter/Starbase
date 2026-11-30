@@ -50,6 +50,7 @@ def check(browser, testn):
             assert s.wait_text(f"kanban:archived:{i}")
             assert s.wait_text(f"kanban:restore:{i}")
             assert s.wait_text(f"kanban:delete:{i}")
+        s.shot(f"{browser}-archive-list")
         # Restore the first: it goes back to the first column.
         s.click_text("kanban:restore:0")
         assert s.wait_for(lambda: len(board()["archive"]) == 1 and len(board()["columns"][0]["cards"]) == 1)
@@ -58,7 +59,7 @@ def check(browser, testn):
         assert s.wait_text("kanban_delete:ok")
         s.click_text("kanban_delete:ok")
         assert s.wait_for(lambda: board()["archive"] == [])
-        assert s.wait_text("No archived cards")
+        assert s.wait_text("kanban:archive-empty")
         print("kanban archive list ok", browser)
 
 
@@ -69,6 +70,6 @@ if __name__ == "__main__":
     parser.add_argument("--remote", action="store_true")
     args = parser.parse_args()
     if not args.remote:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/kanban-archive-list-input", env="set -o pipefail &&"))
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/kanban-archive-list-input", env="set -o pipefail &&", shots_to=str(Path.home() / ".cache/starbase-shots/ka103")))
     for browser in (args.browser,) if args.browser else ("chromium", "firefox"):
         check(browser, args.testn)
