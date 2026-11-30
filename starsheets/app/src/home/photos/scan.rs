@@ -90,7 +90,7 @@ impl ScanNow {
             let now = ctx.input(|i| i.time);
             if !st["started"].is_null() && now - self.poll > 1.5 {
                 self.poll = now;
-                self.ask(&ctx, store, Method::Get, "last");
+                self.ask(ctx, store, Method::Get, "last");
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
