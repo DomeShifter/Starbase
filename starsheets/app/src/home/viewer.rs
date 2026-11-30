@@ -587,7 +587,6 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         let guest = pm.guest();
         let rows = more_rows(guest, pm.in_library(), pm.open_album().is_some());
         let words = bar_ui.max_rect().width() >= BAR_WORDS_MIN;
-        let name = pm.pics.get(v.index()).map(|p| p.name.clone()).unwrap_or_default();
         bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = BAR_GAP;
             if guest.is_none() && button(ui, "white_delete", "Move to bin (Delete)") {
@@ -613,7 +612,10 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                 download(&id);
                 crate::house::toast(ctx, "Downloading the original");
             }
+            // The Share dialog lives in the web app only (the desktop app has no server sharing).
+            #[cfg(target_arch = "wasm32")]
             if guest.is_none() && bar_pill(ui, "share", "Share", 100.0, "Share", false, words, "viewer:share") {
+                let name = pm.pics.get(v.index()).map(|p| p.name.clone()).unwrap_or_default();
                 crate::share::share_item(ctx, false, &id, &name);
             }
             if bar_round(ui, "info", "Info (I)", v.info) {
