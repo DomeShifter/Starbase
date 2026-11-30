@@ -28,6 +28,8 @@ mod theme;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod api;
+#[cfg(any(target_arch = "wasm32", test))]
+mod dialog_kit;
 #[cfg(target_arch = "wasm32")]
 mod dialogs;
 #[cfg(target_arch = "wasm32")]
