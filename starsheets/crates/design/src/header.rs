@@ -166,7 +166,7 @@ pub fn two_line(ui: &mut Ui, look: &Look, bar: &Bar, titles: &[&str], draw: &mut
             draw(ui, Part::Name(out.name_room));
         });
         out.at("header:name", name.response.rect);
-        let text = ui.ctx().data_mut(|d| d.remove_temp::<Rect>(egui::Id::unique(NAME_TEXT_KEY)));
+        let text = ui.ctx().data_mut(|d| d.get_temp::<Rect>(egui::Id::unique(NAME_TEXT_KEY)));
         out.at("header:name_text", text.unwrap_or(Rect::NOTHING));
         ui.add_space(8.0);
         save_chip(ui, look, bar, icon, &words, &mut out);
@@ -850,13 +850,14 @@ mod tests {
         let mut frame = |events: Vec<egui::Event>, page_asks: bool, draft: &mut Option<String>, page: &mut String| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), events, ..Default::default() };
             let mut got = None;
-            let _ = ctx.run_ui(input, |ui| {
+            let mut out = ctx.run_ui(input, |ui| {
                 got = name_box(ui, "Report", draft, 300.0, true, Color32::BLACK);
                 let r = ui.add(egui::TextEdit::multiline(page));
                 if page_asks && !r.has_focus() {
                     r.request_focus();
                 }
             });
+            out.textures_delta.clear();
             got
         };
         // The box takes the keyboard, then the page asks for it back (as Docs' canvas does).
