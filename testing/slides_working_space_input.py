@@ -51,13 +51,13 @@ for theme in ("light", "dark"):
         row, bar, view = tgt(s, "chrome:title-menus"), tgt(s, "chrome:toolbar"), tgt(s, "menu:View")
         check("1280: row targets exist", bool(row and bar and view), (row, bar, view))
         if row and bar and view:
-            check("1280: menus are in the name row", abs(view[1] - row[1]) < 20, (view, row))
+            check("1280: menus under the name (card 52 A5)", view[1] > (tgt(s, "header:name") or [0, 1e9])[1] + 15, view)
             check("1280: toolbar is a second row below", bar[1] > row[1] + 20, (bar, row))
         check("1280: no 'Menu' fold (menus are in the row)", tgt(s, "menu:Menu") is None)
         s.shot(f"slides-1280-{theme}")
         # 700 px: extra tools move into "...", and one works from there.
         resize(s, 700)
-        check("700: menus fold into one Menu button", tgt(s, "menu:Menu") is not None and tgt(s, "menu:View") is None)
+        check("700: no Menu fold (card 52 A5: overflow into More)", tgt(s, "menu:Menu") is None and tgt(s, "menu:File") is not None)
         right = [tgt(s, n) for n in ("bar:save", "bar:share", "bar:comments")]
         mn = tgt(s, "menu:Menu")
         if mn and all(right):
