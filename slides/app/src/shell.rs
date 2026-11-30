@@ -85,6 +85,11 @@ pub trait Drive {
     fn history_panel(&self, _ctx: &egui::Context, _look: &starbase_design::ui::Look, _area: egui::Rect) -> Vec<(String, egui::Rect)> {
         Vec::new()
     }
+    /// Reserves room in `ui` for the Version history panel and read-only strip, before the
+    /// slide engine draws (so the slide re-fits beside them); returns the slide's area.
+    fn history_room(&self, ui: &mut Ui) -> egui::Rect {
+        ui.available_rect_before_wrap()
+    }
     /// The Version history panel's state as JSON, for the test hook.
     fn history_snapshot(&self) -> String {
         "null".into()
@@ -474,8 +479,10 @@ impl Shell {
         if let Some(d) = drive {
             d.dialogs(&ctx);
             let look = starbase_design::ui::Look::pick(pal.dark);
-            let top = ui.min_rect().bottom();
+            let top = ui.available_rect_before_wrap().top();
             let page = egui::Rect::from_min_max(egui::pos2(ctx.content_rect().left(), top), ctx.content_rect().max);
+            let room = d.history_room(ui);
+            target(&ctx, "history:content", room);
             for (name, rect) in d.history_panel(&ctx, look, page) {
                 target(&ctx, &name, rect);
             }

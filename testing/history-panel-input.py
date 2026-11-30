@@ -96,6 +96,8 @@ def editor(br, theme, testn, shared):
         s.click_text(rows[0])
         check(f"{tag} older row: read-only strip", poll(lambda: hist(s).get("previewing") is True and hist(s).get("selected") is not None), hist(s))
         check(f"{tag} older row: Restore offered", tgt(s, "history:restore") is not None)
+        c, st = tgt(s, "history:content"), tgt(s, "history:strip-room")
+        check(f"{tag} slide area left of the panel and under the strip", c is not None and st is not None and c[0] < 950 and c[1] > st[1], (c, st))
         s.shot(f"{tag}-1280-older")
         # X returns to the latest, panel shows the live document again
         s.click_text("history:close")
@@ -121,6 +123,8 @@ def editor(br, theme, testn, shared):
         s.shot(f"{tag}-640-open")
         if rows:
             s.click_text(rows[0]); time.sleep(1.5); s.shot(f"{tag}-640-older")
+            c = tgt(s, "history:content")
+            check(f"{tag} 640: slide area beside the panel", c is not None and c[0] < 640 - 260 / 2, c)
         # share with bob (viewer) once
         if not shared:
             rr = s.ctx.request.fetch(s.base + "/api/files")

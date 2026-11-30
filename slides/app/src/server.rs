@@ -556,6 +556,10 @@ impl crate::shell::Drive for Link {
         self.dialogs.borrow_mut().1.ui(ctx, look, area)
     }
 
+    fn history_room(&self, ui: &mut egui::Ui) -> egui::Rect {
+        self.dialogs.borrow().1.reserve(ui)
+    }
+
     fn history_snapshot(&self) -> String {
         self.dialogs.borrow().1.snapshot()
     }

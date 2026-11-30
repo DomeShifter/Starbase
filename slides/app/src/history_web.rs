@@ -36,6 +36,8 @@ pub struct Panel {
     undo_to: Option<String>,
     show: Vec<Show>,
     pub note: Option<String>,
+    /// Height of the bar + read-only strip last frame (the room reserved above the slide).
+    strip_h: f32,
 }
 
 impl Default for Panel {
@@ -48,6 +50,7 @@ impl Default for Panel {
             undo_to: None,
             show: Vec::new(),
             note: None,
+            strip_h: 0.0,
         }
     }
 }
@@ -69,6 +72,12 @@ impl Panel {
     /// An older version is on screen (saving is off until it closes).
     pub fn previewing(&self) -> bool {
         self.st.selected.is_some_and(|v| v != CURRENT)
+    }
+
+    /// Reserves the room beside the panel and under the strip in `ui`, before the slide
+    /// engine draws, so the slide and thumbnails re-fit instead of hiding under them.
+    pub fn reserve(&self, ui: &mut egui::Ui) -> egui::Rect {
+        vh::reserve_room(ui, &self.st, if self.previewing() { self.strip_h } else { 0.0 })
     }
 
     pub fn start(&mut self, id: &str, ctx: &egui::Context) {
@@ -184,13 +193,19 @@ impl Panel {
         }
         let mut outs = Vec::new();
         if self.st.open && self.st.selected.is_some_and(|v| v != CURRENT) {
-            egui::Area::new(egui::Id::unique("slides-history-bar")).order(egui::Order::Foreground).fixed_pos(area.min).show(ctx, |ui| {
+            let shown = egui::Area::new(egui::Id::unique("slides-history-bar")).order(egui::Order::Foreground).fixed_pos(area.min).show(ctx, |ui| {
                 ui.set_width(area.width() - vh::panel_width(area.width()));
                 egui::Frame::new().fill(look.card).inner_margin(8).show(ui, |ui| {
                     outs.push(vh::history_bar(ui, look, &self.list.rows, &mut self.st));
                     outs.push(vh::read_only_strip(ui, look, None, &mut self.st));
                 });
             });
+            let h = shown.response.rect.height();
+            if (h - self.strip_h).abs() > 0.5 {
+                self.strip_h = h;
+                ctx.request_repaint();
+            }
+            outs.push(vh::HistoryOut { targets: vec![("history:strip-room".into(), shown.response.rect)], ..Default::default() });
         }
         outs.push(vh::version_history(ctx, look, area, &self.list.rows, &mut self.st));
         outs.push(vh::restore_toast(ctx, look, area, &mut self.st));
