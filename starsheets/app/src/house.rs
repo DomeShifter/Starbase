@@ -888,6 +888,46 @@ pub fn tabs(ui: &mut Ui, current: &mut usize, labels: &[&str]) -> bool {
     changed
 }
 
+/// Big tabs for a side panel: each is an equal share of the width with its icon above its label
+/// and the chosen one blue with a bar under it. `tabs` is (icon, label, key letter); the key is
+/// shown in the tooltip. Targeted `tab:<label>`. True when the choice changed.
+pub fn icon_tabs(ui: &mut Ui, current: &mut usize, tabs: &[(&str, &str, &str)]) -> bool {
+    let mut changed = false;
+    let w = (ui.available_width() / tabs.len().max(1) as f32).floor();
+    let row = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (i, (icon, label, key)) in tabs.iter().enumerate() {
+            let on = i == *current;
+            let colour = if on { theme::BLUE } else { theme::text_dim() };
+            let (rect, r) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click());
+            if r.hovered() && !on {
+                ui.painter().rect_filled(rect.shrink2(vec2(S, XS)), CornerRadius::same(BUTTON_RADIUS), theme::menu_hover());
+            }
+            if let Some(img) = crate::icons::icon_in(icon, colour) {
+                let at = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 18.0), vec2(ICON, ICON));
+                img.fit_to_exact_size(vec2(ICON, ICON)).paint_at(ui, at);
+            }
+            let font = egui::FontId::proportional(NOTE);
+            ui.painter().text(egui::pos2(rect.center().x, rect.top() + 40.0), egui::Align2::CENTER_CENTER, label, font, colour);
+            if on {
+                let bar = egui::Rect::from_min_max(egui::pos2(rect.left() + S, rect.bottom() - 3.0), egui::pos2(rect.right() - S, rect.bottom()));
+                ui.painter().rect_filled(bar, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, theme::BLUE);
+            }
+            target(ui.ctx(), &format!("tab:{label}"), rect);
+            let r = r.on_hover_text(format!("{label} ({key})"));
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, *label));
+            if r.clicked() && !on {
+                *current = i;
+                changed = true;
+            }
+        }
+    });
+    let r = row.response.rect;
+    ui.painter().hline(ui.max_rect().x_range(), r.bottom(), Stroke::new(1.0, theme::divider()));
+    ui.add_space(L);
+    changed
+}
+
 /// The most a menu's list may take before it scrolls: the window's height less a margin.
 pub fn menu_max_height(ctx: &egui::Context) -> f32 {
     (ctx.content_rect().height() - 2.0 * XL).max(160.0)
