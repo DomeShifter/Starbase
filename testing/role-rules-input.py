@@ -22,6 +22,13 @@ import starbase_ui
 from starbase_ui import Session, dig, ship_and_run
 
 FAILS = []
+THEME = None; WIDTH = 1280
+
+
+def S(br, **kw):
+    s = Session(br, theme=THEME, **kw)
+    if WIDTH != 1280: s.pg.set_viewport_size({"width": WIDTH, "height": 800})
+    return s
 
 
 def ok(br, name, cond, d=""):
@@ -52,7 +59,7 @@ def fixtures():
 def setup(br, tag):
     import json
     fx = fixtures(); ids = {}
-    with Session(br, testn=TESTN, outdir=f"shots/{br}-setup") as s:
+    with S(br, testn=TESTN, outdir=f"shots/{br}-setup") as s:
         s.sign_in("ada")
         for kind, ext, role in [("sheet", "xlsx", "view"), ("sheet", "xlsx", "edit"), ("doc", "docx", "view"), ("doc", "docx", "edit"), ("doc", "docx", "comment"), ("deck", "pptx", "view"), ("deck", "pptx", "edit")]:
             n = f"{tag}-{kind}-{role}.{ext}"
@@ -76,15 +83,15 @@ def tgs(s): return sorted((s.snapshot("targets") or {}).keys())
 
 def reveal(s, name):
     """Wheel the Drive list until the item card is inside the viewport (a long list from earlier runs)."""
-    for _ in range(15):
+    for _ in range(30):
         r = (s.snapshot("targets") or {}).get(name)
         if r and 120 < r[1] < 700: return
-        s.pg.mouse.move(700, 400); s.pg.mouse.wheel(0, -400 if r and r[1] < 120 else 300); time.sleep(0.5)
+        s.pg.mouse.move(min(700, WIDTH // 2), 400); s.pg.mouse.wheel(0, -400 if r and r[1] < 120 else 1200); time.sleep(0.5)
 
 
 def sheet_checks(br, ids, role):
     fid, n = ids[("sheet", role)]
-    with Session(br, testn=TESTN, outdir=f"shots/{br}-sheet-{role}") as s:
+    with S(br, testn=TESTN, outdir=f"shots/{br}-sheet-{role}") as s:
         s.sign_in("bob"); s.open("drive"); s.hook("home:shared")
         files = lambda: s.snapshot("home.files") or []
         assert s.wait_for(lambda: any(f["name"] == n for f in files()), secs=20), [f["name"] for f in files()]
@@ -112,7 +119,7 @@ def sheet_checks(br, ids, role):
 
 def app_checks(br, ids, kind, role, app, hookpath):
     fid, n = ids[(kind, role)]
-    with Session(br, testn=TESTN, outdir=f"shots/{br}-{kind}-{role}") as s:
+    with S(br, testn=TESTN, outdir=f"shots/{br}-{kind}-{role}") as s:
         s.sign_in("bob"); s.open(app, path=f"{hookpath}?file={fid}&test"); time.sleep(6)
         s.pg.mouse.click(640, 400); time.sleep(0.5)
         if app == "slides": s.key("Escape"); s.pg.mouse.click(640, 400); time.sleep(1)
@@ -130,7 +137,7 @@ def app_checks(br, ids, kind, role, app, hookpath):
 
 
 def album_checks(br, tag, role):
-    with Session(br, testn=TESTN, outdir=f"shots/{br}-album-{role}") as s:
+    with S(br, testn=TESTN, outdir=f"shots/{br}-album-{role}") as s:
         s.sign_in("bob"); s.open("drive", tab="photos"); s.click_text("Albums") if "Albums" in tgs(s) else s.click_text("tab-Albums")
         assert s.wait_for(lambda: dig(s.snapshot(), "home", "photos", "albums", "shared"), secs=20)
         sh = dig(s.snapshot(), "home", "photos", "albums", "shared")
@@ -157,8 +164,8 @@ def run(br):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--testn", type=int, required=True); ap.add_argument("--browser", default="chromium"); ap.add_argument("--remote", action="store_true")
-    a = ap.parse_args(); TESTN = a.testn
+    ap.add_argument("--testn", type=int, required=True); ap.add_argument("--browser", default="chromium"); ap.add_argument("--remote", action="store_true"); ap.add_argument("--theme"); ap.add_argument("--width", type=int, default=1280)
+    a = ap.parse_args(); TESTN = a.testn; THEME = a.theme; WIDTH = a.width
     if not a.remote:
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/role1v", env="set -o pipefail &&", shots_to=str(Path.home() / ".cache/starbase-shots/role1v")))
     import subprocess; subprocess.run("/opt/pw/bin/pip install -q --target lib openpyxl python-docx python-pptx", shell=True, check=True)
