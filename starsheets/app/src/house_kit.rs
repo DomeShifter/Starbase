@@ -406,6 +406,7 @@ pub fn field_error(ui: &mut Ui, text: &str) {
 /// ("Moved to Reports"): 4 s, 8 s with an action (Undo), and it stays while hovered.
 pub fn snackbar(ctx: &egui::Context, text: &str, action: Option<&str>) {
     starbase_design::ui::message_bar::say(ctx, "snackbar", text, action);
+    *SNACK_SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((text.to_string(), action.map(str::to_string)));
 }
 
 /// The message showing now, for the test hook: `{ "text", "action" }` or null.
@@ -782,9 +783,10 @@ mod tests {
         assert_eq!(snackbar_state()["text"], "Link copied");
         snackbar(&ctx, "Moved to Reports", Some("Undo"));
         assert_eq!(snackbar_state(), json!({ "text": "Moved to Reports", "action": "Undo" }));
-        let until = SNACK.lock().unwrap().as_ref().map(|s| s.until).unwrap_or_default();
+        let until = starbase_design::ui::message_bar::current(&ctx).map(|s| s.until).unwrap_or_default();
         assert!((until - 8.0).abs() < 0.5, "Undo snackbar lasts 8 s, got {until}");
-        *SNACK.lock().unwrap() = None;
+        starbase_design::ui::message_bar::clear(&ctx, "snackbar");
+        *SNACK_SEEN.lock().unwrap() = None;
     }
 
     /// Clicking a radio row picks it; clicking a checkbox flips it.
