@@ -72,8 +72,6 @@ pub(in crate::home) struct People {
     ask: Ask,
     /// When the list was last asked for again while models download (seconds, egui time).
     poll: f64,
-    /// "Scan now" (scan.rs): in the toolbar and on the People page.
-    pub scan: super::scan::ScanNow,
     /// The card whose name is being typed in place on the People list (its id), and whether
     /// the box still needs the keyboard.
     pub editing: Option<String>,
@@ -408,12 +406,10 @@ impl PhotoMode {
     }
 
     /// The page title row: only the page title (Guide rule 6, "Settings live in Settings": face
-    /// recognition on/off and the model download are in Settings → Photos; Scan now is in the
-    /// toolbar).
-    fn people_header(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let t = starbase_design::ui::page_title(ui, theme::look(), "People");
-        house::target(ctx, "people:title", t.rect);
-        house::target(ctx, "photos:page-title", t.rect);
+    /// recognition on/off, the model download and "Scan for new photos now" are in Settings →
+    /// Photos). Targets `people:title` and `photos:page-title`.
+    fn people_header(&mut self, ui: &mut Ui) {
+        house::page_title_row(ui, "people", "People", |_| {});
     }
 
     /// Work in progress and problems under the title: the model download, missing model files,
@@ -517,7 +513,7 @@ impl PhotoMode {
             return;
         }
         let st = self.alb.ppl.state.clone();
-        self.people_header(ui, &ctx);
+        self.people_header(ui);
         ui.add_space(house::S);
         if st.is_null() {
             house::status_line(ui, house::Status::Loading, "Loading…");

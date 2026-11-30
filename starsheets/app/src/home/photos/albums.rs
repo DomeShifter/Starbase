@@ -492,19 +492,15 @@ impl PhotoMode {
             return;
         }
         if t == Tab::Places {
-            ui.horizontal(|ui| {
-                let title = starbase_design::ui::page_title(ui, theme::look(), "Places");
-                house::target(ui.ctx(), "photos:page-title", title.rect);
+            // The List/Map switch stays a pill here until step 6 moves it onto the map.
+            house::page_title_row(ui, "places", "Places", |ui| {
                 if self.pill(ui, "Map", false) {
                     self.map.list = false;
                 }
             });
             self.alb.boot_cards(&ctx, store, &self.library_inbox);
         } else if t == Tab::Albums {
-            ui.horizontal(|ui| {
-                let title = starbase_design::ui::page_title(ui, theme::look(), "Albums");
-                house::target(ui.ctx(), "photos:page-title", title.rect);
-                ui.add_space(house::L);
+            house::page_title_row(ui, "albums", "Albums", |ui| {
                 if self.pill(ui, "New album", false) {
                     self.alb.text.clear();
                     self.alb.ask = Ask::New;
@@ -513,8 +509,7 @@ impl PhotoMode {
             self.pick_ui(ui, store);
         } else {
             // Only Moments gets here (Places returned above); the title is the side-menu word.
-            let title = starbase_design::ui::page_title(ui, theme::look(), "Moments");
-            house::target(ui.ctx(), "photos:page-title", title.rect);
+            house::page_title_row(ui, "moments", "Moments", |_| {});
             self.alb.boot_cards(&ctx, store, &self.library_inbox);
         }
         ui.add_space(house::S);

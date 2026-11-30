@@ -31,6 +31,19 @@ def check(browser, testn):
         assert s.wait_text("photos:page-title")
         if "empty:albums" in t():
             assert "empty:albums:main" in t(), "Albums empty page has its New album button"
+        # 3b. Title rows (card 127 D): 22 px title at the left, actions at the right end.
+        title = t()["albums:title"]
+        assert s.snapshot("photos")["pageTitle"] == "Albums"
+        if "pill-New album" in t():
+            new = t()["pill-New album"]
+            assert new[0] > title[0] + 300, f"New album is not at the right of the title row: {new} vs {title}"
+        for side, key, word in (("People", "people:title", "People"), ("Places", "places:title", "Places"),
+                                ("Moments", "moments:title", "Moments"), ("Duplicates", "dups:title", "Duplicates")):
+            if side in t():
+                s.pg.mouse.click(*t()[side])
+                assert s.wait_text(key), f"{word}: no title row"
+                assert s.snapshot("photos")["pageTitle"] == word
+                assert abs(t()[key][0] - title[0]) < 2, f"{word} title not at the content edge"
         # 4. Search with no hits -> shared "No matches" page.
         s.pg.mouse.click(*t()["Photos"])
         s.pg.mouse.click(*t()["photo-search"])
@@ -46,6 +59,22 @@ def check(browser, testn):
         s.pg.mouse.click(*t()["settings:photos-scan-now"])
         assert s.wait_text("photos:scan-status")
         s.pg.keyboard.press("Escape")
+        # 5b. The Settings scan works WITHOUT Photos open in the tab (Settings calls the server).
+        s.open("drive")
+        s.pg.mouse.click(*t()["account:avatar"])
+        s.click_text("Settings")
+        s.click_text("Photos")
+        assert s.wait_text("settings:photos-scan-now")
+        s.pg.mouse.click(*t()["settings:photos-scan-now"])
+        for _ in range(120):
+            said = (s.snapshot("account").get("photosScan") or {}).get("said", "")
+            if said.startswith(("No new photos", "Up to date")):
+                break
+            s.pg.wait_for_timeout(500)
+        else:
+            raise AssertionError(f"scan from Drive never finished: {said!r}")
+        s.pg.keyboard.press("Escape")
+        s.open("photos")
         # 6. Drive logo top left returns to Drive.
         s.pg.mouse.click(*t()["workspace:drive"])
         assert s.wait_text("drive:photo_mode") or "photos:upload" not in t(), "Drive logo did not return to Drive"

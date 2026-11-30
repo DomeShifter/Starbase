@@ -25,7 +25,7 @@ mod locked;
 mod map;
 mod people;
 mod pick;
-mod scan;
+pub(crate) mod scan;
 mod scrub;
 mod share;
 pub(super) mod shell;
@@ -767,8 +767,8 @@ impl PhotoMode {
         self.frame += 1;
         self.upload_pump(ctx, store, folder.as_deref(), ctx.input(|i| i.time));
         let now = ctx.input(|i| i.time);
-        self.alb.ppl.scan.tick(ctx, store);
-        if std::mem::take(&mut self.alb.ppl.scan.finished) {
+        // Settings runs "Scan for new photos now" (scan.rs) and flags it here when it finishes.
+        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(scan::SCAN_DONE))).unwrap_or(false) {
             // "Scan now" finished: new pictures and faces show without a reload.
             self.alb.ppl.asked = false;
             if let Some(f) = self.folder.clone() {
@@ -1553,7 +1553,15 @@ impl PhotoMode {
             "bgMenuOpen": self.bg_open,
             "keysFree": self.keys_free,
             "moreOpen": self.more_open,
-            "scanSaid": self.alb.ppl.scan.said(),
+            // The page title row's title (card 127; None on the picture grids and inside an album).
+            "pageTitle": match self.alb.tab {
+                albums::Tab::Albums if self.alb.open.is_none() => Some("Albums"),
+                albums::Tab::Places if self.alb.open.is_none() => Some("Places"),
+                albums::Tab::Events if self.alb.open.is_none() => Some("Moments"),
+                albums::Tab::People => Some("People"),
+                albums::Tab::Duplicates => Some("Duplicates"),
+                _ => None,
+            },
             "pasteKeys": self.paste_keys,
             "canPaste": self.can_paste,
             "shown": shown,

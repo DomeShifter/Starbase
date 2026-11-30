@@ -487,22 +487,22 @@ impl PhotoMode {
             self.map.fitted = false;
             self.map.open = None;
         }
-        ui.horizontal(|ui| {
-            let title = starbase_design::ui::page_title(ui, theme::look(), "Places");
-            house::target(ui.ctx(), "photos:page-title", title.rect);
-            if self.pill(ui, "List", false) {
-                self.map.list = true;
-            }
-            if self.pill(ui, "Fit all", false) {
-                self.map.fitted = false;
+        // Card 127 step 1: the buttons sit at the right of the title row (right to left, so
+        // they read List, Fit all, −, +); step 6 moves them onto the map's corner.
+        house::page_title_row(ui, "places", "Places", |ui| {
+            if self.pill(ui, "+", false) {
+                let v = self.map.view.unwrap_or(Rect::ZERO);
+                self.map.zoom_at(v, v.center(), 1.0);
             }
             if self.pill(ui, "−", false) {
                 let v = self.map.view.unwrap_or(Rect::ZERO);
                 self.map.zoom_at(v, v.center(), -1.0);
             }
-            if self.pill(ui, "+", false) {
-                let v = self.map.view.unwrap_or(Rect::ZERO);
-                self.map.zoom_at(v, v.center(), 1.0);
+            if self.pill(ui, "Fit all", false) {
+                self.map.fitted = false;
+            }
+            if self.pill(ui, "List", false) {
+                self.map.list = true;
             }
             if self.map.loaded && self.map.pics.is_empty() {
                 ui.label(RichText::new("No pictures with a position (GPS) yet.").size(house::NOTE).color(theme::text_dim()));

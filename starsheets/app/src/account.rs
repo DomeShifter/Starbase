@@ -156,6 +156,10 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         "folders": FOLDERS_STATE.with(|s| s.borrow().clone()),
         "storage": STORAGE_STATE.with(|s| s.borrow().clone()),
         "aiTags": crate::aitags::test_state(),
+        // Settings > Photos "Scan for new photos now": `{said, running}` (card 127).
+        "photosScan": ctx
+            .data(|d| d.get_temp::<(String, bool, Option<f32>)>(egui::Id::unique(PHOTOS_SCAN_SAID)))
+            .map(|(said, running, _)| json!({"said": said, "running": running})),
         "next": crate::continueto::from_address(),
     })
 }
@@ -174,7 +178,7 @@ pub fn open_menu(ctx: &egui::Context) -> Result<(), String> {
 pub(crate) const FACES_SETTINGS_CHANGED: &str = "starbase_faces_settings_changed";
 pub(crate) const LIBRARY_SETTINGS_CHANGED: &str = "starbase_library_settings_changed";
 const PHOTOS_AVAILABLE: &str = "starbase_photos_available";
-use crate::house::{PHOTOS_SCAN_ASKED, PHOTOS_SCAN_SAID};
+use crate::house::PHOTOS_SCAN_SAID;
 
 fn browser_settings() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
@@ -574,6 +578,8 @@ pub struct Account {
     /// backups made before, and the backup a "Restore" was clicked on once.
     settings_tab: usize,
     face_settings: Option<Json>,
+    /// "Scan for new photos now" (card 127): runs here, so it works without Photos open.
+    photos_scan: crate::home::PhotosScan,
     tag_settings: Option<Json>,
     /// Settings > Folders: the lists, the assigned folders you may pick from, the open picker.
     paths: Option<Json>,
@@ -682,6 +688,7 @@ impl Account {
                 sso: sso_from(&v["sso"]),
             });
         }
+        self.photos_scan.tick(ctx, &crate::store::Backend::default());
         let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
         for r in replies {
             self.busy = false;
@@ -1529,8 +1536,9 @@ impl Account {
         self.tags_settings_ui(ui, ctx);
     }
 
-    /// "Scan for new photos now" (card 127, was "Scan now" in the Photos toolbar): asks Photos
-    /// through egui memory and shows the words Photos leaves there.
+    /// "Scan for new photos now" (card 127, was "Scan now" in the Photos toolbar): calls the
+    /// server's scan route itself (`photos_scan`, ticked in `logic`), so it works whether or not
+    /// Photos is open, and shows the words the scan leaves in egui memory.
     fn scan_now_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let said: Option<(String, bool, Option<f32>)> = ctx.data(|d| d.get_temp(egui::Id::unique(PHOTOS_SCAN_SAID)));
         let running = said.as_ref().is_some_and(|s| s.1);
@@ -1538,7 +1546,7 @@ impl Account {
             let b = ui.add_enabled(!running, house::secondary_in("Scan for new photos now", house::BLUE));
             house::target(ctx, "settings:photos-scan-now", b.rect);
             if b.clicked() {
-                ctx.data_mut(|d| d.insert_temp(egui::Id::unique(PHOTOS_SCAN_ASKED), true));
+                self.photos_scan.start(ctx, &crate::store::Backend::default());
                 ctx.data_mut(|d| d.insert_temp(egui::Id::unique(PHOTOS_SCAN_SAID), ("Looking for new photos…".to_string(), true, None::<f32>)));
             }
             if let Some((words, _, _)) = said.filter(|s| !s.0.is_empty()) {

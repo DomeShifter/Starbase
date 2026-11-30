@@ -384,9 +384,26 @@ pub fn empty_state_outlined(ui: &mut Ui, icon: Option<&str>, title: &str, hint: 
     r.inner.clicked()
 }
 
-/// Settings > Photos asked Photos for a scan (a `bool`; home/photos/scan.rs takes it).
-pub(crate) const PHOTOS_SCAN_ASKED: &str = "starbase_photos_scan_asked";
-/// What that scan says: `(words, running, Some(face progress 0..1))`, written by Photos.
+/// A page's title row (card 127, D): the 22 px page title at the content's left edge (target
+/// `photos:page-title` and `<key>:title`), and the page's actions as house buttons at the right
+/// end of the same row. `actions` lays out right to left: the first button added is the
+/// rightmost, so add the main action first.
+pub fn page_title_row(ui: &mut Ui, key: &str, title: &str, actions: impl FnOnce(&mut Ui)) -> egui::Response {
+    ui.horizontal(|ui| {
+        let t = ui::page_title(ui, theme::look(), title);
+        target(ui.ctx(), "photos:page-title", t.rect);
+        target(ui.ctx(), &format!("{key}:title"), t.rect);
+        ui.with_layout(Layout::right_to_left(Align::Center), actions);
+        t
+    })
+    .inner
+}
+
+/// A "Scan for new photos now" (Settings > Photos) just finished (a `bool`; Photos takes it and
+/// lists again).
+pub(crate) const PHOTOS_SCAN_DONE: &str = "starbase_photos_scan_done";
+/// What that scan says: `(words, running, Some(face progress 0..1))`, written by
+/// home/photos/scan.rs (run by Settings).
 pub(crate) const PHOTOS_SCAN_SAID: &str = "starbase_photos_scan_said";
 
 /// The shared empty page (design `ui::empty_page`, card 127): centred dim icon, 16 px heading,
