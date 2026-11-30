@@ -1,3 +1,0 @@
-### Added
-
-- Starbase Notes: labels, archive, bin, search and filters. A left panel lists Notes, every label, Archive and Bin; "Edit labels" creates, renames and deletes labels. Give a note labels in the open note (also by typing a new one) or from its right-click menu; labels show as small chips on the card. Archive hides a note without deleting it (right-click, or the Archive button in the note); the Archive view has Unarchive. Delete now moves a note to the Bin, where Restore brings it back, Delete forever removes it and Empty bin clears it. A search box and Label and Colour filters narrow whatever is shown, and a switch beside them shows the notes as a wall or as a single list.
