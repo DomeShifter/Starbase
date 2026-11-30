@@ -235,6 +235,8 @@ pub(super) fn listen_for_history(ctx: &egui::Context) {
 
 /// The card details side panel's id (its remembered width).
 const CARD_PANEL: &str = "kanban-card";
+/// Width kept free beside a checklist item for its Remove button.
+const CHECKLIST_REMOVE_WIDTH: f32 = 80.0;
 
 fn same_card(a: &Card, b: &Card) -> bool {
     a.title == b.title && a.description == b.description && a.label == b.label && a.due == b.due && a.checklist == b.checklist
@@ -711,7 +713,9 @@ impl Kanban {
                         for (i, (done, text)) in card.checklist.iter_mut().enumerate() {
                             ui.horizontal(|ui| {
                                 ui.checkbox(done, "");
-                                let item = super::kanban_spell::edit(ui, &format!("checklist:{i}"), text, super::kanban_spell::Kind::Line);
+                                // Leave room for the Remove button: an unbounded field pushed it, and the Apply button
+                                // below, past the panel's right edge (kw104).
+                                let item = super::kanban_spell::edit_in_row(ui, &format!("checklist:{i}"), text, CHECKLIST_REMOVE_WIDTH);
                                 house::target(ui.ctx(), &format!("kanban:checklist:{i}"), item.rect);
                                 if ui.add(house::quiet("Remove")).clicked() {
                                     remove = Some(i);
