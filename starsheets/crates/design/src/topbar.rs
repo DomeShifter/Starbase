@@ -24,6 +24,8 @@ pub const GAP: f32 = 8.0;
 /// One height for the right-hand controls on the header line: Search menus, Share and the
 /// account picture (James 2026-11-30: Share stood taller than the other two).
 pub const CONTROL_H: f32 = 32.0;
+/// The account picture (round, this wide and tall).
+pub const ACCOUNT: f32 = CONTROL_H;
 /// The Share pill.
 pub const SHARE: [f32; 2] = [96.0, CONTROL_H];
 /// The app logo top left.
@@ -303,6 +305,7 @@ mod tests {
     #[test]
     fn share_search_and_account_share_one_height() {
         assert_eq!(SHARE[1], CONTROL_H);
+        assert_eq!(ACCOUNT, CONTROL_H);
         assert_eq!(crate::header::SEARCH_H, CONTROL_H);
     }
 

@@ -539,7 +539,7 @@ impl Shell {
                         // Right to left: your avatar (who you are, the way home), then Slideshow to its left.
                         let mut acc = None;
                         if let Some((name, username, colour)) = drive.and_then(|d| d.me()) {
-                            let r = avatar(ui, &name, &colour, 32.0).on_hover_text(format!("{name} ({username})"));
+                            let r = avatar(ui, &name, &colour, starbase_design::topbar::ACCOUNT).on_hover_text(format!("{name} ({username})"));
                             acc = Some(r.rect);
                             egui::Popup::menu(&r).show(|ui| {
                                 ui.set_min_width(240.0);

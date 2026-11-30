@@ -2117,7 +2117,8 @@ impl Shell {
                         // Your avatar: who you are and the way back to the home screen.
                         #[cfg(target_arch = "wasm32")]
                         if let Some((name, username, colour)) = link.and_then(Link::me) {
-                            let r = crate::share::avatar(ui, &name, &colour, 32.0).on_hover_text(format!("{name} ({username})"));
+                            let r = crate::share::avatar(ui, &name, &colour, starbase_design::topbar::ACCOUNT)
+                                .on_hover_text(format!("{name} ({username})"));
                             egui::Popup::menu(&r).show(|ui| {
                                 ui.set_min_width(240.0);
                                 ui.add_space(6.0);
