@@ -125,6 +125,8 @@ pub(in crate::home) enum Chip {
     },
     /// An AI tag ("Things").
     Thing(String),
+    /// A phrase matched by descriptive search (card 144); the server finds the pictures.
+    Described(String),
 }
 
 impl Chip {
@@ -135,6 +137,7 @@ impl Chip {
             Chip::Place(p) | Chip::Thing(p) => p.clone(),
             Chip::Person { name, .. } | Chip::Album { name, .. } => name.clone(),
             Chip::Date(d) => d.label(),
+            Chip::Described(q) => format!("Photos of \u{201c}{q}\u{201d}"),
         }
     }
 
@@ -147,6 +150,7 @@ impl Chip {
             Chip::Date(_) => "Dates",
             Chip::Album { .. } => "Albums",
             Chip::Thing(_) => "Things",
+            Chip::Described(_) => "Description",
         }
     }
 
@@ -159,6 +163,7 @@ impl Chip {
             Chip::Date(d) => format!("date:{}", d.label()),
             Chip::Album { id, .. } => format!("album:{id}"),
             Chip::Thing(t) => format!("thing:{t}"),
+            Chip::Described(q) => format!("describe:{q}"),
         }
     }
 
@@ -172,6 +177,8 @@ impl Chip {
             Chip::Date(d) => year_month(p).is_some_and(|ym| d.holds(ym)),
             Chip::Album { id, .. } => albums.get(id).is_some_and(|s| s.contains(&p.id)),
             Chip::Thing(t) => p.ai.iter().any(|a| a.eq_ignore_ascii_case(t)),
+            // Checked by the shell against the server's answer (`described`).
+            Chip::Described(_) => true,
         }
     }
 }
@@ -235,6 +242,13 @@ fn date_suggestions(q: &str, pics: &[Pic]) -> Vec<DateQ> {
 
 /// The search words still to match by text once the query is a date: a date query is handled
 /// by its date alone ("2023" must not also need "2023" in the file name).
+/// The descriptive-search suggestion for a query (card 144): only when the server offers it, and
+/// for at least 3 letters that are not a date.
+pub(in crate::home) fn describe_suggestion(q: &str, on: bool) -> Option<Chip> {
+    let q = q.trim();
+    (on && q.chars().count() >= 3 && q.chars().count() <= 120 && parse_date(q).is_none()).then(|| Chip::Described(q.to_string()))
+}
+
 pub(in crate::home) fn text_part(q: &str) -> &str {
     if parse_date(q).is_some() { "" } else { q }
 }
@@ -248,7 +262,9 @@ impl super::PhotoMode {
         let people: Vec<(String, String)> =
             self.alb.ppl.named.iter().filter(|c| !c.name.is_empty()).map(|c| (c.id.clone(), c.name.clone())).collect();
         let albums: Vec<(String, String)> = self.alb.albums.iter().map(|c| (c.id.clone(), c.name.clone())).collect();
-        suggestions(&self.shell.query, &self.shell.full, &people, &albums).into_iter().filter(|c| !self.shell.chips.contains(c)).collect()
+        let mut out = suggestions(&self.shell.query, &self.shell.full, &people, &albums);
+        out.extend(describe_suggestion(&self.shell.query, self.shell.describe_on));
+        out.into_iter().filter(|c| !self.shell.chips.contains(c)).collect()
     }
 
     /// While a search is on, the grid lists the whole library (Everything); when it is cleared,
@@ -257,6 +273,10 @@ impl super::PhotoMode {
         let on = self.shell.searching() && self.alb.tab.folder_grid();
         if on {
             self.people_boot(ctx, store);
+            if !self.shell.describe_asked {
+                self.shell.describe_asked = true;
+                super::albums::get(ctx, store, &self.library_inbox, "api/photos/tags", Got::DescribeState);
+            }
             self.alb.boot_cards(ctx, store, &self.library_inbox);
         }
         if on && self.shell.before_search.is_none() && self.shell.scope != Scope::All {
@@ -275,6 +295,12 @@ impl super::PhotoMode {
                 super::albums::get(ctx, store, &self.library_inbox, &format!("api/photos/people/{}", crate::store::enc(id)), move |v| {
                     Got::PersonPics(key, v)
                 });
+            }
+            Chip::Described(q) if !self.shell.described.contains_key(q) => {
+                let vs: Vec<&str> = self.shell.full.iter().filter_map(|p| p.v.as_deref()).collect();
+                let key = q.clone();
+                let body = serde_json::json!({"q": q, "v": vs});
+                super::albums::post_get(ctx, store, &self.library_inbox, "api/photos/tags/describe", body, move |v| Got::Described(key, v));
             }
             Chip::Album { id, .. } => {
                 let files = self.alb.albums.iter().find(|c| &c.id == id).map(|c| c.files.iter().cloned().collect()).unwrap_or_default();
@@ -381,6 +407,7 @@ impl crate::home::Home {
                         Chip::Place(_) => "location_on",
                         Chip::Date(_) => "calendar_month",
                         Chip::Album { .. } => "photo_album",
+                        Chip::Described(_) => "search",
                         _ => "sell",
                     };
                     if house::menu_row(ui, Some(icon), &c.label(), "", true) {
@@ -409,6 +436,30 @@ impl crate::home::Home {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn describe_offered_only_when_on() {
+        assert_eq!(describe_suggestion("red car at night", false), None, "off: tag-word search only");
+        assert_eq!(describe_suggestion("red car", true), Some(Chip::Described("red car".into())));
+        assert_eq!(describe_suggestion("ab", true), None);
+        assert_eq!(describe_suggestion("2023", true), None, "a date stays a date");
+        let c = Chip::Described("kids on a sofa".into());
+        assert_eq!((c.key().as_str(), c.group()), ("describe:kids on a sofa", "Description"));
+    }
+
+    #[test]
+    fn described_chip_keeps_only_the_answer() {
+        let mut sh = super::super::shell::Shell::default();
+        let mut a = pic("a", None, None, &[], "image/jpeg");
+        a.v = Some("0123456789abcdef".into());
+        let mut b = pic("b", None, None, &[], "image/jpeg");
+        b.v = Some("fedcba9876543210".into());
+        sh.full = vec![a, b];
+        sh.chips.push(Chip::Described("red car".into()));
+        assert!(sh.filtered().is_empty(), "nothing until the server answered");
+        sh.take_described("red car", &serde_json::json!({"found": [{"v": "0123456789abcdef", "score": 0.2}]}));
+        assert_eq!(sh.filtered().iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a"]);
+    }
 
     fn pic(id: &str, taken: Option<&str>, place: Option<&str>, ai: &[&str], media: &str) -> Pic {
         Pic {

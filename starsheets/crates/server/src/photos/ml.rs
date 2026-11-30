@@ -40,6 +40,8 @@ pub enum Purpose {
     Faces,
     /// AI tags (tags.rs): the picture model that makes a picture's fingerprint.
     Tags,
+    /// Descriptive search (describe.rs): the text model and its tokenizer.
+    Describe,
 }
 
 /// A model file the worker uses.
@@ -120,7 +122,7 @@ pub(super) fn agent(whole: Duration) -> ureq::Agent {
 }
 
 /// The model registry: only permissively licensed models (photos-mode.md §7).
-pub const REGISTRY: [(&str, ModelFile); 5] = [
+pub const REGISTRY: [(&str, ModelFile); 7] = [
     (
         "yunet",
         ModelFile {
@@ -196,6 +198,38 @@ pub const REGISTRY: [(&str, ModelFile); 5] = [
             }),
         },
     ),
+    // SigLIP 2 Base, the text half, for descriptive search (card 144): downloaded only after the
+    // owner turns that on. Same conversion and release as the picture half.
+    (
+        "siglip2-text",
+        ModelFile {
+            purpose: Purpose::Describe,
+            file: "siglip2_base_patch16_256_text.onnx",
+            what: "SigLIP 2 Base text model",
+            licence: "Apache-2.0",
+            url: "https://huggingface.co/google/siglip2-base-patch16-256 (converted to ONNX by scripts/photos-models/convert_siglip2.py)",
+            get: Some(Fetch {
+                url: "https://github.com/DomeShifter/Starbase/releases/download/models-2026-11/siglip2_base_patch16_256_text.onnx",
+                sha256: "66266e7ed82b533fef666bc74ec1894df87ce0e498742803a732af4d7191432d",
+                size: 1_129_409_018,
+            }),
+        },
+    ),
+    (
+        "siglip2-tokenizer",
+        ModelFile {
+            purpose: Purpose::Describe,
+            file: "siglip2_tokenizer.json",
+            what: "SigLIP 2 tokenizer (Gemma)",
+            licence: "Apache-2.0",
+            url: "https://huggingface.co/google/siglip2-base-patch16-256 (tokenizer.json, pinned revision)",
+            get: Some(Fetch {
+                url: "https://huggingface.co/google/siglip2-base-patch16-256/resolve/3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab/tokenizer.json",
+                sha256: "cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322",
+                size: 34_363_039,
+            }),
+        },
+    ),
 ];
 
 pub fn model_file(name: &str) -> Option<&'static ModelFile> {
@@ -238,6 +272,8 @@ pub struct State {
     pub dl: Mutex<Download>,
     /// The AI tags step's own note and "said it once" marks (tag_worker.rs).
     pub tags: super::tag_worker::TagState,
+    /// Descriptive search's text model, phrases and note (describe.rs).
+    pub describe: super::describe::DescribeState,
     wake: Condvar,
     sleep: Mutex<()>,
     /// A poke that came while the worker was busy: its next nap is skipped.
@@ -252,6 +288,7 @@ impl State {
             dirty: AtomicBool::new(false),
             dl: Mutex::new(Download::default()),
             tags: Default::default(),
+            describe: Default::default(),
             wake: Condvar::new(),
             sleep: Mutex::new(()),
             kicked: AtomicBool::new(false),
@@ -302,6 +339,7 @@ impl Photos {
         let names = match purpose {
             Purpose::Faces => vec!["yunet", self.face_model()],
             Purpose::Tags => vec![self.tags_model()],
+            Purpose::Describe => vec!["siglip2-text", "siglip2-tokenizer"],
         };
         names.iter().filter_map(|n| model_file(n)).filter(|m| m.purpose == purpose && !dir.join(m.file).is_file()).collect()
     }

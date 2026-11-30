@@ -9,7 +9,13 @@
 //!   download runs at a time.
 //! - `POST /api/photos/tags` `{"on": bool}` and/or `{"model": "standard"|"light"}` (the owner).
 //!   Turning on also starts the model download when the file is missing.
-//! - `POST /api/photos/tags/models` (owner): download the picture model now.
+//! - `POST /api/photos/tags/models` (owner): download the picture model now (once it is here and
+//!   descriptive search is on: the text model).
+//! - Descriptive search (card 144, describe.rs): the GET answer's `"describe": {"on", "usable",
+//!   "can_toggle", "have", "size", "loaded", "note"}`; `POST /api/photos/tags` `{"describe": bool}`
+//!   (owner; on also starts the text model's download); `POST /api/photos/tags/describe`
+//!   `{"q", "v": [..]}` → `{"q", "found": [{"v", "score"}]}` among the caller's own `v`s, best
+//!   first (409 while off, 503 while the model is missing or loading failed).
 //! - `GET /api/photos/tags/FILE`: `{"on", "tags": [{"word", "score"}]}` for a picture the caller
 //!   may see (the Info answer has the same list as `ai_tags`).
 //! - `POST /api/photos/tags/FILE/remove` `{"word"}`: the tag is wrong: it goes for good (never
@@ -30,7 +36,7 @@ use serde_json::{Value, json};
 
 use super::edits::look;
 use super::sidecar::{self, Info};
-use super::{Photos, ml, service, tags};
+use super::{Photos, describe, ml, service, tags};
 use crate::{App, Shared, auth, blocking, error, send_json};
 
 /// A tag word as people type it: at most this long.
@@ -45,6 +51,7 @@ pub async fn route(app: &Shared, m: &str, p: &[String], me: Option<auth::User>, 
     match (m, p.len()) {
         ("GET", 2) => answer(blocking(app, move |a| Ok(state(a, owner))).await),
         ("POST", 2) => answer(blocking(app, move |a| set(a, owner, &b)).await),
+        ("POST", 3) if p[2] == "describe" => describe(app, b).await,
         ("POST", 3) if p[2] == "models" => answer(blocking(app, move |a| fetch(a, owner)).await),
         ("GET", 3) => {
             let id = p[2].clone();
@@ -93,12 +100,53 @@ fn state(a: &App, owner: bool) -> Value {
         "can_toggle": owner,
         "model": tags::MODELS.iter().find(|(_, n)| *n == current).map_or("standard", |(k, _)| k),
         "models": models,
-        "can_download": owner && cfg!(feature = "ml") && (d.busy || (!missing.is_empty() && missing.iter().all(|m| m.get.is_some()))),
+        "can_download": owner
+            && cfg!(feature = "ml")
+            && (d.busy || (!missing.is_empty() && missing.iter().all(|m| m.get.is_some())) || (s.with_db(describe::on) && !s.missing_models(ml::Purpose::Describe).is_empty())),
         "download": if owner { json!({"busy": d.busy, "file": d.file, "got": d.got, "total": d.total, "error": d.error}) } else { Value::Null },
         "note": s.ml.tags.note(),
         "missing": if owner { missing.iter().map(|m| json!({"file": m.file, "what": m.what, "licence": m.licence, "url": m.url})).collect() } else { Vec::new() },
         "progress": {"done": done, "all": all, "tags": n},
+        "describe": describe_state(&s, owner),
     })
+}
+
+/// Descriptive search (card 144) in the settings answer. Everyone learns whether it is on (the
+/// app offers it then); the owner also sees the download and the model's note.
+fn describe_state(s: &Photos, owner: bool) -> Value {
+    let missing = s.missing_models(ml::Purpose::Describe);
+    let size: u64 = ml::REGISTRY.iter().filter(|(_, m)| m.purpose == ml::Purpose::Describe).filter_map(|(_, m)| m.get.as_ref().map(|g| g.size)).sum();
+    let switched = s.with_db(describe::on);
+    json!({
+        "on": switched,
+        "usable": switched && s.tags_on() && missing.is_empty(),
+        "can_toggle": owner,
+        "have": missing.is_empty(),
+        "size": size,
+        "loaded": owner && s.ml.describe.loaded(),
+        "note": if owner { json!(s.ml.describe.note()) } else { Value::Null },
+    })
+}
+
+/// `POST /api/photos/tags/describe` `{"q": "red car", "v": ["<16 hex>", …]}`: the pictures among
+/// `v` (the caller's own list) that match the phrase, best first.
+async fn describe(app: &Shared, b: Value) -> Response<Body> {
+    let q = b["q"].as_str().unwrap_or_default().to_string();
+    let Some(vs) = b["v"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>()) else {
+        return error(400, "Send {\"q\": \"...\", \"v\": [...]}.");
+    };
+    answer(
+        blocking(app, move |a| {
+            let s = svc(a)?;
+            match s.describe_search(&q, &vs) {
+                Ok(found) => Ok(json!({"q": q, "found": found.iter().map(|(v, sc)| json!({"v": v, "score": sc})).collect::<Vec<_>>()})),
+                Err(describe::Refused::Off) => Err(error(409, "Descriptive search is off.")),
+                Err(describe::Refused::Bad(e)) => Err(error(400, &e)),
+                Err(describe::Refused::NotReady(e)) => Err(error(503, &e)),
+            }
+        })
+        .await,
+    )
 }
 
 fn set(a: &App, owner: bool, b: &Value) -> Answer {
@@ -106,8 +154,8 @@ fn set(a: &App, owner: bool, b: &Value) -> Answer {
         return Err(error(403, "Only the server's owner can change AI tags."));
     }
     let s = svc(a)?;
-    let (on, model) = (b.get("on"), b.get("model"));
-    if on.is_none() && model.is_none() {
+    let (on, model, desc) = (b.get("on"), b.get("model"), b.get("describe"));
+    if on.is_none() && model.is_none() && desc.is_none() {
         return Err(error(400, "Send {\"on\": true} or false, and/or {\"model\": \"standard\"} or \"light\"."));
     }
     if let Some(m) = model {
@@ -119,6 +167,17 @@ fn set(a: &App, owner: bool, b: &Value) -> Answer {
     if let Some(on) = on {
         let on = on.as_bool().ok_or_else(|| error(400, "on is true or false."))?;
         s.with_db(|ix| tags::set_on(ix, on)).map_err(|_| error(500, "couldn't save"))?;
+    }
+    if let Some(d) = desc {
+        let d = d.as_bool().ok_or_else(|| error(400, "describe is true or false."))?;
+        s.with_db(|ix| describe::set_on(ix, d)).map_err(|_| error(500, "couldn't save"))?;
+        if !d {
+            s.ml.describe.clear();
+        } else if cfg!(feature = "ml") && s.tags_on() && !s.missing_models(ml::Purpose::Describe).is_empty() {
+            // Turning it on (with AI tags on) is the owner's go-ahead for the download. Busy with
+            // another download, or AI tags still off: the "Download model" button fetches it later.
+            let _ = s.clone().fetch_models(ml::Purpose::Describe);
+        }
     }
     s.ml.poke();
     Ok(state(a, owner))
@@ -133,7 +192,9 @@ fn fetch(a: &App, owner: bool) -> Answer {
     if !cfg!(feature = "ml") {
         return Err(error(400, "This server was built without the `ml` feature, so the model would not be used."));
     }
-    s.fetch_models(ml::Purpose::Tags).map_err(|e| error(400, &e))?;
+    // The picture model first; then, once that is here, descriptive search's text model.
+    let purpose = if s.missing_models(ml::Purpose::Tags).is_empty() && s.with_db(describe::on) { ml::Purpose::Describe } else { ml::Purpose::Tags };
+    s.fetch_models(purpose).map_err(|e| error(400, &e))?;
     Ok(state(a, owner))
 }
 
