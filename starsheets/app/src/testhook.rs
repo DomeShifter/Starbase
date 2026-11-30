@@ -418,7 +418,9 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "pastePromptShown": starbase_clipboard::prompt_shown(),
         "ownCopyCurrent": starbase_clipboard::own_copy_current(),
         // Card 85: how many conditional-format and data-validation rules the active sheet holds (the cf and dv panels add them).
-        "ruleCounts": doc.wb.active().map(|sh| json!({ "cf": sh.cond_formats.len(), "dv": sh.validations.len() })),
+        "ruleCounts": doc.wb.active().map(|sh| json!({ "cf": sh.cond_formats.len(), "dv": sh.validations.len(), "charts": sh.charts.len() })),
+        // Card 85 PR 2: named ranges (the ones the panel lists) and sheets, to check Done / Remove in those panels.
+        "namedRanges": wb.names.iter().filter(|n| !n.hidden && !n.name.starts_with("_sc_") && !n.name.starts_with("_gc_")).map(|n| n.name.as_str()).collect::<Vec<_>>(),
         "targets": crate::house::targets(ctx),
         "cmdsearch": crate::house::cmdsearch_state(ctx),
         "account": crate::account::test_state(ctx),
