@@ -91,6 +91,8 @@ enum RoomMsg {
         results: Vec<ImportResult>,
         /// The room's read number when the read started (see `Room::import_asked`).
         asked: u64,
+        /// The chain of the announcement that started the read (empty: not started by one).
+        chain: Vec<String>,
     },
     /// Someone allowed this file to import from `source` (a file id): read its imports again.
     RefreshImports {
@@ -221,9 +223,9 @@ impl Rooms {
     }
 
     /// Gives `file`'s open room what was read for its IMPORTRANGE formulas.
-    fn deliver_imports(&self, file: &str, results: Vec<ImportResult>, asked: u64) {
+    fn deliver_imports(&self, file: &str, results: Vec<ImportResult>, asked: u64, chain: Vec<String>) {
         if let Some(tx) = self.map.lock().unwrap_or_else(|e| e.into_inner()).get(file) {
-            let _ = tx.send(RoomMsg::Imports { results, asked });
+            let _ = tx.send(RoomMsg::Imports { results, asked, chain });
         }
     }
 
@@ -519,8 +521,10 @@ struct Room {
     /// imports from it), and changes not announced yet: (first seen, last seen, at `seq`).
     announced: Option<Arc<Workbook>>,
     pending: Option<(Instant, Instant, u64)>,
-    /// The chain of the announcement whose imports this room is reading (passed on when this
-    /// file announces in turn).
+    /// The files the announcements behind the changes not announced yet passed through (passed
+    /// on when this file announces in turn). Each read carries its own announcement's chain,
+    /// added here only when its result changed something: one slot overwritten by the next
+    /// announcement, or cleared by another read, lost a loop on a busy machine (card #73).
     chain_in: Vec<String>,
     /// Counts the reads started and the circular marks made. Per import (source, range): the
     /// number of the latest one. A read that comes back after a later read or mark of the same
@@ -784,7 +788,7 @@ impl Room {
             RoomMsg::Workbook { reply } => {
                 let _ = reply.send(self.wb());
             }
-            RoomMsg::Imports { results, asked } => self.imports_arrived(&results, asked),
+            RoomMsg::Imports { results, asked, chain } => self.imports_arrived(&results, asked, &chain),
             RoomMsg::RefreshImports { source } => self.refresh_imports(Some(&source)),
             RoomMsg::SourceChanged { source, change, chain } => self.source_changed(&source, &change, chain),
             RoomMsg::RereadImports => self.refresh_imports(None),
@@ -1016,7 +1020,7 @@ impl Room {
         }
         let fetch: Vec<(String, String)> =
             wanted.into_iter().filter(|w| !w.ready && w.cells.iter().any(|c| written.contains(c))).map(|w| (w.source, w.range)).collect();
-        self.read_imports(fetch);
+        self.read_imports(fetch, Vec::new());
     }
 
     /// Reads every import again (`source`: only those from that file id): when the file is
@@ -1032,7 +1036,7 @@ impl Room {
             .filter(|w| source.is_none_or(|id| crate::imports::file_id(&w.source).as_deref() == Some(id)))
             .map(|w| (w.source, w.range))
             .collect();
-        self.read_imports(fetch);
+        self.read_imports(fetch, Vec::new());
     }
 
     /// A file this one imports from changed: reads again only the imports from it whose range
@@ -1058,15 +1062,14 @@ impl Room {
         if fetch.is_empty() {
             return;
         }
-        self.chain_in = chain;
         if looped {
             let circular = crate::imports::Fail::Circular.name().to_string();
             let asked = self.ask_imports(&fetch);
             let marks: Vec<ImportResult> = fetch.into_iter().map(|(s, r)| (s, r, Err(circular.clone()))).collect();
-            self.imports_arrived(&marks, asked);
+            self.imports_arrived(&marks, asked, &chain);
             return;
         }
-        self.read_imports(fetch);
+        self.read_imports(fetch, chain);
     }
 
     /// Tells the files importing from this one what changed, once nothing changed for
@@ -1098,6 +1101,7 @@ impl Room {
         let change = crate::imports::source_change(&base, &now);
         (self.announced, self.pending) = (Some(now), None);
         if change == (crate::imports::SourceChange::Cells { cells: Vec::new(), names: Vec::new() }) {
+            self.chain_in.clear();
             return;
         }
         let mut chain = std::mem::take(&mut self.chain_in);
@@ -1114,7 +1118,7 @@ impl Room {
         self.import_seq
     }
 
-    fn read_imports(&mut self, fetch: Vec<(String, String)>) {
+    fn read_imports(&mut self, fetch: Vec<(String, String)>, chain: Vec<String>) {
         if fetch.is_empty() {
             return;
         }
@@ -1129,13 +1133,13 @@ impl Room {
                     (source, range, got)
                 })
                 .collect();
-            app.rooms.deliver_imports(&file, results, asked);
+            app.rooms.deliver_imports(&file, results, asked, chain);
         });
     }
 
     /// What was read for this file's IMPORTRANGE formulas: into the workbook, and to every tab
     /// as one change by the server.
-    fn imports_arrived(&mut self, results: &[ImportResult], asked: u64) {
+    fn imports_arrived(&mut self, results: &[ImportResult], asked: u64, chain: &[String]) {
         let Some(before) = self.wb() else { return };
         let mut changed = false;
         for (source, range, got) in results {
@@ -1146,11 +1150,12 @@ impl Room {
             changed |= sync::set_import(&mut self.session, source, range, got).unwrap_or(false);
         }
         if changed {
+            for file in chain {
+                if !self.chain_in.contains(file) {
+                    self.chain_in.push(file.clone());
+                }
+            }
             self.server_change(before);
-        } else if asked == self.import_seq {
-            // Nothing to pass on and no other read on its way: a later edit here starts a chain
-            // of its own. (While a later read is on its way the chain is still its.)
-            self.chain_in.clear();
         }
     }
 
@@ -2387,10 +2392,13 @@ pub(crate) mod tests {
         crate::imports::set_allowed(&app.imports, &app.store, b, a, "boss").unwrap();
         let mut ta = join_as(&app, a, "ta", "tab-a", Some(boss.clone()), true);
         let mut tb = join_as(&app, b, "tb", "tab-b", Some(boss), true);
-        // B!C1:E1 = A!A1:C1, and A!C1 = B!C1: A's C1 comes back to itself.
+        // B!C1:E1 = A!A1:C1, and A!C1:E1 = B!C1:E1: A!E1 = B!E1 = A!C1, A's own import comes
+        // back to itself. (Was A!C1 = B!C1 = A!A1: no loop of cells, and it showed circular only
+        // when B's own first announcement happened to reach A while A's edit was waiting to go
+        // out; GitHub CI hit the other order.)
         edit(&app, b, &mut tb, "cell.set", formula(a, "A1:C1"));
         assert!(wait_secs(10, || live_at(&app, b, "C1") == gridcraft_engine::core::Value::number(1.0)));
-        edit(&app, a, &mut ta, "cell.set", formula(b, "C1"));
+        edit(&app, a, &mut ta, "cell.set", formula(b, "C1:E1"));
         let stable = |secs: u64| {
             let mut last = announced(&app);
             wait_secs(secs, || {
@@ -2399,13 +2407,13 @@ pub(crate) mod tests {
                 std::mem::replace(&mut last, now) == now
             })
         };
-        assert!(wait_secs(20, || import_error(&app, a, "C1") == "circular"), "A's import shows circular");
+        assert!(wait_secs(20, || import_error(&app, a, "C1:E1") == "circular"), "A's import shows circular");
         assert!(wait_secs(20, || import_error(&app, b, "A1:C1") == "circular"), "B's import shows circular");
         // A read of A's import that started before the mark and finishes after it (a busy
         // machine) is out of date: it must not overwrite circular.
-        app.rooms.deliver_imports(a, vec![(b.to_string(), "C1".to_string(), Ok(json!([[1.0]])))], 0);
+        app.rooms.deliver_imports(a, vec![(b.to_string(), "C1:E1".to_string(), Ok(json!([[1.0, null, 1.0]])))], 0, Vec::new());
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(import_error(&app, a, "C1"), "circular", "a late, older read leaves circular");
+        assert_eq!(import_error(&app, a, "C1:E1"), "circular", "a late, older read leaves circular");
         assert!(stable(30), "the messages end");
         let n = announced(&app);
         assert!(n <= 8, "a handful of messages, not endless: {n}");
@@ -2415,7 +2423,7 @@ pub(crate) mod tests {
         assert!(stable(30), "the messages end after an edit too");
         let more = announced(&app) - n;
         assert!(more <= 4, "an edit in a loop sends a few messages: {more}");
-        assert_eq!(import_error(&app, a, "C1"), "circular");
+        assert_eq!(import_error(&app, a, "C1:E1"), "circular");
         let _ = std::fs::remove_dir_all(dir);
     }
 
