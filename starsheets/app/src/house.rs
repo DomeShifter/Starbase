@@ -153,6 +153,16 @@ pub fn targets(ctx: &egui::Context) -> serde_json::Value {
     serde_json::Value::Object(map)
 }
 
+/// Size `[w, h]` of each control `targets` lists (same filter), so a test can check that buttons share a height.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn target_sizes(ctx: &egui::Context) -> serde_json::Value {
+    let all = ctx.data(|d| d.get_temp::<Targets>(egui::Id::NULL)).unwrap_or_default().0;
+    let last = all.values().map(|(p, _)| *p).max().unwrap_or(0);
+    let map: serde_json::Map<String, serde_json::Value> =
+        all.into_iter().filter(|(_, (p, _))| p + 1 >= last).map(|(k, (_, r))| (k, serde_json::json!([r.width(), r.height()]))).collect();
+    serde_json::Value::Object(map)
+}
+
 /// A menu divider: a light line with 8 px above and below.
 pub fn menu_sep(ui: &mut Ui) {
     ui.add_space(S);

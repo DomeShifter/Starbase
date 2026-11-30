@@ -24,16 +24,21 @@ def main():
     # 1. Top bar (Photos tab): Return to Drive, View, Scan now, Slideshow: same height, same centre line.
     t = tg(); S.shot(f"{br}-1-photos-top")
     bar = {k: t[k] for k in ("photo-exit", "photos:view-menu", "photos:scan-now") if k in t}
-    hs = {k: round(v[3] - v[1]) if isinstance(v, list) else v for k, v in bar.items()}
+    sz = S.snapshot("target_sizes") or {}; hs = {k: round(sz[k][1]) for k in bar if k in sz}
     rec("top bar buttons present", len(bar) == 3, str(list(bar)))
-    rec("top bar buttons 36 high", all(abs(h - 36) <= 1 for h in hs.values()), str(hs))
+    rec("top bar buttons 36 high", len(hs) == len(bar) and all(abs(h - 36) <= 1 for h in hs.values()), str(hs))
+    ys = [round(v[1]) for v in bar.values()]; rec("top bar buttons on one centre line", len(ys) == 3 and max(ys) - min(ys) <= 1, str(ys))
     # 2. People, face recognition off: title only + outlined Settings button.
     S.hook("home:photos:tab", tab="people"); time.sleep(3); t = tg(); S.shot(f"{br}-2-people-off")
     rec("People title target", "people:title" in t)
     rec("no face recognition menu on People", "people:fr-menu" not in t)
     rec("off page button", "empty:Open face recognition settings" in t, str([k for k in t if k.startswith("empty:")]))
     S.click_text("empty:Open face recognition settings"); time.sleep(2); S.shot(f"{br}-3-settings")
-    rec("Settings opened on Photos", S.wait_text("Face recognition", secs=10) if hasattr(S, "wait_text") else True)
+    rec("Settings opened on the Photos tab (face recognition row target)", S.wait_for(lambda: tg().get("settings:faces"), secs=10))
+    fr = lambda: json.loads(pg.request.get(f"{S.base}/api/photos/faces").text())
+    st = fr(); S.click_text("settings:faces"); time.sleep(3); st2 = fr(); S.shot(f"{br}-4-settings-faces")
+    rec("Settings face recognition row toggles", st.get("on") != st2.get("on") or st.get("can_toggle") is False, f"{st.get('on')} -> {st2.get('on')} can_toggle={st.get('can_toggle')}")
+    pg.request.post(f"{S.base}/api/photos/faces", data=json.dumps({"on": False}), headers={"Content-Type": "application/json"})
     print("ALL PASS" if all(res) else "SOME FAILED"); sys.exit(0 if all(res) else 1)
 
 if __name__ == "__main__":
