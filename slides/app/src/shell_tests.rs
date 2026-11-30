@@ -443,7 +443,7 @@ impl Drive for HistoryDrive {
     fn take_picture(&self) -> Option<(String, Vec<u8>)> {
         None
     }
-    fn history_room(&self, ui: &mut Ui) -> egui::Rect {
+    fn history_room(&self, ui: &mut egui::Ui) -> egui::Rect {
         let mut st = starbase_design::ui::version_history::HistoryState::new(starbase_design::ui::version_history::Ymd::new(2026, 11, 30));
         st.open = true;
         starbase_design::ui::version_history::reserve_room(ui, &st, 40.0)
