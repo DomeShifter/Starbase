@@ -1669,7 +1669,7 @@ impl Account {
                 let lists = self.paths.clone().unwrap_or_default();
                 let found = lists[kind].as_array().and_then(|l| l.iter().find(|e| e["path"].as_str() == Some(undo.path.as_str())).cloned());
                 if let Some(id) = found.as_ref().and_then(|e| e["id"].as_str()) {
-                    self.path_call(ctx, Method::Delete, format!("api/library-paths/{kind}/{id}"), None, "Folder taken off the list.", None);
+                    self.path_call(ctx, Method::Delete, format!("api/library-paths/{kind}/{id}"), None, "Folder removed.", None);
                 }
             }
         }
@@ -1779,14 +1779,9 @@ impl Account {
                                     }
                                 }
                                 match answer {
-                                    Some(true) => self.path_call(
-                                        ctx,
-                                        Method::Delete,
-                                        format!("api/library-paths/{kind}/{id}"),
-                                        None,
-                                        "Folder taken off the list.",
-                                        None,
-                                    ),
+                                    Some(true) => {
+                                        self.path_call(ctx, Method::Delete, format!("api/library-paths/{kind}/{id}"), None, "Folder removed.", None)
+                                    }
                                     Some(false) => self.remove_ask = None,
                                     None => {}
                                 }
@@ -1987,7 +1982,7 @@ impl Account {
                         let detail =
                             if who == account { format!("For {who}, not added yet{network}") } else { format!("Also give it to {who} (Can change)") };
                         let id = if who == account { format!("{t}:add") } else { format!("{t}:add:{who}") };
-                        let r = house::button_row(ui, &id, name, &detail, &format!("Add to {who}"), !self.busy);
+                        let r = house::list_button_row(ui, &id, Some("folder"), name, &detail, &format!("Add to {who}"), !self.busy);
                         if r.clicked() {
                             act = Some((true, path.clone(), who));
                         }
@@ -3195,5 +3190,16 @@ mod folder_row_tests {
         assert!(r.detail.starts_with("Can't use this folder"));
         assert_eq!(stored_line("/srv/data", "ann"), "Stored on the server in data/ann");
         assert_eq!(stored_line("", "ann"), "Stored on the server in the data folder/ann");
+    }
+}
+
+#[cfg(test)]
+mod removed_word_tests {
+    /// Card 116 (James): one word for taking a folder off a list, "Removed", in every list.
+    #[test]
+    fn every_folder_list_says_removed() {
+        let src = include_str!("account.rs");
+        assert!(!src.contains(concat!("taken off", " the list.")));
+        assert!(src.matches("\"Folder removed.\"").count() >= 3);
     }
 }
