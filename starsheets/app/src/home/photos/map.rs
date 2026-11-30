@@ -488,7 +488,8 @@ impl PhotoMode {
             self.map.open = None;
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Places").size(house::TITLE).color(theme::text()));
+            let title = starbase_design::ui::page_title(ui, theme::look(), "Places");
+            house::target(ui.ctx(), "photos:page-title", title.rect);
             if self.pill(ui, "List", false) {
                 self.map.list = true;
             }
