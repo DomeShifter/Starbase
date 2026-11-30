@@ -1761,7 +1761,11 @@ fn size_text(n: u64) -> String {
 pub(crate) fn view_only_note(ui: &mut egui::Ui) {
     egui::Frame::NONE.inner_margin(egui::Margin::symmetric(crate::house::MENU_INSET, 8)).show(ui, |ui| {
         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.add(egui::Label::new(egui::RichText::new(VIEW_ONLY).size(crate::house::BODY).color(crate::theme::text_dim())).wrap().halign(egui::Align::Min));
+            ui.add(
+                egui::Label::new(egui::RichText::new(VIEW_ONLY).size(crate::house::BODY).color(crate::theme::text_dim()))
+                    .wrap()
+                    .halign(egui::Align::Min),
+            );
         });
     });
 }

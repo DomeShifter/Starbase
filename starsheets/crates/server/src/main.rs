@@ -3115,7 +3115,13 @@ mod tests {
         assert_eq!(std::fs::read(app.store.full(&file)).unwrap(), b"hello", "the file is unchanged");
         assert!(app.store.full(&format!("{root}/Old")).is_dir() && !app.store.full(&format!("{root}/Made")).exists());
 
-        // Photos shows the Can view folder's pictures straight away, with no switch offered.
+        // Photos shows the Can view folder's pictures straight away, with no switch offered:
+        // bob picks it in Settings > Photos (instead of his whole space), then opens it.
+        let first = send(&app, &ip, "GET", "/api/library-paths", bob, &[], vec![]).await;
+        let main_id = first.json["photos"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(send(&app, &ip, "DELETE", &format!("/api/library-paths/photos/{main_id}"), bob, &[], vec![]).await.status, 200);
+        let picked = post(&app, &ip, "/api/library-paths/photos", bob, json!({"path": pics})).await;
+        assert_eq!(picked.status, 200, "{:?}", picked.json);
         let shown = send(&app, &ip, "GET", &format!("/api/photos?folder={p}"), bob, &[], vec![]).await;
         assert_eq!(shown.status, 200, "{:?}", shown.json);
         assert_eq!((shown.json["enabled"].as_bool(), shown.json["can_enable"].as_bool()), (Some(true), Some(false)), "{}", shown.json);
