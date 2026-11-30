@@ -3154,7 +3154,16 @@ mod tests {
         let a = send(&app, &ip, "POST", "/api/backup", &boss, &[("if-match", &v1)], serde_json::to_vec(&json!({ "enabled": false })).unwrap()).await;
         assert_eq!(a.status, 200, "{:?}", a.json);
         // Laptop B still holds v1: its save is refused, nothing is overwritten, and it learns what is there now.
-        let b = send(&app, &ip, "POST", "/api/backup", &boss, &[("if-match", &v1)], serde_json::to_vec(&json!({ "to": "/existing", "on": true, "hour": 9 })).unwrap()).await;
+        let b = send(
+            &app,
+            &ip,
+            "POST",
+            "/api/backup",
+            &boss,
+            &[("if-match", &v1)],
+            serde_json::to_vec(&json!({ "to": "/existing", "on": true, "hour": 9 })).unwrap(),
+        )
+        .await;
         assert_eq!(b.status, 409, "{:?}", b.json);
         assert_eq!(b.json["error"], "Changed on another device");
         assert_eq!(b.json["current"]["enabled"], false);
@@ -3170,13 +3179,16 @@ mod tests {
         let info = send(&app, &ip, "GET", "/api/info", &boss, &[], vec![]).await;
         let u1 = info.json["user"]["version"].as_str().unwrap().to_string();
         let origin = ("origin", "http://192.168.1.5:8080");
-        let a = send(&app, &ip, "POST", "/api/me", &boss, &[origin, ("if-match", &u1)], serde_json::to_vec(&json!({ "name": "Boss A" })).unwrap()).await;
+        let a =
+            send(&app, &ip, "POST", "/api/me", &boss, &[origin, ("if-match", &u1)], serde_json::to_vec(&json!({ "name": "Boss A" })).unwrap()).await;
         assert_eq!(a.status, 200, "{:?}", a.json);
-        let b = send(&app, &ip, "POST", "/api/me", &boss, &[origin, ("if-match", &u1)], serde_json::to_vec(&json!({ "name": "Boss B" })).unwrap()).await;
+        let b =
+            send(&app, &ip, "POST", "/api/me", &boss, &[origin, ("if-match", &u1)], serde_json::to_vec(&json!({ "name": "Boss B" })).unwrap()).await;
         assert_eq!(b.status, 409, "{:?}", b.json);
         assert_eq!(b.json["user"]["name"], "Boss A");
         let u2 = b.json["user"]["version"].as_str().unwrap().to_string();
-        let ok = send(&app, &ip, "POST", "/api/me", &boss, &[origin, ("if-match", &u2)], serde_json::to_vec(&json!({ "name": "Boss B" })).unwrap()).await;
+        let ok =
+            send(&app, &ip, "POST", "/api/me", &boss, &[origin, ("if-match", &u2)], serde_json::to_vec(&json!({ "name": "Boss B" })).unwrap()).await;
         assert_eq!(ok.status, 200);
     }
 

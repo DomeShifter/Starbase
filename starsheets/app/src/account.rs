@@ -77,7 +77,10 @@ pub fn request(ctx: &egui::Context, what: &str) -> Result<(), String> {
         ctx.request_repaint();
         return Ok(());
     }
-    if !matches!(what, "profile" | "password" | "people" | "storage" | "backups" | "devices" | "refocus" | "settings" | "photos-settings" | "server-settings") {
+    if !matches!(
+        what,
+        "profile" | "password" | "people" | "storage" | "backups" | "devices" | "refocus" | "settings" | "photos-settings" | "server-settings"
+    ) {
         return Err(format!("no account dialog `{what}`"));
     }
     ctx.data_mut(|m| m.insert_temp(egui::Id::unique(REQUEST), what.to_string()));
@@ -638,7 +641,13 @@ pub struct Account {
 fn me_from(v: &Json) -> Option<Me> {
     let u = v.as_object()?;
     let s = |k: &str| u.get(k).and_then(Json::as_str).unwrap_or("").to_string();
-    Some(Me { username: s("username"), name: s("name"), colour: s("colour"), owner: u.get("owner").and_then(Json::as_bool).unwrap_or(false), version: s("version") })
+    Some(Me {
+        username: s("username"),
+        name: s("name"),
+        colour: s("colour"),
+        owner: u.get("owner").and_then(Json::as_bool).unwrap_or(false),
+        version: s("version"),
+    })
 }
 
 /// Sends a JSON request; `then` turns a good answer into a Reply, errors become Reply::Error.
@@ -761,15 +770,15 @@ impl Account {
                     house::toast(ctx, CHANGED_ELSEWHERE);
                 }
                 Reply::MeFresh(fresh) => {
-                    if let (Some(fresh), Some(old)) = (fresh, me()) {
-                        if fresh.version != old.version {
-                            if self.dialog == Dialog::Profile {
-                                self.name = fresh.name.clone();
-                                self.colour = fresh.colour.clone();
-                                house::toast(ctx, CHANGED_ELSEWHERE);
-                            }
-                            ME.with(|m| *m.borrow_mut() = Some(fresh));
+                    if let (Some(fresh), Some(old)) = (fresh, me())
+                        && fresh.version != old.version
+                    {
+                        if self.dialog == Dialog::Profile {
+                            self.name = fresh.name.clone();
+                            self.colour = fresh.colour.clone();
+                            house::toast(ctx, CHANGED_ELSEWHERE);
                         }
+                        ME.with(|m| *m.borrow_mut() = Some(fresh));
                     }
                 }
                 Reply::Info { auth, setup, signup, signup_code, signed_in, user, sso } => {
@@ -2291,11 +2300,11 @@ impl Account {
         } else if go && !self.busy {
             self.busy = true;
             let version = me().map(|m| m.version).filter(|v| !v.is_empty());
-            call_if(&self.inbox, ctx, Method::Post, "api/me", Some(json!({ "name": self.name, "colour": self.colour })), version, |v| {
-                match me_from(&v["user"]) {
-                    Some(me) => Reply::Saved(me),
-                    None => Reply::Error("Couldn't save.".into()),
-                }
+            call_if(&self.inbox, ctx, Method::Post, "api/me", Some(json!({ "name": self.name, "colour": self.colour })), version, |v| match me_from(
+                &v["user"],
+            ) {
+                Some(me) => Reply::Saved(me),
+                None => Reply::Error("Couldn't save.".into()),
             });
         }
     }
