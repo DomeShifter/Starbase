@@ -82,14 +82,14 @@ pub fn message_bar(ctx: &egui::Context, look: &Look, msg: &mut Option<Message>) 
     let width = message_bar_width(screen.width());
     let mut out = MessageBarOut::default();
     let (words, action) = (m.text.clone(), m.action.clone());
-    let area = egui::Area::new(egui::Id::new("starbase_message_bar"))
+    let area = egui::Area::new(egui::Id::unique("starbase_message_bar"))
         .order(egui::Order::Tooltip)
         .anchor(Align2::LEFT_BOTTOM, vec2(MESSAGE_BAR_MARGIN, -MESSAGE_BAR_MARGIN))
         .show(ctx, |ui| {
             let pad = space::L;
             Frame::new()
                 .fill(bg)
-                .corner_radius(CornerRadius::same(radius::MEDIUM))
+                .corner_radius(CornerRadius::same(radius::PANEL))
                 .shadow(super::shadow_of(deep_space::shadow::MENU))
                 .inner_margin(egui::Margin { left: pad as i8, right: space::S as i8, top: space::S as i8, bottom: space::S as i8 })
                 .show(ui, |ui| {
@@ -136,11 +136,11 @@ fn bar_row(ui: &mut Ui, words: &str, action: Option<&str>, inner: f32, fg: Color
 // ------------------------------------------------------------------ the app-wide message
 
 fn said_id() -> egui::Id {
-    egui::Id::new("starbase_message_bar_said")
+    egui::Id::unique("starbase_message_bar_said")
 }
 
 fn fired_id() -> egui::Id {
-    egui::Id::new("starbase_message_bar_fired")
+    egui::Id::unique("starbase_message_bar_fired")
 }
 
 /// Shows `text` (with an `action` button such as "Undo") on the app-wide bar; replaces the one
@@ -167,7 +167,7 @@ pub fn clear(ctx: &egui::Context, owner: &str) {
 /// second call in the same frame draws nothing more and returns the first one's result.
 pub fn show(ctx: &egui::Context, look: &Look) -> MessageBarOut {
     let pass = ctx.cumulative_pass_nr();
-    let drawn = egui::Id::new("starbase_message_bar_pass");
+    let drawn = egui::Id::unique("starbase_message_bar_pass");
     if let Some((p, out)) = ctx.data(|d| d.get_temp::<(u64, MessageBarOut)>(drawn))
         && p == pass
     {

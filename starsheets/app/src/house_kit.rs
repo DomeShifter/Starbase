@@ -32,11 +32,6 @@ fn alpha(colour: Color32, percent: u8) -> Color32 {
     rgba([r, g, b, (u16::from(percent) * 255 / 100) as u8])
 }
 
-fn shadow(level: deep_space::Shadow, p: &Palette) -> egui::epaint::Shadow {
-    let a = (u16::from(level.alpha) * u16::from(p.shadow_percent) / 100).min(255) as u8;
-    egui::epaint::Shadow { offset: [0, level.y], blur: level.blur, spread: 0, color: rgba([0, 0, 0, a]) }
-}
-
 fn small(ui: &mut Ui, s: &str, colour: Color32) -> egui::Response {
     ui.label(RichText::new(s).size(text::SMALL).color(colour))
 }
@@ -678,10 +673,6 @@ fn column(ui: &mut Ui, dark: bool) {
             with_gallery(|g| g.field = field);
         });
         divider(ui);
-        // The snackbar as it looks (the live one shows bottom-left after "Remove").
-        if let Some(r) = snack_body(ui, &p, "Moved to Reports", Some("Undo")) {
-            target(&ctx, &t("snackbar:action"), r.rect);
-        }
     });
 }
 
