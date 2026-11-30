@@ -6,7 +6,12 @@ version history. Per app, in Chromium and Firefox (light):
  2. drag the grip 100 px left: ~460; far right stops at 280; far left at half the window;
  3. close X shuts it; open again: same width; reload, open again: same width;
  4. 1000 x 800: panel still opens (it lies over the content); screenshots: -wide, -resized, -narrow.
-Run:  kanban_side_panel_input.py --testn N [--only kanban|sheets|docs]"""
+Card #88 (board controls), `--only board`: the board has no "Number cards" tick box; the board "..." menu
+(kanban:board-menu) holds a "Number cards" row (kanban:numbering); clicking it numbers the cards (snapshot
+kanban.numbering true, a "#1" title appears: Card one -> "#1 Card one" is drawn, so check the saved file); a reload keeps
+it; the card panel's Label/Due boxes (kanban:card-label, kanban:card-due) take typing; the footer has
+"Archive card" (kanban:archive-card) and "Apply card" (kanban:apply-card), Apply saves the edit.
+Run:  kanban_side_panel_input.py --testn N [--only kanban|sheets|docs|board]"""
 import argparse, os, subprocess, sys, time
 from pathlib import Path
 from uuid import uuid4
@@ -120,8 +125,39 @@ def run_app(s, br, app, res):
         rec("after reload: width kept in storage", bool(v) and str(keep) in v, f"{v}")
 
 
+def run_board(s, br, res):
+    rec = lambda n, ok, d="": (res.append(ok), print(("PASS " if ok else "FAIL ") + f"{br} board: {n}", d, flush=True))
+    tg = lambda: s.snapshot("targets") or {}
+    name, bid = kanban_board(s)
+    s.open("drive", path=f"/?test=&board={bid}"); assert s.wait_text("kanban:card:0:0")
+    rec("no Number cards tick box on the board", "kanban:numbering" not in tg())
+    s.click_text("kanban:board-menu"); time.sleep(1)
+    rec("menu has the Number cards row", "kanban:numbering" in tg())
+    s.shot(f"{br}-board-1-menu")
+    s.click_text("kanban:numbering")
+    rec("numbering on", poll(lambda: s.snapshot("home.kanban.numbering") is True, 10))
+    rec("board saved", s.wait_text("kanban:save:saved"))
+    s.shot(f"{br}-board-2-numbered")
+    s.pg.reload(wait_until="commit"); s.pg.wait_for_function("window.starsheets", timeout=180000); time.sleep(6)
+    rec("numbering kept after reload", poll(lambda: s.snapshot("home.kanban.numbering") is True, 20))
+    s.click_text("kanban:expand:0:0")
+    rec("card panel opens with footer buttons", poll(lambda: "kanban:apply-card" in tg() and "kanban:archive-card" in tg(), 10))
+    s.click_text("kanban:card-label"); s.pg.keyboard.type("urgent")
+    s.click_text("kanban:card-due"); s.pg.keyboard.type("2026-12-24")
+    s.shot(f"{br}-board-3-card")
+    s.click_text("kanban:apply-card")
+    rec("Apply card saves label and due", poll(lambda: next((c for c in (s.pg.request.get(s.base + "/api/files/" + bid).json()["columns"][0]["cards"]) if c["label"] == "urgent" and c["due"] == "2026-12-24"), None) is not None, 20))
+
+
 def check(br, testn, only):
     res = []
+    if only == "board":
+        try:
+            with Session(br, testn=testn, theme="light") as s:
+                s.sign_in(); run_board(s, br, res)
+        except Exception as e:
+            res.append(False); print(f"FAIL {br} board: exception {e!r}", flush=True)
+        return all(res)
     for app in APPS:
         if only and app != only: continue
         try:
