@@ -113,11 +113,11 @@ def check(browser, testn, theme, width, base_mode, full):
         assert smoke_scroll, "smoke: wheel did not scroll the board"
 
         # ---- S1: different cards
-        s.click_text("kanban:add:1")
+        s.click_text("kanban:add:0")
         s.click_text("kanban:card-title")
         s.pg.keyboard.type("Mine")
         b = bob_open()
-        b.click_text("kanban:add:2")
+        b.click_text("kanban:add:0")
         b.click_text("kanban:card-title")
         b.pg.keyboard.type("Theirs")
         b.click_text("kanban:apply-card")
