@@ -65,6 +65,10 @@ pub trait Drive {
     }
     /// File › Connect to a server… (`true`) or Disconnect (`false`).
     fn ask_connect(&self, _connect: bool) {}
+    /// Who is signed in (name, username, avatar colour), once the server has said so; None on the desktop.
+    fn me(&self) -> Option<(String, String, String)> {
+        None
+    }
     /// The file's id on the server (None until it is saved there, and on the desktop).
     fn file_id(&self) -> Option<String> {
         None
@@ -348,10 +352,14 @@ pub const MENUS: &[(&str, &[Item])] = &[
 #[derive(Default)]
 pub struct Shell {
     pub mode: Mode,
+    /// Alt+/ was taken out of the raw input (see [`take_alt_slash`]): open the menu search.
+    pub search_key: bool,
     /// The rename box's text while renaming.
     renaming: Option<String>,
     /// The top bar's save state and its word, for the test hook (card #51).
     bar: Option<(&'static str, &'static str)>,
+    /// Card 52: the header's state for the test hook: (chip words, menus shown, menus in all, gap).
+    header: Option<(String, usize, usize, f32)>,
     /// DeckCraft's built-in themes, read once (`design.themes`).
     themes: Option<Vec<String>>,
     /// View › Presenter view asked for this show's presenter window: the browser build's
@@ -371,13 +379,18 @@ pub struct Shell {
 
 /// The app name in the shared compact-mode key (`starbase.compact.slides`).
 const COMPACT_APP: &str = "slides";
-/// Below this width the menus fold into one "Menu" button (the right-hand buttons keep their room).
-const NARROW_MENUS: f32 = 880.0;
 /// Room kept at the toolbar's right end for the compact-mode arrow.
 const ARROW_ROOM: f32 = 40.0;
+/// Room kept in compact mode for the labelled "Show menus" control (40 px clipped it off the bar).
+const SHOW_MENUS_ROOM: f32 = 120.0;
 
 /// Where the Slideshow button was drawn last (egui points, which are CSS pixels), in egui's
 /// temporary data: the browser build asks for full screen when a click lands there (`fullscreen`).
+/// Drops the stored Slideshow button rect (the menus are hidden, so there is no button).
+pub fn forget_slideshow_rect(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<egui::Rect>(slideshow_rect_id()));
+}
+
 pub fn slideshow_rect_id() -> egui::Id {
     egui::Id::unique("starslides_slideshow_rect")
 }
@@ -433,12 +446,20 @@ impl Shell {
         if ctx.input_mut(|i| i.consume_shortcut(&flip)) {
             self.set_compact(!self.compact);
         }
+        // Alt+/ opens the menu search, as in Docs and Sheets.
+        if std::mem::take(&mut self.search_key) {
+            self.run(app, drive, "app.palette", json!({}));
+        }
         egui::Panel::top("slides_head")
-            .frame(egui::Frame::NONE.fill(pal.head).inner_margin(egui::Margin { left: 12, right: 16, top: 8, bottom: 6 }))
+            .frame(egui::Frame::NONE.fill(pal.head).inner_margin(egui::Margin { left: 12, right: 16, top: 2, bottom: 6 }))
             .show(ui, |ui| {
                 if !self.compact {
                     self.title_and_menus(app, ui, drive, &pal);
                     ui.add_space(6.0);
+                } else {
+                    // The Slideshow button isn't drawn: forget its rect, or the browser's
+                    // full-screen click listener (fullscreen.rs) starts a show on "Show menus".
+                    forget_slideshow_rect(ui.ctx());
                 }
                 self.toolbar(app, ui, drive, &pal);
             });
@@ -459,108 +480,144 @@ impl Shell {
         }
     }
 
+    /// Card 52 (design A5, shared with Sheets and Docs: starbase_design::header): logo spanning
+    /// two lines; line 1 = name (middle truncated, full name on hover, click to rename) + save chip
+    /// (= version history); line 2 = the menus, overflowing into "More"; right block = Search
+    /// menus, comments, Share, Slideshow and your avatar (rightmost, as in Sheets and Docs).
     fn title_and_menus(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
-        let row = ui.horizontal(|ui| {
-            ui.add_space(4.0);
-            // The app switcher (card #51): the same logo button and seven-app panel as Sheets and Drive.
-            let look = starbase_design::ui::Look::pick(pal.dark);
-            let sw = starbase_design::topbar::app_switcher(ui, look, Some(icons::logo(starbase_design::topbar::LOGO)), "slides");
-            ui.add_space(6.0);
-            for (name, rect) in &sw.targets {
-                target(ui.ctx(), name, *rect);
-            }
-            if let (Some(slug), Some(d)) = (sw.chosen, drive) {
-                go_app(d, slug);
-            }
-            // One row, as Google Slides (card 52): the name, then the menus. The name gives way
-            // (cut with "...") when the window is narrow.
-            let narrow = ui.available_width() < NARROW_MENUS;
-            let name_room = (ui.available_width() - 760.0).clamp(90.0, 300.0);
-            ui.scope(|ui| {
-                ui.set_max_width(name_room);
-                self.title(app, ui, drive, pal);
-            });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                flat(ui, pal);
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.spacing_mut().button_padding = vec2(7.0, 2.0);
-                if narrow {
-                    // Too narrow for the menus beside the right-hand buttons: one "Menu" button
-                    // holds them all, so nothing overlaps.
-                    menu_bar_menu(ui, "Menu", pal, |ui| {
-                        for (title, items) in MENUS {
-                            ui.menu_button(*title, |ui| self.menu_items(app, ui, drive, items, pal));
+        let look = starbase_design::ui::Look::pick(pal.dark);
+        let info = drive.map_or_else(
+            || starbase_savestate::SaveInfo { kind: starbase_savestate::SaveKind::Offline, ..Default::default() },
+            |d| save_info(app, d),
+        );
+        let viewer = info.kind == starbase_savestate::SaveKind::ViewOnly;
+        let share =
+            drive.filter(|d| !d.desktop() && !viewer).map(|d| starbase_design::header::Share { enabled: d.file_id().is_some(), shared_with: None });
+        let bar = starbase_design::header::Bar {
+            save: &info,
+            dark: pal.dark,
+            page: pal.head,
+            comments: Some(app.ui.pane.as_deref() == Some("comments")),
+            share,
+            search: true,
+        };
+        let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
+        let mut switch = None;
+        let mut slideshow = false;
+        let mut account_rect: Option<egui::Rect> = None;
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), starbase_design::header::HEIGHT), egui::Sense::hover());
+        let out = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
+                    starbase_design::header::Part::Logo => {
+                        // The app switcher (card #51): the same logo button and seven-app panel as Sheets and Drive.
+                        let sw = starbase_design::topbar::app_switcher(ui, look, Some(icons::logo(starbase_design::topbar::LOGO)), "slides");
+                        for (name, rect) in &sw.targets {
+                            target(ui.ctx(), name, *rect);
                         }
-                    });
-                } else {
-                    for (title, items) in MENUS {
-                        menu_bar_menu(ui, title, pal, |ui| self.menu_items(app, ui, drive, items, pal));
+                        switch = sw.chosen;
+                        None
                     }
-                }
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let present = Button::image_and_text(
-                    icons::icon("slideshow", pal.present_text).unwrap_or_else(|| icons::logo(20.0)),
-                    RichText::new("Slideshow").size(14.0).color(pal.present_text),
-                )
-                .fill(pal.present)
-                .corner_radius(18.0)
-                .min_size(vec2(118.0, 36.0));
-                let r = ui.add_enabled(deckcraft_ui_egui::ribbon::enabled(app, "show.fromStart"), present);
-                named(ui, &r, "Slideshow");
-                target(ui.ctx(), "Slideshow", r.rect);
-                // For the browser's full screen, which must be asked for in the click itself.
-                ui.ctx().data_mut(|d| d.insert_temp(slideshow_rect_id(), r.rect));
-                if r.on_hover_text("Present from the current slide (Ctrl+Enter); from the start: Ctrl+Shift+Enter").clicked() {
-                    self.run(app, drive, "show.fromCurrent", json!({}));
-                }
-                ui.add_space(8.0);
-                flat(ui, pal);
-                // The shared right-hand cluster (card #51), in the guide's one order: save state,
-                // version history, comments, Share (Slides has no account button; Slideshow stays
-                // rightmost as before).
-                let info = drive.map_or_else(
-                    || starbase_savestate::SaveInfo { kind: starbase_savestate::SaveKind::Offline, ..Default::default() },
-                    |d| save_info(app, d),
-                );
-                let bar = starbase_design::topbar::Right {
-                    save: &info,
-                    dark: pal.dark,
-                    page: pal.head,
-                    history: drive.is_some() && info.history,
-                    comments: Some(app.ui.pane.as_deref() == Some("comments")),
-                    share: drive.map(|d| d.file_id().is_some() && !d.desktop()),
-                };
-                let out = starbase_design::topbar::right_cluster(ui, look, &bar, |_| {});
-                for (name, rect) in &out.targets {
-                    target(ui.ctx(), name, *rect);
-                }
-                // The old names the tests and scripts know.
-                for (old, new) in [("save-icon", "bar:save"), ("Share", "bar:share")] {
-                    if let Some((_, r)) = out.targets.iter().find(|t| t.0 == new) {
-                        target(ui.ctx(), old, *r);
+                    starbase_design::header::Part::Name(room) => {
+                        ui.scope(|ui| {
+                            ui.set_max_width(room);
+                            self.title(app, ui, drive, pal, room);
+                        });
+                        None
                     }
-                }
-                self.bar = Some((info.kind.word(), out.word.unwrap_or("")));
-                if out.comments {
-                    self.run(app, drive, "view.pane", json!({"pane": "comments", "toggle": true}));
-                }
-                if let Some(d) = drive {
-                    if out.history {
-                        d.history();
+                    starbase_design::header::Part::Menu(i) => {
+                        flat(ui, pal);
+                        ui.spacing_mut().button_padding = vec2(starbase_design::header::MENU_PAD, 2.0);
+                        let (title, items) = MENUS[i];
+                        Some(menu_bar_menu(ui, title, pal, |ui| self.menu_items(app, ui, drive, items, pal)))
                     }
-                    if out.share {
-                        d.share();
+                    starbase_design::header::Part::MoreGroup(i) => {
+                        self.menu_items(app, ui, drive, MENUS[i].1, pal);
+                        None
                     }
-                }
-            });
-        });
-        target(ui.ctx(), "chrome:title-menus", row.response.rect);
+                    starbase_design::header::Part::Account => {
+                        // Right to left: your avatar (who you are, the way home), then Slideshow to its left.
+                        let mut acc = None;
+                        if let Some((name, username, colour)) = drive.and_then(|d| d.me()) {
+                            let r = avatar(ui, &name, &colour, starbase_design::topbar::ACCOUNT).on_hover_text(format!("{name} ({username})"));
+                            acc = Some(r.rect);
+                            egui::Popup::menu(&r).show(|ui| {
+                                ui.set_min_width(240.0);
+                                ui.add_space(6.0);
+                                ui.vertical_centered(|ui| {
+                                    avatar(ui, &name, &colour, 56.0);
+                                    ui.label(RichText::new(format!("Hi, {name}!")).size(18.0).color(pal.text));
+                                    ui.label(RichText::new(&username).size(13.0).color(pal.text_dim));
+                                });
+                                ui.add_space(6.0);
+                                if ui.button(RichText::new("Starbase home").size(14.0).color(pal.text)).clicked() {
+                                    if let Some(d) = drive {
+                                        d.home();
+                                    }
+                                    ui.close();
+                                }
+                            });
+                            ui.add_space(starbase_design::topbar::GAP);
+                        }
+                        account_rect = acc;
+                        let present = Button::image_and_text(
+                            icons::icon("slideshow", pal.present_text).unwrap_or_else(|| icons::logo(20.0)),
+                            RichText::new("Slideshow").size(14.0).color(pal.present_text),
+                        )
+                        .fill(pal.present)
+                        .corner_radius(18.0)
+                        .min_size(vec2(118.0, 36.0));
+                        let r = ui.add_enabled(deckcraft_ui_egui::ribbon::enabled(app, "show.fromStart"), present);
+                        named(ui, &r, "Slideshow");
+                        target(ui.ctx(), "Slideshow", r.rect);
+                        // For the browser's full screen, which must be asked for in the click itself.
+                        ui.ctx().data_mut(|d| d.insert_temp(slideshow_rect_id(), r.rect));
+                        let r = r.on_hover_text("Present from the current slide (Ctrl+Enter); from the start: Ctrl+Shift+Enter");
+                        slideshow = r.clicked();
+                        Some(r)
+                    }
+                })
+            })
+            .inner;
+        if let (Some(slug), Some(d)) = (switch, drive) {
+            go_app(d, slug);
+        }
+        for (name, rect) in &out.targets {
+            target(ui.ctx(), name, *rect);
+        }
+        if let Some(r) = account_rect {
+            target(ui.ctx(), "bar:account", r);
+        }
+        // The old names the tests and scripts know.
+        for (old, new) in [("save-icon", "bar:save"), ("Share", "bar:share")] {
+            if let Some((_, r)) = out.targets.iter().find(|t| t.0 == new) {
+                target(ui.ctx(), old, *r);
+            }
+        }
+        target(ui.ctx(), "chrome:title-menus", rect);
+        self.bar = Some((info.kind.word(), ""));
+        self.header = Some((out.chip.clone(), out.menus_shown, MENUS.len(), out.gap));
+        if slideshow {
+            self.run(app, drive, "show.fromCurrent", json!({}));
+        }
+        if out.comments {
+            self.run(app, drive, "view.pane", json!({"pane": "comments", "toggle": true}));
+        }
+        if out.search {
+            self.run(app, drive, "app.palette", json!({}));
+        }
+        if let Some(d) = drive {
+            if out.history && info.history {
+                d.history();
+            }
+            if out.share {
+                d.share();
+            }
+        }
     }
 
     /// The presentation's name (click to rename one on the server) and how saving is going.
-    fn title(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
+    fn title(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette, room: f32) {
         let stem = self.stem(app, drive);
         if let (Some(text), Some(d)) = (&mut self.renaming, drive) {
             let font = egui::FontId::proportional(18.0);
@@ -578,8 +635,11 @@ impl Shell {
                 self.renaming = None;
             }
         } else {
-            let label = ui.add(egui::Label::new(RichText::new(&stem).size(18.0).color(pal.text)).truncate().sense(egui::Sense::click()));
-            if drive.is_some() && label.on_hover_text("Rename").clicked() {
+            // Card 52: cut in the middle to fit; the full name on hover and in the rename box.
+            let shown = starbase_design::header::fit_name(ui, &stem, room);
+            let label =
+                ui.add(egui::Label::new(RichText::new(shown).size(starbase_design::header::NAME_TEXT).color(pal.text)).sense(egui::Sense::click()));
+            if drive.is_some() && label.on_hover_text(&stem).clicked() {
                 self.renaming = Some(stem.clone());
             }
         }
@@ -653,7 +713,14 @@ impl Shell {
                         }
                     })
                     .collect();
-                let out = starbase_design::ui::overflow_toolbar(ui, look, "slides-tools", ARROW_ROOM, icons::icon("more_vert", pal.text), &mut items);
+                let out = starbase_design::ui::overflow_toolbar(
+                    ui,
+                    look,
+                    "slides-tools",
+                    if compact { SHOW_MENUS_ROOM } else { ARROW_ROOM },
+                    icons::icon("more_vert", pal.text),
+                    &mut items,
+                );
                 split = (out.shown, out.hidden);
                 if let Some(r) = out.more {
                     target(ui.ctx(), "toolbar:more", r);
@@ -665,7 +732,13 @@ impl Shell {
                     } else {
                         ("keyboard_arrow_up", "Hide the menus (Ctrl+Shift+F)")
                     };
-                    let r = icon_button(ui, icon, false, pal).on_hover_text(tip);
+                    // Card 52: in compact mode the way back is labelled ("Show menus").
+                    let r = if compact {
+                        let b = starbase_design::ui::quiet_button(starbase_design::ui::Look::pick(pal.dark), None, "Show menus", false);
+                        ui.add(b.min_size(vec2(32.0, 28.0))).on_hover_text(tip)
+                    } else {
+                        icon_button(ui, icon, false, pal).on_hover_text(tip)
+                    };
                     target(ui.ctx(), "toolbar:compact", r.rect);
                     if r.clicked() {
                         flip = true;
@@ -1097,6 +1170,7 @@ impl Shell {
             "picking": drive.is_some_and(|d| d.picking()),
             "saveIcon": drive.map(|d| save_info(app, d).kind.word()),
             "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
+            "header": self.header.as_ref().map(|(chip, shown, all, gap)| json!({"chip": chip, "menus_shown": shown, "menus": all, "gap": gap})),
             "historyOpen": drive.is_some_and(|d| d.history_open()),
             "compact": self.compact,
             "fullscreen": starbase_design::browser::is_fullscreen(),
@@ -1125,10 +1199,11 @@ fn save_info(app: &SlideApp, d: &dyn Drive) -> starbase_savestate::SaveInfo {
 const TOOL_GROUPS: [&str; 7] = ["history", "zoom", "insert", "font", "text", "look", "slide"];
 
 /// One of the menu bar's menus, in the window's menu style; its place is a test-hook target.
-fn menu_bar_menu(ui: &mut Ui, title: &str, pal: &Palette, add: impl FnOnce(&mut Ui)) {
+fn menu_bar_menu(ui: &mut Ui, title: &str, pal: &Palette, add: impl FnOnce(&mut Ui)) -> egui::Response {
     let config = egui::containers::menu::MenuConfig::new().style(menu_style(*pal));
     let (r, _) = egui::containers::menu::MenuButton::new(RichText::new(title).size(14.0).color(pal.text)).config(config).ui(ui, add);
     target(ui.ctx(), &format!("menu:{title}"), r.rect);
+    r
 }
 
 #[derive(Clone, Default)]
@@ -1368,6 +1443,30 @@ pub(crate) fn should_guard_unload(dirty: bool, server_unsaved: bool) -> bool {
     dirty || server_unsaved
 }
 
+/// Takes Alt+/ (and the "/" the browser types before it) out of this pass's raw input. Done in
+/// `raw_input_hook`, before DeckCraft's slide editor sees the keys: after a click on the slide or
+/// thumbnail area the editor took them, so a check in `Shell::ui` never fired (card 52).
+pub fn take_alt_slash(events: &mut Vec<egui::Event>) -> bool {
+    let mut hit = false;
+    let mut i = 0;
+    while i < events.len() {
+        let alt_slash = matches!(&events[i], egui::Event::Key { key: egui::Key::Slash, modifiers: m, .. } if m.alt && !m.ctrl && !m.command);
+        if alt_slash {
+            if matches!(&events[i], egui::Event::Key { pressed: true, .. }) {
+                hit = true;
+            }
+            events.remove(i);
+            if i > 0 && matches!(&events[i - 1], egui::Event::Text(t) if t == "/") {
+                events.remove(i - 1);
+                i -= 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    hit
+}
+
 #[cfg(test)]
 pub fn menu_ids() -> Vec<&'static str> {
     fn walk(items: &[Item], out: &mut Vec<&'static str>) {
@@ -1384,4 +1483,40 @@ pub fn menu_ids() -> Vec<&'static str> {
         walk(items, &mut out);
     }
     out
+}
+
+pub(crate) fn parse_colour(c: &str) -> Color32 {
+    Color32::from_hex(c).unwrap_or(Color32::from_rgb(0x5F, 0x63, 0x68))
+}
+
+pub(crate) fn avatar(ui: &mut Ui, name: &str, colour: &str, size: f32) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(size, size), egui::Sense::click());
+    let p = ui.painter();
+    p.circle_filled(rect.center(), size / 2.0, parse_colour(colour));
+    let letter: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(size * 0.5), Color32::WHITE);
+    r
+}
+
+#[cfg(test)]
+mod alt_slash_tests {
+    use egui::{Event, Key, Modifiers};
+
+    fn key(pressed: bool, m: Modifiers) -> Event {
+        Event::Key { key: Key::Slash, physical_key: None, pressed, repeat: false, modifiers: m }
+    }
+
+    #[test]
+    fn alt_slash_is_taken_with_its_text() {
+        let mut ev = vec![Event::Text("/".into()), key(true, Modifiers::ALT), key(false, Modifiers::ALT)];
+        assert!(super::take_alt_slash(&mut ev));
+        assert!(ev.is_empty());
+    }
+
+    #[test]
+    fn plain_slash_is_left_alone() {
+        let mut ev = vec![Event::Text("/".into()), key(true, Modifiers::NONE)];
+        assert!(!super::take_alt_slash(&mut ev));
+        assert_eq!(ev.len(), 2);
+    }
 }
