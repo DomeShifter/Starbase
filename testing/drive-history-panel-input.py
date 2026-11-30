@@ -34,6 +34,32 @@ def open_versions(s, name):
     s.wait_for(lambda: s.snapshot("home.versions"), secs=20)
 
 
+def smoke(s, rec, br, theme):
+    """Card 109: with the panel closed, the main list must still take a click, typing and the wheel."""
+    s.key("Escape"); time.sleep(1)
+    for i in range(30):
+        s.pg.request.post(f"{s.base}/api/files?name=smoke-{i:02d}.txt&as_is=1", data=b"x", headers={"Content-Type": "application/octet-stream"})
+    s.open("drive"); time.sleep(3)
+    files = s.snapshot("home.files") or []
+    rec(br, f"{theme}: smoke list loaded", len(files) >= 30, len(files))
+    r0 = next((f["rect"] for f in files if f.get("rect")), None)
+    if r0:
+        s.click_xy((r0[0] + r0[2]) / 2, (r0[1] + r0[3]) / 2); time.sleep(1)
+    rec(br, f"{theme}: smoke click selects a file", s.snapshot("home.selected") == 1, s.snapshot("home.selected"))
+    s.click_xy(500, 32); subprocess.run(["xdotool", "type", "--delay", "40", "smoke-1"]); time.sleep(2)
+    rec(br, f"{theme}: smoke typing reaches search", (s.snapshot("home.search") or "").startswith("smoke-1"), s.snapshot("home.search"))
+    s.click_xy(500, 32); s.key("ctrl+a"); s.key("BackSpace"); time.sleep(2)
+    files = s.snapshot("home.files") or []
+    rects = [f["rect"] for f in files if f.get("rect")]
+    top = rects[0][1] if rects else None
+    s._at(640, 340)
+    subprocess.run(["xdotool", "click", "--repeat", "5", "--delay", "80", "5"], check=True); time.sleep(1.5)
+    after = [f["rect"] for f in (s.snapshot("home.files") or []) if f.get("rect")]
+    moved = bool(after) and top is not None and after[0][1] != top
+    rec(br, f"{theme}: smoke wheel scrolls list", moved or (len(after) > 0 and after != rects), (top, after[:1]))
+    s.shot(f"{br}-{theme}-smoke")
+
+
 def run(base, testn):
     fails = 0
 
@@ -71,6 +97,7 @@ def run(base, testn):
                     s.click_text("history:row-1"); time.sleep(1)
                     rec(br, f"{theme}: picked row", (s.snapshot("home.version_panel") or {}).get("selected") == 1)
                     s.shot(f"{br}-{theme}-editor-restored")
+                    smoke(s, rec, br, theme)
                 with Session(br, testn=testn, base=base, outdir="shots", theme=theme) as s:
                     s.sign_in("bob")
                     open_versions(s, name)
@@ -78,6 +105,13 @@ def run(base, testn):
                     rows = s.snapshot("home.versions") or []
                     rec(br, f"{theme}: viewer sees list", len(rows) >= 3, rows)
                     rec(br, f"{theme}: viewer cannot restore", st.get("can_restore") is False, st)
+                    tg = list((s.snapshot().get("targets") or {}))
+                    rec(br, f"{theme}: viewer current row has no dots", "history:menu-0" not in tg, [x for x in tg if x.startswith("history:")])
+                    s.click_text("history:menu-2"); time.sleep(1)
+                    tg = list((s.snapshot().get("targets") or {}))
+                    mi = [x for x in tg if x.startswith("history:menu:")]
+                    rec(br, f"{theme}: viewer older-row menu = Download only", len(mi) == 1 and "download" in mi[0].lower(), mi)
+                    s.shot(f"{br}-{theme}-viewer-menu")
                     s.wait_text("Only people who can change this file can restore it.")
                     s.shot(f"{br}-{theme}-viewer")
             except Exception as e:
