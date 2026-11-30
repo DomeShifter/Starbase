@@ -77,7 +77,8 @@ for theme in ("light", "dark"):
         # Ctrl+Shift+F hides the menus, survives a reload, and brings them back.
         s.key("ctrl+shift+f")
         check("compact: menus hidden", s.snapshot("shell.compact") is True and tgt(s, "menu:View") is None, s.snapshot("shell.compact"))
-        s.pg.reload(wait_until="commit")
+        # The app rewrites the address to ?file=..., which drops the test hook: reopen the same file with it.
+        s.pg.goto(s.pg.url + ("&" if "?" in s.pg.url else "?") + "test", wait_until="commit")
         s.pg.wait_for_function("window.starslides", timeout=180000)
         time.sleep(3)
         check("compact survives a reload", s.snapshot("shell.compact") is True and tgt(s, "menu:View") is None, s.snapshot("shell.compact"))
@@ -86,7 +87,7 @@ for theme in ("light", "dark"):
         check("compact: menus back", s.snapshot("shell.compact") is False and tgt(s, "menu:View") is not None)
         # Full screen: View > Full screen, then F11, each left with Esc.
         s.click_text("menu:View")
-        s.click_text("Full screen")
+        s.click_text("item:Full screen")
         check("View > Full screen enters", bool(s.wait_for(lambda: fs(s), secs=8)))
         check("snapshot says fullscreen", s.snapshot("shell.fullscreen") is True)
         s.key("Escape")

@@ -880,7 +880,9 @@ impl Shell {
                     // The desktop program opens files on this computer.
                     let (label, keys) =
                         if *id == "slides.home" && drive.is_some_and(|d| d.desktop()) { ("Open…", "Ctrl+O") } else { (*label, *keys) };
-                    if ui.add_enabled(enabled, row(menu_icon(id, label), label, keys, width, pal)).clicked() {
+                    let r = ui.add_enabled(enabled, row(menu_icon(id, label), label, keys, width, pal));
+                    target(ui.ctx(), &format!("item:{label}"), r.rect);
+                    if r.clicked() {
                         self.run(app, drive, id, params(p));
                         ui.close();
                     }
