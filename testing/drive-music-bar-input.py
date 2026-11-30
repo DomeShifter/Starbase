@@ -46,8 +46,7 @@ def run(browser, testn, files):
         play = s.wait_for(lambda: s.snapshot("home.musicBar.playing"), secs=8)
         print(browser, "playing:", play, flush=True)
         # Pause / play with the button.
-        for t in ("music_play",):
-            s.hook(t) if False else s.click_xy(*center(s, t))
+        s.click_xy(*center(s, "music_play"))
         s.wait_for(lambda: s.snapshot("home.musicBar.playing") is not play, secs=5)
         # Keep browsing: open a folder row / list change must not stop or remove the bar.
         s.click_xy(*center(s, "music_next"))
@@ -56,15 +55,14 @@ def run(browser, testn, files):
         s.click_xy(*center(s, "music_prev"))
         assert s.wait_for(lambda: s.snapshot("home.musicBar.name") == "tone1.mp3", secs=10)
         # Seek: click 50 % along the position slider.
-        x0, y0, x1, y1 = rect(s, "music_seek")
-        s.click_xy((x0 + x1) / 2, (y0 + y1) / 2)
+        s.click_xy(*center(s, "music_seek"))  # the hook gives centres: 50 % along
         assert s.wait_for(lambda: (s.snapshot("home.musicBar.pos") or 0) > 3, secs=10), s.snapshot("home.musicBar")
         # Volume: click the left quarter of the volume slider.
-        x0, y0, x1, y1 = rect(s, "music_volume")
-        s.click_xy(x0 + (x1 - x0) * 0.25, (y0 + y1) / 2)
+        vx, vy = center(s, "music_volume")
+        s.click_xy(vx - 30, vy)  # the slider is 90 px wide: 30 px left of its centre = about 17 %
         assert s.wait_for(lambda: s.snapshot("home.musicBar.vol") < 0.5, secs=5), s.snapshot("home.musicBar")
         # Rule 3: opening a sound's preview (right-click > Preview) pauses the bar.
-        s.right_click_xy(*center_item(s, "item:tone3.mp3"))
+        s.right_click_xy(*s._locate("item:tone3.mp3"))
         s.click_text("Preview")
         assert s.wait_for(lambda: s.snapshot("home.preview") is not None, secs=10)
         assert s.wait_for(lambda: s.snapshot("home.musicBar.playing") is False, secs=5), "music kept playing under a preview"
@@ -76,18 +74,12 @@ def run(browser, testn, files):
         print("PASS", browser, flush=True)
 
 
-def rect(s, name):
+def center(s, name):
     r = s.snapshot(f"targets.{name}")
     assert r, f"no target {name}"
-    return r if isinstance(r, list) else [r["x0"], r["y0"], r["x1"], r["y1"]]
+    return r[0], r[1]
 
 
-def center(s, name):
-    x0, y0, x1, y1 = rect(s, name)
-    return (x0 + x1) / 2, (y0 + y1) / 2
-
-
-center_item = center
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
