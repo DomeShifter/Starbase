@@ -257,12 +257,20 @@ fn load_text(dir: &std::path::Path, threads: usize) -> Result<Box<dyn TextModel>
 }
 
 /// Tokens per phrase (the model's fixed input length) and the tokenizer's padding and end ids.
+// Used by the `ml` build (onnx below) and the tests only.
+#[cfg_attr(not(feature = "ml"), allow(dead_code))]
 pub const TEXT_LEN: usize = 64;
+// Used by the `ml` build (onnx below) and the tests only.
+#[cfg_attr(not(feature = "ml"), allow(dead_code))]
 const PAD_ID: i64 = 0;
+// Used by the `ml` build (onnx below) and the tests only.
+#[cfg_attr(not(feature = "ml"), allow(dead_code))]
 const EOS_ID: i64 = 1;
 
 /// The model's input from the tokenizer's ids (which end with the end-of-text token): cut to
 /// [`TEXT_LEN`] keeping that end token, padded after with [`PAD_ID`].
+// Used by the `ml` build (onnx below) and the tests only.
+#[cfg_attr(not(feature = "ml"), allow(dead_code))]
 pub fn fit_ids(mut ids: Vec<i64>) -> Vec<i64> {
     if ids.len() > TEXT_LEN {
         ids.truncate(TEXT_LEN - 1);

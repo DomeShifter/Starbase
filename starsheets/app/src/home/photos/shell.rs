@@ -152,7 +152,7 @@ impl Shell {
     /// The pictures that pass, ranked: found through their own words first, then those found
     /// only through an AI tag (each group keeps the list's order).
     /// Takes a descriptive search's answer: the ids of the listed pictures whose `v` it found.
-    pub fn take_described(&mut self, q: &str, v: &Json) {
+    pub fn take_described(&mut self, q: &str, v: &serde_json::Value) {
         let vs: HashSet<&str> = v["found"].as_array().into_iter().flatten().filter_map(|f| f["v"].as_str()).collect();
         let ids = self.full.iter().filter(|p| p.v.as_deref().is_some_and(|x| vs.contains(x))).map(|p| p.id.clone()).collect();
         self.described.insert(q.to_string(), ids);
