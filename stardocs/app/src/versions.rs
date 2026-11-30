@@ -21,8 +21,6 @@ pub const CURRENT: &str = "current";
 /// What the panel says when there is no server to keep versions.
 pub const NO_SERVER: &str = "Version history needs a Starbase server: open the document from the home screen.";
 
-const WIDTH: f32 = 300.0;
-
 /// One version: [`CURRENT`] or the server's id for an earlier one.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Version {
@@ -188,21 +186,31 @@ impl History {
         if !self.open {
             return;
         }
-        egui::Panel::right("stardocs_versions")
-            .resizable(false)
-            .exact_size(WIDTH)
-            .frame(
-                egui::Frame::NONE.fill(palette().card).stroke(egui::Stroke::new(1.0, palette().divider)).inner_margin(egui::Margin::symmetric(0, 16)),
-            )
-            .show(ui, |ui| self.contents(ui));
+        // The shared side panel (card #54): it pushes the page aside when wide, else lies over it.
+        let area = ui.available_rect_before_wrap();
+        restore_side(ui.ctx());
+        starbase_design::ui::reserve_side_room(ui, HISTORY_PANEL, true);
+        let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+        let mut open = true;
+        let sp = starbase_design::ui::side_panel_on_top(ui.ctx(), look, HISTORY_PANEL, "Version history", area, &mut open, |ui| {
+            egui::ScrollArea::vertical().id_salt("stardocs_versions_scroll").auto_shrink([false, false]).show(ui, |ui| self.contents(ui));
+        });
+        if let Some(c) = &sp.close {
+            crate::shell::target(ui.ctx(), "versions:close", c.rect);
+        }
+        if let Some(g) = sp.grip {
+            crate::shell::target(ui.ctx(), "versions:grip", g);
+        }
+        crate::shell::target(ui.ctx(), "versions:panel", sp.rect);
+        if sp.changed {
+            remember_side(ui.ctx());
+        }
+        if !open {
+            self.close();
+        }
     }
 
     fn contents(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.add_space(16.0);
-            ui.label(RichText::new("Version history").size(18.0).color(palette().text));
-        });
-        ui.add_space(12.0);
         if let Some(e) = &self.error {
             ui.horizontal_wrapped(|ui| {
                 ui.add_space(16.0);
@@ -383,6 +391,40 @@ pub fn when(secs: i64) -> String {
     };
     let month = MONTHS.get(usize::try_from(m - 1).unwrap_or(0)).copied().unwrap_or("");
     format!("{d} {month} {y}, {h:02}:{mi:02}")
+}
+
+/// The version history side panel's id (its remembered width, card #54).
+const HISTORY_PANEL: &str = "docs-versions";
+
+/// Web: puts back the panel width saved by [`remember_side`] (once per run); desktop keeps it in
+/// egui memory.
+fn restore_side(ctx: &egui::Context) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let done = egui::Id::new("docs-versions-side-restored");
+        if !ctx.data(|d| d.get_temp::<bool>(done).unwrap_or(false)) {
+            ctx.data_mut(|d| d.insert_temp(done, true));
+            if let Some(s) = web_sys::window()
+                .and_then(|w| w.local_storage().ok().flatten())
+                .and_then(|s| s.get_item(&format!("starbase.side.{HISTORY_PANEL}")).ok().flatten())
+                .and_then(|t| starbase_design::ui::SideState::from_text(&t))
+            {
+                starbase_design::ui::set_side_state(ctx, HISTORY_PANEL, s);
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = ctx;
+}
+
+/// Web: saves the panel's width for the next visit.
+fn remember_side(ctx: &egui::Context) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = s.set_item(&format!("starbase.side.{HISTORY_PANEL}"), &starbase_design::ui::side_state(ctx, HISTORY_PANEL).to_text());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = ctx;
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
