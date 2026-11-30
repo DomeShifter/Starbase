@@ -327,6 +327,36 @@ fn a_listed_photos_folder_inside_an_assigned_mount_is_scanned() {
     svc.stop();
 }
 
+/// #365 (real input 2026-11-30): a server folder in ann's space given to bob as "Can view",
+/// never listed by ann herself, is scanned once bob lists it in his Photos settings (the
+/// scanner used to read only the owner's library, so bob saw no pictures). Ann's own Photos
+/// settings stay as they were.
+#[test]
+fn a_can_view_server_folder_only_the_viewer_listed_is_scanned() {
+    use crate::mounts::{self, Kind};
+    let (store, svc) = with_pictures();
+    let ann = crate::auth::add_hashed(&store, "ann", "Ann", String::new()).unwrap();
+    let bob = crate::auth::add_hashed(&store, "bob", "Bob", String::new()).unwrap();
+    let root = "ann/starbase-mounts/Media";
+    for name in ["one.jpg", "two.jpg"] {
+        let f = store.full(&format!("{root}/Pics/{name}"));
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, jpeg(&halves(16, 12))).unwrap();
+    }
+    mounts::fake_mount(&store, root);
+    let ann_before = format!("{:?}", mounts::library_paths(&store, &ann, Kind::Photos).unwrap());
+    let given = mounts::give_folder(&store, root, "view", "ann", Some("bob")).unwrap();
+    assert_eq!(given.viewers, vec!["bob".to_string()]);
+    mounts::add_path(&store, &bob, Kind::Photos, &format!("{root}/Pics"), "").unwrap();
+    let t = svc.request_scan("bob", true, true);
+    assert!(svc.wait_scan(t, Duration::from_secs(30)), "scan didn't finish");
+    assert_eq!(svc.rows(&format!("{root}/Pics"), true).len(), 2, "folders on: {:?}", svc.db().enabled());
+    rescan(&svc);
+    assert_eq!(svc.rows(&format!("{root}/Pics"), true).len(), 2, "a full rescan keeps them");
+    assert_eq!(format!("{:?}", mounts::library_paths(&store, &ann, Kind::Photos).unwrap()), ann_before, "ann's Photos settings unchanged");
+    svc.stop();
+}
+
 /// #146 (verify run 2026-11-30): a Photos folder added in Settings is scanned by the scan the
 /// add asks for (`request_scan(<account>)`, as the library-paths route does), not only by the
 /// hourly full rescan an hour later.
