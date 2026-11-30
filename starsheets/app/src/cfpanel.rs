@@ -259,6 +259,7 @@ impl CfPanel {
             // shows while the card or the bin is hovered.
             let bin = egui::Rect::from_center_size(egui::pos2(r.right() - 20.0, r.center().y), vec2(28.0, 28.0));
             let b = ui.interact(bin, ui.scope_id().with(("cf_bin", i)), Sense::click());
+            crate::house::target(ui.ctx(), &format!("cf:bin:{i}"), bin);
             if (resp.hovered() || b.hovered())
                 && let Some(img) = crate::icons::icon("delete")
             {

@@ -7,14 +7,14 @@ Per browser (Chromium and Firefox), light theme, 1600 x 900. For each panel (cf,
  3. fill a rule, press Done: the snapshot's ruleCounts[<tag>] goes up by 1 (the rule is in the grid);
  4. the close x (<tag>:close) shuts the panel.
 Run (not run by the builder): sheets_cf_dv_panels_input.py --testn N"""
-import argparse, os, sys, time
+import argparse, os, subprocess, sys, time
 from pathlib import Path
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 from starbase_ui import Session, ship_and_run  # noqa: E402
 
 PANELS = {
     "cf": dict(cmd="Conditional formatting", add="cf:add", value=True),
-    "dv": dict(cmd="Data validation", add="dv:add_rule", value=False),
+    "dv": dict(cmd="Data validation", down=1, add="dv:add_rule", value=False),
 }
 
 
@@ -42,20 +42,38 @@ def run(s, br, res):
     s.click_xy(640, 300); s.key("shift+Down"); s.key("shift+Down"); s.key("shift+Down"); s.key("shift+Down")
     for tag, p in PANELS.items():
         before = counts().get(tag, 0)
-        s.key("alt+slash"); type_(p["cmd"]); s.key("Return"); time.sleep(2)
+        s.key("alt+slash"); type_(p["cmd"]); [s.key("Down") for _ in range(p.get("down", 0))]; s.key("Return"); time.sleep(2)
         rec(f"{tag}: panel opens in the shared frame", poll(lambda: f"{tag}:panel" in tg() and f"{tag}:close" in tg() and f"{tag}:grip" in tg()))
         s.shot(f"{br}-{tag}-1-open")
         if p["add"] in tg():
             s.click_text(p["add"]); time.sleep(1)  # an empty sheet lists no rules: the editor may already show
-        rec(f"{tag}: one main button, Done", "Done" in tg())
+        done = "Done" if tag == "cf" else "dv:done"; rec(f"{tag}: one main button, Done", done in tg())
         if p["value"]:  # conditional format: "Greater than 2" (the default style fills the cells)
-            s.click_text("cf:condition"); time.sleep(1)
+            pass  # default rule "Is not empty" is enough
             rec("cf: range box is a house text box", "cf:range" in tg())
         else:  # data validation: pick "Number" criteria by typing in the range box is enough; Done adds the rule
             rec("dv: range box is a house text box", "dv:range" in tg())
-        s.click_text("Done"); time.sleep(2)
+            s.click_text("dv:item:0"); type_("yes"); time.sleep(0.5)  # a drop-down needs at least one item
+        s.click_text(done); time.sleep(2)
         rec(f"{tag}: Done adds the rule (ruleCounts {before} -> {counts().get(tag, 0)})", counts().get(tag, 0) == before + 1)
         s.shot(f"{br}-{tag}-2-done")
+        if poll(lambda: f"{tag}:bin:0" in tg(), 5):
+            n = counts().get(tag, 0)
+            s.click_text(f"{tag}:bin:0"); time.sleep(1.5)
+            rec(f"{tag}: bin removes the rule (ruleCounts {n} -> {counts().get(tag, 0)})", counts().get(tag, 0) == n - 1)
+        else:
+            rec(f"{tag}: rule card with a bin is listed", False)
+        # Drag the resize edge ~80 px to the right (narrower panel); the content must follow, no clipping.
+        if f"{tag}:grip" in tg():
+            gx, gy = tg()[f"{tag}:grip"][:2]
+            w0 = tg()[f"{tag}:panel"][0]
+            s._at(gx, gy)
+            subprocess.run(["xdotool", "mousedown", "1"]); time.sleep(0.3)
+            for dx in range(10, 90, 10):
+                s._at(gx + dx, gy); time.sleep(0.1)
+            subprocess.run(["xdotool", "mouseup", "1"]); time.sleep(1)
+            rec(f"{tag}: grip drag narrows the panel", tg()[f"{tag}:panel"][0] > w0 + 20, f"centre x {w0} -> {tg()[f'{tag}:panel'][0]}")
+            s.shot(f"{br}-{tag}-3-narrow")
         s.click_text(f"{tag}:close"); time.sleep(1)
         rec(f"{tag}: close x shuts the panel", poll(lambda: f"{tag}:panel" not in tg(), 5))
 

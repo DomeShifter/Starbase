@@ -321,6 +321,7 @@ impl DvPanel {
             );
             let bin = egui::Rect::from_center_size(egui::pos2(r.right() - 20.0, r.center().y), vec2(28.0, 28.0));
             let b = ui.interact(bin, ui.scope_id().with(("dv_bin", i)), Sense::click());
+            crate::house::target(ui.ctx(), &format!("dv:bin:{i}"), bin);
             if (resp.hovered() || b.hovered())
                 && let Some(img) = crate::icons::icon("delete")
             {
