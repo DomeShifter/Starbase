@@ -1379,23 +1379,18 @@ impl Shell {
         }
         let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
         let mut add = false;
-        let sp = egui::Area::new(egui::Id::unique("stardocs_comments_side"))
-            .order(egui::Order::Middle)
-            .fixed_pos(area.min)
-            .show(&ctx, |ui| {
-                ui.set_min_size(area.size());
-                ui.set_max_size(area.size());
-                starbase_design::ui::side_panel(ui, look, ID, "Comments", area, &mut open, |c| {
-                    let r = c.add(starbase_design::ui::secondary_button(look, "Add a comment"));
-                    target(c.ctx(), "comments:add", r.rect);
-                    add = r.clicked();
-                    c.add_space(8.0);
-                    if !app.comments_body(c) {
-                        starbase_design::ui::empty_state(c, look, "No comments yet", "Select some text, then add a comment.", None);
-                    }
-                })
-            })
-            .inner;
+        // The shared layer above the page (card #109): an Area of our own sized to the whole page
+        // area, drawn every frame even with the panel shut, lay over the page and took its clicks
+        // (it was movable, so it sensed drags) and its wheel scrolling: Docs could not be typed in.
+        let sp = starbase_design::ui::side_panel_on_top(&ctx, look, ID, "Comments", area, &mut open, |c| {
+            let r = c.add(starbase_design::ui::secondary_button(look, "Add a comment"));
+            target(c.ctx(), "comments:add", r.rect);
+            add = r.clicked();
+            c.add_space(8.0);
+            if !app.comments_body(c) {
+                starbase_design::ui::empty_state(c, look, "No comments yet", "Select some text, then add a comment.", None);
+            }
+        });
         if add {
             run(app, "review.newComment", json!({"text": ""}));
         }
