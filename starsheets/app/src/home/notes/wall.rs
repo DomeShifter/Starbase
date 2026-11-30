@@ -2,9 +2,8 @@
 
 use egui::{Color32, RichText, Ui, vec2};
 
-use super::app::Sure;
 use super::{
-    app::{Editor, Notes, new_id, now},
+    state::{Editor, Notes, Sure, new_id, now},
     book::{self, Note, State, View},
 };
 use crate::{house, theme};
@@ -725,7 +724,7 @@ impl Notes {
             }
         }
         if can_edit && row(ui, Some("edit"), "Edit labels", false, "notes:edit-labels") {
-            self.labels_ui = Some(super::app::LabelsUi { new: String::new(), rows: catalog.iter().map(|l| (l.clone(), l.clone())).collect() });
+            self.labels_ui = Some(super::state::LabelsUi { new: String::new(), rows: catalog.iter().map(|l| (l.clone(), l.clone())).collect() });
         }
         ui.add_space(house::S);
         if row(ui, None, "Archive", self.view == View::Archive, "notes:nav:archive") {
@@ -923,7 +922,7 @@ mod tests {
     /// Drives `confirm_ui` through its two buttons (by their test-hook names) and answers the
     /// state it left.
     fn answer(sure: Sure, button: &str) -> Notes {
-        let mut h = Harness::builder().with_size(egui::vec2(700.0, 500.0)).build_state(|ctx, notes: &mut Notes| notes.confirm_ui(ctx), {
+        let mut h = Harness::builder().with_size(egui::vec2(700.0, 500.0)).build_ui_state(|ui, notes: &mut Notes| notes.confirm_ui(ui.ctx()), {
             let mut n = binned_notes();
             n.confirm = Some(sure);
             n
