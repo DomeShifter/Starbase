@@ -1138,17 +1138,7 @@ fn set_tab_title(file: Option<&str>, photos: bool, kanban: bool, notes: bool) {
         None if notes => "Starbase Notes".to_string(),
         None => "Starbase Drive".to_string(),
     };
-    let icon = if file.is_some() {
-        "favicon"
-    } else if photos {
-        "starphotos"
-    } else if kanban {
-        "starkanban"
-    } else if notes {
-        "starnotes"
-    } else {
-        "stardrive"
-    };
+    let icon = crate::tabicon::tab_icon(file.is_some(), photos, kanban, notes);
     let shown = format!("{icon}\n{title}");
     SHOWN.with(|s| {
         if *s.borrow() != shown
@@ -1157,7 +1147,7 @@ fn set_tab_title(file: Option<&str>, photos: bool, kanban: bool, notes: bool) {
             doc.set_title(&title);
             for (id, ext) in [("tab_icon_ico", "ico"), ("tab_icon_svg", "svg")] {
                 if let Some(link) = doc.get_element_by_id(id) {
-                    let _ = link.set_attribute("href", &format!("{icon}.{ext}"));
+                    let _ = link.set_attribute("href", &crate::tabicon::href(icon, ext));
                 }
             }
             *s.borrow_mut() = shown;
