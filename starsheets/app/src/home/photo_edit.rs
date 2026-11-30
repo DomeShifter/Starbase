@@ -128,6 +128,8 @@ pub(super) enum Ask {
     Conflict,
     /// "Save a copy…": options.
     Copy,
+    /// The list of keyboard shortcuts (`?` or the ⋯ menu).
+    Shortcuts,
 }
 
 impl Ask {
@@ -137,6 +139,7 @@ impl Ask {
             Ask::Foreign => "foreign",
             Ask::Conflict => "conflict",
             Ask::Copy => "copy",
+            Ask::Shortcuts => "shortcuts",
         }
     }
 }
@@ -196,6 +199,8 @@ pub(super) struct Editor {
     /// Hold to compare: the original is shown.
     pub comparing: bool,
     compare_button: bool,
+    /// The picture is being pressed and held (Adjust and Filters only): the original shows.
+    picture_hold: bool,
     /// Compare held by the test hook (`compare {on}`); the button's state is re-read every frame.
     compare_held: bool,
     inbox: Arc<Mutex<Vec<Got>>>,
@@ -268,6 +273,7 @@ impl Editor {
             max_side: None,
             comparing: false,
             compare_button: false,
+            picture_hold: false,
             compare_held: false,
             inbox: Arc::default(),
             src: None,
@@ -822,6 +828,10 @@ impl Editor {
                 if i.consume_key(Modifiers::NONE, Key::Escape) {
                     self.cancel();
                 }
+                // ? lists the shortcuts (Shift+/ on most keyboards).
+                if i.consume_key(Modifiers::NONE, Key::Questionmark) || i.consume_key(Modifiers::SHIFT, Key::Slash) {
+                    self.ask = Some(Ask::Shortcuts);
+                }
             }
             if !asking {
                 // C / A / F pick the tab (the editor has no text field a letter could belong to).
@@ -858,7 +868,7 @@ impl Editor {
         if save_key {
             self.save(ctx, store);
         }
-        self.comparing = held_compare || self.compare_button || self.compare_held;
+        self.comparing = held_compare || self.compare_button || self.compare_held || self.picture_hold;
         let dragging = ctx.input(|i| i.pointer.any_down());
         self.update_preview(ctx, dragging);
         if self.tab == Tab::Filters {
@@ -1002,6 +1012,16 @@ impl Editor {
             self.crop_tools_ui(ui, tools);
         }
         let area = stage.shrink(house::XL + if self.tab == Tab::Crop { GRAB } else { 0.0 });
+        // Press and hold on the picture to compare. Not in Crop (a press there drags the box) and
+        // not while the red-eye tool is armed (a press there marks an eye).
+        let red_eye = self.tab == Tab::Adjust && self.red_eye_on && self.red_eye_possible();
+        let hold_ok = self.tab != Tab::Crop && !red_eye && self.ask.is_none();
+        let held = hold_ok && ui.interact(area, ui.id().with("photo_edit_hold"), Sense::drag()).is_pointer_button_down_on();
+        if held != self.picture_hold {
+            self.picture_hold = held;
+            ui.ctx().request_repaint();
+        }
+        house::target(ui.ctx(), "photo_edit:picture", area);
         let tex = if self.comparing { self.original.as_ref() } else { self.preview.as_ref() };
         let Some(tex) = tex else {
             let text = if self.error.is_some() && self.src.is_none() { "" } else { "Loading…" };
@@ -1152,6 +1172,10 @@ impl Editor {
                 house::menu(ui, 220.0);
                 if house::menu_row(ui, None, "Reset all edits", "", enabled) {
                     reset = true;
+                    ui.close();
+                }
+                if house::menu_row(ui, None, "Keyboard shortcuts", "?", true) {
+                    self.ask = Some(Ask::Shortcuts);
                     ui.close();
                 }
             });
@@ -1357,9 +1381,9 @@ impl Editor {
     fn ask_ui(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some(ask) = self.ask.clone() else { return };
         let mut close = false;
-        let (title, body, labels): (&str, String, [&str; 2]) = match ask {
+        let (title, body, labels): (&str, String, &[&str]) = match ask {
             Ask::Discard => {
-                ("Discard your changes?", "The edits you made since opening this picture will be lost.".into(), ["Keep editing", "Discard"])
+                ("Discard your changes?", "The edits you made since opening this picture will be lost.".into(), &["Keep editing", "Discard"])
             }
             Ask::Foreign => (
                 "Edited in another program",
@@ -1368,17 +1392,20 @@ impl Editor {
                     self.foreign.join(", "),
                     if self.foreign.len() == 1 { self.foreign[0].as_str() } else { "those programs" }
                 ),
-                ["Cancel", "Save anyway"],
+                &["Cancel", "Save anyway"],
             ),
             Ask::Conflict => (
                 "Changed somewhere else",
                 "Someone changed this picture's edits since you opened it. Reload theirs? Your changes here will be lost.".into(),
-                ["Keep editing", "Reload"],
+                &["Keep editing", "Reload"],
             ),
-            Ask::Copy => ("Save a copy", String::new(), ["Cancel", "Save copy"]),
+            Ask::Copy => ("Save a copy", String::new(), &["Cancel", "Save copy"]),
+            Ask::Shortcuts => ("Keyboard shortcuts", String::new(), &["Close"]),
         };
         let hit = house::dialog(ctx, "photo_edit_ask", 440.0, title, Some(&mut close), |ui| {
-            if ask == Ask::Copy {
+            if ask == Ask::Shortcuts {
+                shortcut_list(ui);
+            } else if ask == Ask::Copy {
                 house::text(ui, "A new JPEG picture with these edits, next to this one. The original stays as it is.");
                 if self.dirty() {
                     house::note(ui, "Your edits are not saved onto this picture: Save does that.");
@@ -1395,7 +1422,7 @@ impl Editor {
             } else {
                 house::text(ui, &body);
             }
-            house::actions_on(ui, &labels, paint::accent(), paint::on_accent())
+            house::actions_on(ui, labels, paint::accent(), paint::on_accent())
         });
         let enter = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
         if close || hit == Some(0) || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -1404,6 +1431,35 @@ impl Editor {
             self.answer(ctx, store, true);
         }
     }
+}
+
+/// Every key the editor answers to: (keys, what it does). Kept next to `ui`'s key handling.
+const SHORTCUTS: &[(&str, &str)] = &[
+    ("Esc", "Close the editor (asks first if there are unsaved changes)"),
+    ("Ctrl+S", "Save"),
+    ("Ctrl+Shift+S", "Save a copy"),
+    ("Ctrl+Z", "Undo"),
+    ("Ctrl+Shift+Z  or  Ctrl+Y", "Redo"),
+    ("Hold \\", "Compare with the original"),
+    ("C  /  A  /  F", "Crop, Adjust, Filters tab"),
+    ("R", "Crop tab: rotate left"),
+    ("H", "Crop tab: flip"),
+    ("Arrow keys", "Crop tab: nudge the crop box"),
+    ("Shift + arrow keys", "Crop tab: nudge the crop box further"),
+    ("Left / Right on a slider", "Nudge it (Shift: further)"),
+    ("?", "This list"),
+];
+
+/// The two-column shortcut list for the dialog.
+fn shortcut_list(ui: &mut Ui) {
+    egui::Grid::new("photo_edit_shortcuts").num_columns(2).spacing(vec2(house::XL, house::S)).show(ui, |ui| {
+        for (keys, what) in SHORTCUTS {
+            ui.label(RichText::new(*keys).size(house::BODY).strong().color(theme::text()));
+            ui.label(RichText::new(*what).size(house::BODY).color(theme::text_dim()));
+            ui.end_row();
+        }
+    });
+    house::target(ui.ctx(), "photo_edit:shortcuts", ui.min_rect());
 }
 
 /// An aspect preset from its contract name ("1:1", "free", …).
@@ -1794,6 +1850,7 @@ impl Editor {
             "error": self.error,
             "message": self.message,
             "comparing": self.comparing,
+            "pictureHold": self.picture_hold,
             "redEyeTool": self.red_eye_on,
             "hits": self.hits.map(|h| h.map(|r| [r.left(), r.top(), r.right(), r.bottom()])),
             "canUndo": self.can_undo(),
@@ -2040,6 +2097,51 @@ mod tests {
         ed.do_undo();
         assert_eq!(ed.edits.shadows, 0);
         assert!(ed.test_run(&c, &store, "slider", &json!({"key": "nope", "value": 1})).is_err());
+    }
+
+    fn press(h: &mut Harness<'static, St>, at: egui::Pos2, down: bool) {
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE });
+        h.run();
+    }
+
+    #[test]
+    fn holding_the_picture_compares_except_in_crop() {
+        let mut h = harness(reply(true, &[]));
+        h.run();
+        let at = h.state().ed.hits[2].expect("the picture is drawn").center();
+        for tab in [Tab::Adjust, Tab::Filters] {
+            h.state_mut().ed.tab = tab;
+            h.run();
+            let at = h.state().ed.hits[2].map_or(at, |r| r.center());
+            press(&mut h, at, true);
+            h.run();
+            assert!(h.state().ed.comparing && h.state().ed.picture_hold, "{tab:?}: held");
+            press(&mut h, at, false);
+            h.run();
+            assert!(!h.state().ed.comparing, "{tab:?}: let go");
+        }
+        h.state_mut().ed.tab = Tab::Crop;
+        h.run();
+        let at = h.state().ed.hits[2].map_or(at, |r| r.center());
+        press(&mut h, at, true);
+        h.run();
+        assert!(!h.state().ed.comparing, "no hold-compare in Crop");
+        press(&mut h, at, false);
+    }
+
+    #[test]
+    fn question_mark_lists_the_shortcuts_and_esc_closes() {
+        let mut h = harness(reply(true, &[]));
+        h.run();
+        h.key_press(Key::Questionmark);
+        h.run();
+        assert_eq!(h.state().ed.ask, Some(Ask::Shortcuts));
+        h.run();
+        h.key_press(Key::Escape);
+        h.run();
+        assert_eq!(h.state().ed.ask, None);
+        assert!(h.state().out.is_empty(), "Esc closed the list, not the editor");
     }
 
     #[test]
