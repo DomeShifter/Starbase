@@ -1806,9 +1806,8 @@ impl Account {
             return;
         }
         let names = self.shared_notes.iter().map(|n| format!("\u{201c}{n}\u{201d}")).collect::<Vec<_>>().join(", ");
-        house::note(ui, &format!("The owner shared {names} with you. Choose it with Add folder below, under Drive or Photos."));
-        let r = ui.button("Got it");
-        house::target(ctx, "settings:folders:notice:ok", r.rect);
+        let text = format!("The owner shared {names} with you.");
+        let r = house::button_row(ui, "settings:folders:notice:ok", &text, "Choose it with Add folder below, under Drive or Photos.", "Got it", true);
         if r.clicked() {
             self.shared_notes.clear();
             call(&self.inbox, ctx, Method::Delete, "api/server-folders/notice", None, |v| Reply::ServerFolders(v, None, true));
