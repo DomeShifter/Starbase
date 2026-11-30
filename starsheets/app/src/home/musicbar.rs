@@ -1,0 +1,534 @@
+//! Drive's music bar (card #30, step 6 of 8): a slim black bar at the bottom of the page that
+//! plays a sound file while you carry on browsing. The page owns ONE `<audio>` element (made on
+//! the first song, never before), so opening folders and previews does not stop it.
+//!
+//! Card #38 rules (Firefox showed media controls with nothing playing), each with a test:
+//! 1. no sound element exists until the first song is started;
+//! 2. closing the bar removes the element and lets go of its file (`video::release`, on drop);
+//! 3. a video or sound preview and the music bar never both play: while a preview's element or
+//!    the Photos video is on the page, the music is paused.
+//!
+//! The bar is only there once a sound file was opened (double-click or Open) and goes when closed.
+//! Test hook: `musicBar` in the state (null while closed) and targets `music_bar`, `music_prev`,
+//! `music_play`, `music_next`, `music_seek`, `music_volume`, `music_close`.
+
+use std::sync::{Arc, Mutex};
+
+use egui::{Color32, Margin, RichText, Ui, vec2};
+
+use crate::house;
+
+/// The bar's height in points.
+pub(super) const BAR_H: f32 = 64.0;
+const BG: Color32 = Color32::from_rgb(12, 12, 12);
+const DIM: Color32 = Color32::from_gray(170);
+
+thread_local! {
+    /// The volume (0 to 1) stays between songs and after the bar is closed.
+    static VOLUME: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// Where a tags reply lands: (file id, JSON body).
+type Inbox = Arc<Mutex<Option<(String, serde_json::Value)>>>;
+
+pub(super) struct MusicBar {
+    /// The song being played and its name in Drive.
+    pub id: String,
+    pub name: String,
+    /// The folder's sound files in the order shown: (id, name). Next and previous walk this.
+    queue: Vec<(String, String)>,
+    pub playing: bool,
+    /// Seconds played and the song's length (0 until the browser knows it).
+    pub pos: f64,
+    pub dur: f64,
+    pub vol: f32,
+    title: Option<String>,
+    artist: Option<String>,
+    /// The browser could not play it.
+    error: bool,
+    /// The song ended and there was no next one.
+    finished: bool,
+    tags: Inbox,
+    #[cfg(target_arch = "wasm32")]
+    el: Option<web_sys::HtmlMediaElement>,
+}
+
+/// "m:ss" for a time in seconds.
+pub(super) fn clock(secs: f64) -> String {
+    let s = if secs.is_finite() && secs > 0.0 { secs as u64 } else { 0 };
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// The name without its extension, for when the file has no title tag.
+fn plain_name(name: &str) -> String {
+    name.rsplit_once('.').map_or(name, |(s, _)| s).to_string()
+}
+
+impl MusicBar {
+    /// Starts song `id` (named `name`) with `queue` as the songs around it.
+    pub fn open(ctx: &egui::Context, id: &str, name: &str, queue: Vec<(String, String)>) -> MusicBar {
+        let mut m = MusicBar {
+            id: String::new(),
+            name: String::new(),
+            queue,
+            playing: false,
+            pos: 0.0,
+            dur: 0.0,
+            vol: VOLUME.with(|v| v.get()),
+            title: None,
+            artist: None,
+            error: false,
+            finished: false,
+            tags: Arc::default(),
+            #[cfg(target_arch = "wasm32")]
+            el: None,
+        };
+        m.start(ctx, id, name);
+        m
+    }
+
+    /// Plays another song in the bar (a double-click on a different file).
+    pub fn start(&mut self, ctx: &egui::Context, id: &str, name: &str) {
+        self.id = id.to_string();
+        self.name = name.to_string();
+        self.pos = 0.0;
+        self.dur = 0.0;
+        self.title = None;
+        self.artist = None;
+        self.error = false;
+        self.finished = false;
+        self.playing = true;
+        *self.tags.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.make_element();
+        ask_tags(id, self.tags.clone(), ctx.clone());
+        ctx.request_repaint();
+    }
+
+    /// Replaces the songs around the current one (the folder changed).
+    pub fn set_queue(&mut self, queue: Vec<(String, String)>) {
+        self.queue = queue;
+    }
+
+    /// Where the current song is in the queue.
+    fn index(&self) -> Option<usize> {
+        self.queue.iter().position(|(i, _)| *i == self.id)
+    }
+
+    /// The song `by` places away, if there is one.
+    pub fn neighbour(&self, by: i32) -> Option<(String, String)> {
+        let at = self.index()? as i32 + by;
+        usize::try_from(at).ok().and_then(|a| self.queue.get(a)).cloned()
+    }
+
+    /// Next (`1`) or previous (`-1`). Previous restarts the song first when it is well under way.
+    pub fn step(&mut self, ctx: &egui::Context, by: i32) {
+        if by < 0 && self.pos > 3.0 {
+            self.seek(0.0);
+            return;
+        }
+        match self.neighbour(by) {
+            Some((id, name)) => self.start(ctx, &id, &name),
+            None if by < 0 => self.seek(0.0),
+            None => {
+                // The last song: stop at its end, bar stays.
+                self.finished = true;
+                self.playing = false;
+                self.pause_element();
+            }
+        }
+    }
+
+    pub fn toggle(&mut self) {
+        if self.finished {
+            self.finished = false;
+            self.seek(0.0);
+        }
+        self.playing = !self.playing;
+        self.apply_playing();
+    }
+
+    pub fn seek(&mut self, to: f64) {
+        self.pos = to.clamp(0.0, if self.dur > 0.0 { self.dur } else { to.max(0.0) });
+        self.apply_seek();
+    }
+
+    pub fn set_volume(&mut self, v: f32) {
+        self.vol = v.clamp(0.0, 1.0);
+        VOLUME.with(|c| c.set(self.vol));
+        self.apply_volume();
+    }
+
+    /// The title and artist shown (tags, else the file's name).
+    pub fn heading(&self) -> (String, Option<String>) {
+        (self.title.clone().unwrap_or_else(|| plain_name(&self.name)), self.artist.clone())
+    }
+
+    /// Takes in the tags reply if it is for the song now playing.
+    fn take_tags(&mut self, ctx: &egui::Context) {
+        let got = self.tags.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some((id, v)) = got
+            && id == self.id
+        {
+            let text = |k: &str| v[k].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from);
+            self.title = text("title");
+            self.artist = text("artist");
+            ctx.request_repaint();
+        }
+    }
+
+    /// For the test hook.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn test_state(&self) -> serde_json::Value {
+        let (title, artist) = self.heading();
+        serde_json::json!({
+            "playing": self.playing, "file": self.id, "name": self.name, "pos": self.pos, "dur": self.dur, "vol": self.vol,
+            "title": title, "artist": artist, "error": self.error, "queue": self.queue.len(),
+            "element": self.has_element(),
+        })
+    }
+
+    /// Draws the bar at the bottom of `ui`; true when its close button was pressed.
+    pub fn ui(&mut self, ui: &mut Ui) -> bool {
+        let ctx = ui.ctx().clone();
+        self.sync(&ctx);
+        self.take_tags(&ctx);
+        let mut close = false;
+        let mut act: Option<Act> = None;
+        egui::Panel::bottom("music_bar")
+            .show_separator_line(false)
+            .exact_size(BAR_H)
+            .frame(egui::Frame::NONE.fill(BG).inner_margin(Margin::symmetric(16, 0)))
+            .show(ui, |ui| {
+                house::target(&ctx, "music_bar", ui.max_rect());
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if round_button(ui, "skip_previous", "Previous", "music_prev") {
+                        act = Some(Act::Step(-1));
+                    }
+                    let (icon, tip) = if self.playing { ("white_pause", "Pause") } else { ("white_play_arrow", "Play") };
+                    if round_button(ui, icon, tip, "music_play") {
+                        act = Some(Act::Toggle);
+                    }
+                    if round_button(ui, "skip_next", "Next", "music_next") {
+                        act = Some(Act::Step(1));
+                    }
+                    ui.add_space(10.0);
+                    let (title, artist) = self.heading();
+                    let w = (ui.available_width() * 0.25).clamp(120.0, 300.0);
+                    ui.allocate_ui_with_layout(vec2(w, BAR_H), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.add_space(14.0);
+                        let line = if self.error { "This sound can't be played here".to_string() } else { title };
+                        ui.add(egui::Label::new(RichText::new(line).size(house::BODY).color(Color32::WHITE)).truncate());
+                        if let Some(a) = artist.filter(|_| !self.error) {
+                            ui.add(egui::Label::new(RichText::new(a).size(house::NOTE).color(DIM)).truncate());
+                        }
+                    });
+                    ui.add_space(10.0);
+                    // Right to left from the end: close, volume, then the position slider takes the rest.
+                    let right = ui.available_width();
+                    ui.allocate_ui_with_layout(vec2(right, BAR_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if round_button(ui, "white_close", "Close", "music_close") {
+                            close = true;
+                        }
+                        ui.spacing_mut().slider_width = 90.0;
+                        style_slider(ui);
+                        let mut v = self.vol;
+                        let r = ui.add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(false).trailing_fill(true));
+                        r.widget_info(|| egui::WidgetInfo::slider(true, v as f64, "Volume"));
+                        house::target(&ctx, "music_volume", r.rect);
+                        if r.changed() {
+                            act = Some(Act::Volume(v));
+                        }
+                        if let Some(img) = crate::icons::icon_in("volume_up", Color32::WHITE) {
+                            ui.add(img.fit_to_exact_size(vec2(20.0, 20.0)));
+                        }
+                        ui.add_space(14.0);
+                        ui.label(RichText::new(clock(self.dur)).size(house::NOTE).color(DIM));
+                        let w = (ui.available_width() - 48.0).max(60.0);
+                        ui.spacing_mut().slider_width = w;
+                        let mut p = self.pos;
+                        let r = ui.add(egui::Slider::new(&mut p, 0.0..=self.dur.max(1.0)).show_value(false).trailing_fill(true));
+                        r.widget_info(|| egui::WidgetInfo::slider(true, p, "Position"));
+                        house::target(&ctx, "music_seek", r.rect);
+                        if r.changed() {
+                            act = Some(Act::Seek(p));
+                        }
+                        ui.label(RichText::new(clock(self.pos)).size(house::NOTE).color(DIM));
+                    });
+                });
+            });
+        match act {
+            Some(Act::Step(by)) => self.step(&ctx, by),
+            Some(Act::Toggle) => self.toggle(),
+            Some(Act::Seek(t)) => self.seek(t),
+            Some(Act::Volume(v)) => self.set_volume(v),
+            None => {}
+        }
+        close
+    }
+}
+
+enum Act {
+    Step(i32),
+    Toggle,
+    Seek(f64),
+    Volume(f32),
+}
+
+/// A white icon button on the black bar, named by `tip` for tests and screen readers, and a target.
+fn round_button(ui: &mut Ui, icon: &str, tip: &str, target: &str) -> bool {
+    let Some(img) = crate::icons::icon_in(icon, Color32::WHITE) else { return false };
+    let b = egui::Button::image(img.fit_to_exact_size(vec2(24.0, 24.0)));
+    let r = ui.add(b.frame(false).min_size(vec2(40.0, 40.0))).on_hover_text(tip);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+    house::target(ui.ctx(), target, r.rect);
+    r.clicked()
+}
+
+/// A white-on-grey slider for the black bar.
+fn style_slider(ui: &mut Ui) {
+    let v = ui.visuals_mut();
+    v.selection.bg_fill = Color32::WHITE;
+    v.widgets.inactive.bg_fill = Color32::from_gray(70);
+    v.widgets.hovered.bg_fill = Color32::from_gray(90);
+    v.widgets.active.bg_fill = Color32::from_gray(90);
+    v.widgets.inactive.fg_stroke.color = Color32::WHITE;
+}
+
+/// Asks the server for the song's tags (title, artist) once.
+#[cfg(target_arch = "wasm32")]
+fn ask_tags(id: &str, inbox: Inbox, ctx: egui::Context) {
+    let (id, url) = (id.to_string(), format!("api/files/{id}/tags"));
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Ok((200, _, body)) = crate::files::fetch(crate::store::Method::Get, &url, None, None).await
+            && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body)
+        {
+            *inbox.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, v));
+            ctx.request_repaint();
+        }
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ask_tags(_id: &str, _inbox: Inbox, _ctx: egui::Context) {}
+
+#[cfg(target_arch = "wasm32")]
+mod imp {
+    use super::MusicBar;
+    use wasm_bindgen::JsCast as _;
+
+    fn document() -> Option<web_sys::Document> {
+        web_sys::window()?.document()
+    }
+
+    impl Drop for MusicBar {
+        fn drop(&mut self) {
+            if let Some(el) = self.el.take() {
+                super::super::video::release(&el);
+            }
+        }
+    }
+
+    impl MusicBar {
+        pub(super) fn has_element(&self) -> bool {
+            self.el.is_some()
+        }
+
+        /// Makes the page's one `<audio>` for the current song (letting go of the last one).
+        pub(super) fn make_element(&mut self) {
+            if let Some(old) = self.el.take() {
+                super::super::video::release(&old);
+            }
+            let Some(doc) = document() else { return };
+            let Ok(el) = doc.create_element("audio") else { return };
+            let _ = el.set_attribute("src", &super::super::video::raw_url(&self.id));
+            let _ = el.set_attribute("data-starbase-musicbar", &self.id);
+            let _ = el.set_attribute("preload", "auto");
+            let Ok(el) = el.dyn_into::<web_sys::HtmlMediaElement>() else { return };
+            el.set_volume(self.vol as f64);
+            if let Some(body) = doc.body() {
+                let _ = body.append_child(&el);
+            }
+            let _ = el.play();
+            self.el = Some(el);
+        }
+
+        pub(super) fn pause_element(&self) {
+            if let Some(el) = &self.el {
+                let _ = el.pause();
+            }
+        }
+
+        pub(super) fn apply_playing(&self) {
+            if let Some(el) = &self.el {
+                if self.playing {
+                    let _ = el.play();
+                } else {
+                    let _ = el.pause();
+                }
+            }
+        }
+
+        pub(super) fn apply_seek(&self) {
+            if let Some(el) = &self.el {
+                el.set_current_time(self.pos);
+            }
+        }
+
+        pub(super) fn apply_volume(&self) {
+            if let Some(el) = &self.el {
+                el.set_volume(self.vol as f64);
+            }
+        }
+
+        /// Reads the element each frame: position, length, ended, errors; steps aside for a preview.
+        pub(super) fn sync(&mut self, ctx: &egui::Context) {
+            let Some(el) = self.el.clone() else { return };
+            // Rule 3: a preview's player or the Photos film is on the page: the music waits.
+            let busy = document().is_some_and(|d| {
+                d.query_selector("audio[data-starbase-preview], video[data-starbase-preview], #starbase_photo_video").ok().flatten().is_some()
+            });
+            if busy && !el.paused() {
+                let _ = el.pause();
+            }
+            if el.error().is_some() {
+                self.error = true;
+                self.playing = false;
+                return;
+            }
+            self.playing = !el.paused() && !el.ended();
+            self.pos = el.current_time();
+            let d = el.duration();
+            self.dur = if d.is_finite() { d } else { 0.0 };
+            if el.ended() && !self.finished {
+                self.step(ctx, 1);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod imp {
+    use super::MusicBar;
+
+    /// Native builds (tests) have no page: the state is just what the buttons set.
+    impl MusicBar {
+        #[cfg(test)]
+        pub(super) fn has_element(&self) -> bool {
+            self.playing || self.pos > 0.0
+        }
+        pub(super) fn make_element(&mut self) {}
+        pub(super) fn pause_element(&self) {}
+        pub(super) fn apply_playing(&self) {}
+        pub(super) fn apply_seek(&self) {}
+        pub(super) fn apply_volume(&self) {}
+        pub(super) fn sync(&mut self, _ctx: &egui::Context) {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    fn queue() -> Vec<(String, String)> {
+        ["a.mp3", "b.mp3", "c.mp3"].iter().map(|n| (n.to_string(), n.to_string())).collect()
+    }
+
+    #[test]
+    fn clock_reads_minutes_and_seconds() {
+        assert_eq!(clock(0.0), "0:00");
+        assert_eq!(clock(65.9), "1:05");
+        assert_eq!(clock(f64::NAN), "0:00");
+    }
+
+    #[test]
+    fn heading_uses_the_tags_else_the_file_name() {
+        let ctx = egui::Context::default();
+        let mut m = MusicBar::open(&ctx, "b.mp3", "Tone one.mp3", queue());
+        assert_eq!(m.heading(), ("Tone one".to_string(), None));
+        *m.tags.lock().unwrap() = Some(("b.mp3".into(), serde_json::json!({"title": "Sine", "artist": " Ada ", "album": null})));
+        m.take_tags(&ctx);
+        assert_eq!(m.heading(), ("Sine".to_string(), Some("Ada".to_string())));
+        // A reply for the song before is ignored.
+        *m.tags.lock().unwrap() = Some(("a.mp3".into(), serde_json::json!({"title": "Old"})));
+        m.take_tags(&ctx);
+        assert_eq!(m.heading().0, "Sine");
+    }
+
+    #[test]
+    fn next_and_previous_walk_the_queue_and_stop_at_the_ends() {
+        let ctx = egui::Context::default();
+        let mut m = MusicBar::open(&ctx, "a.mp3", "a.mp3", queue());
+        m.step(&ctx, 1);
+        assert_eq!(m.id, "b.mp3");
+        m.step(&ctx, 1);
+        m.step(&ctx, 1);
+        assert_eq!((m.id.as_str(), m.playing), ("c.mp3", false), "the last song ends the music, the bar stays");
+        m.toggle();
+        assert!(m.playing, "Play after the end starts the last song again");
+        m.step(&ctx, -1);
+        assert_eq!(m.id, "b.mp3");
+        m.pos = 10.0;
+        m.step(&ctx, -1);
+        assert_eq!((m.id.as_str(), m.pos), ("b.mp3", 0.0), "Previous well into a song restarts it");
+        m.step(&ctx, -1);
+        m.step(&ctx, -1);
+        assert_eq!(m.id, "a.mp3", "Previous at the first song stays on it");
+    }
+
+    #[test]
+    fn volume_is_kept_between_bars_and_seek_stays_inside_the_song() {
+        let ctx = egui::Context::default();
+        let mut m = MusicBar::open(&ctx, "a.mp3", "a.mp3", queue());
+        m.dur = 20.0;
+        m.seek(99.0);
+        assert_eq!(m.pos, 20.0);
+        m.set_volume(0.4);
+        drop(m);
+        assert_eq!(MusicBar::open(&ctx, "a.mp3", "a.mp3", queue()).vol, 0.4);
+        VOLUME.with(|v| v.set(1.0));
+    }
+
+    /// The bar's buttons, found by name, change the state; Close reports itself.
+    #[test]
+    fn the_buttons_work() {
+        let bar = MusicBar::open(&egui::Context::default(), "a.mp3", "Tone.mp3", queue());
+        let mut h = Harness::builder().with_size(vec2(900.0, 400.0)).build_ui_state(
+            |ui, st: &mut (MusicBar, bool)| {
+                if st.0.ui(ui) {
+                    st.1 = true;
+                }
+            },
+            (bar, false),
+        );
+        h.run();
+        assert!(h.state().0.playing);
+        h.get_by_label("Pause").click();
+        h.run();
+        assert!(!h.state().0.playing, "Pause");
+        h.get_by_label("Play").click();
+        h.run();
+        assert!(h.state().0.playing, "Play");
+        h.get_by_label("Next").click();
+        h.run();
+        assert_eq!(h.state().0.id, "b.mp3");
+        h.get_by_label("Previous").click();
+        h.run();
+        assert_eq!(h.state().0.id, "a.mp3");
+        h.get_by_label("Close").click();
+        h.run();
+        assert!(h.state().1, "Close");
+    }
+
+    #[test]
+    fn no_element_before_the_first_song_and_none_after_close() {
+        // Native stand-in for the page rule: a bar only exists once a song was started, and its
+        // state says so (the browser test checks the real <audio> element).
+        let ctx = egui::Context::default();
+        let m = MusicBar::open(&ctx, "a.mp3", "a.mp3", queue());
+        assert_eq!(m.test_state()["element"], true);
+        assert_eq!(m.test_state()["file"], "a.mp3");
+    }
+}

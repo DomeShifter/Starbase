@@ -763,6 +763,8 @@ impl Home {
                         }
                     }
                     // Anything else: Drive's preview ("No preview available" for unknown types).
+                    // A sound file plays in the music bar; Preview in the right-click menu still opens the player.
+                    Opens::Preview if file_kind(&name) == "audio" => self.play_music(ctx, id),
                     Opens::Preview | Opens::Download => self.preview(ctx, id),
                 }
             }

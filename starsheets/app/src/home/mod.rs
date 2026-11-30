@@ -35,6 +35,7 @@ mod items;
 #[cfg(target_arch = "wasm32")]
 mod kanban;
 mod kanban_spell;
+mod musicbar;
 mod notes;
 mod photo_edit;
 mod photos;
@@ -289,6 +290,8 @@ pub struct Home {
     photo_nav: photos::shell::Navigation,
     /// The file preview over the Drive (filepreview.rs), when open.
     file_preview: Option<filepreview::FilePreview>,
+    /// The music bar at the bottom (musicbar.rs): there only once a sound file was opened.
+    music: Option<musicbar::MusicBar>,
     /// Where each file was last drawn (id → screen rect), for the test hook's real clicks.
     tile_rects: HashMap<String, egui::Rect>,
     /// The rows of the last right-click menu drawn (label, screen rect), for the test hook's real clicks.
@@ -629,6 +632,21 @@ impl Home {
     /// editor, in the order shown.
     fn previewable(&self) -> Vec<String> {
         self.contents().1.into_iter().filter(|f| items::opens_as(&f.name) != items::Opens::Editor).map(|f| f.id).collect()
+    }
+
+    /// Plays sound file `id` in the music bar; the folder's other sound files become its queue.
+    fn play_music(&mut self, ctx: &egui::Context, id: &str) {
+        let Some(f) = self.file(id) else { return };
+        let name = f.name.clone();
+        let queue: Vec<(String, String)> =
+            self.contents().1.into_iter().filter(|r| items::file_kind(&r.name) == "audio").map(|r| (r.id, r.name)).collect();
+        match self.music.as_mut() {
+            Some(m) => {
+                m.start(ctx, id, &name);
+                m.set_queue(queue);
+            }
+            None => self.music = Some(musicbar::MusicBar::open(ctx, id, &name, queue)),
+        }
     }
 
     /// Opens Drive's preview of file `id` over the file list (filepreview.rs).
@@ -1406,6 +1424,11 @@ impl Home {
                 .resizable(false)
                 .frame(egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 8 }))
                 .show(ui, |ui| if photo_mode { self.photo_nav_ui(ui) } else { self.left_ui(ui) });
+        }
+        if let Some(m) = self.music.as_mut()
+            && m.ui(ui)
+        {
+            self.music = None;
         }
         egui::CentralPanel::default()
             .frame(
