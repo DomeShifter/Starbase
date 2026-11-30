@@ -54,6 +54,16 @@ def reload(s):
     s.pg.reload(wait_until="commit")
     s.pg.wait_for_function("window.starsheets", timeout=180000)
     time.sleep(3)
+    set_theme(s)
+
+
+def set_theme(s):
+    """Sheets keeps its own theme (the browser colour preference alone left the dark shots light): ask for it."""
+    try:
+        s.hook("view.theme", mode=tag)
+    except Exception as e:
+        print("theme switch failed:", e, flush=True)
+    time.sleep(1)
 
 
 for theme in ("light", "dark"):
@@ -115,6 +125,26 @@ for theme in ("light", "dark"):
         s.pg.keyboard.press("Alt+Slash")
         time.sleep(1)
         check("Alt+/ opens the search", bool((s.snapshot() or {}).get("cmdsearch")), s.snapshot("cmdsearch"))
+        # Smoke (card 109): click into the grid, type, wheel-scroll; each must take effect.
+        s.pg.keyboard.press("Escape")
+        resize(s, 1280)
+        s.pg.mouse.click(250, 300)
+        time.sleep(1)
+        sel = (s.snapshot() or {}).get("selection")
+        check("smoke: click selects a grid cell", bool(sel) and sel != "A1", sel)
+        s.pg.keyboard.type("smoke", delay=20)
+        s.pg.keyboard.press("Enter")
+        time.sleep(1)
+        s.pg.keyboard.press("ArrowUp")
+        time.sleep(1)
+        cells = str((s.snapshot() or {}).get("cell")) + str((s.snapshot() or {}).get("cells"))
+        check("smoke: typing lands in the cell", "smoke" in cells, cells[:120])
+        clip = {"x": 0, "y": 150, "width": 300, "height": 300}
+        before = s.pg.screenshot(clip=clip)
+        s.pg.mouse.move(400, 400)
+        s.pg.mouse.wheel(0, 1200)
+        time.sleep(1.5)
+        check("smoke: wheel scrolls the grid", s.pg.screenshot(clip=clip) != before)
 
 print("ALL PASS" if not fails else f"FAILED {len(fails)}: {fails}")
 sys.exit(1 if fails else 0)
