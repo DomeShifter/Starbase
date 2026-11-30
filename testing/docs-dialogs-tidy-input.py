@@ -41,18 +41,18 @@ def run(base, testn):
                 typ("bold"); time.sleep(1); s.shot(f"{br}-shortcuts")
                 press("shortcuts: close"); res["sc-closed"] = gone("shortcuts: close")
                 # 2 emoji
-                s.click_text("Insert"); s.click_text("Emoji")
+                s.click_text("menu:Insert"); s.click_text("Emoji")
                 res["em-open"] = s.wait_for(lambda: here("emoji: search") and here("emoji: close"), 10)
                 typ("smile"); time.sleep(1); s.shot(f"{br}-emoji")
                 press("emoji: close"); res["em-closed"] = gone("emoji: close")
                 # 3 name a version: save, then cancel
                 for how in ("save", "cancel"):
-                    s.click_text("File"); s.click_text("Version history"); s.click_text("Name current version")
+                    s.click_text("menu:File"); s.click_text("Version history"); s.click_text("Name current version")
                     res[f"vn-open-{how}"] = s.wait_for(lambda: here("version name: field"), 10)
                     press("version name: field"); typ("Sent for review"); s.shot(f"{br}-version-{how}")
                     press(f"version name: {how}"); res[f"vn-{how}-closed"] = gone("version name: field")
                 # 4 share
-                s.click_text("Share")
+                s.click_text("bar:share")
                 res["sh-open"] = s.wait_for(lambda: here("share: link") and here("share: done") and here("share: cancel"), 15)
                 s.shot(f"{br}-share")
                 if here("share: copy link"):
