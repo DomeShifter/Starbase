@@ -5,12 +5,29 @@ from pathlib import Path
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, ship_and_run
 P = "ada/starbase-mounts/Media"
+def scroll_to(s, target):
+    for _ in range(12):
+        if s._locate(target)[1] < 680: break
+        subprocess.run(["xdotool", "mousemove", "640", "500", "click", "5"], check=True); time.sleep(0.4)
 def run(br, theme):
     with Session(br, testn=29, theme=theme) as s:
         s.sign_in("ada"); s.open("drive"); time.sleep(3)
-        print(br, "targets", [k for k in s.snapshot()["targets"] if "Media" in k or "extra" in k]); s.click_text("drive:extra:Media"); time.sleep(2)
-        t = s.snapshot()["targets"]; assert "item:dates-01.jpg" in t, sorted(t)
-        old = "dates-01.jpg"; new = "dates-01b.jpg"
+        if "drive:extra:Media" not in s.snapshot()["targets"]:
+            # ada lists the server folder as a Drive folder in Settings > Folders (Add, pick Media, Use here).
+            s.click_text("account:avatar"); s.click_text("Settings…"); s.click_text("tab:Folders"); time.sleep(1)
+            add = f"settings:folders:server:row:{P}:add"  # left over from a run that stopped after Remove
+            if add in s.snapshot()["targets"]:
+                scroll_to(s, add); s.click_text(add); time.sleep(2)
+            s.click_text("settings:folders:drive:add"); time.sleep(1)
+            s.click_text("select:settings:folders:drive:place"); time.sleep(1)
+            s.click_text("select:settings:folders:drive:place:Media"); time.sleep(1)
+            s.click_text("settings:folders:drive:use"); time.sleep(2)
+            s.key("Escape"); time.sleep(1)
+        assert s.wait_for(lambda: "drive:extra:Media" in s.snapshot()["targets"], 15), "Media not in Drive tree"
+        s.click_text("drive:extra:Media"); time.sleep(2)
+        t = s.snapshot()["targets"]
+        old, new = ("dates-01.jpg", "dates-01b.jpg") if "item:dates-01.jpg" in t else ("dates-01b.jpg", "dates-01.jpg")  # a run flips it
+        assert "item:" + old in t, sorted(t)
         s.right_click_xy(*s._locate("item:" + old)); time.sleep(1)
         labs = [x["label"] for x in s.snapshot()["home"]["menu"]]; print(br, "ada menu", labs)
         s.shot(f"{br}-{theme}-ada-ctx"); s.click_text("Rename"); time.sleep(1)
@@ -22,12 +39,10 @@ def run(br, theme):
         row = lambda: next((f for f in st().get("server", []) if f["path"] == P), None)
         assert s.wait_for(lambda: row() is not None, 15)
         print(br, "row before", json.dumps(row())); r = f"settings:folders:server:row:{P}:remove"
-        for _ in range(12):
-            if s._locate(r)[1] < 680: break
-            subprocess.run(["xdotool", "mousemove", "640", "500", "click", "5"], check=True); time.sleep(0.4)
-        s.click_text(r); assert s.wait_for(lambda: not row()["given"], 8), row(); print(br, "removed", json.dumps(row()))
+        scroll_to(s, r)
+        s.click_text(r); assert s.wait_for(lambda: "ada" not in row()["accounts"], 8), row(); print(br, "removed", json.dumps(row()))
         s.shot(f"{br}-{theme}-removed"); s.click_text("snackbar:action")
-        assert s.wait_for(lambda: row()["given"], 8), row(); print(br, "after Undo", json.dumps(row()), json.dumps(st().get("server_undo")))
+        assert s.wait_for(lambda: "ada" in row()["accounts"] and row()["access"] == "change", 8), row(); print(br, "after Undo", json.dumps(row()), json.dumps(st().get("server_undo")))
 if __name__ == "__main__":
     if "--remote" not in sys.argv:
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-probe116d", shots_to=str(Path.home()/".cache/starbase-shots/fo116v4")))
