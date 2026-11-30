@@ -805,3 +805,8 @@ mod tests {
         assert!(o.more.is_some(), "the More button is drawn");
     }
 }
+
+/// A picture with the small rounded corners of a thumbnail tile (the map's place markers).
+pub fn small_round(img: egui::Image<'_>) -> egui::Image<'_> {
+    img.corner_radius(4)
+}
