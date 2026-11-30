@@ -132,7 +132,7 @@ pub fn edit(ui: &mut Ui, name: &str, text: &mut String, kind: Kind) -> egui::Res
     let before = text.clone();
     // A fixed id per field: with a position-based id, the "changed by someone else" banner that a
     // poll can add above the fields moved them to a new id mid-typing and the rest was lost (#112).
-    let id = egui::Id::new(("kanban_field", name));
+    let id = egui::Id::NULL.with(("kanban_field", name));
     let output = match kind {
         Kind::Line => house::field(text, house::BODY).id(id).desired_width(f32::INFINITY).show(ui),
         Kind::Multi => egui::TextEdit::multiline(text)
@@ -324,7 +324,13 @@ mod tests {
         h.run_steps(2);
         h.get_by_role(egui::accesskit::Role::TextInput).click();
         h.run_steps(2);
-        h.input_mut().events.push(egui::Event::Key { key: egui::Key::End, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::End,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        });
         h.input_mut().events.push(egui::Event::Text(" b".into()));
         h.run_steps(2);
         h.state_mut().0 = true;
