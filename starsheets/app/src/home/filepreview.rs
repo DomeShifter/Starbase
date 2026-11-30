@@ -303,8 +303,10 @@ impl FilePreview {
         self.wrap = textpreview::wrap_on(ctx);
         self.more_menu = matches!(&self.content, Content::Text(b) if textpreview::has_menu_rows(ctx, &self.name, b));
         let mut act = None;
+        let menu_open = egui::Popup::is_any_open(ctx);
         ctx.input_mut(|i| {
-            if i.consume_key(Modifiers::NONE, Key::Escape) {
+            // Esc with a menu open ("..." or Open with) closes the menu only, not the preview too.
+            if !menu_open && i.consume_key(Modifiers::NONE, Key::Escape) {
                 act = Some(Act::Close);
             }
             // Esc heard by the page while a PDF frame or a film had the focus.

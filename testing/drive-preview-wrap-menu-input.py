@@ -47,7 +47,7 @@ def run(browser, theme, testn):
         # Copy all: the button copies the whole text (the clipboard read can be refused in a browser: then only the click is checked)
         s.click_text("preview:copy_all")
         try:
-            got = s.pg.evaluate("navigator.clipboard.readText()")
+            got = s.pg.evaluate("Promise.race([navigator.clipboard.readText(), new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 4000))])")
             assert got.startswith("word word") and "short line" in got, got[:40]
             print("copy all: clipboard holds the text", flush=True)
         except Exception as e:  # noqa: BLE001
@@ -59,8 +59,14 @@ def run(browser, theme, testn):
         s.wait_text("Download, then open on this computer")
         s.shot(f"openwith-{browser}-{theme}")  # look: same menu look
         s.key("Escape")
-        # Details > Versions: the tab shows the upload button
+        # Esc closed only the menu: the preview is still open. Its Details panel is read-only info.
         s.click_text("preview:details")
+        s.shot(f"preview-details-{browser}-{theme}")  # look: info panel beside the text
+        s.key("Escape")  # no menu open now: closes the preview
+        assert s.wait_for(lambda: s.snapshot("home.preview") is None, secs=10), "Esc did not close the preview"
+        # Drive's Details > Versions: the tab shows the upload button
+        s.click_text("item:long.txt", button=3)
+        s.click_text("Details")
         s.wait_text("details tab Versions")
         s.click_text("details tab Versions")
         s.wait_text("versions upload")
