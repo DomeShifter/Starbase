@@ -10,6 +10,8 @@ use super::{
     FileRow, Home,
     header::{self, Workspace},
 };
+mod merge;
+
 use crate::{
     files::{Method, enc, fetch},
     house, theme,
@@ -19,7 +21,7 @@ pub(super) fn is_board(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("kanban"))
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Board {
     columns: Vec<Column>,
     #[serde(default)]
@@ -30,7 +32,7 @@ struct Board {
     archive: Vec<Card>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Column {
     name: String,
     limit: Option<usize>,
@@ -41,6 +43,9 @@ struct Column {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Card {
+    /// Stable id, so a merge can tell cards apart (card #112); 0 on boards saved before it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    uid: u64,
     title: String,
     #[serde(default)]
     number: Option<u64>,
@@ -48,6 +53,14 @@ struct Card {
     label: String,
     due: String,
     checklist: Vec<(bool, String)>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+fn new_uid() -> u64 {
+    ((js_sys::Math::random() * 2f64.powi(52)) as u64).max(1)
 }
 
 impl Default for Board {
@@ -134,6 +147,10 @@ enum Response {
     Opened(Board, String),
     Created(String, String, Board, String),
     Saved(String),
+    /// The save hit a newer board (409): fetch it and merge.
+    Conflict,
+    /// The newer board fetched after a conflict.
+    Theirs(Board, String),
     Failed(String),
 }
 
@@ -171,6 +188,13 @@ pub(super) struct Kanban {
     /// Someone else saved a newer board while this tab had edits of its own: the newer board waits
     /// here until the user picks "Reload".
     remote: Option<(Board, String)>,
+    /// The board as this tab last read or saved it: the common ancestor for a merge (card #112).
+    base: Option<Board>,
+    /// The board as sent by the save that is in flight; becomes `base` once it is saved.
+    saving: Option<Board>,
+    /// A plain note after a merge where both people changed the same card(s).
+    notice: Option<String>,
+    merges: u32,
 }
 
 /// What the cheap background read of the board brought back (`version` is `None` when it failed).
@@ -259,9 +283,7 @@ impl Kanban {
         wasm_bindgen_futures::spawn_local(async move {
             let response = match fetch(method, &url, bytes, version).await {
                 Ok((200 | 201, headers, bytes)) => finish(headers, bytes),
-                Ok((409, _, _)) => {
-                    Err("A newer version was saved elsewhere. Your edits are still here. Reopen the file from Drive to see the newer version.".into())
-                }
+                Ok((409, _, _)) => Ok(Response::Conflict),
                 Ok((status, _, bytes)) => Err(super::said(&serde_json::from_slice(&bytes).unwrap_or_default(), status)),
                 Err(error) => Err(error),
             };
@@ -270,12 +292,13 @@ impl Kanban {
         });
     }
 
-    fn accept_reply(&mut self) {
+    fn accept_reply(&mut self, ctx: &egui::Context) {
         let response = self.inbox.borrow_mut().take();
         if let Some(response) = response {
             self.pending = false;
             match response {
                 Response::Opened(board, version) => {
+                    self.base = Some(board.clone());
                     self.board = Some(board);
                     self.version = version;
                 }
@@ -284,14 +307,24 @@ impl Kanban {
                     set_board_url(Some(&id), false);
                     self.id = id;
                     self.name = name;
+                    self.base = Some(board.clone());
                     self.board = Some(board);
                     self.version = version;
                     self.create_in = None;
                 }
                 Response::Saved(version) => {
                     self.version = version;
-                    self.dirty = false;
+                    if let Some(saved) = self.saving.take() {
+                        // Edits made while the save was out are still unsaved.
+                        let same = serde_json::to_vec(&saved).ok() == self.board.as_ref().and_then(|b| serde_json::to_vec(b).ok());
+                        self.dirty = !same;
+                        self.base = Some(saved);
+                    } else {
+                        self.dirty = false;
+                    }
                 }
+                Response::Conflict => self.fetch_theirs(ctx),
+                Response::Theirs(board, version) => self.merge_in(board, version),
                 Response::Failed(error) => self.error = Some(error),
             }
         }
@@ -322,10 +355,42 @@ impl Kanban {
         if self.delete_from_archive.is_some_and(|i| i >= board.archive.len()) {
             self.delete_from_archive = None;
         }
+        self.base = Some(board.clone());
         self.board = Some(board);
         self.version = version;
         self.epoch = self.epoch.wrapping_add(1);
         self.reloads += 1;
+    }
+
+    /// After a 409: read the newer board so `merge_in` can combine it with this tab's edits.
+    fn fetch_theirs(&mut self, ctx: &egui::Context) {
+        self.saving = None;
+        self.request(ctx, Method::Get, format!("api/files/{}", enc(&self.id)), None, None, |headers, bytes| {
+            let version = headers.get("ETag").ok().flatten().ok_or("The board version is unavailable.")?;
+            let mut board: Board = serde_json::from_slice(&bytes).map_err(|_| "This file is not a valid Kanban board.")?;
+            board.normalize_numbering();
+            Ok(Response::Theirs(board, version.trim_matches('"').into()))
+        });
+    }
+
+    /// Combines someone else's newer board with this tab's unsaved edits (card #112); the result is
+    /// saved again by the normal autosave. Nothing either person did is dropped.
+    fn merge_in(&mut self, theirs: Board, version: String) {
+        let Some(mine) = self.board.take() else { return self.take_board(theirs, version) };
+        let base = self.base.take().unwrap_or_else(|| mine.clone());
+        let merged = merge::merge(&base, &mine, &theirs, &mut new_uid);
+        if !merged.conflicts.is_empty() {
+            let n = merged.conflicts.len();
+            self.notice = Some(format!(
+                "Someone else changed {} at the same time as you. Both versions are kept: yours is the card marked \"(your copy)\".",
+                if n == 1 { format!("the card \"{}\"", merged.conflicts[0]) } else { format!("{n} of the same cards") }
+            ));
+        }
+        self.merges += 1;
+        self.take_board(theirs, version.clone());
+        self.board = Some(merged.board);
+        self.dirty = true;
+        self.error = None;
     }
 
     /// Once every few seconds while the tab is showing: read the board and compare its version.
@@ -369,7 +434,10 @@ impl Kanban {
         if let (Some(version), Some(board)) = (polled.version, polled.board)
             && version != self.version
         {
-            if self.has_local_edit() {
+            let busy = self.editor.is_some() || self.dragging.is_some() || self.renaming.is_some() || self.column.is_some();
+            if self.dirty && !busy {
+                self.merge_in(board, version);
+            } else if self.has_local_edit() {
                 self.remote = Some((board, version));
             } else {
                 self.take_board(board, version);
@@ -383,9 +451,13 @@ impl Kanban {
             self.column = None;
             self.renaming = None;
             self.dragging = None;
-            self.dirty = false;
             self.error = None;
-            self.take_board(board, version);
+            if self.dirty {
+                // Unsaved board edits are merged in, not thrown away (card #112).
+                self.merge_in(board, version);
+            } else {
+                self.take_board(board, version);
+            }
         }
     }
 
@@ -401,7 +473,7 @@ impl Kanban {
             "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(), "landing": self.landing,
             "dirty": self.dirty, "pending": self.pending, "cardDialog": self.editor.is_some(),
             "cardPanel": { "width": self.card_panel.0, "pushed": self.card_panel.1 },
-            "changedElsewhere": self.remote.is_some(), "polls": self.polls, "reloads": self.reloads,
+            "changedElsewhere": self.remote.is_some(), "merges": self.merges, "notice": self.notice, "polls": self.polls, "reloads": self.reloads,
             "numbering": self.board.as_ref().map(|b| b.numbering), "archiveOpen": self.archive_open,
             "archived": self.board.as_ref().map(|b| b.archive.iter().map(|c| c.title.clone()).collect::<Vec<_>>()), "confirmDelete": self.delete_from_archive.is_some(), "urlBoard": query_board(), "columns": columns, "spell": super::kanban_spell::test_state(),
         })
@@ -433,8 +505,14 @@ impl Kanban {
     }
 
     fn save(&mut self, ctx: &egui::Context) {
-        let Some(board) = &self.board else { return };
+        let Some(board) = &mut self.board else { return };
+        for card in board.columns.iter_mut().flat_map(|c| &mut c.cards).chain(&mut board.archive) {
+            if card.uid == 0 {
+                card.uid = new_uid();
+            }
+        }
         let Ok(bytes) = serde_json::to_vec(board) else { return };
+        self.saving = Some(board.clone());
         self.request(ctx, Method::Put, format!("api/files/{}", enc(&self.id)), Some(bytes), Some(self.version.clone()), |_, bytes| {
             let value = serde_json::from_slice(&bytes).map_err(|_| "Could not read the saved board version.")?;
             Ok(Response::Saved(Self::get_string(&value, "version")?))
@@ -945,7 +1023,8 @@ impl Kanban {
 
     /// Returns a workspace destination after pending board edits finish.
     fn ui(&mut self, ui: &mut Ui, photos: bool, root: Option<&str>, boards: &[&FileRow]) -> Option<Workspace> {
-        self.accept_reply();
+        let reply_ctx = ui.ctx().clone();
+        self.accept_reply(&reply_ctx);
         self.accept_poll();
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
@@ -986,6 +1065,16 @@ impl Kanban {
             .show(ui, |ui| {
                 if let Some(error) = &self.error {
                     ui.colored_label(house::ERROR, error);
+                }
+                if let Some(notice) = self.notice.clone() {
+                    ui.horizontal(|ui| {
+                        let label = ui.label(notice);
+                        house::target(ui.ctx(), "kanban:merge-notice", label.rect);
+                        let ok = ui.button("OK");
+                        if target(ui, "kanban:merge-notice-ok", ok) {
+                            self.notice = None;
+                        }
+                    });
                 }
                 if self.remote.is_some() {
                     ui.horizontal(|ui| {
