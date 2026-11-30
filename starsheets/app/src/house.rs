@@ -317,6 +317,20 @@ pub fn empty_state(ui: &mut Ui, icon: Option<&str>, title: &str, hint: &str, but
     }
 }
 
+/// [`empty_state`] whose one button is outlined (a secondary pill), not the main one: for a page
+/// whose way forward is somewhere else ("Face recognition is off" → open Settings), so the
+/// page's main action stays the toolbar's. Targeted `empty:<label>`; true when clicked.
+pub fn empty_state_outlined(ui: &mut Ui, icon: Option<&str>, title: &str, hint: &str, button: Option<&str>) -> bool {
+    empty_state(ui, icon, title, hint, None);
+    let Some(label) = button else { return false };
+    let r = ui.vertical_centered(|ui| {
+        ui.add_space(L);
+        ui.add(secondary_in(label, BLUE))
+    });
+    target(ui.ctx(), &format!("empty:{label}"), r.inner.rect);
+    r.inner.clicked()
+}
+
 /// What a [`status_line`] says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -724,6 +738,36 @@ mod tests {
             assert_eq!(v % 4.0, 0.0);
         }
         assert_eq!(super::BUTTON_RADIUS as f32 * 2.0, super::BUTTON_HEIGHT);
+    }
+
+    /// Card 81: the outlined empty-state button is drawn, centred, named `empty:<label>` and
+    /// clickable; without a label there is no button.
+    #[test]
+    fn empty_state_outlined_button() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let clicked = std::cell::Cell::new(false);
+        let mut h = Harness::builder().with_size(egui::vec2(800.0, 400.0)).build_ui(|ui| {
+            ui.ctx().set_visuals(egui::Visuals::dark());
+            if super::empty_state_outlined(ui, None, "Face recognition is off", "Hint", Some("Open face recognition settings")) {
+                clicked.set(true);
+            }
+        });
+        h.run();
+        h.get_by_label("Face recognition is off");
+        let b = h.get_by_label("Open face recognition settings");
+        let r = b.rect();
+        assert!((r.center().x - 400.0).abs() < 2.0, "button centred: {r:?}");
+        assert!((r.height() - super::BUTTON_HEIGHT).abs() < 1.0, "button height: {r:?}");
+        b.click();
+        h.run();
+        drop(h);
+        assert!(clicked.get());
+        let mut h = Harness::builder().with_size(egui::vec2(800.0, 400.0)).build_ui(|ui| {
+            assert!(!super::empty_state_outlined(ui, None, "T", "H", None));
+        });
+        h.run();
+        assert!(h.query_by_label("Open face recognition settings").is_none());
     }
 }
 
