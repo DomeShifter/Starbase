@@ -798,6 +798,9 @@ impl PhotoMode {
                         RichText::new(if self.alb.ask == Ask::New { "Album name" } else { "New name" }).size(house::BODY).color(theme::text_dim()),
                     );
                     let r = ui.add(egui::TextEdit::singleline(&mut self.alb.text).desired_width(220.0));
+                    if !r.lost_focus() && ui.memory(|m| m.focused().is_none()) {
+                        r.request_focus(); // typing works straight away, without a second click
+                    }
                     let go = self.pill(ui, "OK", false) || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                     if go && !self.alb.text.trim().is_empty() {
                         let name = self.alb.text.trim().to_string();

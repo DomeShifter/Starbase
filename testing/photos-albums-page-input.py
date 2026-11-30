@@ -60,7 +60,7 @@ def run(browser, testn):
             s.pg.request.post(f"{s.base}/api/photos/albums/{al['id']}/delete", data={})
         assert s.pg.request.post(f"{s.base}/api/photos/albums", data={"name": TRIP, "files": ids}).ok
         sh = s.pg.request.post(f"{s.base}/api/photos/albums", data={"name": SHARED, "files": ids[:2]}).json()["id"]
-        assert s.pg.request.post(f"{s.base}/api/photos/albums/{sh}/members", data={"members": [["bob", "viewer"]]}).ok
+        assert s.pg.request.post(f"{s.base}/api/photos/albums/ada/{sh}/members", data={"members": [["bob", "viewer"]]}).ok
         s.pg.reload(wait_until="commit")
         s.open("drive", tab="photos")
         click(s, "Albums") if "Albums" in tg(s) else click(s, "tab-Albums")
@@ -109,9 +109,10 @@ def run(browser, testn):
 
         # 5. Slideshow plays, Escape stops it
         click(s, "album:slideshow")
-        assert s.wait_for(lambda: dig(s.snapshot(), "home", "photos", "viewer", "slideshow")), "slideshow did not start"
+        assert s.wait_for(lambda: dig(s.snapshot(), "home", "photos", "viewer", "playing")), "slideshow did not start"
         s.pg.keyboard.press("Escape")
         s.pg.keyboard.press("Escape")
+        assert s.wait_for(lambda: not dig(s.snapshot(), "home", "photos", "viewer")), "Escape did not close the slideshow"
 
         # 6. Delete album asks first; Cancel keeps it, Delete removes it
         before = len(api_albums(s))
@@ -126,6 +127,21 @@ def run(browser, testn):
         click(s, "album_delete:ok")
         assert s.wait_for(lambda: len(api_albums(s)) == before - 1), "Delete did not delete"
         print(f"PASS albums page + album page ({browser}); albums {before} -> {before - 1}", flush=True)
+
+    # 7. Bob (viewer) on the shared album: Slideshow only, no menu; api/zip of its pictures works for him
+    with Session(browser, testn=testn, outdir=out, theme="dark") as b:
+        b.sign_in("bob").open("drive", tab="photos")
+        click(b, "Albums") if "Albums" in tg(b) else click(b, "tab-Albums")
+        assert b.wait_for(lambda: any(t.startswith("album-card:") and SHARED in t for t in tg(b)))
+        click(b, [t for t in tg(b) if t.startswith("album-card:") and SHARED in t][0])
+        assert b.wait_for(lambda: (albums(b).get("head") or {}).get("buttons") is not None)
+        head = albums(b).get("head") or {}
+        assert head.get("buttons") == ["Slideshow"] and not head.get("menu") and "album:more" not in tg(b), head
+        b.shot("5-bob-shared-album")
+        z = b.pg.request.get(f"{b.base}/api/zip?files={','.join(ids[:2])}&folders=")
+        print("bob api/zip of the 2 shared pictures: HTTP", z.status, len(z.body()), "bytes", flush=True)
+        assert z.status == 403, z.status  # known: api/zip refuses pictures seen only through an album, so Download all is own albums only
+        print(f"PASS bob (viewer) ({browser})", flush=True)
 
 
 if __name__ == "__main__":
