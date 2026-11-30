@@ -111,14 +111,10 @@ def check(browser, testn, folder):
         s.shot(f"{browser}-photos-bar")
         assert "Turn off Photos here" not in (s.snapshot("targets") or {})
         s.hook("home:photos:tab", tab="people")
-        assert s.wait_for(lambda: tg("people:fr-menu"), secs=20), "People: no face recognition menu button"
-        s.click_text("people:fr-menu")
-        time.sleep(1)
+        assert s.wait_for(lambda: tg("people:title"), secs=20), "People: no title row"
         t = s.snapshot("targets") or {}
-        rows = [k for k in t if "face recognition" in k.lower()]
-        print(browser, "People menu rows mentioning face recognition:", rows, "privacy note:", "people:fr-note" in t)
-        s.shot(f"{browser}-people-menu")
-        assert "people:fr-note" in t and not any(k in t for k in ("Turn off face recognition", "Turn on face recognition")), rows
+        s.shot(f"{browser}-people-page")
+        assert "people:fr-menu" not in t, "People: the face recognition menu is back (it lives only in Settings)"
         s.key("Escape")
         return True
 
