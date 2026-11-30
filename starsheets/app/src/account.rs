@@ -238,7 +238,8 @@ const REQUEST: &str = "starsheets_account_request";
 /// drawn by `others_ui`, and yours with its menu (`me_ui`, at the far right).
 pub fn me_ui(ui: &mut Ui) {
     let Some(me) = me() else { return };
-    let r = crate::avatar::show(ui, &me.username, &me.name, &me.colour, 32.0).on_hover_text(format!("{} ({})", me.name, me.username));
+    let r = crate::avatar::show(ui, &me.username, &me.name, &me.colour, starbase_design::topbar::ACCOUNT)
+        .on_hover_text(format!("{} ({})", me.name, me.username));
     let ask = |ui: &Ui, what: &str| ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(REQUEST), what.to_string()));
     house::target(ui.ctx(), "account:avatar", r.rect);
     if r.secondary_clicked() {

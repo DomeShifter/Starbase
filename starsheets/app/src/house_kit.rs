@@ -172,11 +172,15 @@ pub fn settings_section<R>(ui: &mut Ui, title: &str, help: &str, body: impl FnOn
 /// One outlined list card: 12 px corners, 1 px `line`, `chrome` fill; rows inside sit flush, split by lines.
 pub fn list<R>(ui: &mut Ui, target_name: &str, body: impl FnOnce(&mut Ui) -> R) -> R {
     let p = palette();
-    let out = Frame::new().fill(c(p.chrome)).stroke(Stroke::new(1.0, c(p.line))).corner_radius(CornerRadius::same(radius::LARGE)).show(ui, |ui| {
+    let corner = CornerRadius::same(radius::LARGE);
+    let out = Frame::new().fill(c(p.chrome)).corner_radius(corner).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.set_width(ui.available_width());
         body(ui)
     });
+    // The edge goes on top of the rows: the last row's split line and hover fill would otherwise
+    // paint over the bottom edge and rounded corners, so the card looked cut off under it.
+    ui.painter().rect_stroke(out.response.rect, corner, Stroke::new(1.0, c(p.line)), egui::StrokeKind::Inside);
     target(ui.ctx(), target_name, out.response.rect);
     out.inner
 }
@@ -201,17 +205,35 @@ pub struct Row<'a> {
     pub actions: &'a [(Action, &'a str)],
 }
 
+/// A top-down child for a row's words (name, optional second line 2 px under it), padded so the
+/// block sits vertically centred in a row of height `h`: equal space above and below, level with the
+/// icon and buttons. Main-axis centring does not reach a fixed-height child, so it is done by hand.
+fn words_ui(ui: &mut Ui, rect: Rect, h: f32, two_lines: bool) -> Ui {
+    let line = |size: f32| ui.fonts_mut(|f| f.row_height(&FontId::proportional(size)));
+    let used = line(text::BODY) + if two_lines { 2.0 + line(text::SMALL) } else { 0.0 };
+    let mut w = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
+    w.spacing_mut().item_spacing.y = 2.0;
+    w.add_space(((h - used) / 2.0).max(0.0));
+    w
+}
+
 /// Draws a list row (48 px, 56 with a second line; whole row `pill` on hover) and returns the
 /// action clicked. Targets: `<target_name>` for the row, `<target_name>:<action>` for each button.
 pub fn list_row(ui: &mut Ui, target_name: &str, row: &Row) -> Option<Action> {
     let p = palette();
     let h = if row.detail.is_empty() { ROW_ONE } else { ROW_TWO };
+    // Rows sit flush in the card, so only the first one starts at the card's top.
+    let first = ui.cursor().top() <= ui.max_rect().top() + 0.5;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     if ui.is_enabled() && ui.rect_contains_pointer(rect) {
         ui.painter().rect_filled(rect, 0.0, c(p.pill));
     }
-    // Split line under every row; the card's own edge covers the last one.
-    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c(p.line)));
+    // Split line ABOVE every row but the first: nothing is drawn under the last row, so no line
+    // crosses the card's rounded bottom corners (card 139, light theme).
+    if !first {
+        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c(p.line)));
+        target(ui.ctx(), &format!("{target_name}:divider"), Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 1.0)));
+    }
     target(ui.ctx(), target_name, rect);
     let mut x = rect.left() + space::L;
     if let Some(icon) = row.icon {
@@ -222,18 +244,14 @@ pub fn list_row(ui: &mut Ui, target_name: &str, row: &Row) -> Option<Action> {
     let n = row.actions.len() as f32;
     let actions_w = if n > 0.0 { n * HIT + (n - 1.0) * space::S + space::L } else { space::L };
     let words = Rect::from_min_max(pos2(x, rect.top()), pos2((rect.right() - actions_w).max(x), rect.bottom()));
-    let mut text_ui = ui.new_child(UiBuilder::new().max_rect(words).layout(Layout::top_down(Align::Min).with_main_align(Align::Center)));
-    text_ui.spacing_mut().item_spacing.y = 2.0;
-    if row.detail.is_empty() {
-        // One line: the centred layout above does not centre in a child, so centre it by hand.
-        let line = text_ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(text::BODY)));
-        text_ui.add_space(((h - line) / 2.0).max(0.0));
-    }
-    text_ui.add(egui::Label::new(RichText::new(row.name).size(text::BODY).color(c(p.text))).truncate());
+    let mut text_ui = words_ui(ui, words, h, !row.detail.is_empty());
+    let mut block = text_ui.add(egui::Label::new(RichText::new(row.name).size(text::BODY).color(c(p.text))).truncate()).rect;
     if !row.detail.is_empty() {
         let (ink, prefix) = if row.problem { (c(p.error), "⚠ ") } else { (c(p.muted), "") };
-        text_ui.add(egui::Label::new(RichText::new(format!("{prefix}{}", row.detail)).size(text::SMALL).color(ink)).truncate());
+        block =
+            block.union(text_ui.add(egui::Label::new(RichText::new(format!("{prefix}{}", row.detail)).size(text::SMALL).color(ink)).truncate()).rect);
     }
+    target(ui.ctx(), &format!("{target_name}:words"), block);
     let mut clicked = None;
     if !row.actions.is_empty() {
         let buttons = Rect::from_min_max(pos2(rect.right() - actions_w, rect.top()), pos2(rect.right() - space::L, rect.bottom()));
@@ -284,9 +302,12 @@ pub fn list_button_row(ui: &mut Ui, target_name: &str, icon: Option<&str>, name:
 /// button. 56 px. `Some(true)` = confirmed, `Some(false)` = cancelled. Targets `<t>:confirm`, `<t>:cancel`.
 pub fn confirm_inline(ui: &mut Ui, target_name: &str, question: &str, safe: &str, action: &str) -> Option<bool> {
     let p = palette();
+    let first = ui.cursor().top() <= ui.max_rect().top() + 0.5;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_TWO), Sense::hover());
     ui.painter().rect_filled(rect, 0.0, c(p.sel));
-    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c(p.line)));
+    if !first {
+        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c(p.line)));
+    }
     target(ui.ctx(), target_name, rect);
     let inner = rect.shrink2(vec2(space::L, 0.0));
     let mut out = None;
@@ -303,8 +324,7 @@ pub fn confirm_inline(ui: &mut Ui, target_name: &str, question: &str, safe: &str
         out = Some(false);
     }
     let left = Rect::from_min_max(inner.min, pos2((no.rect.left() - space::S).max(inner.left()), inner.bottom()));
-    let mut words = ui.new_child(UiBuilder::new().max_rect(left).layout(Layout::top_down(Align::Min).with_main_align(Align::Center)));
-    words.spacing_mut().item_spacing.y = 2.0;
+    let mut words = words_ui(ui, left, ROW_TWO, !safe.is_empty());
     words.add(egui::Label::new(RichText::new(question).size(text::BODY).color(c(p.sel_text))).truncate());
     if !safe.is_empty() {
         words.add(egui::Label::new(RichText::new(safe).size(text::SMALL).color(c(p.muted))).truncate());
@@ -770,6 +790,37 @@ mod tests {
 
     fn targets(h: &Harness<'_>) -> Value {
         super::super::targets(&h.ctx)
+    }
+
+    /// Two-line rows: the words block is centred in the row (card 139: the name touched the top).
+    #[test]
+    fn two_line_row_words_are_centred() {
+        let mut h = Harness::builder().with_size(vec2(1280.0, 2400.0)).build_ui(gallery);
+        h.run();
+        let t = targets(&h);
+        let y = |k: &str| t[k][1].as_f64().unwrap_or_else(|| panic!("{k} missing"));
+        let mut seen = 0;
+        for key in t.as_object().unwrap().keys().filter(|k| k.ends_with("list_row:0") || k.ends_with("list_row:1")) {
+            let off = y(&format!("{key}:words")) - y(key);
+            assert!(off.abs() <= 1.0, "{key}: words sit {off} px off the row centre");
+            seen += 1;
+        }
+        assert!(seen >= 2, "no list rows in the gallery");
+    }
+
+    /// Dividers go between rows only: none above the first row and none under the last one, so
+    /// no line crosses the card's rounded corners (card 139), in light and dark.
+    #[test]
+    fn list_dividers_only_between_rows() {
+        let mut h = Harness::builder().with_size(vec2(1280.0, 2400.0)).build_ui(gallery);
+        h.run();
+        let t = targets(&h);
+        for mode in ["light", "dark"] {
+            let y = |k: &str| t[&format!("gallery:{mode}:{k}")][1].as_f64().unwrap_or_else(|| panic!("{mode} {k} missing"));
+            assert!(t.get(format!("gallery:{mode}:list_row:0:divider")).is_none(), "{mode}: line above the first row");
+            let (d, r0, r1) = (y("list_row:1:divider"), y("list_row:0"), y("list_row:1"));
+            assert!(d > r0 && d < r1, "{mode}: divider {d} not between rows {r0} and {r1}");
+        }
     }
 
     /// The gallery draws every step-1 piece in both columns, each with a test-hook target.

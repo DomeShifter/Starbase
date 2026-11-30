@@ -1365,18 +1365,33 @@ fn compact_mode_starts_from_the_shared_key_then_the_old_word() {
     assert!(c(Some(true), None));
 }
 
+/// Card 52 (A5, the shared header): the name and save chip on line 1, the menus under them,
+/// the toolbar below; at 1280 px all menus fit; the test hook reports the header.
 #[test]
-fn title_and_menus_share_one_row_above_the_toolbar() {
+fn menus_sit_under_the_name_above_the_toolbar() {
     let mut h = window(1280.0);
     h.run();
     let t = crate::shell::targets(&h.ctx);
-    let row = t["chrome:title-menus"].clone();
-    let bar = t["chrome:toolbar"].clone();
-    let menu = t["menu:View"].clone();
-    assert!(row.is_array() && bar.is_array() && menu.is_array(), "{t}");
-    // Row 1 holds the menus (same height as the row), row 2 is the toolbar below it.
-    assert!((menu[1].as_f64().unwrap() - row[1].as_f64().unwrap()).abs() < 20.0, "menus in the title row: {t}");
-    assert!(bar[1].as_f64().unwrap() > row[1].as_f64().unwrap() + 20.0, "toolbar below: {t}");
+    let y = |k: &str| t[k][1].as_f64().unwrap_or_else(|| panic!("{k} in {t}"));
+    assert!(y("menu:View") > y("header:name") + 15.0, "menus under the name: {t}");
+    assert!(y("chrome:toolbar") > y("menu:View") + 15.0, "toolbar below: {t}");
+    assert!(y("bar:save") < y("menu:View"), "save chip on the name line: {t}");
+    assert!(t.get("menu:Menu").is_none_or(|v| v.is_null()), "no one-button fold any more: {t}");
+    let st = h.state_mut().state();
+    assert_eq!(st["header"]["menus_shown"], st["header"]["menus"], "all menus fit at 1280: {st}");
+}
+
+/// Card 52: a 150-character name is cut to fit and never pushes the menus or the right block.
+#[test]
+fn a_narrow_window_keeps_the_header_on_two_lines() {
+    let mut h = window(640.0);
+    h.run();
+    let t = crate::shell::targets(&h.ctx);
+    let y = |k: &str| t[k][1].as_f64().unwrap_or_else(|| panic!("{k} in {t}"));
+    assert!(y("menu:File") > y("header:name") + 15.0, "menus still under the name: {t}");
+    assert!(t.get("menu:Menu").is_none_or(|v| v.is_null()), "{t}");
+    let st = h.state_mut().state();
+    assert!(st["header"]["gap"].as_f64().unwrap() >= 24.0, "the reserved gap: {st}");
 }
 
 /// Card #109: the comments side panel's layer used to cover the whole page every frame (shut or
