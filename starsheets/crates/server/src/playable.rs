@@ -238,7 +238,13 @@ fn wait(child: &mut std::process::Child, deadline: Instant) -> Result<bool, Stri
     }
 }
 
-fn ffprobe(mut file: File) -> Result<Probe, String> {
+fn ffprobe(file: File) -> Result<Probe, String> {
+    Ok(parse_probe(&ffprobe_json(file)?))
+}
+
+/// ffprobe's whole answer (streams and format with their tags), under the probe limits. Also used
+/// for sound-file tags (audiotags.rs).
+pub fn ffprobe_json(mut file: File) -> Result<Value, String> {
     file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     let mut command = Command::new("ffprobe");
     command
@@ -258,10 +264,9 @@ fn ffprobe(mut file: File) -> Result<Probe, String> {
     let ok = wait(&mut child, Instant::now() + PROBE_TIMEOUT)?;
     let bytes = reader.join().map_err(|_| "Couldn't read FFprobe's answer.")?;
     if !ok {
-        return Err("This video can't be read.".into());
+        return Err("This file can't be read.".into());
     }
-    let v: Value = serde_json::from_slice(&bytes).map_err(|_| "Couldn't read FFprobe's answer.")?;
-    Ok(parse_probe(&v))
+    serde_json::from_slice(&bytes).map_err(|_| "Couldn't read FFprobe's answer.".to_string())
 }
 
 fn ffmpeg(input: File, out: File, plan: &Plan, max_out: u64, limit: Duration, progress: &dyn Fn(f64)) -> Result<(), String> {
