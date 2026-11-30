@@ -91,6 +91,8 @@ pub struct FolderPick {
     folders: Vec<Folder>,
     loading: bool,
     selected: Option<usize>,
+    /// Why the folder you are in can't be used itself (see [`Self::block_here`]).
+    here_blocked: Option<String>,
     typed: String,
     typed_at: f64,
 }
@@ -110,6 +112,7 @@ impl FolderPick {
             folders: Vec::new(),
             loading: true,
             selected: None,
+            here_blocked: None,
             typed: String::new(),
             typed_at: f64::NEG_INFINITY,
         }
@@ -143,9 +146,18 @@ impl FolderPick {
         }
     }
 
+    /// Marks the folder you are in as unusable (`Some(why)`), e.g. a view-only shared folder or
+    /// the folder being moved: with no row selected the main button is then off. Call it right
+    /// after [`Self::set_folders`]; going elsewhere clears it.
+    pub fn block_here(&mut self, place: &str, at: &str, why: Option<String>) {
+        if place == self.place_id() && at == self.at() {
+            self.here_blocked = why;
+        }
+    }
+
     fn go(&mut self, place: usize, at: Vec<String>) -> Ask {
         (self.place, self.at) = (place, at);
-        (self.folders, self.loading, self.selected) = (Vec::new(), true, None);
+        (self.folders, self.loading, self.selected, self.here_blocked) = (Vec::new(), true, None, None);
         self.browse()
     }
 
@@ -186,7 +198,11 @@ impl FolderPick {
 
     /// Whether the main button works: not while loading, not on a greyed-out row.
     pub fn main_on(&self) -> bool {
-        !self.loading && self.selected.and_then(|i| self.folders.get(i)).is_none_or(|f| f.blocked.is_none())
+        !self.loading
+            && match self.selected.and_then(|i| self.folders.get(i)) {
+                Some(f) => f.blocked.is_none(),
+                None => self.here_blocked.is_none(),
+            }
     }
 
     /// "Will use: My Files › Pictures › 2026".
@@ -257,6 +273,8 @@ impl FolderPick {
             "selected": self.selected.and_then(|i| self.folders.get(i)).map(|f| f.name.clone()),
             "main": self.main_label(),
             "main_on": self.main_on(),
+            "here_blocked": self.here_blocked,
+            "notes": self.folders.iter().filter(|f| !f.note.is_empty()).map(|f| json!([f.name, f.note])).collect::<Vec<_>>(),
             "will_use": self.will_use(),
         })
     }
@@ -362,7 +380,13 @@ impl FolderPick {
                 if i > 0 {
                     ui.label(RichText::new("›").size(text::BODY).color(theme::text_dim()));
                 }
-                let r = if i == last { ui.label(RichText::new(c).size(text::BODY).strong().color(theme::text())) } else { ui.add(house::link(c)) };
+                let r = if i == last {
+                    ui.label(RichText::new(c).size(text::BODY).strong().color(theme::text()))
+                } else {
+                    // Accent, not house::link's green (design check, card #71).
+                    let accent = theme::look().accent;
+                    ui.add(egui::Link::new(RichText::new(c).size(text::BODY).color(accent)))
+                };
                 house::target(ui.ctx(), &format!("{p}:crumb:{i}"), r.rect);
                 if i < last && r.clicked() {
                     *ask = Some(self.go(self.place, self.at[..i].to_vec()));
@@ -488,6 +512,20 @@ mod tests {
         p.press(Press::Up);
         assert_eq!(p.selected, Some(0), "stays on the first row");
         assert_eq!(p.snapshot()["blocked"], json!(["Locked"]));
+    }
+
+    #[test]
+    fn a_blocked_here_needs_a_row_and_clears_on_leaving() {
+        let mut p = pick();
+        let (place, at) = (p.place_id().to_string(), p.at());
+        p.block_here(&place, &at, Some("You can only view this folder".into()));
+        assert!(!p.main_on(), "nothing selected: the folder you are in can't be used");
+        p.select(0);
+        assert!(p.main_on(), "a usable row turns the button back on");
+        p.press(Press::In);
+        assert_eq!(p.snapshot()["here_blocked"], json!(null), "going elsewhere clears it");
+        p.block_here(&place, &at, Some("stale".into()));
+        assert_eq!(p.snapshot()["here_blocked"], json!(null), "a late block for a folder we left is ignored");
     }
 
     #[test]

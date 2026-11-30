@@ -783,7 +783,7 @@ mod tests {
         let table: &[(&[&str], Shown)] = &[
             (&["png", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "bmp", "ico", "tif", "tiff"], Shown::Image),
             (&["pdf"], Shown::Pdf),
-            (&["mp4", "m4v", "webm", "ogv", "mov", "mkv"], Shown::Video),
+            (starsheets_sync::VIDEO_EXTS, Shown::Video),
             (&["mp3", "wav", "ogg", "oga", "opus", "flac", "m4a", "aac"], Shown::Audio),
             (
                 &[

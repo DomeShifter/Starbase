@@ -42,6 +42,11 @@ pub(super) struct Viewer {
     pub shuffle: bool,
     /// The Info panel (ⓘ, or I) is open.
     pub info: bool,
+    /// [`Self::info`] was put back from the shared side panel's memory (first frame).
+    info_restored: bool,
+    /// The Info panel's width and whether it pushed the picture aside (false: it lay over it), for tests.
+    pub info_width: f32,
+    pub info_pushed: bool,
     /// Showing the stacked RAW file instead of the JPEG.
     pub raw: bool,
     /// The ⋮ menu is showing.
@@ -102,6 +107,9 @@ impl Viewer {
             playing: false,
             shuffle: false,
             info: false,
+            info_restored: false,
+            info_width: 0.0,
+            info_pushed: false,
             raw: false,
             menu: false,
             with: false,
@@ -282,7 +290,8 @@ fn row_rect(ui: &egui::Ui, top: f32) -> Rect {
 
 /// Keys, buttons, drags and drawing; false when the viewer was closed.
 /// The Info panel's width: the picture shrinks to the left of it.
-const INFO_W: f32 = 320.0;
+/// The Info panel's id in the shared side panel's memory (card #54).
+const INFO_PANEL: &str = "photos-info";
 
 pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bool {
     if pm.viewer.is_none() || pm.pics.is_empty() {
@@ -298,6 +307,10 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
     }
     let Some(mut v) = pm.viewer.take() else { return false };
     v.fit_list(pm.pics.len());
+    if !v.info_restored {
+        v.info_restored = true;
+        v.info = house::side_state(ctx, INFO_PANEL).open;
+    }
     let now = ctx.input(|i| i.time);
     let mut open = true;
     let mut edit = false;
@@ -452,7 +465,9 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         let (pw, ph) = (p.width.max(1) as f32, p.height.max(1) as f32);
         let (name, date) = (p.name.clone(), date_label(p.taken.as_deref(), p.modified));
         let id = p.id.clone();
-        let side = if v.info { INFO_W } else { 0.0 };
+        // An open Info panel pushes the picture aside on a wide window, lies over it on a narrow one.
+        let side = starbase_design::ui::side_room(ctx, INFO_PANEL, rect.width(), v.info);
+        let beside = if v.info { starbase_design::ui::side_width(ctx, INFO_PANEL, rect.width()) } else { 0.0 };
         let mut area = rect.shrink2(vec2(0.0, 56.0));
         area.max.x -= side;
         let is_video = p.is_video();
@@ -736,9 +751,12 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                 v.stop_show();
             }
         }
-        if v.info
-            && let Some(p) = pm.pics.get(v.index())
-        {
+        let info_area = Rect::from_min_max(pos2(rect.left(), rect.top() + house::VIEW_BAR_HEIGHT), rect.max);
+        if !v.info {
+            // Closed by I, Esc or the bar's ⓘ: keep the shared panel's memory in step.
+            let sp = starbase_design::ui::side_panel(ui, &starbase_design::ui::Look::DARK, INFO_PANEL, "Info", info_area, &mut v.info, |_| ());
+            info_seen(ctx, &mut v, &sp);
+        } else if let Some(p) = pm.pics.get(v.index()) {
             let in_locked = pm.locked_tab();
             let p = p.clone();
             let people = if !pm.in_library() { InfoPeople::OutsideLibrary } else { info_people(pm, ctx, store, &p.id) };
@@ -749,12 +767,18 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                 _ => vec![],
             };
             let albums = if !pm.in_library() { Vec::new() } else { pm.alb.albums_of(&p.id) };
-            let o = info_panel(ui, rect, &p, &albums, in_locked, &people, &d, &names, &mut pm.info_edit);
+            let edit = &mut pm.info_edit;
+            let sp = starbase_design::ui::side_panel(ui, &starbase_design::ui::Look::DARK, INFO_PANEL, "Info", info_area, &mut v.info, |c| {
+                house::view_bar_style(c);
+                c.spacing_mut().item_spacing = vec2(house::S, 0.0);
+                info_panel(c, &p, &albums, in_locked, &people, &d, &names, edit)
+            });
             drop(albums);
-            let (g, lock, shut, who) = (o.go, o.lock, o.close, o.who);
+            info_seen(ctx, &mut v, &sp);
+            let Some(o) = sp.inner else { unreachable!("the panel was open") };
+            let (g, lock, who) = (o.go, o.lock, o.who);
             if let Some((r, lat, lon)) = o.map {
-                let clip = Rect::from_min_max(pos2(rect.right() - INFO_W, rect.top() + house::VIEW_BAR_HEIGHT), rect.max);
-                let r = r.intersect(clip);
+                let r = r.intersect(sp.rect);
                 if r.height() > 4.0 && pm.mini_map(ui, store, r, lat, lon) {
                     place = Some((lat, lon));
                 }
@@ -769,9 +793,6 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             if who.is_some() {
                 person = who;
             }
-            if shut {
-                v.info = false;
-            }
             if lock {
                 if in_locked {
                     pm.lk.out_req.push(p.id.clone());
@@ -782,7 +803,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         }
         // Arrows at the sides (the right one beside the Info panel).
         if n > 1 {
-            for (icon, by, x) in [("white_chevron_left", -1, rect.left() + 36.0), ("white_chevron_right", 1, rect.right() - 36.0 - side)] {
+            for (icon, by, x) in [("white_chevron_left", -1, rect.left() + 36.0), ("white_chevron_right", 1, rect.right() - 36.0 - beside)] {
                 let r = Rect::from_center_size(pos2(x, rect.center().y), vec2(48.0, 48.0));
                 let hit = ui.interact(r, egui::Id::unique(("photo_arrow", by)), Sense::click());
                 painter.circle_filled(r.center(), 24.0, Color32::from_black_alpha(if hit.hovered() { 180 } else { 110 }));
@@ -1176,7 +1197,6 @@ struct InfoOut {
     go: Option<super::photos::albums::Card>,
     /// "Move to Locked folder" (inside Locked, "Move out").
     lock: bool,
-    close: bool,
     /// A person clicked (Some(None): the unnamed faces).
     who: Option<Option<super::photos::albums::Card>>,
     /// A typed field finished: (field, text).
@@ -1250,14 +1270,31 @@ fn info_heading(c: &mut egui::Ui, heading: &str, icon: &str) {
     c.add_space(house::M);
 }
 
-/// The Info panel: a title row with a close button, then the groups of [`info_groups`] as
-/// two-column rows (dim label, value), then the Locked folder button. Returns the album whose name
-/// was clicked, whether "Move to Locked folder" (inside Locked, "Move out") was clicked, and
-/// whether the panel's close button was.
+/// After the shared side panel ran: test-hook state, test targets, and saving its state when it changed.
+fn info_seen<R>(ctx: &egui::Context, v: &mut Viewer, sp: &starbase_design::ui::SideOut<R>) {
+    v.info_width = if v.info { sp.width } else { 0.0 };
+    v.info_pushed = v.info && sp.pushed;
+    if v.info {
+        house::target(ctx, "viewer:info-panel", sp.rect);
+        if let Some(c) = &sp.close {
+            house::target(ctx, "viewer:info:close", c.rect);
+        }
+        if let Some(g) = sp.grip {
+            house::target(ctx, "viewer:info:resize", g);
+        }
+    }
+    if sp.changed {
+        house::remember_side(ctx, INFO_PANEL);
+    }
+}
+
+/// The Info panel's body inside the shared side panel (its title row and close button come from
+/// there): the groups of [`info_groups`] as two-column rows (dim label, value), then the Locked
+/// folder button. Returns the album whose name was clicked and whether "Move to Locked folder"
+/// (inside Locked, "Move out") was clicked.
 #[allow(clippy::too_many_arguments)]
 fn info_panel(
-    ui: &mut egui::Ui,
-    rect: Rect,
+    c: &mut egui::Ui,
     p: &super::photos::Pic,
     albums: &[&super::photos::albums::Card],
     in_locked: bool,
@@ -1269,31 +1306,12 @@ fn info_panel(
     let writable = d["writable"].as_bool() == Some(true);
     let mut save = None;
     let mut map = None;
-    let ctx = ui.ctx().clone();
-    let panel = Rect::from_min_max(pos2(rect.right() - INFO_W, rect.top() + house::VIEW_BAR_HEIGHT), pos2(rect.right(), rect.bottom()));
-    ui.painter().rect_filled(panel, 0, house::VIEW_BAR);
-    ui.painter().vline(panel.left(), panel.y_range(), egui::Stroke::new(1.0, house::VIEW_BAR_FIELD));
-    house::target(&ctx, "viewer:info-panel", panel);
-    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(panel.shrink(house::L)).layout(egui::Layout::top_down(egui::Align::Min)));
-    house::view_bar_style(&mut c);
-    c.spacing_mut().item_spacing = vec2(house::S, 0.0);
-    let mut close = false;
-    c.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.add_space(house::S); // centre the title on the 36 px close button
-            ui.label(RichText::new("Info").size(house::BODY).strong().color(house::VIEW_BAR_TEXT));
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let r = house::icon_button(ui, "white_close", "Close Info (I)", false);
-            house::target(&ctx, "viewer:info:close", r.rect);
-            close = r.clicked();
-        });
-    });
+    let ctx = c.ctx().clone();
     let mut go = None;
     let mut who = None;
     let mut ai = None;
     let mut lock = false;
-    egui::ScrollArea::vertical().auto_shrink([false, true]).show(&mut c, |c| {
+    egui::ScrollArea::vertical().auto_shrink([false, true]).show(c, |c| {
         for sec in info_sections(p, albums, d, names) {
             let (heading, icon, rows) = match sec {
                 Sec::Facts(h, i, rows) => (h, i, rows),
@@ -1420,7 +1438,7 @@ fn info_panel(
             lock = r.clicked();
         }
     });
-    InfoOut { go, lock, close, who, save, map, ai }
+    InfoOut { go, lock, who, save, map, ai }
 }
 
 /// A white icon button on the dark bar (its hook target is `viewer:<icon>`).

@@ -12,6 +12,9 @@
 use crate::current::{house, radius, size, space, text};
 use egui::{Color32, CornerRadius, Frame, Margin, Response, RichText, Sense, Stroke, Ui, vec2};
 
+mod side_panel;
+pub use side_panel::*;
+
 const fn rgb(hex: crate::Hex) -> Color32 {
     let [r, g, b] = crate::parts(hex);
     Color32::from_rgb(r, g, b)
@@ -215,6 +218,12 @@ pub fn text_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui:
     framed_field(ui, look, egui::TextEdit::singleline(value), id, text::BODY, hint, radius::FIELD)
 }
 
+/// [`text_field`] for a password: the typed text shows as dots.
+pub fn password_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str) -> Response {
+    let id = ui.scope_id().with(("starbase_field", id_salt));
+    framed_field(ui, look, egui::TextEdit::singleline(value).password(true), id, text::BODY, hint, radius::FIELD)
+}
+
 /// A text box that grows with what is typed (a note, a comment): like [`text_field`], several lines.
 pub fn text_area(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str) -> Response {
     let id = ui.scope_id().with(("starbase_area", id_salt));
@@ -394,6 +403,11 @@ pub enum Confirm {
 /// A confirm dialog for something that can't be undone ("Delete forever"): a title, one line,
 /// then Cancel and the red `action` button at the bottom right. [`DIALOG_RADIUS`] corners.
 pub fn confirm_dialog(ctx: &egui::Context, look: &Look, id: &str, title: &str, line: &str, action: &str) -> Confirm {
+    confirm_dialog_at(ctx, look, id, title, line, action).0
+}
+
+/// [`confirm_dialog`] that also says where its Cancel and action buttons are (for test hooks).
+pub fn confirm_dialog_at(ctx: &egui::Context, look: &Look, id: &str, title: &str, line: &str, action: &str) -> (Confirm, Vec<egui::Rect>) {
     let frame = Frame::new()
         .fill(look.card)
         .inner_margin(Margin::same(space::XL as i8))
@@ -407,13 +421,15 @@ pub fn confirm_dialog(ctx: &egui::Context, look: &Look, id: &str, title: &str, l
         let labels = ["Cancel", action];
         footer(ui, &labels, |i, l| if i == 1 { (danger_button(look, l), true) } else { (secondary_button(look, l), true) })
     });
-    if shown.inner.get(1).is_some_and(Response::clicked) {
+    let rects = shown.inner.iter().map(|r| r.rect).collect();
+    let answer = if shown.inner.get(1).is_some_and(Response::clicked) {
         Confirm::Yes
     } else if shown.inner.first().is_some_and(Response::clicked) || shown.should_close() {
         Confirm::Cancel
     } else {
         Confirm::Open
-    }
+    };
+    (answer, rects)
 }
 
 #[cfg(test)]

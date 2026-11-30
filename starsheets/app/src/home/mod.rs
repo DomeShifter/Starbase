@@ -177,11 +177,12 @@ enum Thumb {
     None,
 }
 
-/// The Move to… picker: what's being moved, the folder picked, and which tree rows are open.
+/// The Move to… / Copy to… picker (card #71): what's being moved or copied, and the picker.
 struct MoveTo {
     items: Vec<Item>,
-    target: Option<String>,
-    expanded: HashSet<String>,
+    /// Move (true) or copy (false).
+    cut: bool,
+    pick: crate::folderpick::FolderPick,
 }
 
 /// A move that hands things to someone else, waiting for "Move" in the question.
