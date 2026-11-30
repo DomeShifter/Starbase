@@ -47,6 +47,7 @@ def main():
     S.open("drive"); S.hook("home:folder", path=folder); time.sleep(2); S.hook("home:photos", on=True); time.sleep(3)
     S.hook("home:photos:tab", tab="photos")
     snap = lambda: S.snapshot("home.photos") or {}
+    snap_all = lambda: S.snapshot() or {}
     ed = lambda: snap().get("photo_edit") or {}
     S.hook("home:photos:open", index=0); time.sleep(3); S.key("e", settle=2)
     rec("editor opened (E)", ed().get("open") is True)
@@ -64,9 +65,34 @@ def main():
     rows = api.call("GET", "api/photos?" + urllib.parse.urlencode({"folder": folder, "sub": 1})).get("photos", [])
     rec("a second picture exists", len(rows) == 2, [r["name"] for r in rows])
     S.shot(f"copy-strip-{br}")
+    tg = lambda: snap_all().get("targets") or {}
+
+    # smoke: with the strip showing, the editor still takes real input (nothing invisible covers it)
+    ty = lambda: (tg().get("photo_edit:slider:tint") or [0, 0])[1]
+    y0 = ty(); S.pg.mouse.move(1100, 500); S.pg.mouse.wheel(0, 400); time.sleep(1.2)
+    rec("strip showing: wheel scrolls the edit panel", ty() != y0 and ty() != 0, (y0, ty()))
+    S.pg.mouse.wheel(0, -2000); time.sleep(1)
+    n0 = "photo_edit:slider:contrast" in tg()
+    S.click_text("photo_edit:group:light"); time.sleep(1.2); n1 = "photo_edit:slider:contrast" in tg()
+    S.click_text("photo_edit:group:light"); time.sleep(1.2); n2 = "photo_edit:slider:contrast" in tg()
+    rec("strip showing: a click folds and unfolds the Light group", n0 and not n1 and n2, (n0, n1, n2))
+    rec("strip still showing after that input", ed().get("openCopyLink") is True)
     S.click_text("photo_edit:open_copy"); time.sleep(3)
     v = snap().get("viewer") or {}
     rec("Open closes the editor and the viewer shows the copy", ed().get("open") is False and "edited" in str(v.get("name")), (ed().get("open"), v.get("name")))
+    # smoke: the viewer on the copy takes real input (wheel zooms, arrow key moves to the other picture), then the grid
+    vw = lambda: snap().get("viewer") or {}
+    z0 = vw().get("zoom"); S.pg.mouse.move(450, 400); S.pg.mouse.wheel(0, -600); time.sleep(1.2)
+    rec("viewer: wheel changes zoom", vw().get("zoom") != z0, (z0, vw().get("zoom")))
+    S.pg.mouse.wheel(0, 3000); time.sleep(1.2); S.key("0", settle=1); n0 = vw().get("name"); S.key("Left", settle=1.5); n1 = vw().get("name")
+    if n1 == n0: S.key("Right", settle=1.5); n1 = vw().get("name")  # the copy may be first in the list
+    rec("viewer back at normal size", vw().get("zoom") == 1.0, vw().get("zoom"))
+    rec("viewer: arrow key moves to the other picture", n0 != n1 and n1, (n0, n1, vw().get("index"), vw().get("pos"), snap().get("count")))
+    S.key("Escape", settle=1.5)
+    rec("Escape closes the viewer, grid is back", not snap().get("viewer") and snap().get("count") == 2, snap().get("count"))
+    S.pg.mouse.move(600, 400); S.pg.mouse.wheel(0, 300); time.sleep(0.8)
+    S.click_text("photos:tile:0"); time.sleep(2)
+    rec("grid: a real click on a tile opens the viewer", bool(vw()), vw().get("name"))
     print("ALL PASS" if all(res) else "SOME FAILED", flush=True); return 0 if all(res) else 1
 if __name__ == "__main__":
     sys.exit(main() if "--remote" in sys.argv else launcher())
