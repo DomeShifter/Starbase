@@ -53,8 +53,13 @@ def check(br, testn, base):
         note("2 the destination changes within 3 s of the edit", ok, (got, round(time.time() - t0, 1)))
         s.shot(f"{br}-live-updated")
         # 3: loop. The source now imports from the destination.
+        # (Not A1: dst!A1 reads src!A1, which is no loop of cells. Both import the other's C1, so C1 depends on C1.)
+        to_tab(s, dst_pg)
+        n.enter(s, "C1", f'=IMPORTRANGE("{link}","C1:C1")'); time.sleep(3)
+        try: n.allow(s)
+        except AssertionError: pass  # already allowed in step 1
         to_tab(s, src_pg)
-        n.enter(s, "C1", f'=IMPORTRANGE("{s.base}/?file={dst}","A1:A1")'); time.sleep(3)
+        n.enter(s, "C1", f'=IMPORTRANGE("{s.base}/?file={dst}","C1:C1")'); time.sleep(3)
         try: n.allow(s)
         except AssertionError: pass  # the bar may not appear if the server marks the loop at once
         time.sleep(4)
