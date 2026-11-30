@@ -17,3 +17,10 @@ starbase-savestate = { path = "../savestate", optional = true }
 [features]
 # The ready-made egui pieces in `ui` (card #70). Off by default so the colour/size tables stay egui-free.
 egui = ["dep:egui", "dep:starbase-savestate"]
+
+# Full screen + localStorage helpers (`browser`): the browser build only.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Storage"] }
+log = { workspace = true }

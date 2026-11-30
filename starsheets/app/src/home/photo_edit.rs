@@ -47,6 +47,10 @@ const FRAME_MS: f64 = 12.0;
 const GRAB: f32 = 14.0;
 /// The smallest crop, as a fraction of a side.
 const MIN_CROP: f32 = 0.05;
+/// The strip under the picture in Crop: the straighten ruler and Rotate / Flip.
+const TOOLS: f32 = 76.0;
+/// One arrow press moves the crop box this far (a fraction of the picture); Shift moves five times as far.
+const NUDGE: f32 = 0.01;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -210,6 +214,8 @@ pub(super) struct Editor {
     pub uploads: u64,
     /// A crop handle being dragged.
     grab: Option<Grab>,
+    /// The ratio is turned the tall way (4:3 becomes 3:4). Only a screen choice, not saved.
+    pub tall: bool,
     /// The red-eye tool is on: a click or drag on the picture fixes an eye.
     pub red_eye_on: bool,
     /// Adjust groups folded away: Light, Colour.
@@ -276,6 +282,7 @@ impl Editor {
             renders: 0,
             uploads: 0,
             grab: None,
+            tall: false,
             red_eye_on: false,
             folded: [false; 2],
             hits: [None; 3],
@@ -624,6 +631,32 @@ impl Editor {
         }
     }
 
+    /// Wide / Tall: turns the chosen ratio on its side and fits the box to it again.
+    pub fn set_tall(&mut self, tall: bool) {
+        self.tall = tall;
+        if let Some(a) = self.aspect_ratio() {
+            self.edits.crop = fit_aspect(self.edits.crop, a, self.frame_ratio());
+        }
+    }
+
+    /// Whether Wide / Tall means anything for the chosen ratio.
+    fn can_turn(&self) -> bool {
+        matches!(self.edits.aspect, Some(Aspect::R4x3 | Aspect::R3x2 | Aspect::R16x9 | Aspect::R4x5))
+    }
+
+    /// Reset crop: the whole picture again, and nothing else (not the turn, flip, angle or colours).
+    pub fn reset_crop(&mut self) {
+        self.edits.crop = Crop::FULL;
+    }
+
+    /// Moves the crop box by (`dx`, `dy`) as fractions of the picture, keeping its size, inside the picture.
+    pub fn nudge(&mut self, dx: f32, dy: f32) {
+        let c = self.edits.crop;
+        let dx = dx.clamp(-c.l, 1.0 - c.r);
+        let dy = dy.clamp(-c.t, 1.0 - c.b);
+        self.edits.crop = Crop { l: c.l + dx, t: c.t + dy, r: c.r + dx, b: c.b + dy };
+    }
+
     /// Turns the picture a quarter to the left, as Google Photos does (the crop turns with it).
     pub fn rotate(&mut self) {
         let e = &mut self.edits;
@@ -666,7 +699,9 @@ impl Editor {
             Aspect::R16x9 => 16.0 / 9.0,
             Aspect::R4x5 => 0.8,
         };
-        Some(r)
+        // Wide / Tall turns a ratio on its side (a square and "original" have no other way round).
+        let turnable = !matches!(self.edits.aspect, Some(Aspect::Original | Aspect::Square));
+        Some(if self.tall && turnable { 1.0 / r } else { r })
     }
 
     /// Sets fields from JSON (the test hook and tests): `{exposure: 1.2, contrast: 20, filter:
@@ -768,6 +803,7 @@ impl Editor {
         let mut held_compare = false;
         let mut save_key = false;
         let asking = self.ask.is_some();
+        let ruler_focus = ctx.memory(|m| m.has_focus(egui::Id::NULL.with("photo_edit_ruler")));
         ctx.input_mut(|i| {
             if !asking {
                 if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || i.consume_key(Modifiers::COMMAND, Key::Y) {
@@ -792,6 +828,28 @@ impl Editor {
                 for (key, tab) in [(Key::C, Tab::Crop), (Key::A, Tab::Adjust), (Key::F, Tab::Filters)] {
                     if i.consume_key(Modifiers::NONE, key) {
                         self.tab = tab;
+                    }
+                }
+            }
+            if !asking && self.tab == Tab::Crop {
+                // Crop: R turns, H flips, the arrows nudge the box (Shift = a bigger step).
+                if i.consume_key(Modifiers::NONE, Key::R) {
+                    self.rotate();
+                }
+                if i.consume_key(Modifiers::NONE, Key::H) {
+                    self.flip();
+                }
+                for (key, dx, dy) in [(Key::ArrowLeft, -1.0, 0.0), (Key::ArrowRight, 1.0, 0.0), (Key::ArrowUp, 0.0, -1.0), (Key::ArrowDown, 0.0, 1.0)]
+                {
+                    // With the ruler focused, Left / Right step the angle instead (see ruler_ui).
+                    if ruler_focus && dy == 0.0 {
+                        continue;
+                    }
+                    // Shift first: a bare arrow also matches Shift+arrow.
+                    for (mods, step) in [(Modifiers::SHIFT, 5.0 * NUDGE), (Modifiers::NONE, NUDGE)] {
+                        if i.consume_key(mods, key) {
+                            self.nudge(dx * step, dy * step);
+                        }
                     }
                 }
             }
@@ -937,6 +995,12 @@ impl Editor {
     fn stage_ui(&mut self, ui: &mut Ui, stage: Rect) {
         let painter = ui.painter_at(stage);
         painter.rect_filled(stage, 0, paint::stage());
+        let mut stage = stage;
+        if self.tab == Tab::Crop {
+            let tools = Rect::from_min_max(pos2(stage.left(), stage.bottom() - TOOLS), stage.max);
+            stage.set_bottom(tools.top());
+            self.crop_tools_ui(ui, tools);
+        }
         let area = stage.shrink(house::XL + if self.tab == Tab::Crop { GRAB } else { 0.0 });
         let tex = if self.comparing { self.original.as_ref() } else { self.preview.as_ref() };
         let Some(tex) = tex else {
@@ -1097,33 +1161,75 @@ impl Editor {
         }
     }
 
+    /// The strip under the picture in Crop: Rotate left, the straighten ruler, Flip.
+    fn crop_tools_ui(&mut self, ui: &mut Ui, r: Rect) {
+        let mid = r.center().x;
+        let ruler_w = (r.width() - 220.0).clamp(120.0, 380.0);
+        let ruler = Rect::from_center_size(pos2(mid, r.top() + 46.0), vec2(ruler_w, 28.0));
+        let text = format!("Straighten  {:+.1}\u{B0}", self.edits.angle);
+        ui.painter().text(pos2(mid, r.top() + 14.0), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(house::NOTE), theme::text_dim());
+        let mut angle = self.edits.angle;
+        if ruler_ui(ui, ruler, &mut angle) {
+            self.edits.angle = angle;
+        }
+        house::target(ui.ctx(), "photo_edit:ruler", ruler);
+        let spot = |x: f32| Rect::from_min_size(pos2(x, r.top() + 30.0), vec2(44.0, 32.0));
+        let mut left = ui.new_child(egui::UiBuilder::new().max_rect(spot(ruler.left() - 56.0)).layout(Layout::left_to_right(Align::Center)));
+        house::form_style(&mut left);
+        let rot = bar_icon(&mut left, "rotate_left", "Rotate left (R)", true);
+        house::target(left.ctx(), "photo_edit:rotate", rot.rect);
+        if rot.clicked() {
+            self.rotate();
+        }
+        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(spot(ruler.right() + 12.0)).layout(Layout::left_to_right(Align::Center)));
+        house::form_style(&mut right);
+        let flip = bar_icon(&mut right, "flip", "Flip (H)", true);
+        house::target(right.ctx(), "photo_edit:flip", flip.rect);
+        if flip.clicked() {
+            self.flip();
+        }
+    }
+
     fn crop_panel(&mut self, ui: &mut Ui) {
         house::caps(ui, "Aspect ratio");
         let current = self.edits.aspect.map_or_else(|| "free".to_string(), name_of);
-        ui.horizontal_wrapped(|ui| {
-            for (name, label) in ASPECTS {
-                if chip(ui, label, current == name) {
-                    self.set_aspect(name);
-                }
+        for (name, label) in ASPECTS {
+            let on = current == name;
+            let (clicked, rect) = ratio_row(ui, label, on);
+            house::target(ui.ctx(), &format!("photo_edit:ratio:{name}"), rect);
+            if clicked {
+                self.set_aspect(name);
             }
-        });
-        house::gap(ui);
-        house::caps(ui, "Rotate and flip");
-        ui.horizontal(|ui| {
-            if ui.add(house::secondary_in("Rotate 90°", paint::accent())).on_hover_text("Turn a quarter to the left").clicked() {
-                self.rotate();
-            }
-            if ui.add(house::secondary_in("Flip", paint::accent())).on_hover_text("Mirror left to right").clicked() {
-                self.flip();
-            }
-        });
-        house::gap(ui);
-        let mut angle = self.edits.angle;
-        if slider_row(ui, "Straighten", &mut angle, -45.0, 45.0, (0.0, 0.1), |v| format!("{v:+.1}°")).0 {
-            self.edits.angle = angle.clamp(-45.0, 45.0);
         }
         house::gap(ui);
-        house::note(ui, "Drag the corners or edges of the box on the picture to crop it, or drag inside it to move it.");
+        house::caps(ui, "Orientation");
+        let can = self.can_turn();
+        ui.add_enabled_ui(can, |ui| {
+            ui.horizontal(|ui| {
+                for (label, tall) in [("Wide", false), ("Tall", true)] {
+                    let (clicked, rect) = chip_rect(ui, label, can && self.tall == tall);
+                    house::target(ui.ctx(), &format!("photo_edit:{}", label.to_lowercase()), rect);
+                    if clicked {
+                        self.set_tall(tall);
+                    }
+                }
+            });
+        });
+        if !can {
+            house::note(ui, "Pick 4:3, 3:2, 16:9 or 4:5 to turn it wide or tall.");
+        }
+        house::gap(ui);
+        let full = self.edits.crop.is_full();
+        let reset = ui.add_enabled(!full, house::secondary_in("Reset crop", paint::accent()));
+        house::target(ui.ctx(), "photo_edit:reset_crop", reset.rect);
+        if reset.clicked() {
+            self.reset_crop();
+        }
+        house::gap(ui);
+        house::note(
+            ui,
+            "Drag the corners or edges of the box on the picture, or drag inside it to move it. The arrow keys nudge the box (Shift for more).",
+        );
     }
 
     fn adjust_panel(&mut self, ui: &mut Ui) {
@@ -1481,13 +1587,84 @@ fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, min: f32, max: f32, (defaul
 }
 
 /// A pill-shaped choice (aspect presets, Red eye): the shared quiet button, lit when `on`.
-fn chip(ui: &mut Ui, label: &str, on: bool) -> bool {
-    chip_rect(ui, label, on).0
-}
-
 fn chip_rect(ui: &mut Ui, label: &str, on: bool) -> (bool, Rect) {
     let r = ui.add(house::quiet_with(None, label, on));
     (r.clicked(), r.rect)
+}
+
+/// One line of the ratio list: the name, a tick when chosen.
+fn ratio_row(ui: &mut Ui, label: &str, on: bool) -> (bool, Rect) {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
+    if r.hovered() {
+        ui.painter().rect_filled(rect, 6, Color32::from_white_alpha(14));
+    }
+    let ink = if on { paint::accent() } else { theme::text() };
+    if on && let Some(tick) = crate::icons::icon("check") {
+        let t = Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(16.0, 16.0));
+        tick.tint(ink).paint_at(ui, t);
+    }
+    ui.painter().text(pos2(rect.left() + 36.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(house::BODY), ink);
+    (r.clicked(), rect)
+}
+
+/// The straighten ruler: ticks every degree (longer every five), -45 to +45 across its width. A
+/// click or drag puts the angle where the pointer is (to a tenth, sticking at 0); a double click is 0.
+fn ruler_ui(ui: &mut Ui, r: Rect, angle: &mut f32) -> bool {
+    let resp = ui.interact(r, egui::Id::NULL.with("photo_edit_ruler"), Sense::click_and_drag());
+    // A press focuses the ruler; then Left / Right step the angle by one degree (Shift = five).
+    if resp.is_pointer_button_down_on() || resp.clicked() {
+        resp.request_focus();
+    }
+    resp.widget_info(|| egui::WidgetInfo::slider(true, f64::from(*angle), "Straighten"));
+    let (x0, x1) = (r.left() + 8.0, r.right() - 8.0);
+    let at = |deg: f32| x0 + (x1 - x0) * ((deg + 45.0) / 90.0);
+    let p = ui.painter_at(r.expand(2.0));
+    for d in -45..=45 {
+        let long = d % 5 == 0;
+        let h = if long { 12.0 } else { 6.0 };
+        p.vline(
+            at(d as f32),
+            r.center().y - h / 2.0..=r.center().y + h / 2.0,
+            Stroke::new(1.0, Color32::from_white_alpha(if long { 150 } else { 70 })),
+        );
+    }
+    let now = at(*angle);
+    p.line_segment([pos2(now, r.top() + 2.0), pos2(now, r.bottom() - 2.0)], Stroke::new(2.0, paint::accent()));
+    p.circle_filled(pos2(now, r.top() + 2.0), 3.0, paint::accent());
+    let before = *angle;
+    if resp.double_clicked() {
+        *angle = 0.0;
+    } else if (resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on())
+        && let Some(pos) = resp.interact_pointer_pos()
+    {
+        let deg = ((pos.x - x0) / (x1 - x0).max(1.0) * 90.0 - 45.0).clamp(-45.0, 45.0);
+        let deg = (deg * 10.0).round() / 10.0;
+        *angle = if deg.abs() < 0.4 { 0.0 } else { deg };
+    }
+    if resp.has_focus() {
+        // Keep Left / Right for the ruler instead of letting egui move the focus along.
+        ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
+        let step = ui.input_mut(|i| {
+            let mut n = 0.0;
+            for (mods, k) in [(Modifiers::SHIFT, 5.0), (Modifiers::NONE, 1.0)] {
+                if i.consume_key(mods, Key::ArrowRight) {
+                    n += k;
+                }
+                if i.consume_key(mods, Key::ArrowLeft) {
+                    n -= k;
+                }
+            }
+            n
+        });
+        if step != 0.0 {
+            *angle = (angle.round() + step).clamp(-45.0, 45.0);
+        }
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(r.expand(2.0), 4.0, Stroke::new(1.0, paint::accent()), egui::StrokeKind::Outside);
+    }
+    *angle != before
 }
 
 /// An icon button of the top bar (the shared one), greyed when not `enabled`, named by its tip.
@@ -1635,6 +1812,17 @@ impl Editor {
                 "arrowStep": 1,
                 "resetAllIn": "menu",
             },
+            // Card 95 PR 5: Crop (targets photo_edit:ruler, rotate, flip, ratio:<name>, wide, tall, reset_crop).
+            "crop": {
+                "ratio": self.edits.aspect.map_or_else(|| "free".to_string(), name_of),
+                "tall": self.tall,
+                "canTurn": self.can_turn(),
+                "full": self.edits.crop.is_full(),
+                "angle": self.edits.angle,
+                "ratios": ASPECTS.map(|a| a.0),
+                "keys": { "rotate": "R", "flip": "H", "nudge": "arrows", "bigNudge": "Shift+arrows" },
+                "nudgeStep": NUDGE,
+            },
             // Card 95 PR 2: every action is in the top bar; these say what it shows.
             "bar": {
                 "bottomBar": false,
@@ -1649,7 +1837,7 @@ impl Editor {
 
     /// The test hook's commands (`home:photos:edit:<what>`): `tab {tab}`, `set {fields…}`,
     /// `slider {key, value}`, `undo`, `redo`, `reset`, `compare {on}`, `cancel`, `save`, `copy
-    /// {strip_location, max_side}`, `ask_copy`, `answer {yes}`, `aspect {name}`, `rotate`, `flip`, `auto`, `redeye {x, y, r}`, `redeye_tool {on}`.
+    /// {strip_location, max_side}`, `ask_copy`, `answer {yes}`, `aspect {name}`, `rotate`, `flip`, `orientation {tall}`, `reset_crop`, `nudge {dx, dy}`, `auto`, `redeye {x, y, r}`, `redeye_tool {on}`.
     pub(super) fn test_run(&mut self, ctx: &egui::Context, store: &Backend, what: &str, params: &Json) -> Result<(), String> {
         let s = |k: &str| params.get(k).and_then(Json::as_str).map(str::to_string);
         match what {
@@ -1704,6 +1892,19 @@ impl Editor {
             }
             "flip" => {
                 self.flip();
+                self.settle(false);
+            }
+            "orientation" => {
+                self.set_tall(params.get("tall").and_then(Json::as_bool).ok_or("orientation needs {tall}")?);
+                self.settle(false);
+            }
+            "reset_crop" => {
+                self.reset_crop();
+                self.settle(false);
+            }
+            "nudge" => {
+                let g = |k: &str| params.get(k).and_then(Json::as_f64).unwrap_or(0.0) as f32;
+                self.nudge(g("dx"), g("dy"));
                 self.settle(false);
             }
             _ => return Err(format!("unknown editor command `{what}`")),
@@ -2101,10 +2302,10 @@ mod tests {
         let c = h.state().ed.edits.crop;
         // 64 × 48: a square is 0.75 of the width, all of the height, in the middle.
         assert!((c.r - c.l - 0.75).abs() < 1e-4 && (c.b - c.t - 1.0).abs() < 1e-4 && (c.l - 0.125).abs() < 1e-4, "{c:?}");
-        h.get_by_label("Rotate 90°").click();
+        h.get_by_label("Rotate left (R)").click();
         h.run();
         assert_eq!(h.state().ed.edits.rot90, 3, "a quarter to the left");
-        h.get_by_label("Flip").click();
+        h.get_by_label("Flip (H)").click();
         h.run();
         assert!(h.state().ed.edits.flip_h);
         h.get_by_label("More").click();
@@ -2127,6 +2328,108 @@ mod tests {
             assert_eq!(h.state().ed.tab, tab, "{key:?}");
         }
         assert!(["crop", "tune", "photo_filter"].iter().all(|n| crate::icons::has(n)));
+    }
+
+    #[test]
+    fn crop_mode_ratios_wide_tall_reset_keys_and_ruler() {
+        let mut h = harness(reply(true, &[]));
+        h.get_by_label("Crop").click();
+        h.run();
+        // The ratio list is one row each, with Wide / Tall that turns 4:3 on its side.
+        assert_eq!(h.state().ed.test_state()["crop"]["ratios"].as_array().map(Vec::len), Some(7));
+        h.get_by_label("4:3").click();
+        h.run();
+        let ratio = |h: &Harness<'_, St>| {
+            let c = h.state().ed.edits.crop;
+            let (w, hh) = h.state().ed.src.as_ref().map_or((64, 48), |s| s.dimensions());
+            ((c.r - c.l) * w as f32) / ((c.b - c.t) * hh as f32)
+        };
+        assert!((ratio(&h) - 4.0 / 3.0).abs() < 1e-3, "wide 4:3: {}", ratio(&h));
+        h.get_by_label("Tall").click();
+        h.run();
+        assert!((ratio(&h) - 3.0 / 4.0).abs() < 1e-3, "tall 4:3: {}", ratio(&h));
+        h.get_by_label("Wide").click();
+        h.run();
+        assert!((ratio(&h) - 4.0 / 3.0).abs() < 1e-3);
+        // Arrow keys nudge the box; Shift = five times as far; it stays inside the picture.
+        h.get_by_label("Tall").click();
+        h.run();
+        let l0 = h.state().ed.edits.crop.l;
+        h.key_press(Key::ArrowRight);
+        h.run();
+        let l1 = h.state().ed.edits.crop.l;
+        assert!((l1 - l0 - NUDGE).abs() < 1e-5, "{l0} -> {l1}");
+        h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+        h.run();
+        let l2 = h.state().ed.edits.crop.l;
+        assert!((l2 - l1 - 5.0 * NUDGE).abs() < 1e-5, "{l1} -> {l2}");
+        for _ in 0..40 {
+            h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+            h.run();
+        }
+        assert!((h.state().ed.edits.crop.r - 1.0).abs() < 1e-5, "stopped at the edge");
+        // R turns left, H flips.
+        h.key_press(Key::R);
+        h.run();
+        assert_eq!(h.state().ed.edits.rot90, 3);
+        h.key_press(Key::H);
+        h.run();
+        assert!(h.state().ed.edits.flip_h);
+        // Reset crop: the full picture, and nothing else.
+        h.state_mut().ed.edits.angle = 3.0;
+        h.state_mut().ed.edits.contrast = 20;
+        let before = h.state().ed.edits.clone();
+        assert!(!before.crop.is_full());
+        h.get_by_label("Reset crop").click();
+        h.run();
+        let after = h.state().ed.edits.clone();
+        assert!(after.crop.is_full());
+        assert_eq!((after.rot90, after.flip_h, after.angle, after.contrast), (before.rot90, before.flip_h, before.angle, before.contrast));
+        // The ruler is a slider named Straighten; its end stops are +-45.
+        h.get_by_label("Straighten").click();
+        h.run();
+        let (a0, l0) = (h.state().ed.edits.angle, h.state().ed.edits.crop.l);
+        h.key_press(Key::ArrowRight);
+        h.run();
+        assert!((h.state().ed.edits.angle - (a0.round() + 1.0)).abs() < 1e-4, "ruler Right = +1 degree");
+        assert_eq!(h.state().ed.edits.crop.l, l0, "and the box does not move");
+        h.key_press(Key::ArrowLeft);
+        h.run();
+        let back = h.state().ed.edits.angle;
+        assert!((back - a0.round()).abs() < 1e-4, "ruler Left = -1 degree: {back} from {a0}");
+    }
+
+    #[test]
+    fn straightening_turns_the_preview_and_the_box_stays_inside() {
+        let mut h = harness(reply(true, &[]));
+        h.get_by_label("Crop").click();
+        h.run();
+        let flat = h.state().ed.preview.as_ref().map(|t| t.size()).unwrap();
+        h.state_mut().ed.edits.angle = -27.0;
+        h.run();
+        h.run();
+        let st = h.state();
+        assert_eq!(st.ed.shown.as_ref().map(|(e, _)| e.angle), Some(-27.0), "the preview was re-rendered with the angle");
+        let tilted = st.ed.preview.as_ref().map(|t| t.size()).unwrap();
+        let src = st.ed.src.as_ref().unwrap().dimensions();
+        let want = render(st.ed.src.as_ref().unwrap(), &uncropped(&st.ed.edits));
+        assert_eq!(tilted, [want.width() as usize, want.height() as usize]);
+        assert_ne!(tilted, flat, "the picture is turned and auto-cropped: {src:?}");
+        let c = st.ed.edits.crop;
+        assert!(c.l >= 0.0 && c.t >= 0.0 && c.r <= 1.0 && c.b <= 1.0, "box inside the straightened picture");
+    }
+
+    #[test]
+    fn ruler_maths_nudge_and_reset_crop_in_code() {
+        let mut e = Editor::empty("x", "x.jpg");
+        e.edits.crop = Crop { l: 0.1, t: 0.1, r: 0.5, b: 0.5 };
+        e.nudge(-0.5, 0.0);
+        assert_eq!((e.edits.crop.l, e.edits.crop.r), (0.0, 0.4), "size kept, stops at the edge");
+        e.edits.aspect = Some(Aspect::Square);
+        e.set_tall(true);
+        assert!(!e.can_turn(), "a square has no other way round");
+        e.reset_crop();
+        assert!(e.edits.crop.is_full());
     }
 
     #[test]

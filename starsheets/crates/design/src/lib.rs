@@ -506,3 +506,5 @@ pub mod ui;
 
 #[cfg(test)]
 mod blocks_check;
+
+pub mod browser;

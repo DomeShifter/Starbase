@@ -9045,7 +9045,11 @@ name = "starbase-design"
 version = "0.4.0"
 dependencies = [
  "egui",
+ "js-sys",
+ "log",
  "starbase-savestate",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
