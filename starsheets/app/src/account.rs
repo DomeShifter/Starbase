@@ -537,6 +537,15 @@ struct PathEditor {
     pick: crate::folderpick::FolderPick,
 }
 
+/// What the snackbar's Undo puts back after a Settings > Folders change: an added folder comes off
+/// the list again (`id` None: found by `path`), a changed one gets its old `path` back.
+#[derive(Clone, Debug, PartialEq)]
+struct PathUndo {
+    kind: &'static str,
+    id: Option<String>,
+    path: String,
+}
+
 thread_local! {
     /// What the Folders tab shows, for the test hook.
     static FOLDERS_STATE: RefCell<Json> = const { RefCell::new(Json::Null) };
@@ -622,6 +631,11 @@ pub struct Account {
     paths_asked: std::cell::Cell<bool>,
     mounts: std::collections::BTreeMap<String, String>,
     path_editor: Option<PathEditor>,
+    /// The row of Settings > Folders asking "Take … off this list?": (list, folder id).
+    remove_ask: Option<(&'static str, String)>,
+    /// Undo for the folder change on its way to the server, then for the snackbar showing it.
+    undo_next: Option<PathUndo>,
+    path_undo: Option<PathUndo>,
     backup: Option<Json>,
     backup_list: Option<Vec<Json>>,
     backup_to: String,
@@ -980,9 +994,11 @@ impl Account {
                 Reply::LibraryRoots(value) => self.mounts = serde_json::from_value(value["mounts"].clone()).unwrap_or_default(),
                 Reply::Paths(value, said) => {
                     self.paths = Some(value);
-                    if said.is_some() {
+                    if let Some(said) = said {
                         self.path_editor = None;
-                        self.done = said;
+                        self.remove_ask = None;
+                        self.path_undo = self.undo_next.take();
+                        house::snackbar(ctx, &said, self.path_undo.is_some().then_some("Undo"));
                         ctx.data_mut(|data| data.insert_temp(egui::Id::unique(LIBRARY_SETTINGS_CHANGED), true));
                     }
                 }
@@ -1572,14 +1588,36 @@ impl Account {
         });
     }
 
-    fn path_call(&mut self, ctx: &egui::Context, method: Method, url: String, body: Option<Json>, said: &'static str) {
+    fn path_call(&mut self, ctx: &egui::Context, method: Method, url: String, body: Option<Json>, said: &'static str, undo: Option<PathUndo>) {
         self.busy = true;
         self.error = None;
         self.done = None;
+        self.undo_next = undo;
         call(&self.inbox, ctx, method, &url, body, move |value| Reply::Paths(value, Some(said.to_string())));
     }
 
-    /// Settings > Folders: two separate lists, each person's own.
+    /// The snackbar's Undo for the last folder change: takes an added folder off again, or gives a
+    /// changed one its old path back.
+    fn undo_path(&mut self, ctx: &egui::Context) {
+        let Some(undo) = self.path_undo.take() else { return };
+        let kind = undo.kind;
+        match undo.id {
+            Some(id) => {
+                self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}/{id}"), Some(json!({"path": undo.path})), "Change undone.", None)
+            }
+            None => {
+                let lists = self.paths.clone().unwrap_or_default();
+                let found = lists[kind].as_array().and_then(|l| l.iter().find(|e| e["path"].as_str() == Some(undo.path.as_str())).cloned());
+                if let Some(id) = found.as_ref().and_then(|e| e["id"].as_str()) {
+                    self.path_call(ctx, Method::Delete, format!("api/library-paths/{kind}/{id}"), None, "Folder taken off the list.", None);
+                }
+            }
+        }
+    }
+
+    /// Settings > Folders (card 139): one settings section per list, each a list card of folder
+    /// rows (pencil = change folder, ✕ = take off the list after an in-row "Are you sure?"), with
+    /// "+ Add folder" under it. Done messages are a bottom-left snackbar with Undo.
     fn folders_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let Some(paths) = self.paths.clone() else {
             // Never wait forever: if no request went out (sign-in details not there yet when the tab opened), ask now.
@@ -1592,60 +1630,109 @@ impl Account {
         };
         let username = me().map(|m| m.username).unwrap_or_default();
         let lists = [
-            ("drive", "Drive folders", "These are the folders Drive shows as My Files."),
-            ("photos", "Photos folders", "Photos looks for pictures in these folders."),
+            ("drive", "Drive folders", "Drive shows these folders as My Files. Taking one off the list never deletes files."),
+            ("photos", "Photos folders", "Photos looks for pictures in these folders. Names you gave to faces are kept if you take one off."),
         ];
-        let mut state = json!({"editor": null});
-        for (kind, title, about) in lists {
-            let heading = house::section(ui, title);
-            house::target(ctx, &format!("settings:folders:{kind}"), heading.rect);
-            house::note(ui, about);
-            ui.add_space(house::S);
-            let entries: Vec<Json> = paths[kind].as_array().cloned().unwrap_or_default();
-            let mut shown = Vec::new();
-            for entry in &entries {
-                let (id, path) = (entry["id"].as_str().unwrap_or_default().to_string(), entry["path"].as_str().unwrap_or_default().to_string());
-                let name = crate::folderlist::show_path(&username, &path);
-                let label = entry["label"].as_str().unwrap_or_default();
-                shown.push(json!({"path": path, "label": label, "available": entry["available"]}));
-                ui.horizontal(|ui| {
-                    let text = if label.is_empty() { name.clone() } else { format!("{label} ({name})") };
-                    let text = if entry["available"].as_bool() == Some(false) { format!("{text} (not available)") } else { text };
-                    let row = ui.label(RichText::new(text).color(theme::text()));
-                    house::target(ctx, &format!("settings:folders:{kind}:row:{path}"), row.rect);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let remove = ui
-                            .add_enabled(!self.busy, house::secondary("Remove"))
-                            .on_hover_text("Takes the folder out of this list. Your files are not deleted.");
-                        house::target(ctx, &format!("settings:folders:{kind}:remove:{path}"), remove.rect);
-                        if remove.clicked() {
-                            self.path_call(
-                                ctx,
-                                Method::Delete,
-                                format!("api/library-paths/{kind}/{id}"),
-                                None,
-                                "Folder removed. Your files are untouched.",
-                            );
+        let mut state = json!({"editor": null, "confirm": null});
+        // Scrolls inside the fixed-height dialog when there are many folders (12+ assigned places).
+        let room = SETTINGS_HEIGHT.min((ctx.content_rect().height() - 160.0).max(240.0)) - 150.0;
+        egui::ScrollArea::vertical().id_salt("settings-folders").max_height(room).auto_shrink([false, true]).show(ui, |ui| {
+            for (n, (kind, title, help)) in lists.into_iter().enumerate() {
+                if n > 0 {
+                    house::divider(ui);
+                }
+                let top = ui.cursor().top();
+                house::settings_section(ui, title, help, |ui| {
+                    let entries: Vec<Json> = paths[kind].as_array().cloned().unwrap_or_default();
+                    let mut shown = Vec::new();
+                    house::list(ui, &format!("settings:folders:{kind}:list"), |ui| {
+                        for entry in &entries {
+                            let id = entry["id"].as_str().unwrap_or_default().to_string();
+                            let path = entry["path"].as_str().unwrap_or_default().to_string();
+                            let label = entry["label"].as_str().unwrap_or_default();
+                            let available = entry["available"].as_bool() != Some(false);
+                            let row = FolderRow::new(&username, &path, label, available);
+                            shown
+                                .push(json!({"path": path, "label": label, "available": entry["available"], "name": row.name, "detail": row.detail}));
+                            let t = format!("settings:folders:{kind}:row:{path}");
+                            if self.remove_ask.as_ref().is_some_and(|(k, i)| *k == kind && *i == id) {
+                                state["confirm"] = json!({"kind": kind, "path": path, "name": row.name});
+                                let question = format!("Take \u{201c}{}\u{201d} off this list?", row.name);
+                                let answer = ui
+                                    .add_enabled_ui(!self.busy, |ui| {
+                                        house::confirm_inline(ui, &t, &question, "Your files stay where they are.", "Remove")
+                                    })
+                                    .inner;
+                                // The old names stay for scripts: `…:remove-ok`, `…:remove-cancel`.
+                                for (from, to) in [("confirm", "remove-ok"), ("cancel", "remove-cancel")] {
+                                    if let Some(r) = house::target_rect(ctx, &format!("{t}:{from}")) {
+                                        house::target(ctx, &format!("settings:folders:{kind}:{to}:{path}"), r);
+                                    }
+                                }
+                                match answer {
+                                    Some(true) => self.path_call(
+                                        ctx,
+                                        Method::Delete,
+                                        format!("api/library-paths/{kind}/{id}"),
+                                        None,
+                                        "Folder taken off the list.",
+                                        None,
+                                    ),
+                                    Some(false) => self.remove_ask = None,
+                                    None => {}
+                                }
+                                continue;
+                            }
+                            let actions = [(house::Action::Edit, "Change folder"), (house::Action::Remove, "Remove from list")];
+                            let clicked = ui
+                                .add_enabled_ui(!self.busy, |ui| {
+                                    house::list_row(
+                                        ui,
+                                        &t,
+                                        &house::Row {
+                                            icon: Some("folder"),
+                                            name: &row.name,
+                                            detail: &row.detail,
+                                            problem: !available,
+                                            actions: &actions,
+                                        },
+                                    )
+                                })
+                                .inner;
+                            // Same names as before card 139, so older scripts keep working.
+                            for (action, name) in [("edit", "edit"), ("remove", "remove")] {
+                                if let Some(r) = house::target_rect(ctx, &format!("{t}:{action}")) {
+                                    house::target(ctx, &format!("settings:folders:{kind}:{name}:{path}"), r);
+                                }
+                            }
+                            match clicked {
+                                Some(house::Action::Edit) => {
+                                    let (root, at) = crate::folderlist::split_root(&username, &self.mounts, &path);
+                                    self.open_picker(ctx, kind, Some(id.clone()), &root, &at);
+                                }
+                                Some(house::Action::Remove) => self.remove_ask = Some((kind, id.clone())),
+                                _ => {}
+                            }
                         }
-                        let edit = ui.add_enabled(!self.busy, house::secondary("Edit"));
-                        house::target(ctx, &format!("settings:folders:{kind}:edit:{path}"), edit.rect);
-                        if edit.clicked() {
-                            let (root, at) = crate::folderlist::split_root(&username, &self.mounts, &path);
-                            self.open_picker(ctx, kind, Some(id.clone()), &root, &at);
+                        if entries.is_empty() {
+                            house::list_empty(ui, "No folders yet");
                         }
                     });
+                    ui.add_space(house::S);
+                    let add = ui.add_enabled(!self.busy && self.path_editor.is_none(), house::add_button("Add folder"));
+                    house::target(ctx, &format!("settings:folders:{kind}:add"), add.rect);
+                    if add.clicked() {
+                        self.remove_ask = None;
+                        self.open_picker(ctx, kind, None, "", "");
+                    }
+                    state[kind] = json!(shown);
                 });
+                let heading = egui::Rect::from_min_max(egui::pos2(ui.min_rect().left(), top), egui::pos2(ui.min_rect().right(), top + 20.0));
+                house::target(ctx, &format!("settings:folders:{kind}"), heading);
             }
-            if entries.is_empty() {
-                house::note(ui, "No folders in this list.");
-            }
-            let add = ui.add_enabled(!self.busy && self.path_editor.is_none(), house::secondary("Add folder"));
-            house::target(ctx, &format!("settings:folders:{kind}:add"), add.rect);
-            if add.clicked() {
-                self.open_picker(ctx, kind, None, "", "");
-            }
-            state[kind] = json!(shown);
-            house::section_gap(ui);
+        });
+        if house::show_snackbar(ctx) {
+            self.undo_path(ctx);
         }
         self.picker_ui(ctx, &username);
         if let Some(e) = &self.path_editor {
@@ -1655,8 +1742,8 @@ impl Account {
             editor["root"] = editor["place"].clone();
             state["editor"] = editor;
         }
+        state["undo"] = json!(self.path_undo.as_ref().map(|u| json!({"kind": u.kind, "path": u.path, "change": u.id.is_some()})));
         FOLDERS_STATE.with(|s| *s.borrow_mut() = state);
-        house::note(ui, "Removing a folder only takes it off the list. Files stay where they are, and Photos keeps the names you gave to faces.");
     }
 
     /// Opens the folder picker (card #71) for list `kind`, looking at `at` in place `root`.
@@ -1689,9 +1776,27 @@ impl Account {
                 let Some(path) = crate::folderlist::join_root(username, &self.mounts, &place, &at) else { return };
                 match id {
                     Some(id) => {
-                        self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}/{id}"), Some(json!({"path": path})), "Folder changed.")
+                        let old = self
+                            .paths
+                            .as_ref()
+                            .and_then(|p| p[kind].as_array())
+                            .and_then(|l| l.iter().find(|e| e["id"].as_str() == Some(id.as_str())))
+                            .and_then(|e| e["path"].as_str())
+                            .map(str::to_string);
+                        let undo = old.filter(|o| *o != path).map(|old| PathUndo { kind, id: Some(id.clone()), path: old });
+                        self.path_call(
+                            ctx,
+                            Method::Post,
+                            format!("api/library-paths/{kind}/{id}"),
+                            Some(json!({"path": path})),
+                            "Folder changed.",
+                            undo,
+                        )
                     }
-                    None => self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}"), Some(json!({"path": path})), "Folder added."),
+                    None => {
+                        let undo = Some(PathUndo { kind, id: None, path: path.clone() });
+                        self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}"), Some(json!({"path": path})), "Folder added.", undo)
+                    }
                 }
             }
         }
@@ -1887,7 +1992,7 @@ impl Account {
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(!self.busy, |ui| {
                     let (track, response) = ui.allocate_exact_size(vec2(42.0, 24.0), Sense::click());
-                    let fill = if enabled { theme::BLUE } else { theme::text_dim() };
+                    let fill = if enabled { house::house_look().accent } else { theme::text_dim() };
                     ui.painter().rect_filled(track, 12.0, fill);
                     let x = if enabled { track.right() - 12.0 } else { track.left() + 12.0 };
                     ui.painter().circle_filled(egui::pos2(x, track.center().y), 8.0, Color32::WHITE);
@@ -2636,6 +2741,23 @@ impl Account {
 }
 
 /// A list of folder paths from the server's api/storage reply (`key`: "folders" or "has_files").
+/// What a Settings > Folders row shows (card 139): the name (its label, else the folder's own
+/// name) and the grey second line (where it is, or why it can't be reached).
+#[derive(Debug, PartialEq)]
+struct FolderRow {
+    name: String,
+    detail: String,
+}
+
+impl FolderRow {
+    fn new(username: &str, path: &str, label: &str, available: bool) -> Self {
+        let place = crate::folderlist::show_path(username, path);
+        let name = if !label.is_empty() { label.to_string() } else { place.rsplit(" \u{203a} ").next().unwrap_or(&place).to_string() };
+        let detail = if available { place } else { "Not available: the folder was moved or the drive is not connected".to_string() };
+        FolderRow { name, detail }
+    }
+}
+
 fn storage_folders(v: &Json, key: &str) -> Vec<String> {
     v[key].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect()
 }
@@ -2688,5 +2810,27 @@ mod storage_picker_tests {
         assert_eq!(here, None);
         assert_eq!(storage_children(&v, "old").0.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["x"]);
         assert!(storage_has_files(&v, "") && storage_has_files(&v, "old") && !storage_has_files(&v, "b"));
+    }
+}
+
+#[cfg(test)]
+mod folder_row_tests {
+    use super::FolderRow;
+
+    #[test]
+    fn name_is_the_label_or_the_last_folder() {
+        let r = FolderRow::new("ann", "ann/Documents", "", true);
+        assert_eq!(r, FolderRow { name: "Documents".into(), detail: "My Files \u{203a} Documents".into() });
+        let r = FolderRow::new("ann", "shared/Family/Photos", "Family photos", true);
+        assert_eq!(r.name, "Family photos");
+        assert_eq!(r.detail, "shared \u{203a} Family \u{203a} Photos");
+        assert_eq!(FolderRow::new("ann", "ann", "", true).name, "My Files");
+    }
+
+    #[test]
+    fn a_missing_folder_says_why() {
+        let r = FolderRow::new("ann", "ann/Old phone", "", false);
+        assert_eq!(r.name, "Old phone");
+        assert!(r.detail.starts_with("Not available: "));
     }
 }
