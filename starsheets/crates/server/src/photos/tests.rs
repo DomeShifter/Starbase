@@ -682,6 +682,57 @@ mod http {
     }
 
     #[tokio::test]
+    /// #146 live bug shape (same-device mounts are covered in mounts.rs).
+    async fn mount_folder_listed_when_photos_is_on_for_the_whole_account_and_main_is_a_subfolder() {
+        use crate::mounts::{self, Kind};
+        let root = tmp("mountlist");
+        let s = Store { root: root.clone(), keep: 3, spaces: true };
+        let ann = auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+        let key = mounts::account_key(&s, &ann).unwrap();
+        std::fs::create_dir_all(s.meta()).unwrap();
+        std::fs::write(s.meta().join("mounts.json"), json!({ (key.as_str()): { "media": "ann/starbase-mounts/Media" } }).to_string()).unwrap();
+        for name in ["one.jpg", "two.jpg"] {
+            let f = s.full(&format!("ann/starbase-mounts/Media/Images/Sub/{name}"));
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, jpeg(&halves(16, 12))).unwrap();
+        }
+        mounts::fake_mount(&s, "ann/starbase-mounts/Media");
+        // Like James on the live server: Photos on for the whole account, "main" set to a folder inside it.
+        std::fs::create_dir_all(s.full("ann/Photos")).unwrap();
+        service(&s).unwrap().enable("ann", "ann").unwrap();
+        mounts::update_path(&s, &ann, Kind::Photos, "main", Some("ann/Photos"), None).unwrap();
+        mounts::add_path(&s, &ann, Kind::Photos, "ann/starbase-mounts/Media/Images/Sub", "").unwrap();
+        let svc = service(&s).unwrap();
+        let t = svc.request_scan("ann", true, true);
+        assert!(svc.wait_scan(t, Duration::from_secs(30)), "scan didn't finish");
+        assert_eq!(svc.rows("ann/starbase-mounts/Media/Images/Sub", true).len(), 2, "indexed");
+        let app: Shared = Arc::new(crate::App {
+            store: s,
+            base: root.clone(),
+            lock: std::sync::Mutex::new(()),
+            location: "here".into(),
+            auth: true,
+            site: None,
+            rooms: crate::live::Rooms::default(),
+            imports: Default::default(),
+            oidc: None,
+        });
+        // No /api/files?folder=… first: Drive never opened the folder, so nothing gave ids yet.
+        let names = |g: &Got| -> Vec<String> {
+            let mut n: Vec<String> =
+                g.json["photos"].as_array().map(|a| a.iter().filter_map(|p| p["name"].as_str().map(String::from)).collect()).unwrap_or_default();
+            n.sort();
+            n
+        };
+        let g = get(&app, "/api/photos?all=1", Some("ann"), &[]).await;
+        assert_eq!(names(&g), ["one.jpg", "two.jpg"], "everything: {}", g.json);
+        let g = get(&app, "/api/photos?folder=ann/starbase-mounts/Media/Images/Sub", Some("ann"), &[]).await;
+        assert_eq!(names(&g), ["one.jpg", "two.jpg"], "the folder: {}", g.json);
+        svc.stop();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
     async fn only_people_who_may_see_a_picture_get_it() {
         let root = tmp("http");
         let s = Store { root: root.clone(), keep: 3, spaces: true };
