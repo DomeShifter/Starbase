@@ -3,7 +3,7 @@
 //! (each shown as an example) that fill the box. The selection shows the format while you type;
 //! closing the window takes it back.
 
-use egui::{RichText, Stroke, vec2};
+use egui::RichText;
 use gridcraft_engine::core::Value;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
@@ -61,20 +61,10 @@ impl CustomNumber {
         let mut done = None;
         let mut closed = false;
         house::dialog(ctx, "starsheets_custom_number", 470.0, "Custom number formats", Some(&mut closed), |ui| {
-            ui.horizontal(|ui| {
-                let r = ui.add(
-                    egui::TextEdit::singleline(code)
-                        .desired_width(470.0 - 88.0 - house::S - 2.0 * house::M)
-                        .margin(vec2(house::M, house::S + 1.0))
-                        .hint_text("e.g. #,##0.00"),
-                );
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    done = Some(true);
-                }
-                if ui.add(house::primary("Apply")).clicked() {
-                    done = Some(true);
-                }
-            });
+            let r = house::text_box(ui, "Format code", code, "e.g. #,##0.00");
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                done = Some(true);
+            }
             ui.add_space(house::XS);
             ui.horizontal(|ui| {
                 house::note(ui, "Sample:");
@@ -84,20 +74,17 @@ impl CustomNumber {
             // The list's scroll handle keeps the house grey (the dialog's fields are white).
             ui.visuals_mut().widgets.inactive.bg_fill = house::SCROLL_HANDLE;
             egui::ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
-                crate::shell::menu_style_width(ui, ui.available_width());
                 for p in PRESETS {
-                    let r = ui.add(
-                        egui::Button::new(RichText::new(sample(&value, p)).size(house::BODY).color(theme::TEXT))
-                            .shortcut_text(RichText::new(*p).size(12.0).color(theme::TEXT_DIM))
-                            .frame_when_inactive(false)
-                            .min_size(vec2(ui.available_width(), house::ROW_HEIGHT)),
-                    );
-                    if r.clicked() {
+                    if house::pick_row(ui, &sample(&value, p), Some(p)).clicked() {
                         *code = p.to_string();
                     }
-                    ui.painter().hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(1.0, theme::DIVIDER));
                 }
             });
+            match house::actions_gated(ui, &["Cancel", "Apply"], !code.trim().is_empty()) {
+                Some(0) => done = Some(false),
+                Some(1) => done = Some(true),
+                _ => {}
+            }
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 done = Some(false);
             }

@@ -218,6 +218,12 @@ pub fn text_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui:
     framed_field(ui, look, egui::TextEdit::singleline(value), id, text::BODY, hint, radius::FIELD)
 }
 
+/// [`text_field`] for a password: the typed text shows as dots.
+pub fn password_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str) -> Response {
+    let id = ui.scope_id().with(("starbase_field", id_salt));
+    framed_field(ui, look, egui::TextEdit::singleline(value).password(true), id, text::BODY, hint, radius::FIELD)
+}
+
 /// A text box that grows with what is typed (a note, a comment): like [`text_field`], several lines.
 pub fn text_area(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str) -> Response {
     let id = ui.scope_id().with(("starbase_area", id_salt));

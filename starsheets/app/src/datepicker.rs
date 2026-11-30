@@ -1,7 +1,7 @@
 //! Sheets' date picker opens when editing a date-validation cell or double-clicking a cell
 //! formatted as a date. Choosing a day writes that date to the cell.
 
-use egui::{Align2, Color32, RichText, Sense, Ui, vec2};
+use egui::{Align2, Color32, Sense, Ui, vec2};
 use gridcraft_engine::core::{CellRef, Value, date::datetime_from_serial};
 use gridcraft_engine::model::ValidationKind;
 use gridcraft_engine::numfmt::{FormatKind, NumberFormat};
@@ -127,7 +127,7 @@ impl DatePicker {
                         }
                     }
                     ui.add_space(4.0);
-                    if ui.add(egui::Button::new(RichText::new("Today").size(crate::house::BODY).color(BLUE)).frame(false)).clicked() {
+                    if ui.add(crate::house::quiet_in("Today", BLUE)).clicked() {
                         picked = Some(today);
                     }
                 });
@@ -170,7 +170,7 @@ fn month_menu(ui: &mut Ui, month: &mut i64) {
 }
 
 fn year_menu(ui: &mut Ui, year: &mut i64, was_open: bool) -> bool {
-    let button = egui::Button::new(year.to_string()).right_text("▾");
+    let button = crate::house::quiet(&format!("{year} ▾"));
     let response = ui.add_sized(vec2(58.0, ui.spacing().interact_size.y), button);
     crate::house::target(ui.ctx(), "date-picker:year", response.rect);
     egui::Popup::menu(&response)
@@ -200,7 +200,7 @@ fn year_menu(ui: &mut Ui, year: &mut i64, was_open: bool) -> bool {
 }
 
 fn month_arrow(ui: &mut Ui, glyph: &str, label: &str, target: &str) -> bool {
-    let button = egui::Button::new(RichText::new(glyph).size(20.0)).frame_when_inactive(false);
+    let button = crate::house::quiet(glyph);
     let response = ui.add_sized(vec2(32.0, 32.0), button).on_hover_text(label);
     crate::house::target(ui.ctx(), target, response.rect);
     response.clicked()
