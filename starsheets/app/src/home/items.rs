@@ -92,7 +92,7 @@ impl Home {
             ui.add_space(house::S);
             // The crumbs get only the room the right-hand buttons leave (measured last frame), so a
             // narrow window truncates them instead of drawing them under Sort / Grid / List.
-            let reserve_id = egui::Id::new("drive_crumb_reserve");
+            let reserve_id = egui::Id::unique("drive_crumb_reserve");
             let reserve = ui.ctx().data(|d| d.get_temp::<f32>(reserve_id)).unwrap_or(320.0);
             let crumb_w = (ui.available_width() - reserve - house::S).max(0.0);
             let crumb_h = ui.available_height().clamp(36.0, 44.0);
