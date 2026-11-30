@@ -1507,7 +1507,7 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
     } else if id == "panel:customnumber" {
         ctx.data_mut(|m| m.insert_temp(egui::Id::unique(crate::customnumber::REQUEST), true));
     } else if id == "panel:fullscreen" {
-        toggle_fullscreen();
+        starbase_design::browser::toggle_fullscreen();
     } else if id == "panel:chart" {
         ctx.data_mut(|m| m.insert_temp(egui::Id::unique(crate::chartpanel::REQUEST), true));
     } else if id == "panel:dropdown" {
@@ -1741,18 +1741,6 @@ fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[Item]) -> f32 {
         }
     }
     width
-}
-
-/// View › Full screen: the browser's own full screen for the whole page; the same entry leaves it.
-fn toggle_fullscreen() {
-    #[cfg(target_arch = "wasm32")]
-    if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
-        if doc.fullscreen_element().is_some() {
-            doc.exit_fullscreen();
-        } else if let Some(el) = doc.document_element() {
-            let _ = el.request_fullscreen();
-        }
-    }
 }
 
 #[cfg(test)]

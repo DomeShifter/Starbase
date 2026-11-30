@@ -131,7 +131,7 @@ def check(browser, testn):
         assert s.wait_for(lambda: board()["archive"][0]["number"] == 1)
         s.click_text("kanban:archive")
         s.click_text("kanban:delete:0")
-        s.click_text("kanban:confirm-delete")
+        s.click_text("kanban_delete:ok")
         assert s.wait_for(lambda: board()["archive"] == [])
         s.click_text("kanban:archive")
         card("Third")
