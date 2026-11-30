@@ -320,6 +320,7 @@ pub fn empty_state(ui: &mut Ui, icon: Option<&str>, title: &str, hint: &str, but
 /// [`empty_state`] whose one button is outlined (a secondary pill), not the main one: for a page
 /// whose way forward is somewhere else ("Face recognition is off" → open Settings), so the
 /// page's main action stays the toolbar's. Targeted `empty:<label>`; true when clicked.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // only the browser People page uses it
 pub fn empty_state_outlined(ui: &mut Ui, icon: Option<&str>, title: &str, hint: &str, button: Option<&str>) -> bool {
     empty_state(ui, icon, title, hint, None);
     let Some(label) = button else { return false };
