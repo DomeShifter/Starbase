@@ -29,9 +29,9 @@ def main():
     S = ui.Session(br, base=base); S.sign_in("ada")
     S.open("drive"); S.hook("home:photos", on=True); time.sleep(2.5)
     S.hook("home:photos:tab", tab="photos"); time.sleep(4)
-    if not lib().get("groups"): S.click_xy(339, 244); time.sleep(6)  # first-run "Show this folder as photos?" card (no target name: fixed spot)
+    if not lib().get("groups") and "empty:ask:main" in (S.snapshot("targets") or {}): S.click_text("empty:ask:main"); time.sleep(6)  # first-run "Show this folder as photos?" card (no target name: fixed spot)
     S.wait_for(lambda: lib().get("groups"), secs=8)
-    if not lib().get("groups"): S.click_xy(771, 434); time.sleep(4)  # root folder is empty: "Show all photos"
+    if not lib().get("groups") and "empty:Show all photos" in (S.snapshot("targets") or {}): S.click_text("empty:Show all photos"); time.sleep(4)  # root folder is empty: "Show all photos"
     S.wait_for(lambda: lib().get("groups"), secs=30)
     L = lib(); groups = L.get("groups") or []
     rec("1 dated with headings", L.get("dated") is True and len(groups) > 0 and len(L.get("headings") or []) > 0, f"groups={groups[:4]}")

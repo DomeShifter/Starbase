@@ -41,6 +41,8 @@ pub mod current {
         pub const BODY: f32 = 14.0;
         pub const NOTE: f32 = 12.0;
         pub const CAPS: f32 = 11.0;
+        /// The heading of an empty page ([`crate::ui::empty_page`]).
+        pub const HEADING: f32 = 16.0;
         /// The Drive / Photos search box.
         pub const SEARCH: f32 = 16.0;
     }

@@ -72,8 +72,6 @@ pub(in crate::home) struct People {
     ask: Ask,
     /// When the list was last asked for again while models download (seconds, egui time).
     poll: f64,
-    /// "Scan now" (scan.rs): in the toolbar and on the People page.
-    pub scan: super::scan::ScanNow,
     /// The card whose name is being typed in place on the People list (its id), and whether
     /// the box still needs the keyboard.
     pub editing: Option<String>,
@@ -140,7 +138,7 @@ impl People {
                 .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "face": c.face, "cover": c.cover.as_ref().map(|x| &x.0)}))
                 .collect::<Vec<_>>()
         };
-        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.ask == Ask::Merge, "scan": self.scan.test_state(), "questions": self.asking().len(), "skipped": self.skipped.len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>()})
+        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.ask == Ask::Merge, "questions": self.asking().len(), "skipped": self.skipped.len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>()})
     }
 
     /// The questions not skipped, at most [`QUESTIONS`].
@@ -408,12 +406,10 @@ impl PhotoMode {
     }
 
     /// The page title row: only the page title (Guide rule 6, "Settings live in Settings": face
-    /// recognition on/off and the model download are in Settings → Photos; Scan now is in the
-    /// toolbar).
-    fn people_header(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let t = starbase_design::ui::page_title(ui, theme::look(), "People");
-        house::target(ctx, "people:title", t.rect);
-        house::target(ctx, "photos:page-title", t.rect);
+    /// recognition on/off, the model download and "Scan for new photos now" are in Settings →
+    /// Photos). Targets `people:title` and `photos:page-title`.
+    fn people_header(&mut self, ui: &mut Ui) {
+        house::page_title_row(ui, "people", "People", |_| {});
     }
 
     /// Work in progress and problems under the title: the model download, missing model files,
@@ -517,7 +513,7 @@ impl PhotoMode {
             return;
         }
         let st = self.alb.ppl.state.clone();
-        self.people_header(ui, &ctx);
+        self.people_header(ui);
         ui.add_space(house::S);
         if st.is_null() {
             house::status_line(ui, house::Status::Loading, "Loading…");
@@ -528,7 +524,7 @@ impl PhotoMode {
             let (title, hint, button) = off_view(&st);
             // In the browser the switch lives in Settings → Photos: an outlined button opens it.
             #[cfg(target_arch = "wasm32")]
-            if house::empty_state_outlined(ui, Some("groups"), title, hint, button.map(|_| SETTINGS_BUTTON)) {
+            if house::empty_view(ui, "people-off", "groups", title, hint, button.map(|_| SETTINGS_BUTTON), None).is_some() {
                 let _ = crate::account::request(&ctx, "photos-settings");
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -1087,14 +1083,14 @@ fn needs_models(st: &Json) -> bool {
 /// The off page's button in the browser: it opens Settings → Photos, where face recognition is
 /// switched on.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-const SETTINGS_BUTTON: &str = "Open face recognition settings";
+const SETTINGS_BUTTON: &str = "Turn on in Settings";
 
 /// The off page (an empty state): title, hint and the one main button (none while the models
 /// download, or for someone who may not turn it on).
 fn off_view(st: &Json) -> (&'static str, &'static str, Option<&'static str>) {
     const TITLE: &str = "Face recognition is off";
     if st["can_toggle"].as_bool() != Some(true) {
-        return (TITLE, "Ask the owner of this server to turn it on.", None);
+        return (TITLE, "Ask the server owner to turn on face grouping.", None);
     }
     let hint = "It groups the same face across your pictures. It runs on this server only; nothing is sent anywhere.";
     if st["download"]["busy"].as_bool() == Some(true) {

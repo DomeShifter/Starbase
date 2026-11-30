@@ -523,9 +523,7 @@ impl PhotoMode {
             self.map.fitted = false;
             self.map.open = None;
         }
-        ui.horizontal(|ui| {
-            let title = starbase_design::ui::page_title(ui, theme::look(), "Places");
-            house::target(ui.ctx(), "photos:page-title", title.rect);
+        house::page_title_row(ui, "places", "Places", |ui| {
             if self.map.loaded && self.map.pics.is_empty() {
                 ui.label(RichText::new("No pictures with a position (GPS) yet.").size(house::NOTE).color(theme::text_dim()));
             }
