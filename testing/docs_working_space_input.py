@@ -84,6 +84,15 @@ for theme in ("light", "dark"):
         s.shot(f"docs-compact-{theme}")
         s.key("ctrl+shift+f")
         check("compact: menus back", s.snapshot("shell.compact") is False and tgt(s, "menu:View") is not None)
+        # An old stored compact flag is moved to the shared key.
+        s.pg.evaluate("localStorage.removeItem('starbase.compact.docs'); localStorage.setItem('stardocs.flags', 'compact')")
+        s.pg.reload(wait_until="commit")
+        s.pg.wait_for_function("window.stardocs", timeout=180000)
+        time.sleep(3)
+        check("old compact flag is migrated", s.snapshot("shell.compact") is True and tgt(s, "menu:View") is None, s.snapshot("shell.compact"))
+        check("migrated to the shared key", s.pg.evaluate("localStorage.getItem('starbase.compact.docs')") is not None)
+        s.key("ctrl+shift+f")
+        check("migrated: menus back", s.snapshot("shell.compact") is False and tgt(s, "menu:View") is not None)
         # Full screen: View > Full screen, then F11, each left with Esc.
         s.click_text("menu:View")
         s.click_text("Full screen")
