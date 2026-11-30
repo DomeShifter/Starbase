@@ -44,14 +44,8 @@ def set_role(s, who, role):
 
 
 def light(s, theme):
-    """Photos has its own theme (default dark): the account menu's "Light theme" row."""
-    if theme == "light":
-        click(s, "photos:view-menu")
-        row = [t for t in tg(s) if "ight theme" in t or "heme" in t]
-        assert row, [t for t in tg(s) if len(t) < 40]
-        s.click_text(row[0])
-        if "ight theme" not in row[0] and "heme" in row[0]:
-            pass
+    """Photo Mode is always dark (no Light theme row since #188): nothing to switch."""
+    return
 
 
 def to_albums(s):
@@ -106,7 +100,7 @@ def run(browser, testn, theme):
         print("bob sees", len(pics), "pictures; folder fields sent:", {p.get("folder") for p in sent}, flush=True)
         assert len(pics) == 2 and all(not p.get("folder") for p in sent), "a guest saw a folder name"
         t = tg(b)
-        for g in ("pill-Add photos", "pill-Share", "pill-Rename", "pill-Delete album"):
+        for g in ("pill-Add photos", "pill-Share", "pill-Rename", "pill-Delete album", "album:more"):
             assert g not in t, f"Viewer sees {g}"
         b.shot("4-viewer-album")
         b._at(*b._locate("photos:tile:0"))

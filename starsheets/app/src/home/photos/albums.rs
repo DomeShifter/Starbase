@@ -13,6 +13,8 @@ use crate::house;
 use crate::store::{Backend, Method, enc};
 use crate::theme;
 
+const RADIUS: u8 = starbase_design::guide::radius::LARGE;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::home) enum Tab {
     #[default]
@@ -69,6 +71,8 @@ pub(in crate::home) struct Card {
     pub owner: String,
     pub owner_name: String,
     pub role: String,
+    /// My album has members (the server's `shared`): the card says "· shared".
+    pub shared: bool,
 }
 
 impl Card {
@@ -174,6 +178,68 @@ pub(in crate::home) struct Albums {
     pub(super) role: String,
     /// The album's Share dialog (share.rs).
     pub(super) share: super::share::AlbumShare,
+    /// The opened album's ⋮ menu (Rename, Download all, Delete album) is open.
+    more: bool,
+}
+
+/// An album card's size (card 127 step 7): a 4:3 cover with the name and a count line under it.
+const CARD_W: f32 = 200.0;
+const COVER_H: f32 = CARD_W * 3.0 / 4.0;
+
+/// The line under an album card: "4 pictures", "4 pictures · shared" (mine, with members), or
+/// "4 pictures · shared by Ann" (someone else's).
+pub(super) fn card_line(c: &Card) -> String {
+    let n = format!("{} {}", c.count, if c.count == 1 { "picture" } else { "pictures" });
+    if !c.owner.is_empty() {
+        format!("{n} · shared by {}", c.owner_name)
+    } else if c.shared {
+        format!("{n} · shared")
+    } else {
+        n
+    }
+}
+
+/// The part of a `w` × `h` picture that fills a box of `aspect` (width / height), its middle, as
+/// texture coordinates.
+pub(super) fn fill_uv(w: f32, h: f32, aspect: f32) -> egui::Rect {
+    let full = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    if w <= 0.0 || h <= 0.0 || aspect <= 0.0 {
+        return full;
+    }
+    let a = w / h;
+    if a > aspect {
+        let cut = (1.0 - aspect / a) / 2.0;
+        egui::Rect::from_min_max(egui::pos2(cut, 0.0), egui::pos2(1.0 - cut, 1.0))
+    } else {
+        let cut = (1.0 - a / aspect) / 2.0;
+        egui::Rect::from_min_max(egui::pos2(0.0, cut), egui::pos2(1.0, 1.0 - cut))
+    }
+}
+
+/// A button at the right of an opened album's title row, in screen order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Head {
+    Share,
+    Slideshow,
+    AddPhotos,
+}
+
+/// A row of an opened album's ⋮ menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum More {
+    Rename,
+    DownloadAll,
+    Delete,
+}
+
+/// What an opened album offers (card 127 step 7): Share (the main button) for a manager,
+/// Slideshow when it has pictures, Add photos for an editor; the ⋮ menu holds Rename (manager),
+/// Download all (my own album, with pictures) and Delete album (only the owner).
+pub(super) fn album_head(role: &str, mine: bool, has_pics: bool) -> (Vec<Head>, Vec<More>) {
+    let (edit, manage) = may(role);
+    let head = [(Head::Share, manage), (Head::Slideshow, has_pics), (Head::AddPhotos, edit)];
+    let more = [(More::Rename, manage), (More::DownloadAll, mine && has_pics), (More::Delete, mine)];
+    (head.into_iter().filter(|x| x.1).map(|x| x.0).collect(), more.into_iter().filter(|x| x.1).map(|x| x.0).collect())
 }
 
 /// One row of the left list.
@@ -227,6 +293,7 @@ pub(super) fn cards(v: &Json, key: &str) -> Vec<Card> {
             owner: c["owner"].as_str().unwrap_or("").to_string(),
             owner_name: c["owner_name"].as_str().or(c["owner"].as_str()).unwrap_or("").to_string(),
             role: c["role"].as_str().unwrap_or("").to_string(),
+            shared: c["shared"].as_bool().unwrap_or(false),
         })
         .collect()
 }
@@ -369,7 +436,9 @@ impl Albums {
     #[cfg(target_arch = "wasm32")]
     pub fn test_state(&self) -> Json {
         let c = |v: &Vec<Card>| {
-            v.iter().map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "cover": c.cover.as_ref().map(|c| &c.0)})).collect::<Vec<_>>()
+            v.iter()
+                .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "cover": c.cover.as_ref().map(|c| &c.0), "line": card_line(c)}))
+                .collect::<Vec<_>>()
         };
         let mut sel: Vec<&String> = self.selected.iter().collect();
         sel.sort();
@@ -381,6 +450,11 @@ impl Albums {
                 "role": c.role, "count": c.count})).collect::<Vec<_>>(),
             "share": self.share.test_state(),
             "selecting": !self.selected.is_empty(), "selected": sel,
+            "ask": format!("{:?}", self.ask), "more": self.more,
+            "head": self.open.as_ref().map(|c| {
+                let (h, m) = album_head(&self.role, c.owner.is_empty(), c.count > 0);
+                json!({"buttons": h.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>(), "menu": m.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>()})
+            }),
         })
     }
 }
@@ -477,49 +551,7 @@ impl PhotoMode {
                     self.viewer = None;
                 }
                 ui.add_space(house::S);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&c.name).size(house::TITLE).color(theme::text()));
-                    let n = self.pics.len();
-                    ui.label(
-                        RichText::new(format!("{n} {}", if n == 1 { "picture" } else { "pictures" })).size(house::BODY).color(theme::text_dim()),
-                    );
-                    if t == Tab::Events && !self.pics.is_empty() && self.pill(ui, "Save as album", false) {
-                        self.create(ui.ctx(), store, &c.name, true);
-                    }
-                    if t == Tab::Albums {
-                        let (edit, manage) = may(&self.alb.role);
-                        if edit && self.pill(ui, "Add photos", false) {
-                            self.open_picker(ui.ctx(), store);
-                        }
-                        if manage && self.pill(ui, "Share", false) {
-                            self.alb.share.open(ui.ctx(), store, &self.library_inbox, &c);
-                        }
-                        if manage && self.pill(ui, "Rename", false) {
-                            self.alb.text = c.name.clone();
-                            self.alb.ask = Ask::Rename;
-                        }
-                        // Only the owner deletes an album (it never deletes the pictures).
-                        if c.owner.is_empty() && self.pill(ui, "Delete album", false) {
-                            self.alb.ask = Ask::Delete;
-                        }
-                        if !c.owner.is_empty() {
-                            let r = ui.label(
-                                RichText::new(format!("Shared by {} · {}", c.owner_name, role_words(&self.alb.role)))
-                                    .size(house::NOTE)
-                                    .color(theme::text_dim()),
-                            );
-                            house::target(ui.ctx(), "album:shared_by", r.rect);
-                        } else if self.alb.members.len() > 1 {
-                            let n = self.alb.members.len() - 1;
-                            let r = ui.label(
-                                RichText::new(format!("Shared with {n} {}", if n == 1 { "person" } else { "people" }))
-                                    .size(house::NOTE)
-                                    .color(theme::text_dim()),
-                            );
-                            house::target(ui.ctx(), "album:shared_with", r.rect);
-                        }
-                    }
-                });
+                self.album_head_ui(ui, store, &c);
             }
             self.pick_ui(ui, store);
             ui.add_space(house::S);
@@ -560,7 +592,10 @@ impl PhotoMode {
             self.alb.boot_cards(&ctx, store, &self.library_inbox);
         } else if t == Tab::Albums {
             house::page_title_row(ui, "albums", "Albums", |ui| {
-                if self.pill(ui, "New album", false) {
+                let r = ui.add(house::secondary("New album"));
+                house::target(&ctx, "albums:new", r.rect);
+                house::target(&ctx, "pill-New album", r.rect);
+                if r.clicked() {
                     self.alb.text.clear();
                     self.alb.ask = Ask::New;
                 }
@@ -643,31 +678,137 @@ impl PhotoMode {
     }
 
     fn card_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, c: &Card) -> bool {
-        let side = 176.0;
-        let (rect, resp) = ui.allocate_exact_size(vec2(side, side + 40.0), Sense::click());
-        let img = egui::Rect::from_min_size(rect.min, vec2(side, side));
+        let (rect, resp) = ui.allocate_exact_size(vec2(CARD_W, COVER_H + 44.0), Sense::click());
+        let img = egui::Rect::from_min_size(rect.min, vec2(CARD_W, COVER_H));
         let p = ui.painter_at(rect);
-        p.rect_filled(img, 8, Color32::from_rgb(0xE8, 0xEA, 0xED));
+        // Photos is dark only: an empty cover is a dark grey rounded box.
+        p.rect_filled(img, RADIUS, Color32::from_gray(0x30));
         if let Some((id, v)) = &c.cover {
             self.want_id(ctx, store, id, Some(v), SMALL);
             let frame = self.frame;
             if let Some(t) = self.tex.get(&(id.clone(), SMALL), frame) {
                 let [w, h] = t.size();
-                p.image(t.id(), img, super::cover_uv(w as f32, h as f32), Color32::WHITE);
+                egui::Image::from_texture(egui::load::SizedTexture::new(t.id(), img.size()))
+                    .uv(fill_uv(w as f32, h as f32, CARD_W / COVER_H))
+                    .corner_radius(RADIUS)
+                    .paint_at(ui, img);
             }
         }
         if resp.hovered() {
-            p.rect_filled(img, 8, Color32::from_black_alpha(30));
+            p.rect_filled(img, RADIUS, Color32::from_black_alpha(40));
         }
-        let name: String = if c.name.chars().count() > 24 { c.name.chars().take(22).chain("…".chars()).collect() } else { c.name.clone() };
-        p.text(rect.min + vec2(2.0, side + 6.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(house::BODY), theme::text());
+        let name: String = if c.name.chars().count() > 26 { c.name.chars().take(24).chain("…".chars()).collect() } else { c.name.clone() };
+        p.text(rect.min + vec2(2.0, COVER_H + 8.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(house::BODY), theme::text());
         house::target(ctx, &format!("album-card:{}", c.name), rect);
-        let mut n = format!("{} {}", c.count, if c.count == 1 { "picture" } else { "pictures" });
-        if !c.owner.is_empty() {
-            n = format!("{} · {n}", c.owner_name);
-        }
-        p.text(rect.min + vec2(2.0, side + 24.0), egui::Align2::LEFT_TOP, n, egui::FontId::proportional(house::NOTE), theme::text_dim());
+        p.text(
+            rect.min + vec2(2.0, COVER_H + 26.0),
+            egui::Align2::LEFT_TOP,
+            card_line(c),
+            egui::FontId::proportional(house::NOTE),
+            theme::text_dim(),
+        );
         resp.clicked()
+    }
+
+    /// An opened album's, place's or moment's title row (card 127 step 7): the title (click to
+    /// rename an album I manage) and the count at the left; at the right Share (main), Slideshow,
+    /// Add photos and ⋮ (Rename, Download all, Delete album). Who shares it goes on a note below.
+    fn album_head_ui(&mut self, ui: &mut Ui, store: &Backend, c: &Card) {
+        let ctx = ui.ctx().clone();
+        let t = self.alb.tab;
+        let albums = t == Tab::Albums;
+        let manage = albums && may(&self.alb.role).1;
+        let (head, more) = if albums { album_head(&self.alb.role, c.owner.is_empty(), !self.pics.is_empty()) } else { (Vec::new(), Vec::new()) };
+        ui.horizontal(|ui| {
+            let title = egui::Label::new(RichText::new(&c.name).size(house::TITLE).color(theme::text()))
+                .sense(if manage { Sense::click() } else { Sense::hover() })
+                .selectable(false);
+            let title = ui.add(title);
+            house::target(&ctx, "album:title", title.rect);
+            if manage && title.on_hover_cursor(egui::CursorIcon::Text).on_hover_text("Rename").clicked() {
+                self.alb.text = c.name.clone();
+                self.alb.ask = Ask::Rename;
+            }
+            let n = self.pics.len();
+            let count =
+                ui.label(RichText::new(format!("{n} {}", if n == 1 { "picture" } else { "pictures" })).size(house::BODY).color(theme::text_dim()));
+            house::target(&ctx, "album:count", count.rect);
+            if t == Tab::Events && !self.pics.is_empty() && self.pill(ui, "Save as album", false) {
+                self.create(&ctx, store, &c.name, true);
+            }
+            // Right to left: the first added is the rightmost (⋮), Share ends up leftmost.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !more.is_empty() {
+                    let b = house::icon_button(ui, "more_vert", "More", self.alb.more);
+                    house::target(&ctx, "album:more", b.rect);
+                    let open = egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                        house::menu(ui, 220.0);
+                        for m in &more {
+                            match m {
+                                More::Rename => {
+                                    if house::menu_row(ui, Some("edit"), "Rename", "", true) {
+                                        self.alb.text = c.name.clone();
+                                        self.alb.ask = Ask::Rename;
+                                    }
+                                }
+                                More::DownloadAll => {
+                                    if house::menu_row(ui, Some("download"), "Download all", "", true) {
+                                        self.download_album(&ctx);
+                                    }
+                                }
+                                More::Delete => {
+                                    house::menu_sep(ui);
+                                    if house::menu_row_danger(ui, Some("delete"), "Delete album", "", true) {
+                                        self.alb.ask = Ask::Delete;
+                                    }
+                                }
+                            }
+                        }
+                    });
+                    self.alb.more = open.is_some();
+                }
+                for h in head.iter().rev() {
+                    let (r, names): (egui::Response, &[&str]) = match h {
+                        Head::AddPhotos => (ui.add(house::secondary("Add photos")), &["album:add", "pill-Add photos"]),
+                        Head::Slideshow => (ui.add(house::secondary("Slideshow")), &["album:slideshow"]),
+                        Head::Share => (ui.add(house::primary("Share")), &["album:share", "pill-Share"]),
+                    };
+                    for n in names {
+                        house::target(&ctx, n, r.rect);
+                    }
+                    if r.clicked() {
+                        match h {
+                            Head::AddPhotos => self.open_picker(&ctx, store),
+                            Head::Slideshow => self.slideshow(&ctx),
+                            Head::Share => self.alb.share.open(&ctx, store, &self.library_inbox, c),
+                        }
+                    }
+                }
+            });
+        });
+        if albums && !c.owner.is_empty() {
+            let r = ui.label(
+                RichText::new(format!("Shared by {} · {}", c.owner_name, role_words(&self.alb.role))).size(house::NOTE).color(theme::text_dim()),
+            );
+            house::target(&ctx, "album:shared_by", r.rect);
+        } else if albums && self.alb.members.len() > 1 {
+            let n = self.alb.members.len() - 1;
+            let r = ui.label(
+                RichText::new(format!("Shared with {n} {}", if n == 1 { "person" } else { "people" })).size(house::NOTE).color(theme::text_dim()),
+            );
+            house::target(&ctx, "album:shared_with", r.rect);
+        }
+    }
+
+    /// Download all (the album's ⋮): every picture in it, stacked RAW twins too, as one .zip.
+    fn download_album(&mut self, ctx: &egui::Context) {
+        let ids: Vec<String> = self.pics.iter().flat_map(|p| p.with_stack()).collect();
+        if ids.is_empty() {
+            return;
+        }
+        super::pick::download_all(&ids);
+        let n = self.pics.len();
+        self.say(ctx, if n == 1 { "Downloading 1 picture".into() } else { format!("Downloading {n} pictures") }, None);
     }
 
     /// Under the bar: the name box, the delete question, and what to do with the selection.
@@ -680,8 +821,12 @@ impl PhotoMode {
                     ui.label(
                         RichText::new(if self.alb.ask == Ask::New { "Album name" } else { "New name" }).size(house::BODY).color(theme::text_dim()),
                     );
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.alb.text).desired_width(220.0));
-                    let go = self.pill(ui, "OK", false) || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                    let r = ui.add_sized([220.0, house::FIELD_HEIGHT], house::field(&mut self.alb.text, house::BODY));
+                    if !r.lost_focus() && ui.memory(|m| m.focused().is_none()) {
+                        r.request_focus(); // typing works straight away, without a second click
+                    }
+                    let verb = if self.alb.ask == Ask::New { "Create album" } else { "Rename album" };
+                    let go = self.pill(ui, verb, false) || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                     if go && !self.alb.text.trim().is_empty() {
                         let name = self.alb.text.trim().to_string();
                         if self.alb.ask == Ask::Rename {
@@ -699,18 +844,18 @@ impl PhotoMode {
                 });
             }
             Ask::Delete => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Delete this album? The pictures stay where they are.").size(house::BODY).color(theme::text()));
-                    if self.pill(ui, "Delete", false) {
+                let name = open.as_ref().map_or(String::new(), |c| c.name.clone());
+                let line = format!("\u{201c}{name}\u{201d} goes away, also for anyone it is shared with. The pictures stay where they are.");
+                match house::confirm(&ctx, "album_delete", "Delete album?", &line, "Delete album") {
+                    starbase_design::ui::Confirm::Yes => {
                         if let Some(c) = &open {
                             self.delete(&ctx, store, &c.id);
                         }
                         self.alb.ask = Ask::None;
                     }
-                    if self.pill(ui, "Cancel", false) {
-                        self.alb.ask = Ask::None;
-                    }
-                });
+                    starbase_design::ui::Confirm::Cancel => self.alb.ask = Ask::None,
+                    starbase_design::ui::Confirm::Open => {}
+                }
             }
             Ask::None => {}
         }
@@ -833,6 +978,66 @@ impl PhotoMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Card 127 step 7: every role × mine × pictures gives the right buttons and ⋮ rows.
+    #[test]
+    fn an_opened_album_offers_what_the_role_allows() {
+        use {Head::*, More::*};
+        let cases: [(&str, bool, bool, &[Head], &[More]); 8] = [
+            ("manager", true, true, &[Share, Slideshow, AddPhotos], &[Rename, DownloadAll, Delete]),
+            ("manager", true, false, &[Share, AddPhotos], &[Rename, Delete]),
+            ("manager", false, true, &[Share, Slideshow, AddPhotos], &[Rename]),
+            ("editor", false, true, &[Slideshow, AddPhotos], &[]),
+            ("editor", false, false, &[AddPhotos], &[]),
+            ("viewer", false, true, &[Slideshow], &[]),
+            ("viewer", false, false, &[], &[]),
+            ("", false, true, &[Slideshow], &[]),
+        ];
+        for (role, mine, pics, h, m) in cases {
+            assert_eq!(album_head(role, mine, pics), (h.to_vec(), m.to_vec()), "{role} mine={mine} pics={pics}");
+        }
+    }
+
+    /// The line under each kind of album card.
+    #[test]
+    fn album_cards_say_how_many_and_shared() {
+        let card = |count, shared, owner: &str| Card {
+            count,
+            shared,
+            owner: owner.into(),
+            owner_name: if owner.is_empty() { String::new() } else { "Ann".into() },
+            ..Card::default()
+        };
+        for (c, want) in [
+            (card(4, false, ""), "4 pictures"),
+            (card(1, false, ""), "1 picture"),
+            (card(0, false, ""), "0 pictures"),
+            (card(4, true, ""), "4 pictures · shared"),
+            (card(2, false, "ann"), "2 pictures · shared by Ann"),
+        ] {
+            assert_eq!(card_line(&c), want);
+        }
+        let v = json!({"albums": [{"id": "a", "name": "A", "count": 4, "shared": true}, {"id": "b", "name": "B", "count": 1}]});
+        let got: Vec<bool> = cards(&v, "albums").iter().map(|c| c.shared).collect();
+        assert_eq!(got, [true, false]);
+    }
+
+    /// Album covers are 4:3 and crop the middle of wide, tall and square pictures.
+    #[test]
+    fn album_covers_crop_to_four_by_three() {
+        assert!((CARD_W / COVER_H - 4.0 / 3.0).abs() < 1e-6);
+        let a = 4.0 / 3.0;
+        for (w, h) in [(400.0, 300.0), (1600.0, 900.0), (300.0, 300.0), (600.0, 1200.0), (0.0, 10.0)] {
+            let uv = fill_uv(w, h, a);
+            assert!(uv.min.x >= 0.0 && uv.min.y >= 0.0 && uv.max.x <= 1.0 && uv.max.y <= 1.0, "{w}x{h}: {uv:?}");
+            // Left/right and top/bottom cuts are equal (the middle), and the shown part is 4:3.
+            assert!((uv.min.x - (1.0 - uv.max.x)).abs() < 1e-6 && (uv.min.y - (1.0 - uv.max.y)).abs() < 1e-6);
+            if w > 0.0 {
+                let shown = (uv.width() * w) / (uv.height() * h);
+                assert!((shown - a).abs() < 1e-3, "{w}x{h}: {shown}");
+            }
+        }
+    }
 
     /// The left list: views above the divider, tools and settings below, no More menu.
     #[test]
