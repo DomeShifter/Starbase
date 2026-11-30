@@ -384,6 +384,11 @@ pub fn empty_state_outlined(ui: &mut Ui, icon: Option<&str>, title: &str, hint: 
     r.inner.clicked()
 }
 
+/// Settings > Photos asked Photos for a scan (a `bool`; home/photos/scan.rs takes it).
+pub(crate) const PHOTOS_SCAN_ASKED: &str = "starbase_photos_scan_asked";
+/// What that scan says: `(words, running, Some(face progress 0..1))`, written by Photos.
+pub(crate) const PHOTOS_SCAN_SAID: &str = "starbase_photos_scan_said";
+
 /// The shared empty page (design `ui::empty_page`, card 127): centred dim icon, 16 px heading,
 /// one 14 px line, an optional main button and an optional outlined secondary one. Targets
 /// `empty:<key>` (the heading), `empty:<key>:main`, `empty:<key>:second` and `empty:<label>` for

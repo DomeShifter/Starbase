@@ -174,10 +174,7 @@ pub fn open_menu(ctx: &egui::Context) -> Result<(), String> {
 pub(crate) const FACES_SETTINGS_CHANGED: &str = "starbase_faces_settings_changed";
 pub(crate) const LIBRARY_SETTINGS_CHANGED: &str = "starbase_library_settings_changed";
 const PHOTOS_AVAILABLE: &str = "starbase_photos_available";
-/// Settings > Photos asked Photos for a scan (a `bool`; home/photos/scan.rs takes it).
-pub(crate) const PHOTOS_SCAN_ASKED: &str = "starbase_photos_scan_asked";
-/// What that scan says: `(words, running, Some(face progress 0..1))`, written by Photos.
-pub(crate) const PHOTOS_SCAN_SAID: &str = "starbase_photos_scan_said";
+use crate::house::{PHOTOS_SCAN_ASKED, PHOTOS_SCAN_SAID};
 
 fn browser_settings() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
@@ -1535,14 +1532,14 @@ impl Account {
     /// "Scan for new photos now" (card 127, was "Scan now" in the Photos toolbar): asks Photos
     /// through egui memory and shows the words Photos leaves there.
     fn scan_now_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let said: Option<(String, bool, Option<f32>)> = ctx.data(|d| d.get_temp(egui::Id::new(PHOTOS_SCAN_SAID)));
+        let said: Option<(String, bool, Option<f32>)> = ctx.data(|d| d.get_temp(egui::Id::unique(PHOTOS_SCAN_SAID)));
         let running = said.as_ref().is_some_and(|s| s.1);
         ui.horizontal(|ui| {
             let b = ui.add_enabled(!running, house::secondary_in("Scan for new photos now", house::BLUE));
             house::target(ctx, "settings:photos-scan-now", b.rect);
             if b.clicked() {
-                ctx.data_mut(|d| d.insert_temp(egui::Id::new(PHOTOS_SCAN_ASKED), true));
-                ctx.data_mut(|d| d.insert_temp(egui::Id::new(PHOTOS_SCAN_SAID), ("Looking for new photos…".to_string(), true, None::<f32>)));
+                ctx.data_mut(|d| d.insert_temp(egui::Id::unique(PHOTOS_SCAN_ASKED), true));
+                ctx.data_mut(|d| d.insert_temp(egui::Id::unique(PHOTOS_SCAN_SAID), ("Looking for new photos…".to_string(), true, None::<f32>)));
             }
             if let Some((words, _, _)) = said.filter(|s| !s.0.is_empty()) {
                 let l = ui.label(RichText::new(words).size(house::NOTE).color(theme::text_dim()));

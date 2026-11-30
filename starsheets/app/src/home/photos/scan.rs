@@ -10,9 +10,9 @@ use serde_json::{Value as Json, json};
 use crate::store::{Backend, Method};
 
 /// egui memory key: Settings > Photos asked for a scan (a `bool`, taken by [`ScanNow::tick`]).
-pub(crate) use crate::account::PHOTOS_SCAN_ASKED as SCAN_ASKED;
+pub(crate) use crate::house::PHOTOS_SCAN_ASKED as SCAN_ASKED;
 /// egui memory key: what the scan says now, `(words, running, Some(face progress 0..1))`.
-pub(crate) use crate::account::PHOTOS_SCAN_SAID as SCAN_SAID;
+pub(crate) use crate::house::PHOTOS_SCAN_SAID as SCAN_SAID;
 
 #[derive(Default)]
 pub(in crate::home) struct ScanNow {
@@ -58,7 +58,7 @@ impl ScanNow {
     /// Each frame: starts a scan Settings asked for, follows a running one, and leaves its words
     /// in [`SCAN_SAID`]. True once, when a scan has just finished (to refresh lists).
     pub fn tick(&mut self, ctx: &egui::Context, store: &Backend) -> bool {
-        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new(SCAN_ASKED))).unwrap_or(false) && !self.running {
+        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(SCAN_ASKED))).unwrap_or(false) && !self.running {
             self.start(ctx, store);
         }
         let st = self.st.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -98,7 +98,7 @@ impl ScanNow {
             let last = &st["last"]["faces"];
             last["done"].as_u64().unwrap_or(0) as f32 / last["all"].as_u64().unwrap_or(1).max(1) as f32
         });
-        ctx.data_mut(|d| d.insert_temp(egui::Id::new(SCAN_SAID), (self.said.clone(), self.running, progress)));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(SCAN_SAID), (self.said.clone(), self.running, progress)));
         finished
     }
 
