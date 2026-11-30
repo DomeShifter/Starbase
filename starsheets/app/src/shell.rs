@@ -1156,8 +1156,23 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
     let me = crate::account::header_me(ui.ctx()).map(|(m, pic)| (m.name, m.username, m.colour, pic));
     #[cfg(not(target_arch = "wasm32"))]
     let me: Option<(String, String, String, Option<egui::TextureHandle>)> = None;
-    let me = me.as_ref().map(|(name, username, colour, pic)| starbase_design::account::Me { name, username, colour, picture: pic.clone(), can_edit_picture: true });
-    let bar = starbase_design::header::Bar { save: &info, dark: theme::photo_dark(), page: theme::page(), comments: None, share, search: true, app: "sheets", me };
+    let me = me.as_ref().map(|(name, username, colour, pic)| starbase_design::account::Me {
+        name,
+        username,
+        colour,
+        picture: pic.clone(),
+        can_edit_picture: true,
+    });
+    let bar = starbase_design::header::Bar {
+        save: &info,
+        dark: theme::photo_dark(),
+        page: theme::page(),
+        comments: None,
+        share,
+        search: true,
+        app: "sheets",
+        me,
+    };
     let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
     let out = starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
         starbase_design::header::Part::Name(room) => {

@@ -158,15 +158,8 @@ fn no_new_hand_made_ui() {
 /// Card "One shared app header": the header's shared pieces (app icon + switcher, the account
 /// picture and menu, Share) are drawn only by `starbase_design::header` / `account`. An app that
 /// draws its own copy fails here: pass data to `header::two_line` instead.
-const HEADER_ONLY: [&str; 7] = [
-    "fn avatar(",
-    "fn parse_colour(",
-    "app_switcher(",
-    "topbar::app_logo(",
-    "Share with people or by link",
-    "\"Hi, {",
-    "fn paint_avatar(",
-];
+const HEADER_ONLY: [&str; 7] =
+    ["fn avatar(", "fn parse_colour(", "app_switcher(", "topbar::app_logo(", "Share with people or by link", "\"Hi, {", "fn paint_avatar("];
 
 #[test]
 fn header_pieces_live_in_the_design_crate() {

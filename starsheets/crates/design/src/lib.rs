@@ -602,6 +602,7 @@ mod tests;
 
 #[cfg(feature = "egui")]
 pub mod account;
+#[cfg(feature = "egui")]
 pub mod header;
 pub mod headerfit;
 #[cfg(feature = "egui")]

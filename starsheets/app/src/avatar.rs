@@ -8,13 +8,12 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use egui::{Color32, Rect, RichText, Sense, Ui, pos2, vec2};
+use egui::{Color32, RichText, Sense, Ui, pos2, vec2};
 use serde_json::{Value as Json, json};
 
 use crate::avatarcrop::{Crop, MAX_UPLOAD, MAX_ZOOM};
 use crate::files::{Method, enc, fetch};
 use crate::house;
-use crate::theme;
 
 /// The editor's square, and the biggest side the chosen picture is shown at.
 const STAGE: f32 = 320.0;

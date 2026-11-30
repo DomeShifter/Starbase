@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use egui::{Align2, Color32, RichText, Sense, Ui, vec2};
+use egui::{Color32, RichText, Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
 use wasm_bindgen::JsCast;
 
@@ -242,6 +242,19 @@ pub fn header_done(ctx: &egui::Context, out: &starbase_design::account::Out) {
     if out.edit_picture {
         crate::avatar::open();
     }
+}
+
+/// The shared account button on its own, for the screens not yet on the shared header (Drive,
+/// Kanban, Notes: they move to `header::two_line` in a later PR).
+pub fn me_ui(ui: &mut Ui) {
+    let Some((m, pic)) = header_me(ui.ctx()) else { return };
+    let me = starbase_design::account::Me { name: &m.name, username: &m.username, colour: &m.colour, picture: pic, can_edit_picture: true };
+    let mut targets = Vec::new();
+    let out = starbase_design::account::button(ui, theme::look(), &me, &mut targets, &mut menu_rows);
+    for (name, rect) in &targets {
+        house::target(ui.ctx(), name, *rect);
+    }
+    header_done(ui.ctx(), &out);
 }
 
 /// Sheets' own rows in the shared account menu (under the head the header draws).

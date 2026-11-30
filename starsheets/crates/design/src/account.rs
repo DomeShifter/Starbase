@@ -72,14 +72,14 @@ pub fn paint_avatar(ui: &Ui, rect: Rect, name: &str, colour: &str, picture: Opti
 
 /// The account menu's popup id (the test hooks open it and report whether it is open).
 pub fn menu_id() -> egui::Id {
-    egui::Id::new("starbase_account_menu")
+    egui::Id::unique("starbase_account_menu")
 }
 
 /// The round pencil on the bottom right of the big picture. True when clicked.
 fn edit_button(ui: &Ui, look: &Look, icon: Rect, out: &mut Vec<(String, Rect)>) -> bool {
     let centre = icon.right_bottom() - vec2(10.0, 10.0);
     let rect = Rect::from_center_size(centre, vec2(26.0, 26.0));
-    let r = ui.interact(rect, egui::Id::new("starbase_avatar_edit"), Sense::click()).on_hover_text("Change your picture");
+    let r = ui.interact(rect, egui::Id::unique("starbase_avatar_edit"), Sense::click()).on_hover_text("Change your picture");
     out.push(("account:avatar-edit".into(), rect));
     let p = ui.painter();
     p.circle(centre, 13.0, if r.hovered() { look.hover } else { look.card }, Stroke::new(1.0, look.edge));
