@@ -95,6 +95,9 @@ def check(browser, testn):
         # Photos settings Add folder opens its picker (left over from card 138)
         s.click_text("account:avatar", button=3)
         assert s.wait_for(lambda: tg().get("settings:dark"), secs=8)
+        if os.environ.get("STARBASE_THEME") == "dark":  # Drive dialogs follow Settings > Appearance > Dark
+            if not (s.snapshot("account") or {}).get("dark"):
+                s.click_text("settings:dark"); time.sleep(0.8)
         s.click_text("tab:Folders")
         assert s.wait_for(lambda: tg().get("settings:folders:photos:add"), secs=8)
         s.click_text("settings:folders:photos:add")
