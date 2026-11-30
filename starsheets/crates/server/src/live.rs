@@ -1861,10 +1861,16 @@ mod tests {
         a.session.sync_log = Some(Vec::new());
         edit(&app, &file, &mut a, "cell.set", json!({"cell": "A1", "input": format!("=IMPORTRANGE(\"{source}\",\"A1:A2\")")}));
         edit(&app, &file, &mut a, "cell.set", json!({"cell": "B1", "input": "=A2+1"}));
-        for _ in 0..3 {
-            take_applied(&mut a);
+        // Both edits are acknowledged and the import has arrived. The import is read on its own thread,
+        // so it can land before or after the second edit: counting a fixed three messages sometimes
+        // stopped before it had, so keep taking until the tab holds the value.
+        let mut mine = 0;
+        while mine < 2 || at(&a, "A2") != Value::number(4100.0) {
+            mine += usize::from(take_applied(&mut a).0 == "a");
         }
-        assert_eq!(at(&a, "B1"), Value::number(4101.0));
+        // Not asserted on this tab's B1: when the import wins the race against the second edit, the
+        // test tab (which, unlike the web app, never recalculates) can hold a stale B1. What matters
+        // is what the server saved, checked after reopening below.
         app.rooms.send(&app, &file, RoomMsg::Leave { client: "a".into() });
         let saved = || {
             let bytes = std::fs::read(dir.join("t.xlsx")).unwrap();
