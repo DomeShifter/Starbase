@@ -221,9 +221,7 @@ pub(super) fn build(groups: Vec<Group>, ratios: &[f32], width: f32, gap: f32) ->
         y += DAY_H;
         for r in justify::rows(&ratios[g.start..g.end], width, target, gap) {
             let row = justify::Row { start: g.start + r.start, end: g.start + r.end, height: r.height };
-            for k in row.start..row.end {
-                b.pic_y[k] = y;
-            }
+            b.pic_y[row.start..row.end].fill(y);
             b.items.push(Item { y, h: row.height, kind: Kind::Row(row) });
             y += r.height + gap;
         }
