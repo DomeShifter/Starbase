@@ -1158,21 +1158,19 @@ impl Account {
             let location = v["location"].as_str().unwrap_or("the server");
             let current = v["current"].as_str().unwrap_or("");
             let here = |p: &str| if p.is_empty() { location.to_string() } else { format!("{location} › {}", p.replace('/', " › ")) };
-            let heading = ui.label(RichText::new("Where files are kept").strong().color(theme::text()));
+            let heading = house::section(ui, "Where files are kept");
             house::target(ctx, "settings:storage", heading.rect);
-            house::text(ui, &format!("Now: {}", here(current)));
-            house::note(ui, "These are the folders the server can reach; to offer others, give the server a bigger folder when it's installed.");
             house::gap(ui);
             let pick = self.storage_pick.clone().unwrap_or_default();
-            ui.horizontal(|ui| {
-                let chosen = if pick == current { "Choose another folder:".to_string() } else { format!("Chosen: {}", here(&pick)) };
-                house::text(ui, &chosen);
-                let r = ui.add_enabled(!self.busy, house::secondary("Choose folder…"));
-                house::target(ctx, "settings:storage:choose", r.rect);
-                if r.clicked() {
-                    choose = true;
-                }
-            });
+            let hint = if pick == current {
+                "These are the folders the server can reach; to offer others, give the server a bigger folder when it's installed.".to_string()
+            } else {
+                format!("Chosen: {}", here(&pick))
+            };
+            let r = house::button_row(ui, "settings:storage:choose", &format!("Now: {}", here(current)), &hint, "Choose folder…", !self.busy);
+            if r.clicked() {
+                choose = true;
+            }
             let target_has = storage_has_files(v, &pick);
             if pick != current {
                 house::gap(ui);
@@ -1191,10 +1189,12 @@ impl Account {
                 }
             }
             self.messages(ui);
-            match house::actions(ui, &["Cancel", "Use this folder"]) {
-                Some(0) => cancel = true,
-                Some(_) => go = pick != current,
-                None => {}
+            if pick != current {
+                match house::actions(ui, &["Cancel", "Use this folder"]) {
+                    Some(0) => cancel = true,
+                    Some(_) => go = true,
+                    None => {}
+                }
             }
         });
         if choose {
@@ -1246,35 +1246,41 @@ impl Account {
                 self.messages(ui);
                 return;
             }
-            house::label(
+            house::section(ui, "Sign-up");
+            house::gap(ui);
+            let signup = house::switch_row(
                 ui,
-                "Sign-up",
-                "Let people make their own account from the sign-in box. Only turn this on if strangers can't reach your server, or set a code.",
+                "settings:signup",
+                "Let people make their own account",
+                "Adds a sign-up choice to the sign-in box. Only turn this on if strangers can't reach your server, or set a code.",
+                &mut self.signup_on,
+                true,
             );
-            let signup = ui.checkbox(&mut self.signup_on, "Let people make their own account");
-            house::target(ctx, "settings:signup", signup.rect);
             let mut changed = signup.changed();
             if self.signup_on {
-                ui.add_space(house::S);
+                ui.add_space(house::L);
                 let r = Self::field(ui, &mut self.signup_secret, "Sign-up code (optional, you give it out)", false);
                 changed |= r.lost_focus();
             }
             if changed {
                 save_signup = true;
             }
+            house::section_gap(ui);
+            house::section(ui, "Link previews");
             house::gap(ui);
-            house::label(
+            let r = house::switch_row(
                 ui,
-                "Link previews",
-                "When someone rests the pointer on a link in a sheet, the server fetches that page's title and picture to show on a card. Off by default; web addresses on your own network are never fetched.",
+                "settings:link-preview",
+                "Show a page preview when hovering a link",
+                "The server fetches that page's title and picture to show on a card. Off by default; web addresses on your own network are never fetched.",
+                &mut self.link_preview_on,
+                true,
             );
-            let r = ui.checkbox(&mut self.link_preview_on, "Show a page preview when hovering a link");
-            house::target(ui.ctx(), "settings:link-preview", r.rect);
             LINK_PREVIEW_SHOWN.with(|c| c.set(Some(self.link_preview_on)));
             if r.changed() {
                 save_preview = true;
             }
-            house::gap(ui);
+            house::section_gap(ui);
             self.messages(ui);
         });
         if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1333,12 +1339,19 @@ impl Account {
             }
             if self.settings_tab == 0 {
                 let mut dark = crate::theme::drive_dark();
-                let r = ui.checkbox(&mut dark, "Dark appearance");
-                house::target(ctx, "settings:dark", r.rect);
+                house::section(ui, "Appearance");
+                house::gap(ui);
+                let r = house::switch_row(
+                    ui,
+                    "settings:dark",
+                    "Dark appearance",
+                    "Saved in this browser. Photos always uses the dark appearance.",
+                    &mut dark,
+                    true,
+                );
                 if r.changed() {
                     crate::theme::set_drive_dark(dark);
                 }
-                house::note(ui, "This setting is saved in this browser. Photos always uses the dark appearance.");
             } else if self.settings_tab == 2 {
                 self.folders_ui(ui, ctx);
             } else {
@@ -1387,9 +1400,10 @@ impl Account {
         ];
         let mut state = json!({"editor": null});
         for (kind, title, about) in lists {
-            let heading = ui.label(RichText::new(title).strong().color(theme::text()));
+            let heading = house::section(ui, title);
             house::target(ctx, &format!("settings:folders:{kind}"), heading.rect);
             house::note(ui, about);
+            ui.add_space(house::S);
             let entries: Vec<Json> = paths[kind].as_array().cloned().unwrap_or_default();
             let mut shown = Vec::new();
             for entry in &entries {
@@ -1434,7 +1448,7 @@ impl Account {
                 self.open_picker(ctx, kind, None, "", "");
             }
             state[kind] = json!(shown);
-            house::gap(ui);
+            house::section_gap(ui);
         }
         self.picker_ui(ctx, &username);
         if let Some(e) = &self.path_editor {
@@ -1488,16 +1502,25 @@ impl Account {
 
     fn photos_settings_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let mut enabled = photos_available();
-        let r = ui.checkbox(&mut enabled, "Show Photos in Drive on this browser");
-        house::target(ctx, "settings:photos-enabled", r.rect);
+        house::section(ui, "Photos in Drive");
+        house::gap(ui);
+        let r = house::switch_row(
+            ui,
+            "settings:photos-enabled",
+            "Show Photos in Drive on this browser",
+            "Saved in this browser only.",
+            &mut enabled,
+            true,
+        );
         if r.changed()
             && let Some(storage) = browser_settings()
         {
             let _ = storage.set_item(PHOTOS_AVAILABLE, if enabled { "1" } else { "0" });
         }
-        house::gap(ui);
-        house::caps(ui, "AI");
+        house::section_gap(ui);
+        house::section(ui, "AI");
         house::note(ui, "Both run on this server and are off until you turn them on.");
+        house::gap(ui);
         self.faces_settings_ui(ui, ctx);
         house::gap(ui);
         self.tags_settings_ui(ui, ctx);
@@ -1547,14 +1570,29 @@ impl Account {
         };
         let mut on = state["on"].as_bool().unwrap_or(false);
         let busy = state["download"]["busy"].as_bool() == Some(true);
-        let r = ui.add_enabled(state["can_toggle"].as_bool() == Some(true) && !self.busy && !busy, egui::Checkbox::new(&mut on, "Face recognition"));
-        house::target(ctx, "settings:faces", r.rect);
+        let note = state["note"].as_str().unwrap_or("Turning off face recognition keeps names and groups.").to_string();
+        let can = state["can_toggle"].as_bool() == Some(true) && !self.busy && !busy;
+        let r = house::switch_row(ui, "settings:faces", "Face recognition", &note, &mut on, can);
         if r.changed() {
             self.busy = true;
             self.error = None;
             call(&self.inbox, ctx, Method::Post, "api/photos/faces", Some(json!({"on": on})), Reply::FaceSettingsChanged);
         }
-        if state["can_download"].as_bool() == Some(true) && ui.add_enabled(!self.busy && !busy, house::secondary("Download face models")).clicked() {
+        let can_download = state["can_download"].as_bool() == Some(true);
+        if can_download {
+            house::gap(ui);
+        }
+        if can_download
+            && house::button_row(
+                ui,
+                "settings:faces-download",
+                "Face models",
+                "Needed once before face recognition can run.",
+                "Download face models",
+                !self.busy && !busy,
+            )
+            .clicked()
+        {
             self.busy = true;
             call(&self.inbox, ctx, Method::Post, "api/photos/faces/models", Some(json!({})), |_| Reply::FaceModels);
         }
@@ -1566,7 +1604,6 @@ impl Account {
             }
             ctx.request_repaint_after(std::time::Duration::from_secs(2));
         }
-        house::note(ui, state["note"].as_str().unwrap_or("Turning off face recognition keeps names and groups."));
     }
 
     fn backups_ui(&mut self, ctx: &egui::Context) {
@@ -1664,23 +1701,32 @@ impl Account {
                 }
                 house::gap(ui);
             }
-            house::label(
+            house::section(ui, "Backup folder");
+            house::note(
                 ui,
-                "Backup folder",
                 "The whole path, as the server sees it (with Docker: a disk or share mounted into the container, such as /backups). Empty the first time.",
             );
+            ui.add_space(house::S);
             Self::field(ui, &mut self.backup_to, "/backups", false);
             ui.add_space(house::S);
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.backup_on, "Back up every day at");
-                let hours: Vec<String> = (0..24).map(|h| format!("{h:02}:00")).collect();
-                let labels: Vec<&str> = hours.iter().map(String::as_str).collect();
-                house::select(ui, "backup_hour", 96.0, &mut self.backup_hour, &labels, &[]);
-                house::note(ui, &format!("server time ({})", v["timezone"].as_str().unwrap_or("UTC")));
-            });
+            house::gap(ui);
+            house::switch_row(ui, "settings:backup-daily", "Back up every day", "Runs once a day at the time below.", &mut self.backup_on, true);
+            house::gap(ui);
+            let hours: Vec<String> = (0..24).map(|h| format!("{h:02}:00")).collect();
+            let labels: Vec<&str> = hours.iter().map(String::as_str).collect();
+            let zone = format!("Server time ({}).", v["timezone"].as_str().unwrap_or("UTC"));
+            let hour = &mut self.backup_hour;
+            house::setting_row(ui, "Time of day", &zone, |ui| house::select(ui, "backup_hour", 96.0, hour, &labels, &[]));
             if !set_up || self.backup_has_old {
-                ui.add_space(house::S);
-                ui.checkbox(&mut self.backup_has_old, "That folder has backups from before: use my recovery key");
+                house::gap(ui);
+                house::switch_row(
+                    ui,
+                    "settings:backup-old",
+                    "That folder has backups from before",
+                    "Use my recovery key to open them.",
+                    &mut self.backup_has_old,
+                    true,
+                );
                 if self.backup_has_old {
                     ui.add_space(house::S);
                     Self::field(ui, &mut self.backup_old_key, "Recovery key (xxxx-xxxx-…)", false);
@@ -1688,11 +1734,12 @@ impl Account {
             }
             if set_up {
                 house::gap(ui);
-                house::label(
+                house::section(ui, "Recovery key");
+                house::note(
                     ui,
-                    "Recovery key",
                     "Backups can't be opened without it, and it is kept on this server: if the server is lost, so is the key. Keep a copy somewhere else (a password manager, or printed).",
                 );
+                ui.add_space(house::S);
                 match &key {
                     Some(k) => {
                         ui.horizontal(|ui| {
@@ -1719,11 +1766,9 @@ impl Account {
                     }
                 }
                 house::gap(ui);
-                house::label(
-                    ui,
-                    "Backups kept",
-                    "The last 7 days, 4 weeks and 12 months. Restore copies files from then into a new folder; nothing is overwritten.",
-                );
+                house::section(ui, "Backups kept");
+                house::note(ui, "The last 7 days, 4 weeks and 12 months. Restore copies files from then into a new folder; nothing is overwritten.");
+                ui.add_space(house::S);
                 if whose.len() > 1 {
                     ui.horizontal(|ui| {
                         house::text(ui, "Whose files");
