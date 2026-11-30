@@ -181,6 +181,7 @@ pub fn test_state(ctx: &egui::Context) -> Json {
             json!({ "refreshes": s.refreshes, "conflicts": s.conflicts, "meVersion": me().map(|m| m.version), "toast": house::toast_text() })
         }),
         "aiTags": crate::aitags::test_state(),
+        "settingsDialog": SETTINGS_DIALOG.with(|s| s.borrow().clone()),
         "next": crate::continueto::from_address(),
     })
 }
@@ -722,6 +723,40 @@ fn reload() {
     if let Some(w) = web_sys::window() {
         let _ = w.location().reload();
     }
+}
+
+/// The Settings dialog on every tab: centred (the modal does that), 560 px wide and the same
+/// height on every tab, so switching tabs does not make it jump (card 127 step 8). The height is
+/// what the tallest tab (Photos) needs, kept below the window's height.
+const SETTINGS_WIDTH: f32 = 560.0;
+const SETTINGS_HEIGHT: f32 = 640.0;
+
+thread_local! {
+    /// Size and place of the Settings dialog, for the test hook (`account.settingsDialog`).
+    static SETTINGS_DIALOG: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
+}
+
+fn settings_dialog<R>(ctx: &egui::Context, close: &mut bool, body: impl FnOnce(&mut Ui) -> R) -> R {
+    let screen = ctx.content_rect();
+    let height = SETTINGS_HEIGHT.min((screen.height() - 160.0).max(240.0));
+    house::dialog(ctx, "starsheets_settings", SETTINGS_WIDTH, "Settings", Some(close), |ui| {
+        let top = ui.min_rect().top();
+        let out = body(ui);
+        // Pad the body so the dialog is `height` tall in all (title row + tabs + content).
+        let used = ui.min_rect().bottom() - top;
+        if used < height {
+            ui.add_space(height - used);
+        }
+        let r = ui.min_rect();
+        SETTINGS_DIALOG.with(|s| {
+            *s.borrow_mut() = json!({
+                "width": r.width(),
+                "height": r.height(),
+                "centreOffset": [r.center().x - screen.center().x, (r.center().y + 20.0) - screen.center().y],
+            })
+        });
+        out
+    })
 }
 
 impl Account {
@@ -1289,7 +1324,7 @@ impl Account {
         let mut go = false;
         let mut choose = false;
         let v = self.storage.clone();
-        house::dialog(ctx, "starsheets_settings", 560.0, "Settings", Some(&mut close), |ui| {
+        settings_dialog(ctx, &mut close, |ui| {
             if self.settings_tabs(ui) {
                 return;
             }
@@ -1379,7 +1414,7 @@ impl Account {
         let mut close = false;
         let mut save_signup = false;
         let mut save_preview = false;
-        house::dialog(ctx, "starsheets_settings", 560.0, "Settings", Some(&mut close), |ui| {
+        settings_dialog(ctx, &mut close, |ui| {
             if self.settings_tabs(ui) {
                 return;
             }
@@ -1468,7 +1503,7 @@ impl Account {
             }
         }
         let mut close = false;
-        house::dialog(ctx, "starsheets_settings", 560.0, "Settings", Some(&mut close), |ui| {
+        settings_dialog(ctx, &mut close, |ui| {
             if self.settings_tabs(ui) {
                 if self.settings_tab == 1 {
                     call(&self.inbox, ctx, Method::Get, "api/photos/faces", None, Reply::FaceSettings);
@@ -1497,7 +1532,9 @@ impl Account {
             } else if self.settings_tab == 2 {
                 self.folders_ui(ui, ctx);
             } else {
-                self.photos_settings_ui(ui, ctx);
+                // Scrolls inside the fixed-height dialog when the window is short.
+                let room = SETTINGS_HEIGHT.min((ctx.content_rect().height() - 160.0).max(240.0)) - 150.0;
+                egui::ScrollArea::vertical().max_height(room).auto_shrink([false, true]).show(ui, |ui| self.photos_settings_ui(ui, ctx));
             }
             self.messages(ui);
         });
@@ -1644,7 +1681,7 @@ impl Account {
 
     fn photos_settings_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let mut enabled = photos_available();
-        house::section(ui, "Photos in Drive");
+        house::caps(ui, "Photos in Drive");
         house::gap(ui);
         let r = house::switch_row(
             ui,
@@ -1660,7 +1697,7 @@ impl Account {
             let _ = storage.set_item(PHOTOS_AVAILABLE, if enabled { "1" } else { "0" });
         }
         house::section_gap(ui);
-        house::section(ui, "AI");
+        house::caps(ui, "AI");
         house::note(ui, "Both run on this server and are off until you turn them on.");
         house::gap(ui);
         self.faces_settings_ui(ui, ctx);
@@ -1712,7 +1749,7 @@ impl Account {
         };
         let mut on = state["on"].as_bool().unwrap_or(false);
         let busy = state["download"]["busy"].as_bool() == Some(true);
-        let note = state["note"].as_str().unwrap_or("Turning off face recognition keeps names and groups.").to_string();
+        let note = state["note"].as_str().filter(|n| *n != "Off.").unwrap_or("Turning off face recognition keeps names and groups.").to_string();
         let can = state["can_toggle"].as_bool() == Some(true) && !self.busy && !busy;
         let r = house::switch_row(ui, "settings:faces", "Face recognition", &note, &mut on, can);
         if r.changed() {
@@ -1758,7 +1795,7 @@ impl Account {
         let mut show_key = false;
         let mut folder_switch: Option<(String, bool)> = None;
         let Some(v) = self.backup.clone() else {
-            house::dialog(ctx, "starsheets_settings", 560.0, "Settings", Some(&mut close), |ui| {
+            settings_dialog(ctx, &mut close, |ui| {
                 if self.settings_tabs(ui) {
                     return;
                 }
@@ -1799,7 +1836,7 @@ impl Account {
             self.backup_whose = 0;
         }
         let when = |iso: &str| format!("{} UTC", iso.replace('T', " ").chars().take(16).collect::<String>());
-        house::dialog(ctx, "starsheets_settings", 560.0, "Settings", Some(&mut close), |ui| {
+        settings_dialog(ctx, &mut close, |ui| {
             if self.settings_tabs(ui) {
                 return;
             }
