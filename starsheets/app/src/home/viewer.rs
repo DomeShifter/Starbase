@@ -63,6 +63,8 @@ pub(super) struct Viewer {
     pub showing: &'static str,
     /// The video of this file id couldn't be played by the browser: a message with Download shows.
     pub cant_play: Option<String>,
+    /// Getting a playable copy of that video from the server (`video::Preparer`).
+    pub prep: Option<super::video::Preparer>,
 }
 
 /// A fresh order: 0..n, or shuffled from `seed` with `first` first.
@@ -117,6 +119,7 @@ impl Viewer {
             drag: 0.0,
             showing: "none",
             cant_play: None,
+            prep: None,
         }
     }
 
@@ -486,13 +489,43 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             // The browser's own player over the picture area; a slideshow would step away from it.
             v.playing = false;
             if v.cant_play.as_deref() == Some(id.as_str()) {
-                super::video::hide();
-                if super::video::cant_play_card(ui, area, false) {
-                    download(&id);
+                // The browser can't play it as it is: ask the server for a copy it can play.
+                if v.prep.as_ref().is_none_or(|p| p.id != id) {
+                    v.prep = Some(super::video::Preparer::new(&id));
+                }
+                let prep = v.prep.as_mut().expect("just set");
+                prep.tick(ctx);
+                match prep.state {
+                    super::video::Prep::Ready => {
+                        super::video::show(&super::video::playable_url(&id), area, ctx.pixels_per_point());
+                        if super::video::failed(ctx) {
+                            prep.give_up();
+                            ctx.request_repaint();
+                        }
+                    }
+                    super::video::Prep::Working(p) => {
+                        super::video::hide();
+                        super::video::preparing_card(ui, area, p);
+                    }
+                    super::video::Prep::TooBig => {
+                        super::video::hide();
+                        if super::video::too_big_card(ui, area) {
+                            download(&id);
+                        }
+                    }
+                    super::video::Prep::Failed => {
+                        super::video::hide();
+                        if super::video::cant_play_card(ui, area, false) {
+                            download(&id);
+                        }
+                    }
                 }
             } else {
-                super::video::show(&id, area, ctx.pixels_per_point());
+                super::video::show(&super::video::src_for(&id), area, ctx.pixels_per_point());
                 if super::video::failed(ctx) {
+                    // A remembered copy that won't play (the file changed since): ask again.
+                    super::video::forget_ready(&id);
+                    super::video::hide();
                     v.cant_play = Some(id.clone());
                     ctx.request_repaint();
                 }
