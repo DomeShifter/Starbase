@@ -1083,6 +1083,11 @@ pub fn run(app: &mut WordApp, id: &str, p: Value) {
     if matches!(id, "edit.copy" | "edit.cut") {
         crate::pasting::copied();
     }
+    if id == "view.fullScreen" {
+        // The browser's own full screen for the whole page (the engine has no such command).
+        starbase_design::browser::toggle_fullscreen();
+        return;
+    }
     let r = match id.strip_prefix("ui.dialog:") {
         Some(name) => app.run("ui.dialog", json!({ "name": name })),
         None => app.run(id, p),
@@ -1211,6 +1216,7 @@ impl Shell {
                 Mode::Editing => "editing",
             },
             "compact": self.flags.compact,
+            "fullscreen": starbase_design::browser::is_fullscreen(),
             "wordCountShown": self.flags.words,
             "pagesSideBySide": self.flags.pages.word(),
             "commentsMode": self.flags.comments.word(),
