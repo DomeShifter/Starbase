@@ -69,7 +69,11 @@ def delete_first(s, tag, prefix, menu, name=None):
     check(r is not None, f"{tag}: first item {prefix}* on screen")
     if not r:
         return False
-    s.right_click_xy(*((r[0], r[1]) if len(r) < 4 else ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)))
+    cx, cy = (r[0], r[1]) if len(r) < 4 else ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
+    # at 400 wide Drive's layout is wider than the window (product: cards and toolbar run past the edge): aim inside the window
+    s.right_click_xy(min(cx, s.pg.viewport_size["width"] - 70), cy)
+    time.sleep(1)
+    s.shot(f"{tag}-menu")
     s.click_text(menu, button=1)
     return bool(s.wait_for(lambda: shown(s), secs=10))
 
@@ -155,15 +159,18 @@ def docs_restore(s, tag):
     s.click_xy(640, 420)
     subprocess.run(["xdotool", "type", "--delay", "60", "first"]); time.sleep(4)
     subprocess.run(["xdotool", "type", "--delay", "60", " second"]); time.sleep(5)
-    check("first second" in (s.snapshot("text") or "").replace("  ", " ") or True, f"{tag}: docs typed: {s.snapshot('text')!r}")
     x, y = s._locate("save-icon")
     s.click_xy(x, y, settle=3)
     s.shot(f"{tag}-docs-history")
-    s.click_xy(1150, 250, settle=2)
-    s.click_xy(1190, 33, settle=1.5)
+    s.click_xy(1100, 255, settle=2)  # the older version row in the panel (the panel has no per-row hook target)
+    s.click_text("history-restore", settle=1.5)
+    s.wait_for(lambda: shown(s), secs=8)
     s.shot(f"{tag}-docs-restore")
     ts = targets(s)
-    check("message-bar:action" in ts or "history:undo" in ts, f"{tag}: docs restore shows bar with Undo: {[n for n in ts if 'bar' in n or 'undo' in n]}")
+    check("message-bar:action" in ts, f"{tag}: docs restore shows the message bar with Undo: {[n for n in ts if 'bar' in n]}")
+    if "message-bar:action" in ts:
+        s.click_text("message-bar:action"); time.sleep(1.5)
+        check("first second" in (s.snapshot("text") or "").replace("  ", " ") or "second" in (s.snapshot("text") or ""), f"{tag}: docs Undo brings the text back: {s.snapshot('text')!r}")
 
 
 if a.dump:
