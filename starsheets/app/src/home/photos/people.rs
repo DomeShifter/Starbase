@@ -82,6 +82,9 @@ pub(in crate::home) struct People {
     /// The faces ticked on a person's page, and the ones the "Remove …?" question is about.
     pub selected: BTreeSet<i64>,
     confirm: Option<Vec<i64>>,
+    /// "Not this person" (person page ⋮): clicking a face selects it, to take the selected ones
+    /// out of the person.
+    pub picking: bool,
     /// "Ignored" and "Not faces" at the bottom of the list (at most the server's 500 each).
     pub ignored: Vec<FaceCard>,
     pub notfaces: Vec<FaceCard>,
@@ -138,7 +141,7 @@ impl People {
                 .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "face": c.face, "cover": c.cover.as_ref().map(|x| &x.0)}))
                 .collect::<Vec<_>>()
         };
-        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.ask == Ask::Merge, "questions": self.asking().len(), "skipped": self.skipped.len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>()})
+        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.ask == Ask::Merge, "questions": self.asking().len(), "skipped": self.skipped.len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "off_page": off_page(&self.state)})
     }
 
     /// The questions not skipped, at most [`QUESTIONS`].
@@ -521,12 +524,16 @@ impl PhotoMode {
         }
         self.people_working(ui, &ctx, &st);
         if st["on"].as_bool() != Some(true) {
-            let (title, hint, button) = off_view(&st);
-            // In the browser the switch lives in Settings → Photos: an outlined button opens it.
+            // In the browser the switch lives in Settings → Photos: the button opens it.
             #[cfg(target_arch = "wasm32")]
-            if house::empty_view(ui, "people-off", "groups", title, hint, button.map(|_| SETTINGS_BUTTON), None).is_some() {
-                let _ = crate::account::request(&ctx, "photos-settings");
+            {
+                let (title, hint, button) = off_view(&st, true);
+                if house::empty_view(ui, "people-off", "groups", title, hint, button, None).is_some() {
+                    let _ = crate::account::request(&ctx, "photos-settings");
+                }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            let (title, hint, button) = off_view(&st, false);
             #[cfg(not(target_arch = "wasm32"))]
             if house::empty_state(ui, Some("groups"), title, hint, button) {
                 self.turn_on(&ctx, store, &st);
@@ -720,6 +727,7 @@ impl PhotoMode {
         self.alb.ppl.editing = None;
         self.alb.ppl.selected.clear();
         self.alb.ppl.confirm = None;
+        self.alb.ppl.picking = false;
         self.pics.clear();
         self.viewer = None;
     }
@@ -806,6 +814,7 @@ impl PhotoMode {
         if yes {
             self.alb.ppl.confirm = None;
             self.alb.ppl.selected.clear();
+            self.alb.ppl.picking = false;
             self.alb.ppl.faces.retain(|f| !ids.contains(&f.face));
             self.people_post(ctx, store, &format!("api/photos/people/{}/remove", c.id), json!({"faces": ids}));
             if self.alb.ppl.faces.is_empty() {
@@ -836,13 +845,29 @@ impl PhotoMode {
                 house::target(ctx, "people:select-cancel", x.rect);
                 if x.clicked() {
                     self.alb.ppl.selected.clear();
+                    self.alb.ppl.picking = false;
                 }
             });
             ui.add_space(house::S);
         }
         let faces = self.alb.ppl.faces.clone();
         let (mut open, mut toggle, mut ask, mut mark) = (None, None, None, None);
-        let any = n > 0;
+        let picking = self.alb.ppl.picking;
+        if picking && n == 0 {
+            ui.horizontal(|ui| {
+                ui.set_min_height(36.0);
+                ui.spacing_mut().item_spacing.x = house::M;
+                let h = ui.label(RichText::new(format!("Click the faces that are not {label}")).size(house::BODY).color(theme::text()));
+                house::target(ctx, "people:pick-hint", h.rect);
+                let x = ui.add(house::quiet("Cancel"));
+                house::target(ctx, "people:pick-cancel", x.rect);
+                if x.clicked() {
+                    self.alb.ppl.picking = false;
+                }
+            });
+            ui.add_space(house::S);
+        }
+        let any = n > 0 || picking;
         ui.horizontal_wrapped(|ui| {
             for (i, f) in faces.iter().take(200).enumerate() {
                 let (rect, resp) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::click());
@@ -864,7 +889,7 @@ impl PhotoMode {
                 }
                 let resp = resp.on_hover_text("Click to open; the circle selects; right-click for more");
                 if resp.clicked() {
-                    if resp.interact_pointer_pos().is_some_and(|q| dot.contains(q)) {
+                    if picking || resp.interact_pointer_pos().is_some_and(|q| dot.contains(q)) {
                         toggle = Some(f.face);
                     } else {
                         open = Some(f.id.clone());
@@ -917,8 +942,17 @@ impl PhotoMode {
         }
         ui.add_space(house::S);
         let mut gone = None;
+        let mut slideshow = false;
+        // The title row (card 127 step 11): round face, name (click to rename) and count on the
+        // left; Slideshow and ⋮ (Merge, Hide, Not this person) as house buttons on the right.
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = house::M;
+            let (fr, _) = ui.allocate_exact_size(vec2(PERSON_FACE, PERSON_FACE), Sense::hover());
+            house::target(ctx, "people:face", fr);
+            if let (Some((id, v)), Some(bx)) = (&c.cover, c.bx) {
+                let p = ui.painter_at(fr);
+                self.face_ui(ctx, store, &p, (id, v, bx), c.face, fr.center(), PERSON_FACE / 2.0);
+            }
             if self.alb.ppl.editing.as_deref() == Some(c.id.as_str()) {
                 self.name_box(ui, ctx, store, c, None, &["name field", "people:title"]);
             } else {
@@ -932,21 +966,39 @@ impl PhotoMode {
                     self.start_naming(c);
                 }
             }
-            ui.label(RichText::new(pictures(c.count)).size(house::NOTE).color(theme::text_dim()));
-            let more = ui.add(house::quiet_with(Some("more_vert"), "More", self.alb.ppl.ask == Ask::Merge));
-            house::target(ctx, "people:more", more.rect);
-            egui::Popup::menu(&more).show(|ui| {
-                house::menu(ui, 220.0);
-                if house::menu_row(ui, Some("edit"), if c.name.is_empty() { "Add a name" } else { "Rename" }, "", true) {
-                    self.start_naming(c);
+            let count = ui.label(RichText::new(pictures(c.count)).size(house::NOTE).color(theme::text_dim()));
+            house::target(ctx, "people:count", count.rect);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let busy = self.alb.ppl.ask == Ask::Merge || self.alb.ppl.picking;
+                let more = house::icon_button(ui, "more_vert", "More", busy);
+                house::target(ctx, "people:more", more.rect);
+                let mut picked = None;
+                egui::Popup::menu(&more).show(|ui| {
+                    house::menu(ui, 220.0);
+                    for (i, (icon, label, target)) in PERSON_MENU.iter().enumerate() {
+                        if menu_row_at(ui, ctx, icon, label, target) {
+                            picked = Some(i);
+                        }
+                    }
+                });
+                match picked {
+                    Some(0) => self.alb.ppl.ask = Ask::Merge,
+                    Some(1) => gone = Some("ignore"),
+                    Some(_) => {
+                        self.alb.ppl.ask = Ask::None;
+                        self.alb.ppl.selected.clear();
+                        self.alb.ppl.picking = true;
+                    }
+                    None => {}
                 }
-                if house::menu_row(ui, Some("call_split"), "Merge with…", "", true) {
-                    self.alb.ppl.ask = Ask::Merge;
-                }
-                ui.separator();
-                gone = mark_rows(ui, ctx, "Ignore group");
+                let s = ui.add_enabled(!self.pics.is_empty(), house::secondary_in("Slideshow", theme::BLUE));
+                house::target(ctx, "people:slideshow", s.rect);
+                slideshow = s.clicked();
             });
         });
+        if slideshow {
+            self.slideshow(ctx);
+        }
         if let Some(act) = gone {
             // The group leaves People: back to the list, then mark it.
             self.person_close();
@@ -1006,6 +1058,8 @@ const CARD_H: f32 = 184.0;
 const CARD_FACE: f32 = 120.0;
 /// The name line's height under a card's face.
 const NAME_H: f32 = 18.0;
+/// The round face at the left of a person page's title row.
+const PERSON_FACE: f32 = 56.0;
 /// A face in a "Same person?" question.
 const SAME_FACE: f32 = 64.0;
 /// The most "Same person?" questions shown at once.
@@ -1044,15 +1098,29 @@ fn mark_rows(ui: &mut Ui, ctx: &egui::Context, ignore: &str) -> Option<&'static 
     for (icon, label, act, target) in
         [("visibility_off", ignore, "ignore", "people:ctx-ignore"), ("close", "Not a face", "notface", "people:ctx-notface")]
     {
-        let y = ui.cursor().min.y;
-        if house::menu_row(ui, Some(icon), label, "", true) {
+        if menu_row_at(ui, ctx, icon, label, target) {
             out = Some(act);
         }
-        let row = Rect::from_min_max(pos2(ui.max_rect().min.x, y), pos2(ui.max_rect().max.x, ui.cursor().min.y.max(y + 32.0)));
-        house::target(ctx, target, row);
     }
     out
 }
+
+/// A menu row with house target `target` over the whole row.
+fn menu_row_at(ui: &mut Ui, ctx: &egui::Context, icon: &str, label: &str, target: &str) -> bool {
+    let y = ui.cursor().min.y;
+    let hit = house::menu_row(ui, Some(icon), label, "", true);
+    let row = Rect::from_min_max(pos2(ui.max_rect().min.x, y), pos2(ui.max_rect().max.x, ui.cursor().min.y.max(y + 32.0)));
+    house::target(ctx, target, row);
+    hit
+}
+
+/// A person page's ⋮ menu, in order: Merge (pick the other person), Hide (the group leaves
+/// People, as "Ignore"), Not this person (click the faces to take out). Icon, label, target.
+const PERSON_MENU: [(&str, &str, &str); 3] = [
+    ("call_split", "Merge with…", "people:menu-merge"),
+    ("visibility_off", "Hide", "people:menu-hide"),
+    ("close", "Not this person", "people:menu-not"),
+];
 
 /// How a person without a name is shown, everywhere (cards, person page).
 fn shown_name(name: &str) -> &str {
@@ -1080,26 +1148,29 @@ fn needs_models(st: &Json) -> bool {
     st["can_download"].as_bool() == Some(true) && st["missing"].as_array().is_some_and(|m| !m.is_empty())
 }
 
-/// The off page's button in the browser: it opens Settings → Photos, where face recognition is
-/// switched on.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-const SETTINGS_BUTTON: &str = "Turn on in Settings";
-
-/// The off page (an empty state): title, hint and the one main button (none while the models
-/// download, or for someone who may not turn it on).
-fn off_view(st: &Json) -> (&'static str, &'static str, Option<&'static str>) {
+/// The off page (the shared empty page): heading, line and the one main button (none while the
+/// models download, or for someone who may not turn it on). In the browser (`web`) the owner's
+/// button opens Settings → Photos, which also fetches missing models, so it always reads "Turn on
+/// face recognition".
+fn off_view(st: &Json, web: bool) -> (&'static str, &'static str, Option<&'static str>) {
     const TITLE: &str = "Face recognition is off";
     if st["can_toggle"].as_bool() != Some(true) {
-        return (TITLE, "Ask the server owner to turn on face grouping.", None);
+        return (TITLE, "Ask the server owner to turn on face recognition.", None);
     }
     let hint = "It groups the same face across your pictures. It runs on this server only; nothing is sent anywhere.";
     if st["download"]["busy"].as_bool() == Some(true) {
         (TITLE, hint, None)
-    } else if needs_models(st) {
+    } else if needs_models(st) && !web {
         (TITLE, hint, Some("Download face models and turn on"))
     } else {
         (TITLE, hint, Some("Turn on face recognition"))
     }
+}
+
+/// The browser's off page for the test hook: `{heading, line, button}` (button null when none).
+fn off_page(st: &Json) -> Json {
+    let (heading, line, button) = off_view(st, true);
+    json!({"heading": heading, "line": line, "button": button})
 }
 
 /// `text` on one line centred under `top`, cut with "…" when wider than `width`.
@@ -1134,15 +1205,31 @@ mod tests {
     #[test]
     fn face_menu_and_off_page() {
         let owner = json!({"on": false, "can_toggle": true, "can_download": true, "missing": [{"file": "a"}], "download": {}});
-        assert_eq!(off_view(&owner).2, Some("Download face models and turn on"));
+        assert_eq!(off_view(&owner, false).2, Some("Download face models and turn on"));
+        // In the browser the owner always gets the one button that opens Settings → Photos.
+        assert_eq!(off_view(&owner, true).2, Some("Turn on face recognition"));
         let ready = json!({"on": false, "can_toggle": true, "can_download": true, "missing": [], "download": {}});
-        assert_eq!(off_view(&ready).2, Some("Turn on face recognition"));
+        assert_eq!(off_view(&ready, true).2, Some("Turn on face recognition"));
         let busy = json!({"on": false, "can_toggle": true, "download": {"busy": true}});
-        assert_eq!(off_view(&busy).2, None);
+        assert_eq!(off_view(&busy, true).2, None);
         let guest = json!({"on": false, "can_toggle": false});
-        assert_eq!(off_view(&guest).2, None);
-        assert!(off_view(&guest).1.contains("owner"));
-        assert!(off_view(&ready).1.contains(PRIVACY));
+        assert_eq!(off_view(&guest, true).2, None);
+        assert_eq!(off_view(&guest, true).1, "Ask the server owner to turn on face recognition.");
+        assert_eq!(off_view(&guest, false).2, None);
+        assert_eq!(off_page(&guest)["button"], Json::Null);
+        assert_eq!(off_page(&ready)["button"], "Turn on face recognition");
+        assert_eq!(off_page(&ready)["heading"], "Face recognition is off");
+        assert!(off_view(&ready, true).1.contains(PRIVACY));
+    }
+
+    #[test]
+    fn person_menu_has_merge_hide_and_not_this_person() {
+        let labels: Vec<&str> = PERSON_MENU.iter().map(|m| m.1).collect();
+        assert_eq!(labels, ["Merge with…", "Hide", "Not this person"]);
+        for (icon, _, target) in PERSON_MENU {
+            assert!(crate::icons::has(icon), "icon {icon}");
+            assert!(target.starts_with("people:menu-"));
+        }
     }
 
     #[test]
