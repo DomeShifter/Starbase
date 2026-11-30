@@ -347,7 +347,7 @@ impl super::PhotoMode {
                 }
             }
         });
-        d.offset = out.state.offset.y;
+        d.offset = out.state.offset().y;
         // A screen ahead, after everything on screen was asked for.
         for it in &d.items[ahead] {
             if let Kind::Row(r) = &it.kind {
