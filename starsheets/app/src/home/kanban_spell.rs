@@ -130,9 +130,13 @@ pub fn edit_in_row(ui: &mut Ui, name: &str, text: &mut String, reserve: f32) -> 
 pub fn edit(ui: &mut Ui, name: &str, text: &mut String, kind: Kind) -> egui::Response {
     spelling::ensure_loaded();
     let before = text.clone();
+    // A fixed id per field: with a position-based id, the "changed by someone else" banner that a
+    // poll can add above the fields moved them to a new id mid-typing and the rest was lost (#112).
+    let id = egui::Id::new(("kanban_field", name));
     let output = match kind {
-        Kind::Line => house::field(text, house::BODY).desired_width(f32::INFINITY).show(ui),
+        Kind::Line => house::field(text, house::BODY).id(id).desired_width(f32::INFINITY).show(ui),
         Kind::Multi => egui::TextEdit::multiline(text)
+            .id(id)
             .font(egui::FontId::proportional(house::BODY))
             .margin(vec2(house::S, house::XS))
             .desired_rows(4)
@@ -298,5 +302,35 @@ mod tests {
         assert_eq!(mark_at(&marks, 2), Some((0, 3)));
         assert_eq!(mark_at(&marks, 4), Some((4, 8)));
         assert_eq!(mark_at(&[(0, 3)], 5), None);
+    }
+
+    /// Card #112 (S2 flake): typing in the card panel keeps going when a poll brings someone else's
+    /// change mid-word and the "changed by someone else" banner appears above the fields. Before the
+    /// fix the fields had position-based ids, so the banner moved them to a new id and focus was lost.
+    #[test]
+    fn typing_survives_banner_above() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let mut h = Harness::builder().with_size(egui::vec2(800.0, 400.0)).with_accessibility_check(false).build_ui_state(
+            |ui, (banner, title): &mut (bool, String)| {
+                if *banner {
+                    ui.label("Board changed by someone else.");
+                    let _ = ui.button("Reload");
+                }
+                edit(ui, "title", title, Kind::Line);
+            },
+            (false, String::from("Card")),
+        );
+        h.run_steps(2);
+        h.get_by_role(egui::accesskit::Role::TextInput).click();
+        h.run_steps(2);
+        h.input_mut().events.push(egui::Event::Key { key: egui::Key::End, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+        h.input_mut().events.push(egui::Event::Text(" b".into()));
+        h.run_steps(2);
+        h.state_mut().0 = true;
+        h.run_steps(2);
+        h.input_mut().events.push(egui::Event::Text("y ada".into()));
+        h.run_steps(2);
+        assert_eq!(h.state().1, "Card by ada");
     }
 }
