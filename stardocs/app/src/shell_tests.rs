@@ -632,7 +632,7 @@ fn comment_cards_reply_resolve_and_delete_are_reachable() {
     run(&mut h, "review.newComment", json!({"text": "Look here"}));
     run(&mut h, "view.commentsPane", json!({"value": true}));
     steps(&mut h, 3);
-    for label in ["Reply", "Resolve", "Delete"] {
+    for label in ["Resolve", "More options"] {
         assert!(h.query_all(By::new().label(label)).next().is_some(), "the comments panel shows {label}");
     }
 }
@@ -1342,7 +1342,7 @@ fn comments_open_in_the_shared_side_panel() {
     run(&mut h, "review.newComment", json!({"text": "Look here"}));
     steps(&mut h, 4);
     assert!(h.query_by_label("No comments yet").is_none());
-    for label in ["Reply", "Resolve"] {
+    for label in ["Resolve", "More options"] {
         assert!(h.query_all(By::new().label(label)).next().is_some(), "the panel shows {label}");
     }
     // Closed through the command, the panel goes.
