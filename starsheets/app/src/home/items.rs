@@ -75,12 +75,7 @@ impl Home {
             };
             // Narrow window: the folders live in the "Menu" drawer.
             if ui.ctx().content_rect().width() < 760.0 {
-                let b = match crate::icons::icon("menu") {
-                    Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(20.0, 20.0)), "Menu"),
-                    None => egui::Button::new("Menu"),
-                };
-                let r = ui.add(b);
-                house::target(ui.ctx(), "drive:menu", r.rect);
+                let r = super::header::pill_button(ui, "drive:menu", "menu", "Menu");
                 if r.clicked() {
                     self.menu_open = !self.menu_open;
                 }
@@ -105,7 +100,7 @@ impl Home {
                 let i = match c {
                     crate::foldertree::Crumb::Part(i) => i,
                     crate::foldertree::Crumb::More(hidden) => {
-                        let r = ui.add(egui::Button::new(RichText::new("… ▾").size(22.0).color(theme::text_dim())).frame(false));
+                        let r = ui.add(house::quiet_in("… ▾", theme::text_dim()));
                         house::target(ui.ctx(), "drive:crumb:more", r.rect);
                         egui::Popup::menu(&r).show(|ui| {
                             house::menu(ui, 220.0);
@@ -561,7 +556,7 @@ impl Home {
             house::target(ui.ctx(), "drive:scope:count", r.rect);
             if self.accounts {
                 ui.add_space(house::S);
-                let r = ui.add_enabled(why.is_none(), egui::Button::new("Share"));
+                let r = ui.add_enabled(why.is_none(), house::quiet("Share"));
                 house::target(ui.ctx(), "drive:share", r.rect);
                 if r.clicked() {
                     #[cfg(target_arch = "wasm32")]
@@ -570,8 +565,7 @@ impl Home {
             }
             if let Some(why) = why {
                 ui.add_space(house::S);
-                let r = ui.label(RichText::new(why).size(house::NOTE).color(theme::text_dim()));
-                house::target(ui.ctx(), "drive:share:why", r.rect);
+                house::note(ui, why);
             }
         });
     }
