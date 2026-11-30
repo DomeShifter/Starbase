@@ -96,7 +96,8 @@ impl Home {
             let reserve = ui.ctx().data(|d| d.get_temp::<f32>(reserve_id)).unwrap_or(320.0);
             let crumb_w = (ui.available_width() - reserve - house::S).max(0.0);
             let crumb_h = ui.available_height().clamp(36.0, 44.0);
-            ui.allocate_ui_with_layout(vec2(crumb_w, crumb_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let crumb_rect = egui::Rect::from_min_size(ui.cursor().min, vec2(crumb_w, crumb_h));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(crumb_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
                 ui.set_max_width(crumb_w);
                 ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                 house::target(ui.ctx(), "drive:crumbs", ui.max_rect());
