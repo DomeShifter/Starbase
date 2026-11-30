@@ -159,6 +159,17 @@ pub fn confirm(ctx: &egui::Context, name: &str, title: &str, line: &str, action:
     answer
 }
 
+/// [`confirm`] with `extra` under the line (e.g. an owner-only "for everyone" checkbox).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn confirm_with(ctx: &egui::Context, name: &str, title: &str, line: &str, action: &str, extra: impl FnOnce(&mut Ui)) -> ui::Confirm {
+    crate::input::note_modal(ctx);
+    let (answer, rects) = ui::confirm_dialog_with(ctx, &look(), name, title, line, action, extra);
+    for (rect, which) in rects.into_iter().zip(["cancel", "ok"]) {
+        target(ctx, &format!("{name}:{which}"), rect);
+    }
+    answer
+}
+
 /// Where the labelled controls were last drawn, keyed by label, with the pass that drew them.
 #[derive(Clone, Default)]
 struct Targets(std::collections::BTreeMap<String, (u64, egui::Rect)>);
@@ -168,6 +179,13 @@ struct Targets(std::collections::BTreeMap<String, (u64, egui::Rect)>);
 pub fn target(ctx: &egui::Context, label: &str, rect: egui::Rect) {
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Targets>(egui::Id::NULL).0.insert(label.to_owned(), (pass, rect)));
+}
+
+/// Where `label` was drawn in this pass, if it was (to give a control a second, older name).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn target_rect(ctx: &egui::Context, label: &str) -> Option<egui::Rect> {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<Targets>(egui::Id::NULL)).and_then(|t| t.0.get(label).filter(|(p, _)| *p == pass).map(|(_, r)| *r))
 }
 
 /// The controls drawn in the latest pass: label → centre `[x, y]` in points (CSS pixels at 100%).
@@ -429,7 +447,7 @@ pub(crate) const PHOTOS_SCAN_SAID: &str = "starbase_photos_scan_said";
 pub fn empty_view(ui: &mut Ui, key: &str, icon: &str, heading: &str, line: &str, button: Option<&str>, second: Option<&str>) -> Option<EmptyClick> {
     let img = crate::icons::icon_in(icon, theme::text_dim());
     let top = ui.cursor().top();
-    let got = ui::empty_page(ui, &look_in(BLUE), img, heading, line, button, second);
+    let got = ui::empty_page(ui, &house_look(), img, heading, line, button, second);
     let ctx = ui.ctx().clone();
     target(&ctx, &format!("empty:{key}"), egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top()));
     let mut click = None;

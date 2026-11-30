@@ -41,6 +41,7 @@ pub mod export;
 pub mod faces;
 #[cfg(test)]
 mod faces_tests;
+pub mod forget;
 pub mod index;
 pub mod info;
 pub mod jxl;

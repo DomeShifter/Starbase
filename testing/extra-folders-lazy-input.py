@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Last updated: 2026-11-30
-"""Real input for card 133: extra folders are read lazily; Drive lists them under EXTRA FOLDERS.
+"""Real input for card 133: extra folders are read lazily; Drive lists them as plain rows of the left list (the EXTRA FOLDERS heading is gone since card 140; Settings > Folders owns the list).
 Written by the build helper, not yet run (the verify helper sets up the server and runs it).
 Run:  python3 testing/extra-folders-lazy-input.py http://<host>:<port> --browser chromium|firefox [--shots DIR]
 Test server setup (as testing/backup-extra-folders-input.py): owner ada; make
@@ -8,7 +8,7 @@ Test server setup (as testing/backup-extra-folders-input.py): owner ada; make
  and .starsheets/mounts.json {"<ada's mount_account key>": {"big": "ada/starbase-mounts/Big"}}.
 Checks (real clicks through house targets, read rects from the &test hook):
  1. GET api/files as ada answers in < 1 s; snapshot extra_folders == ["ada/starbase-mounts/Big"].
- 2. Target drive:extra_folders (heading "EXTRA FOLDERS") and drive:extra:Big are drawn in the left list.
+ 2. Target drive:extra:Big is drawn in the left list and NO drive:extra_folders heading (as testing/drive-folders-input.py).
  3. Click drive:extra:Big: view {"mine": "ada/starbase-mounts/Big"}, the list shows 50 folders + "Read me.txt";
     breadcrumb starts "Big" (not "My files > starbase-mounts").
  4. Double-click "Set 07": 1000 files listed; open "Read me.txt" from Big: the viewer shows "hello".
@@ -36,6 +36,9 @@ enc = lambda p: p.replace("/", "%2F").replace(" ", "%20")
 with U.Session(br, base=base, outdir="shots") as s:
     s.sign_in("ada"); s.open("drive"); time.sleep(2)
     home = lambda: s.snapshot().get("home") or {}
+    # Since card 140 Drive lists only what Settings > Folders holds: put Big on ada's Drive list (idempotent).
+    s.pg.evaluate("async (p) => (await fetch('api/library-paths/drive', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({path: p})})).status", BIG)
+    s.open("drive"); time.sleep(2)
     names = lambda: [f.get("name") for f in (home().get("folders") or [])] + [f.get("name") for f in (home().get("files") or [])]
     # 1. root listing fast, grant visible
     r = api(s, "/api/files"); r2 = api(s, "/api/files")
@@ -47,7 +50,7 @@ with U.Session(br, base=base, outdir="shots") as s:
         sys.exit("setup missing (see docstring): " + ", ".join(fails))
     # 2. targets drawn
     t = s.snapshot().get("targets") or {}
-    check("2 EXTRA FOLDERS heading + Big drawn", "drive:extra_folders" in t and "drive:extra:Big" in t, [k for k in t if k.startswith("drive:")][:20])
+    check("2 Big drawn, no EXTRA FOLDERS heading", "drive:extra:Big" in t and "drive:extra_folders" not in t, [k for k in t if k.startswith("drive:")][:20])
     # 3. open Big by a real click
     s.click_text("drive:extra:Big"); time.sleep(2)
     s.wait_for(lambda: "Read me.txt" in names(), secs=30)

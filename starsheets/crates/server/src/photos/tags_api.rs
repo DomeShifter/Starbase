@@ -52,6 +52,10 @@ pub async fn route(app: &Shared, m: &str, p: &[String], me: Option<auth::User>, 
         ("GET", 2) => answer(blocking(app, move |a| Ok(state(a, owner))).await),
         ("POST", 2) => answer(blocking(app, move |a| set(a, owner, &b)).await),
         ("POST", 3) if p[2] == "describe" => describe(app, b).await,
+        ("POST", 3) if p[2] == "delete" => {
+            let me = me.clone();
+            answer(blocking(app, move |a| super::forget::tags_route(a, &me, owner, &b)).await)
+        }
         ("POST", 3) if p[2] == "models" => answer(blocking(app, move |a| fetch(a, owner)).await),
         ("GET", 3) => {
             let id = p[2].clone();

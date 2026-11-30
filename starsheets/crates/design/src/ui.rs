@@ -582,6 +582,19 @@ pub fn confirm_dialog(ctx: &egui::Context, look: &Look, id: &str, title: &str, l
 
 /// [`confirm_dialog`] that also says where its Cancel and action buttons are (for test hooks).
 pub fn confirm_dialog_at(ctx: &egui::Context, look: &Look, id: &str, title: &str, line: &str, action: &str) -> (Confirm, Vec<egui::Rect>) {
+    confirm_dialog_with(ctx, look, id, title, line, action, |_| {})
+}
+
+/// [`confirm_dialog_at`] with `extra` drawn under the line (a checkbox such as "for everyone").
+pub fn confirm_dialog_with(
+    ctx: &egui::Context,
+    look: &Look,
+    id: &str,
+    title: &str,
+    line: &str,
+    action: &str,
+    extra: impl FnOnce(&mut Ui),
+) -> (Confirm, Vec<egui::Rect>) {
     let frame = Frame::new()
         .fill(look.card)
         .inner_margin(Margin::same(space::XL as i8))
@@ -592,6 +605,7 @@ pub fn confirm_dialog_at(ctx: &egui::Context, look: &Look, id: &str, title: &str
         ui.label(RichText::new(title).size(text::TITLE).color(look.text));
         ui.add_space(space::M);
         ui.label(RichText::new(line).size(text::BODY).color(look.dim));
+        extra(ui);
         let labels = ["Cancel", action];
         footer(ui, &labels, |i, l| if i == 1 { (danger_button(look, l), true) } else { (secondary_button(look, l), true) })
     });
