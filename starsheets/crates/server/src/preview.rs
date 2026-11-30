@@ -136,6 +136,13 @@ pub fn kind(name: &str) -> Kind {
         "mov" => Kind::Video("video/mp4"),
         // Sent as it is (no converting): browsers that read Matroska play it, the others say they can't.
         "mkv" => Kind::Video("video/x-matroska"),
+        // The rest of the video list: sent as they are; the viewers ask for the prepared copy first.
+        "avi" => Kind::Video("video/x-msvideo"),
+        "wmv" => Kind::Video("video/x-ms-wmv"),
+        "mpg" | "mpeg" => Kind::Video("video/mpeg"),
+        "m2ts" | "mts" => Kind::Video("video/mp2t"),
+        "3gp" => Kind::Video("video/3gpp"),
+        "flv" => Kind::Video("video/x-flv"),
         "pdf" => Kind::Pdf,
         "txt" | "text" | "md" | "markdown" | "log" | "json" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf" | "env" | "tsv" | "rs" | "py"
         | "js" | "mjs" | "ts" | "tsx" | "jsx" | "c" | "h" | "cc" | "cpp" | "hpp" | "java" | "kt" | "go" | "rb" | "php" | "sh" | "bash" | "zsh"
@@ -440,7 +447,15 @@ mod tests {
         for (name, label) in table {
             assert_eq!(kind(name), Kind::Video(label), "{name}");
         }
-        assert_eq!(kind("a.avi"), Kind::None, "not on the list: download only");
+        for name in ["a.avi", "a.wmv", "a.mpg", "a.3gp", "a.flv", "a.m2ts"] {
+            assert!(matches!(kind(name), Kind::Video(_)), "{name}");
+        }
+        assert_eq!(kind("main.ts"), Kind::Text, "TypeScript stays text");
+        for ext in starsheets_sync::VIDEO_EXTS {
+            let name = format!("a.{ext}");
+            assert!(matches!(kind(&name), Kind::Video(_)), "{name}");
+            assert!(crate::photos::media_of(&name).is_some_and(|(m, t)| m.starts_with("video/") && !t), "{name} in Photos");
+        }
         // Photos lists the same video types (it plays them from the same raw route).
         for (name, _) in table {
             assert!(crate::photos::media_of(name).is_some_and(|(media, thumbs)| media.starts_with("video/") && !thumbs), "{name}");

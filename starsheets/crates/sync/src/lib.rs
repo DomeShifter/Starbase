@@ -1146,3 +1146,28 @@ fn runs(cells: &[gridcraft_engine::core::CellRef]) -> String {
     }
     blocks.iter().map(|r| r.a1()).collect::<Vec<_>>().join(",")
 }
+
+/// File extensions the apps open as video (lower case). No `ts`: that is TypeScript source far more
+/// often than a video, and it must keep opening as text. The server's mime tables and the prepared
+/// copy (`/playable`) are made for exactly these; the apps use this one list to tell a video.
+pub const VIDEO_EXTS: &[&str] = &["mp4", "m4v", "webm", "ogv", "mov", "mkv", "avi", "wmv", "mpg", "mpeg", "m2ts", "mts", "3gp", "flv"];
+
+/// Whether a file name (any case) ends in one of [`VIDEO_EXTS`].
+pub fn is_video_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, e)| VIDEO_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+#[cfg(test)]
+mod video_list_tests {
+    use super::*;
+
+    #[test]
+    fn the_shared_video_list() {
+        for n in ["a.mp4", "a.MKV", "x.avi", "x.wmv", "x.mpg", "x.3gp", "x.flv", "x.m2ts"] {
+            assert!(is_video_name(n), "{n}");
+        }
+        for n in ["a.mp3", "a.png", "avi", "a.", "a.avi.txt", "mkv", "main.ts"] {
+            assert!(!is_video_name(n), "{n}");
+        }
+    }
+}

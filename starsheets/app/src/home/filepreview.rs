@@ -163,6 +163,8 @@ pub(super) struct FilePreview {
     close_rect: Rect,
     /// The browser's player reported an error: a message with Download is shown instead.
     cant_play: bool,
+    /// A video the browser can't play: the server's playable copy being got (`video::Preparer`).
+    prep: Option<super::video::Preparer>,
     /// Download was clicked on that message; [`FilePreview::ui`] turns it into the action.
     want_download: bool,
     /// A sound is playing (not paused or ended): the sound bars above its controls move.
@@ -200,6 +202,7 @@ impl FilePreview {
             got: Arc::default(),
             close_rect: Rect::NOTHING,
             cant_play: false,
+            prep: None,
             want_download: false,
             audio_playing: false,
             #[cfg(target_arch = "wasm32")]
@@ -274,6 +277,7 @@ impl FilePreview {
             .then(|| serde_json::json!({ "face": super::audioface::face(false).label(), "playing": self.audio_playing }));
         serde_json::json!({
             "id": self.id, "name": self.name, "shown": self.shown.label(), "content": content, "element": element, "cant_play": self.cant_play,
+            "playable": self.prep.as_ref().map(|p| p.snapshot()),
             "zoom": self.zoom, "scale": self.scale, "info": self.info, "index": self.at.0, "count": self.at.1,
             "close": [self.close_rect.min.x, self.close_rect.min.y, self.close_rect.max.x, self.close_rect.max.y],
             "audio": audio,
@@ -417,6 +421,20 @@ impl FilePreview {
         match &self.content {
             Content::Loading => {
                 painter.text(area.center(), egui::Align2::CENTER_CENTER, "Loading…", egui::FontId::proportional(16.0), grey);
+            }
+            Content::Element if self.cant_play && self.shown == Shown::Video => {
+                // Ask the server for a copy the browser can play; when ready the element plays it.
+                let prep = self.prep.get_or_insert_with(|| super::video::Preparer::new(&self.id));
+                prep.tick(ctx);
+                match prep.state {
+                    super::video::Prep::Working(p) => super::video::preparing_card(ui, area, p),
+                    super::video::Prep::TooBig => self.want_download = super::video::too_big_card(ui, area),
+                    super::video::Prep::Failed => self.want_download = super::video::cant_play_card(ui, area, false),
+                    super::video::Prep::Ready => {
+                        self.cant_play = false;
+                        ctx.request_repaint();
+                    }
+                }
             }
             Content::Element if self.cant_play => {
                 self.want_download = super::video::cant_play_card(ui, area, self.shown == Shown::Audio);
@@ -628,6 +646,12 @@ impl FilePreview {
         // The browser's player gave up (format or codec it can't play): drop it and show the card.
         if self.element.as_ref().is_some_and(|e| e.tag != "iframe" && super::video::poll(&e.el, ctx)) {
             self.cant_play = true;
+            // The prepared copy wouldn't play either: the plain can't-play card. A copy only
+            // remembered from earlier (the file may have changed since): ask the server again.
+            match self.prep.as_mut() {
+                Some(p) => p.give_up(),
+                None => super::video::forget_ready(&self.id),
+            }
             self.element = None;
             ctx.request_repaint();
             return;
@@ -640,7 +664,7 @@ impl FilePreview {
                 _ => "audio",
             };
             let Ok(el) = doc.create_element(tag) else { return };
-            let src = format!("api/files/{}/raw", self.id);
+            let src = if self.shown == Shown::Video { super::video::src_for(&self.id) } else { super::video::raw_url(&self.id) };
             let _ = el.set_attribute("src", &src);
             let _ = el.set_attribute("data-starbase-preview", &self.id);
             if tag != "iframe" {
@@ -759,7 +783,7 @@ mod tests {
         let table: &[(&[&str], Shown)] = &[
             (&["png", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "bmp", "ico", "tif", "tiff"], Shown::Image),
             (&["pdf"], Shown::Pdf),
-            (&["mp4", "m4v", "webm", "ogv", "mov", "mkv"], Shown::Video),
+            (starsheets_sync::VIDEO_EXTS, Shown::Video),
             (&["mp3", "wav", "ogg", "oga", "opus", "flac", "m4a", "aac"], Shown::Audio),
             (
                 &[

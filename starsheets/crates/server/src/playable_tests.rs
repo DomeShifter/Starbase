@@ -127,6 +127,19 @@ async fn until_settled(app: &Shared, ip: &str, url: &str, who: &str) -> Value {
     panic!("job never finished: {url}");
 }
 
+/// POSTs `url` until it isn't "busy": the last job's copy shows "ready" a moment before its
+/// worker lets go of the queue (the viewers ask again the same way).
+async fn start_when_free(app: &Shared, ip: &str, url: &str, who: &str) -> Value {
+    for _ in 0..400 {
+        let v = send(app, ip, "POST", url, who, &[], vec![]).await.json;
+        if v["state"] != "busy" {
+            return v;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("queue never freed: {url}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn routes() {
     *TEST_TOOLS.lock().unwrap() = Some(Tools { probe: fake_probe, run: fake_run });
@@ -182,13 +195,13 @@ async fn routes() {
     assert!(!app.store.full("boss/phone.mp4").exists(), "copies stay out of the Drive");
 
     // Browser-safe picture with other sound: repackaged.
-    send(&app, &ip, "POST", &at(&mkv), &boss, &[], vec![]).await;
+    start_when_free(&app, &ip, &at(&mkv), &boss).await;
     let done = until_settled(&app, &ip, &at(&mkv), &boss).await;
     assert_eq!(done["state"], "ready", "{done}");
     assert_eq!(send(&app, &ip, "GET", &format!("{}/raw", at(&mkv)), &boss, &[], vec![]).await.bytes, b"MP4 repackage");
 
     // Too long to convert: "download to watch", remembered rather than tried again.
-    assert_eq!(send(&app, &ip, "POST", &at(&long), &boss, &[], vec![]).await.json["state"], "working");
+    assert_eq!(start_when_free(&app, &ip, &at(&long), &boss).await["state"], "working");
     let done = until_settled(&app, &ip, &at(&long), &boss).await;
     assert_eq!(done["state"], "too_big", "{done}");
     assert!(done["message"].as_str().unwrap().contains("Download"));
