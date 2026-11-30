@@ -54,6 +54,7 @@ mod home;
 mod hostdata;
 mod house;
 mod icons;
+mod tabicon;
 #[cfg(target_arch = "wasm32")]
 mod images;
 mod importbar;
