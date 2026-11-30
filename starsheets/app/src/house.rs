@@ -690,16 +690,19 @@ fn footer(ui: &mut Ui, labels: &[&str], look: &ui::Look, ready: bool) -> Option<
 }
 
 /// Space between two sections of a dialog (24 px, guide section 4).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn section_gap(ui: &mut Ui) {
     ui.add_space(XL);
 }
 
 /// The title of a section inside a dialog (`ui::section_title`).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn section(ui: &mut Ui, title: &str) -> egui::Response {
     ui::section_title(ui, &look(), title)
 }
 
 /// An on/off switch (a pill with a knob); `name` is what a screen reader says. `on` flips on a click and the response reports `changed`.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> egui::Response {
     let (rect, mut r) = ui.allocate_exact_size(vec2(40.0, 22.0), Sense::click());
     if r.clicked() {
@@ -722,6 +725,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> egui::Response {
 
 /// One setting: its label on the left with a grey hint below, `control` on the right. The
 /// control's response is returned (the whole row is kept 16 px from the next with [`gap`]).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn setting_row<R>(ui: &mut Ui, label: &str, hint: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
     let mut out = None;
     egui::containers::Sides::new().shrink_left().show(
@@ -741,6 +745,7 @@ pub fn setting_row<R>(ui: &mut Ui, label: &str, hint: &str, control: impl FnOnce
 }
 
 /// A setting with an on/off switch; `target` names the switch for the test hook.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn switch_row(ui: &mut Ui, target_name: &str, label: &str, hint: &str, on: &mut bool, enabled: bool) -> egui::Response {
     let ctx = ui.ctx().clone();
     setting_row(ui, label, hint, |ui| {
@@ -751,6 +756,7 @@ pub fn switch_row(ui: &mut Ui, target_name: &str, label: &str, hint: &str, on: &
 }
 
 /// A setting with a button on the right (`secondary`, never filled); `target_name` for the test hook.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn button_row(ui: &mut Ui, target_name: &str, label: &str, hint: &str, button: &str, enabled: bool) -> egui::Response {
     let ctx = ui.ctx().clone();
     setting_row(ui, label, hint, |ui| {
