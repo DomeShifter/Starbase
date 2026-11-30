@@ -26,6 +26,9 @@ def check(browser, testn, theme, width, base_mode, full):
     tag = f"[{browser} {theme} {width}]"
     with Session(browser, testn=testn, theme=theme) as s:
         s.sign_in("ada")
+        # Drive follows its own Settings > Appearance > Dark (localStorage), not the browser colour scheme.
+        if theme == "dark":
+            s.pg.context.add_init_script("localStorage.setItem('starbase_drive_dark', '1')")
         s.open("drive")
         s.pg.set_viewport_size({"width": width, "height": 800})
         name = f"Two {uuid4().hex[:6]}"
