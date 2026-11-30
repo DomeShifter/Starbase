@@ -9034,8 +9034,11 @@ name = "starbase-connect"
 version = "0.4.0"
 dependencies = [
  "dirs 7.0.0",
+ "egui",
+ "egui_kittest",
  "keyring",
  "serde_json",
+ "starbase-design",
  "ureq",
  "windows-sys 0.61.2",
 ]

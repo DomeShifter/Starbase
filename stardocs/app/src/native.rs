@@ -496,7 +496,7 @@ impl eframe::App for Desktop {
         self.shell.ui(&mut self.app, ui, Some(&self.link));
         self.app.ui(ui);
         let app = &mut self.app;
-        if let Some(server) = self.connect.ui(ui.ctx(), &starbase_design::ui::Look::pick(crate::theme::is_dark()), &mut |msg| app.status(msg)) {
+        if let Some(server) = self.connect.ui(ui.ctx(), starbase_design::ui::Look::pick(crate::theme::is_dark()), &mut |msg| app.status(msg)) {
             self.link.set_server(server.as_ref().map(|s| s.url.clone()));
             self.server = server;
         }

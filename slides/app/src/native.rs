@@ -515,6 +515,6 @@ fn sign_in_look(pal: &crate::theme::Palette) -> starbase_design::ui::Look {
         on_accent: pal.on_link,
         card: pal.menu,
         danger: pal.error,
-        ..starbase_design::ui::Look::pick(false)
+        ..*starbase_design::ui::Look::pick(false)
     }
 }
