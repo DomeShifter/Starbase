@@ -8,8 +8,8 @@ impl Home {
         house::menu(ui, 280.0);
         let targets = if self.selected.contains(item) { self.selected.clone() } else { vec![item.clone()] };
         let single = targets.len() == 1;
-        let role = self.role_of(item).to_string();
-        let can_edit = may_edit(&role);
+        // Every chosen item must allow changes, not just the one right-clicked.
+        let can_edit = all_editable(targets.iter().map(|t| self.role_of(t)));
         let is_space = matches!(item, Item::Folder(f) if !f.contains('/') && self.accounts);
         // Each row's rect, for the test hook: tests click the row the app drew, never a guess.
         let rects = std::cell::RefCell::new(Vec::new());
@@ -142,6 +142,10 @@ impl Home {
         if row(ui, "delete", "Move to bin", "Delete", can_edit && !is_space) {
             self.delete(ui.ctx(), targets);
             ui.close();
+        }
+        if !can_edit {
+            // Why Rename, Move and Move to bin are greyed out.
+            house::note(ui, VIEW_ONLY);
         }
         self.menu_rects = rects.into_inner();
     }
@@ -856,5 +860,27 @@ mod move_folders_tests {
         assert_eq!(join_path("me", ""), "me");
         assert_eq!(join_path("", "a/b"), "a/b");
         assert_eq!(join_path("me", "a/b"), "me/a/b");
+    }
+}
+
+/// The reason shown under a menu whose change rows are greyed out.
+pub(super) const VIEW_ONLY: &str = "You can view only: ask the owner to change this.";
+
+/// Whether every one of these roles may change things (rename, move, bin).
+pub(super) fn all_editable<'a>(mut roles: impl Iterator<Item = &'a str>) -> bool {
+    roles.all(may_edit)
+}
+
+#[cfg(test)]
+mod view_only_tests {
+    use super::*;
+
+    #[test]
+    fn a_viewer_gets_no_change_rows() {
+        assert!(all_editable(["owner", "edit"].into_iter()));
+        assert!(!all_editable(["view"].into_iter()));
+        assert!(!all_editable(["comment"].into_iter()));
+        // One view-only item among several greys out the rows for all of them.
+        assert!(!all_editable(["owner", "view"].into_iter()));
     }
 }

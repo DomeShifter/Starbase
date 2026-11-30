@@ -1740,3 +1740,27 @@ fn size_text(n: u64) -> String {
 pub(crate) fn may_edit(role: &str) -> bool {
     !matches!(role, "view" | "comment")
 }
+
+/// The heading over the ordinary (sign-in) link, so it is never taken for the public one.
+// Used by share.rs, which is built for the browser only.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) const SIGN_IN_LINK: &str = "Link for people with access (they sign in first)";
+
+/// What to say under "Anyone on the internet…": while it is off there is no public address to show.
+// Used by share.rs, which is built for the browser only.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn public_note(on: bool) -> Option<&'static str> {
+    (!on).then_some("Turn this on to get a public link.")
+}
+
+#[cfg(test)]
+mod public_link_tests {
+    use super::*;
+
+    #[test]
+    fn no_public_address_while_off() {
+        assert_eq!(public_note(false), Some("Turn this on to get a public link."));
+        assert_eq!(public_note(true), None);
+        assert!(!SIGN_IN_LINK.contains("public"));
+    }
+}

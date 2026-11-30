@@ -3468,6 +3468,37 @@ mod tests {
     /// Card #73: every other way a source changes reaches the open file importing it: a new copy
     /// uploaded, a version restored, the allower's share removed (needsAccess) and given back,
     /// the source binned (notFound).
+    /// Someone who may only view a folder (and the file in it) cannot rename it or move it to the bin.
+    #[tokio::test]
+    async fn a_viewer_cannot_rename_or_bin() {
+        let (app, ip, boss) = owned().await;
+        assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": "vic", "name": "vic", "password": "vicpassword"})).await.status, 200);
+        let vic = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "vic", "password": "vicpassword"})).await);
+        let me = auth::users(&app.store).into_iter().find(|u| u.owner).unwrap().username;
+        let team = format!("{me}/Team");
+        let enc = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+        assert!(send(&app, &ip, "POST", &format!("/api/folders?path={}&name=Team", enc(&me)), &boss, &[], vec![]).await.status < 300);
+        let r = send(&app, &ip, "POST", &format!("/api/files?name=Plan.csv&as_is=1&folder={}", enc(&team)), &boss, &[], b"a\n".to_vec()).await;
+        let id = r.json["id"].as_str().unwrap().to_string();
+        let g = post(&app, &ip, &format!("/api/folders/sharing?path={}", enc(&team)), &boss, json!({"people": {"vic": "view"}})).await;
+        assert_eq!(g.status, 200, "{:?}", g.json);
+        let refused = |s: u16| s == 403 || s == 404;
+        let r = send(&app, &ip, "POST", &format!("/api/folders/rename?path={}&name=Mine", enc(&team)), &vic, &[], vec![]).await;
+        assert!(refused(r.status), "folder rename: {}", r.status);
+        let r = send(&app, &ip, "DELETE", &format!("/api/folders?path={}", enc(&team)), &vic, &[], vec![]).await;
+        assert!(refused(r.status), "folder bin: {}", r.status);
+        let r = send(&app, &ip, "POST", &format!("/api/files/{id}/rename?name=Mine.csv"), &vic, &[], vec![]).await;
+        assert!(refused(r.status), "file rename: {}", r.status);
+        let r = send(&app, &ip, "DELETE", &format!("/api/files/{id}"), &vic, &[], vec![]).await;
+        assert!(refused(r.status), "file bin: {}", r.status);
+        // Still there, unchanged.
+        let l = send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await;
+        assert!(l.json["files"].as_array().unwrap().iter().any(|f| f["id"] == id.as_str() && f["name"] == "Plan.csv"));
+        assert_eq!(l.json["folder_info"][&team]["role"], "owner");
+        let l = send(&app, &ip, "GET", "/api/files", &vic, &[], vec![]).await;
+        assert_eq!(l.json["folder_info"][&team]["role"], "view", "{:?}", l.json["folder_info"]);
+    }
+
     #[tokio::test]
     async fn importrange_follows_uploads_restores_sharing_and_the_bin() {
         use crate::live::tests::{Tab, edit, join_as, take_applied};
