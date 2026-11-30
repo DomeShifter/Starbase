@@ -450,19 +450,17 @@ impl Shell {
         if std::mem::take(&mut self.search_key) {
             self.run(app, drive, "app.palette", json!({}));
         }
-        egui::Panel::top("slides_head")
-            .frame(starbase_design::header::frame(pal.head, 6))
-            .show(ui, |ui| {
-                if !self.compact {
-                    self.title_and_menus(app, ui, drive, &pal);
-                    ui.add_space(6.0);
-                } else {
-                    // The Slideshow button isn't drawn: forget its rect, or the browser's
-                    // full-screen click listener (fullscreen.rs) starts a show on "Show menus".
-                    forget_slideshow_rect(ui.ctx());
-                }
-                self.toolbar(app, ui, drive, &pal);
-            });
+        egui::Panel::top("slides_head").frame(starbase_design::header::frame(pal.head, 6)).show(ui, |ui| {
+            if !self.compact {
+                self.title_and_menus(app, ui, drive, &pal);
+                ui.add_space(6.0);
+            } else {
+                // The Slideshow button isn't drawn: forget its rect, or the browser's
+                // full-screen click listener (fullscreen.rs) starts a show on "Show menus".
+                forget_slideshow_rect(ui.ctx());
+            }
+            self.toolbar(app, ui, drive, &pal);
+        });
         if let Some(d) = drive {
             d.dialogs(&ctx);
             if let Some((name, bytes)) = d.take_picture() {
@@ -508,54 +506,54 @@ impl Shell {
         let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
         let mut slideshow = false;
         let out = starbase_design::header::place(ui, |ui| {
-                starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
-                    starbase_design::header::Part::Name(room) => {
-                        ui.scope(|ui| {
-                            ui.set_max_width(room);
-                            self.title(app, ui, drive, pal, room);
-                        });
-                        None
-                    }
-                    starbase_design::header::Part::Menu(i) => {
-                        flat(ui, pal);
-                        ui.spacing_mut().button_padding = vec2(starbase_design::header::MENU_PAD, 2.0);
-                        let (title, items) = MENUS[i];
-                        Some(menu_bar_menu(ui, title, pal, |ui| self.menu_items(app, ui, drive, items, pal)))
-                    }
-                    starbase_design::header::Part::MoreGroup(i) => {
-                        self.menu_items(app, ui, drive, MENUS[i].1, pal);
-                        None
-                    }
-                    starbase_design::header::Part::AccountMenu => {
-                        // Slides' row under the shared head: back to the home screen.
-                        if ui.button(RichText::new("Starbase home").size(14.0).color(pal.text)).clicked() {
-                            if let Some(d) = drive {
-                                d.home();
-                            }
-                            ui.close();
+            starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
+                starbase_design::header::Part::Name(room) => {
+                    ui.scope(|ui| {
+                        ui.set_max_width(room);
+                        self.title(app, ui, drive, pal, room);
+                    });
+                    None
+                }
+                starbase_design::header::Part::Menu(i) => {
+                    flat(ui, pal);
+                    ui.spacing_mut().button_padding = vec2(starbase_design::header::MENU_PAD, 2.0);
+                    let (title, items) = MENUS[i];
+                    Some(menu_bar_menu(ui, title, pal, |ui| self.menu_items(app, ui, drive, items, pal)))
+                }
+                starbase_design::header::Part::MoreGroup(i) => {
+                    self.menu_items(app, ui, drive, MENUS[i].1, pal);
+                    None
+                }
+                starbase_design::header::Part::AccountMenu => {
+                    // Slides' row under the shared head: back to the home screen.
+                    if ui.button(RichText::new("Starbase home").size(14.0).color(pal.text)).clicked() {
+                        if let Some(d) = drive {
+                            d.home();
                         }
-                        None
+                        ui.close();
                     }
-                    starbase_design::header::Part::Extras => {
-                        // Slideshow, just left of your avatar.
-                        let present = Button::image_and_text(
-                            icons::icon("slideshow", pal.present_text).unwrap_or_else(|| icons::logo(20.0)),
-                            RichText::new("Slideshow").size(14.0).color(pal.present_text),
-                        )
-                        .fill(pal.present)
-                        .corner_radius(18.0)
-                        .min_size(vec2(118.0, 36.0));
-                        let r = ui.add_enabled(deckcraft_ui_egui::ribbon::enabled(app, "show.fromStart"), present);
-                        named(ui, &r, "Slideshow");
-                        target(ui.ctx(), "Slideshow", r.rect);
-                        // For the browser's full screen, which must be asked for in the click itself.
-                        ui.ctx().data_mut(|d| d.insert_temp(slideshow_rect_id(), r.rect));
-                        let r = r.on_hover_text("Present from the current slide (Ctrl+Enter); from the start: Ctrl+Shift+Enter");
-                        slideshow = r.clicked();
-                        Some(r)
-                    }
-                })
-            });
+                    None
+                }
+                starbase_design::header::Part::Extras => {
+                    // Slideshow, just left of your avatar.
+                    let present = Button::image_and_text(
+                        icons::icon("slideshow", pal.present_text).unwrap_or_else(|| icons::logo(20.0)),
+                        RichText::new("Slideshow").size(14.0).color(pal.present_text),
+                    )
+                    .fill(pal.present)
+                    .corner_radius(18.0)
+                    .min_size(vec2(118.0, 36.0));
+                    let r = ui.add_enabled(deckcraft_ui_egui::ribbon::enabled(app, "show.fromStart"), present);
+                    named(ui, &r, "Slideshow");
+                    target(ui.ctx(), "Slideshow", r.rect);
+                    // For the browser's full screen, which must be asked for in the click itself.
+                    ui.ctx().data_mut(|d| d.insert_temp(slideshow_rect_id(), r.rect));
+                    let r = r.on_hover_text("Present from the current slide (Ctrl+Enter); from the start: Ctrl+Shift+Enter");
+                    slideshow = r.clicked();
+                    Some(r)
+                }
+            })
+        });
         if let (Some(slug), Some(d)) = (out.switch, drive) {
             go_app(d, slug);
         }

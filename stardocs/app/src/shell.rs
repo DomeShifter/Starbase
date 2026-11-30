@@ -1275,25 +1275,23 @@ impl Shell {
         self.settle_comments(app);
         crate::pasting::frame(app, ui.ctx());
         self.keys(app, ui.ctx());
-        egui::Panel::top("stardocs_head")
-            .frame(starbase_design::header::frame(chrome_palette().page, 6))
-            .show(ui, |ui| {
-                self.share.logic(link, ui.ctx());
-                // Version history is a mode of its own, as in Google Docs: its bar replaces the
-                // title, menus and toolbar until ← goes back to the document.
-                if self.history.open {
-                    self.history.top_bar(ui);
-                    return;
-                }
-                if !self.flags.compact {
-                    self.title_and_menus(app, ui, link);
-                    ui.add_space(6.0);
-                }
-                // A view-only document, or Viewing chosen: the toolbar is shown greyed, like
-                // Google Docs' viewer. Only someone who may edit can leave Viewing.
-                let may_edit = !link.is_some_and(Link::view_only) && !app.session.view.commenting;
-                self.toolbar(app, ui, may_edit);
-            });
+        egui::Panel::top("stardocs_head").frame(starbase_design::header::frame(chrome_palette().page, 6)).show(ui, |ui| {
+            self.share.logic(link, ui.ctx());
+            // Version history is a mode of its own, as in Google Docs: its bar replaces the
+            // title, menus and toolbar until ← goes back to the document.
+            if self.history.open {
+                self.history.top_bar(ui);
+                return;
+            }
+            if !self.flags.compact {
+                self.title_and_menus(app, ui, link);
+                ui.add_space(6.0);
+            }
+            // A view-only document, or Viewing chosen: the toolbar is shown greyed, like
+            // Google Docs' viewer. Only someone who may edit can leave Viewing.
+            let may_edit = !link.is_some_and(Link::view_only) && !app.session.view.commenting;
+            self.toolbar(app, ui, may_edit);
+        });
         self.version_history(app, ui, link);
         self.comments_panel(app, ui);
         self.zoom_on_open(app, ui.available_width());
@@ -2090,38 +2088,38 @@ impl Shell {
         };
         let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
         let out = starbase_design::header::place(ui, |ui| {
-                starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
-                    starbase_design::header::Part::Name(room) => {
-                        ui.scope(|ui| {
-                            ui.set_max_width(room);
-                            self.title(app, ui, link, room);
-                        });
-                        None
-                    }
-                    starbase_design::header::Part::Menu(i) => {
-                        flat(ui);
-                        ui.spacing_mut().button_padding = vec2(starbase_design::header::MENU_PAD, 2.0);
-                        let (title, items) = MENUS[i];
-                        Some(menu_bar_menu(ui, title, |ui| menu_items(app, ui, &mut self.flags, items, link)))
-                    }
-                    starbase_design::header::Part::MoreGroup(i) => {
-                        menu_items(app, ui, &mut self.flags, MENUS[i].1, link);
-                        None
-                    }
-                    starbase_design::header::Part::AccountMenu => {
-                        // Docs' row under the shared head: back to the home screen.
-                        if ui.button(RichText::new("Starbase home").size(14.0).color(chrome_palette().text)).clicked() {
-                            #[cfg(target_arch = "wasm32")]
-                            if let Some(l) = link {
-                                l.home();
-                            }
-                            ui.close();
+            starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
+                starbase_design::header::Part::Name(room) => {
+                    ui.scope(|ui| {
+                        ui.set_max_width(room);
+                        self.title(app, ui, link, room);
+                    });
+                    None
+                }
+                starbase_design::header::Part::Menu(i) => {
+                    flat(ui);
+                    ui.spacing_mut().button_padding = vec2(starbase_design::header::MENU_PAD, 2.0);
+                    let (title, items) = MENUS[i];
+                    Some(menu_bar_menu(ui, title, |ui| menu_items(app, ui, &mut self.flags, items, link)))
+                }
+                starbase_design::header::Part::MoreGroup(i) => {
+                    menu_items(app, ui, &mut self.flags, MENUS[i].1, link);
+                    None
+                }
+                starbase_design::header::Part::AccountMenu => {
+                    // Docs' row under the shared head: back to the home screen.
+                    if ui.button(RichText::new("Starbase home").size(14.0).color(chrome_palette().text)).clicked() {
+                        #[cfg(target_arch = "wasm32")]
+                        if let Some(l) = link {
+                            l.home();
                         }
-                        None
+                        ui.close();
                     }
-                    starbase_design::header::Part::Extras => None,
-                })
-            });
+                    None
+                }
+                starbase_design::header::Part::Extras => None,
+            })
+        });
         if let Some(slug) = out.switch {
             go_app(link, slug);
         }
