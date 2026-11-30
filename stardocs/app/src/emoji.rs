@@ -1,7 +1,7 @@
 //! Insert › Emoji: a small picker (search box + grid) that types the chosen emoji at the caret,
 //! as Docs' emoji picker does. The emoji go in as ordinary text (`insert.symbol`).
 
-use egui::{Align, Layout, RichText, vec2};
+use egui::{RichText, vec2};
 use serde_json::json;
 use wordcraft_ui_egui::WordApp;
 
@@ -124,26 +124,11 @@ impl Emoji {
         let modal = egui::Modal::new(egui::Id::unique("stardocs_emoji")).frame(crate::looks::dialog_frame());
         let shown = modal.show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.horizontal(|ui| {
-                crate::looks::title(ui, "Emoji");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Close").clicked() {
-                        close = true;
-                    }
-                });
-            });
+            let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+            crate::looks::title(ui, "Emoji");
             ui.add_space(8.0);
-            let search = ui
-                .scope(|ui| {
-                    crate::looks::field_style(ui);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.filter)
-                            .hint_text("Search emoji")
-                            .desired_width(f32::INFINITY)
-                            .text_color(palette().text),
-                    )
-                })
-                .inner;
+            let search = starbase_design::ui::search_field(ui, look, "emoji_search", &mut self.filter, "Search emoji");
+            crate::shell::target(ui.ctx(), "emoji: search", search.rect);
             if opening {
                 search.request_focus();
             }
@@ -168,6 +153,11 @@ impl Emoji {
                     }
                 });
             });
+            let buttons = starbase_design::ui::dialog_footer(ui, look, &["Close"], true);
+            crate::shell::target(ui.ctx(), "emoji: close", buttons[0].rect);
+            if buttons[0].clicked() {
+                close = true;
+            }
         });
         if shown.should_close() {
             close = true;

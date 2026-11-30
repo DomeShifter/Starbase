@@ -413,6 +413,7 @@ impl PhotoMode {
     fn people_header(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let t = starbase_design::ui::page_title(ui, theme::look(), "People");
         house::target(ctx, "people:title", t.rect);
+        house::target(ctx, "photos:page-title", t.rect);
     }
 
     /// Work in progress and problems under the title: the model download, missing model files,

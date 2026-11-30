@@ -493,7 +493,8 @@ impl PhotoMode {
         }
         if t == Tab::Places {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Places").size(house::TITLE).color(theme::TEXT));
+                let title = starbase_design::ui::page_title(ui, theme::look(), "Places");
+                house::target(ui.ctx(), "photos:page-title", title.rect);
                 if self.pill(ui, "Map", false) {
                     self.map.list = false;
                 }
@@ -511,7 +512,9 @@ impl PhotoMode {
             });
             self.pick_ui(ui, store);
         } else {
-            ui.label(RichText::new(if t == Tab::Events { "Moments" } else { "Places" }).size(house::TITLE).color(theme::text()));
+            // Only Moments gets here (Places returned above); the title is the side-menu word.
+            let title = starbase_design::ui::page_title(ui, theme::look(), "Moments");
+            house::target(ui.ctx(), "photos:page-title", title.rect);
             self.alb.boot_cards(&ctx, store, &self.library_inbox);
         }
         ui.add_space(house::S);

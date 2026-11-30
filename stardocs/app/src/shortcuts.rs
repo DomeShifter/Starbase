@@ -2,7 +2,7 @@
 //! command that has a shortcut, grouped by its menu, plus the usual text-editing keys that no menu
 //! lists. A search box filters by name or by keys.
 
-use egui::{Align, Layout, RichText, Ui, vec2};
+use egui::{Align, Layout, RichText, Ui};
 
 use crate::shell::Item;
 use crate::theme::palette;
@@ -117,37 +117,16 @@ impl Shortcuts {
         let mut close = false;
         // Google's dialog: most of the window's height, the list scrolling inside it.
         let screen = ctx.content_rect();
-        let list_height = (screen.height() * 0.8 - 150.0).max(160.0);
+        let list_height = (screen.height() * 0.8 - 190.0).max(160.0);
         let width = (screen.width() - 48.0).clamp(320.0, 720.0);
         let modal = egui::Modal::new(egui::Id::unique("stardocs_shortcuts")).frame(crate::looks::dialog_frame());
         let shown = modal.show(ctx, |ui| {
             ui.set_width(width);
-            ui.horizontal(|ui| {
-                crate::looks::title(ui, "Keyboard shortcuts");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let x = match crate::icons::icon_px("close", 24.0) {
-                        Some(img) => egui::Button::image(img),
-                        None => egui::Button::new(RichText::new("×").size(20.0).color(palette().text_dim)),
-                    };
-                    let r = ui.add(x.frame(false).min_size(vec2(40.0, 40.0)));
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
-                    if r.on_hover_text("Close (Esc)").clicked() {
-                        close = true;
-                    }
-                });
-            });
+            let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+            crate::looks::title(ui, "Keyboard shortcuts");
             ui.add_space(12.0);
-            let search = ui
-                .scope(|ui| {
-                    crate::looks::field_style(ui);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.filter)
-                            .hint_text("Search shortcuts")
-                            .desired_width(f32::INFINITY)
-                            .text_color(palette().text),
-                    )
-                })
-                .inner;
+            let search = starbase_design::ui::search_field(ui, look, "shortcuts_search", &mut self.filter, "Search shortcuts");
+            crate::shell::target(ui.ctx(), "shortcuts: search", search.rect);
             if opening {
                 search.request_focus();
             }
@@ -172,6 +151,11 @@ impl Shortcuts {
                     ui.label(RichText::new("No shortcuts match your search.").size(14.0).color(palette().text_dim));
                 }
             });
+            let buttons = starbase_design::ui::dialog_footer(ui, look, &["Close"], true);
+            crate::shell::target(ui.ctx(), "shortcuts: close", buttons[0].rect);
+            if buttons[0].clicked() {
+                close = true;
+            }
         });
         if close || shown.should_close() {
             self.open = false;

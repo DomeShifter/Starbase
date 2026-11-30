@@ -167,13 +167,16 @@ impl History {
             ui.label(RichText::new(self.shown_title()).size(22.0).color(palette().text));
             if self.selected != CURRENT {
                 let id = self.selected.clone();
+                let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let restore = crate::looks::pill(ui, "Restore this version", true);
+                    let restore = ui.add(starbase_design::ui::primary_button(look, "Restore this version"));
                     crate::shell::target(ui.ctx(), "history-restore", restore.rect);
                     if restore.clicked() {
                         self.asks.push(Ask::Restore(id.clone()));
                     }
-                    if crate::looks::pill(ui, "Make a copy", false).clicked() {
+                    let copy = ui.add(starbase_design::ui::secondary_button(look, "Make a copy"));
+                    crate::shell::target(ui.ctx(), "history-copy", copy.rect);
+                    if copy.clicked() {
                         self.asks.push(Ask::Copy(id.clone()));
                     }
                 });
@@ -313,8 +316,9 @@ impl History {
             ui.set_width(400.0);
             crate::looks::title(ui, title);
             ui.add_space(16.0);
-            crate::looks::field_style(ui);
-            let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(f32::INFINITY).hint_text("Version name").text_color(palette().text));
+            let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+            let r = starbase_design::ui::text_field(ui, look, "version_name", &mut text, "Version name");
+            crate::shell::target(ui.ctx(), "version name: field", r.rect);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Version name"));
             if focus {
                 r.request_focus();
@@ -322,15 +326,14 @@ impl History {
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 done = Some(true);
             }
-            ui.add_space(20.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if crate::looks::pill(ui, "Save", true).clicked() {
-                    done = Some(true);
-                }
-                if crate::looks::pill(ui, "Cancel", false).clicked() {
-                    done = Some(false);
-                }
-            });
+            let buttons = starbase_design::ui::dialog_footer(ui, look, &["Cancel", "Save"], true);
+            crate::shell::target(ui.ctx(), "version name: cancel", buttons[0].rect);
+            crate::shell::target(ui.ctx(), "version name: save", buttons[1].rect);
+            if buttons[1].clicked() {
+                done = Some(true);
+            } else if buttons[0].clicked() {
+                done = Some(false);
+            }
         });
         if shown.should_close() {
             done.get_or_insert(false);
