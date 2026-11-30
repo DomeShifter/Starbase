@@ -601,6 +601,9 @@ pub mod guide {
 mod tests;
 
 #[cfg(feature = "egui")]
+pub mod header;
+pub mod headerfit;
+#[cfg(feature = "egui")]
 pub mod topbar;
 #[cfg(feature = "egui")]
 pub mod ui;

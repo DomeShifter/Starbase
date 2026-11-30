@@ -234,6 +234,10 @@ pub(super) enum Got {
     Map(Json),
     /// A person's pictures, for their search chip (search.rs).
     PersonPics(String, Json),
+    /// The AI tags settings, for whether descriptive search is offered (card 144).
+    DescribeState(Json),
+    /// A descriptive search's matches: the phrase and `{"found": [{"v", "score"}]}`.
+    Described(String, Json),
     /// The Duplicates list for a folder (dups.rs).
     Dups(String, Json),
     Opened(albums::Tab, String, Json),
@@ -795,6 +799,11 @@ impl PhotoMode {
                 Got::PersonPics(id, v) => {
                     let ids = Self::parse_pics(&v).into_iter().map(|p| p.id).collect();
                     self.shell.people_files.insert(id, ids);
+                    self.refilter();
+                }
+                Got::DescribeState(v) => self.shell.describe_on = v["describe"]["usable"].as_bool() == Some(true),
+                Got::Described(q, v) => {
+                    self.shell.take_described(&q, &v);
                     self.refilter();
                 }
                 Got::Opened(t, key, v) => self.take_opened(t, &key, &v),
@@ -1641,6 +1650,8 @@ impl PhotoMode {
             // and the filter chips on the results.
             "suggestOpen": self.suggest_open,
             "suggestions": self.suggestions().iter().map(|c| json!({ "group": c.group(), "label": c.label(), "key": c.key() })).collect::<Vec<_>>(),
+            "describeOn": self.shell.describe_on,
+            "described": self.shell.described.iter().map(|(q, s)| (q.clone(), json!(s.len()))).collect::<serde_json::Map<_, _>>(),
             "chips": self.shell.chips.iter().map(|c| json!({ "label": c.label(), "key": c.key() })).collect::<Vec<_>>(),
             "searching": self.shell.searching(),
             "searchHits": self.pics.iter().take(50).map(|p| p.name.as_str()).collect::<Vec<_>>(),

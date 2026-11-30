@@ -151,7 +151,15 @@ pub fn right_cluster(ui: &mut Ui, look: &Look, bar: &Right, account: impl FnOnce
 }
 
 /// One square icon button of the bar: hover tint, a selected tint when its panel is open.
-fn icon_button(ui: &mut Ui, look: &Look, id: &str, open: bool, enabled: bool, tip: &str, draw: fn(&egui::Painter, Rect, Color32)) -> egui::Response {
+pub(crate) fn icon_button(
+    ui: &mut Ui,
+    look: &Look,
+    id: &str,
+    open: bool,
+    enabled: bool,
+    tip: &str,
+    draw: fn(&egui::Painter, Rect, Color32),
+) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(vec2(ICON_BOX, ICON_BOX), Sense::hover());
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let r = ui.interact(rect, ui.scope_id().with(id), sense).on_hover_text(tip);
