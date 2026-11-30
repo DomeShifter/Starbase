@@ -607,7 +607,7 @@ mod tests {
         });
         out.textures_delta.clear();
         let targets = house::targets(&ctx).to_string();
-        for t in ["t:use", "t:cancel", "t:crumb:0", "t:root:mine", "t:root:m1", "t:browse:2026", "t:open:2026"] {
+        for t in ["t:use", "t:cancel", "t:crumb:0", "select:t:place", "t:browse:2026", "t:open:2026"] {
             assert!(targets.contains(t), "{t} missing: {targets}");
         }
     }
