@@ -32,6 +32,7 @@ async fn locked_pictures_are_hidden_until_the_owner_types_the_password() {
         auth: true,
         site: None,
         rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
         oidc: None,
     });
     let (a, b) = (&ids["ann/Trip/a.jpg"], &ids["ann/Trip/b.jpg"]);

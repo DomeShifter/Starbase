@@ -55,6 +55,7 @@ async fn edits_are_saved_in_a_sidecar_by_people_who_may_edit() {
         auth: true,
         site: None,
         rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
         oidc: None,
     });
     let (a, b, c) = (&ids["ann/Trip/a.jpg"], &ids["ann/Trip/b.jpg"], &ids["ann/Trip/c.jpg"]);
@@ -246,6 +247,7 @@ async fn sidecars_go_where_their_picture_goes() {
         auth: true,
         site: None,
         rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
         oidc: None,
     });
     let a = &ids["ann/Trip/a.jpg"];

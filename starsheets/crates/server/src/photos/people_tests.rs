@@ -35,6 +35,7 @@ async fn a_name_is_seen_only_by_the_account_that_gave_it() {
         auth: true,
         site: None,
         rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
         oidc: None,
     });
     for (u, f) in [("ada", "ada/Pics"), ("bob", "bob/Mine")] {
@@ -207,6 +208,7 @@ async fn one_picture(name: &str, embs: &[[f32; 4]], group: bool) -> (Shared, std
         auth: true,
         site: None,
         rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
         oidc: None,
     });
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ada/Pics", Some("ada"), &[], "").await.status, 200);

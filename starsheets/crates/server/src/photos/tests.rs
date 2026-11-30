@@ -544,6 +544,7 @@ mod http {
             auth: true,
             site: None,
             rooms: crate::live::Rooms::default(),
+            imports: Default::default(),
             oidc: None,
         });
         assert_eq!(ask(&app, "POST", "/api/photos/faces/models", None, &[]).await.status, 401);
@@ -583,6 +584,7 @@ mod http {
             auth: true,
             site: None,
             rooms: crate::live::Rooms::default(),
+            imports: Default::default(),
             oidc: None,
         });
         let a = &ids["ann/Trip/a.jpg"];
