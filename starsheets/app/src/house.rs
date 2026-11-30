@@ -9,6 +9,11 @@ use crate::theme::rgb;
 use starbase_design::current as d;
 use starbase_design::ui;
 
+// The house style's step 1 pieces (house-style.md): settings_section, list, list_row, snackbar…
+#[path = "house_kit.rs"]
+mod kit;
+pub use kit::*;
+
 /// A premultiplied `[r, g, b, a]` from the design crate (all look values live in crates/design).
 const fn premultiplied([r, g, b, a]: [u8; 4]) -> Color32 {
     Color32::from_rgba_premultiplied(r, g, b, a)
@@ -72,6 +77,17 @@ pub const MENU_INSET: i8 = d::size::MENU_INSET;
 /// dark text and card colours, with `accent` (green or blue) on the main button.
 pub fn look_in(accent: Color32) -> ui::Look {
     ui::Look { accent, on_accent: Color32::WHITE, ..look() }
+}
+
+/// The house style's palette for the current look (Photo Mode's dark look answers dark).
+pub fn palette() -> starbase_design::deep_space::Palette {
+    starbase_design::deep_space::palette(theme::photo_dark())
+}
+
+/// The shared pieces' colours with the house style's navy main colour and its red for danger.
+pub fn house_look() -> ui::Look {
+    let p = palette();
+    ui::Look { accent: rgb(p.fill), on_accent: rgb(p.on), edge: rgb(p.outline), danger: rgb(p.error), ..look() }
 }
 
 /// [`look_in`] for menus and quiet buttons: the current theme's colours as they are.
@@ -651,9 +667,9 @@ pub fn text(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(BODY).color(theme::text()));
 }
 
-/// The main button: a green pill with white text.
+/// The main button: a navy pill (`deep_space` `fill`) with `on` text, light or dark (house style).
 pub fn primary(text: &str) -> ui::Pill {
-    primary_in(text, GREEN)
+    ui::primary_button(&house_look(), text)
 }
 
 /// A main button in another accent ([`BLUE`] in the Share dialog, as in Google's).
@@ -671,9 +687,9 @@ pub fn primary_off(text: &str) -> ui::Pill {
     primary(text)
 }
 
-/// Any other button: a white pill with a grey outline and green text.
+/// Any other button: a pill with a 1 px `outline` edge and navy (`accent`) text.
 pub fn secondary(text: &str) -> ui::Pill {
-    secondary_in(text, GREEN)
+    ui::secondary_button(&house_look(), text)
 }
 
 /// Any other button, its text in another accent.
@@ -681,15 +697,15 @@ pub fn secondary_in(text: &str, accent: Color32) -> ui::Pill {
     ui::secondary_button(&look_in(accent), text)
 }
 
-/// A text-only button (green, no outline), for actions inside a list such as "Restore".
+/// A text-only button (navy `accent`, no outline), for actions inside a list such as "Restore".
 pub fn link(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_string()).size(BODY).color(GREEN)).frame(false)
+    text_button(text)
 }
 
 /// A dialog's buttons, at the bottom right with 24 px above and 8 px between. The last one is
 /// the main (green) one. Returns the index of the one clicked.
 pub fn actions(ui: &mut Ui, labels: &[&str]) -> Option<usize> {
-    actions_in(ui, labels, GREEN)
+    footer(ui, labels, &house_look(), true)
 }
 
 /// A dialog's buttons in another accent.
@@ -705,7 +721,7 @@ pub fn actions_on(ui: &mut Ui, labels: &[&str], accent: Color32, ink: Color32) -
 /// A dialog's buttons with the main (last) one greyed out and not clickable while `main_on` is
 /// false, e.g. "Add" before anything is chosen.
 pub fn actions_gated(ui: &mut Ui, labels: &[&str], main_on: bool) -> Option<usize> {
-    footer(ui, labels, &look_in(GREEN), main_on)
+    footer(ui, labels, &house_look(), main_on)
 }
 
 /// The dialog footer in `look`, the main (last) button greyed out until `ready`.
@@ -1061,6 +1077,7 @@ mod tests {
 static TOAST: std::sync::Mutex<Option<(String, f64)>> = std::sync::Mutex::new(None);
 
 /// A short confirmation at the bottom of the screen ("Sharing saved"). Shown for 2.5 s by `show_toast`.
+/// New code uses [`snackbar`] (house style); this stays until the callers move over.
 pub fn toast(ctx: &egui::Context, text: &str) {
     let until = ctx.input(|i| i.time) + 2.5;
     *TOAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((text.to_string(), until));

@@ -195,3 +195,57 @@ fn guide_data_follows_the_4px_scale() {
     assert_eq!(crate::deep_space::DARK.bg, 0x0E1226);
     assert_eq!(crate::parts(0x1A73E8), [0x1A, 0x73, 0xE8]);
 }
+
+/// WCAG 2 contrast ratio of two colours.
+fn contrast(a: crate::Hex, b: crate::Hex) -> f64 {
+    let lum = |h: crate::Hex| {
+        let c = crate::parts(h).map(|v| {
+            let x = f64::from(v) / 255.0;
+            if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+        });
+        0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// The house style's contrast table (house-style.md, Colour): every value measured, light and dark,
+/// to one decimal, and each one above its WCAG floor (text 4.5, control edges and icons 3).
+#[test]
+fn house_style_contrast() {
+    use crate::deep_space::{DARK, LIGHT, Palette};
+    type Pick = fn(&Palette) -> crate::Hex;
+    let bg: Pick = |p| p.bg;
+    // (name, colour, against, light, dark, floor)
+    let rows: [(&str, Pick, Pick, f64, f64, f64); 15] = [
+        ("accent", |p| p.accent, bg, 10.8, 9.8, 4.5),
+        ("on on fill", |p| p.on, |p| p.fill, 10.8, 8.7, 4.5),
+        ("sel_text on sel", |p| p.sel_text, |p| p.sel, 11.2, 9.3, 4.5),
+        ("focus", |p| p.focus, bg, 5.3, 11.7, 3.0),
+        ("text", |p| p.text, bg, 17.2, 15.5, 4.5),
+        ("muted", |p| p.muted, bg, 6.2, 7.7, 4.5),
+        ("muted on chrome", |p| p.muted, |p| p.chrome, 5.7, 7.1, 4.5),
+        ("outline", |p| p.outline, bg, 4.2, 4.8, 3.0),
+        ("error", |p| p.error, bg, 6.5, 10.9, 4.5),
+        ("on_error on error", |p| p.on_error, |p| p.error, 6.5, 7.7, 4.5),
+        ("success", |p| p.success, bg, 6.5, 10.8, 4.5),
+        ("warning", |p| p.warning, bg, 6.3, 11.3, 4.5),
+        ("toast_text on toast_bg", |p| p.toast_text, |p| p.toast_bg, 12.3, 14.4, 4.5),
+        ("toast_action on toast_bg", |p| p.toast_action, |p| p.toast_bg, 7.8, 9.0, 4.5),
+        ("white on tip_bg", |_| 0xFFFFFF, |p| p.tip_bg, 10.5, 10.5, 4.5),
+    ];
+    for (name, colour, against, light, dark, floor) in rows {
+        for (mode, p, want) in [("light", &LIGHT, light), ("dark", &DARK, dark)] {
+            let got = contrast(colour(p), against(p));
+            assert!((got - want).abs() < 0.051, "{name} ({mode}): measured {got:.2}, the guide says {want}");
+            assert!(got >= floor, "{name} ({mode}): {got:.2} is under {floor}");
+        }
+    }
+    // Dividers are exempt but must stay faint and visible.
+    for p in [&LIGHT, &DARK] {
+        let line = contrast(p.line, p.bg);
+        assert!((1.2..2.0).contains(&line), "line contrast {line:.2}");
+    }
+    assert_eq!(crate::deep_space::palette(true), DARK);
+    assert!(DARK.scrim_alpha > LIGHT.scrim_alpha && DARK.shadow_percent > LIGHT.shadow_percent);
+}
