@@ -139,7 +139,7 @@ fn day_label(y: i32, m: u32, d: u32) -> String {
 
 /// One day's pictures: `start..end` in the ordered list.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Group {
+pub(in crate::home) struct Group {
     pub day: Option<Day>,
     pub start: usize,
     pub end: usize,
@@ -159,7 +159,7 @@ pub(super) fn group(pics: &[Pic], offset: i64, today: Day) -> Vec<Group> {
     out
 }
 
-pub(super) enum Kind {
+pub(in crate::home) enum Kind {
     /// "November 2026".
     Month(String),
     /// The heading of group n.
@@ -167,7 +167,7 @@ pub(super) enum Kind {
     Row(justify::Row),
 }
 
-pub(super) struct Item {
+pub(in crate::home) struct Item {
     pub y: f32,
     pub h: f32,
     pub kind: Kind,
@@ -346,8 +346,9 @@ impl super::PhotoMode {
                     }
                 }
             }
+            view.min.y
         });
-        d.offset = out.state.offset().y;
+        d.offset = out.inner;
         // A screen ahead, after everything on screen was asked for.
         for it in &d.items[ahead] {
             if let Kind::Row(r) = &it.kind {
