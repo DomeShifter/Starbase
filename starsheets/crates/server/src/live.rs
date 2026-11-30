@@ -1324,6 +1324,7 @@ mod tests {
             auth,
             site: None,
             rooms: Rooms::default(),
+            imports: Default::default(),
             oidc: None,
         });
         (app, id, dir)
@@ -1805,6 +1806,7 @@ mod tests {
             auth: false,
             site: None,
             rooms: Rooms::default(),
+            imports: Default::default(),
             oidc: None,
         });
         let opened = |dir: &std::path::Path| {
@@ -1850,13 +1852,14 @@ mod tests {
                 auth: false,
                 site: None,
                 rooms: Rooms::default(),
+                imports: Default::default(),
                 oidc: None,
             })
         };
         let at = |t: &Tab, cell: &str| t.session.active().unwrap().wb.sheets[0].value(CellRef::parse(cell).unwrap());
         let app = server();
         // Allowed for this pair of files (H2): without it the import stays needsAccess.
-        crate::imports::set_allowed(&app.store, &file, &source, "a").unwrap();
+        crate::imports::set_allowed(&app.imports, &app.store, &file, &source, "a").unwrap();
         let mut a = join(&app, &file, "a");
         a.session.sync_log = Some(Vec::new());
         edit(&app, &file, &mut a, "cell.set", json!({"cell": "A1", "input": format!("=IMPORTRANGE(\"{source}\",\"A1:A2\")")}));
@@ -1961,7 +1964,7 @@ mod tests {
         // The owner allows it (as POST /api/files/<dest>/imports does): every import from that
         // source arrives in every tab as one change, Bob's formula included (allowed per pair of
         // files, as in Google).
-        crate::imports::set_allowed(&app.store, &dest, &source, "boss").unwrap();
+        crate::imports::set_allowed(&app.imports, &app.store, &dest, &source, "boss").unwrap();
         assert_eq!(crate::imports::allowed_by(&app.store, &dest, &source).as_deref(), Some("boss"));
         app.rooms.refresh_imports(&dest, &source);
         take_applied(&mut a);
@@ -1996,7 +1999,7 @@ mod tests {
 
         // The one who allowed can't read the source any more (here: Bob's name on the record):
         // the next read turns the cells to #REF! until someone who can read it allows again.
-        crate::imports::set_allowed(&app.store, &dest, &source, "bob").unwrap();
+        crate::imports::set_allowed(&app.imports, &app.store, &dest, &source, "bob").unwrap();
         app.rooms.refresh_imports(&dest, &source);
         take_applied(&mut a);
         take_applied(&mut b);

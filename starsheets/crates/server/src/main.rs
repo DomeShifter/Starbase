@@ -94,6 +94,8 @@ struct App {
     auth: bool,
     site: Option<PathBuf>,
     rooms: live::Rooms,
+    /// Which files import from which source (built from meta/imports.json at start).
+    imports: imports::ImportIndex,
     /// Single sign-on through the owner's identity provider (STARBASE_OIDC_ISSUER set).
     oidc: Option<Arc<oidc::Oidc>>,
 }
@@ -1448,7 +1450,7 @@ async fn gate(
                         let Some(source) = imports::may_allow(store, &me, id, text) else {
                             return Err(error(404, "File not found or you can't open it."));
                         };
-                        return Err(match imports::set_allowed(store, id, &source, &me.username) {
+                        return Err(match imports::set_allowed(&app.imports, store, id, &source, &me.username) {
                             Ok(()) => {
                                 app.rooms.refresh_imports(id, &source);
                                 send_json(&json!({ "allowed": true, "source": source }), 200)
@@ -2732,8 +2734,9 @@ async fn serve() {
             println!("Single sign-on is set, but sign-in is off (STARBASE_AUTH=off), so it isn't used.");
         }
     }
+    let import_index = imports::ImportIndex::load(&store);
     let app =
-        Arc::new(App { store, base, lock: Mutex::new(()), location: env("LOCATION", "the server"), auth, site, rooms: live::Rooms::default(), oidc });
+        Arc::new(App { store, base, lock: Mutex::new(()), location: env("LOCATION", "the server"), auth, site, rooms: live::Rooms::default(), imports: import_index, oidc });
     if let Err(e) = std::fs::create_dir_all(app.store.meta()) {
         eprintln!("Can't use the folder {}: {e}", app.store.root.display());
         std::process::exit(1);
@@ -2855,7 +2858,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store { root: dir.clone(), keep: 3, spaces: auth };
         std::fs::create_dir_all(store.meta()).unwrap();
-        Arc::new(App { store, base: dir, lock: Mutex::new(()), location: "here".into(), auth, site: None, rooms: live::Rooms::default(), oidc: None })
+        Arc::new(App { store, base: dir, lock: Mutex::new(()), location: "here".into(), auth, site: None, rooms: live::Rooms::default(), imports: Default::default(), oidc: None })
     }
 
     /// A made-up address per call site, so the try limits of one test don't touch another's.

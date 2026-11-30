@@ -216,9 +216,62 @@ pub fn allowed_by(store: &Store, dest: &str, source: &str) -> Option<String> {
     allows(store, dest).into_iter().find(|(s, _)| s == source).map(|(_, by)| by)
 }
 
-/// Remembers that `by` allowed `dest` to import from `source` (replaces an earlier allow).
-/// The caller holds the app's lock (as every files API request does).
-pub fn set_allowed(store: &Store, dest: &str, source: &str, by: &str) -> std::io::Result<()> {
+/// Who imports from whom, the other way round from `imports.json` (which lists, for each
+/// importing file, its sources): source file id -> the files allowed to import it. Kept in
+/// memory only; built at server start and updated whenever an allow is saved or removed.
+#[derive(Default)]
+pub struct ImportIndex(std::sync::Mutex<std::collections::HashMap<String, std::collections::BTreeSet<String>>>);
+
+impl ImportIndex {
+    /// Builds the index from `meta/imports.json`. A missing or unreadable file gives an empty index.
+    pub fn load(store: &Store) -> Self {
+        Self::from_json(&store.load_json(&allows_path(store)))
+    }
+
+    /// Builds the index from the allow list's JSON (importing file -> { source -> {by, at} }).
+    /// Entries of the wrong shape are skipped.
+    pub fn from_json(all: &serde_json::Map<String, Json>) -> Self {
+        let mut m: std::collections::HashMap<String, std::collections::BTreeSet<String>> = Default::default();
+        for (dest, sources) in all {
+            for source in sources.as_object().into_iter().flat_map(|o| o.keys()) {
+                m.entry(source.clone()).or_default().insert(dest.clone());
+            }
+        }
+        Self(std::sync::Mutex::new(m))
+    }
+
+    fn map(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, std::collections::BTreeSet<String>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // Read by the announcement code in the next PR of card 73.
+    #[allow(dead_code)]
+    /// The files that import from `source` (sorted).
+    pub fn importers(&self, source: &str) -> Vec<String> {
+        self.map().get(source).map(|s| s.iter().cloned().collect()).unwrap_or_default()
+    }
+
+    /// Records that `dest` may import from `source`.
+    pub fn add(&self, dest: &str, source: &str) {
+        self.map().entry(source.to_string()).or_default().insert(dest.to_string());
+    }
+
+    #[allow(dead_code)]
+    /// Forgets that `dest` imports from `source`.
+    pub fn remove(&self, dest: &str, source: &str) {
+        let mut m = self.map();
+        if let Some(set) = m.get_mut(source) {
+            set.remove(dest);
+            if set.is_empty() {
+                m.remove(source);
+            }
+        }
+    }
+}
+
+/// Remembers that `by` allowed `dest` to import from `source` (replaces an earlier allow) and
+/// updates the index. The caller holds the app's lock (as every files API request does).
+pub fn set_allowed(index: &ImportIndex, store: &Store, dest: &str, source: &str, by: &str) -> std::io::Result<()> {
     let path = allows_path(store);
     let mut all = store.load_json(&path);
     let mut m = all.get(dest).and_then(Json::as_object).cloned().unwrap_or_default();
@@ -228,9 +281,20 @@ pub fn set_allowed(store: &Store, dest: &str, source: &str, by: &str) -> std::io
         m.remove(&first);
     }
     m.insert(source.to_string(), json!({ "by": by, "at": crate::store::now() as i64 }));
+    // The oldest allows dropped to stay within MAX_ALLOWS leave the index too.
+    let kept: Vec<String> = m.keys().cloned().collect();
     all.insert(dest.to_string(), Json::Object(m));
     std::fs::create_dir_all(store.meta())?;
-    store.save_json(&path, &Json::Object(all))
+    store.save_json(&path, &Json::Object(all))?;
+    let mut map = index.map();
+    for set in map.values_mut() {
+        set.remove(dest);
+    }
+    map.retain(|_, set| !set.is_empty());
+    for source in kept {
+        map.entry(source).or_default().insert(dest.to_string());
+    }
+    Ok(())
 }
 
 /// The source file id `user` may allow file `dest` to import from (the formula's link or id):
@@ -264,6 +328,65 @@ pub fn fetch_allowed(app: &Shared, dest: &str, source: &str, range: &str) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample() -> serde_json::Map<String, Json> {
+        let v = json!({
+            "d1": { "s1": { "by": "a", "at": 1 }, "s2": { "by": "a", "at": 2 } },
+            "d2": { "s1": { "by": "b", "at": 3 } },
+            "junk": 5
+        });
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn the_index_is_built_from_the_allow_list() {
+        let idx = ImportIndex::from_json(&sample());
+        assert_eq!(idx.importers("s1"), vec!["d1", "d2"]);
+        assert_eq!(idx.importers("s2"), vec!["d1"]);
+        assert!(idx.importers("nobody").is_empty());
+    }
+
+    #[test]
+    fn bad_json_gives_an_empty_index() {
+        let dir = std::env::temp_dir().join(format!("ir-idx-{}", std::process::id()));
+        let store = Store { root: dir.clone(), keep: 3, spaces: false };
+        std::fs::create_dir_all(store.meta()).unwrap();
+        std::fs::write(allows_path(&store), b"{ not json").unwrap();
+        assert!(ImportIndex::load(&store).importers("s1").is_empty());
+        std::fs::write(allows_path(&store), b"[1,2]").unwrap();
+        assert!(ImportIndex::load(&store).importers("s1").is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn set_allowed_updates_the_index_and_a_restart_rebuilds_it() {
+        let dir = std::env::temp_dir().join(format!("ir-idx2-{}", std::process::id()));
+        let store = Store { root: dir.clone(), keep: 3, spaces: false };
+        let idx = ImportIndex::default();
+        set_allowed(&idx, &store, "d1", "s1", "a").unwrap();
+        set_allowed(&idx, &store, "d2", "s1", "b").unwrap();
+        set_allowed(&idx, &store, "d1", "s1", "c").unwrap(); // re-allow: no duplicate
+        assert_eq!(idx.importers("s1"), vec!["d1", "d2"]);
+        assert_eq!(ImportIndex::load(&store).importers("s1"), vec!["d1", "d2"]);
+        idx.remove("d1", "s1");
+        assert_eq!(idx.importers("s1"), vec!["d2"]);
+        idx.remove("d2", "s1");
+        assert!(idx.importers("s1").is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_oldest_allow_dropped_at_the_limit_leaves_the_index() {
+        let dir = std::env::temp_dir().join(format!("ir-idx3-{}", std::process::id()));
+        let store = Store { root: dir.clone(), keep: 3, spaces: false };
+        let idx = ImportIndex::default();
+        for i in 0..=MAX_ALLOWS {
+            set_allowed(&idx, &store, "d", &format!("s{i}"), "a").unwrap();
+        }
+        assert!(idx.importers("s0").is_empty());
+        assert_eq!(idx.importers(&format!("s{MAX_ALLOWS}")), vec!["d"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_link_or_an_id_names_the_file() {
