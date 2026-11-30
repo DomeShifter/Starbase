@@ -633,6 +633,32 @@ mod tests {
         assert!(!h.state().scope_all);
     }
 
+    /// kittest: at 640 px a deep path's crumbs (and the "… ▾" fold) stop before Sort / Grid / List.
+    #[test]
+    fn kittest_crumbs_clear_of_view_buttons_640() {
+        let mut home = seeded();
+        for p in ["a/b/c/d", "a/b/c/d/A folder with a really very long name indeed"] {
+            home.folders.push(FolderRow { path: p.into(), role: "owner".into(), ..Default::default() });
+        }
+        home.view = Some(View::Mine("a/b/c/d/A folder with a really very long name indeed".into()));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(640.0, 480.0))
+            .with_accessibility_check(false)
+            .build_ui_state(|ui, h: &mut Home| h.main_ui(ui), home);
+        h.run();
+        h.run();
+        let (c, s) = (house::targets(&h.ctx), house::target_sizes(&h.ctx));
+        let span = |k: &str| {
+            let (x, w) = (c[k][0].as_f64().unwrap(), s[k][0].as_f64().unwrap());
+            (x - w / 2.0, x + w / 2.0)
+        };
+        let more = span("drive:crumb:more");
+        let crumbs = span("drive:crumbs");
+        let sort = span("Sort");
+        assert!(more.1 <= sort.0, "fold {more:?} under Sort {sort:?}");
+        assert!(crumbs.1 <= sort.0 + 0.5, "crumb area {crumbs:?} reaches Sort {sort:?}");
+    }
+
     /// A deep path folds its middle into "… ▾".
     #[test]
     fn deep_crumbs_fold() {

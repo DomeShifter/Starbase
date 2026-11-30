@@ -90,62 +90,74 @@ impl Home {
                 self.go_up();
             }
             ui.add_space(house::S);
-            let last = crumbs.len().saturating_sub(1);
-            // A deep path folds its middle into "… ▾" (a menu of the folded folders).
-            let max = if ui.ctx().content_rect().width() < 760.0 { 3 } else { 5 };
-            for (k, c) in crate::foldertree::crumbs(crumbs.len(), max).into_iter().enumerate() {
-                if k > 0 {
-                    ui.label(RichText::new("›").size(20.0).color(theme::text_dim()));
-                }
-                let i = match c {
-                    crate::foldertree::Crumb::Part(i) => i,
-                    crate::foldertree::Crumb::More(hidden) => {
-                        let r = ui.add(house::quiet_in("… ▾", theme::text_dim()));
-                        house::target(ui.ctx(), "drive:crumb:more", r.rect);
-                        egui::Popup::menu(&r).show(|ui| {
-                            house::menu(ui, 220.0);
-                            for h in hidden {
-                                if house::menu_row(ui, Some("folder"), &crumbs[h].0, "", true)
-                                    && let Some(v) = crumbs[h].1.clone()
-                                {
-                                    self.navigate(v);
-                                }
-                            }
-                        });
-                        continue;
+            // The crumbs get only the room the right-hand buttons leave (measured last frame), so a
+            // narrow window truncates them instead of drawing them under Sort / Grid / List.
+            let reserve_id = egui::Id::new("drive_crumb_reserve");
+            let reserve = ui.ctx().data(|d| d.get_temp::<f32>(reserve_id)).unwrap_or(320.0);
+            let crumb_w = (ui.available_width() - reserve - house::S).max(0.0);
+            let crumb_h = ui.available_height().clamp(36.0, 44.0);
+            ui.allocate_ui_with_layout(vec2(crumb_w, crumb_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_max_width(crumb_w);
+                ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                house::target(ui.ctx(), "drive:crumbs", ui.max_rect());
+                let last = crumbs.len().saturating_sub(1);
+                // A deep path folds its middle into "… ▾" (a menu of the folded folders).
+                let max = if ui.ctx().content_rect().width() < 760.0 { 3 } else { 5 };
+                for (k, c) in crate::foldertree::crumbs(crumbs.len(), max).into_iter().enumerate() {
+                    if k > 0 {
+                        ui.label(RichText::new("›").size(20.0).color(theme::text_dim()));
                     }
-                };
-                let (label, view) = crumbs[i].clone();
-                let r = ui.add(
-                    egui::Button::new(RichText::new(&label).size(22.0).color(if i == last { theme::text() } else { theme::text_dim() })).frame(false),
-                );
-                let folder = match &view {
-                    Some(View::Mine(p) | View::Everyone(p)) if !p.is_empty() => Some(p.clone()),
-                    Some(View::Shared(Some(p))) => Some(p.clone()),
-                    _ => None,
-                };
-                if self.dragging.is_some()
-                    && r.contains_pointer()
-                    && let Some(f) = folder
-                {
-                    ui.painter().rect_stroke(r.rect, 6, Stroke::new(2.0, ACCENT), egui::StrokeKind::Outside);
-                    ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("home_drop"), f));
+                    let i = match c {
+                        crate::foldertree::Crumb::Part(i) => i,
+                        crate::foldertree::Crumb::More(hidden) => {
+                            let r = ui.add(house::quiet_in("… ▾", theme::text_dim()));
+                            house::target(ui.ctx(), "drive:crumb:more", r.rect);
+                            egui::Popup::menu(&r).show(|ui| {
+                                house::menu(ui, 220.0);
+                                for h in hidden {
+                                    if house::menu_row(ui, Some("folder"), &crumbs[h].0, "", true)
+                                        && let Some(v) = crumbs[h].1.clone()
+                                    {
+                                        self.navigate(v);
+                                    }
+                                }
+                            });
+                            continue;
+                        }
+                    };
+                    let (label, view) = crumbs[i].clone();
+                    let r = ui.add(
+                        egui::Button::new(RichText::new(&label).size(22.0).color(if i == last { theme::text() } else { theme::text_dim() })).frame(false)
+                        .wrap_mode(egui::TextWrapMode::Truncate),
+                    );
+                    let folder = match &view {
+                        Some(View::Mine(p) | View::Everyone(p)) if !p.is_empty() => Some(p.clone()),
+                        Some(View::Shared(Some(p))) => Some(p.clone()),
+                        _ => None,
+                    };
+                    if self.dragging.is_some()
+                        && r.contains_pointer()
+                        && let Some(f) = folder
+                    {
+                        ui.painter().rect_stroke(r.rect, 6, Stroke::new(2.0, ACCENT), egui::StrokeKind::Outside);
+                        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("home_drop"), f));
+                    }
+                    if r.clicked()
+                        && let Some(v) = view
+                    {
+                        self.navigate(v);
+                    }
                 }
-                if r.clicked()
-                    && let Some(v) = view
+                if searching
+                    && ui
+                        .add(egui::Button::new(RichText::new("×").size(22.0).color(theme::text_dim())).frame(false))
+                        .on_hover_text("Clear search")
+                        .clicked()
                 {
-                    self.navigate(v);
+                    self.search.clear();
+                    self.filters = Default::default();
                 }
-            }
-            if searching
-                && ui
-                    .add(egui::Button::new(RichText::new("×").size(22.0).color(theme::text_dim())).frame(false))
-                    .on_hover_text("Clear search")
-                    .clicked()
-            {
-                self.search.clear();
-                self.filters = Default::default();
-            }
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let photos = self.photo_folder().is_some();
                 // [Grid | ▾] and [List | ▾]: the ▾ holds that view's options (viewopts.rs).
@@ -166,6 +178,9 @@ impl Home {
                 }
                 ui.add_space(house::S);
                 self.sort_menu(ui);
+                let used = ui.min_rect().width() + house::S;
+                ui.ctx().data_mut(|d| d.insert_temp(reserve_id, used));
+                house::target(ui.ctx(), "drive:viewbar", ui.min_rect());
             });
         });
         if !searching {
