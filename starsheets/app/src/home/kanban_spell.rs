@@ -274,7 +274,7 @@ mod tests {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut true, "");
                 edit_in_row(ui, "checklist:0", &mut text, 80.0);
-                button_right = ui.button("Remove").rect.right();
+                button_right = ui.add(crate::house::quiet("Remove")).rect.right();
             });
         });
         out.textures_delta.clear();
