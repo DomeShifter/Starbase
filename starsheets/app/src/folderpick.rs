@@ -1,6 +1,6 @@
 //! The shared folder picker (card #71): one pop-up for every place that asks "which folder?".
 //!
-//! Layout, top to bottom: title, a strip of places (My Files, folders the owner gave you…), a
+//! Layout, top to bottom: title, a "Place" drop-down (My Files, folders the owner gave you, each by its last name), a
 //! clickable breadcrumb, a tall list of folders, a dim "Will use: …" line, then Cancel and a main
 //! button that names the folder ("Use 2026"). Click a row to select it; double-click it or click
 //! its ▸ to go inside. Keys: ↑ ↓ move, → / Enter go in, ← / Backspace go up, Ctrl+Enter presses
@@ -77,7 +77,32 @@ pub enum Press {
 const TYPE_AHEAD: f64 = 1.0;
 /// Height of the folder list: about nine rows.
 const LIST_HEIGHT: f32 = 360.0;
+/// The list never gets smaller than about three rows, however short the window.
+const LIST_MIN: f32 = 110.0;
+/// Everything in the dialog except the list (padding, title, place line, breadcrumb, note,
+/// buttons, gaps) plus the space the dialog keeps from the window edge.
+const CHROME: f32 = 330.0;
 const WIDTH: f32 = 560.0;
+
+/// A place shown by its last path part ("<user>/starbase-mounts/Work" -> "Work"). When two places end
+/// in the same name, the folder it sits in is added ("Work · Photos") so they can be told apart.
+pub fn short_name(path: &str) -> &str {
+    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
+}
+
+fn short_places(mut places: Vec<Place>) -> Vec<Place> {
+    let names: Vec<String> = places.iter().map(|p| short_name(&p.label).to_string()).collect();
+    for (i, place) in places.iter_mut().enumerate() {
+        let twice = names.iter().filter(|n| **n == names[i]).count() > 1;
+        let path = place.label.trim_end_matches('/');
+        let parent = path.rsplit('/').nth(1).filter(|p| !p.is_empty());
+        place.label = match (twice, parent) {
+            (true, Some(parent)) => format!("{} · {parent}", names[i]),
+            _ => names[i].clone(),
+        };
+    }
+    places
+}
 
 pub struct FolderPick {
     title: String,
@@ -102,6 +127,7 @@ impl FolderPick {
     /// unknown). Call [`Self::browse`] to get its first [`Ask::Browse`].
     pub fn new(title: &str, verb: &str, prefix: &str, places: Vec<Place>, place: &str, at: &str) -> Self {
         let index = places.iter().position(|p| p.id == place).unwrap_or(0);
+        let places = short_places(places);
         FolderPick {
             title: title.to_string(),
             verb: verb.to_string(),
@@ -265,6 +291,8 @@ impl FolderPick {
     pub fn snapshot(&self) -> Json {
         json!({
             "place": self.place_id(),
+            "place_label": self.place_label(),
+            "places": self.places.iter().map(|p| p.label.clone()).collect::<Vec<_>>(),
             "at": self.at(),
             "crumbs": self.crumbs(),
             "folders": self.folders.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
@@ -333,21 +361,21 @@ impl FolderPick {
         house::dialog(ctx, &format!("{p}:picker"), WIDTH, &title, Some(&mut close), |ui| {
             house::target(ctx, &format!("{p}:editor"), ui.max_rect());
             if self.places.len() > 1 {
-                ui.horizontal_wrapped(|ui| {
-                    for (i, place) in self.places.clone().iter().enumerate() {
-                        let r = ui.add(house::quiet_with(None, &place.label, i == self.place));
-                        let name = if place.id.is_empty() { "mine" } else { place.id.as_str() };
-                        house::target(ctx, &format!("{p}:root:{name}"), r.rect);
-                        if r.clicked() {
-                            ask = Some(self.go(i, Vec::new()));
-                        }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Place").size(text::BODY).color(theme::text_dim()));
+                    let labels: Vec<&str> = self.places.iter().map(|pl| pl.label.as_str()).collect();
+                    let mut chosen = self.place;
+                    let width = (ui.available_width()).min(320.0);
+                    if house::select(ui, &format!("{p}:place"), width, &mut chosen, &labels, &[0]) {
+                        ask = Some(self.go(chosen, Vec::new()));
                     }
                 });
                 ui.add_space(space::S);
             }
             self.crumbs_ui(ui, &p, &mut ask);
             ui.add_space(space::S);
-            self.list_ui(ui, look, &p, &mut ask);
+            let list_h = (ctx.content_rect().height() - CHROME).clamp(LIST_MIN, LIST_HEIGHT);
+            self.list_ui(ui, look, &p, list_h, &mut ask);
             ui.add_space(space::S);
             house::note(ui, &self.will_use());
             ui.add_space(space::L);
@@ -395,11 +423,11 @@ impl FolderPick {
         });
     }
 
-    fn list_ui(&mut self, ui: &mut Ui, look: &blocks::Look, p: &str, ask: &mut Option<Ask>) {
+    fn list_ui(&mut self, ui: &mut Ui, look: &blocks::Look, p: &str, height: f32, ask: &mut Option<Ask>) {
         let frame = egui::Frame::new().stroke(egui::Stroke::new(1.0, look.edge)).corner_radius(house::FIELD_RADIUS);
         frame.show(ui, |ui| {
-            ui.set_min_height(LIST_HEIGHT);
-            egui::ScrollArea::vertical().id_salt((p, "folderpick")).max_height(LIST_HEIGHT).auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_min_height(height);
+            egui::ScrollArea::vertical().id_salt((p, "folderpick")).max_height(height).auto_shrink([false, false]).show(ui, |ui| {
                 if self.loading {
                     ui.add_space(space::L);
                     ui.vertical_centered(|ui| house::note(ui, "Loading folders…"));
@@ -473,6 +501,15 @@ mod tests {
         blocked.blocked = Some("You can only view this folder".into());
         p.set_folders("", "Pictures", vec![Folder::named("2024"), blocked, Folder::named("2026"), Folder::named("Holidays")]);
         p
+    }
+
+    #[test]
+    fn places_show_their_last_path_part_only() {
+        let place = |label: &str| Place { id: label.into(), label: label.into() };
+        let shown = |labels: &[&str]| short_places(labels.iter().map(|l| place(l)).collect()).into_iter().map(|p| p.label).collect::<Vec<_>>();
+        assert_eq!(shown(&["My Files", "ann/starbase-mounts/Work", "ann/starbase-mounts/Study/"]), ["My Files", "Work", "Study"]);
+        assert_eq!(shown(&["ann/a/Work", "ann/b/Work", "ann/b/Legacy"]), ["Work · a", "Work · b", "Legacy"]);
+        assert_eq!(short_name("Media"), "Media");
     }
 
     #[test]
