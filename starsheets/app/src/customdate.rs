@@ -3,7 +3,7 @@
 //! Aug or August…), ▾ to add a part, a list of ready-made formats, and Apply. The selection
 //! shows the format while you build it; closing the window takes it back.
 
-use egui::{RichText, Stroke, vec2};
+use egui::{Stroke, vec2};
 use gridcraft_engine::core::Value;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
@@ -88,7 +88,7 @@ impl CustomDate {
         house::dialog(ctx, "starsheets_custom_date", 470.0, "Custom date and time formats", Some(&mut closed), |ui| {
             // The builder bar.
             ui.horizontal(|ui| {
-                let bar = ui.available_width() - 36.0 - 88.0 - 2.0 * house::S - 2.0 * house::S;
+                let bar = ui.available_width() - 36.0 - house::S - 2.0 * house::S;
                 egui::Frame::NONE
                     .stroke(Stroke::new(1.0, theme::BOX))
                     .corner_radius(f32::from(house::FIELD_RADIUS))
@@ -103,12 +103,7 @@ impl CustomDate {
                                     Part::Token(k, v) => {
                                         let (kind, variants) = KINDS[*k];
                                         let label = format!("{kind} ({})", sample(variants[*v].0, *k));
-                                        let chip = ui.add(
-                                            egui::Button::new(RichText::new(label).size(13.0))
-                                                .fill(house::SELECTED)
-                                                .stroke(Stroke::NONE)
-                                                .corner_radius(f32::from(house::FIELD_RADIUS)),
-                                        );
+                                        let chip = ui.add(house::quiet_with(None, &label, true));
                                         egui::Popup::menu(&chip).id(egui::Id::unique(("date_part", i))).show(|ui| {
                                             let width = crate::shell::menu_style(ui, false);
                                             for (vi, (_, text)) in variants.iter().enumerate() {
@@ -136,7 +131,7 @@ impl CustomDate {
                             }
                         });
                     });
-                let add = ui.add(egui::Button::new("▾").min_size(vec2(36.0, house::FIELD_HEIGHT))).on_hover_text("Add a part");
+                let add = ui.add(house::quiet("▾")).on_hover_text("Add a part");
                 egui::Popup::menu(&add).id(egui::Id::unique("date_add")).show(|ui| {
                     crate::shell::menu_style(ui, false);
                     for (k, (kind, _)) in KINDS.iter().enumerate() {
@@ -149,28 +144,22 @@ impl CustomDate {
                         }
                     }
                 });
-                if ui.add(house::primary("Apply")).clicked() {
-                    done = Some(true);
-                }
             });
             house::gap(ui);
             // The dialog's fields are white; the list's scroll handle keeps the house grey.
             ui.visuals_mut().widgets.inactive.bg_fill = house::SCROLL_HANDLE;
             egui::ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
-                crate::shell::menu_style_width(ui, ui.available_width());
                 for code in PRESETS {
-                    let r = ui.add(
-                        egui::Button::new(RichText::new(sample_code(code)).size(house::BODY).color(theme::TEXT))
-                            .shortcut_text("")
-                            .frame_when_inactive(false)
-                            .min_size(vec2(ui.available_width(), house::ROW_HEIGHT)),
-                    );
-                    if r.clicked() {
+                    if house::pick_row(ui, &sample_code(code), None).clicked() {
                         *parts = parse(code);
                     }
-                    ui.painter().hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(1.0, theme::DIVIDER));
                 }
             });
+            match house::actions_gated(ui, &["Cancel", "Apply"], !parts.is_empty()) {
+                Some(0) => done = Some(false),
+                Some(1) => done = Some(true),
+                _ => {}
+            }
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 done = Some(false);
             }

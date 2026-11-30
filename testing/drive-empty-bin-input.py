@@ -7,7 +7,7 @@ for state). Steps: empty folder shows "Upload files" + "New folder"; Recent / St
 the one empty page (hook: home.empty); with one binned file, Delete forever opens the dialog; Cancel keeps
 it; confirm removes it. STARBASE_THEME=dark switches to the dark appearance first.
 State: home.empty, home.bin_confirm ("all" or item name), home.bin_count; targets empty:Upload files,
-empty:New folder, bin:empty, bin:purge:<name>, confirm:Cancel, confirm:Delete forever."""
+empty:New folder, bin:empty, bin:purge:<name>, bin_purge:cancel, bin_purge:ok."""
 import os, sys, time
 sys.path.insert(0, os.path.expanduser("~/.claude/tools")); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import starbase_ui as ui
@@ -55,17 +55,17 @@ def main():
     if S.snapshot("home.bin_count"):
         rec("bin has an item", S.snapshot("home.bin_count") == 1, S.snapshot("home.bin_count"))
         S.click_text("bin:empty"); time.sleep(0.6)
-        rec("Empty bin opens the dialog", S.snapshot("home.bin_confirm") == "all" and "confirm:Cancel" in tg(), S.snapshot("home.bin_confirm"))
+        rec("Empty bin opens the dialog", S.snapshot("home.bin_confirm") == "all" and "bin_purge:cancel" in tg(), S.snapshot("home.bin_confirm"))
         S.shot(f"{br}-{th}-dialog-all")
-        S.click_text("confirm:Cancel"); time.sleep(0.6)
+        S.click_text("bin_purge:cancel"); time.sleep(0.6)
         rec("Empty bin Cancel keeps it", not S.snapshot("home.bin_confirm") and S.snapshot("home.bin_count") == 1)
         name = next(k for k in tg() if k.startswith("bin:purge:"))
         S.click_text(name); time.sleep(0.6)
-        rec("Delete forever opens the dialog", S.snapshot("home.bin_confirm") and "confirm:Cancel" in tg(), S.snapshot("home.bin_confirm"))
+        rec("Delete forever opens the dialog", S.snapshot("home.bin_confirm") and "bin_purge:cancel" in tg(), S.snapshot("home.bin_confirm"))
         S.shot(f"{br}-{th}-dialog")
-        S.click_text("confirm:Cancel"); time.sleep(0.6)
+        S.click_text("bin_purge:cancel"); time.sleep(0.6)
         rec("Cancel keeps the item", not S.snapshot("home.bin_confirm") and S.snapshot("home.bin_count") == 1)
-        S.click_text(name); time.sleep(0.6); S.click_text("confirm:Delete forever"); time.sleep(1.5)
+        S.click_text(name); time.sleep(0.6); S.click_text("bin_purge:ok"); time.sleep(1.5)
         rec("red button deletes it", S.snapshot("home.bin_count") == 0 and empty() == "bin")
     call("DELETE", "api/folders?path=ada%2FDE83Empty")
     sys.exit(0 if all(res) else 1)

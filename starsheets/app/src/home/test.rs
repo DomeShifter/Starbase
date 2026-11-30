@@ -54,7 +54,7 @@ impl Home {
             "view": view,
             // Which empty page was drawn ("folder", "recent", "starred", "search", "shared", "kind", "bin") or null;
             // buttons are targets "empty:Upload files" / "empty:New folder". The bin's "Delete forever?" dialog:
-            // null, "all" (Empty bin) or the item's name; its buttons are targets "confirm:Cancel" / "confirm:Delete forever".
+            // null, "all" (Empty bin) or the item's name; its buttons are targets "bin_purge:cancel" / "bin_purge:ok".
             "empty": self.empty_kind,
             "bin_confirm": self.confirm_purge.as_ref().map(|c| c.clone().unwrap_or_else(|| "all".into())),
             "bin_count": self.bin.len(),

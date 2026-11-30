@@ -3,7 +3,7 @@
 //! with a saturation square, a hue slider and Hex / R / G / B boxes), and a link to conditional
 //! formatting. Custom colours are remembered in the browser.
 
-use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2};
+use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, vec2};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
@@ -69,13 +69,8 @@ pub fn palette_open(ui: &mut Ui, now: Option<u32>, custom: bool, conditional: bo
     let width = 10.0 * 19.0 + 9.0 * 4.0 + 2.0 * f32::from(house::MENU_INSET);
     ui.set_width(width);
     crate::shell::menu_style_width(ui, width);
-    let text = |t: &str| RichText::new(t.to_string()).size(house::BODY).color(theme::TEXT);
     let mut choice = None;
-    let reset = match crate::icons::icon("format_color_reset") {
-        Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(18.0, 18.0)), text("Reset")),
-        None => egui::Button::new(text("Reset")),
-    };
-    if ui.add(reset.frame_when_inactive(false).min_size(vec2(0.0, house::ROW_HEIGHT))).clicked() {
+    if house::menu_row(ui, Some("format_color_reset"), "Reset", "", true) {
         choice = Some(Choice::Reset);
     }
     let mut picked = None;
@@ -99,11 +94,7 @@ pub fn palette_open(ui: &mut Ui, now: Option<u32>, custom: bool, conditional: bo
                         picked = Some(c);
                     }
                 }
-                let add = match crate::icons::icon("add_circle") {
-                    Some(img) => egui::Button::image(img.fit_to_exact_size(vec2(20.0, 20.0))),
-                    None => egui::Button::new("+"),
-                };
-                if ui.add(add.frame(false)).on_hover_text("Custom colour").clicked() {
+                if house::icon_button(ui, "add_circle", "Custom colour", false).clicked() {
                     choice = Some(Choice::Custom);
                 }
             });
@@ -111,7 +102,7 @@ pub fn palette_open(ui: &mut Ui, now: Option<u32>, custom: bool, conditional: bo
     }
     if conditional {
         crate::shell::menu_sep_width(ui, width);
-        if ui.add(egui::Button::new(text("Conditional formatting")).frame_when_inactive(false).min_size(vec2(0.0, house::ROW_HEIGHT))).clicked() {
+        if house::menu_row(ui, None, "Conditional formatting", "", true) {
             choice = Some(Choice::Conditional);
         }
     }
@@ -283,7 +274,7 @@ impl CustomPicker {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     house::caps(ui, "Hex");
-                    let r = ui.add(egui::TextEdit::singleline(&mut p.hex).desired_width(96.0).margin(vec2(house::S, house::S)));
+                    let r = ui.allocate_ui(vec2(96.0, house::FIELD_HEIGHT), |ui| house::text_box(ui, "Hex", &mut p.hex, "")).inner;
                     if r.changed()
                         && let Some(rgb) = parse_hex(&p.hex)
                     {
@@ -295,7 +286,7 @@ impl CustomPicker {
                 for (i, name) in ["R", "G", "B"].iter().enumerate() {
                     ui.vertical(|ui| {
                         house::caps(ui, name);
-                        let r = ui.add(egui::TextEdit::singleline(&mut p.rgb_text[i]).desired_width(36.0).margin(vec2(house::S, house::S)));
+                        let r = ui.allocate_ui(vec2(56.0, house::FIELD_HEIGHT), |ui| house::text_box(ui, name, &mut p.rgb_text[i], "")).inner;
                         if r.changed() {
                             let parts: Vec<u32> = p.rgb_text.iter().map(|t| t.trim().parse::<u32>().unwrap_or(0).min(255)).collect();
                             let keep = p.rgb_text.clone();

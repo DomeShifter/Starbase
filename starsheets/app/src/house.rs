@@ -121,6 +121,28 @@ pub fn menu_row(ui: &mut Ui, icon: Option<&str>, label: &str, keys: &str, enable
     r.clicked()
 }
 
+/// The red last row of a menu ("Move to bin"): like [`menu_row`] in the danger colour.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn menu_row_danger(ui: &mut Ui, icon: Option<&str>, label: &str, keys: &str, enabled: bool) -> bool {
+    let look = look();
+    let img = icon.and_then(crate::icons::icon);
+    let r = ui::menu_row_danger(ui, &look, img, label, keys, enabled);
+    target(ui.ctx(), label, r.rect);
+    r.clicked()
+}
+
+/// The shared "can't be undone" dialog: Cancel and a red `action` button. `name` names its two
+/// buttons for the test hook (`<name>:cancel`, `<name>:ok`).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn confirm(ctx: &egui::Context, name: &str, title: &str, line: &str, action: &str) -> ui::Confirm {
+    crate::input::note_modal(ctx);
+    let (answer, rects) = ui::confirm_dialog_at(ctx, &look(), name, title, line, action);
+    for (rect, which) in rects.into_iter().zip(["cancel", "ok"]) {
+        target(ctx, &format!("{name}:{which}"), rect);
+    }
+    answer
+}
+
 /// Where the labelled controls were last drawn, keyed by label, with the pass that drew them.
 #[derive(Clone, Default)]
 struct Targets(std::collections::BTreeMap<String, (u64, egui::Rect)>);
@@ -178,6 +200,27 @@ pub fn menu_sep(ui: &mut Ui) {
 /// single-line field: search bars, rename boxes, name fields.
 pub fn field<'t>(text: &'t mut dyn egui::TextBuffer, size: f32) -> egui::TextEdit<'t> {
     egui::TextEdit::singleline(text).font(egui::FontId::proportional(size)).align(egui::Align2::LEFT_CENTER).margin(vec2(S, XS))
+}
+
+/// A one-line text box the shared way (rounded, padded, BODY text, dim hint). `salt` keeps two
+/// boxes in one dialog apart. Named as a house target so tests can find it.
+pub fn text_box(ui: &mut Ui, salt: &str, text: &mut dyn egui::TextBuffer, hint: &str) -> egui::Response {
+    let r = ui::text_field(ui, &look(), salt, text, hint);
+    target(ui.ctx(), salt, r.rect);
+    r
+}
+
+/// [`text_box`] for a password (dots instead of the text).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn password_box(ui: &mut Ui, salt: &str, text: &mut dyn egui::TextBuffer, hint: &str) -> egui::Response {
+    let r = ui::password_field(ui, &look(), salt, text, hint);
+    target(ui.ctx(), salt, r.rect);
+    r
+}
+
+/// One row of a pick list in a dialog: label at the left, a dim detail at the right.
+pub fn pick_row(ui: &mut Ui, label: &str, detail: Option<&str>) -> egui::Response {
+    ui::list_row(ui, &look(), label, detail, false)
 }
 
 /// Text size in search bars.
@@ -339,16 +382,6 @@ pub fn empty_state_outlined(ui: &mut Ui, icon: Option<&str>, title: &str, hint: 
     });
     target(ui.ctx(), &format!("empty:{label}"), r.inner.rect);
     r.inner.clicked()
-}
-
-/// The shared "can't be undone" dialog (guide section 9): `title`, one `line`, Cancel and a red
-/// `action` button. Draw it every frame while it is open. Its buttons are targets `confirm:Cancel`
-/// and `confirm:<action>`.
-pub fn confirm(ctx: &egui::Context, id: &str, title: &str, line: &str, action: &str) -> ui::Confirm {
-    let (answer, [cancel, yes]) = ui::confirm_dialog_at(ctx, &look(), id, title, line, action);
-    target(ctx, "confirm:Cancel", cancel);
-    target(ctx, &format!("confirm:{action}"), yes);
-    answer
 }
 
 /// A Drive page with nothing on it: the shared empty state with an outlined "Upload files"
@@ -871,13 +904,40 @@ mod tests {
         h.get_by_label("Delete forever?");
         h.get_by_label("This can't be undone.");
         let t = super::targets(&h.ctx);
-        assert!(t.get("confirm:Cancel").is_some() && t.get("confirm:Delete forever").is_some(), "targets: {t}");
+        assert!(t.get("t:cancel").is_some() && t.get("t:ok").is_some(), "targets: {t}");
         h.get_by_label("Cancel").click();
         h.run();
         assert_eq!(answer.get(), starbase_design::ui::Confirm::Cancel);
         h.get_by_label("Delete forever").click();
         h.run();
         assert_eq!(answer.get(), starbase_design::ui::Confirm::Yes);
+    }
+
+    /// Card 86: a small dialog's footer puts Cancel left of the main button, the main button is
+    /// greyed while `main_on` is false, and its text box is a named target.
+    #[test]
+    fn dialog_footer_and_text_box() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let hit = std::cell::Cell::new(None);
+        let mut text = String::new();
+        let mut h = Harness::builder().with_size(egui::vec2(500.0, 300.0)).build_ui(|ui| {
+            super::text_box(ui, "Format code", &mut text, "e.g. #,##0.00");
+            if let Some(i) = super::actions_gated(ui, &["Cancel", "Apply"], !text.is_empty()) {
+                hit.set(Some(i));
+            }
+        });
+        h.run();
+        let t = super::targets(&h.ctx);
+        let (cancel, apply) = (t["Cancel"].as_array().unwrap()[0].as_f64().unwrap(), t["Apply"].as_array().unwrap()[0].as_f64().unwrap());
+        assert!(cancel < apply, "Cancel must sit left of Apply");
+        assert!(t.get("Format code").is_some(), "the text box is a named target");
+        h.get_by_label("Apply").click();
+        h.run();
+        assert_eq!(hit.get(), None, "a greyed main button does nothing");
+        h.get_by_label("Cancel").click();
+        h.run();
+        assert_eq!(hit.get(), Some(0));
     }
 }
 
