@@ -27,12 +27,13 @@ def main():
     S.hook("home:photos:tab", tab="photos"); time.sleep(3)
     S.hook("home:photos:open", index=0); time.sleep(3)
     if not (S.snapshot("home.photos.viewer") or {}).get("info"): S.click_text("viewer:info"); time.sleep(2.5)
-    info = tgt("viewer:info-panel") or tgt("info:panel")  # width of Photos Info, when it is a target
+    def wid(n): return ((S.snapshot("target_sizes") or {}).get(n) or [None])[0]
+    info = wid("viewer:info-panel"); rec("Info panel target found", bool(info))  # real target: viewer.rs
     S.hook("home:photos:edit", open=True); time.sleep(4)
     e = ed(); rec("editor open", bool(e.get("open")))
     rec("panel is the shared panel", bool((e.get("panel") or {}).get("shared")), str(e.get("panel")))
     pn = tgt("photo_edit:panel"); rec("panel target", bool(pn))
-    if pn and info: rec("same width as Info", abs((pn[2] - pn[0]) - (info[2] - info[0])) < 2, f"{pn} vs {info}")
+    pw = wid("photo_edit:panel"); rec("same width as Info", bool(pw and info) and abs(pw - info) < 2, f"{pw} vs {info}")
     S.shot(f"{p}-1-adjust")
     for lab in ("Crop", "Adjust", "Filters"):
         rec(f"tab target {lab}", bool(tgt(f"tab:{lab}")))
