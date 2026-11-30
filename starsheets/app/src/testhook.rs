@@ -56,6 +56,9 @@ pub struct Parts<'a> {
     pub home: &'a mut Home,
     pub files: &'a Files,
     pub compact: bool,
+    /// Card 52: toolbar tools in the "..." menu, and whether the menus are folded into "Menu".
+    pub toolbar_hidden: usize,
+    pub menus_folded: bool,
 }
 
 impl TestHook {
@@ -464,6 +467,8 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "peers": others.len(),
         "people": others,
         "compact": p.compact,
+        "toolbar_hidden": p.toolbar_hidden,
+        "menus_folded": p.menus_folded,
         "fullscreen": starbase_design::browser::is_fullscreen(),
     })
 }
