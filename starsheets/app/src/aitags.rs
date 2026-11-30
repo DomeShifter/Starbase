@@ -15,27 +15,17 @@ pub(crate) struct ModelCost {
     pub download: &'static str,
     pub memory: &'static str,
     pub time: &'static str,
-    pub good_for: &'static str,
 }
 
 pub(crate) const MODELS: [ModelCost; 2] = [
-    ModelCost {
-        key: "standard",
-        name: "Standard",
-        download: "372 MB",
-        memory: "about 0.8 GB",
-        time: "about 22 min",
-        good_for: "most servers (recommended)",
-    },
-    ModelCost {
-        key: "light",
-        name: "Light",
-        download: "95 MB",
-        memory: "about 0.3 GB",
-        time: "about 17 min",
-        good_for: "small servers, little memory",
-    },
+    ModelCost { key: "standard", name: "Standard (recommended)", download: "372 MB", memory: "about 0.8 GB", time: "~22 min" },
+    ModelCost { key: "light", name: "Light (for small servers)", download: "95 MB", memory: "about 0.3 GB", time: "~17 min" },
 ];
+
+/// "372 MB · about 0.8 GB memory · ~22 min per 10,000 photos", the grey line under a model.
+pub(crate) fn model_help(m: &ModelCost) -> String {
+    format!("{} · {} memory · {} per 10,000 photos", m.download, m.memory, m.time)
+}
 
 /// What the owner asked for this frame.
 #[derive(Debug, PartialEq)]
@@ -131,24 +121,19 @@ pub(crate) fn ui(ui: &mut Ui, ctx: &egui::Context, state: Option<&Json>, blocked
     }
     house::gap(ui);
     let current = current_model(state);
-    egui::Grid::new("ai_tags_models").num_columns(5).spacing([14.0, 6.0]).striped(false).show(ui, |ui| {
-        for h in ["Model", "Download", "Memory while tagging", "10,000 photos", "Good for"] {
-            ui.label(RichText::new(h).size(house::NOTE).strong());
+    for m in &MODELS {
+        let label = if have_model(state, m.key) { format!("{} ✔", m.name) } else { m.name.to_string() };
+        let r = ui.add_enabled(can_toggle && free, egui::RadioButton::new(current == m.key, RichText::new(label).size(house::BODY)));
+        house::target(ctx, &format!("settings:ai-tags-model-{}", m.key), r.rect);
+        if r.clicked() && current != m.key {
+            ask = Some(Ask::Model(m.key));
         }
-        ui.end_row();
-        for m in &MODELS {
-            let label = if have_model(state, m.key) { format!("{} ✔", m.name) } else { m.name.to_string() };
-            let r = ui.add_enabled(can_toggle && free, egui::RadioButton::new(current == m.key, label));
-            house::target(ctx, &format!("settings:ai-tags-model-{}", m.key), r.rect);
-            if r.clicked() && current != m.key {
-                ask = Some(Ask::Model(m.key));
-            }
-            for t in [m.download, m.memory, m.time, m.good_for] {
-                ui.label(RichText::new(t).size(house::NOTE));
-            }
-            ui.end_row();
-        }
-    });
+        ui.horizontal(|ui| {
+            ui.add_space(26.0);
+            house::note(ui, &model_help(m));
+        });
+        ui.add_space(house::S);
+    }
     house::note(ui, "Times are for a modern 4-core processor; an older server may take 2 to 4 times as long. ✔ = downloaded.");
     house::gap(ui);
     let can_download = state["can_download"].as_bool() == Some(true);
@@ -170,7 +155,7 @@ pub(crate) fn ui(ui: &mut Ui, ctx: &egui::Context, state: Option<&Json>, blocked
     if let Some(t) = &tagged {
         house::note(ui, t);
     }
-    if let Some(n) = state["note"].as_str().filter(|n| !n.is_empty()) {
+    if let Some(n) = state["note"].as_str().filter(|n| !n.is_empty() && *n != "Off.") {
         house::note(ui, n);
     } else if !on {
         house::note(ui, "Turning AI tags off hides the suggestions; your own labels stay.");
@@ -181,6 +166,7 @@ pub(crate) fn ui(ui: &mut Ui, ctx: &egui::Context, state: Option<&Json>, blocked
             "on": on,
             "canToggle": can_toggle,
             "model": current,
+            "models": MODELS.iter().map(|m| json!({"key": m.key, "name": m.name, "help": model_help(m), "chosen": current == m.key})).collect::<Vec<_>>(),
             "haveModel": have,
             "downloadButton": can_download && !have && downloading.is_none(),
             "downloading": downloading.as_ref().map(|(f, t)| json!({"fraction": f, "text": t})),
@@ -201,6 +187,12 @@ mod tests {
         assert_eq!(current_model(&json!({"model": "light"})), "light");
         assert_eq!(current_model(&json!({"model": "huge"})), "standard");
         assert_eq!(MODELS[0].key, "standard");
+    }
+
+    #[test]
+    fn model_help_line() {
+        assert_eq!(model_help(&MODELS[0]), "372 MB · about 0.8 GB memory · ~22 min per 10,000 photos");
+        assert_eq!(model_help(&MODELS[1]), "95 MB · about 0.3 GB memory · ~17 min per 10,000 photos");
     }
 
     #[test]
