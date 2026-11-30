@@ -899,7 +899,7 @@ impl Kanban {
                         {
                             restore = Some(index);
                         }
-                        let delete = ui.button("Delete permanently");
+                        let delete = ui.button("Delete forever");
                         if target(ui, &format!("kanban:delete:{index}"), delete) {
                             self.delete_from_archive = Some(index);
                         }
@@ -919,7 +919,7 @@ impl Kanban {
         let mut confirmed = false;
         house::dialog(ctx, "kanban_delete", 380.0, "Delete archived card?", Some(&mut close), |ui| {
             ui.label(&board.archive[index].title);
-            let button = ui.button("Delete permanently");
+            let button = ui.button("Delete forever");
             confirmed = target(ui, "kanban:confirm-delete", button);
         });
         if confirmed {
