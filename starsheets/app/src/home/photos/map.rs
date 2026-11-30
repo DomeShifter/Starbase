@@ -33,7 +33,7 @@ const CLUSTER: f32 = 72.0;
 /// A stack's cover side.
 const THUMB: f32 = 56.0;
 /// A marker's square while its picture loads (never white).
-const MARKER_GREY: Color32 = Color32::from_rgb(0x5F, 0x63, 0x68);
+const MARKER_GREY: Color32 = crate::theme::rgb(starbase_design::current::photos::MAP_MARKER);
 /// Width of each half of the List/Map switch, and its height.
 const SWITCH_HALF: f32 = 64.0;
 const SWITCH_H: f32 = 32.0;
@@ -374,7 +374,7 @@ fn fill_uv(tw: f32, th: f32, r: Rect) -> Rect {
 /// The segmented List | Map switch drawn in `rect`: `list` says which half is lit. Returns the
 /// half just clicked (true = List). Targeted `places:switch-list` / `places:switch-map`.
 pub(super) fn places_switch(ui: &mut Ui, rect: Rect, list: bool) -> Option<bool> {
-    let dark = Color32::from_rgba_unmultiplied(0x10, 0x11, 0x14, 235);
+    let dark = theme::rgba(starbase_design::current::photos::MAP_SCRIM);
     ui.painter().rect_filled(rect, 16, dark);
     let mut hit = None;
     for (i, (name, label)) in [("list", "List"), ("map", "Map")].into_iter().enumerate() {
@@ -384,9 +384,9 @@ pub(super) fn places_switch(ui: &mut Ui, rect: Rect, list: bool) -> Option<bool>
         if on {
             ui.painter().rect_filled(half.shrink(2.0), 14, theme::BLUE);
         } else if resp.hovered() {
-            ui.painter().rect_filled(half.shrink(2.0), 14, Color32::from_white_alpha(24));
+            ui.painter().rect_filled(half.shrink(2.0), 14, theme::rgba(starbase_design::current::photos::MAP_SWITCH_LIT));
         }
-        let colour = if on { Color32::WHITE } else { Color32::from_gray(0xC4) };
+        let colour = if on { Color32::WHITE } else { LABEL };
         ui.painter().text(half.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(house::BODY), colour);
         house::target(ui.ctx(), &format!("places:switch-{name}"), half);
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, label));
@@ -495,7 +495,7 @@ impl PhotoMode {
         self.draw_tiles(&ctx, store, &painter, view);
         (self.map.centre, self.map.zoom) = saved;
         let pin = view.center();
-        painter.circle_filled(pin, 7.0, Color32::from_rgb(0xEA, 0x43, 0x35));
+        painter.circle_filled(pin, 7.0, crate::theme::rgb(starbase_design::current::photos::MAP_PIN));
         painter.circle_stroke(pin, 7.0, Stroke::new(2.0, Color32::WHITE));
         house::target(&ctx, "viewer:info:map", view);
         ui.interact(view, egui::Id::unique("info_mini_map"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
@@ -581,7 +581,7 @@ impl PhotoMode {
         for (name, icon, tip) in [("zoom-in", "add", "Zoom in"), ("zoom-out", "remove", "Zoom out"), ("fit-all", "fit_screen", "Show all pictures")] {
             let r = Rect::from_min_size(pos2(x, y), Vec2::splat(side));
             y += side + gap;
-            ui.painter().circle_filled(r.center(), side / 2.0, Color32::from_rgba_unmultiplied(0x10, 0x11, 0x14, 225));
+            ui.painter().circle_filled(r.center(), side / 2.0, theme::rgba(starbase_design::current::photos::MAP_SCRIM));
             let resp = ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| house::icon_button(ui, icon, tip, false)).inner;
             house::target(ui.ctx(), &format!("places:{name}"), r);
             self.map.ctl.push((name, r));
@@ -742,7 +742,7 @@ impl PhotoMode {
                 let mut loaded = false;
                 if let Some(t) = self.tex.get(&(id, SMALL), self.frame) {
                     let [tw, th] = t.size();
-                    egui::Image::new((t.id(), r.size())).uv(super::cover_uv(tw as f32, th as f32)).corner_radius(4).paint_at(ui, r);
+                    starbase_design::ui::small_round(egui::Image::new((t.id(), r.size())).uv(super::cover_uv(tw as f32, th as f32))).paint_at(ui, r);
                     loaded = true;
                 }
                 if ix.len() > 1 {
@@ -768,7 +768,7 @@ impl PhotoMode {
     fn strip_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, strip: Rect) {
         let Some(ix) = self.map.open.clone() else { return };
         let painter = ui.painter_at(strip);
-        painter.rect_filled(strip, 0, Color32::from_rgba_unmultiplied(0x10, 0x11, 0x14, 240));
+        painter.rect_filled(strip, 0, theme::rgba(starbase_design::current::photos::MAP_SCRIM));
         let head = Rect::from_min_size(strip.min, vec2(strip.width(), 36.0));
         let n = ix.len();
         let place = self.map.pics[ix[0]].place.clone().unwrap_or_default();
@@ -831,7 +831,7 @@ impl PhotoMode {
                         ui.painter().image(t.id(), r, fill_uv(tw as f32, th as f32, r), Color32::WHITE);
                     }
                     if resp.hovered() {
-                        ui.painter().rect_filled(r, 4, Color32::from_black_alpha(40));
+                        ui.painter().rect_filled(r, 4, theme::rgba(starbase_design::current::photos::MAP_TILE_SHADE));
                     }
                     let shown = r.intersect(clip);
                     if shown.height() >= 4.0 && shown.width() >= 4.0 {
