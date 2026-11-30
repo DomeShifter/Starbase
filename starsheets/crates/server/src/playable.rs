@@ -16,8 +16,8 @@
 //! "busy" and asks again later); FFmpeg at the lowest CPU and disk priority, two threads, a memory
 //! cap, a time limit and an output size limit; no network or file paths (input and output are
 //! open file descriptors, as for video posters). A conversion is refused above MAX_CONVERT_BYTES
-//! or MAX_CONVERT_SECS ("download to watch"). Copies live in the server's own data folder, never
-//! in anyone's Drive, and together stay under the store limit (oldest watched dropped first).
+//! or MAX_CONVERT_SECS ("download to watch"). Copies live in the server's cache folder beside the
+//! Photos index (a local disk, normally the volume at /cache), never in anyone's Drive, and together stay under the store limit (oldest watched dropped first).
 //!
 //! Who may: anyone who may view the file, checked on every request, including for a ready copy.
 
@@ -325,7 +325,16 @@ fn jobs() -> std::sync::MutexGuard<'static, Jobs> {
     JOBS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Where prepared copies are kept: beside the Photos index and thumbnails, on the server's local
+/// cache disk (normally the volume at /cache), never in the storage folder with people's files.
 fn dir(store: &Store) -> PathBuf {
+    static DIRS: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> = LazyLock::new(Default::default);
+    let mut all = DIRS.lock().unwrap_or_else(|e| e.into_inner());
+    all.entry(store.root.clone()).or_insert_with(|| crate::photos::cache_root(store).join("playable")).clone()
+}
+
+/// Where copies were kept before they moved to the cache disk (inside the storage folder).
+fn old_dir(store: &Store) -> PathBuf {
     store.meta().join("playable")
 }
 
@@ -454,6 +463,10 @@ fn make(store: &Store, id: &str, path: &str, version: &str, tools: Tools) -> Res
     }
     let d = dir(store);
     std::fs::create_dir_all(&d).map_err(|e| fail(&e.to_string()))?;
+    // Copies made before they moved to the cache disk would only fill the storage folder: drop them.
+    if old_dir(store) != d {
+        let _ = std::fs::remove_dir_all(old_dir(store));
+    }
     // Only one job runs, so any half-made copy left over is from a server that stopped mid-job.
     if let Ok(rd) = std::fs::read_dir(&d) {
         for e in rd.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")) {

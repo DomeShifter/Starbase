@@ -165,7 +165,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
                 ],
             ),
             Sep,
-            Cmd("Full screen", "view.fullScreen", NO, ""),
+            Cmd("Full screen", "view.fullScreen", NO, "F11"),
         ],
     ),
     (
@@ -569,10 +569,6 @@ pub struct Shell {
     restart_focus: bool,
     /// Insert › Emoji's picker.
     emoji: crate::emoji::Emoji,
-    /// Each toolbar group's width last frame, to decide which fit.
-    widths: Widths,
-    /// The same for the picture tools' groups, shown while a picture is selected.
-    picture_widths: [f32; 5],
     /// How many toolbar groups didn't fit and are in the ⋮ menu.
     in_more: usize,
     /// Whether the toolbar showed the picture tools last frame.
@@ -595,25 +591,6 @@ const OPEN_ZOOM_FRAMES: u8 = 10;
 /// Points to the page's pixels at 100 % (WordCraft's canvas), and the room around a page.
 const PX_PER_PT: f32 = 96.0 / 72.0;
 const PAGE_ROOM: f32 = 2.0 * 18.0 + 20.0;
-
-/// The toolbar groups' widths, starting from a guess.
-struct Widths([f32; 9]);
-impl Default for Widths {
-    fn default() -> Self {
-        Self(GUESSED_WIDTHS)
-    }
-}
-impl std::ops::Deref for Widths {
-    type Target = [f32; 9];
-    fn deref(&self) -> &[f32; 9] {
-        &self.0
-    }
-}
-impl std::ops::DerefMut for Widths {
-    fn deref_mut(&mut self) -> &mut [f32; 9] {
-        &mut self.0
-    }
-}
 
 /// StarDocs' own on/off settings, kept in the browser between visits ([`FLAGS_KEY`]).
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -769,14 +746,28 @@ pub(crate) mod store {
     }
 }
 
+/// The app name in the shared compact-mode key (`starbase.compact.docs`).
+const COMPACT_APP: &str = "docs";
+
+/// Compact mode at start: the shared key wins; otherwise the old `stardocs.flags` word (so
+/// nobody loses the setting they had).
+pub(crate) fn initial_compact(shared: Option<bool>, old: Option<&str>) -> bool {
+    shared.unwrap_or_else(|| old.is_some_and(|v| v.contains("compact")))
+}
+
 impl Flags {
     /// Fills in the stored settings the first time; afterwards writes them back when they change.
     fn sync(&mut self, before: Flags) {
         if !self.loaded {
             self.loaded = true;
-            if let Some(v) = store::get(FLAGS_KEY) {
+            let old = store::get(FLAGS_KEY);
+            self.compact = initial_compact(starbase_design::browser::load_compact(COMPACT_APP), old.as_deref());
+            if old.as_deref().is_some_and(|v| v.contains("compact")) {
+                // Move the old stored word to the shared key (it is no longer written to FLAGS_KEY).
+                starbase_design::browser::save_compact(COMPACT_APP, self.compact);
+            }
+            if let Some(v) = old {
                 self.words = v.contains("words");
-                self.compact = v.contains("compact");
                 self.pages = if v.contains("pages1") {
                     Pages::One
                 } else if v.contains("pages2") {
@@ -789,14 +780,10 @@ impl Flags {
         } else if (self.words, self.compact, self.pages, self.comments) != (before.words, before.compact, before.pages, before.comments) {
             let comments = (self.comments != Comments::Expanded).then_some(self.comments.word());
             let pages = (self.pages != Pages::Auto).then_some(self.pages.word());
-            let v = [("words", self.words), ("compact", self.compact)]
-                .iter()
-                .filter(|(_, on)| *on)
-                .map(|(k, _)| *k)
-                .chain(pages)
-                .chain(comments)
-                .collect::<Vec<_>>()
-                .join(",");
+            if self.compact != before.compact {
+                starbase_design::browser::save_compact(COMPACT_APP, self.compact);
+            }
+            let v = [("words", self.words)].iter().filter(|(_, on)| *on).map(|(k, _)| *k).chain(pages).chain(comments).collect::<Vec<_>>().join(",");
             store::set(FLAGS_KEY, &v);
         }
     }
@@ -1247,7 +1234,6 @@ impl Shell {
                 "font": cur.font, "fontShownAs": cur.shown_as, "size": cur.size, "style": cur.style,
                 "bold": cur.bold, "italic": cur.italic, "underline": cur.underline, "zoom": cur.zoom,
                 "painting": app.session.painter.is_some(),
-                "groupWidths": self.widths.to_vec(),
                 "pictureTools": self.picture_shown,
                 "groupsInMoreMenu": self.in_more,
                 "groupRoom": self.room,
@@ -1273,6 +1259,8 @@ impl Shell {
         if !self.flags.loaded {
             // Docs has no floating mini toolbar over selected text.
             app.ui.mini_toolbar = false;
+            // F11 = View > Full screen.
+            starbase_design::browser::install_f11();
             // A selected picture's right-click menu: Format › Image's items.
             app.set_picture_menu(Some(picture_menu));
             // Menu Paste by the Paste standard (pasting.rs, crate starbase-clipboard).
@@ -1605,84 +1593,80 @@ impl Shell {
         // A selected picture: Docs swaps the text tools for the picture's (crop, replace, wrapping).
         let picture = editable && picture_wrap(app).is_some();
         self.picture_shown = picture;
-        if self.picture_widths == [0.0; 5] {
-            self.picture_widths = GUESSED_PICTURE_WIDTHS;
-        }
-        let (groups, widths): (&[Group], &mut [f32]) =
-            if picture { (&PICTURE_GROUPS, &mut self.picture_widths[..]) } else { (&GROUPS, &mut self.widths[..]) };
+        let groups: &[Group] = if picture { &PICTURE_GROUPS } else { &GROUPS };
+        let salt = if picture { "docs-picture" } else { "docs-text" };
         let in_more = &mut self.in_more;
         let right_end = &mut self.right_end;
         let room_seen = &mut self.room;
-        let mut tools = Tools { app, cur: &cur, fonts: &fonts, custom: &mut self.custom };
-        egui::Frame::NONE.fill(chrome_palette().toolbar).corner_radius(24.0).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                flat(ui);
-                tight(ui);
-                // As many groups as fit, in order; the rest go into the ⋮ menu (as Docs does),
-                // leaving room for the mode box and arrow at the right end.
-                // The right end's width as drawn last frame (a guess before the first).
-                let mut room = ui.available_width() - if *right_end > 0.0 { *right_end + 8.0 } else { RIGHT_END };
-                *room_seen = room;
-                let mut shown = groups.len();
-                let mut used = 0.0;
-                for (i, w) in widths.iter().enumerate() {
-                    if used + w > room {
-                        shown = i;
-                        break;
-                    }
-                    used += w;
-                }
-                if shown < groups.len() {
-                    room -= MORE;
-                    used = 0.0;
-                    shown = widths
+        let tools = std::cell::RefCell::new(Tools { app, cur: &cur, fonts: &fonts, custom: &mut self.custom });
+        let framed =
+            egui::Frame::NONE.fill(chrome_palette().toolbar).corner_radius(24.0).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    flat(ui);
+                    tight(ui);
+                    // As many groups as fit, in order; the rest go into the "..." menu (the shared
+                    // overflow_toolbar), leaving room for the mode box and arrow at the right end
+                    // (its width as drawn last frame, a guess before the first).
+                    let reserve = if *right_end > 0.0 { *right_end + 8.0 } else { RIGHT_END };
+                    *room_seen = ui.available_width() - reserve;
+                    let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+                    let n = groups.len();
+                    let mut items: Vec<starbase_design::ui::ToolbarItem> = groups
                         .iter()
-                        .take_while(|w| {
-                            used += *w;
-                            used <= room
-                        })
-                        .count();
-                }
-                *in_more = groups.len() - shown;
-                ui.add_enabled_ui(editable, |ui| {
-                    for (i, g) in groups.iter().take(shown).enumerate() {
-                        let x = ui.cursor().left();
-                        tools.draw(ui, *g);
-                        if i + 1 < groups.len() {
-                            bar(ui);
-                        }
-                        widths[i] = ui.cursor().left() - x;
-                    }
-                    if shown < groups.len() {
-                        icon_menu(ui, "more_vert", "More", |ui| {
-                            for g in &groups[shown..] {
-                                ui.horizontal(|ui| {
-                                    flat(ui);
-                                    tight(ui);
-                                    tools.draw(ui, *g);
-                                });
+                        .enumerate()
+                        .map(|(i, g)| {
+                            let g = *g;
+                            let tools = &tools;
+                            starbase_design::ui::ToolbarItem {
+                                name: g.name(),
+                                draw: Box::new(move |ui: &mut Ui, place| match place {
+                                    starbase_design::ui::Place::Bar => {
+                                        tools.borrow_mut().draw(ui, g);
+                                        if i + 1 < n {
+                                            bar(ui);
+                                        }
+                                    }
+                                    starbase_design::ui::Place::Menu => {
+                                        ui.horizontal(|ui| {
+                                            flat(ui);
+                                            tight(ui);
+                                            tools.borrow_mut().draw(ui, g);
+                                        });
+                                    }
+                                }),
                             }
-                        });
+                        })
+                        .collect();
+                    let out = ui
+                        .add_enabled_ui(editable, |ui| {
+                            starbase_design::ui::overflow_toolbar(ui, look, salt, reserve, icons::icon("more_vert"), &mut items)
+                        })
+                        .inner;
+                    *in_more = out.hidden;
+                    if let Some(r) = out.more {
+                        target(ui.ctx(), "toolbar:more", r);
                     }
+                    // The right end: the mode switch and the compact-mode arrow (Docs' "Hide the menus").
+                    let end = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let start = ui.cursor().right();
+                        let (icon, tip) = if flags.compact {
+                            ("keyboard_arrow_down", "Show the menus (Ctrl+Shift+F)")
+                        } else {
+                            ("keyboard_arrow_up", "Hide the menus (Ctrl+Shift+F)")
+                        };
+                        let arrow = icon_button(ui, icon, false).on_hover_text(tip);
+                        target(ui.ctx(), "toolbar:compact", arrow.rect);
+                        if arrow.clicked() {
+                            flags.compact = !flags.compact;
+                        }
+                        mode_switch(tools.borrow_mut().app, ui, may_edit);
+                        start - ui.cursor().right()
+                    });
+                    *right_end = end.inner;
                 });
-                // The right end: the mode switch and the compact-mode arrow (Docs' "Hide the menus").
-                let end = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let start = ui.cursor().right();
-                    let (icon, tip) = if flags.compact {
-                        ("keyboard_arrow_down", "Show the menus (Ctrl+Shift+F)")
-                    } else {
-                        ("keyboard_arrow_up", "Hide the menus (Ctrl+Shift+F)")
-                    };
-                    if icon_button(ui, icon, false).on_hover_text(tip).clicked() {
-                        flags.compact = !flags.compact;
-                    }
-                    mode_switch(tools.app, ui, may_edit);
-                    start - ui.cursor().right()
-                });
-                *right_end = end.inner;
             });
-        });
+        target(ui.ctx(), "chrome:toolbar", framed.response.rect);
     }
 
     /// Docs' custom colour: a small dialog with a colour picker, opened from the text colour menu.
@@ -1784,12 +1768,28 @@ enum Group {
     /// Its text wrapping, one button a way as Docs shows them.
     Wrap,
 }
+impl Group {
+    /// The group's name for the test hook.
+    fn name(self) -> &'static str {
+        match self {
+            Group::History => "history",
+            Group::Zoom => "zoom",
+            Group::Style => "style",
+            Group::Font => "font",
+            Group::Size => "size",
+            Group::Text => "text",
+            Group::Insert => "insert",
+            Group::Align => "align",
+            Group::Lists => "lists",
+            Group::Picture => "picture",
+            Group::Wrap => "wrap",
+        }
+    }
+}
 const GROUPS: [Group; 9] =
     [Group::History, Group::Zoom, Group::Style, Group::Font, Group::Size, Group::Text, Group::Insert, Group::Align, Group::Lists];
-pub const GUESSED_WIDTHS: [f32; 9] = [151.0, 79.0, 129.0, 109.0, 99.0, 151.0, 95.0, 151.0, 168.0];
 /// The toolbar while a picture is selected, as Docs': the text tools give way to the picture's.
 const PICTURE_GROUPS: [Group; 5] = [Group::History, Group::Zoom, Group::Insert, Group::Picture, Group::Wrap];
-const GUESSED_PICTURE_WIDTHS: [f32; 5] = [151.0, 79.0, 95.0, 125.0, 155.0];
 /// The picture tools' wrapping buttons: Format › Image › Text wrapping's ways, with their icons.
 const WRAPS: [(&str, &str, &str); 5] = [
     ("art_track", "In line with text", "inline"),
@@ -1817,7 +1817,8 @@ fn picture_wrap(app: &WordApp) -> Option<&'static str> {
 }
 /// Room kept for the mode box and the compact-mode arrow, and for the ⋮ button.
 const RIGHT_END: f32 = 170.0;
-const MORE: f32 = 34.0;
+/// Below this width the menus fold into one "Menu" button (the right-hand buttons keep their room).
+const NARROW_MENUS: f32 = 880.0;
 
 /// What the toolbar's groups draw with.
 struct Tools<'a> {
@@ -2040,7 +2041,7 @@ fn font_names(app: &mut WordApp) -> Vec<String> {
 
 impl Shell {
     fn title_and_menus(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) {
-        ui.horizontal(|ui| {
+        let row = ui.horizontal(|ui| {
             ui.add_space(4.0);
             // The app switcher (card #51): the same logo button and seven-app panel as Sheets and Drive.
             let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
@@ -2052,17 +2053,32 @@ impl Shell {
             if let Some(slug) = sw.chosen {
                 go_app(link, slug);
             }
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.horizontal(|ui| self.title(app, ui, link));
-                ui.horizontal(|ui| {
-                    flat(ui);
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.spacing_mut().button_padding = vec2(7.0, 2.0);
+            // One row, as Google Docs: the name, then the menus (card 52). The name gives way
+            // (cut with "...") when the window is narrow.
+            let narrow = ui.available_width() < NARROW_MENUS;
+            let name_room = (ui.available_width() - 760.0).clamp(90.0, 300.0);
+            ui.scope(|ui| {
+                ui.set_max_width(name_room);
+                self.title(app, ui, link);
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                flat(ui);
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.spacing_mut().button_padding = vec2(7.0, 2.0);
+                if narrow {
+                    // Too narrow for the menus beside the right-hand buttons: one "Menu" button
+                    // holds them all, so nothing overlaps.
+                    menu_bar_menu(ui, "Menu", |ui| {
+                        for (title, items) in MENUS {
+                            ui.menu_button(*title, |ui| menu_items(app, ui, &mut self.flags, items, link));
+                        }
+                    });
+                } else {
                     for (title, items) in MENUS {
                         menu_bar_menu(ui, title, |ui| menu_items(app, ui, &mut self.flags, items, link));
                     }
-                });
+                }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 // The shared right-hand cluster (card #51), in the guide's one order: save state,
@@ -2135,6 +2151,7 @@ impl Shell {
                 }
             });
         });
+        target(ui.ctx(), "chrome:title-menus", row.response.rect);
     }
 
     /// The document's name (click to rename a server document) and, beside it, how saving is going.
@@ -2191,7 +2208,7 @@ impl Shell {
                 self.renaming = None;
             }
         } else {
-            let label = ui.add(egui::Label::new(RichText::new(&stem).size(18.0).color(chrome_palette().text)).sense(egui::Sense::click()));
+            let label = ui.add(egui::Label::new(RichText::new(&stem).size(18.0).color(chrome_palette().text)).truncate().sense(egui::Sense::click()));
             if (server_name.is_some() || new_doc) && label.on_hover_text("Rename").clicked() {
                 self.renaming = Some(stem.clone());
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(RENAME), true));

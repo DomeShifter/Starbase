@@ -300,6 +300,21 @@ mod tests {
     }
 
     #[test]
+    fn the_hover_texts_say_what_to_do() {
+        let t = |st| explain(st);
+        assert!(t("notFound").contains("deleted or moved to the Bin") && t("notFound").contains("the link is wrong"));
+        assert!(t("notFound").contains("can't open it"), "deleted and not-yours give the same answer");
+        assert!(t("needsAccess").contains("If this worked before"));
+        assert!(t("needsAccess").contains("can no longer open the other file"));
+        assert!(t("circular").contains("imports from this one (directly or through other files)"));
+        assert!(t("badRange").contains("a named range") && t("badRange").contains("cityPop"));
+        assert!(t("tooLarge").contains("50,000"));
+        let all = ["waiting", "needsAccess", "notFound", "badRange", "tooLarge", "circular", "other"];
+        let texts: std::collections::HashSet<_> = all.iter().map(|s| t(s)).collect();
+        assert_eq!(texts.len(), all.len(), "every state has its own words");
+    }
+
+    #[test]
     fn allow_asks_then_loads_until_the_data_comes() {
         reset(Some("dest"));
         assert_eq!(state()["bar"], "allow");

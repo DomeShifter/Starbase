@@ -354,3 +354,54 @@ fn idle_window_does_not_repaint() {
     }
     assert!(fast.is_empty(), "idle frames asked to repaint again within 200 ms: {fast:#?}");
 }
+
+#[test]
+fn title_and_menus_share_one_row_above_the_toolbar() {
+    let mut h = harness();
+    h.run_steps(4);
+    let t = crate::shell::targets(&h.ctx);
+    let row = t["chrome:title-menus"].clone();
+    let bar = t["chrome:toolbar"].clone();
+    let menu = t["menu:View"].clone();
+    assert!(row.is_array() && bar.is_array() && menu.is_array(), "{t}");
+    assert!((menu[1].as_f64().unwrap() - row[1].as_f64().unwrap()).abs() < 20.0, "menus in the title row: {t}");
+    assert!(bar[1].as_f64().unwrap() > row[1].as_f64().unwrap() + 20.0, "toolbar below: {t}");
+}
+
+fn compact(h: &Harness<'static, State>) -> bool {
+    h.state().shell.state(&h.state().app, None)["compact"].as_bool().unwrap()
+}
+
+#[test]
+fn compact_mode_hides_the_menus_and_a_second_press_brings_them_back() {
+    let mut h = harness();
+    let flip = |h: &mut Harness<'static, State>| {
+        h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F);
+        h.run_steps(3);
+    };
+    assert!(!compact(&h));
+    flip(&mut h);
+    assert!(compact(&h), "Ctrl+Shift+F hides the menus");
+    let t = crate::shell::targets(&h.ctx);
+    assert!(t.get("menu:View").is_none() && t.get("chrome:toolbar").is_some(), "toolbar stays: {t}");
+    flip(&mut h);
+    assert!(!compact(&h));
+    assert!(crate::shell::targets(&h.ctx).get("menu:View").is_some());
+}
+
+#[test]
+fn a_narrow_window_moves_tool_groups_into_the_more_menu() {
+    let mut h = harness();
+    h.set_size(egui::vec2(700.0, 800.0));
+    h.run_steps(6);
+    let st = h.state().shell.state(&h.state().app, None);
+    let narrow = st["toolbar"]["groupsInMoreMenu"].as_u64().unwrap();
+    assert!(narrow > 1, "{st}");
+    let t = crate::shell::targets(&h.ctx);
+    assert!(t.get("toolbar:more").is_some(), "{t}");
+    assert!(t.get("menu:Menu").is_some() && t.get("menu:View").is_none(), "menus fold into one button: {t}");
+    h.set_size(egui::vec2(1400.0, 900.0));
+    h.run_steps(6);
+    let st = h.state().shell.state(&h.state().app, None);
+    assert!(st["toolbar"]["groupsInMoreMenu"].as_u64().unwrap() < narrow, "a wide window shows more groups: {st}");
+}

@@ -174,6 +174,10 @@ pub(super) struct Editor {
     /// of: leaving the original with just these on screen needs no question (Google Photos: a
     /// copy leaves the original as it was, so there is nothing to lose).
     copy_of: Option<Edits>,
+    /// The newest copy made in this session (its picture id), for the "Open" link.
+    copy_id: Option<String>,
+    /// "Open" clicked and the editor is leaving: the viewer shows this picture once it is listed.
+    pub open_copy: Option<String>,
     copied: Option<Edits>,
     /// Undo history: the edits before each finished change.
     undo: Vec<Edits>,
@@ -294,6 +298,8 @@ impl Editor {
             hits: [None; 3],
             relist: false,
             copy_of: None,
+            copy_id: None,
+            open_copy: None,
             copied: None,
             outcome: None,
         }
@@ -443,6 +449,7 @@ impl Editor {
                             let path = v["path"].as_str().unwrap_or("");
                             let name = path.rsplit('/').next().unwrap_or(path);
                             self.copied = self.copy_of.take();
+                            self.copy_id = v["id"].as_str().map(str::to_string);
                             self.message = Some(format!("Saved a copy as \u{201C}{name}\u{201D}"));
                             self.relist = true;
                         }
@@ -993,6 +1000,18 @@ impl Editor {
             self.message = None;
             return;
         }
+        // "Saved a copy as X  Open": the link opens the new picture in the viewer.
+        if self.error.is_none() && self.message.is_some() && self.copy_id.is_some() {
+            let open = s.add(house::link("Open"));
+            house::target(s.ctx(), "photo_edit:open_copy", open.rect);
+            if open.clicked() {
+                self.cancel();
+                if matches!(self.outcome, Some(Outcome::Closed)) {
+                    self.open_copy = self.copy_id.clone();
+                }
+                return;
+            }
+        }
         let mut t = s.new_child(egui::UiBuilder::new().max_rect(s.available_rect_before_wrap()).layout(Layout::left_to_right(Align::Center)));
         if let Some(e) = &self.error {
             t.add(egui::Label::new(RichText::new(e).size(house::BODY).color(house::ERROR)).truncate());
@@ -1411,7 +1430,8 @@ impl Editor {
                     house::note(ui, "Your edits are not saved onto this picture: Save does that.");
                 }
                 house::gap(ui);
-                ui.checkbox(&mut self.strip_location, RichText::new("Leave out where it was taken (recommended for sharing)").size(house::BODY));
+                ui.checkbox(&mut self.strip_location, RichText::new("Leave out the location (where it was taken)").size(house::BODY));
+                house::note(ui, "Recommended when you share the copy.");
                 house::gap(ui);
                 house::label(ui, "Size", "");
                 let sizes = [None, Some(4096), Some(2048), Some(1024)];
@@ -1773,7 +1793,13 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) {
     }
     match out {
         Outcome::Open => pm.editor = Some(ed),
-        Outcome::Closed => {}
+        Outcome::Closed => {
+            if let Some(id) = ed.open_copy.take() {
+                // The listing was asked for when the copy was made; the viewer moves to the copy when it arrives.
+                pm.open_when_listed = Some(id);
+                pm.show_listed_copy();
+            }
+        }
         Outcome::Saved(v) => pm.edited(&ed.id, v),
     }
 }
@@ -1849,6 +1875,9 @@ impl Editor {
             "ask": self.ask.as_ref().map(Ask::name),
             "error": self.error,
             "message": self.message,
+            "copyId": self.copy_id,
+            "stripLocation": self.strip_location,
+            "openCopyLink": self.error.is_none() && self.message.is_some() && self.copy_id.is_some(),
             "comparing": self.comparing,
             "pictureHold": self.picture_hold,
             "redEyeTool": self.red_eye_on,
@@ -2332,6 +2361,30 @@ mod tests {
         let body = post.3.clone().unwrap();
         assert_eq!(body["edits"]["contrast"], json!(h.state().ed.edits.contrast), "{body}");
         assert_eq!(body["edits"]["exposure"], 0.5);
+    }
+
+    #[test]
+    fn open_link_after_a_copy_closes_and_hands_over_the_copy() {
+        let mut h = harness(reply(true, &[]));
+        {
+            let ed = &mut h.state_mut().ed;
+            ed.message = Some("Saved a copy as \u{201C}x.jpg\u{201D}".into());
+            ed.copy_id = Some("c9".into());
+        }
+        h.run();
+        assert_eq!(h.state().ed.test_state()["openCopyLink"], true);
+        h.get_by_label("Open").click();
+        h.run();
+        assert_eq!(h.state().ed.open_copy.as_deref(), Some("c9"));
+        assert_eq!(h.state().out, vec![Outcome::Closed]);
+    }
+
+    #[test]
+    fn the_location_box_is_ticked_by_default() {
+        let mut h = harness(reply(true, &[]));
+        assert!(h.state().ed.strip_location, "ticked by default");
+        h.state_mut().ed.ask_copy();
+        assert_eq!(h.state().ed.test_state()["stripLocation"], true);
     }
 
     #[test]
