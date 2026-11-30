@@ -315,7 +315,7 @@ mod tests {
             |ui, (banner, title): &mut (bool, String)| {
                 if *banner {
                     ui.label("Board changed by someone else.");
-                    let _ = ui.button("Reload");
+                    ui.label("Reload");
                 }
                 edit(ui, "title", title, Kind::Line);
             },
