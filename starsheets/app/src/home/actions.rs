@@ -472,6 +472,7 @@ impl Home {
                 }
                 photos::Out::Did(label, steps) => self.undo.record(label, steps),
                 photos::Out::Undo => self.undo(ctx),
+                photos::Out::Folder(path, all) => self.photo_filter_folder(ctx, &path, all),
                 photos::Out::Delete(ids) => self.delete(ctx, ids.into_iter().map(Item::File).collect()),
                 photos::Out::Info(id) => self.show_details(ctx, Item::File(id)),
                 photos::Out::Copy(ids) => self.set_clipboard(ids.into_iter().map(Item::File).collect(), false),

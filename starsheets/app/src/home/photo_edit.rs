@@ -910,7 +910,7 @@ impl Editor {
         self.outcome.take().unwrap_or(Outcome::Open)
     }
 
-    /// The top bar: ✕, title, "Unsaved" on the left; Undo, Redo, Compare in the middle; Save copy
+    /// The top bar: ✕, title, "Unsaved" on the left; Undo, Redo, Compare in the middle; ⋮, Save copy
     /// and Save on the right.
     fn top_ui(&mut self, ui: &mut Ui, top: Rect, ctx: &egui::Context, store: &Backend) {
         ui.painter().rect_filled(top, 0, theme::page());
@@ -958,6 +958,7 @@ impl Editor {
         let mut r = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)));
         house::form_style(&mut r);
         r.spacing_mut().item_spacing.x = house::S;
+        self.more_menu(&mut r);
         let label = if self.saving { "Saving…" } else { "Save" };
         let ok = self.writable && !self.saving;
         let b = if ok { house::primary_on(label, paint::accent(), paint::on_accent()) } else { house::primary_off(label) };
@@ -1146,9 +1147,8 @@ impl Editor {
     fn panel_ui(&mut self, ui: &mut Ui, area: Rect) {
         let look = starbase_design::ui::Look::DARK;
         let mut open = true;
-        let sp = starbase_design::ui::side_panel(ui, &look, PANEL_ID, "Edit", area, &mut open, |ui| {
+        let sp = starbase_design::ui::side_panel(ui, &look, PANEL_ID, "", area, &mut open, |ui| {
             house::form_style(ui);
-            self.more_menu(ui);
             let tabs = [Tab::Crop, Tab::Adjust, Tab::Filters];
             let mut tab = tabs.iter().position(|t| *t == self.tab).unwrap_or(1);
             let items = [("crop", "Crop", "C"), ("tune", "Adjust", "A"), ("photo_filter", "Filters", "F")];
@@ -1164,26 +1164,15 @@ impl Editor {
                 }
             });
         });
-        if let Some(c) = &sp.close {
-            house::target(ui.ctx(), "photo_edit:panel_close", c.rect);
-        }
         house::target(ui.ctx(), "photo_edit:panel", sp.rect);
-        if !open {
-            // The panel's × is the editor's one way out too: same as ✕ and Esc.
-            self.cancel();
-            starbase_design::ui::set_side_state(
-                ui.ctx(),
-                PANEL_ID,
-                starbase_design::ui::SideState { open: true, ..starbase_design::ui::side_state(ui.ctx(), PANEL_ID) },
-            );
-        }
+        let _ = open;
     }
 
-    /// The panel's "⋯" menu, right-aligned above the tabs: "Reset all edits" (back to the original;
-    /// one undo step, so a slip is not lost).
+    /// The title row's "⋮" menu (far right): "Reset all edits" (back to the original; one undo
+    /// step, so a slip is not lost) and the shortcut list.
     fn more_menu(&mut self, ui: &mut Ui) {
         let mut reset = false;
-        ui.allocate_ui_with_layout(vec2(ui.available_width(), house::BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
+        {
             let more = house::icon_button(ui, "more_vert", "More", false);
             house::target(ui.ctx(), "photo_edit:menu", more.rect);
             let enabled = !self.edits.is_identity();
@@ -1198,7 +1187,7 @@ impl Editor {
                     ui.close();
                 }
             });
-        });
+        }
         if reset {
             self.reset();
         }
@@ -1865,6 +1854,8 @@ impl Editor {
             "edits": self.edits,
             "dirty": self.dirty(),
             "unsaved": self.unsaved(),
+            "panelHeader": false,
+            "menuInTitleRow": true,
             "copied": self.copied.is_some(),
             "writable": self.writable,
             "whyNot": self.why_not,

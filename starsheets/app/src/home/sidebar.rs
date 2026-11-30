@@ -176,12 +176,41 @@ impl Home {
                     ui.label(RichText::new(text).size(12.0).color(theme::text_dim()));
                 });
             }
+            self.extra_folders_ui(ui);
             if self.accounts && self.admin {
                 ui.add_space(house::S);
                 ui.separator();
                 self.node(ui, "Everyone's files", "groups", Some(View::Everyone(String::new())), Some(""), "every");
             }
         });
+    }
+
+    /// "EXTRA FOLDERS" (card 133): the folders the server's administrator mounted for me (a NAS
+    /// share, say), each read only when opened. Targets: `drive:extra_folders` (the heading) and
+    /// `drive:extra:<name>` (each folder).
+    fn extra_folders_ui(&mut self, ui: &mut Ui) {
+        // An extra folder chosen as My files is already the top of the tree.
+        let tops: Vec<String> = self.extra_folders.iter().filter(|p| self.mine_root() != Some(p.as_str())).cloned().collect();
+        if !self.accounts || tops.is_empty() {
+            return;
+        }
+        ui.add_space(house::S);
+        let r = ui
+            .horizontal(|ui| {
+                ui.add_space(20.0);
+                ui.label(RichText::new("EXTRA FOLDERS").size(house::CAPS).strong().color(theme::text_dim()));
+            })
+            .response
+            .rect;
+        house::target(ui.ctx(), "drive:extra_folders", r);
+        for top in tops {
+            // Its first level is read straight away, so its arrow shows when it has folders.
+            self.ask_lazy(ui.ctx(), &top, "");
+            let start = ui.cursor().min;
+            self.tree(ui, &top, 0, "extra", &View::Mine);
+            let name = top.rsplit('/').next().unwrap_or(&top).to_string();
+            house::target(ui.ctx(), &format!("drive:extra:{name}"), Rect::from_min_size(start, vec2(ui.available_width(), 34.0)));
+        }
     }
 
     /// Drive's "Locked" entry: into Photo Mode at its Locked tab, from a folder (My files when

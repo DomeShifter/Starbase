@@ -18,7 +18,6 @@ pub(in crate::home) enum Tab {
     #[default]
     Photos,
     MyFiles,
-    Timeline,
     /// Every picture I starred, in the normal grid (the left list's "Favourites").
     Favourites,
     Albums,
@@ -31,7 +30,7 @@ pub(in crate::home) enum Tab {
 
 impl Tab {
     pub fn folder_grid(self) -> bool {
-        matches!(self, Self::MyFiles | Self::Photos | Self::Timeline | Self::Favourites)
+        matches!(self, Self::MyFiles | Self::Photos | Self::Favourites)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -39,7 +38,6 @@ impl Tab {
         match self {
             Tab::Photos => "photos",
             Tab::MyFiles => "my-files",
-            Tab::Timeline => "timeline",
             Tab::Favourites => "favourites",
             Tab::Albums => "albums",
             Tab::Places => "places",
@@ -186,7 +184,7 @@ pub(super) enum NavRow {
 }
 
 /// The left list. THE RULE: above the divider are VIEWS (ways of looking at the pictures:
-/// Photos, Albums, People, Places, Timeline, Events); below it are TOOLS AND SETTINGS (things
+/// Photos, Albums, People, Places, Events); below it are TOOLS AND SETTINGS (things
 /// that manage the library: Duplicates, Locked). A new item goes in the half that fits it; there
 /// is no "More" menu. Every row is a plain row with an icon.
 pub(super) fn nav_rows(my_files: bool) -> Vec<NavRow> {
@@ -197,7 +195,6 @@ pub(super) fn nav_rows(my_files: bool) -> Vec<NavRow> {
         Go(Tab::Albums, "Albums", "folder"),
         Go(Tab::People, "People", "group"),
         Go(Tab::Places, "Places", "location_on"),
-        Go(Tab::Timeline, "Timeline", "schedule"),
         Go(Tab::Events, "Moments", "event"),
         Divider,
         Go(Tab::Duplicates, "Duplicates", "content_copy"),
@@ -332,7 +329,7 @@ impl Albums {
                 self.fav_lib = PhotoMode::parse_pics(v);
                 self.fav = favourites_card(&self.fav_lib);
             }
-            Tab::Photos | Tab::MyFiles | Tab::Timeline | Tab::Duplicates | Tab::Locked => {}
+            Tab::Photos | Tab::MyFiles | Tab::Duplicates | Tab::Locked => {}
         }
     }
 
@@ -729,8 +726,8 @@ impl PhotoMode {
         match id {
             "home:photos:tab" => {
                 let t = match s("tab").as_str() {
-                    "photos" => Tab::Photos,
-                    "timeline" => Tab::Timeline,
+                    // The Timeline page is folded into Photos (card 127): its old name opens Photos.
+                    "photos" | "timeline" => Tab::Photos,
                     "favourites" => Tab::Favourites,
                     "albums" => Tab::Albums,
                     "people" => Tab::People,
@@ -738,7 +735,7 @@ impl PhotoMode {
                     "events" => Tab::Events,
                     "duplicates" => Tab::Duplicates,
                     "locked" => Tab::Locked,
-                    _ => return Err("tab is photos, timeline, favourites, albums, people, places, events, duplicates or locked".into()),
+                    _ => return Err("tab is photos, favourites, albums, people, places, events, duplicates or locked".into()),
                 };
                 self.go(t);
             }
@@ -824,7 +821,7 @@ mod tests {
         let rows = nav_rows(false);
         let split = rows.iter().position(|r| *r == NavRow::Divider).unwrap();
         let names = |s: &[NavRow]| s.iter().filter_map(|r| if let NavRow::Go(_, l, _) = r { Some(*l) } else { None }).collect::<Vec<_>>();
-        assert_eq!(names(&rows[..split]), ["Photos", "Favourites", "Albums", "People", "Places", "Timeline", "Moments"]);
+        assert_eq!(names(&rows[..split]), ["Photos", "Favourites", "Albums", "People", "Places", "Moments"]);
         assert_eq!(names(&rows[split..]), ["Duplicates", "Locked"]);
         assert_eq!(rows.iter().filter(|r| **r == NavRow::Divider).count(), 1);
     }
