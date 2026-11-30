@@ -897,7 +897,7 @@ pub(super) fn box_rect(rect: Rect) -> Rect {
 
 /// Downloads the pictures: one picture as the plain original, several as ONE .zip (the server's
 /// `api/zip`, as in Drive).
-fn download_all(ids: &[String]) {
+pub(super) fn download_all(ids: &[String]) {
     download(&download_url(ids));
 }
 
