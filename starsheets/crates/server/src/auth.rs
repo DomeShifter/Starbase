@@ -711,6 +711,7 @@ mod tests {
         assert_eq!(renamed.colour, other.colour, "a rename keeps the colour");
         assert_eq!(colour_of(&s, "aurelie"), other.colour);
         assert_eq!(colour_of(&s, "nobody"), "");
+        update(&s, "aurelie", Some("Aurélie"), None, None).unwrap();
         assert!(add(&s, "JAMES", "Again", "whatever12").is_err(), "taken");
         assert!(check(&s, "james", "wrong password").is_none());
         assert_eq!(check(&s, "James", "correct horse").unwrap().username, "james");
