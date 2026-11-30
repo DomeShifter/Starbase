@@ -143,7 +143,7 @@ impl Default for History {
             error: None,
             selected: String::new(),
             preview: None,
-            panel: HistoryState::new(today()),
+            panel: HistoryState { toast: take_toast(), ..HistoryState::new(today()) },
             bottom: Default::default(),
             asks: Vec::new(),
         }
