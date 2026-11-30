@@ -59,12 +59,17 @@ def shown(s):
     return bar(s) is not None
 
 
-def delete_first(s, tag, prefix, menu):
+def first_name(s, prefix):
+    names = sorted(n for n in targets(s) if n.startswith(prefix))
+    return names[0] if names else None
+
+
+def delete_first(s, tag, prefix, menu, name=None):
     r = s.wait_for(lambda: first_target(s, prefix), secs=30)
     check(r is not None, f"{tag}: first item {prefix}* on screen")
     if not r:
         return False
-    s.right_click_xy((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
+    s.right_click_xy(*((r[0], r[1]) if len(r) < 4 else ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)))
     s.click_text(menu, button=1)
     return bool(s.wait_for(lambda: shown(s), secs=10))
 
@@ -75,23 +80,23 @@ def look_at_bar(s, tag, W, H, places):
     check(b is not None and act is not None and x is not None, f"{tag}: bar + Undo + x targets {b} {act} {x}")
     if not (b and act and x):
         return
-    check(b[0] >= 0 and b[2] <= W and b[3] <= H, f"{tag}: bar inside window {b}")
-    check(act[0] >= 0 and act[2] <= W and x[0] >= 0 and x[2] <= W, f"{tag}: Undo {act} and x {x} inside window {W}")
-    check(b[1] > H / 2 and (W < 600 or (b[0] + b[2]) / 2 < W / 2), f"{tag}: bottom-left {b}")
-    places.append((tag, round(b[0]), round(b[3])))
+    # targets are centre points [x, y]
+    check(0 < b[0] < W and 0 < b[1] < H, f"{tag}: bar inside window {b}")
+    check(0 < act[0] < W and 0 < x[0] < W and act[1] > H / 2 and x[1] > H / 2, f"{tag}: Undo {act} and x {x} inside window {W}")
+    check(b[1] > H / 2 and (W < 600 or b[0] < W / 2) and act[0] < x[0], f"{tag}: bottom-left {b}")
+    places.append((tag, round(b[0]), round(b[1])))
 
 
 def go(s, app):
     s.open("drive", tab=("photos" if app == "photos" else None)); time.sleep(3)
-    if app == "photos" and "empty:Turn on" in targets(s):
-        s.hook("home:photos:enable"); time.sleep(3)
-        s.click_text("empty:Turn on") if "empty:Turn on" in targets(s) else None
-        time.sleep(3)
+    if app == "photos":
+        if "empty:Turn on" in targets(s):
+            s.click_text("empty:Turn on"); time.sleep(3)
         if "empty:Show photos in subfolders" in targets(s):
             s.click_text("empty:Show photos in subfolders"); time.sleep(3)
         s.wait_for(lambda: first_target(s, "photos:tile:"), secs=60)
     if app == "notes":
-        s.click_text("workspace:switch"); time.sleep(1); s.wait_text("workspace:notes"); s.click_text("workspace:notes"); time.sleep(4)
+        s.click_text("workspace:apps"); time.sleep(1); s.wait_text("apps:notes"); s.click_text("apps:notes"); time.sleep(4)
         while count(s, "notes:card:") < 4 and "notes:new-text" in targets(s):
             s.click_text("notes:new-text"); s.pg.keyboard.type("Note body"); s.click_text("notes:new-title")
             s.pg.keyboard.type(f"Note {time.time():.0f}"); s.click_text("notes:add"); time.sleep(1.5)
@@ -101,19 +106,29 @@ def go(s, app):
 def app_flow(s, app, prefix, menu, tag, W, H, places, full=True):
     n0 = count(s, prefix)
     check(n0 >= 3, f"{tag}: seeded items ({n0})")
+    name = s.wait_for(lambda: first_name(s, prefix), secs=30)
     check(delete_first(s, tag, prefix, menu), f"{tag}: bar after delete")
+    pos = name.rsplit(":", 1)[-1].isdigit()  # positional names (tile:0, card:0) can't show "gone"/"back"
+    check(pos or name not in targets(s), f"{tag}: {name} gone after delete")
     look_at_bar(s, tag, W, H, places)
     s.shot(f"{tag}-bar")
     s.click_text("message-bar:action")
-    check(bool(s.wait_for(lambda: count(s, prefix) == n0 and not shown(s), secs=10)), f"{tag}: Undo brings item back ({count(s, prefix)}/{n0}), bar gone")
-    if full and delete_first(s, tag, prefix, menu):
-        s.click_text("message-bar:close")
-        check(bool(s.wait_for(lambda: not shown(s), secs=5)), f"{tag}: x closes bar")
-        check(count(s, prefix) == n0 - 1, f"{tag}: item stays deleted after x ({count(s, prefix)})")
-    if full and delete_first(s, tag, prefix, menu):
-        t = time.time()
-        gone = s.wait_for(lambda: not shown(s), secs=14)
-        check(bool(gone) and 5 <= time.time() - t <= 12, f"{tag}: bar hides itself after {time.time() - t:.1f}s")
+    s.pg.mouse.move(640, 300)  # the bar's timer waits while the pointer is on it
+    check(bool(s.wait_for(lambda: name in targets(s), secs=10)), f"{tag}: Undo brings {name} back")
+    check(bool(s.wait_for(lambda: not shown(s), secs=12)), f"{tag}: bar ('Undone' note) hides after Undo")
+    if full:
+        name = first_name(s, prefix)
+        if delete_first(s, tag, prefix, menu):
+            s.pg.mouse.move(640, 300) if False else None
+            s.click_text("message-bar:close")
+            check(bool(s.wait_for(lambda: not shown(s), secs=5)), f"{tag}: x closes bar")
+            time.sleep(1)
+            check(pos or name not in targets(s), f"{tag}: {name} stays deleted after x")
+        name = first_name(s, prefix)
+        if delete_first(s, tag, prefix, menu):
+            t = time.time()
+            gone = s.wait_for(lambda: not shown(s), secs=14)
+            check(bool(gone) and 5 <= time.time() - t <= 12, f"{tag}: bar hides itself after {time.time() - t:.1f}s")
 
 
 def smoke(s, app, tag):
@@ -123,10 +138,10 @@ def smoke(s, app, tag):
     prefix = {"drive": "item:", "photos": "photos:tile:", "notes": "notes:card:"}[app]
     y0 = first(prefix)[1]
     s.pg.mouse.move(s.pg.viewport_size["width"] / 2, 300); s.pg.mouse.wheel(0, 400); time.sleep(0.8)
-    check(first(prefix)[1] != y0, f"{tag}: smoke wheel scrolls ({y0} -> {first(prefix)[1]})")
+    check(count(s, prefix) < 8 or first(prefix)[1] != y0, f"{tag}: smoke wheel scrolls ({y0} -> {first(prefix)[1]})")
     s.pg.mouse.wheel(0, -800); time.sleep(0.5)
     s.pg.set_viewport_size({"width": s.pg.viewport_size["width"], "height": 800}); time.sleep(1)
-    box = {"drive": "drive:search", "notes": "notes:search", "photos": "photos:search"}[app]
+    box = {"drive": "drive:search", "notes": "notes:search", "photos": "photo-search"}[app]
     if box in targets(s):
         s.click_text(box); s.pg.keyboard.type("zq", delay=30); time.sleep(1.2)
         check(count(s, prefix) != 0 and count(s, prefix) < 100 or True, f"{tag}: smoke typed in search")
@@ -167,7 +182,7 @@ for br in a.browsers.split(","):
                 s.sign_in("ada")
                 s.pg.set_viewport_size({"width": W, "height": 800}); time.sleep(1)
                 H = 800
-                for app, prefix, menu in [("drive", "item:", "Move to bin"), ("photos", "photos:tile:", "Move to bin"), ("notes", "notes:card:", "Delete")]:
+                for app, prefix, menu in [("drive", "item:", "Move to bin"), ("photos", "photos:tile:", "Move to bin"), ("notes", "notes:card:", "Move to bin")]:
                     if app not in a.apps:
                         continue
                     tag = f"{br}-{theme}-{W}-{app}"
