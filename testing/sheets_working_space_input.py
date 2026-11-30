@@ -2,7 +2,7 @@
 """Card 52 step 4: Sheets working space, with real input, via starbase_ui (on the build box).
 Args: BASE_URL --browser chromium|firefox [--shots DIR]. Runs light, then dark.
 Checks: two rows at 1280 px (name+menus, then the toolbar; the formula bar is the content strip below);
-at 700 px the extra tools are in the "..." button and one works from there, and the menus fold into
+at 700 px the extra tools are in the "..." button and one works from there, and the menus that do not fit overflow into
 "More" (menus never fold into one "Menu"); Ctrl+Shift+F and View > Show the menus hide the menus and that survives a reload; View > Full
 screen and F11 enter full screen, Esc leaves. Smoke: click a cell, type, wheel-scroll the grid.
 Targets are centre points [x, y] from the test hook (house::targets)."""
