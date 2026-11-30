@@ -1367,11 +1367,8 @@ fn info_panel(
                             None => &mut shown,
                         };
                         let salt = format!("info_field:{field}");
-                        let r = if field == "caption" {
-                            sui::text_area(c, &look, &salt, buf, &ph)
-                        } else {
-                            sui::text_field(c, &look, &salt, buf, &ph)
-                        };
+                        let r =
+                            if field == "caption" { sui::text_area(c, &look, &salt, buf, &ph) } else { sui::text_field(c, &look, &salt, buf, &ph) };
                         house::target(&ctx, &format!("viewer:info:field:{field}"), r.rect);
                         house::target(&ctx, &format!("viewer:info:edit:{field}"), r.rect);
                         if editing && r.lost_focus() {
@@ -1870,5 +1867,4 @@ mod tests {
             assert_eq!(h.state().edit, None, "{width}");
         }
     }
-
 }
