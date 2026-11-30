@@ -225,10 +225,10 @@ mod tests {
 
     /// A real kittest window (fonts loaded) `width` wide showing `msg`.
     fn harness(width: f32, look: &'static Look, msg: Option<Message>) -> Harness<'static, State> {
-        Harness::builder().with_size(vec2(width, 800.0)).build_state(
-            |ctx, st: &mut State| {
+        Harness::builder().with_size(vec2(width, 800.0)).build_ui_state(
+            |ui, st: &mut State| {
                 let look = st.2;
-                st.1 = message_bar(ctx, look, &mut st.0);
+                st.1 = message_bar(&ui.ctx().clone(), look, &mut st.0);
             },
             (msg, MessageBarOut::default(), look),
         )
@@ -269,10 +269,11 @@ mod tests {
 
     #[test]
     fn app_wide_message_reaches_its_owner() {
-        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build(|ctx| {
-            if current(ctx).is_none() && !ctx.data(|d| d.get_temp::<bool>(egui::Id::new("said")).unwrap_or(false)) {
+        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui(|ui| {
+            let ctx = &ui.ctx().clone();
+            if current(ctx).is_none() && !ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("said")).unwrap_or(false)) {
                 say(ctx, "notes", "Note moved to the bin", Some("Undo"));
-                ctx.data_mut(|d| d.insert_temp(egui::Id::new("said"), true));
+                ctx.data_mut(|d| d.insert_temp(egui::Id::unique("said"), true));
             }
             show(ctx, &Look::LIGHT);
         });

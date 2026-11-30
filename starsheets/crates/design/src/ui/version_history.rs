@@ -793,7 +793,7 @@ pub fn restore_toast(ctx: &egui::Context, look: &Look, area: Rect, st: &mut Hist
     let mut out = HistoryOut::default();
     let Some(time) = st.toast.clone() else { return out };
     let text = format!("Restored the {time} version. Your newer work is kept in history.");
-    let id = egui::Id::new(PANEL_ID).with("restore_message");
+    let id = egui::Id::unique(PANEL_ID).with("restore_message");
     let mut msg = ctx
         .data(|d| d.get_temp::<Option<super::Message>>(id).flatten())
         .filter(|m| m.text == text)
