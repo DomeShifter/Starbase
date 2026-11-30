@@ -204,13 +204,17 @@ pub fn side_panel_on_top<R>(
     open: &mut bool,
     body: impl FnOnce(&mut Ui) -> R,
 ) -> SideOut<R> {
+    // The layer covers exactly the panel (card #109): egui finds the layer under the pointer by
+    // the area's own rect, so a layer as big as the page took the page's clicks and wheel, and a
+    // zero-sized one let the panel's own hover and scrolling fall through to the page.
+    let width = if *open { side_width(ctx, id, area.width()) } else { 0.0 };
     egui::Area::new(key(id).with("layer"))
         .order(egui::Order::Middle)
-        .fixed_pos(area.min)
+        .fixed_pos(pos2(area.right() - width, area.top()))
         .constrain(false)
         .movable(false)
         .show(ctx, |ui| {
-            ui.set_min_size(egui::Vec2::ZERO);
+            ui.set_min_size(vec2(width, if *open { area.height() } else { 0.0 }));
             side_panel(ui, look, id, title, area, open, body)
         })
         .inner
@@ -304,5 +308,25 @@ mod tests {
         .textures_delta
         .clear();
         assert!(!side_state(&ctx, "p").open);
+    }
+
+    #[test]
+    fn the_layer_on_top_covers_the_panel_and_not_the_page() {
+        let ctx = egui::Context::default();
+        let area = Rect::from_min_size(pos2(0.0, 40.0), vec2(1600.0, 860.0));
+        for open in [true, false] {
+            for _ in 0..3 {
+                let mut o = open;
+                ctx.run_ui(egui::RawInput::default(), |ui| {
+                    side_panel_on_top(ui.ctx(), &Look::DARK, "top", "Info", area, &mut o, |_| ());
+                })
+                .textures_delta
+                .clear();
+            }
+            let layer = |p| ctx.layer_id_at(p).map(|l| l.order);
+            assert_ne!(layer(pos2(400.0, 400.0)), Some(egui::Order::Middle), "open={open}: the page is not under the panel's layer");
+            let on_panel = layer(pos2(1600.0 - SIDE_PANEL_WIDTH / 2.0, 400.0));
+            assert_eq!(on_panel == Some(egui::Order::Middle), open, "open={open}: the panel's own layer is under the pointer only while it is open");
+        }
     }
 }
