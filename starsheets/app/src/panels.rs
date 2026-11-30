@@ -147,7 +147,13 @@ mod frame_tests {
     /// one main button, all named as house targets so tests can find them.
     #[test]
     fn framed_panel_has_title_close_and_named_targets() {
-        for (tag, title) in [("cf", "Conditional format rules"), ("dv", "Data validation rules")] {
+        for (tag, title) in [
+            ("cf", "Conditional format rules"),
+            ("dv", "Data validation rules"),
+            ("chart", "Chart editor"),
+            ("names", "Named ranges"),
+            ("protect", "Protected sheets and ranges"),
+        ] {
             let closed = std::cell::Cell::new(false);
             let mut h = Harness::builder().with_size(egui::vec2(1400.0, 700.0)).build_ui(|ui| {
                 let id = format!("test_{tag}");
