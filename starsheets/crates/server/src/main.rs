@@ -2144,12 +2144,20 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
         "files": files, "folders": folders, "folder_info": info, "space": me.username, "admin": me.owner,
         "shared": { "folders": shared_folders, "files": shared_files }, "people": people,
     });
-    // The extra folders granted to this account (Drive lists them on the left; each one is read
-    // only when opened, with ?folder=).
-    let mut extra: Vec<&String> = Vec::new();
-    let choices = mounts::choices(&app.store, me);
-    extra.extend(choices.values());
-    extra.sort_by_key(|p| p.to_lowercase());
+    // The Drive folders this account lists in Settings besides My files, in the order listed
+    // (Drive shows each as its own top-level entry; each is read only when opened, with
+    // ?folder=). Mounted folders that were not added are not listed here: Settings offers them.
+    let mut extra: Vec<String> = Vec::new();
+    if let Ok(list) = mounts::library_paths(&app.store, me, mounts::Kind::Drive) {
+        for (_, root) in list.into_iter().skip(1) {
+            if let mounts::Root::Available(path) = root
+                && mounts::private_path(&path)
+                && !extra.contains(&path)
+            {
+                extra.push(path);
+            }
+        }
+    }
     result["extra_folders"] = json!(extra);
     for key in ["lazy", "q", "capped"] {
         if let Some(x) = v.get(key) {
@@ -3187,6 +3195,20 @@ mod tests {
         let took = started.elapsed();
         assert_eq!(root.status, 200);
         assert!(took < std::time::Duration::from_millis(500), "root listing took {took:?}");
+        // A mounted folder that was not added in Settings is not on Drive's list.
+        assert_eq!(root.json["extra_folders"], json!([]));
+        let added = send(
+            &app,
+            &ip,
+            "POST",
+            "/api/library-paths/drive",
+            &boss,
+            &[("Content-Type", "application/json")],
+            serde_json::to_vec(&json!({"path": big})).unwrap(),
+        )
+        .await;
+        assert_eq!(added.status, 200, "{:?}", added.json);
+        let root = send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await;
         assert_eq!(root.json["extra_folders"], json!([big]));
         let walked = root.json["files"].as_array().unwrap().iter().filter(|f| f["folder"].as_str().unwrap_or("").contains("starbase-mounts")).count();
         assert_eq!(walked, 0, "the extra folder was walked");
