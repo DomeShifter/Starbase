@@ -1,4 +1,4 @@
-//! The date slider on the right edge of a long run of pictures (Timeline, and the open stack in
+//! The date slider on the right edge of a long run of pictures (the Photos library, and the open stack in
 //! Places): one tick per month, spaced by how many pictures the month has, a year where the year
 //! changes, and a marker for where the view is. Pressing or dragging on it names a picture to
 //! jump to; the caller does the scrolling, since each view lays its pictures out its own way.
