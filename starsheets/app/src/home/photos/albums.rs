@@ -532,12 +532,13 @@ impl PhotoMode {
             return;
         }
         if t == Tab::Places {
-            // The List/Map switch stays a pill here until step 6 moves it onto the map.
-            house::page_title_row(ui, "places", "Places", |ui| {
-                if self.pill(ui, "Map", false) {
-                    self.map.list = false;
-                }
+            let row = house::page_title_row(ui, "places", "Places", |_| {
             });
+            let top = row.rect.top();
+            let sw = egui::Rect::from_min_size(egui::pos2(ui.max_rect().right() - 2.0 * 64.0, top), egui::vec2(2.0 * 64.0, 32.0));
+            if let Some(list) = super::map::places_switch(ui, sw, true) {
+                self.map.list = list;
+            }
             self.alb.boot_cards(&ctx, store, &self.library_inbox);
         } else if t == Tab::Albums {
             house::page_title_row(ui, "albums", "Albums", |ui| {
