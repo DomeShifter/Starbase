@@ -54,6 +54,9 @@ def main():
         rec("Media expands to its folders", any(r.startswith(media + "/") for r in rows), f"rows={[r[-30:] for r in rows]}")
         hol = f"{media}/Holiday"
         S.click_text(f"photos:tree:row:{hol}"); time.sleep(4)
+        # The switch side is remembered: it was left on This folder above, so Holiday opens with 4.
+        rec("Holiday opens on the remembered This folder = 4", count() == 4 and tree().get("side") == "This folder", count())
+        S.click_text("photos:scope:all"); time.sleep(4)
         S.wait_for(lambda: count() == 7, secs=10); a = count(); rec("Holiday Include subfolders = 7", a == 7 and tree().get("side") == "Include subfolders", a)
         S.click_text("photos:scope:this"); time.sleep(4)
         rec("Holiday This folder = 4", count() == 4, count())
