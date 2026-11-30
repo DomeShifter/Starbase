@@ -241,6 +241,17 @@ pub(super) fn album_share_allowed(role: &str) -> bool {
     may(role).1
 }
 
+/// The album's Share pill: enabled for its Managers; greyed for everyone else, with the note on
+/// hover and after a click or tap (starbase_design::share_rule). A greyed pill never reports a click.
+pub(super) fn share_pill(ui: &mut egui::Ui, role: &str) -> egui::Response {
+    let may = album_share_allowed(role);
+    let r = ui.add_enabled(may, house::primary("Share"));
+    if !may && starbase_design::share_rule::note(ui, r.rect, ui.id().with("album_share_note")) {
+        house::target(ui.ctx(), "share:note", r.rect);
+    }
+    r
+}
+
 pub(super) fn album_head(role: &str, mine: bool, has_pics: bool) -> (Vec<Head>, Vec<More>) {
     let (edit, manage) = may(role);
     // Share is always shown, greyed for non-managers (starbase_design::share_rule, James 2026-11-30).
@@ -778,16 +789,10 @@ impl PhotoMode {
                     let (r, names): (egui::Response, &[&str]) = match h {
                         Head::AddPhotos => (ui.add(house::secondary("Add photos")), &["album:add", "pill-Add photos"]),
                         Head::Slideshow => (ui.add(house::secondary("Slideshow")), &["album:slideshow"]),
-                        Head::Share => (ui.add_enabled(album_share_allowed(&self.alb.role), house::primary("Share")), &["album:share", "pill-Share"]),
+                        Head::Share => (share_pill(ui, &self.alb.role), &["album:share", "pill-Share"]),
                     };
                     for n in names {
                         house::target(&ctx, n, r.rect);
-                    }
-                    if *h == Head::Share
-                        && !album_share_allowed(&self.alb.role)
-                        && starbase_design::share_rule::note(ui, r.rect, ui.scope_id().with("album_share_note"))
-                    {
-                        house::target(&ctx, "share:note", r.rect);
                     }
                     if r.clicked() {
                         match h {
@@ -1007,6 +1012,23 @@ mod tests {
             ("", false, true, &[Share, Slideshow], &[]),
         ];
         assert!(album_share_allowed("manager"), "manager enabled");
+        for (role, opens, note) in [("viewer", false, true), ("editor", false, true), ("manager", true, false)] {
+            let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+            let o = opened.clone();
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(300.0, 120.0)).build_ui(move |ui| {
+                if share_pill(ui, role).clicked() {
+                    o.set(true);
+                }
+            });
+            h.run();
+            {
+                use egui_kittest::kittest::Queryable;
+                h.get_by_label("Share").click();
+                h.run();
+                assert_eq!(opened.get(), opens, "{role}: click opens");
+                assert_eq!(h.query_by_label(starbase_design::share_rule::NOTE).is_some(), note, "{role}: note");
+            }
+        }
         assert!(!album_share_allowed("editor") && !album_share_allowed("viewer"), "others greyed");
         for (role, mine, pics, h, m) in cases {
             assert_eq!(album_head(role, mine, pics), (h.to_vec(), m.to_vec()), "{role} mine={mine} pics={pics}");

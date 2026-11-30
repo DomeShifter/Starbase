@@ -536,6 +536,50 @@ pub fn fit_name(ui: &Ui, name: &str, room: f32) -> String {
     headerfit::middle_truncate(name, |s| text_width(ui, s, NAME_TEXT) + 16.0 <= room)
 }
 
+/// What a person sees of Share in a header, after hovering away and clicking it (for each app's
+/// tests of the one Share rule, `share_rule`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShareProbe {
+    /// The Share button is on the bar at all.
+    pub shown: bool,
+    /// A click opened the Share dialog.
+    pub opened: bool,
+    /// The note shows after the click with the pointer gone (touch has no hover).
+    pub note: bool,
+}
+
+/// Draws a header with `share` in headless egui frames, clicks Share, then moves the pointer away.
+/// The apps' tests feed in their own Share state (from the signed-in person's role).
+#[doc(hidden)]
+pub fn probe_share(share: Option<Share>) -> ShareProbe {
+    let ctx = egui::Context::default();
+    let frame = |events: Vec<egui::Event>| {
+        let mut got = Out::default();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() };
+        let mut f = ctx.run_ui(input, |ui| {
+            egui::Panel::top("probe").exact_size(HEIGHT).show(ui, |ui| {
+                let info = SaveInfo { kind: SaveKind::Saved, ..Default::default() };
+                let bar = Bar { save: &info, dark: false, page: Color32::WHITE, comments: None, share, search: false };
+                got = two_line(ui, &Look::LIGHT, &bar, &["File"], &mut |ui, part| match part {
+                    Part::Menu(_) => Some(ui.label("File")),
+                    _ => None,
+                });
+            });
+        });
+        f.textures_delta.clear();
+        got
+    };
+    let first = frame(Vec::new());
+    let Some(at) = first.targets.iter().find(|t| t.0 == "bar:share").map(|t| t.1.center()) else {
+        return ShareProbe { shown: false, opened: false, note: false };
+    };
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    frame(vec![egui::Event::PointerMoved(at), button(true)]);
+    let click = frame(vec![button(false)]);
+    let gone = frame(vec![egui::Event::PointerGone]);
+    ShareProbe { shown: true, opened: click.share, note: gone.share_note }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -639,6 +683,15 @@ mod tests {
         run_in(&ctx, 1280.0, on, vec![egui::Event::PointerMoved(at), button(true)]);
         let click = run_in(&ctx, 1280.0, on, vec![button(false)]);
         assert!(click.share && !click.share_note);
+    }
+
+    #[test]
+    fn probe_sees_greyed_and_enabled_share() {
+        let p = probe_share(Some(Share { enabled: false, shared_with: None }));
+        assert_eq!(p, ShareProbe { shown: true, opened: false, note: true });
+        let p = probe_share(Some(Share { enabled: true, shared_with: None }));
+        assert_eq!(p, ShareProbe { shown: true, opened: true, note: false });
+        assert!(!probe_share(None).shown);
     }
 
     #[test]

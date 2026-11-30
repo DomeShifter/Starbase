@@ -549,6 +549,15 @@ pub fn dialog_footer(ui: &mut Ui, look: &Look, labels: &[&str], main_enabled: bo
     footer(ui, labels, |i, l| if i + 1 == labels.len() { (primary_button(look, l), main_enabled) } else { (secondary_button(look, l), true) })
 }
 
+/// [`dialog_footer`] with each button's own enabled state (`enabled[i]`, missing = on), e.g. a
+/// greyed Share left of Close for a viewer (share_rule).
+pub fn dialog_footer_each(ui: &mut Ui, look: &Look, labels: &[&str], enabled: &[bool]) -> Vec<Response> {
+    footer(ui, labels, |i, l| {
+        let on = enabled.get(i).copied().unwrap_or(true);
+        (if i + 1 == labels.len() { primary_button(look, l) } else { secondary_button(look, l) }, on)
+    })
+}
+
 fn footer(ui: &mut Ui, labels: &[&str], pick: impl Fn(usize, &str) -> (Pill, bool)) -> Vec<Response> {
     ui.add_space(space::XL - space::S);
     let mut out = Vec::with_capacity(labels.len());

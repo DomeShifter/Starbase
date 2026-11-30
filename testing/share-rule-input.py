@@ -4,6 +4,7 @@ Rule: Share is GREYED (never hidden) for viewers, commenters and items that fail
 get it enabled. Photos albums: only the album's managers may share (the server refuses others).
 Args: BASE_URL --browser chromium|firefox --as USER --cases app:path:expect,...
   app = sheets|docs|slides (header target bar:share) | drive (right-click menu row "Share…") | album (album:share)
+         | details (Drive details dialog footer "Share…": the verify helper opens Details on the item first)
   path = the page to open as USER (a file/album already shared to USER with the role under test; set it up
          first as the owner, e.g. ada shares to bob as view / comment / edit)
   expect = greyed|enabled
@@ -23,7 +24,7 @@ base = next(a for a in args if a.startswith("http"))
 br = args[args.index("--browser") + 1] if "--browser" in args else "chromium"
 user = args[args.index("--as") + 1] if "--as" in args else "bob"
 cases = [c.split(":", 2) for c in args[args.index("--cases") + 1].split(",")]
-TARGET = {"sheets": "bar:share", "docs": "bar:share", "slides": "bar:share", "album": "album:share"}
+TARGET = {"sheets": "bar:share", "docs": "bar:share", "slides": "bar:share", "album": "album:share", "details": "Share…"}
 fails = []
 
 
@@ -44,7 +45,7 @@ with U.Session(base, browser=br) as s:
     for app, path, expect in cases:
         s.pg.goto(s.base + path, wait_until="commit")
         time.sleep(4)
-        if app == "drive":
+        if app in ("drive", "details"):
             check(f"{app} {expect}: right-click the item, then hover the Share… row", True)
             # The verify helper right-clicks the shared item (s.right_click_xy on its tile) first.
         name = TARGET.get(app, "Share…")

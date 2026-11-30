@@ -2902,4 +2902,15 @@ mod share_rule_tests {
         assert!(!share_allowed(false, true), "commenter greyed");
         assert!(share_allowed(false, false), "editor/owner enabled");
     }
+
+    /// Docs' header: viewer and commenter see Share greyed and the note on click; an editor opens it.
+    #[test]
+    fn header_viewer_greyed_with_note_editor_enabled() {
+        use starbase_design::header::{Share, ShareProbe, probe_share};
+        let state = |v, c| Some(Share { enabled: share_allowed(v, c), shared_with: None });
+        let greyed = ShareProbe { shown: true, opened: false, note: true };
+        assert_eq!(probe_share(state(true, false)), greyed, "viewer");
+        assert_eq!(probe_share(state(false, true)), greyed, "commenter");
+        assert_eq!(probe_share(state(false, false)), ShareProbe { shown: true, opened: true, note: false }, "editor");
+    }
 }

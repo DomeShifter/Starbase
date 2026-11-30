@@ -3,8 +3,11 @@
 //! that failed to open get it GREYED, with [`NOTE`] on hover and, because touch has no hover, for
 //! a few seconds after a click or tap. Sheets, Docs, Slides, Drive and Photos albums all use this.
 //!
-//! When the shared role rules (`role.rs`) land, `Role::can_share` must say the same as
-//! [`can_share`] (editor or owner).
+//! Photos albums are the one exception: only an album's Managers may share it, because the
+//! server refuses `members` changes from anyone else (server photos/shared_albums.rs, `change`).
+//!
+//! TODO(#384): when the shared role rules (`role.rs`) land, make [`can_share`] call
+//! `Role::can_share` and make that editor-or-owner (James 2026-11-30).
 
 use egui::{Align2, Area, Frame, Id, Order, Rect, Response, Sense, Ui};
 
