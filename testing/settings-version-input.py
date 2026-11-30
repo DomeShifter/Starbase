@@ -37,8 +37,16 @@ with U.Session(br, base=base, outdir="shots") as a:
     xv = subprocess.Popen(["Xvfb", ":92", "-screen", "0", "1600x1000x24"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(2)
     b = copy.copy(a)
     benv = {**os.environ, "DISPLAY": ":92"}
+    DA = os.environ.get("DISPLAY", ":0")
+    import types
+    def on_display(s, d):  # xdotool follows $DISPLAY: point it at this laptop's own X display for every real click
+        for n in ("click_text", "click_xy", "right_click_xy"):
+            if hasattr(s, n):
+                f = getattr(type(s), n)
+                setattr(s, n, (lambda f, s: lambda *x, **k: (os.environ.__setitem__("DISPLAY", d), f(s, *x, **k))[1])(f, s))
     b.b = (a.pw.firefox.launch(headless=False, env=benv) if br == "firefox" else a.pw.chromium.launch(headless=False, env=benv, args=["--window-size=1300,1000", "--window-position=0,0"]))
     b.ctx = b.b.new_context(viewport={"width": 1280, "height": 800}); b.pg = b.ctx.new_page(); b.user = None
+    on_display(a, DA); on_display(b, ":92")
     for s in (a, b): s.sign_in("ada"); s.open("drive")
     time.sleep(2)
     cur = api(a, "/api/backup")["json"]
@@ -56,6 +64,7 @@ with U.Session(br, base=base, outdir="shots") as a:
     check("A turned backups off (server)", a.wait_for(lambda: server_enabled(a) is False, secs=8))
     a.shot(f"{br}-2-A-off")
     c0 = sync(b).get("conflicts", 0)
+    b.pg.mouse.move(640, 500); b.pg.mouse.wheel(0, 2000); time.sleep(1)   # real wheel: the tab scrolls inside the dialog, Save comes into view
     b.click_text("Save"); toast = b.wait_for(lambda: sync(b).get("toast"), secs=3); time.sleep(1)
     check("B's Save with old values refused (409)", sync(b).get("conflicts", 0) == c0 + 1, sync(b))
     check("B toast: Changed on another device", "Changed on another device" in (toast or ""), toast)

@@ -741,7 +741,8 @@ fn settings_dialog<R>(ctx: &egui::Context, close: &mut bool, body: impl FnOnce(&
     let height = SETTINGS_HEIGHT.min((screen.height() - 160.0).max(240.0));
     house::dialog(ctx, "starsheets_settings", SETTINGS_WIDTH, "Settings", Some(close), |ui| {
         let top = ui.min_rect().top();
-        let out = body(ui);
+        // A tab taller than the dialog scrolls inside it, so the dialog always fits the window.
+        let out = egui::ScrollArea::vertical().max_height(height - 56.0).auto_shrink([false, true]).show(ui, body).inner;
         // Pad the body so the dialog is `height` tall in all (title row + tabs + content).
         let used = ui.min_rect().bottom() - top;
         if used < height {
