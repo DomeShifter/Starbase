@@ -43,6 +43,9 @@ mod photos;
 pub(crate) use photos::decode_web;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use photos::said;
+/// "Scan for new photos now", run by Settings > Photos (account.rs).
+#[cfg(target_arch = "wasm32")]
+pub(crate) use photos::scan::ScanNow as PhotosScan;
 mod commands;
 mod sharing;
 mod sidebar;
