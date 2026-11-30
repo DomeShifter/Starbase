@@ -644,7 +644,7 @@ mod tests {
     #[test]
     fn one_line_cuts_long_names_with_an_ellipsis() {
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let p = ui.painter().clone();
             let font = egui::FontId::proportional(14.0);
             let long = "x".repeat(150);
@@ -659,6 +659,7 @@ mod tests {
                 assert_eq!(last_char(&g), Some('…'), "ends in an ellipsis at {w}");
             }
         });
+        out.textures_delta.clear();
     }
 
     fn lum(c: Color32) -> u32 {
