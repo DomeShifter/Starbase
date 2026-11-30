@@ -400,7 +400,8 @@ impl Kanban {
             "dirty": self.dirty, "pending": self.pending, "cardDialog": self.editor.is_some(),
             "cardPanel": { "width": self.card_panel.0, "pushed": self.card_panel.1 },
             "changedElsewhere": self.remote.is_some(), "polls": self.polls, "reloads": self.reloads,
-            "numbering": self.board.as_ref().map(|b| b.numbering), "urlBoard": query_board(), "columns": columns, "spell": super::kanban_spell::test_state(),
+            "numbering": self.board.as_ref().map(|b| b.numbering), "archiveOpen": self.archive_open,
+            "archived": self.board.as_ref().map(|b| b.archive.iter().map(|c| c.title.clone()).collect::<Vec<_>>()), "confirmDelete": self.delete_from_archive.is_some(), "urlBoard": query_board(), "columns": columns, "spell": super::kanban_spell::test_state(),
         })
     }
 
@@ -881,27 +882,38 @@ impl Kanban {
 
     fn archive_ui(&mut self, ui: &mut Ui) {
         let Some(board) = &mut self.board else { return };
+        let look = theme::look();
         if board.archive.is_empty() {
-            ui.label("No archived cards");
+            let top = ui.cursor().min;
+            house::empty_state(ui, None, "No archived cards", "Cards you archive wait here until you restore or delete them.", None);
+            house::target(ui.ctx(), "kanban:archive-empty", egui::Rect::from_min_max(top, ui.cursor().min.max(top + egui::vec2(1.0, 1.0))));
             return;
         }
         let mut restore = None;
+        let can_edit = self.writable && !self.pending;
         egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             for (index, card) in board.archive.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    if let Some(number) = card.number.filter(|_| board.numbering) {
-                        ui.label(format!("#{number}"));
+                let label = match card.number.filter(|_| board.numbering) {
+                    Some(number) => format!("#{number}  {}", card.title),
+                    None => card.title.clone(),
+                };
+                let row = blocks::list_row(ui, look, &label, None, false);
+                house::target(ui.ctx(), &format!("kanban:archived:{index}"), row.rect);
+                if !can_edit {
+                    continue;
+                }
+                let area = row.rect.shrink2(vec2(18.0, 0.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+                    ui.spacing_mut().item_spacing.x = house::S;
+                    let delete = ui.add(egui::Button::new(egui::RichText::new("Delete forever").color(house::ERROR)).frame(false));
+                    if target(ui, &format!("kanban:delete:{index}"), delete) {
+                        self.delete_from_archive = Some(index);
                     }
-                    ui.label(&card.title);
-                    if self.writable && !self.pending {
-                        if let Some(first) = board.columns.first()
-                            && ui.button(format!("Restore to {}", first.name)).clicked()
-                        {
+                    if let Some(first) = board.columns.first() {
+                        let button = ui.add(blocks::secondary_button(look, &format!("Restore to {}", first.name)));
+                        if target(ui, &format!("kanban:restore:{index}"), button) {
                             restore = Some(index);
-                        }
-                        let delete = ui.button("Delete forever");
-                        if target(ui, &format!("kanban:delete:{index}"), delete) {
-                            self.delete_from_archive = Some(index);
                         }
                     }
                 });
@@ -915,19 +927,15 @@ impl Kanban {
 
     fn confirm_delete(&mut self, ctx: &egui::Context) {
         let (Some(index), Some(board)) = (self.delete_from_archive, &mut self.board) else { return };
-        let mut close = false;
-        let mut confirmed = false;
-        house::dialog(ctx, "kanban_delete", 380.0, "Delete archived card?", Some(&mut close), |ui| {
-            ui.label(&board.archive[index].title);
-            let button = ui.button("Delete forever");
-            confirmed = target(ui, "kanban:confirm-delete", button);
-        });
-        if confirmed {
-            board.archive.remove(index);
-            self.dirty = true;
-        }
-        if close || confirmed || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.delete_from_archive = None;
+        let title = board.archive[index].title.clone();
+        match house::confirm(ctx, "kanban_delete", "Delete archived card?", &title, "Delete forever") {
+            blocks::Confirm::Yes => {
+                board.archive.remove(index);
+                self.dirty = true;
+                self.delete_from_archive = None;
+            }
+            blocks::Confirm::Cancel => self.delete_from_archive = None,
+            blocks::Confirm::Open => {}
         }
     }
 

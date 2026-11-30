@@ -63,6 +63,7 @@ def check(browser, testn):
             s.click_text("kanban:apply-card")
             assert s.wait_text("kanban:save:saved")
 
+        s.click_text("kanban:board-menu")
         s.click_text("kanban:numbering")
         assert s.wait_for(lambda: board()["numbering"])
         card("First", with_detail=True)
@@ -129,7 +130,7 @@ def check(browser, testn):
         assert s.wait_for(lambda: board()["archive"][0]["number"] == 1)
         s.click_text("kanban:archive")
         s.click_text("kanban:delete:0")
-        s.click_text("kanban:confirm-delete")
+        s.click_text("kanban_delete:ok")
         assert s.wait_for(lambda: board()["archive"] == [])
         s.click_text("kanban:archive")
         card("Third")
