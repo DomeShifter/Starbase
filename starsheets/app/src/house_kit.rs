@@ -674,6 +674,17 @@ fn column(ui: &mut Ui, dark: bool) {
             with_gallery(|g| g.field = field);
         });
         divider(ui);
+        // The shared message bar as it looks (the live one shows bottom-left after "Remove").
+        let look = if dark { &starbase_design::ui::Look::DARK } else { &starbase_design::ui::Look::LIGHT };
+        let plain = starbase_design::ui::message_bar::message_bar_in(ui, look, 400.0, "Link copied", None);
+        if let Some(r) = plain.bar {
+            target(&ctx, &t("message-bar"), r);
+        }
+        ui.add_space(space::M);
+        let undo = starbase_design::ui::message_bar::message_bar_in(ui, look, 400.0, "Moved to Reports", Some("Undo"));
+        if let Some(r) = undo.action {
+            target(&ctx, &t("snackbar:action"), r);
+        }
     });
 }
 
@@ -746,6 +757,7 @@ mod tests {
             "switch",
             "field",
             "snackbar:action",
+            "message-bar",
         ];
         let mut missing = Vec::new();
         for mode in ["light", "dark"] {

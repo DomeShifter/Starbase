@@ -16,6 +16,7 @@ mod side_panel;
 pub use side_panel::*;
 pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};
+pub mod version_history;
 
 const fn rgb(hex: crate::Hex) -> Color32 {
     let [r, g, b] = crate::parts(hex);

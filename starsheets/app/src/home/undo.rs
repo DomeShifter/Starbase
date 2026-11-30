@@ -13,7 +13,6 @@ use super::*;
 /// The most actions kept for Ctrl+Z.
 const KEEP: usize = 30;
 /// How long the note after a move or a delete stays (seconds).
-const NOTE_SECS: f64 = 8.0;
 
 /// Works out an action's step from the server's answer (None: it did nothing).
 pub(super) type Then = Box<dyn FnOnce(&Json) -> Option<Step>>;
@@ -127,6 +126,11 @@ pub(super) struct Waiting {
     naming: bool,
 }
 
+/// When a note said at `now` hides: the shared message bar's own timer (4 s, 8 s with a button).
+fn bar_until(now: f64, button: bool) -> f64 {
+    starbase_design::ui::Message::new(now, "drive", "", button.then_some("Undo")).until
+}
+
 /// The note at the bottom: what was done, and Undo for the action `serial` while it's the last.
 pub(super) struct Note {
     pub(super) text: String,
@@ -189,7 +193,7 @@ impl Undo {
             self.done.remove(0);
         }
         if w.note {
-            self.note = Some(Note { text: w.label, serial: Some(serial), until: now + NOTE_SECS });
+            self.note = Some(Note { text: w.label, serial: Some(serial), until: bar_until(now, true) });
         }
     }
 
@@ -212,7 +216,7 @@ impl Undo {
     }
 
     fn say(&mut self, text: String, now: f64) {
-        self.note = Some(Note { text, serial: None, until: now + NOTE_SECS });
+        self.note = Some(Note { text, serial: None, until: bar_until(now, false) });
     }
 }
 
@@ -278,13 +282,7 @@ impl Home {
 
     /// The note at the bottom left, as Google Drive's: "Moved to X   Undo".
     pub(super) fn note_ui(&mut self, ctx: &egui::Context) {
-        let now = ctx.input(|i| i.time);
         let Some(note) = &self.undo.note else { return };
-        if now > note.until {
-            self.undo.note = None;
-            return;
-        }
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64((note.until - now).max(0.05)));
         let can_undo = note.serial.is_some() && self.undo.done.last().map(|a| a.serial) == note.serial;
         let mut msg = Some(starbase_design::ui::Message {
             text: note.text.clone(),

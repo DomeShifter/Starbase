@@ -16,7 +16,6 @@ use crate::store::{Backend, Method};
 use crate::theme;
 
 /// How long the note at the bottom stays (s).
-const NOTE_SECS: f64 = 6.0;
 /// A square in the "Add photos" picker.
 const PICK_TILE: f32 = 104.0;
 
@@ -287,7 +286,8 @@ impl PhotoMode {
     }
 
     pub(in crate::home) fn say(&mut self, ctx: &egui::Context, text: String, album: Option<Card>) {
-        self.pick.note = Some(Note { text, album, undo: false, until: ctx.input(|i| i.time) + NOTE_SECS });
+        let until = starbase_design::ui::Message::new(ctx.input(|i| i.time), "photos", "", album.as_ref().map(|_| "Open album")).until;
+        self.pick.note = Some(Note { text, album, undo: false, until });
         ctx.request_repaint();
     }
 
@@ -296,6 +296,7 @@ impl PhotoMode {
         self.say(ctx, text, None);
         if let Some(n) = &mut self.pick.note {
             n.undo = true;
+            n.until = starbase_design::ui::Message::new(ctx.input(|i| i.time), "photos", "", Some("Undo")).until;
         }
     }
 
@@ -695,13 +696,7 @@ impl PhotoMode {
     }
 
     fn note_ui(&mut self, ctx: &egui::Context, store: &Backend) {
-        let now = ctx.input(|i| i.time);
         let Some(note) = self.pick.note.clone() else { return };
-        if now > note.until {
-            self.pick.note = None;
-            return;
-        }
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64((note.until - now).max(0.05)));
         let action = if note.undo { Some("Undo") } else { note.album.as_ref().map(|_| "Open album") };
         let mut msg = Some(starbase_design::ui::Message {
             text: note.text.clone(),

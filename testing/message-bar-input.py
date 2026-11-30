@@ -32,6 +32,20 @@ def check(ok, what):
         fails.append(what)
 
 
+def first_target(s, prefix):
+    """The first on-screen target whose name starts with `prefix` (targets are [x0, y0, x1, y1])."""
+    ts = s.snapshot().get("targets") or {}
+    names = sorted(n for n in ts if n.startswith(prefix))
+    return ts[names[0]] if names else None
+
+
+def right_click_first(s, prefix):
+    r = s.wait_for(lambda: first_target(s, prefix), secs=30)
+    check(r is not None, f"first item {prefix}* on screen")
+    if r:
+        s.right_click_xy((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
+
+
 def bar_inside(s, width):
     t = (s.snapshot().get("targets") or {}).get("message-bar:action")
     check(t is not None and t[0] >= 0 and t[2] <= width, f"Undo inside the window at {width}: {t}")
@@ -39,10 +53,11 @@ def bar_inside(s, width):
 
 with Session(a.browser, testn=a.testn) as s:
     s.sign_in()
-    for app, menu in [("drive", "Move to bin"), ("photos", "Move to bin"), ("notes", "Delete")]:
+    for app, menu, first in [("drive", "Move to bin", "item:"), ("photos", "Move to bin", "photos:tile:"), ("notes", "Delete", "notes:card:")]:
         s.open(app=app)
         s.wait_for(lambda: s.snapshot().get("screen") == "home", secs=60)
-        # verify helper: right-click the first item (seed data first: testing/seed.py), then:
+        # Seed data first (testing/seed.py) so each app has at least one item.
+        right_click_first(s, first)
         s.click_text(menu, button=1)
         check(s.wait_for(lambda: (s.snapshot().get("targets") or {}).get("message-bar:action"), secs=10), f"{app}: bar with Undo")
         bar_inside(s, 1280)

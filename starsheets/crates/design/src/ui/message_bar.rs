@@ -77,7 +77,6 @@ pub fn message_bar(ctx: &egui::Context, look: &Look, msg: &mut Option<Message>) 
         *msg = None;
         return MessageBarOut::default();
     }
-    let (bg, fg, act) = colours(look);
     let screen = ctx.content_rect();
     let width = message_bar_width(screen.width());
     let mut out = MessageBarOut::default();
@@ -86,18 +85,7 @@ pub fn message_bar(ctx: &egui::Context, look: &Look, msg: &mut Option<Message>) 
         .order(egui::Order::Tooltip)
         .anchor(Align2::LEFT_BOTTOM, vec2(MESSAGE_BAR_MARGIN, -MESSAGE_BAR_MARGIN))
         .show(ctx, |ui| {
-            let pad = space::L;
-            Frame::new()
-                .fill(bg)
-                .corner_radius(CornerRadius::same(radius::PANEL))
-                .shadow(super::shadow_of(deep_space::shadow::MENU))
-                .inner_margin(egui::Margin { left: pad as i8, right: space::S as i8, top: space::S as i8, bottom: space::S as i8 })
-                .show(ui, |ui| {
-                    let inner = (width - pad - space::S).max(0.0);
-                    ui.set_width(inner);
-                    ui.set_min_height(ROW - 2.0 * space::S);
-                    out = bar_row(ui, &words, action.as_deref(), inner, fg, act);
-                });
+            out = bar_body(ui, look, width, &words, action.as_deref());
         });
     out.bar = Some(area.response.rect);
     if area.response.contains_pointer()
@@ -107,6 +95,32 @@ pub fn message_bar(ctx: &egui::Context, look: &Look, msg: &mut Option<Message>) 
     }
     ctx.request_repaint_after(std::time::Duration::from_millis(200));
     out
+}
+
+/// The bar's box `width` wide, drawn in place (no timer, not floating): for style galleries and
+/// previews. `bar` is the box's rect.
+pub fn message_bar_in(ui: &mut Ui, look: &Look, width: f32, words: &str, action: Option<&str>) -> MessageBarOut {
+    let top = ui.cursor().min;
+    let mut out = bar_body(ui, look, width, words, action);
+    out.bar = Some(Rect::from_min_size(top, vec2(width, ui.min_rect().max.y - top.y)));
+    out
+}
+
+fn bar_body(ui: &mut Ui, look: &Look, width: f32, words: &str, action: Option<&str>) -> MessageBarOut {
+    let (bg, fg, act) = colours(look);
+    let pad = space::L;
+    Frame::new()
+        .fill(bg)
+        .corner_radius(CornerRadius::same(radius::PANEL))
+        .shadow(super::shadow_of(deep_space::shadow::MENU))
+        .inner_margin(egui::Margin { left: pad as i8, right: space::S as i8, top: space::S as i8, bottom: space::S as i8 })
+        .show(ui, |ui| {
+            let inner = (width - pad - space::S).max(0.0);
+            ui.set_width(inner);
+            ui.set_min_height(ROW - 2.0 * space::S);
+            bar_row(ui, words, action, inner, fg, act)
+        })
+        .inner
 }
 
 fn bar_row(ui: &mut Ui, words: &str, action: Option<&str>, inner: f32, fg: Color32, act: Color32) -> MessageBarOut {
@@ -205,13 +219,19 @@ pub fn take_action(ctx: &egui::Context, owner: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::Harness;
 
-    fn frame(ctx: &egui::Context, width: f32, time: f64, look: &Look, msg: &mut Option<Message>) -> MessageBarOut {
-        let input =
-            egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0))), time: Some(time), ..Default::default() };
-        let mut out = MessageBarOut::default();
-        let _ = ctx.run_ui(input, |ui| out = message_bar(&ui.ctx().clone(), look, msg));
-        out
+    type State = (Option<Message>, MessageBarOut, &'static Look);
+
+    /// A real kittest window (fonts loaded) `width` wide showing `msg`.
+    fn harness(width: f32, look: &'static Look, msg: Option<Message>) -> Harness<'static, State> {
+        Harness::builder().with_size(vec2(width, 800.0)).build_state(
+            |ctx, st: &mut State| {
+                let look = st.2;
+                st.1 = message_bar(ctx, look, &mut st.0);
+            },
+            (msg, MessageBarOut::default(), look),
+        )
     }
 
     #[test]
@@ -219,10 +239,9 @@ mod tests {
         let long = "Moved 14 files and 3 folders to the bin, including Quarterly report final v2 (copy).xlsx";
         for look in [&Look::LIGHT, &Look::DARK] {
             for width in [1280.0, 400.0] {
-                let ctx = egui::Context::default();
-                let mut msg = Some(Message::new(0.0, "t", long, Some("Undo")));
-                frame(&ctx, width, 0.0, look, &mut msg);
-                let out = frame(&ctx, width, 0.1, look, &mut msg);
+                let mut h = harness(width, look, Some(Message::new(0.0, "t", long, Some("Undo"))));
+                h.run();
+                let out = h.state().1;
                 let window = Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0));
                 let (bar, action, close) = (out.bar.unwrap(), out.action.unwrap(), out.close.unwrap());
                 assert!(window.contains_rect(bar), "bar {bar:?} in {width}");
@@ -235,18 +254,30 @@ mod tests {
 
     #[test]
     fn hides_after_its_time() {
-        let ctx = egui::Context::default();
-        let mut msg = Some(Message::new(0.0, "t", "Saved", None));
-        assert!(frame(&ctx, 1280.0, 1.0, &Look::LIGHT, &mut msg).bar.is_some());
-        frame(&ctx, 1280.0, 4.5, &Look::LIGHT, &mut msg);
-        assert!(msg.is_none());
+        let mut h = harness(1280.0, &Look::LIGHT, Some(Message::new(0.0, "t", "Saved", None)));
+        h.run();
+        assert!(h.state().1.bar.is_some());
+        if let Some(m) = h.state_mut().0.as_mut() {
+            m.until = -1.0;
+        }
+        h.run();
+        assert!(h.state().0.is_none() && h.state().1.bar.is_none());
+        assert!(!Message::new(0.0, "t", "x", None).expired(3.9));
+        assert!(Message::new(0.0, "t", "x", None).expired(4.0));
         assert_eq!(Message::new(0.0, "t", "x", Some("Undo")).until, 8.0);
     }
 
     #[test]
     fn app_wide_message_reaches_its_owner() {
-        let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| say(ui.ctx(), "notes", "Note moved to the bin", Some("Undo")));
+        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build(|ctx| {
+            if current(ctx).is_none() && !ctx.data(|d| d.get_temp::<bool>(egui::Id::new("said")).unwrap_or(false)) {
+                say(ctx, "notes", "Note moved to the bin", Some("Undo"));
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new("said"), true));
+            }
+            show(ctx, &Look::LIGHT);
+        });
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
         assert_eq!(current(&ctx).map(|m| m.text), Some("Note moved to the bin".into()));
         assert!(!take_action(&ctx, "notes"));
         ctx.data_mut(|d| d.insert_temp(fired_id(), Some("notes".to_string())));
