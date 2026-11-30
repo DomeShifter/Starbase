@@ -1463,7 +1463,7 @@ fn zoom_buttons(ctx: &egui::Context, v: &mut Viewer, corner: egui::Pos2) {
             let (mid, _) = ui.allocate_exact_size(vec2(d + 24.0, d), egui::Sense::hover());
             ui.painter().rect_filled(mid, egui::CornerRadius::same((d / 2.0) as u8), house::VIEW_BAR);
             let text = RichText::new(zoom_label(v.scale)).size(house::NOTE).color(house::VIEW_BAR_TEXT);
-            let r = ui.put(mid, egui::Button::new(text).frame(false)).on_hover_text("Fit to screen (0)");
+            let r = ui.put(mid, egui::Button::selectable(false, text).frame(false)).on_hover_text("Fit to screen (0)");
             house::target(ctx, "viewer:zoom-level", mid);
             if r.clicked() {
                 v.zoom = 1.0;
