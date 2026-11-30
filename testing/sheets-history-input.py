@@ -5,8 +5,11 @@ Editor ada: new spreadsheet, type in A1 twice (two saves), open history from the
 "time · who | second line"; pick the 2nd row (history:row-1): read-only strip (history:show-changes),
 bar with history:restore; Restore -> history closes, "Restored … Undo" (history.toast) -> Undo -> toast gone,
 A1 back to the second text. Escape closes history. Viewer bob (shared view link): list shows,
-can_restore false, no history:restore target, viewer note shown. One line per step; ALL PASS if all hold.
-    sheets-history-input.py --testn 42 [--theme dark|light]
+can_restore false, no history:restore target, viewer note shown. Also: X (history:close) from an older version returns to the latest; Load more (101+ versions, made with
+real restore calls); smoke (click a cell, type, wheel-scroll the grid) before and while the panel is open;
+widths 1280 and 640 (--widths). Viewer bob really gets a view share (POST sharing) and opens the file.
+One line per step; ALL PASS if all hold. Sheets has no dark mode: light only.
+    sheets-history-input.py --testn 42 [--theme light] [--widths 1280,640]
 """
 import os, sys, time
 
@@ -14,7 +17,7 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from starbase_ui import Session, dig  # noqa: E402
 
-BROWSERS = ["chromium", "firefox"]
+BROWSERS = os.environ.get("HB", "chromium,firefox").split(",")
 
 
 def poll(cond, secs=15):
@@ -29,48 +32,140 @@ def poll(cond, secs=15):
     return False
 
 
-def run(testn, theme):
+def run(testn, theme, widths):
     fails = 0
 
     def check(ok, what):
         nonlocal fails
-        print(f"{'PASS' if ok else 'FAIL'} {what}")
+        print(f"{'PASS' if ok else 'FAIL'} {what}", flush=True)
         fails += not ok
 
     for br in BROWSERS:
-        with Session(br, testn=testn, outdir="shots", theme=theme) as s:
-            s.sign_in("ada")
-            s.open("sheets")
-            hist = lambda: s.snapshot("history") or {}
-            targets = lambda: [str(t) for t in (s.snapshot("targets") or [])]
-            for text in ["first", "second"]:
-                s.key("Control+Home")
-                s.pg.keyboard.type(text)
-                s.key("Enter", settle=1)
-                check(poll(lambda: s.snapshot("saved") is True, 60), f"{br} saved '{text}'")
-            s.click_text("save-icon", settle=2)
-            check(poll(lambda: dig(hist(), "open") is True and len(dig(hist(), "rows", default=[])) >= 2), f"{br} panel opens with versions")
-            print("   rows:", dig(hist(), "rows"))
-            s.click_text("history:row-1")
-            check(poll(lambda: dig(hist(), "selected") == 1 and dig(hist(), "shown") is True), f"{br} older version shown read only")
-            check("history:show-changes" in targets() and "history:restore" in targets(), f"{br} read-only strip + Restore button")
-            s.click_text("history:restore", settle=3)
-            check(poll(lambda: dig(hist(), "toast") is not None and dig(hist(), "open") is False, 30), f"{br} restore closes history, shows Undo")
-            s.click_text("history:undo", settle=3)
-            check(poll(lambda: not dig(hist(), "toast"), 30), f"{br} undo")
-            s.click_text("save-icon", settle=2)
-            s.key("Escape")
-            check(poll(lambda: not dig(hist(), "open")), f"{br} Escape closes history")
-            # Viewer: needs a view share of this file to bob (share dialog); the lead/verify helper
-            # shares it, then: sign in bob, open the file, click save-icon:
-            #   expect can_restore false, no history:restore target, text "Only people who can change this file can restore it."
+        for w in widths:
+            tag = f"{br}@{w}"
+            with Session(br, testn=testn, outdir="shots", theme=theme) as s:
+                s.sign_in("ada")
+                s.pg.set_viewport_size({"width": w, "height": 800})
+                s.open("sheets")
+                hist = lambda: s.snapshot("history") or {}
+                targets = lambda: [str(t) for t in (s.snapshot("targets") or [])]
+                snap = lambda: s.snapshot() or {}
+
+                def key(k, settle=0.8):  # real browser key press (the xdotool key did not commit the cell)
+                    s.pg.keyboard.press(k)
+                    time.sleep(settle)
+
+                def smoke(where):
+                    # click into the grid, type, wheel-scroll: each must take effect (card 109)
+                    s.click_xy(w // 3, 300)
+                    time.sleep(0.5)
+                    a0 = snap().get("active")
+                    s.click_xy(w // 3 + 150, 340)
+                    check(poll(lambda: snap().get("active") not in (None, a0)), f"{tag} smoke {where}: click moves the active cell ({a0} -> {snap().get('active')})")
+                    time.sleep(0.7)
+                    s.pg.keyboard.type("smk")
+                    time.sleep(0.5)
+                    key("Enter", settle=1)
+                    key("ArrowUp")
+                    check(poll(lambda: dig(snap(), "cell", "input") == "smk"), f"{tag} smoke {where}: typed text landed in the cell ({dig(snap(), 'cell', 'input')})")
+                    key("Control+Home")
+                    y0 = (snap().get("activeXY") or [0, 0])[1]
+                    s.pg.mouse.move(w // 3, 400)
+                    s.pg.mouse.wheel(0, 400)
+                    time.sleep(1)
+                    y1 = (snap().get("activeXY") or [0, 0])[1]
+                    check(y1 < y0 - 20, f"{tag} smoke {where}: wheel scrolls the grid ({y0} -> {y1})")
+                    s.pg.mouse.wheel(0, -400)
+                    time.sleep(0.5)
+
+                s.click_xy(w // 3, 300)
+                for text in ["first", "second"]:
+                    key("Control+Home")
+                    s.pg.keyboard.type(text)
+                    key("Enter", settle=1)
+                    check(poll(lambda: s.snapshot("saved") is True, 60), f"{tag} saved '{text}'")
+                key("Control+Home"); print("   dbg A1", snap().get("active"), dig(snap(), "cell", "input"), flush=True)
+                fid = snap().get("fileId")
+                smoke("before")
+                s.click_text("save-icon", settle=2)
+                check(poll(lambda: dig(hist(), "open") is True and len(dig(hist(), "rows", default=[])) >= 2), f"{tag} panel opens with versions")
+                print("   rows:", dig(hist(), "rows"))
+                pw = (snap().get("targets") or {}).get("history:panel")
+                print("   dbg panel", pw, flush=True)
+                check(bool(pw) and len(pw) > 1 and pw[0] > w * 0.6, f"{tag} panel narrow (rect {pw}), sheet visible")
+                s.shot(f"list-{br}-{w}")
+                smoke("panel open")
+                s.click_text("history:row-1")
+                check(poll(lambda: dig(hist(), "selected") == 1 and dig(hist(), "shown") is True), f"{tag} older version shown read only")
+                check("history:show-changes" in targets() and "history:restore" in targets(), f"{tag} read-only strip + Restore button")
+                s.shot(f"older-{br}-{w}")
+                if w >= 1000:
+                    s.click_text("history:close", settle=2)
+                    check(poll(lambda: not dig(hist(), "open") and not dig(hist(), "shown")), f"{tag} X returns to the latest (history closed, no strip)")
+                    s.click_text("save-icon", settle=2)
+                    poll(lambda: dig(hist(), "open") is True)
+                    s.click_text("history:row-1")
+                    poll(lambda: dig(hist(), "shown") is True)
+                s.click_text("history:restore", settle=3)
+                check(poll(lambda: dig(hist(), "toast") is not None and dig(hist(), "open") is False, 30), f"{tag} restore closes history, shows Undo")
+                s.shot(f"restored-{br}-{w}")
+                s.click_text("history:undo", settle=3)
+                check(poll(lambda: not dig(hist(), "toast"), 30), f"{tag} undo")
+                if w >= 1000 and fid:
+                    # 101+ versions with real restore calls, then Load more
+                    api = s.ctx.request
+                    h = api.get(s.base + f"/api/files/{fid}/history").json()
+                    vs = [v["v"] for v in h["versions"]]
+                    n = 0
+                    while n < 105:
+                        r = api.post(s.base + f"/api/files/{fid}/versions/{vs[-1]}/restore")
+                        n += 1
+                        if r.status != 200:
+                            print("   restore api", r.status, r.text()[:100]); break
+                    h = api.get(s.base + f"/api/files/{fid}/history").json()
+                    print("   versions on first page:", len(h["versions"]), "more:", h.get("more"))
+                    s.open("sheets", path=f"/?file={fid}&test"); time.sleep(3)
+                    s.click_text("save-icon", settle=2)
+                    poll(lambda: dig(hist(), "open") is True, 30)
+                    n0 = len(dig(hist(), "versions", default=[]))
+                    check("history:load-more" in targets() or s.reach("history:load-more") is not None, f"{tag} Load more button shown ({n0} rows)")
+                    s.click_text("history:load-more", settle=3)
+                    check(poll(lambda: len(dig(hist(), "versions", default=[])) > n0, 30), f"{tag} Load more adds older versions")
+                    s.shot(f"loadmore-{br}-{w}")
+                key("Escape")
+                check(poll(lambda: not dig(hist(), "open")), f"{tag} Escape closes history")
+                if w >= 1000 and fid:
+                    r = s.ctx.request.post(s.base + f"/api/files/{fid}/sharing", data={"people": {"bob": "view"}})
+                    check(r.status == 200, f"{tag} shared to bob as viewer ({r.status})")
+                    share_fid = fid
+            if w >= 1000 and fid:
+                with Session(br, testn=testn, outdir="shots", theme=theme) as s:
+                    s.sign_in("bob")
+                    s.pg.set_viewport_size({"width": w, "height": 800})
+                    s.open("sheets", path=f"/?file={share_fid}&test")
+                    time.sleep(3)
+                    hist = lambda: s.snapshot("history") or {}
+                    targets = lambda: [str(t) for t in (s.snapshot("targets") or [])]
+                    s.click_text("save-icon", settle=2)
+                    check(poll(lambda: dig(hist(), "open") is True and len(dig(hist(), "rows", default=[])) >= 1, 30), f"{tag} viewer: list shows")
+                    s.click_text("history:row-1")
+                    poll(lambda: dig(hist(), "shown") is True)
+                    t = targets()
+                    check(dig(hist(), "can_restore") is False and "history:restore" not in t, f"{tag} viewer: no Restore (can_restore={dig(hist(), 'can_restore')})")
+                    check(not any(x.startswith("history:name") or x.startswith("history:bar-name") for x in t), f"{tag} viewer: no Name this version ({[x for x in t if 'name' in x]})")
+                    check("history:viewer-note" in t, f"{tag} viewer: note shown")
+                    s.shot(f"viewer-{br}-{w}")
     return fails
 
 
 if __name__ == "__main__":
     a = sys.argv
+    if "--remote" not in a:  # runs on the build box (Xvfb + Playwright); shots come back to --shots DIR
+        import starbase_ui as U
+        sys.exit(U.ship_and_run(__file__, a[1:], rd="/tmp/histshev-in", pyname="p.py", shots_to=(a[a.index("--shots") + 1] if "--shots" in a else None)))
     testn = int(a[a.index("--testn") + 1]) if "--testn" in a else 42
-    theme = a[a.index("--theme") + 1] if "--theme" in a else None
-    f = run(testn, theme)
+    theme = a[a.index("--theme") + 1] if "--theme" in a else "light"
+    widths = [int(x) for x in a[a.index("--widths") + 1].split(",")] if "--widths" in a else [1280, 640]
+    f = run(testn, theme, widths)
     print("ALL PASS" if f == 0 else f"{f} FAIL")
     sys.exit(1 if f else 0)
