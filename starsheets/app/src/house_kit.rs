@@ -222,12 +222,18 @@ fn words_ui(ui: &mut Ui, rect: Rect, h: f32, two_lines: bool) -> Ui {
 pub fn list_row(ui: &mut Ui, target_name: &str, row: &Row) -> Option<Action> {
     let p = palette();
     let h = if row.detail.is_empty() { ROW_ONE } else { ROW_TWO };
+    // Rows sit flush in the card, so only the first one starts at the card's top.
+    let first = ui.cursor().top() <= ui.max_rect().top() + 0.5;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     if ui.is_enabled() && ui.rect_contains_pointer(rect) {
         ui.painter().rect_filled(rect, 0.0, c(p.pill));
     }
-    // Split line under every row; the card's own edge covers the last one.
-    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c(p.line)));
+    // Split line ABOVE every row but the first: nothing is drawn under the last row, so no line
+    // crosses the card's rounded bottom corners (card 139, light theme).
+    if !first {
+        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c(p.line)));
+        target(ui.ctx(), &format!("{target_name}:divider"), Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 1.0)));
+    }
     target(ui.ctx(), target_name, rect);
     let mut x = rect.left() + space::L;
     if let Some(icon) = row.icon {
@@ -265,9 +271,12 @@ pub fn list_row(ui: &mut Ui, target_name: &str, row: &Row) -> Option<Action> {
 /// button. 56 px. `Some(true)` = confirmed, `Some(false)` = cancelled. Targets `<t>:confirm`, `<t>:cancel`.
 pub fn confirm_inline(ui: &mut Ui, target_name: &str, question: &str, safe: &str, action: &str) -> Option<bool> {
     let p = palette();
+    let first = ui.cursor().top() <= ui.max_rect().top() + 0.5;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_TWO), Sense::hover());
     ui.painter().rect_filled(rect, 0.0, c(p.sel));
-    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c(p.line)));
+    if !first {
+        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c(p.line)));
+    }
     target(ui.ctx(), target_name, rect);
     let inner = rect.shrink2(vec2(space::L, 0.0));
     let mut out = None;
@@ -758,6 +767,21 @@ mod tests {
             seen += 1;
         }
         assert!(seen >= 2, "no list rows in the gallery");
+    }
+
+    /// Dividers go between rows only: none above the first row and none under the last one, so
+    /// no line crosses the card's rounded corners (card 139), in light and dark.
+    #[test]
+    fn list_dividers_only_between_rows() {
+        let mut h = Harness::builder().with_size(vec2(1280.0, 2400.0)).build_ui(gallery);
+        h.run();
+        let t = targets(&h);
+        for mode in ["light", "dark"] {
+            let y = |k: &str| t[&format!("gallery:{mode}:{k}")][1].as_f64().unwrap_or_else(|| panic!("{mode} {k} missing"));
+            assert!(t.get(format!("gallery:{mode}:list_row:0:divider")).is_none(), "{mode}: line above the first row");
+            let (d, r0, r1) = (y("list_row:1:divider"), y("list_row:0"), y("list_row:1"));
+            assert!(d > r0 && d < r1, "{mode}: divider {d} not between rows {r0} and {r1}");
+        }
     }
 
     /// The gallery draws every step-1 piece in both columns, each with a test-hook target.
