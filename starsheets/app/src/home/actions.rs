@@ -109,7 +109,7 @@ impl Home {
             ui.close();
         }
         if let Item::File(_) = item
-            && row(ui, "history", "Version history", "", single && can_edit)
+            && row(ui, "history", "Version history", "", single)
         {
             self.show_details(ui.ctx(), item.clone());
             self.details_tab = 2;
@@ -508,11 +508,10 @@ impl Home {
         self.details_tab = 0;
         self.activity = None;
         self.versions = None;
-        if let (Item::File(id), true) = (&item, matches!(self.role_of(&item), "owner" | "edit")) {
-            let id = id.clone();
-            call(&self.store, &self.inbox, ctx, Method::Get, format!("api/files/{id}/history"), None, move |b| {
-                Reply::Versions(id, serde_json::from_slice(&b).unwrap_or_default())
-            });
+        self.version_st = Some(history::new_state());
+        // Everyone who can see the file sees its versions (card 151); the server says who may restore.
+        if let Item::File(id) = &item {
+            reload_history(&self.store, &self.inbox, ctx, id, None);
         }
         if let (Item::File(id), true) = (&item, self.accounts) {
             let id = id.clone();
@@ -542,9 +541,22 @@ impl Home {
             history::Act::Restore(v) => {
                 let (store, inbox, ctx2, id2) = (self.store.clone(), self.inbox.clone(), ctx.clone(), id.to_string());
                 call(&self.store, &self.inbox, ctx, Method::Post, format!("api/files/{id}/versions/{}/restore", enc(&v)), None, move |_| {
-                    reload_history(&store, &inbox, &ctx2, &id2);
+                    reload_history(&store, &inbox, &ctx2, &id2, None);
                     refresh_after(Vec::new())
                 });
+            }
+            history::Act::Name(v, n) => {
+                let (store, inbox, ctx2, id2) = (self.store.clone(), self.inbox.clone(), ctx.clone(), id.to_string());
+                let url = format!("api/files/{id}/versions/{}/name?name={}", enc(&v), enc(&n));
+                call(&self.store, &self.inbox, ctx, Method::Post, url, None, move |_| {
+                    reload_history(&store, &inbox, &ctx2, &id2, None);
+                    refresh_after(Vec::new())
+                });
+            }
+            history::Act::LoadMore(last) => reload_history(&self.store, &self.inbox, ctx, id, Some(&last)),
+            history::Act::Retry => {
+                self.versions = None;
+                reload_history(&self.store, &self.inbox, ctx, id, None);
             }
             history::Act::Upload => {
                 let (store, inbox, ctx2, id2) = (self.store.clone(), self.inbox.clone(), ctx.clone(), id.to_string());
@@ -553,7 +565,7 @@ impl Home {
                     // Uploading a new version is a deliberate replace: `*` says so to the server.
                     call_any_if(&store, &inbox, &ctx2, Method::Put, format!("api/files/{id2}"), Some(bytes), Some("*".into()), move |r| match r {
                         Ok(_) => {
-                            reload_history(&s, &i, &c, &d);
+                            reload_history(&s, &i, &c, &d, None);
                             refresh_after(Vec::new())
                         }
                         Err((_, e)) => Reply::Error(e),
@@ -682,9 +694,9 @@ impl Home {
                 }
             }
             if self.details_tab == 2 && is_file {
-                let can_edit = matches!(self.role_of(&item), "owner" | "edit");
                 let list = self.versions.as_ref().map(|(_, j)| j);
-                version_act = history::ui(ui, list, can_edit);
+                let st = self.version_st.get_or_insert_with(history::new_state);
+                version_act = history::ui(ui, list, st);
             } else if self.details_tab == 1 && is_file {
                 let list = self.activity.as_ref().map(|(_, j)| j);
                 activity::ui(ui, list);
@@ -804,11 +816,24 @@ fn move_folders(
     (kids, why(full))
 }
 
-/// Asks again for a file's version list (after a restore or a new version).
-fn reload_history(store: &Backend, inbox: &Rc<RefCell<Vec<Reply>>>, ctx: &egui::Context, id: &str) {
+/// Asks again for a file's version list (after a restore or a new version), or with `before`
+/// for the next page of older ones (appended). A failed request answers `{"error": …}`.
+fn reload_history(store: &Backend, inbox: &Rc<RefCell<Vec<Reply>>>, ctx: &egui::Context, id: &str, before: Option<&str>) {
     let id = id.to_string();
-    call(store, inbox, ctx, Method::Get, format!("api/files/{id}/history"), None, move |b| {
-        Reply::Versions(id, serde_json::from_slice(&b).unwrap_or_default())
+    let more = before.is_some();
+    let url = match before {
+        Some(v) => format!("api/files/{id}/history?before={}&limit=100", enc(v)),
+        None => format!("api/files/{id}/history"),
+    };
+    call_any_if(store, inbox, ctx, Method::Get, url, None, None, move |r| {
+        let mut j: Json = match r {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| serde_json::json!({ "error": "bad answer" })),
+            Err((_, e)) => serde_json::json!({ "error": e }),
+        };
+        if more {
+            j["append"] = Json::Bool(true);
+        }
+        Reply::Versions(id, j)
     });
 }
 

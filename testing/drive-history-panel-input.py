@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Card 151 (Drive): Details › Versions uses the shared Version history rows. Real input,
+Chromium + Firefox, light and dark. Editor (ada): rows with rail marks, ⋮ = Name this version /
+Restore (no Compare, no Make a copy), Name, Restore → a "Before restore" row appears, Download
+of a picked version. Viewer (bob): sees the same list + "Only people who can change this file can
+restore it.", no Upload button, nothing to restore.
+    drive-history-panel-input.py --testn 45 [--browsers chromium,firefox]"""
+import os, subprocess, sys, time
+
+sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
+from starbase_ui import Session, ship_and_run  # noqa: E402
+
+BROWSERS = ["chromium", "firefox"]
+ROW = (388, 340)
+
+
+def make_file(s, name):
+    api = f"{s.base}/api/files"
+    made = s.pg.request.post(f"{api}?name={name}&as_is=1", data=b"one", headers={"Content-Type": "application/octet-stream"})
+    assert made.status == 201, made.status
+    fid = made.json()["id"]
+    for body in (b"two", b"three"):
+        r = s.pg.request.put(f"{api}/{fid}", data=body, headers={"If-Match": "*", "Content-Type": "application/octet-stream"})
+        assert r.status in (200, 201), r.status
+    s.pg.request.post(f"{api}/{fid}/sharing", data={"people": {"bob": "view"}})
+    return fid
+
+
+def open_versions(s, name):
+    s.open("drive"); time.sleep(3)
+    s.click_xy(500, 32); subprocess.run(["xdotool", "type", "--delay", "40", name[:-5]]); s.key("Return"); time.sleep(3)
+    s.right_click_xy(*ROW); time.sleep(1)
+    s.click_text("Version history"); time.sleep(2)
+    s.wait_for(lambda: s.snapshot("home.versions"), secs=20)
+
+
+def run(base, testn):
+    fails = 0
+
+    def rec(br, what, ok, got=""):
+        nonlocal fails
+        fails += not ok
+        print(f"{'PASS' if ok else 'FAIL'} [{br}] {what} {'' if ok else got}", flush=True)
+
+    for br in BROWSERS:
+        for theme in ("light", "dark"):
+            try:
+                name = f"Hist {br} {theme} {int(time.time()) % 100000}.txt"
+                with Session(br, testn=testn, base=base, outdir="shots", theme=theme) as s:
+                    s.sign_in("ada")
+                    fid = make_file(s, name)
+                    open_versions(s, name)
+                    rows = s.snapshot("home.versions") or []
+                    rec(br, f"{theme}: three rows, current first", len(rows) == 3 and rows[0].endswith("Current version"), rows)
+                    s.shot(f"{br}-{theme}-editor-list")
+                    # ⋮ on the oldest row: Name this version + Restore only.
+                    s.click_text("history:menu-2"); time.sleep(1)
+                    st = s.snapshot("home.version_panel") or {}
+                    rec(br, f"{theme}: menu open, no compare/copy", st.get("menu") == 2 and not st.get("can_compare") and not st.get("can_copy"), st)
+                    s.shot(f"{br}-{theme}-editor-menu")
+                    s.click_text("history:menu:name"); time.sleep(1)
+                    subprocess.run(["xdotool", "type", "--delay", "40", "First try"]); s.key("Return"); time.sleep(2)
+                    rows = s.snapshot("home.versions") or []
+                    rec(br, f"{theme}: named", any(r.endswith("First try") for r in rows), rows)
+                    s.click_text("history:menu-2"); time.sleep(1)
+                    s.click_text("history:menu:restore"); time.sleep(3)
+                    body = s.pg.request.get(f"{s.base}/api/files/{fid}").body()
+                    rows = s.snapshot("home.versions") or []
+                    rec(br, f"{theme}: restored oldest", body == b"one", body)
+                    rec(br, f"{theme}: Before restore row", any(r.endswith("Before restore") or "Before restore" in r for r in rows) or len(rows) == 4, rows)
+                    s.click_text("history:row-1"); time.sleep(1)
+                    rec(br, f"{theme}: picked row", (s.snapshot("home.version_panel") or {}).get("selected") == 1)
+                    s.shot(f"{br}-{theme}-editor-restored")
+                with Session(br, testn=testn, base=base, outdir="shots", theme=theme) as s:
+                    s.sign_in("bob")
+                    open_versions(s, name)
+                    st = s.snapshot("home.version_panel") or {}
+                    rows = s.snapshot("home.versions") or []
+                    rec(br, f"{theme}: viewer sees list", len(rows) >= 3, rows)
+                    rec(br, f"{theme}: viewer cannot restore", st.get("can_restore") is False, st)
+                    s.wait_text("Only people who can change this file can restore it.")
+                    s.shot(f"{br}-{theme}-viewer")
+            except Exception as e:
+                fails += 1; print(f"FAIL [{br}] {theme} {type(e).__name__}: {str(e)[:300]}", flush=True)
+    return fails
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    arg = lambda k, d=None: a[a.index(k) + 1] if k in a else d
+    testn = int(arg("--testn", 0)) or None
+    if arg("--browsers"): BROWSERS[:] = arg("--browsers").split(",")
+    if "--remote" not in a:
+        out = os.environ.get("SHOTS", os.path.expanduser("~/.cache/starbase-shots/drive-history"))
+        sys.exit(ship_and_run(os.path.abspath(__file__), a, "/tmp/drivehist", pyname="drive_hist_input.py", shots_to=out))
+    sys.exit(1 if run(arg("--base"), testn) else 0)

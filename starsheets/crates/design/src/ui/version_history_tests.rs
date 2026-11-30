@@ -251,3 +251,18 @@ fn slim_panel_at_640_keeps_rows_and_names() {
     assert_eq!(target(&out, "history:row-8").height(), ROW_HEIGHT);
     assert!(target(&out, "history:menu-8").right() <= out.rect.right());
 }
+
+#[test]
+fn list_in_a_dialog_without_compare() {
+    let rows = sample();
+    let mut st = state();
+    st.can_compare = false;
+    st.can_copy = false;
+    assert_eq!(menu_items(&st, false), vec!["Name this version", "Restore"]);
+    assert!(st.snapshot().contains("\"can_compare\":false"));
+    let ctx = egui::Context::default();
+    let out = frame_ui(&ctx, vec![], |ui| version_list(ui, &Look::LIGHT, &rows, &mut st));
+    assert!(out.targets.iter().any(|(n, _)| n == "history:row-9"), "{:?}", out.targets);
+    assert!(out.targets.iter().any(|(n, _)| n == "history:named-chip"));
+    assert!(out.rect.height() > 0.0);
+}

@@ -163,6 +163,8 @@ pub struct HistoryState {
     pub toast: Option<String>,
     pub can_restore: bool,
     pub can_copy: bool,
+    /// "Compare with current version" in ⋮ (false where the app can't compare, e.g. Drive).
+    pub can_compare: bool,
     pub error: bool,
     pub restoring: bool,
     pub has_more: bool,
@@ -184,6 +186,7 @@ impl HistoryState {
             toast: None,
             can_restore: true,
             can_copy: true,
+            can_compare: true,
             error: false,
             restoring: false,
             has_more: false,
@@ -204,7 +207,7 @@ impl HistoryState {
         let opt = |o: Option<u64>| o.map_or("null".to_string(), |v| v.to_string());
         let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
         format!(
-            "{{\"open\":{},\"selected\":{},\"cursor\":{},\"named_only\":{},\"show_changes\":{},\"expanded\":{:?},\"menu\":{},\"naming\":{},\"preview\":{},\"toast\":{},\"can_restore\":{},\"can_copy\":{},\"error\":{},\"restoring\":{},\"has_more\":{}}}",
+            "{{\"open\":{},\"selected\":{},\"cursor\":{},\"named_only\":{},\"show_changes\":{},\"expanded\":{:?},\"menu\":{},\"naming\":{},\"preview\":{},\"toast\":{},\"can_restore\":{},\"can_copy\":{},\"can_compare\":{},\"error\":{},\"restoring\":{},\"has_more\":{}}}",
             self.open,
             opt(self.selected),
             opt(self.cursor),
@@ -217,6 +220,7 @@ impl HistoryState {
             self.toast.as_ref().map_or("null".to_string(), |t| format!("\"{}\"", esc(t))),
             self.can_restore,
             self.can_copy,
+            self.can_compare,
             self.error,
             self.restoring,
             self.has_more,
@@ -447,6 +451,18 @@ pub fn version_history(ctx: &egui::Context, look: &Look, area: Rect, rows: &[Ver
     out
 }
 
+/// The same list (chip, rows, groups, notes, Load older) inside another surface, without the
+/// panel frame or keyboard handling: Drive's Details › Versions. The ⋮ menu still opens on top.
+pub fn version_list(ui: &mut Ui, look: &Look, rows: &[VersionRow], st: &mut HistoryState) -> HistoryOut {
+    let mut out = HistoryOut::default();
+    let top = ui.cursor().min;
+    body(ui, look, rows, st, &mut out);
+    let ctx = ui.ctx().clone();
+    menu(&ctx, look, rows, st, &mut out);
+    out.rect = Rect::from_min_max(top, ui.min_rect().max);
+    out
+}
+
 fn select(st: &mut HistoryState, v: u64, narrow: bool, out: &mut HistoryOut) {
     st.selected = Some(v);
     st.cursor = Some(v);
@@ -620,7 +636,7 @@ pub fn menu_items(st: &HistoryState, current: bool) -> Vec<&'static str> {
     if st.can_restore {
         items.push("Name this version");
     }
-    if !current {
+    if !current && st.can_compare {
         items.push("Compare with current version");
     }
     if st.can_copy {
