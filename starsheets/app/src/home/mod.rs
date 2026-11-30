@@ -1468,6 +1468,11 @@ impl Home {
             self.photos.reset_folder();
         }
         theme::sync_dark(ctx, folder.is_some() || theme::drive_dark());
+        let tab = self.photos.alb.tab;
+        if photos::search_left(self.photos.search_tab, tab, &self.search) {
+            self.search.clear();
+        }
+        self.photos.search_tab = tab;
         let query = if folder.is_some() { self.search.as_str() } else { "" };
         self.photos.shell_query(ctx, &self.store, query);
         self.photos.can_paste = self.clipboard.is_some() || self.store.can_read_clipboard();
