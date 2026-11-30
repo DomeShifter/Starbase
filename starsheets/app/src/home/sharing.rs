@@ -157,6 +157,7 @@ impl Home {
                 let stop = Rect::from_min_size(r.right_top() + vec2(-166.0, 6.0), vec2(160.0, ROW - 6.0));
                 house::target(ui.ctx(), &format!("sharing:manage:{key}"), manage);
                 house::target(ui.ctx(), &format!("sharing:stop:{key}"), stop);
+                #[cfg(target_arch = "wasm32")]
                 let folder = matches!(item, Item::Folder(_));
                 if ui.put(manage, house::secondary_in("Manage", ACCENT)).on_hover_text("Change who has it").clicked() {
                     self.confirm_stop = None;
@@ -208,7 +209,7 @@ mod tests {
         home.confirm_stop = Some(Item::File("f1".into()));
         let mut h = Harness::builder()
             .with_size(egui::vec2(700.0, 500.0))
-            .build_state(move |ctx, home: &mut Home| home.stop_sharing_dialog(ctx, &rows), home);
+            .build_ui_state(move |ui, home: &mut Home| home.stop_sharing_dialog(ui.ctx(), &rows), home);
         h.run();
         let _ = h.get_by_label("Stop sharing?");
         h.get_by_label(button).click();
