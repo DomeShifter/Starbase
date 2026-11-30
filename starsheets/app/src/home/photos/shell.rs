@@ -26,6 +26,8 @@ pub(in crate::home) enum Scope {
 }
 
 impl Scope {
+    /// For the test hook (web only).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn label(self) -> &'static str {
         match self {
             Scope::Folder => "This folder",
