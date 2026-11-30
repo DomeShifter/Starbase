@@ -260,6 +260,87 @@ fn workbook(app: &Shared, id: &str) -> Result<Arc<Workbook>, Fail> {
     s.active().map(|d| d.wb.clone()).ok_or(Fail::NotFound)
 }
 
+/// Most files (and imports) the loop check below looks through.
+const LOOP_FILES: usize = 10;
+const LOOP_STEPS: usize = 200;
+
+/// The sheet position and cells a range text names in `wb` (no sheet name: the first sheet).
+fn place(wb: &Workbook, text: &str) -> Option<(usize, RangeRef)> {
+    let (sheet, part) = split_range(text);
+    let index = match sheet {
+        Some(name) => wb.sheets.iter().position(|s| s.name.eq_ignore_ascii_case(&name))?,
+        None => 0,
+    };
+    Some((index, parse_cells(part)?))
+}
+
+/// The imports a workbook's formulas ask for: (source file id, range, where its values land).
+/// Where they land: from the formula's cell, as many rows and columns as the range has.
+fn imports_of(wb: &Workbook) -> Vec<(String, String, Vec<(usize, RangeRef)>)> {
+    let mut s = Session::new();
+    if s.execute("file.new", json!({})).is_err() {
+        return Vec::new();
+    }
+    starsheets_sync::set_workbook(&mut s, wb.clone());
+    let Ok(list) = s.execute("imports.list", json!({})) else { return Vec::new() };
+    let mut out = Vec::new();
+    for i in list["imports"].as_array().into_iter().flatten() {
+        let (Some(source), Some(range)) = (i["source"].as_str(), i["range"].as_str()) else { continue };
+        let Some(id) = file_id(source) else { continue };
+        let span = parse_cells(split_range(range).1).map(|r| (r.end.row.abs_diff(r.start.row), r.end.col.abs_diff(r.start.col)));
+        let lands = i["cells"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| place(wb, c.as_str()?))
+            .map(|(sheet, at)| {
+                let (rows, cols) = span.unwrap_or((MAX_ROWS, MAX_COLS));
+                let end = CellRef::new((at.start.row + rows).min(MAX_ROWS - 1), (at.start.col + cols).min(MAX_COLS - 1));
+                (sheet, RangeRef::new(at.start, end))
+            })
+            .collect();
+        out.push((id, range.to_string(), lands));
+    }
+    out
+}
+
+/// Card #73: whether IMPORTRANGE(source, range) in file `dest` is a loop of imports: the cells
+/// it reads are (through imports of other files, at most LOOP_FILES deep) the values of that
+/// same import. Decided from the files' formulas and the allow list, so the answer is the same
+/// whatever order the rooms read in (the announcement chains in live.rs only see a loop when
+/// a value changes on the way round). Only import to import: a loop through an ordinary
+/// formula (B!X1 = B!C1 * 2) is left to the chains.
+pub fn loops_back(app: &Shared, dest: &str, source: &str, range: &str) -> bool {
+    let Some(start) = file_id(source) else { return false };
+    let mut todo = vec![(start.clone(), range.to_string(), 0usize)];
+    let mut seen = std::collections::HashSet::new();
+    let mut steps = 0;
+    let first = range;
+    while let Some((file, range, depth)) = todo.pop() {
+        steps += 1;
+        if depth >= LOOP_FILES || steps > LOOP_STEPS || !seen.insert((file.clone(), range.clone())) {
+            continue;
+        }
+        // A file that imports from nothing allowed ends the path without being read.
+        let sources = app.imports.sources_of(&file);
+        if sources.is_empty() {
+            continue;
+        }
+        let Ok(wb) = workbook(app, &file) else { continue };
+        let Some((sheet, cells)) = place(&wb, &range) else { continue };
+        for (from, r, lands) in imports_of(&wb) {
+            if !sources.contains(&from) || !lands.iter().any(|(s, l)| *s == sheet && meet(l, &cells)) {
+                continue;
+            }
+            if file == dest && from == start && r == first {
+                return true;
+            }
+            todo.push((from, r, depth + 1));
+        }
+    }
+    false
+}
+
 /// What IMPORTRANGE(source, range), written in file `dest` by `user`, shows: the rows of
 /// values, or why not. `user` must be allowed to view the source file: the same check as
 /// opening it (owner, shared with them, or a folder above it shared with them).
@@ -325,6 +406,11 @@ impl ImportIndex {
 
     fn map(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, std::collections::BTreeSet<String>>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The files `dest` may import from.
+    pub fn sources_of(&self, dest: &str) -> Vec<String> {
+        self.map().iter().filter(|(_, dests)| dests.contains(dest)).map(|(source, _)| source.clone()).collect()
     }
 
     /// The files that import from `source` (sorted).
@@ -403,6 +489,10 @@ pub fn fetch_allowed(app: &Shared, dest: &str, source: &str, range: &str) -> Res
     let user = if app.auth { Some(crate::auth::users(&app.store).into_iter().find(|u| u.username == by).ok_or(Fail::NeedsAccess)?) } else { None };
     if sharing::file_role(&app.store, app.auth, user.as_ref(), &id) < Role::View {
         return Err(Fail::NeedsAccess);
+    }
+    // After the checks above: a file nobody allowed can't be used to probe other files' formulas.
+    if loops_back(app, dest, source, range) {
+        return Err(Fail::Circular);
     }
     fetch(app, dest, user.as_ref(), source, range)
 }

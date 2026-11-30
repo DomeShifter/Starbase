@@ -1610,6 +1610,25 @@ pub(crate) mod tests {
         }
     }
 
+    /// Applies what reaches tab `t` until `cond` holds (at most `secs` seconds); whether it does.
+    /// For results that depend on the server's timing (a busy CI machine), instead of a fixed wait.
+    fn applied_until(t: &mut Tab, secs: u64, cond: impl Fn(&Tab) -> bool) -> bool {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while !cond(t) && Instant::now() < end {
+            let Ok(m) = t.rx.try_recv() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            if let ToClient::Applied { seq, client, change, .. } = serde_json::from_str(&m).unwrap() {
+                if client != t.name {
+                    sync::apply(&mut t.session, &change).unwrap();
+                }
+                t.seq = seq;
+            }
+        }
+        cond(t)
+    }
+
     fn print(t: &Tab) -> String {
         sync::fingerprint(&t.session.active().unwrap().wb)
     }
@@ -2261,9 +2280,7 @@ pub(crate) mod tests {
         // An edit inside the range: one read, and the new value reaches the importing tab.
         edit(&app, &source, &mut s, "cell.set", json!({"cell": "A1", "input": "7"}));
         take_applied(&mut s);
-        settle();
-        take_applied(&mut d);
-        assert_eq!(at(&d, "D1"), Value::number(7.0));
+        assert!(applied_until(&mut d, 15, |t| at(t, "D1") == Value::number(7.0)), "the new value reaches the importing tab");
         assert_eq!(reads(), n + 1);
 
         // An edit outside the range: no read, nothing sent.
@@ -2277,15 +2294,21 @@ pub(crate) mod tests {
             assert!(matches!(m, ToClient::Saved { .. } | ToClient::People { .. } | ToClient::Presence { .. }), "unexpected {m:?}");
         }
 
-        // Twenty quick edits: one read, with the last value.
+        // Twenty quick edits: one read, with the last value. (A machine so busy that the edits
+        // take longer than ANNOUNCE_MAX legitimately reads in between: then only "few".)
+        let burst = Instant::now();
         for i in 0..20 {
             edit(&app, &source, &mut s, "cell.set", json!({"cell": "B2", "input": i.to_string()}));
             take_applied(&mut s);
         }
+        let quick = burst.elapsed() < ANNOUNCE_MAX - ANNOUNCE_QUIET;
+        assert!(applied_until(&mut d, 15, |t| at(t, "E2") == Value::number(19.0)), "the last value arrives");
         settle();
-        take_applied(&mut d);
-        assert_eq!(at(&d, "E2"), Value::number(19.0));
-        assert_eq!(reads(), n + 2, "a burst of typing is read once");
+        if quick {
+            assert_eq!(reads(), n + 2, "a burst of typing is read once");
+        } else {
+            assert!(reads() <= n + 4, "a slow burst of typing is read a few times: {}", reads() - n);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2407,6 +2430,9 @@ pub(crate) mod tests {
                 std::mem::replace(&mut last, now) == now
             })
         };
+        // The loop is read from the formulas, whatever order the rooms ran in.
+        assert!(crate::imports::loops_back(&app, a, b, "C1:E1"), "A's import is a loop");
+        assert!(crate::imports::loops_back(&app, b, a, "A1:C1"), "B's import is a loop");
         assert!(wait_secs(20, || import_error(&app, a, "C1:E1") == "circular"), "A's import shows circular");
         assert!(wait_secs(20, || import_error(&app, b, "A1:C1") == "circular"), "B's import shows circular");
         // A read of A's import that started before the mark and finishes after it (a busy
@@ -2424,6 +2450,29 @@ pub(crate) mod tests {
         let more = announced(&app) - n;
         assert!(more <= 4, "an edit in a loop sends a few messages: {more}");
         assert_eq!(import_error(&app, a, "C1:E1"), "circular");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Card #73: A and B import from each other, but not each other's imported cells
+    /// (B!C1 = A!A1, A!C1 = B!C1, A!A1 is a plain value): not a loop, both show the value.
+    #[test]
+    fn importing_each_others_other_cells_is_not_a_loop() {
+        let (app, _, dir) = app_with(true);
+        let ids = xlsx_files(&app, &dir, &["na", "nb"]);
+        let (a, b) = (&ids[0], &ids[1]);
+        let boss = crate::auth::add(&app.store, "boss", "Boss", "a long password").unwrap();
+        crate::imports::set_allowed(&app.imports, &app.store, a, b, "boss").unwrap();
+        crate::imports::set_allowed(&app.imports, &app.store, b, a, "boss").unwrap();
+        let mut ta = join_as(&app, a, "ta", "tab-a", Some(boss.clone()), true);
+        let mut tb = join_as(&app, b, "tb", "tab-b", Some(boss), true);
+        edit(&app, b, &mut tb, "cell.set", formula(a, "A1"));
+        assert!(wait_secs(10, || live_at(&app, b, "C1") == gridcraft_engine::core::Value::number(1.0)));
+        edit(&app, a, &mut ta, "cell.set", formula(b, "C1"));
+        assert!(wait_secs(10, || live_at(&app, a, "C1") == gridcraft_engine::core::Value::number(1.0)), "A shows B's value");
+        assert!(!crate::imports::loops_back(&app, a, b, "C1"));
+        assert!(!crate::imports::loops_back(&app, b, a, "A1"));
+        assert_eq!(import_error(&app, a, "C1"), "");
+        assert_eq!(import_error(&app, b, "A1"), "");
         let _ = std::fs::remove_dir_all(dir);
     }
 
