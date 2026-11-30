@@ -32,7 +32,7 @@ def check(browser, testn):
             print(f"ok {browser} {tab} title={word}", flush=True)
         # Places has a List view too: still exactly one title.
         s.hook("home:photos:tab", tab="places"); time.sleep(2)
-        s.click_text("List"); time.sleep(2)
+        s.click_text("pill-List"); time.sleep(2)
         assert "photos:page-title" in s.snapshot("targets"), "Places list: title missing"
         print(f"PASS {browser}", flush=True)
 
