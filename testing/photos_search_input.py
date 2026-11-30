@@ -24,6 +24,7 @@ Steps per browser (ada; counts are read from the hook, never guessed):
 Screenshots <browser>-search-suggest, <browser>-search-chips into ~/.cache/starbase-shots/ph5.
 """
 import argparse
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -39,16 +40,16 @@ def check(browser, testn):
         res.append(ok)
         print(("PASS " if ok else "FAIL ") + f"{browser}: {name}", str(detail)[:300], flush=True)
 
-    with Session(browser, testn=testn, outdir=str(Path.home() / ".cache/starbase-shots/ph5")) as s:
+    with Session(browser, testn=testn) as s:
         s.sign_in("ada", "adapassword")
         s.open("drive")
-        s.hook("home:folder", path="seed-dates")
+        s.hook("home:folder", path="ada/seed-dates")
         time.sleep(2)
         s.hook("home:photos", on=True)
-        time.sleep(3)
         ph = lambda: s.snapshot("home.photos") or {}
+        s.wait_for(lambda: ph().get("count", 0) > 0 and not ph().get("loading"), 30)
         before = ph().get("count", 0)
-        rec("folder listed", before > 0, before)
+        rec("folder listed", before > 0, (before, ph().get("scope"), ph().get("folder"), ph().get("total"), ph().get("error")))
 
         s.click_text("photo-search")
         s.pg.keyboard.type("2025")
@@ -101,6 +102,30 @@ def check(browser, testn):
         time.sleep(1.5)
         dates = [x["label"] for x in ph().get("suggestions") or [] if x["group"] == "Dates"]
         rec("'oct' suggests October first", dates[:1] == ["October"], dates)
+
+        # SMOKE (card 109): with a search on, the results grid takes a real click, typing and wheel.
+        s.click_text("photo-search")
+        s.pg.keyboard.press("Control+a")
+        s.pg.keyboard.type("20")
+        s.wait_for(lambda: ph().get("scope") == "Everything" and ph().get("count", 0) > 20, 20)
+        s.click_xy(900, 80)  # empty header space: closes the suggestions, keeps the search
+        time.sleep(1)
+        import hashlib
+        h = lambda: hashlib.md5(s.pg.screenshot()).hexdigest()
+        h0 = h()
+        ox, oy = s.origin()
+        s._at(600, 450)
+        for _ in range(6):
+            subprocess.run(["xdotool", "click", "5"], check=True)
+            time.sleep(0.2)
+        time.sleep(1)
+        rec("smoke: wheel scrolls the results", h() != h0)
+        s.shot(f"{browser}-search-smoke")
+        h1 = h()
+        s.click_xy(640, 440)  # a result thumbnail: opens the viewer
+        time.sleep(1.5)
+        rec("smoke: click on a result opens it", h() != h1)
+        s.shot(f"{browser}-search-open")
     return all(res)
 
 
@@ -110,6 +135,6 @@ if __name__ == "__main__":
     ap.add_argument("--remote", action="store_true")
     a = ap.parse_args()
     if not a.remote:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-photos-search-input", env="set -o pipefail &&"))
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-photos-search-input", env="set -o pipefail &&", shots_to=str(Path.home() / ".cache/starbase-shots/ph5")))
     ok = [check(b, a.testn) for b in ("chromium", "firefox")]
     sys.exit(0 if all(ok) else 1)
