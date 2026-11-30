@@ -198,7 +198,7 @@ impl Home {
         let r = ui
             .horizontal(|ui| {
                 ui.add_space(20.0);
-                ui.label(RichText::new("EXTRA FOLDERS").size(11.0).strong().color(theme::text_dim()));
+                ui.label(RichText::new("EXTRA FOLDERS").size(house::CAPS).strong().color(theme::text_dim()));
             })
             .response
             .rect;
