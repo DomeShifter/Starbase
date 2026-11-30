@@ -127,7 +127,7 @@ fn bar_row(ui: &mut Ui, words: &str, action: Option<&str>, inner: f32, fg: Color
     let mut out = MessageBarOut::default();
     let font = egui::FontId::proportional(text::BODY);
     let button_w = |s: &str| ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), fg).size().x) + 2.0 * space::S;
-    let close_w = button_w("\u{2715}");
+    let close_w = button_w("\u{00D7}");
     let action_w = action.map_or(0.0, button_w);
     let text_w = (inner - close_w - action_w - space::S).max(40.0);
     ui.horizontal(|ui| {
@@ -140,7 +140,7 @@ fn bar_row(ui: &mut Ui, words: &str, action: Option<&str>, inner: f32, fg: Color
             out.action = Some(r.rect);
             out.action_clicked = r.clicked();
         }
-        let x = ui.add(egui::Button::new(RichText::new("\u{2715}").size(text::BODY).color(fg)).frame(false)).on_hover_text("Close");
+        let x = ui.add(egui::Button::new(RichText::new("\u{00D7}").size(text::BODY).color(fg)).frame(false)).on_hover_text("Close");
         out.close = Some(x.rect);
         out.closed = x.clicked();
     });
