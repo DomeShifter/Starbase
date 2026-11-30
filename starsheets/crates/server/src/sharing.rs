@@ -167,6 +167,8 @@ pub struct Access {
     pub file_paths: HashMap<String, String>,
     hidden: std::collections::HashSet<String>,
     private_roots: Vec<String>,
+    /// Server folders given to me as "Can view" (card 116): I may look, never change.
+    view_roots: Vec<String>,
     photo_root: std::sync::OnceLock<Option<Vec<crate::mounts::Root>>>,
 }
 
@@ -187,6 +189,10 @@ impl Access {
         };
         let private_roots: Vec<_> =
             user.filter(|_| auth && store.spaces).map(|user| crate::mounts::choices(store, user).into_values().collect()).unwrap_or_default();
+        let view_roots: Vec<String> = user
+            .filter(|_| auth && store.spaces)
+            .map(|u| crate::mounts::view_only_roots(store, &u.username).into_iter().filter(|r| private_roots.contains(r)).collect())
+            .unwrap_or_default();
         let allowed = |path: &str| !crate::mounts::private_path(path) || private_roots.iter().any(|root| crate::mounts::within(path, root));
         let folder_ids: HashMap<String, String> =
             store.synced_folders().unwrap_or_default().into_iter().filter(|(_, p)| allowed(p)).map(|(id, p)| (p, id)).collect();
@@ -213,6 +219,7 @@ impl Access {
             file_paths,
             hidden,
             private_roots,
+            view_roots,
             photo_root: std::sync::OnceLock::new(),
         }
     }
@@ -259,7 +266,13 @@ impl Access {
     /// What I may do with the folder at `relpath` ("" = the top).
     pub fn folder_role(&self, relpath: &str) -> Role {
         if crate::mounts::private_path(relpath) {
-            return if self.private_roots.iter().any(|root| crate::mounts::within(relpath, root)) { Role::Owner } else { Role::None };
+            return if self.view_only(relpath) {
+                Role::View
+            } else if self.private_roots.iter().any(|root| crate::mounts::within(relpath, root)) {
+                Role::Owner
+            } else {
+                Role::None
+            };
         }
         if self.admin() {
             return Role::Owner;
@@ -271,6 +284,11 @@ impl Access {
             return Role::Owner;
         }
         self.role_from(self.shares_above(relpath).cloned(), false)
+    }
+
+    /// Inside a server folder given to me as "Can view": browse, open and download only.
+    pub fn view_only(&self, path: &str) -> bool {
+        crate::mounts::private_path(path) && self.view_roots.iter().any(|root| crate::mounts::within(path, root))
     }
 
     /// Inside a server folder given to me, even one that sits in another account's space
@@ -290,6 +308,9 @@ impl Access {
         let Some(path) = self.file_paths.get(file) else { return Role::None };
         if self.user.is_none() {
             return Role::None;
+        }
+        if self.view_only(path) {
+            return Role::View;
         }
         if crate::store::space_of(path) == self.me() || self.in_given_folder(path) {
             return Role::Owner;

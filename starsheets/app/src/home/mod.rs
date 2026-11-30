@@ -1047,10 +1047,16 @@ impl Home {
             && (!self.accounts || path.split('/').nth(1) != Some("starbase-mounts") || root.split('/').nth(1) == Some("starbase-mounts"))
     }
 
+    /// Inside a folder I can only view (a server folder given as "Can view", card 116).
+    pub(super) fn view_only_here(&self) -> bool {
+        matches!(self.view.as_ref(), Some(View::Mine(p)) if self.folder(p).is_some_and(|f| !may_edit(&f.role)))
+    }
+
     /// The folder new things go into from here (None: nowhere here, e.g. Recent).
     fn here(&self) -> Option<String> {
         match self.view.as_ref()? {
-            View::Mine(p) => Some(p.clone()),
+            // Card 116: a server folder given as "Can view" takes nothing new.
+            View::Mine(p) => (!self.view_only_here()).then(|| p.clone()),
             View::Shared(Some(p)) => self.folder(p).filter(|f| may_edit(&f.role)).map(|_| p.clone()),
             View::Everyone(p) if !p.is_empty() => Some(p.clone()),
             _ => None,
@@ -1484,6 +1490,11 @@ impl Home {
             ctx.request_repaint();
             return;
         }
+        if self.view_only_here() {
+            self.error = Some(VIEW_ONLY.into());
+            ctx.request_repaint();
+            return;
+        }
         let Some(folder) = self.here().or_else(|| self.mine_root().map(str::to_string)) else {
             self.error = Some("Starbase Drive is unavailable.".into());
             return;
@@ -1737,6 +1748,9 @@ fn size_text(n: u64) -> String {
 
 /// Whether a role from the server may change a file or add to a folder: "comment" (documents
 /// only) and "view" may not.
+/// Why nothing can be added, renamed, moved or deleted in a "Can view" folder (card 116).
+pub(crate) const VIEW_ONLY: &str = "You can only view this folder. Ask the owner for \"Can change\" to add or change things here.";
+
 pub(crate) fn may_edit(role: &str) -> bool {
     !matches!(role, "view" | "comment")
 }

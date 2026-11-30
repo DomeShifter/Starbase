@@ -1917,10 +1917,25 @@ impl Account {
     /// Card 116 step 3: `who` is the account the folder is added to (POST "to") or removed from
     /// (DELETE "from"); one folder can be given to several accounts.
     fn server_call(&mut self, ctx: &egui::Context, method: Method, path: &str, who: &str, said: &'static str, undo: Option<(String, String)>) {
+        self.server_call_as(ctx, method, path, who, "change", said, undo);
+    }
+
+    /// Like `server_call`, with the access: "change" or "view" (card 116: Can view).
+    #[allow(clippy::too_many_arguments)]
+    fn server_call_as(
+        &mut self,
+        ctx: &egui::Context,
+        method: Method,
+        path: &str,
+        who: &str,
+        access: &str,
+        said: &'static str,
+        undo: Option<(String, String)>,
+    ) {
         self.busy = true;
         self.error = None;
         self.server_undo_next = undo;
-        let mut body = json!({"path": path, "access": "change"});
+        let mut body = json!({"path": path, "access": access});
         body[if matches!(method, Method::Delete) { "from" } else { "to" }] = json!(who);
         call(&self.inbox, ctx, method, "api/server-folders", Some(body), move |v| Reply::ServerFolders(v, Some(said.to_string()), false));
     }
@@ -1931,6 +1946,7 @@ impl Account {
         let help = "Folders the server was given to share (set up in the server's setup file). Remove only takes a folder off that person's list; it never deletes it.";
         let folders: Vec<Json> = self.server_folders.as_ref().and_then(|v| v["folders"].as_array().cloned()).unwrap_or_default();
         let mut act: Option<(bool, String, String)> = None;
+        let mut switch: Option<(String, String, &'static str)> = None;
         house::settings_section(ui, "Server folders", help, |ui| {
             house::list(ui, "settings:folders:server:list", |ui| {
                 for f in &folders {
@@ -1943,15 +1959,22 @@ impl Account {
                     let t = format!("settings:folders:server:row:{path}");
                     // One row per person it is given to (Remove takes it off that person only).
                     let missing = if f["given"].as_bool() == Some(true) && given.is_empty() { vec![account.to_string()] } else { vec![] };
+                    let viewers: Vec<String> = f["viewers"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect();
                     for who in given.iter().chain(&missing) {
+                        let view = viewers.contains(who);
+                        let can = if view { "Can view: can look and download, not add, rename, move or delete" } else { "Can change" };
                         let detail =
-                            if mounted { format!("In {who}'s folders · Can change{network}") } else { "Missing. Put it back, or remove it.".into() };
-                        let actions = [(house::Action::Remove, "Remove")];
+                            if mounted { format!("In {who}'s folders · {can}{network}") } else { "Missing. Put it back, or remove it.".into() };
+                        let other = if view { "Switch to Can change" } else { "Switch to Can view" };
+                        let actions = [(house::Action::Edit, other), (house::Action::Remove, "Remove")];
                         let row = house::Row { icon: Some("folder"), name, detail: &detail, problem: !mounted, actions: &actions };
                         let id = if *who == account { t.clone() } else { format!("{t}:{who}") };
                         let clicked = ui.add_enabled_ui(!self.busy, |ui| house::list_row(ui, &id, &row)).inner;
                         if clicked == Some(house::Action::Remove) {
                             act = Some((false, path.clone(), who.clone()));
+                        }
+                        if clicked == Some(house::Action::Edit) && mounted {
+                            switch = Some((path.clone(), who.clone(), if view { "change" } else { "view" }));
                         }
                     }
                     if !mounted {
@@ -1975,6 +1998,10 @@ impl Account {
                 }
             });
         });
+        if let Some((path, who, access)) = switch {
+            let said = if access == "view" { "Now Can view." } else { "Now Can change." };
+            self.server_call_as(ctx, Method::Post, &path, &who, access, said, None);
+        }
         match act {
             Some((true, path, who)) => self.server_call(ctx, Method::Post, &path, &who, "Folder added.", None),
             Some((false, path, who)) => self.server_call(ctx, Method::Delete, &path.clone(), &who.clone(), "Folder removed.", Some((path, who))),

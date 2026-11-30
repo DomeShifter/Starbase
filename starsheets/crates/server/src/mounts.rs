@@ -794,8 +794,9 @@ fn mount_path(path: &[u8]) -> Option<PathBuf> {
 
 // ---------------------------------------------------------------- server folders (Settings > Folders)
 
-/// Per server folder: "view" or "change" (card 116). `.starsheets/mount-access.json`,
-/// `{"<account>/starbase-mounts/<name>": "view"}`; a folder without an entry is "change".
+/// Per server folder and account: "view" or "change" (card 116). `.starsheets/mount-access.json`,
+/// `{"<account>/starbase-mounts/<name>": {"bob": "view"}}`; no entry is "change". An older
+/// plain `"view"` string means every account it is given to.
 /// Kept apart from mounts.json, whose entries stay plain strings.
 const ACCESS_CHOICES: &str = "mount-access.json";
 /// Per account: names of server folders given to it that it hasn't seen the note for yet.
@@ -816,8 +817,25 @@ pub struct ServerFolder {
     pub given: bool,
     /// The accounts it is given to (one folder can go to several, each "Can change").
     pub accounts: Vec<String>,
-    /// "change" (default) or "view".
+    /// "change" (default) or "view": "view" only when every account it is given to has "Can view".
     pub access: &'static str,
+    /// The accounts that may only look ("Can view"): no upload, rename, move, delete or edit.
+    pub viewers: Vec<String>,
+}
+
+/// Whether `account` has the server folder at `path` as "Can view" only.
+fn view_in(access: &serde_json::Map<String, Value>, path: &str, account: &str) -> bool {
+    match access.get(path) {
+        Some(Value::String(s)) => s == "view",
+        Some(Value::Object(m)) => m.get(account).and_then(Value::as_str) == Some("view"),
+        _ => false,
+    }
+}
+
+/// The server folders (paths) `account` may only look at: every write route refuses them.
+pub fn view_only_roots(store: &Store, account: &str) -> Vec<String> {
+    let access = store.load_json(&store.meta().join(ACCESS_CHOICES));
+    access.keys().filter(|p| view_in(&access, p, account)).cloned().collect()
 }
 
 fn server_path(path: &str) -> bool {
@@ -874,12 +892,15 @@ fn server_folders_with(store: &Store, table: &MountTable) -> Vec<ServerFolder> {
             let mut parts = path.split('/');
             let (account, name) = (parts.next().unwrap_or("").to_string(), parts.nth(1).unwrap_or("").to_string());
             let mount = table.get(&root.join(&path)).and_then(Option::as_ref);
+            let accounts = given.get(&path).cloned().unwrap_or_default();
+            let viewers: Vec<String> = accounts.iter().filter(|a| view_in(&access, &path, a)).cloned().collect();
             ServerFolder {
                 network: mount.is_some_and(|m| NETWORK_FS.contains(&m.fstype.as_slice())),
                 mounted: mount.is_some(),
                 given: given.contains_key(&path),
-                accounts: given.get(&path).cloned().unwrap_or_default(),
-                access: if access.get(&path).and_then(Value::as_str) == Some("view") { "view" } else { "change" },
+                access: if !accounts.is_empty() && viewers.len() == accounts.len() { "view" } else { "change" },
+                accounts,
+                viewers,
                 account,
                 name,
                 path,
@@ -904,10 +925,6 @@ pub fn give_folder(store: &Store, path: &str, access: &str, by: &str, to: Option
 fn give_with(store: &Store, path: &str, access: &str, by: &str, to: Option<&str>, table: &MountTable) -> io::Result<ServerFolder> {
     if !matches!(access, "view" | "change") {
         return Err(invalid("Access is \"view\" or \"change\"."));
-    }
-    // "Can view" needs every write route to refuse those folders first (card 116, next step).
-    if access == "view" {
-        return Err(invalid("\"Can view\" isn't ready yet; give the folder as \"Can change\"."));
     }
     let folder = server_folders_with(store, table).into_iter().find(|f| f.path == path && f.mounted).ok_or_else(not_found)?;
     let to = to.unwrap_or(&folder.account).to_string();
@@ -941,14 +958,7 @@ fn give_with(store: &Store, path: &str, access: &str, by: &str, to: Option<&str>
         mine.insert(id, json!(path));
     }
     store.save_json(&file, &Value::Object(grants))?;
-    let file = store.meta().join(ACCESS_CHOICES);
-    let mut chosen = store.load_json(&file);
-    if access == "view" {
-        chosen.insert(path.to_string(), json!("view"));
-    } else {
-        chosen.remove(path);
-    }
-    store.save_json(&file, &Value::Object(chosen))?;
+    set_access(store, path, &to, access == "view")?;
     server_folders_with(store, table).into_iter().find(|f| f.path == path).ok_or_else(not_found)
 }
 
@@ -968,7 +978,39 @@ pub fn take_folder(store: &Store, path: &str, from: Option<&str>) -> io::Result<
     if !found {
         return Err(not_found());
     }
-    store.save_json(&file, &Value::Object(grants))
+    store.save_json(&file, &Value::Object(grants))?;
+    // Taken back: a later "Add" starts as "Can change" again.
+    match from {
+        Some(name) => set_access(store, path, name, false),
+        None => {
+            let file = store.meta().join(ACCESS_CHOICES);
+            let mut chosen = store.load_json(&file);
+            chosen.remove(path);
+            store.save_json(&file, &Value::Object(chosen))
+        }
+    }
+}
+
+/// Records whether `account` has `path` as "Can view" (true) or "Can change" (false).
+fn set_access(store: &Store, path: &str, account: &str, view: bool) -> io::Result<()> {
+    let file = store.meta().join(ACCESS_CHOICES);
+    let mut chosen = store.load_json(&file);
+    let given = given_paths(store).get(path).cloned().unwrap_or_default();
+    // An older folder-wide "view" becomes one entry per account it was given to.
+    let mut per: serde_json::Map<String, Value> = match chosen.remove(path) {
+        Some(Value::Object(m)) => m,
+        Some(Value::String(s)) if s == "view" => given.iter().map(|a| (a.clone(), json!("view"))).collect(),
+        _ => serde_json::Map::new(),
+    };
+    if view {
+        per.insert(account.to_string(), json!("view"));
+    } else {
+        per.remove(account);
+    }
+    if !per.is_empty() {
+        chosen.insert(path.to_string(), Value::Object(per));
+    }
+    store.save_json(&file, &Value::Object(chosen))
 }
 
 /// The one-time notes for this account ("<name>" folders given to it), and clearing them.
@@ -1562,7 +1604,7 @@ mod tests {
         let list = server_folders(&f.store);
         let media = list.iter().find(|x| x.path == "ann/starbase-mounts/Media").unwrap();
         assert!(media.mounted && !media.given && media.access == "change" && media.account == "ann");
-        assert_eq!(give_folder(&f.store, "ann/starbase-mounts/Media", "view", "owner", None).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(give_folder(&f.store, "ann/starbase-mounts/Media", "edit", "owner", None).unwrap_err().kind(), io::ErrorKind::InvalidInput);
         assert_eq!(give_folder(&f.store, "ann/starbase-mounts/Nope", "change", "owner", None).unwrap_err().kind(), io::ErrorKind::NotFound);
         let given = give_folder(&f.store, "ann/starbase-mounts/Media", "change", "owner", None).unwrap();
         assert!(given.given);
