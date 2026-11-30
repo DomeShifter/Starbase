@@ -547,7 +547,9 @@ impl PhotoMode {
         ui.add_space(house::S);
         let list = match t {
             // Favourites is always the first card of Albums: fixed, never renamed or deleted.
-            Tab::Albums => std::iter::once(Card { id: FAVOURITES.into(), name: "Favourites".into(), ..self.alb.fav.clone() }).chain(self.alb.albums.iter().cloned()).collect(),
+            Tab::Albums => std::iter::once(Card { id: FAVOURITES.into(), name: "Favourites".into(), ..self.alb.fav.clone() })
+                .chain(self.alb.albums.iter().cloned())
+                .collect(),
             Tab::Events => self.alb.events.clone(),
             _ => self.alb.places.clone(),
         };

@@ -1264,7 +1264,13 @@ impl PhotoMode {
                 ui.add_space(house::XL);
                 house::status_line(ui, house::Status::Loading, "Loading…");
             } else if self.shell.starred_only && !self.shell.filtering() {
-                house::empty_state(ui, Some("star"), "No favourites yet", "Click the star on a picture, or in the open picture, to find it here.", None);
+                house::empty_state(
+                    ui,
+                    Some("star"),
+                    "No favourites yet",
+                    "Click the star on a picture, or in the open picture, to find it here.",
+                    None,
+                );
             } else if self.shell.filtering() && !self.shell.full.is_empty() {
                 house::empty_state(ui, Some("search"), "No matches", "No pictures match the search or the type.", None);
             } else if self.shell.scope == shell::Scope::All {
