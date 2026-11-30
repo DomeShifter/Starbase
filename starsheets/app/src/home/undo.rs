@@ -12,7 +12,6 @@ use super::*;
 
 /// The most actions kept for Ctrl+Z.
 const KEEP: usize = 30;
-/// How long the note after a move or a delete stays (seconds).
 
 /// Works out an action's step from the server's answer (None: it did nothing).
 pub(super) type Then = Box<dyn FnOnce(&Json) -> Option<Step>>;
