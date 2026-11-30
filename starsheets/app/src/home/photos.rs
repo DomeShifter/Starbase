@@ -431,6 +431,12 @@ pub(super) struct PhotoMode {
     pub dated: timeline::Dated,
     /// The folder filter in the library's title row, filled by the shell each frame (None: not shown).
     pub folder_chip: Option<FolderChip>,
+    /// The folder tree (shared tree, card tree PR 3): rows, open folders, Find, focus.
+    pub ftree: crate::foldertree::Tree,
+    /// Pictures directly in each folder, from the last whole-library listing (None: not yet).
+    pub counts: Option<std::collections::BTreeMap<String, u64>>,
+    /// The tree's switch side, remembered (None: not read from the settings yet).
+    pub tree_side: Option<crate::foldertree::Scope>,
     /// Upload from this device (upload.rs).
     pub up: upload::Uploads,
     /// Photo Mode's room: dark look, set of pictures, type filter, search (shell.rs).
@@ -500,6 +506,9 @@ impl Default for PhotoMode {
             lk: locked::Locked::default(),
             dated: timeline::Dated::default(),
             folder_chip: None,
+            ftree: crate::foldertree::Tree::default(),
+            counts: None,
+            tree_side: None,
             out: Vec::new(),
             bg_open: false,
             keys_free: false,
@@ -705,8 +714,21 @@ impl PhotoMode {
         self.can_enable = v["can_enable"].as_bool().unwrap_or(false);
         self.can_disable = v["can_disable"].as_bool().unwrap_or(false);
         self.waiting = v["waiting"].as_u64().unwrap_or(0);
+        if self.shell.scope == shell::Scope::All && self.alb.tab == albums::Tab::Photos {
+            self.counts = Some(folder_counts(v));
+        }
         let pics = Self::parse_pics(v);
         self.set_pics(pics);
+    }
+
+    /// The tree switch's side (Include subfolders until changed; remembered per app).
+    pub(super) fn tree_scope(&mut self, store: &Backend) -> crate::foldertree::Scope {
+        *self.tree_side.get_or_insert_with(|| super::viewopts::load_tree_scope(store, "tree_scope_photos", crate::foldertree::Scope::WithSubfolders))
+    }
+
+    pub(super) fn set_tree_scope(&mut self, store: &Backend, side: crate::foldertree::Scope) {
+        self.tree_side = Some(side);
+        super::viewopts::save_tree_scope(store, "tree_scope_photos", side);
     }
 
     fn parse_pics(v: &Json) -> Vec<Pic> {
@@ -1671,6 +1693,12 @@ impl PhotoMode {
             "error": self.error,
             "count": self.pics.len(),
             "library": self.dated_state(),
+            "tree": {
+                "tree": self.ftree.snapshot(),
+                "side": self.tree_side.map(|s| s.word()),
+                "libraryView": self.shell.scope == shell::Scope::All,
+                "counted": self.counts.as_ref().map(|c| c.len()),
+            },
             "favourites": { "count": self.shell.full.iter().filter(|p| p.starred).count(), "view": if self.shell.starred_only { "favourites" } else { "library" }, "shown": self.pics.iter().filter(|p| p.starred).count() },
             "empty": self.empty_test_state(),
             "albums": self.alb.test_state(),
@@ -2023,4 +2051,15 @@ mod tests {
         assert_eq!(c.size, [10, 5]);
         assert!(decode_native(b"not a picture", 100).is_none());
     }
+}
+
+/// Pictures directly in each folder, from a listing's `folder` fields.
+fn folder_counts(v: &Json) -> std::collections::BTreeMap<String, u64> {
+    let mut c = std::collections::BTreeMap::new();
+    for p in v["photos"].as_array().into_iter().flatten() {
+        if let Some(f) = p["folder"].as_str() {
+            *c.entry(f.to_string()).or_insert(0) += 1;
+        }
+    }
+    c
 }
