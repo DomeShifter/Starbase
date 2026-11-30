@@ -122,6 +122,7 @@ fn registry_files_and_purposes() {
     let of = |p: Purpose| -> Vec<&str> { ml::REGISTRY.iter().filter(|(_, m)| m.purpose == p).map(|(n, _)| *n).collect() };
     assert_eq!(of(Purpose::Faces), ["yunet", "auraface", "sface"]);
     assert_eq!(of(Purpose::Tags), ["siglip2-standard", "siglip2-light"]);
+    assert_eq!(of(Purpose::Describe), ["siglip2-text", "siglip2-tokenizer"]);
 }
 
 #[test]

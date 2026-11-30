@@ -315,3 +315,7 @@ Off by default. The server owner turns it on in Photos › People (`POST /api/ph
 - `GET /api/photos/people`: named `people` and unnamed `groups` (the first 300; `?groups=N` asks for more, `groups_total` is how many there are; a face with no person and no group is a one-face entry `f<face id>` that opens, names, merges and assigns like a group), each `{"id", "name", "count", "cover": {"id", "v", "box"}}`; only faces in pictures I may see.
 - `GET /api/photos/people/ID`: its `faces` and `photos`.
 - `POST /api/photos/people/ID/name {"name"}`, `/merge {"into"}`, `/remove {"face"}`.
+
+## Descriptive search (card 144)
+
+Off by default (index setting `ai_describe`); only the owner switches it (`POST /api/photos/tags` `{"describe": true}`), and it needs AI tags on. Turning it on starts the download of SigLIP 2's text model (1.13 GB, this project's release) and its tokenizer (34 MB, pinned Hugging Face revision): outgoing HTTPS requests, size and SHA-256 checked, one download at a time with the other models. The text model is loaded on the first search, checked against the word file's own fingerprints, and dropped after 5 minutes without searches. `POST /api/photos/tags/describe` `{"q": "red car at night", "v": ["<v>", …]}` ranks the caller's own pictures (their list's `v`s) by the stored picture fingerprints: `{"q", "found": [{"v", "score"}]}`, best first, at most 300, cosine at least 0.06. 409 while off; 503 while the text model is missing, downloading or failed its check. Off: nothing changes (tag-word search as before).

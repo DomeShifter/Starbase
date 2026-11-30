@@ -321,6 +321,28 @@ pub(super) fn get(ctx: &egui::Context, store: &Backend, inbox: &Inbox, url: &str
     );
 }
 
+/// Like [`get`], a POST whose JSON answer is wanted (descriptive search, card 144).
+pub(super) fn post_get(ctx: &egui::Context, store: &Backend, inbox: &Inbox, url: &str, body: Json, wrap: impl FnOnce(Json) -> Got + 'static) {
+    let (inbox, ctx2) = (inbox.clone(), ctx.clone());
+    store.call(
+        ctx,
+        Method::Post,
+        url,
+        Some(body.to_string().into_bytes()),
+        Box::new(move |a| {
+            let g = match a {
+                Ok((200, b)) => wrap(serde_json::from_slice(&b).unwrap_or_default()),
+                Ok((s, b)) => {
+                    let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+                    Got::Error(crate::home::photos::said(&v, s))
+                }
+                Err(e) => Got::Error(e),
+            };
+            PhotoMode::push(&inbox, &ctx2, g);
+        }),
+    );
+}
+
 pub(super) fn post(ctx: &egui::Context, store: &Backend, inbox: &Inbox, url: &str, body: Json) {
     let (inbox, ctx2) = (inbox.clone(), ctx.clone());
     store.call(

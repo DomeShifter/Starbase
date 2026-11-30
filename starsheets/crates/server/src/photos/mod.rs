@@ -31,6 +31,9 @@
 pub mod albums;
 pub mod crs;
 pub mod decode;
+pub mod describe;
+#[cfg(test)]
+mod describe_tests;
 pub mod edits;
 mod events;
 mod everything;
