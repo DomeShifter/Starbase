@@ -69,7 +69,7 @@ const XML: &str = "http://www.w3.org/XML/1998/namespace";
 pub const PROCESS_VERSION: &str = "11.0";
 
 /// The `crs:` fields we own: written from our edits, removed on reset.
-const OWNED_CRS: [&str; 15] = [
+const OWNED_CRS: [&str; 19] = [
     "HasCrop",
     "CropTop",
     "CropLeft",
@@ -82,6 +82,10 @@ const OWNED_CRS: [&str; 15] = [
     "Shadows2012",
     "Saturation",
     "Vibrance",
+    "Whites2012",
+    "Blacks2012",
+    "Clarity2012",
+    "Dehaze",
     "IncrementalTemperature",
     "IncrementalTint",
     "ConvertToGrayscale",
@@ -345,6 +349,10 @@ fn import_crs(crs: &[(String, String)], orientation: Option<u16>, geo: Option<&G
         "shadows": int("Shadows2012"),
         "saturation": int("Saturation"),
         "vibrance": int("Vibrance"),
+        "whites": int("Whites2012"),
+        "blacks": int("Blacks2012"),
+        "clarity": int("Clarity2012"),
+        "dehaze": int("Dehaze"),
         "temperature": int("IncrementalTemperature"),
         "tint": int("IncrementalTint"),
     });
@@ -409,6 +417,10 @@ fn fields(e: &Edits, g: &Geo) -> Vec<(String, String)> {
         (e.shadows, "Shadows2012"),
         (e.saturation, "Saturation"),
         (e.vibrance, "Vibrance"),
+        (e.whites, "Whites2012"),
+        (e.blacks, "Blacks2012"),
+        (e.clarity, "Clarity2012"),
+        (e.dehaze, "Dehaze"),
         (e.temperature, "IncrementalTemperature"),
         (e.tint, "IncrementalTint"),
     ] {

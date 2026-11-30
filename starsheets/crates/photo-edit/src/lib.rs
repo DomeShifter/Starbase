@@ -4,8 +4,8 @@
 //! (wasm32), the server renders thumbnails and exports (native). The original file is never
 //! changed; edits are stored next to it (an XMP sidecar, written by the server).
 //!
-//! Order of operations (fixed): rot90 → flip → straighten → crop → tone (exposure, contrast,
-//! highlights/shadows) → colour (temperature/tint, saturation/vibrance) → filter. The EXIF
+//! Order of operations (fixed): rot90 → flip → straighten → crop → surroundings (dehaze, clarity) → tone
+//! (exposure, contrast, whites/blacks, highlights/shadows) → colour (temperature/tint, saturation/vibrance) → filter. The EXIF
 //! orientation comes before all of these: `render` expects an image already turned upright.
 //!
 //! The results approximate Lightroom's sliders of the same names; they are not the same maths
@@ -74,6 +74,10 @@ fn sanitize(e: &Edits) -> Edits {
         shadows: s(e.shadows),
         saturation: s(e.saturation),
         vibrance: s(e.vibrance),
+        whites: s(e.whites),
+        blacks: s(e.blacks),
+        clarity: s(e.clarity),
+        dehaze: s(e.dehaze),
         temperature: s(e.temperature),
         tint: s(e.tint),
         filter: e.filter.map(|f| Filter { name: f.name, amount: fin(f.amount, 0.0, 1.0, 0.0) }),

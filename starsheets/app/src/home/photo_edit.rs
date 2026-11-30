@@ -96,8 +96,29 @@ pub(super) struct Knob {
     pub set: fn(&mut Edits, f32),
 }
 
+/// Mean value of one histogram channel.
+fn hist_mean(h: &[u32; 256]) -> f64 {
+    let n: u64 = h.iter().map(|&c| c as u64).sum();
+    if n == 0 { 0.0 } else { h.iter().enumerate().map(|(i, &c)| i as u64 * c as u64).sum::<u64>() as f64 / n as f64 }
+}
+
+/// Counts of the pixels per value (luminance, red, green, blue) on a fixed stride, so a big
+/// picture costs little.
+fn histogram(img: &RgbaImage) -> Box<[[u32; 256]; 4]> {
+    let mut h = Box::new([[0u32; 256]; 4]);
+    let step = (img.width() as usize * img.height() as usize / 100_000).max(1);
+    for p in img.pixels().step_by(step) {
+        let l = 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32;
+        h[0][l.round().clamp(0.0, 255.0) as usize] += 1;
+        for c in 0..3 {
+            h[c + 1][p[c] as usize] += 1;
+        }
+    }
+    h
+}
+
 /// The Adjust tab's sliders, in Google Photos' order.
-pub(super) fn knobs() -> [Knob; 8] {
+pub(super) fn knobs() -> [Knob; 12] {
     fn i(v: f32) -> i32 {
         v.round().clamp(-100.0, 100.0) as i32
     }
@@ -106,6 +127,10 @@ pub(super) fn knobs() -> [Knob; 8] {
         Knob { key: "contrast", label: "Contrast", min: -100.0, max: 100.0, get: |e| e.contrast as f32, set: |e, v| e.contrast = i(v) },
         Knob { key: "highlights", label: "Highlights", min: -100.0, max: 100.0, get: |e| e.highlights as f32, set: |e, v| e.highlights = i(v) },
         Knob { key: "shadows", label: "Shadows", min: -100.0, max: 100.0, get: |e| e.shadows as f32, set: |e, v| e.shadows = i(v) },
+        Knob { key: "whites", label: "Whites", min: -100.0, max: 100.0, get: |e| e.whites as f32, set: |e, v| e.whites = i(v) },
+        Knob { key: "blacks", label: "Blacks", min: -100.0, max: 100.0, get: |e| e.blacks as f32, set: |e, v| e.blacks = i(v) },
+        Knob { key: "clarity", label: "Clarity", min: -100.0, max: 100.0, get: |e| e.clarity as f32, set: |e, v| e.clarity = i(v) },
+        Knob { key: "dehaze", label: "Dehaze", min: -100.0, max: 100.0, get: |e| e.dehaze as f32, set: |e, v| e.dehaze = i(v) },
         Knob { key: "saturation", label: "Saturation", min: -100.0, max: 100.0, get: |e| e.saturation as f32, set: |e, v| e.saturation = i(v) },
         Knob { key: "vibrance", label: "Vibrance", min: -100.0, max: 100.0, get: |e| e.vibrance as f32, set: |e, v| e.vibrance = i(v) },
         Knob { key: "temperature", label: "Warmth", min: -100.0, max: 100.0, get: |e| e.temperature as f32, set: |e, v| e.temperature = i(v) },
@@ -114,8 +139,10 @@ pub(super) fn knobs() -> [Knob; 8] {
 }
 
 /// The Adjust groups: name, slider keys. Light first, then Colour.
-pub(super) const GROUPS: [(&str, &str, [&str; 4]); 2] =
-    [("light", "Light", ["exposure", "contrast", "highlights", "shadows"]), ("colour", "Colour", ["saturation", "vibrance", "temperature", "tint"])];
+pub(super) const GROUPS: [(&str, &str, &[&str]); 2] = [
+    ("light", "Light", &["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "clarity", "dehaze"]),
+    ("colour", "Colour", &["saturation", "vibrance", "temperature", "tint"]),
+];
 
 /// A question over the editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,6 +242,8 @@ pub(super) struct Editor {
     original: Option<egui::TextureHandle>,
     /// What the preview texture shows: the edits rendered, and whether at half size.
     shown: Option<(Edits, bool)>,
+    /// Counts of the preview's pixels per value: luminance, red, green, blue (for the histogram).
+    hist: Option<Box<[[u32; 256]; 4]>>,
     filter_tex: Vec<egui::TextureHandle>,
     filter_for: Option<Edits>,
     /// Time of the last render (ms) and how many there were, for the test hook.
@@ -286,6 +315,7 @@ impl Editor {
             preview: None,
             original: None,
             shown: None,
+            hist: None,
             filter_tex: Vec::new(),
             filter_for: None,
             render_ms: 0.0,
@@ -760,7 +790,11 @@ impl Editor {
         }
         let from = if coarse { self.coarse.as_ref().unwrap_or(src) } else { src };
         let t0 = now_ms();
-        let img = to_color_image(&render(from, &want));
+        let rendered = render(from, &want);
+        if !coarse {
+            self.hist = Some(histogram(&rendered));
+        }
+        let img = to_color_image(&rendered);
         let ms = now_ms() - t0;
         if !coarse {
             self.render_ms = ms;
@@ -1313,6 +1347,9 @@ impl Editor {
             if self.folded[g] {
                 continue;
             }
+            if key == "light" {
+                self.histogram_chart(ui);
+            }
             for k in knobs().iter().filter(|k| GROUPS[g].2.contains(&k.key)) {
                 let mut v = (k.get)(&self.edits);
                 let exposure = k.key == "exposure";
@@ -1328,6 +1365,26 @@ impl Editor {
         }
         // Room under the last slider so it never sits against the panel's edge.
         ui.add_space(house::XL);
+    }
+
+    /// A small chart of the preview's tones: luminance filled, red, green and blue as lines.
+    fn histogram_chart(&self, ui: &mut Ui) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::hover());
+        house::target(ui.ctx(), "photo_edit:histogram", rect);
+        let p = ui.painter();
+        p.rect_filled(rect, 4.0, Color32::from_white_alpha(10));
+        if let Some(h) = &self.hist {
+            let top = h.iter().flatten().copied().max().unwrap_or(1).max(1) as f32;
+            let at = |i: usize, v: u32| pos2(rect.left() + rect.width() * (i as f32 + 0.5) / 256.0, rect.bottom() - 2.0 - (rect.height() - 4.0) * (v as f32 / top).sqrt());
+            for i in 0..256 {
+                p.line_segment([pos2(at(i, 0).x, rect.bottom() - 2.0), at(i, h[0][i])], Stroke::new(rect.width() / 256.0, Color32::from_white_alpha(70)));
+            }
+            for (c, col) in [(1, Color32::from_rgb(230, 90, 90)), (2, Color32::from_rgb(90, 200, 110)), (3, Color32::from_rgb(100, 140, 240))] {
+                let line: Vec<egui::Pos2> = (0..256).map(|i| at(i, h[c][i])).collect();
+                p.add(egui::Shape::line(line, Stroke::new(1.0, col.gamma_multiply(0.8))));
+            }
+        }
+        ui.add_space(house::XS);
     }
 
     fn filters_panel(&mut self, ui: &mut Ui) {
@@ -1884,6 +1941,7 @@ impl Editor {
             "panel": { "shared": true, "tabs": ["Crop", "Adjust", "Filters"], "tabKeys": ["C", "A", "F"], "current": self.tab.name() },
             // Card 95 PR 4: Adjust groups (targets photo_edit:group:<g>, group_reset:<g>, slider:<key>, menu, auto, red_eye).
             "adjust": {
+                "histogram": self.hist.as_ref().map(|h| json!({"pixels": h[0].iter().sum::<u32>(), "lumaMean": hist_mean(&h[0]), "lumaMin": h[0].iter().position(|&n| n > 0), "lumaMax": h[0].iter().rposition(|&n| n > 0)})),
                 "groups": GROUPS.iter().enumerate().map(|(i, g)| json!({"key": g.0, "folded": self.folded[i], "changed": self.group_changed(i)})).collect::<Vec<_>>(),
                 "sliderFrom": "middle",
                 "arrowStep": 1,
