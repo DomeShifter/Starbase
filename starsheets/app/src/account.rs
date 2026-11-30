@@ -156,6 +156,7 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         "folders": FOLDERS_STATE.with(|s| s.borrow().clone()),
         "storage": STORAGE_STATE.with(|s| s.borrow().clone()),
         "backupFolders": BACKUP_FOLDERS_STATE.with(|s| s.borrow().clone()),
+        "backupNote": BACKUP_NOTE_STATE.with(|s| s.borrow().clone()),
         "aiTags": crate::aitags::test_state(),
         "next": crate::continueto::from_address(),
     })
@@ -511,6 +512,8 @@ thread_local! {
     static STORAGE_STATE: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
     /// The test hook's view of Settings > Backups > Extra folders as last drawn: each folder's
     /// account, name, path, included and why (null until the tab has been shown).
+    static BACKUP_NOTE_STATE: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
+    /// (see above) the done message and error shown on the Backups tab, for the test hook.
     static BACKUP_FOLDERS_STATE: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
 }
 
@@ -882,7 +885,13 @@ impl Account {
                     self.error = None;
                     self.load_devices(ctx);
                 }
-                Reply::Error(e) => self.error = Some(e),
+                Reply::Error(e) => {
+                    self.error = Some(e);
+                    // A failed save must not leave a switch (Backups > Extra folders) in the new position.
+                    if self.backup.is_some() {
+                        call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
+                    }
+                }
                 Reply::Done(msg) => {
                     self.done = Some(msg);
                     self.error = None;
@@ -1739,6 +1748,7 @@ impl Account {
             }
             if let Some(folders) = v["folders"].as_array().filter(|f| !f.is_empty()) {
                 BACKUP_FOLDERS_STATE.with(|s| *s.borrow_mut() = json!(folders));
+                BACKUP_NOTE_STATE.with(|s| *s.borrow_mut() = json!({ "done": self.done, "error": self.error }));
                 house::gap(ui);
                 house::section(ui, "Extra folders");
                 house::note(
