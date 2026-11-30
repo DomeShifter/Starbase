@@ -182,7 +182,7 @@ pub fn side_panel<R>(ui: &mut Ui, look: &Look, id: &str, title: &str, area: Rect
                 close = Some(resp.on_hover_text(format!("Close {title}")).on_hover_cursor(egui::CursorIcon::PointingHand));
             });
         });
-    c.add_space(space::S);
+        c.add_space(space::S);
     }
     let inner = body(&mut c);
     if close.as_ref().is_some_and(Response::clicked) {
