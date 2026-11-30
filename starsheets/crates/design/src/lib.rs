@@ -171,12 +171,22 @@ pub mod current {
 
     /// Photos: the map view, the grey box drawn while a picture loads and the dark box behind a video.
     pub mod photos {
-        use super::Hex;
+        use super::{Hex, Rgba};
         pub const MAP_SEA: Hex = 0x171A1F;
         pub const MAP_LAND: Hex = 0x2B3037;
         pub const MAP_COAST: Hex = 0x5F6670;
         pub const MAP_BORDER: Hex = 0x4A5058;
         pub const MAP_LABEL: Hex = 0x9AA0A6;
+        /// The grey square that stands for a picture still loading on the map.
+        pub const MAP_MARKER: Hex = 0x5F6368;
+        /// The red pin of a single place.
+        pub const MAP_PIN: Hex = 0xEA4335;
+        /// The dark, slightly see-through bar behind the List | Map switch, round buttons and the top strip.
+        pub const MAP_SCRIM: Rgba = [0x10, 0x11, 0x14, 235];
+        /// The lit half of the List | Map switch.
+        pub const MAP_SWITCH_LIT: Rgba = [255, 255, 255, 24];
+        /// A faint dark wash over a picture on the map list tile.
+        pub const MAP_TILE_SHADE: Rgba = [0, 0, 0, 40];
         pub const LOADING: Hex = 0xE8EAED;
         pub const VIDEO_BOX: Hex = 0x3C4043;
         /// The photo editor (card #95, mockup card95-main.svg): the stage behind the picture, a step
