@@ -66,7 +66,7 @@ impl Home {
         if self.accounts && single && !is_space && !may_share {
             let r = rects.borrow().last().map(|(_, r)| *r);
             if let Some(r) = r
-                && starbase_design::share_rule::note(ui, r, ui.id().with("drive_share_note"))
+                && starbase_design::share_rule::note(ui, r, ui.scope_id().with("drive_share_note"))
             {
                 house::target(ui.ctx(), "share:note", r);
             }

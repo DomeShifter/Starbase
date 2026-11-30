@@ -785,7 +785,7 @@ impl PhotoMode {
                     }
                     if *h == Head::Share
                         && !album_share_allowed(&self.alb.role)
-                        && starbase_design::share_rule::note(ui, r.rect, ui.id().with("album_share_note"))
+                        && starbase_design::share_rule::note(ui, r.rect, ui.scope_id().with("album_share_note"))
                     {
                         house::target(&ctx, "share:note", r.rect);
                     }
