@@ -298,7 +298,7 @@ impl Share {
                     ui.vertical(|ui| {
                         // Name and user name close together, as in Docs.
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(RichText::new(&p.name).size(house::BODY).color(theme::TEXT));
+                        ui.label(RichText::new(&p.name).size(house::BODY).color(theme::text()));
                         house::note(ui, &p.username);
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

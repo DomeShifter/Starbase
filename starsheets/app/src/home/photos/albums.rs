@@ -224,6 +224,15 @@ pub(super) enum Head {
     AddPhotos,
 }
 
+/// The house button for one of an album's title-row buttons.
+fn head_pill(h: Head) -> starbase_design::ui::Pill {
+    match h {
+        Head::Share => house::primary("Share"),
+        Head::Slideshow => house::secondary("Slideshow"),
+        Head::AddPhotos => house::secondary("Add photos"),
+    }
+}
+
 /// A row of an opened album's ⋮ menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum More {
@@ -719,6 +728,7 @@ impl PhotoMode {
         let albums = t == Tab::Albums;
         let manage = albums && may(&self.alb.role).1;
         let (head, more) = if albums { album_head(&self.alb.role, c.owner.is_empty(), !self.pics.is_empty()) } else { (Vec::new(), Vec::new()) };
+        let mut wrap = false;
         ui.horizontal(|ui| {
             let title = egui::Label::new(RichText::new(&c.name).size(house::TITLE).color(theme::text()))
                 .sense(if manage { Sense::click() } else { Sense::hover() })
@@ -737,55 +747,18 @@ impl PhotoMode {
                 self.create(&ctx, store, &c.name, true);
             }
             // Right to left: the first added is the rightmost (⋮), Share ends up leftmost.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !more.is_empty() {
-                    let b = house::icon_button(ui, "more_vert", "More", self.alb.more);
-                    house::target(&ctx, "album:more", b.rect);
-                    let open = egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                        house::menu(ui, 220.0);
-                        for m in &more {
-                            match m {
-                                More::Rename => {
-                                    if house::menu_row(ui, Some("edit"), "Rename", "", true) {
-                                        self.alb.text = c.name.clone();
-                                        self.alb.ask = Ask::Rename;
-                                    }
-                                }
-                                More::DownloadAll => {
-                                    if house::menu_row(ui, Some("download"), "Download all", "", true) {
-                                        self.download_album(&ctx);
-                                    }
-                                }
-                                More::Delete => {
-                                    house::menu_sep(ui);
-                                    if house::menu_row_danger(ui, Some("delete"), "Delete album", "", true) {
-                                        self.alb.ask = Ask::Delete;
-                                    }
-                                }
-                            }
-                        }
-                    });
-                    self.alb.more = open.is_some();
-                }
-                for h in head.iter().rev() {
-                    let (r, names): (egui::Response, &[&str]) = match h {
-                        Head::AddPhotos => (ui.add(house::secondary("Add photos")), &["album:add", "pill-Add photos"]),
-                        Head::Slideshow => (ui.add(house::secondary("Slideshow")), &["album:slideshow"]),
-                        Head::Share => (ui.add(house::primary("Share")), &["album:share", "pill-Share"]),
-                    };
-                    for n in names {
-                        house::target(&ctx, n, r.rect);
-                    }
-                    if r.clicked() {
-                        match h {
-                            Head::AddPhotos => self.open_picker(&ctx, store),
-                            Head::Slideshow => self.slideshow(&ctx),
-                            Head::Share => self.alb.share.open(&ctx, store, &self.library_inbox, c),
-                        }
-                    }
-                }
-            });
+            // At narrow widths (e.g. 640) the buttons don't fit beside the title: they get their own row
+            // below it instead of being pushed off the window's right edge.
+            wrap = self.album_buttons_width(ui, &head, &more) > ui.available_width();
+            if !wrap {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.album_buttons(ui, store, c, &head, &more));
+            }
         });
+        if wrap {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.album_buttons(ui, store, c, &head, &more));
+            });
+        }
         if albums && !c.owner.is_empty() {
             let r = ui.label(
                 RichText::new(format!("Shared by {} · {}", c.owner_name, role_words(&self.alb.role))).size(house::NOTE).color(theme::text_dim()),
@@ -797,6 +770,64 @@ impl PhotoMode {
                 RichText::new(format!("Shared with {n} {}", if n == 1 { "person" } else { "people" })).size(house::NOTE).color(theme::text_dim()),
             );
             house::target(&ctx, "album:shared_with", r.rect);
+        }
+    }
+
+    /// How wide the title row's buttons (Share, Slideshow, Add photos, ⋮) are, with their gaps.
+    fn album_buttons_width(&self, ui: &Ui, head: &[Head], more: &[More]) -> f32 {
+        let gap = ui.spacing().item_spacing.x;
+        let pills: f32 = head.iter().map(|h| head_pill(*h).width(ui) + gap).sum();
+        pills + if more.is_empty() { 0.0 } else { house::BUTTON_HEIGHT + gap }
+    }
+
+    /// The title row's buttons, laid out right to left.
+    fn album_buttons(&mut self, ui: &mut Ui, store: &Backend, c: &Card, head: &[Head], more: &[More]) {
+        let ctx = ui.ctx().clone();
+        if !more.is_empty() {
+            let b = house::icon_button(ui, "more_vert", "More", self.alb.more);
+            house::target(&ctx, "album:more", b.rect);
+            let open = egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                house::menu(ui, 220.0);
+                for m in more {
+                    match m {
+                        More::Rename => {
+                            if house::menu_row(ui, Some("edit"), "Rename", "", true) {
+                                self.alb.text = c.name.clone();
+                                self.alb.ask = Ask::Rename;
+                            }
+                        }
+                        More::DownloadAll => {
+                            if house::menu_row(ui, Some("download"), "Download all", "", true) {
+                                self.download_album(&ctx);
+                            }
+                        }
+                        More::Delete => {
+                            house::menu_sep(ui);
+                            if house::menu_row_danger(ui, Some("delete"), "Delete album", "", true) {
+                                self.alb.ask = Ask::Delete;
+                            }
+                        }
+                    }
+                }
+            });
+            self.alb.more = open.is_some();
+        }
+        for h in head.iter().rev() {
+            let (r, names): (egui::Response, &[&str]) = match h {
+                Head::AddPhotos => (ui.add(head_pill(*h)), &["album:add", "pill-Add photos"]),
+                Head::Slideshow => (ui.add(head_pill(*h)), &["album:slideshow"]),
+                Head::Share => (ui.add(head_pill(*h)), &["album:share", "pill-Share"]),
+            };
+            for n in names {
+                house::target(&ctx, n, r.rect);
+            }
+            if r.clicked() {
+                match h {
+                    Head::AddPhotos => self.open_picker(&ctx, store),
+                    Head::Slideshow => self.slideshow(&ctx),
+                    Head::Share => self.alb.share.open(&ctx, store, &self.library_inbox, c),
+                }
+            }
         }
     }
 
@@ -978,6 +1009,26 @@ impl PhotoMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// At a 640-wide window an album's title row can't hold Share, Slideshow, Add photos and ⋮
+    /// next to a long title: the buttons move to their own row and stay inside the window.
+    #[test]
+    fn album_buttons_stay_inside_a_640_window() {
+        use egui_kittest::Harness;
+        let store = Backend::default();
+        let mut pm = PhotoMode::default();
+        pm.alb.tab = Tab::Albums;
+        pm.alb.role = "manager".into();
+        pm.pics.push(super::super::Pic::default());
+        let card = Card { name: "Summer holiday in the Lake District, 2026".into(), ..Card::default() };
+        let mut h = Harness::builder().with_size(egui::vec2(640.0, 400.0)).build_ui(move |ui| pm.album_head_ui(ui, &store, &card));
+        h.run();
+        let win = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0));
+        for t in ["album:slideshow", "album:share", "album:add", "album:more"] {
+            let r = house::target_rect(&h.ctx, t).unwrap_or_else(|| panic!("{t} not drawn"));
+            assert!(win.contains_rect(r), "{t} at {r:?} is outside the 640 window");
+        }
+    }
 
     /// Card 127 step 7: every role × mine × pictures gives the right buttons and ⋮ rows.
     #[test]

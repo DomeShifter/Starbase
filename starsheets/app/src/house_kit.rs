@@ -542,17 +542,9 @@ pub fn gallery_state() -> Value {
     })
 }
 
-/// WCAG contrast of two palette colours, for the swatches.
+/// WCAG contrast of two palette colours, for the swatches (the shared rule in the design crate).
 fn contrast(a: starbase_design::Hex, b: starbase_design::Hex) -> f32 {
-    let lum = |h| {
-        let ch = starbase_design::parts(h).map(|v| {
-            let x = f32::from(v) / 255.0;
-            if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
-        });
-        0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
-    };
-    let (x, y) = (lum(a), lum(b));
-    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    starbase_design::contrast(a, b)
 }
 
 /// The hidden component gallery (`?gallery` with the test hook on, no menu entry): every house piece

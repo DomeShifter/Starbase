@@ -654,3 +654,16 @@ pub mod ui;
 mod blocks_check;
 
 pub mod browser;
+
+/// WCAG contrast ratio of two palette colours (1.0 ..= 21.0); text needs at least 4.5.
+pub fn contrast(a: Hex, b: Hex) -> f32 {
+    let lum = |h| {
+        let ch = parts(h).map(|v| {
+            let x = f32::from(v) / 255.0;
+            if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+        });
+        0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}

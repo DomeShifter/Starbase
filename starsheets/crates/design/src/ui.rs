@@ -152,6 +152,14 @@ impl Pill {
     pub fn label(&self) -> &str {
         &self.label
     }
+
+    /// The width this button will take in `ui` (to decide whether a row of buttons still fits).
+    pub fn width(&self, ui: &Ui) -> f32 {
+        let font = egui::FontId::proportional(text::BODY);
+        let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
+        let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
+        (galley.size().x + 2.0 * space::L).max(min.x)
+    }
 }
 
 impl egui::Widget for Pill {
@@ -159,7 +167,7 @@ impl egui::Widget for Pill {
         let font = egui::FontId::proportional(text::BODY);
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
-        let width = (galley.size().x + 2.0 * space::L).max(min.x);
+        let width = self.width(ui);
         let (rect, response) = ui.allocate_exact_size(vec2(width, size::BUTTON_HEIGHT.max(min.y)), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &self.label));
         if ui.is_rect_visible(rect) {
