@@ -26,8 +26,10 @@ def make_file(s, name):
     return fid
 
 
-def open_versions(s, name):
-    s.open("drive"); time.sleep(3)
+def open_versions(s, name, theme="light"):
+    # Drive dialogs follow Settings > Appearance > Dark (localStorage), not the browser colour scheme.
+    s.pg.evaluate(f"localStorage.setItem('starbase_drive_dark','{1 if theme == 'dark' else 0}')")
+    s.open("drive"); s.pg.reload(); time.sleep(4)
     s.click_xy(500, 32); subprocess.run(["xdotool", "type", "--delay", "40", name[:-5]]); s.key("Return"); time.sleep(3)
     s.right_click_xy(*ROW); time.sleep(1)
     s.click_text("Version history"); time.sleep(2)
@@ -69,13 +71,13 @@ def run(base, testn):
         print(f"{'PASS' if ok else 'FAIL'} [{br}] {what} {'' if ok else got}", flush=True)
 
     for br in BROWSERS:
-        for theme in ("light", "dark"):
+        for theme in os.environ.get("THEMES", "light,dark").split(","):
             try:
                 name = f"Hist {br} {theme} {int(time.time()) % 100000}.txt"
                 with Session(br, testn=testn, base=base, outdir="shots", theme=theme) as s:
                     s.sign_in("ada")
                     fid = make_file(s, name)
-                    open_versions(s, name)
+                    open_versions(s, name, theme)
                     rows = s.snapshot("home.versions") or []
                     rec(br, f"{theme}: three rows, current first", len(rows) == 3 and rows[0].endswith("Current version"), rows)
                     s.shot(f"{br}-{theme}-editor-list")
@@ -100,7 +102,7 @@ def run(base, testn):
                     smoke(s, rec, br, theme)
                 with Session(br, testn=testn, base=base, outdir="shots", theme=theme) as s:
                     s.sign_in("bob")
-                    open_versions(s, name)
+                    open_versions(s, name, theme)
                     st = s.snapshot("home.version_panel") or {}
                     rows = s.snapshot("home.versions") or []
                     rec(br, f"{theme}: viewer sees list", len(rows) >= 3, rows)
