@@ -1496,15 +1496,12 @@ impl Account {
     /// one went, "Back up now", and the backups kept, each with "Restore" (copies your files from
     /// then into a new folder; nothing is overwritten). See the server's backup.rs.
     fn load_owner_tab(&mut self, ctx: &egui::Context) {
-        match self.settings_tab {
-            2 => {
-                self.server_signup_loaded = false;
-                self.server_preview_loaded = false;
-                call(&self.inbox, ctx, Method::Get, "api/signup/settings", None, signup_reply);
-                call(&self.inbox, ctx, Method::Get, "api/link-preview/settings", None, link_preview_reply);
-                self.load_storage(ctx);
-            }
-            _ => {}
+        if self.settings_tab == 2 {
+            self.server_signup_loaded = false;
+            self.server_preview_loaded = false;
+            call(&self.inbox, ctx, Method::Get, "api/signup/settings", None, signup_reply);
+            call(&self.inbox, ctx, Method::Get, "api/link-preview/settings", None, link_preview_reply);
+            self.load_storage(ctx);
         }
     }
 
@@ -1863,7 +1860,7 @@ impl Account {
             ui.add_space(24.0);
         });
         self.folder_tops = tops;
-        self.folders_offset = out.state.offset.y;
+        self.folders_offset = out.state.clamped_offset().y;
         // Sticky Save bar: while the storage choice is open and its own bar is out of view.
         let bar_seen = own_bar.is_some_and(|r| out.inner_rect.contains_rect(r));
         let mut sticky = false;
