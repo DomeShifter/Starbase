@@ -5,7 +5,8 @@
 //! album shows a picture only to someone who may see that picture right now (so a picture in a
 //! folder that stopped being shared simply doesn't show up for them).
 //!
-//! - `GET /api/photos/albums`: `{"albums": [{"id", "name", "count", "cover"}]}` (count = what I can see).
+//! - `GET /api/photos/albums`: `{"albums": [{"id", "name", "count", "cover", "files", "shared"}]}` (count = what I
+//!   can see; shared = I gave it members).
 //! - `POST /api/photos/albums` `{"name", "files"?: [ids]}`: a new album, `{"id", "name", "count"}`.
 //! - `GET /api/photos/albums/ID`: `{"id", "name", "photos", "waiting"}`, newest first.
 //! - `POST /api/photos/albums/ID/rename` `{"name"}`, `/add` `{"files": [ids]}`, `/remove`
@@ -189,7 +190,9 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
                 let vis: Vec<Seen> = files_of(&al).iter().filter_map(|f| seen(a, &acc, f)).collect();
                 // The ids of the pictures I may see in it: the viewer's Info panel lists a picture's albums from these.
                 let files: Vec<String> = vis.iter().map(|s| s.0.clone()).collect();
-                (al["id"].clone(), al["name"].clone(), vis, files)
+                // Shared with anyone: the Albums page says "· shared" under the card.
+                let shared = al["members"].as_array().is_some_and(|m| !m.is_empty());
+                (al["id"].clone(), al["name"].clone(), vis, files, shared)
             })
             .collect::<Vec<_>>();
         (mine, shared)
@@ -201,9 +204,9 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
         let (mine, shared) = got;
         let mine = mine
             .into_iter()
-            .map(|(id, name, vis, files)| {
+            .map(|(id, name, vis, files, shared)| {
                 let (rows, _) = rows_of(&app, vis);
-                json!({"id": id, "name": name, "count": rows.len(), "cover": cover(&rows), "files": files})
+                json!({"id": id, "name": name, "count": rows.len(), "cover": cover(&rows), "files": files, "shared": shared})
             })
             .collect::<Vec<_>>();
         // Albums other people shared with me: no file ids (the Info panel lists only my own albums).

@@ -106,7 +106,7 @@ def run(browser, testn, theme):
         print("bob sees", len(pics), "pictures; folder fields sent:", {p.get("folder") for p in sent}, flush=True)
         assert len(pics) == 2 and all(not p.get("folder") for p in sent), "a guest saw a folder name"
         t = tg(b)
-        for g in ("pill-Add photos", "pill-Share", "pill-Rename", "pill-Delete album"):
+        for g in ("pill-Add photos", "pill-Share", "pill-Rename", "pill-Delete album", "album:more"):
             assert g not in t, f"Viewer sees {g}"
         b.shot("4-viewer-album")
         b._at(*b._locate("photos:tile:0"))
