@@ -386,6 +386,25 @@ fn sidecar_edits_at(store: &Store, path: &str, geo: impl FnOnce() -> Option<side
 }
 
 /// The photo service of `store`, started on first use.
+/// The folder Photos keeps its index and thumbnails in for `store` ([`pick_cache`]: a local disk,
+/// normally the volume at /cache), worked out without starting Photos. Other copies the server can
+/// make again (prepared videos) are kept beside it, never in anyone's Drive.
+pub fn cache_root(store: &Store) -> PathBuf {
+    if let Some(p) = SERVICES.lock().unwrap_or_else(|e| e.into_inner()).get(&store.root) {
+        return p.cache.clone();
+    }
+    pick_cache(
+        std::env::var_os("STARBASE_PHOTOS_CACHE").filter(|v| !v.to_string_lossy().trim().is_empty()).map(PathBuf::from),
+        is_mount(Path::new("/cache")),
+        &store.root,
+        &store.meta(),
+        on_network,
+        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+    .0
+}
+
 pub fn service(store: &Store) -> Option<Arc<Photos>> {
     let mut all = SERVICES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(p) = all.get(&store.root) {
