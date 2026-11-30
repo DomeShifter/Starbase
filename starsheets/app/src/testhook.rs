@@ -416,6 +416,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
     json!({
         "screen": "sheet",
         // The top bar (card #51): the save icon's state and the word beside it.
+        "header": ctx.data(|m| m.get_temp::<(String, usize, usize, f32)>(egui::Id::unique(crate::shell::HEADER_STATE))).map(|(chip, shown, all, gap)| json!({"chip": chip, "menus_shown": shown, "menus": all, "gap": gap})),
         "bar": ctx.data(|m| m.get_temp::<(&'static str, &'static str)>(egui::Id::unique("starbase_bar_state"))).map(|(k, w)| json!({"save": k, "word": w})),
         "mention": crate::notes::mentions::test_state(),
         "spell": crate::spelling::test_state(p.app.editor.as_ref().map(|e| e.text.as_str())),
