@@ -38,6 +38,22 @@ def run(a, name):
         return colours(s, name, a.user)
 
 
+def docs_comment(a, name):
+    """Docs: the engine-drawn comment avatar must use the account colour (was blue, #386)."""
+    with sb.Session(browser=a.browser, testn=a.testn) as s:
+        s.sign_in(a.user, a.password)
+        s.open("docs", path=a.doc)
+        s.key("Type:Colour check")
+        s.key("ctrl+a")
+        s.key("ctrl+alt+m")  # new comment card: its avatar is drawn now
+        s.key("Type:Docs colour check")
+        av = (s.snapshot() or {}).get("avatars") or {}
+        account = av.get(name)
+        # Comments are signed "Name (username)"; the engine asks the app, which records "dot:<author>".
+        comment = next((v for k, v in av.items() if k.startswith("dot:") and f"({a.user})" in k), None)
+        return account, comment, av
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--testn", required=True)
@@ -45,12 +61,18 @@ def main() -> int:
     ap.add_argument("--password")
     ap.add_argument("--name", default="Ada Lovelace", help="display name before the rename")
     ap.add_argument("--file", default=None)
+    ap.add_argument("--doc", default=None)
     ap.add_argument("--browser", default="chromium")
     a = ap.parse_args()
     avatar, dot, av = run(a, a.name)
     print("before:", avatar, dot, av)
     ok = avatar is not None and avatar == dot
     print("PASS" if ok else "FAIL: avatar/comment and history dot differ")
+    acc, com, dav = docs_comment(a, a.name)
+    print("docs:", acc, com, dav)
+    if not (acc and acc == com):
+        print("FAIL: Docs comment avatar differs from the account avatar")
+        ok = False
     print("Now rename the account in 'Your name and colour' and rerun with --name <new name>: same colour expected.")
     return 0 if ok else 1
 

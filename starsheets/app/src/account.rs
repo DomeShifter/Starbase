@@ -256,7 +256,9 @@ pub fn me_ui(ui: &mut Ui) {
                 ui.add_space(house::S);
                 ui.label(RichText::new(format!("Hi, {}!", me.name)).size(22.0).color(theme::text()));
                 ui.add_space(house::M);
-                if ui.add(house::secondary("Your name and colour")).clicked() {
+                let profile = ui.add(house::secondary("Your name and colour"));
+                house::target(ui.ctx(), "account:profile", profile.rect);
+                if profile.clicked() {
                     ask(ui, "profile");
                     ui.close();
                 }
