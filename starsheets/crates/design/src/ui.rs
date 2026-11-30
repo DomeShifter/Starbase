@@ -14,10 +14,17 @@ use egui::{Color32, CornerRadius, Frame, Margin, Response, RichText, Sense, Stro
 
 mod side_panel;
 pub use side_panel::*;
+pub mod message_bar;
+pub use message_bar::{Message, MessageBarOut, message_bar};
 
 const fn rgb(hex: crate::Hex) -> Color32 {
     let [r, g, b] = crate::parts(hex);
     Color32::from_rgb(r, g, b)
+}
+
+/// A `deep_space::shadow` token as an egui shadow (black at the token's alpha).
+fn shadow_of(s: crate::deep_space::Shadow) -> egui::epaint::Shadow {
+    egui::epaint::Shadow { offset: [0, s.y], blur: s.blur, spread: 0, color: Color32::from_black_alpha(s.alpha) }
 }
 
 /// The colours the pieces use, light or dark.

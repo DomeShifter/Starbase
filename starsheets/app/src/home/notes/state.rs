@@ -96,6 +96,8 @@ pub(in crate::home) struct Notes {
     pub(super) editor: Option<Editor>,
     /// The note deleted last, for the "Undo" line.
     pub(super) undo: Option<String>,
+    /// The note whose Undo is on the message bar now.
+    pub(super) undo_said: Option<String>,
     /// A delete-forever waiting for the confirm dialog's answer.
     pub(super) confirm: Option<Sure>,
     /// The "New notebook" dialog's name field, and the folder it was asked for in (else Starbase Drive).

@@ -407,93 +407,34 @@ pub fn field_error(ui: &mut Ui, text: &str) {
 
 // ---------------------------------------------------------------- snackbar
 
-struct Snack {
-    text: String,
-    action: Option<String>,
-    until: f64,
-}
-
-static SNACK: std::sync::Mutex<Option<Snack>> = std::sync::Mutex::new(None);
-
-/// Shows a snackbar for something that already happened ("Moved to Reports"), bottom-left: 4 s,
-/// 8 s with an action (Undo), and it stays while hovered. A new one replaces the old.
+/// Shows a message on the shared bar (`ui::message_bar`) for something that already happened
+/// ("Moved to Reports"): 4 s, 8 s with an action (Undo), and it stays while hovered.
 pub fn snackbar(ctx: &egui::Context, text: &str, action: Option<&str>) {
-    let ms = if action.is_some() { deep_space::motion::SNACKBAR_ACTION } else { deep_space::motion::SNACKBAR };
-    let until = ctx.input(|i| i.time) + f64::from(ms) / 1000.0;
-    *SNACK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Snack { text: text.to_string(), action: action.map(str::to_string), until });
-    ctx.request_repaint();
+    starbase_design::ui::message_bar::say(ctx, "snackbar", text, action);
 }
 
-/// The snackbar showing now, for the test hook: `{ "text", "action" }` or null.
+/// The message showing now, for the test hook: `{ "text", "action" }` or null.
 pub fn snackbar_state() -> Value {
-    match SNACK.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        Some(s) => json!({ "text": s.text, "action": s.action }),
+    match SNACK_SEEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        Some((text, action)) => json!({ "text": text, "action": action }),
         None => Value::Null,
     }
 }
 
-/// The snackbar's box: `toast_bg`, 8 px corners, elevation 1, 344–480 px wide, 48 high. Returns
-/// the action's response, if it has one.
-fn snack_body(ui: &mut Ui, p: &Palette, words: &str, action: Option<&str>) -> Option<egui::Response> {
-    let mut out = None;
-    Frame::new()
-        .fill(c(p.toast_bg))
-        .corner_radius(CornerRadius::same(radius::MEDIUM))
-        .shadow(shadow(deep_space::shadow::MENU, p))
-        .inner_margin(egui::Margin::symmetric(space::L as i8, 0))
-        .show(ui, |ui| {
-            ui.set_min_size(vec2(344.0 - 2.0 * space::L, ROW_ONE));
-            ui.set_max_width(480.0 - 2.0 * space::L);
-            ui.horizontal_centered(|ui| {
-                ui.label(RichText::new(words).size(text::BODY).color(c(p.toast_text)));
-                if let Some(a) = action {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let b = egui::Button::new(RichText::new(a).size(text::BODY).strong().color(c(p.toast_action))).frame(false);
-                        out = Some(ui.add(b));
-                    });
-                }
-            });
-        });
-    out
-}
+static SNACK_SEEN: std::sync::Mutex<Option<(String, Option<String>)>> = std::sync::Mutex::new(None);
 
-/// Draws the current snackbar, if any; true when its action (Undo) was clicked this frame (the
-/// snackbar then closes). Call once a frame. Targets `snackbar`, `snackbar:action`.
+/// Draws the shared message bar; true when a [`snackbar`]'s action (Undo) was clicked this frame.
+/// Call once a frame. Targets `snackbar`, `snackbar:action` (and the `message-bar` ones).
 pub fn show_snackbar(ctx: &egui::Context) -> bool {
-    let now = ctx.input(|i| i.time);
-    let (words, action) = {
-        let mut snack = SNACK.lock().unwrap_or_else(|e| e.into_inner());
-        match snack.as_ref() {
-            Some(s) if now < s.until => (s.text.clone(), s.action.clone()),
-            Some(_) => {
-                *snack = None;
-                return false;
-            }
-            None => return false,
-        }
-    };
-    let p = palette();
-    let mut clicked = false;
-    let area = egui::Area::new(egui::Id::unique("house_snackbar"))
-        .order(egui::Order::Foreground)
-        .anchor(Align2::LEFT_BOTTOM, vec2(space::XL, -space::XL))
-        .show(ctx, |ui| {
-            if let Some(r) = snack_body(ui, &p, &words, action.as_deref()) {
-                target(ctx, "snackbar:action", r.rect);
-                clicked = r.clicked();
-            }
-        });
-    target(ctx, "snackbar", area.response.rect);
-    let mut snack = SNACK.lock().unwrap_or_else(|e| e.into_inner());
-    if clicked {
-        *snack = None;
-    } else if area.response.contains_pointer()
-        && let Some(s) = snack.as_mut()
-    {
-        s.until = s.until.max(now + 1.0);
+    let out = super::show_message(ctx);
+    *SNACK_SEEN.lock().unwrap_or_else(|e| e.into_inner()) = starbase_design::ui::message_bar::current(ctx).map(|m| (m.text, m.action));
+    if let Some(r) = out.bar {
+        target(ctx, "snackbar", r);
     }
-    ctx.request_repaint_after(std::time::Duration::from_millis(200));
-    clicked
+    if let Some(r) = out.action {
+        target(ctx, "snackbar:action", r);
+    }
+    starbase_design::ui::message_bar::take_action(ctx, "snackbar")
 }
 
 // ---------------------------------------------------------------- gallery

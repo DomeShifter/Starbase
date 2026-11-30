@@ -348,7 +348,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         return json!({ "screen": "signin", "account": crate::account::test_state(ctx) });
     }
     if p.home.active {
-        return json!({ "screen": "home", "snackbar": crate::house::snackbar_state(), "home": p.home.test_state(), "tooltips": tooltip_count(ctx), "account": crate::account::test_state(ctx), "targets": crate::house::targets(ctx), "target_sizes": crate::house::target_sizes(ctx), "cmdsearch": crate::house::cmdsearch_state(ctx) });
+        return json!({ "screen": "home", "snackbar": crate::house::snackbar_state(), "message_bar": starbase_design::ui::message_bar::current(ctx).map(|m| json!({ "text": m.text, "action": m.action, "owner": m.owner })), "home": p.home.test_state(), "tooltips": tooltip_count(ctx), "account": crate::account::test_state(ctx), "targets": crate::house::targets(ctx), "target_sizes": crate::house::target_sizes(ctx), "cmdsearch": crate::house::cmdsearch_state(ctx) });
     }
     let Some(doc) = p.app.session.active() else {
         return json!({ "screen": "sheet", "file": null, "mention": crate::notes::mentions::test_state() });

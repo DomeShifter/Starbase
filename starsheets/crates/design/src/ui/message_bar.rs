@@ -1,0 +1,265 @@
+//! The one message bar ("Moved to the bin   Undo") every app uses for something that already
+//! happened. Bottom-left, house snackbar colours (light and dark), an optional action button (Undo,
+//! Open album…), a close ×, and an auto-hide timer (4 s, 8 s with an action, kept while hovered).
+//! The text wraps on a narrow window so the button always stays on screen.
+//!
+//! Two ways to use it:
+//! - an app-wide message: [`say`] from anywhere, [`show`] once a frame, [`take_action`] by whoever
+//!   said it (`owner`) to learn its button was clicked;
+//! - a screen that keeps its own state (Drive's undo note, Photos' note…): hold a [`Message`] and
+//!   call [`message_bar`] once a frame.
+//!
+//! The design-blocks check (`raw-toast`) fails new hand-made toasts in app code.
+
+use super::Look;
+use crate::current::{radius, space, text};
+use crate::deep_space;
+use egui::{Align2, Color32, CornerRadius, Frame, Rect, RichText, Ui, vec2};
+
+/// The widest the bar gets.
+pub const MESSAGE_BAR_MAX_WIDTH: f32 = 480.0;
+/// The bar's gap from the window's left and bottom edges.
+pub const MESSAGE_BAR_MARGIN: f32 = space::XL;
+const ROW: f32 = 48.0;
+
+/// A message on the bar: its words, its button (if any) and when it goes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    pub text: String,
+    pub action: Option<String>,
+    /// Who said it (for [`take_action`]); free text such as "drive".
+    pub owner: String,
+    /// `ctx.input(|i| i.time)` when it hides.
+    pub until: f64,
+}
+
+impl Message {
+    /// A message said at `now` (seconds): shows 4 s, 8 s with an action.
+    pub fn new(now: f64, owner: &str, text: &str, action: Option<&str>) -> Message {
+        let ms = if action.is_some() { deep_space::motion::SNACKBAR_ACTION } else { deep_space::motion::SNACKBAR };
+        Message { text: text.to_string(), action: action.map(str::to_string), owner: owner.to_string(), until: now + f64::from(ms) / 1000.0 }
+    }
+
+    pub fn expired(&self, now: f64) -> bool {
+        now >= self.until
+    }
+}
+
+/// What [`message_bar`] drew this frame (rects for test targets).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MessageBarOut {
+    /// The whole bar (`message-bar`).
+    pub bar: Option<Rect>,
+    /// The action button (`message-bar:action`).
+    pub action: Option<Rect>,
+    /// The close × (`message-bar:close`).
+    pub close: Option<Rect>,
+    pub action_clicked: bool,
+    pub closed: bool,
+}
+
+/// How wide the bar is in a window `screen_width` wide.
+pub fn message_bar_width(screen_width: f32) -> f32 {
+    (screen_width - 2.0 * MESSAGE_BAR_MARGIN).clamp(0.0, MESSAGE_BAR_MAX_WIDTH)
+}
+
+fn colours(look: &Look) -> (Color32, Color32, Color32) {
+    let p = if *look == Look::DARK { &deep_space::DARK } else { &deep_space::LIGHT };
+    (super::rgb(p.toast_bg), super::rgb(p.toast_text), super::rgb(p.toast_action))
+}
+
+/// Draws `msg` (if it hasn't run out; `None` once it has, and the caller drops it). Hovering keeps
+/// it up. The caller acts on `action_clicked` / `closed` and drops its message then.
+pub fn message_bar(ctx: &egui::Context, look: &Look, msg: &mut Option<Message>) -> MessageBarOut {
+    let now = ctx.input(|i| i.time);
+    let Some(m) = msg.as_ref() else { return MessageBarOut::default() };
+    if m.expired(now) {
+        *msg = None;
+        return MessageBarOut::default();
+    }
+    let (bg, fg, act) = colours(look);
+    let screen = ctx.content_rect();
+    let width = message_bar_width(screen.width());
+    let mut out = MessageBarOut::default();
+    let (words, action) = (m.text.clone(), m.action.clone());
+    let area = egui::Area::new(egui::Id::new("starbase_message_bar"))
+        .order(egui::Order::Tooltip)
+        .anchor(Align2::LEFT_BOTTOM, vec2(MESSAGE_BAR_MARGIN, -MESSAGE_BAR_MARGIN))
+        .show(ctx, |ui| {
+            let pad = space::L;
+            Frame::new()
+                .fill(bg)
+                .corner_radius(CornerRadius::same(radius::MEDIUM))
+                .shadow(super::shadow_of(deep_space::shadow::MENU))
+                .inner_margin(egui::Margin { left: pad as i8, right: space::S as i8, top: space::S as i8, bottom: space::S as i8 })
+                .show(ui, |ui| {
+                    let inner = (width - pad - space::S).max(0.0);
+                    ui.set_width(inner);
+                    ui.set_min_height(ROW - 2.0 * space::S);
+                    out = bar_row(ui, &words, action.as_deref(), inner, fg, act);
+                });
+        });
+    out.bar = Some(area.response.rect);
+    if area.response.contains_pointer()
+        && let Some(m) = msg.as_mut()
+    {
+        m.until = m.until.max(now + 1.0);
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    out
+}
+
+fn bar_row(ui: &mut Ui, words: &str, action: Option<&str>, inner: f32, fg: Color32, act: Color32) -> MessageBarOut {
+    let mut out = MessageBarOut::default();
+    let font = egui::FontId::proportional(text::BODY);
+    let button_w = |s: &str| ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), fg).size().x) + 2.0 * space::S;
+    let close_w = button_w("\u{2715}");
+    let action_w = action.map_or(0.0, |a| button_w(a));
+    let text_w = (inner - close_w - action_w - space::S).max(40.0);
+    ui.horizontal(|ui| {
+        ui.allocate_ui(vec2(text_w, 0.0), |ui| {
+            ui.set_width(text_w);
+            ui.add(egui::Label::new(RichText::new(words).size(text::BODY).color(fg)).wrap());
+        });
+        if let Some(a) = action {
+            let r = ui.add(egui::Button::new(RichText::new(a).size(text::BODY).strong().color(act)).frame(false));
+            out.action = Some(r.rect);
+            out.action_clicked = r.clicked();
+        }
+        let x = ui.add(egui::Button::new(RichText::new("\u{2715}").size(text::BODY).color(fg)).frame(false)).on_hover_text("Close");
+        out.close = Some(x.rect);
+        out.closed = x.clicked();
+    });
+    out
+}
+
+// ------------------------------------------------------------------ the app-wide message
+
+fn said_id() -> egui::Id {
+    egui::Id::new("starbase_message_bar_said")
+}
+
+fn fired_id() -> egui::Id {
+    egui::Id::new("starbase_message_bar_fired")
+}
+
+/// Shows `text` (with an `action` button such as "Undo") on the app-wide bar; replaces the one
+/// before. `owner` gets the click through [`take_action`].
+pub fn say(ctx: &egui::Context, owner: &str, text: &str, action: Option<&str>) {
+    let m = Message::new(ctx.input(|i| i.time), owner, text, action);
+    ctx.data_mut(|d| d.insert_temp(said_id(), Some(m)));
+    ctx.request_repaint();
+}
+
+/// The app-wide message showing now (for test hooks).
+pub fn current(ctx: &egui::Context) -> Option<Message> {
+    ctx.data(|d| d.get_temp::<Option<Message>>(said_id()).flatten())
+}
+
+/// Takes the app-wide message down if `owner` said it.
+pub fn clear(ctx: &egui::Context, owner: &str) {
+    if current(ctx).is_some_and(|m| m.owner == owner) {
+        ctx.data_mut(|d| d.insert_temp(said_id(), None::<Message>));
+    }
+}
+
+/// Draws the app-wide message. Call once a frame, after the screens that may [`say`] something; a
+/// second call in the same frame draws nothing more and returns the first one's result.
+pub fn show(ctx: &egui::Context, look: &Look) -> MessageBarOut {
+    let pass = ctx.cumulative_pass_nr();
+    let drawn = egui::Id::new("starbase_message_bar_pass");
+    if let Some((p, out)) = ctx.data(|d| d.get_temp::<(u64, MessageBarOut)>(drawn))
+        && p == pass
+    {
+        return MessageBarOut { action_clicked: false, closed: false, ..out };
+    }
+    let out = show_now(ctx, look);
+    ctx.data_mut(|d| d.insert_temp(drawn, (pass, out)));
+    out
+}
+
+fn show_now(ctx: &egui::Context, look: &Look) -> MessageBarOut {
+    let mut m = current(ctx);
+    let owner = m.as_ref().map(|m| m.owner.clone());
+    let out = message_bar(ctx, look, &mut m);
+    if out.action_clicked || out.closed {
+        m = None;
+    }
+    if out.action_clicked {
+        ctx.data_mut(|d| d.insert_temp(fired_id(), owner));
+    }
+    ctx.data_mut(|d| d.insert_temp(said_id(), m));
+    out
+}
+
+/// True once after the app-wide message said by `owner` had its button clicked.
+pub fn take_action(ctx: &egui::Context, owner: &str) -> bool {
+    let fired = ctx.data(|d| d.get_temp::<Option<String>>(fired_id()).flatten());
+    if fired.as_deref() == Some(owner) {
+        ctx.data_mut(|d| d.insert_temp(fired_id(), None::<String>));
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(ctx: &egui::Context, width: f32, time: f64, look: &Look, msg: &mut Option<Message>) -> MessageBarOut {
+        let input =
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0))), time: Some(time), ..Default::default() };
+        let mut out = MessageBarOut::default();
+        let _ = ctx.run(input, |ctx| out = message_bar(ctx, look, msg));
+        out
+    }
+
+    #[test]
+    fn button_stays_inside_the_window_wide_and_narrow() {
+        let long = "Moved 14 files and 3 folders to the bin, including Quarterly report final v2 (copy).xlsx";
+        for look in [&Look::LIGHT, &Look::DARK] {
+            for width in [1280.0, 400.0] {
+                let ctx = egui::Context::default();
+                let mut msg = Some(Message::new(0.0, "t", long, Some("Undo")));
+                frame(&ctx, width, 0.0, look, &mut msg);
+                let out = frame(&ctx, width, 0.1, look, &mut msg);
+                let window = Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0));
+                let (bar, action, close) = (out.bar.unwrap(), out.action.unwrap(), out.close.unwrap());
+                assert!(window.contains_rect(bar), "bar {bar:?} in {width}");
+                assert!(bar.contains_rect(action) && window.contains_rect(action), "Undo {action:?} in {width}");
+                assert!(window.contains_rect(close), "× {close:?} in {width}");
+                assert!(bar.width() <= MESSAGE_BAR_MAX_WIDTH + 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn hides_after_its_time() {
+        let ctx = egui::Context::default();
+        let mut msg = Some(Message::new(0.0, "t", "Saved", None));
+        assert!(frame(&ctx, 1280.0, 1.0, &Look::LIGHT, &mut msg).bar.is_some());
+        frame(&ctx, 1280.0, 4.5, &Look::LIGHT, &mut msg);
+        assert!(msg.is_none());
+        assert_eq!(Message::new(0.0, "t", "x", Some("Undo")).until, 8.0);
+    }
+
+    #[test]
+    fn app_wide_message_reaches_its_owner() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| say(ctx, "notes", "Note moved to the bin", Some("Undo")));
+        assert_eq!(current(&ctx).map(|m| m.text), Some("Note moved to the bin".into()));
+        assert!(!take_action(&ctx, "notes"));
+        ctx.data_mut(|d| d.insert_temp(fired_id(), Some("notes".to_string())));
+        assert!(!take_action(&ctx, "drive"));
+        assert!(take_action(&ctx, "notes"));
+        assert!(!take_action(&ctx, "notes"));
+        clear(&ctx, "notes");
+        assert!(current(&ctx).is_none());
+    }
+
+    #[test]
+    fn widths() {
+        assert_eq!(message_bar_width(1280.0), MESSAGE_BAR_MAX_WIDTH);
+        assert_eq!(message_bar_width(400.0), 400.0 - 2.0 * MESSAGE_BAR_MARGIN);
+    }
+}

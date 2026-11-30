@@ -10,7 +10,8 @@
 //! - `raw-radius`: a corner written as a number (`CornerRadius::same(8)`, `.corner_radius(6`);
 //! - `raw-shadow`: a hand-made `Shadow {` (use `deep_space::shadow`);
 //! - `raw-loading`: `Spinner::new(`, `.spinner(`, a `"Loading…` string (house::loading comes in step 8);
-//! - `ok-button`: an `"OK"` label (say the action, or Dismiss).
+//! - `ok-button`: an `"OK"` label (say the action, or Dismiss);
+//! - `raw-toast`: a hand-made bottom message (`toast_bg`, a `…_toast_area"`): use `ui::message_bar`.
 //!
 //! Every place that existed when the check came in is listed in `blocks-allow.txt` (file, kind,
 //! count). The test fails only when a file has MORE than its allowance: use `ui::page_title`,
@@ -26,7 +27,7 @@ const APP_DIRS: [&str; 3] = ["starsheets/app/src", "stardocs/app/src", "slides/a
 /// Kinds that count only when a number follows the needle (`.size(14.0)`, not `.size(BODY)`).
 const NUMBER_ONLY: [&str; 2] = ["text-size", "raw-radius"];
 
-const KINDS: [(&str, &[&str]); 8] = [
+const KINDS: [(&str, &[&str]); 9] = [
     ("text-size", &[".size(", "FontId::proportional("]),
     ("raw-button", &["Button::new(", ".button(", ".small_button("]),
     ("raw-textbox", &["TextEdit::singleline(", "TextEdit::multiline(", "text_edit_singleline(", "text_edit_multiline("]),
@@ -46,6 +47,8 @@ const KINDS: [(&str, &[&str]); 8] = [
     ("raw-shadow", &["Shadow {"]),
     ("raw-loading", &["Spinner::new(", ".spinner(", "\"Loading"]),
     ("ok-button", &["\"OK\""]),
+    // a hand-made bottom message: use `ui::message_bar` (card "one Undo/toast message")
+    ("raw-toast", &["toast_bg", "_toast_area\""]),
 ];
 
 /// How often `kind` appears in one line of code.

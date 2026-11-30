@@ -17,6 +17,7 @@ KINDS = [
     ("raw-shadow", ["Shadow {"]),
     ("raw-loading", ["Spinner::new(", ".spinner(", '"Loading']),
     ("ok-button", ['"OK"']),
+    ("raw-toast", ["toast_bg", '_toast_area"']),
 ]
 NUMBER_ONLY = ("text-size", "raw-radius")
 OUT = ROOT / "starsheets/crates/design/blocks-allow.txt"
