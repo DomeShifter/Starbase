@@ -440,6 +440,12 @@ fn snack_body(ui: &mut Ui, p: &Palette, words: &str, action: Option<&str>) -> Op
 /// Draws the current snackbar, if any; true when its action (Undo) was clicked this frame (the
 /// snackbar then closes). Call once a frame. Targets `snackbar`, `snackbar:action`.
 pub fn show_snackbar(ctx: &egui::Context) -> bool {
+    show_snackbar_in(ctx, None)
+}
+
+/// Like [`show_snackbar`], but anchored to the bottom-left of `inside` (a dialog), so the Undo
+/// sits on the dialog's own edge instead of the window's (card 116).
+pub fn show_snackbar_in(ctx: &egui::Context, inside: Option<egui::Rect>) -> bool {
     let now = ctx.input(|i| i.time);
     let (words, action) = {
         let mut snack = SNACK.lock().unwrap_or_else(|e| e.into_inner());
@@ -454,15 +460,17 @@ pub fn show_snackbar(ctx: &egui::Context) -> bool {
     };
     let p = palette();
     let mut clicked = false;
-    let area = egui::Area::new(egui::Id::unique("house_snackbar"))
-        .order(egui::Order::Foreground)
-        .anchor(Align2::LEFT_BOTTOM, vec2(space::XL, -space::XL))
-        .show(ctx, |ui| {
-            if let Some(r) = snack_body(ui, &p, &words, action.as_deref()) {
-                target(ctx, "snackbar:action", r.rect);
-                clicked = r.clicked();
-            }
-        });
+    let area = egui::Area::new(egui::Id::unique("house_snackbar")).order(egui::Order::Foreground);
+    let area = match inside {
+        Some(r) => area.pivot(Align2::LEFT_BOTTOM).fixed_pos(r.left_bottom() + vec2(space::L, -space::L)),
+        None => area.anchor(Align2::LEFT_BOTTOM, vec2(space::XL, -space::XL)),
+    };
+    let area = area.show(ctx, |ui| {
+        if let Some(r) = snack_body(ui, &p, &words, action.as_deref()) {
+            target(ctx, "snackbar:action", r.rect);
+            clicked = r.clicked();
+        }
+    });
     target(ctx, "snackbar", area.response.rect);
     let mut snack = SNACK.lock().unwrap_or_else(|e| e.into_inner());
     if clicked {
