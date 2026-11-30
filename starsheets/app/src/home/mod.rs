@@ -24,7 +24,6 @@ use crate::theme;
 mod actions;
 mod activity;
 mod audioface;
-mod musicbar;
 mod bin;
 mod filepreview;
 mod filters;
@@ -36,6 +35,7 @@ mod items;
 #[cfg(target_arch = "wasm32")]
 mod kanban;
 mod kanban_spell;
+mod musicbar;
 mod notes;
 mod photo_edit;
 mod photos;

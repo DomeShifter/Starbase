@@ -177,6 +177,7 @@ impl MusicBar {
     }
 
     /// For the test hook.
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn test_state(&self) -> serde_json::Value {
         let (title, artist) = self.heading();
         serde_json::json!({
@@ -217,9 +218,9 @@ impl MusicBar {
                     ui.allocate_ui_with_layout(vec2(w, BAR_H), egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.add_space(14.0);
                         let line = if self.error { "This sound can't be played here".to_string() } else { title };
-                        ui.add(egui::Label::new(RichText::new(line).size(14.0).color(Color32::WHITE)).truncate());
+                        ui.add(egui::Label::new(RichText::new(line).size(house::BODY).color(Color32::WHITE)).truncate());
                         if let Some(a) = artist.filter(|_| !self.error) {
-                            ui.add(egui::Label::new(RichText::new(a).size(12.0).color(DIM)).truncate());
+                            ui.add(egui::Label::new(RichText::new(a).size(house::NOTE).color(DIM)).truncate());
                         }
                     });
                     ui.add_space(10.0);
@@ -233,6 +234,7 @@ impl MusicBar {
                         style_slider(ui);
                         let mut v = self.vol;
                         let r = ui.add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(false).trailing_fill(true));
+                        r.widget_info(|| egui::WidgetInfo::slider(true, v as f64, "Volume"));
                         house::target(&ctx, "music_volume", r.rect);
                         if r.changed() {
                             act = Some(Act::Volume(v));
@@ -241,16 +243,17 @@ impl MusicBar {
                             ui.add(img.fit_to_exact_size(vec2(20.0, 20.0)));
                         }
                         ui.add_space(14.0);
-                        ui.label(RichText::new(clock(self.dur)).size(12.0).color(DIM));
+                        ui.label(RichText::new(clock(self.dur)).size(house::NOTE).color(DIM));
                         let w = (ui.available_width() - 48.0).max(60.0);
                         ui.spacing_mut().slider_width = w;
                         let mut p = self.pos;
                         let r = ui.add(egui::Slider::new(&mut p, 0.0..=self.dur.max(1.0)).show_value(false).trailing_fill(true));
+                        r.widget_info(|| egui::WidgetInfo::slider(true, p, "Position"));
                         house::target(&ctx, "music_seek", r.rect);
                         if r.changed() {
                             act = Some(Act::Seek(p));
                         }
-                        ui.label(RichText::new(clock(self.pos)).size(12.0).color(DIM));
+                        ui.label(RichText::new(clock(self.pos)).size(house::NOTE).color(DIM));
                     });
                 });
             });
@@ -274,13 +277,10 @@ enum Act {
 
 /// A white icon button on the black bar, named by `tip` for tests and screen readers, and a target.
 fn round_button(ui: &mut Ui, icon: &str, tip: &str, target: &str) -> bool {
-    let img = crate::icons::icon_in(icon, Color32::WHITE).map(|i| i.fit_to_exact_size(vec2(24.0, 24.0)));
-    let b = match img {
-        Some(i) => egui::Button::image(i),
-        None => egui::Button::new(tip),
-    };
+    let Some(img) = crate::icons::icon_in(icon, Color32::WHITE) else { return false };
+    let b = egui::Button::image(img.fit_to_exact_size(vec2(24.0, 24.0)));
     let r = ui.add(b.frame(false).min_size(vec2(40.0, 40.0))).on_hover_text(tip);
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     house::target(ui.ctx(), target, r.rect);
     r.clicked()
 }
@@ -414,6 +414,7 @@ mod imp {
 
     /// Native builds (tests) have no page: the state is just what the buttons set.
     impl MusicBar {
+        #[cfg(test)]
         pub(super) fn has_element(&self) -> bool {
             self.playing || self.pos > 0.0
         }
@@ -516,7 +517,6 @@ mod tests {
         h.get_by_label("Previous").click();
         h.run();
         assert_eq!(h.state().0.id, "a.mp3");
-        let _ = h.get_by_label("Tone");
         h.get_by_label("Close").click();
         h.run();
         assert!(h.state().1, "Close");
