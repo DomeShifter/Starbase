@@ -57,6 +57,12 @@ def main():
         S.shot(f"{br}-dates-3-scrubbed")
         S.click_xy(x, sc[1] + 0.05 * (sc[3] - sc[1])); time.sleep(1.5); o2 = lib().get("offset", 0)
         rec("3 slider jumps down then up", o1 > o0 and o2 < o1, f"{o0}->{o1}->{o2}")
+        # Timing (for the PR notes): click the slider at 5 spots, time until the grid has moved there.
+        ms = []
+        for f in (0.3, 0.7, 0.5, 0.95, 0.1):
+            was = lib().get("offset", 0); t = time.time(); S.click_xy(x, sc[1] + f * (sc[3] - sc[1]))
+            S.wait_for(lambda: lib().get("offset", 0) != was, secs=5); ms.append(int((time.time() - t) * 1000))
+        print("SCRUB ms (click to moved, incl. snapshot round trip):", ms, "pictures", L.get("total"), flush=True)
     else:
         rec("3 slider shown", False, f"scrub={sc}")
     ff = L.get("folderFilter") or {}
@@ -67,12 +73,12 @@ def main():
         S.shot(f"{br}-dates-4-folder")
         print("scope before All folders:", (S.snapshot("home.photos") or {}).get("scope"), flush=True)
         S.click_text("photos:folder-filter"); time.sleep(1); S.click_text(f"photos:folder-filter:{ff.get('root')}"); time.sleep(4)
-        print("scope after:", (S.snapshot("home.photos") or {}).get("scope"), "total", lib().get("total"), "groups", len(lib().get("groups") or []), flush=True)
-        rec("4 All folders again", (lib().get("folderFilter") or {}).get("all") is True)
+        L3 = lib(); n3 = sum(g[1] for g in L3.get("groups") or [])
+        rec("4 All folders again shows every photo", (L3.get("folderFilter") or {}).get("all") is True and n3 > 0 and n3 == sum(g[1] for g in L.get("groups") or [])
+            and "empty:Show all photos" not in (S.snapshot("targets") or {}), f"photos={n3} scope={(S.snapshot('home.photos') or {}).get('scope')}")
     else:
         rec("4 folder filter lists seed-dates", False, f"options={ff.get('options')}")
     # Smoke: click into the content, type in search, wheel-scroll (each asserted).
-    if "empty:Show all photos" in (S.snapshot("targets") or {}): S.click_text("empty:Show all photos"); time.sleep(4)  # All folders at an empty root = empty page
     def tiles(): return sorted(k for k in (S.snapshot("targets") or {}) if k.startswith("photos:tile:"))
     sc = lib().get("scrub")
     if sc: S.click_xy((sc[0] + sc[2]) / 2, sc[1] + 2); time.sleep(1.5)  # back to the top so a tile is on screen

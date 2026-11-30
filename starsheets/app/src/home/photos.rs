@@ -1530,7 +1530,8 @@ impl PhotoMode {
 
     /// The grid bar: how many pictures (the toolbar above holds Upload, View and Slideshow).
     fn bar_ui(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
+        // `horizontal` centres the count on the folder filter's line (wrapped rows top-align it).
+        ui.horizontal(|ui| {
             let n = self.pics.len();
             let mut text = format!("{n} {}", if n == 1 { "picture" } else { "pictures" });
             if self.waiting > 0 {

@@ -450,6 +450,16 @@ impl Home {
         ctx.request_repaint();
     }
 
+    /// The library's folder filter chose `path`: every picture in the library when `all` ("All
+    /// folders", also when the top folder itself holds none), else just that folder.
+    pub(in crate::home) fn photo_filter_folder(&mut self, ctx: &egui::Context, path: &str, all: bool) {
+        self.photo_pick_folder(ctx, path);
+        if all {
+            self.photos.shell.scope = Scope::All;
+            self.photos.sub = true;
+        }
+    }
+
     /// Fills the library's folder filter (the library's folders, a few levels deep) for this frame.
     fn fill_folder_chip(&mut self) {
         self.photos.folder_chip = None;

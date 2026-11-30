@@ -262,6 +262,15 @@ pub(in crate::home) struct FolderChip {
     pub options: Vec<(String, String, usize)>,
 }
 
+/// What choosing `path` in the library's folder filter does: `None` when it is already shown,
+/// else `Some(true)` for "All folders" (every picture in the library, also when they are only in
+/// subfolders) and `Some(false)` for one folder. `everything`: every picture is shown now.
+pub(in crate::home) fn filter_pick(path: &str, root: &str, current: &str, everything: bool) -> Option<bool> {
+    let all = path == root;
+    let same = path == current && everything == all;
+    (!same).then_some(all)
+}
+
 impl super::PhotoMode {
     /// The library grid under day headings, with the date slider on the right. Returns what a
     /// tile was clicked with, as the plain grid does.
@@ -416,10 +425,11 @@ impl super::PhotoMode {
                 house::target(ui.ctx(), &format!("photos:folder-filter:{path}"), r);
             }
         });
+        let everything = self.shell.scope == super::shell::Scope::All;
         if let Some(p) = pick
-            && p != chip.current
+            && let Some(all) = filter_pick(&p, &chip.root, &chip.current, everything)
         {
-            self.out.push(super::Out::Folder(p));
+            self.out.push(super::Out::Folder(p, all));
         }
     }
 
@@ -469,6 +479,22 @@ fn day_tick(p: &egui::Painter, r: Rect, on: bool, hot: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The folder filter: "All folders" shows every picture (even when the top folder itself
+    /// holds none), a subfolder narrows to it, and "All folders" widens back again.
+    #[test]
+    fn the_folder_filter_widens_and_narrows() {
+        // At the top folder, showing only its own pictures: "All folders" widens to everything.
+        assert_eq!(filter_pick("ada", "ada", "ada", false), Some(true));
+        // Already showing everything: nothing to do.
+        assert_eq!(filter_pick("ada", "ada", "ada", true), None);
+        // Narrow to a subfolder, from everything or from the top folder.
+        assert_eq!(filter_pick("ada/trip", "ada", "ada", true), Some(false));
+        assert_eq!(filter_pick("ada/trip", "ada", "ada", false), Some(false));
+        // Already narrowed to it: nothing to do; widen back from it.
+        assert_eq!(filter_pick("ada/trip", "ada", "ada/trip", false), None);
+        assert_eq!(filter_pick("ada", "ada", "ada/trip", false), Some(true));
+    }
 
     fn pic(taken: Option<&str>, modified: i64) -> Pic {
         Pic { id: format!("{taken:?}{modified}"), taken: taken.map(str::to_string), modified, width: 300, height: 200, ..Default::default() }
