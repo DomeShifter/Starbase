@@ -112,19 +112,6 @@ pub fn title(ui: &mut egui::Ui, text: &str) {
     ui.label(egui::RichText::new(text).font(regular(22.0)).color(palette().text));
 }
 
-/// A dialog button: the default action filled blue, the others blue text, both pill-shaped and
-/// 36 px tall.
-pub fn pill(ui: &mut egui::Ui, text: &str, filled: bool) -> egui::Response {
-    let b = buttons();
-    let (fill, colour) = if filled { (b.fill, b.on_fill) } else { (Color32::TRANSPARENT, b.text) };
-    let button = egui::Button::new(egui::RichText::new(text).font(b.font.clone()).color(colour))
-        .fill(fill)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(255))
-        .min_size(vec2(72.0, b.height));
-    ui.add(button)
-}
-
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]

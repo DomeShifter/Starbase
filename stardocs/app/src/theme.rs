@@ -24,7 +24,6 @@ pub(crate) struct Palette {
     pub menu_hover: Color32,
     pub active: Color32,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub share: Color32,
     pub accent: Color32,
     pub notice: Color32,
     pub error: Color32,
@@ -51,7 +50,6 @@ static LIGHT: Palette = Palette {
     pressed: rgb(d::LIGHT.pressed),
     menu_hover: rgb(d::LIGHT.menu_hover),
     active: rgb(d::LIGHT.active),
-    share: rgb(d::LIGHT.share),
     accent: rgb(d::LIGHT.accent),
     notice: rgb(d::LIGHT.notice),
     error: rgb(d::LIGHT.error),
@@ -71,7 +69,6 @@ static DARK: Palette = Palette {
     pressed: rgb(d::DARK.pressed),
     menu_hover: rgb(d::DARK.menu_hover),
     active: rgb(d::DARK.active),
-    share: rgb(d::DARK.share),
     accent: rgb(d::DARK.accent),
     notice: rgb(d::DARK.notice),
     error: rgb(d::DARK.error),
