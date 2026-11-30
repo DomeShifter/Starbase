@@ -153,6 +153,16 @@ pub fn targets(ctx: &egui::Context) -> serde_json::Value {
     serde_json::Value::Object(map)
 }
 
+/// Size `[w, h]` of each control `targets` lists (same filter), so a test can check that buttons share a height.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn target_sizes(ctx: &egui::Context) -> serde_json::Value {
+    let all = ctx.data(|d| d.get_temp::<Targets>(egui::Id::NULL)).unwrap_or_default().0;
+    let last = all.values().map(|(p, _)| *p).max().unwrap_or(0);
+    let map: serde_json::Map<String, serde_json::Value> =
+        all.into_iter().filter(|(_, (p, _))| p + 1 >= last).map(|(k, (_, r))| (k, serde_json::json!([r.width(), r.height()]))).collect();
+    serde_json::Value::Object(map)
+}
+
 /// A menu divider: a light line with 8 px above and below.
 pub fn menu_sep(ui: &mut Ui) {
     ui.add_space(S);
@@ -315,6 +325,21 @@ pub fn empty_state(ui: &mut Ui, icon: Option<&str>, title: &str, hint: &str, but
         }
         None => false,
     }
+}
+
+/// [`empty_state`] whose one button is outlined (a secondary pill), not the main one: for a page
+/// whose way forward is somewhere else ("Face recognition is off" → open Settings), so the
+/// page's main action stays the toolbar's. Targeted `empty:<label>`; true when clicked.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // only the browser People page uses it
+pub fn empty_state_outlined(ui: &mut Ui, icon: Option<&str>, title: &str, hint: &str, button: Option<&str>) -> bool {
+    empty_state(ui, icon, title, hint, None);
+    let Some(label) = button else { return false };
+    let r = ui.vertical_centered(|ui| {
+        ui.add_space(L);
+        ui.add(secondary_in(label, BLUE))
+    });
+    target(ui.ctx(), &format!("empty:{label}"), r.inner.rect);
+    r.inner.clicked()
 }
 
 /// What a [`status_line`] says.
@@ -724,6 +749,36 @@ mod tests {
             assert_eq!(v % 4.0, 0.0);
         }
         assert_eq!(super::BUTTON_RADIUS as f32 * 2.0, super::BUTTON_HEIGHT);
+    }
+
+    /// Card 81: the outlined empty-state button is drawn, centred, named `empty:<label>` and
+    /// clickable; without a label there is no button.
+    #[test]
+    fn empty_state_outlined_button() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let clicked = std::cell::Cell::new(false);
+        let mut h = Harness::builder().with_size(egui::vec2(800.0, 400.0)).build_ui(|ui| {
+            ui.ctx().set_visuals(egui::Visuals::dark());
+            if super::empty_state_outlined(ui, None, "Face recognition is off", "Hint", Some("Open face recognition settings")) {
+                clicked.set(true);
+            }
+        });
+        h.run();
+        h.get_by_label("Face recognition is off");
+        let b = h.get_by_label("Open face recognition settings");
+        let r = b.rect();
+        assert!((r.center().x - 400.0).abs() < 2.0, "button centred: {r:?}");
+        assert!((r.height() - super::BUTTON_HEIGHT).abs() < 1.0, "button height: {r:?}");
+        b.click();
+        h.run();
+        drop(h);
+        assert!(clicked.get());
+        let mut h = Harness::builder().with_size(egui::vec2(800.0, 400.0)).build_ui(|ui| {
+            assert!(!super::empty_state_outlined(ui, None, "T", "H", None));
+        });
+        h.run();
+        assert!(h.query_by_label("Open face recognition settings").is_none());
     }
 }
 
