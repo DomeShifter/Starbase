@@ -30,16 +30,15 @@ fn make(dir: &std::path::Path, ext: &str, title: &str, cover: bool) -> Vec<u8> {
     let out = dir.join(format!("{title}.{ext}"));
     let png = dir.join("cover.png");
     if cover && !png.exists() {
-        let ok = Command::new("ffmpeg")
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=600x400:d=1", "-frames:v", "1"])
+        let o = Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=600x400:d=1", "-frames:v", "1"])
             .arg(&png)
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok, "ffmpeg makes the cover picture");
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "ffmpeg makes the cover picture: {}", String::from_utf8_lossy(&o.stderr));
     }
     let mut c = Command::new("ffmpeg");
-    c.args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1"]);
+    c.args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1"]);
     if cover {
         c.arg("-i").arg(&png).args(["-map", "0:a", "-map", "1:v", "-c:v", "copy", "-disposition:v", "attached_pic"]);
         if ext == "mp3" {
@@ -50,7 +49,8 @@ fn make(dir: &std::path::Path, ext: &str, title: &str, cover: bool) -> Vec<u8> {
     if ext == "opus" {
         c.args(["-c:a", "libopus"]);
     }
-    assert!(c.arg(&out).status().unwrap().success(), "ffmpeg makes {ext}");
+    let o = c.arg(&out).output().unwrap();
+    assert!(o.status.success(), "ffmpeg makes {ext}: {}", String::from_utf8_lossy(&o.stderr));
     std::fs::read(out).unwrap()
 }
 
