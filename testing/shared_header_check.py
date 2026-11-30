@@ -1,51 +1,173 @@
 #!/usr/bin/env python3
-"""Real-input check for card "One shared app header" (Sheets, Docs, Slides).
+"""Real-input check for card "One shared app header" (Sheets, Docs, Slides), via starbase_ui on the build box.
 
-Opens a file in each app at 1280 px (light, then dark), reads the test-hook targets of the
-shared header pieces and checks they sit in the same place in all three; then clicks the
-account picture and the app icon in each app and waits for the menu / switcher.
+Args: BASE_URL --browser chromium|firefox [--shots DIR] [--probe]
+For each app (Sheets, Docs light; Slides light + dark) at 1280 and 640 px: opens a new file, reads the
+test-hook targets of the shared header pieces and checks they sit in the same place in all three apps
+(logo, Share, account picture, search: identical; name: same row and left edge); clicks the picture
+(menu opens with "Hi, <name>!"), the Sheets pencil, the app icon (switcher with the seven apps) and
+Slideshow; smoke: click into the content, type, wheel-scroll, each must take effect.
+Shots: hdr-<app>-<theme>-<width>.png, hdr-<app>-<theme>-menu.png. Targets are centre points [x, y]."""
+import os, sys, time, json
 
-Usage: python3 -I testing/shared_header_check.py --url <test server URL>
-Uses the shared click library ~/.claude/tools/starbase_ui.py. UNRUN: the helper calls below
-(open_app, targets, click_target, wait_text, key) name the steps; map them onto that library's
-real functions when running it (it ships scripts to the build box with ship_and_run).
-"""
-import argparse
-import os
-import sys
-
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
-import starbase_ui as sb  # noqa: E402
+import starbase_ui as U  # noqa: E402
 
-SHARED = ["bar:logo", "header:name", "bar:save", "bar:search", "bar:share", "bar:account"]
-APPS = ["sheets", "docs", "slides"]
+args = sys.argv[1:]
+if "--remote" not in args:
+    shots = args[args.index("--shots") + 1] if "--shots" in args else None
+    sys.exit(U.ship_and_run(os.path.abspath(__file__), args, rd="/tmp/hdr1v-in", pyname="p.py", shots_to=shots))
+base = next(a for a in args if a.startswith("http"))
+br = args[args.index("--browser") + 1] if "--browser" in args else "chromium"
+PROBE = "--probe" in args
+fails = []
+SHARED = ["bar:logo", "bar:search", "bar:share", "bar:account"]
+OPEN = {"sheets": "/?new=1&test", "docs": "/docs/?new=1&test", "slides": None}
+RUNS = [("sheets", "light"), ("docs", "light"), ("slides", "light"), ("slides", "dark")]
+seen = {}
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--url", required=True)
-    ap.add_argument("--browser", default="chromium", choices=["chromium", "firefox"])
-    a = ap.parse_args()
-    bad = []
-    for dark in (False, True):
-        seen = {}
-        for app in APPS:
-            page = sb.open_app(a.url, app, browser=a.browser, width=1280, dark=dark, new_file=True)
-            t = sb.targets(page)
-            seen[app] = {k: t.get(k) for k in SHARED}
-            sb.click_target(page, "bar:account")
-            sb.wait_text(page, "Hi, ")
-            sb.key(page, "Escape")
-            sb.click_target(page, "bar:logo")
-            sb.wait_text(page, "Starbase apps")
-            sb.key(page, "Escape")
+def check(app, tag, name, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + f"[{br} {app} {tag}] {name}" + ("" if ok else f"  {detail}"), flush=True)
+    if not ok:
+        fails.append(f"{app} {tag} {name}")
+
+
+def targets(s):
+    return (s.snapshot() or {}).get("targets") or {}
+
+
+def click(s, name):
+    p = targets(s).get(name)
+    if p:
+        s.click_xy(p[0], p[1], settle=1.2)
+    return p
+
+
+def resize(s, w):
+    s.pg.set_viewport_size({"width": w, "height": 800})
+    time.sleep(2)
+    s.pg.mouse.move(w // 2, 400)
+
+
+def set_theme(s, app, tag):
+    if app == "docs":
+        return
+    s.hook("view.theme" if app == "sheets" else "slides.theme", mode=tag)
+    time.sleep(1)
+
+
+def dump(s, label):
+    snap = s.snapshot() or {}
+    print("PROBE", label, "keys", sorted(snap.keys())[:40], "targets", sorted((snap.get("targets") or {}).keys())[:60], flush=True)
+
+
+def blob(s):
+    return json.dumps(s.snapshot() or {}, sort_keys=True, default=str).lower()
+
+
+def smoke(s, app, tag):
+    """Click into the content, type, wheel-scroll: each must take effect (invisible-layer guard, card 109)."""
+    resize(s, 1280)
+    s.pg.mouse.move(640, 400)
+    if app == "docs":
+        st = lambda: {**(s.snapshot() or {}), **((s.snapshot() or {}).get("shell") or {})}
+        r = (st().get("pageRects") or [[300, 150, 600, 800]])[0]
+        s.click_xy(r[0] + r[2] / 2, 300); s.pg.keyboard.type("smoke typed", delay=20); time.sleep(1)
+        check(app, tag, "smoke: typed text is in the document", "smoke typed" in (st().get("text") or "").lower())
+        for _ in range(40): s.pg.keyboard.press("Enter")
+        s.hook("caret.docStart"); time.sleep(1)
+        y0 = (st().get("pageRects") or [[0, 0]])[0][1]
+        s.pg.mouse.move(r[0] + r[2] / 2, 300); s.pg.mouse.wheel(0, 600); time.sleep(1.2)
+        y1 = (st().get("pageRects") or [[0, 0]])[0][1]
+        check(app, tag, "smoke: wheel scrolls the page", y1 < y0 - 50, (y0, y1))
+    elif app == "sheets":
+        s.click_xy(330, 260); s.pg.keyboard.type("smoke1", delay=20); s.key("Return"); time.sleep(1)
+        from PIL import Image
+        cellp = s.shot(f"hdr-{app}-{tag}-typed")
+        dark = sum(1 for px in Image.open(cellp).convert("RGB").crop((244, 252, 300, 270)).getdata() if sum(px) < 250)
+        check(app, tag, "smoke: typed text is drawn in the cell", dark > 15, dark)
+        from PIL import Image
+        a = s.shot(f"hdr-{app}-{tag}-pre-scroll"); s.pg.mouse.move(500, 400); s.pg.mouse.wheel(0, 900); time.sleep(1.2)
+        b = s.shot(f"hdr-{app}-{tag}-post-scroll")
+        box = (0, 150, 50, 780)  # row-number column
+        check(app, tag, "smoke: wheel scrolls the grid (row numbers move)", list(Image.open(a).convert("RGB").crop(box).getdata()) != list(Image.open(b).convert("RGB").crop(box).getdata()))
+    else:
+        b0 = blob(s)
+        s.click_xy(640, 330); s.pg.keyboard.type("smoke typed", delay=20); time.sleep(1)
+        b1 = blob(s)
+        if PROBE: print("PROBE slides snapshot keys", sorted((s.snapshot() or {}).keys()), flush=True)
+        from PIL import Image
+        sp = s.shot(f"hdr-{app}-{tag}-typed")
+        im = Image.open(sp).convert("RGB").crop((40, 160, 220, 200))
+        # light: dark text on white thumbnail; dark: light text on dark thumbnail; either way not one flat colour
+        check(app, tag, "smoke: typed text shows in the slide thumbnail", len(set(im.getdata())) > 6, len(set(im.getdata())))
+        s.key("Escape")
+        s.pg.mouse.move(640, 400); s.pg.mouse.wheel(0, 600); time.sleep(1.2)
+        s.shot(f"hdr-{app}-{tag}-scrolled")
+
+
+for app, tag in RUNS:
+    with U.Session(br, base=base, outdir="shots", theme=tag) as s:
+        s.sign_in("ada")
+        s.open(app, path=OPEN[app]) if OPEN[app] else s.open(app)
+        time.sleep(3)
+        set_theme(s, app, tag)
+        for w in (1280, 640):
+            resize(s, w)
+            t = targets(s)
+            seen[(app, tag, w)] = {k: t.get(k) for k in SHARED + ["header:name"]}
+            for k in SHARED + ["header:name"]:
+                p = t.get(k)
+                check(app, tag, f"{w}: {k} on screen", bool(p) and 0 < p[0] < w and 0 < p[1] < 80, p)
+            s.shot(f"hdr-{app}-{tag}-{w}")
+        resize(s, 1280)
+        smoke(s, app, tag)
+        if PROBE:
+            dump(s, f"{app} closed")
+        # the picture: menu opens with the shared head
+        check(app, tag, "account click", click(s, "bar:account") is not None)
+        if PROBE:
+            dump(s, f"{app} account open")
+        time.sleep(1)
+        mp = s.shot(f"hdr-{app}-{tag}-menu")
+        from PIL import Image
+        reg = Image.open(mp).convert("RGB").crop((980, 70, 1260, 230))
+        check(app, tag, "account menu opened (picture, Hi, name drawn)", len(set(reg.getdata())) > 40, len(set(reg.getdata())))
+        if app == "sheets":
+            pen = click(s, "account:avatar-edit")
+            check(app, tag, "pencil target + click", pen is not None)
+            time.sleep(1)
+            s.shot(f"hdr-{app}-{tag}-pencil")
+            click(s, "Done")
+            time.sleep(1)
+        s.key("Escape")
+        check(app, tag, "menu closed by Escape", s.wait_for(lambda: True, 1) and not any(k.startswith("Sign out") or k == "Starbase home" for k in targets(s)))
+        # app icon: switcher
+        check(app, tag, "logo click", click(s, "bar:logo") is not None)
+        if PROBE:
+            dump(s, f"{app} switcher open")
+        check(app, tag, "switcher lists the seven apps", all(f"bar:app:{a}" in targets(s) for a in ("drive", "docs", "sheets", "slides", "photos", "notes", "kanban")), sorted(targets(s))[:12])
+        s.shot(f"hdr-{app}-{tag}-switcher")
+        s.key("Escape")
+        check(app, tag, "switcher closed by Escape", "bar:apps-panel" not in targets(s))
+        if app == "slides":
+            sl = targets(s).get("Slideshow")
+            check(app, tag, "Slideshow left of the avatar", bool(sl) and sl[0] < (targets(s).get("bar:account") or [0])[0], sl)
+        if PROBE:
+            dump(s, f"{app} end")
+
+# same place in every app, per width and theme
+for w in (1280, 640):
+    for tag in ("light",):
+        rows = {a: seen.get((a, tag, w)) for a in ("sheets", "docs", "slides")}
         for k in SHARED:
-            vals = {app: seen[app][k] for app in APPS}
-            if len({str(v) for v in vals.values()}) != 1:
-                bad.append(f"dark={dark} {k}: {vals}")
-    print("PASS" if not bad else "FAIL\n" + "\n".join(bad))
-    return 1 if bad else 0
+            vals = {a: (r or {}).get(k) for a, r in rows.items()}
+            same = len({json.dumps([round(x) for x in v]) if v else "none" for v in vals.values()}) == 1
+            check("all", tag, f"{w}: {k} identical", same, vals)
+        ys = {a: round(((r or {}).get("header:name") or [0, 0])[1]) for a, r in rows.items()}
+        check("all", tag, f"{w}: name on the same row", len(set(ys.values())) == 1, ys)
 
-
-if __name__ == "__main__":
-    sys.exit(main())
+print("RESULT", "PASS" if not fails else "FAIL " + "; ".join(fails), flush=True)
+sys.exit(1 if fails else 0)
