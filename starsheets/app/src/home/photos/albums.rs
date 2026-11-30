@@ -529,8 +529,7 @@ impl PhotoMode {
             return;
         }
         if t == Tab::Places {
-            let row = house::page_title_row(ui, "places", "Places", |_| {
-            });
+            let row = house::page_title_row(ui, "places", "Places", |_| {});
             let top = row.rect.top();
             let sw = egui::Rect::from_min_size(egui::pos2(ui.max_rect().right() - 2.0 * 64.0, top), egui::vec2(2.0 * 64.0, 32.0));
             if let Some(list) = super::map::places_switch(ui, sw, true) {
