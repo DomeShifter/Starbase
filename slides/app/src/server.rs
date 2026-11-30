@@ -83,6 +83,8 @@ struct State {
     retry: Option<(Vec<u8>, f64)>,
     /// The signed-in person's name, until the page signs comments with it.
     author: Option<String>,
+    /// Who is signed in: name, username, avatar colour (for the account button).
+    me: Option<(String, String, String)>,
     view_only: bool,
     /// Files read from the server, waiting to open in the app on the next frame.
     opened: Vec<(String, Vec<u8>)>,
@@ -147,7 +149,12 @@ impl Link {
                 let user = &v["user"];
                 let name = user["name"].as_str().filter(|n| !n.trim().is_empty()).or_else(|| user["username"].as_str());
                 if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
-                    link.state.borrow_mut().author = Some(name.to_string());
+                    let colour = user["colour"].as_str().unwrap_or("#5F6368").to_string();
+                    let username = user["username"].as_str().unwrap_or("").to_string();
+                    let mut st = link.state.borrow_mut();
+                    st.author = Some(name.to_string());
+                    st.me = Some((name.to_string(), username, colour));
+                    drop(st);
                     link.ctx.request_repaint();
                 }
             }
@@ -563,6 +570,10 @@ impl crate::shell::Drive for Link {
 
     fn view_only(&self) -> bool {
         self.state.borrow().view_only
+    }
+
+    fn me(&self) -> Option<(String, String, String)> {
+        self.state.borrow().me.clone()
     }
 
     fn home(&self) {
