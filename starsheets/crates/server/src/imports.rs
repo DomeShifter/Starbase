@@ -251,6 +251,7 @@ impl ImportIndex {
         self.map().get(source).map(|s| s.iter().cloned().collect()).unwrap_or_default()
     }
 
+    #[allow(dead_code)]
     /// Records that `dest` may import from `source`.
     pub fn add(&self, dest: &str, source: &str) {
         self.map().entry(source.to_string()).or_default().insert(dest.to_string());
