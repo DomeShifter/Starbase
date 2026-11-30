@@ -1,9 +1,15 @@
 """PR #365 real input: ada (Can change) renames a file in the shared server folder; Settings > Folders Remove then Undo
-restores Can change. Run: view-only-ada-input.py"""
+restores Can change. Run: view-only-ada-input.py [--width N]  (STARBASE_THEME=light|dark)"""
 import sys, json, time, subprocess
 from pathlib import Path
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, ship_and_run
+import os
+THEME = os.environ.get("STARBASE_THEME") or "light"   # real light/dark for both browsers (Session(theme=...))
+WIDTH = int(sys.argv[sys.argv.index("--width") + 1]) if "--width" in sys.argv else 1280
+def sized(s):
+    if WIDTH != 1280: s.pg.set_viewport_size({"width": WIDTH, "height": 800}); time.sleep(1.5)
+    return s
 P = "ada/starbase-mounts/Media"
 def scroll_to(s, target):
     for _ in range(12):
@@ -11,6 +17,7 @@ def scroll_to(s, target):
         subprocess.run(["xdotool", "mousemove", "640", "500", "click", "5"], check=True); time.sleep(0.4)
 def run(br, theme):
     with Session(br, testn=34, theme=theme) as s:
+        sized(s)
         s.sign_in("ada"); s.open("drive"); time.sleep(3)
         if "drive:extra:Media" not in s.snapshot()["targets"]:
             # ada lists the server folder as a Drive folder in Settings > Folders (Add, pick Media, Use here).
@@ -62,4 +69,4 @@ def run(br, theme):
 if __name__ == "__main__":
     if "--remote" not in sys.argv:
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-probe116d", shots_to=str(Path.home()/".cache/starbase-shots/fo116v8")))
-    run("chromium", "light"); run("firefox", "dark")
+    run("chromium", THEME); run("firefox", THEME)

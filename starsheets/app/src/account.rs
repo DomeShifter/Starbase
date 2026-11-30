@@ -1705,16 +1705,21 @@ impl Account {
         let mut state = json!({"editor": null, "confirm": null});
         let owner = me().is_some_and(|m| m.owner);
         let sections: &[&str] = if owner { &["Your folders", "Server folders", "Storage used"] } else { &["Your folders"] };
-        // The sticky strip (card 116 A3): once scrolled, the current section, jump links (owner) and Back to top.
-        let strip_h = 30.0;
+        // The sticky strip (card 116 A3): once scrolled, the current section, jump links and Back to top.
+        // Only when there is something to jump to (the owner has three sections); it is as wide as the list
+        // (not the scroll bar) and has its own opaque background so nothing scrolls into view behind it.
+        let strip_h = if owner { 30.0 } else { 0.0 };
         let current = (0..sections.len()).rev().find(|&i| self.folder_tops[i] <= self.folders_offset + 4.0).unwrap_or(0);
-        let strip = ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), strip_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.set_min_height(strip_h);
-            if self.folders_offset <= 1.0 {
-                return;
-            }
-            // Each section name once: the owner's jump links with the current one bold, or (one section) its name alone.
-            if owner {
+        let strip_w = (ui.available_width() - ui.spacing().scroll.allocated_width()).max(0.0);
+        if owner {
+            let fill = ui.visuals().window_fill();
+            let strip = ui.allocate_ui_with_layout(egui::vec2(strip_w, strip_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.painter().rect_filled(ui.max_rect(), 0.0, fill);
+                ui.set_min_size(egui::vec2(strip_w, strip_h));
+                if self.folders_offset <= 1.0 {
+                    return;
+                }
+                // Each section name once: the jump links with the current one bold.
                 for (i, name) in sections.iter().enumerate() {
                     ui.add_space(house::S);
                     if i == current {
@@ -1728,19 +1733,17 @@ impl Account {
                         }
                     }
                 }
-            } else {
-                ui.label(RichText::new(sections[current]).strong());
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = ui.add(house::link("Back to top"));
-                house::target(ctx, "settings:folders:top", r.rect);
-                if r.clicked() {
-                    self.folders_jump = Some(0.0);
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r = ui.add(house::link("Back to top"));
+                    house::target(ctx, "settings:folders:top", r.rect);
+                    if r.clicked() {
+                        self.folders_jump = Some(0.0);
+                    }
+                });
             });
-        });
-        house::target(ctx, "settings:folders:strip", strip.response.rect);
-        state["strip"] = json!({"shown": self.folders_offset > 1.0, "section": sections[current]});
+            house::target(ctx, "settings:folders:strip", strip.response.rect);
+        }
+        state["strip"] = json!({"shown": owner && self.folders_offset > 1.0, "section": sections[current]});
         let pending = owner && self.storage_pending();
         let bar_h = if pending { 44.0 } else { 0.0 };
         // One scroll area under the fixed title and tabs; it leaves room for the sticky Save bar.
@@ -1755,6 +1758,8 @@ impl Account {
         }
         let mut tops = [0.0f32; 3];
         let mut own_bar = None;
+        // Clip exactly at the list edge, so a heading scrolling up never peeks out above it.
+        ui.visuals_mut().clip_rect_margin = 0.0;
         let out = area.show(ui, |ui| {
             let origin = ui.min_rect().top();
             self.shared_notes_ui(ui, ctx);
@@ -1869,6 +1874,7 @@ impl Account {
             ui.add_space(24.0);
         });
         self.folder_tops = tops;
+        house::target(ctx, "settings:folders:list", out.inner_rect);
         self.folders_offset = out.state.clamped_offset().y;
         // Sticky Save bar: while the storage choice is open and its own bar is out of view.
         let bar_seen = own_bar.is_some_and(|r| out.inner_rect.contains_rect(r));
@@ -3232,38 +3238,46 @@ mod folders_strip_tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
 
-    /// How many times each section name shows inside the sticky strip (scrolled, so the strip is on).
-    fn strip_names(owner: bool, width: f32) -> Vec<(String, usize)> {
+    /// (strip rect, list rect, section-name counts above the list) for a scrolled Folders tab.
+    fn strip_names(owner: bool, width: f32) -> (Option<egui::Rect>, egui::Rect, Vec<(String, usize)>) {
         ME.with(|m| *m.borrow_mut() = Some(Me { username: "ada".into(), owner, ..Me::default() }));
         let mut acc = Account::default();
         acc.paths = Some(json!({"drive": [], "photos": []}));
         let mut h = Harness::builder().with_size(egui::vec2(width, 600.0)).build_ui_state(
-            |ui, (acc, strip): &mut (Account, Option<egui::Rect>)| {
+            |ui, (acc, strip, list): &mut (Account, Option<egui::Rect>, Option<egui::Rect>)| {
                 acc.folders_offset = 50.0;
                 acc.folders_ui(ui, &ui.ctx().clone());
                 *strip = house::target_rect(ui.ctx(), "settings:folders:strip");
+                *list = house::target_rect(ui.ctx(), "settings:folders:list");
             },
-            (acc, None),
+            (acc, None, None),
         );
         h.run();
         h.run();
-        let strip = h.state().1.expect("strip rect");
-        ["Your folders", "Server folders", "Storage used"]
+        let (strip, list) = (h.state().1, h.state().2.expect("list rect"));
+        let counts = ["Your folders", "Server folders", "Storage used"]
             .iter()
             .map(|n| {
-                let c = h.query_all_by_label(*n).filter(|node| node.rect().center().y < strip.bottom()).count();
+                let c = h.query_all_by_label(*n).filter(|node| node.rect().center().y < list.top()).count();
                 (n.to_string(), c)
             })
-            .collect()
+            .collect();
+        (strip, list, counts)
     }
 
     #[test]
     fn each_section_name_shows_once_in_the_strip() {
         for width in [1280.0, 640.0] {
-            let owner = strip_names(true, width);
+            let (strip, list, owner) = strip_names(true, width);
             assert_eq!(owner.iter().map(|x| x.1).collect::<Vec<_>>(), [1, 1, 1], "owner at {width}: {owner:?}");
-            let user = strip_names(false, width);
-            assert_eq!(user.iter().map(|x| x.1).collect::<Vec<_>>(), [1, 0, 0], "member at {width}: {user:?}");
+            let strip = strip.expect("owner strip");
+            // Inside the list column (not past it, over the scroll bar) and clear of the list itself.
+            assert!(strip.left() >= list.left() - 0.5 && strip.right() <= list.right() + 0.5, "{width}: strip {strip:?} vs list {list:?}");
+            assert!(strip.bottom() <= list.top() + 0.5, "{width}: strip {strip:?} overlaps list {list:?}");
+            // A member has nothing to jump to: no strip at all, and no heading shows above the list.
+            let (strip, _, user) = strip_names(false, width);
+            assert!(strip.is_none(), "member at {width} has a strip");
+            assert_eq!(user.iter().map(|x| x.1).collect::<Vec<_>>(), [0, 0, 0], "member at {width}: {user:?}");
         }
     }
 }

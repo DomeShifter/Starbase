@@ -1,9 +1,15 @@
 """PR #365 real input: bob (Can view) picks the shared server folder for Photos and sees its pictures, no "Turn on";
-ada's own Photos folders are unchanged. Run: view-only-photos-input.py [--browser chromium|firefox]"""
+ada's own Photos folders are unchanged. Run: view-only-photos-input.py [--width N]  (STARBASE_THEME=light|dark)"""
 import sys, json, time, subprocess
 from pathlib import Path
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, ship_and_run
+import os
+THEME = os.environ.get("STARBASE_THEME") or "light"   # real light/dark for both browsers (Session(theme=...))
+WIDTH = int(sys.argv[sys.argv.index("--width") + 1]) if "--width" in sys.argv else 1280
+def sized(s):
+    if WIDTH != 1280: s.pg.set_viewport_size({"width": WIDTH, "height": 800}); time.sleep(1.5)
+    return s
 FOLDER = "Media"
 def reach(s, name, bottom=700):
     for _ in range(12):
@@ -12,11 +18,13 @@ def reach(s, name, bottom=700):
         subprocess.run(["xdotool", "mousemove", "640", "500", "click", "5"], check=True); time.sleep(0.4)
     raise AssertionError(name)
 def ada_photos(br):
-    with Session(br, testn=34) as s:
+    with Session(br, testn=34, theme=THEME) as s:
+        sized(s)
         s.sign_in("ada"); s.open("drive"); s.click_text("account:avatar"); s.click_text("Settings…"); s.click_text("tab:Folders"); time.sleep(2)
         return json.dumps((s.snapshot("account.folders") or {}).get("photos"), sort_keys=True)
 def bob(br, tag):
-    with Session(br, testn=34) as s:
+    with Session(br, testn=34, theme=THEME) as s:
+        sized(s)
         s.sign_in("bob"); s.open("drive"); time.sleep(3)
         s.click_text("account:avatar"); s.click_text("Settings…"); s.click_text("tab:Folders"); time.sleep(2)
         st = lambda: (s.snapshot("account.folders") or {})
