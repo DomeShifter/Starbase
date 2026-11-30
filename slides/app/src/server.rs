@@ -151,6 +151,7 @@ impl Link {
                 if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
                     let colour = user["colour"].as_str().unwrap_or("#5F6368").to_string();
                     let username = user["username"].as_str().unwrap_or("").to_string();
+                    starbase_design::ui::know_person(&username, user["colour"].as_str().unwrap_or(""));
                     let mut st = link.state.borrow_mut();
                     st.author = Some(name.to_string());
                     st.me = Some((name.to_string(), username, colour));

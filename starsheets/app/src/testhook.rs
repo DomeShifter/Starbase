@@ -439,6 +439,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "sheets": sheets,
         "active": active.a1(),
         "selection": ranges.join(","),
+        "avatars": starbase_design::ui::avatars_drawn().into_iter().collect::<std::collections::BTreeMap<_, _>>(),
         "freeze": wb.active().and_then(|s| s.freeze).map(|(r, c)| json!({ "rows": r, "cols": c })),
         // The sheet's grid size (rows × columns); `sized` false = Excel's full grid.
         "grid": wb.active().map(|s| json!({ "rows": s.row_count(), "cols": s.col_count(), "sized": s.grid_rows.is_some() })),

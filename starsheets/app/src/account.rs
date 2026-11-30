@@ -691,6 +691,7 @@ pub struct Account {
 fn me_from(v: &Json) -> Option<Me> {
     let u = v.as_object()?;
     let s = |k: &str| u.get(k).and_then(Json::as_str).unwrap_or("").to_string();
+    starbase_design::ui::know_person(&s("username"), &s("colour"));
     Some(Me {
         username: s("username"),
         name: s("name"),

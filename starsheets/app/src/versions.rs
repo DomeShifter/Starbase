@@ -38,6 +38,8 @@ pub struct Version {
 
 impl Version {
     fn from_json(id: &str, v: &Value) -> Self {
+        // The server sends the author's saved account colour: the dot then matches their avatar.
+        starbase_design::ui::know_person(v["author"].as_str().unwrap_or(""), v["colour"].as_str().unwrap_or(""));
         Version {
             id: id.to_string(),
             saved: v["saved"].as_i64().unwrap_or(0),
@@ -358,7 +360,7 @@ impl History {
 
 /// A person's colour dot: one of a few clear colours, the same for a name every time.
 fn person_colour(name: &str) -> Color32 {
-    starbase_design::ui::person_colour("", name)
+    starbase_design::ui::account_colour(name)
 }
 
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];

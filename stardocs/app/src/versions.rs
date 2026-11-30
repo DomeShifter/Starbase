@@ -38,6 +38,8 @@ pub struct Version {
 impl Version {
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the server link's and tests only"))]
     fn from_json(id: &str, v: &Value) -> Self {
+        // The server sends the author's saved account colour: the dot then matches their avatar.
+        starbase_design::ui::know_person(v["author"].as_str().unwrap_or(""), v["colour"].as_str().unwrap_or(""));
         Version {
             id: id.to_string(),
             saved: v["saved"].as_i64().unwrap_or(0),
@@ -358,7 +360,7 @@ fn row_height(v: &Version) -> f32 {
 
 /// A steady colour per person, for the dot beside their name.
 fn author_colour(name: &str) -> Color32 {
-    starbase_design::ui::person_colour("", name)
+    starbase_design::ui::account_colour(name)
 }
 
 /// "25 Nov 2026, 14:05" in the browser's time zone (UTC on the desktop's tests).

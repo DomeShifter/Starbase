@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Real-input check for "one colour per person everywhere" (unrun by the build helper).
+"""Real-input check for "one colour per person" (written by the build helper, unrun).
 
-Uses ~/.claude/tools/starbase_ui.py (sign in, open app, wait for text). For each app it opens the
-avatar / Share dialog and reads `avatars` from the test hook (`&test` state: name -> #RRGGBB, from
-starbase_design::ui::avatars_drawn) where the app's hook exposes it, else takes a small screenshot
-of the avatar and samples its centre ring.
+One source: an account's colour is its saved colour, else person_colour(username); comments
+("Name (username)") and version history (username) look it up, so a rename keeps the colour.
 
-Pass: the signed-in person's colour is identical in Drive, Sheets, Docs, Slides and Photos (Share
-dialog), in Chromium and Firefox, light and dark; the white initial is readable on it.
+Reads `avatars` from each app's `&test` snapshot (name -> #RRGGBB for every avatar drawn, and
+"dot:<author>" for every version-history dot). Steps, per browser (chromium, firefox):
+ 1. Sign in as USER, open Sheets on a file, add a comment, open Version history.
+ 2. Snapshot: avatars[<display name>] (account + comment avatar) == avatars["dot:<username>"].
+ 3. Rename the account (Your name and colour), reload, repeat: the same colour as before.
 
-Usage: python3 -I testing/person-colour-input.py --url <test server> [--browser chromium|firefox]
+Usage: python3 -I testing/person-colour-input.py --testn <n> --user ada --password ... [--browser firefox]
+The clicks (comment, history, rename) use the library's click_text; adapt labels if they moved.
 """
 import argparse
 import os
@@ -18,22 +20,38 @@ import sys
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 import starbase_ui as sb  # noqa: E402
 
-APPS = ["drive", "sheets", "docs", "slides", "photos"]
+
+def colours(s, name, user):
+    av = (s.snapshot() or {}).get("avatars") or {}
+    return av.get(name), av.get(f"dot:{user}"), av
+
+
+def run(a, name):
+    with sb.Session(browser=a.browser, testn=a.testn) as s:
+        s.sign_in(a.user, a.password)
+        s.open("sheets", path=a.file)
+        s.click_text("Comment")
+        s.key("Type:Colour check")
+        s.click_text("Comment", clip=None)
+        s.click_text("Version history")
+        s.wait_text("Version history")
+        return colours(s, name, a.user)
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--url", required=True)
+    ap.add_argument("--testn", required=True)
+    ap.add_argument("--user", default="ada")
+    ap.add_argument("--password")
+    ap.add_argument("--name", default="Ada Lovelace", help="display name before the rename")
+    ap.add_argument("--file", default=None)
     ap.add_argument("--browser", default="chromium")
     a = ap.parse_args()
-    seen = {}
-    for app in APPS:
-        for dark in (False, True):
-            colour = sb.avatar_colour(a.url, app, browser=a.browser, dark=dark)  # verify helper: adapt to the library's API
-            seen[(app, dark)] = colour
-            print(f"{app:7} dark={dark!s:5} avatar {colour}")
-    ok = len(set(seen.values())) == 1
-    print("PASS" if ok else "FAIL: colours differ")
+    avatar, dot, av = run(a, a.name)
+    print("before:", avatar, dot, av)
+    ok = avatar is not None and avatar == dot
+    print("PASS" if ok else "FAIL: avatar/comment and history dot differ")
+    print("Now rename the account in 'Your name and colour' and rerun with --name <new name>: same colour expected.")
     return 0 if ok else 1
 
 

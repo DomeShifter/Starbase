@@ -49,7 +49,8 @@ pub fn is_comment(c: &Comment) -> bool {
 /// The name comments are signed with: the signed-in person's, else GridCraft's default.
 #[cfg(target_arch = "wasm32")]
 fn my_name() -> Option<String> {
-    crate::account::me().map(|m| if m.name.trim().is_empty() { m.username } else { m.name })
+    // "Name (username)", as the server signs Docs comments: the colour follows the account, not the name.
+    crate::account::me().map(|m| if m.name.trim().is_empty() { m.username } else { format!("{} ({})", m.name.trim(), m.username) })
 }
 
 /// The desktop app's local mode has no accounts: the name of this computer's user.
@@ -60,7 +61,8 @@ fn my_name() -> Option<String> {
 
 /// Who wrote it, as the card shows it.
 fn shown_name(author: &str) -> &str {
-    if author.trim().is_empty() { "Unknown" } else { author }
+    let (name, _) = starbase_design::people::author_parts(author);
+    if name.is_empty() { "Unknown" } else { name }
 }
 
 /// The parameters that sign a command with my name, when there is one.
@@ -271,7 +273,7 @@ fn header(ui: &mut Ui, author: &str, tag: Option<&str>, controls: bool) -> (bool
     let mut hit = None;
     ui.horizontal(|ui| {
         let name = shown_name(author);
-        starbase_design::ui::avatar(ui, name, "", AVATAR);
+        starbase_design::ui::avatar(ui, name, &starbase_design::ui::account_css(author), AVATAR);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.label(RichText::new(name).size(house::BODY).strong().color(theme::TEXT));
@@ -342,6 +344,7 @@ mod tests {
     #[test]
     fn names_get_steady_colours() {
         assert_eq!(shown_name(""), "Unknown");
+        assert_eq!(shown_name("Ann Lee (ann)"), "Ann Lee", "the username only picks the colour");
     }
 
     /// The desktop app signs comments with the computer user's name, never GridCraft's default.

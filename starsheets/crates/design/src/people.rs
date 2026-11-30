@@ -2,8 +2,9 @@
 //!
 //! Avatars, live cursors, presence dots, comment avatars and version-history author dots all take
 //! their colour from [`PALETTE`]: an account's saved colour when the app has it ([`fill`]), or
-//! [`person_colour`] of the name when it only has a name. The server gives a new account
-//! `person_colour(display name)`, so a person's saved colour and their hashed colour start out the same.
+//! [`person_colour`] of their USERNAME. The server gives a new account `person_colour(username)`, and
+//! comments and version history record the username ([`author_parts`]), so a rename never changes
+//! a person's colour. Only a guest with no account is hashed by the name it gives.
 //!
 //! The initials are drawn in white in light and dark looks alike, so every palette colour must give
 //! white text at least 4.5:1 (WCAG AA): the test below checks it. No blues: blue is your own selection.
@@ -48,6 +49,20 @@ pub fn fill(saved: &str, key: &str) -> Hex {
     }
 }
 
+/// A recorded author split into `(display name, username)`. Comments are signed
+/// "Ann Lee (ann)" (the server's form, so nobody can sign as someone else's display name);
+/// version history records the bare username. A name without "(username)" gives `None`.
+pub fn author_parts(author: &str) -> (&str, Option<&str>) {
+    let a = author.trim();
+    if let Some(open) = a.strip_suffix(')').and_then(|r| r.rfind(" (")) {
+        let user = &a[open + 2..a.len() - 1];
+        if !user.is_empty() && !user.contains([' ', '(', ')']) {
+            return (a[..open].trim_end(), Some(user));
+        }
+    }
+    (a, None)
+}
+
 /// The first letter or digit of a name, upper case ("?" when there is none).
 pub fn initial(name: &str) -> String {
     name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into())
@@ -77,6 +92,10 @@ mod tests {
             assert!(PALETTE.contains(&person_colour(k)));
         }
         assert_eq!(person_colour(" ada "), person_colour("ada"));
+        assert_eq!(author_parts("Ann Lee (ann)"), ("Ann Lee", Some("ann")));
+        assert_eq!(author_parts("ann"), ("ann", None));
+        assert_eq!(author_parts("Ann (the boss)"), ("Ann (the boss)", None), "a name with brackets is no username");
+        assert_eq!(author_parts("()"), ("()", None));
     }
 
     #[test]
