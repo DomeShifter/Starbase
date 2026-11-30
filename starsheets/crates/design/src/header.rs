@@ -215,8 +215,15 @@ pub fn note_root(ui: &Ui) {
 /// The pieces whose place must not depend on the app or the file: (name, compare whole rect).
 /// `header:name` and `header:name_text` (where the name's text starts) by their left edge and
 /// middle, `bar:save` by its middle (it follows the name).
-pub const FIXED: &[(&str, bool)] =
-    &[("bar:logo", true), ("header:name", false), ("header:name_text", false), ("bar:save", false), ("bar:search", true), ("bar:share", true), ("bar:account", true)];
+pub const FIXED: &[(&str, bool)] = &[
+    ("bar:logo", true),
+    ("header:name", false),
+    ("header:name_text", false),
+    ("bar:save", false),
+    ("bar:search", true),
+    ("bar:share", true),
+    ("bar:account", true),
+];
 
 /// The reference header at `w` px: the shared panel, frame and place, with the given Share and
 /// account. Each app's kittest compares its real frame against this (same window, same data).
@@ -693,7 +700,9 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
         r.request_focus();
     }
     if r.has_focus() {
-        ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(r.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })
+        });
     }
     // The whole name starts selected, so typing replaces it.
     if r.gained_focus()
