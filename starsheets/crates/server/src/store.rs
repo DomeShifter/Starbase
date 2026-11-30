@@ -499,6 +499,16 @@ pub fn space_of(relpath: &str) -> &str {
 
 type Index = BTreeMap<String, String>;
 
+/// Most entries one extra-folder listing or search reads.
+pub const LAZY_VISIT: usize = 10_000;
+/// Most matches one search inside an extra folder returns.
+pub const LAZY_HITS: usize = 200;
+
+/// `<account>/starbase-mounts`: where an account's extra folders are mounted.
+fn is_mounts_dir(here: &str, name: &str) -> bool {
+    name == crate::mounts::DIRECTORY && !here.is_empty() && !here.contains('/')
+}
+
 impl Store {
     pub fn meta(&self) -> PathBuf {
         self.root.join(".starsheets")
@@ -569,7 +579,8 @@ impl Store {
         let (_, folders) = self.walk();
         let present: BTreeSet<String> = folders.into_iter().collect();
         let before = ids.len();
-        ids.retain(|_, path| present.contains(path));
+        // Ids inside extra folders were given when the folder was opened (never walked here).
+        ids.retain(|_, path| present.contains(path) || crate::mounts::private_path(path));
         let mut changed = ids.len() != before;
         let known: BTreeSet<String> = ids.values().cloned().collect();
         for path in present.difference(&known) {
@@ -619,7 +630,12 @@ impl Store {
             // someone else's folder, past the sharing checks of the folder it sits in.
             let Ok(meta) = fs::symlink_metadata(e.path()) else { continue };
             if meta.is_dir() {
-                dirs.push(name);
+                // An account's extra folders (bind mounts, often a NAS share with tens of
+                // thousands of files) are never walked: they're listed one folder at a time
+                // when someone opens one ([`Self::lazy_listing`]).
+                if !is_mounts_dir(here, &name) {
+                    dirs.push(name);
+                }
             } else if meta.is_file() {
                 // Every kind of file (not sockets or pipes, which can't be read like one).
                 files.push(join(here, &name));
@@ -630,6 +646,101 @@ impl Store {
         for d in dirs {
             self.walk_dir(&join(here, &d), files, folders);
         }
+    }
+
+    /// GET /api/files?folder=F[&q=words]: one folder inside an extra folder, read only now (an
+    /// extra folder is never walked with the rest of the store). Files and subfolders get ids
+    /// as they're listed. With `q`: names holding the words anywhere below F. Both stop after
+    /// [`LAZY_VISIT`] entries (`"capped": true`), search also after [`LAZY_HITS`] matches.
+    fn lazy_listing(&self, folder: &str, q: &str, index: &mut Index) -> R<Reply> {
+        if !self.spaces || !crate::mounts::private_path(folder) || folder.split('/').count() < 3 {
+            return Err(Bad::new(404, "no such folder"));
+        }
+        self.need_folder(folder)?;
+        let q = q.trim().to_lowercase();
+        let (files, folders, capped) = self.lazy_scan(folder, &q);
+        let mut changed = false;
+        if q.is_empty() {
+            // Files that went from this folder lose their ids (a search sees only part of it).
+            let here: BTreeSet<&String> = files.iter().collect();
+            let before = index.len();
+            index.retain(|_, p| parent_of(p) != folder || here.contains(p));
+            changed |= index.len() != before;
+        }
+        let mut by_path: HashMap<String, String> = index.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
+        let mut out = Vec::new();
+        for path in &files {
+            let Ok(m) = fs::symlink_metadata(self.full(path)) else { continue };
+            let id = by_path.entry(path.clone()).or_insert_with(|| {
+                let id = random_hex(8);
+                index.insert(id.clone(), path.clone());
+                changed = true;
+                id
+            });
+            let (secs, ns) = mtime(&m);
+            out.push(json!({
+                "id": id, "name": base_of(path), "folder": parent_of(path), "modified": secs,
+                "size": m.len(), "version": format!("{ns:x}-{:x}", m.len()),
+            }));
+        }
+        if changed {
+            self.save_index(index)?;
+        }
+        let mut ids = self.load_folders();
+        let mut folder_ids: HashMap<String, String> = ids.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
+        let mut new_folder = false;
+        for path in folders.iter().chain(std::iter::once(&folder.to_string())) {
+            folder_ids.entry(path.clone()).or_insert_with(|| {
+                let id = random_hex(8);
+                ids.insert(id.clone(), path.clone());
+                new_folder = true;
+                id
+            });
+        }
+        if new_folder {
+            self.save_folders(&ids)?;
+        }
+        let mut listed = folders.clone();
+        listed.push(folder.to_string());
+        let folder_ids: Map<String, Value> = listed.iter().filter_map(|p| Some((p.clone(), json!(folder_ids.get(p)?)))).collect();
+        ok(json!({"files": out, "folders": listed, "folder_ids": folder_ids, "lazy": folder, "q": q, "capped": capped}))
+    }
+
+    /// The paths in `folder` (or, searching, below it whose names hold `q`), at most
+    /// [`LAZY_VISIT`] entries read; true when it stopped early.
+    fn lazy_scan(&self, folder: &str, q: &str) -> (Vec<String>, Vec<String>, bool) {
+        let (mut files, mut folders, mut seen) = (Vec::new(), Vec::new(), 0usize);
+        let mut todo = std::collections::VecDeque::from([folder.to_string()]);
+        while let Some(here) = todo.pop_front() {
+            let Ok(rd) = fs::read_dir(self.full(&here)) else { continue };
+            for e in rd.flatten() {
+                seen += 1;
+                if seen > LAZY_VISIT || (!q.is_empty() && files.len() + folders.len() >= LAZY_HITS) {
+                    return (files, folders, true);
+                }
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                }
+                // Never through a symbolic link (walk_dir says why).
+                let Ok(meta) = fs::symlink_metadata(e.path()) else { continue };
+                let path = join(&here, &name);
+                let hit = q.is_empty() || name.to_lowercase().contains(q);
+                if meta.is_dir() {
+                    if !q.is_empty() {
+                        todo.push_back(path.clone());
+                    }
+                    if hit {
+                        folders.push(path);
+                    }
+                } else if meta.is_file() && hit {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        folders.sort();
+        (files, folders, false)
     }
 
     /// Whether no part of `relpath` (below the store's own folder) is a symbolic link or hidden.
@@ -726,7 +837,7 @@ impl Store {
         let (files, _) = self.walk();
         let present: BTreeSet<String> = files.into_iter().collect();
         let before = index.len();
-        index.retain(|_, path| present.contains(path));
+        index.retain(|_, path| present.contains(path) || crate::mounts::private_path(path));
         let mut changed = index.len() != before;
         let known: BTreeSet<String> = index.values().cloned().collect();
         for path in present.difference(&known) {
@@ -1023,6 +1134,9 @@ impl Store {
         body: &[u8],
         index: &mut Index,
     ) -> R<Reply> {
+        if p.len() == 1 && method == "GET" && let Some(folder) = qs(q, "folder") {
+            return self.lazy_listing(&rel(Some(folder))?, qs(q, "q").unwrap_or(""), index);
+        }
         if p.len() == 1 && method == "GET" {
             let (mut files, mut folders) = self.walk();
             if !self.spaces {

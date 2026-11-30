@@ -1563,7 +1563,7 @@ fn storage_folders(base: &Path) -> Vec<String> {
             .flatten()
             .filter(|e| e.path().is_dir())
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| !n.starts_with('.'))
+            .filter(|n| !n.starts_with('.') && n != mounts::DIRECTORY)
             .collect();
         dirs.sort_by_key(|d| d.to_lowercase());
         for d in dirs {
@@ -2108,6 +2108,18 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
         "files": files, "folders": folders, "folder_info": info, "space": me.username, "admin": me.owner,
         "shared": { "folders": shared_folders, "files": shared_files }, "people": people,
     });
+    // The extra folders granted to this account (Drive lists them on the left; each one is read
+    // only when opened, with ?folder=).
+    let mut extra: Vec<&String> = Vec::new();
+    let choices = mounts::choices(&app.store, me);
+    extra.extend(choices.values());
+    extra.sort_by_key(|p| p.to_lowercase());
+    result["extra_folders"] = json!(extra);
+    for key in ["lazy", "q", "capped"] {
+        if let Some(x) = v.get(key) {
+            result[key] = x.clone();
+        }
+    }
     if let Some(roots) = mounts::configured_roots(&app.store, me) {
         let path = |root| match root {
             mounts::Root::Available(path) => json!(path),
@@ -2577,7 +2589,16 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     let (m2, p2) = (m.clone(), p.clone());
     let act_q = q.clone();
     let app2 = app.clone();
+    let me2 = me.clone();
     let out = tokio::task::spawn_blocking(move || {
+        // A folder inside an extra folder is read only for someone that extra folder is granted to.
+        if m == "GET" && p.len() == 1 && p[0] == "files" && q.contains_key("folder") && app2.store.spaces {
+            let folder = q.get("folder").map(String::as_str).unwrap_or("");
+            let granted = me2.as_ref().is_some_and(|u| mounts::choices(&app2.store, u).values().any(|root| mounts::within(folder, root)));
+            if !granted {
+                return Err(store::Bad::new(404, "no such folder"));
+            }
+        }
         let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
         app2.store.route(&m, &p, &q, if_match.as_deref(), &body)
     })
@@ -3103,6 +3124,73 @@ mod tests {
         assert_eq!((done.status, done.json["folder"]["included"].as_bool(), done.json["folder"]["why"].as_str()), (200, Some(false), Some("owner")));
         let read = send(&app, &ip, "GET", "/api/backup", &boss, &[], vec![]).await;
         assert_eq!(read.json["folders"][0]["included"], false);
+    }
+
+    /// Card 133: an extra folder with 50,000 files must not slow the Drive's listing. It is
+    /// never walked with the rest; it's read one folder at a time, with ids given then.
+    #[tokio::test]
+    async fn a_huge_extra_folder_is_listed_lazily_and_the_drive_stays_fast() {
+        let (app, ip, boss) = owned().await;
+        let enc = |s: &str| s.replace('/', "%2F").replace(' ', "%20");
+        let big = "boss/starbase-mounts/Archive";
+        for d in 0..50 {
+            let dir = app.store.full(&format!("{big}/Set {d:02}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in 0..1000 {
+                std::fs::write(dir.join(format!("rom {d:02}-{f:04}.bin")), b"x").unwrap();
+            }
+        }
+        std::fs::write(app.store.full(&format!("{big}/Read me.txt")), b"hello").unwrap();
+        let me = auth::users(&app.store).into_iter().find(|u| u.username == "boss").unwrap();
+        let key = mounts::account_key(&app.store, &me).unwrap();
+        app.store.save_json(&app.store.meta().join("mounts.json"), &json!({ key: { "archive": big } })).unwrap();
+
+        let started = std::time::Instant::now();
+        let root = send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await;
+        let took = started.elapsed();
+        assert_eq!(root.status, 200);
+        assert!(took < std::time::Duration::from_millis(500), "root listing took {took:?}");
+        assert_eq!(root.json["extra_folders"], json!([big]));
+        let walked = root.json["files"].as_array().unwrap().iter().filter(|f| f["folder"].as_str().unwrap_or("").contains("starbase-mounts")).count();
+        assert_eq!(walked, 0, "the extra folder was walked");
+        let (files, folders) = app.store.walk();
+        assert!(files.iter().chain(&folders).all(|p| !p.contains("starbase-mounts")));
+
+        // Opening it lists one level, with ids, and the file opens by its id.
+        let top = send(&app, &ip, "GET", &format!("/api/files?folder={}", enc(big)), &boss, &[], vec![]).await;
+        assert_eq!(top.status, 200, "{:?}", top.json);
+        assert_eq!(top.json["files"].as_array().unwrap().len(), 1);
+        assert_eq!(top.json["folders"].as_array().unwrap().len(), 51, "50 sets and the folder itself");
+        assert!(top.json["folder_info"][big]["id"].as_str().is_some_and(|id| !id.is_empty()));
+        let id = top.json["files"][0]["id"].as_str().unwrap().to_string();
+        let got = send(&app, &ip, "GET", &format!("/api/files/{id}"), &boss, &[], vec![]).await;
+        assert_eq!(got.status, 200);
+        let again = send(&app, &ip, "GET", &format!("/api/files?folder={}", enc(big)), &boss, &[], vec![]).await;
+        assert_eq!(again.json["files"][0]["id"], json!(id), "ids stay put");
+        let inner = send(&app, &ip, "GET", &format!("/api/files?folder={}", enc(&format!("{big}/Set 07"))), &boss, &[], vec![]).await;
+        assert_eq!(inner.json["files"].as_array().unwrap().len(), 1000);
+
+        // Search stays inside the folder and is capped.
+        let hit = send(&app, &ip, "GET", &format!("/api/files?folder={}&q=rom%2033-0999", enc(big)), &boss, &[], vec![]).await;
+        assert_eq!(hit.json["files"].as_array().unwrap().len(), 1, "{:?}", hit.json["capped"]);
+        let many = send(&app, &ip, "GET", &format!("/api/files?folder={}&q=rom", enc(big)), &boss, &[], vec![]).await;
+        assert_eq!((many.json["files"].as_array().unwrap().len(), many.json["capped"].as_bool()), (store::LAZY_HITS, Some(true)));
+
+        // The root listing stays fast with ids handed out, and the storage count leaves it out.
+        let started = std::time::Instant::now();
+        assert_eq!(send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await.status, 200);
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        let usage = send(&app, &ip, "GET", "/api/usage?space=boss", &boss, &[], vec![]).await;
+        assert!(usage.json["files"].as_u64().unwrap() < 100);
+
+        // Someone it isn't granted to can't read it, nor any made-up folder.
+        let vic = post(&app, &ip, "/api/users", &boss, json!({ "username": "vic", "name": "Vic", "password": "vicpassword" })).await;
+        assert_eq!(vic.status, 200);
+        let login = post(&app, &ip, "/api/login", "", json!({ "username": "vic", "password": "vicpassword" })).await;
+        let vic = cookie_of(&login);
+        assert_eq!(send(&app, &ip, "GET", &format!("/api/files?folder={}", enc(big)), &vic, &[], vec![]).await.status, 404);
+        assert_eq!(send(&app, &ip, "GET", &format!("/api/files/{id}"), &vic, &[], vec![]).await.status / 100, 4);
+        assert_eq!(send(&app, &ip, "GET", "/api/files?folder=boss%2FDocs", &boss, &[], vec![]).await.status, 404);
     }
 
     #[tokio::test]
