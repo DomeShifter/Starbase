@@ -1047,7 +1047,14 @@ impl Account {
                     call(&self.inbox, ctx, Method::Get, "api/photos/tags", None, Reply::TagSettings);
                     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FACES_SETTINGS_CHANGED), true));
                 }
-                Reply::LibraryRoots(value) => self.mounts = serde_json::from_value(value["mounts"].clone()).unwrap_or_default(),
+                Reply::LibraryRoots(value) => {
+                    self.mounts = serde_json::from_value(value["mounts"].clone()).unwrap_or_default();
+                    // Card 116: a picker opened before the list arrived (e.g. just after the owner's
+                    // Add) offers the new folders too, not only Starbase Drive.
+                    if let Some(editor) = &mut self.path_editor {
+                        editor.pick.set_places(self.mount_places());
+                    }
+                }
                 Reply::Paths(value, said) => {
                     self.paths = Some(value);
                     if let Some(said) = said {
@@ -2005,12 +2012,19 @@ impl Account {
         }
     }
 
-    /// Opens the folder picker (card #71) for list `kind`, looking at `at` in place `root`.
-    fn open_picker(&mut self, ctx: &egui::Context, kind: &'static str, id: Option<String>, root: &str, at: &str) {
-        use crate::folderpick::{Ask, FolderPick, Place};
-        // Card #145: the folders the owner assigned (Media, Study, ...) come first, Starbase Drive after them.
+    /// The picker's places: the folders the owner assigned (Media, Study, ...) first (card #145),
+    /// Starbase Drive after them.
+    fn mount_places(&self) -> Vec<crate::folderpick::Place> {
+        use crate::folderpick::Place;
         let mut places: Vec<Place> = self.mounts.iter().map(|(id, path)| Place { id: id.clone(), label: path.clone() }).collect();
         places.push(Place { id: String::new(), label: "Starbase Drive".into() });
+        places
+    }
+
+    /// Opens the folder picker (card #71) for list `kind`, looking at `at` in place `root`.
+    fn open_picker(&mut self, ctx: &egui::Context, kind: &'static str, id: Option<String>, root: &str, at: &str) {
+        use crate::folderpick::{Ask, FolderPick};
+        let places = self.mount_places();
         let list = if kind == "photos" { "Photos" } else { "Drive" };
         let (title, verb) =
             if id.is_some() { (format!("Change the folder for {list}"), "Use") } else { (format!("Choose a folder for {list} to show"), "Add") };
