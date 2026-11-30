@@ -210,7 +210,7 @@ mod tests {
         let input =
             egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0))), time: Some(time), ..Default::default() };
         let mut out = MessageBarOut::default();
-        let _ = ctx.run(input, |ctx| out = message_bar(ctx, look, msg));
+        let _ = ctx.run_ui(input, |ui| out = message_bar(&ui.ctx().clone(), look, msg));
         out
     }
 
@@ -246,7 +246,7 @@ mod tests {
     #[test]
     fn app_wide_message_reaches_its_owner() {
         let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| say(ctx, "notes", "Note moved to the bin", Some("Undo")));
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| say(ui.ctx(), "notes", "Note moved to the bin", Some("Undo")));
         assert_eq!(current(&ctx).map(|m| m.text), Some("Note moved to the bin".into()));
         assert!(!take_action(&ctx, "notes"));
         ctx.data_mut(|d| d.insert_temp(fired_id(), Some("notes".to_string())));

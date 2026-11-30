@@ -7,7 +7,7 @@
 
 use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use serde_json::{Value, json};
-use starbase_design::deep_space::{self, Palette};
+use starbase_design::deep_space;
 use starbase_design::guide::{radius, space, text};
 
 use super::{house_look, palette, target};
