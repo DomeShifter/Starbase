@@ -171,6 +171,7 @@ pub fn target(ctx: &egui::Context, label: &str, rect: egui::Rect) {
 }
 
 /// Where `label` was drawn in this pass, if it was (to give a control a second, older name).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn target_rect(ctx: &egui::Context, label: &str) -> Option<egui::Rect> {
     let pass = ctx.cumulative_pass_nr();
     ctx.data(|d| d.get_temp::<Targets>(egui::Id::NULL)).and_then(|t| t.0.get(label).filter(|(p, _)| *p == pass).map(|(_, r)| *r))
