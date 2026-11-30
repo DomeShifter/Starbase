@@ -30,11 +30,28 @@ def make_strings(n, seed=132):
     return out
 
 
-def lost_extra(want, got):
+POS = {}  # (app, browser, delay) -> {position bucket in the string: letters lost there}
+
+
+def lost_extra(want, got, where=None):
     got = got or ""
+    if got[:1].lower() == want[:1].lower(): got = want[:1] + got[1:]  # Docs capitalises a line's first letter: not a loss
     m = difflib.SequenceMatcher(None, want, got, autojunk=False)
     same = sum(b.size for b in m.get_matching_blocks())
+    if where is not None:
+        for op, i1, i2, _, _ in m.get_opcodes():
+            if op in ("delete", "replace"):
+                for i in range(i1, i2):
+                    b = "first" if i == 0 else f"{i // 10 * 10}-{i // 10 * 10 + 9}"
+                    POS.setdefault(where, {}).setdefault(b, 0); POS[where][b] += 1
     return len(want) - same, len(got) - same
+
+
+def watch(s, log):
+    """Record main-frame navigations and console errors, so a reload during typing has a cause on record."""
+    s.pg.on("framenavigated", lambda fr: fr == s.pg.main_frame and log.append(f"navigated to {fr.url.split('/', 3)[-1]!r}"))
+    s.pg.on("console", lambda m: m.type in ("error", "warning") and log.append(f"console {m.type}: {m.text[:160]}"))
+    s.pg.on("pageerror", lambda e: log.append(f"pageerror: {str(e)[:160]}"))
 
 
 def typ(text, delay):
@@ -75,11 +92,13 @@ def sheets(s, delays, strings):
                 s.hook("selection.set", range=cell)
                 time.sleep(0.05)
                 got = s.snapshot("cell.input")
-                lo, ex = lost_extra(text, got)
+                lo, ex = lost_extra(text, got, ("sheets", s.br, d))
                 tot["lost"] += lo; tot["extra"] += ex; tot["n"] += 1
                 if not got: tot["commits_lost"] += 1
         except Exception as e:  # the page reloaded / lost its hook mid-run: that is a result, not a script error
             tot["crashed"] = str(e)[:60]
+            try: tot["crashed"] += f" | url={s.pg.url.split('/', 3)[-1]!r} title={s.pg.title()!r}"
+            except Exception: pass
             try: open_app(s, "sheets"); time.sleep(3); s.click_xy(400, 330); time.sleep(0.5)
             except Exception: pass
         res[d] = tot
@@ -96,7 +115,7 @@ def docs(s, delays, strings):
             typ(text, d); key("Return"); time.sleep(0.2)
             lines = (s.snapshot("text") or "").split("\n")
             got = lines[-2] if len(lines) >= 2 else ""
-            lo, ex = lost_extra(text, got)
+            lo, ex = lost_extra(text, got, ("docs", s.br, d))
             tot["lost"] += lo; tot["extra"] += ex; tot["n"] += 1
             if got == "" or len(lines) < 2: tot["commits_lost"] += 1
         res[d] = tot
@@ -111,15 +130,33 @@ def drive(s, delays, strings):
         for text in strings:
             s.click_text("drive:search"); time.sleep(0.3)
             typ(text, d); time.sleep(0.2)
-            got = s.snapshot("search")
-            lo, ex = lost_extra(text, got)
+            got = s.snapshot("home.search")
+            lo, ex = lost_extra(text, got, ("drive", s.br, d))
             tot["lost"] += lo; tot["extra"] += ex; tot["n"] += 1
             key("ctrl+a"); key("BackSpace"); key("Escape")
         res[d] = tot
     return res
 
 
-APPS = {"sheets": sheets, "docs": docs, "drive": drive}
+def textarea(s, delays, strings):
+    """Control: a plain <textarea> in the same browser on the same box. Loss here = the box/xdotool, not our apps."""
+    res = {}
+    s.pg.set_content("<textarea id=t style='width:900px;height:600px' autocapitalize=off spellcheck=false></textarea>")
+    s.pg.click("#t"); time.sleep(0.3)
+    for d in delays:
+        tot = {"lost": 0, "extra": 0, "commits_lost": 0, "n": 0}
+        for text in strings:
+            typ(text, d); key("Return"); time.sleep(0.1)
+            lines = s.pg.eval_on_selector("#t", "e => e.value").split("\n")
+            got = lines[-2] if len(lines) >= 2 else ""
+            lo, ex = lost_extra(text, got, ("textarea", s.br, d))
+            tot["lost"] += lo; tot["extra"] += ex; tot["n"] += 1
+            if got == "": tot["commits_lost"] += 1
+        res[d] = tot
+    return res
+
+
+APPS = {"sheets": sheets, "docs": docs, "drive": drive, "textarea": textarea}
 
 
 def main():
@@ -127,7 +164,7 @@ def main():
     p.add_argument("--testn", type=int, required=True)
     p.add_argument("--runs", type=int, default=30)
     p.add_argument("--delays", default="0,5,15,30")
-    p.add_argument("--apps", default="sheets,docs,drive")
+    p.add_argument("--apps", default="textarea,sheets,docs,drive")
     p.add_argument("--browsers", default="chromium,firefox")
     p.add_argument("--remote", action="store_true")
     a = p.parse_args()
@@ -139,14 +176,16 @@ def main():
     for app in a.apps.split(","):
         for br in a.browsers.split(","):
             with Session(br, testn=a.testn, outdir="shots") as s:
-                s.sign_in("ada")
+                s.sign_in("ada"); log = []; watch(s, log)
                 for d, t in APPS[app](s, delays, strings).items():
                     rows.append((app, br, d, t))
+                for line in log[-15:]: print(f"LOG {app}/{br}: {line}")
     print("| app | browser | ms/key | strings | letters lost | extra | commits lost |\n|---|---|---|---|---|---|---|")
     for app, br, d, t in rows:
         print(f"| {app} | {br} | {d} | {t['n']} | {t['lost']} | {t['extra']} | {t['commits_lost']} |")
     for r in rows:
         if r[3].get("crashed"): print(f"NOTE {r[0]}/{r[1]}/{r[2]}ms: page reloaded / hook lost after {r[3]['n']} strings ({r[3]['crashed']})")
+    for (app, br, d), b in sorted(POS.items()): print(f"WHERE {app}/{br}/{d}ms lost by position: {dict(sorted(b.items()))}")
     bad = [r for r in rows if r[2] >= 5 and (r[3]["lost"] or r[3]["commits_lost"] or r[3].get("crashed"))]
     print("LOSS AT >=5 ms: " + ("YES: " + ", ".join(f"{r[0]}/{r[1]}/{r[2]}ms" for r in bad) if bad else "none"))
 
