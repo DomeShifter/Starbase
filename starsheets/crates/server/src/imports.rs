@@ -254,6 +254,9 @@ fn workbook(app: &Shared, id: &str) -> Result<Arc<Workbook>, Fail> {
     };
     let mut s = Session::new();
     s.execute("file.open", json!({ "name": name, "base64": gridcraft_engine::io::base64_encode(&bytes) })).map_err(|_| Fail::NotFound)?;
+    // The imports the file last showed are part of its values: another file importing these
+    // cells (a chain of imports, card #73) reads them as the file shows them.
+    starsheets_sync::from_host_recalc(&mut s);
     s.active().map(|d| d.wb.clone()).ok_or(Fail::NotFound)
 }
 
