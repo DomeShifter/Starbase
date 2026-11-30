@@ -104,7 +104,8 @@ async fn routes() {
 
     // Kept per file version: asked again, the kept answer; a changed file, read again.
     let at = format!("/api/files/{song}/tags");
-    assert!(dir(&app.store).join(format!("{song}.png")).exists());
+    assert_eq!(send(&app, &ip, "GET", &at, &boss, &[], vec![]).await.json["title"], "One");
+    assert!(dir(&app.store).join(format!("{song}.png")).exists(), "the cover is kept");
     let new = make(&tmp, "mp3", "Two", false);
     assert_eq!(send(&app, &ip, "PUT", &format!("/api/files/{song}"), &boss, &[("if-match", "*")], new).await.status, 200);
     let g = send(&app, &ip, "GET", &at, &boss, &[], vec![]).await;
