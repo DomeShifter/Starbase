@@ -329,14 +329,9 @@ impl ImportIndex {
         self.map().get(source).map(|s| s.iter().cloned().collect()).unwrap_or_default()
     }
 
+    /// Forgets that `dest` imports from `source`. Not called by the server yet: kept for
+    /// removing an allow (or a deleted file) later; `set_allowed` adds to the index itself.
     #[allow(dead_code)]
-    /// Records that `dest` may import from `source`.
-    pub fn add(&self, dest: &str, source: &str) {
-        self.map().entry(source.to_string()).or_default().insert(dest.to_string());
-    }
-
-    #[allow(dead_code)]
-    /// Forgets that `dest` imports from `source`.
     pub fn remove(&self, dest: &str, source: &str) {
         let mut m = self.map();
         if let Some(set) = m.get_mut(source) {

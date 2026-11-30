@@ -1481,9 +1481,15 @@ mod tests {
         }
     }
 
-    /// Takes one Applied: the sender just notes the revision, others apply the change.
+    /// Takes one Applied: the sender just notes the revision, others apply the change. A "saved"
+    /// notice on the way is skipped: the room saves on its own clock (SAVE_IDLE), so a test that
+    /// waits a few seconds gets one in between (card #73).
     fn take_applied(t: &mut Tab) -> (String, u64) {
-        match next(t) {
+        let mut m = next(t);
+        while matches!(m, ToClient::Saved { .. }) {
+            m = next(t);
+        }
+        match m {
             ToClient::Applied { seq, client, cseq, change } => {
                 if client != t.name {
                     sync::apply(&mut t.session, &change).unwrap();
@@ -2156,7 +2162,11 @@ mod tests {
         take_applied(&mut s);
         settle();
         assert_eq!(reads(), n + 1, "an edit outside the range reads nothing");
-        assert!(d.rx.try_recv().is_err());
+        // Nothing but "saved" notices reached the importing tab.
+        while let Ok(m) = d.rx.try_recv() {
+            let m: ToClient = serde_json::from_str(&m).unwrap();
+            assert!(matches!(m, ToClient::Saved { .. } | ToClient::People { .. } | ToClient::Presence { .. }), "unexpected {m:?}");
+        }
 
         // Twenty quick edits: one read, with the last value.
         for i in 0..20 {
