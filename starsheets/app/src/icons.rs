@@ -153,6 +153,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("draft", include_bytes!("../icons/draft.svg")),
     ("movie", include_bytes!("../icons/movie.svg")),
     ("music_note", include_bytes!("../icons/music_note.svg")),
+    ("queue_music", include_bytes!("../icons/queue_music.svg")),
     ("skip_next", include_bytes!("../icons/skip_next.svg")),
     ("skip_previous", include_bytes!("../icons/skip_previous.svg")),
     ("volume_up", include_bytes!("../icons/volume_up.svg")),
