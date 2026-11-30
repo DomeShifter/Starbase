@@ -40,6 +40,7 @@ mod publiclink;
 mod sharing;
 mod spaces;
 mod store;
+mod summary;
 mod thumbs;
 mod words;
 mod zipdl;
@@ -1395,8 +1396,13 @@ async fn gate(
                         need(role, Role::View)?;
                         let _ = spaces::note_opened(store, &me, id);
                     }
-                    // Version history is for editors, as in Google Docs: viewers see the file only.
-                    (["versions", ..] | ["history"], "GET") | (["versions", _, "name" | "restore"], "POST") => need(role, Role::Edit)?,
+                    // Viewers see the history and preview versions (James 2026-11-30, card 151);
+                    // only editors name or restore. `can_restore` is set here, never from the request.
+                    (["versions", ..] | ["history"], "GET") => {
+                        need(role, Role::View)?;
+                        q.insert("can_restore".into(), if role >= Role::Edit { "1" } else { "0" }.into());
+                    }
+                    (["versions", _, "name" | "restore"], "POST") => need(role, Role::Edit)?,
                     ([], "PUT") | (["rename"], "POST") | ([], "DELETE") => need(role, Role::Edit)?,
                     (["copy"], "POST") => {
                         need(role, Role::View)?;
@@ -3645,6 +3651,17 @@ mod tests {
         assert!(html.contains("/view") && !html.contains("Download"), "view only: no download button");
         assert_eq!(send(&app, &ip, "GET", &format!("/api/public/{t}/download"), "", &[], vec![]).await.status, 403);
         assert_eq!(send(&app, &ip, "GET", &format!("/api/public/{t}/view"), "", &[], vec![]).await.bytes, b"PNGDATA");
+        // A public link shows no version history (card 151): not through its own pages, and not
+        // through the file's history routes signed out.
+        for url in [
+            format!("/api/public/{t}/history"),
+            format!("/api/public/{t}/versions"),
+            format!("/api/files/{id}/history"),
+            format!("/api/files/{id}/versions"),
+        ] {
+            let g = send(&app, &ip, "GET", &url, "", &[], vec![]).await;
+            assert!(g.status >= 400 && g.json.get("versions").is_none(), "{url}: {} {:?}", g.status, g.json);
+        }
         // Download allowed again.
         post(&app, &ip, &sh, &boss, json!({"public": {"on": true, "no_download": false}})).await;
         assert_eq!(send(&app, &ip, "GET", &format!("/api/public/{t}/download"), "", &[], vec![]).await.bytes, b"PNGDATA");
@@ -3882,7 +3899,8 @@ mod tests {
     }
 
     /// Docs' version history: a document's saves become versions with who saved them; editors
-    /// see, name and restore them (a restore is a new version); viewers can't, as in Google Docs.
+    /// see, name and restore them (a restore is a new version); viewers see the list and preview
+    /// versions but can't name or restore (card 151); signed-out callers see nothing.
     #[tokio::test]
     async fn document_version_history() {
         let (app, ip, boss) = owned().await;
@@ -3899,15 +3917,21 @@ mod tests {
         let h = send(&app, &ip, "GET", &format!("/api/files/{id}/history"), &ann, &[], vec![]).await;
         assert_eq!(h.status, 200);
         assert_eq!(h.json["current"]["author"], "ann", "who saved the file as it is now");
+        assert_eq!((h.json["can_restore"].as_bool(), h.json["more"].as_bool()), (Some(true), Some(false)));
         let vs = h.json["versions"].as_array().unwrap().clone();
         assert_eq!(vs.len(), 1, "a .docx save keeps the earlier version: {vs:?}");
         assert_eq!(vs[0]["author"], "boss");
         let v = vs[0]["v"].as_str().unwrap().to_string();
         assert!(v.ends_with(".docx"), "{v}");
-        // Viewers see the document but not its history.
+        // Viewers see the history and preview versions, told they can't restore; a request can't
+        // claim otherwise. Signed out (public links have their own pages) sees nothing.
         for url in [format!("/api/files/{id}/history"), format!("/api/files/{id}/versions"), format!("/api/files/{id}/versions/{v}")] {
-            assert_eq!(send(&app, &ip, "GET", &url, &vic, &[], vec![]).await.status, 403, "{url}");
+            assert_eq!(send(&app, &ip, "GET", &url, &vic, &[], vec![]).await.status, 200, "{url}");
+            assert!(send(&app, &ip, "GET", &url, "", &[], vec![]).await.status >= 400, "signed out: {url}");
         }
+        let h = send(&app, &ip, "GET", &format!("/api/files/{id}/history?can_restore=1"), &vic, &[], vec![]).await;
+        assert_eq!(h.json["can_restore"], false, "{:?}", h.json);
+        assert_eq!(send(&app, &ip, "GET", &format!("/api/files/{id}/versions/{v}"), &vic, &[], vec![]).await.bytes, b"one");
         assert_eq!(send(&app, &ip, "POST", &format!("/api/files/{id}/versions/{v}/restore"), &vic, &[], vec![]).await.status, 403);
         assert_eq!(send(&app, &ip, "POST", &format!("/api/files/{id}/versions/current/name?name=X"), &vic, &[], vec![]).await.status, 403);
         // Name the current version; the next save carries the name to the version it becomes.
@@ -3923,13 +3947,39 @@ mod tests {
         let vs = h.json["versions"].as_array().unwrap();
         assert_eq!(vs.len(), 2, "{vs:?}");
         assert_eq!((vs[0]["author"].as_str(), vs[0]["name"].as_str()), (Some("ann"), Some("Final draft")));
-        let named = vs[0]["v"].as_str().unwrap();
+        assert_eq!(vs[0]["auto"], "before-restore", "the restore keeps a Before restore version");
+        assert_eq!(vs[1]["auto"], "", "{vs:?}");
+        assert_eq!(vs[1]["summary"], "", "not a real .docx: no summary, tolerated");
+        let named = vs[0]["v"].as_str().unwrap().to_string();
         assert_eq!(send(&app, &ip, "GET", &format!("/api/files/{id}/versions/{named}"), &ann, &[], vec![]).await.bytes, b"two");
+        // Undo = restore the Before restore version.
+        let g = send(&app, &ip, "POST", &format!("/api/files/{id}/versions/{named}/restore"), &boss, &[], vec![]).await;
+        assert_eq!(g.status, 200, "{:?}", g.json);
+        assert_eq!(send(&app, &ip, "GET", &format!("/api/files/{id}"), &boss, &[], vec![]).await.bytes, b"two");
+        // Paging: one at a time, oldest last; `before` an unknown version is a 404.
+        let h = send(&app, &ip, "GET", &format!("/api/files/{id}/history?limit=1"), &boss, &[], vec![]).await;
+        let first = h.json["versions"][0]["v"].as_str().unwrap().to_string();
+        assert_eq!((h.json["versions"].as_array().unwrap().len(), h.json["more"].as_bool()), (1, Some(true)));
+        let mut seen = vec![first.clone()];
+        let mut before = first;
+        loop {
+            let h = send(&app, &ip, "GET", &format!("/api/files/{id}/history?limit=1&before={before}"), &boss, &[], vec![]).await;
+            assert_eq!(h.status, 200, "{:?}", h.json);
+            before = h.json["versions"][0]["v"].as_str().unwrap().to_string();
+            seen.push(before.clone());
+            if h.json["more"] == false {
+                break;
+            }
+        }
+        let full = send(&app, &ip, "GET", &format!("/api/files/{id}/history"), &boss, &[], vec![]).await;
+        let all: Vec<String> = full.json["versions"].as_array().unwrap().iter().map(|e| e["v"].as_str().unwrap().to_string()).collect();
+        assert_eq!(seen, all, "pages add up to the whole list");
+        assert_eq!(send(&app, &ip, "GET", &format!("/api/files/{id}/history?before=nope"), &boss, &[], vec![]).await.status, 404);
         let _ = std::fs::remove_dir_all(&app.store.root);
     }
 
     /// Drive "Manage versions" for any file: a new revision put over xlsx, pptx, a photo or a text
-    /// file keeps the old one; an editor restores it, a viewer and a stranger are refused (403).
+    /// file keeps the old one; an editor restores it; a viewer may look but not restore, a stranger gets 403.
     #[tokio::test]
     async fn any_file_keeps_versions() {
         let (app, ip, boss) = owned().await;
@@ -3957,7 +4007,8 @@ mod tests {
             let v = vs[0]["v"].as_str().unwrap().to_string();
             for (who, cookie) in [("viewer", &vic), ("stranger", &eve)] {
                 for url in [format!("/api/files/{id}/history"), format!("/api/files/{id}/versions"), format!("/api/files/{id}/versions/{v}")] {
-                    assert_eq!(send(&app, &ip, "GET", &url, cookie, &[], vec![]).await.status, 403, "{name} {who} {url}");
+                    let want = if who == "viewer" { 200 } else { 403 };
+                    assert_eq!(send(&app, &ip, "GET", &url, cookie, &[], vec![]).await.status, want, "{name} {who} {url}");
                 }
                 assert_eq!(
                     send(&app, &ip, "POST", &format!("/api/files/{id}/versions/{v}/restore"), cookie, &[], vec![]).await.status,
