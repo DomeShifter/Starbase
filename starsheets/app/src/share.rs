@@ -330,6 +330,9 @@ impl Share {
                 house::label(ui, "Public link", "Anyone with this address can open the file, signed in or not.");
                 let r = ui.add_enabled(owner, egui::Checkbox::new(&mut self.public.on, "Anyone on the internet with the link can open it"));
                 house::target(ctx, "public:on", r.rect);
+                if let Some(n) = crate::home::public_note(self.public.on) {
+                    house::note(ui, n);
+                }
                 if self.public.on {
                     ui.horizontal(|ui| {
                         house::text(ui, "Expires on");
@@ -370,6 +373,8 @@ impl Share {
                 }
             }
             house::gap(ui);
+            // The sign-in link is not a public address: say so, so it never looks like one.
+            house::note(ui, crate::home::SIGN_IN_LINK);
             ui.horizontal(|ui| {
                 let mut url = self.link_url();
                 // The link box fills the row beside Copy link and is as tall as the buttons.
