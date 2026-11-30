@@ -17,22 +17,45 @@ TABS = ["Appearance", "Photos", "Folders", "Backups", "Server", "Storage"]
 SWITCHES = {"Appearance": "settings:dark", "Photos": "settings:photos-enabled", "Server": "settings:link-preview"}
 
 
+READ = {
+    "Appearance": "localStorage.getItem('starbase_drive_dark')",
+    "Photos": "localStorage.getItem('starbase_photos_available')",
+    "Server": "fetch('api/link-preview/settings').then(r => r.text())",
+}
+
+
 def check(browser, testn, theme):
     with Session(browser, testn=testn, theme=theme) as s:
         s.sign_in("ada")
-        s.open("drive")
         tg = lambda n: (s.snapshot("targets") or {}).get(n)  # noqa: E731
-        s.click_text("account:avatar", button=3)
-        assert s.wait_for(lambda: tg("settings:dark"), secs=6), "Settings did not open"
-        for tab in TABS:
+        read = lambda tab: s.pg.evaluate(READ[tab])  # noqa: E731
+
+        def open_tab(tab):
+            s.open("drive")
+            s.click_text("account:avatar", button=3)
+            assert s.wait_for(lambda: tg("settings:dark"), secs=8), "Settings did not open"
             s.click_text(f"tab:{tab}")
+
+        for tab in TABS:
+            open_tab(tab)
             s.wait_for(lambda: True, secs=1)
             s.shot(f"{browser}-{theme}-{tab}")
             name = SWITCHES.get(tab)
-            if name:
-                assert s.wait_for(lambda: tg(name), secs=8), f"{tab}: {name} missing"
-                s.click_text(name)
-                s.click_text(name)  # flipped twice = back as it was; the shots/targets prove it responds
+            if not name:
+                continue
+            assert s.wait_for(lambda: tg(name), secs=8), f"{tab}: {name} missing"
+            before = read(tab)
+            s.click_text(name)
+            s.wait_for(lambda: read(tab) != before, secs=8)
+            after = read(tab)
+            assert after != before, f"{tab}: switch did not save ({before!r})"
+            open_tab(tab)  # reload: still flipped
+            assert read(tab) == after, f"{tab}: not kept after reload"
+            assert s.wait_for(lambda: tg(name), secs=8), f"{tab}: {name} missing after reload"
+            s.wait_for(lambda: False, secs=1.5)
+            s.click_text(name)  # flip back
+            s.wait_for(lambda: read(tab) != after, secs=8)
+            assert read(tab) != after, f"{tab}: could not flip back ({before!r} -> {after!r} -> {read(tab)!r})"
         print(browser, theme, "PASS (look at the six shots: titles, label left, switch right, no filled button but Save)")
         return True
 

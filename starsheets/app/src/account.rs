@@ -1158,21 +1158,19 @@ impl Account {
             let location = v["location"].as_str().unwrap_or("the server");
             let current = v["current"].as_str().unwrap_or("");
             let here = |p: &str| if p.is_empty() { location.to_string() } else { format!("{location} › {}", p.replace('/', " › ")) };
-            let heading = ui.label(RichText::new("Where files are kept").strong().color(theme::text()));
+            let heading = house::section(ui, "Where files are kept");
             house::target(ctx, "settings:storage", heading.rect);
-            house::text(ui, &format!("Now: {}", here(current)));
-            house::note(ui, "These are the folders the server can reach; to offer others, give the server a bigger folder when it's installed.");
             house::gap(ui);
             let pick = self.storage_pick.clone().unwrap_or_default();
-            ui.horizontal(|ui| {
-                let chosen = if pick == current { "Choose another folder:".to_string() } else { format!("Chosen: {}", here(&pick)) };
-                house::text(ui, &chosen);
-                let r = ui.add_enabled(!self.busy, house::secondary("Choose folder…"));
-                house::target(ctx, "settings:storage:choose", r.rect);
-                if r.clicked() {
-                    choose = true;
-                }
-            });
+            let hint = if pick == current {
+                "These are the folders the server can reach; to offer others, give the server a bigger folder when it's installed.".to_string()
+            } else {
+                format!("Chosen: {}", here(&pick))
+            };
+            let r = house::button_row(ui, "settings:storage:choose", &format!("Now: {}", here(current)), &hint, "Choose folder…", !self.busy);
+            if r.clicked() {
+                choose = true;
+            }
             let target_has = storage_has_files(v, &pick);
             if pick != current {
                 house::gap(ui);
@@ -1191,10 +1189,12 @@ impl Account {
                 }
             }
             self.messages(ui);
-            match house::actions(ui, &["Cancel", "Use this folder"]) {
-                Some(0) => cancel = true,
-                Some(_) => go = pick != current,
-                None => {}
+            if pick != current {
+                match house::actions(ui, &["Cancel", "Use this folder"]) {
+                    Some(0) => cancel = true,
+                    Some(_) => go = true,
+                    None => {}
+                }
             }
         });
         if choose {
