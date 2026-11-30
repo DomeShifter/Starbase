@@ -28,8 +28,9 @@ def make_file(s, name):
 
 def open_versions(s, name, theme="light"):
     # Drive dialogs follow Settings > Appearance > Dark (localStorage), not the browser colour scheme.
+    s.open("drive"); time.sleep(2)
     s.pg.evaluate(f"localStorage.setItem('starbase_drive_dark','{1 if theme == 'dark' else 0}')")
-    s.open("drive"); s.pg.reload(); time.sleep(4)
+    s.pg.reload(); time.sleep(4)
     s.click_xy(500, 32); subprocess.run(["xdotool", "type", "--delay", "40", name[:-5]]); s.key("Return"); time.sleep(3)
     s.right_click_xy(*ROW); time.sleep(1)
     s.click_text("Version history"); time.sleep(2)
