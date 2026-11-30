@@ -770,7 +770,7 @@ mod tests {
             let mut h = Harness::builder().with_size(vec2(640.0, 600.0)).build_ui_state(
                 |ui, st: &mut St| {
                     drawer_ui(ui, "photos", &mut st.open, |ui| {
-                        if ui.button("Library").clicked() {
+                        if ui.add(house::link("Library")).clicked() {
                             st.pages += 1;
                         }
                         ui.label("Your folders");
