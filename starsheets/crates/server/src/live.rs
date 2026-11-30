@@ -89,6 +89,8 @@ enum RoomMsg {
     /// values or the error's name).
     Imports {
         results: Vec<ImportResult>,
+        /// The room's read number when the read started (see `Room::import_asked`).
+        asked: u64,
     },
     /// Someone allowed this file to import from `source` (a file id): read its imports again.
     RefreshImports {
@@ -219,9 +221,9 @@ impl Rooms {
     }
 
     /// Gives `file`'s open room what was read for its IMPORTRANGE formulas.
-    fn deliver_imports(&self, file: &str, results: Vec<ImportResult>) {
+    fn deliver_imports(&self, file: &str, results: Vec<ImportResult>, asked: u64) {
         if let Some(tx) = self.map.lock().unwrap_or_else(|e| e.into_inner()).get(file) {
-            let _ = tx.send(RoomMsg::Imports { results });
+            let _ = tx.send(RoomMsg::Imports { results, asked });
         }
     }
 
@@ -520,6 +522,12 @@ struct Room {
     /// The chain of the announcement whose imports this room is reading (passed on when this
     /// file announces in turn).
     chain_in: Vec<String>,
+    /// Counts the reads started and the circular marks made. Per import (source, range): the
+    /// number of the latest one. A read that comes back after a later read or mark of the same
+    /// import is out of date and dropped: an old read finishing late must not overwrite
+    /// circular (card #73, a loop of imports flaked on a busy CI runner).
+    import_seq: u64,
+    import_asked: HashMap<(String, String), u64>,
 }
 
 /// What a background save reports.
@@ -566,6 +574,8 @@ impl Room {
             announced: None,
             pending: None,
             chain_in: Vec::new(),
+            import_seq: 0,
+            import_asked: HashMap::new(),
         };
         let opened = room.open();
         if opened.is_ok() {
@@ -774,7 +784,7 @@ impl Room {
             RoomMsg::Workbook { reply } => {
                 let _ = reply.send(self.wb());
             }
-            RoomMsg::Imports { results } => self.imports_arrived(&results),
+            RoomMsg::Imports { results, asked } => self.imports_arrived(&results, asked),
             RoomMsg::RefreshImports { source } => self.refresh_imports(Some(&source)),
             RoomMsg::SourceChanged { source, change, chain } => self.source_changed(&source, &change, chain),
             RoomMsg::RereadImports => self.refresh_imports(None),
@@ -1051,8 +1061,9 @@ impl Room {
         self.chain_in = chain;
         if looped {
             let circular = crate::imports::Fail::Circular.name().to_string();
+            let asked = self.ask_imports(&fetch);
             let marks: Vec<ImportResult> = fetch.into_iter().map(|(s, r)| (s, r, Err(circular.clone()))).collect();
-            self.imports_arrived(&marks);
+            self.imports_arrived(&marks, asked);
             return;
         }
         self.read_imports(fetch);
@@ -1094,10 +1105,20 @@ impl Room {
         self.app.rooms.source_changed(&self.app, &self.file, &change, &chain);
     }
 
-    fn read_imports(&self, fetch: Vec<(String, String)>) {
+    /// Numbers a read (or circular mark) of these imports: the latest asked for each.
+    fn ask_imports(&mut self, fetch: &[(String, String)]) -> u64 {
+        self.import_seq += 1;
+        for key in fetch {
+            self.import_asked.insert(key.clone(), self.import_seq);
+        }
+        self.import_seq
+    }
+
+    fn read_imports(&mut self, fetch: Vec<(String, String)>) {
         if fetch.is_empty() {
             return;
         }
+        let asked = self.ask_imports(&fetch);
         self.app.rooms.import_reads.fetch_add(fetch.len(), std::sync::atomic::Ordering::Relaxed);
         let (app, file) = (self.app.clone(), self.file.clone());
         let _ = std::thread::Builder::new().name(format!("imports-{file}")).spawn(move || {
@@ -1108,22 +1129,27 @@ impl Room {
                     (source, range, got)
                 })
                 .collect();
-            app.rooms.deliver_imports(&file, results);
+            app.rooms.deliver_imports(&file, results, asked);
         });
     }
 
     /// What was read for this file's IMPORTRANGE formulas: into the workbook, and to every tab
     /// as one change by the server.
-    fn imports_arrived(&mut self, results: &[ImportResult]) {
+    fn imports_arrived(&mut self, results: &[ImportResult], asked: u64) {
         let Some(before) = self.wb() else { return };
         let mut changed = false;
         for (source, range, got) in results {
+            // A later read or mark of this import was asked for: this result is out of date.
+            if self.import_asked.get(&(source.clone(), range.clone())).is_some_and(|&latest| latest > asked) {
+                continue;
+            }
             changed |= sync::set_import(&mut self.session, source, range, got).unwrap_or(false);
         }
         if changed {
             self.server_change(before);
-        } else {
-            // Nothing to pass on: a later edit here starts a chain of its own.
+        } else if asked == self.import_seq {
+            // Nothing to pass on and no other read on its way: a later edit here starts a chain
+            // of its own. (While a later read is on its way the chain is still its.)
             self.chain_in.clear();
         }
     }
@@ -2375,6 +2401,11 @@ pub(crate) mod tests {
         };
         assert!(wait_secs(20, || import_error(&app, a, "C1") == "circular"), "A's import shows circular");
         assert!(wait_secs(20, || import_error(&app, b, "A1:C1") == "circular"), "B's import shows circular");
+        // A read of A's import that started before the mark and finishes after it (a busy
+        // machine) is out of date: it must not overwrite circular.
+        app.rooms.deliver_imports(a, vec![(b.to_string(), "C1".to_string(), Ok(json!([[1.0]])))], 0);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(import_error(&app, a, "C1"), "circular", "a late, older read leaves circular");
         assert!(stable(30), "the messages end");
         let n = announced(&app);
         assert!(n <= 8, "a handful of messages, not endless: {n}");
