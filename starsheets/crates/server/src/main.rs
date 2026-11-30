@@ -40,6 +40,7 @@ mod publiclink;
 mod sharing;
 mod spaces;
 mod store;
+mod summary;
 mod thumbs;
 mod words;
 mod zipdl;
@@ -3650,6 +3651,17 @@ mod tests {
         assert!(html.contains("/view") && !html.contains("Download"), "view only: no download button");
         assert_eq!(send(&app, &ip, "GET", &format!("/api/public/{t}/download"), "", &[], vec![]).await.status, 403);
         assert_eq!(send(&app, &ip, "GET", &format!("/api/public/{t}/view"), "", &[], vec![]).await.bytes, b"PNGDATA");
+        // A public link shows no version history (card 151): not through its own pages, and not
+        // through the file's history routes signed out.
+        for url in [
+            format!("/api/public/{t}/history"),
+            format!("/api/public/{t}/versions"),
+            format!("/api/files/{id}/history"),
+            format!("/api/files/{id}/versions"),
+        ] {
+            let g = send(&app, &ip, "GET", &url, "", &[], vec![]).await;
+            assert!(g.status >= 400 && g.json.get("versions").is_none(), "{url}: {} {:?}", g.status, g.json);
+        }
         // Download allowed again.
         post(&app, &ip, &sh, &boss, json!({"public": {"on": true, "no_download": false}})).await;
         assert_eq!(send(&app, &ip, "GET", &format!("/api/public/{t}/download"), "", &[], vec![]).await.bytes, b"PNGDATA");
@@ -3937,6 +3949,7 @@ mod tests {
         assert_eq!((vs[0]["author"].as_str(), vs[0]["name"].as_str()), (Some("ann"), Some("Final draft")));
         assert_eq!(vs[0]["auto"], "before-restore", "the restore keeps a Before restore version");
         assert_eq!(vs[1]["auto"], "", "{vs:?}");
+        assert_eq!(vs[1]["summary"], "", "not a real .docx: no summary, tolerated");
         let named = vs[0]["v"].as_str().unwrap().to_string();
         assert_eq!(send(&app, &ip, "GET", &format!("/api/files/{id}/versions/{named}"), &ann, &[], vec![]).await.bytes, b"two");
         // Undo = restore the Before restore version.
