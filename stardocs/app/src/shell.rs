@@ -2074,15 +2074,11 @@ impl Shell {
                 if narrow {
                     // Too narrow for the menus beside the right-hand buttons: one "Menu" button
                     // holds them all, so nothing overlaps.
-                    let config = egui::containers::menu::MenuConfig::new().style(docs_menu_style());
-                    let (r, _) = egui::containers::menu::MenuButton::new(RichText::new("Menu").size(14.0).color(chrome_palette().text))
-                        .config(config)
-                        .ui(ui, |ui| {
-                            for (title, items) in MENUS {
-                                ui.menu_button(*title, |ui| menu_items(app, ui, &mut self.flags, items, link));
-                            }
-                        });
-                    target(ui.ctx(), "menu:Menu", r.rect);
+                    menu_bar_menu(ui, "Menu", |ui| {
+                        for (title, items) in MENUS {
+                            ui.menu_button(*title, |ui| menu_items(app, ui, &mut self.flags, items, link));
+                        }
+                    });
                 } else {
                     for (title, items) in MENUS {
                         menu_bar_menu(ui, title, |ui| menu_items(app, ui, &mut self.flags, items, link));
