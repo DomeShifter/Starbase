@@ -13,9 +13,13 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
-from starbase_ui import Session  # noqa: E402
+from starbase_ui import Session, ship_and_run  # noqa: E402
+
+if "--remote" not in sys.argv:
+    sys.exit(ship_and_run(str(Path(__file__).resolve()), sys.argv[1:], "/tmp/house-gallery", shots_to=str(Path.home() / ".cache/starbase-shots/sb139s1")))
 
 ap = argparse.ArgumentParser()
+ap.add_argument("--remote", action="store_true")
 ap.add_argument("--browser", default="chromium")
 ap.add_argument("--testn", type=int, required=True)
 a = ap.parse_args()

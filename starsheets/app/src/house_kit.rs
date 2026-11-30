@@ -551,7 +551,7 @@ pub fn gallery(ui: &mut Ui) {
         ui.horizontal_top(|ui| {
             for dark in [false, true] {
                 crate::theme::set_photo_dark(dark);
-                column(ui, dark);
+                ui.vertical(|ui| column(ui, dark));
             }
         });
     });
