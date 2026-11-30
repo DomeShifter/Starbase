@@ -718,7 +718,10 @@ impl Files {
             let shown = self.history.preview.as_ref().and_then(|p| p.session.active().map(|d| (p, d.selection.active)));
             m.insert(
                 "preview".into(),
-                shown.map_or(Json::Null, |(p, a)| json!({"active": a.a1(), "activeXY": crate::linkcard::cell_rect(p, a).map(|r| json!([r.center().x, r.center().y]))})),
+                shown.map_or(
+                    Json::Null,
+                    |(p, a)| json!({"active": a.a1(), "activeXY": crate::linkcard::cell_rect(p, a).map(|r| json!([r.center().x, r.center().y]))}),
+                ),
             );
             m.insert("error_text".into(), json!(self.history.error));
         }
