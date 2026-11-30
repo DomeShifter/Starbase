@@ -504,6 +504,41 @@ async fn accounts(
             .await
             .unwrap_or_else(|| error(500, "server error"))
         }
+        (["server-folders", ..], "GET" | "POST" | "DELETE") => {
+            // Card 116: the owner gives the folders the server was given (bind mounts at
+            // <account>/starbase-mounts/<name>) to their accounts. `notice`: anyone's own one-time note.
+            let Some(user) = me else { return Some(error(401, "Sign in first.")) };
+            let notice = path.get(1) == Some(&"notice");
+            if !notice && !user.owner {
+                return Some(error(403, "Only the owner of this server can give out server folders."));
+            }
+            let m = m.to_string();
+            let folder = json["path"].as_str().map(str::to_string);
+            let access = json["access"].as_str().unwrap_or("change").to_string();
+            blocking(app, move |a| {
+                let store = &a.store;
+                let listed = || send_json(&json!({"folders": mounts::server_folders(store)}), 200);
+                let done = match (m.as_str(), notice, folder) {
+                    ("GET", true, _) => return send_json(&json!({"folders": mounts::notices(store, &user.username)}), 200),
+                    ("DELETE", true, _) => mounts::clear_notices(store, &user.username).map(|_| ()),
+                    ("GET", false, _) => return listed(),
+                    ("POST", false, Some(f)) => mounts::give_folder(store, &f, &access, &user.username).map(|_| ()),
+                    ("DELETE", false, Some(f)) => mounts::take_folder(store, &f),
+                    _ => return error(400, "Send {\"path\": ...}."),
+                };
+                match done {
+                    Ok(()) if notice => send_json(&json!({"folders": []}), 200),
+                    Ok(()) => listed(),
+                    Err(why) => match why.kind() {
+                        std::io::ErrorKind::InvalidInput => error(400, &why.to_string()),
+                        std::io::ErrorKind::NotFound => error(404, "That isn't one of the server's folders."),
+                        _ => error(500, "server error"),
+                    },
+                }
+            })
+            .await
+            .unwrap_or_else(|| error(500, "server error"))
+        }
         (["library-roots"], "GET" | "PUT") => {
             let Some(user) = me else { return Some(error(401, "Sign in first.")) };
             let update = if m == "PUT" {
