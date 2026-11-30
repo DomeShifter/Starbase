@@ -116,7 +116,9 @@ pub fn two_line(ui: &mut Ui, look: &Look, bar: &Bar, titles: &[&str], draw: &mut
 
     // 1. The right block first, at its own width.
     let right = ui
-        .scope_builder(UiBuilder::new().max_rect(full).layout(Layout::right_to_left(Align::Center)), |ui| right_block(ui, look, bar, window, draw, &mut out))
+        .scope_builder(UiBuilder::new().max_rect(full).layout(Layout::right_to_left(Align::Center)), |ui| {
+            right_block(ui, look, bar, window, draw, &mut out)
+        })
         .response
         .rect;
     out.at("header:right", right);
@@ -159,7 +161,9 @@ pub fn two_line(ui: &mut Ui, look: &Look, bar: &Bar, titles: &[&str], draw: &mut
 
     // Line 2: the menus at a fixed start; overflow into More from the right.
     let line2 = Rect::from_min_size(left.min + vec2(-MENU_PAD, LINE), vec2(width + MENU_PAD, LINE));
-    ui.scope_builder(UiBuilder::new().max_rect(line2).layout(Layout::left_to_right(Align::Center)), |ui| menu_row(ui, look, titles, line2.width(), draw, &mut out));
+    ui.scope_builder(UiBuilder::new().max_rect(line2).layout(Layout::left_to_right(Align::Center)), |ui| {
+        menu_row(ui, look, titles, line2.width(), draw, &mut out)
+    });
     out
 }
 
@@ -334,10 +338,20 @@ fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn 
             look.accent
         };
         ui.painter().rect_filled(rect, 18.0, fill);
-        let icon = if wide { Rect::from_center_size(Pos2::new(rect.min.x + 26.0, rect.center().y), vec2(18.0, 18.0)) } else { Rect::from_center_size(rect.center(), vec2(18.0, 18.0)) };
+        let icon = if wide {
+            Rect::from_center_size(Pos2::new(rect.min.x + 26.0, rect.center().y), vec2(18.0, 18.0))
+        } else {
+            Rect::from_center_size(rect.center(), vec2(18.0, 18.0))
+        };
         nodes(ui.painter(), icon, look.on_accent);
         if wide {
-            ui.painter().text(Pos2::new(icon.max.x + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, "Share", FontId::proportional(14.0), look.on_accent);
+            ui.painter().text(
+                Pos2::new(icon.max.x + 8.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                "Share",
+                FontId::proportional(14.0),
+                look.on_accent,
+            );
         }
         match share.shared_with {
             Some(0) => lock_badge(ui.painter(), Pos2::new(rect.max.x - 4.0, rect.min.y + 4.0), look),
@@ -368,7 +382,13 @@ fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn 
         let glass = Rect::from_center_size(Pos2::new(rect.min.x + 16.0, rect.center().y), vec2(14.0, 14.0));
         magnifier(ui.painter(), glass, look.dim);
         if wide {
-            ui.painter().text(Pos2::new(glass.max.x + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, "Search menus", FontId::proportional(13.0), look.dim);
+            ui.painter().text(
+                Pos2::new(glass.max.x + 8.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                "Search menus",
+                FontId::proportional(13.0),
+                look.dim,
+            );
         }
         out.search = r.clicked();
         out.at("bar:search", rect);
@@ -388,7 +408,13 @@ fn faces(ui: &mut Ui, n: usize, look: &Look) {
         person(ui.painter(), Rect::from_center_size(c, vec2(14.0, 14.0)), look.dim);
     }
     if extra > 0 {
-        ui.painter().text(Pos2::new(rect.max.x, rect.center().y), egui::Align2::RIGHT_CENTER, format!("+{extra}"), FontId::proportional(12.0), look.dim);
+        ui.painter().text(
+            Pos2::new(rect.max.x, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            format!("+{extra}"),
+            FontId::proportional(12.0),
+            look.dim,
+        );
     }
 }
 
@@ -423,10 +449,12 @@ pub fn history_clock(p: &egui::Painter, r: Rect, c: Color32) {
     let centre = r.center();
     let rad = r.width() * 0.42;
     // An open ring (a gap at the top left) and the arrow head at the gap.
-    let pts: Vec<Pos2> = (0..=28).map(|k| {
-        let t = std::f32::consts::PI * (-0.75 + 1.75 * k as f32 / 28.0);
-        centre + vec2(t.cos(), t.sin()) * rad
-    }).collect();
+    let pts: Vec<Pos2> = (0..=28)
+        .map(|k| {
+            let t = std::f32::consts::PI * (-0.75 + 1.75 * k as f32 / 28.0);
+            centre + vec2(t.cos(), t.sin()) * rad
+        })
+        .collect();
     let start = pts[0];
     p.add(egui::Shape::line(pts, s));
     p.line_segment([start, start + vec2(-3.0, 0.5)], s);
@@ -438,7 +466,10 @@ pub fn history_clock(p: &egui::Painter, r: Rect, c: Color32) {
 /// Offline: a plug.
 pub fn plug(p: &egui::Painter, r: Rect, c: Color32) {
     let s = Stroke::new(1.5, c);
-    let body = Rect::from_min_max(Pos2::new(r.min.x + r.width() * 0.25, r.min.y + r.height() * 0.3), Pos2::new(r.max.x - r.width() * 0.25, r.min.y + r.height() * 0.65));
+    let body = Rect::from_min_max(
+        Pos2::new(r.min.x + r.width() * 0.25, r.min.y + r.height() * 0.3),
+        Pos2::new(r.max.x - r.width() * 0.25, r.min.y + r.height() * 0.65),
+    );
     p.rect_stroke(body, 2.0, s, egui::StrokeKind::Middle);
     for x in [body.min.x + body.width() * 0.3, body.max.x - body.width() * 0.3] {
         p.line_segment([Pos2::new(x, r.min.y + 1.0), Pos2::new(x, body.min.y)], s);
@@ -462,12 +493,14 @@ pub fn eye(p: &egui::Painter, r: Rect, c: Color32) {
     let s = Stroke::new(1.5, c);
     let n = 16;
     let lid = |sign: f32| -> Vec<Pos2> {
-        (0..=n).map(|k| {
-            let t = k as f32 / n as f32;
-            let x = r.min.x + t * r.width();
-            let y = r.center().y + sign * (std::f32::consts::PI * t).sin() * r.height() * 0.32;
-            Pos2::new(x, y)
-        }).collect()
+        (0..=n)
+            .map(|k| {
+                let t = k as f32 / n as f32;
+                let x = r.min.x + t * r.width();
+                let y = r.center().y + sign * (std::f32::consts::PI * t).sin() * r.height() * 0.32;
+                Pos2::new(x, y)
+            })
+            .collect()
     };
     p.add(egui::Shape::line(lid(-1.0), s));
     p.add(egui::Shape::line(lid(1.0), s));
