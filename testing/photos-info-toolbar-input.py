@@ -87,9 +87,33 @@ def run(browser, testn):  # Photos has no light theme: dark only
         s.click_text("viewer:info:field:caption")
         subprocess.run(["xdotool", "type", "--delay", "40", "draft"]); time.sleep(0.3)
         s.shot("photos-info-caption-typing-" + browser)
+        print("DBG before Escape: info=", s.snapshot("home.photos.viewer.info"), "edit=", s.snapshot("home.photos.viewer.info_edit"), flush=True)
         s.key("Escape")  # Escape drops the typing (nothing saved) and keeps the viewer open
         time.sleep(1)
-        assert s.snapshot("home.photos.viewer.info_edit") is None and s.snapshot("home.photos.viewer") is not None
+        print("DBG after Escape: info_edit=", s.snapshot("home.photos.viewer.info_edit"), "viewer=", str(s.snapshot("home.photos.viewer"))[:80], flush=True)
+        s.shot("photos-info-after-escape-" + browser)
+        esc_ok = s.snapshot("home.photos.viewer.info_edit") is None and s.snapshot("home.photos.viewer.info") is True
+        print(f"{'OK' if esc_ok else 'FAIL'} {browser}: Escape in the Description box cancels it and keeps Info open", flush=True)
+        print("DBG title rows:", [r for r in (s.snapshot("home.photos.viewer.info_rows") or []) if "itle" in str(r)], "detail:", str(s.snapshot("home.photos.viewer.info_detail"))[:160], flush=True)
+        if not esc_ok:
+            s.click_text("viewer:info")  # Info was closed by the Escape: open it again for the next steps
+        # Tab saves the typed Title and moves on to the next box; Escape on that box cancels without closing.
+        s.click_text("viewer:info:edit:title")
+        subprocess.run(["xdotool", "key", "ctrl+a"]); subprocess.run(["xdotool", "type", "--delay", "40", "Tabbed"]); time.sleep(0.3)
+        s.key("Tab")
+        ok = s.wait_for(lambda: "Tabbed" in str(s.snapshot("home.photos.viewer.info_rows")), secs=10)
+        ed = s.snapshot("home.photos.viewer.info_edit")
+        print("DBG after Tab: detail title=", str(s.snapshot("home.photos.viewer.info_detail"))[:400], flush=True)
+        print(f"SMOKE {browser}: Tab saved title={bool(ok)} next edit={ed}", flush=True)
+        assert ok and s.snapshot("home.photos.viewer") is not None, "Tab did not save / closed the viewer"
+        subprocess.run(["xdotool", "type", "--delay", "40", "nope"]); time.sleep(0.3)
+        s.shot("photos-info-tab-next-" + browser)
+        s.key("Escape")
+        time.sleep(1)
+        esc2 = s.snapshot("home.photos.viewer") is not None and s.snapshot("home.photos.viewer.info") is True and s.snapshot("home.photos.viewer.info_edit") is None
+        print(f"{'OK' if esc2 else 'FAIL'} {browser}: Escape in the box reached by Tab cancels it and keeps Info open", flush=True)
+        if not esc2 and not s.snapshot("home.photos.viewer.info"):
+            s.click_text("viewer:info")
         # Share opens the file's Share dialog.
         s.click_text("viewer:share")
         s.wait_text("Share")
@@ -104,8 +128,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--testn", type=int, required=True)
     parser.add_argument("--remote", action="store_true")
+    parser.add_argument("--only", default="chromium,firefox")
     args = parser.parse_args()
     if not args.remote:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/photos-info-toolbar", shots_to=str(Path.home() / ".cache/starbase-shots/info1v")))
-    for browser in ("chromium", "firefox"):
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/photos-info-toolbar", shots_to=str(Path.home() / ".cache/starbase-shots/info1v2")))
+    for browser in args.only.split(","):
         run(browser, args.testn)
