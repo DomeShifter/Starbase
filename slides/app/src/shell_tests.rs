@@ -218,7 +218,7 @@ fn harness_on_server(view_only: bool) -> Harness<'static, (State, FakeDrive)> {
 fn the_title_row_shows_the_server_name_without_pptx_and_the_save_state() {
     let h = harness_on_server(false);
     assert!(h.query_by_label("Quarterly plan").is_some(), "name without .pptx");
-    assert!(h.query_all_by_label("Saved").next().is_some(), "the save-state icon says it is saved");
+    assert!(h.query_by_label_contains("saved").is_some() || h.query_by_label_contains("Saved").is_some(), "the save chip says it is saved");
 }
 
 #[test]

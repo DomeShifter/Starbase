@@ -373,7 +373,6 @@ pub struct Shell {
 
 /// The app name in the shared compact-mode key (`starbase.compact.slides`).
 const COMPACT_APP: &str = "slides";
-/// Below this width the menus fold into one "Menu" button (the right-hand buttons keep their room).
 /// Room kept at the toolbar's right end for the compact-mode arrow.
 const ARROW_ROOM: f32 = 40.0;
 
@@ -680,7 +679,7 @@ impl Shell {
                     };
                     // Card 52: in compact mode the way back is labelled ("Show menus").
                     let r = if compact {
-                        let b = egui::Button::new(RichText::new("Show menus").size(14.0).color(pal.text)).frame_when_inactive(false);
+                        let b = starbase_design::ui::quiet_button(starbase_design::ui::Look::pick(pal.dark), None, "Show menus", false);
                         ui.add(b.min_size(vec2(32.0, 28.0))).on_hover_text(tip)
                     } else {
                         icon_button(ui, icon, false, pal).on_hover_text(tip)

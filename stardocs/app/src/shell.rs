@@ -1660,7 +1660,12 @@ impl Shell {
                         };
                         // Card 52: in compact mode the way back is labelled ("Show menus").
                         let arrow = if flags.compact {
-                            let b = egui::Button::new(RichText::new("Show menus").size(14.0).color(chrome_palette().text)).frame_when_inactive(false);
+                            let b = starbase_design::ui::quiet_button(
+                                starbase_design::ui::Look::pick(crate::theme::is_dark()),
+                                None,
+                                "Show menus",
+                                false,
+                            );
                             ui.add(b.min_size(vec2(32.0, 28.0))).on_hover_text(tip)
                         } else {
                             icon_button(ui, icon, false).on_hover_text(tip)
@@ -1826,7 +1831,6 @@ fn picture_wrap(app: &WordApp) -> Option<&'static str> {
 }
 /// Room kept for the mode box and the compact-mode arrow, and for the ⋮ button.
 const RIGHT_END: f32 = 170.0;
-/// Below this width the menus fold into one "Menu" button (the right-hand buttons keep their room).
 
 /// What the toolbar's groups draw with.
 struct Tools<'a> {
