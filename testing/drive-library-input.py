@@ -56,9 +56,11 @@ def select_my_files(session, mount):
         assert session.wait_for(lambda: len((session.snapshot("account.folders") or {}).get("drive", [])) < len(rows), secs=8)
     if mount:
         session.click_text("settings:folders:drive:add")
-        assert session.wait_for(lambda: "settings:folders:drive:place" in tg(), secs=8)
-        session.click_text("settings:folders:drive:place")
+        # The shared folder picker (card #71): the places are pills, the main button waits for the list.
+        assert session.wait_for(lambda: f"settings:folders:drive:root:{mount}" in tg(), secs=8)
         session.click_text(f"settings:folders:drive:root:{mount}")
+        editor = lambda: (session.snapshot("account.folders") or {}).get("editor") or {}  # noqa: E731
+        assert session.wait_for(lambda: editor().get("place") == mount and editor().get("main_on"), secs=8), editor()
         session.click_text("settings:folders:drive:use")
         assert session.wait_for(lambda: (session.snapshot("account.folders") or {}).get("drive"), secs=8), "Drive folder not listed"
     assert session.wait_for(lambda: roots(session)["selected"]["my_files"] == mount, secs=10)
