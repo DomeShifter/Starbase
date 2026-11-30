@@ -17,7 +17,6 @@ use serde_json::{Value as Json, json};
 use wordcraft_ui_egui::WordApp;
 
 use crate::server::{Link, api, fetch};
-use crate::shell::BLUE;
 use crate::theme::palette;
 
 #[derive(Clone)]
@@ -141,10 +140,6 @@ fn note(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(12.0).color(palette().text_dim));
 }
 
-fn button(text: &str, fill: Color32, colour: Color32) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_string()).size(14.0).color(colour)).fill(fill).corner_radius(18.0).min_size(vec2(84.0, 36.0))
-}
-
 /// Copies `text`. Browsers offer the clipboard API only on https (or localhost), so on a plain
 /// http address this falls back to the old way: a hidden text box, selected, and "copy".
 fn copy_text(text: &str) -> bool {
@@ -254,6 +249,7 @@ impl Share {
             .frame(egui::Frame::popup(&ctx.global_style()).fill(palette().card).corner_radius(8.0).inner_margin(24.0));
         let shown = modal.show(ctx, |ui| {
             ui.set_width(520.0);
+            let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
             ui.label(RichText::new(format!("Share \"{}\"", self.name)).size(22.0).color(palette().text));
             if !self.loaded {
                 ui.add_space(12.0);
@@ -261,8 +257,9 @@ impl Share {
                 if let Some(e) = &self.error {
                     ui.label(RichText::new(e).size(12.0).color(palette().error));
                 }
-                ui.add_space(12.0);
-                if ui.add(button("Close", palette().card, palette().accent)).clicked() {
+                let b = starbase_design::ui::dialog_footer(ui, look, &["Close"], true);
+                crate::shell::target(ui.ctx(), "share: close", b[0].rect);
+                if b[0].clicked() {
                     close = true;
                 }
                 return;
@@ -282,12 +279,9 @@ impl Share {
                     self.add = self.add.min(refs.len() - 1);
                     pick(ui, "stardocs_share_add", 250.0, &mut self.add, &refs);
                     pick(ui, "stardocs_share_add_role", 100.0, &mut self.add_role, &ROLES[..3]);
-                    let h = ui.spacing().interact_size.y;
-                    let add = egui::Button::new(RichText::new("Add").size(14.0).color(palette().accent))
-                        .fill(palette().card)
-                        .corner_radius(h / 2.0)
-                        .min_size(vec2(64.0, h));
-                    if ui.add(add).clicked()
+                    let add = ui.add(starbase_design::ui::secondary_button(look, "Add"));
+                    crate::shell::target(ui.ctx(), "share: add", add.rect);
+                    if add.clicked()
                         && let Some(u) = others.get(self.add)
                     {
                         self.people.push(Person { role: ROLE_NAMES[self.add_role.min(2)].into(), ..u.clone() });
@@ -329,13 +323,13 @@ impl Share {
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 let mut url = self.link_url();
-                let width = ui.available_width() - 110.0;
-                // The button takes the text box's height, so the two line up.
-                let h = ui.add(egui::TextEdit::singleline(&mut url).desired_width(width).margin(vec2(8.0, 6.0))).rect.height();
-                let copy = button(if self.copied { "Copied" } else { "Copy link" }, palette().card, palette().accent)
-                    .corner_radius(h / 2.0)
-                    .min_size(vec2(84.0, h));
-                if ui.add(copy).clicked() {
+                let width = ui.available_width() - 120.0;
+                let field = ui.allocate_ui(vec2(width, 36.0), |ui| starbase_design::ui::text_field(ui, look, "share_link", &mut url, "")).inner;
+                crate::shell::target(ui.ctx(), "share: link", field.rect);
+                let copy =
+                    ui.add(starbase_design::ui::secondary_button(look, if self.copied { "Copied" } else { "Copy link" }).min_size(vec2(100.0, 36.0)));
+                crate::shell::target(ui.ctx(), "share: copy link", copy.rect);
+                if copy.clicked() {
                     self.copied = copy_text(&url);
                     self.copy_failed = !self.copied;
                 }
@@ -349,19 +343,22 @@ impl Share {
                 ui.add_space(6.0);
                 ui.label(RichText::new(e).size(12.0).color(palette().error));
             }
-            ui.add_space(16.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if owner {
-                    if ui.add(button("Done", BLUE, Color32::WHITE)).clicked() {
-                        save = true;
-                    }
-                    if ui.add(button("Cancel", palette().card, palette().accent)).clicked() {
-                        close = true;
-                    }
-                } else if ui.add(button("Done", palette().share, palette().text)).clicked() {
+            if owner {
+                let b = starbase_design::ui::dialog_footer(ui, look, &["Cancel", "Done"], true);
+                crate::shell::target(ui.ctx(), "share: cancel", b[0].rect);
+                crate::shell::target(ui.ctx(), "share: done", b[1].rect);
+                if b[1].clicked() {
+                    save = true;
+                } else if b[0].clicked() {
                     close = true;
                 }
-            });
+            } else {
+                let b = starbase_design::ui::dialog_footer(ui, look, &["Done"], true);
+                crate::shell::target(ui.ctx(), "share: done", b[0].rect);
+                if b[0].clicked() {
+                    close = true;
+                }
+            }
         });
         if close || shown.should_close() {
             self.open = false;

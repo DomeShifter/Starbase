@@ -550,6 +550,8 @@ pub struct Shell {
     share: crate::share::Share,
     flags: Flags,
     comments_given: CommentsGiven,
+    /// The shared side panel's last frame, for the test hook: (open, width, pushed over the page).
+    comments_side: (bool, f32, bool),
     shortcuts: crate::shortcuts::Shortcuts,
     /// Alt+/: the shared command search (crates/cmdsearch).
     palette: starbase_cmdsearch::Palette,
@@ -1213,6 +1215,11 @@ impl Shell {
             "pagesSideBySide": self.flags.pages.word(),
             "commentsMode": self.flags.comments.word(),
             "commentsPaneOpen": app.session.view.comments_pane,
+            "commentsPanel": {
+                "open": self.comments_side.0,
+                "width": self.comments_side.1,
+                "pushed": self.comments_side.2,
+            },
             "pageCols": app.canvas.cols,
             "canvasRect": app.canvas.canvas_rect.map(|r| [r.min.x, r.min.y, r.width(), r.height()]),
             "pageRects": app.canvas.page_rects.iter().map(|r| [r.min.x, r.min.y, r.width(), r.height()]).collect::<Vec<_>>(),
@@ -1287,6 +1294,7 @@ impl Shell {
                 self.toolbar(app, ui, may_edit);
             });
         self.version_history(app, ui, link);
+        self.comments_panel(app, ui);
         self.zoom_on_open(app, ui.available_width());
         app.session.view.max_page_cols = self.flags.pages.max_cols();
         self.share.ui(ui.ctx());
@@ -1342,6 +1350,62 @@ impl Shell {
         if let Some(p) = picked {
             self.flags.pages = p;
             p.choose(app);
+        }
+    }
+
+    /// View › Comments options › Show comment side-bar: Comments in the shared right-hand side
+    /// panel (card #54), the same width, header, close button and resize edge as every other
+    /// panel. The room it takes is left free on the right before the page is drawn, so on a wide
+    /// window the page moves aside; narrower, the panel lies over it. The threads are WordCraft's
+    /// (`WordApp::comments_body`); everything else here is the panel.
+    fn comments_panel(&mut self, app: &mut WordApp, ui: &mut Ui) {
+        const ID: &str = "docs-comments";
+        app.set_comments_hosted(true);
+        let ctx = ui.ctx().clone();
+        let mut open = app.session.view.comments_pane;
+        let area = ui.available_rect_before_wrap();
+        restore_side(&ctx, ID);
+        let room = starbase_design::ui::side_room(&ctx, ID, area.width(), open);
+        if room > 0.0 {
+            egui::Panel::right("stardocs_comments_room").exact_size(room).frame(egui::Frame::NONE).show_separator_line(false).show(ui, |_| ());
+        }
+        let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+        let mut add = false;
+        let sp = egui::Area::new(egui::Id::unique("stardocs_comments_side"))
+            .order(egui::Order::Middle)
+            .fixed_pos(area.min)
+            .show(&ctx, |ui| {
+                ui.set_min_size(area.size());
+                ui.set_max_size(area.size());
+                starbase_design::ui::side_panel(ui, look, ID, "Comments", area, &mut open, |c| {
+                    let r = c.add(starbase_design::ui::secondary_button(look, "Add a comment"));
+                    target(c.ctx(), "comments:add", r.rect);
+                    add = r.clicked();
+                    c.add_space(8.0);
+                    if !app.comments_body(c) {
+                        starbase_design::ui::empty_state(c, look, "No comments yet", "Select some text, then add a comment.", None);
+                    }
+                })
+            })
+            .inner;
+        if add {
+            run(app, "review.newComment", json!({"text": ""}));
+        }
+        if open != app.session.view.comments_pane {
+            run(app, "view.commentsPane", json!({"value": open}));
+        }
+        self.comments_side = (sp.inner.is_some(), sp.width, sp.pushed);
+        if sp.inner.is_some() {
+            target(&ctx, "comments:panel", sp.rect);
+            if let Some(c) = &sp.close {
+                target(&ctx, "comments:close", c.rect);
+            }
+            if let Some(g) = sp.grip {
+                target(&ctx, "comments:resize", g);
+            }
+        }
+        if sp.changed {
+            save_side(&ctx, ID);
         }
     }
 
@@ -2193,6 +2257,37 @@ fn menu_bar_menu(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
 /// Where the labelled controls were last drawn, keyed by label, with the pass that drew them.
 #[derive(Clone, Default)]
 struct Targets(std::collections::BTreeMap<String, (u64, egui::Rect)>);
+
+/// A side panel's remembered open state and width, put back on the web the first time it is
+/// asked for (desktop: the egui memory is persisted by the shell).
+fn restore_side(ctx: &egui::Context, id: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let done = egui::Id::unique(("side-panel-restored", id));
+        if !ctx.data(|d| d.get_temp::<bool>(done).unwrap_or(false)) {
+            ctx.data_mut(|d| d.insert_temp(done, true));
+            if let Some(st) = web_sys::window()
+                .and_then(|w| w.local_storage().ok().flatten())
+                .and_then(|s| s.get_item(&format!("starbase.side.{id}")).ok().flatten())
+                .and_then(|t| starbase_design::ui::SideState::from_text(&t))
+            {
+                starbase_design::ui::set_side_state(ctx, id, st);
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (ctx, id);
+}
+
+/// Saves a side panel's open state and width for the next visit (web: local storage).
+fn save_side(ctx: &egui::Context, id: &str) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = s.set_item(&format!("starbase.side.{id}"), &starbase_design::ui::side_state(ctx, id).to_text());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (ctx, id);
+}
 
 /// Remembers where a menu or menu entry was drawn, for the test hook's `targets`: real-click
 /// tests read the spot from there instead of guessing positions (as in Starbase Sheets).

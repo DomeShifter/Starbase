@@ -120,8 +120,13 @@ pub fn edit(ui: &mut Ui, name: &str, text: &mut String, kind: Kind) -> egui::Res
     spelling::ensure_loaded();
     let before = text.clone();
     let output = match kind {
-        Kind::Line => egui::TextEdit::singleline(text).show(ui),
-        Kind::Multi => egui::TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY).show(ui),
+        Kind::Line => house::field(text, house::BODY).desired_width(f32::INFINITY).show(ui),
+        Kind::Multi => egui::TextEdit::multiline(text)
+            .font(egui::FontId::proportional(house::BODY))
+            .margin(vec2(house::S, house::XS))
+            .desired_rows(4)
+            .desired_width(f32::INFINITY)
+            .show(ui),
     };
     let response = output.response.response.clone();
     let changed = *text != before;

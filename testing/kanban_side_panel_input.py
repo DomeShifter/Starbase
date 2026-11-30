@@ -6,7 +6,12 @@ version history. Per app, in Chromium and Firefox (light):
  2. drag the grip 100 px left: ~460; far right stops at 280; far left at half the window;
  3. close X shuts it; open again: same width; reload, open again: same width;
  4. 1000 x 800: panel still opens (it lies over the content); screenshots: -wide, -resized, -narrow.
-Run:  kanban_side_panel_input.py --testn N [--only kanban|sheets|docs]"""
+Card #88 (board controls), `--only board`: the board has no "Number cards" tick box; the board "..." menu
+(kanban:board-menu) holds a "Number cards" row (kanban:numbering); clicking it numbers the cards (snapshot
+kanban.numbering true, a "#1" title appears: Card one -> "#1 Card one" is drawn, so check the saved file); a reload keeps
+it; the card panel's Label/Due boxes (kanban:card-label, kanban:card-due) take typing; the footer has
+"Archive card" (kanban:archive-card) and "Apply card" (kanban:apply-card), Apply saves the edit.
+Run:  kanban_side_panel_input.py --testn N [--only kanban|sheets|docs|board]"""
 import argparse, os, subprocess, sys, time
 from pathlib import Path
 from uuid import uuid4
@@ -120,8 +125,74 @@ def run_app(s, br, app, res):
         rec("after reload: width kept in storage", bool(v) and str(keep) in v, f"{v}")
 
 
+def run_board(s, br, res):
+    rec = lambda n, ok, d="": (res.append(ok), print(("PASS " if ok else "FAIL ") + f"{br} board: {n}", d, flush=True))
+    tg = lambda: s.snapshot("targets") or {}
+    name, bid = kanban_board(s)
+    s.open("drive", path=f"/?test=&board={bid}"); assert s.wait_text("kanban:card:0:0")
+    rec("no Number cards tick box on the board", "kanban:numbering" not in tg())
+    s.click_text("kanban:board-menu"); time.sleep(1)
+    rec("menu has the Number cards row", "kanban:numbering" in tg())
+    s.shot(f"{br}-board-1-menu")
+    s.click_text("kanban:numbering")
+    rec("numbering on", poll(lambda: s.snapshot("home.kanban.numbering") is True, 10))
+    rec("board saved", s.wait_text("kanban:save:saved"))
+    s.shot(f"{br}-board-2-numbered")
+    s.pg.reload(wait_until="commit"); s.pg.wait_for_function("window.starsheets", timeout=180000); time.sleep(6)
+    rec("numbering kept after reload", poll(lambda: s.snapshot("home.kanban.numbering") is True, 20))
+    s.click_text("kanban:expand:0:0")
+    rec("card panel opens with footer buttons", poll(lambda: "kanban:apply-card" in tg() and "kanban:archive-card" in tg(), 10))
+    s.click_text("kanban:card-label"); s.pg.keyboard.type("urgent")
+    s.click_text("kanban:card-due"); s.pg.keyboard.type("2026-12-24")
+    s.shot(f"{br}-board-3-card")
+    s.click_text("kanban:apply-card")
+    rec("Apply card saves label and due", poll(lambda: next((c for c in (s.pg.request.get(s.base + "/api/files/" + bid).json()["columns"][0]["cards"]) if c["label"] == "urgent" and c["due"] == "2026-12-24"), None) is not None, 20))
+    cols = lambda: s.pg.request.get(s.base + "/api/files/" + bid).json()
+    # column dialog: Apply column renames and saves
+    s.click_text("kanban:column-edit:0"); time.sleep(1)
+    rec("column dialog shows Apply column", "kanban:column-apply" in tg())
+    s.click_text("kanban:column-name"); s.pg.keyboard.press("Control+A"); s.pg.keyboard.type("Doing")
+    s.shot(f"{br}-board-4-column")
+    s.click_text("kanban:column-apply")
+    rec("Apply column renames", poll(lambda: cols()["columns"][0].get("name", cols()["columns"][0].get("title")) == "Doing", 20))
+    # Reload: a change by someone else shows the banner, Reload picks it up
+    d = cols(); row = next(r for r in s.pg.request.get(s.base + "/api/files").json()["files"] if r["id"] == bid)
+    d["columns"][0]["cards"].append({"title": "Remote card", "number": None, "description": "", "label": "", "due": "", "checklist": []})
+    assert s.pg.request.put(s.base + "/api/files/" + bid, data=d, headers={"If-Match": row["version"]}).ok
+    # no local edits: the board refreshes by itself (poll) and shows the remote card
+    rec("outside change shows without a click", poll(lambda: "kanban:card:0:1" in tg(), 30))
+    # with an open card being edited the notice + Reload button appear; Reload picks the outside change up
+    s.click_text("kanban:add:0"); s.click_text("kanban:card-title"); s.pg.keyboard.type("Typing")
+    d = cols(); row = next(r for r in s.pg.request.get(s.base + "/api/files").json()["files"] if r["id"] == bid)
+    d["columns"][0]["cards"].append({"title": "Second outside", "number": None, "description": "", "label": "", "due": "", "checklist": []})
+    assert s.pg.request.put(s.base + "/api/files/" + bid, data=d, headers={"If-Match": row["version"]}).ok
+    rec("Reload button appears (card being edited)", poll(lambda: "kanban:reload-dialog" in tg(), 30))
+    s.shot(f"{br}-board-4b-notice")
+    s.click_text("kanban:reload-dialog")
+    rec("Reload shows the outside card", poll(lambda: "Second outside" in str(s.snapshot("home.kanban.columns")), 15))
+    s.pg.keyboard.press("Escape"); time.sleep(1)
+    # untick Number cards again
+    s.click_text("kanban:board-menu"); time.sleep(1); s.click_text("kanban:numbering")
+    rec("numbering off", poll(lambda: s.snapshot("home.kanban.numbering") is False, 10))
+    s.pg.reload(wait_until="commit"); s.pg.wait_for_function("window.starsheets", timeout=180000); time.sleep(6)
+    rec("numbering off kept after reload", poll(lambda: s.snapshot("home.kanban.numbering") is False, 20))
+    # Archive card removes it
+    n0 = len(cols()["columns"][0]["cards"])
+    s.click_text("kanban:expand:0:1"); poll(lambda: "kanban:archive-card" in tg(), 10)
+    s.click_text("kanban:archive-card")
+    rec("Archive card removes the card", poll(lambda: len(cols()["columns"][0]["cards"]) == n0 - 1, 20), f"{n0} -> {len(cols()['columns'][0]['cards'])}")
+    s.shot(f"{br}-board-5-final")
+
+
 def check(br, testn, only):
     res = []
+    if only == "board":
+        try:
+            with Session(br, testn=testn, theme="light") as s:
+                s.sign_in(); run_board(s, br, res)
+        except Exception as e:
+            res.append(False); print(f"FAIL {br} board: exception {e!r}", flush=True)
+        return all(res)
     for app in APPS:
         if only and app != only: continue
         try:
@@ -137,6 +208,6 @@ if __name__ == "__main__":
     ap.add_argument("--browser", choices=("chromium", "firefox")); ap.add_argument("--remote", action="store_true")
     a = ap.parse_args()
     if not a.remote:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/ksp", env="set -o pipefail &&", shots_to=str(Path.home() / ".cache/starbase-shots/sp54")))
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/ksp", env="set -o pipefail &&", shots_to=str(Path.home() / ".cache/starbase-shots/kb88")))
     ok = all([check(b, a.testn, a.only) for b in ((a.browser,) if a.browser else ("chromium", "firefox"))])
     sys.exit(0 if ok else 1)
