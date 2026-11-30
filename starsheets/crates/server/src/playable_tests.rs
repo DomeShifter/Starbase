@@ -154,6 +154,10 @@ async fn routes() {
     let broken = id(send(&app, &ip, "POST", &up("bad.avi"), &boss, &[], b"broken".to_vec()).await);
     let song = id(send(&app, &ip, "POST", &up("song.mp3"), &boss, &[], b"- mp3 60".to_vec()).await);
     let at = |f: &str| format!("/api/files/{f}/playable");
+    // A copy left in the storage folder from before copies moved to the cache disk.
+    let old = old_dir(&app.store);
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("x.mp4"), b"left over").unwrap();
 
     // Same check as the file itself: no access, no copy, no status; only videos.
     for (m, url) in [("POST", at(&hevc)), ("GET", at(&hevc)), ("GET", format!("{}/raw", at(&hevc)))] {
@@ -199,6 +203,8 @@ async fn routes() {
     let done = until_settled(&app, &ip, &at(&mkv), &boss).await;
     assert_eq!(done["state"], "ready", "{done}");
     assert_eq!(send(&app, &ip, "GET", &format!("{}/raw", at(&mkv)), &boss, &[], vec![]).await.bytes, b"MP4 repackage");
+    assert!(dir(&app.store).join(format!("{mkv}.mp4")).is_file(), "kept in the Photos cache folder");
+    assert!(!old.exists(), "the old folder in the storage folder is gone once a copy is made");
 
     // Too long to convert: "download to watch", remembered rather than tried again.
     assert_eq!(start_when_free(&app, &ip, &at(&long), &boss).await["state"], "working");
@@ -230,4 +236,18 @@ async fn trims_oldest_first() {
     trim(store, 200);
     let left: Vec<bool> = ["old", "mid", "new"].iter().map(|n| d.join(format!("{n}.mp4")).exists()).collect();
     assert_eq!(left, [false, true, true]);
+}
+
+#[tokio::test]
+async fn copies_live_in_the_photos_cache_not_the_storage_folder() {
+    let (app, _, _) = owned().await;
+    let store = &app.store;
+    let d = dir(store);
+    assert_eq!(d, crate::photos::cache_root(store).join("playable"));
+    assert_ne!(d, old_dir(store), "not the old folder inside the storage folder");
+    assert!(!d.starts_with(store.root.join(".starsheets").join("playable")));
+    // The Photos cache folder picked for a store on a local disk with nothing set is its own
+    // "photos-cache" folder; with a volume at /cache it is /cache/photos (pick_cache's tests).
+    let (picked, _) = crate::photos::pick_cache(None, true, &store.root, &store.meta(), |_| false, None, None);
+    assert_eq!(picked.join("playable"), PathBuf::from("/cache/photos/playable"));
 }
