@@ -591,29 +591,14 @@ impl Shell {
     /// The presentation's name (click to rename one on the server) and how saving is going.
     fn title(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette, room: f32) {
         let stem = self.stem(app, drive);
-        if let (Some(text), Some(d)) = (&mut self.renaming, drive) {
-            let font = egui::FontId::proportional(18.0);
-            let width = ui.painter().layout_no_wrap(text.clone(), font.clone(), pal.text).size().x + 18.0;
-            let edit = ui.add(egui::TextEdit::singleline(text).font(font).margin(vec2(6.0, 0.0)).desired_width(width.clamp(40.0, 600.0)));
-            if !edit.has_focus() && !edit.lost_focus() {
-                edit.request_focus();
-            }
-            let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
-            if edit.lost_focus() || cancel {
-                let new = text.trim().to_string();
-                if !cancel && !new.is_empty() && new != stem {
-                    d.rename(&new);
-                }
-                self.renaming = None;
-            }
-        } else {
-            // Card 52: cut in the middle to fit; the full name on hover and in the rename box.
-            let shown = starbase_design::header::fit_name(ui, &stem, room);
-            let label =
-                ui.add(egui::Label::new(RichText::new(shown).size(starbase_design::header::NAME_TEXT).color(pal.text)).sense(egui::Sense::click()));
-            if drive.is_some() && label.on_hover_text(&stem).clicked() {
-                self.renaming = Some(stem.clone());
-            }
+        // The shared name box (header.rs): same text start as Sheets and Docs, and it keeps the keyboard.
+        if drive.is_none() {
+            self.renaming = None;
+        }
+        if let Some(new) = starbase_design::header::name_box(ui, &stem, &mut self.renaming, room, drive.is_some(), pal.text)
+            && let Some(d) = drive
+        {
+            d.rename(&new);
         }
         if let Some(notice) = drive.and_then(|d| d.notice()) {
             ui.add_space(10.0);

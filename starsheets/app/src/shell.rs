@@ -1582,37 +1582,9 @@ fn list_item(ui: &mut Ui, it: &gridcraft_ui_egui::ListItem<'_>) -> egui::Respons
 
 /// The spreadsheet's name: click it to rename, like Sheets (Enter keeps, Esc cancels).
 fn rename_box(app: &mut SheetApp, ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, may_rename: bool) {
-    let Some(text) = draft.as_mut() else {
-        // Card 52: cut in the middle to fit; the full name on hover and in the rename box.
-        let shown = starbase_design::header::fit_name(ui, name, room);
-        let button = Button::new(RichText::new(shown).size(starbase_design::header::NAME_TEXT).color(theme::text())).frame_when_inactive(false);
-        let r = ui.add_enabled(may_rename, button).on_hover_text(name).on_disabled_hover_text(name);
-        if r.clicked() {
-            *draft = Some(name.to_string());
-        }
-        return;
-    };
-    let r = ui.add(egui::TextEdit::singleline(text).font(egui::FontId::proportional(18.0)).desired_width(room.max(120.0)));
-    if !r.has_focus() && !r.lost_focus() {
-        r.request_focus();
-    }
-    // Like Sheets: the whole name starts selected, so typing replaces it.
-    if r.gained_focus()
-        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id)
-    {
-        let all = egui::text_selection::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
-        state.cursor.set_char_range(Some(all));
-        state.store(ui.ctx(), r.id);
-    }
-    if r.lost_focus() {
-        // The Enter that confirms the name is used up here, or the grid would read it as its
-        // own Enter and start editing the active cell.
-        ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, .. })));
-        let new = text.trim().to_string();
-        if !ui.input(|i| i.key_pressed(egui::Key::Escape)) && !new.is_empty() && new != name {
-            rename_doc(app, &new);
-        }
-        *draft = None;
+    // The shared name box (header.rs): same text start as Docs and Slides, and it keeps the keyboard.
+    if let Some(new) = starbase_design::header::name_box(ui, name, draft, room, may_rename, theme::text()) {
+        rename_doc(app, &new);
     }
 }
 

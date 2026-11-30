@@ -166,6 +166,8 @@ pub fn two_line(ui: &mut Ui, look: &Look, bar: &Bar, titles: &[&str], draw: &mut
             draw(ui, Part::Name(out.name_room));
         });
         out.at("header:name", name.response.rect);
+        let text = ui.ctx().data_mut(|d| d.remove_temp::<Rect>(egui::Id::unique(NAME_TEXT_KEY)));
+        out.at("header:name_text", text.unwrap_or(Rect::NOTHING));
         ui.add_space(8.0);
         save_chip(ui, look, bar, icon, &words, &mut out);
     });
@@ -211,9 +213,10 @@ pub fn note_root(ui: &Ui) {
 }
 
 /// The pieces whose place must not depend on the app or the file: (name, compare whole rect).
-/// `header:name` by its left edge and middle, `bar:save` by its middle (it follows the name).
+/// `header:name` and `header:name_text` (where the name's text starts) by their left edge and
+/// middle, `bar:save` by its middle (it follows the name).
 pub const FIXED: &[(&str, bool)] =
-    &[("bar:logo", true), ("header:name", false), ("bar:save", false), ("bar:search", true), ("bar:share", true), ("bar:account", true)];
+    &[("bar:logo", true), ("header:name", false), ("header:name_text", false), ("bar:save", false), ("bar:search", true), ("bar:share", true), ("bar:account", true)];
 
 /// The reference header at `w` px: the shared panel, frame and place, with the given Share and
 /// account. Each app's kittest compares its real frame against this (same window, same data).
@@ -229,8 +232,8 @@ pub fn reference(w: f32, root: Rect, share: Option<Share>, me: bool) -> Vec<(Str
                     let me = me.then(|| crate::account::Me { name: "Ada", username: "ada", colour: "#3366cc", ..Default::default() });
                     let bar = Bar { save: &info, dark: false, page: Color32::WHITE, comments: None, share, search: true, app: "sheets", me };
                     two_line(ui, &Look::LIGHT, &bar, &titles, &mut |ui, part| match part {
-                        Part::Name(_) => {
-                            ui.label(RichText::new("x").size(NAME_TEXT));
+                        Part::Name(room) => {
+                            name_box(ui, "x", &mut None, room, true, Color32::BLACK);
                             None
                         }
                         Part::Menu(_) => Some(ui.button("File")),
@@ -646,6 +649,78 @@ pub fn fit_name(ui: &Ui, name: &str, room: f32) -> String {
     headerfit::middle_truncate(name, |s| text_width(ui, s, NAME_TEXT) + 16.0 <= room)
 }
 
+const NAME_TEXT_KEY: &str = "starbase_header_name_text";
+
+/// The file name in the header, shared by every app so the name's text starts at the same x
+/// everywhere: shown, it is a plain click-to-rename label (no button padding); renaming, a text
+/// box that keeps the keyboard until Enter, Escape or a click elsewhere (the page must not get
+/// the letters: Docs' page took them while its box only asked for focus once). `draft` is the
+/// open rename (`Some` = renaming; the app may set it to start one, e.g. from a menu). Returns
+/// the new name when a rename is confirmed and differs from `name`.
+pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, may_rename: bool, colour: Color32) -> Option<String> {
+    let Some(text) = draft.as_mut() else {
+        let shown = fit_name(ui, name, room);
+        let label = egui::Label::new(RichText::new(shown).size(NAME_TEXT).color(colour)).selectable(false);
+        let r = ui.add(if may_rename { label.sense(Sense::click()) } else { label }).on_hover_text(name);
+        // A label's text starts at its left edge.
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(NAME_TEXT_KEY), r.rect));
+        if may_rename && r.clicked() {
+            *draft = Some(name.to_string());
+        }
+        return None;
+    };
+    // The box hugs the name (it grows as you type): 6 px margins, a 2 px accent outline.
+    let font = FontId::proportional(NAME_TEXT);
+    let width = (text_width(ui, text, NAME_TEXT) + 18.0).clamp(40.0, room.max(40.0));
+    let r = ui
+        .scope(|ui| {
+            let v = ui.visuals_mut();
+            let accent = v.selection.bg_fill;
+            v.selection.stroke = Stroke::new(2.0, accent);
+            for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
+                w.bg_stroke = Stroke::new(2.0, accent);
+                w.corner_radius = egui::CornerRadius::same(4);
+            }
+            ui.add(egui::TextEdit::singleline(text).font(font).text_color(colour).margin(vec2(6.0, 0.0)).desired_width(width))
+        })
+        .inner;
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(NAME_TEXT_KEY), r.rect.shrink2(vec2(6.0, 0.0))));
+    // It ends on Enter, Tab, Escape or a click elsewhere, never because something else asked
+    // for the keyboard (Docs' page does after a click): then it takes the keyboard straight back,
+    // or the letters would land in the page.
+    let ended = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Tab) || i.pointer.any_pressed());
+    if !r.has_focus() && !ended {
+        r.request_focus();
+    }
+    if r.has_focus() {
+        ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
+    }
+    // The whole name starts selected, so typing replaces it.
+    if r.gained_focus()
+        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id)
+    {
+        let all = egui::text_selection::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
+        state.cursor.set_char_range(Some(all));
+        state.store(ui.ctx(), r.id);
+    }
+    let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if ended || cancel {
+        // The Enter that confirms the name is used up here, or the page/grid would read it too.
+        ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, .. })));
+        let new = text.trim().to_string();
+        *draft = None;
+        if !cancel && !new.is_empty() && new != name {
+            return Some(new);
+        }
+    }
+    None
+}
+
+/// Whether the header's rename box is open (the app's page must not take the keyboard then).
+pub fn renaming(draft: &Option<String>) -> bool {
+    draft.is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -753,5 +828,53 @@ mod tests {
                 assert!(rect(&base, "bar:logo").min.x < 20.0, "{w}: logo far left");
             }
         }
+    }
+    /// Card "shared header" (real input on #383): while the name box is open it owns the
+    /// keyboard. A page that asks for the keyboard back (Docs' canvas after a click) does not get
+    /// the letters; they go into the name, and Enter renames.
+    #[test]
+    fn the_name_box_keeps_the_keyboard_from_the_page() {
+        let ctx = egui::Context::default();
+        let mut draft = Some("Report".to_string());
+        let mut page = String::new();
+        let mut renamed = None;
+        let mut frame = |events: Vec<egui::Event>, page_asks: bool, draft: &mut Option<String>, page: &mut String| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), events, ..Default::default() };
+            let mut got = None;
+            let _ = ctx.run_ui(input, |ui| {
+                got = name_box(ui, "Report", draft, 300.0, true, Color32::BLACK);
+                let r = ui.add(egui::TextEdit::multiline(page));
+                if page_asks && !r.has_focus() {
+                    r.request_focus();
+                }
+            });
+            got
+        };
+        // The box takes the keyboard, then the page asks for it back (as Docs' canvas does).
+        for asks in [false, false, true, true, false, false] {
+            frame(Vec::new(), asks, &mut draft, &mut page);
+        }
+        assert!(draft.is_some(), "the page asking for the keyboard does not close the box");
+        for c in ["N", "e", "w"] {
+            frame(vec![egui::Event::Text(c.into())], false, &mut draft, &mut page);
+        }
+        assert_eq!(page, "", "nothing typed reached the page");
+        assert_eq!(draft.as_deref(), Some("New"), "typing replaced the selected name");
+        let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        for _ in 0..2 {
+            if let Some(n) = frame(vec![enter.clone()], false, &mut draft, &mut page) {
+                renamed = Some(n);
+            }
+        }
+        assert_eq!(renamed.as_deref(), Some("New"));
+        assert!(draft.is_none(), "Enter closes the box");
+    }
+
+    /// The shown name is a plain label: its text starts at the name's left edge in every app.
+    #[test]
+    fn the_name_text_starts_where_the_name_does() {
+        let t = reference(1280.0, Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)), None, false);
+        let get = |n: &str| t.iter().find(|x| x.0 == n).map(|x| x.1).expect(n);
+        assert!((get("header:name_text").min.x - get("header:name").min.x).abs() < 0.5);
     }
 }
