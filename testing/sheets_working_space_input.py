@@ -3,7 +3,7 @@
 Args: BASE_URL --browser chromium|firefox [--shots DIR]. Runs light, then dark.
 Checks: two rows at 1280 px (name+menus, then the toolbar; the formula bar is the content strip below);
 at 700 px the extra tools are in the "..." button and one works from there, and the menus fold into
-"Menu"; Ctrl+Shift+F and View > Show the menus hide the menus and that survives a reload; View > Full
+"More" (menus never fold into one "Menu"); Ctrl+Shift+F and View > Show the menus hide the menus and that survives a reload; View > Full
 screen and F11 enter full screen, Esc leaves. Smoke: click a cell, type, wheel-scroll the grid.
 Targets are centre points [x, y] from the test hook (house::targets)."""
 import os, sys, time
@@ -68,11 +68,11 @@ for theme in ("light", "dark"):
         s.shot(f"sheets-1280-{theme}")
         # 700 px: extra tools move into "...", and one works from there (Functions menu or a button).
         resize(s, 700)
-        check("700: menus fold into one Menu button", tgt(s, "menu:Menu") is not None and tgt(s, "menu:View") is None)
+        check("700: no 'Menu' fold, menus overflow into More", tgt(s, "menu:Menu") is None and tgt(s, "menu:File") is not None and tgt(s, "menu:More") is not None)
         right = [tgt(s, n) for n in ("bar:save", "bar:share")]
-        mn = tgt(s, "menu:Menu")
+        mn = tgt(s, "menu:More")
         if mn and all(right):
-            check("700: Menu ends left of the right-hand buttons", mn[0] + 30 < min(r[0] for r in right), (mn, right))
+            check("700: More ends left of the right-hand buttons", mn[0] + 30 < min(r[0] for r in right), (mn, right))
         hidden = s.snapshot("toolbar_hidden")
         more = tgt(s, "toolbar:more")
         check("700: some tools are in '...'", bool(hidden) and hidden > 0 and more is not None, (hidden, more))
