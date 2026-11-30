@@ -122,6 +122,8 @@ pub struct Tree {
     pub focus: Option<String>,
     /// The folder shown on the right.
     pub selected: Option<String>,
+    /// Rows whose name was too long and is drawn cut with "…" (last frame; full name on hover).
+    pub cut: BTreeSet<String>,
 }
 
 /// What a click or key asked the app to do.
@@ -316,6 +318,7 @@ impl Tree {
             "focus": self.focus,
             "selected": self.selected,
             "no_match": self.lines().contains(&Line::NoMatch),
+            "cut_rows": self.cut.iter().collect::<Vec<_>>(),
         })
     }
 }
@@ -491,8 +494,17 @@ fn row_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, depth: usize, arrow: 
     let side = painter.layout_no_wrap(right, FontId::proportional(house::NOTE), theme::text_dim());
     let side_w = side.size().x;
     painter.galley(egui::pos2(r.right() - 8.0 - side_w, r.center().y - side.size().y / 2.0), side, theme::text_dim());
-    let name = painter.layout(n.name.clone(), FontId::proportional(house::BODY), theme::text(), (r.right() - x - 64.0 - side_w).max(0.0));
+    // One line only: a long name is cut with "…" and shown whole on hover (and in the crumb).
+    let room = (r.right() - x - 64.0 - side_w).max(0.0);
+    let (name, cut) = starbase_design::ui::one_line(&painter, &n.name, FontId::proportional(house::BODY), theme::text(), room);
     painter.galley(egui::pos2(x + 52.0, r.center().y - name.size().y.min(ROW_H) / 2.0), name, theme::text());
+    let resp = if cut {
+        tree.cut.insert(id.to_string());
+        resp.on_hover_text(&n.name)
+    } else {
+        tree.cut.remove(id);
+        resp
+    };
     if let Some(t) = toggled {
         return t;
     }
@@ -819,6 +831,32 @@ mod tests {
             h.get_by_label(Scope::WithSubfolders.word()).click();
             h.run();
             assert_eq!(h.state().scope, Scope::WithSubfolders);
+        }
+
+        #[test]
+        fn a_150_character_name_stays_one_row_and_ends_in_an_ellipsis() {
+            for w in [1280.0, 640.0] {
+                let long = "L".repeat(150);
+                let mut t = sample();
+                t.nodes.push(node(&format!("me/{long}"), None, Section::Yours, false));
+                let mut h = Harness::builder().with_size(vec2(w, 600.0)).build_ui_state(
+                    |ui, t: &mut Tree| {
+                        tree_ui(ui, "photos", t);
+                    },
+                    t,
+                );
+                h.run();
+                let id = format!("me/{long}");
+                assert!(h.state().cut.contains(&id), "long row is cut at {w}");
+                assert!(!h.state().cut.contains("me/Tax"), "short row is not cut at {w}");
+                let ctx = h.ctx.clone();
+                let rect = |k: &str| house::target_rect(&ctx, &format!("photos:tree:row:{k}")).expect("row target");
+                assert_eq!(rect(&id).height(), rect("me/Tax").height(), "same height as a normal row at {w}");
+                let p = ctx.layer_painter(egui::LayerId::background());
+                let (g, cut) = starbase_design::ui::one_line(&p, &long, FontId::proportional(house::BODY), theme::text(), rect(&id).width() - 64.0);
+                assert!(cut && g.rows.len() == 1);
+                assert_eq!(starbase_design::ui::last_char(&g), Some('…'));
+            }
         }
     }
 }

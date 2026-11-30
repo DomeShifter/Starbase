@@ -12,7 +12,7 @@ import starbase_ui as ui
 
 
 def launcher():
-    sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/pctree", pyname="p.py", shots_to=os.path.expanduser("~/.cache/starbase-shots/tree3v4")))
+    sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/pctree", pyname="p.py", shots_to=os.path.expanduser("~/.cache/starbase-shots/tree3h")))
 
 
 def main():
@@ -70,6 +70,12 @@ def main():
         longr = next((r for r in tree().get("tree", {}).get("rows") or [] if "LongName" in r), None)
         rec("150-char folder row exists", longr is not None and len(longr.split("/")[-1]) == 150, longr and len(longr))
         if longr:
+            cut = tree().get("tree", {}).get("cut_rows") or []
+            rec("150-char row is cut to one line with '…'", longr in cut, cut[:2])
+            rec("short rows are not cut", "ada/Trips" not in cut)
+            pos = tg().get(f"photos:tree:row:{longr}")
+            if pos:
+                S.pg.mouse.move(pos[0], pos[1]); time.sleep(1.5); S.shot(f"{p}-6a-long-hover")
             S.click_text(f"photos:tree:row:{longr}"); time.sleep(4)
             rec("150-char folder opens (2 pictures)", count() == 2, count()); S.shot(f"{p}-6-long")
         S.click_text("photos:tree:row:ada/Trips"); time.sleep(4)
