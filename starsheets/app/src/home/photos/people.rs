@@ -1168,6 +1168,7 @@ fn off_view(st: &Json, web: bool) -> (&'static str, &'static str, Option<&'stati
 }
 
 /// The browser's off page for the test hook: `{heading, line, button}` (button null when none).
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
 fn off_page(st: &Json) -> Json {
     let (heading, line, button) = off_view(st, true);
     json!({"heading": heading, "line": line, "button": button})
