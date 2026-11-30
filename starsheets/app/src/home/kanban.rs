@@ -55,6 +55,19 @@ struct Card {
     checklist: Vec<(bool, String)>,
 }
 
+/// The note after a same-card clash: wraps to the window width, Dismiss on its own line so it is
+/// always reachable (400-640 px windows). Returns true when Dismiss was clicked.
+fn merge_notice(ui: &mut Ui, notice: &str) -> bool {
+    let mut dismiss = false;
+    ui.vertical(|ui| {
+        let label = ui.add(egui::Label::new(notice).wrap());
+        house::target(ui.ctx(), "kanban:merge-notice", label.rect);
+        let ok = ui.add(blocks::secondary_button(theme::look(), "Dismiss note"));
+        dismiss = target(ui, "kanban:merge-notice-ok", ok);
+    });
+    dismiss
+}
+
 fn is_zero(n: &u64) -> bool {
     *n == 0
 }
@@ -388,6 +401,8 @@ impl Kanban {
             ));
         }
         self.merges += 1;
+        // The merge already holds the newer board: no "changed by someone else" banner any more.
+        self.remote = None;
         self.take_board(merged.board, version);
         self.base = Some(theirs);
         self.dirty = true;
@@ -1066,15 +1081,10 @@ impl Kanban {
                 if let Some(error) = &self.error {
                     ui.colored_label(house::ERROR, error);
                 }
-                if let Some(notice) = self.notice.clone() {
-                    ui.horizontal(|ui| {
-                        let label = ui.label(notice);
-                        house::target(ui.ctx(), "kanban:merge-notice", label.rect);
-                        let ok = ui.add(blocks::secondary_button(theme::look(), "Dismiss note"));
-                        if target(ui, "kanban:merge-notice-ok", ok) {
-                            self.notice = None;
-                        }
-                    });
+                if let Some(notice) = &self.notice
+                    && merge_notice(ui, notice)
+                {
+                    self.notice = None;
                 }
                 if self.remote.is_some() {
                     ui.horizontal(|ui| {
@@ -1283,5 +1293,44 @@ impl Home {
         let Some(file) = self.file(id).filter(|file| is_board(&file.name)) else { return false };
         self.kanban = Some(Kanban::open(ctx, id, &file.name, super::may_edit(&file.role)));
         true
+    }
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    /// Card #112: at 640 and 400 px the merge note wraps and Dismiss stays inside the window.
+    #[test]
+    fn merge_notice_wraps_and_dismiss_reachable() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let text = "Someone else changed the card \"A fairly long card title here\" at the same time as you. Both versions are kept: yours is the card marked \"(your copy)\".";
+        for width in [640.0, 400.0] {
+            let mut h = Harness::builder().with_size(vec2(width, 300.0)).build_ui(|ui| {
+                merge_notice(ui, text);
+            });
+            h.run();
+            let r = h.get_by_label("Dismiss note").rect();
+            assert!(r.right() <= width && r.left() >= 0.0, "Dismiss off screen at {width}: {r:?}");
+        }
+    }
+
+    /// Card #112: once a merge has happened the "changed by someone else" banner is gone.
+    #[test]
+    fn merge_clears_changed_elsewhere_banner() {
+        let mut k = Kanban::default();
+        let mut mine = Board::default();
+        mine.columns[0].cards.push(Card { uid: 1, title: "mine".into(), ..Card::default() });
+        k.base = Some(Board::default());
+        k.board = Some(mine);
+        k.dirty = true;
+        let mut theirs = Board::default();
+        theirs.columns[1].cards.push(Card { uid: 2, title: "theirs".into(), ..Card::default() });
+        k.remote = Some((theirs.clone(), "v2".into()));
+        k.merge_in(theirs, "v2".into());
+        assert!(k.remote.is_none());
+        let titles: Vec<_> = k.board.as_ref().unwrap().columns.iter().flat_map(|c| &c.cards).map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["mine", "theirs"]);
     }
 }
