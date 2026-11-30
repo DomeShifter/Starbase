@@ -249,7 +249,6 @@ pub(in crate::home) fn describe_suggestion(q: &str, on: bool) -> Option<Chip> {
 
 /// The search words still to match by text once the query is a date: a date query is handled
 /// by its date alone ("2023" must not also need "2023" in the file name).
-
 pub(in crate::home) fn text_part(q: &str) -> &str {
     if parse_date(q).is_some() { "" } else { q }
 }
