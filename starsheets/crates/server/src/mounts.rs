@@ -1498,6 +1498,42 @@ mod tests {
         assert_eq!(photo_scope(&f.store, &f.ann), None);
         assert!(photo_allows(photo_scope(&f.store, &f.ann).as_deref(), "bob/Shared/x.jpg"));
     }
+    /// #146 live bug check: on the server every extra folder AND the files folder itself are
+    /// bind mounts of one network share, so they all report the same device. A folder picked
+    /// inside one of them must still count as the account's own, and be listed and in scope.
+    #[test]
+    fn same_device_bind_mounts_still_count_as_the_accounts_folders() {
+        let f = Fixture::new();
+        let picked = "ann/starbase-mounts/Media/Images/Avatars & Profile Pics";
+        f.directory("ann/Photos");
+        f.directory(picked);
+        f.directory("ann/starbase-mounts/Other Files");
+        let key = account_key(&f.store, &f.ann).unwrap();
+        f.provision(json!({ (key.as_str()): { "Media": "ann/starbase-mounts/Media", "Other-Files": "ann/starbase-mounts/Other Files" } }));
+        let root = fs::canonicalize(&f.store.root).unwrap();
+        let line = |id: u32, parent: u32, source: &str, target: &Path| {
+            format!(
+                "{id} {parent} 0:112 {} {} rw,relatime - cifs //nas/documents rw\n",
+                source.replace(' ', "\\040"),
+                target.display().to_string().replace(' ', "\\040")
+            )
+        };
+        let info = [
+            line(10, 1, "/James/Starbase", &root),
+            line(11, 10, "/James/Media", &root.join("ann/starbase-mounts/Media")),
+            line(12, 10, "/James/Other Files", &root.join("ann/starbase-mounts/Other Files")),
+        ]
+        .concat();
+        let table = parse_mount_table(info.as_bytes());
+        let mine = choices_with(&f.store, &f.ann, spaces::prefs(&f.store, "ann").get(KEY), &table);
+        assert_eq!(mine.len(), 2, "both extra folders found: {mine:?}");
+        update_path(&f.store, &f.ann, Kind::Photos, "main", Some("ann/Photos"), None).unwrap();
+        add_path_with(&f.store, &f.ann, Kind::Photos, picked, "", &table).unwrap();
+        let listed = library_paths_with(&f.store, &f.ann, Kind::Photos, &table);
+        assert!(listed.iter().any(|(p, r)| p.path == picked && *r == Root::Available(picked.to_string())), "picked folder listed: {listed:?}");
+        let scope: Vec<Root> = listed.into_iter().map(|(_, r)| r).collect();
+        assert!(photo_allows(Some(&scope), &format!("{picked}/me.jpg")), "library shows its pictures");
+    }
 
     #[test]
     fn server_folders_give_and_take() {
