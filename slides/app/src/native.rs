@@ -484,6 +484,19 @@ impl eframe::App for Desktop {
     }
 }
 
+/// The sign-in dialog's colours (the shared `starbase_design::ui` pieces) from the Slides palette.
+fn sign_in_look(pal: &crate::theme::Palette) -> starbase_design::ui::Look {
+    starbase_design::ui::Look {
+        text: pal.text,
+        dim: pal.text_dim,
+        accent: pal.link,
+        on_accent: pal.on_link,
+        card: pal.menu,
+        danger: pal.error,
+        ..*starbase_design::ui::Look::pick(false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
@@ -503,18 +516,5 @@ mod tests {
         assert!(parse_args(["--server-file"].map(std::ffi::OsString::from)).is_err());
         assert_eq!(title(Some("Plan.pptx")), "Plan - Starbase Slides");
         assert_eq!(title(None), "Untitled presentation - Starbase Slides");
-    }
-}
-
-/// The sign-in dialog's colours (the shared `starbase_design::ui` pieces) from the Slides palette.
-fn sign_in_look(pal: &crate::theme::Palette) -> starbase_design::ui::Look {
-    starbase_design::ui::Look {
-        text: pal.text,
-        dim: pal.text_dim,
-        accent: pal.link,
-        on_accent: pal.on_link,
-        card: pal.menu,
-        danger: pal.error,
-        ..*starbase_design::ui::Look::pick(false)
     }
 }
