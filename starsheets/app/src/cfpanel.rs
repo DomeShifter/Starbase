@@ -11,7 +11,7 @@ use serde_json::{Value as Json, json};
 use crate::theme;
 
 const GREEN: Color32 = crate::house::GREEN;
-const PANEL_W: f32 = 320.0;
+const PANEL_W: f32 = 312.0;
 
 /// Google Sheets' conditions, in its order: label, GridCraft rule type, operator, value boxes.
 const CONDITIONS: &[(&str, &str, &str, u8)] = &[
@@ -168,55 +168,42 @@ impl CfPanel {
         if !self.open {
             return;
         }
-        egui::Panel::right("starsheets_cf")
-            .exact_size(PANEL_W + 32.0 + crate::house::SCROLL_ROOM)
-            .resizable(false)
-            .frame(crate::house::panel_frame())
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Conditional format rules").size(16.0).color(theme::TEXT));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new(RichText::new("✕").size(16.0)).frame(false)).on_hover_text("Close").clicked() {
-                            self.revert(app);
+        let closed = crate::panels::framed(ui, "starsheets_cf", "Conditional format rules", "cf", |ui| {
+            ui.set_width(PANEL_W);
+            if let Some(mut d) = self.draft.take() {
+                match self.editor(app, ui, &mut d) {
+                    Some(true) => {
+                        if self.save(app, &d) {
                             self.draft = None;
+                        } else {
+                            self.draft = Some(d);
+                        }
+                    }
+                    Some(false) => {
+                        self.revert(app);
+                        self.error = None;
+                        let h = crate::hostdata::read(app);
+                        let none_left = app.session.active().and_then(|d| d.wb.active()).is_none_or(|sh| {
+                            sh.cond_formats.iter().all(|cf| crate::dvpanel::is_item_colour(sh, cf, &h) || crate::altcolours::is_ours(cf))
+                        });
+                        if none_left {
                             self.open = false;
                         }
-                    });
-                });
-                ui.add_space(8.0);
-                egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(crate::house::panel_scroll_height(ui)).show(ui, |ui| {
-                    crate::house::form_style(ui);
-                    ui.set_width(PANEL_W);
-                    if let Some(mut d) = self.draft.take() {
-                        match self.editor(app, ui, &mut d) {
-                            Some(true) => {
-                                if self.save(app, &d) {
-                                    self.draft = None;
-                                } else {
-                                    self.draft = Some(d);
-                                }
-                            }
-                            Some(false) => {
-                                self.revert(app);
-                                self.error = None;
-                                let h = crate::hostdata::read(app);
-                                let none_left = app.session.active().and_then(|d| d.wb.active()).is_none_or(|sh| {
-                                    sh.cond_formats.iter().all(|cf| crate::dvpanel::is_item_colour(sh, cf, &h) || crate::altcolours::is_ours(cf))
-                                });
-                                if none_left {
-                                    self.open = false;
-                                }
-                            }
-                            None => {
-                                self.update_preview(app, &d);
-                                self.draft = Some(d);
-                            }
-                        }
-                    } else {
-                        self.list(app, ui);
                     }
-                });
-            });
+                    None => {
+                        self.update_preview(app, &d);
+                        self.draft = Some(d);
+                    }
+                }
+            } else {
+                self.list(app, ui);
+            }
+        });
+        if closed {
+            self.revert(app);
+            self.draft = None;
+            self.open = false;
+        }
     }
 
     /// The rule cards: a swatch, what the rule does and its range; click to edit, bin to delete.
@@ -258,14 +245,21 @@ impl CfPanel {
                 sw.right_center() + vec2(12.0, -9.0),
                 egui::Align2::LEFT_CENTER,
                 describe(&cf.rule),
-                egui::FontId::proportional(13.5),
+                egui::FontId::proportional(crate::house::BODY),
                 theme::TEXT,
             );
-            p.text(sw.right_center() + vec2(12.0, 10.0), egui::Align2::LEFT_CENTER, ranges, egui::FontId::proportional(12.0), theme::TEXT_DIM);
+            p.text(
+                sw.right_center() + vec2(12.0, 10.0),
+                egui::Align2::LEFT_CENTER,
+                ranges,
+                egui::FontId::proportional(crate::house::NOTE),
+                theme::TEXT_DIM,
+            );
             // The bin always exists (so the pointer moving onto it doesn't make it vanish) and
             // shows while the card or the bin is hovered.
             let bin = egui::Rect::from_center_size(egui::pos2(r.right() - 20.0, r.center().y), vec2(28.0, 28.0));
             let b = ui.interact(bin, ui.scope_id().with(("cf_bin", i)), Sense::click());
+            crate::house::target(ui.ctx(), &format!("cf:bin:{i}"), bin);
             if (resp.hovered() || b.hovered())
                 && let Some(img) = crate::icons::icon("delete")
             {
@@ -291,7 +285,9 @@ impl CfPanel {
             app.run_or_alert("home.manageRules", json!({ "delete": i }));
         }
         ui.add_space(12.0);
-        if ui.add(egui::Button::new(RichText::new("+  Add another rule").size(14.0).color(GREEN)).frame(false)).clicked() {
+        let add = ui.add(crate::house::quiet_in("+  Add another rule", GREEN));
+        crate::house::target(ui.ctx(), "cf:add", add.rect);
+        if add.clicked() {
             self.draft = Some(Draft::new(selection_text(app)));
             self.original = None;
             self.shown = None;
@@ -307,7 +303,7 @@ impl CfPanel {
                 let on = d.scale == scale;
                 let col = &mut cols[i];
                 let r = col.add(
-                    egui::Button::new(RichText::new(label).size(14.0).color(if on { GREEN } else { theme::TEXT }))
+                    egui::Button::new(RichText::new(label).size(crate::house::BODY).color(if on { GREEN } else { theme::TEXT }))
                         .frame(false)
                         .min_size(vec2(col.available_width(), 32.0)),
                 );
@@ -320,10 +316,10 @@ impl CfPanel {
             }
         });
         ui.add_space(10.0);
-        ui.label(RichText::new("Apply to range").size(14.0).strong());
-        ui.add(egui::TextEdit::singleline(&mut d.range).desired_width(PANEL_W).margin(vec2(8.0, 8.0)));
+        ui.label(RichText::new("Apply to range").size(crate::house::BODY).strong());
+        crate::house::text_box(ui, "cf:range", &mut d.range, "");
         ui.add_space(12.0);
-        ui.label(RichText::new("Format rules").size(14.0).strong());
+        ui.label(RichText::new("Format rules").size(crate::house::BODY).strong());
         ui.add_space(4.0);
         if d.scale {
             scale_editor(ui, d);
@@ -336,15 +332,11 @@ impl CfPanel {
         }
         ui.add_space(14.0);
         let mut out = None;
-        ui.horizontal(|ui| {
-            ui.add_space(PANEL_W - 200.0);
-            if ui.add(crate::house::secondary("Cancel")).clicked() {
-                out = Some(false);
-            }
-            if ui.add(crate::house::primary("Done")).clicked() {
-                out = Some(true);
-            }
-        });
+        match crate::house::actions_gated(ui, &["Cancel", "Done"], true) {
+            Some(0) => out = Some(false),
+            Some(1) => out = Some(true),
+            _ => {}
+        }
         out
     }
 
@@ -479,7 +471,7 @@ pub(crate) fn colour_pick(ui: &mut Ui, id: &str, colour: Option<u32>, icon: &str
 }
 
 fn single_editor(ui: &mut Ui, d: &mut Draft) {
-    ui.label(RichText::new("Format cells if…").size(12.0).color(theme::TEXT_DIM));
+    ui.label(RichText::new("Format cells if…").size(crate::house::NOTE).color(theme::TEXT_DIM));
     // The whole list at once, with Sheets' dividers.
     let labels: Vec<&str> = CONDITIONS.iter().map(|c| c.0).collect();
     crate::house::select(ui, "cf_condition", PANEL_W, &mut d.condition, &labels, &[6, 9, 17]);
@@ -497,13 +489,13 @@ fn single_editor(ui: &mut Ui, d: &mut Draft) {
         crate::house::select(ui, "cf_when", PANEL_W, &mut d.when, &labels, &[]);
     }
     if boxes >= 1 && !(kind == "date" && d.when > 0) {
-        ui.add(egui::TextEdit::singleline(&mut d.value1).hint_text(hint).desired_width(PANEL_W).margin(vec2(8.0, 8.0)));
+        crate::house::text_box(ui, "cf:value1", &mut d.value1, hint);
     }
     if boxes >= 2 {
-        ui.add(egui::TextEdit::singleline(&mut d.value2).hint_text("and").desired_width(PANEL_W).margin(vec2(8.0, 8.0)));
+        crate::house::text_box(ui, "cf:value2", &mut d.value2, "and");
     }
     ui.add_space(10.0);
-    ui.label(RichText::new("Formatting style").size(12.0).color(theme::TEXT_DIM));
+    ui.label(RichText::new("Formatting style").size(crate::house::NOTE).color(theme::TEXT_DIM));
     // Preview, as in Sheets: "Default" in the chosen style.
     // The style preview; click it for Sheets' preset styles.
     let (r, preview) = ui.allocate_exact_size(vec2(PANEL_W, 36.0), Sense::click());
@@ -512,7 +504,7 @@ fn single_editor(ui: &mut Ui, d: &mut Draft) {
     let style_text = egui::text::LayoutJob::simple_format(
         "Default".into(),
         egui::TextFormat {
-            font_id: egui::FontId::proportional(14.0),
+            font_id: egui::FontId::proportional(crate::house::BODY),
             color: colour,
             italics: d.italic,
             underline: if d.underline { Stroke::new(1.0, colour) } else { Stroke::NONE },
@@ -536,7 +528,7 @@ fn single_editor(ui: &mut Ui, d: &mut Draft) {
                 (&mut d.underline, "U", "Underline"),
                 (&mut d.strike, "S", "Strikethrough"),
             ] {
-                let mut t = RichText::new(label).size(15.0);
+                let mut t = RichText::new(label).size(crate::house::BODY);
                 t = match label {
                     "B" => t.strong(),
                     "I" => t.italics(),
@@ -573,7 +565,13 @@ fn single_editor(ui: &mut Ui, d: &mut Draft) {
                     p.rect_stroke(cell, 2.0, Stroke::new(1.0, fill.map_or(theme::DIVIDER, c32)), egui::StrokeKind::Inside);
                     let current = d.text == *text && d.fill == *fill;
                     let label = if current { "✔123" } else { "123" };
-                    p.text(cell.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(13.0), text.map_or(theme::TEXT, c32));
+                    p.text(
+                        cell.center(),
+                        egui::Align2::CENTER_CENTER,
+                        label,
+                        egui::FontId::proportional(crate::house::BODY),
+                        text.map_or(theme::TEXT, c32),
+                    );
                     if resp.hovered() {
                         p.rect_stroke(cell, 2.0, Stroke::new(1.5, theme::BLUE), egui::StrokeKind::Outside);
                     }
@@ -593,17 +591,23 @@ fn single_editor(ui: &mut Ui, d: &mut Draft) {
             });
             ui.separator();
             // Custom format: the bar under the preview (B, I, U, S, colours) does the rest.
-            if ui.add(egui::Button::new("Custom format").min_size(vec2(234.0, 28.0))).on_hover_text("Use the buttons under the preview").clicked() {
+            if ui.add(crate::house::quiet("Custom format")).on_hover_text("Use the buttons under the preview").clicked() {
                 egui::Popup::close_id(ui.ctx(), menu_id);
             }
         });
 }
 
 fn scale_editor(ui: &mut Ui, d: &mut Draft) {
-    ui.label(RichText::new("Preview").size(12.0).color(theme::TEXT_DIM));
+    ui.label(RichText::new("Preview").size(crate::house::NOTE).color(theme::TEXT_DIM));
     let (r, resp) = ui.allocate_exact_size(vec2(PANEL_W, 36.0), Sense::click());
     paint_gradient(ui.painter(), r, &scale_colours(d));
-    ui.painter().text(r.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, "Default", egui::FontId::proportional(14.0), theme::TEXT);
+    ui.painter().text(
+        r.left_center() + vec2(8.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        "Default",
+        egui::FontId::proportional(crate::house::BODY),
+        theme::TEXT,
+    );
     let presets_id = ui.scope_id().with("cf_presets");
     if resp.on_hover_text("Choose a preset").clicked() {
         egui::Popup::toggle_id(ui.ctx(), presets_id);
@@ -630,7 +634,7 @@ fn scale_editor(ui: &mut Ui, d: &mut Draft) {
     });
     for (i, title) in ["Minpoint", "Midpoint", "Maxpoint"].into_iter().enumerate() {
         ui.add_space(8.0);
-        ui.label(RichText::new(title).size(12.0).color(theme::TEXT_DIM));
+        ui.label(RichText::new(title).size(crate::house::NOTE).color(theme::TEXT_DIM));
         let p = &mut d.points[i];
         ui.horizontal(|ui| {
             // Min only offers min / number / percent / percentile; mid adds None; max offers max.
@@ -927,7 +931,7 @@ fn paint_swatch(p: &egui::Painter, r: egui::Rect, rule: &CfRule, theme_colours: 
     let fill = style.and_then(|s| rgb_of(&s.fill.fg, theme_colours).or_else(|| rgb_of(&s.fill.bg, theme_colours))).map_or(Color32::WHITE, c32);
     let text = style.and_then(|s| rgb_of(&s.font.color, theme_colours)).map_or(theme::TEXT, c32);
     p.rect_filled(r, 2.0, fill);
-    p.text(r.center(), egui::Align2::CENTER_CENTER, "123", egui::FontId::proportional(12.0), text);
+    p.text(r.center(), egui::Align2::CENTER_CENTER, "123", egui::FontId::proportional(crate::house::NOTE), text);
 }
 
 /// A draft for editing an existing rule; None for kinds the panel can't edit (they can still

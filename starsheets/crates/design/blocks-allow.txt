@@ -28,9 +28,8 @@ starsheets/app/src/bottom.rs raw-button 4
 starsheets/app/src/bottom.rs raw-textbox 1
 starsheets/app/src/bottom.rs text-size 4
 starsheets/app/src/calcpreview.rs text-size 1
-starsheets/app/src/cfpanel.rs raw-button 5
-starsheets/app/src/cfpanel.rs raw-textbox 4
-starsheets/app/src/cfpanel.rs text-size 17
+starsheets/app/src/cfpanel.rs raw-button 2
+starsheets/app/src/cfpanel.rs raw-textbox 1
 starsheets/app/src/chartpanel.rs raw-button 5
 starsheets/app/src/chartpanel.rs raw-textbox 4
 starsheets/app/src/chartpanel.rs text-size 1
@@ -38,9 +37,7 @@ starsheets/app/src/copyto.rs text-size 2
 starsheets/app/src/currency.rs raw-button 1
 starsheets/app/src/customdate.rs raw-textbox 1
 starsheets/app/src/datepicker.rs text-size 2
-starsheets/app/src/dvpanel.rs raw-button 2
-starsheets/app/src/dvpanel.rs raw-textbox 4
-starsheets/app/src/dvpanel.rs text-size 8
+starsheets/app/src/dvpanel.rs raw-textbox 1
 starsheets/app/src/emacs_keys.rs raw-textbox 1
 starsheets/app/src/external.rs raw-button 1
 starsheets/app/src/filebrowser.rs raw-button 10
