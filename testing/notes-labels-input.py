@@ -37,6 +37,13 @@ def check(browser, testn):
         assert s.wait_for(lambda: saved() and nt().get("name") == f"Labels {tag}.notes"), f"new notebook: {nt()}"
         book = nt()["id"]
         assert notes() == [] and nt()["view"] == "notes" and nt()["labels"] == []
+        s.pg.wait_for_timeout(800)
+        s.shot(f"empty-wall-{browser}")
+        s.click_text("notes:filter-label")
+        s.pg.wait_for_timeout(600)
+        s.shot(f"no-labels-menu-{browser}")
+        s.click_text("notes:filter-label")
+        s.pg.wait_for_timeout(400)
 
         # 1. Three notes (A has "milk" in its text, so search can find it).
         for title, text in [(A, "oat milk"), (B, "second"), (C, "third")]:
@@ -49,6 +56,8 @@ def check(browser, testn):
         # 2. Manage labels: create two, rename one, create and delete a third.
         s.click_text("notes:edit-labels")
         assert s.wait_for(lambda: nt().get("labelsDialog")), "Edit labels did not open"
+        s.pg.wait_for_timeout(600)
+        s.shot(f"no-labels-{browser}")
         for name in ["Home", "Study", "Temp"]:
             type_in("notes:label-new", name, enter=True)
         assert s.wait_for(lambda: nt()["labels"] == ["Home", "Study", "Temp"] and saved()), f"labels: {nt()['labels']}"
@@ -110,6 +119,8 @@ def check(browser, testn):
 
         # 6. Archive (right-click) and Unarchive (button on the card).
         s.click_text(f"notes:card:{at(A)}:title", button=3)
+        s.pg.wait_for_timeout(600)
+        s.shot(f"menu-{browser}")
         s.click_text("Archive")
         assert s.wait_for(lambda: A not in titles() and nt()["archived"] == 1 and saved()), "Archive"
         s.click_text("notes:nav:archive")
@@ -119,6 +130,12 @@ def check(browser, testn):
         clear()
         s.click_text("notes:card:0:unarchive")
         assert s.wait_for(lambda: titles() == [] and nt()["archived"] == 0 and saved()), "Unarchive"
+        s.pg.wait_for_timeout(600)
+        s.shot(f"empty-archive-{browser}")
+        type_in("notes:search", "zzzz")
+        s.pg.wait_for_timeout(600)
+        s.shot(f"no-matches-{browser}")
+        clear()
         s.click_text("notes:nav:notes")
         assert s.wait_for(lambda: nt()["view"] == "notes" and sorted(titles()) == sorted([A, B, C]))
 
@@ -147,13 +164,19 @@ def check(browser, testn):
             assert s.wait_for(lambda: title not in titles() and saved())
         s.click_text("notes:nav:bin")
         assert s.wait_for(lambda: nt()["binned"] == 2)
+        s.pg.wait_for_timeout(600)
+        s.shot(f"bin-full-{browser}")
         s.click_text("notes:empty-bin")
         assert s.wait_for(lambda: nt()["confirm"] == "empty-bin"), "Empty bin asks first"
+        s.pg.wait_for_timeout(600)
+        s.shot(f"confirm-{browser}")
         s.click_text("notes:confirm:cancel")
         assert s.wait_for(lambda: nt()["confirm"] is None and nt()["binned"] == 2), "Cancel keeps the bin"
         s.click_text("notes:empty-bin")
         s.click_text("notes:confirm:ok")
         assert s.wait_for(lambda: nt()["binned"] == 0 and titles() == [] and saved()), "Empty bin"
+        s.pg.wait_for_timeout(600)
+        s.shot(f"empty-bin-{browser}")
         s.click_text("notes:nav:notes")
 
         # 8. Wall / list switch (a new note, since the others are gone).
@@ -202,6 +225,6 @@ if __name__ == "__main__":
     parser.add_argument("--remote", action="store_true")
     args = parser.parse_args()
     if not args.remote:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/notes-labels-input", env="set -o pipefail &&", shots_to=str(Path.home() / ".cache/starbase-shots/nt3")))
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/notes-labels-input", env="set -o pipefail &&", shots_to=str(Path.home() / ".cache/starbase-shots/nt89")))
     for browser in [args.browser] if args.browser else ["chromium", "firefox"]:
         bob_sees_nothing(browser, args.testn, *check(browser, args.testn))

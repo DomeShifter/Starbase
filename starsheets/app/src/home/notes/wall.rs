@@ -518,7 +518,8 @@ impl Notes {
             if view == View::Notes { shown.iter().copied().partition(|note| note.pinned) } else { (Vec::new(), shown.clone()) };
         ui.add_space(house::L);
         let mut empty_bin = false;
-        if view == View::Bin {
+        // An empty bin shows only the shared empty page (its hint says the same thing).
+        if view == View::Bin && book.count(State::Binned) > 0 {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Notes in the bin stay here until you empty it.").size(house::NOTE).color(theme::text_dim()));
                 if can_edit && book.count(State::Binned) > 0 {
