@@ -73,6 +73,13 @@ impl Home {
                     .on_disabled_hover_text(tip)
                     .clicked()
             };
+            // Narrow window: the folders live in the "Menu" drawer.
+            if ui.ctx().content_rect().width() < 760.0 {
+                let r = super::header::pill_button(ui, "drive:menu", "menu", "Menu");
+                if r.clicked() {
+                    self.menu_open = !self.menu_open;
+                }
+            }
             if nav(ui, "arrow_back", !self.back.is_empty(), "Back (your mouse's back button)") {
                 self.go_back();
             }
@@ -83,41 +90,76 @@ impl Home {
                 self.go_up();
             }
             ui.add_space(house::S);
-            let last = crumbs.len().saturating_sub(1);
-            for (i, (label, view)) in crumbs.into_iter().enumerate() {
-                if i > 0 {
-                    ui.label(RichText::new("›").size(20.0).color(theme::text_dim()));
+            // The crumbs get only the room the right-hand buttons leave (measured last frame), so a
+            // narrow window truncates them instead of drawing them under Sort / Grid / List.
+            let reserve_id = egui::Id::unique("drive_crumb_reserve");
+            let reserve = ui.ctx().data(|d| d.get_temp::<f32>(reserve_id)).unwrap_or(320.0);
+            let crumb_w = (ui.available_width() - reserve - house::S).max(0.0);
+            let crumb_h = ui.available_height().clamp(36.0, 44.0);
+            let crumb_rect = egui::Rect::from_min_size(ui.cursor().min, vec2(crumb_w, crumb_h));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(crumb_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                ui.set_max_width(crumb_w);
+                ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                house::target(ui.ctx(), "drive:crumbs", ui.max_rect());
+                let last = crumbs.len().saturating_sub(1);
+                // A deep path folds its middle into "… ▾" (a menu of the folded folders).
+                let max = if ui.ctx().content_rect().width() < 760.0 { 3 } else { 5 };
+                for (k, c) in crate::foldertree::crumbs(crumbs.len(), max).into_iter().enumerate() {
+                    if k > 0 {
+                        ui.label(RichText::new("›").size(20.0).color(theme::text_dim()));
+                    }
+                    let i = match c {
+                        crate::foldertree::Crumb::Part(i) => i,
+                        crate::foldertree::Crumb::More(hidden) => {
+                            let r = ui.add(house::quiet_in("… ▾", theme::text_dim()));
+                            house::target(ui.ctx(), "drive:crumb:more", r.rect);
+                            egui::Popup::menu(&r).show(|ui| {
+                                house::menu(ui, 220.0);
+                                for h in hidden {
+                                    if house::menu_row(ui, Some("folder"), &crumbs[h].0, "", true)
+                                        && let Some(v) = crumbs[h].1.clone()
+                                    {
+                                        self.navigate(v);
+                                    }
+                                }
+                            });
+                            continue;
+                        }
+                    };
+                    let (label, view) = crumbs[i].clone();
+                    let r = ui.add(
+                        egui::Button::new(RichText::new(&label).size(22.0).color(if i == last { theme::text() } else { theme::text_dim() }))
+                            .frame(false)
+                            .wrap_mode(egui::TextWrapMode::Truncate),
+                    );
+                    let folder = match &view {
+                        Some(View::Mine(p) | View::Everyone(p)) if !p.is_empty() => Some(p.clone()),
+                        Some(View::Shared(Some(p))) => Some(p.clone()),
+                        _ => None,
+                    };
+                    if self.dragging.is_some()
+                        && r.contains_pointer()
+                        && let Some(f) = folder
+                    {
+                        ui.painter().rect_stroke(r.rect, 6, Stroke::new(2.0, ACCENT), egui::StrokeKind::Outside);
+                        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("home_drop"), f));
+                    }
+                    if r.clicked()
+                        && let Some(v) = view
+                    {
+                        self.navigate(v);
+                    }
                 }
-                let r = ui.add(
-                    egui::Button::new(RichText::new(&label).size(22.0).color(if i == last { theme::text() } else { theme::text_dim() })).frame(false),
-                );
-                let folder = match &view {
-                    Some(View::Mine(p) | View::Everyone(p)) if !p.is_empty() => Some(p.clone()),
-                    Some(View::Shared(Some(p))) => Some(p.clone()),
-                    _ => None,
-                };
-                if self.dragging.is_some()
-                    && r.contains_pointer()
-                    && let Some(f) = folder
+                if searching
+                    && ui
+                        .add(egui::Button::new(RichText::new("×").size(22.0).color(theme::text_dim())).frame(false))
+                        .on_hover_text("Clear search")
+                        .clicked()
                 {
-                    ui.painter().rect_stroke(r.rect, 6, Stroke::new(2.0, ACCENT), egui::StrokeKind::Outside);
-                    ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("home_drop"), f));
+                    self.search.clear();
+                    self.filters = Default::default();
                 }
-                if r.clicked()
-                    && let Some(v) = view
-                {
-                    self.navigate(v);
-                }
-            }
-            if searching
-                && ui
-                    .add(egui::Button::new(RichText::new("×").size(22.0).color(theme::text_dim())).frame(false))
-                    .on_hover_text("Clear search")
-                    .clicked()
-            {
-                self.search.clear();
-                self.filters = Default::default();
-            }
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let photos = self.photo_folder().is_some();
                 // [Grid | ▾] and [List | ▾]: the ▾ holds that view's options (viewopts.rs).
@@ -138,8 +180,14 @@ impl Home {
                 }
                 ui.add_space(house::S);
                 self.sort_menu(ui);
+                let used = ui.min_rect().width() + house::S;
+                ui.ctx().data_mut(|d| d.insert_temp(reserve_id, used));
+                house::target(ui.ctx(), "drive:viewbar", ui.min_rect());
             });
         });
+        if !searching {
+            self.scope_row(ui);
+        }
         if let Some(e) = self.error.clone() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
@@ -495,6 +543,9 @@ impl Home {
 
     /// A file card's second line: the date line (when shown), a search snippet, or the owner's name; empty when none applies.
     pub(super) fn card_sub_text(&self, f: &FileRow) -> String {
+        if let Some(line) = self.in_folder_line(f) {
+            return line;
+        }
         match (&self.view, f.opened) {
             (Some(View::Recent), Some(t)) if self.vo.dates => format!("You opened {}", ago(t)),
             _ if self.found_snippet(&f.id).is_some() => self.found_snippet(&f.id).unwrap_or_default().to_string(),
@@ -503,6 +554,58 @@ impl Home {
             _ if !self.vo.dates => String::new(),
             _ => format!("Modified {}", ago(f.modified)),
         }
+    }
+
+    /// The "This folder | Include subfolders" switch with its count line, under the title, for a
+    /// folder (not Recent, Starred, …). A view-only folder says why Share and New are greyed.
+    /// Targets: `drive:scope:this`, `drive:scope:all`, `drive:scope:count`, `drive:share:why`.
+    pub(super) fn scope_row(&mut self, ui: &mut Ui) {
+        let Some(top) = (match self.view.as_ref() {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => Some(p.clone()),
+            _ => None,
+        }) else {
+            return;
+        };
+        let (here, all) = self.scope_counts(&top);
+        let (access, load) = self.shown_state();
+        let why = crate::foldertree::share_blocked(access, load);
+        let failed = load == crate::foldertree::Load::Failed;
+        ui.horizontal_wrapped(|ui| {
+            let mut scope = self.scope();
+            if crate::foldertree::scope_ui(ui, "drive", &mut scope, !failed) {
+                self.scope_all = scope == crate::foldertree::Scope::WithSubfolders;
+                self.store.set_setting("tree_scope_drive", if self.scope_all { "all" } else { "this" });
+            }
+            ui.add_space(house::S);
+            let r = ui
+                .label(RichText::new(crate::foldertree::count_line(scope, here, all, ("item", "items"))).size(house::NOTE).color(theme::text_dim()));
+            house::target(ui.ctx(), "drive:scope:count", r.rect);
+            if self.accounts {
+                ui.add_space(house::S);
+                let r = ui.add_enabled(why.is_none(), house::quiet("Share"));
+                house::target(ui.ctx(), "drive:share", r.rect);
+                if r.clicked() {
+                    #[cfg(target_arch = "wasm32")]
+                    crate::share::share_item(ui.ctx(), true, &top, &self.folder_label(&top));
+                }
+            }
+            if let Some(why) = why {
+                ui.add_space(house::S);
+                house::note(ui, why);
+            }
+        });
+    }
+
+    /// With "Include subfolders" on, a file from a subfolder says where it is: "In Raw › 2024".
+    pub(super) fn in_folder_line(&self, f: &FileRow) -> Option<String> {
+        if !self.scope_all || !self.search.trim().is_empty() {
+            return None;
+        }
+        let top = match self.view.as_ref()? {
+            View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) => p,
+            _ => return None,
+        };
+        sub_folder_line(top, &f.folder)
     }
 
     /// The words around the match inside this file, while a search that found text in it is shown.
@@ -577,7 +680,7 @@ impl Home {
             .collect();
         for ListRow { item, name, icon, owner, modified, size, starred } in rows {
             let snippet = match &item {
-                Item::File(id) => self.found_snippet(id).map(str::to_string),
+                Item::File(id) => self.found_snippet(id).map(str::to_string).or_else(|| self.file(id).and_then(|f| self.in_folder_line(f))),
                 Item::Folder(_) => None,
             };
             let (r, resp) = ui.allocate_exact_size(vec2(w, ROW), Sense::click_and_drag());
@@ -1031,4 +1134,13 @@ mod missing_tests {
         assert!(!folder_missing(&Some(View::Recent), known));
         assert!(!folder_missing(&None, known));
     }
+}
+
+/// "In a › b" for a file in `folder`, below the shown folder `top`; none when it is `top` itself.
+pub(super) fn sub_folder_line(top: &str, folder: &str) -> Option<String> {
+    if folder == top {
+        return None;
+    }
+    let rest = if top.is_empty() { folder } else { folder.strip_prefix(top)?.strip_prefix('/')? };
+    Some(format!("In {}", rest.split('/').collect::<Vec<_>>().join(" \u{203a} ")))
 }

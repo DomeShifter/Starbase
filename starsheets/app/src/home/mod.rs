@@ -251,6 +251,15 @@ pub struct Home {
     back: Vec<View>,
     forward: Vec<View>,
     expanded: HashSet<String>,
+    /// The left-bar folder tree (card tree, PR 2): expanded rows, "Find a folder", focus.
+    ftree: crate::foldertree::Tree,
+    /// Drive's "how much to show" switch: true = Include subfolders (remembered, `tree_scope_drive`).
+    scope_all: bool,
+    /// Extra folders whose first listing came back, or failed (the tree's Loading / Failed rows).
+    lazy_done: HashSet<String>,
+    lazy_failed: HashSet<String>,
+    /// The narrow-window "Menu" drawer (folders; Drive's pages join it later) is open.
+    menu_open: bool,
     list: bool,
     /// List columns and grid cards (viewopts.rs).
     vo: viewopts::ViewOpts,
@@ -398,6 +407,11 @@ fn join(folder: &str, name: &str) -> String {
 
 fn space_of(path: &str) -> &str {
     path.split('/').next().unwrap_or("")
+}
+
+/// `path` is `top` or inside it; the empty top ("" = everything) holds every path.
+pub(super) fn in_scope(path: &str, top: &str) -> bool {
+    top.is_empty() || under(path, top)
 }
 
 fn under(path: &str, top: &str) -> bool {
@@ -576,7 +590,11 @@ impl Home {
         }
         let search = if q.is_empty() { String::new() } else { format!("&q={}", enc(q)) };
         let url = format!("api/files?folder={}{search}", enc(folder));
-        call(&self.store, &self.inbox, ctx, Method::Get, url, None, |b| Reply::Lazy(serde_json::from_slice(&b).unwrap_or_default()));
+        let failed = serde_json::json!({ "lazy_failed": folder });
+        call_any(&self.store, &self.inbox, ctx, Method::Get, url, None, move |r| match r {
+            Ok(b) => Reply::Lazy(serde_json::from_slice(&b).unwrap_or(failed)),
+            Err(_) => Reply::Lazy(failed),
+        });
     }
 
     /// The folder shown, when it is inside an extra folder, is read when it is opened; a search
@@ -594,7 +612,13 @@ impl Home {
     }
 
     fn take_lazy(&mut self, v: Json) {
+        if let Some(f) = v["lazy_failed"].as_str() {
+            self.lazy_failed.insert(f.to_string());
+            return;
+        }
         let Some(folder) = v["lazy"].as_str().map(str::to_string) else { return };
+        self.lazy_failed.remove(&folder);
+        self.lazy_done.insert(folder.clone());
         let searched = !v["q"].as_str().unwrap_or("").is_empty();
         if v["capped"].as_bool().unwrap_or(false) {
             self.lazy_capped.insert(v["q"].as_str().unwrap_or("").to_string());
@@ -1089,6 +1113,33 @@ impl Home {
         view_only_at(&folders, &files, path)
     }
 
+    /// The scope switch as the shared tree's word.
+    pub(super) fn scope(&self) -> crate::foldertree::Scope {
+        if self.scope_all { crate::foldertree::Scope::WithSubfolders } else { crate::foldertree::Scope::ThisFolder }
+    }
+
+    /// Files in the shown folder, and in it with its subfolders (the count line).
+    pub(super) fn scope_counts(&self, p: &str) -> (u64, u64) {
+        let files = self.files.iter().filter(|f| self.drive_path(&f.folder));
+        let (mut here, mut all) = (0, 0);
+        for f in files {
+            if f.folder == p {
+                here += 1;
+            }
+            if in_scope(&f.folder, p) {
+                all += 1;
+            }
+        }
+        let subs = self.folders.iter().filter(|f| f.path != p && !f.path.is_empty() && in_scope(&f.path, p)).count() as u64;
+        let kids = self.folders.iter().filter(|f| f.path != p && parent_of(&f.path) == p).count() as u64;
+        (here + kids, all + subs)
+    }
+
+    /// The shown folder is one I can only look at (shared with me as a viewer).
+    pub(super) fn view_only(&self) -> bool {
+        matches!(self.view.as_ref(), Some(View::Shared(Some(p))) if self.folder(p).is_some_and(|f| !may_edit(&f.role)))
+    }
+
     /// The folder new things go into from here (None: nowhere here, e.g. Recent).
     fn here(&self) -> Option<String> {
         match self.view.as_ref()? {
@@ -1130,6 +1181,9 @@ impl Home {
             return self.sorted(folders, files);
         }
         let (folders, files): (Vec<FolderRow>, Vec<FileRow>) = match self.view.clone() {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) if self.scope_all => {
+                (Vec::new(), drive_files().filter(|f| in_scope(&f.folder, &p)).cloned().collect())
+            }
             Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => (
                 drive_folders().filter(|f| parent_of(&f.path) == p && !f.path.is_empty() && f.path != p).cloned().collect(),
                 drive_files().filter(|f| f.folder == p).cloned().collect(),
@@ -1339,6 +1393,7 @@ impl Home {
             #[cfg(target_arch = "wasm32")]
             self.boot_notes(ctx);
             self.list = self.store.setting("starsheets_home_list") == Some("1".into());
+            self.scope_all = self.store.setting("tree_scope_drive") == Some("all".into());
             self.vo = viewopts::ViewOpts::load(&self.store);
             if let Some(s) = self.store.setting("starsheets_home_sort").filter(|s| s.len() == 3) {
                 let b = s.as_bytes();
@@ -1618,7 +1673,9 @@ impl Home {
             .frame(egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin::symmetric(16, 0)))
             .show(ui, |ui| if photo_mode { self.photo_top_ui(ui) } else { self.top_ui(ui) });
         let separate_sidebar = ui.available_width() >= 760.0;
-        if !photo_mode || separate_sidebar {
+        if !photo_mode && !separate_sidebar {
+            self.menu_drawer_ui(ui.ctx());
+        } else if separate_sidebar {
             egui::Panel::left("home_left")
                 .show_separator_line(false)
                 .exact_size(LEFT)
