@@ -419,3 +419,17 @@ fn hidden_menus_forget_slideshow_rect() {
     crate::shell::forget_slideshow_rect(&ctx);
     assert!(ctx.data(|d| d.get_temp::<egui::Rect>(id)).is_none());
 }
+
+/// Card "One shared app header": the real Slides frame (signed in, on the server: Share and the
+/// picture shown) puts every shared header piece where the shared header does, at 1280 and 640.
+#[test]
+fn every_app_gets_the_same_header() {
+    for w in [1280.0, 640.0] {
+        let mut h = harness_on_server(false);
+        h.set_size(egui::vec2(w, 900.0));
+        h.run_steps(4);
+        let bad = starbase_design::header::check_app(&h.ctx, w);
+        assert!(bad.is_empty(), "Slides {w}: {bad:?}");
+        assert!(starbase_design::header::last_targets(&h.ctx).iter().any(|t| t.0 == "bar:share"), "Slides {w}: Share shown");
+    }
+}

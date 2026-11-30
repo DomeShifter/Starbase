@@ -1276,7 +1276,7 @@ impl Shell {
         crate::pasting::frame(app, ui.ctx());
         self.keys(app, ui.ctx());
         egui::Panel::top("stardocs_head")
-            .frame(egui::Frame::NONE.fill(chrome_palette().page).inner_margin(egui::Margin { left: 12, right: 16, top: 2, bottom: 6 }))
+            .frame(starbase_design::header::frame(chrome_palette().page, 6))
             .show(ui, |ui| {
                 self.share.logic(link, ui.ctx());
                 // Version history is a mode of its own, as in Google Docs: its bar replaces the
@@ -2089,9 +2089,7 @@ impl Shell {
             me: me.as_ref().map(|(name, username, colour)| starbase_design::account::Me { name, username, colour, ..Default::default() }),
         };
         let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), starbase_design::header::HEIGHT), egui::Sense::hover());
-        let out = ui
-            .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        let out = starbase_design::header::place(ui, |ui| {
                 starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
                     starbase_design::header::Part::Name(room) => {
                         ui.scope(|ui| {
@@ -2123,8 +2121,7 @@ impl Shell {
                     }
                     starbase_design::header::Part::Extras => None,
                 })
-            })
-            .inner;
+            });
         if let Some(slug) = out.switch {
             go_app(link, slug);
         }

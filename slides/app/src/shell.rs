@@ -451,7 +451,7 @@ impl Shell {
             self.run(app, drive, "app.palette", json!({}));
         }
         egui::Panel::top("slides_head")
-            .frame(egui::Frame::NONE.fill(pal.head).inner_margin(egui::Margin { left: 12, right: 16, top: 2, bottom: 6 }))
+            .frame(starbase_design::header::frame(pal.head, 6))
             .show(ui, |ui| {
                 if !self.compact {
                     self.title_and_menus(app, ui, drive, &pal);
@@ -507,9 +507,7 @@ impl Shell {
         };
         let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
         let mut slideshow = false;
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), starbase_design::header::HEIGHT), egui::Sense::hover());
-        let out = ui
-            .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        let out = starbase_design::header::place(ui, |ui| {
                 starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
                     starbase_design::header::Part::Name(room) => {
                         ui.scope(|ui| {
@@ -557,8 +555,7 @@ impl Shell {
                         Some(r)
                     }
                 })
-            })
-            .inner;
+            });
         if let (Some(slug), Some(d)) = (out.switch, drive) {
             go_app(d, slug);
         }

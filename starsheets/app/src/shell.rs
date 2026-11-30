@@ -714,9 +714,8 @@ impl Shell {
             // Card 52: the name and the menus share one row.
             egui::Panel::top("starsheets_title")
                 .show_separator_line(false)
-                .exact_size(starbase_design::header::HEIGHT)
-                .frame(Frame::NONE.fill(theme::page()).inner_margin(Margin { left: 12, right: 16, top: 2, bottom: 2 }))
-                .show(ui, |ui| self.menus_folded = title_and_menus(app, ui, &mut self.title_draft));
+                .frame(starbase_design::header::frame(theme::page(), 2))
+                .show(ui, |ui| self.menus_folded = starbase_design::header::place(ui, |ui| title_and_menus(app, ui, &mut self.title_draft)));
         } else {
             self.menus_folded = false;
         }
@@ -1308,7 +1307,9 @@ pub fn save_info(ctx: &egui::Context, dirty: bool) -> starbase_savestate::SaveIn
             SaveState::Saved => (SaveKind::Saved, get("starsheets_last_edit")),
             SaveState::Saving => (SaveKind::Saving, String::new()),
             SaveState::ViewOnly => (SaveKind::ViewOnly, get("starsheets_last_edit")),
-            SaveState::Connecting => (SaveKind::Offline, "Connecting…".to_string()),
+            // Nothing waiting to be sent: the file on the server is up to date while the live
+            // link (re)connects, so the chip says Saved (as Docs does), not Offline.
+            SaveState::Connecting => (SaveKind::Saved, get("starsheets_last_edit")),
             SaveState::Offline => (SaveKind::Offline, String::new()),
             SaveState::Problem => (SaveKind::Problem, s.text.trim_start_matches("Not saved").trim_start_matches(':').trim().to_string()),
         },
@@ -2199,6 +2200,22 @@ mod tests {
         let t = house::targets(&h.ctx);
         drop(h);
         (t, shell.toolbar_hidden, shell.menus_folded)
+    }
+
+    /// Card "One shared app header": the real Sheets frame puts every shared header piece exactly
+    /// where the shared header (starbase_design::header::reference) does, at 1280 and 640 px.
+    #[test]
+    fn every_app_gets_the_same_header() {
+        use gridcraft_engine::Session;
+        use gridcraft_ui_egui::Services;
+        for w in [1280.0, 640.0] {
+            let mut app = SheetApp::new(Session::new(), Services::default());
+            let mut shell = Shell { started: true, ..Default::default() };
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(w, 600.0)).allow_missing_glyphs().build_ui(|ui| shell.ui(&mut app, ui));
+            h.run();
+            let bad = starbase_design::header::check_app(&h.ctx, w);
+            assert!(bad.is_empty(), "Sheets {w}: {bad:?}");
+        }
     }
 
     /// Card 52 (A5): a two-line header (name + save chip over the menus) above the toolbar;

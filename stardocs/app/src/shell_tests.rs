@@ -1436,3 +1436,14 @@ fn the_page_takes_clicks_and_the_wheel_with_the_comments_panel_shut_or_open() {
         assert!(page(&mut h).min.y < top - 1.0, "open={open}: the wheel over the page scrolls it ({top} -> {})", page(&mut h).min.y);
     }
 }
+
+/// Card "One shared app header": the real Docs frame puts every shared header piece exactly
+/// where the shared header (starbase_design::header::reference) does, at 1280 and 640 px.
+#[test]
+fn every_app_gets_the_same_header() {
+    for w in [1280.0, 640.0] {
+        let h = window(w);
+        let bad = starbase_design::header::check_app(&h.ctx, w);
+        assert!(bad.is_empty(), "Docs {w}: {bad:?}");
+    }
+}

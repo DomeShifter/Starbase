@@ -176,7 +176,93 @@ pub fn two_line(ui: &mut Ui, look: &Look, bar: &Bar, titles: &[&str], draw: &mut
     ui.scope_builder(UiBuilder::new().max_rect(line2).layout(Layout::left_to_right(Align::Center)), |ui| {
         menu_row(ui, look, titles, line2.width(), draw, &mut out)
     });
+    let targets = out.targets.clone();
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(TARGETS_KEY), targets));
     out
+}
+
+const TARGETS_KEY: &str = "starbase_header_targets";
+
+/// Where the header drew each piece last frame (test hooks and the apps' kittests).
+pub fn last_targets(ctx: &egui::Context) -> Vec<(String, Rect)> {
+    ctx.data(|d| d.get_temp(egui::Id::new(TARGETS_KEY))).unwrap_or_default()
+}
+
+/// The header panel's frame: every app uses it, so the header sits at the same x/y everywhere.
+/// `bottom` is the app's own space under whatever else it puts in the panel (toolbar).
+pub fn frame(fill: Color32, bottom: i8) -> egui::Frame {
+    egui::Frame::NONE.fill(fill).inner_margin(egui::Margin { left: 12, right: 16, top: 2, bottom })
+}
+
+/// The header's own area: exactly [`HEIGHT`] tall, full width, at the top of the panel made
+/// with [`frame`]. Apps put nothing above it.
+pub fn place<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
+    ui.scope_builder(UiBuilder::new().max_rect(rect), add).inner
+}
+
+/// The pieces whose place must not depend on the app or the file: (name, compare whole rect).
+/// `header:name` and `bar:save` only by their left edge and middle (their size follows the name).
+pub const FIXED: &[(&str, bool)] =
+    &[("bar:logo", true), ("header:name", false), ("bar:save", false), ("bar:search", true), ("bar:share", true), ("bar:account", true)];
+
+/// The reference header at `w` px: the shared panel, frame and place, with the given Share and
+/// account. Each app's kittest compares its real frame against this (same window, same data).
+pub fn reference(w: f32, share: Option<Share>, me: bool) -> Vec<(String, Rect)> {
+    let ctx = egui::Context::default();
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, 800.0))), ..Default::default() };
+    let titles = ["File"];
+    let mut frame = ctx.run_ui(input, |ui| {
+        egui::Panel::top("ref").show_separator_line(false).frame(frame(Color32::WHITE, 0)).show(ui, |ui| {
+            place(ui, |ui| {
+                let info = SaveInfo { kind: SaveKind::Saved, ..Default::default() };
+                let me = me.then(|| crate::account::Me { name: "Ada", username: "ada", colour: "#3366cc", ..Default::default() });
+                let bar = Bar { save: &info, dark: false, page: Color32::WHITE, comments: None, share, search: true, app: "sheets", me };
+                two_line(ui, &Look::LIGHT, &bar, &titles, &mut |ui, part| match part {
+                    Part::Name(_) => {
+                        ui.label(RichText::new("x").size(NAME_TEXT));
+                        None
+                    }
+                    Part::Menu(_) => Some(ui.button("File")),
+                    _ => None,
+                });
+            });
+        });
+    });
+    frame.textures_delta.clear();
+    last_targets(&ctx)
+}
+
+/// For an app's kittest: compares the header the app just drew in `ctx` (window `w` px wide)
+/// with the shared reference given the same Share/account presence. Empty = identical.
+pub fn check_app(ctx: &egui::Context, w: f32) -> Vec<String> {
+    let got = last_targets(ctx);
+    if got.is_empty() {
+        return vec!["no header drawn".into()];
+    }
+    let has = |n: &str| got.iter().any(|t| t.0 == n);
+    let share = has("bar:share").then_some(Share { enabled: true, shared_with: None });
+    compare(&got, &reference(w, share, has("bar:account")))
+}
+
+/// Compares an app's real header (`got`, from [`last_targets`]) with [`reference`]; returns the
+/// differences in words (empty = identical).
+pub fn compare(got: &[(String, Rect)], want: &[(String, Rect)]) -> Vec<String> {
+    let mut bad = Vec::new();
+    for (name, whole) in FIXED {
+        let find = |v: &[(String, Rect)]| v.iter().find(|t| t.0 == *name).map(|t| t.1);
+        match (find(got), find(want)) {
+            (None, None) => {}
+            (Some(g), Some(w)) => {
+                let same = if *whole { (g.min - w.min).length() < 0.5 && (g.max - w.max).length() < 0.5 } else { (g.min.x - w.min.x).abs() < 0.5 && (g.center().y - w.center().y).abs() < 0.5 };
+                if !same {
+                    bad.push(format!("{name}: app {g:?} vs shared {w:?}"));
+                }
+            }
+            (g, w) => bad.push(format!("{name}: app {g:?} vs shared {w:?}")),
+        }
+    }
+    bad
 }
 
 /// How long the save state has been what it is (for "Saved 2 min ago").
@@ -338,10 +424,7 @@ fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn 
         });
         ui.add_space(topbar::GAP);
     }
-    let extras = ui.scope(|ui| draw(ui, Part::Extras)).response.rect;
-    out.at("header:extras", extras);
     if let Some(share) = bar.share {
-        ui.add_space(topbar::GAP);
         let wide = headerfit::share_wide(window);
         let size = if wide { vec2(104.0, SHARE_H) } else { vec2(40.0, SHARE_H) };
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -383,12 +466,6 @@ fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn 
             faces(ui, n, look);
         }
     }
-    if let Some(open) = bar.comments {
-        ui.add_space(topbar::GAP);
-        let r = topbar::icon_button(ui, look, "bar_comments", open, true, "Comments (Ctrl+Alt+M)", topbar::speech_bubble);
-        out.comments = r.clicked();
-        out.at("bar:comments", r.rect);
-    }
     if bar.search {
         ui.add_space(topbar::GAP);
         let wide = headerfit::search_wide(window);
@@ -411,6 +488,17 @@ fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn 
         out.search = r.clicked();
         out.at("bar:search", rect);
     }
+    if let Some(open) = bar.comments {
+        ui.add_space(topbar::GAP);
+        let r = topbar::icon_button(ui, look, "bar_comments", open, true, "Comments (Ctrl+Alt+M)", topbar::speech_bubble);
+        out.comments = r.clicked();
+        out.at("bar:comments", r.rect);
+    }
+    // App buttons (Slideshow, people here) sit LEFT of Search, so Share, Search and the
+    // picture keep the same places in every app.
+    ui.add_space(topbar::GAP);
+    let extras = ui.scope(|ui| draw(ui, Part::Extras)).response.rect;
+    out.at("header:extras", extras);
     let _ = ICON_BOX;
 }
 
