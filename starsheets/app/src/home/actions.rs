@@ -846,7 +846,7 @@ enum Footer {
 fn details_footer(ui: &mut egui::Ui, shown: bool, may: bool) -> Footer {
     let labels: &[&str] = if shown { &["Share…", "Close"] } else { &["Close"] };
     let (hit, rects) = house::actions_each(ui, labels, ACCENT, &[!shown || may, true]);
-    if shown && !may && starbase_design::share_rule::note(ui, rects[0], ui.id().with("details_share_note")) {
+    if shown && !may && starbase_design::share_rule::note(ui, rects[0], ui.scope_id().with("details_share_note")) {
         house::target(ui.ctx(), "share:note", rects[0]);
     }
     match hit {

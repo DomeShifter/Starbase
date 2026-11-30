@@ -246,7 +246,7 @@ pub(super) fn album_share_allowed(role: &str) -> bool {
 pub(super) fn share_pill(ui: &mut egui::Ui, role: &str) -> egui::Response {
     let may = album_share_allowed(role);
     let r = ui.add_enabled(may, house::primary("Share"));
-    if !may && starbase_design::share_rule::note(ui, r.rect, ui.id().with("album_share_note")) {
+    if !may && starbase_design::share_rule::note(ui, r.rect, ui.scope_id().with("album_share_note")) {
         house::target(ui.ctx(), "share:note", r.rect);
     }
     r
