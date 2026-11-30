@@ -637,7 +637,6 @@ fn row(ui: &mut Ui, look: &Look, r: &VersionRow, st: &mut HistoryState, out: &mu
         let col = if picked || named { look.text } else { look.dim };
         let line2 = clipped(ui, &r.second_line(), text::BODY, col, width, 1);
         p.galley(pos2(rect.left() + TEXT_X, y2), line2, col);
-        }
     }
     // The fixed ⋮ column, centred on the two lines.
     // No ⋮ when it would open an empty menu (a viewer on the current version in Drive).
