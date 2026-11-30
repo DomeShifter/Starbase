@@ -48,6 +48,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("tune", include_bytes!("../icons/tune.svg")),
     ("photo_filter", include_bytes!("../icons/photo_filter.svg")),
     ("rotate_left", include_bytes!("../icons/rotate_left.svg")),
+    ("flip", include_bytes!("../icons/flip.svg")),
     ("rotate_right", include_bytes!("../icons/rotate_right.svg")),
     ("white_rotate_left", include_bytes!("../icons/white_rotate_left.svg")),
     ("white_rotate_right", include_bytes!("../icons/white_rotate_right.svg")),
