@@ -126,6 +126,20 @@ def run(browser, testn):
         click(s, "Delete album")
         click(s, "album_delete:ok")
         assert s.wait_for(lambda: len(api_albums(s)) == before - 1), "Delete did not delete"
+        # 6b. Smoke: click into the main grid, wheel-scroll it, and the rename box took typing (step 4).
+        s.hook("home:photos:enable")
+        s.pg.wait_for_timeout(4000)
+        s.hook("home:photos:tab", tab="photos")
+        s.pg.wait_for_timeout(3000)
+        if "empty:Show all photos" in tg(s):
+            click(s, "empty:Show all photos")
+        assert s.wait_for(lambda: "photos:tile:0" in tg(s)), f"library grid did not show {[t for t in tg(s) if len(t) < 30][:30]}"
+        y0 = rect(s, "photos:tile:0")[1]
+        s.pg.mouse.move(700, 500)
+        s.pg.mouse.wheel(0, 2500)
+        s.pg.wait_for_timeout(1500)
+        t1 = tg(s).get("photos:tile:0")
+        assert (t1[1] if t1 else None) != y0, f"smoke: wheel did not scroll the library ({y0} -> {t1})"
         print(f"PASS albums page + album page ({browser}); albums {before} -> {before - 1}", flush=True)
 
     # 7. Bob (viewer) on the shared album: Slideshow only, no menu; api/zip of its pictures works for him
