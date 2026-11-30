@@ -3117,7 +3117,7 @@ mod tests {
 
         // Ada ("Can change") still can.
         assert_eq!(send(&app, &ip, "POST", &format!("/api/folders/rename?path={o}&name=Renamed"), ada, &[], vec![]).await.status, 200);
-        assert_eq!(send(&app, &ip, "PUT", &f, ada, &[], b"changed".to_vec()).await.status, 200);
+        assert_eq!(send(&app, &ip, "POST", &format!("{f}/rename?name=Ada.txt"), ada, &[], vec![]).await.status, 200);
         // Back to "Can change" for bob: he may now rename it too.
         mounts::give_folder(&app.store, root, "change", "boss", Some("bob")).unwrap();
         assert_eq!(send(&app, &ip, "POST", &format!("{f}/rename?name=Other.txt"), bob, &[], vec![]).await.status, 200);
