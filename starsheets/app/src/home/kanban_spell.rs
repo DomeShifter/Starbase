@@ -116,6 +116,17 @@ pub fn test_state() -> serde_json::Value {
 
 /// Draws a text box with spell checking. `name` is a stable field name (`title`, `description`,
 /// `checklist:3`); the underlines are targets `kanban:spell:<name>:<n>`.
+/// A one-line field inside a horizontal row that must also fit something of `reserve` points after it
+/// (the unbounded `Kind::Line` field would take the whole row and push that control out of view).
+pub fn edit_in_row(ui: &mut Ui, name: &str, text: &mut String, reserve: f32) -> egui::Response {
+    let room = (ui.available_width() - reserve).max(80.0);
+    ui.scope(|ui| {
+        ui.set_max_width(room);
+        edit(ui, name, text, Kind::Line)
+    })
+    .inner
+}
+
 pub fn edit(ui: &mut Ui, name: &str, text: &mut String, kind: Kind) -> egui::Response {
     spelling::ensure_loaded();
     let before = text.clone();
@@ -251,6 +262,24 @@ fn menu(ctx: &egui::Context, name: &str, text: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_field_leaves_room_for_the_button_after_it() {
+        let ctx = egui::Context::default();
+        let mut text = "Verify the layout".to_string();
+        let mut button_right = 0.0;
+        let panel = 340.0;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_max_width(panel);
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut true, "");
+                edit_in_row(ui, "checklist:0", &mut text, 80.0);
+                button_right = ui.add(crate::house::quiet("Remove")).rect.right();
+            });
+        });
+        out.textures_delta.clear();
+        assert!(button_right <= panel + 20.0, "Remove ends at {button_right}, panel is {panel} wide");
+    }
 
     #[test]
     fn byte_ranges_become_char_ranges() {

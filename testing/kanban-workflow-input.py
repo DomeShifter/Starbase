@@ -64,11 +64,12 @@ def check(browser, testn):
             assert s.wait_text("kanban:save:saved")
 
         s.click_text("kanban:board-menu")
+        assert s.wait_text("kanban:numbering")
         s.click_text("kanban:numbering")
         assert s.wait_for(lambda: board()["numbering"])
         card("First", with_detail=True)
         card("Second")
-        assert s.wait_for(lambda: len(board()["columns"][0]["cards"]) == 2)
+        assert s.wait_for(lambda: len(board()["columns"][0]["cards"]) == 2), board()
         assert [c["number"] for c in board()["columns"][0]["cards"]] == [1, 2]
         assert s.wait_text("kanban:description-elided:0:0")
         positions = s.snapshot("targets")
@@ -138,8 +139,11 @@ def check(browser, testn):
         assert s.pg.request.get(api + "/versions").json() == []
         s.click_text("workspace:switch")
         s.click_text("workspace:drive")
-        s.click_text(f"item:{name}.kanban")
-        s.key("Return")
+        assert s.wait_text(f"item:{name}.kanban")
+        s.click_text("workspace:switch")
+        s.click_text("apps:kanban")
+        assert s.wait_text("kanban:new-board")
+        s.click_text(f"kanban:open:{row['id']}")
         assert s.wait_text("kanban:card:0:1")
         print(f"PASS {browser}: auto save, full-width layout, preview, clipboard, rename, grip drag, move menu, column colour, archive, numbering and reopen", flush=True)
 
