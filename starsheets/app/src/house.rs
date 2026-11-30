@@ -7,6 +7,7 @@ use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense,
 use crate::theme;
 use crate::theme::rgb;
 use starbase_design::current as d;
+use starbase_design::ui;
 
 /// A premultiplied `[r, g, b, a]` from the design crate (all look values live in crates/design).
 const fn premultiplied([r, g, b, a]: [u8; 4]) -> Color32 {
@@ -67,6 +68,25 @@ pub fn panel_scroll_height(ui: &Ui) -> f32 {
 /// The space between a menu's edge and anything in it that isn't a row (palettes, headings).
 pub const MENU_INSET: i8 = d::size::MENU_INSET;
 
+/// The colours of the shared pieces (`starbase_design::ui`) in the house style: the app's light or
+/// dark text and card colours, with `accent` (green or blue) on the main button.
+pub fn look_in(accent: Color32) -> ui::Look {
+    ui::Look { accent, on_accent: Color32::WHITE, ..look() }
+}
+
+/// [`look_in`] for menus and quiet buttons: the current theme's colours as they are.
+fn look() -> ui::Look {
+    ui::Look {
+        text: theme::text(),
+        dim: theme::text_dim(),
+        card: theme::card(),
+        edge: theme::edge(),
+        hover: theme::menu_hover(),
+        selected: theme::share(),
+        ..*theme::look()
+    }
+}
+
 // ---------------------------------------------------------------- menus
 
 /// Every menu (menu bar, right-click, the New button, the avatar menu…) the Sheets way: flat
@@ -74,24 +94,7 @@ pub const MENU_INSET: i8 = d::size::MENU_INSET;
 /// Call first thing inside the menu's closure; `width` is the menu's width (220 plain, 320 with
 /// shortcuts or icons).
 pub fn menu(ui: &mut Ui, width: f32) {
-    ui.set_min_width(width);
-    ui.set_max_width(width);
-    let st = ui.style_mut();
-    st.spacing.button_padding = vec2(f32::from(MENU_INSET), 7.0);
-    st.spacing.item_spacing = vec2(14.0, 0.0);
-    st.spacing.icon_width = 10.0;
-    let w = &mut st.visuals.widgets;
-    for (state, fill) in [
-        (&mut w.inactive, Color32::TRANSPARENT),
-        (&mut w.hovered, theme::menu_hover()),
-        (&mut w.active, theme::hover()),
-        (&mut w.open, theme::menu_hover()),
-    ] {
-        state.bg_stroke = Stroke::NONE;
-        state.weak_bg_fill = fill;
-        state.corner_radius = CornerRadius::ZERO;
-        state.expansion = 0.0;
-    }
+    ui::menu_style(ui, &look(), width);
 }
 
 /// HOUSE RULE (James, to-do 2 row 8): a list menu (sheets, drop-down choices, anything whose rows
@@ -107,14 +110,13 @@ pub fn fit_width<'a>(ui: &Ui, labels: impl IntoIterator<Item = &'a str>, icon_co
 /// A menu row: an icon (Material Symbols name, or none), the label, and a grey shortcut at the
 /// right. Returns true when clicked.
 pub fn menu_row(ui: &mut Ui, icon: Option<&str>, label: &str, keys: &str, enabled: bool) -> bool {
-    let text = RichText::new(label).size(BODY).color(theme::text());
-    let b = match icon.and_then(crate::icons::icon) {
-        Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(20.0, 20.0)), text),
-        None if icon.is_some() => egui::Button::new(RichText::new(format!("       {label}")).size(BODY).color(theme::text())),
-        None => egui::Button::new(text),
+    let look = look();
+    let r = match icon.map(crate::icons::icon) {
+        Some(Some(img)) => ui::menu_row(ui, &look, Some(img), label, keys, enabled),
+        // A named icon that isn't in the set: keep the label in line with the other rows.
+        Some(None) => ui::menu_row(ui, &look, None, &format!("       {label}"), keys, enabled),
+        None => ui::menu_row(ui, &look, None, label, keys, enabled),
     };
-    let b = if keys.is_empty() { b } else { b.shortcut_text(RichText::new(keys).size(NOTE).color(theme::text_dim())) };
-    let r = ui.add_enabled(enabled, b.min_size(vec2(ui.available_width(), 32.0)));
     target(ui.ctx(), label, r.rect);
     r.clicked()
 }
@@ -299,41 +301,20 @@ pub fn quiet_in(text: &str, colour: Color32) -> egui::Button<'static> {
 
 /// A quiet button with an optional icon before the text, lit (selected fill) when `on`.
 pub fn quiet_with(icon: Option<&str>, text: &str, on: bool) -> egui::Button<'static> {
-    let t = RichText::new(text.to_string()).size(BODY).color(theme::text());
-    let b = match icon.and_then(crate::icons::icon) {
-        Some(img) if text.is_empty() => egui::Button::image(img.fit_to_exact_size(vec2(20.0, 20.0))),
-        Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(20.0, 20.0)), t),
-        None => egui::Button::new(t),
-    };
-    let b = b.frame_when_inactive(on).corner_radius(CornerRadius::same(BUTTON_RADIUS)).min_size(vec2(ROW_HEIGHT, ROW_HEIGHT));
-    if on { b.fill(theme::share()) } else { b }
+    ui::quiet_button(&look(), icon.and_then(crate::icons::icon), text, on)
 }
 
 /// The empty state of a page: centred, [`XL`] from the top, a dim 48 px icon, a bold title, one
 /// dim hint line and, when `button` is given, one main button. True when that button is clicked.
 pub fn empty_state(ui: &mut Ui, icon: Option<&str>, title: &str, hint: &str, button: Option<&str>) -> bool {
-    let mut clicked = false;
-    ui.add_space(XL);
-    ui.vertical_centered(|ui| {
-        if let Some(img) = icon.and_then(|i| crate::icons::icon_in(i, theme::text_dim())) {
-            ui.add(img.fit_to_exact_size(vec2(48.0, 48.0)));
-            ui.add_space(M);
+    let img = icon.and_then(|i| crate::icons::icon_in(i, theme::text_dim()));
+    match ui::empty_state_with_icon(ui, &look_in(BLUE), img, title, hint, button) {
+        Some(r) => {
+            target(ui.ctx(), &format!("empty:{}", button.unwrap_or_default()), r.rect);
+            r.clicked()
         }
-        if !title.is_empty() {
-            ui.label(RichText::new(title).size(BODY).strong().color(theme::text()));
-        }
-        if !hint.is_empty() {
-            ui.add_space(XS);
-            ui.label(RichText::new(hint).size(NOTE).color(theme::text_dim()));
-        }
-        if let Some(b) = button {
-            ui.add_space(L);
-            let r = ui.add(primary_in(b, BLUE));
-            target(ui.ctx(), &format!("empty:{b}"), r.rect);
-            clicked = r.clicked();
-        }
-    });
-    clicked
+        None => false,
+    }
 }
 
 /// What a [`status_line`] says.
@@ -571,52 +552,33 @@ pub fn text(ui: &mut Ui, text: &str) {
 }
 
 /// The main button: a green pill with white text.
-pub fn primary(text: &str) -> egui::Button<'static> {
+pub fn primary(text: &str) -> ui::Pill {
     primary_in(text, GREEN)
 }
 
 /// A main button in another accent ([`BLUE`] in the Share dialog, as in Google's).
-pub fn primary_in(text: &str, accent: Color32) -> egui::Button<'static> {
+pub fn primary_in(text: &str, accent: Color32) -> ui::Pill {
     primary_on(text, accent, Color32::WHITE)
 }
 
 /// A main button in any accent, with the text colour that reads on it (a light accent needs dark text).
-pub fn primary_on(text: &str, accent: Color32, ink: Color32) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_string()).size(BODY).color(ink))
-        .fill(accent)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(BUTTON_RADIUS))
-        .min_size(vec2(88.0, BUTTON_HEIGHT))
+pub fn primary_on(text: &str, accent: Color32, ink: Color32) -> ui::Pill {
+    ui::primary_button(&ui::Look { accent, on_accent: ink, ..look() }, text)
 }
 
-/// A main button that can't be used yet, as Google greys it: near-black at 12% behind, the text
-/// at 38% (not a faded accent colour). Add it with `add_enabled(false, …)`.
-pub fn primary_off(text: &str) -> egui::Button<'static> {
-    // On Photo Mode's dark look the light greys vanish, so it greys with the dark tokens there.
-    let (ink, fill) = if theme::photo_dark() {
-        (theme::text_dim(), theme::menu_hover())
-    } else {
-        (Color32::from_rgba_unmultiplied(0x1F, 0x1F, 0x1F, 97), Color32::from_rgba_unmultiplied(0x1F, 0x1F, 0x1F, 31))
-    };
-    egui::Button::new(RichText::new(text.to_string()).size(BODY).color(ink))
-        .fill(fill)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(BUTTON_RADIUS))
-        .min_size(vec2(88.0, BUTTON_HEIGHT))
+/// A main button that can't be used yet: add it with `add_enabled(false, …)`, which greys it.
+pub fn primary_off(text: &str) -> ui::Pill {
+    primary(text)
 }
 
 /// Any other button: a white pill with a grey outline and green text.
-pub fn secondary(text: &str) -> egui::Button<'static> {
+pub fn secondary(text: &str) -> ui::Pill {
     secondary_in(text, GREEN)
 }
 
 /// Any other button, its text in another accent.
-pub fn secondary_in(text: &str, accent: Color32) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_string()).size(BODY).color(accent))
-        .fill(theme::card())
-        .stroke(Stroke::new(1.0, theme::edge()))
-        .corner_radius(CornerRadius::same(BUTTON_RADIUS))
-        .min_size(vec2(88.0, BUTTON_HEIGHT))
+pub fn secondary_in(text: &str, accent: Color32) -> ui::Pill {
+    ui::secondary_button(&look_in(accent), text)
 }
 
 /// A text-only button (green, no outline), for actions inside a list such as "Restore".
@@ -632,39 +594,30 @@ pub fn actions(ui: &mut Ui, labels: &[&str]) -> Option<usize> {
 
 /// A dialog's buttons in another accent.
 pub fn actions_in(ui: &mut Ui, labels: &[&str], accent: Color32) -> Option<usize> {
-    actions_with(ui, labels, accent, Color32::WHITE, true)
+    footer(ui, labels, &look_in(accent), true)
 }
 
 /// `actions_in` with a light accent: `ink` is the main button's text colour.
 pub fn actions_on(ui: &mut Ui, labels: &[&str], accent: Color32, ink: Color32) -> Option<usize> {
-    actions_with(ui, labels, accent, ink, true)
+    footer(ui, labels, &ui::Look { accent, on_accent: ink, ..look() }, true)
 }
 
 /// A dialog's buttons with the main (last) one greyed out and not clickable while `main_on` is
 /// false, e.g. "Add" before anything is chosen.
 pub fn actions_gated(ui: &mut Ui, labels: &[&str], main_on: bool) -> Option<usize> {
-    actions_with(ui, labels, GREEN, Color32::WHITE, main_on)
+    footer(ui, labels, &look_in(GREEN), main_on)
 }
 
-fn actions_with(ui: &mut Ui, labels: &[&str], accent: Color32, ink: Color32, main_on: bool) -> Option<usize> {
-    ui.add_space(XL - S);
+/// The dialog footer in `look`, the main (last) button greyed out until `ready`.
+fn footer(ui: &mut Ui, labels: &[&str], look: &ui::Look, ready: bool) -> Option<usize> {
+    let rs = ui::dialog_footer(ui, look, labels, ready);
     let mut hit = None;
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = S;
-        for (i, l) in labels.iter().enumerate().rev() {
-            let main = i + 1 == labels.len();
-            let b = match (main, main_on) {
-                (true, true) => primary_on(l, accent, ink),
-                (true, false) => primary_off(l),
-                _ => secondary_in(l, accent),
-            };
-            let r = ui.add(b);
-            target(ui.ctx(), l, r.rect);
-            if r.clicked() && (main_on || !main) {
-                hit = Some(i);
-            }
+    for (i, (l, r)) in labels.iter().zip(&rs).enumerate() {
+        target(ui.ctx(), l, r.rect);
+        if r.clicked() {
+            hit = Some(i);
         }
-    });
+    }
     hit
 }
 

@@ -150,6 +150,44 @@ pub fn parse_reply(msg: &str) -> Option<Reply> {
     Some(Reply::Results { id: v.get("id")?.as_u64()?, results })
 }
 
+/// The findings of `old` carried over to `new`, an edited version of the same paragraph, while
+/// `new` waits for its own answer (so the underlines don't blink off on every key). The edit is
+/// taken as one changed stretch between the longest common start and end: findings wholly before
+/// it keep their place, findings wholly after it move by the change in length, findings touching
+/// it are dropped. `None` when the two texts share too little to be the same paragraph.
+pub fn map_findings(old: &str, new: &str, found: &[Finding]) -> Option<Vec<Finding>> {
+    let (ob, nb) = (old.as_bytes(), new.as_bytes());
+    let mut pre = ob.iter().zip(nb).take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(pre) || !new.is_char_boundary(pre) {
+        pre -= 1;
+    }
+    let room = old.len().min(new.len()) - pre;
+    let mut suf = ob.iter().rev().zip(nb.iter().rev()).take(room).take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(old.len() - suf) || !new.is_char_boundary(new.len() - suf) {
+        suf -= 1;
+    }
+    if (pre + suf) * 2 < old.len().max(new.len()) {
+        return None;
+    }
+    let (old_end, new_end) = (old.len() - suf, new.len() - suf);
+    // A finding right next to the edit goes too when the edit joins its word ("a" -> "an").
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let before_ok = !word(new[pre..].chars().next());
+    let after_ok = !word(new[..new_end].chars().next_back());
+    let carried = found.iter().filter_map(|f| {
+        if f.end < pre || f.end == pre && before_ok {
+            Some(f.clone())
+        } else if f.start > old_end || f.start == old_end && after_ok {
+            Some(Finding { start: f.start - old_end + new_end, end: f.end - old_end + new_end, ..f.clone() })
+        } else {
+            None
+        }
+        // The same words must sit under the moved range (an edit can't make it point elsewhere).
+        .filter(|m| f.fits(old) && m.fits(new) && old[f.start..f.end] == new[m.start..m.end])
+    });
+    Some(carried.collect())
+}
+
 /// Where the worker is, as the test hooks show it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum State {
@@ -161,6 +199,9 @@ pub enum State {
     Ready,
     /// Could not load or crashed: grammar stays unmarked for this visit, nothing else is affected.
     Failed,
+    /// The server has no grammar checker (its reply said `"off": true`): nothing is marked and
+    /// nothing more is asked this visit. Not an error.
+    Off,
 }
 
 impl State {
@@ -170,6 +211,7 @@ impl State {
             State::Loading => "loading",
             State::Ready => "ready",
             State::Failed => "failed",
+            State::Off => "off",
         }
     }
 }
@@ -222,6 +264,16 @@ impl Feeder {
     /// that are not a real range of their paragraph are dropped. An error fails the checker and
     /// answers what was in flight with nothing, so no paragraph waits for ever.
     pub fn receive(&mut self, msg: &str) -> Vec<(String, Vec<Finding>)> {
+        // The server route answers `"off": true` (with empty results) when it has no checker.
+        let off = serde_json::from_str::<Value>(msg).ok().and_then(|v| v.get("off")?.as_bool()) == Some(true);
+        let out = self.receive_reply(msg);
+        if off && self.state != State::Failed {
+            self.state = State::Off;
+        }
+        out
+    }
+
+    fn receive_reply(&mut self, msg: &str) -> Vec<(String, Vec<Finding>)> {
         match parse_reply(msg) {
             Some(Reply::Ready) => {
                 if self.state != State::Failed {
@@ -251,6 +303,26 @@ impl Feeder {
     }
 
     /// The worker cannot work (failed to load, crashed).
+    /// No checker for this visit (signed out, or the server has none): not an error.
+    pub fn set_off(&mut self) {
+        self.in_flight = None;
+        self.state = State::Off;
+    }
+
+    /// For a checker that needs no start-up (the server route): ready straight away.
+    pub fn ready(&mut self) {
+        if self.state == State::Idle {
+            self.state = State::Ready;
+        }
+    }
+
+    /// The batch in flight could not be answered this time (offline, busy, server error): its
+    /// paragraphs come back to be asked again later, and the feeder stays ready.
+    pub fn retry(&mut self, why: &str) -> Vec<String> {
+        self.error = Some(why.to_string());
+        self.in_flight.take().map(|(_, texts)| texts).unwrap_or_default()
+    }
+
     pub fn fail(&mut self, why: &str) -> Vec<(String, Vec<Finding>)> {
         self.state = State::Failed;
         self.error = Some(why.to_string());
@@ -264,6 +336,48 @@ mod tests {
 
     fn finding(start: usize, end: usize) -> Finding {
         Finding { start, end, message: "Did you mean \"were\"?".into(), suggestions: vec!["were".into()], rule: "WasWere".into() }
+    }
+
+    #[test]
+    fn findings_follow_edits() {
+        let old = "Their is a apple. We was here.";
+        let found = [finding(0, 5), finding(9, 10), finding(21, 24)];
+        let words = |text: &str, f: &[Finding]| f.iter().map(|x| text[x.start..x.end].to_string()).collect::<Vec<_>>();
+        // (new text, the words still underlined)
+        for (new, want) in [
+            (old, vec!["Their", "a", "was"]),
+            ("Their is a apple. Then we was here.", vec!["Their", "a", "was"]),
+            ("Their is a apple! We was here.", vec!["Their", "a", "was"]),
+            ("Hello. Their is a apple. We was here.", vec!["Their", "a", "was"]),
+            ("Their is a red apple. We was here.", vec!["Their", "a", "was"]),
+            ("There is a apple. We was here.", vec!["a", "was"]),
+            ("Their is an apple. We was here.", vec!["Their", "was"]),
+            ("Their is a apple. We were here.", vec!["Their", "a"]),
+            ("Their is a äpple. We was here.", vec!["Their", "a", "was"]),
+        ] {
+            let got = map_findings(old, new, &found).expect(new);
+            assert_eq!(words(new, &got), want, "{new}");
+            assert!(got.iter().all(|f| f.fits(new)));
+        }
+        assert_eq!(map_findings(old, "Something else entirely.", &found), None, "a different paragraph");
+        assert_eq!(map_findings("", "", &[]), Some(vec![]));
+    }
+
+    #[test]
+    fn server_off_and_retry() {
+        let mut f = Feeder::default();
+        f.ready();
+        assert!(f.wants_work());
+        let msg = f.send(Dialect::British, vec!["We was here.".into()]).unwrap();
+        let id = parse_request(&msg).unwrap().0;
+        assert_eq!(f.retry("offline"), vec!["We was here.".to_string()]);
+        assert!(f.wants_work(), "a failed call does not stop checking");
+        f.send(Dialect::British, vec!["We was here.".into()]).unwrap();
+        let reply = format!(r#"{{"id":{},"results":[[]],"off":true}}"#, id + 1);
+        assert_eq!(f.receive(&reply), vec![("We was here.".to_string(), vec![])]);
+        assert_eq!(f.state(), State::Off);
+        assert!(!f.wants_work());
+        assert_eq!(f.error, Some("offline".into()));
     }
 
     #[test]

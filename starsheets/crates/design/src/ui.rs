@@ -39,6 +39,8 @@ pub struct Look {
     pub hover: Color32,
     /// List row that is picked.
     pub selected: Color32,
+    /// Destructive actions: the "Move to bin" menu row, the "Delete forever" button.
+    pub danger: Color32,
 }
 
 impl Look {
@@ -51,6 +53,7 @@ impl Look {
         edge: rgb(crate::current::sheets::BOX),
         hover: rgb(crate::current::sheets::MENU_HOVER),
         selected: rgb(house::SELECTED),
+        danger: rgb(house::DELETE),
     };
 
     pub const DARK: Look = Look {
@@ -62,6 +65,7 @@ impl Look {
         edge: rgb(crate::current::sheets::dark::EDGE),
         hover: rgb(crate::current::sheets::dark::MENU_HOVER),
         selected: rgb(crate::current::sheets::dark::DRIVE_SELECTION),
+        danger: rgb(DANGER_DARK),
     };
 
     /// [`Look::DARK`] when `dark`, else [`Look::LIGHT`].
@@ -69,6 +73,9 @@ impl Look {
         if dark { &Look::DARK } else { &Look::LIGHT }
     }
 }
+
+/// The destructive red on a dark background (lighter, so it reads on the dark card).
+const DANGER_DARK: crate::Hex = 0xF28B82;
 
 /// Text size of a page title (Photos, Albums, Kanban boards…).
 pub const PAGE_TITLE: f32 = text::TITLE;
@@ -78,6 +85,14 @@ pub const SECTION_TITLE: f32 = text::SEARCH;
 pub const BUTTON_MIN_WIDTH: f32 = 88.0;
 /// Height of a [`list_row`]: the comfortable 40 px of the guide (36-44 px), not the dense grid row.
 pub const LIST_ROW_HEIGHT: f32 = 40.0;
+/// Height of a [`menu_row`] (guide section 8).
+pub const MENU_ROW_HEIGHT: f32 = 32.0;
+/// Side padding of a menu row, and the gap between a menu's edge and anything in it.
+pub const MENU_INSET: f32 = 16.0;
+/// Corner radius of a dialog box ([`confirm_dialog`]).
+pub const DIALOG_RADIUS: u8 = 12;
+/// Size of the icon at the start of a menu row or quiet button.
+pub const ICON_SIZE: f32 = 20.0;
 
 /// The title of a page: one per page, top left, [`PAGE_TITLE`] size.
 pub fn page_title(ui: &mut Ui, look: &Look, title: &str) -> Response {
@@ -92,12 +107,18 @@ pub fn section_title(ui: &mut Ui, look: &Look, title: &str) -> Response {
 /// The main button of a page or dialog: an accent pill with light text, the label exactly in the
 /// middle (painted at the pill's centre, not laid out from the left). One per place.
 pub fn primary_button(look: &Look, label: &str) -> Pill {
-    Pill { label: label.to_string(), fill: look.accent, text: look.on_accent, stroke: Stroke::NONE, off: look.dim }
+    Pill { label: label.to_string(), fill: look.accent, text: look.on_accent, stroke: Stroke::NONE, off: look.dim, min: None }
+}
+
+/// The red button of a confirm dialog ("Delete forever"): like [`primary_button`] in
+/// [`Look::danger`].
+pub fn danger_button(look: &Look, label: &str) -> Pill {
+    Pill { label: label.to_string(), fill: look.danger, text: look.on_accent, stroke: Stroke::NONE, off: look.dim, min: None }
 }
 
 /// Any other button: a card-coloured pill with an outline and accent text, label centred.
 pub fn secondary_button(look: &Look, label: &str) -> Pill {
-    Pill { label: label.to_string(), fill: look.card, text: look.accent, stroke: Stroke::new(1.0, look.edge), off: look.dim }
+    Pill { label: label.to_string(), fill: look.card, text: look.accent, stroke: Stroke::new(1.0, look.edge), off: look.dim, min: None }
 }
 
 /// A pill button from [`primary_button`] / [`secondary_button`]; add it with `ui.add` or
@@ -109,14 +130,36 @@ pub struct Pill {
     text: Color32,
     stroke: Stroke,
     off: Color32,
+    min: Option<egui::Vec2>,
+}
+
+impl Pill {
+    /// At least this size instead of [`BUTTON_MIN_WIDTH`] x the button height (a row of
+    /// equal-width buttons, a button that may be narrower than the usual minimum).
+    pub fn min_size(mut self, min: egui::Vec2) -> Self {
+        self.min = Some(min);
+        self
+    }
+
+    /// Another fill (a lit filter pill).
+    pub fn fill(mut self, fill: Color32) -> Self {
+        self.fill = fill;
+        self
+    }
+
+    /// The label on the button.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
 }
 
 impl egui::Widget for Pill {
     fn ui(self, ui: &mut Ui) -> Response {
         let font = egui::FontId::proportional(text::BODY);
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
-        let width = (galley.size().x + 2.0 * space::L).max(BUTTON_MIN_WIDTH);
-        let (rect, response) = ui.allocate_exact_size(vec2(width, size::BUTTON_HEIGHT), Sense::click());
+        let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
+        let width = (galley.size().x + 2.0 * space::L).max(min.x);
+        let (rect, response) = ui.allocate_exact_size(vec2(width, size::BUTTON_HEIGHT.max(min.y)), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &self.label));
         if ui.is_rect_visible(rect) {
             let enabled = ui.is_enabled();
@@ -222,9 +265,25 @@ pub fn list_row(ui: &mut Ui, look: &Look, label: &str, detail: Option<&str>, sel
 /// The empty state of a page: centred, [`space::XL`] from the top, a bold title, one dim hint
 /// line and, when `button` is given, one main button. Returns that button's response, if any.
 pub fn empty_state(ui: &mut Ui, look: &Look, title: &str, hint: &str, button: Option<&str>) -> Option<Response> {
+    empty_state_with_icon(ui, look, None, title, hint, button)
+}
+
+/// [`empty_state`] with a 48 px icon above the title (tint it with [`Look::dim`]).
+pub fn empty_state_with_icon(
+    ui: &mut Ui,
+    look: &Look,
+    icon: Option<egui::Image<'_>>,
+    title: &str,
+    hint: &str,
+    button: Option<&str>,
+) -> Option<Response> {
     let mut clicked = None;
     ui.add_space(space::XL);
     ui.vertical_centered(|ui| {
+        if let Some(img) = icon {
+            ui.add(img.fit_to_exact_size(vec2(48.0, 48.0)));
+            ui.add_space(space::M);
+        }
         if !title.is_empty() {
             ui.label(RichText::new(title).size(text::BODY).strong().color(look.text));
         }
@@ -238,6 +297,126 @@ pub fn empty_state(ui: &mut Ui, look: &Look, title: &str, hint: &str, button: Op
         }
     });
     clicked
+}
+
+/// A quiet button: no frame until hovered, [`size::ROW_HEIGHT`] high, round; an optional icon
+/// before the text (`label` empty = icon only); lit with [`Look::selected`] when `on`. Toolbar
+/// actions, the selection bar, sorting: everything that is neither the main action nor a menu row.
+pub fn quiet_button(look: &Look, icon: Option<egui::Image<'static>>, label: &str, on: bool) -> egui::Button<'static> {
+    let t = RichText::new(label.to_string()).size(text::BODY).color(look.text);
+    let b = match icon.map(|i| i.fit_to_exact_size(vec2(ICON_SIZE, ICON_SIZE))) {
+        Some(img) if label.is_empty() => egui::Button::image(img),
+        Some(img) => egui::Button::image_and_text(img, t),
+        None => egui::Button::new(t),
+    };
+    let b = b.frame_when_inactive(on).corner_radius(CornerRadius::same(radius::BUTTON)).min_size(vec2(size::ROW_HEIGHT, size::ROW_HEIGHT));
+    if on { b.fill(look.selected) } else { b }
+}
+
+// ---------------------------------------------------------------- menus (guide section 8)
+
+/// Sets a menu's `Ui` up the guide's way: flat full-width rows [`MENU_INSET`] from the sides,
+/// [`MENU_ROW_HEIGHT`] tall, [`Look::hover`] under the pointer, no corners on the rows. Call first
+/// thing inside the menu's closure; `width` is the menu's width (220 plain, 320 with shortcuts or
+/// icons).
+pub fn menu_style(ui: &mut Ui, look: &Look, width: f32) {
+    ui.set_min_width(width);
+    ui.set_max_width(width);
+    let st = ui.style_mut();
+    st.spacing.button_padding = vec2(MENU_INSET, 7.0);
+    st.spacing.item_spacing = vec2(14.0, 0.0);
+    st.spacing.icon_width = 10.0;
+    let w = &mut st.visuals.widgets;
+    for (state, fill) in
+        [(&mut w.inactive, Color32::TRANSPARENT), (&mut w.hovered, look.hover), (&mut w.active, look.hover), (&mut w.open, look.hover)]
+    {
+        state.bg_stroke = Stroke::NONE;
+        state.weak_bg_fill = fill;
+        state.corner_radius = CornerRadius::ZERO;
+        state.expansion = 0.0;
+    }
+}
+
+fn row(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, label: &str, keys: &str, enabled: bool, colour: Color32) -> Response {
+    let text = RichText::new(label).size(text::BODY).color(colour);
+    let b = match icon {
+        Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(ICON_SIZE, ICON_SIZE)), text),
+        None => egui::Button::new(text),
+    };
+    // The shortcut column: grey, at the right edge of the row.
+    let b = if keys.is_empty() { b } else { b.shortcut_text(RichText::new(keys).size(text::NOTE).color(look.dim)) };
+    ui.add_enabled(enabled, b.min_size(vec2(ui.available_width(), MENU_ROW_HEIGHT)))
+}
+
+/// One menu row: an optional icon, the label, and its keyboard shortcut grey at the right. A row
+/// that can't be used now is greyed out (`enabled` false) rather than hidden.
+pub fn menu_row(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, label: &str, keys: &str, enabled: bool) -> Response {
+    row(ui, look, icon, label, keys, enabled, look.text)
+}
+
+/// The destructive menu row ("Move to bin"): red text, the last row of its menu after a divider.
+pub fn menu_row_danger(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, label: &str, keys: &str, enabled: bool) -> Response {
+    row(ui, look, icon, label, keys, enabled, look.danger)
+}
+
+// ---------------------------------------------------------------- dialogs
+
+/// A dialog's buttons: [`space::XL`] - [`space::S`] above, right-aligned, [`space::S`] apart, in
+/// `labels` order, so Cancel sits left of the main button. The last one is the main button,
+/// greyed out when `main_enabled` is false. Returns every button's response, in `labels` order.
+pub fn dialog_footer(ui: &mut Ui, look: &Look, labels: &[&str], main_enabled: bool) -> Vec<Response> {
+    footer(ui, labels, |i, l| if i + 1 == labels.len() { (primary_button(look, l), main_enabled) } else { (secondary_button(look, l), true) })
+}
+
+fn footer(ui: &mut Ui, labels: &[&str], pick: impl Fn(usize, &str) -> (Pill, bool)) -> Vec<Response> {
+    ui.add_space(space::XL - space::S);
+    let mut out = Vec::with_capacity(labels.len());
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = space::S;
+        // Right to left: the last (main) button first, so it ends up at the right edge.
+        for (i, l) in labels.iter().enumerate().rev() {
+            let (b, enabled) = pick(i, l);
+            out.push(ui.add_enabled(enabled, b));
+        }
+    });
+    out.reverse();
+    out
+}
+
+/// What the user did with a [`confirm_dialog`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confirm {
+    /// Still open.
+    Open,
+    /// Cancel, Escape or a click outside.
+    Cancel,
+    /// The red action button.
+    Yes,
+}
+
+/// A confirm dialog for something that can't be undone ("Delete forever"): a title, one line,
+/// then Cancel and the red `action` button at the bottom right. [`DIALOG_RADIUS`] corners.
+pub fn confirm_dialog(ctx: &egui::Context, look: &Look, id: &str, title: &str, line: &str, action: &str) -> Confirm {
+    let frame = Frame::new()
+        .fill(look.card)
+        .inner_margin(Margin::same(space::XL as i8))
+        .corner_radius(CornerRadius::same(DIALOG_RADIUS))
+        .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
+    let shown = egui::Modal::new(egui::Id::unique(("starbase_confirm", id))).frame(frame).show(ctx, |ui| {
+        ui.set_width(360.0);
+        ui.label(RichText::new(title).size(text::TITLE).color(look.text));
+        ui.add_space(space::M);
+        ui.label(RichText::new(line).size(text::BODY).color(look.dim));
+        let labels = ["Cancel", action];
+        footer(ui, &labels, |i, l| if i == 1 { (danger_button(look, l), true) } else { (secondary_button(look, l), true) })
+    });
+    if shown.inner.get(1).is_some_and(Response::clicked) {
+        Confirm::Yes
+    } else if shown.inner.first().is_some_and(Response::clicked) || shown.should_close() {
+        Confirm::Cancel
+    } else {
+        Confirm::Open
+    }
 }
 
 #[cfg(test)]
@@ -289,5 +468,74 @@ mod tests {
                 assert!(get(name).height() > 10.0, "{name}: {rects:?}");
             }
         }
+    }
+
+    fn run(ctx: &egui::Context, f: impl FnMut(&mut Ui)) {
+        let mut out = ctx.run_ui(egui::RawInput::default(), f);
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn menu_rows_are_full_width_and_greyable() {
+        for look in [&Look::LIGHT, &Look::DARK] {
+            let ctx = egui::Context::default();
+            let mut rows = Vec::new();
+            run(&ctx, |ui| {
+                menu_style(ui, look, 320.0);
+                rows.push(menu_row(ui, look, None, "Rename", "Ctrl+R", true));
+                rows.push(menu_row(ui, look, None, "Paste", "", false));
+                rows.push(menu_row_danger(ui, look, None, "Move to bin", "Delete", true));
+            });
+            for r in &rows {
+                assert!((r.rect.height() - MENU_ROW_HEIGHT).abs() < 0.5, "{:?}", r.rect);
+                assert!((r.rect.width() - 320.0).abs() < 0.5, "rows fill the menu: {:?}", r.rect);
+            }
+            assert!(!rows[1].enabled(), "a row that can't be used is greyed, not hidden");
+            assert!(rows[0].enabled() && rows[2].enabled());
+            assert!(rows[2].rect.top() > rows[0].rect.top(), "the bin row comes last");
+        }
+        assert_ne!(Look::LIGHT.danger, Look::LIGHT.text);
+        assert!(Look::LIGHT.danger.r() > Look::LIGHT.danger.g() && Look::DARK.danger.r() > Look::DARK.danger.g(), "danger is red");
+    }
+
+    #[test]
+    fn footer_puts_cancel_left_of_the_main_button_at_the_right() {
+        let ctx = egui::Context::default();
+        let mut got = Vec::new();
+        let mut width = 0.0;
+        run(&ctx, |ui| {
+            width = ui.max_rect().right();
+            got = dialog_footer(ui, &Look::LIGHT, &["Cancel", "Save"], false);
+        });
+        assert_eq!(got.len(), 2);
+        let (cancel, save) = (got[0].rect, got[1].rect);
+        assert!(cancel.right() <= save.left(), "Cancel left of Save: {cancel:?} {save:?}");
+        assert!((save.left() - cancel.right() - space::S).abs() < 0.5, "8 px apart");
+        assert!((save.right() - width).abs() < 0.5, "right-aligned: {save:?} vs {width}");
+        assert!(got[0].enabled() && !got[1].enabled(), "the main button can be greyed out");
+    }
+
+    #[test]
+    fn confirm_dialog_stays_open_until_answered() {
+        let ctx = egui::Context::default();
+        let mut answer = Confirm::Cancel;
+        for _ in 0..2 {
+            run(&ctx, |ui| answer = confirm_dialog(ui.ctx(), &Look::DARK, "bin", "Delete forever?", "This can't be undone.", "Delete forever"));
+        }
+        assert_eq!(answer, Confirm::Open);
+    }
+
+    #[test]
+    fn quiet_and_sized_pills() {
+        let ctx = egui::Context::default();
+        let (mut q, mut p) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+        run(&ctx, |ui| {
+            q = ui.add(quiet_button(&Look::LIGHT, None, "Sort", true)).rect;
+            p = ui.add(secondary_button(&Look::LIGHT, "Go").min_size(vec2(0.0, size::BUTTON_HEIGHT))).rect;
+            assert!(empty_state_with_icon(ui, &Look::LIGHT, None, "Empty", "", None).is_none());
+        });
+        assert!(q.height() >= size::ROW_HEIGHT - 0.5 && q.width() >= size::ROW_HEIGHT - 0.5, "{q:?}");
+        assert!(p.width() < BUTTON_MIN_WIDTH, "min_size replaces the usual minimum width: {p:?}");
+        assert_eq!(danger_button(&Look::LIGHT, "Delete forever").label(), "Delete forever");
     }
 }
