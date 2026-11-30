@@ -95,7 +95,7 @@ def check(browser, testn, folder):
         assert s.pg.screenshot() != y0, "smoke: wheel did not scroll Photos"
         s.shot(f"{browser}-photos-640")
         s.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(1)
-        s.open("drive"); time.sleep(4)
+        s.open("drive"); time.sleep(4); s.hook("home:photos", on=False); time.sleep(2)
         assert s.wait_text("drive:search", secs=15), "no drive:search"; s.click_text("drive:search"); s.pg.keyboard.type("zzqq", delay=30); time.sleep(1.2)
         files = (s.snapshot().get("home") or {}).get("files") or []
         assert not files, f"smoke: typing in search did not filter: {len(files)}"
