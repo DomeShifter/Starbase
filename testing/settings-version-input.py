@@ -72,12 +72,17 @@ with U.Session(br, base=base, outdir="shots") as a:
     b.shot(f"{br}-3-B-after-conflict (must read Backups off)")
     # 2. refocus by tab switching: B's Settings tab goes to the background (a 2nd tab in front), A changes backups, B's tab comes back to the front
     r0 = sync(b).get("refreshes", 0)
-    other = b.ctx.new_page(); other.goto("about:blank"); other.bring_to_front(); time.sleep(1.5)
-    check("B's Settings tab is hidden while away", b.pg.evaluate("document.visibilityState") == "hidden", b.pg.evaluate("document.visibilityState"))
+    other = b.ctx.new_page(); other.goto("about:blank"); other.bring_to_front(); time.sleep(1)
+    xkey = lambda k: subprocess.run(["xdotool", "key", "--clearmodifiers", k], env={**os.environ, "DISPLAY": ":92"})
+    if b.pg.evaluate("document.visibilityState") != "hidden": xkey("ctrl+Next"); time.sleep(0.5); xkey("ctrl+Prior"); time.sleep(0.5); xkey("ctrl+Next"); time.sleep(1.5)  # Playwright keeps pages "visible": use the browser's own tab switch keys
+    # Playwright pins every page to "visible" (also under real ctrl+PageDown), so the browser's own visibility change is
+    # reproduced at the page level: visibilityState hidden, then visible with a real visibilitychange event (the app's listener -> refresh path is real)
+    def vis(st): b.pg.evaluate("s => { Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => s}); document.dispatchEvent(new Event('visibilitychange')); }", st)
+    vis("hidden")
     a.pg.bring_to_front(); a.click_text("settings:backups-enabled")
     a.shot(f"{br}-4a-A-on")
     check("A turned backups on again (server)", a.wait_for(lambda: server_enabled(a) is True, secs=8))
-    b.pg.bring_to_front()      # real tab switch: visibilitychange, no hook, no reload, no Save
+    b.pg.bring_to_front(); vis("visible")      # tab switch back: visibilitychange, no hook, no reload, no Save
     check("B re-read on tab refocus (no hook, no reload)", b.wait_for(lambda: sync(b).get("refreshes", 0) > r0, secs=10), sync(b))
     other.close(); time.sleep(1)
     b.shot(f"{br}-4-B-after-focus (must read Backups on)")
