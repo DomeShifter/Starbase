@@ -2225,7 +2225,8 @@ impl Shell {
             // Card 52: cut in the middle to fit; the full name on hover and in the rename box.
             let shown = starbase_design::header::fit_name(ui, &stem, room);
             let label = ui.add(
-                egui::Label::new(RichText::new(shown).size(starbase_design::header::NAME_TEXT).color(chrome_palette().text)).sense(egui::Sense::click()),
+                egui::Label::new(RichText::new(shown).size(starbase_design::header::NAME_TEXT).color(chrome_palette().text))
+                    .sense(egui::Sense::click()),
             );
             if (server_name.is_some() || new_doc) && label.on_hover_text(&stem).clicked() {
                 self.renaming = Some(stem.clone());

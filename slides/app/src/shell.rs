@@ -466,12 +466,13 @@ impl Shell {
     /// menus, comments, Share and Slideshow (rightmost; Slides has no account button).
     fn title_and_menus(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
         let look = starbase_design::ui::Look::pick(pal.dark);
-        let info = drive
-            .map_or_else(|| starbase_savestate::SaveInfo { kind: starbase_savestate::SaveKind::Offline, ..Default::default() }, |d| save_info(app, d));
+        let info = drive.map_or_else(
+            || starbase_savestate::SaveInfo { kind: starbase_savestate::SaveKind::Offline, ..Default::default() },
+            |d| save_info(app, d),
+        );
         let viewer = info.kind == starbase_savestate::SaveKind::ViewOnly;
-        let share = drive
-            .filter(|d| !d.desktop() && !viewer)
-            .map(|d| starbase_design::header::Share { enabled: d.file_id().is_some(), shared_with: None });
+        let share =
+            drive.filter(|d| !d.desktop() && !viewer).map(|d| starbase_design::header::Share { enabled: d.file_id().is_some(), shared_with: None });
         let bar = starbase_design::header::Bar {
             save: &info,
             dark: pal.dark,
@@ -589,7 +590,8 @@ impl Shell {
         } else {
             // Card 52: cut in the middle to fit; the full name on hover and in the rename box.
             let shown = starbase_design::header::fit_name(ui, &stem, room);
-            let label = ui.add(egui::Label::new(RichText::new(shown).size(starbase_design::header::NAME_TEXT).color(pal.text)).sense(egui::Sense::click()));
+            let label =
+                ui.add(egui::Label::new(RichText::new(shown).size(starbase_design::header::NAME_TEXT).color(pal.text)).sense(egui::Sense::click()));
             if drive.is_some() && label.on_hover_text(&stem).clicked() {
                 self.renaming = Some(stem.clone());
             }
