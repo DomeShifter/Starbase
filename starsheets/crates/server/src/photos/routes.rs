@@ -207,6 +207,7 @@ async fn browse_my_files(app: &Shared, q: &HashMap<String, String>, me: Option<a
             None => root.clone(),
         };
         let in_my_files = |path: &str| within(path, &root) && (!private_path(path) || private_path(&root));
+        super::give_mount_ids(&a.store);
         let acc = sharing::Access::new(&a.store, a.auth, Some(&me));
         let role = acc.folder_role(&folder);
         if !in_my_files(&folder) || role < sharing::Role::View || !acc.folder_listed(&folder) {
@@ -279,6 +280,7 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     let q2 = q.clone();
     // Who may see the folder, and the store's ids of the files in it (under the store lock).
     let checked = blocking(app, move |a| -> Result<Checked, Response<Body>> {
+        super::give_mount_ids(&a.store);
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
         let (folder, role, named) = folder_of(a, &acc, &q2)?;
         let inside = |p: &str| {
@@ -407,6 +409,7 @@ pub(super) fn stack_raw_pairs(photos: Vec<Value>) -> Vec<Value> {
 async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>) -> Response<Body> {
     let q2 = q.clone();
     let checked = blocking(app, move |a| -> Result<Checked, Response<Body>> {
+        super::give_mount_ids(&a.store);
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
         let (folder, role, named) = folder_of(a, &acc, &q2)?;
         let inside = |p: &str| {

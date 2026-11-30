@@ -318,6 +318,10 @@ pub struct Photos {
     /// The last full rescan: (started, seconds it took, files found).
     last_scan: Mutex<Option<(u64, f64, usize)>>,
     scanning: AtomicBool,
+    /// Scans finished (from 1, so the first list after start-up runs `give_mount_ids`), and the
+    /// count `give_mount_ids` last ran at.
+    scans_finished: AtomicU64,
+    mount_ids_at: AtomicU64,
     made: AtomicU64,
     cache_bytes: AtomicU64,
     screen_jpeg_bytes: AtomicU64,
@@ -405,6 +409,13 @@ pub fn cache_root(store: &Store) -> PathBuf {
     .0
 }
 
+/// [`Photos::give_mount_ids`] for the Photos lists (under the store lock, before `Access::new`).
+pub(crate) fn give_mount_ids(store: &Store) {
+    if let Some(p) = service(store) {
+        p.give_mount_ids();
+    }
+}
+
 pub fn service(store: &Store) -> Option<Arc<Photos>> {
     let mut all = SERVICES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(p) = all.get(&store.root) {
@@ -460,6 +471,8 @@ impl Photos {
             scan_now: Mutex::default(),
             last_scan: Mutex::new(None),
             scanning: AtomicBool::new(false),
+            scans_finished: AtomicU64::new(1),
+            mount_ids_at: AtomicU64::new(0),
             made: AtomicU64::new(0),
             cache_bytes: AtomicU64::new(0),
             screen_jpeg_bytes: AtomicU64::new(0),
@@ -1083,7 +1096,34 @@ impl Photos {
         }
         self.enqueue(wait, false);
         self.forget_thumbs(removed_hashes);
+        self.scans_finished.fetch_add(1, Ordering::AcqRel);
         found
+    }
+
+    /// Store ids for the pictures indexed in extra folders (`<account>/starbase-mounts/...`):
+    /// the Photos lists start from the store's ids, and `Store::walk` never goes into those
+    /// folders, so without this they'd stay hidden until someone opened the folder in Drive.
+    /// Reads the index, never the disk tree, and only once per finished scan. Under the store lock.
+    pub(crate) fn give_mount_ids(&self) {
+        let at = self.scans_finished.load(Ordering::Acquire);
+        if self.mount_ids_at.swap(at, Ordering::AcqRel) == at {
+            return;
+        }
+        let paths: Vec<String> = {
+            let db = self.db();
+            // Each account's extra folders, whether Photos is on for one of them or the whole account.
+            let accounts: HashSet<String> = db.enabled().unwrap_or_default().iter().filter_map(|f| f.split('/').next().map(String::from)).collect();
+            accounts
+                .iter()
+                .flat_map(|acct| db.in_folder(&format!("{acct}/{}", crate::mounts::DIRECTORY), true).unwrap_or_default())
+                .map(|r| r.path)
+                .filter(|p| crate::mounts::private_path(p))
+                .collect()
+        };
+        if let Err(e) = self.store.give_extra_ids(&paths) {
+            eprintln!("Photos: couldn't give ids to pictures in extra folders: {e}");
+            self.mount_ids_at.store(0, Ordering::Release);
+        }
     }
 
     /// Asks the scanner thread for a scan of `folder` (deep: with everything inside); `urgent`

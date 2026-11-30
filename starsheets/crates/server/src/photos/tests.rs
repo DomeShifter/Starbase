@@ -494,6 +494,8 @@ fn clone_for_test(p: &Photos) -> Photos {
         scan_now: Mutex::default(),
         last_scan: Mutex::new(None),
         scanning: AtomicBool::new(false),
+        scans_finished: AtomicU64::new(1),
+        mount_ids_at: AtomicU64::new(0),
         made: AtomicU64::new(0),
         cache_bytes: AtomicU64::new(0),
         screen_jpeg_bytes: AtomicU64::new(0),
@@ -628,6 +630,51 @@ mod http {
         let g = ask(&app, "POST", "/api/photos/faces/models", Some("boss"), &[]).await;
         assert_ne!(g.status, 200, "no models fetched in tests (no ml feature or no Photos here): {}", g.json);
         assert_eq!(get(&app, "/api/photos/faces/models", Some("boss"), &[]).await.status, 404);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn pictures_in_an_added_mount_folder_are_listed_without_opening_it_in_drive() {
+        use crate::mounts::{self, Kind};
+        let root = tmp("mountlist");
+        let s = Store { root: root.clone(), keep: 3, spaces: true };
+        let ann = auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+        let key = mounts::account_key(&s, &ann).unwrap();
+        std::fs::create_dir_all(s.meta()).unwrap();
+        std::fs::write(s.meta().join("mounts.json"), json!({ (key.as_str()): { "media": "ann/starbase-mounts/Media" } }).to_string()).unwrap();
+        for name in ["one.jpg", "two.jpg"] {
+            let f = s.full(&format!("ann/starbase-mounts/Media/Images/Sub/{name}"));
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, jpeg(&halves(16, 12))).unwrap();
+        }
+        mounts::fake_mount(&s, "ann/starbase-mounts/Media");
+        mounts::add_path(&s, &ann, Kind::Photos, "ann/starbase-mounts/Media/Images/Sub", "").unwrap();
+        let svc = service(&s).unwrap();
+        let t = svc.request_scan("ann", true, true);
+        assert!(svc.wait_scan(t, Duration::from_secs(30)), "scan didn't finish");
+        assert_eq!(svc.rows("ann/starbase-mounts/Media/Images/Sub", true).len(), 2, "indexed");
+        let app: Shared = Arc::new(crate::App {
+            store: s,
+            base: root.clone(),
+            lock: std::sync::Mutex::new(()),
+            location: "here".into(),
+            auth: true,
+            site: None,
+            rooms: crate::live::Rooms::default(),
+            imports: Default::default(),
+            oidc: None,
+        });
+        // No /api/files?folder=… first: Drive never opened the folder, so nothing gave ids yet.
+        let names = |g: &Got| -> Vec<String> {
+            let mut n: Vec<String> = g.json["photos"].as_array().map(|a| a.iter().filter_map(|p| p["name"].as_str().map(String::from)).collect()).unwrap_or_default();
+            n.sort();
+            n
+        };
+        let g = get(&app, "/api/photos?all=1", Some("ann"), &[]).await;
+        assert_eq!(names(&g), ["one.jpg", "two.jpg"], "everything: {}", g.json);
+        let g = get(&app, "/api/photos?folder=ann/starbase-mounts/Media/Images/Sub", Some("ann"), &[]).await;
+        assert_eq!(names(&g), ["one.jpg", "two.jpg"], "the folder: {}", g.json);
+        svc.stop();
         let _ = std::fs::remove_dir_all(root);
     }
 
