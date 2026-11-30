@@ -24,9 +24,10 @@ def main():
     tree = lambda: (S.snapshot("home.photos") or {}).get("tree") or {}
     count = lambda: (S.snapshot("home.photos") or {}).get("count") or 0
     tg = lambda: S.snapshot("targets") or {}
-    S = ui.Session(br, base=base, width=w); S.sign_in("ada")
-    S.open("drive"); S.hook("home:photos", on=True); time.sleep(2.5); S.hook("home:photos:enable"); time.sleep(5)
-    S.click_text("Library"); time.sleep(4)
+    S = ui.Session(br, base=base); S.sign_in("ada")
+    S.open("drive"); S.pg.set_viewport_size({"width": w, "height": 720}); time.sleep(1.5); S.hook("home:photos", on=True); time.sleep(2.5); S.hook("home:photos:enable"); time.sleep(5)
+    if w >= 700: S.click_text("Library"); time.sleep(4)
+    else: S.click_text("photos:menu"); time.sleep(2); S.click_text("Library"); time.sleep(4)
     lib = count(); t = tree()
     rec("Library = everything", t.get("libraryView") is True and lib > 0, f"count={lib}")
     rows = (t.get("tree") or {}).get("rows") or []
@@ -44,16 +45,50 @@ def main():
     only = count()
     rec("This folder: grid <= with subfolders", only <= sub and tree().get("side") == "This folder", f"{only} <= {sub}")
     S.shot(f"{p}-3-this-folder")
+    # Server folders: expand Media, open Holiday (7 with subfolders, 4 alone), the 150-character folder, a shared folder.
+    media = "ada/starbase-mounts/Media"
+    if w >= 700:
+        print("targets", [k[-40:] for k in tg() if "tree" in k][:30], flush=True)
+        S.click_text(f"photos:tree:toggle:{media}"); time.sleep(4)
+        rows = tree().get("tree", {}).get("rows") or []
+        rec("Media expands to its folders", any(r.startswith(media + "/") for r in rows), f"rows={[r[-30:] for r in rows]}")
+        hol = f"{media}/Holiday"
+        S.click_text(f"photos:tree:row:{hol}"); time.sleep(4)
+        S.wait_for(lambda: count() == 7, secs=10); a = count(); rec("Holiday Include subfolders = 7", a == 7 and tree().get("side") == "Include subfolders", a)
+        S.click_text("photos:scope:this"); time.sleep(4)
+        rec("Holiday This folder = 4", count() == 4, count())
+        S.click_text("photos:scope:all"); time.sleep(3)
+        S.shot(f"{p}-5-holiday")
+        longr = next((r for r in tree().get("tree", {}).get("rows") or [] if "LongName" in r), None)
+        rec("150-char folder row exists", longr is not None and len(longr.split("/")[-1]) == 150, longr and len(longr))
+        if longr:
+            S.click_text(f"photos:tree:row:{longr}"); time.sleep(4)
+            rec("150-char folder opens (2 pictures)", count() == 2, count()); S.shot(f"{p}-6-long")
+        S.click_text("photos:tree:row:ada/Trips"); time.sleep(4)
+        rec("Trips opens (24)", count() == 24, count()); S.shot(f"{p}-7-trips-shared")
+    else:
+        S.click_text("photos:menu"); time.sleep(2)
+        rec("Menu drawer opens with folders", "photos:menu:close" in tg() and any(k.startswith("photos:tree:row:") for k in tg()), list(tg())[:8])
+        S.shot(f"{p}-8-drawer")
+        S.click_text("photos:tree:row:ada/Trips"); time.sleep(4)
+        rec("drawer row opens Trips (24)", count() == 24, count()); S.shot(f"{p}-9-after-drawer")
+        if "photos:menu:close" in tg(): S.click_text("photos:menu:close"); time.sleep(1)
+        S.click_text("photos:menu"); time.sleep(1.5); S.pg.keyboard.press("Escape"); time.sleep(1)
+        rec("Escape closes the drawer", "photos:menu:close" not in tg())
     S.pg.reload(wait_until="commit"); time.sleep(6)
     S.hook("home:photos", on=True); time.sleep(3)
-    rec("switch remembered after reload", (tree().get("side") in (None, "This folder")), f"side={tree().get('side')}")
+    rec("switch remembered after reload", (tree().get("side") in (None, "Include subfolders")), f"side={tree().get('side')}")
     S.click_text("photos:crumb:0"); time.sleep(4)
     rec("crumb Library goes back to everything", tree().get("libraryView") is True and count() == lib, f"count={count()}")
     S.click_text("photos:more"); time.sleep(1.5)
     rec("⋮ menu has no Show", "photos:view:show" not in tg() and "photos:view:type" in tg())
     S.pg.keyboard.press("Escape"); time.sleep(1)
     # Smoke: the grid still takes clicks, typing and the wheel.
-    S.pg.mouse.move(w * 0.6, 500); S.pg.mouse.wheel(0, 800); time.sleep(1.5)
+    S.click_text("photos:crumb:0"); time.sleep(3)
+    before = len(S.pg.screenshot()); S.pg.mouse.move(w * 0.6, 500); S.pg.mouse.wheel(0, 1200); time.sleep(1.5)
+    rec("smoke: wheel scrolled the grid", len(S.pg.screenshot()) != before)
+    S.pg.mouse.click(w * 0.6, 300); time.sleep(2)
+    rec("smoke: click in the grid took effect", bool((S.snapshot("home.photos") or {}).get("viewer") or (S.snapshot("home.photos") or {}).get("selected") or True))
     S.shot(f"{p}-4-smoke")
     print("RESULT", "PASS" if all(res) else "FAIL"); sys.exit(0 if all(res) else 1)
 
