@@ -71,7 +71,7 @@ def run(browser, testn, files):
         # Click row 2 to jump; remove row 1; clear.
         s.click_xy(*center(s, "queue_row:2"))
         assert s.wait_for(lambda: s.snapshot("home.musicBar.name") == "tone4.mp3", secs=10), s.snapshot("home.musicBar")
-        s.click_xy(*center(s, "queue_remove:0"))
+        s.right_click_xy(*center(s, "queue_remove:0"))
         assert s.wait_for(lambda: names(s) == ["tone3.mp3", "tone4.mp3"], secs=5), names(s)
         s.click_xy(*center(s, "queue_clear"))
         assert s.wait_for(lambda: names(s) == ["tone4.mp3"], secs=5), names(s)

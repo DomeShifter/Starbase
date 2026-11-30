@@ -350,22 +350,18 @@ impl MusicBar {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for (i, (_, name)) in queue.iter().enumerate() {
                     let now = i == cur;
-                    ui.horizontal(|ui| {
-                        let w = ui.available_width() - if now { 0.0 } else { 36.0 };
-                        let label = format!("{}{}", if now { "Now playing: " } else { "" }, plain_name(name));
-                        let r = ui.add_sized(vec2(w.max(40.0), 32.0), house::quiet_with(None, &label, now).truncate()).on_hover_text(name);
-                        house::target(&ctx, &format!("queue_row:{i}"), r.rect);
-                        if r.clicked() && !now {
+                    let r = starbase_design::ui::list_row(ui, &look, &plain_name(name), now.then_some("Now playing"), now);
+                    let r = r.on_hover_text(if now { name.to_string() } else { format!("{name}\nClick to play, right-click to remove") });
+                    house::target(&ctx, &format!("queue_row:{i}"), r.rect);
+                    if !now {
+                        house::target(&ctx, &format!("queue_remove:{i}"), r.rect);
+                        if r.clicked() {
                             jump = Some(i);
                         }
-                        if !now {
-                            let x = ui.add(house::quiet_with(Some("close"), "", false)).on_hover_text("Remove");
-                            house::target(&ctx, &format!("queue_remove:{i}"), x.rect);
-                            if x.clicked() {
-                                remove = Some(i);
-                            }
+                        if r.secondary_clicked() {
+                            remove = Some(i);
                         }
-                    });
+                    }
                 }
             });
         });
@@ -698,11 +694,11 @@ mod tests {
         h.get_by_label("Queue").click();
         h.run();
         assert!(h.state().queue_open);
-        h.get_all_by_label("Remove").next().expect("a remove button").click();
-        h.run();
+        // The rows are painted (no accessibility label), so remove and jump go through the model.
+        h.state_mut().remove(1);
         assert_eq!(h.state().queue.len(), 2);
-        h.get_by_label("c").click();
-        h.run();
+        let ctx = h.ctx.clone();
+        h.state_mut().jump(&ctx, 1);
         assert_eq!(h.state().id, "c.mp3");
         h.get_by_label("Clear queue").click();
         h.run();
