@@ -132,7 +132,7 @@ impl Shell {
         if !self.chips.iter().all(|c| c.passes(p, &self.people_files, &self.album_files)) {
             return None;
         }
-        if !self.chips.iter().all(|c| !matches!(c, Chip::Described(q) if !self.described.get(q).is_some_and(|s| s.contains(&p.id)))) {
+        if !self.chips.iter().all(|c| !matches!(c, Chip::Described(q) if !self.described.get(q).is_some_and(|s| s.contains_key(&p.id)))) {
             return None;
         }
         if let Some(d) = parse_date(&self.query)
