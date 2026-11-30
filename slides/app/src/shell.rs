@@ -1013,7 +1013,7 @@ struct Targets(std::collections::BTreeMap<String, (u64, egui::Rect)>);
 
 /// Remembers where a control was drawn, for the test hook's `targets`: real-click tests read
 /// the spot from there instead of guessing positions (as in Starbase Sheets and Docs).
-fn target(ctx: &egui::Context, label: &str, rect: egui::Rect) {
+pub(crate) fn target(ctx: &egui::Context, label: &str, rect: egui::Rect) {
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Targets>(egui::Id::NULL).0.insert(label.to_owned(), (pass, rect)));
 }

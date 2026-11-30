@@ -3,9 +3,6 @@
 slides/app/src/connect.rs raw-button 5
 slides/app/src/connect.rs raw-textbox 1
 slides/app/src/connect.rs text-size 10
-slides/app/src/dialogs.rs raw-button 3
-slides/app/src/dialogs.rs raw-textbox 2
-slides/app/src/dialogs.rs text-size 15
 slides/app/src/shell.rs raw-button 12
 slides/app/src/shell.rs raw-textbox 1
 slides/app/src/shell.rs text-size 15
