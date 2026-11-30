@@ -94,10 +94,6 @@ you seven apps that share one sign-in, one set of files and one app switcher.
 - An Activity tab per file (who created, edited, moved, shared or restored it), Ctrl+Z for
   moves and renames, "Upload folder", and many files downloaded as one `.zip`.
 
-<p align="center">
-  <img src="docs/images/drive.png" alt="Starbase Drive: folders and files with previews" width="800">
-</p>
-
 <img src="starsheets/app/starphotos.svg" alt="" width="40" height="40" align="right">
 
 **Photos**
@@ -113,7 +109,7 @@ you seven apps that share one sign-in, one set of files and one app switcher.
 - Location is removed from pictures you share, unless you choose otherwise.
 
 <p align="center">
-  <img src="docs/images/photos.png" alt="Starbase Photos: a grid of pictures, dark theme" width="800">
+  <img src="docs/images/photos.jpg" alt="Starbase Photos: a grid of pictures, dark theme" width="800">
 </p>
 
 <img src="starsheets/app/favicon.svg" alt="" width="40" height="40" align="right">

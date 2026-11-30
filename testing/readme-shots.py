@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""README screenshots (card 131): demo files + 8 shots at 1280x800 into docs/images/.
+"""README screenshots (card 131): demo files + shots at 1280x800 into docs/images/.
 
     python3 -I testing/readme-shots.py --testn 21        # from the worktree; runs on CT105 via starbase_ui
 
 Seed photos first: python3 -I testing/seed.py --url <ready URL> --password adapassword --set gps (and --set shapes).
 Makes demo files for the generic account ada (Budget.xlsx, Newsletter.docx, Launch.pptx, Launch plan.kanban,
 Ideas.notes) with openpyxl / python-docx / python-pptx (pip --target ./lib on CT105), uploads them with as_is=1,
-then shoots: hero (Drive + app switcher open), drive, sheets, docs, slides, kanban, notes (light), photos (dark).
+then shoots: hero (Drive home, nothing open), drive, sheets, docs, slides, kanban, notes (light), photos (dark).
 Afterwards: pngquant/oxipng each PNG (<300 KB), LOOK at every one for names/IPs/hostnames before committing.
 """
 import json, os, subprocess, sys, time
@@ -36,7 +36,10 @@ def make_files(d):
     n = len(rows) + 1
     ws.append(["Total", f"=SUM(B2:B{n})", f"=SUM(C2:C{n})", f"=B{n+1}-C{n+1}", ""])
     for c in ws[1] + ws[n + 1]: c.font = Font(bold=True)
-    ws.column_dimensions["A"].width = 22
+    for row in ws.iter_rows():
+        for c in row: c.font = Font(bold=c.font.bold, size=14)
+    for col in "ABCDE": ws.column_dimensions[col].width = 18
+    ws.column_dimensions["A"].width = 26
     ws.conditional_formatting.add(f"D2:D{n}", CellIsRule(operator="lessThan", formula=["0"], fill=PatternFill("solid", fgColor="F4C7C3")))
     dv = DataValidation(type="list", formula1='"Done,Check,Later"'); ws.add_data_validation(dv); dv.add(f"E2:E{n}")
     ch = BarChart(); ch.title = "Planned and actual"; ch.add_data(Reference(ws, min_col=2, max_col=3, min_row=1, max_row=n), titles_from_data=True)
@@ -89,15 +92,21 @@ def remote(testn):
             r = s.pg.request.post(f"{s.base}/api/files?folder=ada&name={n}&as_is=1", data=open(n, "rb").read())
             ids[k] = r.json().get("id")
         print("uploaded", ids)
-        s.open("drive"); time.sleep(3); s.shot("drive")
-        s.click_text("workspace:switch"); time.sleep(1.5); s.shot("hero"); s.key("Escape")
+        s.open("drive"); time.sleep(3); s.pg.mouse.move(1100, 700); time.sleep(1); s.shot("drive")
+        s.pg.mouse.move(1100, 700); time.sleep(1); s.shot("hero")
         s.open("drive", path=f"/?file={ids['xlsx']}&test"); time.sleep(4); s.shot("sheets")
         s.open("docs", path=f"/docs/?file={ids['docx']}&test"); time.sleep(4); s.shot("docs")
         s.open("slides", path=f"/slides/?file={ids['pptx']}&test"); time.sleep(4); s.key("Escape"); s.pg.mouse.click(640, 400); time.sleep(8); s.shot("slides")
         s.open("drive", path=f"/?board={ids['kanban']}&test"); time.sleep(4); s.shot("kanban")
         s.open("drive", path=f"/?notes={ids['notes']}&test"); time.sleep(4); s.shot("notes")
     with Session("chromium", testn=testn, outdir=out, theme="dark") as s:
-        s.sign_in("ada"); s.open("drive", tab="photos"); s.hook("home:photos:enable"); time.sleep(4); s.click_text("empty:Show all photos"); time.sleep(10); s.shot("photos")
+        s.sign_in("ada"); import glob
+        seen = {}
+        for f in sorted(glob.glob("photos/*.jpg")):
+            nm = os.path.basename(f)[3:-4]; seen[nm] = seen.get(nm, 0) + 1
+            nm = nm if seen[nm] == 1 else f"{nm} {seen[nm]}"
+            s.pg.request.post(f"{s.base}/api/files?folder=ada&name={nm}.jpg&as_is=1", data=open(f, "rb").read())
+        s.open("drive", tab="photos"); s.hook("home:photos:enable"); time.sleep(4); time.sleep(12); s.pg.mouse.move(1100, 30); time.sleep(1.5); s.shot("photos")
 
 
 if __name__ == "__main__":
