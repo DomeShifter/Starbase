@@ -1134,7 +1134,10 @@ impl Store {
         body: &[u8],
         index: &mut Index,
     ) -> R<Reply> {
-        if p.len() == 1 && method == "GET" && let Some(folder) = qs(q, "folder") {
+        if p.len() == 1
+            && method == "GET"
+            && let Some(folder) = qs(q, "folder")
+        {
             return self.lazy_listing(&rel(Some(folder))?, qs(q, "q").unwrap_or(""), index);
         }
         if p.len() == 1 && method == "GET" {
