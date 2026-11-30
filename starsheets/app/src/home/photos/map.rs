@@ -525,7 +525,8 @@ impl PhotoMode {
         }
         house::page_title_row(ui, "places", "Places", |ui| {
             if self.map.loaded && self.map.pics.is_empty() {
-                ui.label(RichText::new("No pictures with a position (GPS) yet.").size(house::NOTE).color(theme::text_dim()));
+                let filtered = !self.shell.query.trim().is_empty() || self.shell.types.iter().any(|t| *t);
+                ui.label(RichText::new(places_empty_text(filtered)).size(house::NOTE).color(theme::text_dim()));
             }
         });
         ui.add_space(house::S);
@@ -918,8 +919,19 @@ impl PhotoMode {
     }
 }
 
+/// The Places empty line: says so when a search or type filter hides the pictures (review #12).
+fn places_empty_text(filtered: bool) -> &'static str {
+    if filtered { "No pictures with a position match the search or filter." } else { "No pictures with a position (GPS) yet." }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn places_empty_says_when_filtered() {
+        assert!(super::places_empty_text(true).contains("match"));
+        assert!(super::places_empty_text(false).contains("yet"));
+    }
+
     use super::*;
 
     #[test]
