@@ -294,6 +294,14 @@ fn row_rect(ui: &egui::Ui, top: f32) -> Rect {
 /// The Info panel's id in the shared side panel's memory (card #54).
 const INFO_PANEL: &str = "photos-info";
 
+/// True while the viewer's keys belong to a text box (an album picker, an Info field).
+/// `editing`: an Info field had the keys last frame. egui lets go of focus on Escape (and
+/// moves it on Tab) before any widget runs, so `focused()` alone is already empty in the
+/// very frame that Escape/Tab arrives: the viewer then took Escape and closed Info.
+pub(super) fn typing(ctx: &egui::Context, busy: bool, editing: bool) -> bool {
+    busy || editing || ctx.memory(|m| m.focused().is_some())
+}
+
 pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bool {
     if pm.viewer.is_none() || pm.pics.is_empty() {
         pm.viewer = None;
@@ -327,7 +335,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
     let mut place: Option<(f64, f64)> = None;
     let mut toggle_raw = false;
     // Not while an album picker or a text box has the keys (typing "l" in its search box).
-    let typing = pm.pick_busy() || ctx.memory(|m| m.focused().is_some());
+    let typing = typing(ctx, pm.pick_busy(), v.info && pm.info_edit.is_some());
     // Keys first, so nothing behind the viewer gets them.
     if !typing {
         ctx.input_mut(|i| {
@@ -794,6 +802,9 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             }
             if let Some((f, t)) = o.save {
                 pm.save_info(ctx, store, &p.id, info_with(&d, &f, &t));
+                // This frame drew the old value; draw again now so the saved text shows at once
+                // (on the web nothing else would repaint until the next mouse move).
+                ctx.request_repaint();
             }
             if let Some(f) = o.folder {
                 pm.out.push(super::photos::Out::Folder(f, false));
@@ -1786,16 +1797,22 @@ mod tests {
         edit: Option<(String, String)>,
         saves: Vec<(String, String)>,
         folders: Vec<String>,
+        closed: bool,
+        title: String,
         rects: std::collections::HashMap<String, Rect>,
     }
 
     fn info_harness(width: f32) -> egui_kittest::Harness<'static, InfoSt> {
-        let st = InfoSt { edit: None, saves: vec![], folders: vec![], rects: Default::default() };
+        let st = InfoSt { edit: None, saves: vec![], folders: vec![], rects: Default::default(), closed: false, title: String::new() };
         let mut h = egui_kittest::Harness::builder().with_size(vec2(width, 420.0)).build_ui_state(
             |ui, st: &mut InfoSt| {
                 ui.ctx().set_visuals(egui::Visuals::dark());
+                // The viewer's own key handling runs before the panel, as in `ui`.
+                if !typing(ui.ctx(), false, st.edit.is_some()) && ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, egui::Key::Escape)) {
+                    st.closed = true;
+                }
                 let p = super::super::photos::Pic { id: "p1".into(), name: "IMG_1.jpg".into(), ..Default::default() };
-                let d = json!({"writable": true, "folder": "ann/Trip", "info": {"title": "", "caption": ""}});
+                let d = json!({"writable": true, "folder": "ann/Trip", "info": {"title": st.title.clone(), "caption": ""}});
                 let col = Rect::from_min_size(ui.max_rect().min, vec2(360.0_f32.min(ui.available_width()), ui.available_height()));
                 let o = ui
                     .scope_builder(egui::UiBuilder::new().max_rect(col), |c| {
@@ -1807,6 +1824,12 @@ mod tests {
                 for f in ["title", "caption"] {
                     if let Some(r) = house::target_rect(ui.ctx(), &format!("viewer:info:field:{f}")) {
                         st.rects.insert(f.into(), r);
+                    }
+                }
+                if let Some((f, t)) = &o.save {
+                    if f == "title" {
+                        st.title = t.clone(); // what save_info does to the shown details
+                        ui.ctx().request_repaint();
                     }
                 }
                 st.saves.extend(o.save);
@@ -1857,6 +1880,8 @@ mod tests {
             h.run();
             assert_eq!(h.state().saves, vec![("title".to_string(), "Bay".to_string())], "{width}: Tab saves");
             assert_eq!(h.state().edit.as_ref().map(|e| e.0.as_str()), Some("caption"), "{width}: Tab moves on");
+            assert!(!h.state().closed, "{width}: Tab does not close anything");
+            assert!(h.state().title == "Bay", "{width}: the saved Title is what the panel now shows");
             assert!(h.state().folders.is_empty());
             // Escape: nothing saved, the box let go.
             let mut h = info_harness(width);
@@ -1865,6 +1890,10 @@ mod tests {
             h.run();
             assert!(h.state().saves.is_empty(), "{width}: Escape keeps the old text");
             assert_eq!(h.state().edit, None, "{width}");
+            assert!(!h.state().closed, "{width}: the first Escape only cancels the edit, Info stays open");
+            h.key_press(egui::Key::Escape);
+            h.run();
+            assert!(h.state().closed, "{width}: the second Escape closes Info");
         }
     }
 }
