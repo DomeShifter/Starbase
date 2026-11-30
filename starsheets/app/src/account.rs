@@ -1713,16 +1713,23 @@ impl Account {
             if self.folders_offset <= 1.0 {
                 return;
             }
-            ui.label(RichText::new(sections[current]).strong());
+            // Each section name once: the owner's jump links with the current one bold, or (one section) its name alone.
             if owner {
                 for (i, name) in sections.iter().enumerate() {
                     ui.add_space(house::S);
-                    let r = ui.add(house::link(name));
-                    house::target(ctx, &format!("settings:folders:jump:{i}"), r.rect);
-                    if r.clicked() {
-                        self.folders_jump = Some(self.folder_tops[i]);
+                    if i == current {
+                        let r = ui.label(RichText::new(*name).strong());
+                        house::target(ctx, &format!("settings:folders:jump:{i}"), r.rect);
+                    } else {
+                        let r = ui.add(house::link(name));
+                        house::target(ctx, &format!("settings:folders:jump:{i}"), r.rect);
+                        if r.clicked() {
+                            self.folders_jump = Some(self.folder_tops[i]);
+                        }
                     }
                 }
+            } else {
+                ui.label(RichText::new(sections[current]).strong());
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let r = ui.add(house::link("Back to top"));
@@ -3217,5 +3224,46 @@ mod removed_word_tests {
         let src = include_str!("account.rs");
         assert!(!src.contains(concat!("taken off", " the list.")));
         assert!(src.matches("\"Folder removed.\"").count() >= 3);
+    }
+}
+
+#[cfg(test)]
+mod folders_strip_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    /// How many times each section name shows inside the sticky strip (scrolled, so the strip is on).
+    fn strip_names(owner: bool, width: f32) -> Vec<(String, usize)> {
+        ME.with(|m| *m.borrow_mut() = Some(Me { username: "ada".into(), owner, ..Me::default() }));
+        let mut acc = Account::default();
+        acc.paths = Some(json!({"drive": [], "photos": []}));
+        let mut h = Harness::builder().with_size(egui::vec2(width, 600.0)).build_ui_state(
+            |ui, (acc, strip): &mut (Account, Option<egui::Rect>)| {
+                acc.folders_offset = 50.0;
+                acc.folders_ui(ui, &ui.ctx().clone());
+                *strip = house::target_rect(ui.ctx(), "settings:folders:strip");
+            },
+            (acc, None),
+        );
+        h.run();
+        h.run();
+        let strip = h.state().1.expect("strip rect");
+        ["Your folders", "Server folders", "Storage used"]
+            .iter()
+            .map(|n| {
+                let c = h.query_all_by_label(*n).filter(|node| node.rect().center().y < strip.bottom()).count();
+                (n.to_string(), c)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_section_name_shows_once_in_the_strip() {
+        for width in [1280.0, 640.0] {
+            let owner = strip_names(true, width);
+            assert_eq!(owner.iter().map(|x| x.1).collect::<Vec<_>>(), [1, 1, 1], "owner at {width}: {owner:?}");
+            let user = strip_names(false, width);
+            assert_eq!(user.iter().map(|x| x.1).collect::<Vec<_>>(), [1, 0, 0], "member at {width}: {user:?}");
+        }
     }
 }
