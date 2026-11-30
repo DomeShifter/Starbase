@@ -439,6 +439,10 @@ impl Shell {
         if ctx.input_mut(|i| i.consume_shortcut(&flip)) {
             self.set_compact(!self.compact);
         }
+        // Alt+/ opens the menu search, as in Docs and Sheets.
+        if ctx.input_mut(|i| i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::ALT, egui::Key::Slash))) {
+            self.run(app, drive, "app.palette", json!({}));
+        }
         egui::Panel::top("slides_head")
             .frame(egui::Frame::NONE.fill(pal.head).inner_margin(egui::Margin { left: 12, right: 16, top: 2, bottom: 6 }))
             .show(ui, |ui| {
