@@ -1021,11 +1021,18 @@ mod tests {
         pm.alb.role = "manager".into();
         pm.pics.push(super::super::Pic::default());
         let card = Card { name: "Summer holiday in the Lake District, 2026".into(), ..Card::default() };
-        let mut h = Harness::builder().with_size(egui::vec2(640.0, 400.0)).build_ui(move |ui| pm.album_head_ui(ui, &store, &card));
+        const NAMES: [&str; 4] = ["album:slideshow", "album:share", "album:add", "album:more"];
+        // target_rect only answers for the pass that is drawing, so read the spots inside the frame.
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let out = seen.clone();
+        let mut h = Harness::builder().with_size(egui::vec2(640.0, 400.0)).build_ui(move |ui| {
+            pm.album_head_ui(ui, &store, &card);
+            *out.borrow_mut() = NAMES.iter().map(|t| house::target_rect(ui.ctx(), t)).collect();
+        });
         h.run();
         let win = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0));
-        for t in ["album:slideshow", "album:share", "album:add", "album:more"] {
-            let r = house::target_rect(&h.ctx, t).unwrap_or_else(|| panic!("{t} not drawn"));
+        for (t, r) in NAMES.iter().zip(seen.borrow().iter()) {
+            let r = r.unwrap_or_else(|| panic!("{t} not drawn"));
             assert!(win.contains_rect(r), "{t} at {r:?} is outside the 640 window");
         }
     }
