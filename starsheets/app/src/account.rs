@@ -618,6 +618,8 @@ pub struct Account {
     tag_settings: Option<Json>,
     /// Settings > Folders: the lists, the assigned folders you may pick from, the open picker.
     paths: Option<Json>,
+    /// The Folders lists were asked for since Settings opened (so "Loading folders…" can ask again if nothing was sent).
+    paths_asked: std::cell::Cell<bool>,
     mounts: std::collections::BTreeMap<String, String>,
     path_editor: Option<PathEditor>,
     backup: Option<Json>,
@@ -1073,6 +1075,7 @@ impl Account {
                     self.tag_settings = None;
                     call(&self.inbox, ctx, Method::Get, "api/photos/tags", None, Reply::TagSettings);
                     self.paths = None;
+                    self.paths_asked.set(false);
                     self.path_editor = None;
                     if self.settings_tab == 2 {
                         self.load_paths(ctx);
@@ -1554,6 +1557,7 @@ impl Account {
 
     fn load_paths(&self, ctx: &egui::Context) {
         if me().is_some() {
+            self.paths_asked.set(true);
             call(&self.inbox, ctx, Method::Get, "api/library-roots", None, Reply::LibraryRoots);
             call(&self.inbox, ctx, Method::Get, "api/library-paths", None, |value| Reply::Paths(value, None));
         }
@@ -1578,6 +1582,11 @@ impl Account {
     /// Settings > Folders: two separate lists, each person's own.
     fn folders_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let Some(paths) = self.paths.clone() else {
+            // Never wait forever: if no request went out (sign-in details not there yet when the tab opened), ask now.
+            if !self.paths_asked.get() {
+                self.load_paths(ctx);
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
             house::note(ui, "Loading folders…");
             return;
         };
