@@ -1051,8 +1051,9 @@ impl Account {
                     self.mounts = serde_json::from_value(value["mounts"].clone()).unwrap_or_default();
                     // Card 116: a picker opened before the list arrived (e.g. just after the owner's
                     // Add) offers the new folders too, not only Starbase Drive.
+                    let places = self.mount_places();
                     if let Some(editor) = &mut self.path_editor {
-                        editor.pick.set_places(self.mount_places());
+                        editor.pick.set_places(places);
                     }
                 }
                 Reply::Paths(value, said) => {
