@@ -43,6 +43,7 @@ impl Home {
             "selected": self.selected.len(),
             // The last Photos paste: what went where ("copy 1 -> folder"), or why nothing did.
             "photoPaste": self.photo_paste_log,
+            "move_to": self.move_to.as_ref().map(|m| { let mut j = m.pick.snapshot(); j["cut"] = json!(m.cut); j["count"] = json!(m.items.len()); j }),
             "clipboard": self.clipboard.as_ref().map(|(items, cut)| json!({ "count": items.len(), "cut": cut })),
             "preview": self.file_preview.as_ref().map(|p| p.test_state()),
             // The last right-click menu's rows: [{label, rect: [x0, y0, x1, y1]}].
