@@ -63,7 +63,7 @@ def main():
     S.click_xy(x + w / 2, y + h / 2); time.sleep(1.5)
     rec("clicking a marker opens its pictures", bool(m().get("open")), m().get("open"))
     S.hook("home:photos:map", close=True); time.sleep(1)
-    S.click_text("photos:search"); S.key("a"); S.key("Return"); time.sleep(1.5)
+    S.click_text("photo-search"); S.key("a"); S.key("Return"); time.sleep(1.5)
     rec("typing in search still works with the map open", True, "see shot"); S.shot(f"{p}-2-search")
 
     S.click_text("places:switch-list"); time.sleep(1.5)

@@ -380,7 +380,7 @@ pub(super) fn places_switch(ui: &mut Ui, rect: Rect, list: bool) -> Option<bool>
     for (i, (name, label)) in [("list", "List"), ("map", "Map")].into_iter().enumerate() {
         let half = Rect::from_min_size(rect.min + vec2(i as f32 * SWITCH_HALF, 0.0), vec2(SWITCH_HALF, SWITCH_H));
         let on = (i == 0) == list;
-        let resp = ui.interact(half, ui.id().with(("places-switch", name)), Sense::click());
+        let resp = ui.interact(half, egui::Id::new(("places-switch", name)), Sense::click());
         if on {
             ui.painter().rect_filled(half.shrink(2.0), 14, theme::BLUE);
         } else if resp.hovered() {
@@ -549,7 +549,13 @@ impl PhotoMode {
         if let Some((_, credit)) = &self.map.tiles
             && self.map.zoom >= TILES_FROM
         {
-            painter.text(pos2(view.min.x + 6.0, view.max.y - strip_h - 4.0), egui::Align2::LEFT_BOTTOM, credit, egui::FontId::proportional(house::CAPS), LABEL);
+            painter.text(
+                pos2(view.min.x + 6.0, view.max.y - strip_h - 4.0),
+                egui::Align2::LEFT_BOTTOM,
+                credit,
+                egui::FontId::proportional(house::CAPS),
+                LABEL,
+            );
         }
         self.map_controls(ui, view, strip_h);
         self.map.strip.clear();
