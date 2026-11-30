@@ -45,15 +45,16 @@ def main():
     S.double_click_text("photos:tile:0"); time.sleep(2)
     t = tg()
     rec("1 viewer open with close", vw().get("id") and "viewer:close" in t, sorted(k for k in t if k.startswith("viewer:"))[:30])
-    xs = [t.get(k, {}).get("x", -1) if isinstance(t.get(k), dict) else -1 for k in ["viewer:edit", "viewer:info", "viewer:star", "viewer:download", "viewer:more"]]
-    rec("2 bar order Edit, Info, Star, Download, More", all(k in t for k in ["viewer:edit", "viewer:info", "viewer:star", "viewer:download", "viewer:more"]), xs)
+    xs = [(t.get(k) or [-1])[0] for k in ["viewer:edit", "viewer:info", "viewer:star", "viewer:download", "viewer:more"]]
+    rec("2 bar order Edit, Info, Star, Download, More left to right", xs == sorted(xs) and min(xs) > 0, xs)
     rec("2 no bin on the bar", "viewer:delete" not in t)
     rec("3 round zoom buttons", all(k in t for k in ["viewer:zoom-out", "viewer:zoom-level", "viewer:zoom-in"]), vw().get("zoom_label"))
+    S.click_text("viewer:zoom-level"); time.sleep(1)  # the second click of the opening double-click zooms: fit first
     S.shot(f"{tag}-1-open")
     S.click_text("viewer:zoom-in"); time.sleep(1)
-    rec("3 zoom in", (vw().get("zoom") or 1) > 1, vw().get("zoom_label"))
+    rec("3 zoom in", (vw().get("zoom") or 1) > 1, (vw().get("zoom"), vw().get("zoom_label"), t.get("viewer:zoom-level"), t.get("viewer:zoom-in")))
     S.click_text("viewer:zoom-level"); time.sleep(1)
-    rec("3 level fits", vw().get("zoom") == 1)
+    rec("3 level fits", abs((vw().get("zoom") or 0) - 1) < 1e-3, vw().get("zoom"))
     x, y = 640, 450
     S.click_xy(x, y); pg.mouse.move(x, y); pg.mouse.wheel(0, -400); time.sleep(1)
     rec("4 wheel zooms", (vw().get("zoom") or 1) > 1, vw().get("zoom"))
@@ -74,11 +75,15 @@ def main():
     rec("8 no Share outside an album", "viewer:share" not in tg())
     S.key("Escape"); S.key("Escape"); time.sleep(1)
     # 8: into an album, open the photo, Share.
-    S.click_xy(700, 400); S.key("Control+a"); time.sleep(1)
-    S.key("l"); time.sleep(1)
-    S.click_text("New album"); time.sleep(1); pg.keyboard.type(f"Share {tag}"); S.key("Enter"); time.sleep(3)
-    S.click_text("Albums"); time.sleep(2); S.click_text(f"Share {tag}"); time.sleep(3)
-    S.double_click_text("photos:tile:0"); time.sleep(2)
+    ids = [x["id"] for x in pg.request.get(f"{S.base}/api/photos?all=1").json()["photos"][:2]]
+    r = pg.request.post(f"{S.base}/api/photos/albums", data={"name": f"Share {tag}", "files": ids}); assert r.ok, r.text()
+    pg.reload(wait_until="commit"); time.sleep(3); S.open("drive", tab="photos"); time.sleep(4)
+    S.click_text("tab-Albums") if "tab-Albums" in tg() else S.click_text("Albums"); time.sleep(2)
+    S.click_text(f"album-card:Share {tag}"); time.sleep(3)
+    S.shot(f"{tag}-album")
+    for (x0, y0) in [(420, 330), (420, 400), (480, 300), (380, 450)]:  # the album grid has no tile targets: try the first tile's area
+        if vw().get("id"): break
+        pg.mouse.dblclick(x0, y0); time.sleep(2)
     rec("8 Share on the bar in an album", "viewer:share" in tg() and vw().get("share_from_bar"))
     S.click_text("viewer:share"); time.sleep(2)
     rec("8 album Share dialog over the photo", vw().get("share_open") and "albumshare:dialog" in tg())

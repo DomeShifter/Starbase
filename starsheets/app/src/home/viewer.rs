@@ -578,7 +578,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             ui.label(RichText::new(format!("{date} · {} of {}", v.pos + 1, n)).size(house::NOTE).color(house::VIEW_BAR_DIM));
         });
         // Google Photos / Apple Photos: only the everyday actions stay on the bar (Edit, Info,
-        // Download, Favourite, Bin); the rest (slideshow, zoom, rotate, albums, Open with) sit in
+        // Favourite, Download); the rest (slideshow, zoom, rotate, albums, Open with) sit in
         // the ⋮ menu, and the slideshow's speed and shuffle live on its own strip at the bottom.
         let guest = pm.guest();
         let rows = more_rows(guest, pm.in_library(), pm.open_album().is_some());
@@ -594,16 +594,16 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                 }
                 menu_at = Some(r.rect);
             }
-            let starred = pm.pics.get(v.index()).is_some_and(|p| p.starred);
-            if guest.is_none() && toggle(ui, if starred { "white_star_fill" } else { "white_star" }, "Favourite (F)", starred) {
-                acts.push(super::photos::Act::Favourite);
-            }
             if guest.is_none() && button(ui, "white_download", "Download original") {
                 if let Some(f) = &raw_file {
                     download(&f.id);
                 }
                 download(&id);
                 crate::house::toast(ctx, "Downloading the original");
+            }
+            let starred = pm.pics.get(v.index()).is_some_and(|p| p.starred);
+            if guest.is_none() && toggle(ui, if starred { "white_star_fill" } else { "white_star" }, "Favourite (F)", starred) {
+                acts.push(super::photos::Act::Favourite);
             }
             if toggle(ui, "white_info", "Info (I)", v.info) {
                 v.info = !v.info;
@@ -1448,7 +1448,7 @@ fn zoom_buttons(ctx: &egui::Context, v: &mut Viewer, corner: egui::Pos2) {
     let d = house::BUTTON_HEIGHT;
     let w = 3.0 * d + 24.0 + 2.0 * house::XS;
     let at = Rect::from_min_max(corner - vec2(w, d), corner);
-    egui::Area::new(egui::Id::unique("photo_viewer_zoom")).order(Order::Foreground).fixed_pos(at.min).show(ctx, |ui| {
+    egui::Area::new(egui::Id::new("photo_viewer_zoom")).order(Order::Tooltip).fixed_pos(at.min).show(ctx, |ui| {
         house::view_bar_style(ui);
         ui.spacing_mut().item_spacing.x = house::XS;
         ui.horizontal(|ui| {
