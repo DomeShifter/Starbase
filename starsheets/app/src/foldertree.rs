@@ -770,6 +770,7 @@ mod tests {
 
     mod kit {
         use super::super::*;
+        use super::{node, sample};
         use egui_kittest::Harness;
         use egui_kittest::kittest::Queryable;
 
