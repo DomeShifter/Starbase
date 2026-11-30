@@ -12,11 +12,11 @@ def reach(s, name, bottom=700):
         subprocess.run(["xdotool", "mousemove", "640", "500", "click", "5"], check=True); time.sleep(0.4)
     raise AssertionError(name)
 def ada_photos(br):
-    with Session(br, testn=29) as s:
+    with Session(br, testn=3129) as s:
         s.sign_in("ada"); s.open("drive"); s.click_text("account:avatar"); s.click_text("Settings…"); s.click_text("tab:Folders"); time.sleep(2)
         return json.dumps((s.snapshot("account.folders") or {}).get("photos"), sort_keys=True)
 def bob(br, tag):
-    with Session(br, testn=29) as s:
+    with Session(br, testn=3129) as s:
         s.sign_in("bob"); s.open("drive"); time.sleep(3)
         s.click_text("account:avatar"); s.click_text("Settings…"); s.click_text("tab:Folders"); time.sleep(2)
         st = lambda: (s.snapshot("account.folders") or {})

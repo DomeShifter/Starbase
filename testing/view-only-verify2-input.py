@@ -3,7 +3,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, ship_and_run
 def bob_view(br, theme, tag, narrow=False):
-    with Session(br, testn=29, theme=theme) as s:
+    with Session(br, testn=3129, theme=theme) as s:
         s.sign_in("bob"); s.open("drive"); time.sleep(3)
         if narrow: s.pg.set_viewport_size({"width": 640, "height": 800}); time.sleep(2)
         if narrow: s.click_text("workspace:switch") if "drive:extra:Media" not in s.snapshot()["targets"] and "workspace:switch" in s.snapshot()["targets"] else None

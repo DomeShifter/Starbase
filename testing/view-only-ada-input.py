@@ -10,14 +10,16 @@ def scroll_to(s, target):
         if s._locate(target)[1] < 680: break
         subprocess.run(["xdotool", "mousemove", "640", "500", "click", "5"], check=True); time.sleep(0.4)
 def run(br, theme):
-    with Session(br, testn=29, theme=theme) as s:
+    with Session(br, testn=3129, theme=theme) as s:
         s.sign_in("ada"); s.open("drive"); time.sleep(3)
         if "drive:extra:Media" not in s.snapshot()["targets"]:
             # ada lists the server folder as a Drive folder in Settings > Folders (Add, pick Media, Use here).
             s.click_text("account:avatar"); s.click_text("Settings…"); s.click_text("tab:Folders"); time.sleep(1)
-            add = f"settings:folders:server:row:{P}:add"  # left over from a run that stopped after Remove
-            if add in s.snapshot()["targets"]:
-                scroll_to(s, add); s.click_text(add); time.sleep(2)
+            add = f"settings:folders:server:row:{P}:add"  # fresh server, or left over from a run that stopped after Remove
+            srv = lambda: next((f for f in (s.snapshot("account.folders") or {}).get("server", []) if f["path"] == P), None)
+            assert s.wait_for(lambda: srv() is not None, 15), "server folder not listed"
+            if "ada" not in srv()["accounts"]:
+                scroll_to(s, add); s.click_text(add); assert s.wait_for(lambda: "ada" in srv()["accounts"], 8); time.sleep(1)
             s.click_text("settings:folders:drive:add"); time.sleep(1)
             s.click_text("select:settings:folders:drive:place"); time.sleep(1)
             s.click_text("select:settings:folders:drive:place:Media"); time.sleep(1)
@@ -26,12 +28,16 @@ def run(br, theme):
         assert s.wait_for(lambda: "drive:extra:Media" in s.snapshot()["targets"], 15), "Media not in Drive tree"
         s.click_text("drive:extra:Media"); time.sleep(2)
         t = s.snapshot()["targets"]
-        old, new = ("dates-01.jpg", "dates-01b.jpg") if "item:dates-01.jpg" in t else ("dates-01b.jpg", "dates-01.jpg")  # a run flips it
+        old = "dates-02.jpg" if "item:dates-02.jpg" in t else "aa-dates-02.jpg"  # a run flips it
+        new = "aa-dates-02.jpg" if old == "dates-02.jpg" else "dates-02.jpg"
         assert "item:" + old in t, sorted(t)
-        s.right_click_xy(*s._locate("item:" + old)); time.sleep(1)
+        for _ in range(3):  # the first right-click can land before the file list has settled
+            s.right_click_xy(*s._locate("item:" + old)); time.sleep(1.5)
+            if s.snapshot()["home"]["menu"]: break
+            s.key("Escape"); time.sleep(1)
         labs = [x["label"] for x in s.snapshot()["home"]["menu"]]; print(br, "ada menu", labs)
         s.shot(f"{br}-{theme}-ada-ctx"); s.click_text("Rename"); time.sleep(1)
-        s.key("ctrl+a"); s.pg.keyboard.type(new); s.key("Return"); time.sleep(2)
+        s.key("ctrl+a"); time.sleep(0.5); s.pg.keyboard.type(new, delay=60); s.key("Return"); time.sleep(2)
         t = s.snapshot()["targets"]; assert "item:" + new in t, ("rename failed", sorted(t)); print(br, "renamed", old, "->", new)
         s.shot(f"{br}-{theme}-ada-renamed")
         s.click_text("account:avatar"); s.click_text("Settings…"); s.click_text("tab:Folders")

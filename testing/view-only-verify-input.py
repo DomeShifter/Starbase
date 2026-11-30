@@ -14,7 +14,7 @@ P = "ada/starbase-mounts/Media"
 if __name__ == "__main__":
     if "--remote" not in sys.argv:
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-probe116", shots_to=str(Path.home()/".cache/starbase-shots/fo116v4")))
-    with Session("chromium", testn=29) as s:
+    with Session("chromium", testn=3129) as s:
         s.sign_in("ada"); s.open("drive")
         s.click_text("account:avatar"); s.click_text("Settings…"); s.click_text("tab:Folders")
         st = lambda: (s.snapshot("account.folders") or {})
@@ -33,7 +33,7 @@ if __name__ == "__main__":
         if "Can view" not in json.dumps(s.snapshot("account.folders")) and not st()["server"][0]["viewers"]: fit(s, t); s.click_text(t); time.sleep(1.5)
         print(json.dumps(st().get("server")), (s.snapshot("snackbar")))
         s.shot("ada-folders")
-    with Session("chromium", testn=29) as s:
+    with Session("chromium", testn=3129) as s:
         s.sign_in("bob"); s.open("drive"); time.sleep(3)
         s.click_text("account:avatar"); s.click_text("Settings…"); s.click_text("tab:Folders"); time.sleep(2)
         sn = s.snapshot()
