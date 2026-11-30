@@ -70,7 +70,7 @@ def check(browser, testn, folder):
         base = s.snapshot("home.photos.count") or 0
         s.click_text("account:avatar"); s.click_text("Settings\u2026"); s.click_text("tab:Folders")
         for sub in SUBS:
-            s.click_text("settings:folders:photos:add")
+            reach(s, "settings:folders:photos:add"); s.click_text("settings:folders:photos:add")
             assert s.wait_for(lambda: (state().get("editor") or {}).get("places"), secs=8), "picker did not open"
             if state()["editor"].get("place_label") != folder:
                 s.click_text("select:settings:folders:photos:place"); time.sleep(0.6)
@@ -83,7 +83,9 @@ def check(browser, testn, folder):
             assert s.wait_for(lambda: any(r["path"].endswith(f"/{sub}") for r in state().get("photos", [])), secs=8), f"{sub} not listed"
         s.shot(f"{browser}-photos-folders")
         s.pg.keyboard.press("Escape"); time.sleep(1)
-        s.open("drive", tab="photos")
+        s.open("drive", tab="photos"); time.sleep(3)
+        if not s.snapshot("home.photos.count"):  # Photos opens on "This folder" (the account root): its empty state offers the real way in
+            s.click_text("empty:Show all photos")
         assert s.wait_for(lambda: (s.snapshot("home.photos.count") or 0) >= base + PICS, secs=120), ("Photos count", base, s.snapshot("home.photos.count"))
         s.shot(f"{browser}-photos")
         # smoke: click into the content, wheel-scroll, type in search
@@ -93,8 +95,8 @@ def check(browser, testn, folder):
         assert s.pg.screenshot() != y0, "smoke: wheel did not scroll Photos"
         s.shot(f"{browser}-photos-640")
         s.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(1)
-        s.open("drive"); time.sleep(2)
-        s.click_text("drive:search"); s.pg.keyboard.type("zzqq", delay=30); time.sleep(1.2)
+        s.open("drive"); time.sleep(4)
+        assert s.wait_text("drive:search", secs=15), "no drive:search"; s.click_text("drive:search"); s.pg.keyboard.type("zzqq", delay=30); time.sleep(1.2)
         files = (s.snapshot().get("home") or {}).get("files") or []
         assert not files, f"smoke: typing in search did not filter: {len(files)}"
         # tidy: take the two Photos folders off again
