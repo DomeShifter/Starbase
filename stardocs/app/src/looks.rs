@@ -112,37 +112,6 @@ pub fn title(ui: &mut egui::Ui, text: &str) {
     ui.label(egui::RichText::new(text).font(regular(22.0)).color(palette().text));
 }
 
-/// Text fields the Google way: 14 px text, 40 px tall, a grey outline with 4 px corners, 2 px
-/// blue while typing.
-pub fn field_style(ui: &mut egui::Ui) {
-    let st = ui.style_mut();
-    st.spacing.interact_size.y = 40.0;
-    st.spacing.button_padding = vec2(12.0, 10.0);
-    st.text_styles.insert(egui::TextStyle::Body, regular(14.0));
-    let w = &mut st.visuals.widgets;
-    for (state, stroke) in
-        [(&mut w.inactive, FIELD), (&mut w.hovered, palette().text), (&mut w.active, palette().accent), (&mut w.open, palette().accent)]
-    {
-        state.bg_stroke = Stroke::new(1.0, stroke);
-        state.corner_radius = CornerRadius::same(4);
-        state.expansion = 0.0;
-    }
-    st.visuals.selection.stroke = Stroke::new(2.0, palette().accent);
-}
-
-/// A dialog button: the default action filled blue, the others blue text, both pill-shaped and
-/// 36 px tall.
-pub fn pill(ui: &mut egui::Ui, text: &str, filled: bool) -> egui::Response {
-    let b = buttons();
-    let (fill, colour) = if filled { (b.fill, b.on_fill) } else { (Color32::TRANSPARENT, b.text) };
-    let button = egui::Button::new(egui::RichText::new(text).font(b.font.clone()).color(colour))
-        .fill(fill)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(255))
-        .min_size(vec2(72.0, b.height));
-    ui.add(button)
-}
-
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
