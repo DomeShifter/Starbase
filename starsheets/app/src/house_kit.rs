@@ -346,8 +346,12 @@ pub fn radio_row(ui: &mut Ui, target_name: &str, current: &mut usize, value: usi
     }
     let ink = if enabled { c(p.text) } else { alpha(c(p.text), deep_space::DISABLED_TEXT) };
     let words = Rect::from_min_max(pos2(rect.left() + HIT + space::S, rect.top()), rect.max);
-    let mut w = ui.new_child(UiBuilder::new().max_rect(words).layout(Layout::top_down(Align::Min).with_main_align(Align::Center)));
+    let mut w = ui.new_child(UiBuilder::new().max_rect(words).layout(Layout::top_down(Align::Min)));
     w.spacing_mut().item_spacing.y = 2.0;
+    // Centre the words on the circle by hand (main-axis centring does not reach a fixed-height child).
+    let line = |size: f32| ui.fonts(|f| f.row_height(&FontId::proportional(size)));
+    let used = line(text::BODY) + if hint.is_empty() { 0.0 } else { 2.0 + line(text::SMALL) };
+    w.add_space(((h - used) / 2.0).max(0.0));
     w.add(egui::Label::new(RichText::new(label).size(text::BODY).color(ink)).truncate().selectable(false));
     if !hint.is_empty() {
         w.add(egui::Label::new(RichText::new(hint).size(text::SMALL).color(c(p.muted))).truncate().selectable(false));
