@@ -231,7 +231,7 @@ fn save_chip(ui: &mut Ui, look: &Look, bar: &Bar, icon: &str, words: &str, out: 
         let y = rect.center().y + 8.0;
         ui.painter().line_segment([Pos2::new(text_pos.x, y), Pos2::new(text_pos.x + tw, y)], Stroke::new(1.0, colour));
     }
-    let r = if clickable { r.on_hover_text(said.clone()) } else { r.on_hover_text(said.clone()) };
+    let r = r.on_hover_text(said.clone());
     if clickable && r.clicked() {
         out.history = true;
     }
