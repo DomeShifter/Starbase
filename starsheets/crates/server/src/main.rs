@@ -3197,7 +3197,16 @@ mod tests {
         assert!(took < std::time::Duration::from_millis(500), "root listing took {took:?}");
         // A mounted folder that was not added in Settings is not on Drive's list.
         assert_eq!(root.json["extra_folders"], json!([]));
-        let added = send(&app, &ip, "POST", "/api/library-paths/drive", &boss, &[("Content-Type", "application/json")], serde_json::to_vec(&json!({"path": big})).unwrap()).await;
+        let added = send(
+            &app,
+            &ip,
+            "POST",
+            "/api/library-paths/drive",
+            &boss,
+            &[("Content-Type", "application/json")],
+            serde_json::to_vec(&json!({"path": big})).unwrap(),
+        )
+        .await;
         assert_eq!(added.status, 200, "{:?}", added.json);
         let root = send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await;
         assert_eq!(root.json["extra_folders"], json!([big]));
