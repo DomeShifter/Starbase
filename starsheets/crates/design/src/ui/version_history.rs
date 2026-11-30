@@ -130,6 +130,8 @@ pub enum Action {
     Name(u64, String),
     Copy(u64),
     Compare(u64),
+    /// Download this version (Drive: the app has no side-by-side view or copy).
+    Download(u64),
     /// Close history and go back to the current version (panel ×, Esc).
     Close,
     LoadMore,
@@ -165,6 +167,8 @@ pub struct HistoryState {
     pub can_copy: bool,
     /// "Compare with current version" in ⋮ (false where the app can't compare, e.g. Drive).
     pub can_compare: bool,
+    /// "Download" in ⋮ for an older version (Drive only).
+    pub can_download: bool,
     pub error: bool,
     pub restoring: bool,
     pub has_more: bool,
@@ -187,6 +191,7 @@ impl HistoryState {
             can_restore: true,
             can_copy: true,
             can_compare: true,
+            can_download: false,
             error: false,
             restoring: false,
             has_more: false,
@@ -207,7 +212,7 @@ impl HistoryState {
         let opt = |o: Option<u64>| o.map_or("null".to_string(), |v| v.to_string());
         let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
         format!(
-            "{{\"open\":{},\"selected\":{},\"cursor\":{},\"named_only\":{},\"show_changes\":{},\"expanded\":{:?},\"menu\":{},\"naming\":{},\"preview\":{},\"toast\":{},\"can_restore\":{},\"can_copy\":{},\"can_compare\":{},\"error\":{},\"restoring\":{},\"has_more\":{}}}",
+            "{{\"open\":{},\"selected\":{},\"cursor\":{},\"named_only\":{},\"show_changes\":{},\"expanded\":{:?},\"menu\":{},\"naming\":{},\"preview\":{},\"toast\":{},\"can_restore\":{},\"can_copy\":{},\"can_compare\":{},\"can_download\":{},\"error\":{},\"restoring\":{},\"has_more\":{}}}",
             self.open,
             opt(self.selected),
             opt(self.cursor),
@@ -221,6 +226,7 @@ impl HistoryState {
             self.can_restore,
             self.can_copy,
             self.can_compare,
+            self.can_download,
             self.error,
             self.restoring,
             self.has_more,
@@ -612,6 +618,17 @@ fn row(ui: &mut Ui, look: &Look, r: &VersionRow, st: &mut HistoryState, out: &mu
         }
     }
     // The fixed ⋮ column, centred on the two lines.
+    // No ⋮ when it would open an empty menu (a viewer on the current version in Drive).
+    if menu_items(st, r.mark == Mark::Current).is_empty() {
+        out.target(format!("history:row-{}", r.v), rect);
+        if resp.clicked() {
+            select(st, r.v, is_narrow(ui.ctx().content_rect().width()), out);
+        }
+        if let Some(name) = &r.name {
+            resp.on_hover_text(name);
+        }
+        return;
+    }
     let m = Rect::from_center_size(pos2(rect.right() - MENU_COLUMN / 2.0, rect.center().y), vec2(MENU_COLUMN - 4.0, MENU_COLUMN - 4.0));
     let mr = ui.interact(m, egui::Id::unique(("history-dots", r.v)), Sense::click()).on_hover_text("More");
     if mr.hovered() {
@@ -642,6 +659,9 @@ pub fn menu_items(st: &HistoryState, current: bool) -> Vec<&'static str> {
     if st.can_copy {
         items.push("Make a copy");
     }
+    if st.can_download && !current {
+        items.push("Download");
+    }
     if st.can_restore && !current {
         items.push("Restore");
     }
@@ -666,6 +686,7 @@ fn menu(ctx: &egui::Context, look: &Look, rows: &[VersionRow], st: &mut HistoryS
                         "Name this version" => "name",
                         "Compare with current version" => "compare",
                         "Make a copy" => "copy",
+                        "Download" => "download",
                         _ => "restore",
                     };
                     out.target(format!("history:menu:{key}"), resp.rect);
@@ -675,6 +696,7 @@ fn menu(ctx: &egui::Context, look: &Look, rows: &[VersionRow], st: &mut HistoryS
                             "name" => st.naming = Some((v, r.name.clone().unwrap_or_default())),
                             "compare" => out.actions.push(Action::Compare(v)),
                             "copy" => out.actions.push(Action::Copy(v)),
+                            "download" => out.actions.push(Action::Download(v)),
                             _ => {
                                 st.restoring = true;
                                 out.actions.push(Action::Restore(v));

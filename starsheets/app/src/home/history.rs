@@ -77,6 +77,7 @@ pub(super) fn new_state() -> HistoryState {
     // Drive has no side-by-side view of a version, and a copy is a Download here.
     st.can_compare = false;
     st.can_copy = false;
+    st.can_download = true;
     st
 }
 
@@ -156,6 +157,7 @@ pub(super) fn ui(ui: &mut egui::Ui, list: Option<&Json>, st: &mut HistoryState) 
             // The current file is named as "current" (the next save carries the name on).
             Action::Name(v, n) if st.can_restore => Some(Act::Name(if v == 0 && ids[0].is_empty() { "current".into() } else { id_of(v) }, n)),
             Action::LoadMore => ids.last().cloned().map(Act::LoadMore),
+            Action::Download(v) if !id_of(v).is_empty() => Some(Act::Download(id_of(v))),
             Action::Retry => Some(Act::Retry),
             _ => act,
         };
@@ -203,7 +205,8 @@ mod tests {
     fn drive_menu_has_no_compare_or_copy() {
         let st = new_state();
         assert!(st.open && !st.can_compare && !st.can_copy);
-        assert_eq!(vh::menu_items(&st, false), vec!["Name this version", "Restore"]);
+        assert_eq!(vh::menu_items(&st, false), vec!["Name this version", "Download", "Restore"]);
+        assert_eq!(vh::menu_items(&st, true), vec!["Name this version"]);
     }
 
     fn draw(list: &Json, st: &mut HistoryState) {
@@ -220,7 +223,8 @@ mod tests {
         let mut st = new_state();
         draw(&sample(false), &mut st);
         assert!(!st.can_restore);
-        assert!(vh::menu_items(&st, false).is_empty(), "viewer ⋮ has nothing to restore or name");
+        assert_eq!(vh::menu_items(&st, false), vec!["Download"], "viewer ⋮ offers Download on an older version");
+        assert!(vh::menu_items(&st, true).is_empty(), "no ⋮ on the current version for a viewer");
         let mut st = new_state();
         draw(&sample(true), &mut st);
         assert!(st.can_restore);

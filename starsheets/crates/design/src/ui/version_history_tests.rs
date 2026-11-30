@@ -266,3 +266,15 @@ fn list_in_a_dialog_without_compare() {
     assert!(out.targets.iter().any(|(n, _)| n == "history:named-chip"));
     assert!(out.rect.height() > 0.0);
 }
+
+#[test]
+fn download_item_only_for_older_versions_and_empty_menu_has_no_dots() {
+    let mut st = state();
+    st.can_restore = false;
+    st.can_copy = false;
+    st.can_compare = false;
+    st.can_download = true;
+    assert_eq!(menu_items(&st, false), vec!["Download"]);
+    assert!(menu_items(&st, true).is_empty());
+    assert!(st.snapshot().contains("\"can_download\":true"));
+}
