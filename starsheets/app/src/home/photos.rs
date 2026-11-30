@@ -1523,7 +1523,8 @@ impl PhotoMode {
         if let Some(act) = chosen {
             return Some(Hit::Menu(act, self.selection()));
         }
-        let resp = resp.on_hover_text(format!("{name}\n{date}"));
+        // Never under the open photo: the label would sit on top of it (card 127 step 3).
+        let resp = if self.viewer.is_none() { resp.on_hover_text(format!("{name}\n{date}")) } else { resp };
         if resp.double_clicked() && !self.alb.selected.is_empty() {
             return Some(Hit::Double);
         }
@@ -1654,7 +1655,7 @@ impl PhotoMode {
                 let p = self.pics.get(v.index());
                 json!({
                     "index": v.index(), "pos": v.pos, "id": p.map(|p| &p.id), "name": p.map(|p| &p.name),
-                    "info": v.info, "info_width": v.info_width, "info_pushed": v.info_pushed, "menu": v.menu, "with": v.with, "slideshow": v.show, "toast": crate::house::toast_text(), "people": self.info_faces.as_ref().filter(|f| p.is_some_and(|p| p.id == f.0)).map(|f| f.1.clone()), "info_edit": self.info_edit, "info_detail": self.info_detail.as_ref().map(|f| f.1.clone()), "info_rows": p.map(|p| super::viewer::info_lines(p, &self.alb.albums_of(&p.id), &self.info_detail.as_ref().filter(|f| f.0 == p.id && !f.1.is_null()).map_or(json!({}), |f| f.1.clone())).iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>()), "zoom": v.zoom, "scale": v.scale, "playing": v.playing, "shuffle": v.shuffle, "every": v.every, "showing": v.showing, "cant_play": v.cant_play.is_some(), "playable": v.prep.as_ref().filter(|p| v.cant_play.as_deref() == Some(p.id.as_str())).map(|p| p.snapshot()), "raw": v.raw,
+                    "info": v.info, "info_width": v.info_width, "info_pushed": v.info_pushed, "menu": v.menu, "with": v.with, "slideshow": v.show, "toast": crate::house::toast_text(), "people": self.info_faces.as_ref().filter(|f| p.is_some_and(|p| p.id == f.0)).map(|f| f.1.clone()), "info_edit": self.info_edit, "info_detail": self.info_detail.as_ref().map(|f| f.1.clone()), "info_rows": p.map(|p| super::viewer::info_lines(p, &self.alb.albums_of(&p.id), &self.info_detail.as_ref().filter(|f| f.0 == p.id && !f.1.is_null()).map_or(json!({}), |f| f.1.clone())).iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>()), "zoom": v.zoom, "scale": v.scale, "playing": v.playing, "shuffle": v.shuffle, "every": v.every, "showing": v.showing, "cant_play": v.cant_play.is_some(), "playable": v.prep.as_ref().filter(|p| v.cant_play.as_deref() == Some(p.id.as_str())).map(|p| p.snapshot()), "raw": v.raw, "zoom_label": super::viewer::zoom_label(v.scale), "share_open": self.alb.share.is_open(), "share_from_bar": self.open_album().is_some() && self.guest().is_none() && self.in_library(),
                 })
             }),
         })

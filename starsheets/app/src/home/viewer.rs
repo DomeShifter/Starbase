@@ -217,14 +217,13 @@ impl Viewer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum More {
     Slideshow,
-    ZoomIn,
-    ZoomOut,
-    Fit,
     RotateLeft,
     RotateRight,
     AddTo,
     Remove,
     OpenWith,
+    /// Move to bin (card 127 step 3: off the bar, into ⋮ as in Google Photos).
+    Bin,
 }
 
 impl More {
@@ -232,9 +231,9 @@ impl More {
     fn group(self) -> u8 {
         match self {
             More::Slideshow => 0,
-            More::ZoomIn | More::ZoomOut | More::Fit => 1,
             More::RotateLeft | More::RotateRight => 2,
             More::AddTo | More::Remove | More::OpenWith => 3,
+            More::Bin => 4,
         }
     }
 
@@ -242,14 +241,12 @@ impl More {
     pub(super) fn key(self) -> &'static str {
         match self {
             More::Slideshow => "slideshow",
-            More::ZoomIn => "zoom-in",
-            More::ZoomOut => "zoom-out",
-            More::Fit => "fit",
             More::RotateLeft => "rotate-left",
             More::RotateRight => "rotate-right",
             More::AddTo => "add-to-album",
             More::Remove => "remove-from-album",
             More::OpenWith => "open-with",
+            More::Bin => "bin",
         }
     }
 }
@@ -257,12 +254,8 @@ impl More {
 /// The ⋮ menu's rows (command, icon, label, shortcut). `guest`: in an album shared with me
 /// (Some(true) = may edit it), where only looking and Remove from album are allowed.
 pub(super) fn more_rows(guest: Option<bool>, in_library: bool, in_album: bool) -> Vec<(More, &'static str, &'static str, &'static str)> {
-    let mut v = vec![
-        (More::Slideshow, "slideshow", "Slideshow", "Space"),
-        (More::ZoomIn, "zoom_in", "Zoom in", "+"),
-        (More::ZoomOut, "zoom_out", "Zoom out", "\u{2212}"),
-        (More::Fit, "fit_screen", "Fit to screen", "0"),
-    ];
+    // Zoom has its own round buttons at the bottom right (card 127 step 3).
+    let mut v = vec![(More::Slideshow, "slideshow", "Slideshow", "Space")];
     let mine = guest.is_none();
     if mine {
         v.push((More::RotateLeft, "rotate_left", "Rotate left", "Shift+R"));
@@ -276,6 +269,7 @@ pub(super) fn more_rows(guest: Option<bool>, in_library: bool, in_album: bool) -
     }
     if mine {
         v.push((More::OpenWith, "open_in_new", "Open with\u{2026}", ""));
+        v.push((More::Bin, "delete", "Move to bin", "Delete"));
     }
     v
 }
@@ -315,6 +309,8 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
     let mut open = true;
     let mut edit = false;
     let mut menu_at: Option<Rect> = None;
+    // The open album's Share dialog, asked for from the bar.
+    let mut share: Option<super::photos::albums::Card> = None;
     // An album clicked in the Info panel: opened once the viewer is closed.
     let mut goto: Option<super::photos::albums::Card> = None;
     // A person clicked in the Info panel (Some(None): "unnamed faces", the People page).
@@ -586,10 +582,9 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         // the ⋮ menu, and the slideshow's speed and shuffle live on its own strip at the bottom.
         let guest = pm.guest();
         let rows = more_rows(guest, pm.in_library(), pm.open_album().is_some());
+        // Share: the open album's Share dialog for now (one photo on its own: card 127 step 10).
+        let share_album = pm.open_album().filter(|_| guest.is_none() && pm.in_library());
         bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if guest.is_none() && button(ui, "white_delete", "Move to bin (Delete)") {
-                acts.push(super::photos::Act::Delete);
-            }
             if !rows.is_empty() {
                 let r = house::icon_button(ui, "white_more_vert", "More options", v.menu);
                 house::target(ui.ctx(), "viewer:more", r.rect);
@@ -616,6 +611,11 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             if guest.is_none() && bar_text(ui, Some("edit"), "Edit", "Edit (E)", true, "viewer:edit").clicked() {
                 edit = true;
             }
+            if let Some(c) = &share_album
+                && bar_text(ui, None, "Share", &format!("Share the album \"{}\"", c.name), false, "viewer:share").clicked()
+            {
+                share = Some(c.clone());
+            }
             if raw_file.is_some() {
                 let label = if v.raw { "JPEG" } else { "RAW" };
                 let tip = if v.raw { "Show the JPEG (Alt-R)" } else { "Show the RAW file (Alt-R)" };
@@ -623,15 +623,12 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                     v.raw = !v.raw;
                 }
             }
-            // How big, only while zoomed in (100% = one picture pixel per screen pixel); a click fits.
-            if v.zoom > 1.0 {
-                let pct = format!("{} %", (v.scale * 100.0).round());
-                if bar_text(ui, None, &pct, "Fit to screen (0)", false, "viewer:zoom-level").clicked() {
-                    v.zoom = 1.0;
-                    v.pan = Vec2::ZERO;
-                }
-            }
         });
+        // Zoom at the bottom right, as round buttons: − / how big / + (Google Photos). The
+        // percentage is one picture pixel per screen pixel; a click on it fits the picture again.
+        if !v.show && !is_video {
+            zoom_buttons(ctx, &mut v, pos2(rect.right() - side - house::L, rect.bottom() - house::L));
+        }
         if v.menu
             && let Some(at) = menu_at
         {
@@ -692,17 +689,12 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                         v.show = true;
                         v.play(now);
                     }
-                    More::ZoomIn => v.zoom_by(1.5),
-                    More::ZoomOut => v.zoom_by(1.0 / 1.5),
-                    More::Fit => {
-                        v.zoom = 1.0;
-                        v.pan = Vec2::ZERO;
-                    }
                     More::RotateLeft => acts.push(Act::RotateLeft),
                     More::RotateRight => acts.push(Act::RotateRight),
                     More::AddTo => acts.push(Act::AddTo),
                     More::Remove => acts.push(Act::Remove),
                     More::OpenWith => {}
+                    More::Bin => acts.push(Act::Delete),
                 }
             } else if ctx.input(|i| i.pointer.any_pressed())
                 && !r.response.contains_pointer()
@@ -827,6 +819,9 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
     }
     if open {
         pm.viewer = Some(v);
+        if let Some(c) = share {
+            pm.share_album(ctx, store, &c);
+        }
         if edit {
             v_edit(pm, ctx, store);
         }
@@ -1442,6 +1437,53 @@ fn info_panel(
 }
 
 /// A white icon button on the dark bar (its hook target is `viewer:<icon>`).
+/// The zoom level as the round label shows it: one picture pixel per screen pixel is 100 %.
+pub(super) fn zoom_label(scale: f32) -> String {
+    format!("{} %", (scale * 100.0).round())
+}
+
+/// Zoom − / how big / + as round buttons whose bottom right corner is at `corner`
+/// (`viewer:zoom-out`, `viewer:zoom-level`, `viewer:zoom-in`). A click on the level fits.
+fn zoom_buttons(ctx: &egui::Context, v: &mut Viewer, corner: egui::Pos2) {
+    let d = house::BUTTON_HEIGHT;
+    let w = 3.0 * d + 24.0 + 2.0 * house::XS;
+    let at = Rect::from_min_max(corner - vec2(w, d), corner);
+    egui::Area::new(egui::Id::unique("photo_viewer_zoom")).order(Order::Foreground).fixed_pos(at.min).show(ctx, |ui| {
+        house::view_bar_style(ui);
+        ui.spacing_mut().item_spacing.x = house::XS;
+        ui.horizontal(|ui| {
+            let round = |ui: &mut egui::Ui, r: Rect| ui.painter().circle_filled(r.center(), d / 2.0, house::VIEW_BAR);
+            let (out_r, _) = ui.allocate_exact_size(vec2(d, d), egui::Sense::hover());
+            round(ui, out_r);
+            let r = ui.put(out_r, egui::Button::image(icon_or_blank("white_zoom_out")).frame(false)).on_hover_text("Zoom out (\u{2212})");
+            house::target(ctx, "viewer:zoom-out", out_r);
+            if r.clicked() {
+                v.zoom_by(1.0 / 1.5);
+            }
+            let (mid, _) = ui.allocate_exact_size(vec2(d + 24.0, d), egui::Sense::hover());
+            ui.painter().rect_filled(mid, egui::CornerRadius::same((d / 2.0) as u8), house::VIEW_BAR);
+            let text = RichText::new(zoom_label(v.scale)).size(house::NOTE).color(house::VIEW_BAR_TEXT);
+            let r = ui.put(mid, egui::Button::new(text).frame(false)).on_hover_text("Fit to screen (0)");
+            house::target(ctx, "viewer:zoom-level", mid);
+            if r.clicked() {
+                v.zoom = 1.0;
+                v.pan = Vec2::ZERO;
+            }
+            let (in_r, _) = ui.allocate_exact_size(vec2(d, d), egui::Sense::hover());
+            round(ui, in_r);
+            let r = ui.put(in_r, egui::Button::image(icon_or_blank("white_zoom_in")).frame(false)).on_hover_text("Zoom in (+)");
+            house::target(ctx, "viewer:zoom-in", in_r);
+            if r.clicked() {
+                v.zoom_by(1.5);
+            }
+        });
+    });
+}
+
+fn icon_or_blank(name: &str) -> egui::Image<'static> {
+    crate::icons::icon_in(name, house::VIEW_BAR_TEXT).expect("a built-in icon").fit_to_exact_size(vec2(house::ICON, house::ICON))
+}
+
 fn button(ui: &mut egui::Ui, icon: &str, tip: &str) -> bool {
     toggle(ui, icon, tip, false)
 }
@@ -1665,19 +1707,25 @@ mod tests {
     #[test]
     fn the_more_menu_keeps_every_action_the_bar_lost() {
         let keys = |rows: Vec<(More, &str, &str, &str)>| rows.iter().map(|r| r.0.key()).collect::<Vec<_>>().join(" ");
-        assert_eq!(
-            keys(more_rows(None, true, true)),
-            "slideshow zoom-in zoom-out fit rotate-left rotate-right add-to-album remove-from-album open-with"
-        );
-        assert_eq!(keys(more_rows(None, false, false)), "slideshow zoom-in zoom-out fit rotate-left rotate-right open-with", "Drive: no albums");
-        assert_eq!(keys(more_rows(None, true, false)), "slideshow zoom-in zoom-out fit rotate-left rotate-right add-to-album open-with");
-        // A shared album: looking only, and Remove for Editors.
-        assert_eq!(keys(more_rows(Some(false), true, true)), "slideshow zoom-in zoom-out fit");
-        assert_eq!(keys(more_rows(Some(true), true, true)), "slideshow zoom-in zoom-out fit remove-from-album");
+        assert_eq!(keys(more_rows(None, true, true)), "slideshow rotate-left rotate-right add-to-album remove-from-album open-with bin");
+        assert_eq!(keys(more_rows(None, false, false)), "slideshow rotate-left rotate-right open-with bin", "Drive: no albums");
+        assert_eq!(keys(more_rows(None, true, false)), "slideshow rotate-left rotate-right add-to-album open-with bin");
+        // A shared album: looking only, and Remove for Editors; never the bin.
+        assert_eq!(keys(more_rows(Some(false), true, true)), "slideshow");
+        assert_eq!(keys(more_rows(Some(true), true, true)), "slideshow remove-from-album");
         // Every row with a key says which.
         for (m, _, label, keys) in more_rows(None, true, true) {
             assert!(m == More::OpenWith || !keys.is_empty(), "{label} has no shortcut");
         }
+        // Move to bin sits last, after a line, as in Google Photos.
+        assert_eq!(more_rows(None, true, true).last().map(|r| r.0), Some(More::Bin));
+    }
+
+    #[test]
+    fn the_zoom_level_reads_in_whole_percent() {
+        assert_eq!(zoom_label(1.0), "100 %");
+        assert_eq!(zoom_label(0.4567), "46 %");
+        assert_eq!(zoom_label(2.5), "250 %");
     }
 
     #[test]

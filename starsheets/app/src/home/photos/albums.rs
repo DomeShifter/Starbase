@@ -426,7 +426,10 @@ impl PhotoMode {
     /// The album and place cards, or the opened one.
     pub(super) fn cards_ui(&mut self, ui: &mut Ui, store: &Backend) {
         let ctx = ui.ctx().clone();
-        self.alb.share.ui(&ctx, store, &self.library_inbox);
+        // Under an open photo the dialog is drawn over it instead (pick.rs overlays).
+        if self.viewer.is_none() {
+            self.alb.share.ui(&ctx, store, &self.library_inbox);
+        }
         if let Some(e) = self.error.clone()
             && house::status_line(ui, house::Status::Error, &e)
         {

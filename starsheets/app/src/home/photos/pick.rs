@@ -501,6 +501,10 @@ impl PhotoMode {
 
     /// The dialog, the picker and the note: over everything (the viewer too).
     pub(in crate::home) fn overlays(&mut self, ctx: &egui::Context, store: &Backend) {
+        // The album's Share dialog asked for from the open photo: over the viewer, not under it.
+        if self.viewer.is_some() {
+            self.alb.share.ui(ctx, store, &self.library_inbox);
+        }
         self.dialog_ui(ctx, store);
         self.locked_dialog(ctx, store);
         self.picker_ui(ctx, store);
@@ -753,7 +757,13 @@ impl PhotoMode {
 impl PhotoMode {
     /// A dialog of Photos' has the keys (the Drive's own keys wait).
     pub(in crate::home) fn pick_busy(&self) -> bool {
-        self.pick.dialog.is_some() || self.pick.picker.is_some()
+        self.pick.dialog.is_some() || self.pick.picker.is_some() || (self.viewer.is_some() && self.alb.share.is_open())
+    }
+
+    /// The open photo's Share button: the album's Share dialog (card 127 step 3; one photo on its
+    /// own comes with step 10).
+    pub(in crate::home) fn share_album(&mut self, ctx: &egui::Context, store: &Backend, c: &Card) {
+        self.alb.share.open(ctx, store, &self.library_inbox, c);
     }
 }
 

@@ -73,6 +73,10 @@ impl AlbumShare {
         get(ctx, store, inbox, "api/users", Got::AlbumUsers);
     }
 
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
     pub fn close(&mut self) {
         self.open = false;
     }
