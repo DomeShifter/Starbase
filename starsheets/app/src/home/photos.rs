@@ -30,6 +30,7 @@ mod scrub;
 mod share;
 pub(super) mod shell;
 mod timeline;
+pub(in crate::home) use timeline::FolderChip;
 mod upload;
 
 pub(super) use pick::{Act, Out};
@@ -417,8 +418,10 @@ pub(super) struct PhotoMode {
     pub pick: pick::Pick,
     /// The Locked tab (locked.rs).
     pub lk: locked::Locked,
-    /// The Timeline tab (timeline.rs).
-    pub tl: timeline::Timeline,
+    /// The library's day headings and date slider (timeline.rs).
+    pub dated: timeline::Dated,
+    /// The folder filter in the library's title row, filled by the shell each frame (None: not shown).
+    pub folder_chip: Option<FolderChip>,
     /// Upload from this device (upload.rs).
     pub up: upload::Uploads,
     /// Photo Mode's room: dark look, set of pictures, type filter, search (shell.rs).
@@ -481,7 +484,8 @@ impl Default for PhotoMode {
             dups: dups::Dups::default(),
             pick: pick::Pick::default(),
             lk: locked::Locked::default(),
-            tl: timeline::Timeline::default(),
+            dated: timeline::Dated::default(),
+            folder_chip: None,
             out: Vec::new(),
             bg_open: false,
             keys_free: false,
@@ -1215,7 +1219,7 @@ impl PhotoMode {
             self.alb.boot_cards(ui.ctx(), store, &self.library_inbox);
         }
         match self.alb.tab {
-            albums::Tab::Photos | albums::Tab::MyFiles | albums::Tab::Timeline => self.folder_ui(ui, store, folder),
+            albums::Tab::Photos | albums::Tab::MyFiles => self.folder_ui(ui, store, folder),
             albums::Tab::People => self.people_ui(ui, store),
             albums::Tab::Duplicates => self.dups_ui(ui, store, folder),
             albums::Tab::Locked => self.locked_ui(ui, store),
@@ -1273,11 +1277,7 @@ impl PhotoMode {
             }
             return;
         }
-        if self.alb.tab == albums::Tab::Timeline {
-            self.timeline_ui(ui, store);
-        } else {
-            self.grid(ui, store);
-        }
+        self.grid(ui, store);
     }
 
     /// The right-click menu on the folder's empty space: New folder, Paste. The area is laid under
@@ -1322,6 +1322,17 @@ impl PhotoMode {
     /// The scrolling grid of `pics`: justified rows, every picture in its own aspect ratio.
     pub(super) fn grid(&mut self, ui: &mut Ui, store: &Backend) {
         let ctx = ui.ctx().clone();
+        let hit = if self.dated_view() { self.dated_ui(ui, &ctx, store) } else { self.flat_ui(ui, &ctx, store) };
+        self.grid_hit(&ctx, store, hit);
+    }
+
+    /// The library groups its pictures by day; albums, people, search results and My Files don't.
+    fn dated_view(&self) -> bool {
+        self.alb.tab == albums::Tab::Photos && self.in_library() && self.shell.query.trim().is_empty() && self.open_album().is_none() && !self.locked_tab()
+    }
+
+    /// The plain justified grid (no headings).
+    fn flat_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend) -> Option<(usize, Hit)> {
         let width = (ui.available_width() - house::SCROLL_ROOM).max(80.0);
         let ratios: Vec<f32> = self.pics.iter().map(|p| self.ratio_of(p)).collect();
         let rows = justify::rows(&ratios, width, justify::target_for(width), GAP);
@@ -1348,7 +1359,7 @@ impl PhotoMode {
                     if rect.max.y < area.min.y + view.min.y || rect.min.y > area.min.y + view.max.y {
                         continue;
                     }
-                    if let Some(h) = self.tile_ui(ui, &ctx, store, i, rect) {
+                    if let Some(h) = self.tile_ui(ui, ctx, store, i, rect) {
                         hit = Some((i, h));
                     }
                 }
@@ -1358,8 +1369,14 @@ impl PhotoMode {
         let n = self.pics.len();
         let ahead = rows.get(seen.end..).unwrap_or(&[]).iter().take(seen.len().max(1));
         for i in ahead.flat_map(|r| r.start..r.end.min(n)) {
-            self.want(&ctx, store, i, SMALL);
+            self.want(ctx, store, i, SMALL);
         }
+        hit
+    }
+
+    /// What a click, double-click or menu on a tile does, then the grid's keys.
+    fn grid_hit(&mut self, ctx: &egui::Context, store: &Backend, hit: Option<(usize, Hit)>) {
+        let ctx = ctx.clone();
         match hit {
             Some((i, Hit::Click(on_box))) => {
                 let m = ctx.input(|i| i.modifiers);
@@ -1516,6 +1533,7 @@ impl PhotoMode {
                 text.push_str(&format!(" · preparing {}", self.waiting));
             }
             ui.label(RichText::new(text).size(house::NOTE).color(theme::text_dim()));
+            self.folder_chip_ui(ui);
         });
     }
 
@@ -1579,7 +1597,7 @@ impl PhotoMode {
             "waiting": self.waiting,
             "error": self.error,
             "count": self.pics.len(),
-            "timeline": self.tl.test_state(),
+            "library": self.dated_state(),
             "empty": self.empty_test_state(),
             "albums": self.alb.test_state(),
             "people": self.alb.ppl.test_state(),

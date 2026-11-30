@@ -159,6 +159,8 @@ pub(in crate::home) enum Out {
     Did(String, Vec<crate::home::undo::Step>),
     /// The note's Undo button (or Ctrl+Z in the viewer).
     Undo,
+    /// The library's folder filter: show this folder (the library's top folder: all of it).
+    Folder(String),
 }
 
 /// "Add to album…": the pictures, and the New album name while typing one.
