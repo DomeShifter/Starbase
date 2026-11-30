@@ -298,7 +298,8 @@ fn list_at(width: f32, look: &Look, st: &mut HistoryState, rows: &[VersionRow]) 
     let mut out = None;
     for _ in 0..2 {
         ctx.run_ui(input.clone(), |ui| {
-            ui.set_width(panel_width(width));
+            // Drive's Details dialog is 480 wide (narrower only when the window is).
+            ui.set_width((width - 48.0).min(480.0));
             out = Some(version_list(ui, look, rows, st));
         })
         .textures_delta
