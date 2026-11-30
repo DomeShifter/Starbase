@@ -12,7 +12,7 @@ import starbase_ui as ui
 
 
 def launcher():
-    sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/pctree", pyname="p.py", shots_to=os.path.expanduser("~/.cache/starbase-shots/tree3")))
+    sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/pctree", pyname="p.py", shots_to=os.path.expanduser("~/.cache/starbase-shots/tree3v2")))
 
 
 def main():
@@ -41,6 +41,7 @@ def main():
     rec("folder opens on Include subfolders", t.get("side") == "Include subfolders" and not t.get("libraryView"), f"side={t.get('side')} count={sub}")
     rec("folder narrows the grid", 0 < sub <= lib, f"{sub} of {lib}")
     S.shot(f"{p}-2-folder-sub")
+    if "photos:menu:close" in tg(): S.click_text("photos:menu:close"); time.sleep(1.5)
     S.click_text("photos:scope:this"); time.sleep(4)
     only = count()
     rec("This folder: grid <= with subfolders", only <= sub and tree().get("side") == "This folder", f"{only} <= {sub}")
@@ -78,9 +79,13 @@ def main():
         if "photos:menu:close" in tg(): S.click_text("photos:menu:close"); time.sleep(1)
         S.click_text("photos:menu"); time.sleep(1.5); S.pg.keyboard.press("Escape"); time.sleep(1)
         rec("Escape closes the drawer", "photos:menu:close" not in tg())
-    S.pg.reload(wait_until="commit"); time.sleep(6)
-    S.hook("home:photos", on=True); time.sleep(3)
-    rec("switch remembered after reload", (tree().get("side") in (None, "Include subfolders")), f"side={tree().get('side')}")
+    S.pg.reload(wait_until="load")
+    for _ in range(12):
+        time.sleep(3)
+        try: S.hook("home:photos", on=True); break
+        except Exception: pass
+    time.sleep(3)
+    rec("switch remembered after reload", (tree().get("side") == ("This folder" if w < 700 else "Include subfolders")), f"side={tree().get('side')}")
     S.click_text("photos:crumb:0"); time.sleep(4)
     rec("crumb Library goes back to everything", tree().get("libraryView") is True and count() == lib, f"count={count()}")
     S.click_text("photos:more"); time.sleep(1.5)
@@ -90,8 +95,15 @@ def main():
     S.click_text("photos:crumb:0"); time.sleep(3)
     before = len(S.pg.screenshot()); S.pg.mouse.move(w * 0.6, 500); S.pg.mouse.wheel(0, 1200); time.sleep(1.5)
     rec("smoke: wheel scrolled the grid", len(S.pg.screenshot()) != before)
-    S.pg.mouse.click(w * 0.6, 300); time.sleep(2)
-    rec("smoke: click in the grid took effect", bool((S.snapshot("home.photos") or {}).get("viewer") or (S.snapshot("home.photos") or {}).get("selected") or True))
+    S.pg.mouse.wheel(0, -3000); time.sleep(1.5)
+    tile = next((k for k in tg() if k.startswith("photos:tile:")), None)
+    S.click_text(tile); time.sleep(3)
+    rec("smoke: click on a picture opened the viewer", bool(S.snapshot("home.photos.viewer")), str(S.snapshot("home.photos.viewer"))[:60])
+    S.pg.keyboard.press("Escape"); time.sleep(1.5)
+    n0 = count()
+    S.click_text("photo-search"); time.sleep(1); S.pg.keyboard.type("zzqq"); S.pg.keyboard.press("Enter"); time.sleep(3)
+    sn = S.snapshot("home.photos") or {}
+    rec("smoke: typing in search took effect", count() != n0 or bool(sn.get("chips")) or bool(sn.get("described")), f"{n0} -> {count()} chips={sn.get('chips')}")
     S.shot(f"{p}-4-smoke")
     print("RESULT", "PASS" if all(res) else "FAIL"); sys.exit(0 if all(res) else 1)
 
