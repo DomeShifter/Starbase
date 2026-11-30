@@ -366,7 +366,7 @@ impl crate::home::Home {
         let width = input.rect.width() + 57.0;
         let pos = egui::pos2(input.rect.left() - 41.0, input.rect.bottom() + 16.0);
         let mut picked = None;
-        let area = egui::Area::new(egui::Id::new("photo_suggest")).order(egui::Order::Foreground).fixed_pos(pos).show(&ctx, |ui| {
+        let area = egui::Area::new(egui::Id::unique("photo_suggest")).order(egui::Order::Foreground).fixed_pos(pos).show(&ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 house::menu(ui, width);
                 let mut group = "";
