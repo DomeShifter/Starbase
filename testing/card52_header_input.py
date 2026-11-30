@@ -27,8 +27,8 @@ APPS = (args[args.index("--apps") + 1] if "--apps" in args else "sheets,docs,sli
 OPEN = {
     "sheets": ("/?new=1&test", "window.starsheets", "bar:account"),
     "docs": ("/docs/?new=1&test", "window.stardocs", "bar:account"),
-    # Slides has no account button: Slideshow is its rightmost.
-    "slides": (None, "window.starslides", "Slideshow"),
+    # Slides: Slideshow sits left of the avatar (checked below), as in the A5 pictures.
+    "slides": (None, "window.starslides", "bar:account"),
 }
 app = "sheets"
 LONG = ("Allotment association budget for the spring and summer season with every plot, shed, "
@@ -121,6 +121,9 @@ for app, theme in [(a, t) for a in APPS for t in ("light", "dark")]:
             for k in ("bar:save", "bar:search", "bar:share", OPEN[app][2]):
                 p = t.get(k)
                 check(f"{w}: {k} on screen", bool(p) and 0 < p[0] < w and 0 < p[1] < 80, p)
+            if app == "slides":
+                sl, ac = t.get("Slideshow"), t.get("bar:account")
+                check(f"{w}: Slideshow left of the avatar", bool(sl and ac) and sl[0] < ac[0] and abs(sl[1] - ac[1]) < 6, (sl, ac))
             check(f"{w}: gap kept", hdr.get("gap") == (32 if w >= 960 else 24), hdr)
             shown, total = hdr.get("menus_shown"), hdr.get("menus")
             check(f"{w}: menus shown or in More", bool(shown) and (shown == total or t.get("menu:More") is not None), hdr)
@@ -131,7 +134,8 @@ for app, theme in [(a, t) for a in APPS for t in ("light", "dark")]:
         click(s, "bar:save")
         time.sleep(2)
         s.pg.screenshot(path=f"shots/header-{app}-{theme}-history.png")
-        s.pg.keyboard.press("Escape")
+        # History is a page of its own (Escape does not close it; its X/back arrow does): open the app afresh.
+        s.open(app, path=OPEN[app][0]) if OPEN[app][0] else s.open(app)
         reload(s)
         # Compact: shortcut, then the labelled control.
         s.pg.keyboard.press("Control+Shift+F")
@@ -155,8 +159,29 @@ for app, theme in [(a, t) for a in APPS for t in ("light", "dark")]:
         s.pg.keyboard.press("Alt+Slash")
         time.sleep(1)
         check("Alt+/ opens the search", search_open(s), st(s, "cmdsearch"))
+        # The avatar: opens the account menu with the way home.
+        s.pg.keyboard.press("Escape")
+        check("avatar target", click(s, "bar:account") is not None)
+        s.pg.screenshot(path=f"shots/header-{app}-{theme}-account.png")  # look: Hi, name + Starbase home
+        s.pg.keyboard.press("Escape")
         if app != "sheets":
-            continue  # the smoke below is the grid's; Docs and Slides have their own working-space scripts
+            # Smoke (card 109) for Docs and Slides: click into the content, type, wheel-scroll.
+            s.pg.keyboard.press("Escape")
+            resize(s, 1280)
+            before_t = str(s.snapshot())
+            s.pg.mouse.click(640, 420)
+            time.sleep(1)
+            s.pg.keyboard.type("smokeword", delay=20)
+            time.sleep(1.5)
+            after = str(s.snapshot())
+            clip = {"x": 200, "y": 150, "width": 800, "height": 500}
+            shot_a = s.pg.screenshot(clip=clip)
+            check("smoke: typing changes the content", "smokeword" in after or after != before_t)
+            s.pg.mouse.move(640, 420)
+            s.pg.mouse.wheel(0, 900)
+            time.sleep(1.5)
+            check("smoke: wheel scrolls the content", s.pg.screenshot(clip=clip) != shot_a)
+            continue
         # Smoke (card 109): click into the grid, type, wheel-scroll; each must take effect.
         s.pg.keyboard.press("Escape")
         resize(s, 1280)

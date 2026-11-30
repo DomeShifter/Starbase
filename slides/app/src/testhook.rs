@@ -160,6 +160,7 @@ fn snapshot(app: &mut SlideApp, shell: &Shell, drive: Option<&dyn Drive>, ctx: &
         "view": serde_json::to_value(app.ui.view).unwrap_or_default(),
         "notes": app.ui.notes,
         "pane": app.ui.pane,
+        "palette": app.palette.is_some(),
         "tool": serde_json::to_value(&app.session.tool.kind).unwrap_or_default(),
         "format": format,
         "showing": app.show.is_some(),

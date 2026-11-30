@@ -65,6 +65,10 @@ pub trait Drive {
     }
     /// File › Connect to a server… (`true`) or Disconnect (`false`).
     fn ask_connect(&self, _connect: bool) {}
+    /// Who is signed in (name, username, avatar colour), once the server has said so; None on the desktop.
+    fn me(&self) -> Option<(String, String, String)> {
+        None
+    }
     /// The file's id on the server (None until it is saved there, and on the desktop).
     fn file_id(&self) -> Option<String> {
         None
@@ -462,7 +466,7 @@ impl Shell {
     /// Card 52 (design A5, shared with Sheets and Docs: starbase_design::header): logo spanning
     /// two lines; line 1 = name (middle truncated, full name on hover, click to rename) + save chip
     /// (= version history); line 2 = the menus, overflowing into "More"; right block = Search
-    /// menus, comments, Share and Slideshow (rightmost; Slides has no account button).
+    /// menus, comments, Share, Slideshow and your avatar (rightmost, as in Sheets and Docs).
     fn title_and_menus(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
         let look = starbase_design::ui::Look::pick(pal.dark);
         let info = drive.map_or_else(
@@ -483,6 +487,7 @@ impl Shell {
         let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
         let mut switch = None;
         let mut slideshow = false;
+        let mut account_rect: Option<egui::Rect> = None;
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), starbase_design::header::HEIGHT), egui::Sense::hover());
         let out = ui
             .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
@@ -514,7 +519,30 @@ impl Shell {
                         None
                     }
                     starbase_design::header::Part::Account => {
-                        // Slides' rightmost button: Slideshow.
+                        // Right to left: your avatar (who you are, the way home), then Slideshow to its left.
+                        let mut acc = None;
+                        if let Some((name, username, colour)) = drive.and_then(|d| d.me()) {
+                            let r = crate::dialogs::avatar(ui, &name, &colour, 32.0).on_hover_text(format!("{name} ({username})"));
+                            acc = Some(r.rect);
+                            egui::Popup::menu(&r).show(|ui| {
+                                ui.set_min_width(240.0);
+                                ui.add_space(6.0);
+                                ui.vertical_centered(|ui| {
+                                    crate::dialogs::avatar(ui, &name, &colour, 56.0);
+                                    ui.label(RichText::new(format!("Hi, {name}!")).size(18.0).color(pal.text));
+                                    ui.label(RichText::new(&username).size(13.0).color(pal.text_dim));
+                                });
+                                ui.add_space(6.0);
+                                if ui.button(RichText::new("Starbase home").size(14.0).color(pal.text)).clicked() {
+                                    if let Some(d) = drive {
+                                        d.home();
+                                    }
+                                    ui.close();
+                                }
+                            });
+                            ui.add_space(starbase_design::topbar::GAP);
+                        }
+                        account_rect = acc;
                         let present = Button::image_and_text(
                             icons::icon("slideshow", pal.present_text).unwrap_or_else(|| icons::logo(20.0)),
                             RichText::new("Slideshow").size(14.0).color(pal.present_text),
@@ -539,6 +567,9 @@ impl Shell {
         }
         for (name, rect) in &out.targets {
             target(ui.ctx(), name, *rect);
+        }
+        if let Some(r) = account_rect {
+            target(ui.ctx(), "bar:account", r);
         }
         // The old names the tests and scripts know.
         for (old, new) in [("save-icon", "bar:save"), ("Share", "bar:share")] {
