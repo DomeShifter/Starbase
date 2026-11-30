@@ -423,11 +423,11 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             parent == folder || folder.is_empty() || parent.starts_with(&format!("{folder}/"))
         };
         let ids = acc.file_paths.iter().filter(|(_, p)| inside(p)).map(|(id, p)| (p.clone(), id.clone())).collect();
-        Ok((folder, ids, role, named))
+        Ok((folder, ids, role, named, false))
     })
     .await
     .unwrap_or_else(|| Err(error(500, "server error")));
-    let (folder, ids, role, named) = match checked {
+    let (folder, ids, role, named, _) = match checked {
         Ok(c) => c,
         Err(r) => return r,
     };
