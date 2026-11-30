@@ -140,7 +140,8 @@ mod tests {
 
     fn frame(ctx: &egui::Context, events: Vec<egui::Event>, f: &mut dyn FnMut(&mut Ui)) {
         let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 200.0))), ..Default::default() };
-        let _ = ctx.run_ui(input, |ui| f(ui));
+        let mut out = ctx.run_ui(input, |ui| f(ui));
+        out.textures_delta.clear();
     }
 
     #[test]
