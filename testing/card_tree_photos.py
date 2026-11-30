@@ -26,7 +26,7 @@ def main():
     tg = lambda: S.snapshot("targets") or {}
     S = ui.Session(br, base=base, width=w); S.sign_in("ada")
     S.open("drive"); S.hook("home:photos", on=True); time.sleep(2.5); S.hook("home:photos:enable"); time.sleep(5)
-    S.click_text("Photos"); time.sleep(4)
+    S.click_text("Library"); time.sleep(4)
     lib = count(); t = tree()
     rec("Library = everything", t.get("libraryView") is True and lib > 0, f"count={lib}")
     rows = (t.get("tree") or {}).get("rows") or []

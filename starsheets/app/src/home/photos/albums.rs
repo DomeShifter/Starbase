@@ -256,7 +256,7 @@ pub(super) enum NavRow {
 pub(super) fn nav_rows(my_files: bool) -> Vec<NavRow> {
     use NavRow::*;
     let mut rows = vec![
-        Go(Tab::Photos, "Photos", "photo_library"),
+        Go(Tab::Photos, "Library", "photo_library"),
         Go(Tab::Favourites, "Favourites", "star"),
         Go(Tab::Albums, "Albums", "folder"),
         Go(Tab::People, "People", "group"),
@@ -1045,7 +1045,7 @@ mod tests {
         let rows = nav_rows(false);
         let split = rows.iter().position(|r| *r == NavRow::Divider).unwrap();
         let names = |s: &[NavRow]| s.iter().filter_map(|r| if let NavRow::Go(_, l, _) = r { Some(*l) } else { None }).collect::<Vec<_>>();
-        assert_eq!(names(&rows[..split]), ["Photos", "Favourites", "Albums", "People", "Places", "Moments"]);
+        assert_eq!(names(&rows[..split]), ["Library", "Favourites", "Albums", "People", "Places", "Moments"]);
         assert_eq!(names(&rows[split..]), ["Duplicates", "Locked"]);
         assert_eq!(rows.iter().filter(|r| **r == NavRow::Divider).count(), 1);
     }

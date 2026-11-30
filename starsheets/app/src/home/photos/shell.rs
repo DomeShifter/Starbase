@@ -475,6 +475,10 @@ impl Home {
                 NavRow::Go(tab, label, icon) => {
                     let r = ui.add(house::quiet_with(Some(icon), label, self.photos.alb.tab == tab).min_size(vec2(120.0, house::BUTTON_HEIGHT)));
                     house::target(ui.ctx(), label, r.rect);
+                    if label == "Library" {
+                        // Older click scripts still name this row "Photos".
+                        house::target(ui.ctx(), "Photos", r.rect);
+                    }
                     if r.clicked() {
                         let from = self.photos.alb.tab;
                         self.photos.go(tab);
@@ -567,7 +571,13 @@ impl Home {
             if !(yours || server) {
                 continue;
             }
-            let access = if crate::home::may_edit(&f.role) { Access::OnlyYou } else { Access::CanView };
+            // Same badges as Drive's tree (#371): exceptions only.
+            let access = match &f.sharing {
+                _ if !crate::home::may_edit(&f.role) => Access::CanView,
+                Some(s) if !s.people.is_empty() => Access::Shared(s.people.len() as u32),
+                _ if f.shared => Access::Shared(1),
+                _ => Access::OnlyYou,
+            };
             folders.push((f.path.clone(), if yours { Section::Yours } else { Section::Server }, access));
         }
         let counts = if mine { None } else { self.photos.counts.as_ref() };
