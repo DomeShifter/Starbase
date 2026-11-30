@@ -228,12 +228,14 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok((200, _, body)) = fetch("GET", &url, None, None).await {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                match v["you"].as_str() {
-                    Some("view") => link.state.borrow_mut().view_only = true,
-                    Some("comment") => link.state.borrow_mut().comment_only = true,
+                // A missing role word keeps the document editable (the server checks saves).
+                let role = v["you"].as_str().map_or(starbase_design::Role::Owner, starbase_design::Role::of_item);
+                match role {
+                    starbase_design::Role::Viewer => link.state.borrow_mut().view_only = true,
+                    starbase_design::Role::Commenter => link.state.borrow_mut().comment_only = true,
                     _ => {}
                 }
-                if matches!(v["you"].as_str(), Some("view" | "comment")) {
+                if !role.can_edit() {
                     link.ctx.request_repaint();
                     return;
                 }
