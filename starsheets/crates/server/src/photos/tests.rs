@@ -472,6 +472,8 @@ mod dups_tests;
 mod edits_tests;
 #[path = "export_tests.rs"]
 mod export_tests;
+#[path = "forget_tests.rs"]
+mod forget_tests;
 #[path = "info_tests.rs"]
 mod info_tests;
 #[path = "locked_tests.rs"]
@@ -484,8 +486,6 @@ mod scan_now_tests;
 mod shared_albums_tests;
 #[path = "tags_api_tests.rs"]
 mod tags_api_tests;
-#[path = "forget_tests.rs"]
-mod forget_tests;
 
 mod http {
     use super::*;

@@ -118,10 +118,7 @@ pub fn delete_tags(ix: &Index, scope: &Scope, model: &str) -> rusqlite::Result<u
             let n = c.execute("DELETE FROM ai_tags WHERE thumb IN (SELECT thumb FROM forget_keys)", [])?;
             c.execute("DELETE FROM ai_fingerprints WHERE thumb IN (SELECT thumb FROM forget_keys)", [])?;
             c.execute("DELETE FROM ai_tags_done WHERE thumb IN (SELECT thumb FROM forget_keys)", [])?;
-            c.execute(
-                "INSERT INTO ai_tags_done(thumb, model, version) SELECT thumb, ?1, ?2 FROM forget_keys",
-                params![model, tags::TAGS_VERSION],
-            )?;
+            c.execute("INSERT INTO ai_tags_done(thumb, model, version) SELECT thumb, ?1, ?2 FROM forget_keys", params![model, tags::TAGS_VERSION])?;
             Ok(n)
         }
     })();
@@ -133,7 +130,9 @@ pub fn delete_tags(ix: &Index, scope: &Scope, model: &str) -> rusqlite::Result<u
 fn drop_crops(s: &Photos, thumbs: Option<&[String]>) {
     let base = s.cache.join("thumbs");
     let dirs: Vec<std::path::PathBuf> = match thumbs {
-        Some(t) => t.iter().filter(|k| k.len() > 2 && k.is_char_boundary(2)).map(|k| base.join(&k[..2])).collect::<HashSet<_>>().into_iter().collect(),
+        Some(t) => {
+            t.iter().filter(|k| k.len() > 2 && k.is_char_boundary(2)).map(|k| base.join(&k[..2])).collect::<HashSet<_>>().into_iter().collect()
+        }
         None => std::fs::read_dir(&base).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default(),
     };
     for dir in dirs {

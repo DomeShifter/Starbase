@@ -36,9 +36,9 @@ mod events;
 mod everything;
 pub mod export;
 pub mod faces;
-pub mod forget;
 #[cfg(test)]
 mod faces_tests;
+pub mod forget;
 pub mod index;
 pub mod info;
 pub mod jxl;
