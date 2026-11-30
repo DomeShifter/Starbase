@@ -459,7 +459,11 @@ fn day_tick(p: &egui::Painter, r: Rect, on: bool, hot: bool) {
         p.line_segment([c + vec2(-4.5, 0.0), c + vec2(-1.5, 3.5)], s);
         p.line_segment([c + vec2(-1.5, 3.5), c + vec2(5.0, -3.5)], s);
     } else {
-        p.circle_stroke(c, r.width() / 2.0 - 1.0, egui::Stroke::new(if hot { 2.0 } else { 1.5 }, if hot { Color32::WHITE } else { theme::text_dim() }));
+        p.circle_stroke(
+            c,
+            r.width() / 2.0 - 1.0,
+            egui::Stroke::new(if hot { 2.0 } else { 1.5 }, if hot { Color32::WHITE } else { theme::text_dim() }),
+        );
     }
 }
 
@@ -544,7 +548,8 @@ mod tests {
 
     #[test]
     fn layout_has_month_and_day_headings_and_keeps_shapes() {
-        let mut pics = vec![pic(Some("2026-11-25T10:00:00"), 0), pic(Some("2026-11-25T09:00:00"), 0), pic(Some("2026-10-02T09:00:00"), 0), pic(None, 0)];
+        let mut pics =
+            vec![pic(Some("2026-11-25T10:00:00"), 0), pic(Some("2026-11-25T09:00:00"), 0), pic(Some("2026-10-02T09:00:00"), 0), pic(None, 0)];
         order(&mut pics, 0, true);
         let ratios: Vec<f32> = pics.iter().map(|p| justify::ratio(p.width, p.height)).collect();
         let b = build(group(&pics, 0, TODAY), &ratios, 800.0, 4.0);

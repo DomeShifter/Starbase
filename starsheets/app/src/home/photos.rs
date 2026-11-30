@@ -1328,7 +1328,11 @@ impl PhotoMode {
 
     /// The library groups its pictures by day; albums, people, search results and My Files don't.
     fn dated_view(&self) -> bool {
-        self.alb.tab == albums::Tab::Photos && self.in_library() && self.shell.query.trim().is_empty() && self.open_album().is_none() && !self.locked_tab()
+        self.alb.tab == albums::Tab::Photos
+            && self.in_library()
+            && self.shell.query.trim().is_empty()
+            && self.open_album().is_none()
+            && !self.locked_tab()
     }
 
     /// The plain justified grid (no headings).
