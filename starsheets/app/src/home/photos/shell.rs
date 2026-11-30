@@ -7,8 +7,10 @@ use egui::{RichText, Ui, vec2};
 
 use super::super::{Home, header, name_of};
 use super::albums::{NavRow, Tab, nav_rows};
+use super::search::{Chip, parse_date, text_part, year_month};
 use super::{PhotoMode, Pic};
 use crate::{house, theme};
+use std::collections::{HashMap, HashSet};
 
 /// Which pictures every Photo Mode view works on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -78,11 +80,30 @@ pub(in crate::home) struct Shell {
     pub starred_only: bool,
     /// Everything the server listed; `PhotoMode::pics` is this, filtered.
     pub full: Vec<Pic>,
+    /// The search's filter chips (card 127 step 5): a picture must pass every one.
+    pub chips: Vec<Chip>,
+    /// A person's picture ids, asked for when their chip is added.
+    pub people_files: HashMap<String, HashSet<String>>,
+    /// An album's picture ids (from the album list).
+    pub album_files: HashMap<String, HashSet<String>>,
+    /// The set shown before a search widened it to Everything (put back when it is cleared).
+    pub before_search: Option<Scope>,
 }
 
 impl Default for Shell {
     fn default() -> Shell {
-        Shell { scope: Scope::Folder, scope_root: None, types: [false; 7], query: String::new(), starred_only: false, full: Vec::new() }
+        Shell {
+            scope: Scope::Folder,
+            scope_root: None,
+            types: [false; 7],
+            query: String::new(),
+            starred_only: false,
+            full: Vec::new(),
+            chips: Vec::new(),
+            people_files: HashMap::new(),
+            album_files: HashMap::new(),
+            before_search: None,
+        }
     }
 }
 
@@ -100,7 +121,21 @@ impl Shell {
         if self.starred_only && !p.starred {
             return None;
         }
-        search_rank(p, &self.query)
+        if !self.chips.iter().all(|c| c.passes(p, &self.people_files, &self.album_files)) {
+            return None;
+        }
+        if let Some(d) = parse_date(&self.query)
+            && !year_month(p).is_some_and(|ym| d.holds(ym))
+        {
+            return None;
+        }
+        search_rank(p, text_part(&self.query))
+    }
+
+    /// Whether a search is on (words typed or a chip): the results then come from the whole
+    /// library.
+    pub fn searching(&self) -> bool {
+        !self.query.trim().is_empty() || !self.chips.is_empty()
     }
 
     /// The pictures that pass, ranked: found through their own words first, then those found
@@ -112,7 +147,7 @@ impl Shell {
     }
 
     pub fn filtering(&self) -> bool {
-        self.types.iter().any(|t| *t) || !self.query.trim().is_empty()
+        self.types.iter().any(|t| *t) || self.searching()
     }
 }
 
@@ -163,9 +198,10 @@ impl PhotoMode {
     }
 
     /// The search text, from the top bar (empty outside Photo Mode).
-    pub(in crate::home) fn shell_query(&mut self, q: &str) {
+    pub(in crate::home) fn shell_query(&mut self, ctx: &egui::Context, store: &crate::store::Backend, q: &str) {
         if self.shell.query != q {
             self.shell.query = q.to_string();
+            self.search_scope(ctx, store);
             self.refilter();
         }
     }
@@ -231,7 +267,8 @@ impl Home {
             self.workspace_menu(ui, header::Workspace::Photos);
             #[cfg(not(target_arch = "wasm32"))]
             header::brand(ui, crate::icons::photos_logo(36.0), "Photos", Some("photo-logo"));
-            header::search(ui, &mut self.search, "photo_search", "Search photos", "photo-search");
+            let input = header::search(ui, &mut self.search, "photo_search", "Search photos", "photo-search");
+            self.photo_suggest_ui(ui, &input);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = house::S;
                 self.header_account(ui);
