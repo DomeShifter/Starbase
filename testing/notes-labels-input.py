@@ -125,23 +125,34 @@ def check(browser, testn):
         # 7. Bin: delete two, Restore one, Delete forever, Empty bin.
         for title in [A, B]:
             s.click_text(f"notes:card:{at(title)}:title", button=3)
-            s.click_text("Delete")
+            s.click_text("Move to bin")
             assert s.wait_for(lambda: title not in titles() and saved()), f"Delete {title}"
         s.click_text("notes:nav:bin")
         assert s.wait_for(lambda: nt()["view"] == "bin" and sorted(titles()) == sorted([A, B]) and nt()["binned"] == 2), f"bin view: {titles()}"
         s.click_text(f"notes:card:{[n['title'] for n in notes()].index(A)}:restore")
         assert s.wait_for(lambda: titles() == [B] and nt()["binned"] == 1 and saved()), "Restore"
         s.click_text("notes:card:0:forever")
+        assert s.wait_for(lambda: nt()["confirm"] == "forever"), "Delete forever asks first"
+        s.click_text("notes:confirm:cancel")
+        assert s.wait_for(lambda: nt()["confirm"] is None and nt()["binned"] == 1), "Cancel keeps the note"
+        s.click_text("notes:card:0:forever")
+        assert s.wait_for(lambda: nt()["confirm"] == "forever")
+        s.click_text("notes:confirm:ok")
         assert s.wait_for(lambda: titles() == [] and nt()["binned"] == 0 and saved()), "Delete forever"
         s.click_text("notes:nav:notes")
         assert s.wait_for(lambda: sorted(titles()) == sorted([A, C])), f"restored note is back, forever-deleted is gone: {titles()}"
         for title in [A, C]:
             s.click_text(f"notes:card:{at(title)}:title", button=3)
-            s.click_text("Delete")
+            s.click_text("Move to bin")
             assert s.wait_for(lambda: title not in titles() and saved())
         s.click_text("notes:nav:bin")
         assert s.wait_for(lambda: nt()["binned"] == 2)
         s.click_text("notes:empty-bin")
+        assert s.wait_for(lambda: nt()["confirm"] == "empty-bin"), "Empty bin asks first"
+        s.click_text("notes:confirm:cancel")
+        assert s.wait_for(lambda: nt()["confirm"] is None and nt()["binned"] == 2), "Cancel keeps the bin"
+        s.click_text("notes:empty-bin")
+        s.click_text("notes:confirm:ok")
         assert s.wait_for(lambda: nt()["binned"] == 0 and titles() == [] and saved()), "Empty bin"
         s.click_text("notes:nav:notes")
 

@@ -7,6 +7,7 @@ use super::{
     book::{self, Note, State, View},
 };
 use crate::{house, theme};
+use super::app::Sure;
 
 /// The narrowest a card gets before the wall drops a column.
 const CARD: f32 = 240.0;
@@ -140,7 +141,7 @@ fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, can_edit: bool, cata
             if can_edit && note.state != State::Active {
                 ui.add_space(house::XS);
                 ui.horizontal(|ui| {
-                    let (first, second) = if note.state == State::Binned { ("Restore", "Delete forever") } else { ("Unarchive", "Delete") };
+                    let (first, second) = if note.state == State::Binned { ("Restore", "Delete forever") } else { ("Unarchive", "Move to bin") };
                     let one = ui.add(house::quiet(first));
                     house::target(
                         ui.ctx(),
@@ -170,6 +171,11 @@ fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, can_edit: bool, cata
     }
     response.context_menu(|ui| {
         house::menu(ui, 240.0);
+        if house::menu_row(ui, None, "Open", "", true) {
+            act = Some(Act::Open);
+            ui.close();
+        }
+        house::menu_sep(ui);
         if note.state == State::Active {
             if house::menu_row(ui, None, if note.pinned { "Unpin" } else { "Pin to top" }, "", true) {
                 act = Some(Act::Pin(!note.pinned));
@@ -181,10 +187,6 @@ fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, can_edit: bool, cata
             }
         } else if house::menu_row(ui, None, "Unarchive", "", true) {
             act = Some(Act::Unarchive);
-            ui.close();
-        }
-        if house::menu_row(ui, None, "Delete", "", true) {
-            act = Some(Act::Bin);
             ui.close();
         }
         if !catalog.is_empty() {
@@ -206,7 +208,12 @@ fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, can_edit: bool, cata
                 ui.close();
             }
         });
-        ui.add_space(house::S);
+        // File actions come last, and "Move to bin" is the very last row, in red.
+        house::menu_sep(ui);
+        if house::menu_row_danger(ui, None, "Move to bin", "", true) {
+            act = Some(Act::Bin);
+            ui.close();
+        }
     });
     // "Pin" / "Unpin" in the card's top right corner while the pointer is over the card.
     if note.state == State::Active && ui.rect_contains_pointer(rect) {
@@ -398,6 +405,7 @@ impl Notes {
             }
             self.wall(ui, can_edit);
         });
+        self.confirm_ui(ui.ctx());
     }
 
     /// The box at the top: click, type, click away (or "Add note", or Ctrl+Enter) and the note is kept.
@@ -522,15 +530,15 @@ impl Notes {
             ui.add_space(house::S);
         }
         if pinned.is_empty() && others.is_empty() {
-            let text = match (self.filter.is_set(), view) {
-                (true, _) => "No notes match the search and filters.",
-                (_, View::Archive) => "Nothing is archived. Archive a note to keep it out of the way.",
-                (_, View::Bin) => "The bin is empty.",
-                (_, View::Notes) if can_edit => "No notes yet. Write your first one in the box above.",
-                _ => "This notebook has no notes.",
+            let (icon, text) = match (self.filter.is_set(), view) {
+                (true, _) => ("search", ("No matches", "No notes match the search and filters.")),
+                (_, View::Archive) => ("archive", ("Nothing is archived", "Archive a note to keep it out of the way.")),
+                (_, View::Bin) => ("delete", ("The bin is empty", "Notes you delete wait here until you empty it.")),
+                (_, View::Notes) if can_edit => ("sticky_note_2", ("No notes yet", "Write your first one in the box above.")),
+                _ => ("sticky_note_2", ("No notes", "This notebook has no notes.")),
             };
-            ui.label(RichText::new(text).size(house::BODY).color(theme::text_dim()));
-            house::target(ui.ctx(), "notes:empty", ui.min_rect());
+            let (title, hint) = text;
+            house::empty_state(ui, Some(icon), title, hint, None);
             self.apply_bin(empty_bin);
             return;
         }
@@ -566,7 +574,13 @@ impl Notes {
             Act::Archive => can_edit && book.archive(&id, &now),
             Act::Unarchive => can_edit && book.unarchive(&id, &now),
             Act::Restore => can_edit && book.restore(&id, &now),
-            Act::Forever => can_edit && book.delete_forever(&id),
+            Act::Forever => {
+                // Asked first: the confirm dialog does the deleting (`confirm_ui`).
+                if can_edit {
+                    self.confirm = Some(Sure::Forever(id));
+                }
+                false
+            }
             Act::Label(name, on) => can_edit && book.set_label(&id, &name, on, &now),
             Act::Bin => {
                 let binned = can_edit && book.bin(&id, &now);
@@ -582,13 +596,36 @@ impl Notes {
     }
 
     fn apply_bin(&mut self, empty: bool) {
-        if empty
-            && self.can_edit()
-            && let Some(book) = &mut self.book
-            && book.empty_bin() > 0
-        {
-            self.dirty = true;
-            self.undo = None;
+        if empty && self.can_edit() && self.book.as_ref().is_some_and(|b| b.count(State::Binned) > 0) {
+            self.confirm = Some(Sure::EmptyBin);
+        }
+    }
+
+    /// The "can't be undone" dialog for Delete forever and Empty bin.
+    pub(super) fn confirm_ui(&mut self, ctx: &egui::Context) {
+        let Some(sure) = self.confirm.clone() else { return };
+        let (title, line, action) = match &sure {
+            Sure::Forever(_) => ("Delete this note forever?", "It can't be restored after this.", "Delete forever"),
+            Sure::EmptyBin => ("Empty the bin?", "Every note in the bin is deleted forever. This can't be undone.", "Empty bin"),
+        };
+        match house::confirm(ctx, "notes:confirm", title, line, action) {
+            starbase_design::ui::Confirm::Open => {}
+            starbase_design::ui::Confirm::Cancel => self.confirm = None,
+            starbase_design::ui::Confirm::Yes => {
+                self.confirm = None;
+                if !self.can_edit() {
+                    return;
+                }
+                let Some(book) = &mut self.book else { return };
+                let changed = match sure {
+                    Sure::Forever(id) => book.delete_forever(&id),
+                    Sure::EmptyBin => book.empty_bin() > 0,
+                };
+                if changed {
+                    self.dirty = true;
+                    self.undo = None;
+                }
+            }
         }
     }
 
@@ -626,7 +663,7 @@ impl Notes {
                     }
                 }
                 if catalog.is_empty() {
-                    ui.label(RichText::new("No labels yet").size(house::NOTE).color(theme::text_dim()));
+                    house::empty_state(ui, None, "No labels yet", "Make one with Edit labels.", None);
                 }
             });
             let colour = self.filter.colour.clone();
@@ -863,6 +900,63 @@ impl Notes {
             // A colour name from a newer version is left as it is.
             changed |= book.colour(&editor.id, editor.colour.as_deref(), &now);
             self.dirty |= changed;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    fn binned_notes() -> Notes {
+        let mut notes = Notes { writable: true, book: Some(book::Notebook::default()), ..Notes::default() };
+        let book = notes.book.as_mut().unwrap();
+        for id in ["a", "b"] {
+            assert!(book.add(id, id, "words", "t1"));
+            assert!(book.bin(id, "t2"));
+        }
+        notes
+    }
+
+    /// Drives `confirm_ui` through its two buttons (by their test-hook names) and answers the
+    /// state it left.
+    fn answer(sure: Sure, button: &str) -> Notes {
+        let mut h = Harness::builder().with_size(egui::vec2(700.0, 500.0)).build_state(
+            |ctx, notes: &mut Notes| notes.confirm_ui(ctx),
+            { let mut n = binned_notes(); n.confirm = Some(sure); n },
+        );
+        h.run();
+        h.get_by_label(button).click();
+        h.run();
+        h.run();
+        h.into_state()
+    }
+
+    #[test]
+    fn delete_forever_asks_first_cancel_keeps_the_note_ok_removes_it() {
+        let kept = answer(Sure::Forever("a".into()), "Cancel");
+        assert!(kept.confirm.is_none() && kept.book.as_ref().unwrap().get("a").is_some() && !kept.dirty, "Cancel keeps it");
+        let gone = answer(Sure::Forever("a".into()), "Delete forever");
+        assert!(gone.confirm.is_none() && gone.book.as_ref().unwrap().get("a").is_none() && gone.dirty, "OK removes it");
+        assert!(gone.book.as_ref().unwrap().get("b").is_some(), "only that note");
+    }
+
+    #[test]
+    fn empty_bin_asks_first() {
+        assert_eq!(answer(Sure::EmptyBin, "Cancel").book.unwrap().count(State::Binned), 2);
+        assert_eq!(answer(Sure::EmptyBin, "Empty bin").book.unwrap().count(State::Binned), 0);
+    }
+
+    #[test]
+    fn an_empty_bin_and_an_empty_wall_use_the_shared_empty_page() {
+        for (view, title) in [(View::Bin, "The bin is empty"), (View::Archive, "Nothing is archived"), (View::Notes, "No notes yet")] {
+            let mut h = Harness::builder().with_size(egui::vec2(700.0, 500.0)).build_ui_state(
+                |ui, notes: &mut Notes| notes.wall(ui, true),
+                Notes { writable: true, book: Some(book::Notebook::default()), view, ..Notes::default() },
+            );
+            h.run();
+            h.get_by_label(title);
         }
     }
 }

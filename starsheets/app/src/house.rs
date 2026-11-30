@@ -121,6 +121,26 @@ pub fn menu_row(ui: &mut Ui, icon: Option<&str>, label: &str, keys: &str, enable
     r.clicked()
 }
 
+/// The red last row of a menu ("Move to bin"): like [`menu_row`] in the danger colour.
+pub fn menu_row_danger(ui: &mut Ui, icon: Option<&str>, label: &str, keys: &str, enabled: bool) -> bool {
+    let look = look();
+    let img = icon.and_then(crate::icons::icon);
+    let r = ui::menu_row_danger(ui, &look, img, label, keys, enabled);
+    target(ui.context(), label, r.rect);
+    r.clicked()
+}
+
+/// The shared "can't be undone" dialog: Cancel and a red `action` button. `name` names its two
+/// buttons for the test hook (`<name>:cancel`, `<name>:ok`).
+pub fn confirm(ctx: &egui::Context, name: &str, title: &str, line: &str, action: &str) -> ui::Confirm {
+    crate::input::note_modal(ctx);
+    let (answer, rects) = ui::confirm_dialog_at(ctx, &look(), name, title, line, action);
+    for (rect, which) in rects.into_iter().zip(["cancel", "ok"]) {
+        target(ctx, &format!("{name}:{which}"), rect);
+    }
+    answer
+}
+
 /// Where the labelled controls were last drawn, keyed by label, with the pass that drew them.
 #[derive(Clone, Default)]
 struct Targets(std::collections::BTreeMap<String, (u64, egui::Rect)>);
