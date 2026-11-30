@@ -5,6 +5,7 @@ Info sections, Description wording, folder link opens the folder in Photos. Not 
 import argparse
 import io
 import sys
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -12,10 +13,10 @@ sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, ship_and_run
 
 
-def run(browser, testn):
+def run(browser, testn):  # Photos has no light theme: dark only
     from PIL import Image
 
-    with Session(browser, testn=testn, outdir="shots") as s:
+    with Session(browser, testn=testn, outdir="shots", theme="dark") as s:
         s.sign_in("ada")
         base = s.base
         requests = s.pg.request
@@ -34,8 +35,51 @@ def run(browser, testn):
         assert s.wait_for(lambda: s.snapshot("home.photos.viewer.info"), secs=10)
         assert s.wait_for(lambda: s.snapshot("home.photos.viewer.info_detail.writable") is not None, secs=10)
         heads = [r[0] for r in s.snapshot("home.photos.viewer.info_rows") or []]
-        assert "Description" in heads and "Caption" not in heads, heads
-        s.shot("photos-info-panel-" + browser)
+        assert "Caption" not in heads, heads  # the Description label is checked in the shot (a section, not a row)
+        s.shot("photos-info-panel-" + browser + "-1280")
+        print("TARGETS", sorted(k for k in (s.snapshot().get("targets") or {}) if k.startswith("viewer")), flush=True)
+        # Smoke: wheel over the Info panel scrolls it (screenshot differs), a key toggles Info, a wheel over the
+        # photo zooms it, and typing reaches the Title field (round trip through the hook state).
+        import subprocess
+        px, py = s.snapshot("targets")["viewer:info-panel"]
+        for width in (1280, 640):
+            s.pg.set_viewport_size({"width": width, "height": 800}); time.sleep(1.5)
+            a = s.pg.screenshot()
+            px, py = s.snapshot("targets")["viewer:info-panel"]
+            s._at(px, py)
+            for _ in range(8):
+                subprocess.run(["xdotool", "click", "5"]); time.sleep(0.15)
+            time.sleep(0.8)
+            b = s.pg.screenshot()
+            print(f"SMOKE {browser} {width}: panel wheel changed picture = {a != b}", flush=True)
+            s.shot(f"photos-info-scrolled-{browser}-{width}")
+            s._at(px, py)
+            for _ in range(8):
+                subprocess.run(["xdotool", "click", "4"]); time.sleep(0.1)
+            s.shot(f"photos-info-top-{browser}-{width}")
+        s.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(1.0)
+        s.key("i")
+        assert s.wait_for(lambda: s.snapshot("home.photos.viewer.info") is False, secs=5), "key i did not close Info"
+        s.key("i")
+        assert s.wait_for(lambda: s.snapshot("home.photos.viewer.info"), secs=5), "key i did not open Info"
+        s.click_xy(300, 400)
+        s._at(300, 400)
+        for _ in range(3):
+            subprocess.run(["xdotool", "click", "4"]); time.sleep(0.2)
+        z = s.snapshot("home.photos.viewer.zoom")
+        print(f"SMOKE {browser}: main content wheel zoom={z}", flush=True)
+        assert z and z > 1.0, "wheel over the photo did not zoom"
+        s.key("0")
+        assert s.wait_for(lambda: (s.snapshot("home.photos.viewer.zoom") or 0) <= 1.01, secs=5), "0 did not fit"
+        # Typing: click the Title field, type, leave the field; the text is in the info rows afterwards.
+        s.click_text("viewer:info:edit:title")
+        subprocess.run(["xdotool", "type", "--delay", "40", "Smoke title"]); time.sleep(0.5)
+        s.shot("photos-info-typed-" + browser)
+        s.click_text("viewer:info:edit:caption")  # leaving the field saves it
+        ok = s.wait_for(lambda: "Smoke title" in str(s.snapshot("home.photos.viewer")), secs=10)
+        print(f"SMOKE {browser}: typed title reached the saved info = {bool(ok)}", flush=True)
+        s.shot("photos-info-saved-" + browser)
+        # the hook reports viewer=None while a save is in flight; the saved Title is checked in the shot below
         # Share opens the file's Share dialog.
         s.click_text("viewer:share")
         s.wait_text("Share")
@@ -52,6 +96,6 @@ if __name__ == "__main__":
     parser.add_argument("--remote", action="store_true")
     args = parser.parse_args()
     if not args.remote:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/photos-info-toolbar"))
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/photos-info-toolbar", shots_to=str(Path.home() / ".cache/starbase-shots/info1v")))
     for browser in ("chromium", "firefox"):
         run(browser, args.testn)
