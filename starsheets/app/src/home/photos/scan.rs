@@ -1,14 +1,18 @@
 //! "Scan now" (POST/GET /api/photos/scan): look for new pictures straight away, then new faces.
-//! The button sits in the Photos toolbar and on the People page; its words say how far it got.
+//! The button is "Scan for new photos now" in Settings > Photos (card 127; it was in the Photos
+//! toolbar). Settings asks through egui memory ([`SCAN_ASKED`]); [`ScanNow::tick`] runs every
+//! frame in Photos and leaves its words in [`SCAN_SAID`] for Settings to show.
 
 use std::sync::{Arc, Mutex};
 
-use egui::{RichText, Ui};
 use serde_json::{Value as Json, json};
 
-use crate::house;
 use crate::store::{Backend, Method};
-use crate::theme;
+
+/// egui memory key: Settings > Photos asked for a scan (a `bool`, taken by [`ScanNow::tick`]).
+pub(crate) use crate::account::PHOTOS_SCAN_ASKED as SCAN_ASKED;
+/// egui memory key: what the scan says now, `(words, running, Some(face progress 0..1))`.
+pub(crate) use crate::account::PHOTOS_SCAN_SAID as SCAN_SAID;
 
 #[derive(Default)]
 pub(in crate::home) struct ScanNow {
@@ -51,9 +55,12 @@ impl ScanNow {
         );
     }
 
-    /// The button and its words. True once, when a scan has just finished (to refresh lists).
-    pub fn ui(&mut self, ui: &mut Ui, store: &Backend) -> bool {
-        let ctx = ui.ctx().clone();
+    /// Each frame: starts a scan Settings asked for, follows a running one, and leaves its words
+    /// in [`SCAN_SAID`]. True once, when a scan has just finished (to refresh lists).
+    pub fn tick(&mut self, ctx: &egui::Context, store: &Backend) -> bool {
+        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new(SCAN_ASKED))).unwrap_or(false) && !self.running {
+            self.start(ctx, store);
+        }
         let st = self.st.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut finished = false;
         if let Some(e) = st["error"].as_str() {
@@ -80,38 +87,34 @@ impl ScanNow {
                     (n, false) => format!("Up to date — {n} new photos"),
                 };
             }
-            let now = ui.input(|i| i.time);
+            let now = ctx.input(|i| i.time);
             if !st["started"].is_null() && now - self.poll > 1.5 {
                 self.poll = now;
                 self.ask(&ctx, store, Method::Get, "last");
             }
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
-        let b = ui
-            .add_enabled_ui(!self.running, |ui| {
-                ui.add(crate::house::quiet_with(Some("refresh"), "Scan now", false).min_size(egui::vec2(0.0, crate::house::BUTTON_HEIGHT)))
-            })
-            .inner;
-        let b = b.on_hover_text("Look for new photos and faces now");
-        house::target(&ctx, "photos:scan-now", b.rect);
-        if b.clicked() {
-            *self.st.lock().unwrap_or_else(|e| e.into_inner()) = json!({});
-            self.running = true;
-            self.poll = ui.input(|i| i.time);
-            self.said = "Looking for new photos…".into();
-            self.ask(&ctx, store, Method::Post, "started");
-        }
-        if !self.said.is_empty() {
-            let l = if self.running && self.said.starts_with("Finding faces") {
-                let last = &st["last"]["faces"];
-                let (done, all) = (last["done"].as_u64().unwrap_or(0), last["all"].as_u64().unwrap_or(1).max(1));
-                ui.add(egui::ProgressBar::new(done as f32 / all as f32).desired_width(200.0).text(RichText::new(&self.said).size(house::NOTE)))
-            } else {
-                ui.label(RichText::new(&self.said).size(house::NOTE).color(theme::text_dim()))
-            };
-            house::target(&ctx, "photos:scan-status", l.rect);
-        }
+        let progress = (self.running && self.said.starts_with("Finding faces")).then(|| {
+            let last = &st["last"]["faces"];
+            last["done"].as_u64().unwrap_or(0) as f32 / last["all"].as_u64().unwrap_or(1).max(1) as f32
+        });
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(SCAN_SAID), (self.said.clone(), self.running, progress)));
         finished
+    }
+
+    /// The words shown last (test hook).
+    #[cfg(target_arch = "wasm32")]
+    pub fn said(&self) -> &str {
+        &self.said
+    }
+
+    /// Starts a scan now.
+    pub fn start(&mut self, ctx: &egui::Context, store: &Backend) {
+        *self.st.lock().unwrap_or_else(|e| e.into_inner()) = json!({});
+        self.running = true;
+        self.poll = ctx.input(|i| i.time);
+        self.said = "Looking for new photos…".into();
+        self.ask(ctx, store, Method::Post, "started");
     }
 
     #[cfg(target_arch = "wasm32")]

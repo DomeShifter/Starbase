@@ -429,6 +429,8 @@ pub(super) struct PhotoMode {
     bg_open: bool,
     /// Last frame the grid took keys (nothing focused, no viewer or dialog): test hook.
     keys_free: bool,
+    /// The grid's ⋮ menu (View options, Slideshow) is open (card 127).
+    pub(super) more_open: bool,
     /// Ctrl/⌘-V presses the grid acted on (test hook: tells a lost key from a lost paste).
     paste_keys: u32,
     /// The folder menu's Paste has something to take (Starbase's own Copy, or an https page that may
@@ -485,6 +487,7 @@ impl Default for PhotoMode {
             out: Vec::new(),
             bg_open: false,
             keys_free: false,
+            more_open: false,
             paste_keys: 0,
             can_paste: false,
         }
@@ -764,6 +767,7 @@ impl PhotoMode {
         self.frame += 1;
         self.upload_pump(ctx, store, folder.as_deref(), ctx.input(|i| i.time));
         let now = ctx.input(|i| i.time);
+        self.alb.ppl.scan.tick(ctx, store);
         if std::mem::take(&mut self.alb.ppl.scan.finished) {
             // "Scan now" finished: new pictures and faces show without a reload.
             self.alb.ppl.asked = false;
@@ -1260,7 +1264,7 @@ impl PhotoMode {
                 ui.add_space(house::XL);
                 house::status_line(ui, house::Status::Loading, "Loading…");
             } else if self.shell.filtering() && !self.shell.full.is_empty() {
-                house::empty_state(ui, Some("search"), "No matches", "No pictures match the search or the type.", None);
+                house::empty_view(ui, "no-matches", "search", "No matches", "No pictures match the search or the type.", None, None);
             } else if self.shell.scope == shell::Scope::All {
                 house::empty_state(ui, Some("photo_library"), "No photos yet", "Turn on Photos in a folder to see its pictures here.", None);
             } else {
@@ -1521,31 +1525,20 @@ impl PhotoMode {
 
     /// A folder where Photos isn't on yet: what it does, and the button (for people who may).
     fn ask_ui(&mut self, ui: &mut Ui, store: &Backend, folder: &str) {
-        ui.add_space(house::XL);
-        house::card_frame().show(ui, |ui| {
-            ui.set_max_width(520.0);
-            ui.label(RichText::new("Show this folder as photos?").size(house::TITLE).color(theme::text()));
-            ui.add_space(house::S);
-            house::text(
-                ui,
-                "Starbase makes small previews of the pictures in this folder and in the folders inside it, so they show as a grid. \
-                 The pictures themselves don't change. Only people who can open this folder see the previews.",
-            );
-            ui.add_space(house::L);
-            ui.horizontal(|ui| {
-                if self.can_enable {
-                    if ui.add(house::primary_in("Turn on", super::ACCENT)).clicked() {
-                        let ctx = ui.ctx().clone();
-                        self.switch(&ctx, store, folder, true);
-                    }
-                } else {
-                    house::note(ui, "Ask the folder's owner to turn on Photos here.");
-                }
-                if ui.add(link("Show as files")).clicked() {
-                    self.set_on(store, false);
-                }
-            });
-        });
+        let line = if self.can_enable {
+            "Starbase makes small previews of the pictures in this folder and the folders inside it. The pictures themselves don't change."
+        } else {
+            "Ask the folder's owner to turn on Photos here."
+        };
+        let main = self.can_enable.then_some("Turn on");
+        match house::empty_view(ui, "ask", "photo_library", "Show this folder as photos?", line, main, Some("Show as files")) {
+            Some(house::EmptyClick::Main) => {
+                let ctx = ui.ctx().clone();
+                self.switch(&ctx, store, folder, true);
+            }
+            Some(house::EmptyClick::Second) => self.set_on(store, false),
+            None => {}
+        }
     }
 }
 
@@ -1559,6 +1552,8 @@ impl PhotoMode {
             "on": self.on,
             "bgMenuOpen": self.bg_open,
             "keysFree": self.keys_free,
+            "moreOpen": self.more_open,
+            "scanSaid": self.alb.ppl.scan.said(),
             "pasteKeys": self.paste_keys,
             "canPaste": self.can_paste,
             "shown": shown,

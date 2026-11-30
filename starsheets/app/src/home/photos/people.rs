@@ -528,7 +528,7 @@ impl PhotoMode {
             let (title, hint, button) = off_view(&st);
             // In the browser the switch lives in Settings → Photos: an outlined button opens it.
             #[cfg(target_arch = "wasm32")]
-            if house::empty_state_outlined(ui, Some("groups"), title, hint, button.map(|_| SETTINGS_BUTTON)) {
+            if house::empty_view(ui, "people-off", "groups", title, hint, button.map(|_| SETTINGS_BUTTON), None).is_some() {
                 let _ = crate::account::request(&ctx, "photos-settings");
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -1087,14 +1087,14 @@ fn needs_models(st: &Json) -> bool {
 /// The off page's button in the browser: it opens Settings → Photos, where face recognition is
 /// switched on.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-const SETTINGS_BUTTON: &str = "Open face recognition settings";
+const SETTINGS_BUTTON: &str = "Turn on in Settings";
 
 /// The off page (an empty state): title, hint and the one main button (none while the models
 /// download, or for someone who may not turn it on).
 fn off_view(st: &Json) -> (&'static str, &'static str, Option<&'static str>) {
     const TITLE: &str = "Face recognition is off";
     if st["can_toggle"].as_bool() != Some(true) {
-        return (TITLE, "Ask the owner of this server to turn it on.", None);
+        return (TITLE, "Ask the server owner to turn on face grouping.", None);
     }
     let hint = "It groups the same face across your pictures. It runs on this server only; nothing is sent anywhere.";
     if st["download"]["busy"].as_bool() == Some(true) {

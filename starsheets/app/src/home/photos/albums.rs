@@ -526,13 +526,17 @@ impl PhotoMode {
         let shared = if t == Tab::Albums { self.alb.shared.clone() } else { Vec::new() };
         if list.is_empty() && shared.is_empty() {
             let (icon, title, hint) = if t == Tab::Albums {
-                ("collections", "No albums yet", "Click New album, or right-click pictures in Photos and choose Add to album.")
+                ("collections", "No albums yet", "Make one, or right-click pictures in Photos and choose Add to album.")
             } else if t == Tab::Events {
                 ("event", "No events yet", "Five or more pictures taken close together in time show up here.")
             } else {
                 ("location_on", "No places yet", "Pictures with a position (GPS) from folders you can edit show up here.")
             };
-            house::empty_state(ui, Some(icon), title, hint, None);
+            let button = (t == Tab::Albums).then_some("New album");
+            if house::empty_view(ui, "albums", icon, title, hint, button, None).is_some() {
+                self.alb.text.clear();
+                self.alb.ask = Ask::New;
+            }
             return;
         }
         let mut open = None;

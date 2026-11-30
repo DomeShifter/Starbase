@@ -305,6 +305,69 @@ pub fn empty_state_with_icon(
     clicked
 }
 
+/// What an [`empty_page`] drew: its buttons' responses (each `None` when not asked for).
+pub struct EmptyPage {
+    pub main: Option<Response>,
+    pub second: Option<Response>,
+}
+
+/// The one empty page for every app (card 127): a centred dim 48 px icon, a 16 px heading, one
+/// 14 px line, then up to two buttons side by side: the main one (`button`, filled) and a
+/// secondary one (`second`, outlined), e.g. "Turn on" and "Show as files". A page whose way
+/// forward is elsewhere passes only `second`. Starts [`space::XL`] from the top.
+pub fn empty_page(
+    ui: &mut Ui,
+    look: &Look,
+    icon: Option<egui::Image<'_>>,
+    heading: &str,
+    line: &str,
+    button: Option<&str>,
+    second: Option<&str>,
+) -> EmptyPage {
+    let mut out = EmptyPage { main: None, second: None };
+    ui.add_space(space::XL);
+    ui.vertical_centered(|ui| {
+        if let Some(img) = icon {
+            ui.add(img.fit_to_exact_size(vec2(48.0, 48.0)));
+            ui.add_space(space::M);
+        }
+        if !heading.is_empty() {
+            ui.label(RichText::new(heading).size(text::HEADING).strong().color(look.text));
+        }
+        if !line.is_empty() {
+            ui.add_space(space::XS);
+            ui.label(RichText::new(line).size(text::BODY).color(look.dim));
+        }
+        if button.is_none() && second.is_none() {
+            return;
+        }
+        ui.add_space(space::L);
+        // Measure the row first so the pair sits centred, main button on the left.
+        let pills: Vec<(bool, Pill)> = [(true, button), (false, second)]
+            .into_iter()
+            .filter_map(|(main, l)| l.map(|l| (main, if main { primary_button(look, l) } else { secondary_button(look, l) })))
+            .collect();
+        let widths: Vec<f32> = pills.iter().map(|(_, p)| pill_width(ui, p)).collect();
+        let total = widths.iter().sum::<f32>() + space::S * (widths.len() as f32 - 1.0);
+        let left = ui.max_rect().center().x - total / 2.0;
+        let top = ui.cursor().top();
+        let mut x = left;
+        for ((main, pill), w) in pills.into_iter().zip(widths) {
+            let rect = egui::Rect::from_min_size(egui::pos2(x, top), vec2(w, size::BUTTON_HEIGHT));
+            let r = ui.put(rect, pill);
+            x += w + space::S;
+            if main { out.main = Some(r) } else { out.second = Some(r) }
+        }
+    });
+    out
+}
+
+/// How wide a [`Pill`] lays out: its text plus padding, at least [`BUTTON_MIN_WIDTH`].
+fn pill_width(ui: &Ui, p: &Pill) -> f32 {
+    let w = ui.painter().layout_no_wrap(p.label.clone(), egui::FontId::proportional(text::BODY), Color32::WHITE).size().x;
+    (w + 2.0 * space::L).max(BUTTON_MIN_WIDTH).max(p.min.map_or(0.0, |m| m.x))
+}
+
 /// A quiet button: no frame until hovered, [`size::ROW_HEIGHT`] high, round; an optional icon
 /// before the text (`label` empty = icon only); lit with [`Look::selected`] when `on`. Toolbar
 /// actions, the selection bar, sorting: everything that is neither the main action nor a menu row.
@@ -597,6 +660,30 @@ mod tests {
     fn run(ctx: &egui::Context, f: impl FnMut(&mut Ui)) {
         let mut out = ctx.run_ui(egui::RawInput::default(), f);
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn empty_page_centres_main_and_secondary_buttons() {
+        for look in [&Look::LIGHT, &Look::DARK] {
+            let ctx = egui::Context::default();
+            let (mut both, mut one, mut none, mut mid) = (None, None, None, 0.0);
+            run(&ctx, |ui| {
+                mid = ui.max_rect().center().x;
+                both = Some(empty_page(ui, look, None, "Show this folder as photos?", "Line.", Some("Turn on"), Some("Show as files")));
+                one = Some(empty_page(ui, look, None, "Face grouping is off", "Line.", None, Some("Turn on in Settings")));
+                none = Some(empty_page(ui, look, None, "No matches", "Line.", None, None));
+            });
+            let both = both.unwrap();
+            let (m, s) = (both.main.unwrap().rect, both.second.unwrap().rect);
+            assert!(m.right() <= s.left(), "main left of secondary: {m:?} {s:?}");
+            assert!((m.top() - s.top()).abs() < 0.5, "one row");
+            assert!(((m.left() + s.right()) / 2.0 - mid).abs() < 1.0, "the pair is centred");
+            assert!((m.height() - size::BUTTON_HEIGHT).abs() < 0.5);
+            let one = one.unwrap();
+            assert!(one.main.is_none() && ((one.second.unwrap().rect.center().x) - mid).abs() < 1.0);
+            let none = none.unwrap();
+            assert!(none.main.is_none() && none.second.is_none());
+        }
     }
 
     #[test]

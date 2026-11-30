@@ -10,7 +10,7 @@ pub(super) enum PhotoNew {
 }
 
 /// Photos' "+ New" menu, top to bottom.
-pub(super) const PHOTO_NEW: [PhotoNew; 2] = [PhotoNew::Folder, PhotoNew::Upload];
+pub(super) const PHOTO_NEW: [PhotoNew; 2] = [PhotoNew::Upload, PhotoNew::Folder];
 
 impl PhotoNew {
     pub(super) fn label(self) -> &'static str {
@@ -105,7 +105,9 @@ impl Home {
     /// folder in the folder shown, or pictures from this computer (`grid`: a picture grid that
     /// takes uploads is shown).
     pub(super) fn photo_new_ui(&mut self, ui: &mut Ui, folder: Option<&str>, grid: bool) {
-        let new = header::new_button(ui, "photos:new");
+        // Card 127: "Upload" at the right of the top bar, next to the account picture.
+        let new = header::pill_button(ui, "photos:new", "upload", "Upload");
+        house::target(ui.ctx(), "photos:upload", new.rect);
         self.photos.up.btn = Some([new.rect.center().x, new.rect.center().y]);
         let open = egui::Popup::menu(&new).show(|ui| {
             house::menu(ui, 260.0);
@@ -345,7 +347,7 @@ mod tests {
     /// Photos' "+ New" menu: New folder, then Upload photos (spelt right), each with an icon.
     #[test]
     fn photos_new_menu_rows() {
-        assert_eq!(PHOTO_NEW.map(PhotoNew::label), ["New folder", "Upload photos"]);
+        assert_eq!(PHOTO_NEW.map(PhotoNew::label), ["Upload photos", "New folder"]);
         for row in PHOTO_NEW {
             assert!(!row.icon().is_empty(), "{row:?}");
         }

@@ -384,6 +384,35 @@ pub fn empty_state_outlined(ui: &mut Ui, icon: Option<&str>, title: &str, hint: 
     r.inner.clicked()
 }
 
+/// The shared empty page (design `ui::empty_page`, card 127): centred dim icon, 16 px heading,
+/// one 14 px line, an optional main button and an optional outlined secondary one. Targets
+/// `empty:<key>` (the heading), `empty:<key>:main`, `empty:<key>:second` and `empty:<label>` for
+/// each button. Returns which button was clicked.
+pub fn empty_view(ui: &mut Ui, key: &str, icon: &str, heading: &str, line: &str, button: Option<&str>, second: Option<&str>) -> Option<EmptyClick> {
+    let img = crate::icons::icon_in(icon, theme::text_dim());
+    let top = ui.cursor().top();
+    let got = ui::empty_page(ui, &look_in(BLUE), img, heading, line, button, second);
+    let ctx = ui.ctx().clone();
+    target(&ctx, &format!("empty:{key}"), egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top()));
+    let mut click = None;
+    for (r, part, label, which) in [(got.main, "main", button, EmptyClick::Main), (got.second, "second", second, EmptyClick::Second)] {
+        let Some(r) = r else { continue };
+        target(&ctx, &format!("empty:{key}:{part}"), r.rect);
+        target(&ctx, &format!("empty:{}", label.unwrap_or_default()), r.rect);
+        if r.clicked() {
+            click = Some(which);
+        }
+    }
+    click
+}
+
+/// Which button of an [`empty_view`] was clicked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmptyClick {
+    Main,
+    Second,
+}
+
 /// A Drive page with nothing on it: the shared empty state with an outlined "Upload files"
 /// button (when `upload`) and, under an "or" line, a plain "New folder" link (when `folder`).
 /// Targets `empty:Upload files` and `empty:New folder`. Returns which was clicked.
@@ -971,6 +1000,28 @@ mod tests {
         });
         h.run();
         assert!(h.query_by_label("Open face recognition settings").is_none());
+    }
+
+    /// Card 127: the shared empty page's secondary button ("Show as files") is a real button,
+    /// right of the main one, and reports `Second` when clicked.
+    #[test]
+    fn empty_view_secondary_button_clicks() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let got = std::cell::Cell::new(None);
+        let mut h = Harness::builder().with_size(egui::vec2(800.0, 400.0)).build_ui(|ui| {
+            ui.ctx().set_visuals(egui::Visuals::dark());
+            if let Some(c) = super::empty_view(ui, "ask", "photo_library", "Show this folder as photos?", "Line", Some("Turn on"), Some("Show as files")) {
+                got.set(Some(c));
+            }
+        });
+        h.run();
+        let (main, second) = (h.get_by_label("Turn on").rect(), h.get_by_label("Show as files").rect());
+        assert!(main.right() <= second.left(), "{main:?} {second:?}");
+        h.get_by_label("Show as files").click();
+        h.run();
+        drop(h);
+        assert_eq!(got.get(), Some(super::EmptyClick::Second));
     }
 
     /// Card 83: Drive's empty page has the outlined Upload files button and the New folder link

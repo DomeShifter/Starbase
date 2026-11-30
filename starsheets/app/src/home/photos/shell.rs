@@ -192,81 +192,75 @@ pub(super) enum ViewItem {
     Types,
     /// Newest first / Oldest first.
     Sort,
-    /// Narrow window only: the toolbar's buttons that no longer fit.
+    /// Starts the slideshow.
     Slideshow,
-    Scan,
 }
 
 /// The View menu, top to bottom: Show (set), Type, Sort. In a narrow window the toolbar's
 /// Slideshow and Scan now join it (when they apply), as one overflow menu. Upload is in the
 /// top bar's "+ New" menu at every width.
-pub(super) fn view_items(narrow: bool, grid: bool, slideshow: bool) -> Vec<ViewItem> {
+pub(super) fn view_items(grid: bool, slideshow: bool) -> Vec<ViewItem> {
     use ViewItem::*;
     let mut v = vec![Head("Show"), Set, Sep, Head("Type"), Types];
     if grid {
         v.extend([Sep, Head("Sort"), Sort]);
     }
-    if narrow {
-        v.push(Sep);
-        if slideshow {
-            v.push(Slideshow);
-        }
-        v.push(Scan);
+    if slideshow {
+        v.extend([Sep, Slideshow]);
     }
     v
 }
 
 impl Home {
-    /// The top bar in Photo Mode: back, name, "+ New", search; on the right View ▾, Scan now and
-    /// Slideshow (in a narrow window all but the account sit in one overflow menu).
+    /// The top bar in Photo Mode (card 127): the app logos and name, search, then only Upload
+    /// and the account picture. View options and Slideshow are in the page's ⋮ menu
+    /// ([`Home::photo_more_ui`]), Scan now is in Settings > Photos, and the Drive logo at the top
+    /// left goes back to Drive.
     pub(in crate::home) fn photo_top_ui(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
-        let narrow = ui.available_width() < 1100.0;
         let folder = self.photo_folder();
         let pm = &self.photos;
-        // Uploading, sorting and Slideshow belong to the picture grid (Photos and Timeline).
         let grid = folder.is_some() && pm.enabled == Some(true) && pm.alb.tab.folder_grid();
-        let slideshow = grid && !pm.pics.is_empty();
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             #[cfg(target_arch = "wasm32")]
             self.workspace_menu(ui, header::Workspace::Photos);
             #[cfg(not(target_arch = "wasm32"))]
             header::brand(ui, crate::icons::photos_logo(36.0), "Photos", Some("photo-logo"));
-            self.photo_new_ui(ui, folder.as_deref(), grid);
             header::search(ui, &mut self.search, "photo_search", "Search photos", "photo-search");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = house::S;
                 self.header_account(ui);
+                // Desktop has no Drive logo to click: it keeps a way back.
+                #[cfg(not(target_arch = "wasm32"))]
                 if header::switch(ui, "Return to Drive", "photo-exit", true) {
                     self.photos.set_on(&self.store, false);
                     self.search.clear();
                 }
-                let lit = self.photos.shell.filtering() || self.photos.shell.scope != Scope::Folder;
-                let items = view_items(narrow, grid, slideshow);
-                if narrow {
-                    let b = house::icon_button(ui, "filter_list", "View and more", lit);
-                    house::target(&ctx, "photo-menu", b.rect);
-                    egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                        house::menu(ui, 280.0);
-                        self.view_menu_ui(ui, &ctx, &items, folder.as_deref());
-                    });
-                    return;
-                }
-                if slideshow && ui.add(house::secondary_in("Slideshow", theme::BLUE)).clicked() {
-                    self.photos.slideshow(&ctx);
-                }
-                if !self.photos.browse_my_files() {
-                    self.photos.alb.ppl.scan.ui(ui, &self.store);
-                }
-                // Every top-bar button is BUTTON_HEIGHT tall with the same round corners (card 75).
-                let view = ui.add(house::quiet_with(Some("filter_list"), "View", lit).min_size(vec2(0.0, house::BUTTON_HEIGHT)));
-                house::target(&ctx, "photos:view-menu", view.rect);
-                egui::Popup::menu(&view).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                    house::menu(ui, 280.0);
-                    self.view_menu_ui(ui, &ctx, &items, folder.as_deref());
-                });
+                self.photo_new_ui(ui, folder.as_deref(), grid);
             });
         });
+    }
+
+    /// The ⋮ menu at the right of a picture grid's first row (card 127): View options (Show,
+    /// Type, Sort) and Slideshow. Targeted `photos:more`.
+    pub(in crate::home) fn photo_more_ui(&mut self, ui: &mut Ui) {
+        let folder = self.photo_folder();
+        let pm = &self.photos;
+        if !(folder.is_some() && pm.enabled == Some(true) && pm.alb.tab.folder_grid()) {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let items = view_items(true, !pm.pics.is_empty());
+        let lit = pm.shell.filtering() || pm.shell.scope != Scope::Folder;
+        let top = ui.max_rect().right_top();
+        let rect = egui::Rect::from_min_max(top - vec2(house::BUTTON_HEIGHT, 0.0), top + vec2(0.0, house::BUTTON_HEIGHT));
+        let mut row = ui.new_child(egui::UiBuilder::new().id_salt("photos_more").max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        let b = house::icon_button(&mut row, "more_vert", "View options and more", lit);
+        house::target(&ctx, "photos:more", b.rect);
+        let open = egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            house::menu(ui, 280.0);
+            self.view_menu_ui(ui, &ctx, &items, folder.as_deref());
+        });
+        self.photos.more_open = open.is_some();
     }
 
     /// The rows of the View menu (see [`view_items`]).
@@ -296,10 +290,6 @@ impl Home {
                         self.photos.slideshow(ctx);
                     }
                 }
-                ViewItem::Scan if !self.photos.browse_my_files() => {
-                    ui.horizontal_wrapped(|ui| self.photos.alb.ppl.scan.ui(ui, &self.store));
-                }
-                ViewItem::Scan => {}
             }
         }
     }
@@ -345,6 +335,7 @@ impl Home {
                 ui.separator();
             }
             if let Some(path) = self.photo_folder() {
+                self.photo_more_ui(ui);
                 self.photos.tab_ui(ui, &self.store, &path);
             }
         } else {
@@ -361,7 +352,10 @@ impl Home {
                 }
                 // No rule between the folders and the pictures: the gap alone separates them.
                 if let Some(path) = self.photo_folder() {
-                    ui.vertical(|ui| self.photos.tab_ui(ui, &self.store, &path));
+                    ui.vertical(|ui| {
+                        self.photo_more_ui(ui);
+                        self.photos.tab_ui(ui, &self.store, &path)
+                    });
                 }
             });
         }
@@ -482,13 +476,12 @@ mod tests {
     #[test]
     fn the_view_menu_has_show_type_sort() {
         let heads = |v: Vec<ViewItem>| v.into_iter().filter_map(|i| if let ViewItem::Head(h) = i { Some(h) } else { None }).collect::<Vec<_>>();
-        assert_eq!(heads(view_items(false, true, true)), ["Show", "Type", "Sort"]);
-        assert_eq!(heads(view_items(false, false, false)), ["Show", "Type"]);
-        let wide = view_items(false, true, true);
-        assert!(!wide.contains(&ViewItem::Scan));
-        let narrow = view_items(true, true, true);
-        assert!(narrow.ends_with(&[ViewItem::Sep, ViewItem::Slideshow, ViewItem::Scan]));
-        assert!(view_items(true, false, false).ends_with(&[ViewItem::Sep, ViewItem::Scan]));
+        assert_eq!(heads(view_items(true, true)), ["Show", "Type", "Sort"]);
+        assert_eq!(heads(view_items(false, false)), ["Show", "Type"]);
+        // Card 127: Slideshow is the ⋮ menu's last row when there are pictures; Scan now is gone
+        // (Settings > Photos).
+        assert!(view_items(true, true).ends_with(&[ViewItem::Sep, ViewItem::Slideshow]));
+        assert!(!view_items(true, false).contains(&ViewItem::Slideshow));
     }
 
     fn pic(id: &str, labels: &[&str], ai: &[&str]) -> Pic {
