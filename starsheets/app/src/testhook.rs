@@ -417,6 +417,8 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         // The Paste standard (crate starbase-clipboard).
         "pastePromptShown": starbase_clipboard::prompt_shown(),
         "ownCopyCurrent": starbase_clipboard::own_copy_current(),
+        // Card 85: how many conditional-format and data-validation rules the active sheet holds (the cf and dv panels add them).
+        "ruleCounts": doc.wb.active().map(|sh| json!({ "cf": sh.cond_formats.len(), "dv": sh.validations.len() })),
         "targets": crate::house::targets(ctx),
         "cmdsearch": crate::house::cmdsearch_state(ctx),
         "account": crate::account::test_state(ctx),

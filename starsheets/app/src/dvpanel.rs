@@ -20,7 +20,7 @@ use crate::cfpanel::{c32, date_number, hex, rgb_of};
 use crate::theme;
 
 const GREEN: Color32 = crate::house::GREEN;
-const PANEL_W: f32 = 320.0;
+const PANEL_W: f32 = 312.0;
 /// Asks the panel to open with a new drop-down rule (Insert › Drop-down), through egui's memory.
 pub const DROPDOWN_REQUEST: &str = "starsheets_dv_dropdown";
 
@@ -244,61 +244,48 @@ impl DvPanel {
         if !self.open {
             return;
         }
-        egui::Panel::right("starsheets_dv")
-            .exact_size(PANEL_W + 32.0 + crate::house::SCROLL_ROOM)
-            .resizable(false)
-            .frame(crate::house::panel_frame())
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Data validation rules").size(16.0).color(theme::TEXT));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new(RichText::new("✕").size(16.0)).frame(false)).on_hover_text("Close").clicked() {
-                            self.close();
+        let closed = crate::panels::framed(ui, "starsheets_dv", "Data validation rules", "dv", |ui| {
+            ui.set_width(PANEL_W);
+            if let Some(mut d) = self.draft.take() {
+                match self.editor(ui, &mut d) {
+                    // Done: keep what is applied, back to the list.
+                    Some(true) => {
+                        self.tried = true;
+                        self.update_preview(app, &d);
+                        if self.error.is_none() {
+                            self.preview = None;
+                            self.applied = None;
+                            self.tried = false;
+                        } else {
+                            self.draft = Some(d);
                         }
-                    });
-                });
-                ui.add_space(8.0);
-                egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(crate::house::panel_scroll_height(ui)).show(ui, |ui| {
-                    crate::house::form_style(ui);
-                    ui.set_width(PANEL_W);
-                    if let Some(mut d) = self.draft.take() {
-                        match self.editor(ui, &mut d) {
-                            // Done: keep what is applied, back to the list.
-                            Some(true) => {
-                                self.tried = true;
-                                self.update_preview(app, &d);
-                                if self.error.is_none() {
-                                    self.preview = None;
-                                    self.applied = None;
-                                    self.tried = false;
-                                } else {
-                                    self.draft = Some(d);
-                                }
-                            }
-                            // Remove rule: take off what is on the sheet for it.
-                            Some(false) => {
-                                let mut h = crate::hostdata::read(app);
-                                if let Some(a) = self.applied.take() {
-                                    remove(app, &a, &mut h);
-                                }
-                                crate::hostdata::write(app, h);
-                                self.preview = None;
-                                self.error = None;
-                                let none_left = app.session.active().and_then(|x| x.wb.active()).is_none_or(|sh| sh.validations.is_empty());
-                                if none_left {
-                                    self.open = false;
-                                }
-                            }
-                            None => {
-                                self.update_preview(app, &d);
-                                self.draft = Some(d);
-                            }
-                        }
-                    } else {
-                        self.list(app, ui);
                     }
-                });
-            });
+                    // Remove rule: take off what is on the sheet for it.
+                    Some(false) => {
+                        let mut h = crate::hostdata::read(app);
+                        if let Some(a) = self.applied.take() {
+                            remove(app, &a, &mut h);
+                        }
+                        crate::hostdata::write(app, h);
+                        self.preview = None;
+                        self.error = None;
+                        let none_left = app.session.active().and_then(|x| x.wb.active()).is_none_or(|sh| sh.validations.is_empty());
+                        if none_left {
+                            self.open = false;
+                        }
+                    }
+                    None => {
+                        self.update_preview(app, &d);
+                        self.draft = Some(d);
+                    }
+                }
+            } else {
+                self.list(app, ui);
+            }
+        });
+        if closed {
+            self.close();
+        }
     }
 
     /// The rule cards: range and criterion; click to edit, bin to remove.
@@ -318,16 +305,23 @@ impl DvPanel {
             if resp.hovered() {
                 p.rect_filled(r, 0.0, theme::MENU_HOVER);
             }
-            p.text(r.left_center() + vec2(12.0, -10.0), egui::Align2::LEFT_CENTER, &d.range, egui::FontId::proportional(13.5), theme::TEXT);
+            p.text(
+                r.left_center() + vec2(12.0, -10.0),
+                egui::Align2::LEFT_CENTER,
+                &d.range,
+                egui::FontId::proportional(crate::house::BODY),
+                theme::TEXT,
+            );
             p.text(
                 r.left_center() + vec2(12.0, 10.0),
                 egui::Align2::LEFT_CENTER,
                 clip(&describe(&d), 44),
-                egui::FontId::proportional(12.0),
+                egui::FontId::proportional(crate::house::NOTE),
                 theme::TEXT_DIM,
             );
             let bin = egui::Rect::from_center_size(egui::pos2(r.right() - 20.0, r.center().y), vec2(28.0, 28.0));
             let b = ui.interact(bin, ui.scope_id().with(("dv_bin", i)), Sense::click());
+            crate::house::target(ui.ctx(), &format!("dv:bin:{i}"), bin);
             if (resp.hovered() || b.hovered())
                 && let Some(img) = crate::icons::icon("delete")
             {
@@ -351,7 +345,9 @@ impl DvPanel {
             crate::hostdata::write(app, h);
         }
         ui.add_space(12.0);
-        if ui.add(egui::Button::new(RichText::new("+  Add rule").size(14.0).color(GREEN)).frame(false)).clicked() {
+        let add = ui.add(crate::house::quiet_in("+  Add rule", GREEN));
+        crate::house::target(ui.ctx(), "dv:add_rule", add.rect);
+        if add.clicked() {
             self.draft = Some(Draft::new(selection_text(app)));
             self.applied = None;
             self.preview = None;
@@ -361,10 +357,10 @@ impl DvPanel {
 
     /// The rule editor. Returns Some(true) for Done, Some(false) for Remove rule.
     fn editor(&mut self, ui: &mut Ui, d: &mut Draft) -> Option<bool> {
-        ui.label(RichText::new("Apply to range").size(14.0).strong());
-        ui.add(egui::TextEdit::singleline(&mut d.range).desired_width(PANEL_W).margin(vec2(8.0, 8.0)));
+        ui.label(RichText::new("Apply to range").size(crate::house::BODY).strong());
+        crate::house::text_box(ui, "dv:range", &mut d.range, "");
         ui.add_space(12.0);
-        ui.label(RichText::new("Criteria").size(14.0).strong());
+        ui.label(RichText::new("Criteria").size(crate::house::BODY).strong());
         ui.add_space(4.0);
         let labels: Vec<&str> = CRITERIA.iter().map(|c| c.0).collect();
         let dividers: Vec<usize> = CRITERIA.iter().enumerate().filter(|(_, c)| c.2).map(|(i, _)| i).collect();
@@ -374,11 +370,11 @@ impl DvPanel {
 
         // Advanced options.
         ui.add_space(10.0);
-        egui::CollapsingHeader::new(RichText::new("Advanced options").size(14.0).strong()).default_open(false).show(ui, |ui| {
+        egui::CollapsingHeader::new(RichText::new("Advanced options").size(crate::house::BODY).strong()).default_open(false).show(ui, |ui| {
             ui.checkbox(&mut d.help_on, "Show help text for a selected cell");
             if d.help_on {
                 let hint = default_help(d);
-                ui.add(egui::TextEdit::singleline(&mut d.help).hint_text(hint).desired_width(PANEL_W - 24.0).margin(vec2(8.0, 6.0)));
+                crate::house::text_box(ui, "dv:help", &mut d.help, &hint);
             }
             ui.add_space(6.0);
             ui.label(RichText::new("If the data is invalid:").color(theme::TEXT_DIM));
@@ -400,17 +396,14 @@ impl DvPanel {
         }
         ui.add_space(14.0);
         let mut out = None;
-        ui.horizontal(|ui| {
-            ui.add_space(PANEL_W - 230.0);
-            if ui.add(crate::house::secondary("Remove rule")).clicked() {
-                out = Some(false);
-            }
-            let done = ui.add(crate::house::primary("Done"));
-            crate::house::target(ui.ctx(), "dv:done", done.rect);
-            if done.clicked() {
-                out = Some(true);
-            }
-        });
+        let rs = starbase_design::ui::dialog_footer(ui, theme::look(), &["Remove rule", "Done"], true);
+        crate::house::target(ui.ctx(), "dv:remove", rs[0].rect);
+        crate::house::target(ui.ctx(), "dv:done", rs[1].rect);
+        if rs[0].clicked() {
+            out = Some(false);
+        } else if rs[1].clicked() {
+            out = Some(true);
+        }
         out
     }
 
@@ -455,7 +448,7 @@ impl DvPanel {
 /// The inputs under the criteria box for the chosen criterion.
 fn criterion_inputs(ui: &mut Ui, d: &mut Draft) {
     let boxed = |ui: &mut Ui, s: &mut String, hint: &str| {
-        ui.add(egui::TextEdit::singleline(s).hint_text(hint).desired_width(PANEL_W - 8.0).margin(vec2(8.0, 8.0)));
+        crate::house::text_box(ui, "dv:text", s, hint);
     };
     match d.crit() {
         Crit::Dropdown => {
