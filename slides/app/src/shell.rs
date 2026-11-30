@@ -476,7 +476,7 @@ impl Shell {
             let look = starbase_design::ui::Look::pick(pal.dark);
             let top = ui.min_rect().bottom();
             let page = egui::Rect::from_min_max(egui::pos2(ctx.content_rect().left(), top), ctx.content_rect().max);
-            for (name, rect) in d.history_panel(&ctx, &look, page) {
+            for (name, rect) in d.history_panel(&ctx, look, page) {
                 target(&ctx, &name, rect);
             }
             if let Some((name, bytes)) = d.take_picture() {

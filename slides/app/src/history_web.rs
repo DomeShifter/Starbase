@@ -184,7 +184,7 @@ impl Panel {
         }
         let mut outs = Vec::new();
         if self.st.open && self.st.selected.is_some_and(|v| v != CURRENT) {
-            egui::Area::new(egui::Id::new("slides-history-bar")).order(egui::Order::Foreground).fixed_pos(area.min).show(ctx, |ui| {
+            egui::Area::new(egui::Id::unique("slides-history-bar")).order(egui::Order::Foreground).fixed_pos(area.min).show(ctx, |ui| {
                 ui.set_width(area.width() - vh::panel_width(area.width()));
                 egui::Frame::new().fill(look.card).inner_margin(8).show(ui, |ui| {
                     outs.push(vh::history_bar(ui, look, &self.list.rows, &mut self.st));
