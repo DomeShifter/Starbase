@@ -24,6 +24,10 @@ def main():
     tree = lambda: (S.snapshot("home.photos") or {}).get("tree") or {}
     count = lambda: (S.snapshot("home.photos") or {}).get("count") or 0
     tg = lambda: S.snapshot("targets") or {}
+    lines = lambda: (S.snapshot("home.photos") or {}).get("countLines") or []
+    def once(label, n, word="pictures"):
+        # The count shows ONCE, short ("7 pictures"), and stays on one line (no wrap marker).
+        l = lines(); rec(f"{label}: count line once, short", l == [f"{n} {word if n != 1 else word[:-1]}"], l)
     S = ui.Session(br, base=base); S.sign_in("ada")
     S.open("drive"); S.pg.set_viewport_size({"width": w, "height": 720}); time.sleep(1.5); S.hook("home:photos", on=True); time.sleep(2.5); S.hook("home:photos:enable"); time.sleep(5)
     if w >= 700: S.click_text("Library"); time.sleep(4)
@@ -40,12 +44,12 @@ def main():
     t = tree(); sub = count()
     rec("folder opens on Include subfolders", t.get("side") == "Include subfolders" and not t.get("libraryView"), f"side={t.get('side')} count={sub}")
     rec("folder narrows the grid", 0 < sub <= lib, f"{sub} of {lib}")
-    S.shot(f"{p}-2-folder-sub")
+    once("folder with subfolders", sub); S.shot(f"{p}-2-folder-sub")
     if "photos:menu:close" in tg(): S.click_text("photos:menu:close"); time.sleep(1.5)
     S.click_text("photos:scope:this"); time.sleep(4)
     only = count()
     rec("This folder: grid <= with subfolders", only <= sub and tree().get("side") == "This folder", f"{only} <= {sub}")
-    S.shot(f"{p}-3-this-folder")
+    once("this folder", only); S.shot(f"{p}-3-this-folder")
     # Server folders: expand Media, open Holiday (7 with subfolders, 4 alone), the 150-character folder, a shared folder.
     media = "ada/starbase-mounts/Media"
     if w >= 700:
@@ -62,7 +66,7 @@ def main():
         S.click_text("photos:scope:this"); time.sleep(4)
         rec("Holiday This folder = 4", count() == 4, count())
         S.click_text("photos:scope:all"); time.sleep(3)
-        S.shot(f"{p}-5-holiday")
+        once("Holiday with subfolders", 7); S.shot(f"{p}-5-holiday")
         longr = next((r for r in tree().get("tree", {}).get("rows") or [] if "LongName" in r), None)
         rec("150-char folder row exists", longr is not None and len(longr.split("/")[-1]) == 150, longr and len(longr))
         if longr:

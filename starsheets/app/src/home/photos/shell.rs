@@ -607,6 +607,7 @@ impl Home {
     /// Above the grid: the crumbs ("Library › …"), the This folder / Include subfolders switch and
     /// the count line. Library (everything) has no folder, so the switch is off there.
     fn photo_place_ui(&mut self, ui: &mut Ui) {
+        self.photos.header_count = None;
         if self.photos.alb.tab != Tab::Photos {
             return;
         }
@@ -645,7 +646,8 @@ impl Home {
             if !library && let Some(c) = &self.photos.counts {
                 let all = c.iter().filter(|(k, _)| under(k, &current)).map(|(_, n)| *n).sum();
                 let line = foldertree::count_line(side, c.get(&current).copied().unwrap_or(0), all, ("picture", "pictures"));
-                ui.label(RichText::new(line).size(house::NOTE).color(theme::text_dim()));
+                ui.add(egui::Label::new(RichText::new(&line).size(house::NOTE).color(theme::text_dim())).wrap_mode(egui::TextWrapMode::Extend));
+                self.photos.header_count = Some(line);
             }
         });
     }

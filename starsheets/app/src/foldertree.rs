@@ -349,14 +349,15 @@ pub fn thousands(n: u64) -> String {
     out
 }
 
-/// The count line beside the switch; the chosen side comes first.
+/// The one short count line beside the switch: how many are in the view the switch chose
+/// ("7 pictures"). Drive and Photos both draw it; the other side's number is the switch's job.
 /// `noun`: ("item", "items") or ("picture", "pictures").
 pub fn count_line(scope: Scope, here: u64, all: u64, noun: (&str, &str)) -> String {
-    let n = |c: u64| format!("{} {}", thousands(c), if c == 1 { noun.0 } else { noun.1 });
-    match scope {
-        Scope::ThisFolder => format!("{} in this folder · {} with subfolders", n(here), thousands(all)),
-        Scope::WithSubfolders => format!("{} with subfolders · {} in this folder", n(all), thousands(here)),
-    }
+    let c = match scope {
+        Scope::ThisFolder => here,
+        Scope::WithSubfolders => all,
+    };
+    format!("{} {}", thousands(c), if c == 1 { noun.0 } else { noun.1 })
 }
 
 /// Why Share (and the switch, for a failed folder) is greyed, or none when it is not.
@@ -730,9 +731,9 @@ mod tests {
     #[test]
     fn count_line_chosen_side_first() {
         let it = ("item", "items");
-        assert_eq!(count_line(Scope::ThisFolder, 6, 214, it), "6 items in this folder · 214 with subfolders");
-        assert_eq!(count_line(Scope::WithSubfolders, 6, 214, it), "214 items with subfolders · 6 in this folder");
-        assert_eq!(count_line(Scope::WithSubfolders, 1, 10482, ("picture", "pictures")), "10,482 pictures with subfolders · 1 in this folder");
+        assert_eq!(count_line(Scope::ThisFolder, 6, 214, it), "6 items");
+        assert_eq!(count_line(Scope::WithSubfolders, 6, 214, it), "214 items");
+        assert_eq!(count_line(Scope::WithSubfolders, 1, 10482, ("picture", "pictures")), "10,482 pictures");
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(1022), "1,022");
         assert_eq!(thousands(1_000_000), "1,000,000");

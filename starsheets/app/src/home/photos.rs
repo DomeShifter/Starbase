@@ -435,6 +435,10 @@ pub(super) struct PhotoMode {
     pub ftree: crate::foldertree::Tree,
     /// Pictures directly in each folder, from the last whole-library listing (None: not yet).
     pub counts: Option<std::collections::BTreeMap<String, u64>>,
+    /// The count line the folder header drew this frame (the grid bar then leaves its own out).
+    pub header_count: Option<String>,
+    /// The count the grid bar drew this frame (test hook: the count must show once).
+    bar_count: Option<String>,
     /// The tree's switch side, remembered (None: not read from the settings yet).
     pub tree_side: Option<crate::foldertree::Scope>,
     /// Upload from this device (upload.rs).
@@ -508,6 +512,8 @@ impl Default for PhotoMode {
             folder_chip: None,
             ftree: crate::foldertree::Tree::default(),
             counts: None,
+            header_count: None,
+            bar_count: None,
             tree_side: None,
             out: Vec::new(),
             bg_open: false,
@@ -1616,11 +1622,15 @@ impl PhotoMode {
                 ui.set_min_height(house::BUTTON_HEIGHT);
             }
             let n = self.pics.len();
-            let mut text = format!("{n} {}", if n == 1 { "picture" } else { "pictures" });
+            // In a folder the header's count line is the one count; the grid bar only adds "preparing".
+            let mut text = if self.header_count.is_some() { String::new() } else { format!("{n} {}", if n == 1 { "picture" } else { "pictures" }) };
             if self.waiting > 0 {
-                text.push_str(&format!(" · preparing {}", self.waiting));
+                text.push_str(&format!("{}preparing {}", if text.is_empty() { "" } else { " · " }, self.waiting));
             }
-            ui.label(RichText::new(text).size(house::NOTE).color(theme::text_dim()));
+            self.bar_count = Some(text.clone()).filter(|t| !t.is_empty());
+            if !text.is_empty() {
+                ui.add(egui::Label::new(RichText::new(text).size(house::NOTE).color(theme::text_dim())).wrap_mode(egui::TextWrapMode::Extend));
+            }
             self.folder_chip_ui(ui);
         });
     }
@@ -1650,6 +1660,7 @@ impl PhotoMode {
     pub(super) fn test_state(&self, shown: bool) -> Json {
         use serde_json::json;
         let has = |id: &str, s: u32| self.tex.has(&(id.to_string(), s));
+        let count_lines: Vec<String> = [self.header_count.clone(), self.bar_count.clone()].into_iter().flatten().collect();
         json!({
             "on": self.on,
             "bgMenuOpen": self.bg_open,
@@ -1692,6 +1703,7 @@ impl PhotoMode {
             "waiting": self.waiting,
             "error": self.error,
             "count": self.pics.len(),
+            "countLines": count_lines,
             "library": self.dated_state(),
             "tree": {
                 "tree": self.ftree.snapshot(),
