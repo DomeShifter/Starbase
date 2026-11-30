@@ -379,6 +379,8 @@ pub struct Shell {
 const COMPACT_APP: &str = "slides";
 /// Room kept at the toolbar's right end for the compact-mode arrow.
 const ARROW_ROOM: f32 = 40.0;
+/// Room kept in compact mode for the labelled "Show menus" control (40 px clipped it off the bar).
+const SHOW_MENUS_ROOM: f32 = 120.0;
 
 /// Where the Slideshow button was drawn last (egui points, which are CSS pixels), in egui's
 /// temporary data: the browser build asks for full screen when a click lands there (`fullscreen`).
@@ -696,7 +698,14 @@ impl Shell {
                         }
                     })
                     .collect();
-                let out = starbase_design::ui::overflow_toolbar(ui, look, "slides-tools", ARROW_ROOM, icons::icon("more_vert", pal.text), &mut items);
+                let out = starbase_design::ui::overflow_toolbar(
+                    ui,
+                    look,
+                    "slides-tools",
+                    if compact { SHOW_MENUS_ROOM } else { ARROW_ROOM },
+                    icons::icon("more_vert", pal.text),
+                    &mut items,
+                );
                 split = (out.shown, out.hidden);
                 if let Some(r) = out.more {
                     target(ui.ctx(), "toolbar:more", r);

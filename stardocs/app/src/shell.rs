@@ -1208,6 +1208,8 @@ impl Shell {
                 Mode::Editing => "editing",
             },
             "compact": self.flags.compact,
+            // The command search (Alt+/), at the top as Sheets reports it.
+            "cmdsearch": self.ctx.as_ref().map_or(Value::Null, cmdsearch_state),
             "fullscreen": starbase_design::browser::is_fullscreen(),
             "wordCountShown": self.flags.words,
             "pagesSideBySide": self.flags.pages.word(),

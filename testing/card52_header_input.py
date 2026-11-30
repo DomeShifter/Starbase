@@ -90,12 +90,13 @@ def reload(s):
 
 
 def set_theme(s):
-    """Sheets keeps its own theme (the browser colour preference alone left the dark shots light): ask for it.
-    Docs and Slides follow the browser's colour preference (the Session's theme)."""
-    if app != "sheets":
+    """Sheets and Slides keep their own theme (the browser colour preference alone left the dark shots light): ask for it.
+    Docs is light only."""
+    if app == "docs":
         return
     try:
-        s.hook("view.theme", mode=tag)
+        # Slides is light unless asked (its "theme" command); the browser preference alone is ignored.
+        s.hook("view.theme" if app == "sheets" else "theme", mode=tag)
     except Exception as e:
         print("theme switch failed:", e, flush=True)
     time.sleep(1)
@@ -152,8 +153,7 @@ for app, theme in [(a, t) for a in APPS for t in ("light", "dark")]:
         s.pg.screenshot(path=f"shots/header-{app}-{theme}-compact.png")
         click(s, "toolbar:compact")
         time.sleep(1.5)
-        if app != "slides":  # Slides' DeckCraft chrome has no Show menus control yet
-            check("'Show menus' brings them back", st(s, "compact") is False and tgt(s, "menu:View") is not None)
+        check("'Show menus' brings them back", st(s, "compact") is False and tgt(s, "menu:View") is not None)
         # F10 + arrows + Enter opens a menu (look at the shot: Edit open).
         s.pg.keyboard.press("F10")
         s.pg.keyboard.press("ArrowRight")
@@ -164,16 +164,14 @@ for app, theme in [(a, t) for a in APPS for t in ("light", "dark")]:
         s.pg.keyboard.press("Escape")
         # Search menus: the box, then Alt+/.
         click(s, "bar:search")
-        if app == "sheets":  # Docs/Slides do not report the search state to the hook: shot only
-            check("Search menus box opens the search", search_open(s), st(s, "cmdsearch"))
+        check("Search menus box opens the search", search_open(s), st(s, "cmdsearch"))
         s.pg.keyboard.press("Escape")
         time.sleep(1)
         s.pg.mouse.click(640, 420)  # focus the page, not a field
         s.pg.keyboard.press("Alt+Slash")
         time.sleep(1.5)
         s.pg.screenshot(path=f"shots/header-{app}-{theme}-altslash.png")
-        if app == "sheets":
-            check("Alt+/ opens the search", search_open(s), st(s, "cmdsearch"))
+        check("Alt+/ opens the search", search_open(s), st(s, "cmdsearch"))
         # The avatar: opens the account menu with the way home.
         s.pg.keyboard.press("Escape")
         check("avatar target", click(s, "bar:account") is not None)
