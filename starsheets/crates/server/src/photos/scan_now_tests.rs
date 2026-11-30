@@ -26,6 +26,7 @@ async fn scan_now_queues_only_my_folders_and_waits_between_asks() {
         auth: true,
         site: None,
         rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
         oidc: None,
     });
     for (u, f) in [("ada", "ada/Pics"), ("bob", "bob/Mine")] {

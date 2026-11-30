@@ -49,6 +49,7 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
         auth: true,
         site: None,
         rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
         oidc: None,
     });
     let id = |p: &str| ids[p].clone();

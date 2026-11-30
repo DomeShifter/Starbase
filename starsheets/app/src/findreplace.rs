@@ -121,12 +121,11 @@ impl FindReplace {
             .show(ctx, |ui| {
                 house::card_frame().show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let r = ui.add(
-                            egui::TextEdit::singleline(&mut self.bar_text)
-                                .desired_width(200.0)
-                                .margin(vec2(house::M, house::S + 1.0))
-                                .hint_text("Find in sheet"),
-                        );
+                        let r = ui
+                            .allocate_ui(vec2(200.0, house::FIELD_HEIGHT), |ui| {
+                                house::text_box(ui, "findbar:text", &mut self.bar_text, "Find in sheet")
+                            })
+                            .inner;
                         if self.bar_focus {
                             r.request_focus();
                             self.bar_focus = false;
@@ -150,21 +149,21 @@ impl FindReplace {
                             (None, n) => format!("{n} found"),
                         };
                         ui.label(RichText::new(shown).size(house::BODY).color(crate::theme::TEXT_DIM));
-                        let icon = |ui: &mut egui::Ui, name: &str, fallback: &str, tip: &str| match crate::icons::icon(name) {
-                            Some(img) => ui.add(egui::Button::image(img).frame(false)).on_hover_text(tip),
-                            None => ui.add(egui::Button::new(fallback).frame(false)).on_hover_text(tip),
+                        let icon = |ui: &mut egui::Ui, name: &str, tag: &str, tip: &str| {
+                            let r = house::icon_button(ui, name, tip, false);
+                            house::target(ui.ctx(), tag, r.rect);
+                            r.clicked()
                         };
-                        if icon(ui, "keyboard_arrow_up", "▲", "Previous (Shift+Enter)").clicked() {
+                        if icon(ui, "keyboard_arrow_up", "findbar:prev", "Previous (Shift+Enter)") {
                             go = Some(-1);
                         }
-                        if icon(ui, "keyboard_arrow_down", "▼", "Next (Enter)").clicked() {
+                        if icon(ui, "keyboard_arrow_down", "findbar:next", "Next (Enter)") {
                             go = Some(1);
                         }
-                        if ui.add(egui::Button::new(RichText::new("⋮").size(16.0)).frame(false)).on_hover_text("Find and replace (Ctrl+H)").clicked()
-                        {
+                        if icon(ui, "more_vert", "findbar:more", "Find and replace (Ctrl+H)") {
                             full = true;
                         }
-                        if icon(ui, "close", "✕", "Close (Esc)").clicked() {
+                        if icon(ui, "close", "findbar:close", "Close (Esc)") {
                             close = true;
                         }
                     });
@@ -209,19 +208,14 @@ impl FindReplace {
         let mut closed = false;
         let mut action = None;
         house::dialog(ctx, "starsheets_find_replace", 460.0, "Find and replace", Some(&mut closed), |ui| {
-            let field = |ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str| {
+            let field = |ui: &mut egui::Ui, label: &str, salt: &str, text: &mut String, hint: &str| {
                 ui.horizontal(|ui| {
                     label_cell(ui, label);
-                    ui.add(
-                        egui::TextEdit::singleline(text)
-                            .desired_width(460.0 - 110.0 - house::S)
-                            .margin(vec2(house::M, house::S + 1.0))
-                            .hint_text(hint),
-                    )
+                    house::text_box(ui, salt, text, hint)
                 })
                 .inner
             };
-            let r = field(ui, "Find", &mut self.find, "");
+            let r = field(ui, "Find", "find:find", &mut self.find, "");
             if self.focus {
                 r.request_focus();
                 self.focus = false;
@@ -229,13 +223,13 @@ impl FindReplace {
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 action = Some("find");
             }
-            field(ui, "Replace with", &mut self.with, "");
+            field(ui, "Replace with", "find:with", &mut self.with, "");
             ui.horizontal(|ui| {
                 label_cell(ui, "Search");
                 house::select(ui, "find_scope", 460.0 - 110.0 - house::S, &mut self.scope, SCOPES, &[]);
             });
             if self.scope == 2 {
-                field(ui, "", &mut self.range, "e.g. Sheet1!A1:D20");
+                field(ui, "", "find:range", &mut self.range, "e.g. Sheet1!A1:D20");
             }
             ui.add_space(house::XS);
             ui.checkbox(&mut self.match_case, "Match case");
@@ -248,12 +242,16 @@ impl FindReplace {
             ui.add_space(house::XL - house::S);
             ui.horizontal(|ui| {
                 for (label, what) in [("Find", "find"), ("Replace", "replace"), ("Replace all", "all")] {
-                    if ui.add(house::secondary(label).min_size(vec2(0.0, house::BUTTON_HEIGHT))).clicked() {
+                    let b = ui.add(house::secondary(label).min_size(vec2(0.0, house::BUTTON_HEIGHT)));
+                    house::target(ui.ctx(), &format!("find:{what}"), b.rect);
+                    if b.clicked() {
                         action = Some(what);
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(house::primary("Done")).clicked() {
+                    let b = ui.add(house::primary("Done"));
+                    house::target(ui.ctx(), "find:done", b.rect);
+                    if b.clicked() {
                         action = Some("done");
                     }
                 });

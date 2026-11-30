@@ -157,6 +157,86 @@ fn read_cells(wb: &Workbook, index: usize, cells: &str) -> Result<Json, Fail> {
     Ok(Json::Array(rows))
 }
 
+// ---------------------------------------------------------------- following source changes
+
+/// Most cells one announcement names; more counts as "everything changed".
+pub const CHANGED_MAX: usize = 1_000;
+
+/// What changed in a source file since it last announced (card #73): the importing rooms read
+/// again only the imports whose range touches it. Carries cell positions and names only, never
+/// values: values are still read through `fetch_allowed` with the allower's rights.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SourceChange {
+    /// Too much to name, a sheet added, removed, renamed or moved, or a named range changed.
+    Everything,
+    Cells {
+        /// (sheet name, sheet position, the cells): one cell, or from a spilling formula to the
+        /// sheet's end (what it spills into can't be told from the cell alone).
+        cells: Vec<(String, usize, RangeRef)>,
+        /// The source's named ranges that cover any of those cells.
+        names: Vec<String>,
+    },
+}
+
+/// What changed between two versions of a source workbook. Cells whose result changed count:
+/// a formula's cached result is part of the cell.
+pub fn source_change(before: &Workbook, after: &Workbook) -> SourceChange {
+    let same_sheets = before.sheets.len() == after.sheets.len()
+        && before.sheets.iter().zip(&after.sheets).all(|(b, a)| b.uid.get() == a.uid.get() && b.name == a.name);
+    if !same_sheets || before.names != after.names {
+        return SourceChange::Everything;
+    }
+    let mut cells = Vec::new();
+    for (index, (b, a)) in before.sheets.iter().zip(&after.sheets).enumerate() {
+        if Arc::ptr_eq(a, b) {
+            continue;
+        }
+        for at in a.cells.diff(&b.cells) {
+            if cells.len() >= CHANGED_MAX {
+                return SourceChange::Everything;
+            }
+            let spills = |c: Option<&gridcraft_engine::model::Cell>| c.is_some_and(|c| matches!(c.value, Value::Array(_)));
+            let end = if spills(b.cells.get(at)) || spills(a.cells.get(at)) { CellRef::new(MAX_ROWS - 1, MAX_COLS - 1) } else { at };
+            cells.push((a.name.clone(), index, RangeRef::new(at, end)));
+        }
+    }
+    let names = after
+        .names
+        .iter()
+        .filter(|n| {
+            let (sheet, part) = split_range(n.formula.trim());
+            let (Some(sheet), Some(r)) = (sheet, parse_cells(part)) else { return false };
+            cells.iter().any(|(name, _, c)| name.eq_ignore_ascii_case(&sheet) && meet(c, &r))
+        })
+        .map(|n| n.name.clone())
+        .collect();
+    SourceChange::Cells { cells, names }
+}
+
+/// Whether two ranges share a cell (either may be written corner to corner either way round).
+fn meet(a: &RangeRef, b: &RangeRef) -> bool {
+    let span = |r: &RangeRef| (r.start.row.min(r.end.row), r.start.row.max(r.end.row), r.start.col.min(r.end.col), r.start.col.max(r.end.col));
+    let ((t1, b1, l1, r1), (t2, b2, l2, r2)) = (span(a), span(b));
+    t1 <= b2 && t2 <= b1 && l1 <= r2 && l2 <= r1
+}
+
+/// Whether an import of `range` (as its formula writes it: `Sheet1!A1:C9`, `A:C`, `2:5`,
+/// `A2:C`, a named range) may read something `change` changed. A range that can't be read is
+/// left alone (it stays an error until a sheet or name changes, which is "everything").
+pub fn overlaps(range: &str, change: &SourceChange) -> bool {
+    let SourceChange::Cells { cells, names } = change else { return true };
+    let (sheet, part) = split_range(range);
+    let Some(r) = parse_cells(part) else {
+        return sheet.is_none() && names.iter().any(|n| n.eq_ignore_ascii_case(part));
+    };
+    cells.iter().any(|(name, index, c)| {
+        let here = match &sheet {
+            Some(s) => name.eq_ignore_ascii_case(s),
+            None => *index == 0,
+        };
+        here && meet(c, &r)
+    })
+}
 /// The source's workbook: as people have it open right now (changes not saved yet included),
 /// else as it is on disk.
 fn workbook(app: &Shared, id: &str) -> Result<Arc<Workbook>, Fail> {
@@ -216,9 +296,56 @@ pub fn allowed_by(store: &Store, dest: &str, source: &str) -> Option<String> {
     allows(store, dest).into_iter().find(|(s, _)| s == source).map(|(_, by)| by)
 }
 
-/// Remembers that `by` allowed `dest` to import from `source` (replaces an earlier allow).
-/// The caller holds the app's lock (as every files API request does).
-pub fn set_allowed(store: &Store, dest: &str, source: &str, by: &str) -> std::io::Result<()> {
+/// Who imports from whom, the other way round from `imports.json` (which lists, for each
+/// importing file, its sources): source file id -> the files allowed to import it. Kept in
+/// memory only; built at server start and updated whenever an allow is saved or removed.
+#[derive(Default)]
+pub struct ImportIndex(std::sync::Mutex<std::collections::HashMap<String, std::collections::BTreeSet<String>>>);
+
+impl ImportIndex {
+    /// Builds the index from `meta/imports.json`. A missing or unreadable file gives an empty index.
+    pub fn load(store: &Store) -> Self {
+        Self::from_json(&store.load_json(&allows_path(store)))
+    }
+
+    /// Builds the index from the allow list's JSON (importing file -> { source -> {by, at} }).
+    /// Entries of the wrong shape are skipped.
+    pub fn from_json(all: &serde_json::Map<String, Json>) -> Self {
+        let mut m: std::collections::HashMap<String, std::collections::BTreeSet<String>> = Default::default();
+        for (dest, sources) in all {
+            for source in sources.as_object().into_iter().flat_map(|o| o.keys()) {
+                m.entry(source.clone()).or_default().insert(dest.clone());
+            }
+        }
+        Self(std::sync::Mutex::new(m))
+    }
+
+    fn map(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, std::collections::BTreeSet<String>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The files that import from `source` (sorted).
+    pub fn importers(&self, source: &str) -> Vec<String> {
+        self.map().get(source).map(|s| s.iter().cloned().collect()).unwrap_or_default()
+    }
+
+    /// Forgets that `dest` imports from `source`. Not called by the server yet: kept for
+    /// removing an allow (or a deleted file) later; `set_allowed` adds to the index itself.
+    #[allow(dead_code)]
+    pub fn remove(&self, dest: &str, source: &str) {
+        let mut m = self.map();
+        if let Some(set) = m.get_mut(source) {
+            set.remove(dest);
+            if set.is_empty() {
+                m.remove(source);
+            }
+        }
+    }
+}
+
+/// Remembers that `by` allowed `dest` to import from `source` (replaces an earlier allow) and
+/// updates the index. The caller holds the app's lock (as every files API request does).
+pub fn set_allowed(index: &ImportIndex, store: &Store, dest: &str, source: &str, by: &str) -> std::io::Result<()> {
     let path = allows_path(store);
     let mut all = store.load_json(&path);
     let mut m = all.get(dest).and_then(Json::as_object).cloned().unwrap_or_default();
@@ -228,9 +355,20 @@ pub fn set_allowed(store: &Store, dest: &str, source: &str, by: &str) -> std::io
         m.remove(&first);
     }
     m.insert(source.to_string(), json!({ "by": by, "at": crate::store::now() as i64 }));
+    // The oldest allows dropped to stay within MAX_ALLOWS leave the index too.
+    let kept: Vec<String> = m.keys().cloned().collect();
     all.insert(dest.to_string(), Json::Object(m));
     std::fs::create_dir_all(store.meta())?;
-    store.save_json(&path, &Json::Object(all))
+    store.save_json(&path, &Json::Object(all))?;
+    let mut map = index.map();
+    for set in map.values_mut() {
+        set.remove(dest);
+    }
+    map.retain(|_, set| !set.is_empty());
+    for source in kept {
+        map.entry(source).or_default().insert(dest.to_string());
+    }
+    Ok(())
 }
 
 /// The source file id `user` may allow file `dest` to import from (the formula's link or id):
@@ -264,6 +402,65 @@ pub fn fetch_allowed(app: &Shared, dest: &str, source: &str, range: &str) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample() -> serde_json::Map<String, Json> {
+        let v = json!({
+            "d1": { "s1": { "by": "a", "at": 1 }, "s2": { "by": "a", "at": 2 } },
+            "d2": { "s1": { "by": "b", "at": 3 } },
+            "junk": 5
+        });
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn the_index_is_built_from_the_allow_list() {
+        let idx = ImportIndex::from_json(&sample());
+        assert_eq!(idx.importers("s1"), vec!["d1", "d2"]);
+        assert_eq!(idx.importers("s2"), vec!["d1"]);
+        assert!(idx.importers("nobody").is_empty());
+    }
+
+    #[test]
+    fn bad_json_gives_an_empty_index() {
+        let dir = std::env::temp_dir().join(format!("ir-idx-{}", std::process::id()));
+        let store = Store { root: dir.clone(), keep: 3, spaces: false };
+        std::fs::create_dir_all(store.meta()).unwrap();
+        std::fs::write(allows_path(&store), b"{ not json").unwrap();
+        assert!(ImportIndex::load(&store).importers("s1").is_empty());
+        std::fs::write(allows_path(&store), b"[1,2]").unwrap();
+        assert!(ImportIndex::load(&store).importers("s1").is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn set_allowed_updates_the_index_and_a_restart_rebuilds_it() {
+        let dir = std::env::temp_dir().join(format!("ir-idx2-{}", std::process::id()));
+        let store = Store { root: dir.clone(), keep: 3, spaces: false };
+        let idx = ImportIndex::default();
+        set_allowed(&idx, &store, "d1", "s1", "a").unwrap();
+        set_allowed(&idx, &store, "d2", "s1", "b").unwrap();
+        set_allowed(&idx, &store, "d1", "s1", "c").unwrap(); // re-allow: no duplicate
+        assert_eq!(idx.importers("s1"), vec!["d1", "d2"]);
+        assert_eq!(ImportIndex::load(&store).importers("s1"), vec!["d1", "d2"]);
+        idx.remove("d1", "s1");
+        assert_eq!(idx.importers("s1"), vec!["d2"]);
+        idx.remove("d2", "s1");
+        assert!(idx.importers("s1").is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_oldest_allow_dropped_at_the_limit_leaves_the_index() {
+        let dir = std::env::temp_dir().join(format!("ir-idx3-{}", std::process::id()));
+        let store = Store { root: dir.clone(), keep: 3, spaces: false };
+        let idx = ImportIndex::default();
+        for i in 0..=MAX_ALLOWS {
+            set_allowed(&idx, &store, "d", &format!("s{i}"), "a").unwrap();
+        }
+        assert!(idx.importers("s0").is_empty());
+        assert_eq!(idx.importers(&format!("s{MAX_ALLOWS}")), vec!["d"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_link_or_an_id_names_the_file() {
@@ -328,6 +525,76 @@ mod tests {
         wb
     }
 
+    /// Card #73: which imports a source change touches, every way to write a range in one table.
+    #[test]
+    fn a_change_touches_the_ranges_that_cover_it() {
+        let at = |a: &str| CellRef::parse(a).unwrap();
+        let one = |sheet: &str, index: usize, cell: &str| (sheet.to_string(), index, RangeRef::new(at(cell), at(cell)));
+        let change = SourceChange::Cells { cells: vec![one("Sheet1", 0, "B3"), one("Data", 1, "D1")], names: vec!["cityPop".into()] };
+        for (range, want) in [
+            ("A1:C10", true),
+            ("C10:A1", true),
+            ("B3", true),
+            ("A1", false),
+            ("Sheet1!B3", true),
+            ("sheet1!A:C", true),
+            ("'Sheet1'!B3", true),
+            ("A:A", false),
+            ("B:B", true),
+            ("C:D", false),
+            ("2:5", true),
+            ("4:5", false),
+            ("A2:C", true),
+            ("A4:C", false),
+            ("A2:5", true),
+            ("C2:5", false),
+            ("D1", false), // no sheet name: the first sheet
+            ("Data!D1", true),
+            ("Data!A:C", false),
+            ("Other!B3", false),
+            ("cityPop", true),
+            ("CITYPOP", true),
+            ("townPop", false),
+            ("Sheet1!cityPop", false),
+            ("", false),
+        ] {
+            assert_eq!(overlaps(range, &change), want, "{range}");
+        }
+        assert!(overlaps("Nowhere!Z99", &SourceChange::Everything));
+        assert!(!overlaps("A:Z", &SourceChange::Cells { cells: Vec::new(), names: Vec::new() }));
+    }
+
+    /// The changed cells include formula results that moved (B2 = A1×2, edit A1), and the named
+    /// ranges over them; a sheet renamed or a name changed is "everything".
+    #[test]
+    fn a_source_change_names_the_cells_and_ranges_it_touched() {
+        let mut s = Session::new();
+        s.execute("file.new", json!({})).unwrap();
+        for (cell, input) in [("A1", "1"), ("B2", "=A1*2"), ("D9", "x")] {
+            s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        }
+        let sheet = s.active().unwrap().wb.sheets[0].name.clone();
+        let before = Arc::new(named(&s.active().unwrap().wb, &[("doubled", None, &format!("{sheet}!B2")), ("far", None, &format!("{sheet}!Z1:Z9"))]));
+        starsheets_sync::set_workbook(&mut s, (*before).clone());
+        s.execute("cell.set", json!({"cell": "A1", "input": "5"})).unwrap();
+        let after = s.active().unwrap().wb.clone();
+        let SourceChange::Cells { cells, names } = source_change(&before, &after) else { panic!("cells expected") };
+        let mut got: Vec<String> = cells.iter().map(|(n, i, r)| format!("{n}:{i}:{}", r.start.a1())).collect();
+        got.sort();
+        assert_eq!(got, [format!("{sheet}:0:A1"), format!("{sheet}:0:B2")]);
+        assert_eq!(names, ["doubled"]);
+        assert!(overlaps("B1:B5", &source_change(&before, &after)));
+        assert!(!overlaps("D9", &source_change(&before, &after)));
+        assert_eq!(source_change(&after, &after), SourceChange::Cells { cells: Vec::new(), names: Vec::new() });
+        let mut renamed = (*after).clone();
+        let mut first = (*renamed.sheets[0]).clone();
+        first.name = "Renamed".into();
+        renamed.sheets[0] = Arc::new(first);
+        assert_eq!(source_change(&after, &renamed), SourceChange::Everything);
+        let mut fewer_names = (*after).clone();
+        fewer_names.names.clear();
+        assert_eq!(source_change(&after, &fewer_names), SourceChange::Everything);
+    }
     /// Card #72: the second part may be a named range of the source file.
     #[test]
     fn a_named_range_is_read_like_its_cells() {

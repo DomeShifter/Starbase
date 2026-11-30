@@ -205,6 +205,7 @@ mod tests {
             auth: true,
             site: None,
             rooms: crate::live::Rooms::default(),
+            imports: Default::default(),
             oidc: None,
         });
         let ask = |method: &str, uri: &str, cookie: bool| {

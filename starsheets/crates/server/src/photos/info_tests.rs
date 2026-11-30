@@ -151,6 +151,7 @@ async fn info_is_read_by_viewers_and_saved_by_editors() {
         auth: true,
         site: None,
         rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
         oidc: None,
     });
     let a = &ids["ann/Trip/a.jpg"];
