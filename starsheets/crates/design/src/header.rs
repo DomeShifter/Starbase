@@ -211,7 +211,7 @@ pub fn note_root(ui: &Ui) {
 }
 
 /// The pieces whose place must not depend on the app or the file: (name, compare whole rect).
-/// `header:name` and `bar:save` only by their left edge and middle (their size follows the name).
+/// `header:name` by its left edge and middle, `bar:save` by its middle (it follows the name).
 pub const FIXED: &[(&str, bool)] =
     &[("bar:logo", true), ("header:name", false), ("bar:save", false), ("bar:search", true), ("bar:share", true), ("bar:account", true)];
 
