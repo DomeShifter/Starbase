@@ -1449,6 +1449,10 @@ fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, min: f32, max: f32, (defaul
     if r.double_clicked() {
         *v = default;
     }
+    // A mouse press focuses the slider, so a click and then the arrow keys nudges it (a bare egui slider only takes focus from Tab).
+    if r.is_pointer_button_down_on() || r.clicked() {
+        r.request_focus();
+    }
     if r.has_focus() {
         let (dir, shift) = r.ctx.input(|i| {
             let n = i.key_pressed(egui::Key::ArrowRight) as i32 + i.key_pressed(egui::Key::ArrowUp) as i32

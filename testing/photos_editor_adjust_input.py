@@ -36,14 +36,27 @@ def main():
     rec("no group Reset while unchanged", not tgt("photo_edit:group_reset:light"))
     S.shot(f"{p}-1-adjust")
     # Real click in the left quarter of the Contrast slider, and in the right quarter of Tint.
-    c = tgt("photo_edit:slider:contrast"); t = tgt("photo_edit:slider:tint")
-    S.click_xy(c[0] + (c[2] - c[0]) * 0.2, (c[1] + c[3]) / 2); time.sleep(1)
-    S.click_xy(t[0] + (t[2] - t[0]) * 0.8, (t[1] + t[3]) / 2); time.sleep(1)
+    def sz(n): return (S.snapshot("target_sizes") or {}).get(n) or [0, 0]
+    c = tgt("photo_edit:slider:contrast")  # targets are centres
+    S.click_xy(c[0] - sz("photo_edit:slider:contrast")[0] * 0.3, c[1]); time.sleep(1)
+    def scroll_to(name):  # real wheel over the panel until the target is inside the viewport
+        import subprocess
+        for _ in range(12):
+            y = tgt(name)[1]
+            if y < S.pg.evaluate("innerHeight") - 40: return
+            S._at(c[0], c[1] if c[1] < 600 else 400); subprocess.run(["xdotool", "click", "--repeat", "3", "5"], check=True); time.sleep(0.6)
+    def scroll_top():
+        import subprocess
+        S._at(c[0], 400); subprocess.run(["xdotool", "click", "--repeat", "15", "4"], check=True); time.sleep(0.8)
+    scroll_to("photo_edit:slider:tint")
+    t = tgt("photo_edit:slider:tint")  # re-read: the Light group's Reset button just appeared and may move things
+    S.click_xy(t[0] + sz("photo_edit:slider:tint")[0] * 0.3, t[1]); time.sleep(1)
     e = ed().get("edits") or {}
     rec("click left of middle gives a negative contrast", (e.get("contrast") or 0) < 0, str(e.get("contrast")))
     rec("click right of middle gives a positive tint", (e.get("tint") or 0) > 0, str(e.get("tint")))
     rec("both groups show Reset", bool(tgt("photo_edit:group_reset:light")) and bool(tgt("photo_edit:group_reset:colour")))
     S.shot(f"{p}-2-fill-from-middle")
+    scroll_top()
     S.click_text("photo_edit:group_reset:light"); time.sleep(1)
     e = ed().get("edits") or {}
     rec("Light reset to 0", e.get("contrast") == 0, str(e.get("contrast")))
@@ -55,14 +68,15 @@ def main():
     S.shot(f"{p}-3-folded")
     S.click_text("photo_edit:group:light"); time.sleep(1)
     rec("Light unfolds", not grp("light").get("folded") and bool(tgt("photo_edit:slider:contrast")))
+    scroll_top()
     # Arrow keys on a focused slider: click its handle area (middle), then press arrows.
     c = tgt("photo_edit:slider:contrast")
-    S.click_xy((c[0] + c[2]) / 2, (c[1] + c[3]) / 2); time.sleep(0.8)
+    S.click_xy(c[0], c[1]); time.sleep(0.8)
     v0 = (ed().get("edits") or {}).get("contrast") or 0
-    S.key("ArrowRight"); S.key("ArrowRight"); S.key("ArrowRight")
+    S.key("Right"); S.key("Right"); S.key("Right")
     v1 = (ed().get("edits") or {}).get("contrast") or 0
     rec("arrow right x3 raises the focused slider by 3", v1 - v0 == 3, f"{v0} -> {v1}")
-    S.key("Shift+ArrowLeft")
+    S.key("shift+Left")
     v2 = (ed().get("edits") or {}).get("contrast") or 0
     rec("Shift+arrow left moves ten steps", v1 - v2 == 10, f"{v1} -> {v2}")
     # Reset all lives in the menu.
