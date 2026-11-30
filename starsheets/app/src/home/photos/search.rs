@@ -114,9 +114,15 @@ pub(in crate::home) enum Chip {
     /// Only photos (false) or only videos (true).
     Kind(bool),
     Place(String),
-    Person { id: String, name: String },
+    Person {
+        id: String,
+        name: String,
+    },
     Date(DateQ),
-    Album { id: String, name: String },
+    Album {
+        id: String,
+        name: String,
+    },
     /// An AI tag ("Things").
     Thing(String),
 }
@@ -188,11 +194,15 @@ pub(in crate::home) fn suggestions(q: &str, pics: &[Pic], people: &[(String, Str
         return Vec::new();
     }
     let mut out = Vec::new();
-    out.extend(people.iter().filter(|(_, n)| word_starts(n, &q)).take(PER_GROUP).map(|(id, name)| Chip::Person { id: id.clone(), name: name.clone() }));
+    out.extend(
+        people.iter().filter(|(_, n)| word_starts(n, &q)).take(PER_GROUP).map(|(id, name)| Chip::Person { id: id.clone(), name: name.clone() }),
+    );
     let places: BTreeSet<&str> = pics.iter().filter_map(|p| p.place.as_deref()).filter(|pl| word_starts(pl, &q)).collect();
     out.extend(places.into_iter().take(PER_GROUP).map(|p| Chip::Place(p.to_string())));
     out.extend(date_suggestions(&q, pics).into_iter().map(Chip::Date));
-    out.extend(albums.iter().filter(|(_, n)| word_starts(n, &q)).take(PER_GROUP).map(|(id, name)| Chip::Album { id: id.clone(), name: name.clone() }));
+    out.extend(
+        albums.iter().filter(|(_, n)| word_starts(n, &q)).take(PER_GROUP).map(|(id, name)| Chip::Album { id: id.clone(), name: name.clone() }),
+    );
     let mut things: Vec<&str> = Vec::new();
     for t in pics.iter().flat_map(|p| p.ai.iter()) {
         if things.len() < PER_GROUP && word_starts(t, &q) && !things.iter().any(|x| x.eq_ignore_ascii_case(t)) {
@@ -235,7 +245,8 @@ impl super::PhotoMode {
         if self.shell.query.trim().is_empty() {
             return Vec::new();
         }
-        let people: Vec<(String, String)> = self.alb.ppl.named.iter().filter(|c| !c.name.is_empty()).map(|c| (c.id.clone(), c.name.clone())).collect();
+        let people: Vec<(String, String)> =
+            self.alb.ppl.named.iter().filter(|c| !c.name.is_empty()).map(|c| (c.id.clone(), c.name.clone())).collect();
         let albums: Vec<(String, String)> = self.alb.albums.iter().map(|c| (c.id.clone(), c.name.clone())).collect();
         suggestions(&self.shell.query, &self.shell.full, &people, &albums).into_iter().filter(|c| !self.shell.chips.contains(c)).collect()
     }
@@ -261,7 +272,9 @@ impl super::PhotoMode {
         match &chip {
             Chip::Person { id, .. } if !self.shell.people_files.contains_key(id) => {
                 let key = id.clone();
-                super::albums::get(ctx, store, &self.library_inbox, &format!("api/photos/people/{}", crate::store::enc(id)), move |v| Got::PersonPics(key, v));
+                super::albums::get(ctx, store, &self.library_inbox, &format!("api/photos/people/{}", crate::store::enc(id)), move |v| {
+                    Got::PersonPics(key, v)
+                });
             }
             Chip::Album { id, .. } => {
                 let files = self.alb.albums.iter().find(|c| &c.id == id).map(|c| c.files.iter().cloned().collect()).unwrap_or_default();
@@ -468,7 +481,10 @@ mod tests {
         assert_eq!(s[1], Chip::Place("Paris".into()));
         assert_eq!(s[4], Chip::Thing("Park bench".into()));
         assert_eq!(suggestions("2023", &pics, &people, &albums), vec![Chip::Date(DateQ::Year(2023))]);
-        assert_eq!(suggestions("20", &pics, &[], &[]), vec![Chip::Date(DateQ::Year(2025)), Chip::Date(DateQ::Year(2024)), Chip::Date(DateQ::Year(2023))]);
+        assert_eq!(
+            suggestions("20", &pics, &[], &[]),
+            vec![Chip::Date(DateQ::Year(2025)), Chip::Date(DateQ::Year(2024)), Chip::Date(DateQ::Year(2023))]
+        );
         assert_eq!(
             suggestions("october", &pics, &[], &[]),
             vec![Chip::Date(DateQ::Month(10)), Chip::Date(DateQ::YearMonth(2025, 10)), Chip::Date(DateQ::YearMonth(2023, 10))]

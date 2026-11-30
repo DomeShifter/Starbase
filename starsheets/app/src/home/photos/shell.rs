@@ -9,8 +9,8 @@ use super::super::{Home, header, name_of};
 use super::albums::{NavRow, Tab, nav_rows};
 use super::search::{Chip, parse_date, text_part, year_month};
 use super::{PhotoMode, Pic};
-use std::collections::{HashMap, HashSet};
 use crate::{house, theme};
+use std::collections::{HashMap, HashSet};
 
 /// Which pictures every Photo Mode view works on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
