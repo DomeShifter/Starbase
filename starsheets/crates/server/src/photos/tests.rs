@@ -666,7 +666,8 @@ mod http {
         });
         // No /api/files?folder=… first: Drive never opened the folder, so nothing gave ids yet.
         let names = |g: &Got| -> Vec<String> {
-            let mut n: Vec<String> = g.json["photos"].as_array().map(|a| a.iter().filter_map(|p| p["name"].as_str().map(String::from)).collect()).unwrap_or_default();
+            let mut n: Vec<String> =
+                g.json["photos"].as_array().map(|a| a.iter().filter_map(|p| p["name"].as_str().map(String::from)).collect()).unwrap_or_default();
             n.sort();
             n
         };
