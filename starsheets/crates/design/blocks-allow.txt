@@ -28,9 +28,8 @@ starsheets/app/src/bottom.rs raw-button 4
 starsheets/app/src/bottom.rs raw-textbox 1
 starsheets/app/src/bottom.rs text-size 4
 starsheets/app/src/calcpreview.rs text-size 1
-starsheets/app/src/cfpanel.rs raw-button 5
-starsheets/app/src/cfpanel.rs raw-textbox 4
-starsheets/app/src/cfpanel.rs text-size 17
+starsheets/app/src/cfpanel.rs raw-button 2
+starsheets/app/src/cfpanel.rs raw-textbox 1
 starsheets/app/src/chartpanel.rs raw-button 5
 starsheets/app/src/chartpanel.rs raw-textbox 4
 starsheets/app/src/chartpanel.rs text-size 1
@@ -38,9 +37,7 @@ starsheets/app/src/copyto.rs text-size 2
 starsheets/app/src/currency.rs raw-button 1
 starsheets/app/src/customdate.rs raw-textbox 1
 starsheets/app/src/datepicker.rs text-size 2
-starsheets/app/src/dvpanel.rs raw-button 2
-starsheets/app/src/dvpanel.rs raw-textbox 4
-starsheets/app/src/dvpanel.rs text-size 8
+starsheets/app/src/dvpanel.rs raw-textbox 1
 starsheets/app/src/emacs_keys.rs raw-textbox 1
 starsheets/app/src/external.rs raw-button 1
 starsheets/app/src/filebrowser.rs raw-button 10
@@ -52,12 +49,10 @@ starsheets/app/src/findreplace.rs text-size 1
 starsheets/app/src/home/actions.rs raw-button 1
 starsheets/app/src/home/bin.rs raw-button 2
 starsheets/app/src/home/bin.rs text-size 2
-starsheets/app/src/home/filepreview.rs raw-button 2
 starsheets/app/src/home/filepreview.rs text-size 9
 starsheets/app/src/home/filters.rs raw-button 1
 starsheets/app/src/home/header.rs raw-button 1
 starsheets/app/src/home/header.rs text-size 3
-starsheets/app/src/home/history.rs raw-button 3
 starsheets/app/src/home/items.rs raw-button 4
 starsheets/app/src/home/items.rs text-size 8
 starsheets/app/src/home/kanban.rs raw-button 9
@@ -80,7 +75,6 @@ starsheets/app/src/home/photos/pick.rs text-size 1
 starsheets/app/src/home/sharing.rs raw-button 1
 starsheets/app/src/home/sidebar.rs text-size 2
 starsheets/app/src/home/templates.rs text-size 1
-starsheets/app/src/home/textpreview.rs raw-button 1
 starsheets/app/src/home/undo.rs raw-button 2
 starsheets/app/src/home/video.rs text-size 2
 starsheets/app/src/home/viewer.rs raw-button 1

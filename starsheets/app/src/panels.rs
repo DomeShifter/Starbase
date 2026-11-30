@@ -13,6 +13,33 @@ use crate::namespanel::NamesPanel;
 use crate::pivotpanel::PivotPanel;
 use crate::protectpanel::ProtectPanel;
 
+/// One conditional-format / data-validation style side panel, in the shared frame (card #54):
+/// header with title and close x, the body in a scroll area. Names the house targets
+/// `<tag>:panel`, `<tag>:close` and `<tag>:grip`. Returns true when the x was pressed.
+pub fn framed(ui: &mut Ui, id: &str, title: &str, tag: &str, body: impl FnOnce(&mut Ui)) -> bool {
+    let area = ui.available_rect_before_wrap();
+    crate::house::side_state(ui.ctx(), id);
+    starbase_design::ui::reserve_side_room(ui, id, true);
+    let mut open = true;
+    let sp = starbase_design::ui::side_panel_on_top(ui.ctx(), crate::theme::look(), id, title, area, &mut open, |ui| {
+        egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
+            crate::house::form_style(ui);
+            body(ui);
+        });
+    });
+    if let Some(c) = &sp.close {
+        crate::house::target(ui.ctx(), &format!("{tag}:close"), c.rect);
+    }
+    if let Some(g) = sp.grip {
+        crate::house::target(ui.ctx(), &format!("{tag}:grip"), g);
+    }
+    crate::house::target(ui.ctx(), &format!("{tag}:panel"), sp.rect);
+    if sp.changed {
+        crate::house::remember_side(ui.ctx(), id);
+    }
+    !open
+}
+
 /// What every side panel does each frame.
 pub trait SidePanel {
     /// Takes GridCraft's request to open its own dialog for this, and opens the panel instead.
@@ -107,6 +134,36 @@ impl SidePanels {
     pub fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui) {
         for p in self.all() {
             p.ui(app, ui);
+        }
+    }
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    /// Card 85: the cf and dv panels sit in the shared side-panel frame: a title, a close x and the
+    /// one main button, all named as house targets so tests can find them.
+    #[test]
+    fn framed_panel_has_title_close_and_named_targets() {
+        for (tag, title) in [("cf", "Conditional format rules"), ("dv", "Data validation rules")] {
+            let closed = std::cell::Cell::new(false);
+            let mut h = Harness::builder().with_size(egui::vec2(1400.0, 700.0)).build_ui(|ui| {
+                let id = format!("test_{tag}");
+                let c = super::framed(ui, &id, title, tag, |ui| {
+                    crate::house::actions_gated(ui, &["Cancel", "Done"], true);
+                });
+                closed.set(closed.get() || c);
+            });
+            h.run();
+            h.get_by_label(title);
+            h.get_by_label("Done");
+            let t = crate::house::targets(&h.ctx);
+            for n in ["panel", "close", "grip"] {
+                assert!(t.get(format!("{tag}:{n}")).is_some(), "{tag}:{n} in {t}");
+            }
+            assert!(!closed.get());
         }
     }
 }
