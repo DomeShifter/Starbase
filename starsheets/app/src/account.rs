@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use egui::{Align2, Color32, RichText, Sense, Ui, vec2};
+use egui::{Color32, RichText, Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
 use wasm_bindgen::JsCast;
 

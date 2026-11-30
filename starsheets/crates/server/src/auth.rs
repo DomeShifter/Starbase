@@ -691,7 +691,7 @@ mod tests {
         let owner = add(&s, " James ", "James", "correct horse").unwrap();
         assert!(owner.owner && owner.username == "james");
         let other = add(&s, "aurelie", "Aurélie", "another one").unwrap();
-        assert!(!other.owner && other.colour != owner.colour);
+        assert!(!other.owner && other.colour == starbase_design::people::css(starbase_design::people::person_colour("Aurélie")));
         assert!(add(&s, "JAMES", "Again", "whatever12").is_err(), "taken");
         assert!(check(&s, "james", "wrong password").is_none());
         assert_eq!(check(&s, "James", "correct horse").unwrap().username, "james");
