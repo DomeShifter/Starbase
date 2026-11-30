@@ -972,7 +972,7 @@ mod tests {
         assert_eq!(roots.photos, Root::Available("ann/starbase-mounts/Media/Images/Avatars".into()));
         let choices = choices_with(&f.store, &f.ann, spaces::prefs(&f.store, "ann").get(KEY), &table);
         assert!(reachable(&f.store, &f.ann, "ann/starbase-mounts/Media/Images/Avatars", &choices));
-        assert!(photo_allows(Some(&[roots.photos.clone()]), "ann/starbase-mounts/Media/Images/Avatars/me.jpg"));
+        assert!(photo_allows(Some(std::slice::from_ref(&roots.photos)), "ann/starbase-mounts/Media/Images/Avatars/me.jpg"));
         // An unassigned folder under starbase-mounts, or another account's: refused.
         for folder in ["starbase-mounts/Loose/Pics", "starbase-mounts/Loose", "../bob/starbase-mounts/BobFiles/Pics"] {
             assert!(set_with(&f.store, &f.ann, None, Some(PhotosChoice::Folder(folder.into())), &table).is_err(), "{folder}");
