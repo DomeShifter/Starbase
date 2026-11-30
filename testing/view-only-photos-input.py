@@ -15,15 +15,15 @@ def reach(s, name, bottom=700):
     for _ in range(12):
         x, y = s._locate(name)
         if y < bottom: return
-        subprocess.run(["xdotool", "mousemove", "640", "500", "click", "5"], check=True); time.sleep(0.4)
+        subprocess.run(["xdotool", "mousemove", str(WIDTH // 2), "500", "click", "5"], check=True); time.sleep(0.4)
     raise AssertionError(name)
 def ada_photos(br):
-    with Session(br, testn=34, theme=THEME) as s:
+    with Session(br, testn=int(sys.argv[sys.argv.index("--testn") + 1]) if "--testn" in sys.argv else 34, theme=THEME) as s:
         sized(s)
         s.sign_in("ada"); s.open("drive"); s.click_text("account:avatar"); s.click_text("Settings…"); s.click_text("tab:Folders"); time.sleep(2)
         return json.dumps((s.snapshot("account.folders") or {}).get("photos"), sort_keys=True)
 def bob(br, tag):
-    with Session(br, testn=34, theme=THEME) as s:
+    with Session(br, testn=int(sys.argv[sys.argv.index("--testn") + 1]) if "--testn" in sys.argv else 34, theme=THEME) as s:
         sized(s)
         s.sign_in("bob"); s.open("drive"); time.sleep(3)
         s.click_text("account:avatar"); s.click_text("Settings…"); s.click_text("tab:Folders"); time.sleep(2)
@@ -52,11 +52,11 @@ def bob(br, tag):
         s.shot(tag + "-photos")
         assert ok and "empty:Turn on" not in t, f"{tag}: bob sees no pictures / Turn on shown"
         # smoke: wheel-scroll Photos
-        y0 = s.pg.screenshot(); s.pg.mouse.move(640, 450); s.pg.mouse.click(640, 450); s.pg.keyboard.press("Escape"); s.pg.mouse.wheel(0, 600); time.sleep(1)
+        y0 = s.pg.screenshot(); s.pg.mouse.move(WIDTH // 2, 450); s.pg.mouse.click(WIDTH // 2, 450); s.pg.keyboard.press("Escape"); s.pg.mouse.wheel(0, 600); time.sleep(1)
         print(tag, "smoke-scroll-changed", s.pg.screenshot() != y0)
 if __name__ == "__main__":
     if "--remote" not in sys.argv:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-probe116c", shots_to=str(Path.home()/".cache/starbase-shots/fo116v8")))
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-probe116c", shots_to=str(Path.home()/".cache/starbase-shots"/os.environ.get("SLOT", "fo116v8"))))
     a0 = ada_photos("chromium"); print("ADA before", a0)
     for br in ("chromium", "firefox"):
         bob(br, br)

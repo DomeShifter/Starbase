@@ -8,7 +8,7 @@ def fit(s, name):
         if 260 < y < 680:
             return
         b = "5" if y >= 680 else "4"
-        subprocess.run(["xdotool", "mousemove", "640", "500", "click", b], check=True); time.sleep(0.4)
+        subprocess.run(["xdotool", "mousemove", str(WIDTH // 2), "500", "click", b], check=True); time.sleep(0.4)
     raise AssertionError(f"{name} not reachable y={y}")
 P = "ada/starbase-mounts/Media"
 if __name__ == "__main__":
@@ -21,7 +21,7 @@ if __name__ == "__main__":
         assert s.wait_for(lambda: any(f["path"] == P for f in st().get("server", [])), 15), st()
         print("scroll0", st().get("scroll"))
         for n in range(6):
-            subprocess.run(["xdotool", "mousemove", "640", "500", "click", "5"], check=True); time.sleep(0.4)
+            subprocess.run(["xdotool", "mousemove", str(WIDTH // 2), "500", "click", "5"], check=True); time.sleep(0.4)
         print("scroll after wheel", st().get("scroll"))
         print(json.dumps(st().get("server")))
         for t in (f"settings:folders:server:row:{P}:add", f"settings:folders:server:row:{P}:add:bob"):

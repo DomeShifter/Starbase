@@ -14,9 +14,9 @@ P = "ada/starbase-mounts/Media"
 def scroll_to(s, target):
     for _ in range(12):
         if s._locate(target)[1] < 680: break
-        subprocess.run(["xdotool", "mousemove", "640", "500", "click", "5"], check=True); time.sleep(0.4)
+        subprocess.run(["xdotool", "mousemove", str(WIDTH // 2), "500", "click", "5"], check=True); time.sleep(0.4)
 def run(br, theme):
-    with Session(br, testn=34, theme=theme) as s:
+    with Session(br, testn=int(sys.argv[sys.argv.index("--testn") + 1]) if "--testn" in sys.argv else 34, theme=theme) as s:
         sized(s)
         s.sign_in("ada"); s.open("drive"); time.sleep(3)
         if "drive:extra:Media" not in s.snapshot()["targets"]:
@@ -27,7 +27,7 @@ def run(br, theme):
             assert s.wait_for(lambda: srv() is not None, 15), "server folder not listed"
             if "ada" not in srv()["accounts"]:
                 scroll_to(s, add); s.click_text(add); assert s.wait_for(lambda: "ada" in srv()["accounts"], 8); time.sleep(1)
-            for _ in range(12): subprocess.run(["xdotool", "mousemove", "640", "500", "click", "4"], check=True); time.sleep(0.2)
+            for _ in range(12): subprocess.run(["xdotool", "mousemove", str(WIDTH // 2), "500", "click", "4"], check=True); time.sleep(0.2)
             s.click_text("settings:folders:drive:add"); time.sleep(1.5)
             pl = (s.snapshot("account.folders") or {}).get("editor", {}).get("places")  # card 116 fix: straight after the owner's Add
             assert pl == ["Media", "Starbase Drive"], ("Look in places", pl); print(br, "Look in places", pl)
@@ -51,11 +51,11 @@ def run(br, theme):
         t = s.snapshot()["targets"]; assert "item:" + new in t, ("rename failed", sorted(t)); print(br, "renamed", old, "->", new)
         s.shot(f"{br}-{theme}-ada-renamed")
         # smoke (card 109): click into the main content, type, wheel-scroll; each must take effect
-        s.pg.mouse.click(640, 420); time.sleep(0.5)
-        s.pg.mouse.click(560, 32); time.sleep(0.5); s.pg.keyboard.type("dates-0", delay=60); time.sleep(1.5)
+        s.pg.mouse.click(WIDTH // 2, 420); time.sleep(0.5)
+        s.click_text("drive:search"); time.sleep(0.5); s.pg.keyboard.type("dates-0", delay=60); time.sleep(1.5)
         typed = s.pg.screenshot(); assert any(k.startswith("item:") for k in s.snapshot()["targets"]), "search shows nothing"
         s.pg.keyboard.press("Control+a"); s.pg.keyboard.press("Backspace"); s.pg.keyboard.press("Escape"); time.sleep(1)
-        before = s.pg.screenshot(); s.pg.mouse.move(640, 450); s.pg.mouse.wheel(0, 700); time.sleep(1)
+        before = s.pg.screenshot(); s.pg.mouse.move(WIDTH // 2, 450); s.pg.mouse.wheel(0, 700); time.sleep(1)
         assert s.pg.screenshot() != before, "wheel did nothing"; print(br, "smoke ok: click, type, wheel"); s.shot(f"{br}-{theme}-smoke")
         s.click_text("account:avatar"); s.click_text("Settings…"); s.click_text("tab:Folders")
         st = lambda: (s.snapshot("account.folders") or {})
@@ -68,5 +68,5 @@ def run(br, theme):
         assert s.wait_for(lambda: "ada" in row()["accounts"] and row()["access"] == "change", 8), row(); print(br, "after Undo", json.dumps(row()), json.dumps(st().get("server_undo")))
 if __name__ == "__main__":
     if "--remote" not in sys.argv:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-probe116d", shots_to=str(Path.home()/".cache/starbase-shots/fo116v8")))
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-probe116d", shots_to=str(Path.home()/".cache/starbase-shots"/os.environ.get("SLOT", "fo116v8"))))
     run("chromium", THEME); run("firefox", THEME)

@@ -33,7 +33,7 @@ for user, jumps in (("ada", 3), ("bob", 0)):
         s.pg.mouse.wheel(0, 120); time.sleep(1)
         snap = s.snapshot(); t = snap.get("targets") or {}
         shown = U.dig(snap, "account", "folders", "strip", "shown", default=False)
-        check(f"{user}: strip shown after scrolling", shown, U.dig(snap, "account", "folders", "strip"))
+        check(f"{user}: strip shown after scrolling" if jumps else f"{user}: no strip (one section, nothing to jump to)", bool(shown) == bool(jumps), U.dig(snap, "account", "folders", "strip"))
         n = sum(1 for k in t if k.startswith("settings:folders:jump:"))
         check(f"{user}: {jumps} jump links in the strip (members have none: one section, its name alone)", n == jumps, n)
         s.shot(f"{br}-{user}-strip-{width}-{os.environ.get('STARBASE_THEME', 'default')}")   # look: each name appears once in the strip, current one bold
