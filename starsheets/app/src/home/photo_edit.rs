@@ -2400,6 +2400,26 @@ mod tests {
     }
 
     #[test]
+    fn straightening_turns_the_preview_and_the_box_stays_inside() {
+        let mut h = harness(reply(true, &[]));
+        h.get_by_label("Crop").click();
+        h.run();
+        let flat = h.state().ed.preview.as_ref().map(|t| t.size()).unwrap();
+        h.state_mut().ed.edits.angle = -27.0;
+        h.run();
+        h.run();
+        let st = h.state();
+        assert_eq!(st.ed.shown.as_ref().map(|(e, _)| e.angle), Some(-27.0), "the preview was re-rendered with the angle");
+        let tilted = st.ed.preview.as_ref().map(|t| t.size()).unwrap();
+        let src = st.ed.src.as_ref().unwrap().dimensions();
+        let want = render(st.ed.src.as_ref().unwrap(), &uncropped(&st.ed.edits));
+        assert_eq!(tilted, [want.width() as usize, want.height() as usize]);
+        assert_ne!(tilted, flat, "the picture is turned and auto-cropped: {src:?}");
+        let c = st.ed.edits.crop;
+        assert!(c.l >= 0.0 && c.t >= 0.0 && c.r <= 1.0 && c.b <= 1.0, "box inside the straightened picture");
+    }
+
+    #[test]
     fn ruler_maths_nudge_and_reset_crop_in_code() {
         let mut e = Editor::empty("x", "x.jpg");
         e.edits.crop = Crop { l: 0.1, t: 0.1, r: 0.5, b: 0.5 };
