@@ -1685,11 +1685,6 @@ fn star_paint(ui: &Ui, painter: &egui::Painter, rect: Rect, on: bool, hot: bool)
     }
 }
 
-/// A text link in the Drive's blue (house::link is Sheets' green).
-fn link(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).size(house::BODY).color(super::ACCENT)).frame(false)
-}
-
 /// Decodes a picture and hands the result to the inbox (the browser on the web, a thread on
 /// the desktop), no bigger than `max` pixels a side.
 fn decode(bytes: Vec<u8>, max: u32, k: Key, inbox: Arc<Mutex<Vec<Got>>>, ctx: egui::Context) {

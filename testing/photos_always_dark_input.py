@@ -36,10 +36,11 @@ def main():
     rec("info open", bool((S.snapshot("home.photos.viewer") or {}).get("info")))
     S.shot(f"{p}-5-info")
     S.pg.keyboard.press("Escape"); time.sleep(1)
+    # Card 127: no "Return to Drive" button any more; the Drive logo (workspace:drive) goes back.
     for _ in range(3):
-        if "photo-exit" not in (S.snapshot("targets") or {}): break
-        S.click_text("photo-exit"); time.sleep(2.5)
-    rec("left Photo Mode", "photo-exit" not in (S.snapshot("targets") or {}))
+        if "drive:photo_mode" in (S.snapshot("targets") or {}): break
+        S.click_text("workspace:drive"); time.sleep(2.5)
+    rec("left Photo Mode", "drive:photo_mode" in (S.snapshot("targets") or {}))
     S.shot(f"{p}-6-back")
     print("RESULT", "PASS" if all(res) else "FAIL"); sys.exit(0 if all(res) else 1)
 
