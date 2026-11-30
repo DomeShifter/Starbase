@@ -31,6 +31,20 @@ def settings_photos(S):
     return S.snapshot("account.aiTags") or {}
 
 
+def reach_switch(S, br, rec, tag):
+    """The switch must be reachable: wheel-scroll the dialog until its target is inside the window."""
+    tg = lambda: S.snapshot("targets") or {}
+    vh = S.pg.viewport_size["height"]
+    def vis():
+        r = tg().get("settings:ai-describe")
+        return bool(r) and 0 < r[1] < vh - 150
+    for _ in range(6):
+        if vis(): break
+        S.pg.mouse.move(S.pg.viewport_size["width"] // 2, vh // 2); S.pg.mouse.wheel(0, 400); time.sleep(0.8)
+    rec(f"{br}: {tag}: switch reachable in the window", vis(), str(tg().get("settings:ai-describe")))
+    S.shot(f"{br}-desc-{tag}")
+
+
 def run(br, base, rec):
     p = f"{br}-desc"
     S = ui.Session(br, base=base)
@@ -44,6 +58,13 @@ def run(br, base, rec):
         for w in ("1.1 GB", "memory", "this server only"):
             rec(f"{br}: explanation mentions {w!r}", w in (d.get("help") or ""))
         S.shot(f"{p}-1-owner-settings")
+        reach_switch(S, br, rec, "light")
+        S.click_text("tab:Appearance"); time.sleep(0.5); S.click_text("settings:dark"); time.sleep(1)
+        S.click_text("tab:Photos"); time.sleep(1)
+        reach_switch(S, br, rec, "dark")
+        S.pg.set_viewport_size({"width": 640, "height": 700}); time.sleep(1.5)
+        reach_switch(S, br, rec, "640")
+        S.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(1.5)
         S.key("Escape"); time.sleep(1)
         # 2. Photos search with the switch off: works as before.
         S.hook("home:folder", path="ada/seed-gps"); time.sleep(2)
@@ -69,6 +90,16 @@ def run(br, base, rec):
         groups = [x.get("group") for x in s.get("suggestions") or []]
         rec(f"{br}: no 'Photos of' suggestion", "Description" not in groups and not any(k.startswith("photos:suggest:describe:") for k in tg()), str(groups))
         S.shot(f"{p}-2-search-off")
+        long = "a very long search phrase about a sunny beach holiday with the dog and the whole family"
+        for _ in word: S.pg.keyboard.press("Backspace")
+        S.pg.keyboard.type(long); time.sleep(2.5)
+        rec(f"{br}: long phrase typed, no crash", ph().get("query") == long, str(ph().get("query"))[:30])
+        S.shot(f"{p}-4-long")
+        S.pg.set_viewport_size({"width": 640, "height": 700}); time.sleep(1.5)
+        S.shot(f"{p}-5-long-640")
+        S.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(1)
+        for _ in long: S.pg.keyboard.press("Backspace")
+        word = ""
         for _ in word: S.pg.keyboard.press("Backspace")
     finally:
         S.close()
