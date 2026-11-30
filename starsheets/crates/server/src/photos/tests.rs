@@ -327,6 +327,45 @@ fn a_listed_photos_folder_inside_an_assigned_mount_is_scanned() {
     svc.stop();
 }
 
+/// #146 (verify run 2026-11-30): a Photos folder added in Settings is scanned by the scan the
+/// add asks for (`request_scan(<account>)`, as the library-paths route does), not only by the
+/// hourly full rescan an hour later.
+#[test]
+fn a_photos_folder_added_in_settings_is_scanned_by_the_scan_the_add_asks_for() {
+    // Photos listed as one folder first, and as the whole account (the default) first.
+    added_folder_is_scanned_at_once(true);
+    added_folder_is_scanned_at_once(false);
+}
+
+fn added_folder_is_scanned_at_once(trip_first: bool) {
+    use crate::mounts::{self, Kind};
+    let (store, svc) = with_pictures();
+    let ann = crate::auth::add_hashed(&store, "ann", "Ann", String::new()).unwrap();
+    let key = mounts::account_key(&store, &ann).unwrap();
+    std::fs::create_dir_all(store.meta()).unwrap();
+    std::fs::write(store.meta().join("mounts.json"), serde_json::json!({ (key.as_str()): { "media": "ann/starbase-mounts/Media" } }).to_string())
+        .unwrap();
+    for name in ["one.jpg", "two.jpg"] {
+        let f = store.full(&format!("ann/starbase-mounts/Media/Images/Sub/{name}"));
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, jpeg(&halves(16, 12))).unwrap();
+    }
+    mounts::fake_mount(&store, "ann/starbase-mounts/Media");
+    if trip_first {
+        mounts::update_path(&store, &ann, Kind::Photos, "main", Some("ann/Trip"), None).unwrap();
+    } else {
+        svc.enable("ann", "ann").unwrap();
+    }
+    rescan(&svc);
+    assert!(svc.rows("ann/starbase-mounts/Media/Images/Sub", true).is_empty(), "not listed yet ({trip_first})");
+    // Add, then exactly the scan the route asks for.
+    mounts::add_path(&store, &ann, Kind::Photos, "ann/starbase-mounts/Media/Images/Sub", "").unwrap();
+    let t = svc.request_scan("ann", true, true);
+    assert!(svc.wait_scan(t, Duration::from_secs(30)), "scan didn't finish");
+    assert_eq!(svc.rows("ann/starbase-mounts/Media/Images/Sub", true).len(), 2, "trip_first {trip_first}, folders on: {:?}", svc.db().enabled());
+    svc.stop();
+}
+
 #[test]
 fn nothing_is_indexed_until_photos_is_turned_on() {
     let (s, svc) = with_pictures();
