@@ -70,7 +70,7 @@ fn push(ctx: &egui::Context, e: Event) {
 }
 
 /// `username`'s picture, if they have one (asked for once, then remembered).
-fn picture(ctx: &egui::Context, username: &str) -> Option<egui::TextureHandle> {
+pub fn picture(ctx: &egui::Context, username: &str) -> Option<egui::TextureHandle> {
     if username.is_empty() || crate::account::me().is_none() {
         return None;
     }
@@ -97,27 +97,8 @@ fn picture(ctx: &egui::Context, username: &str) -> Option<egui::TextureHandle> {
 
 /// A person's round icon: their picture, or the first letter of `name` on their colour.
 pub fn show(ui: &mut Ui, username: &str, name: &str, colour: &str, size: f32) -> egui::Response {
-    let Some(tex) = picture(ui.ctx(), username) else { return crate::account::avatar(ui, name, colour, size) };
-    let (rect, r) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-    egui::Image::new(egui::load::SizedTexture::new(tex.id(), rect.size()))
-        .corner_radius(egui::CornerRadius::same((size / 2.0).round() as u8))
-        .paint_at(ui, rect);
-    r
-}
-
-/// The round pencil button on the bottom right of the account menu's big icon. True when clicked.
-pub fn edit_button(ui: &Ui, icon: Rect) -> bool {
-    let centre = icon.right_bottom() - vec2(10.0, 10.0);
-    let rect = Rect::from_center_size(centre, vec2(26.0, 26.0));
-    let r = ui.interact(rect, egui::Id::unique("starbase_avatar_edit"), Sense::click()).on_hover_text("Change your picture");
-    house::target(ui.ctx(), "account:avatar-edit", rect);
-    let p = ui.painter();
-    p.circle(centre, 13.0, if r.hovered() { theme::hover() } else { theme::card() }, egui::Stroke::new(1.0, theme::edge()));
-    // A small pencil: the shaft, and its point at the bottom left.
-    let (tip, end) = (centre + vec2(-5.0, 5.0), centre + vec2(4.5, -4.5));
-    p.line_segment([tip + vec2(2.5, -2.5), end], egui::Stroke::new(3.0, theme::text()));
-    p.line_segment([tip, tip + vec2(1.5, -1.5)], egui::Stroke::new(1.5, theme::text()));
-    r.clicked()
+    let pic = picture(ui.ctx(), username);
+    starbase_design::account::avatar(ui, name, colour, pic.as_ref(), size)
 }
 
 /// Opens the editor (the pencil button, and the test hook's `account:avatar`).

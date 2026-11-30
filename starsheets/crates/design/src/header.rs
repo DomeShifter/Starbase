@@ -50,6 +50,10 @@ pub struct Bar<'a> {
     pub share: Option<Share>,
     /// Shows the "Search menus" box.
     pub search: bool,
+    /// The app's slug ("sheets", "docs", "slides", …): its logo and the switcher's "current".
+    pub app: &'static str,
+    /// Who is signed in; `None` hides the account button (desktop files, signed out).
+    pub me: Option<crate::account::Me<'a>>,
 }
 
 /// The Share button's state.
@@ -63,16 +67,16 @@ pub struct Share {
 
 /// The parts the app draws itself (they differ per app).
 pub enum Part {
-    /// The logo / app switcher.
-    Logo,
     /// The name, at most this wide; the app makes it clickable to rename when it may.
     Name(f32),
     /// The top-level menu button of menu `i` (and its popup); return its response.
     Menu(usize),
     /// Menu `i`'s items inside "More" (the heading is drawn already).
     MoreGroup(usize),
-    /// The account picture, rightmost.
-    Account,
+    /// App-only buttons just left of the account picture (Slides' Slideshow, Sheets' people here).
+    Extras,
+    /// The app's own rows in the account menu, under the shared head.
+    AccountMenu,
 }
 
 /// What happened, and where everything is (for the test hook).
@@ -89,6 +93,10 @@ pub struct Out {
     pub gap: f32,
     pub name_room: f32,
     pub targets: Vec<(String, Rect)>,
+    /// The app picked in the switcher (a slug of `topbar::APPS`).
+    pub switch: Option<&'static str>,
+    /// What the account button did.
+    pub account: crate::account::Out,
 }
 
 impl Out {
@@ -130,9 +138,9 @@ pub fn two_line(ui: &mut Ui, look: &Look, bar: &Bar, titles: &[&str], draw: &mut
     // 2. The logo, spanning both lines.
     let logo = ui
         .scope_builder(UiBuilder::new().max_rect(full).layout(Layout::left_to_right(Align::Center)), |ui| {
-            if let Some(r) = draw(ui, Part::Logo) {
-                out.at("bar:logo", r.rect);
-            }
+            let sw = topbar::app_switcher(ui, look, topbar::app_logo(bar.app, topbar::LOGO), bar.app);
+            out.switch = sw.chosen;
+            out.targets.extend(sw.targets);
         })
         .response
         .rect;
@@ -324,8 +332,14 @@ fn keyboard(ui: &Ui, buttons: &[egui::Response]) {
 /// Account, Share (+ badge), comments, search: right to left.
 fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn FnMut(&mut Ui, Part) -> Option<egui::Response>, out: &mut Out) {
     ui.spacing_mut().item_spacing.x = 0.0;
-    let acc = ui.scope(|ui| draw(ui, Part::Account)).response.rect;
-    out.at("bar:account", acc);
+    if let Some(me) = &bar.me {
+        out.account = crate::account::button(ui, look, me, &mut out.targets, &mut |ui| {
+            draw(ui, Part::AccountMenu);
+        });
+        ui.add_space(topbar::GAP);
+    }
+    let extras = ui.scope(|ui| draw(ui, Part::Extras)).response.rect;
+    out.at("header:extras", extras);
     if let Some(share) = bar.share {
         ui.add_space(topbar::GAP);
         let wide = headerfit::share_wide(window);
@@ -552,6 +566,10 @@ mod tests {
 
     /// Runs the header in a headless egui frame `w` wide with a long name and 8 menus.
     fn run(w: f32, share: Option<Share>) -> Out {
+        run_app(w, share, "sheets", false)
+    }
+
+    fn run_app(w: f32, share: Option<Share>, app: &'static str, dark: bool) -> Out {
         let ctx = egui::Context::default();
         let mut got = Out::default();
         let titles = ["File", "Edit", "View", "Insert", "Format", "Data", "Tools", "Help"];
@@ -560,9 +578,10 @@ mod tests {
         let mut frame = ctx.run_ui(input, |ui| {
             egui::Panel::top("h").exact_size(HEIGHT).show(ui, |ui| {
                 let info = SaveInfo { kind: SaveKind::Saved, ..Default::default() };
-                let bar = Bar { save: &info, dark: false, page: Color32::WHITE, comments: Some(false), share, search: true };
-                got = two_line(ui, &Look::LIGHT, &bar, &titles, &mut |ui, part| match part {
-                    Part::Logo => Some(ui.add_sized([36.0, 36.0], egui::Label::new("L"))),
+                let me = crate::account::Me { name: "Ada", username: "ada", colour: "#3366cc", ..Default::default() };
+                let bar = Bar { save: &info, dark, page: Color32::WHITE, comments: Some(false), share, search: true, app, me: Some(me) };
+                let look = if dark { Look::DARK } else { Look::LIGHT };
+                got = two_line(ui, &look, &bar, &titles, &mut |ui, part| match part {
                     Part::Name(room) => {
                         let shown = fit_name(ui, &name, room);
                         ui.label(RichText::new(shown).size(NAME_TEXT));
@@ -570,7 +589,7 @@ mod tests {
                     }
                     Part::Menu(i) => Some(ui.menu_button(RichText::new(titles[i]).size(MENU_TEXT), |ui| ui.label("x")).response),
                     Part::MoreGroup(_) => None,
-                    Part::Account => Some(ui.add_sized([32.0, 32.0], egui::Label::new("me"))),
+                    Part::Extras | Part::AccountMenu => None,
                 });
             });
         });
@@ -606,5 +625,29 @@ mod tests {
     fn viewers_get_no_share() {
         let out = run(1280.0, None);
         assert!(out.targets.iter().all(|t| t.0 != "bar:share"));
+    }
+
+    /// Card "One shared app header": Sheets, Docs and Slides given the same data put every shared
+    /// piece (logo, name, chip, search, Share, account) in the same place at the same size, at
+    /// 1280 and 640 px, light and dark.
+    #[test]
+    fn every_app_gets_the_same_header() {
+        let shared = ["bar:logo", "header:name", "bar:save", "bar:search", "bar:share", "bar:account", "header:left", "header:right"];
+        for w in [1280.0, 640.0] {
+            for dark in [false, true] {
+                let share = Some(Share { enabled: true, shared_with: Some(2) });
+                let base = run_app(w, share, "sheets", dark);
+                for app in ["docs", "slides"] {
+                    let other = run_app(w, share, app, dark);
+                    for name in shared {
+                        assert_eq!(rect(&base, name), rect(&other, name), "{app} {w} dark={dark}: {name}");
+                    }
+                }
+                let acc = rect(&base, "bar:account");
+                assert_eq!(acc.size(), vec2(crate::account::SIZE, crate::account::SIZE), "{w}");
+                assert!((acc.max.x - w).abs() < 40.0, "{w}: account is rightmost {acc:?}");
+                assert!(rect(&base, "bar:logo").min.x < 20.0, "{w}: logo far left");
+            }
+        }
     }
 }

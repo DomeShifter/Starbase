@@ -154,3 +154,41 @@ fn no_new_hand_made_ui() {
         over.join("\n  ")
     );
 }
+
+/// Card "One shared app header": the header's shared pieces (app icon + switcher, the account
+/// picture and menu, Share) are drawn only by `starbase_design::header` / `account`. An app that
+/// draws its own copy fails here: pass data to `header::two_line` instead.
+const HEADER_ONLY: [&str; 7] = [
+    "fn avatar(",
+    "fn parse_colour(",
+    "app_switcher(",
+    "topbar::app_logo(",
+    "Share with people or by link",
+    "\"Hi, {",
+    "fn paint_avatar(",
+];
+
+#[test]
+fn header_pieces_live_in_the_design_crate() {
+    let root = repo_root();
+    let mut bad = Vec::new();
+    for dir in APP_DIRS {
+        let mut files = Vec::new();
+        rust_files(&root.join(dir), &mut files);
+        for f in files {
+            let src = std::fs::read_to_string(&f).unwrap_or_default();
+            for (n, line) in src.lines().enumerate() {
+                let code = line.trim_start();
+                if code.starts_with("//") {
+                    continue;
+                }
+                for needle in HEADER_ONLY {
+                    if code.contains(needle) {
+                        bad.push(format!("{}:{}: {needle}", f.strip_prefix(&root).unwrap_or(&f).display(), n + 1));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "draw these through starbase_design::header / account, not in the app:\n{}", bad.join("\n"));
+}

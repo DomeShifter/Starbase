@@ -2073,6 +2073,11 @@ impl Shell {
             None => Some(false),
         }
         .map(|enabled| starbase_design::header::Share { enabled, shared_with: None });
+        // Your avatar (the header draws it, card "One shared app header").
+        #[cfg(target_arch = "wasm32")]
+        let me = link.and_then(Link::me);
+        #[cfg(not(target_arch = "wasm32"))]
+        let me: Option<(String, String, String)> = None;
         let bar = starbase_design::header::Bar {
             save: &info,
             dark: crate::theme::is_dark(),
@@ -2080,22 +2085,14 @@ impl Shell {
             comments: Some(is_on(app, &self.flags, "commentsPane")),
             share,
             search: true,
+            app: "docs",
+            me: me.as_ref().map(|(name, username, colour)| starbase_design::account::Me { name, username, colour, ..Default::default() }),
         };
         let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
-        let mut switch = None;
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), starbase_design::header::HEIGHT), egui::Sense::hover());
         let out = ui
             .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                 starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
-                    starbase_design::header::Part::Logo => {
-                        // The app switcher (card #51): the same logo button and seven-app panel as Sheets and Drive.
-                        let sw = starbase_design::topbar::app_switcher(ui, look, Some(icons::logo(starbase_design::topbar::LOGO)), "docs");
-                        for (name, rect) in &sw.targets {
-                            target(ui.ctx(), name, *rect);
-                        }
-                        switch = sw.chosen;
-                        None
-                    }
                     starbase_design::header::Part::Name(room) => {
                         ui.scope(|ui| {
                             ui.set_max_width(room);
@@ -2113,38 +2110,22 @@ impl Shell {
                         menu_items(app, ui, &mut self.flags, MENUS[i].1, link);
                         None
                     }
-                    starbase_design::header::Part::Account => {
-                        // Your avatar: who you are and the way back to the home screen.
-                        #[cfg(target_arch = "wasm32")]
-                        if let Some((name, username, colour)) = link.and_then(Link::me) {
-                            let r = crate::share::avatar(ui, &name, &colour, starbase_design::topbar::ACCOUNT)
-                                .on_hover_text(format!("{name} ({username})"));
-                            egui::Popup::menu(&r).show(|ui| {
-                                ui.set_min_width(240.0);
-                                ui.add_space(6.0);
-                                ui.vertical_centered(|ui| {
-                                    crate::share::avatar(ui, &name, &colour, 56.0);
-                                    ui.label(RichText::new(format!("Hi, {name}!")).size(18.0).color(chrome_palette().text));
-                                    ui.label(RichText::new(&username).size(13.0).color(chrome_palette().text_dim));
-                                });
-                                ui.add_space(6.0);
-                                if ui.button(RichText::new("Starbase home").size(14.0).color(chrome_palette().text)).clicked() {
-                                    if let Some(l) = link {
-                                        l.home();
-                                    }
-                                    ui.close();
-                                }
-                            });
-                            return Some(r);
+                    starbase_design::header::Part::AccountMenu => {
+                        // Docs' row under the shared head: back to the home screen.
+                        if ui.button(RichText::new("Starbase home").size(14.0).color(chrome_palette().text)).clicked() {
+                            #[cfg(target_arch = "wasm32")]
+                            if let Some(l) = link {
+                                l.home();
+                            }
+                            ui.close();
                         }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        let _ = ui;
                         None
                     }
+                    starbase_design::header::Part::Extras => None,
                 })
             })
             .inner;
-        if let Some(slug) = switch {
+        if let Some(slug) = out.switch {
             go_app(link, slug);
         }
         for (name, rect) in &out.targets {

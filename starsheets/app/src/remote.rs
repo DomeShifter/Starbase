@@ -337,15 +337,9 @@ pub(crate) struct Connect {
     leaving: Option<Receiver<Result<(), String>>>,
 }
 
-/// A round avatar with the first letter of `name`.
-fn avatar(ui: &mut Ui, name: &str, colour: &str) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::click());
-    let c = u32::from_str_radix(colour.trim_start_matches('#'), 16).ok().filter(|_| colour.len() == 7).unwrap_or(0x5F6368);
-    let fill = egui::Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
-    ui.painter().circle_filled(rect.center(), 16.0, fill);
-    let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(15.0), egui::Color32::WHITE);
-    r
+/// A round avatar with the first letter of `name` (the shared one, card "One shared app header").
+fn letter_avatar(ui: &mut Ui, name: &str, colour: &str) -> egui::Response {
+    starbase_design::account::avatar(ui, name, colour, None, 32.0)
 }
 
 impl Connect {
@@ -360,7 +354,7 @@ impl Connect {
             }
             Some(s) => {
                 let colour = s.user["colour"].as_str().unwrap_or("").to_string();
-                let r = avatar(ui, &s.name(), &colour).on_hover_text(format!("{} ({}) on {}", s.name(), s.username(), s.url));
+                let r = letter_avatar(ui, &s.name(), &colour).on_hover_text(format!("{} ({}) on {}", s.name(), s.username(), s.url));
                 let mut disconnect = false;
                 egui::Popup::menu(&r).show(|ui| {
                     house::menu(ui, 280.0);

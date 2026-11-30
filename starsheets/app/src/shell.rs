@@ -1152,19 +1152,14 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
     let share = (!viewer).then(|| starbase_design::header::Share { enabled: crate::share::can_share(), shared_with: None });
     #[cfg(not(target_arch = "wasm32"))]
     let share = None;
-    let bar = starbase_design::header::Bar { save: &info, dark: theme::photo_dark(), page: theme::page(), comments: None, share, search: true };
+    #[cfg(target_arch = "wasm32")]
+    let me = crate::account::header_me(ui.ctx()).map(|(m, pic)| (m.name, m.username, m.colour, pic));
+    #[cfg(not(target_arch = "wasm32"))]
+    let me: Option<(String, String, String, Option<egui::TextureHandle>)> = None;
+    let me = me.as_ref().map(|(name, username, colour, pic)| starbase_design::account::Me { name, username, colour, picture: pic.clone(), can_edit_picture: true });
+    let bar = starbase_design::header::Bar { save: &info, dark: theme::photo_dark(), page: theme::page(), comments: None, share, search: true, app: "sheets", me };
     let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
-    let mut switch = None;
     let out = starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
-        starbase_design::header::Part::Logo => {
-            // The app logo: a click opens the app switcher (card #51, the same seven apps as Drive's).
-            let sw = starbase_design::topbar::app_switcher(ui, look, icons::logo(starbase_design::topbar::LOGO), "sheets");
-            for (name, rect) in &sw.targets {
-                house::target(ui.ctx(), name, *rect);
-            }
-            switch = sw.chosen;
-            None
-        }
         starbase_design::header::Part::Name(room) => {
             rename_box(app, ui, &name, title_draft, room, !viewer);
             None
@@ -1179,21 +1174,28 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
             menu_items(app, ui, MENUS[i].1);
             None
         }
-        starbase_design::header::Part::Account => {
+        starbase_design::header::Part::Extras => {
+            // The other people with this file open, left of your picture.
             #[cfg(target_arch = "wasm32")]
-            {
-                if !crate::live::others().is_empty() {
-                    crate::account::others_ui(ui);
-                    ui.add_space(8.0);
-                }
-                crate::account::me_ui(ui);
+            if !crate::live::others().is_empty() {
+                crate::account::others_ui(ui);
+                ui.add_space(8.0);
             }
             #[cfg(not(target_arch = "wasm32"))]
             let _ = ui;
             None
         }
+        starbase_design::header::Part::AccountMenu => {
+            #[cfg(target_arch = "wasm32")]
+            crate::account::menu_rows(ui);
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = ui;
+            None
+        }
     });
-    if let Some(slug) = switch {
+    #[cfg(target_arch = "wasm32")]
+    crate::account::header_done(ui.ctx(), &out.account);
+    if let Some(slug) = out.switch {
         ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starsheets_files_request"), format!("app:{slug}")));
     }
     for (name, rect) in &out.targets {

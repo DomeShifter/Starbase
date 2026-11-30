@@ -493,6 +493,8 @@ impl Shell {
         let viewer = info.kind == starbase_savestate::SaveKind::ViewOnly;
         let share =
             drive.filter(|d| !d.desktop() && !viewer).map(|d| starbase_design::header::Share { enabled: d.file_id().is_some(), shared_with: None });
+        // Your avatar (the header draws it, card "One shared app header").
+        let me = drive.and_then(|d| d.me());
         let bar = starbase_design::header::Bar {
             save: &info,
             dark: pal.dark,
@@ -500,24 +502,15 @@ impl Shell {
             comments: Some(app.ui.pane.as_deref() == Some("comments")),
             share,
             search: true,
+            app: "slides",
+            me: me.as_ref().map(|(name, username, colour)| starbase_design::account::Me { name, username, colour, ..Default::default() }),
         };
         let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
-        let mut switch = None;
         let mut slideshow = false;
-        let mut account_rect: Option<egui::Rect> = None;
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), starbase_design::header::HEIGHT), egui::Sense::hover());
         let out = ui
             .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                 starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
-                    starbase_design::header::Part::Logo => {
-                        // The app switcher (card #51): the same logo button and seven-app panel as Sheets and Drive.
-                        let sw = starbase_design::topbar::app_switcher(ui, look, Some(icons::logo(starbase_design::topbar::LOGO)), "slides");
-                        for (name, rect) in &sw.targets {
-                            target(ui.ctx(), name, *rect);
-                        }
-                        switch = sw.chosen;
-                        None
-                    }
                     starbase_design::header::Part::Name(room) => {
                         ui.scope(|ui| {
                             ui.set_max_width(room);
@@ -535,31 +528,18 @@ impl Shell {
                         self.menu_items(app, ui, drive, MENUS[i].1, pal);
                         None
                     }
-                    starbase_design::header::Part::Account => {
-                        // Right to left: your avatar (who you are, the way home), then Slideshow to its left.
-                        let mut acc = None;
-                        if let Some((name, username, colour)) = drive.and_then(|d| d.me()) {
-                            let r = avatar(ui, &name, &colour, starbase_design::topbar::ACCOUNT).on_hover_text(format!("{name} ({username})"));
-                            acc = Some(r.rect);
-                            egui::Popup::menu(&r).show(|ui| {
-                                ui.set_min_width(240.0);
-                                ui.add_space(6.0);
-                                ui.vertical_centered(|ui| {
-                                    avatar(ui, &name, &colour, 56.0);
-                                    ui.label(RichText::new(format!("Hi, {name}!")).size(18.0).color(pal.text));
-                                    ui.label(RichText::new(&username).size(13.0).color(pal.text_dim));
-                                });
-                                ui.add_space(6.0);
-                                if ui.button(RichText::new("Starbase home").size(14.0).color(pal.text)).clicked() {
-                                    if let Some(d) = drive {
-                                        d.home();
-                                    }
-                                    ui.close();
-                                }
-                            });
-                            ui.add_space(starbase_design::topbar::GAP);
+                    starbase_design::header::Part::AccountMenu => {
+                        // Slides' row under the shared head: back to the home screen.
+                        if ui.button(RichText::new("Starbase home").size(14.0).color(pal.text)).clicked() {
+                            if let Some(d) = drive {
+                                d.home();
+                            }
+                            ui.close();
                         }
-                        account_rect = acc;
+                        None
+                    }
+                    starbase_design::header::Part::Extras => {
+                        // Slideshow, just left of your avatar.
                         let present = Button::image_and_text(
                             icons::icon("slideshow", pal.present_text).unwrap_or_else(|| icons::logo(20.0)),
                             RichText::new("Slideshow").size(14.0).color(pal.present_text),
@@ -579,14 +559,11 @@ impl Shell {
                 })
             })
             .inner;
-        if let (Some(slug), Some(d)) = (switch, drive) {
+        if let (Some(slug), Some(d)) = (out.switch, drive) {
             go_app(d, slug);
         }
         for (name, rect) in &out.targets {
             target(ui.ctx(), name, *rect);
-        }
-        if let Some(r) = account_rect {
-            target(ui.ctx(), "bar:account", r);
         }
         // The old names the tests and scripts know.
         for (old, new) in [("save-icon", "bar:save"), ("Share", "bar:share")] {
@@ -1483,19 +1460,6 @@ pub fn menu_ids() -> Vec<&'static str> {
         walk(items, &mut out);
     }
     out
-}
-
-pub(crate) fn parse_colour(c: &str) -> Color32 {
-    Color32::from_hex(c).unwrap_or(Color32::from_rgb(0x5F, 0x63, 0x68))
-}
-
-pub(crate) fn avatar(ui: &mut Ui, name: &str, colour: &str, size: f32) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(vec2(size, size), egui::Sense::click());
-    let p = ui.painter();
-    p.circle_filled(rect.center(), size / 2.0, parse_colour(colour));
-    let letter: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
-    p.text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(size * 0.5), Color32::WHITE);
-    r
 }
 
 #[cfg(test)]
