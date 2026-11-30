@@ -98,7 +98,7 @@ pub struct Link {
     state: Rc<RefCell<State>>,
     ctx: egui::Context,
     /// The Share and Version history dialogs.
-    dialogs: Rc<RefCell<(crate::dialogs::Share, crate::dialogs::History, crate::dialogs::Pick)>>,
+    dialogs: Rc<RefCell<(crate::dialogs::Share, crate::history_web::Panel, crate::dialogs::Pick)>>,
 }
 
 fn query_param(key: &str) -> Option<String> {
@@ -322,6 +322,22 @@ impl Link {
     /// Every frame, before DeckCraft's: open what the server sent, sign comments with the
     /// signed-in person's name, show news.
     pub fn before(&self, app: &mut SlideApp) {
+        // Version history: an older version shown read only, or back to the file as it is now.
+        let shows = self.dialogs.borrow_mut().1.take_show();
+        for show in shows {
+            match show {
+                crate::history_web::Show::Version(bytes) => {
+                    let name = self.name();
+                    app.open_from_host(Some(&name), &bytes);
+                }
+                crate::history_web::Show::Current => {
+                    if let Some(id) = self.id() {
+                        let link = self.clone();
+                        wasm_bindgen_futures::spawn_local(async move { link.read(&id).await });
+                    }
+                }
+            }
+        }
         let opened = std::mem::take(&mut self.state.borrow_mut().opened);
         for (name, bytes) in opened {
             app.open_from_host(Some(&name), &bytes);
@@ -367,7 +383,7 @@ impl Link {
         }
         self.maybe_thumb(app, ctx, t);
         let mut s = self.state.borrow_mut();
-        if !dirty || s.view_only || s.id.is_none() || app.show.is_some() {
+        if !dirty || s.view_only || s.id.is_none() || self.dialogs.borrow().1.previewing() || app.show.is_some() {
             s.dirty_since = None;
             return;
         }
@@ -429,7 +445,7 @@ impl Link {
     }
 
     fn view_only_now(&self) -> bool {
-        self.state.borrow().view_only
+        self.state.borrow().view_only || self.dialogs.borrow().1.previewing()
     }
 
     /// One save: the file itself, or (changed elsewhere) a kept copy. A failed save hands its
@@ -536,10 +552,21 @@ impl crate::shell::Drive for Link {
         self.dialogs.borrow().1.is_open()
     }
 
+    fn history_panel(&self, ctx: &egui::Context, look: &starbase_design::ui::Look, area: egui::Rect) -> Vec<(String, egui::Rect)> {
+        self.dialogs.borrow_mut().1.ui(ctx, look, area)
+    }
+
+    fn history_room(&self, ui: &mut egui::Ui) -> egui::Rect {
+        self.dialogs.borrow().1.reserve(ui)
+    }
+
+    fn history_snapshot(&self) -> String {
+        self.dialogs.borrow().1.snapshot()
+    }
+
     fn dialogs(&self, ctx: &egui::Context) {
         let mut d = self.dialogs.borrow_mut();
         d.0.ui(ctx);
-        d.1.ui(ctx);
         d.2.ui(ctx);
     }
 
@@ -569,7 +596,8 @@ impl crate::shell::Drive for Link {
     }
 
     fn view_only(&self) -> bool {
-        self.state.borrow().view_only
+        // An older version on screen is read only (card 151).
+        self.state.borrow().view_only || self.dialogs.borrow().1.previewing()
     }
 
     fn me(&self) -> Option<(String, String, String)> {

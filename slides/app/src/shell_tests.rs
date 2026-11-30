@@ -434,3 +434,62 @@ fn every_app_gets_the_same_header() {
         assert!(starbase_design::header::last_targets(&h.ctx).iter().any(|t| t.0 == "bar:share"), "Slides {w}: Share shown");
     }
 }
+
+/// A drive whose Version history panel is open and showing an older version (strip 40 px).
+struct HistoryDrive(FakeDrive);
+
+impl Drive for HistoryDrive {
+    fn name(&self) -> String {
+        self.0.name()
+    }
+    fn saved(&self) -> Saved {
+        Saved::Done
+    }
+    fn notice(&self) -> Option<String> {
+        None
+    }
+    fn view_only(&self) -> bool {
+        true
+    }
+    fn home(&self) {}
+    fn new_presentation(&self) {}
+    fn rename(&self, _stem: &str) {}
+    fn pick_image(&self) {}
+    fn take_picture(&self) -> Option<(String, Vec<u8>)> {
+        None
+    }
+    fn history_room(&self, ui: &mut egui::Ui) -> egui::Rect {
+        let mut st = starbase_design::ui::version_history::HistoryState::new(starbase_design::ui::version_history::Ymd::new(2026, 11, 30));
+        st.open = true;
+        starbase_design::ui::version_history::reserve_room(ui, &st, 40.0)
+    }
+}
+
+#[test]
+fn the_slide_area_fits_beside_the_history_panel_and_under_the_strip() {
+    use starbase_design::ui::version_history::panel_width;
+    for w in [1280.0_f32, 640.0] {
+        let mut h = Harness::builder().with_size(egui::vec2(w, 800.0)).build_ui_state(
+            |ui, (s, d, left): &mut (State, HistoryDrive, egui::Rect)| {
+                s.app.logic(ui.ctx());
+                let top = ui.available_rect_before_wrap().top();
+                s.shell.ui(&mut s.app, ui, Some(&*d));
+                // What the engine gets for the slide and the thumbnail list.
+                *left = ui.available_rect_before_wrap();
+                assert!(left.top() >= top);
+                s.app.ui(ui);
+            },
+            (
+                State { app: app_with(Services::default()), shell: Shell::new(Mode::Light) },
+                HistoryDrive(FakeDrive { view_only: true, asked: Default::default(), picked: Default::default() }),
+                egui::Rect::NOTHING,
+            ),
+        );
+        h.run_steps(4);
+        let left = h.state().2;
+        assert!(left.right() <= w - panel_width(w) + 0.5, "w={w}: slide area {left:?} runs under the panel");
+        assert!(left.width() > 100.0 && left.height() > 100.0, "w={w}: room left {left:?}");
+        let content = crate::shell::targets(&h.ctx);
+        assert!(content.get("history:content").is_some(), "content target is published");
+    }
+}
