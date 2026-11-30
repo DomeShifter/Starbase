@@ -169,6 +169,10 @@ impl Words {
     }
 
     /// The tags for a picture's fingerprint (unit length): each word's cosine similarity, then
+    /// The first `n` words and their fingerprints (the text model's load check, describe.rs).
+    pub fn first(&self, n: usize) -> Vec<(&str, &[f32])> {
+        self.words.iter().map(String::as_str).zip(self.embs.as_chunks::<FINGERPRINT_LEN>().0.iter().map(|e| e.as_slice())).take(n).collect()
+    }
     /// the cut-off ([`tags::pick`]).
     pub fn tags(&self, emb: &[f32]) -> Vec<(String, f32)> {
         let scores: Vec<(&str, f32)> = self
@@ -336,7 +340,7 @@ impl Photos {
     /// The words to tag with, fetching the file first when it comes from an address and is not
     /// here yet, or is our own file from an older version (a failed fetch is tried again after
     /// [`RETRY`]).
-    fn tag_words(&self) -> Result<Words, String> {
+    pub(super) fn tag_words(&self) -> Result<Words, String> {
         let (src, dir) = (WordsSource::from_env(), self.models_dir());
         let path = src.path(&dir);
         // Our own file from an older version (another checksum) is fetched again.

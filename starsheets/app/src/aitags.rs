@@ -33,6 +33,27 @@ pub(crate) enum Ask {
     On(bool),
     Model(&'static str),
     Download,
+    /// Descriptive search on or off (card 144).
+    Describe(bool),
+}
+
+/// The descriptive-search switch's explanation (card 144).
+pub(crate) const DESCRIBE_HELP: &str = "Lets search understand any phrase, such as \"red car at night\" or \"kids on a sofa\", not only the fixed tag words. Needs AI tags. Turning it on downloads a 1.1 GB text model and uses about 1.2 GB more memory while searching (freed after 5 minutes idle); it runs on this server only and nothing leaves it.";
+
+/// What the descriptive-search row shows under its switch, from the settings answer's `describe`.
+pub(crate) fn describe_line(d: &Json, tags_on: bool, downloading: bool) -> Option<String> {
+    if d["on"].as_bool() != Some(true) {
+        return None;
+    }
+    Some(if !tags_on {
+        "Turn AI tags on first: descriptive search uses the pictures they have read.".into()
+    } else if d["have"].as_bool() != Some(true) {
+        if downloading { "Downloading the text model…".into() } else { "The text model is not on this server yet.".into() }
+    } else if let Some(n) = d["note"].as_str().filter(|n| !n.is_empty() && *n != "Ready.") {
+        n.to_string()
+    } else {
+        "On: type a description in the Photos search box and pick \"Photos of …\".".into()
+    })
 }
 
 thread_local! {
@@ -160,8 +181,44 @@ pub(crate) fn ui(ui: &mut Ui, ctx: &egui::Context, state: Option<&Json>, blocked
     } else if !on {
         house::note(ui, "Turning AI tags off hides the suggestions; your own labels stay.");
     }
+    // Descriptive search (card 144): the owner's switch only; everyone else just uses it.
+    let d = &state["describe"];
+    let mut desc_on = d["on"].as_bool().unwrap_or(false);
+    let desc_line = describe_line(d, on, downloading.is_some());
+    if can_toggle {
+        house::gap(ui);
+        let r = house::switch_row(ui, "settings:ai-describe", "Search by description", DESCRIBE_HELP, &mut desc_on, free);
+        if r.changed() {
+            ask = Some(Ask::Describe(desc_on));
+        }
+        if let Some(l) = &desc_line {
+            house::note(ui, l);
+        }
+        let need = desc_on && on && d["have"].as_bool() == Some(false) && downloading.is_none();
+        if need && can_download {
+            let r = house::button_row(
+                ui,
+                "settings:ai-describe-download",
+                "Text model",
+                "Needed for descriptive search (1.1 GB).",
+                "Download model",
+                free,
+            );
+            if r.clicked() {
+                ask = Some(Ask::Download);
+            }
+        }
+    }
     STATE.with(|s| {
         *s.borrow_mut() = json!({
+            "describe": {
+                "shown": can_toggle,
+                "on": desc_on,
+                "help": DESCRIBE_HELP,
+                "have": d["have"].clone(),
+                "loaded": d["loaded"].clone(),
+                "line": desc_line,
+            },
             "loaded": true,
             "on": on,
             "canToggle": can_toggle,
@@ -175,6 +232,29 @@ pub(crate) fn ui(ui: &mut Ui, ctx: &egui::Context, state: Option<&Json>, blocked
         })
     });
     ask
+}
+
+#[cfg(test)]
+mod describe_tests {
+    use super::*;
+
+    #[test]
+    fn describe_line_for_each_state() {
+        assert_eq!(describe_line(&json!({"on": false}), true, false), None, "off: nothing");
+        assert_eq!(describe_line(&Json::Null, true, false), None, "old server: nothing");
+        assert!(describe_line(&json!({"on": true}), false, false).unwrap().starts_with("Turn AI tags on"));
+        assert!(describe_line(&json!({"on": true, "have": false}), true, true).unwrap().starts_with("Downloading"));
+        assert!(describe_line(&json!({"on": true, "have": false}), true, false).unwrap().contains("not on this server"));
+        assert!(describe_line(&json!({"on": true, "have": true, "note": "Ready."}), true, false).unwrap().starts_with("On:"));
+        assert_eq!(describe_line(&json!({"on": true, "have": true, "note": "failed"}), true, false).unwrap(), "failed");
+    }
+
+    #[test]
+    fn help_says_size_memory_and_privacy() {
+        for w in ["1.1 GB", "memory", "this server only"] {
+            assert!(DESCRIBE_HELP.contains(w), "{w}");
+        }
+    }
 }
 
 #[cfg(test)]
