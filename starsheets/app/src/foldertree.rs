@@ -527,6 +527,47 @@ pub fn scope_ui(ui: &mut Ui, p: &str, scope: &mut Scope, enabled: bool) -> bool 
     changed
 }
 
+/// Below this window width Drive and Photos fold their pages and folder tree into the "Menu" drawer.
+pub const DRAWER_BELOW: f32 = 760.0;
+/// Width of the open drawer.
+pub const DRAWER_W: f32 = 280.0;
+
+/// The narrow-window "Menu" button and, when `open`, a drawer over the left edge holding
+/// `contents` (pages first, then folders: the caller draws them in that order). Escape, the
+/// "Close" button or a click outside closes it. Shared by Drive and Photos.
+/// Targets `<p>:menu`, `<p>:menu:close`.
+pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&mut Ui)) {
+    let b = ui.add(egui::Button::selectable(*open, "Menu"));
+    house::target(ui.ctx(), &format!("{p}:menu"), b.rect);
+    if b.clicked() {
+        *open = !*open;
+        return;
+    }
+    if !*open {
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    let screen = ctx.content_rect();
+    let rect = Rect::from_min_size(screen.min, vec2(DRAWER_W.min(screen.width()), screen.height()));
+    let area = egui::Area::new(egui::Id::unique((p, "menu_drawer"))).order(egui::Order::Foreground).fixed_pos(rect.min).show(&ctx, |ui| {
+        house::panel_frame().show(ui, |ui| {
+            ui.set_min_size(rect.size() - vec2(32.0, 32.0));
+            ui.set_max_width(rect.width() - 32.0);
+            let close = ui.add(house::link("Close"));
+            house::target(ui.ctx(), &format!("{p}:menu:close"), close.rect);
+            if close.clicked() {
+                *open = false;
+            }
+            ui.separator();
+            egui::ScrollArea::vertical().id_salt((p, "menu_scroll")).show(ui, contents);
+        })
+    });
+    let outside = ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|q| !area.response.rect.contains(q)));
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) || outside {
+        *open = false;
+    }
+}
+
 /// The path line; returns the index of a clicked part. Targets `<p>:crumb:<n>`, `<p>:crumb:more`.
 pub fn crumbs_ui(ui: &mut Ui, p: &str, parts: &[String], max: usize) -> Option<usize> {
     let mut hit = None;
@@ -712,5 +753,71 @@ mod tests {
         assert_eq!(crumbs(3, 4), vec![Crumb::Part(0), Crumb::Part(1), Crumb::Part(2)]);
         assert_eq!(crumbs(7, 4), vec![Crumb::Part(0), Crumb::More(vec![1, 2, 3, 4]), Crumb::Part(5), Crumb::Part(6)]);
         assert_eq!(crumbs(5, 0).len(), 3);
+    }
+
+    mod kit {
+        use super::super::*;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+
+        struct St {
+            open: bool,
+            scope: Scope,
+            pages: u32,
+        }
+
+        fn harness() -> Harness<'static, St> {
+            let mut h = Harness::builder().with_size(vec2(640.0, 600.0)).build_ui_state(
+                |ui, st: &mut St| {
+                    drawer_ui(ui, "photos", &mut st.open, |ui| {
+                        if ui.button("Library").clicked() {
+                            st.pages += 1;
+                        }
+                        ui.label("Your folders");
+                    });
+                    scope_ui(ui, "photos", &mut st.scope, true);
+                },
+                St { open: false, scope: Scope::ThisFolder, pages: 0 },
+            );
+            h.run();
+            h
+        }
+
+        #[test]
+        fn menu_opens_the_drawer_with_pages_then_folders_and_close_shuts_it() {
+            let mut h = harness();
+            assert!(h.query_by_label("Library").is_none());
+            h.get_by_label("Menu").click();
+            h.run();
+            assert!(h.state().open);
+            let pages = h.get_by_label("Library").rect().top();
+            assert!(pages < h.get_by_label("Your folders").rect().top());
+            h.get_by_label("Library").click();
+            h.run();
+            assert_eq!(h.state().pages, 1);
+            h.get_by_label("Close").click();
+            h.run();
+            assert!(!h.state().open);
+            assert!(h.query_by_label("Library").is_none());
+        }
+
+        #[test]
+        fn escape_closes_the_drawer() {
+            let mut h = harness();
+            h.get_by_label("Menu").click();
+            h.run();
+            h.key_press(egui::Key::Escape);
+            h.run();
+            assert!(!h.state().open);
+        }
+
+        #[test]
+        fn the_switch_click_changes_the_scope() {
+            let mut h = harness();
+            assert_eq!(h.state().scope, Scope::ThisFolder);
+            h.get_by_label(Scope::WithSubfolders.word()).click();
+            h.run();
+            assert_eq!(h.state().scope, Scope::WithSubfolders);
+        }
     }
 }

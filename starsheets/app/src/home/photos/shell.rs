@@ -68,6 +68,8 @@ pub(in crate::home) struct Navigation {
     pub photos_folder: Option<String>,
     pub my_files_folder: Option<String>,
     pub tree_open: bool,
+    /// The narrow-window "Menu" drawer (pages, then folders) is open.
+    pub drawer_open: bool,
 }
 
 pub(in crate::home) struct Shell {
@@ -425,13 +427,19 @@ impl Home {
                 }
             });
         }
-        if ui.ctx().content_rect().width() < 760.0 {
-            ui.horizontal_wrapped(|ui| self.photo_nav_ui(ui));
+        if ui.ctx().content_rect().width() < crate::foldertree::DRAWER_BELOW {
+            // Pages, then folders, in one drawer behind a "Menu" button (shared with Drive).
+            let mut open = self.photo_nav.drawer_open;
+            let h = ui.ctx().content_rect().height();
+            crate::foldertree::drawer_ui(ui, "photos", &mut open, |ui| {
+                ui.vertical(|ui| self.photo_nav_ui(ui));
+                if self.shown_photo_tree().is_some() {
+                    ui.separator();
+                    self.photo_tree_ui(ui, folder, (h - 200.0).max(180.0));
+                }
+            });
+            self.photo_nav.drawer_open = open;
             ui.separator();
-            if self.shown_photo_tree().is_some() {
-                self.photo_tree_ui(ui, folder, 180.0);
-                ui.separator();
-            }
             if let Some(path) = self.photo_folder() {
                 self.photo_place_ui(ui);
                 self.photo_more_ui(ui);
