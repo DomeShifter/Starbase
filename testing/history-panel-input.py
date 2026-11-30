@@ -1,24 +1,36 @@
 #!/usr/bin/env python3
-"""Real-input check of the shared Version history panel (card 151), Chromium + Firefox, dark + light.
-Needs an app that uses the panel (PR 3 Sheets, 4 Docs, 5 Slides, 6 Drive); until then it reports SKIP.
-Each app registers the panel's targets (history:row-<v>, history:menu-<v>, history:menu:restore|copy|compare|name,
-history:restore, history:copy, history:show-changes, history:named-chip, history:group-<v>, history:undo,
-history:retry, history:close) and puts HistoryState::snapshot() at "<app>.history" in its test hook.
-Steps (editor, then viewer bob): open via the save-state clock (target save-icon), check panel width <= 320 px
-at 1280, pick the 2nd row (read-only strip, Show changes on), ⋮ > Compare, Name this version on the current row,
-Restore -> toast with Undo -> Undo; as viewer: list shows, no history:restore, viewer note shown.
-    history-panel-input.py --testn 23 --app sheets|docs|slides|drive
+"""Real-input check of the shared Version history panel in Slides (card 151), desktop Chromium + Firefox,
+light + dark, 1280 and 640 wide. Runs on the build box via ship_and_run:
+    python3 testing/history-panel-input.py --testn 32
+Steps (ada, editor): SMOKE (click into a slide, type, add slides, wheel-scroll the slide list), save three
+versions, open the panel from the save-state clock, older row = read-only strip, X returns to the latest,
+Restore -> toast with Undo -> Undo; panel width and a visible document at 1280 and 640.
+Then bob (viewer, shared as view): the list shows, no Restore. Screenshots go to ~/.cache/starbase-shots/histsliv.
 """
-import os, sys, time
+import argparse, os, sys, time
+from pathlib import Path
 
-sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from starbase_ui import Session, dig  # noqa: E402
+sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", str(Path.home() / ".claude/tools")))
+from starbase_ui import Session, ship_and_run  # noqa: E402
 
-BROWSERS = ["chromium", "firefox"]
+fails = []
 
 
-def poll(cond, secs=15):
+def check(name, ok, info=""):
+    print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"  {info}"), flush=True)
+    if not ok:
+        fails.append(name)
+
+
+def hist(s):
+    return s.snapshot("shell.history") or {}
+
+
+def tgt(s, name):
+    return (s.snapshot("targets") or {}).get(name)
+
+
+def poll(cond, secs=20):
     end = time.time() + secs
     while time.time() < end:
         try:
@@ -30,43 +42,123 @@ def poll(cond, secs=15):
     return False
 
 
-def run(testn, app):
-    fails = 0
-    for br in BROWSERS:
-        for user in ["ada", "bob"]:
-            with Session(br, testn=testn, outdir="shots") as s:
-                s.sign_in(user)
-                s.open(app)
-                hist = lambda: s.snapshot(f"{app}.history") or {}
-                if not hist() and s.snapshot(f"{app}") is not None and "history" not in (s.snapshot(app) or {}):
-                    print(f"SKIP {br} {app}: app does not use the shared panel yet")
-                    return 0
-                s.click_text("save-icon")
-                ok = poll(lambda: dig(hist(), "open") is True)
-                print(f"{'PASS' if ok else 'FAIL'} {br} {user} panel opens"); fails += not ok
-                s.click_text("history:named-chip"); s.click_text("history:named-chip")
-                rows = [t for t in (s.snapshot("targets") or []) if str(t).startswith("history:row-")]
-                if len(rows) > 1:
-                    s.click_text(rows[1])
-                    ok = poll(lambda: dig(hist(), "selected") is not None)
-                    print(f"{'PASS' if ok else 'FAIL'} {br} {user} older version shown"); fails += not ok
-                if user == "bob":
-                    ok = dig(hist(), "can_restore") is False
-                    print(f"{'PASS' if ok else 'FAIL'} {br} viewer cannot restore"); fails += not ok
-                    continue
-                s.click_text("history:restore")
-                ok = poll(lambda: dig(hist(), "toast") is not None, 30)
-                print(f"{'PASS' if ok else 'FAIL'} {br} restore shows Undo"); fails += not ok
-                s.click_text("history:undo")
-                ok = poll(lambda: dig(hist(), "toast") is None, 30)
-                print(f"{'PASS' if ok else 'FAIL'} {br} undo"); fails += not ok
-    return fails
+def older_row(s):
+    return sorted(t for t in (s.snapshot("targets") or {}) if t.startswith("history:row-") and not t.endswith("18446744073709551615"))
 
 
-if __name__ == "__main__":
-    a = sys.argv
-    testn = int(a[a.index("--testn") + 1]) if "--testn" in a else 23
-    app = a[a.index("--app") + 1] if "--app" in a else "sheets"
-    f = run(testn, app)
-    print("ALL PASS" if f == 0 else f"{f} FAIL")
-    sys.exit(1 if f else 0)
+def editor(br, theme, testn, shared):
+    tag = f"{br}-{theme}"
+    with Session(br, testn=testn, outdir="shots", theme=theme) as s:
+        s.sign_in("ada")
+        s.open("slides")
+        s.wait_for(lambda: s.snapshot("spelling") is not None, 40)
+        s.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(2)
+        # SMOKE: click into a slide, type, add slides, wheel the slide list
+        s.click_xy(758, 320); time.sleep(1)
+        s.pg.keyboard.type("Version one", delay=40)
+        # autosave may clear the flag quickly: look for it right away, then for the "saving" bar state
+        seen = poll(lambda: (s.snapshot("documents") or [{}])[0].get("dirty") or (s.snapshot("shell.bar.save") not in (None, "saved")), 6)
+        check(f"{tag} smoke: typing into a slide marks the deck changed", seen, s.snapshot("documents"))
+        s.key("Escape")
+        for _ in range(9):
+            s.hook("slide.new")
+        time.sleep(1)
+        check(f"{tag} smoke: slides added", (s.snapshot("slides") or 0) >= 8, s.snapshot("slides"))
+        clip = {"x": 0, "y": 96, "width": 235, "height": 700}
+        before = s.pg.screenshot(clip=clip)
+        s._at(120, 400)
+        moved = False
+        for _ in range(3):
+            s.pg.mouse.wheel(0, 600); time.sleep(1.5)
+            moved = s.pg.screenshot(clip=clip) != before
+            if moved:
+                break
+        check(f"{tag} smoke: wheel scrolls the slide list", moved)
+        # three saved versions
+        for i in range(3):
+            s.click_xy(758, 320); time.sleep(0.5)
+            s.pg.keyboard.type(f" edit {i}", delay=30); time.sleep(0.5)
+            s.pg.keyboard.press("Control+s")
+            poll(lambda: not (s.snapshot("documents") or [{}])[0].get("dirty"))
+            time.sleep(3)
+        # open the panel
+        s.click_text("save-icon")
+        check(f"{tag} panel opens", poll(lambda: hist(s).get("open") is True), hist(s))
+        poll(lambda: len(older_row(s)) >= 2)
+        rows = older_row(s)
+        check(f"{tag} list has older versions", len(rows) >= 2, rows)
+        r = tgt(s, rows[0]) if rows else None
+        if r:
+            # targets are click points: the row's centre sits inside a panel at most ~320 wide on the right edge
+            check(f"{tag} panel is narrow (rows right of x=950 at 1280)", r[0] > 950, r)
+        s.shot(f"{tag}-1280-open")
+        # older row = read-only strip
+        s.click_text(rows[0])
+        check(f"{tag} older row: read-only strip", poll(lambda: hist(s).get("previewing") is True and hist(s).get("selected") is not None), hist(s))
+        check(f"{tag} older row: Restore offered", tgt(s, "history:restore") is not None)
+        s.shot(f"{tag}-1280-older")
+        # X returns to the latest, panel shows the live document again
+        s.click_text("history:close")
+        check(f"{tag} X returns to latest", poll(lambda: hist(s).get("previewing") is False and hist(s).get("open") is False), hist(s))
+        # Restore + Undo
+        s.click_text("save-icon"); poll(lambda: hist(s).get("open") is True); poll(lambda: len(older_row(s)) >= 2)
+        s.click_text(older_row(s)[0]); poll(lambda: hist(s).get("selected") is not None)
+        s.click_text("history:restore")
+        check(f"{tag} restore shows Undo", poll(lambda: hist(s).get("toast") is not None, 30), hist(s))
+        s.shot(f"{tag}-1280-restored")
+        s.click_text("history:undo")
+        check(f"{tag} undo", poll(lambda: hist(s).get("toast") is None, 30), hist(s))
+        # 640 wide: panel still narrow, document still visible
+        s.pg.set_viewport_size({"width": 640, "height": 800}); time.sleep(2)
+        if not hist(s).get("open"):
+            s.click_text("save-icon"); poll(lambda: hist(s).get("open") is True)
+        poll(lambda: len(older_row(s)) >= 1, 10)
+        rows = older_row(s)
+        r = tgt(s, rows[0]) if rows else None
+        check(f"{tag} 640: panel open and list shown", bool(hist(s).get("open")) and r is not None, hist(s))
+        if r:
+            check(f"{tag} 640: panel row inside the window", 0 < r[0] < 640, r)
+        s.shot(f"{tag}-640-open")
+        if rows:
+            s.click_text(rows[0]); time.sleep(1.5); s.shot(f"{tag}-640-older")
+        # share with bob (viewer) once
+        if not shared:
+            rr = s.ctx.request.fetch(s.base + "/api/files")
+            fid = [f["id"] for f in rr.json()["files"] if f["name"] == (s.snapshot("documents") or [{}])[0].get("path")][0]
+            r2 = s.ctx.request.fetch(s.base + f"/api/files/{fid}/sharing", method="POST", data='{"people":{"bob":"view"}}',
+                                     headers={"content-type": "application/json"})
+            check("share with bob as viewer", r2.status < 400, r2.status)
+            return fid
+    return shared
+
+
+def viewer(br, theme, testn, fid):
+    tag = f"{br}-{theme}"
+    with Session(br, testn=testn, outdir="shots", theme=theme) as s:
+        s.sign_in("bob")
+        s.open("slides", path=f"/slides/?file={fid}&test")
+        s.wait_for(lambda: s.snapshot("spelling") is not None, 40); time.sleep(3)
+        s.click_text("save-icon") if tgt(s, "save-icon") else s.click_text("bar:history")
+        check(f"{tag} viewer: panel opens", poll(lambda: hist(s).get("open") is True), hist(s))
+        poll(lambda: len(older_row(s)) >= 1)
+        check(f"{tag} viewer: list shows", len(older_row(s)) >= 1, hist(s))
+        rows = older_row(s)
+        if rows:
+            s.click_text(rows[0]); time.sleep(1.5)
+        check(f"{tag} viewer: no Restore button", tgt(s, "history:restore") is None and hist(s).get("can_restore") is False, hist(s))
+        s.shot(f"{tag}-viewer")
+
+
+p = argparse.ArgumentParser()
+p.add_argument("--testn", type=int, required=True)
+p.add_argument("--remote", action="store_true")
+a = p.parse_args()
+if not a.remote:
+    sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/hs151", shots_to=str(Path.home() / ".cache/starbase-shots/histsliv")))
+for br in ("chromium", "firefox"):
+    for theme in ("light", "dark"):
+        fid = editor(br, theme, a.testn, None if theme == "light" else "x")
+        if fid and fid != "x":
+            viewer(br, theme, a.testn, fid)
+print("FAILED: " + ", ".join(fails) if fails else "ALL PASS")
+sys.exit(1 if fails else 0)
