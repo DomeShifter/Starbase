@@ -187,6 +187,28 @@ pub fn photo_scope(store: &Store, user: &User) -> Option<Vec<Root>> {
     }
 }
 
+/// The Photos folders the account listed itself (Settings > Folders) that can be reached now.
+/// Empty when it never listed any, or listed only its whole space: Photos then stays as the
+/// per-folder switches set it.
+pub fn listed_photo_folders(store: &Store, user: &User) -> Vec<String> {
+    if !store.spaces || !valid_account_name(store, user) {
+        return Vec::new();
+    }
+    let Some(saved) = saved_paths(store, user) else { return Vec::new() };
+    if let [only] = saved.photos.as_slice()
+        && only.path == user.username
+    {
+        return Vec::new();
+    }
+    paths_with(store, user, Kind::Photos, &saved, &mount_table())
+        .into_iter()
+        .filter_map(|(_, root)| match root {
+            Root::Available(path) => Some(path),
+            Root::Unavailable => None,
+        })
+        .collect()
+}
+
 /// Whether Photos covers `path`. A folder in the account's own space reaches into the private
 /// mount space only when that folder is itself inside it.
 pub fn photo_allows(scope: Option<&[Root]>, path: &str) -> bool {
@@ -409,10 +431,7 @@ fn saved_paths(store: &Store, user: &User) -> Option<SavedPaths> {
 /// A folder the account can already reach: its own part of the store, or a mount the
 /// administrator assigned to it. Never another account's files or mounts.
 fn reachable(store: &Store, user: &User, path: &str, choices: &BTreeMap<String, String>) -> bool {
-    is_relative(path)
-        && store::space_of(path) == user.username
-        && safe_folder(store, path)
-        && (!private_path(path) || in_own_mount(path, choices))
+    is_relative(path) && store::space_of(path) == user.username && safe_folder(store, path) && (!private_path(path) || in_own_mount(path, choices))
 }
 
 fn paths_with(store: &Store, user: &User, kind: Kind, saved: &SavedPaths, table: &MountTable) -> Vec<(LibraryPath, Root)> {

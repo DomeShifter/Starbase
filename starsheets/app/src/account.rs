@@ -2778,7 +2778,11 @@ impl FolderRow {
     fn new(username: &str, path: &str, label: &str, available: bool) -> Self {
         let place = crate::folderlist::show_path(username, path);
         let name = if !label.is_empty() { label.to_string() } else { place.rsplit(" \u{203a} ").next().unwrap_or(&place).to_string() };
-        let detail = if available { place } else { "Can't use this folder: it was moved, its drive is not connected, or it is not one of your folders".to_string() };
+        let detail = if available {
+            place
+        } else {
+            "Can't use this folder: it was moved, its drive is not connected, or it is not one of your folders".to_string()
+        };
         FolderRow { name, detail }
     }
 }

@@ -1,4 +1,5 @@
 ### Fixed
+- Photos now shows the pictures in every folder listed in Settings > Folders > Photos. A folder added to the list (for example one inside an assigned folder) used to stay empty, because Photos only looked in folders switched on separately.
 - Photos and Drive now use a folder picked inside one of your assigned folders (for example Media › Images › Avatars); before, it was saved but silently ignored. A folder that can't be used now says "Can't use this folder" in Settings.
 
 ### Changed

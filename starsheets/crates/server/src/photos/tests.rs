@@ -294,6 +294,39 @@ fn scanner_reconciles_an_enabled_parent_with_the_selected_library() {
     svc.stop();
 }
 
+/// #146: a folder inside an assigned mount, listed as a second Photos folder next to one that
+/// was switched on before, is scanned too (it used to stay empty: only switched-on folders were
+/// walked, and listing a folder never switched it on).
+#[test]
+fn a_listed_photos_folder_inside_an_assigned_mount_is_scanned() {
+    use crate::mounts::{self, Kind};
+    let (store, svc) = with_pictures();
+    let ann = crate::auth::add_hashed(&store, "ann", "Ann", String::new()).unwrap();
+    let key = mounts::account_key(&store, &ann).unwrap();
+    std::fs::create_dir_all(store.meta()).unwrap();
+    std::fs::write(store.meta().join("mounts.json"), serde_json::json!({ (key.as_str()): { "media": "ann/starbase-mounts/Media" } }).to_string())
+        .unwrap();
+    for name in ["one.jpg", "two.jpg", "three.jpg"] {
+        let f = store.full(&format!("ann/starbase-mounts/Media/Images/Sub/{name}"));
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, jpeg(&halves(16, 12))).unwrap();
+    }
+    mounts::fake_mount(&store, "ann/starbase-mounts/Media");
+    // Like the account on the live server: Photos switched on for one folder, listed first ...
+    svc.enable("ann/Trip", "ann").unwrap();
+    mounts::update_path(&store, &ann, Kind::Photos, "main", Some("ann/Trip"), None).unwrap();
+    // ... then a folder inside the mount added as the second Photos folder.
+    mounts::add_path(&store, &ann, Kind::Photos, "ann/starbase-mounts/Media/Images/Sub", "").unwrap();
+    rescan(&svc);
+    assert_eq!(svc.rows("ann/starbase-mounts/Media/Images/Sub", true).len(), 3, "folders on: {:?}", svc.db().enabled());
+    assert!(!svc.rows("ann/Trip", true).is_empty());
+    // Not listed: the rest of the mount stays out.
+    std::fs::write(store.full("ann/starbase-mounts/Media/loose.jpg"), jpeg(&halves(8, 8))).unwrap();
+    rescan(&svc);
+    assert!(svc.rows("ann/starbase-mounts/Media", false).is_empty());
+    svc.stop();
+}
+
 #[test]
 fn nothing_is_indexed_until_photos_is_turned_on() {
     let (s, svc) = with_pictures();

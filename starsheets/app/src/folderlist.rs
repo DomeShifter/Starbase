@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 pub fn show_path(username: &str, path: &str) -> String {
     let words = |p: &str| p.replace('/', " › ");
     // An assigned folder reads by its own name: "<user>/starbase-mounts/Media/Images" is "Media › Images".
-    if let Some(inside) = path.strip_prefix(username).and_then(|r| r.strip_prefix("/starbase-mounts/")).filter(|r| !username.is_empty() && !r.is_empty()) {
+    if let Some(inside) =
+        path.strip_prefix(username).and_then(|r| r.strip_prefix("/starbase-mounts/")).filter(|r| !username.is_empty() && !r.is_empty())
+    {
         return words(inside.trim_end_matches('/'));
     }
     match path.strip_prefix(username) {

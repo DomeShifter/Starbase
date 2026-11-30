@@ -16,6 +16,7 @@ Steps (real clicks, rects from the test hook targets):
  6. Restore the Photos list at the end."""
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -24,6 +25,7 @@ sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, ship_and_run  # noqa: E402
 
 P = "settings:folders:photos"
+SUB_MARK = "starbase-mounts/Media/Images/"  # a picture path inside the seeded subfolder
 
 
 def check(browser, testn):
@@ -32,10 +34,18 @@ def check(browser, testn):
         s.open("drive")
         state = lambda: (s.snapshot("account.folders") or {})  # noqa: E731
         ed = lambda: state().get("editor") or {}  # noqa: E731
-        # TODO(verify helper): open Settings > Folders, click f"{P}:add", then assert as in the docstring.
+        # TODO(verify helper): open Settings > Folders, click f"{P}:add", then do steps 1-3 by real clicks
+        # (rects from the hook targets), as in the docstring.
         places = ed().get("places") or []
         assert places and places[-1] == "Starbase Drive", places
         assert "starbase-mounts" not in s.pg.inner_text("body")
+        # Step 4, server side (#146 root cause: a listed Photos folder was never switched on for the
+        # scanner, so it stayed empty). The folder must be in the Photos list by now (step 2).
+        api = lambda path: s.pg.evaluate("p => fetch(p, {credentials: 'same-origin'}).then(r => r.text())", path)  # noqa: E731
+        listed = json.loads(api("/api/library-paths")).get("photos") or []
+        sub = [e for e in listed if "/starbase-mounts/Media/Images/" in e.get("path", "")]
+        assert sub and all(e.get("available") for e in sub), listed
+        s.wait_for(lambda: SUB_MARK in api("/api/photos?all=1"), secs=300, every=5)
         return True
 
 

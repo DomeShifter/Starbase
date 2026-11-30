@@ -526,6 +526,33 @@ impl Photos {
         Ok(())
     }
 
+    /// Turns Photos on for every folder an account listed for Photos in Settings > Folders, so
+    /// a listed folder is scanned even when no folder above it was switched on (#146: a folder
+    /// inside an assigned mount, listed as a second Photos folder, stayed empty because the
+    /// scanner only walks switched-on folders). Returns the folders it switched on.
+    pub fn follow_libraries(&self) -> Vec<String> {
+        if !self.store.spaces {
+            return Vec::new();
+        }
+        let mut added = Vec::new();
+        for user in crate::auth::users(&self.store) {
+            for folder in crate::mounts::listed_photo_folders(&self.store, &user) {
+                if !self.covers(&folder) && !added.iter().any(|a: &String| inside(&folder, a)) && self.db().enable(&folder, &user.username).is_ok() {
+                    added.push(folder);
+                }
+            }
+        }
+        if !added.is_empty() {
+            if let Ok(list) = self.db().enabled() {
+                *self.enabled.lock().unwrap_or_else(|e| e.into_inner()) = list;
+            }
+            for folder in &added {
+                self.watch_folder(folder);
+            }
+        }
+        added
+    }
+
     /// Turns Photos off for `folder` and every folder inside it: their pictures leave the index
     /// and thumbnails no other picture uses are deleted now. True when a folder above it still
     /// has Photos on (then it stays indexed through that one).
@@ -946,6 +973,7 @@ impl Photos {
     /// is on for. Returns how many picture files were found; new or changed ones are queued.
     /// Runs on the scanner thread (tests call it directly).
     fn scan(&self, scopes: &[(String, bool)]) -> usize {
+        self.follow_libraries();
         let scopes = self.covered_scopes(scopes);
         let libraries: HashMap<_, _> = if self.store.spaces {
             crate::auth::users(&self.store)
@@ -1258,6 +1286,7 @@ impl Photos {
     pub fn full_scan(&self) {
         self.scanning.store(true, Ordering::Relaxed);
         let (started, t) = (now_secs(), Instant::now());
+        self.follow_libraries();
         let on: Vec<(String, bool)> = self.enabled.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|f| (f.clone(), true)).collect();
         let found = if on.is_empty() { 0 } else { self.scan(&on) };
         *self.last_scan.lock().unwrap_or_else(|e| e.into_inner()) = Some((started, t.elapsed().as_secs_f64(), found));
