@@ -1119,7 +1119,8 @@ impl Account {
     fn storage_picker_ui(&mut self, ctx: &egui::Context) {
         use crate::folderpick::Ask;
         STORAGE_STATE.with(|s| {
-            *s.borrow_mut() = json!({ "pick": self.storage_pick, "use": self.storage_use, "picker": self.storage_picker.as_ref().map(|p| p.snapshot()) })
+            *s.borrow_mut() =
+                json!({ "pick": self.storage_pick, "use": self.storage_use, "picker": self.storage_picker.as_ref().map(|p| p.snapshot()) })
         });
         let (Some(pick), Some(v)) = (self.storage_picker.as_mut(), self.storage.as_ref()) else { return };
         match pick.show(ctx) {
@@ -1162,10 +1163,7 @@ impl Account {
             let heading = ui.label(RichText::new("Where files are kept").strong().color(theme::text()));
             house::target(ctx, "settings:storage", heading.rect);
             house::text(ui, &format!("Now: {}", here(current)));
-            house::note(
-                ui,
-                "These are the folders the server can reach; to offer others, give the server a bigger folder when it's installed.",
-            );
+            house::note(ui, "These are the folders the server can reach; to offer others, give the server a bigger folder when it's installed.");
             house::gap(ui);
             let pick = self.storage_pick.clone().unwrap_or_default();
             ui.horizontal(|ui| {

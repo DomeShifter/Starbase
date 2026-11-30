@@ -380,10 +380,12 @@ impl FolderPick {
                 if i > 0 {
                     ui.label(RichText::new("›").size(text::BODY).color(theme::text_dim()));
                 }
-                let r = if i == last { ui.label(RichText::new(c).size(text::BODY).strong().color(theme::text())) } else {
+                let r = if i == last {
+                    ui.label(RichText::new(c).size(text::BODY).strong().color(theme::text()))
+                } else {
                     // Accent, not house::link's green (design check, card #71).
                     let accent = theme::look().accent;
-                    ui.add(egui::Button::new(RichText::new(c).size(text::BODY).color(accent)).frame(false))
+                    ui.add(egui::Link::new(RichText::new(c).size(text::BODY).color(accent)))
                 };
                 house::target(ui.ctx(), &format!("{p}:crumb:{i}"), r.rect);
                 if i < last && r.clicked() {

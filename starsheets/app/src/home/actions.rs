@@ -361,7 +361,8 @@ impl Home {
         } else {
             format!("{} items", items.len())
         };
-        let (title, verb, prefix) = if cut { (format!("Move {label}"), "Move to", "drive:move") } else { (format!("Copy {label}"), "Copy to", "drive:copy") };
+        let (title, verb, prefix) =
+            if cut { (format!("Move {label}"), "Move to", "drive:move") } else { (format!("Copy {label}"), "Copy to", "drive:copy") };
         let mut pick = FolderPick::new(&title, verb, prefix, places, &place, &at);
         let mut mv = MoveTo { items, cut, pick: FolderPick::new("", "", "", Vec::new(), "", "") };
         let ask = pick.browse();
@@ -804,7 +805,7 @@ mod move_folders_tests {
 
     #[test]
     fn lists_children_sorted_with_reasons() {
-        let rows = [row("me", "owner"), row("me/b", "owner"), row("me/A", "owner"), row("me/A/x", "owner"), row("me/v", "viewer")];
+        let rows = [row("me", "owner"), row("me/b", "owner"), row("me/A", "owner"), row("me/A/x", "owner"), row("me/v", "view")];
         let (kids, here) = move_folders(&rows, "me", &["me/b"], true, |_| true);
         let names: Vec<&str> = kids.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["A", "b", "v"]);
