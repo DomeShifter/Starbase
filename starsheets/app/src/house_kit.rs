@@ -445,7 +445,7 @@ pub fn show_snackbar(ctx: &egui::Context) -> bool {
     };
     let p = palette();
     let mut clicked = false;
-    let area = egui::Area::new(egui::Id::new("house_snackbar"))
+    let area = egui::Area::new(egui::Id::unique("house_snackbar"))
         .order(egui::Order::Foreground)
         .anchor(Align2::LEFT_BOTTOM, vec2(space::XL, -space::XL))
         .show(ctx, |ui| {
@@ -808,7 +808,7 @@ mod tests {
             state,
         );
         h.run();
-        h.get_by_label("Second").click();
+        h.get_all_by_label("Second").next().expect("the Second row").click();
         h.run();
         h.get_by_label("Tick me").click();
         h.run();

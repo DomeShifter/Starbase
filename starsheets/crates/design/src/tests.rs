@@ -247,5 +247,7 @@ fn house_style_contrast() {
         assert!((1.2..2.0).contains(&line), "line contrast {line:.2}");
     }
     assert_eq!(crate::deep_space::palette(true), DARK);
-    assert!(DARK.scrim_alpha > LIGHT.scrim_alpha && DARK.shadow_percent > LIGHT.shadow_percent);
+    // Dark shows the scrim and shadows stronger (house-style.md, Elevation).
+    assert_eq!((LIGHT.scrim_alpha, DARK.scrim_alpha), (82, 128));
+    assert_eq!((LIGHT.shadow_percent, DARK.shadow_percent), (100, 150));
 }
