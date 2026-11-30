@@ -715,11 +715,7 @@ impl Files {
             m.insert("shown".into(), json!(self.history.preview.is_some()));
             m.insert("error_text".into(), json!(self.history.error));
         }
-        snap } else { Json::Null };
-        }
-        let ids: Vec<&str> = self.history.list.iter().flatten().map(|v| v.id.as_str()).collect();
-        let lines: Vec<String> = self.history.rows().iter().map(|r| format!("{} | {}", r.first_line(), r.second_line())).collect();
-        json!({ "open": true, "selected": self.history.selected, "versions": ids, "rows": lines, "shown": self.history.preview.is_some(), "error": self.history.error, "panel": panel })
+        snap
     }
 
     /// Version history in place of the spreadsheet: the view, then what it asked for. The shown
