@@ -25,7 +25,7 @@ mod locked;
 mod map;
 mod people;
 mod pick;
-mod scan;
+pub(crate) mod scan;
 mod scrub;
 mod share;
 pub(super) mod shell;
@@ -432,6 +432,8 @@ pub(super) struct PhotoMode {
     bg_open: bool,
     /// Last frame the grid took keys (nothing focused, no viewer or dialog): test hook.
     keys_free: bool,
+    /// The grid's ⋮ menu (View options, Slideshow) is open (card 127).
+    pub(super) more_open: bool,
     /// Ctrl/⌘-V presses the grid acted on (test hook: tells a lost key from a lost paste).
     paste_keys: u32,
     /// The folder menu's Paste has something to take (Starbase's own Copy, or an https page that may
@@ -489,6 +491,7 @@ impl Default for PhotoMode {
             out: Vec::new(),
             bg_open: false,
             keys_free: false,
+            more_open: false,
             paste_keys: 0,
             can_paste: false,
         }
@@ -769,7 +772,8 @@ impl PhotoMode {
         self.frame += 1;
         self.upload_pump(ctx, store, folder.as_deref(), ctx.input(|i| i.time));
         let now = ctx.input(|i| i.time);
-        if std::mem::take(&mut self.alb.ppl.scan.finished) {
+        // Settings runs "Scan for new photos now" (scan.rs) and flags it here when it finishes.
+        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(scan::SCAN_DONE))).unwrap_or(false) {
             // "Scan now" finished: new pictures and faces show without a reload.
             self.alb.ppl.asked = false;
             if let Some(f) = self.folder.clone() {
@@ -1277,7 +1281,7 @@ impl PhotoMode {
                     None,
                 );
             } else if self.shell.filtering() && !self.shell.full.is_empty() {
-                house::empty_state(ui, Some("search"), "No matches", "No pictures match the search or the type.", None);
+                house::empty_view(ui, "no-matches", "search", "No matches", "No pictures match the search or the type.", None, None);
             } else if self.shell.scope == shell::Scope::All {
                 house::empty_state(ui, Some("photo_library"), "No photos yet", "Turn on Photos in a folder to see its pictures here.", None);
             } else {
@@ -1571,31 +1575,20 @@ impl PhotoMode {
 
     /// A folder where Photos isn't on yet: what it does, and the button (for people who may).
     fn ask_ui(&mut self, ui: &mut Ui, store: &Backend, folder: &str) {
-        ui.add_space(house::XL);
-        house::card_frame().show(ui, |ui| {
-            ui.set_max_width(520.0);
-            ui.label(RichText::new("Show this folder as photos?").size(house::TITLE).color(theme::text()));
-            ui.add_space(house::S);
-            house::text(
-                ui,
-                "Starbase makes small previews of the pictures in this folder and in the folders inside it, so they show as a grid. \
-                 The pictures themselves don't change. Only people who can open this folder see the previews.",
-            );
-            ui.add_space(house::L);
-            ui.horizontal(|ui| {
-                if self.can_enable {
-                    if ui.add(house::primary_in("Turn on", super::ACCENT)).clicked() {
-                        let ctx = ui.ctx().clone();
-                        self.switch(&ctx, store, folder, true);
-                    }
-                } else {
-                    house::note(ui, "Ask the folder's owner to turn on Photos here.");
-                }
-                if ui.add(link("Show as files")).clicked() {
-                    self.set_on(store, false);
-                }
-            });
-        });
+        let line = if self.can_enable {
+            "Starbase makes small previews of the pictures in this folder and the folders inside it. The pictures themselves don't change."
+        } else {
+            "Ask the folder's owner to turn on Photos here."
+        };
+        let main = self.can_enable.then_some("Turn on");
+        match house::empty_view(ui, "ask", "photo_library", "Show this folder as photos?", line, main, Some("Show as files")) {
+            Some(house::EmptyClick::Main) => {
+                let ctx = ui.ctx().clone();
+                self.switch(&ctx, store, folder, true);
+            }
+            Some(house::EmptyClick::Second) => self.set_on(store, false),
+            None => {}
+        }
     }
 }
 
@@ -1609,6 +1602,16 @@ impl PhotoMode {
             "on": self.on,
             "bgMenuOpen": self.bg_open,
             "keysFree": self.keys_free,
+            "moreOpen": self.more_open,
+            // The page title row's title (card 127; None on the picture grids and inside an album).
+            "pageTitle": match self.alb.tab {
+                albums::Tab::Albums if self.alb.open.is_none() => Some("Albums"),
+                albums::Tab::Places if self.alb.open.is_none() => Some("Places"),
+                albums::Tab::Events if self.alb.open.is_none() => Some("Moments"),
+                albums::Tab::People => Some("People"),
+                albums::Tab::Duplicates => Some("Duplicates"),
+                _ => None,
+            },
             "pasteKeys": self.paste_keys,
             "canPaste": self.can_paste,
             "shown": shown,
@@ -1680,11 +1683,6 @@ fn star_paint(ui: &Ui, painter: &egui::Painter, rect: Rect, on: bool, hot: bool)
     if let Some(img) = crate::icons::icon(if on { "white_star_fill" } else { "white_star" }) {
         img.paint_at(ui, Rect::from_center_size(rect.center(), vec2(20.0, 20.0)));
     }
-}
-
-/// A text link in the Drive's blue (house::link is Sheets' green).
-fn link(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).size(house::BODY).color(super::ACCENT)).frame(false)
 }
 
 /// Decodes a picture and hands the result to the inbox (the browser on the web, a thread on

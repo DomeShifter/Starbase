@@ -42,6 +42,9 @@ def file_names(session):
     return {file["name"] for file in (session.snapshot("home.files") or [])}
 
 
+MOUNT_LABELS = {}
+
+
 def select_my_files(session, mount):
     """Settings > Folders > Drive folders: empty the list (= the account's own files), or add the mount's root."""
     tg = lambda: session.snapshot("targets") or {}  # noqa: E731
@@ -57,8 +60,12 @@ def select_my_files(session, mount):
     if mount:
         session.click_text("settings:folders:drive:add")
         # The shared folder picker (card #71): the places are pills, the main button waits for the list.
-        assert session.wait_for(lambda: f"settings:folders:drive:root:{mount}" in tg(), secs=8)
-        session.click_text(f"settings:folders:drive:root:{mount}")
+        # The "Place" drop-down (card 138): the rows are the places' last path parts.
+        label = MOUNT_LABELS[mount]
+        assert session.wait_for(lambda: "select:settings:folders:drive:place" in tg(), secs=8)
+        session.click_text("select:settings:folders:drive:place")
+        assert session.wait_for(lambda: f"select:settings:folders:drive:place:{label}" in tg(), secs=8)
+        session.click_text(f"select:settings:folders:drive:place:{label}")
         editor = lambda: (session.snapshot("account.folders") or {}).get("editor") or {}  # noqa: E731
         assert session.wait_for(lambda: editor().get("place") == mount and editor().get("main_on"), secs=8), editor()
         session.click_text("settings:folders:drive:use")
@@ -79,6 +86,7 @@ def check(browser, testn):
         session.sign_in("ada")
         starting = roots(session)
         account = starting["roots"]["my_files"]
+        MOUNT_LABELS.update({k: v.rstrip("/").rsplit("/", 1)[-1] for k, v in starting["mounts"].items()})
         work = starting["mounts"]["work"]
         library = starting["mounts"]["library"]
         child = f"{work}/Child"

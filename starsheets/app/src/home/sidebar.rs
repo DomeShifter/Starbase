@@ -10,7 +10,7 @@ pub(super) enum PhotoNew {
 }
 
 /// Photos' "+ New" menu, top to bottom.
-pub(super) const PHOTO_NEW: [PhotoNew; 2] = [PhotoNew::Folder, PhotoNew::Upload];
+pub(super) const PHOTO_NEW: [PhotoNew; 2] = [PhotoNew::Upload, PhotoNew::Folder];
 
 impl PhotoNew {
     pub(super) fn label(self) -> &'static str {
@@ -105,7 +105,9 @@ impl Home {
     /// folder in the folder shown, or pictures from this computer (`grid`: a picture grid that
     /// takes uploads is shown).
     pub(super) fn photo_new_ui(&mut self, ui: &mut Ui, folder: Option<&str>, grid: bool) {
-        let new = header::new_button(ui, "photos:new");
+        // Card 127: "Upload" at the right of the top bar, next to the account picture.
+        let new = header::pill_button(ui, "photos:new", "upload", "Upload");
+        house::target(ui.ctx(), "photos:upload", new.rect);
         self.photos.up.btn = Some([new.rect.center().x, new.rect.center().y]);
         let open = egui::Popup::menu(&new).show(|ui| {
             house::menu(ui, 260.0);
@@ -139,6 +141,7 @@ impl Home {
                 let mine_label = if self.accounts { "My files" } else { "All files" };
                 self.node(ui, mine_label, "home_storage", Some(View::Mine(root.clone())), Some(&root), "mine");
             }
+            self.extra_folders_ui(ui);
             if self.accounts {
                 self.node(ui, "Shared with me", "folder_shared", Some(View::Shared(None)), None, "shared");
                 if self.expanded.contains("shared:") {
@@ -176,7 +179,6 @@ impl Home {
                     ui.label(RichText::new(text).size(12.0).color(theme::text_dim()));
                 });
             }
-            self.extra_folders_ui(ui);
             if self.accounts && self.admin {
                 ui.add_space(house::S);
                 ui.separator();
@@ -185,24 +187,15 @@ impl Home {
         });
     }
 
-    /// "EXTRA FOLDERS" (card 133): the folders the server's administrator mounted for me (a NAS
-    /// share, say), each read only when opened. Targets: `drive:extra_folders` (the heading) and
-    /// `drive:extra:<name>` (each folder).
+    /// The other Drive folders of Settings > Folders (card 140): each one a top-level entry under
+    /// its own name, right after My files, read only when opened. Mounted folders that were not
+    /// added there are not shown. Target: `drive:extra:<name>` (each folder).
     fn extra_folders_ui(&mut self, ui: &mut Ui) {
         // An extra folder chosen as My files is already the top of the tree.
         let tops: Vec<String> = self.extra_folders.iter().filter(|p| self.mine_root() != Some(p.as_str())).cloned().collect();
         if !self.accounts || tops.is_empty() {
             return;
         }
-        ui.add_space(house::S);
-        let r = ui
-            .horizontal(|ui| {
-                ui.add_space(20.0);
-                ui.label(RichText::new("EXTRA FOLDERS").size(house::CAPS).strong().color(theme::text_dim()));
-            })
-            .response
-            .rect;
-        house::target(ui.ctx(), "drive:extra_folders", r);
         for top in tops {
             // Its first level is read straight away, so its arrow shows when it has folders.
             self.ask_lazy(ui.ctx(), &top, "");
@@ -374,7 +367,7 @@ mod tests {
     /// Photos' "+ New" menu: New folder, then Upload photos (spelt right), each with an icon.
     #[test]
     fn photos_new_menu_rows() {
-        assert_eq!(PHOTO_NEW.map(PhotoNew::label), ["New folder", "Upload photos"]);
+        assert_eq!(PHOTO_NEW.map(PhotoNew::label), ["Upload photos", "New folder"]);
         for row in PHOTO_NEW {
             assert!(!row.icon().is_empty(), "{row:?}");
         }
