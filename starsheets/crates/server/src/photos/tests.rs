@@ -484,6 +484,8 @@ mod scan_now_tests;
 mod shared_albums_tests;
 #[path = "tags_api_tests.rs"]
 mod tags_api_tests;
+#[path = "forget_tests.rs"]
+mod forget_tests;
 
 mod http {
     use super::*;

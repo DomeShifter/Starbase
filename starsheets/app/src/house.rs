@@ -159,6 +159,17 @@ pub fn confirm(ctx: &egui::Context, name: &str, title: &str, line: &str, action:
     answer
 }
 
+/// [`confirm`] with `extra` under the line (e.g. an owner-only "for everyone" checkbox).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn confirm_with(ctx: &egui::Context, name: &str, title: &str, line: &str, action: &str, extra: impl FnOnce(&mut Ui)) -> ui::Confirm {
+    crate::input::note_modal(ctx);
+    let (answer, rects) = ui::confirm_dialog_with(ctx, &look(), name, title, line, action, extra);
+    for (rect, which) in rects.into_iter().zip(["cancel", "ok"]) {
+        target(ctx, &format!("{name}:{which}"), rect);
+    }
+    answer
+}
+
 /// Where the labelled controls were last drawn, keyed by label, with the pass that drew them.
 #[derive(Clone, Default)]
 struct Targets(std::collections::BTreeMap<String, (u64, egui::Rect)>);
