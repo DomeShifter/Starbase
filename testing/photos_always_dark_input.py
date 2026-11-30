@@ -27,7 +27,7 @@ def main():
     items = (S.snapshot("home.photos") or {}).get("items") or []
     rec("photos in grid", len(items) >= 10, f"count={len(items)}")
     S.shot(f"{p}-1-grid")
-    S.click_text("photos:view-menu"); time.sleep(1.5); S.shot(f"{p}-2-view-menu")
+    S.click_text("photos:more"); time.sleep(1.5); S.shot(f"{p}-2-view-menu")
     S.pg.keyboard.press("Escape"); time.sleep(1)
     S.hook("home:photos:tab", tab="people"); time.sleep(3); S.shot(f"{p}-3-people")
     S.hook("home:photos:tab", tab="photos"); time.sleep(2)
