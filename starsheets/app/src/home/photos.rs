@@ -368,6 +368,8 @@ pub(super) struct PhotoMode {
     pub sub: bool,
     pub newest_first: bool,
     pub pics: Vec<Pic>,
+    /// A copy just made in the editor: the viewer opens it as soon as the listing has it.
+    pub open_when_listed: Option<String>,
     pub enabled: Option<bool>,
     pub can_enable: bool,
     pub can_disable: bool,
@@ -446,6 +448,7 @@ impl Default for PhotoMode {
             sub: false,
             newest_first: true,
             pics: Vec::new(),
+            open_when_listed: None,
             enabled: None,
             can_enable: false,
             can_disable: false,
@@ -744,6 +747,16 @@ impl PhotoMode {
         }
         self.shell.full = pics;
         self.refilter();
+        self.show_listed_copy();
+    }
+
+    /// Moves the viewer to the copy made in the editor, once the listing has it.
+    pub(super) fn show_listed_copy(&mut self) {
+        let Some(id) = self.open_when_listed.as_deref() else { return };
+        if let Some(i) = self.pics.iter().position(|p| p.id == id) {
+            self.open_when_listed = None;
+            self.viewer = Some(Viewer::new(i, self.pics.len()));
+        }
     }
 
     /// Each frame: answers, and the listing again while pictures are still being read.
