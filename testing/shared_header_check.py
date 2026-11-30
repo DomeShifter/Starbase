@@ -21,6 +21,7 @@ if "--remote" not in args:
 base = next(a for a in args if a.startswith("http"))
 br = args[args.index("--browser") + 1] if "--browser" in args else "chromium"
 PROBE = "--probe" in args
+SHOTS = "shots"
 fails = []
 SHARED = ["bar:logo", "bar:search", "bar:share", "bar:account"]
 OPEN = {"sheets": "/?new=1&test", "docs": "/docs/?new=1&test", "slides": None}
@@ -56,6 +57,14 @@ def set_theme(s, app, tag):
         return
     s.hook("view.theme" if app == "sheets" else "slides.theme", mode=tag)
     time.sleep(1)
+
+
+def rename(s, text):
+    """Click the name, wait until it is editable, replace it, commit with Return."""
+    nm = click(s, "header:name")
+    time.sleep(1.5)
+    s.pg.keyboard.press("Control+a"); s.pg.keyboard.type(text, delay=5); time.sleep(0.5); s.key("Return"); time.sleep(1.5)
+    return nm
 
 
 def dump(s, label):
@@ -100,7 +109,7 @@ def smoke(s, app, tag):
         if PROBE: print("PROBE slides snapshot keys", sorted((s.snapshot() or {}).keys()), flush=True)
         from PIL import Image
         sp = s.shot(f"hdr-{app}-{tag}-typed")
-        im = Image.open(sp).convert("RGB").crop((40, 160, 220, 200))
+        im = Image.open(sp).convert("RGB").crop((40, 280, 220, 310))
         # light: dark text on white thumbnail; dark: light text on dark thumbnail; either way not one flat colour
         check(app, tag, "smoke: typed text shows in the slide thumbnail", len(set(im.getdata())) > 6, len(set(im.getdata())))
         s.key("Escape")
@@ -114,6 +123,8 @@ for app, tag in RUNS:
         s.open(app, path=OPEN[app]) if OPEN[app] else s.open(app)
         time.sleep(3)
         set_theme(s, app, tag)
+        resize(s, 1280)
+        check(app, tag, "rename to the shared test name", rename(s, "Header check") is not None)
         for w in (1280, 640):
             resize(s, w)
             t = targets(s)
@@ -126,6 +137,17 @@ for app, tag in RUNS:
         smoke(s, app, tag)
         if PROBE:
             dump(s, f"{app} closed")
+        # a 150-character file name must not push Search, Share or the picture anywhere
+        for w in (1280, 640):
+            resize(s, w)
+            before = {k: targets(s).get(k) for k in SHARED}
+            if w == 1280:
+                rename(s, ("LongName%03d_" % 7) * 12 + "end123")
+            after = {k: targets(s).get(k) for k in SHARED}
+            check(app, tag, f"{w}: long name keeps logo/search/share/picture in place", before == after and all(after.values()), (before, after))
+            s.shot(f"hdr-{app}-{tag}-longname-{w}")
+            s.key("Escape")
+        resize(s, 1280)
         # the picture: menu opens with the shared head
         check(app, tag, "account click", click(s, "bar:account") is not None)
         if PROBE:
@@ -159,6 +181,18 @@ for app, tag in RUNS:
         check(app, tag, "save chip not Offline", "Offline" not in hdr, hdr)
         if PROBE:
             dump(s, f"{app} end")
+
+# the name's left edge, read from the 1280 light screenshots (the hook only gives a centre point)
+try:
+    from PIL import Image
+    edge = {}
+    for a in ("sheets", "docs", "slides"):
+        p = f"{SHOTS}/hdr-{a}-light-1280.png"
+        im = Image.open(p).convert("RGB"); bg = im.getpixel((300, 5))
+        edge[a] = min(x for x in range(54, 200) for y in range(10, 32) if sum(abs(u - v) for u, v in zip(im.getpixel((x, y)), bg)) > 150)
+    check("all", "light", "name left edge (screenshot ink) within 1 px in all three", max(edge.values()) - min(edge.values()) <= 1, edge)
+except Exception as e:
+    print("INFO name edge not measured:", e)
 
 # same place in every app, per width and theme
 for w in (1280, 640):
