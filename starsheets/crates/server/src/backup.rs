@@ -198,12 +198,16 @@ fn run_reserved(base: &Path, root: &Path, why: &str) -> Result<String, String> {
         s.insert("started".into(), json!(started.to_string()));
     })
     .ok();
-    let r = run_inner(base, root, why);
+    // Extra folders (bind mounts) the owner left out, or on a network share by default: skipped.
+    let store = crate::store::Store { root: root.to_path_buf(), keep: 0, spaces: true };
+    let folders = crate::mounts::extra_folders(&store);
+    let r = run_inner(base, root, why, &crate::mounts::backup_excludes(&folders));
     let finished = jiff::Timestamp::now();
     update(base, |s| {
         s.remove("started");
         let mut last =
             json!({ "when": finished.to_string(), "ok": r.is_ok(), "message": r.as_ref().map_or_else(|e| e.clone(), Clone::clone), "why": why });
+        last["folders"] = json!(folders.iter().map(|f| json!({ "account": f.account, "name": f.name, "included": f.included })).collect::<Vec<_>>());
         if r.is_ok() {
             s.insert("last_ok".into(), json!(finished.to_string()));
         } else {
@@ -215,7 +219,7 @@ fn run_reserved(base: &Path, root: &Path, why: &str) -> Result<String, String> {
     r
 }
 
-fn run_inner(base: &Path, root: &Path, why: &str) -> Result<String, String> {
+fn run_inner(base: &Path, root: &Path, why: &str, left_out: &[String]) -> Result<String, String> {
     let s = load(base);
     let to = s.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or("Backups aren't set up yet.")?.to_string();
     let key = s.get("key").and_then(Value::as_str).ok_or("There is no recovery key.")?.to_string();
@@ -225,7 +229,7 @@ fn run_inner(base: &Path, root: &Path, why: &str) -> Result<String, String> {
     let repo = open(&to, &key)?;
     let repo = repo.to_indexed_ids().map_err(|e| e.to_string())?;
     let mut opts = BackupOptions::default().as_path(PathBuf::from(AS_PATH));
-    opts.excludes.globs = SKIP.iter().map(|g| (*g).to_string()).collect();
+    opts.excludes.globs = SKIP.iter().map(|g| (*g).to_string()).chain(left_out.iter().cloned()).collect();
     let source = PathList::from_iter([root.to_path_buf()]).sanitize().map_err(|e| e.to_string())?;
     let snap = SnapshotOptions::default()
         .label("starbase".to_string())
@@ -520,6 +524,44 @@ mod tests {
         assert!(!all.join(".starsheets").exists(), "accounts stay out of a folder people can open");
         assert!(!all.join(".starsheets-backup.json").exists(), "the key never goes into a backup");
         assert!(load(&base)["last"]["ok"].as_bool().unwrap());
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn extra_folders_left_out_are_not_in_the_backup_and_the_status_says_so() {
+        let base = tmp("extra");
+        let root = base.join("files");
+        let mounts = root.join("james").join(crate::mounts::DIRECTORY);
+        for (dir, file) in [("In", "kept.txt"), ("Out", "skipped.txt")] {
+            std::fs::create_dir_all(mounts.join(dir)).unwrap();
+            std::fs::write(mounts.join(dir).join(file), b"fixture").unwrap();
+        }
+        std::fs::create_dir_all(root.join(".starsheets")).unwrap();
+        let grants = json!({ "k1": { "in": "james/starbase-mounts/In", "out": "james/starbase-mounts/Out" } });
+        std::fs::write(root.join(".starsheets/mounts.json"), grants.to_string()).unwrap();
+        // Not real mounts here (local by default: included); the owner left one out.
+        std::fs::write(root.join(".starsheets/mount-backup.json"), br#"{"james/starbase-mounts/Out": false}"#).unwrap();
+        let to = base.join("backups");
+        let key = new_key();
+        prepare(to.to_str().unwrap(), &key).unwrap();
+        update(&base, |s| {
+            s.insert("to".into(), json!(to.to_str().unwrap()));
+            s.insert("key".into(), json!(key));
+        })
+        .unwrap();
+        run_one(&base, &root).unwrap();
+        let id = list(&base).unwrap()[0]["id"].as_str().unwrap().to_string();
+        let repo = open(to.to_str().unwrap(), &key).unwrap().to_indexed().unwrap();
+        let (node, _) = top(&repo, &id).unwrap();
+        let paths: Vec<String> =
+            repo.ls(&node, &LsOptions::default()).unwrap().filter_map(Result::ok).map(|(p, _)| p.to_string_lossy().into_owned()).collect();
+        assert!(paths.iter().any(|p| p.ends_with("starbase-mounts/In/kept.txt")), "{paths:?}");
+        assert!(!paths.iter().any(|p| p.contains("starbase-mounts/Out")), "{paths:?}");
+        let folders = &load(&base)["last"]["folders"];
+        assert_eq!(
+            folders,
+            &json!([{ "account": "james", "name": "In", "included": true }, { "account": "james", "name": "Out", "included": false }])
+        );
         std::fs::remove_dir_all(&base).ok();
     }
 

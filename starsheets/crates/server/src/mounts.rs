@@ -89,6 +89,8 @@ struct SavedRoots {
 struct Mount {
     device: Vec<u8>,
     source: PathBuf,
+    /// The filesystem type (after the ` - ` in mountinfo), e.g. `ext4` or `cifs`.
+    fstype: Vec<u8>,
 }
 
 /// The same container path may have stacked mounts. Refuse ambiguous locations.
@@ -628,6 +630,97 @@ fn choices_with(store: &Store, user: &User, key: Option<&Value>, table: &MountTa
         .collect()
 }
 
+// ---------------------------------------------------------------- extra folders in backups
+
+/// Per extra folder: is it in Starbase's own backup? `.starsheets/mount-backup.json`, `{"<path>": bool}`
+/// (path as in mounts.json). A folder without an entry follows `default_included`. Kept apart from
+/// mounts.json, whose entries stay plain strings.
+const BACKUP_CHOICES: &str = "mount-backup.json";
+/// Filesystems that live on another machine (a NAS keeps its own snapshots of these).
+const NETWORK_FS: &[&[u8]] = &[b"cifs", b"smb3", b"smbfs", b"nfs", b"nfs4"];
+
+/// An extra folder (a bind mount from mounts.json) and whether Starbase's backup includes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ExtraFolder {
+    /// `<account>/starbase-mounts/<name>`, relative to the files folder.
+    pub path: String,
+    pub account: String,
+    pub name: String,
+    /// The folder is a network share (cifs/smb3/nfs).
+    pub network: bool,
+    pub included: bool,
+    /// "owner" when the owner chose; "network" / "local" when it follows the default.
+    pub why: &'static str,
+}
+
+/// Every extra folder given out in mounts.json (any account), with its backup setting.
+pub fn extra_folders(store: &Store) -> Vec<ExtraFolder> {
+    extra_folders_with(store, &mount_table())
+}
+
+fn extra_folders_with(store: &Store, table: &MountTable) -> Vec<ExtraFolder> {
+    let grants = store.load_json(&store.meta().join("mounts.json"));
+    let chosen = store.load_json(&store.meta().join(BACKUP_CHOICES));
+    let root = fs::canonicalize(&store.root).unwrap_or_else(|_| store.root.clone());
+    let mut paths: Vec<&str> = grants
+        .values()
+        .filter_map(Value::as_object)
+        .flat_map(|entries| entries.values().filter_map(Value::as_str))
+        .filter(|path| is_relative(path) && private_path(path) && path.split('/').count() == 3)
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+        .into_iter()
+        .map(|path| {
+            let mut parts = path.split('/');
+            let (account, name) = (parts.next().unwrap_or("").to_string(), parts.nth(1).unwrap_or("").to_string());
+            let network = table.get(&root.join(path)).and_then(Option::as_ref).is_some_and(|m| NETWORK_FS.contains(&m.fstype.as_slice()));
+            let (included, why) = match chosen.get(path).and_then(Value::as_bool) {
+                Some(on) => (on, "owner"),
+                None if network => (false, "network"),
+                None => (true, "local"),
+            };
+            ExtraFolder { path: path.to_string(), account, name, network, included, why }
+        })
+        .collect()
+}
+
+/// The owner includes an extra folder in Starbase's backup, or leaves it out.
+pub fn set_backup(store: &Store, path: &str, included: bool) -> io::Result<ExtraFolder> {
+    set_backup_with(store, path, included, &mount_table())
+}
+
+fn set_backup_with(store: &Store, path: &str, included: bool, table: &MountTable) -> io::Result<ExtraFolder> {
+    if !extra_folders_with(store, table).iter().any(|f| f.path == path) {
+        return Err(not_found());
+    }
+    let file = store.meta().join(BACKUP_CHOICES);
+    let mut chosen = store.load_json(&file);
+    chosen.insert(path.to_string(), json!(included));
+    store.save_json(&file, &Value::Object(chosen))?;
+    extra_folders_with(store, table).into_iter().find(|f| f.path == path).ok_or_else(not_found)
+}
+
+/// Exclude globs (rustic, gitignore syntax) for the extra folders left out of the backup. `**/`
+/// because rustic matches globs against the full path on disk, wherever the files folder is.
+pub fn backup_excludes(folders: &[ExtraFolder]) -> Vec<String> {
+    folders
+        .iter()
+        .filter(|f| !f.included)
+        .map(|f| {
+            let mut glob = String::from("!**/");
+            for c in f.path.chars() {
+                if matches!(c, '*' | '?' | '[' | ']' | '{' | '}' | '\\' | '!') {
+                    glob.push('\\');
+                }
+                glob.push(c);
+            }
+            glob
+        })
+        .collect()
+}
+
 fn mount_table() -> MountTable {
     fs::read("/proc/self/mountinfo").map_or_else(|_| HashMap::new(), |info| parse_mount_table(&info))
 }
@@ -638,7 +731,8 @@ fn parse_mount_table(info: &[u8]) -> MountTable {
         let mut fields = line.split(|b| *b == b' ').skip(2);
         let (Some(device), Some(source), Some(target)) = (fields.next(), fields.next(), fields.next()) else { continue };
         let (Some(source), Some(target)) = (mount_path(source), mount_path(target)) else { continue };
-        mounts.entry(target).and_modify(|stack| *stack = None).or_insert_with(|| Some(Mount { device: device.to_vec(), source }));
+        let fstype = fields.skip_while(|f| *f != b"-").nth(1).unwrap_or_default().to_vec();
+        mounts.entry(target).and_modify(|stack| *stack = None).or_insert_with(|| Some(Mount { device: device.to_vec(), source, fstype }));
     }
     mounts
 }
@@ -694,7 +788,9 @@ mod tests {
             let root = fs::canonicalize(&self.store.root).unwrap();
             targets
                 .iter()
-                .map(|(target, source)| (root.join(target), Some(Mount { device: b"8:1".to_vec(), source: PathBuf::from(source) })))
+                .map(|(target, source)| {
+                    (root.join(target), Some(Mount { device: b"8:1".to_vec(), source: PathBuf::from(source), fstype: b"ext4".to_vec() }))
+                })
                 .collect()
         }
     }
@@ -878,6 +974,65 @@ mod tests {
         );
         assert_eq!(table[Path::new("/data/ann/My Files")].as_ref().unwrap().source, Path::new("/from here"));
         assert!(table[Path::new("/data/bob/Mount")].is_none());
+        assert_eq!(table[Path::new("/data/ann/My Files")].as_ref().unwrap().fstype, b"ext4");
+        let nas = parse_mount_table(b"45 1 0:60 / /data/ann/starbase-mounts/Docs rw shared:7 - cifs //nas/documents rw\n");
+        assert_eq!(nas[Path::new("/data/ann/starbase-mounts/Docs")].as_ref().unwrap().fstype, b"cifs");
+    }
+
+    #[test]
+    fn extra_folders_on_network_shares_default_out_of_backups_and_the_owner_can_switch() {
+        let f = Fixture::new();
+        let ann = account_key(&f.store, &f.ann).unwrap();
+        let bob = account_key(&f.store, &f.bob).unwrap();
+        f.provision(json!({
+            (ann.clone()): {"docs": "ann/starbase-mounts/Docs", "media": "ann/starbase-mounts/Media", "plain": "ann/Ordinary"},
+            (bob): {"nfs": "bob/starbase-mounts/Archive"}
+        }));
+        let root = fs::canonicalize(&f.store.root).unwrap();
+        let mut table =
+            f.table(&[("ann/starbase-mounts/Docs", "/docs"), ("ann/starbase-mounts/Media", "/media"), ("bob/starbase-mounts/Archive", "/a")]);
+        table.get_mut(&root.join("ann/starbase-mounts/Docs")).unwrap().as_mut().unwrap().fstype = b"cifs".to_vec();
+        table.get_mut(&root.join("bob/starbase-mounts/Archive")).unwrap().as_mut().unwrap().fstype = b"nfs4".to_vec();
+        let seen = |table: &MountTable| -> Vec<(String, bool, &'static str)> {
+            extra_folders_with(&f.store, table).into_iter().map(|x| (x.path, x.included, x.why)).collect()
+        };
+        assert_eq!(
+            seen(&table),
+            vec![
+                ("ann/starbase-mounts/Docs".into(), false, "network"),
+                ("ann/starbase-mounts/Media".into(), true, "local"),
+                ("bob/starbase-mounts/Archive".into(), false, "network"),
+            ],
+            "ordinary folders are not extra folders"
+        );
+        let docs = set_backup_with(&f.store, "ann/starbase-mounts/Docs", true, &table).unwrap();
+        assert_eq!((docs.account.as_str(), docs.name.as_str(), docs.included, docs.why, docs.network), ("ann", "Docs", true, "owner", true));
+        let media = set_backup_with(&f.store, "ann/starbase-mounts/Media", false, &table).unwrap();
+        assert_eq!((media.included, media.why), (false, "owner"));
+        assert_eq!(set_backup_with(&f.store, "ann/Ordinary", false, &table).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            seen(&table),
+            vec![
+                ("ann/starbase-mounts/Docs".into(), true, "owner"),
+                ("ann/starbase-mounts/Media".into(), false, "owner"),
+                ("bob/starbase-mounts/Archive".into(), false, "network"),
+            ]
+        );
+        // mounts.json keeps its plain string entries.
+        assert_eq!(f.store.load_json(&f.store.meta().join("mounts.json"))[&ann]["docs"], "ann/starbase-mounts/Docs");
+        assert_eq!(
+            backup_excludes(&extra_folders_with(&f.store, &table)),
+            vec!["!**/ann/starbase-mounts/Media".to_string(), "!**/bob/starbase-mounts/Archive".to_string()]
+        );
+        let odd = ExtraFolder {
+            path: "ann/starbase-mounts/a*[b]".into(),
+            account: "ann".into(),
+            name: "a*[b]".into(),
+            network: true,
+            included: false,
+            why: "network",
+        };
+        assert_eq!(backup_excludes(&[odd]), vec![r"!**/ann/starbase-mounts/a\*\[b\]".to_string()]);
     }
 
     /// Adds a folder; the default whole-space entry is dropped first when the new folder lies inside it.
