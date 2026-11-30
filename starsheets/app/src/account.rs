@@ -671,8 +671,8 @@ pub struct Account {
     path_undo: Option<PathUndo>,
     /// Card 116: `GET api/server-folders` (owner), the folder to give again on Undo, notes for me.
     server_folders: Option<Json>,
-    server_undo: Option<String>,
-    server_undo_next: Option<String>,
+    server_undo: Option<(String, String)>,
+    server_undo_next: Option<(String, String)>,
     shared_notes: Vec<String>,
     backup: Option<Json>,
     backup_list: Option<Vec<Json>>,
@@ -1628,6 +1628,8 @@ impl Account {
     fn load_paths(&self, ctx: &egui::Context) {
         if me().is_some_and(|m| m.owner) {
             call(&self.inbox, ctx, Method::Get, "api/server-folders", None, |v| Reply::ServerFolders(v, None, false));
+            // The people list feeds "Add to <person>" (card 116 step 3).
+            call(&self.inbox, ctx, Method::Get, "api/users", None, people_from);
         }
         if me().is_some() {
             call(&self.inbox, ctx, Method::Get, "api/server-folders/notice", None, |v| Reply::ServerFolders(v, None, true));
@@ -1875,15 +1877,16 @@ impl Account {
             self.storage_picker_ui(ctx);
         }
         if house::show_snackbar_in(ctx, SETTINGS_RECT.with(|c| c.get())) {
-            if let Some(path) = self.server_undo.take() {
-                self.server_call(ctx, Method::Post, &path, "Folder given back.", None);
+            if let Some((path, who)) = self.server_undo.take() {
+                self.server_call(ctx, Method::Post, &path, &who, "Folder given back.", None);
             } else {
                 self.undo_path(ctx);
             }
         }
         state["server"] = self.server_folders.as_ref().map_or(Json::Null, |v| v["folders"].clone());
         state["notes"] = json!(self.shared_notes);
-        state["server_undo"] = json!(self.server_undo);
+        state["server_undo"] = json!(self.server_undo.as_ref().map(|(path, _)| path));
+        state["server_undo_from"] = json!(self.server_undo.as_ref().map(|(_, who)| who));
         self.picker_ui(ctx, &username);
         if let Some(e) = &self.path_editor {
             let mut editor = e.pick.snapshot();
@@ -1911,11 +1914,14 @@ impl Account {
         house::divider(ui);
     }
 
-    fn server_call(&mut self, ctx: &egui::Context, method: Method, path: &str, said: &'static str, undo: Option<String>) {
+    /// Card 116 step 3: `who` is the account the folder is added to (POST "to") or removed from
+    /// (DELETE "from"); one folder can be given to several accounts.
+    fn server_call(&mut self, ctx: &egui::Context, method: Method, path: &str, who: &str, said: &'static str, undo: Option<(String, String)>) {
         self.busy = true;
         self.error = None;
         self.server_undo_next = undo;
-        let body = json!({"path": path, "access": "change"});
+        let mut body = json!({"path": path, "access": "change"});
+        body[if matches!(method, Method::Delete) { "from" } else { "to" }] = json!(who);
         call(&self.inbox, ctx, method, "api/server-folders", Some(body), move |v| Reply::ServerFolders(v, Some(said.to_string()), false));
     }
 
@@ -1924,33 +1930,43 @@ impl Account {
     fn server_folders_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let help = "Folders the server was given to share (set up in the server's setup file). Remove only takes a folder off that person's list; it never deletes it.";
         let folders: Vec<Json> = self.server_folders.as_ref().and_then(|v| v["folders"].as_array().cloned()).unwrap_or_default();
-        let mut act: Option<(bool, String)> = None;
+        let mut act: Option<(bool, String, String)> = None;
         house::settings_section(ui, "Server folders", help, |ui| {
             house::list(ui, "settings:folders:server:list", |ui| {
                 for f in &folders {
                     let path = f["path"].as_str().unwrap_or_default().to_string();
                     let name = f["name"].as_str().unwrap_or_default();
                     let account = f["account"].as_str().unwrap_or_default();
-                    let given = f["given"].as_bool() == Some(true);
+                    let given: Vec<String> = f["accounts"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect();
                     let mounted = f["mounted"].as_bool() != Some(false);
-                    let mut detail = if given { format!("In {account}'s folders") } else { format!("For {account}, not added yet") };
-                    if !mounted {
-                        detail = "Missing. Put it back, or remove it.".into();
-                    } else if f["network"].as_bool() == Some(true) {
-                        detail.push_str(" · network drive, not in backups");
-                    }
+                    let network = if f["network"].as_bool() == Some(true) { " · network drive, not in backups" } else { "" };
                     let t = format!("settings:folders:server:row:{path}");
-                    if given || !mounted {
+                    // One row per person it is given to (Remove takes it off that person only).
+                    let missing = if f["given"].as_bool() == Some(true) && given.is_empty() { vec![account.to_string()] } else { vec![] };
+                    for who in given.iter().chain(&missing) {
+                        let detail =
+                            if mounted { format!("In {who}'s folders · Can change{network}") } else { "Missing. Put it back, or remove it.".into() };
                         let actions = [(house::Action::Remove, "Remove")];
                         let row = house::Row { icon: Some("folder"), name, detail: &detail, problem: !mounted, actions: &actions };
-                        let clicked = ui.add_enabled_ui(!self.busy, |ui| house::list_row(ui, &t, &row)).inner;
+                        let id = if *who == account { t.clone() } else { format!("{t}:{who}") };
+                        let clicked = ui.add_enabled_ui(!self.busy, |ui| house::list_row(ui, &id, &row)).inner;
                         if clicked == Some(house::Action::Remove) {
-                            act = Some((false, path));
+                            act = Some((false, path.clone(), who.clone()));
                         }
-                    } else {
-                        let r = house::button_row(ui, &format!("{t}:add"), name, &detail, &format!("Add to {account}"), !self.busy);
+                    }
+                    if !mounted {
+                        continue;
+                    }
+                    // "Add to <person>" for everyone who hasn't got it yet (its own account first).
+                    let mut people: Vec<String> = vec![account.to_string()];
+                    people.extend(self.people.iter().map(|p| p.me.username.clone()).filter(|u| u != account));
+                    for who in people.into_iter().filter(|u| !given.contains(u) && !missing.contains(u)) {
+                        let detail =
+                            if who == account { format!("For {who}, not added yet{network}") } else { format!("Also give it to {who} (Can change)") };
+                        let id = if who == account { format!("{t}:add") } else { format!("{t}:add:{who}") };
+                        let r = house::button_row(ui, &id, name, &detail, &format!("Add to {who}"), !self.busy);
                         if r.clicked() {
-                            act = Some((true, path));
+                            act = Some((true, path.clone(), who));
                         }
                     }
                 }
@@ -1960,8 +1976,8 @@ impl Account {
             });
         });
         match act {
-            Some((true, path)) => self.server_call(ctx, Method::Post, &path, "Folder added.", None),
-            Some((false, path)) => self.server_call(ctx, Method::Delete, &path.clone(), "Folder removed.", Some(path)),
+            Some((true, path, who)) => self.server_call(ctx, Method::Post, &path, &who, "Folder added.", None),
+            Some((false, path, who)) => self.server_call(ctx, Method::Delete, &path.clone(), &who.clone(), "Folder removed.", Some((path, who))),
             None => {}
         }
     }

@@ -515,6 +515,9 @@ async fn accounts(
             let m = m.to_string();
             let folder = json["path"].as_str().map(str::to_string);
             let access = json["access"].as_str().unwrap_or("change").to_string();
+            // Card 116 step 3: one folder can go to several accounts ("to" / "from" an account).
+            let to = json["to"].as_str().map(str::to_string);
+            let from = json["from"].as_str().map(str::to_string);
             blocking(app, move |a| {
                 let store = &a.store;
                 let listed = || send_json(&json!({"folders": mounts::server_folders(store)}), 200);
@@ -522,8 +525,8 @@ async fn accounts(
                     ("GET", true, _) => return send_json(&json!({"folders": mounts::notices(store, &user.username)}), 200),
                     ("DELETE", true, _) => mounts::clear_notices(store, &user.username).map(|_| ()),
                     ("GET", false, _) => return listed(),
-                    ("POST", false, Some(f)) => mounts::give_folder(store, &f, &access, &user.username).map(|_| ()),
-                    ("DELETE", false, Some(f)) => mounts::take_folder(store, &f),
+                    ("POST", false, Some(f)) => mounts::give_folder(store, &f, &access, &user.username, to.as_deref()).map(|_| ()),
+                    ("DELETE", false, Some(f)) => mounts::take_folder(store, &f, from.as_deref()),
                     _ => return error(400, "Send {\"path\": ...}."),
                 };
                 match done {

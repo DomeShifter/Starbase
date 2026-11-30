@@ -87,7 +87,10 @@ struct SavedRoots {
 
 #[derive(Debug, Clone)]
 struct Mount {
+    // Read before card 116 step 3 (overlap refusal); kept in the parsed table.
+    #[allow(dead_code)]
     device: Vec<u8>,
+    #[allow(dead_code)]
     source: PathBuf,
     /// The filesystem type (after the ` - ` in mountinfo), e.g. `ext4` or `cifs`.
     fstype: Vec<u8>,
@@ -431,7 +434,9 @@ fn saved_paths(store: &Store, user: &User) -> Option<SavedPaths> {
 /// A folder the account can already reach: its own part of the store, or a mount the
 /// administrator assigned to it. Never another account's files or mounts.
 fn reachable(store: &Store, user: &User, path: &str, choices: &BTreeMap<String, String>) -> bool {
-    is_relative(path) && store::space_of(path) == user.username && safe_folder(store, path) && (!private_path(path) || in_own_mount(path, choices))
+    // A server folder given to this account counts even when it sits in another account's space
+    // (one folder can be given to several accounts, card 116 step 3).
+    is_relative(path) && safe_folder(store, path) && (in_own_mount(path, choices) || (store::space_of(path) == user.username && !private_path(path)))
 }
 
 fn paths_with(store: &Store, user: &User, kind: Kind, saved: &SavedPaths, table: &MountTable) -> Vec<(LibraryPath, Root)> {
@@ -619,20 +624,11 @@ fn safe_folder(store: &Store, path: &str) -> bool {
     store.no_links(path) && fs::symlink_metadata(store.full(path)).is_ok_and(|m| m.is_dir())
 }
 
-fn choices_with(store: &Store, user: &User, key: Option<&Value>, table: &MountTable) -> BTreeMap<String, String> {
+fn choices_with(store: &Store, _user: &User, key: Option<&Value>, table: &MountTable) -> BTreeMap<String, String> {
     let Some(key) = key.and_then(Value::as_str).filter(|key| valid_key(key)) else { return BTreeMap::new() };
     let grants = store.load_json(&store.meta().join("mounts.json"));
     let Some(mine) = grants.get(key).and_then(Value::as_object) else { return BTreeMap::new() };
     let Ok(root) = fs::canonicalize(&store.root) else { return BTreeMap::new() };
-    let mount_at = |path: &str| table.get(&root.join(path)).and_then(Option::as_ref);
-    let elsewhere: Vec<&Mount> = grants
-        .iter()
-        .filter(|(other, _)| *other != key)
-        .filter_map(|(_, entries)| entries.as_object())
-        .flat_map(|entries| entries.values().filter_map(Value::as_str))
-        .filter(|path| is_relative(path))
-        .filter_map(mount_at)
-        .collect();
     mine.iter()
         .filter_map(|(id, path)| {
             let path = path.as_str()?;
@@ -640,19 +636,17 @@ fn choices_with(store: &Store, user: &User, key: Option<&Value>, table: &MountTa
                 || !is_relative(path)
                 || !private_path(path)
                 || path.split('/').count() != 3
-                || store::space_of(path) != user.username
+                || !auth::users(store).iter().any(|u| u.username == store::space_of(path))
                 || !safe_folder(store, path)
             {
                 return None;
             }
             let target = root.join(path);
-            let mount = table.get(&target)?.as_ref()?;
+            table.get(&target)?.as_ref()?;
             if table.keys().any(|other| other != &target && other.starts_with(&target)) {
                 return None;
             }
-            let overlaps =
-                |other: &&Mount| other.device == mount.device && (other.source.starts_with(&mount.source) || mount.source.starts_with(&other.source));
-            (!elsewhere.iter().any(overlaps)).then(|| (id.clone(), path.to_string()))
+            Some((id.clone(), path.to_string()))
         })
         .collect()
 }
@@ -818,8 +812,10 @@ pub struct ServerFolder {
     pub network: bool,
     /// The mount is there now (a given folder whose mount went away is `false`: "Missing").
     pub mounted: bool,
-    /// Listed in mounts.json for its account.
+    /// Listed in mounts.json for at least one account.
     pub given: bool,
+    /// The accounts it is given to (one folder can go to several, each "Can change").
+    pub accounts: Vec<String>,
     /// "change" (default) or "view".
     pub access: &'static str,
 }
@@ -828,17 +824,29 @@ fn server_path(path: &str) -> bool {
     is_relative(path) && private_path(path) && path.split('/').count() == 3
 }
 
-fn given_paths(store: &Store) -> BTreeMap<String, String> {
-    // path -> account key
+/// Mount key -> account name, for every account that has a key.
+fn key_owners(store: &Store) -> BTreeMap<String, String> {
+    auth::users(store).into_iter().filter_map(|u| Some((spaces::prefs(store, &u.username).get(KEY)?.as_str()?.to_string(), u.username))).collect()
+}
+
+fn given_paths(store: &Store) -> BTreeMap<String, Vec<String>> {
+    // path -> accounts it is given to (a key without an account still counts as given)
     let grants = store.load_json(&store.meta().join("mounts.json"));
-    let mut out = BTreeMap::new();
+    let owners = key_owners(store);
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (key, entries) in &grants {
         for path in entries.as_object().into_iter().flat_map(|e| e.values().filter_map(Value::as_str)) {
             if server_path(path) {
-                out.insert(path.to_string(), key.clone());
+                let list = out.entry(path.to_string()).or_default();
+                if let Some(name) = owners.get(key)
+                    && !list.contains(name)
+                {
+                    list.push(name.clone());
+                }
             }
         }
     }
+    out.values_mut().for_each(|list| list.sort_unstable());
     out
 }
 
@@ -870,6 +878,7 @@ fn server_folders_with(store: &Store, table: &MountTable) -> Vec<ServerFolder> {
                 network: mount.is_some_and(|m| NETWORK_FS.contains(&m.fstype.as_slice())),
                 mounted: mount.is_some(),
                 given: given.contains_key(&path),
+                accounts: given.get(&path).cloned().unwrap_or_default(),
                 access: if access.get(&path).and_then(Value::as_str) == Some("view") { "view" } else { "change" },
                 account,
                 name,
@@ -888,11 +897,11 @@ fn free_id(name: &str, taken: &serde_json::Map<String, Value>) -> String {
 /// The owner gives a mounted server folder to the account it sits in (`access`: "view" or
 /// "change"). Makes the account's mount key if it has none, and leaves a one-time note for it
 /// unless `by` is that account.
-pub fn give_folder(store: &Store, path: &str, access: &str, by: &str) -> io::Result<ServerFolder> {
-    give_with(store, path, access, by, &mount_table())
+pub fn give_folder(store: &Store, path: &str, access: &str, by: &str, to: Option<&str>) -> io::Result<ServerFolder> {
+    give_with(store, path, access, by, to, &mount_table())
 }
 
-fn give_with(store: &Store, path: &str, access: &str, by: &str, table: &MountTable) -> io::Result<ServerFolder> {
+fn give_with(store: &Store, path: &str, access: &str, by: &str, to: Option<&str>, table: &MountTable) -> io::Result<ServerFolder> {
     if !matches!(access, "view" | "change") {
         return Err(invalid("Access is \"view\" or \"change\"."));
     }
@@ -901,23 +910,24 @@ fn give_with(store: &Store, path: &str, access: &str, by: &str, table: &MountTab
         return Err(invalid("\"Can view\" isn't ready yet; give the folder as \"Can change\"."));
     }
     let folder = server_folders_with(store, table).into_iter().find(|f| f.path == path && f.mounted).ok_or_else(not_found)?;
-    if !auth::users(store).iter().any(|u| u.username == folder.account) || !safe_folder(store, path) {
+    let to = to.unwrap_or(&folder.account).to_string();
+    if !auth::users(store).iter().any(|u| u.username == to) || !safe_folder(store, path) {
         return Err(not_found());
     }
-    let mut prefs = spaces::prefs(store, &folder.account);
+    let mut prefs = spaces::prefs(store, &to);
     let key = match prefs.get(KEY).and_then(Value::as_str).filter(|k| valid_key(k)) {
         Some(key) => key.to_string(),
         None => store::random_hex(16),
     };
     prefs.insert(KEY.to_string(), json!(key));
-    if !folder.given && folder.account != by {
+    if !folder.accounts.contains(&to) && to != by {
         let mut notes: Vec<Value> = prefs.get(NOTICE).and_then(Value::as_array).cloned().unwrap_or_default();
         if !notes.iter().any(|n| n.as_str() == Some(&folder.name)) {
             notes.push(json!(folder.name));
         }
         prefs.insert(NOTICE.to_string(), Value::Array(notes));
     }
-    spaces::save_prefs(store, &folder.account, &prefs)?;
+    spaces::save_prefs(store, &to, &prefs)?;
     let file = store.meta().join("mounts.json");
     let mut grants = store.load_json(&file);
     let mine = grants.entry(key).or_insert_with(|| json!({}));
@@ -943,11 +953,14 @@ fn give_with(store: &Store, path: &str, access: &str, by: &str, table: &MountTab
 }
 
 /// The owner takes a server folder back (Undo = give it again). Files are never touched.
-pub fn take_folder(store: &Store, path: &str) -> io::Result<()> {
+/// `from`: only that account's copy (the folder stays with everyone else); `None`: from everyone.
+pub fn take_folder(store: &Store, path: &str, from: Option<&str>) -> io::Result<()> {
     let file = store.meta().join("mounts.json");
     let mut grants = store.load_json(&file);
+    let key = from.map(|name| spaces::prefs(store, name).get(KEY).and_then(Value::as_str).unwrap_or("").to_string());
     let mut found = false;
-    for entries in grants.values_mut().filter_map(Value::as_object_mut) {
+    for (_, entries) in grants.iter_mut().filter(|(k, _)| key.as_ref().is_none_or(|key| key == *k)) {
+        let Some(entries) = entries.as_object_mut() else { continue };
         let before = entries.len();
         entries.retain(|_, v| v.as_str() != Some(path));
         found |= entries.len() != before;
@@ -1131,8 +1144,16 @@ mod tests {
             ("ann/starbase-mounts/Nested/Child", "/sources/bob"),
         ]);
         let prefs = spaces::prefs(&f.store, "ann");
-        assert_eq!(choices_with(&f.store, &f.ann, prefs.get(KEY), &table), BTreeMap::from([("valid".into(), "ann/starbase-mounts/Media".into())]));
-        assert!(set_with(&f.store, &f.ann, Some("wrong-account"), None, &table).is_err());
+        // Card 116 step 3: a folder in another account's space, or one also given to someone else,
+        // is fine once it is given to this account (one folder can go to several accounts).
+        assert_eq!(
+            choices_with(&f.store, &f.ann, prefs.get(KEY), &table),
+            BTreeMap::from([
+                ("duplicate".into(), "ann/starbase-mounts/Overlap".into()),
+                ("valid".into(), "ann/starbase-mounts/Media".into()),
+                ("wrong-account".into(), "bob/starbase-mounts/BobFiles".into()),
+            ])
+        );
         assert!(spaces::prefs(&f.store, "ann").get(SELECTION).is_none());
     }
 
@@ -1507,25 +1528,52 @@ mod tests {
         let list = server_folders(&f.store);
         let media = list.iter().find(|x| x.path == "ann/starbase-mounts/Media").unwrap();
         assert!(media.mounted && !media.given && media.access == "change" && media.account == "ann");
-        assert_eq!(give_folder(&f.store, "ann/starbase-mounts/Media", "view", "owner").unwrap_err().kind(), io::ErrorKind::InvalidInput);
-        assert_eq!(give_folder(&f.store, "ann/starbase-mounts/Nope", "change", "owner").unwrap_err().kind(), io::ErrorKind::NotFound);
-        let given = give_folder(&f.store, "ann/starbase-mounts/Media", "change", "owner").unwrap();
+        assert_eq!(give_folder(&f.store, "ann/starbase-mounts/Media", "view", "owner", None).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(give_folder(&f.store, "ann/starbase-mounts/Nope", "change", "owner", None).unwrap_err().kind(), io::ErrorKind::NotFound);
+        let given = give_folder(&f.store, "ann/starbase-mounts/Media", "change", "owner", None).unwrap();
         assert!(given.given);
         assert_eq!(choices(&f.store, &f.ann).get("Media").map(String::as_str), Some("ann/starbase-mounts/Media"));
         assert!(choices(&f.store, &f.bob).is_empty());
         assert_eq!(notices(&f.store, "ann"), vec!["Media".to_string()]);
         // Giving again changes nothing and adds no second note.
-        give_folder(&f.store, "ann/starbase-mounts/Media", "change", "owner").unwrap();
+        give_folder(&f.store, "ann/starbase-mounts/Media", "change", "owner", None).unwrap();
         assert_eq!(choices(&f.store, &f.ann).len(), 1);
         assert_eq!(notices(&f.store, "ann").len(), 1);
         clear_notices(&f.store, "ann").unwrap();
         assert!(notices(&f.store, "ann").is_empty());
-        take_folder(&f.store, "ann/starbase-mounts/Media").unwrap();
+        take_folder(&f.store, "ann/starbase-mounts/Media", None).unwrap();
         assert!(choices(&f.store, &f.ann).is_empty());
-        assert_eq!(take_folder(&f.store, "ann/starbase-mounts/Media").unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(take_folder(&f.store, "ann/starbase-mounts/Media", None).unwrap_err().kind(), io::ErrorKind::NotFound);
         // Undo = give again, same name; the giver's own folder gets no note.
-        give_folder(&f.store, "ann/starbase-mounts/Media", "change", "ann").unwrap();
+        give_folder(&f.store, "ann/starbase-mounts/Media", "change", "ann", None).unwrap();
         assert!(choices(&f.store, &f.ann).contains_key("Media"));
         assert!(notices(&f.store, "ann").is_empty());
+    }
+
+    #[test]
+    fn one_server_folder_can_go_to_two_accounts() {
+        let f = Fixture::new();
+        f.directory("ann/starbase-mounts/Media");
+        fake_mount(&f.store, "ann/starbase-mounts/Media");
+        let path = "ann/starbase-mounts/Media";
+        give_folder(&f.store, path, "change", "owner", None).unwrap();
+        let both = give_folder(&f.store, path, "change", "owner", Some("bob")).unwrap();
+        assert_eq!(both.accounts, ["ann", "bob"]);
+        assert_eq!(both.access, "change");
+        assert_eq!(notices(&f.store, "bob"), vec!["Media".to_string()]);
+        // Each sees it and can use a folder inside it.
+        for user in [&f.ann, &f.bob] {
+            let mine = choices(&f.store, user);
+            assert_eq!(mine.get("Media").map(String::as_str), Some(path), "{}", user.username);
+            assert!(reachable(&f.store, user, path, &mine), "{}", user.username);
+        }
+        // Removing it from bob leaves ann unchanged.
+        take_folder(&f.store, path, Some("bob")).unwrap();
+        assert!(choices(&f.store, &f.bob).is_empty());
+        assert_eq!(choices(&f.store, &f.ann).get("Media").map(String::as_str), Some(path));
+        let left = server_folders(&f.store).into_iter().find(|x| x.path == path).unwrap();
+        assert!(left.given && left.accounts == ["ann"]);
+        // An unknown account is refused.
+        assert_eq!(give_folder(&f.store, path, "change", "owner", Some("nobody")).unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 }
