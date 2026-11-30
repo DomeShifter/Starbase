@@ -24,6 +24,8 @@ pub struct Me {
     pub name: String,
     pub colour: String,
     pub owner: bool,
+    /// The server's version of the name/colour; sent back as `If-Match` when they are saved.
+    pub version: String,
 }
 
 thread_local! {
@@ -75,7 +77,7 @@ pub fn request(ctx: &egui::Context, what: &str) -> Result<(), String> {
         ctx.request_repaint();
         return Ok(());
     }
-    if !matches!(what, "profile" | "password" | "people" | "storage" | "backups" | "devices" | "settings" | "photos-settings" | "server-settings") {
+    if !matches!(what, "profile" | "password" | "people" | "storage" | "backups" | "devices" | "refocus" | "settings" | "photos-settings" | "server-settings") {
         return Err(format!("no account dialog `{what}`"));
     }
     ctx.data_mut(|m| m.insert_temp(egui::Id::unique(REQUEST), what.to_string()));
@@ -132,6 +134,20 @@ pub fn avatar(ui: &mut Ui, name: &str, colour: &str, size: f32) -> egui::Respons
     r
 }
 
+/// Shown when a save was refused or a re-read found newer values (another device changed them).
+const CHANGED_ELSEWHERE: &str = "Changed on another device";
+
+/// For the test hook: how often the open tab was re-read on regaining focus, and saves refused (409).
+#[derive(Clone, Default)]
+struct SyncState {
+    refreshes: u32,
+    conflicts: u32,
+}
+
+thread_local! {
+    static SYNC_STATE: RefCell<SyncState> = RefCell::new(SyncState::default());
+}
+
 /// The account menu's id (egui popup memory), so the test hook can open it and say if it's open.
 fn menu_id() -> egui::Id {
     egui::Id::unique("starsheets_account_menu")
@@ -157,6 +173,10 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         "storage": STORAGE_STATE.with(|s| s.borrow().clone()),
         "backupFolders": BACKUP_FOLDERS_STATE.with(|s| s.borrow().clone()),
         "backupNote": BACKUP_NOTE_STATE.with(|s| s.borrow().clone()),
+        "settingsSync": SYNC_STATE.with(|s| {
+            let s = s.borrow();
+            json!({ "refreshes": s.refreshes, "conflicts": s.conflicts, "meVersion": me().map(|m| m.version), "toast": house::toast_text() })
+        }),
         "aiTags": crate::aitags::test_state(),
         "next": crate::continueto::from_address(),
     })
@@ -262,6 +282,10 @@ pub fn others_ui(ui: &mut Ui) {
 }
 
 enum Reply {
+    /// A settings save was refused (409): another device changed them first. The answer holds what is there now (`current` = backups, `user` = account).
+    Conflict(Json),
+    /// The account details as the server has them now (read when the window regains focus).
+    MeFresh(Option<Me>),
     Info {
         auth: bool,
         setup: bool,
@@ -595,6 +619,10 @@ pub struct Account {
     backup_has_old: bool,
     backup_armed: Option<String>,
     backup_polled: f64,
+    /// The next Reply::Backup is the answer to our own save: no "Changed on another device".
+    backup_mine: bool,
+    /// Whether the page had focus last frame (a change from false to true re-reads the open Settings tab).
+    was_focused: bool,
     tags_polled: f64,
     /// Whose files a restore brings back (owner, sign-in on): the people the backups hold
     /// ({name, account}), and the choice (0 = your own, then each other person, then everyone).
@@ -610,7 +638,7 @@ pub struct Account {
 fn me_from(v: &Json) -> Option<Me> {
     let u = v.as_object()?;
     let s = |k: &str| u.get(k).and_then(Json::as_str).unwrap_or("").to_string();
-    Some(Me { username: s("username"), name: s("name"), colour: s("colour"), owner: u.get("owner").and_then(Json::as_bool).unwrap_or(false) })
+    Some(Me { username: s("username"), name: s("name"), colour: s("colour"), owner: u.get("owner").and_then(Json::as_bool).unwrap_or(false), version: s("version") })
 }
 
 /// Sends a JSON request; `then` turns a good answer into a Reply, errors become Reply::Error.
@@ -622,13 +650,33 @@ fn call(
     body: Option<Json>,
     then: impl FnOnce(Json) -> Reply + 'static,
 ) {
+    call_if(inbox, ctx, method, url, body, None, then);
+}
+
+/// `call` for a settings save: `if_match` is the version the values were read at. When the server
+/// says 409 (changed on another device) the reply is `Reply::Conflict` with what is there now.
+fn call_if(
+    inbox: &Rc<RefCell<Vec<Reply>>>,
+    ctx: &egui::Context,
+    method: Method,
+    url: &str,
+    body: Option<Json>,
+    if_match: Option<String>,
+    then: impl FnOnce(Json) -> Reply + 'static,
+) {
     let (inbox, ctx, url) = (inbox.clone(), ctx.clone(), url.to_string());
     wasm_bindgen_futures::spawn_local(async move {
         let body = body.map(|b| serde_json::to_vec(&b).unwrap_or_default());
-        let reply = match fetch(method, &url, body, None).await {
+        let reply = match fetch(method, &url, body, if_match).await {
             Ok((s, _, bytes)) => {
                 let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
-                if s < 400 { then(v) } else { Reply::Error(crate::home::said(&v, s)) }
+                if s == 409 && (v["current"].is_object() || v["user"].is_object()) {
+                    Reply::Conflict(v)
+                } else if s < 400 {
+                    then(v)
+                } else {
+                    Reply::Error(crate::home::said(&v, s))
+                }
             }
             Err(e) => Reply::Error(e),
         };
@@ -688,10 +736,42 @@ impl Account {
                 sso: sso_from(&v["sso"]),
             });
         }
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        if focused && !self.was_focused {
+            self.refocus(ctx);
+        }
+        self.was_focused = focused;
         let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
         for r in replies {
             self.busy = false;
             match r {
+                Reply::Conflict(v) => {
+                    SYNC_STATE.with(|s| s.borrow_mut().conflicts += 1);
+                    if v["current"].is_object() {
+                        self.backup_mine = false;
+                        self.fill_backup_form(&v["current"]);
+                        self.backup = Some(v["current"].clone());
+                    } else if let Some(me) = me_from(&v["user"]) {
+                        self.name = me.name.clone();
+                        self.colour = me.colour.clone();
+                        ME.with(|m| *m.borrow_mut() = Some(me));
+                    }
+                    self.error = None;
+                    self.done = None;
+                    house::toast(ctx, CHANGED_ELSEWHERE);
+                }
+                Reply::MeFresh(fresh) => {
+                    if let (Some(fresh), Some(old)) = (fresh, me()) {
+                        if fresh.version != old.version {
+                            if self.dialog == Dialog::Profile {
+                                self.name = fresh.name.clone();
+                                self.colour = fresh.colour.clone();
+                                house::toast(ctx, CHANGED_ELSEWHERE);
+                            }
+                            ME.with(|m| *m.borrow_mut() = Some(fresh));
+                        }
+                    }
+                }
                 Reply::Info { auth, setup, signup, signup_code, signed_in, user, sso } => {
                     self.auth = auth;
                     self.signup = signup;
@@ -803,10 +883,13 @@ impl Account {
                 Reply::Backup(v) => {
                     let was_running = self.backup.as_ref().is_some_and(|b| b["running"].as_bool().unwrap_or(false));
                     let first = self.backup.is_none();
-                    if first {
-                        self.backup_to = v["to"].as_str().filter(|t| !t.is_empty()).or(v["suggest"].as_str()).unwrap_or("").to_string();
-                        self.backup_on = v["on"].as_bool().unwrap_or(true) || !v["set_up"].as_bool().unwrap_or(false);
-                        self.backup_hour = v["hour"].as_u64().unwrap_or(3).min(23) as usize;
+                    let mine = std::mem::take(&mut self.backup_mine);
+                    let changed = !first && v["version"] != self.backup.as_ref().map_or(Json::Null, |b| b["version"].clone());
+                    if changed && !mine {
+                        house::toast(ctx, CHANGED_ELSEWHERE);
+                    }
+                    if first || changed {
+                        self.fill_backup_form(&v);
                     }
                     let set_up = v["set_up"].as_bool().unwrap_or(false);
                     let finished = was_running && !v["running"].as_bool().unwrap_or(false);
@@ -852,12 +935,15 @@ impl Account {
                     if let Some(v) = &mut self.backup {
                         v["enabled"] = json!(enabled);
                     }
+                    self.backup_mine = true;
+                    call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
                     self.done = Some(if enabled { "Backups enabled." } else { "Backups turned off." }.into());
                 }
                 Reply::BackupList(l) => self.backup_list = Some(l),
                 Reply::BackupPeople(p) => self.backup_people = p,
                 Reply::BackupKey(k) => self.backup_key = Some(k),
                 Reply::BackupDone(msg) => {
+                    self.backup_mine = true;
                     self.done = Some(msg);
                     self.error = None;
                     self.backup_old_key.clear();
@@ -904,6 +990,7 @@ impl Account {
         }
         if let Some(req) = ctx.data_mut(|m| m.remove_temp::<String>(egui::Id::unique(REQUEST))) {
             match req.as_str() {
+                "refocus" => self.refocus(ctx),
                 "profile" => self.open(Dialog::Profile),
                 "password" => self.open(Dialog::Password),
                 "settings" | "photos-settings" | "backups" | "server-settings" | "storage" => {
@@ -1034,6 +1121,27 @@ impl Account {
         ctx.request_repaint_after(std::time::Duration::from_millis(1000));
     }
 
+    /// Puts what the server holds (GET api/backup) into the Backups form.
+    fn fill_backup_form(&mut self, v: &Json) {
+        self.backup_to = v["to"].as_str().filter(|t| !t.is_empty()).or(v["suggest"].as_str()).unwrap_or("").to_string();
+        self.backup_on = v["on"].as_bool().unwrap_or(true) || !v["set_up"].as_bool().unwrap_or(false);
+        self.backup_hour = v["hour"].as_u64().unwrap_or(3).min(23) as usize;
+    }
+
+    /// The page has focus again (or was shown again): read the open Settings tab afresh, so a
+    /// window left open on this laptop shows what another laptop changed. Backups and "Your name
+    /// and colour" are the tabs with values that live on the server.
+    fn refocus(&mut self, ctx: &egui::Context) {
+        SYNC_STATE.with(|s| s.borrow_mut().refreshes += 1);
+        match self.dialog {
+            Dialog::Settings if self.settings_tab == 3 && self.backup.is_some() => {
+                call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
+            }
+            Dialog::Profile => call(&self.inbox, ctx, Method::Get, "api/info", None, |v| Reply::MeFresh(me_from(&v["user"]))),
+            _ => {}
+        }
+    }
+
     fn open(&mut self, d: Dialog) {
         if self.dialog == d {
             return;
@@ -1100,6 +1208,7 @@ impl Account {
             Dialog::Devices => self.devices_ui(ctx),
         }
         self.restarting_ui(ctx);
+        house::show_toast(ctx);
         crate::avatar::editor_ui(ctx);
     }
 
@@ -1870,7 +1979,8 @@ impl Account {
         } else if let Some(enabled) = master {
             self.busy = true;
             self.error = None;
-            call(&self.inbox, ctx, Method::Post, "api/backup", Some(json!({"enabled": enabled})), |v| {
+            let version = self.backup.as_ref().and_then(|b| b["version"].as_str()).map(str::to_string);
+            call_if(&self.inbox, ctx, Method::Post, "api/backup", Some(json!({"enabled": enabled})), version, |v| {
                 Reply::BackupEnabled(v["enabled"].as_bool() == Some(true))
             });
         } else if save {
@@ -1880,7 +1990,8 @@ impl Account {
             if self.backup_has_old && !self.backup_old_key.trim().is_empty() {
                 body["key"] = json!(self.backup_old_key.trim());
             }
-            call(&self.inbox, ctx, Method::Post, "api/backup", Some(body), |v| {
+            let version = self.backup.as_ref().and_then(|b| b["version"].as_str()).map(str::to_string);
+            call_if(&self.inbox, ctx, Method::Post, "api/backup", Some(body), version, |v| {
                 Reply::BackupDone(match v["result"].as_str() {
                     Some("made") => "Backups are set up. Now keep a copy of the recovery key (below) somewhere else.".into(),
                     Some("found") => "Found the backups in that folder; they'll carry on there.".into(),
@@ -2179,7 +2290,8 @@ impl Account {
             self.dialog = Dialog::None;
         } else if go && !self.busy {
             self.busy = true;
-            call(&self.inbox, ctx, Method::Post, "api/me", Some(json!({ "name": self.name, "colour": self.colour })), |v| {
+            let version = me().map(|m| m.version).filter(|v| !v.is_empty());
+            call_if(&self.inbox, ctx, Method::Post, "api/me", Some(json!({ "name": self.name, "colour": self.colour })), version, |v| {
                 match me_from(&v["user"]) {
                     Some(me) => Reply::Saved(me),
                     None => Reply::Error("Couldn't save.".into()),

@@ -769,6 +769,13 @@ async fn accounts(
         (["me"], "POST") => {
             let Some(me) = me else { return Some(please_sign_in(app, headers)) };
             let mut new_hash = None;
+            // A save from older name/colour values (If-Match) is refused: the account was changed on another device.
+            if let Some(v) = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok())
+                && (opt_field(&json, "name").is_some() || opt_field(&json, "colour").is_some())
+                && v.trim_matches('"') != me.version()
+            {
+                return Some(send_json(&json!({ "error": "Changed on another device", "user": me.json() }), 409));
+            }
             if let Some(new_password) = opt_field(&json, "password") {
                 let user_key = format!("login-user:{}", me.username);
                 if !LIMITS.can(&user_key, guard::LOGIN_USER) {
@@ -1718,7 +1725,7 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
 /// backup/restore {id, whose?}: copies a folder out of backup ID into a new folder "Restored from
 /// backup <when>" (backup::whose_folder, restore_into): the asker's own, or (the owner) anyone's
 /// or "" everyone's.
-async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>, body: &[u8]) -> Response<Body> {
+async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>, body: &[u8], if_match: Option<String>) -> Response<Body> {
     if app.auth && !me.as_ref().is_some_and(|u| u.owner) {
         return error(403, "Only the owner of this server can look after backups.");
     }
@@ -1732,23 +1739,7 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
         move || -> Result<Value, (u16, String)> {
             let bad = |e: String| (400u16, e);
             match (m.as_str(), what.as_str()) {
-                ("GET", "") => {
-                    let s = backup::load(&base);
-                    let suggest = ["/backups", "/backup"].into_iter().find(|d| Path::new(d).is_dir()).unwrap_or("");
-                    Ok(json!({
-                        "set_up": s.get("to").and_then(Value::as_str).is_some_and(|t| !t.is_empty()),
-                        "enabled": backup::enabled(&s),
-                        "on": s.get("on").and_then(Value::as_bool).unwrap_or(false),
-                        "to": s.get("to").cloned().unwrap_or(json!("")),
-                        "hour": s.get("hour").and_then(Value::as_i64).unwrap_or(3),
-                        "timezone": jiff::Zoned::now().time_zone().iana_name().unwrap_or("UTC"),
-                        "running": backup::running(),
-                        "last": s.get("last").cloned().unwrap_or(Value::Null),
-                        "last_ok": s.get("last_ok").cloned().unwrap_or(Value::Null),
-                        "suggest": suggest,
-                        "folders": mounts::extra_folders(&app.store),
-                    }))
-                }
+                ("GET", "") => Ok(backup_settings(&app, &base)),
                 ("POST", "folder") => {
                     let path = json.get("path").and_then(Value::as_str).ok_or_else(|| bad("Which folder?".into()))?;
                     let included = json.get("included").and_then(Value::as_bool).ok_or_else(|| bad("Expected included: true or false.".into()))?;
@@ -1765,6 +1756,7 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                 ("GET", "key") => Ok(json!({ "key": backup::load(&base).get("key").cloned().unwrap_or(Value::Null) })),
                 ("GET", "list") => backup::list(&base).map(|l| json!(l)).map_err(bad),
                 ("POST", "") if json.get("enabled").is_some() => {
+                    backup_unchanged(&base, &if_match)?;
                     let enabled = json["enabled"].as_bool().ok_or_else(|| bad("Expected a boolean backup setting.".into()))?;
                     backup::update(&base, |s| {
                         s.insert("enabled".into(), json!(enabled));
@@ -1773,6 +1765,7 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                     Ok(json!({ "ok": true, "enabled": enabled }))
                 }
                 ("POST", "") => {
+                    backup_unchanged(&base, &if_match)?;
                     let to = json.get("to").and_then(Value::as_str).unwrap_or("").trim().trim_end_matches('/').to_string();
                     let s = backup::load(&base);
                     let mut key = s.get("key").and_then(Value::as_str).map(str::to_string);
@@ -1837,8 +1830,51 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
     // Backups can be slow (a big NAS folder): off the async threads, and not under the store lock.
     match tokio::task::spawn_blocking(work).await {
         Ok(Ok(v)) => send_json(&v, 200),
+        // Another device changed the settings first: say so and hand back what is there now.
+        Ok(Err((409, why))) => {
+            let mut v = json!({ "error": why, "current": backup_settings(app, &app.base) });
+            v["version"] = v["current"]["version"].clone();
+            send_json(&v, 409)
+        }
         Ok(Err((code, why))) => error(code, &why),
         Err(_) => error(500, "server error"),
+    }
+}
+
+/// What GET backup answers; `version` is what a save must send back as `If-Match`.
+fn backup_settings(app: &App, base: &Path) -> Value {
+    let s = backup::load(base);
+    let suggest = ["/backups", "/backup"].into_iter().find(|d| Path::new(d).is_dir()).unwrap_or("");
+    json!({
+        "version": backup_version(&s),
+        "set_up": s.get("to").and_then(Value::as_str).is_some_and(|t| !t.is_empty()),
+        "enabled": backup::enabled(&s),
+        "on": s.get("on").and_then(Value::as_bool).unwrap_or(false),
+        "to": s.get("to").cloned().unwrap_or(json!("")),
+        "hour": s.get("hour").and_then(Value::as_i64).unwrap_or(3),
+        "timezone": jiff::Zoned::now().time_zone().iana_name().unwrap_or("UTC"),
+        "running": backup::running(),
+        "last": s.get("last").cloned().unwrap_or(Value::Null),
+        "last_ok": s.get("last_ok").cloned().unwrap_or(Value::Null),
+        "suggest": suggest,
+        "folders": mounts::extra_folders(&app.store),
+    })
+}
+
+/// The version of the backup choices a window can save (on/off, folder, hour, master switch).
+fn backup_version(s: &serde_json::Map<String, Value>) -> String {
+    let to = s.get("to").and_then(Value::as_str).unwrap_or("");
+    let on = s.get("on").and_then(Value::as_bool).unwrap_or(false).to_string();
+    let hour = s.get("hour").and_then(Value::as_i64).unwrap_or(3).to_string();
+    auth::fingerprint(&[to, &on, &hour, &backup::enabled(s).to_string()])
+}
+
+/// A save that names the version it was made from (`If-Match`) is refused (409) when the settings
+/// have changed since. No header = an older client: let it through.
+fn backup_unchanged(base: &Path, if_match: &Option<String>) -> Result<(), (u16, String)> {
+    match if_match {
+        Some(v) if v.trim_matches('"') != backup_version(&backup::load(base)) => Err((409, "Changed on another device".into())),
+        _ => Ok(()),
     }
 }
 
@@ -2465,7 +2501,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         return resp;
     }
     if p.first().map(String::as_str) == Some("backup") && p.len() <= 2 {
-        return backup_api(&app, &m, &p, me, &body).await;
+        return backup_api(&app, &m, &p, me, &body, headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string)).await;
     }
     if m == "POST" && p.len() == 3 && p[0] == "files" && p[2] == "add-sheets" {
         return add_sheets(&app, me, p[1].clone(), &q, body).await;
@@ -3103,6 +3139,45 @@ mod tests {
         assert_eq!((done.status, done.json["folder"]["included"].as_bool(), done.json["folder"]["why"].as_str()), (200, Some(false), Some("owner")));
         let read = send(&app, &ip, "GET", "/api/backup", &boss, &[], vec![]).await;
         assert_eq!(read.json["folders"][0]["included"], false);
+    }
+
+    #[tokio::test]
+    async fn settings_saved_from_older_values_get_409_with_the_current_ones() {
+        let (app, ip, boss) = owned().await;
+        backup::update(&app.base, |s| {
+            s.extend(json!({ "to": "/existing", "key": "fixture", "on": true, "hour": 5 }).as_object().unwrap().clone());
+        })
+        .unwrap();
+        let read = send(&app, &ip, "GET", "/api/backup", &boss, &[], vec![]).await;
+        let v1 = read.json["version"].as_str().unwrap().to_string();
+        // Laptop A switches backups off with the version it read: fine, and the version moves on.
+        let a = send(&app, &ip, "POST", "/api/backup", &boss, &[("if-match", &v1)], serde_json::to_vec(&json!({ "enabled": false })).unwrap()).await;
+        assert_eq!(a.status, 200, "{:?}", a.json);
+        // Laptop B still holds v1: its save is refused, nothing is overwritten, and it learns what is there now.
+        let b = send(&app, &ip, "POST", "/api/backup", &boss, &[("if-match", &v1)], serde_json::to_vec(&json!({ "to": "/existing", "on": true, "hour": 9 })).unwrap()).await;
+        assert_eq!(b.status, 409, "{:?}", b.json);
+        assert_eq!(b.json["error"], "Changed on another device");
+        assert_eq!(b.json["current"]["enabled"], false);
+        assert_eq!(b.json["current"]["hour"], 5);
+        assert_eq!(backup::load(&app.base)["hour"], 5);
+        let v2 = b.json["version"].as_str().unwrap().to_string();
+        assert_ne!(v1, v2);
+        // With the fresh version B's save goes through.
+        let ok = send(&app, &ip, "POST", "/api/backup", &boss, &[("if-match", &v2)], serde_json::to_vec(&json!({ "enabled": true })).unwrap()).await;
+        assert_eq!(ok.status, 200);
+
+        // The same for the account details (POST api/me).
+        let info = send(&app, &ip, "GET", "/api/info", &boss, &[], vec![]).await;
+        let u1 = info.json["user"]["version"].as_str().unwrap().to_string();
+        let origin = ("origin", "http://192.168.1.5:8080");
+        let a = send(&app, &ip, "POST", "/api/me", &boss, &[origin, ("if-match", &u1)], serde_json::to_vec(&json!({ "name": "Boss A" })).unwrap()).await;
+        assert_eq!(a.status, 200, "{:?}", a.json);
+        let b = send(&app, &ip, "POST", "/api/me", &boss, &[origin, ("if-match", &u1)], serde_json::to_vec(&json!({ "name": "Boss B" })).unwrap()).await;
+        assert_eq!(b.status, 409, "{:?}", b.json);
+        assert_eq!(b.json["user"]["name"], "Boss A");
+        let u2 = b.json["user"]["version"].as_str().unwrap().to_string();
+        let ok = send(&app, &ip, "POST", "/api/me", &boss, &[origin, ("if-match", &u2)], serde_json::to_vec(&json!({ "name": "Boss B" })).unwrap()).await;
+        assert_eq!(ok.status, 200);
     }
 
     #[tokio::test]
