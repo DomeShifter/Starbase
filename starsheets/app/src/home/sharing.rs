@@ -163,27 +163,66 @@ impl Home {
                     #[cfg(target_arch = "wasm32")]
                     crate::share::share_item(ui.ctx(), folder, &key, &name);
                 }
-                let sure = self.confirm_stop.as_ref() == Some(&item);
-                let label = if sure { "Sure? Click again" } else { "Stop sharing" };
-                if ui.put(stop, egui::Button::new(RichText::new(label).color(house::ERROR)).frame(false)).clicked() {
-                    if sure {
-                        let url = if folder { format!("api/folders/sharing?path={}", enc(&key)) } else { format!("api/files/{key}/sharing") };
-                        let body = serde_json::to_vec(&share.stop_body()).unwrap_or_default();
-                        call(&self.store, &self.inbox, ui.ctx(), Method::Post, url, Some(body), refresh_after);
-                        self.confirm_stop = None;
-                    } else {
-                        self.confirm_stop = Some(item.clone());
-                    }
+                if ui.put(stop, egui::Button::new(RichText::new("Stop sharing").color(house::ERROR)).frame(false)).clicked() {
+                    self.confirm_stop = Some(item.clone());
                 }
             }
         });
+        self.stop_sharing_dialog(ui.ctx(), &rows);
+    }
+
+    /// The "Stop sharing?" dialog: names who loses access; Cancel keeps the share, the red button ends it.
+    fn stop_sharing_dialog(&mut self, ctx: &egui::Context, rows: &[(Item, String, MyShare)]) {
+        let Some(item) = self.confirm_stop.clone() else { return };
+        let Some((_, name, share)) = rows.iter().find(|r| r.0 == item) else {
+            self.confirm_stop = None;
+            return;
+        };
+        let line = format!("{} will lose access to \"{}\". You can share it again later.", self.sharing_names(share), name);
+        match house::confirm(ctx, "sharing:confirm", "Stop sharing?", &line, "Stop sharing") {
+            starbase_design::ui::Confirm::Open => {}
+            starbase_design::ui::Confirm::Cancel => self.confirm_stop = None,
+            starbase_design::ui::Confirm::Yes => {
+                let folder = matches!(item, Item::Folder(_));
+                let key = key_of(&item);
+                let url = if folder { format!("api/folders/sharing?path={}", enc(key)) } else { format!("api/files/{key}/sharing") };
+                let body = serde_json::to_vec(&share.stop_body()).unwrap_or_default();
+                call(&self.store, &self.inbox, ctx, Method::Post, url, Some(body), refresh_after);
+                self.confirm_stop = None;
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
     use serde_json::json;
+
+    /// Opens the Stop sharing dialog for one shared file and presses `button`; returns what is left.
+    fn answer(button: &str) -> Home {
+        let share = MyShare { people: vec![("bob".into(), "edit".into())], link: "none".into(), public: false };
+        let rows = vec![(Item::File("f1".into()), "plan.txt".to_string(), share)];
+        let mut home = Home::new();
+        home.confirm_stop = Some(Item::File("f1".into()));
+        let mut h = Harness::builder().with_size(egui::vec2(700.0, 500.0)).build_state(
+            move |ctx, home: &mut Home| home.stop_sharing_dialog(ctx, &rows),
+            home,
+        );
+        h.run();
+        let _ = h.get_by_label("Stop sharing?");
+        h.get_by_label(button).click();
+        h.run();
+        h.run();
+        h.into_state()
+    }
+
+    #[test]
+    fn stop_sharing_asks_in_a_dialog_cancel_keeps_it_the_red_button_goes_ahead() {
+        assert!(answer("Cancel").confirm_stop.is_none(), "Cancel closes the dialog");
+        assert!(answer("Stop sharing").confirm_stop.is_none(), "the red button answers it");
+    }
 
     #[test]
     fn only_an_active_share_parses() {

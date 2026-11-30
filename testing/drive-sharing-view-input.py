@@ -15,7 +15,7 @@ Steps, all real clicks, per browser:
     and NOT the private file. Counted against this run's names, never an absolute number.
  3. Click "Manage" on the bob row (target sharing:manage:<id>) -> the Share dialog opens
     (target share:dialog); Escape closes it; the row is unchanged.
- 4. Click "Stop sharing" on the bob row (target sharing:stop:<id>) once -> home.sharing.confirm_stop
+ 4. Click "Stop sharing" (sharing:stop:<id>) -> dialog (home.sharing.confirm_stop); Cancel (sharing:confirm:cancel) keeps it; again + red button (sharing:confirm:ok) removes it
     is that id and the row is still there; click again -> the row is gone, the file still exists in
     My files (API list), and its `sharing` is gone.
  5. bob: "Shared with me" no longer has the file; bob's "Sharing" view has none of ada's rows
@@ -55,16 +55,19 @@ def open_sharing(s):
 
 
 def stop(s, fid, name, tag, file_id=None):
-    """Two real clicks on a row's Stop sharing; True when the row went and the file stayed."""
+    """Stop sharing via the dialog: Cancel keeps the share, the red button removes it."""
     s.click_text(f"sharing:stop:{fid}", settle=1)
-    armed = s.wait_for(lambda: s.snapshot("home.sharing.confirm_stop") == fid, secs=10)
-    still = name in rows(s, tag)
-    s.click_text(f"sharing:stop:{fid}", settle=1.5)
+    asked = s.wait_for(lambda: s.snapshot("home.sharing.confirm_stop") == fid, secs=10)
+    s.click_text("sharing:confirm:cancel", settle=1)
+    cancelled = s.wait_for(lambda: not s.snapshot("home.sharing.confirm_stop"), secs=10) and name in rows(s, tag)
+    s.click_text(f"sharing:stop:{fid}", settle=1)
+    s.wait_for(lambda: s.snapshot("home.sharing.confirm_stop") == fid, secs=10)
+    s.click_text("sharing:confirm:ok", settle=1.5)
     gone = s.wait_for(lambda: name not in rows(s, tag) and not s.snapshot("home.loading"), secs=20)
     f = [x for x in files(s) if x["id"] == (file_id or fid)]  # a folder row: the file inside it must still be there
     kept = len(f) == 1 and not f[0].get("sharing")
-    print(f"  stop {name}: asked first={bool(armed)} row kept until 2nd click={still} gone={bool(gone)} file kept, unshared={kept}")
-    return bool(armed) and still and bool(gone) and kept
+    print(f"  stop {name}: dialog={bool(asked)} Cancel kept it={bool(cancelled)} red button gone={bool(gone)} file kept, unshared={kept}")
+    return bool(asked) and bool(cancelled) and bool(gone) and kept
 
 
 def run(browser, base):
