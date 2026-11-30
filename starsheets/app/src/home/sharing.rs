@@ -120,7 +120,7 @@ impl Home {
                 ui.label(RichText::new(text).size(house::BODY).color(theme::text_dim()));
             }
             let w = ui.available_width() - 8.0;
-            for (item, name, share) in rows {
+            for (item, name, share) in rows.clone() {
                 let key = key_of(&item).to_string();
                 let (r, resp) = ui.allocate_exact_size(vec2(w, ROW + 6.0), Sense::click());
                 house::target(ui.ctx(), &format!("sharing:row:{key}"), r);
@@ -204,12 +204,11 @@ mod tests {
     fn answer(button: &str) -> Home {
         let share = MyShare { people: vec![("bob".into(), "edit".into())], link: "none".into(), public: false };
         let rows = vec![(Item::File("f1".into()), "plan.txt".to_string(), share)];
-        let mut home = Home::new();
+        let mut home = Home::default();
         home.confirm_stop = Some(Item::File("f1".into()));
-        let mut h = Harness::builder().with_size(egui::vec2(700.0, 500.0)).build_state(
-            move |ctx, home: &mut Home| home.stop_sharing_dialog(ctx, &rows),
-            home,
-        );
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(700.0, 500.0))
+            .build_state(move |ctx, home: &mut Home| home.stop_sharing_dialog(ctx, &rows), home);
         h.run();
         let _ = h.get_by_label("Stop sharing?");
         h.get_by_label(button).click();
