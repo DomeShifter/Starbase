@@ -94,7 +94,24 @@ enum RoomMsg {
     RefreshImports {
         source: String,
     },
+    /// `source` (a file id) changed: read again this file's imports from it whose range touches
+    /// `change`. `chain`: the files the change has passed through so far, the source last.
+    SourceChanged {
+        source: String,
+        change: crate::imports::SourceChange,
+        chain: Vec<String>,
+    },
+    /// Who may read what may have changed (sharing, an account removed, something moved): read
+    /// all this file's imports again, so one the allower can no longer read shows needsAccess.
+    RereadImports,
 }
+
+/// A source announces its changes once nothing changed for this long ...
+const ANNOUNCE_QUIET: Duration = Duration::from_secs(1);
+/// ... or at the latest this long after the first change, while someone types non-stop.
+const ANNOUNCE_MAX: Duration = Duration::from_secs(3);
+/// An announcement passes through at most this many files (imports of imports).
+const MAX_HOPS: usize = 10;
 
 /// One import as read for a room: the formula's source and range texts, then the rows of values
 /// or the name of the error.
@@ -105,6 +122,8 @@ pub struct Rooms {
     map: Mutex<HashMap<String, Sender<RoomMsg>>>,
     /// Commenter saves being rebuilt right now (see commenting.rs): per server, not per process.
     pub building: std::sync::atomic::AtomicUsize,
+    /// How many IMPORTRANGE reads rooms have started (for tests and the log).
+    pub import_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl Rooms {
@@ -148,6 +167,35 @@ impl Rooms {
     pub fn refresh_imports(&self, file: &str, source: &str) {
         if let Some(tx) = self.map.lock().unwrap_or_else(|e| e.into_inner()).get(file) {
             let _ = tx.send(RoomMsg::RefreshImports { source: source.to_string() });
+        }
+    }
+
+    /// `source` changed (`change`): every open file allowed to import from it reads again the
+    /// imports that touch the change. Files nobody has open are left alone: they read all their
+    /// imports when opened. Fire and forget: never waits on a room.
+    pub fn source_changed(&self, importers: &[String], source: &str, change: &crate::imports::SourceChange, chain: &[String]) {
+        let map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        for dest in importers {
+            if let Some(tx) = map.get(dest) {
+                let _ = tx.send(RoomMsg::SourceChanged { source: source.to_string(), change: change.clone(), chain: chain.to_vec() });
+            }
+        }
+    }
+
+    /// `source` was replaced as a whole (a save or upload through the files API, a version
+    /// restored) or binned: the open files importing from it read all their imports from it
+    /// again (card #73). A binned source then shows notFound.
+    pub fn source_replaced(&self, index: &crate::imports::ImportIndex, source: &str) {
+        self.source_changed(&index.importers(source), source, &crate::imports::SourceChange::Everything, &[source.to_string()]);
+    }
+
+    /// Access may have changed (sharing, an account removed, a file or folder moved or binned):
+    /// every open file reads all its imports again with the allower's rights now, so an import
+    /// whose allower lost the source shows needsAccess at once, not at the next open (card #73).
+    /// Files without imports read nothing.
+    pub fn reread_imports(&self) {
+        for tx in self.map.lock().unwrap_or_else(|e| e.into_inner()).values() {
+            let _ = tx.send(RoomMsg::RereadImports);
         }
     }
 
@@ -421,6 +469,13 @@ struct Room {
     /// sheet, so a download or another device opens where the work was (each tab itself reopens
     /// where its person last was, remembered in the browser).
     last_sheet: Option<(String, usize)>,
+    /// The workbook as this file last told the files importing from it (None while nobody
+    /// imports from it), and changes not announced yet: (first seen, last seen, at `seq`).
+    announced: Option<Arc<Workbook>>,
+    pending: Option<(Instant, Instant, u64)>,
+    /// The chain of the announcement whose imports this room is reading (passed on when this
+    /// file announces in turn).
+    chain_in: Vec<String>,
 }
 
 /// What a background save reports.
@@ -464,6 +519,9 @@ impl Room {
             saving: None,
             access_checked: Instant::now(),
             last_sheet: None,
+            announced: None,
+            pending: None,
+            chain_in: Vec::new(),
         };
         let opened = room.open();
         if opened.is_ok() {
@@ -494,6 +552,7 @@ impl Room {
                 room.recheck();
             }
             room.serve_resyncs();
+            room.announce_if_due();
             room.save_if_due(false);
             if room.clients.is_empty()
                 && room.dirty_since.is_none()
@@ -673,6 +732,8 @@ impl Room {
             }
             RoomMsg::Imports { results } => self.imports_arrived(&results),
             RoomMsg::RefreshImports { source } => self.refresh_imports(Some(&source)),
+            RoomMsg::SourceChanged { source, change, chain } => self.source_changed(&source, &change, chain),
+            RoomMsg::RereadImports => self.refresh_imports(None),
             // From a connection that isn't (or is no longer) in the room: nothing it says counts.
             RoomMsg::From { client, .. } if !self.clients.contains_key(&client) => {}
             RoomMsg::From { client, msg }
@@ -920,10 +981,70 @@ impl Room {
         self.read_imports(fetch);
     }
 
+    /// A file this one imports from changed: reads again only the imports from it whose range
+    /// touches the change. An announcement that already passed through this file, or through
+    /// MAX_HOPS files, stops here.
+    fn source_changed(&mut self, source: &str, change: &crate::imports::SourceChange, chain: Vec<String>) {
+        if chain.len() >= MAX_HOPS || chain.contains(&self.file) {
+            return;
+        }
+        let Some(before) = self.wb() else { return };
+        let (wanted, forgot) = sync::wanted_imports(&mut self.session);
+        if forgot {
+            self.server_change(before);
+        }
+        let fetch: Vec<(String, String)> = wanted
+            .into_iter()
+            .filter(|w| crate::imports::file_id(&w.source).as_deref() == Some(source) && crate::imports::overlaps(&w.range, change))
+            .map(|w| (w.source, w.range))
+            .collect();
+        if !fetch.is_empty() {
+            self.chain_in = chain;
+        }
+        self.read_imports(fetch);
+    }
+
+    /// Tells the files importing from this one what changed, once nothing changed for
+    /// ANNOUNCE_QUIET (at the latest ANNOUNCE_MAX after the first change), so typing a word
+    /// causes one read, not ten. Only while some file imports from this one.
+    fn announce_if_due(&mut self) {
+        let importers = self.app.imports.importers(&self.file);
+        if importers.is_empty() {
+            (self.announced, self.pending) = (None, None);
+            return;
+        }
+        let Some(now) = self.wb() else { return };
+        let Some(base) = self.announced.clone() else {
+            self.announced = Some(now);
+            return;
+        };
+        if Arc::ptr_eq(&base, &now) {
+            self.pending = None;
+            return;
+        }
+        let t = Instant::now();
+        let (first, last, seq) = self.pending.get_or_insert((t, t, self.seq));
+        if *seq != self.seq {
+            (*last, *seq) = (t, self.seq);
+        }
+        if last.elapsed() < ANNOUNCE_QUIET && first.elapsed() < ANNOUNCE_MAX {
+            return;
+        }
+        let change = crate::imports::source_change(&base, &now);
+        (self.announced, self.pending) = (Some(now), None);
+        if change == (crate::imports::SourceChange::Cells { cells: Vec::new(), names: Vec::new() }) {
+            return;
+        }
+        let mut chain = std::mem::take(&mut self.chain_in);
+        chain.push(self.file.clone());
+        self.app.rooms.source_changed(&importers, &self.file, &change, &chain);
+    }
+
     fn read_imports(&self, fetch: Vec<(String, String)>) {
         if fetch.is_empty() {
             return;
         }
+        self.app.rooms.import_reads.fetch_add(fetch.len(), std::sync::atomic::Ordering::Relaxed);
         let (app, file) = (self.app.clone(), self.file.clone());
         let _ = std::thread::Builder::new().name(format!("imports-{file}")).spawn(move || {
             let results = fetch
@@ -1279,17 +1400,17 @@ fn save_file(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::App;
     use crate::store::Store;
     use std::collections::HashMap;
     use tokio::sync::mpsc::UnboundedReceiver;
 
-    struct Tab {
+    pub(crate) struct Tab {
         name: String,
-        rx: UnboundedReceiver<String>,
-        session: Session,
+        pub(crate) rx: UnboundedReceiver<String>,
+        pub(crate) session: Session,
         seq: u64,
         cseq: u64,
         /// Who-is-here messages, kept aside.
@@ -1330,7 +1451,7 @@ mod tests {
         (app, id, dir)
     }
 
-    fn next(t: &mut Tab) -> ToClient {
+    pub(crate) fn next(t: &mut Tab) -> ToClient {
         for _ in 0..400 {
             if let Ok(m) = t.rx.try_recv() {
                 let m: ToClient = serde_json::from_str(&m).unwrap();
@@ -1350,7 +1471,7 @@ mod tests {
     }
 
     /// Joins as connection `name` (the server's name for it), from a tab with id `tab`.
-    fn join_as(app: &Shared, file: &str, name: &str, tab: &str, user: Option<crate::auth::User>, can_edit: bool) -> Tab {
+    pub(crate) fn join_as(app: &Shared, file: &str, name: &str, tab: &str, user: Option<crate::auth::User>, can_edit: bool) -> Tab {
         let (out, rx) = unbounded_channel();
         app.rooms.send(app, file, RoomMsg::Join { client: name.into(), tab: tab.into(), user, can_edit, out, have: None });
         let mut t = Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, seen: Vec::new() };
@@ -1367,7 +1488,7 @@ mod tests {
     }
 
     /// Runs a command in the tab and sends what it logged, as the web app does.
-    fn edit(app: &Shared, file: &str, t: &mut Tab, id: &str, p: serde_json::Value) {
+    pub(crate) fn edit(app: &Shared, file: &str, t: &mut Tab, id: &str, p: serde_json::Value) {
         t.session.execute(id, p).unwrap();
         for st in t.session.sync_log.replace(Vec::new()).unwrap() {
             let change = if sync::replayable(&st.id) && sync::server_allows(&st.id) {
@@ -1381,9 +1502,15 @@ mod tests {
         }
     }
 
-    /// Takes one Applied: the sender just notes the revision, others apply the change.
-    fn take_applied(t: &mut Tab) -> (String, u64) {
-        match next(t) {
+    /// Takes one Applied: the sender just notes the revision, others apply the change. A "saved"
+    /// notice on the way is skipped: the room saves on its own clock (SAVE_IDLE), so a test that
+    /// waits a few seconds gets one in between (card #73).
+    pub(crate) fn take_applied(t: &mut Tab) -> (String, u64) {
+        let mut m = next(t);
+        while matches!(m, ToClient::Saved { .. }) {
+            m = next(t);
+        }
+        match m {
             ToClient::Applied { seq, client, cseq, change } => {
                 if client != t.name {
                     sync::apply(&mut t.session, &change).unwrap();
@@ -2016,6 +2143,61 @@ mod tests {
         assert_eq!(print(&a), print(&b));
 
         assert_eq!(std::fs::read(dir.join("secret.csv")).unwrap(), source_bytes, "the source is unchanged");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Card #73: an edit in the source reaches the files importing it within seconds, once per
+    /// burst of typing, and only when it touches the imported range.
+    #[test]
+    fn a_source_edit_reaches_the_files_importing_it() {
+        use gridcraft_engine::core::{CellRef, Value};
+        use std::sync::atomic::Ordering::Relaxed;
+        let (app, dest, dir) = app_with(true);
+        std::fs::write(dir.join("src.csv"), "1,2\n3,4\n").unwrap();
+        let source = app.store.synced_index().unwrap().keys().find(|id| **id != dest).expect("two files").clone();
+        let boss = crate::auth::add(&app.store, "boss", "Boss", "a long password").unwrap();
+        crate::imports::set_allowed(&app.imports, &app.store, &dest, &source, "boss").unwrap();
+        let mut s = join_as(&app, &source, "c1", "tab-s", Some(boss.clone()), true);
+        let mut d = join_as(&app, &dest, "c2", "tab-d", Some(boss), true);
+        let at = |t: &Tab, cell: &str| t.session.active().unwrap().wb.sheets[0].value(CellRef::parse(cell).unwrap());
+        let reads = || app.rooms.import_reads.load(Relaxed);
+        // Long enough for the 1 s quiet wait, the read and the change to arrive.
+        let settle = || std::thread::sleep(Duration::from_millis(2500));
+
+        edit(&app, &dest, &mut d, "cell.set", json!({"cell": "D1", "input": format!("=IMPORTRANGE(\"{source}\",\"A1:B2\")")}));
+        take_applied(&mut d);
+        take_applied(&mut d);
+        assert_eq!(at(&d, "D1"), Value::number(1.0));
+        let n = reads();
+
+        // An edit inside the range: one read, and the new value reaches the importing tab.
+        edit(&app, &source, &mut s, "cell.set", json!({"cell": "A1", "input": "7"}));
+        take_applied(&mut s);
+        settle();
+        take_applied(&mut d);
+        assert_eq!(at(&d, "D1"), Value::number(7.0));
+        assert_eq!(reads(), n + 1);
+
+        // An edit outside the range: no read, nothing sent.
+        edit(&app, &source, &mut s, "cell.set", json!({"cell": "C9", "input": "far away"}));
+        take_applied(&mut s);
+        settle();
+        assert_eq!(reads(), n + 1, "an edit outside the range reads nothing");
+        // Nothing but "saved" notices reached the importing tab.
+        while let Ok(m) = d.rx.try_recv() {
+            let m: ToClient = serde_json::from_str(&m).unwrap();
+            assert!(matches!(m, ToClient::Saved { .. } | ToClient::People { .. } | ToClient::Presence { .. }), "unexpected {m:?}");
+        }
+
+        // Twenty quick edits: one read, with the last value.
+        for i in 0..20 {
+            edit(&app, &source, &mut s, "cell.set", json!({"cell": "B2", "input": i.to_string()}));
+            take_applied(&mut s);
+        }
+        settle();
+        take_applied(&mut d);
+        assert_eq!(at(&d, "E2"), Value::number(19.0));
+        assert_eq!(reads(), n + 2, "a burst of typing is read once");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

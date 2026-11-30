@@ -919,6 +919,7 @@ async fn accounts(
                     // Their folder goes to the owner as "Removed – <username>"; their shares go.
                     let moved = spaces::retire(&app.store, &who).map_err(|e| e.to_string())?;
                     app.rooms.recheck_access();
+                    app.rooms.reread_imports();
                     if let Some(to) = &moved {
                         log::note(&app.store, &format!("account {who:?} removed; their folder is now {to:?}"));
                     }
@@ -2534,6 +2535,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             // Sharing is answered inside the gate: open live rooms check access straight away.
             if m == "POST" && p.last().is_some_and(|l| l == "sharing") && resp.status().is_success() {
                 app.rooms.recheck_access();
+                app.rooms.reread_imports();
                 if let (Some(me), true) = (&me, p.len() == 3 && p[0] == "files") {
                     let (who, id) = (me.username.clone(), p[1].clone());
                     let body: Value = serde_json::from_slice(&body).unwrap_or_default();
@@ -2620,6 +2622,19 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                 && p2.last().is_some_and(|l| m2 == "DELETE" || matches!(l.as_str(), "sharing" | "move" | "rename" | "restore"))
             {
                 app.rooms.recheck_access();
+            }
+            // IMPORTRANGE (card #73): a file replaced whole (saved or uploaded through the API, a
+            // version restored) or binned: the open files importing from it read it again. Other
+            // changes that can take access away (sharing, a move, a folder binned or put back):
+            // every open file reads its imports again with the allower's rights now.
+            if matches!(r, Ok(Reply::Json(_, 200))) && p2.first().is_some_and(|f| f == "files" || f == "folders" || f == "bin") {
+                match (m2.as_str(), p2.as_slice()) {
+                    ("PUT" | "DELETE", [f, id]) if f == "files" => app.rooms.source_replaced(&app.imports, id),
+                    ("POST", [f, id, _, _, _]) if f == "files" && restored => app.rooms.source_replaced(&app.imports, id),
+                    ("DELETE", _) => app.rooms.reread_imports(),
+                    ("POST", [.., l]) if matches!(l.as_str(), "sharing" | "move" | "restore") => app.rooms.reread_imports(),
+                    _ => {}
+                }
             }
             if app.auth
                 && let Some(me) = me
@@ -3198,6 +3213,81 @@ mod tests {
         assert_eq!((ok.status, ok.json["source"].as_str()), (200, Some(source.as_str())));
         assert_eq!(send(&app, &ip, "GET", &url, &ann, &[], vec![]).await.json["allowed"], json!([{"source": source, "by": "boss"}]));
         assert_eq!(send(&app, &ip, "GET", &url, "", &[], vec![]).await.status, 401);
+    }
+
+    /// Card #73: every other way a source changes reaches the open file importing it: a new copy
+    /// uploaded, a version restored, the allower's share removed (needsAccess) and given back,
+    /// the source binned (notFound).
+    #[tokio::test]
+    async fn importrange_follows_uploads_restores_sharing_and_the_bin() {
+        use crate::live::tests::{Tab, edit, join_as, take_applied};
+        use gridcraft_engine::core::{CellRef, Value as Cell};
+        let (app, ip, boss) = owned().await;
+        let g = post(&app, &ip, "/api/users", &boss, json!({"username": "ann", "name": "ann", "password": "annpassword"})).await;
+        assert_eq!(g.status, 200);
+        let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        let mut ids = Vec::new();
+        for (name, body) in [("Dest.csv", &b"x\n"[..]), ("Budget.csv", &b"1,2\n3,4\n"[..])] {
+            let r = send(&app, &ip, "POST", &format!("/api/files?name={name}&as_is=1"), &boss, &[], body.to_vec()).await;
+            ids.push(r.json["id"].as_str().unwrap().to_string());
+        }
+        let (dest, source) = (ids[0].clone(), ids[1].clone());
+        let share = |id: &str, people: Value| {
+            let (app, ip, boss, url) = (app.clone(), ip.clone(), boss.clone(), format!("/api/files/{id}/sharing"));
+            async move { assert_eq!(post(&app, &ip, &url, &boss, json!({ "people": people })).await.status, 200) }
+        };
+        // Ann may edit the destination and view the source; she allows the pair.
+        share(&dest, json!({"ann": "edit"})).await;
+        share(&source, json!({"ann": "view"})).await;
+        assert_eq!(post(&app, &ip, &format!("/api/files/{dest}/imports"), &ann, json!({"source": source})).await.status, 200);
+        let ann_user = auth::users(&app.store).into_iter().find(|u| u.username == "ann");
+        let mut d = join_as(&app, &dest, "c1", "tab-d", ann_user, true);
+        let at = |t: &Tab| t.session.active().unwrap().wb.sheets[0].value(CellRef::parse("D1").unwrap());
+        let error = |t: &mut Tab| {
+            let list = t.session.execute("imports.list", json!({})).unwrap();
+            list["imports"][0]["error"].as_str().unwrap_or_default().to_string()
+        };
+        edit(&app, &dest, &mut d, "cell.set", json!({"cell": "D1", "input": format!("=IMPORTRANGE(\"{source}\",\"A1:B2\")")}));
+        take_applied(&mut d);
+        take_applied(&mut d);
+        assert_eq!(at(&d), Cell::number(1.0));
+
+        // A new copy uploaded over the source (nobody has it open): read again from disk.
+        let put = send(&app, &ip, "PUT", &format!("/api/files/{source}"), &boss, &[("if-match", "*")], b"7,2\n3,4\n".to_vec()).await;
+        assert_eq!(put.status, 200);
+        take_applied(&mut d);
+        assert_eq!(at(&d), Cell::number(7.0), "upload");
+
+        // The earlier version restored.
+        let h = send(&app, &ip, "GET", &format!("/api/files/{source}/history"), &boss, &[], vec![]).await;
+        let v = h.json["versions"][0]["v"].as_str().expect("a kept version").to_string();
+        let r = send(
+            &app,
+            &ip,
+            "POST",
+            &format!("/api/files/{source}/versions/{}/restore", form_urlencoded::byte_serialize(v.as_bytes()).collect::<String>()),
+            &boss,
+            &[],
+            vec![],
+        )
+        .await;
+        assert_eq!(r.status, 200, "{:?}", r.json);
+        take_applied(&mut d);
+        assert_eq!(at(&d), Cell::number(1.0), "restore");
+
+        // Ann, who allowed it, can no longer read the source: needsAccess at once; shared
+        // again: the value comes back.
+        share(&source, json!({"ann": "remove"})).await;
+        take_applied(&mut d);
+        assert_eq!(error(&mut d), "needsAccess");
+        share(&source, json!({"ann": "view"})).await;
+        take_applied(&mut d);
+        assert_eq!((at(&d), error(&mut d)), (Cell::number(1.0), String::new()));
+
+        // The source binned: notFound.
+        assert_eq!(send(&app, &ip, "DELETE", &format!("/api/files/{source}"), &boss, &[], vec![]).await.status, 200);
+        take_applied(&mut d);
+        assert_eq!(error(&mut d), "notFound");
     }
 
     #[tokio::test]
