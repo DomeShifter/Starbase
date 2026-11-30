@@ -114,6 +114,8 @@ const VERSIONS_META: &str = "versions.json";
 
 /// The longest version name.
 const MAX_VERSION_NAME: usize = 100;
+/// Biggest file (bytes) whose versions get a change summary.
+const SUMMARY_MAX_FILE: u64 = 16 * 1024 * 1024;
 /// Versions per page of `history` (`limit` changes it).
 const HISTORY_PAGE: usize = 100;
 
@@ -134,6 +136,11 @@ fn version_names(folder: &Path) -> Vec<String> {
 /// A version's name without its extension (".xlsx", ".docx", …).
 fn version_stem(name: &str) -> &str {
     name.split_once('.').map_or(name, |(s, _)| s)
+}
+
+/// A version file's lower-case extension with its dot ("" if none).
+fn version_ext(p: &Path) -> String {
+    p.extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default()
 }
 
 /// Thins a file's versions the way Google Docs does: every version from the last day, the newest
@@ -981,6 +988,16 @@ impl Store {
         let mut meta = self.load_json(&folder.join(VERSIONS_META));
         // Numbered before the new copy exists, so older unnumbered versions come first.
         let number = take_number(&folder, &mut meta);
+        // What this save changed since the version before it ("Edited 14 cells"); none for other
+        // formats, a first version or anything too big (summary.rs).
+        let summary = existing.last().and_then(|prev| {
+            let small = |p: &Path| fs::metadata(p).is_ok_and(|m| m.len() <= SUMMARY_MAX_FILE);
+            let prev = folder.join(prev);
+            if version_ext(&prev) != ext || !small(&prev) || !small(path) {
+                return None;
+            }
+            crate::summary::summarize(&fs::read(&prev).ok()?, &fs::read(path).ok()?, &ext)
+        });
         fs::copy(path, folder.join(&file))?;
         let current = match meta.remove("current") {
             Some(Value::Object(m)) => m,
@@ -989,6 +1006,9 @@ impl Store {
         let mut entry = Map::new();
         entry.insert("n".into(), json!(number));
         entry.insert("saved".into(), json!(saved));
+        if let Some(s) = summary {
+            entry.insert("summary".into(), json!(s));
+        }
         entry.insert("author".into(), json!(crate::spaces::last_change(self, fid).map(|c| c.0).unwrap_or_default()));
         for key in ["name", "restored_from", "auto"] {
             if let Some(v) = current.get(key).filter(|v| !v.is_null()) {
@@ -1017,6 +1037,7 @@ impl Store {
                 "name": e.and_then(|e| e["name"].as_str()).unwrap_or(""),
                 "restored_from": e.and_then(|e| e.get("restored_from")).cloned().unwrap_or(Value::Null),
                 "auto": e.and_then(|e| e["auto"].as_str()).unwrap_or(""),
+                "summary": e.and_then(|e| e["summary"].as_str()).unwrap_or(""),
             }));
         }
         Ok(out)
@@ -1808,6 +1829,31 @@ mod tests {
         // The name moved with the version: the file as it is now has none.
         assert!(store.load_json(&store.versions().join(&id).join(VERSIONS_META)).get("current").is_none());
         assert!(store.name_version(&id, "nope.docx", "x").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Card 151: a kept version says what that save changed since the version before it; the
+    /// first one, and formats without a summary, say nothing.
+    #[test]
+    fn keep_version_notes_what_changed() {
+        use std::io::Write;
+        let doc = |ps: &str| {
+            let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            w.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+            w.write_all(format!("<document><body>{ps}</body></document>").as_bytes()).unwrap();
+            w.finish().unwrap().into_inner()
+        };
+        let dir = std::env::temp_dir().join(format!("starsheets-sum-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("Letter.docx");
+        fs::write(&f, doc("<p><t>One</t></p>")).unwrap();
+        let store = Store { root: dir.clone(), keep: 5, spaces: false };
+        let id = store.synced_index().unwrap().keys().next().unwrap().clone();
+        store.keep_version(&id, &f).unwrap();
+        fs::write(&f, doc("<p><t>One</t></p><p><t>Two</t></p>")).unwrap();
+        store.keep_version(&id, &f).unwrap();
+        let list = store.version_list(&id).unwrap();
+        assert_eq!((list[0]["summary"].as_str(), list[1]["summary"].as_str()), (Some("Changed 1 paragraph"), Some("")), "{list:?}");
         let _ = fs::remove_dir_all(&dir);
     }
 
