@@ -1,6 +1,6 @@
 //! The shared folder picker (card #71): one pop-up for every place that asks "which folder?".
 //!
-//! Layout, top to bottom: title, a "Place" drop-down (My Files, folders the owner gave you, each by its last name), a
+//! Layout, top to bottom: title, a "Look in" drop-down (the folders the owner gave you, each by its last name, then Starbase Drive), a
 //! clickable breadcrumb, a tall list of folders, a dim "Will use: …" line, then Cancel and a main
 //! button that names the folder ("Use 2026"). Click a row to select it; double-click it or click
 //! its ▸ to go inside. Keys: ↑ ↓ move, → / Enter go in, ← / Backspace go up, Ctrl+Enter presses
@@ -24,7 +24,7 @@ use crate::{house, theme};
 /// One top-level place you can pick from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
-    /// What the caller knows the place by ("" = your own My Files in Settings).
+    /// What the caller knows the place by ("" = your own Starbase Drive in Settings).
     pub id: String,
     /// What the strip and the breadcrumb show.
     pub label: String,
@@ -216,7 +216,7 @@ impl FolderPick {
         at
     }
 
-    /// The main button's words: "Use 2026", "Use My Files".
+    /// The main button's words: "Use 2026", "Use Starbase Drive".
     pub fn main_label(&self) -> String {
         let target = self.target();
         format!("{} {}", self.verb, target.last().map_or(self.place_label(), String::as_str))
@@ -231,7 +231,7 @@ impl FolderPick {
             }
     }
 
-    /// "Will use: My Files › Pictures › 2026".
+    /// "Will use: Starbase Drive › Pictures › 2026".
     pub fn will_use(&self) -> String {
         let parts: Vec<String> = std::iter::once(self.place_label().to_string()).chain(self.target()).collect();
         format!("Will use: {}", parts.join(" › "))
@@ -362,7 +362,7 @@ impl FolderPick {
             house::target(ctx, &format!("{p}:editor"), ui.max_rect());
             if self.places.len() > 1 {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Place").size(text::BODY).color(theme::text_dim()));
+                    ui.label(RichText::new("Look in").size(text::BODY).color(theme::text_dim()));
                     let labels: Vec<&str> = self.places.iter().map(|pl| pl.label.as_str()).collect();
                     let mut chosen = self.place;
                     let width = (ui.available_width()).min(320.0);
@@ -492,7 +492,7 @@ mod tests {
     use super::*;
 
     fn places() -> Vec<Place> {
-        vec![Place { id: String::new(), label: "My Files".into() }, Place { id: "m1".into(), label: "Media".into() }]
+        vec![Place { id: String::new(), label: "Starbase Drive".into() }, Place { id: "m1".into(), label: "Media".into() }]
     }
 
     fn pick() -> FolderPick {
@@ -507,7 +507,7 @@ mod tests {
     fn places_show_their_last_path_part_only() {
         let place = |label: &str| Place { id: label.into(), label: label.into() };
         let shown = |labels: &[&str]| short_places(labels.iter().map(|l| place(l)).collect()).into_iter().map(|p| p.label).collect::<Vec<_>>();
-        assert_eq!(shown(&["My Files", "ann/starbase-mounts/Work", "ann/starbase-mounts/Study/"]), ["My Files", "Work", "Study"]);
+        assert_eq!(shown(&["Starbase Drive", "ann/starbase-mounts/Work", "ann/starbase-mounts/Study/"]), ["Starbase Drive", "Work", "Study"]);
         assert_eq!(shown(&["ann/a/Work", "ann/b/Work", "ann/b/Legacy"]), ["Work · a", "Work · b", "Legacy"]);
         assert_eq!(short_name("Media"), "Media");
     }
@@ -515,12 +515,12 @@ mod tests {
     #[test]
     fn breadcrumb_and_labels_follow_the_selection() {
         let mut p = pick();
-        assert_eq!(p.crumbs(), ["My Files", "Pictures"]);
+        assert_eq!(p.crumbs(), ["Starbase Drive", "Pictures"]);
         assert_eq!(p.main_label(), "Use Pictures");
-        assert_eq!(p.will_use(), "Will use: My Files › Pictures");
+        assert_eq!(p.will_use(), "Will use: Starbase Drive › Pictures");
         p.select(2);
         assert_eq!(p.main_label(), "Use 2026");
-        assert_eq!(p.will_use(), "Will use: My Files › Pictures › 2026");
+        assert_eq!(p.will_use(), "Will use: Starbase Drive › Pictures › 2026");
         assert_eq!(p.press(Press::Main), Some(Ask::Use { place: String::new(), at: "Pictures/2026".into() }));
     }
 
@@ -570,7 +570,7 @@ mod tests {
         let mut p = pick();
         p.select(2);
         assert_eq!(p.press(Press::In), Some(Ask::Browse { place: String::new(), at: "Pictures/2026".into() }));
-        assert_eq!(p.crumbs(), ["My Files", "Pictures", "2026"]);
+        assert_eq!(p.crumbs(), ["Starbase Drive", "Pictures", "2026"]);
         assert_eq!(p.selected, None);
         assert_eq!(p.main_label(), "Use 2026");
         // A late reply for the folder we left is ignored.

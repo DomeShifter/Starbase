@@ -887,6 +887,30 @@ impl Store {
         Ok(index)
     }
 
+    /// Ids for files in extra folders (`<account>/starbase-mounts/...`) that Photos indexed:
+    /// `walk` never goes there, and a Drive listing of the folder (`lazy_listing`) is what
+    /// normally hands them out, so without this no Photos list would show them until someone
+    /// opened the folder in Drive. Files already with an id keep it. Call under the store lock.
+    pub fn give_extra_ids(&self, paths: &[String]) -> io::Result<()> {
+        if !self.spaces {
+            return Ok(());
+        }
+        let mut index = self.load_index();
+        let mut known: BTreeSet<String> = index.values().cloned().collect();
+        let mut changed = false;
+        for path in paths {
+            if crate::mounts::private_path(path) && !known.contains(path) && self.safe_file(path).is_some() {
+                index.insert(random_hex(8), path.clone());
+                known.insert(path.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_index(&index)?;
+        }
+        Ok(())
+    }
+
     /// Tests: an id for a file `walk` never visits (one inside an extra folder, as a lazy listing
     /// would hand out).
     #[cfg(test)]

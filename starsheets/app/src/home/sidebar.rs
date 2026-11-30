@@ -57,7 +57,7 @@ impl Home {
         let open = egui::Popup::menu(&new).show(|ui| {
             house::menu(ui, 260.0);
             let Some(folder) = here.clone().or_else(|| self.mine_root().map(str::to_string)) else {
-                ui.label("My Files is unavailable.");
+                ui.label("Starbase Drive is unavailable.");
                 return;
             };
             // Top to bottom: uploads, a folder, then the apps, each with its own icon.
@@ -138,7 +138,7 @@ impl Home {
     pub(super) fn left_ui(&mut self, ui: &mut Ui) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if let Some(root) = self.mine_root().map(str::to_string) {
-                let mine_label = if self.accounts { "My files" } else { "All files" };
+                let mine_label = if self.accounts { "Starbase Drive" } else { "All files" };
                 self.node(ui, mine_label, "home_storage", Some(View::Mine(root.clone())), Some(&root), "mine");
             }
             self.extra_folders_ui(ui);
@@ -206,7 +206,7 @@ impl Home {
         }
     }
 
-    /// Drive's "Locked" entry: into Photo Mode at its Locked tab, from a folder (My files when
+    /// Drive's "Locked" entry: into Photo Mode at its Locked tab, from a folder (Starbase Drive when
     /// the Drive shows no folder now, e.g. Recent or the bin).
     pub(super) fn open_locked(&mut self) {
         if let Some(v) = locked_view(self.view.as_ref(), &self.space) {
@@ -271,7 +271,7 @@ impl Home {
         let kids = self.children(path);
         let label = if kind == "every" && depth == 1 {
             let p = self.person(path);
-            if p == "me" { "My files".to_string() } else { p }
+            if p == "me" { "Starbase Drive".to_string() } else { p }
         } else {
             name_of(path).to_string()
         };

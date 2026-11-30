@@ -266,7 +266,7 @@ pub(super) fn nav_rows(my_files: bool) -> Vec<NavRow> {
         Go(Tab::Duplicates, "Duplicates", "content_copy"),
     ];
     if my_files {
-        rows.insert(0, Go(Tab::MyFiles, "My Files", "home_storage"));
+        rows.insert(0, Go(Tab::MyFiles, "Starbase Drive", "home_storage"));
     }
     if crate::home::LOCKED_PHOTOS_VISIBLE {
         rows.push(Go(Tab::Locked, "Locked", "lock"));

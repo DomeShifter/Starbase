@@ -118,7 +118,7 @@ def check(browser, testn):
 
             upload(session, temp, names["at-child"])
             assert session.wait_for(lambda: names["at-child"] in file_names(session)), "Child upload missing without refresh"
-            session.click_text("My files")
+            session.click_text("Starbase Drive")
             expect_view(session, work)
 
             session.click_text("drive:search")
@@ -132,7 +132,7 @@ def check(browser, testn):
             session.click_text("Recent")
             assert session.wait_for(lambda: session.snapshot("home.view") == "recent")
             upload(session, temp, names["at-root"])
-            session.click_text("My files")
+            session.click_text("Starbase Drive")
             expect_view(session, work)
             assert session.wait_for(lambda: names["at-root"] in file_names(session)), "Recent upload missing from My Files root"
 

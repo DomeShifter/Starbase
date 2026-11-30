@@ -80,11 +80,11 @@ Already run a sign-in service such as Authelia, Authentik, Keycloak or Pocket ID
 use it (OpenID Connect) alongside its own passwords: see
 [starsheets/docs/oidc.md](../../starsheets/docs/oidc.md).
 
-## Separate My Files and Photos locations
+## Separate Starbase Drive and Photos locations
 
-In the browser, open **Settings → Photos** to choose a folder inside My Files as
+In the browser, open **Settings → Photos** to choose a folder inside Starbase Drive as
 your Photos library. With a separate library, the Photos folder tree and features
-such as People and Moments use that library. The My Files tree still lets you
+such as People and Moments use that library. The Starbase Drive tree still lets you
 browse your other images and videos.
 
 An administrator can also assign Docker bind mounts to an individual account.
@@ -111,7 +111,7 @@ Create the account first. To assign a mount for an account called `ann`:
    ```
 
 4. Recreate the container with Compose. Sign in as the assigned account and
-   choose the mount in **Settings → Photos**. Select **Same as My Files** to
+   choose the mount in **Settings → Photos**. Select **Same as Starbase Drive** to
    use one location for both.
 
 Starbase includes mounted files in its backup. The browser's Restore command

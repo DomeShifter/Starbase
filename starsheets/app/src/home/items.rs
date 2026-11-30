@@ -621,7 +621,7 @@ impl Home {
                 };
                 let place =
                     if self.accounts { place.strip_prefix(self.space.as_str()).unwrap_or(&place).trim_start_matches('/').to_string() } else { place };
-                let place = if place.is_empty() { "My files".to_string() } else { place };
+                let place = if place.is_empty() { "Starbase Drive".to_string() } else { place };
                 let place = one_line(&p, place, 13.0, theme::text_dim(), ow - house::M);
                 p.galley(r.left_center() + vec2(ox, -7.0), place, theme::text_dim());
             } else if let Some((ox, ow)) = owner_col {

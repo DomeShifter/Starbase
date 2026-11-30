@@ -401,8 +401,11 @@ impl Home {
     /// The top places of Move to… / Copy to…: (folder path, label). Your files, folders shared
     /// with you that you can edit, and for the server's owner everyone's.
     fn move_places(&self) -> Vec<(String, String)> {
-        let mut tops: Vec<(String, String)> =
-            self.mine_root().map(|root| (root.to_string(), if self.accounts { "My Files".into() } else { "All files".into() })).into_iter().collect();
+        let mut tops: Vec<(String, String)> = self
+            .mine_root()
+            .map(|root| (root.to_string(), if self.accounts { "Starbase Drive".into() } else { "All files".into() }))
+            .into_iter()
+            .collect();
         for t in &self.shared_folders {
             if self.folder(t).is_some_and(|f| may_edit(&f.role)) {
                 tops.push((t.clone(), format!("{} (shared by {})", name_of(t), self.person(space_of(t)))));
@@ -551,13 +554,13 @@ impl Home {
         }
     }
 
-    /// Where a path is, in words: "My files › Budgets", "Ada's files › Team".
+    /// Where a path is, in words: "Starbase Drive › Budgets", "Ada's files › Team".
     pub(super) fn place(&self, folder: &str) -> String {
         let top = space_of(folder);
         let mut parts = vec![if !self.accounts {
             "All files".to_string()
         } else if top == self.space {
-            "My files".into()
+            "Starbase Drive".into()
         } else {
             format!("{}'s files", self.person(top))
         }];
