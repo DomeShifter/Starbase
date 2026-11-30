@@ -547,7 +547,7 @@ mod tests {
     #[test]
     fn uk_and_us_words_names_and_own_words() {
         with(|s| {
-            s.prefs = SpellPrefs { on: true, lang: Language::EnGb };
+            s.prefs = SpellPrefs { on: true, lang: Language::EnGb, grammar: true };
             s.speller = None;
             s.words.clear();
             s.install(Speller::embedded(Language::EnGb));
@@ -560,10 +560,10 @@ mod tests {
         assert!(known("wrld"), "an own word is right at once");
         remove_word("wrld");
         assert!(!known("wrld"));
-        set_prefs(SpellPrefs { on: true, lang: Language::EnUs });
+        set_prefs(SpellPrefs { on: true, lang: Language::EnUs, grammar: true });
         with(|s| s.install(Speller::embedded(Language::EnUs)));
         assert!(known("color") && !known("colour"), "US switch");
-        set_prefs(SpellPrefs { on: false, lang: Language::EnUs });
+        set_prefs(SpellPrefs { on: false, lang: Language::EnUs, grammar: true });
         assert!(known("wrld") && marked("wrld").is_empty(), "off marks nothing");
         assert_eq!(word_at("a colr here", 5), Some((2, 6)));
     }
@@ -571,7 +571,7 @@ mod tests {
     #[test]
     fn kanban_checks_every_word_and_ignore_all() {
         with(|s| {
-            s.prefs = SpellPrefs { on: true, lang: Language::EnGb };
+            s.prefs = SpellPrefs { on: true, lang: Language::EnGb, grammar: true };
             s.speller = None;
             s.words.clear();
             s.install(Speller::embedded(Language::EnGb));
@@ -582,7 +582,7 @@ mod tests {
         let g = generation();
         ignore_word("teh");
         assert!(generation() > g && check_ranges(text).len() == 2, "Ignore All removes the marks");
-        set_prefs(SpellPrefs { on: false, lang: Language::EnGb });
+        set_prefs(SpellPrefs { on: false, lang: Language::EnGb, grammar: true });
         assert!(check_ranges(text).is_empty(), "off marks nothing");
     }
 }
