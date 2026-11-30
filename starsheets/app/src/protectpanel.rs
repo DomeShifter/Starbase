@@ -250,9 +250,8 @@ impl ProtectPanel {
         house::text_box(ui, "protect:desc", &mut d.desc, "Enter a description");
         house::gap(ui);
         let mut mode = usize::from(d.sheet_mode);
-        house::select(ui, "protect_mode", PANEL_W, &mut mode, &["Range", "Sheet"], &[]);
+        house::tabs(ui, &mut mode, &["Range", "Sheet"]);
         d.sheet_mode = mode == 1;
-        ui.add_space(house::S);
         if d.sheet_mode {
             let labels: Vec<&str> = sheets.iter().map(String::as_str).collect();
             if !labels.is_empty() {

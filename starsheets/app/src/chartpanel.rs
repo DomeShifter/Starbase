@@ -316,24 +316,10 @@ impl ChartPanel {
         let closed = crate::panels::framed(ui, "starsheets_chart_editor", "Chart editor", "chart", |ui| {
             ui.set_width(PANEL_W);
             let tab = *self.tab.get_or_insert(Tab::Setup);
-            ui.horizontal(|ui| {
-                for (t, label, tag) in [(Tab::Setup, "Setup", "chart:tab_setup"), (Tab::Customise, "Customise", "chart:tab_customise")] {
-                    let on = tab == t;
-                    let colour = if on { house::GREEN } else { theme::TEXT_DIM };
-                    let r = ui.add(
-                        egui::Button::new(RichText::new(label).size(house::BODY).color(colour))
-                            .frame(false)
-                            .min_size(vec2(PANEL_W / 2.0 - 4.0, 36.0)),
-                    );
-                    house::target(ui.ctx(), tag, r.rect);
-                    if on {
-                        ui.painter().hline(r.rect.x_range().shrink(8.0), r.rect.bottom(), Stroke::new(3.0, house::GREEN));
-                    }
-                    if r.clicked() {
-                        self.tab = Some(t);
-                    }
-                }
-            });
+            let mut idx = usize::from(tab == Tab::Customise);
+            if house::tabs(ui, &mut idx, &["Setup", "Customise"]) {
+                self.tab = Some(if idx == 1 { Tab::Customise } else { Tab::Setup });
+            }
             ui.add_space(house::S);
             match tab {
                 Tab::Setup => self.setup(app, ui, &chart),

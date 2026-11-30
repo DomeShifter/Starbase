@@ -4,8 +4,8 @@
 (card #85, PR 2). Per browser, light theme, 1600 x 900. Not run by the builder.
  1. named ranges: Alt+/ "Named ranges" opens the panel (names:panel, names:close, names:grip); "+ Add a range"
     (names:add), Done adds a name (snapshot namedRanges grows by 1); close x (names:close) shuts it.
- 2. protected ranges: "Protected sheets and ranges" -> protect:panel; protect:add, Done; close x.
- 3. chart: Alt+/ "Chart" inserts a chart and opens chart:panel; chart:tab_customise then chart:tab_setup; chart:close.
+ 2. protected ranges: "Protected ranges" -> protect:panel; protect:add, Done; close x.
+ 3. chart: Alt+/ "Chart" inserts a chart and opens chart:panel; tab:Customise then tab:Setup (shared tabs); chart:close.
  4. find: Ctrl+F shows the bar (findbar:prev/next/more/close); findbar:more opens the dialog (find:find, find:done).
  5. sheet tab: tab:<name> and tab:menu:<name> targets; the menu rows 'Duplicate' and 'Delete' are targets.
 Run: sheets_panels_rest_input.py --testn N"""
@@ -47,7 +47,7 @@ def run(s, br, res):
     rec(f"names: Done adds a name ({n0} -> {len(snap().get('namedRanges') or [])})", len(snap().get("namedRanges") or []) == n0 + 1)
     s.click_text("names:close"); rec("names: close x shuts the panel", poll(lambda: "names:panel" not in tg(), 5))
     # 2 protected ranges
-    cmd("Protected sheets and ranges")
+    cmd("Protected ranges")
     rec("protect: panel opens in the shared frame", poll(lambda: all(k in tg() for k in ("protect:panel", "protect:close", "protect:grip"))))
     if "protect:add" in tg(): s.click_text("protect:add"); time.sleep(1)
     rec("protect: description box is a house text box", "protect:desc" in tg())
@@ -59,8 +59,8 @@ def run(s, br, res):
     rec("chart: panel opens in the shared frame", poll(lambda: all(k in tg() for k in ("chart:panel", "chart:close", "chart:grip"))))
     rec(f"chart: a chart was added ({c0} -> {(snap().get('ruleCounts') or {}).get('charts')})", (snap().get("ruleCounts") or {}).get("charts") == c0 + 1)
     rec("chart: data range box is a house text box", "chart:range" in tg())
-    s.click_text("chart:tab_customise"); time.sleep(1); s.shot(f"{br}-chart-customise")
-    s.click_text("chart:tab_setup"); time.sleep(1)
+    s.click_text("tab:Customise"); time.sleep(1); s.shot(f"{br}-chart-customise")
+    s.click_text("tab:Setup"); time.sleep(1)
     s.click_text("chart:close"); rec("chart: close x shuts the panel", poll(lambda: "chart:panel" not in tg(), 5))
     # 4 find
     s.key("ctrl+f"); rec("find: bar shows its buttons", poll(lambda: all(k in tg() for k in ("findbar:text", "findbar:prev", "findbar:next", "findbar:more", "findbar:close"))))
