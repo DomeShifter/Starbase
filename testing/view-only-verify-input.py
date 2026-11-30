@@ -13,7 +13,7 @@ def fit(s, name):
 P = "ada/starbase-mounts/Media"
 if __name__ == "__main__":
     if "--remote" not in sys.argv:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-probe116", shots_to=str(Path.home()/".cache/starbase-shots/fo116v4")))
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-probe116", shots_to=str(Path.home()/".cache/starbase-shots/fo116v8")))
     with Session("chromium", testn=3129) as s:
         s.sign_in("ada"); s.open("drive")
         s.click_text("account:avatar"); s.click_text("Settings…"); s.click_text("tab:Folders")

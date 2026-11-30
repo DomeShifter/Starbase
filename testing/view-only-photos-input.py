@@ -12,11 +12,11 @@ def reach(s, name, bottom=700):
         subprocess.run(["xdotool", "mousemove", "640", "500", "click", "5"], check=True); time.sleep(0.4)
     raise AssertionError(name)
 def ada_photos(br):
-    with Session(br, testn=3129) as s:
+    with Session(br, testn=34) as s:
         s.sign_in("ada"); s.open("drive"); s.click_text("account:avatar"); s.click_text("Settings…"); s.click_text("tab:Folders"); time.sleep(2)
         return json.dumps((s.snapshot("account.folders") or {}).get("photos"), sort_keys=True)
 def bob(br, tag):
-    with Session(br, testn=3129) as s:
+    with Session(br, testn=34) as s:
         s.sign_in("bob"); s.open("drive"); time.sleep(3)
         s.click_text("account:avatar"); s.click_text("Settings…"); s.click_text("tab:Folders"); time.sleep(2)
         st = lambda: (s.snapshot("account.folders") or {})
@@ -48,7 +48,7 @@ def bob(br, tag):
         print(tag, "smoke-scroll-changed", s.pg.screenshot() != y0)
 if __name__ == "__main__":
     if "--remote" not in sys.argv:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-probe116c", shots_to=str(Path.home()/".cache/starbase-shots/fo116v4")))
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-probe116c", shots_to=str(Path.home()/".cache/starbase-shots/fo116v8")))
     a0 = ada_photos("chromium"); print("ADA before", a0)
     for br in ("chromium", "firefox"):
         bob(br, br)

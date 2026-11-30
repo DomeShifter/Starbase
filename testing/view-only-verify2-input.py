@@ -19,7 +19,7 @@ def bob_view(br, theme, tag, narrow=False):
             print(tag, "photos targets", [k for k in sn["targets"] if "photo" in k.lower() or k.startswith("item")][:12]); s.shot(tag + "-photos")
 if __name__ == "__main__":
     if "--remote" not in sys.argv:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-probe116b", shots_to=str(Path.home()/".cache/starbase-shots/fo116v4")))
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-probe116b", shots_to=str(Path.home()/".cache/starbase-shots/fo116v8")))
     bob_view("chromium", "dark", "c-dark")
     bob_view("chromium", "light", "c-640", narrow=True)
     bob_view("firefox", "light", "ff")

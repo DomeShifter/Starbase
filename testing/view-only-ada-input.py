@@ -10,7 +10,7 @@ def scroll_to(s, target):
         if s._locate(target)[1] < 680: break
         subprocess.run(["xdotool", "mousemove", "640", "500", "click", "5"], check=True); time.sleep(0.4)
 def run(br, theme):
-    with Session(br, testn=3129, theme=theme) as s:
+    with Session(br, testn=34, theme=theme) as s:
         s.sign_in("ada"); s.open("drive"); time.sleep(3)
         if "drive:extra:Media" not in s.snapshot()["targets"]:
             # ada lists the server folder as a Drive folder in Settings > Folders (Add, pick Media, Use here).
@@ -20,7 +20,10 @@ def run(br, theme):
             assert s.wait_for(lambda: srv() is not None, 15), "server folder not listed"
             if "ada" not in srv()["accounts"]:
                 scroll_to(s, add); s.click_text(add); assert s.wait_for(lambda: "ada" in srv()["accounts"], 8); time.sleep(1)
-            s.click_text("settings:folders:drive:add"); time.sleep(1)
+            for _ in range(12): subprocess.run(["xdotool", "mousemove", "640", "500", "click", "4"], check=True); time.sleep(0.2)
+            s.click_text("settings:folders:drive:add"); time.sleep(1.5)
+            pl = (s.snapshot("account.folders") or {}).get("editor", {}).get("places")  # card 116 fix: straight after the owner's Add
+            assert pl == ["Media", "Starbase Drive"], ("Look in places", pl); print(br, "Look in places", pl)
             s.click_text("select:settings:folders:drive:place"); time.sleep(1)
             s.click_text("select:settings:folders:drive:place:Media"); time.sleep(1)
             s.click_text("settings:folders:drive:use"); time.sleep(2)
@@ -58,5 +61,5 @@ def run(br, theme):
         assert s.wait_for(lambda: "ada" in row()["accounts"] and row()["access"] == "change", 8), row(); print(br, "after Undo", json.dumps(row()), json.dumps(st().get("server_undo")))
 if __name__ == "__main__":
     if "--remote" not in sys.argv:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-probe116d", shots_to=str(Path.home()/".cache/starbase-shots/fo116v4")))
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-probe116d", shots_to=str(Path.home()/".cache/starbase-shots/fo116v8")))
     run("chromium", "light"); run("firefox", "dark")
