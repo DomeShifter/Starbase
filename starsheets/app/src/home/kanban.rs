@@ -68,6 +68,18 @@ fn merge_notice(ui: &mut Ui, notice: &str) -> bool {
     dismiss
 }
 
+/// The "changed by someone else" note inside the card panel; true when Reload was clicked.
+/// Drawn after the footer so it adds space below the buttons instead of pushing them down.
+fn remote_note(ui: &mut Ui, has_remote: bool) -> bool {
+    if !has_remote {
+        return false;
+    }
+    ui.separator();
+    ui.label("Board changed by someone else. Your edits are kept until you reload.");
+    let button = ui.add(blocks::secondary_button(theme::look(), "Reload"));
+    target(ui, "kanban:reload-dialog", button)
+}
+
 fn is_zero(n: &u64) -> bool {
     *n == 0
 }
@@ -779,14 +791,6 @@ impl Kanban {
         let title = if index.is_some() { "Card" } else { "New card" };
         let sp = starbase_design::ui::side_panel_on_top(ctx, theme::look(), CARD_PANEL, title, area, &mut open, |ui| {
             egui::ScrollArea::vertical().id_salt("kanban_card_scroll").auto_shrink([false, false]).show(ui, |ui| {
-                if has_remote {
-                    ui.label("Board changed by someone else. Your edits are kept until you reload.");
-                    let button = ui.add(blocks::secondary_button(theme::look(), "Reload"));
-                    if target(ui, "kanban:reload-dialog", button) {
-                        reload = true;
-                    }
-                    ui.separator();
-                }
                 ui.add_enabled_ui(self.writable, |ui| {
                     ui.label("Title");
                     let title = super::kanban_spell::edit(ui, "title", &mut card.title, super::kanban_spell::Kind::Line);
@@ -851,6 +855,9 @@ impl Kanban {
                         trash = hits[0].clicked();
                     }
                 });
+                // Below the buttons, never above: a newer board turning up must not move "Apply card"
+                // out from under the pointer (card #112: the click then missed, about 1 run in 5).
+                reload = remote_note(ui, has_remote);
             });
         });
         if let Some(c) = &sp.close {
@@ -1314,6 +1321,35 @@ mod notice_tests {
             let r = h.get_by_label("Dismiss note").rect();
             assert!(r.right() <= width && r.left() >= 0.0, "Dismiss off screen at {width}: {r:?}");
         }
+    }
+
+    /// Card #112: a newer board arriving while the card panel is open must not move "Apply card".
+    /// Real input clicked Apply in the same moment the poll landed and missed about 1 run in 5.
+    #[test]
+    fn newer_board_does_not_move_apply_card() {
+        use egui_kittest::Harness;
+        let mut k = Kanban::default();
+        let mut board = Board::default();
+        board.columns[0].cards.push(Card { uid: 1, title: "Shared".into(), ..Card::default() });
+        let card = board.columns[0].cards[0].clone();
+        k.board = Some(board.clone());
+        k.writable = true;
+        k.editor = Some((0, Some(0), 0, card));
+        let k = std::cell::RefCell::new(k);
+        let seen = std::cell::RefCell::new((None, None));
+        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui(|ui| {
+            let area = ui.max_rect();
+            k.borrow_mut().edit_ui(ui, area);
+            let ctx = ui.ctx();
+            *seen.borrow_mut() = (house::target_rect(ctx, "kanban:apply-card"), house::target_rect(ctx, "kanban:reload-dialog"));
+        });
+        h.run();
+        let before = seen.borrow().0.expect("apply drawn");
+        k.borrow_mut().remote = Some((board, "v2".into()));
+        h.run();
+        let (after, reload) = *seen.borrow();
+        assert_eq!(Some(before), after, "Apply card moved when the newer board arrived");
+        assert!(reload.is_some(), "Reload offered");
     }
 
     /// Card #112: once a merge has happened the "changed by someone else" banner is gone.

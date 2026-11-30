@@ -4,7 +4,7 @@
 ada is the Session's own page; bob is a second browser context (own cookie) in the same browser, shown in a window
 of its own that is closed again after each of bob's turns (so the next click goes to the window on top).
 Scenarios: S1 different cards, S2 the same card, S3 move/archive/delete by bob while ada edits, S4 the Reload button
-with an unsaved card. --base: only run S1 + S2 and print what happens (used on main to reproduce the bug).
+with an unsaved card, S5 slow typing while bob adds a card. --base: only run S1 + S2 and print what happens (used on main to reproduce the bug).
 Smoke (card 109): click into the board content, type, and wheel-scroll, each asserted."""
 
 import argparse
@@ -90,8 +90,26 @@ def check(browser, testn, theme, width, base_mode, full):
                 sess.pg.keyboard.press("End")
             sess.pg.keyboard.type(text)
 
+        seen = {"merges": 0}
+
+        def mark():
+            # `merges` only ever grows: compare with the count before bob's turn, or a later wait passes at once.
+            seen["merges"] = kb().get("merges") or 0
+
         def wait_remote():
-            assert s.wait_for(lambda: kb().get("changedElsewhere") or kb().get("merges"), secs=12), "no newer board noticed " + str(kb())[:300]
+            assert s.wait_for(lambda: kb().get("changedElsewhere") or (kb().get("merges") or 0) > seen["merges"], secs=12), "no newer board noticed " + str(kb())
+
+        def reach_x(sess, label):
+            # At 640 px the right-hand columns sit past the window edge: shift+wheel the board until the target is inside.
+            for _ in range(12):
+                box = (sess.snapshot("targets") or {}).get(label)
+                if box and 0 <= box[0] <= sess.pg.viewport_size["width"] - 20:
+                    return
+                sess.pg.mouse.move(sess.pg.viewport_size["width"] / 2, 300)
+                sess.pg.keyboard.down("Shift")
+                sess.pg.mouse.wheel(0, 240)
+                sess.pg.keyboard.up("Shift")
+                time.sleep(0.4)
 
         # ---- smoke (card 109): content click, typing, wheel scroll, each takes effect
         y = lambda: (s.snapshot("targets") or {}).get("kanban:tile:0:0", [0, 0, 0, 0])  # noqa: E731
@@ -119,6 +137,7 @@ def check(browser, testn, theme, width, base_mode, full):
         s.click_text("kanban:add:0")
         s.click_text("kanban:card-title")
         s.pg.keyboard.type("Mine")
+        mark()
         b = bob_open()
         b.click_text("kanban:add:0")
         b.click_text("kanban:card-title")
@@ -140,6 +159,7 @@ def check(browser, testn, theme, width, base_mode, full):
 
         # ---- S2: the same card
         type_in_card(s, "Shared", " by ada")
+        mark()
         b = bob_open()
         type_in_card(b, "Shared", " by bob")
         b.click_text("kanban:apply-card")
@@ -152,7 +172,7 @@ def check(browser, testn, theme, width, base_mode, full):
         if base_mode:
             s.shot(f"base-S2-{browser}")
             return
-        assert ok, str(kb())[:500]
+        assert ok, "S2 failed, full state: " + str(kb())
         c0 = board_titles()[0][0]
         i = c0.index("Shared by bob")
         assert c0[i + 1] == "Shared by ada (your copy)", c0[:6]
@@ -167,6 +187,7 @@ def check(browser, testn, theme, width, base_mode, full):
 
         # ---- S3: bob moves, archives, deletes while ada edits another card
         type_in_card(s, "Keep", " edited")
+        mark()
         b = bob_open()
         click_card(b, "Mover")
         b.click_text("kanban:move")
@@ -199,6 +220,7 @@ def check(browser, testn, theme, width, base_mode, full):
         s.click_text("kanban:card-title")
         s.pg.keyboard.type("Unsaved typed")
         b = bob_open()
+        reach_x(b, "kanban:add:2")
         b.click_text("kanban:add:2")
         b.click_text("kanban:card-title")
         b.pg.keyboard.type("Elsewhere")
@@ -216,6 +238,27 @@ def check(browser, testn, theme, width, base_mode, full):
             s.wait_for(lambda: not kb().get("dirty"), secs=10)
         assert "Unsaved typed" in str(board_titles()) and "Elsewhere" in str(board_titles()), ("S4: typed card lost", board_titles(), kept)
         print(f"{tag} S4 PASS: unsaved card kept after Reload, other person's card too", flush=True)
+
+        # ---- S5 (PR step 6): ada types slowly in a new card while bob adds a card; no letter is lost
+        s.click_text("kanban:add:0")
+        s.click_text("kanban:card-title")
+        mark()
+        b = bob_open()
+        b.click_text("kanban:add:1")
+        b.click_text("kanban:card-title")
+        b.pg.keyboard.type("Bob added")
+        b.click_text("kanban:apply-card")
+        assert b.wait_for(lambda: "Bob added" in str((b.snapshot("home.kanban") or {}).get("columns")) and not (b.snapshot("home.kanban") or {}).get("dirty"), secs=15)
+        b.pg.close()
+        s.pg.bring_to_front()
+        slow = "Typed slowly while bob adds"
+        for ch in slow:
+            s.pg.keyboard.type(ch)
+            time.sleep(0.35)
+        wait_remote()
+        s.click_text("kanban:apply-card")
+        assert s.wait_for(lambda: not kb().get("dirty") and slow in cols() and "Bob added" in cols(), secs=15), "S5 failed, full state: " + str(kb())
+        print(f"{tag} S5 PASS: every slowly typed letter kept, bob's card too", flush=True)
         ctxb.close()
 
 
@@ -227,12 +270,17 @@ if __name__ == "__main__":
     parser.add_argument("--width", type=int)
     parser.add_argument("--base", action="store_true", help="main build: reproduce only, no asserts on the fix")
     parser.add_argument("--matrix", action="store_true", help="full matrix: browsers x themes x widths 1280/640 (S1-S4 only at light/1280)")
+    parser.add_argument("--s2-loop", type=int, default=0, help="run smoke+S1+S2 this many times (flake hunt, card #112)")
     parser.add_argument("--remote", action="store_true")
     args = parser.parse_args()
     if not args.remote:
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/kanban-merge-two", env="set -o pipefail &&", shots_to=str(Path.home() / ".cache/starbase-shots/kb112v")))
     for browser in (args.browser,) if args.browser else ("chromium", "firefox"):
-        if args.matrix:
+        if args.s2_loop:
+            for n in range(args.s2_loop):
+                print(f"S2 loop run {n + 1}/{args.s2_loop}", flush=True)
+                check(browser, args.testn, args.theme or "light", args.width or 1280, False, full=False)
+        elif args.matrix:
             for theme, width in (("light", 1280), ("dark", 1280), ("light", 640), ("dark", 640)):
                 check(browser, args.testn, theme, width, False, full=(theme, width) == ("light", 1280))
         else:
