@@ -64,7 +64,7 @@ fn message_card(ui: &mut egui::Ui, area: Rect, target: &str, title: &str, reason
         c.add(egui::ProgressBar::new(p.clamp(0.0, 1.0)).desired_width(300.0));
         return false;
     }
-    let r = c.button("Download");
+    let r = c.add(crate::house::primary("Download"));
     crate::house::target(ui.ctx(), "cant_play_download", r.rect);
     r.clicked()
 }
