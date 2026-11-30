@@ -1778,7 +1778,7 @@ fn size_text(n: u64) -> String {
 /// Whether a role from the server may change a file or add to a folder: "comment" (documents
 /// only) and "view" may not.
 pub(crate) fn may_edit(role: &str) -> bool {
-    !matches!(role, "view" | "comment")
+    starbase_design::Role::of_item(role).can_edit()
 }
 
 /// The heading over the ordinary (sign-in) link, so it is never taken for the public one.

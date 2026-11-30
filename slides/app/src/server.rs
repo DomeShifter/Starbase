@@ -167,7 +167,7 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok((200, _, body)) = fetch("GET", &url, None, None).await {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                if v["you"].as_str() == Some("view") {
+                if !starbase_design::Role::or_viewer(v["you"].as_str()).can_edit() {
                     link.state.borrow_mut().view_only = true;
                     link.ctx.request_repaint();
                 }
