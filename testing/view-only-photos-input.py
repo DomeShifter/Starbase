@@ -21,7 +21,11 @@ def bob(br, tag):
         s.click_text("account:avatar"); s.click_text("Settings…"); s.click_text("tab:Folders"); time.sleep(2)
         st = lambda: (s.snapshot("account.folders") or {})
         for r in [r for r in st().get("photos", [])]:
-            s.click_text(f"settings:folders:photos:remove:{r['path']}"); time.sleep(0.8); s.click_text(f"settings:folders:photos:remove-ok:{r['path']}"); time.sleep(1)
+            ok_t = f"settings:folders:photos:remove-ok:{r['path']}"
+            for _ in range(3):
+                reach(s, f"settings:folders:photos:remove:{r['path']}"); s.click_text(f"settings:folders:photos:remove:{r['path']}"); time.sleep(1.2)
+                if ok_t in s.snapshot("targets"): break
+            s.click_text(ok_t); time.sleep(1)
         print(tag,"T",sorted(k for k in s.snapshot("targets") if "photos" in k), json.dumps(st().get("photos")));  s.shot(tag+"-folders"); reach(s, "settings:folders:photos:add"); s.click_text("settings:folders:photos:add"); assert s.wait_for(lambda: (st().get("editor") or {}).get("places"), 8)
         s.click_text("select:settings:folders:photos:place"); time.sleep(0.6)
         for _ in range(2):
