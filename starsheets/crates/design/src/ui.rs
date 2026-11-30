@@ -647,6 +647,27 @@ pub fn last_char(g: &egui::Galley) -> Option<char> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn one_line_cuts_long_names_with_an_ellipsis() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            let font = egui::FontId::proportional(14.0);
+            let long = "x".repeat(150);
+            for w in [200.0, 600.0] {
+                let (short, cut) = one_line(&p, "Holidays", font.clone(), Color32::WHITE, w);
+                assert!(!cut);
+                let (g, cut) = one_line(&p, &long, font.clone(), Color32::WHITE, w);
+                assert!(cut, "150 characters are cut at {w}");
+                assert_eq!(g.rows.len(), 1, "one line at {w}");
+                assert!((g.size().y - short.size().y).abs() < 0.5, "same height as a short name");
+                assert!(g.size().x <= w + 0.5);
+                assert_eq!(last_char(&g), Some('…'), "ends in an ellipsis at {w}");
+            }
+        });
+    }
+
+
     fn lum(c: Color32) -> u32 {
         (u32::from(c.r()) * 3 + u32::from(c.g()) * 6 + u32::from(c.b())) / 10
     }
@@ -846,24 +867,4 @@ mod tests {
 /// A picture with the small rounded corners of a thumbnail tile (the map's place markers).
 pub fn small_round(img: egui::Image<'_>) -> egui::Image<'_> {
     img.corner_radius(4)
-
-    #[test]
-    fn one_line_cuts_long_names_with_an_ellipsis() {
-        let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            let p = ctx.layer_painter(egui::LayerId::background());
-            let font = egui::FontId::proportional(14.0);
-            let long = "x".repeat(150);
-            for w in [200.0, 600.0] {
-                let (short, cut) = one_line(&p, "Holidays", font.clone(), Color32::WHITE, w);
-                assert!(!cut);
-                let (g, cut) = one_line(&p, &long, font.clone(), Color32::WHITE, w);
-                assert!(cut, "150 characters are cut at {w}");
-                assert_eq!(g.rows.len(), 1, "one line at {w}");
-                assert!((g.size().y - short.size().y).abs() < 0.5, "same height as a short name");
-                assert!(g.size().x <= w + 0.5);
-                assert_eq!(last_char(&g), Some('…'), "ends in an ellipsis at {w}");
-            }
-        });
-    }
 }
