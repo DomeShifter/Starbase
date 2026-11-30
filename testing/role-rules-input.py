@@ -121,8 +121,8 @@ def app_checks(br, ids, kind, role, app, hookpath):
     fid, n = ids[(kind, role)]
     with S(br, testn=TESTN, outdir=f"shots/{br}-{kind}-{role}") as s:
         s.sign_in("bob"); s.open(app, path=f"{hookpath}?file={fid}&test"); time.sleep(6)
-        s.pg.mouse.click(640, 400); time.sleep(0.5)
-        if app == "slides": s.key("Escape"); s.pg.mouse.click(640, 400); time.sleep(1)
+        s.pg.mouse.click(WIDTH // 2, 400); time.sleep(0.5)
+        if app == "slides": s.key("Escape"); s.pg.mouse.click(WIDTH // 2, 400); time.sleep(1)
         before = s.snapshot("text") if app == "docs" else s.snapshot("slides")
         s.pg.keyboard.type("roletest", delay=40)
         if app == "slides": s.key("Escape"); s.pg.mouse.click(35, 93)  # toolbar "+" = New slide: slide count is the proof
