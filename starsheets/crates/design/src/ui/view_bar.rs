@@ -1,0 +1,183 @@
+//! The dark viewer bar's buttons and the Info panel's pieces (card-info option A), shared by
+//! Photos' viewer and (later) Drive's details panel: a 40 px round toggle, a 40 px pill (icon + word,
+//! or the icon alone when narrow), a section heading with an accent icon, and a label/value row.
+//!
+//! Icons are painted by the caller (`paint`: painter, square, colour), so each app keeps its own
+//! icon set; [`share_icon`] is the shared Share drawing (three connected nodes, as in the header).
+
+use crate::current::{house, size, space, text};
+use egui::{Color32, CornerRadius, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+
+const fn rgb(hex: crate::Hex) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+/// Text on the viewer bar.
+pub const VIEW_TEXT: Color32 = rgb(house::VIEW_BAR_TEXT);
+/// Secondary text and labels on the viewer bar.
+pub const VIEW_DIM: Color32 = rgb(house::VIEW_BAR_DIM);
+/// Links and the accent on the viewer bar.
+pub const VIEW_LINK: Color32 = rgb(house::VIEW_BAR_LINK);
+const HOVER: Color32 = rgb(house::VIEW_BAR_BTN_HOVER);
+const ON: Color32 = rgb(house::VIEW_BAR_ON);
+const OUTLINE: Color32 = rgb(house::VIEW_BAR_OUTLINE);
+const HEAD: Color32 = rgb(house::VIEW_BAR_HEAD);
+
+/// Paints an icon into a square in a colour.
+pub type PaintIcon<'a> = &'a dyn Fn(&Ui, Rect, Color32);
+
+/// The shared Share icon (three connected nodes), for [`view_bar_pill`] / [`view_bar_round`].
+pub fn share_icon(ui: &Ui, r: Rect, c: Color32) {
+    crate::header::nodes(ui.painter(), r, c);
+}
+
+fn round() -> CornerRadius {
+    CornerRadius::same((size::VIEW_BAR_BTN / 2.0) as u8)
+}
+
+/// The hover fill and focus ring every viewer bar control shares.
+fn back(ui: &Ui, r: &Response, fill: Option<Color32>) {
+    if let Some(f) = fill.or(r.hovered().then_some(HOVER)) {
+        ui.painter().rect_filled(r.rect, round(), f);
+    }
+    if r.has_focus() {
+        ui.painter().rect_stroke(r.rect, round(), Stroke::new(2.0, VIEW_LINK), StrokeKind::Outside);
+    }
+}
+
+/// A 40 px round toggle: on = navy fill and an accent icon, off = no fill and a white icon.
+pub fn view_bar_round(ui: &mut Ui, paint: PaintIcon<'_>, tip: &str, on: bool) -> Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(size::VIEW_BAR_BTN, size::VIEW_BAR_BTN), Sense::click());
+    let r = r.on_hover_text(tip);
+    back(ui, &r, on.then_some(ON));
+    paint(ui, Rect::from_center_size(rect.center(), vec2(size::ICON, size::ICON)), if on { VIEW_LINK } else { VIEW_TEXT });
+    r
+}
+
+/// The width a [`view_bar_pill`] takes.
+pub fn view_bar_pill_width(width: f32, words: bool) -> f32 {
+    if words { width } else { size::VIEW_BAR_BTN }
+}
+
+/// A 40 px pill: icon + word (`width` wide), or the icon alone in a 40 px circle when `words` is
+/// false. `outline`: a 1 px grey outline (Edit; never drawn "selected").
+pub fn view_bar_pill(ui: &mut Ui, paint: PaintIcon<'_>, label: &str, width: f32, tip: &str, outline: bool, words: bool) -> Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(view_bar_pill_width(width, words), size::VIEW_BAR_BTN), Sense::click());
+    let r = r.on_hover_text(tip);
+    back(ui, &r, None);
+    if outline {
+        ui.painter().rect_stroke(rect.shrink(0.5), round(), Stroke::new(1.0, OUTLINE), StrokeKind::Inside);
+    }
+    let pad = space::M;
+    let icon_at = if words { rect.left() + pad + size::ICON / 2.0 } else { rect.center().x };
+    paint(ui, Rect::from_center_size(pos2(icon_at, rect.center().y), vec2(size::ICON, size::ICON)), VIEW_TEXT);
+    if words {
+        let x = rect.left() + pad + size::ICON + size::VIEW_BAR_GAP;
+        ui.painter().text(pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(text::LABEL), VIEW_TEXT);
+    }
+    r
+}
+
+/// An Info panel section heading: accent icon, then the heading (15 px, strong, light grey).
+pub fn info_heading(ui: &mut Ui, heading: &str, paint: PaintIcon<'_>) -> Response {
+    ui.add_space(space::L);
+    let r = ui
+        .horizontal(|h| {
+            h.spacing_mut().item_spacing.x = space::S;
+            let (r, _) = h.allocate_exact_size(vec2(size::INFO_HEAD_ICON, size::INFO_HEAD_ICON), Sense::hover());
+            paint(h, r, VIEW_LINK);
+            h.label(RichText::new(heading).size(text::INFO_HEAD).strong().color(HEAD));
+        })
+        .response;
+    ui.add_space(space::M);
+    r
+}
+
+/// One Info panel row: the dim label in an 88 px column, then `value` fills the rest.
+pub fn info_row<R>(ui: &mut Ui, label: &str, value: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.horizontal_top(|row| {
+        row.spacing_mut().item_spacing.x = 0.0;
+        let (lab, _) = row.allocate_exact_size(vec2(size::INFO_LABEL_W, text::BODY + space::XS), Sense::hover());
+        row.painter().text(pos2(lab.left(), lab.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(text::NOTE), VIEW_DIM);
+        row.vertical(|val| {
+            val.set_width(val.available_width());
+            val.spacing_mut().item_spacing.y = space::XS;
+            value(val)
+        })
+        .inner
+    })
+    .inner
+}
+
+/// A plain Info value (wraps).
+pub fn info_text(ui: &mut Ui, v: &str) -> Response {
+    ui.add(egui::Label::new(RichText::new(v).size(text::BODY).color(VIEW_TEXT)).wrap())
+}
+
+/// A small grey line under an Info value.
+pub fn info_note(ui: &mut Ui, v: &str) -> Response {
+    ui.label(RichText::new(v).size(text::NOTE).color(VIEW_DIM))
+}
+
+/// An Info value that is a link: accent colour, hand pointer, underlined under the pointer.
+pub fn info_link(ui: &mut Ui, v: &str) -> Response {
+    let r = ui.add(egui::Label::new(RichText::new(v).size(text::BODY).color(VIEW_LINK)).sense(Sense::click()));
+    link_hover(ui, r)
+}
+
+/// The link look (hand pointer, underline on hover) for any response, e.g. an icon + name row.
+pub fn link_hover(ui: &Ui, r: Response) -> Response {
+    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if r.hovered() {
+        ui.painter().hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(1.0, VIEW_LINK));
+    }
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(ctx: &egui::Context, events: Vec<egui::Event>, f: &mut dyn FnMut(&mut Ui)) {
+        let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 200.0))), ..Default::default() };
+        let _ = ctx.run_ui(input, |ui| f(ui));
+    }
+
+    #[test]
+    fn bar_buttons_are_40_px_and_click() {
+        let ctx = egui::Context::default();
+        let mut rects = Vec::new();
+        let mut clicks = 0;
+        let mut run = |events: Vec<egui::Event>, rects: &mut Vec<Rect>, clicks: &mut i32| {
+            frame(&ctx, events, &mut |ui| {
+                ui.horizontal(|h| {
+                    let a = view_bar_round(h, &share_icon, "Info", true);
+                    let b = view_bar_pill(h, &share_icon, "Share", 100.0, "Share", false, true);
+                    let c = view_bar_pill(h, &share_icon, "Edit", 100.0, "Edit", true, false);
+                    *clicks += i32::from(a.clicked());
+                    *rects = vec![a.rect, b.rect, c.rect];
+                });
+            });
+        };
+        run(vec![], &mut rects, &mut clicks);
+        assert_eq!(rects[0].size(), vec2(40.0, 40.0));
+        assert_eq!(rects[1].size(), vec2(100.0, 40.0));
+        assert_eq!(rects[2].size(), vec2(40.0, 40.0), "narrow pill = icon only");
+        let at = rects[0].center();
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        run(vec![egui::Event::PointerMoved(at), press(true)], &mut rects, &mut clicks);
+        run(vec![press(false)], &mut rects, &mut clicks);
+        assert_eq!(clicks, 1, "the round toggle clicks");
+    }
+
+    #[test]
+    fn info_row_puts_value_after_label_column() {
+        let ctx = egui::Context::default();
+        let mut got = Rect::NOTHING;
+        frame(&ctx, vec![], &mut |ui| {
+            info_heading(ui, "Details", &share_icon);
+            got = info_row(ui, "Size", |v| info_text(v, "3 MB").rect);
+        });
+        assert!(got.left() >= size::INFO_LABEL_W, "value starts after the 88 px label column: {got:?}");
+    }
+}

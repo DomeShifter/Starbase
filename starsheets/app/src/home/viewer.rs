@@ -21,6 +21,7 @@ use super::photos::{LARGE, ORIGINAL, PhotoMode, SCREEN, SMALL, date_label};
 use crate::house;
 use crate::store::Backend;
 use serde_json::{Value as Json, json};
+use starbase_design::ui as sui;
 
 /// Slideshow intervals offered (seconds).
 pub(super) const EVERY: [f64; 3] = [3.0, 5.0, 10.0];
@@ -588,7 +589,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         let rows = more_rows(guest, pm.in_library(), pm.open_album().is_some());
         let words = bar_ui.max_rect().width() >= BAR_WORDS_MIN;
         bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = BAR_GAP;
+            ui.spacing_mut().item_spacing.x = starbase_design::current::size::VIEW_BAR_GAP;
             if guest.is_none() && button(ui, "white_delete", "Move to bin (Delete)") {
                 acts.push(super::photos::Act::Delete);
             }
@@ -1169,18 +1170,6 @@ fn unnamed_label(n: u64) -> String {
 /// The faces' size in the Info panel's People section.
 const FACE_D: f32 = 28.0;
 
-/// How wide the labels' column is in the Info panel.
-const INFO_LABEL_W: f32 = 88.0;
-/// Section headings (card-info, option A): 15 px, strong, light grey, sentence case, an accent icon.
-const INFO_HEAD: f32 = 15.0;
-const INFO_HEAD_ICON: f32 = 18.0;
-const INFO_HEAD_TEXT: Color32 = Color32::from_rgb(0xE8, 0xEA, 0xED);
-/// The viewer bar (card-info round 3): 40 px buttons and pills, 8 px apart, 24 px icons.
-const BAR_BTN: f32 = 40.0;
-const BAR_GAP: f32 = 8.0;
-const BAR_HOVER: Color32 = Color32::from_rgb(0x3C, 0x40, 0x43);
-const BAR_ON: Color32 = Color32::from_rgb(0x39, 0x44, 0x57);
-const BAR_OUTLINE: Color32 = Color32::from_rgb(0x80, 0x86, 0x8B);
 /// Below this bar width the Edit and Share pills show their icon only.
 const BAR_WORDS_MIN: f32 = 960.0;
 
@@ -1194,57 +1183,37 @@ fn info_row(
     go: &mut Option<super::photos::albums::Card>,
     folder: &mut Option<String>,
 ) {
-    c.horizontal_top(|row| {
-        row.spacing_mut().item_spacing.x = 0.0;
-        let (lab, _) = row.allocate_exact_size(vec2(INFO_LABEL_W, house::BODY + house::XS), Sense::hover());
-        row.painter().text(
-            pos2(lab.left(), lab.center().y),
-            egui::Align2::LEFT_CENTER,
-            k,
-            egui::FontId::proportional(house::NOTE),
-            house::VIEW_BAR_DIM,
-        );
-        row.vertical(|val| {
-            val.set_width(val.available_width());
-            val.spacing_mut().item_spacing.y = house::XS;
-            if k == "Albums" {
-                for (n, a) in albums.iter().enumerate() {
-                    let r = val.add(egui::Label::new(RichText::new(&a.name).size(house::BODY).color(house::VIEW_BAR_LINK)).sense(Sense::click()));
-                    house::target(ctx, &format!("viewer:info:album:{n}"), r.rect);
-                    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if r.hovered() {
-                        val.painter().hline(r.rect.x_range(), r.rect.bottom(), egui::Stroke::new(1.0, house::VIEW_BAR_LINK));
-                    }
-                    if r.clicked() {
-                        *go = Some((*a).clone());
-                    }
-                }
-            } else if k == "Folder" {
-                // The folder's own name as a link (opens it in Photos' folder view), the server
-                // folders above it on a grey line so two folders of the same name differ.
-                let (name, above) = folder_label(v);
-                let r = val.horizontal(|h| {
-                    h.spacing_mut().item_spacing.x = house::XS;
-                    if let Some(img) = crate::icons::icon_in("folder", house::VIEW_BAR_LINK) {
-                        h.add(img.fit_to_exact_size(vec2(house::BODY + 2.0, house::BODY + 2.0)));
-                    }
-                    h.add(egui::Label::new(RichText::new(name).size(house::BODY).color(house::VIEW_BAR_LINK)).sense(Sense::click()))
-                });
-                let r = r.inner.on_hover_text("Open this folder in Photos").on_hover_cursor(egui::CursorIcon::PointingHand);
-                house::target(ctx, "viewer:info:folder", r.rect);
-                if r.hovered() {
-                    val.painter().hline(r.rect.x_range(), r.rect.bottom(), egui::Stroke::new(1.0, house::VIEW_BAR_LINK));
-                }
+    sui::info_row(c, k, |val| {
+        if k == "Albums" {
+            for (n, a) in albums.iter().enumerate() {
+                let r = sui::info_link(val, &a.name);
+                house::target(ctx, &format!("viewer:info:album:{n}"), r.rect);
                 if r.clicked() {
-                    *folder = Some(v.to_string());
+                    *go = Some((*a).clone());
                 }
-                if !above.is_empty() {
-                    val.label(RichText::new(above).size(house::NOTE).color(house::VIEW_BAR_DIM));
-                }
-            } else {
-                val.add(egui::Label::new(RichText::new(v).size(house::BODY).color(house::VIEW_BAR_TEXT)).wrap());
             }
-        });
+        } else if k == "Folder" {
+            // The folder's own name as a link (opens it in Photos' folder view), the server
+            // folders above it on a grey line so two folders of the same name differ.
+            let (name, above) = folder_label(v);
+            let r = val.horizontal(|h| {
+                h.spacing_mut().item_spacing.x = house::XS;
+                if let Some(img) = crate::icons::icon_in("folder", house::VIEW_BAR_LINK) {
+                    h.add(img.fit_to_exact_size(vec2(house::BODY + 2.0, house::BODY + 2.0)));
+                }
+                h.add(egui::Label::new(RichText::new(name).size(house::BODY).color(house::VIEW_BAR_LINK)).sense(Sense::click()))
+            });
+            let r = sui::link_hover(val, r.inner.on_hover_text("Open this folder in Photos"));
+            house::target(ctx, "viewer:info:folder", r.rect);
+            if r.clicked() {
+                *folder = Some(v.to_string());
+            }
+            if !above.is_empty() {
+                sui::info_note(val, &above);
+            }
+        } else {
+            sui::info_text(val, v);
+        }
     });
 }
 
@@ -1328,15 +1297,7 @@ fn ai_tags_row(c: &mut egui::Ui, ctx: &egui::Context, tags: &[(String, f64)], wr
 }
 
 fn info_heading(c: &mut egui::Ui, heading: &str, icon: &str) {
-    c.add_space(house::L);
-    c.horizontal(|h| {
-        h.spacing_mut().item_spacing.x = house::S;
-        if let Some(img) = crate::icons::icon_in(icon, house::VIEW_BAR_LINK) {
-            h.add(img.fit_to_exact_size(vec2(INFO_HEAD_ICON, INFO_HEAD_ICON)));
-        }
-        h.label(RichText::new(heading).size(INFO_HEAD).strong().color(INFO_HEAD_TEXT));
-    });
-    c.add_space(house::M);
+    sui::info_heading(c, heading, &painter_for(icon));
 }
 
 /// After the shared side panel ran: test-hook state, test targets, and saving its state when it changed.
@@ -1521,55 +1482,29 @@ fn toggle(ui: &mut egui::Ui, icon: &str, tip: &str, on: bool) -> bool {
     bar_round(ui, icon, tip, on)
 }
 
-/// The hover fill and focus ring every viewer bar control shares (card-info round 3).
-fn bar_back(ui: &egui::Ui, r: &egui::Response, fill: Option<Color32>) {
-    let rad = egui::CornerRadius::same((BAR_BTN / 2.0) as u8);
-    if let Some(f) = fill.or(r.hovered().then_some(BAR_HOVER)) {
-        ui.painter().rect_filled(r.rect, rad, f);
-    }
-    if r.has_focus() {
-        ui.painter().rect_stroke(r.rect, rad, egui::Stroke::new(2.0, house::VIEW_BAR_LINK), egui::StrokeKind::Outside);
+/// Paints one of the app's icons (or the shared Share nodes) for the shared viewer bar pieces.
+fn painter_for(icon: &str) -> impl Fn(&egui::Ui, Rect, Color32) + '_ {
+    move |ui: &egui::Ui, r: Rect, c: Color32| {
+        if icon == "share" {
+            sui::share_icon(ui, r, c);
+        } else if let Some(img) = crate::icons::icon_in(icon, c) {
+            img.paint_at(ui, r);
+        }
     }
 }
 
-/// A 40 px round toggle on the viewer bar (Info): open = navy fill and an accent icon, closed = no
-/// fill and a white icon. Target `viewer:<icon>`.
+/// A 40 px round toggle on the viewer bar (Info), from the shared block. Target `viewer:<icon>`.
 fn bar_round(ui: &mut egui::Ui, icon: &str, tip: &str, on: bool) -> bool {
-    let (rect, r) = ui.allocate_exact_size(vec2(BAR_BTN, BAR_BTN), Sense::click());
-    let r = r.on_hover_text(tip);
-    bar_back(ui, &r, on.then_some(BAR_ON));
-    if let Some(img) = crate::icons::icon_in(icon, if on { house::VIEW_BAR_LINK } else { house::VIEW_BAR_TEXT }) {
-        img.paint_at(ui, Rect::from_center_size(rect.center(), vec2(house::ICON, house::ICON)));
-    }
-    house::target(ui.ctx(), &format!("viewer:{}", icon.trim_start_matches("white_")), rect);
+    let r = sui::view_bar_round(ui, &painter_for(icon), tip, on);
+    house::target(ui.ctx(), &format!("viewer:{}", icon.trim_start_matches("white_")), r.rect);
     r.clicked()
 }
 
-/// A 40 px pill on the viewer bar: icon + word (`width` wide), or the icon alone in a 40 px circle
-/// when the bar is narrow. `outline`: a 1 px grey outline (Edit; never drawn "selected").
-#[allow(clippy::too_many_arguments)]
+/// A 40 px pill on the viewer bar (Share, Edit), from the shared block.
+#[allow(clippy::too_many_arguments)] // mirrors the shared block's options plus the test target
 fn bar_pill(ui: &mut egui::Ui, icon: &str, label: &str, width: f32, tip: &str, outline: bool, words: bool, target: &str) -> bool {
-    let w = if words { width } else { BAR_BTN };
-    let (rect, r) = ui.allocate_exact_size(vec2(w, BAR_BTN), Sense::click());
-    let r = r.on_hover_text(tip);
-    bar_back(ui, &r, None);
-    if outline {
-        ui.painter().rect_stroke(
-            rect.shrink(0.5),
-            egui::CornerRadius::same((BAR_BTN / 2.0) as u8),
-            egui::Stroke::new(1.0, BAR_OUTLINE),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let icon_at = if words { rect.left() + 12.0 + house::ICON / 2.0 } else { rect.center().x };
-    if let Some(img) = crate::icons::icon_in(icon, house::VIEW_BAR_TEXT) {
-        img.paint_at(ui, Rect::from_center_size(pos2(icon_at, rect.center().y), vec2(house::ICON, house::ICON)));
-    }
-    if words {
-        let x = rect.left() + 12.0 + house::ICON + BAR_GAP;
-        ui.painter().text(pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.0), house::VIEW_BAR_TEXT);
-    }
-    house::target(ui.ctx(), target, rect);
+    let r = sui::view_bar_pill(ui, &painter_for(icon), label, width, tip, outline, words);
+    house::target(ui.ctx(), target, r.rect);
     r.clicked()
 }
 

@@ -14,6 +14,8 @@ use egui::{Color32, CornerRadius, Frame, Margin, Response, RichText, Sense, Stro
 
 mod side_panel;
 pub use side_panel::*;
+mod view_bar;
+pub use view_bar::*;
 
 const fn rgb(hex: crate::Hex) -> Color32 {
     let [r, g, b] = crate::parts(hex);
