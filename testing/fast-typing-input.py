@@ -159,6 +159,30 @@ def textarea(s, delays, strings):
 APPS = {"sheets": sheets, "docs": docs, "drive": drive, "textarea": textarea}
 
 
+SMOKE = []
+
+
+def smoke_sheets(s):
+    """Card 109 smoke after the typing run: a click moves the active cell, typing lands in it, the wheel scrolls."""
+    def check(name, ok, info=""):
+        SMOKE.append(ok)
+        print(f"SMOKE {s.br}: {'pass' if ok else 'FAIL'}: {name} {'' if ok else info}")
+    try:
+        s.pg.goto(s.pg.url, wait_until="commit"); time.sleep(4)
+        a0 = s.snapshot("active"); s.click_xy(400, 400); a1 = s.snapshot("active")
+        check("a click moves the active cell", a1 and a1 != a0, (a0, a1))
+        s.pg.keyboard.type("smoke132", delay=0); s.pg.keyboard.press("Enter"); time.sleep(1)
+        s.hook("selection.set", range=a1); time.sleep(0.3)
+        got = s.snapshot("cell.input")
+        check("text typed at full speed lands in the cell", got == "smoke132", got)
+        s.shot(f"sheets-{s.br}")
+        before = s.pg.screenshot(); s.pg.mouse.move(600, 500); s.pg.mouse.wheel(0, 800); time.sleep(1)
+        check("wheel scrolls the grid", s.pg.screenshot() != before)
+        s.shot(f"sheets-scrolled-{s.br}")
+    except Exception as e:
+        check("smoke ran", False, str(e)[:120])
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--testn", type=int, required=True)
@@ -167,9 +191,12 @@ def main():
     p.add_argument("--apps", default="textarea,sheets,docs,drive")
     p.add_argument("--browsers", default="chromium,firefox")
     p.add_argument("--remote", action="store_true")
+    p.add_argument("--shots", help="local dir for the screenshots (pulled back from CT105)")
     a = p.parse_args()
     if not a.remote:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/fast-typing-input"))
+        argv = sys.argv[1:]
+        shots = argv[argv.index("--shots") + 1] if "--shots" in argv else None
+        sys.exit(ship_and_run(__file__, argv, "/tmp/fast-typing-input", shots_to=shots))
     delays = [int(x) for x in a.delays.split(",")]
     strings = make_strings(a.runs)
     rows = []
@@ -180,6 +207,8 @@ def main():
                 for d, t in APPS[app](s, delays, strings).items():
                     rows.append((app, br, d, t))
                 for line in log[-15:]: print(f"LOG {app}/{br}: {line}")
+                if app == "sheets":
+                    smoke_sheets(s)
     print("| app | browser | ms/key | strings | letters lost | extra | commits lost |\n|---|---|---|---|---|---|---|")
     for app, br, d, t in rows:
         print(f"| {app} | {br} | {d} | {t['n']} | {t['lost']} | {t['extra']} | {t['commits_lost']} |")
@@ -187,6 +216,7 @@ def main():
         if r[3].get("crashed"): print(f"NOTE {r[0]}/{r[1]}/{r[2]}ms: page reloaded / hook lost after {r[3]['n']} strings ({r[3]['crashed']})")
     for (app, br, d), b in sorted(POS.items()): print(f"WHERE {app}/{br}/{d}ms lost by position: {dict(sorted(b.items()))}")
     bad = [r for r in rows if r[2] >= 5 and (r[3]["lost"] or r[3]["commits_lost"] or r[3].get("crashed"))]
+    if SMOKE: print("SMOKE: " + ("pass" if all(SMOKE) else "FAIL"))
     print("LOSS AT >=5 ms: " + ("YES: " + ", ".join(f"{r[0]}/{r[1]}/{r[2]}ms" for r in bad) if bad else "none"))
 
 
