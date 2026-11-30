@@ -400,7 +400,7 @@ impl Kanban {
             "dirty": self.dirty, "pending": self.pending, "cardDialog": self.editor.is_some(),
             "cardPanel": { "width": self.card_panel.0, "pushed": self.card_panel.1 },
             "changedElsewhere": self.remote.is_some(), "polls": self.polls, "reloads": self.reloads,
-            "urlBoard": query_board(), "columns": columns, "spell": super::kanban_spell::test_state(),
+            "numbering": self.board.as_ref().map(|b| b.numbering), "urlBoard": query_board(), "columns": columns, "spell": super::kanban_spell::test_state(),
         })
     }
 
@@ -685,7 +685,7 @@ impl Kanban {
             egui::ScrollArea::vertical().id_salt("kanban_card_scroll").auto_shrink([false, false]).show(ui, |ui| {
                 if has_remote {
                     ui.label("Board changed by someone else. Your edits are kept until you reload.");
-                    let button = ui.button("Reload");
+                    let button = ui.add(blocks::secondary_button(theme::look(), "Reload"));
                     if target(ui, "kanban:reload-dialog", button) {
                         reload = true;
                     }
@@ -702,11 +702,9 @@ impl Kanban {
                         house::target(ui.ctx(), "kanban:card-description", visible);
                     });
                     ui.label("Label");
-                    let label = ui.text_edit_singleline(&mut card.label);
-                    house::target(ui.ctx(), "kanban:card-label", label.rect);
+                    house::text_box(ui, "kanban:card-label", &mut card.label, "");
                     ui.label("Due date");
-                    let due = ui.add(egui::TextEdit::singleline(&mut card.due).hint_text("YYYY-MM-DD"));
-                    house::target(ui.ctx(), "kanban:card-due", due.rect);
+                    house::text_box(ui, "kanban:card-due", &mut card.due, "YYYY-MM-DD");
                     ui.label("Checklist");
                     let mut remove = None;
                     egui::ScrollArea::vertical().max_height(145.0).show(ui, |ui| {
@@ -715,7 +713,7 @@ impl Kanban {
                                 ui.checkbox(done, "");
                                 let item = super::kanban_spell::edit(ui, &format!("checklist:{i}"), text, super::kanban_spell::Kind::Line);
                                 house::target(ui.ctx(), &format!("kanban:checklist:{i}"), item.rect);
-                                if ui.small_button("Remove").clicked() {
+                                if ui.add(house::quiet("Remove")).clicked() {
                                     remove = Some(i);
                                 }
                             });
@@ -724,7 +722,7 @@ impl Kanban {
                     if let Some(i) = remove {
                         card.checklist.remove(i);
                     }
-                    let add_item = ui.button("Add checklist item");
+                    let add_item = ui.add(house::quiet("Add checklist item"));
                     if target(ui, "kanban:add-checklist", add_item) {
                         card.checklist.push((false, String::new()));
                     }
@@ -743,14 +741,17 @@ impl Kanban {
                         });
                         house::target(ui.ctx(), "kanban:move", menu.response.rect);
                     }
-                    ui.horizontal(|ui| {
-                        let apply = ui.add_enabled(!card.title.trim().is_empty(), egui::Button::new("Apply card"));
-                        save |= target(ui, "kanban:apply-card", apply);
-                        if index.is_some() {
-                            let archive = ui.button("Archive card");
-                            trash = target(ui, "kanban:archive-card", archive);
-                        }
-                    });
+                    ui.add_space(house::M);
+                    let labels: &[&str] = if index.is_some() { &["Archive card", "Apply card"] } else { &["Apply card"] };
+                    let hits = blocks::dialog_footer(ui, theme::look(), labels, !card.title.trim().is_empty());
+                    if let Some(apply) = hits.last() {
+                        house::target(ui.ctx(), "kanban:apply-card", apply.rect);
+                        save |= apply.clicked();
+                    }
+                    if index.is_some() {
+                        house::target(ui.ctx(), "kanban:archive-card", hits[0].rect);
+                        trash = hits[0].clicked();
+                    }
                 });
             });
         });
@@ -806,14 +807,14 @@ impl Kanban {
         house::dialog(ctx, "kanban_column", 360.0, "Column", Some(&mut close), |ui| {
             if has_remote {
                 ui.label("Board changed by someone else. Your edits are kept until you reload.");
-                let button = ui.button("Reload");
+                let button = ui.add(blocks::secondary_button(theme::look(), "Reload"));
                 if target(ui, "kanban:reload-dialog", button) {
                     reload = true;
                 }
                 ui.separator();
             }
             ui.label("Name");
-            ui.text_edit_singleline(name);
+            house::text_box(ui, "kanban:column-name", name, "");
             ui.horizontal(|ui| {
                 ui.label("Work in progress limit");
                 ui.add(egui::DragValue::new(limit).range(0..=999));
@@ -833,21 +834,22 @@ impl Kanban {
                     }
                 }
             });
-            ui.horizontal(|ui| {
-                let apply = ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Apply column"));
-                save = target(ui, "kanban:column-apply", apply);
-                if let Some(i) = *index {
-                    if ui.add_enabled(i > 0, egui::Button::new("Move left")).clicked() {
+            if let Some(i) = *index {
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(i > 0, house::quiet("Move left")).clicked() {
                         shift = Some(i - 1);
                     }
-                    if ui.add_enabled(i + 1 < board.columns.len(), egui::Button::new("Move right")).clicked() {
+                    if ui.add_enabled(i + 1 < board.columns.len(), house::quiet("Move right")).clicked() {
                         shift = Some(i + 1);
                     }
-                    remove = ui
-                        .add_enabled(board.columns.len() > 1 && board.columns[i].cards.is_empty(), egui::Button::new("Remove empty column"))
-                        .clicked();
-                }
-            });
+                    remove =
+                        ui.add_enabled(board.columns.len() > 1 && board.columns[i].cards.is_empty(), house::quiet("Remove empty column")).clicked();
+                });
+            }
+            ui.add_space(house::M);
+            let hits = blocks::dialog_footer(ui, theme::look(), &["Apply column"], !name.trim().is_empty());
+            house::target(ui.ctx(), "kanban:column-apply", hits[0].rect);
+            save = hits[0].clicked();
         });
         if reload {
             self.reload_remote();
@@ -1012,9 +1014,8 @@ impl Kanban {
                 }
                 if let Some(folder) = self.create_in.clone() {
                     ui.label("Board name");
-                    let title = ui.text_edit_singleline(&mut self.name);
-                    house::target(ui.ctx(), "kanban:board-name", title.rect);
-                    let create = ui.add_enabled(!self.pending && !self.name.trim().is_empty(), egui::Button::new("Create board"));
+                    house::text_box(ui, "kanban:board-name", &mut self.name, "");
+                    let create = ui.add_enabled(!self.pending && !self.name.trim().is_empty(), blocks::primary_button(theme::look(), "Create board"));
                     if target(ui, "kanban:create", create) {
                         self.create(&ctx, &folder);
                     }
@@ -1024,9 +1025,30 @@ impl Kanban {
                         ui.heading(self.name.strip_suffix(".kanban").unwrap_or(&self.name));
                         let board = self.board.as_mut().unwrap();
                         if !self.pending && self.writable {
-                            let numbering = ui.checkbox(&mut board.numbering, "Number cards");
-                            house::target(ui.ctx(), "kanban:numbering", numbering.rect);
-                            if numbering.changed() {
+                            // "Number cards" is a choice for this board: a ticked row in the board's "..." menu.
+                            let look = theme::look();
+                            let more = match crate::icons::icon("more_vert") {
+                                Some(img) => ui.add(blocks::quiet_button(look, Some(img), "", false)),
+                                None => ui.add(blocks::quiet_button(look, None, "More", false)),
+                            };
+                            house::target(ui.ctx(), "kanban:board-menu", more.rect);
+                            let mut toggled = false;
+                            egui::Popup::menu(&more).show(|ui| {
+                                house::menu(ui, 220.0);
+                                // Unticked rows keep the label in line with the ticked one (as house::menu_row does).
+                                let row = match crate::icons::icon("check").filter(|_| board.numbering) {
+                                    Some(tick) => blocks::menu_row(ui, look, Some(tick), "Number cards", "", true),
+                                    None => blocks::menu_row(ui, look, None, "       Number cards", "", true),
+                                };
+                                house::target(ui.ctx(), "kanban:numbering", row.rect);
+                                house::target(ui.ctx(), "Number cards", row.rect);
+                                if row.clicked() {
+                                    toggled = true;
+                                    ui.close();
+                                }
+                            });
+                            if toggled {
+                                board.numbering = !board.numbering;
                                 board.normalize_numbering();
                                 self.dirty = true;
                             }

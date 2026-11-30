@@ -67,8 +67,8 @@ starsheets/app/src/home/header.rs text-size 3
 starsheets/app/src/home/history.rs raw-button 3
 starsheets/app/src/home/items.rs raw-button 4
 starsheets/app/src/home/items.rs text-size 8
-starsheets/app/src/home/kanban.rs raw-button 20
-starsheets/app/src/home/kanban.rs raw-textbox 5
+starsheets/app/src/home/kanban.rs raw-button 9
+starsheets/app/src/home/kanban.rs raw-textbox 1
 starsheets/app/src/home/kanban.rs text-size 1
 starsheets/app/src/home/kanban_spell.rs raw-textbox 2
 starsheets/app/src/home/mod.rs raw-button 1
