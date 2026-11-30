@@ -33,6 +33,7 @@ async fn albums_are_virtual_and_show_only_what_the_viewer_may_see() {
         auth: true,
         site: None,
         rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
         oidc: None,
     });
     let (a, b, c, txt) = (&ids["ann/Trip/a.jpg"], &ids["ann/Trip/b.jpg"], &ids["ann/Private/c.jpg"], &ids["ann/Trip/notes.txt"]);
