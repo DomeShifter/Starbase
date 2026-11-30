@@ -277,11 +277,16 @@ pub(super) fn brand(ui: &mut Ui, logo: Option<egui::Image<'static>>, name: &str,
 /// flat button with a light blue tint ("Compose" blue), or the selection tint in the dark theme.
 /// The caller hangs its own menu on the returned response.
 pub(super) fn new_button(ui: &mut Ui, target: &str) -> egui::Response {
+    pill_button(ui, target, "add", "New")
+}
+
+/// The blue pill of [`new_button`] with another icon and word (Photos' "Upload", card 127).
+pub(super) fn pill_button(ui: &mut Ui, target: &str, icon: &str, word: &str) -> egui::Response {
     let look = theme::look();
-    let label = RichText::new("New").size(15.0).color(look.on_accent);
+    let label = RichText::new(word).size(15.0).color(look.on_accent);
     // The "+" is filled with the label's colour: a tint only multiplies the SVG's grey #444746, which
     // left it dark on the blue pill in the dark theme (card 79).
-    let button = match crate::icons::icon_in("add", look.on_accent) {
+    let button = match crate::icons::icon_in(icon, look.on_accent) {
         Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(24.0, 24.0)), label),
         None => egui::Button::new(label),
     };
