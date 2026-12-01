@@ -45,7 +45,7 @@ pub const LABEL_COLOURS: [LabelColour; 12] = [
     c("Indigo", (0x3949AB, 0xE8EAF6), (0xB4BDF5, 0x2A2F55)),
     c("Purple", (0x7B1FA2, 0xF3E5F5), (0xD7AEFB, 0x3A2447)),
     c("Pink", (0xAD1457, 0xFCE4F0), (0xF48FD8, 0x47213A)),
-    c("Brown", (0x6D4C41, 0xEFE7E3), (0xD2B4A4, 0x3D2F29)),
+    c("Brown", (0x6D4C41, 0xEFE7E3), (0xC4A28C, 0x3D2F29)),
 ];
 
 /// The automatic colour of a label: a stable hash (FNV-1a) of its trimmed, lower-case name, so
@@ -327,7 +327,12 @@ mod tests {
         h.input_mut().events.push(egui::Event::PointerMoved(blue));
         h.run();
         for pressed in [true, false] {
-            h.input_mut().events.push(egui::Event::PointerButton { pos: blue, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: blue,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
             h.run();
         }
         assert_eq!(*chosen.borrow(), Some(7), "Blue");
@@ -335,7 +340,12 @@ mod tests {
         h.input_mut().events.push(egui::Event::PointerMoved(auto));
         h.run();
         for pressed in [true, false] {
-            h.input_mut().events.push(egui::Event::PointerButton { pos: auto, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: auto,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
             h.run();
         }
         assert_eq!(*chosen.borrow(), None, "back to automatic");

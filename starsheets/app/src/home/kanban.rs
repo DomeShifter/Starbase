@@ -774,10 +774,15 @@ impl Kanban {
                                                         }
                                                         if !card.label.is_empty() || !card.due.is_empty() || !card.checklist.is_empty() {
                                                             ui.horizontal_wrapped(|ui| {
-                                                                ui.spacing_mut().item_spacing = vec2(starbase_design::current::space::S, starbase_design::current::space::XS);
+                                                                ui.spacing_mut().item_spacing =
+                                                                    vec2(starbase_design::current::space::S, starbase_design::current::space::XS);
                                                                 let look = theme::look();
                                                                 let at = |ui: &Ui, part: &str, r: egui::Response| {
-                                                                    house::target(ui.ctx(), &format!("kanban:chip-{part}:{index}:{card_index}"), r.rect);
+                                                                    house::target(
+                                                                        ui.ctx(),
+                                                                        &format!("kanban:chip-{part}:{index}:{card_index}"),
+                                                                        r.rect,
+                                                                    );
                                                                 };
                                                                 if !card.label.is_empty() {
                                                                     let r = blocks::label_chip(ui, card.label.trim(), None);
@@ -788,8 +793,19 @@ impl Kanban {
                                                                     at(ui, "due", r);
                                                                 }
                                                                 if !card.checklist.is_empty() {
-                                                                    let words = format!("{}/{}", card.checklist.iter().filter(|(done, _)| *done).count(), card.checklist.len());
-                                                                    let r = blocks::icon_chip(ui, look, blocks::ChipIcon::Check, &words, blocks::ChipTone::Plain).on_hover_text("Checklist items done");
+                                                                    let words = format!(
+                                                                        "{}/{}",
+                                                                        card.checklist.iter().filter(|(done, _)| *done).count(),
+                                                                        card.checklist.len()
+                                                                    );
+                                                                    let r = blocks::icon_chip(
+                                                                        ui,
+                                                                        look,
+                                                                        blocks::ChipIcon::Check,
+                                                                        &words,
+                                                                        blocks::ChipTone::Plain,
+                                                                    )
+                                                                    .on_hover_text("Checklist items done");
                                                                     at(ui, "checklist", r);
                                                                 }
                                                             });

@@ -2,16 +2,15 @@
 //! formatted as a date. Choosing a day writes that date to the cell.
 
 use egui::{Align2, Ui, vec2};
-use starbase_design::days;
-use starbase_design::ui::{Calendar, calendar};
 use gridcraft_engine::core::{CellRef, Value, date::datetime_from_serial};
 use gridcraft_engine::model::ValidationKind;
 use gridcraft_engine::numfmt::{FormatKind, NumberFormat};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
+use starbase_design::days;
+use starbase_design::ui::{Calendar, calendar};
 
 use crate::cfpanel::date_number;
-
 
 #[cfg(target_arch = "wasm32")]
 const TEST_STATE: &str = "starsheets_date_picker_test_state";
@@ -67,7 +66,8 @@ impl DatePicker {
                 crate::house::card_frame().show(ui, |ui| {
                     let mut cal = Calendar { year, month, year_menu_open };
                     let ctx = ui.ctx().clone();
-                    let out = calendar(ui, crate::theme::look(), &mut cal, current, today, false, &mut |name, rect| crate::house::target(&ctx, name, rect));
+                    let out =
+                        calendar(ui, crate::theme::look(), &mut cal, current, today, false, &mut |name, rect| crate::house::target(&ctx, name, rect));
                     (year, month, self.year_menu_open) = (cal.year, cal.month, cal.year_menu_open);
                     picked = out.picked;
                 });
@@ -145,6 +145,7 @@ pub(crate) fn today_serial() -> i64 {
     (s / 86_400) as i64 + 25_569
 }
 
+#[cfg(test)]
 fn serial(y: i64, m: i64, d: i64) -> i64 {
     days::day(y, m, d)
 }

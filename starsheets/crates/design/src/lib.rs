@@ -663,8 +663,8 @@ pub mod history {
     };
 }
 
-pub mod people;
 pub mod days;
+pub mod people;
 
 #[cfg(test)]
 mod tests;

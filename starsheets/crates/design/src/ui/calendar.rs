@@ -9,8 +9,8 @@
 //! `date-picker:day-<0-41>`, `date-picker:today`, `date-picker:clear`.
 
 use super::{Look, quiet_button, rgb};
-use crate::days::{MONTHS, day, weekday, ymd};
 use crate::current::{radius, size, text};
+use crate::days::{MONTHS, day, weekday, ymd};
 use egui::{Align2, Color32, CornerRadius, Rect, RichText, Sense, Ui, vec2};
 
 /// Day cell size; the calendar is 7 of these wide.
@@ -149,7 +149,10 @@ fn month_menu(ui: &mut Ui, month: &mut i64, target: &mut dyn FnMut(&str, Rect)) 
 }
 
 fn year_menu(ui: &mut Ui, look: &Look, year: &mut i64, was_open: bool, target: &mut dyn FnMut(&str, Rect)) -> bool {
-    let response = ui.add_sized(vec2(58.0, ui.spacing().interact_size.y), quiet_button(look, None, &format!("{year} ▾"), false));
+    let response = ui.add_sized(vec2(58.0, ui.spacing().interact_size.y), quiet_button(look, None, &format!("{year}   "), false));
+    // The arrow is painted, not a "▾" glyph: an app's fonts may not have it (kittest's default fonts do not).
+    let c = egui::pos2(response.rect.right() - 12.0, response.rect.center().y);
+    ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 2.5)], look.text, egui::Stroke::NONE));
     target("date-picker:year", response.rect);
     egui::Popup::menu(&response)
         .id(egui::Id::unique("date_picker_year"))
@@ -225,7 +228,12 @@ mod tests {
         h.input_mut().events.push(egui::Event::PointerMoved(at));
         h.run();
         for pressed in [true, false] {
-            h.input_mut().events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
             h.run();
         }
         let st = state.borrow();

@@ -6,7 +6,8 @@
 //! A day is a spreadsheet date number: days since 30 Dec 1899 (so Sheets' cells and the calendar agree).
 
 /// Month names, January first.
-pub const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+pub const MONTHS: [&str; 12] =
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 /// Unix day 0 (1 Jan 1970) as a day number.
 pub const UNIX_EPOCH_DAY: i64 = 25_569;
