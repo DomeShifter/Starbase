@@ -2163,7 +2163,7 @@ mod info_save_keeps_viewer_tests {
             St(home, HashMap::new()),
         );
         h.run();
-        assert!(!crate::theme::photo_dark() && !h.ctx.style().visuals.dark_mode, "Drive starts light");
+        assert!(!crate::theme::photo_dark() && !h.ctx.global_style().visuals.dark_mode, "Drive starts light");
         // Edit, as the viewer's Edit button does it.
         let ctx = h.ctx.clone();
         let store = h.state().0.store.clone();
@@ -2172,12 +2172,12 @@ mod info_save_keeps_viewer_tests {
             h.run();
         }
         assert!(crate::theme::photo_dark(), "the editor wears Photo Mode's dark look over a light Drive");
-        assert!(h.ctx.style().visuals.dark_mode, "dark egui visuals while editing");
+        assert!(h.ctx.global_style().visuals.dark_mode, "dark egui visuals while editing");
         // The same panel as in Photos: the Adjust tab's slider names are there.
         for label in ["Brightness", "Contrast"] {
             h.get_by_label(label);
         }
-        let v = h.ctx.style().visuals.clone();
+        let v = h.ctx.global_style().visuals.clone();
         let text = v.override_text_color.unwrap_or(v.widgets.noninteractive.fg_stroke.color);
         for (what, bg) in [("panel", crate::theme::card()), ("page", crate::theme::page()), ("egui panel", v.panel_fill)] {
             let r = contrast(text, bg);
@@ -2190,6 +2190,6 @@ mod info_save_keeps_viewer_tests {
         for _ in 0..3 {
             h.run();
         }
-        assert!(!crate::theme::photo_dark() && !h.ctx.style().visuals.dark_mode, "Drive is light again after the editor");
+        assert!(!crate::theme::photo_dark() && !h.ctx.global_style().visuals.dark_mode, "Drive is light again after the editor");
     }
 }
