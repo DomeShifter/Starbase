@@ -2329,7 +2329,13 @@ impl Account {
                 house::target(ctx, &format!("{t}:cancel"), c.rect);
                 house::target(ctx, &label, s.rect);
                 house::target(ctx, "Cancel", c.rect);
-                act = if c.clicked() { Some(0) } else if s.clicked() { Some(1) } else { None };
+                act = if c.clicked() {
+                    Some(0)
+                } else if s.clicked() {
+                    Some(1)
+                } else {
+                    None
+                };
             });
         });
         house::target(ctx, &t, r.response.rect);
