@@ -463,7 +463,8 @@ pub fn describe(store: &Store, item: Item, relpath: &str, you: Role) -> Value {
 /// apps' Share dialogs send until card 159 step C) keeps working: a person sent back unchanged,
 /// and an owner-only field sent back with the value it already has, change nothing and are never
 /// refused. A deleted account still on the list never blocks a save: it is left out and named in
-/// the returned list (the reply's `skipped`). Requests run one at a time under the store lock, so
+/// the returned list (the reply's `skipped`). The route runs this inside `gate`'s `blocking()` closure, which holds `app.lock`, so requests run
+/// one at a time and
 /// two people saving at once both land, person by person; the last write for one person wins.
 /// Errors are (HTTP status, message): 403 for a rule, 400 for a bad request.
 pub fn update(store: &Store, item: Item, relpath: &str, body: &Value, you: Role) -> Result<Vec<String>, (u16, String)> {

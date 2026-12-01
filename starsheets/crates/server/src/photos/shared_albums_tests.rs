@@ -202,11 +202,12 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
     // A deleted account left on the list never blocks a save (card 159).
     let mut all = super::albums::load_for(&app, "ann");
     let at = all.iter().position(|al| url.ends_with(al["id"].as_str().unwrap())).unwrap();
-    all[at]["members"] = json!([["bob", "manager"], ["cat", "editor"], ["ghost", "viewer"]]);
+    all[at]["members"] = json!([["bob", "manager"], ["cat", "editor"], ["ghost", "manager"]]);
     assert!(super::albums::save_for(&app, "ann", all).is_ok());
-    let g = post(&app, &format!("{url}/members"), "cat", json!({"members": [["bob", "manager"], ["cat", "editor"], ["ghost", "viewer"]]})).await;
+    let g = post(&app, &format!("{url}/members"), "cat", json!({"members": [["bob", "manager"], ["cat", "editor"], ["ghost", "manager"]]})).await;
     assert_eq!((g.status, g.json["skipped"].clone()), (200, json!(["ghost"])), "{}", g.json);
-    let g = post(&app, &format!("{url}/members"), "cat", json!({"people": {"ghost": "remove"}})).await;
+    // An Editor's old whole-list save that leaves out a deleted Manager takes it off: no rank needed.
+    let g = post(&app, &format!("{url}/members"), "cat", json!({"members": [["bob", "manager"], ["cat", "editor"]]})).await;
     assert_eq!((g.status, g.json["members"].clone()), (200, json!([["bob", "manager"], ["cat", "editor"]])), "{}", g.json);
     assert_eq!(post(&app, &format!("{url}/members"), "bob", json!({"members": [["bob", "manager"]]})).await.status, 200);
     assert_eq!(get(&app, &url, Some("ann"), &[]).await.json["role"], "manager");

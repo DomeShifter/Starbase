@@ -270,7 +270,12 @@ fn new_members(a: &App, owner: &str, you: Role, mine: bool, al: &Value, b: &Valu
             }
             return Err(error(400, &format!("There's no account called {u} on this server.")));
         }
-        share_rule::may_set_person(you.shared(), from.map(Role::shared), to.map(Role::shared)).map_err(|e| error(403, e))?;
+        // Taking a deleted account off needs no rank: it can't come back, and the whole-list request
+        // removes everyone left out (an Editor's old-style save must not 403 on a ghost Manager).
+        let ghost_out = to.is_none() && !users.contains(&u);
+        if !ghost_out {
+            share_rule::may_set_person(you.shared(), from.map(Role::shared), to.map(Role::shared)).map_err(|e| error(403, e))?;
+        }
         match (from, to) {
             (Some(x), Some(y)) if x == y => {}
             (Some(_), Some(r)) => out.iter_mut().filter(|(x, _)| *x == u).for_each(|m| m.1 = r),

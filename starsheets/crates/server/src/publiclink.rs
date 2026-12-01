@@ -76,8 +76,10 @@ pub fn describe(store: &Store, id: &str) -> Value {
 pub fn would_change(store: &Store, id: &str, body: &Value) -> bool {
     let Some(p) = body.get("public").and_then(Value::as_object) else { return false };
     let now = describe(store, id);
-    let on = p.get("on").and_then(Value::as_bool).unwrap_or(false);
-    if on != now["on"].as_bool().unwrap_or(false) {
+    let was_on = now["on"].as_bool().unwrap_or(false);
+    // A missing `on` leaves it as it is (only the owner's own request reads it as off, in `update`).
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or(was_on);
+    if on != was_on {
         return true;
     }
     if !on {

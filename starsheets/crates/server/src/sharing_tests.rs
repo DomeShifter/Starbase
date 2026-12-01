@@ -94,6 +94,7 @@ async fn owner_only_settings_and_the_owner_are_refused_for_co_editors() {
         (json!({"public": {"on": true, "password": ""}}), "Only the owner can change the public link."),
         (json!({"public": {"on": true, "expires": "2100-01-01"}}), "Only the owner can change the public link."),
         (json!({"public": {"on": true, "no_download": true}}), "Only the owner can change the public link."),
+        (json!({"public": {"password": "newpassword1"}}), "Only the owner can change the public link."),
         (json!({"people": {"boss": "view"}}), "Nobody can change or remove the owner."),
         (json!({"people": {"boss": "remove"}}), "Nobody can change or remove the owner."),
     ];
@@ -101,6 +102,9 @@ async fn owner_only_settings_and_the_owner_are_refused_for_co_editors() {
         let g = w.save(&w.ann, body.clone()).await;
         assert_eq!((g.status, g.json["error"].as_str()), (403, Some(why)), "{body}");
     }
+    // `public` without `on` changes nothing for a co-editor (it is not "turn it off").
+    assert_eq!(w.save(&w.ann, json!({"public": {}})).await.status, 200);
+    assert_eq!(w.now(), before);
     // A refused request changes nothing at all, not even its allowed parts.
     let g = w.save(&w.ann, json!({"people": {"dan": "view"}, "keep_location": false})).await;
     assert_eq!(g.status, 403);
@@ -145,7 +149,7 @@ async fn a_deleted_account_never_blocks_a_save() {
     assert_eq!(w.save(&w.ann, json!({"people": {"nobody": "remove"}})).await.status, 200, "removing an unknown account is fine");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_people_saving_at_once_both_land_person_by_person() {
     let w = world().await;
     for _ in 0..20 {
