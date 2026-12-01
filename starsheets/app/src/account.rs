@@ -2030,7 +2030,7 @@ impl Account {
                 }
                 match clicked {
                     Some(house::Action::Edit) => {
-                        let (root, at) = crate::folderlist::split_root(&username, &self.mounts, &path);
+                        let (root, at) = crate::folderlist::split_root(username, &self.mounts, &path);
                         self.open_picker(ctx, kind, Some(id.clone()), &root, &at);
                     }
                     Some(house::Action::Remove) => self.remove_ask = Some((kind, id.clone())),
@@ -3637,12 +3637,16 @@ mod card170_settings_tests {
     fn folders_with_answer(at: &str, said: impl Fn(&mut crate::folderpick::FolderPick)) -> (Json, Vec<String>) {
         ME.with(|m| *m.borrow_mut() = Some(Me { username: "ada".into(), owner: false, ..Me::default() }));
         let mut acc = Account::default();
-        acc.paths = Some(json!({"drive": [{"id": "m1", "path": "srv/media/Music", "label": ""}], "photos": [], "photos_mode": "all", "photos_only": []}));
-        let mut pick = crate::folderpick::FolderPick::new("Choose a folder for Drive to show", "Add", "settings:folders:drive", acc.mount_places(), "", at);
+        acc.paths =
+            Some(json!({"drive": [{"id": "m1", "path": "srv/media/Music", "label": ""}], "photos": [], "photos_mode": "all", "photos_only": []}));
+        let mut pick =
+            crate::folderpick::FolderPick::new("Choose a folder for Drive to show", "Add", "settings:folders:drive", acc.mount_places(), "", at);
         pick.set_folders("", at, Vec::new());
         said(&mut pick);
         acc.path_editor = Some(PathEditor { kind: "drive", id: None, pick, checked: Some((String::new(), at.into())), waiting: true });
-        let mut h = Harness::builder().with_size(egui::vec2(1000.0, 720.0)).build_ui_state(|ui, acc: &mut Account| acc.folders_ui(ui, &ui.ctx().clone()), acc);
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1000.0, 720.0))
+            .build_ui_state(|ui, acc: &mut Account| acc.folders_ui(ui, &ui.ctx().clone()), acc);
         h.run();
         h.run();
         let words = ["This is already in Folders, inside Family archive.", "Save and remove 1"]
@@ -3655,7 +3659,8 @@ mod card170_settings_tests {
 
     #[test]
     fn s1_a_folder_inside_a_listed_one_is_refused_before_save() {
-        let (state, words) = folders_with_answer("Family archive/2019", |p| p.refuse("", "Family archive/2019", "This is already in Folders, inside Family archive."));
+        let (state, words) =
+            folders_with_answer("Family archive/2019", |p| p.refuse("", "Family archive/2019", "This is already in Folders, inside Family archive."));
         assert_eq!(state["editor"]["message"]["tone"], "refused", "{state}");
         assert_eq!(state["editor"]["main_on"], false, "Save stays greyed");
         assert!(words.contains(&"This is already in Folders, inside Family archive.".to_string()), "{words:?}");
@@ -3679,10 +3684,20 @@ mod card170_settings_tests {
             "photos_only": [{"id": "p1", "path": "ada/Pictures", "label": ""}, {"id": "p2", "path": "ada/Phone/Camera uploads", "label": ""}],
             "photos": [{"id": "o1", "path": "srv/family", "label": "Family archive"}],
         }));
-        let mut h = Harness::builder().with_size(egui::vec2(960.0, 1400.0)).build_ui_state(|ui, acc: &mut Account| acc.photos_look_ui(ui, &ui.ctx().clone()), acc);
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(960.0, 1400.0))
+            .build_ui_state(|ui, acc: &mut Account| acc.photos_look_ui(ui, &ui.ctx().clone()), acc);
         h.run();
         h.run();
-        for w in ["Look for pictures in", "All of My files", "Only these folders inside it", "Other folders", "Pictures", "Camera uploads", "Family archive"] {
+        for w in [
+            "Look for pictures in",
+            "All of My files",
+            "Only these folders inside it",
+            "Other folders",
+            "Pictures",
+            "Camera uploads",
+            "Family archive",
+        ] {
             assert!(h.query_by_label_contains(w).is_some(), "missing {w}");
         }
         let state = PHOTOS_LOOK_STATE.with(|s| s.borrow().clone());

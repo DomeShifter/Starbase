@@ -494,9 +494,9 @@ async fn accounts(
                         .and_then(|mode| mounts::set_photos_mode(store, &user, mode))
                         .map(|_| None),
                     // Card 170: `"check": true` runs the same rules without saving (the picker asks on every pick).
-                    ("POST", Some(kind), _, None) if check => folder
+                    ("POST", Some(kind), check_id, None) if check => folder
                         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Send {\"path\": …}."))
-                        .and_then(|f| mounts::check_only(store, &user, kind, id.as_deref(), &f))
+                        .and_then(|f| mounts::check_only(store, &user, kind, check_id.as_deref(), &f))
                         .map(|_| None),
                     ("POST", Some(kind), None, None) => folder
                         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Send {\"path\": ...}."))
