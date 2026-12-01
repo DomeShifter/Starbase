@@ -45,6 +45,10 @@ pub mod current {
         pub const HEADING: f32 = 16.0;
         /// The Drive / Photos search box.
         pub const SEARCH: f32 = 16.0;
+        /// The folder title in the Drive / Photos content card (card tree, mockup A).
+        pub const FOLDER_TITLE: f32 = 20.0;
+        /// The access chip and count line under the folder title (card tree, mockup A).
+        pub const CHIP: f32 = 13.0;
         /// Info panel section headings (card-info option A).
         pub const INFO_HEAD: f32 = 15.0;
     }

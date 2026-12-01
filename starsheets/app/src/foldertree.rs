@@ -687,7 +687,7 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     if !head.crumbs.is_empty() {
         out.crumb = crumbs_ui(ui, p, head.crumbs, if w < DRAWER_BELOW { 3 } else { 5 });
     }
-    let t = ui.add(egui::Label::new(RichText::new(head.title).size(20.0).color(theme::text())).truncate());
+    let t = ui.add(egui::Label::new(RichText::new(head.title).size(starbase_design::current::text::FOLDER_TITLE).color(theme::text())).truncate());
     house::target(ui.ctx(), &format!("{p}:head:title"), t.rect);
     let icon_share = w < DRAWER_BELOW;
     let controls_w =
@@ -716,14 +716,14 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
             let r = egui::Frame::NONE
                 .fill(theme::hover())
                 .stroke(egui::Stroke::new(1.0, theme::divider()))
-                .corner_radius(14)
+                .corner_radius(house::BUTTON_RADIUS)
                 .inner_margin(egui::Margin::symmetric(12, 6))
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = house::XS;
                     if let Some(img) = crate::icons::icon(a.icon()) {
                         ui.add(img.fit_to_exact_size(vec2(14.0, 14.0)));
                     }
-                    ui.label(RichText::new(a.chip_word()).size(13.0).color(theme::text()));
+                    ui.label(RichText::new(a.chip_word()).size(starbase_design::current::text::CHIP).color(theme::text()));
                 })
                 .response;
             house::target(ui.ctx(), &format!("{p}:head:chip"), r.rect);
@@ -734,7 +734,7 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
             let r = ui
                 .scope(|ui| {
                     ui.set_max_width(room);
-                    ui.add(egui::Label::new(RichText::new(c).size(13.0).color(theme::text_dim())).truncate())
+                    ui.add(egui::Label::new(RichText::new(c).size(starbase_design::current::text::CHIP).color(theme::text_dim())).truncate())
                 })
                 .inner;
             house::target(ui.ctx(), &format!("{p}:scope:count"), r.rect);
