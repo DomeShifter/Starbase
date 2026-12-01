@@ -60,6 +60,14 @@ def main():
             for i in range(1, len(parts) + 1):
                 sub = "/".join(parts[:i])
                 hit = [k for k in rows() if k[len(pre):] == sub or k[len(pre):].endswith(":" + sub)]
+                if not hit and i > 1:
+                    # The parent did not open (first click right after load can land before the tree
+                    # is ready): click its arrow once more, then look again.
+                    par = [k for k in rows() if k.endswith(":" + "/".join(parts[:i - 1]))]
+                    if par:
+                        rid0 = par[0][len(pre):]
+                        reveal(f"{p}:tree:toggle:{rid0}"); s.click_text(f"{p}:tree:toggle:{rid0}"); time.sleep(2)
+                        hit = [k for k in rows() if k[len(pre):] == sub or k[len(pre):].endswith(":" + sub)]
                 if not hit:
                     if i == len(parts):
                         return False
@@ -101,13 +109,6 @@ def main():
             rec("opened the empty folder", open_path(opt("--empty", "")), opt("--empty", ""))
             h = head(); rec("empty: chip Empty, no count", h.get("chip") == "Empty" and not h.get("count"), json.dumps(h))
             s.shot(f"card170-{br}-{app}-{w}-{theme}-empty")
-        if opt("--viewer", None):
-            rec("opened the viewer folder", open_path(opt("--viewer", "")), opt("--viewer", ""))
-            h = head()
-            rec("viewer: owner in count", " · owner " in (h.get("count") or ""), h.get("count"))
-            rec("viewer: reason", h.get("reason") == "Only people who can change this folder can share it", h.get("reason"))
-            rec("viewer: note", (h.get("note") or "").startswith("You can view this folder. To add or change files, ask "), h.get("note"))
-            s.shot(f"card170-{br}-{app}-{w}-{theme}-viewer")
         if opt("--scroll", None):
             open_path(opt("--scroll", ""))
         if app == "photos":
@@ -141,6 +142,17 @@ def main():
             s.pg.mouse.move(r0[0] + 10, r0[1] + 10); s.pg.mouse.wheel(0, 600); time.sleep(1.5)
             r1 = tg().get(key)
             rec("smoke: wheel scrolled the content", r1 is None or r1[1] != r0[1], f"{r0[1]} -> {r1 and r1[1]}")
+        if opt("--viewer", None):
+            # View-only needs a plain user (ada owns the server and may change everything).
+            s.sign_in(opt("--viewer-user", "bob")); s.open("drive", path="/?test"); s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(3)
+            if w < 760:
+                s.click_text(f"{p}:menu"); time.sleep(2)
+            rec("opened the viewer folder", open_path(opt("--viewer", "")), opt("--viewer", ""))
+            h = head()
+            rec("viewer: owner in count", " · owner " in (h.get("count") or ""), h.get("count"))
+            rec("viewer: reason", h.get("reason") == "Only people who can change this folder can share it", h.get("reason"))
+            rec("viewer: note", (h.get("note") or "").startswith("You can view this folder. To add or change files, ask "), h.get("note"))
+            s.shot(f"card170-{br}-{app}-{w}-{theme}-viewer")
     print("ALL PASS" if res and all(res) else "FAILED")
     sys.exit(0 if res and all(res) else 1)
 
