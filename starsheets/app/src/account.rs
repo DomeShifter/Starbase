@@ -968,7 +968,10 @@ impl Account {
                     }
                     // Back from confirming who you are: "Your name and colour" again.
                     // Or Settings, asked for by another app (Docs: File › Settings).
-                    if auth && signed_in && let Some(page) = self.after_fresh.take() {
+                    if auth
+                        && signed_in
+                        && let Some(page) = self.after_fresh.take()
+                    {
                         if page == "profile" {
                             self.open(Dialog::Profile);
                         } else {
