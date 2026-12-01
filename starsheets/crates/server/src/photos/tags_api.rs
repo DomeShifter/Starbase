@@ -102,6 +102,7 @@ fn state(a: &App, owner: bool) -> Value {
     json!({
         "on": s.tags_on(),
         "can_toggle": owner,
+        "model_chosen": s.tags_model_chosen(),
         "model": tags::MODELS.iter().find(|(_, n)| *n == current).map_or("standard", |(k, _)| k),
         "models": models,
         "can_download": owner
