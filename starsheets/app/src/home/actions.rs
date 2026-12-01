@@ -159,12 +159,12 @@ impl Home {
     /// Personal: only you see the colours you pick.
     pub(super) fn colour_menu(&mut self, ui: &mut Ui, path: &str, targets: &[Item]) {
         let current = self.folder(path).and_then(|f| f.colour);
-        let text = RichText::new("Folder colour").size(house::BODY).color(theme::TEXT);
+        let text = RichText::new("Folder colour").size(house::BODY).color(theme::text());
         let b = match crate::icons::icon("palette") {
             Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(20.0, 20.0)), text),
             None => egui::Button::new(text),
         };
-        let b = b.min_size(vec2(ui.available_width(), 32.0)).right_text(egui::containers::menu::SubMenuButton::arrow_atom(Some(theme::TEXT_DIM)));
+        let b = b.min_size(vec2(ui.available_width(), 32.0)).right_text(egui::containers::menu::SubMenuButton::arrow_atom(Some(theme::text_dim())));
         let mut pick: Option<Option<Color32>> = None;
         egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| {
             house::menu(ui, 7.0 * 32.0 + 2.0 * f32::from(house::MENU_INSET));
@@ -179,7 +179,7 @@ impl Home {
                             let p = ui.painter();
                             p.circle_filled(r.center(), 11.0, *c);
                             if current == Some(*c) {
-                                p.circle_stroke(r.center(), 14.0, Stroke::new(2.0, theme::TEXT));
+                                p.circle_stroke(r.center(), 14.0, Stroke::new(2.0, theme::text()));
                             } else if resp.hovered() {
                                 p.circle_stroke(r.center(), 14.0, Stroke::new(2.0, theme::DIVIDER));
                             }
@@ -508,7 +508,7 @@ impl Home {
         self.details_tab = 0;
         self.activity = None;
         self.versions = None;
-        if let (Item::File(id), true) = (&item, matches!(self.role_of(&item), "owner" | "edit")) {
+        if let (Item::File(id), true) = (&item, starbase_design::Role::of_item(self.role_of(&item)).can_restore()) {
             let id = id.clone();
             call(&self.store, &self.inbox, ctx, Method::Get, format!("api/files/{id}/history"), None, move |b| {
                 Reply::Versions(id, serde_json::from_slice(&b).unwrap_or_default())
@@ -610,11 +610,11 @@ impl Home {
                 if self.accounts {
                     rows.push((
                         "Your access",
-                        match f.role.as_str() {
-                            "owner" => "Owner",
-                            "edit" => "Can edit",
-                            "comment" => "Can comment",
-                            _ => "Can view",
+                        match starbase_design::Role::of_item(&f.role) {
+                            starbase_design::Role::Owner => "Owner",
+                            starbase_design::Role::Editor => "Can edit",
+                            starbase_design::Role::Commenter => "Can comment",
+                            starbase_design::Role::Viewer => "Can view",
                         }
                         .into(),
                     ));
@@ -652,11 +652,11 @@ impl Home {
         let mut access_lines: Vec<String> = Vec::new();
         if let Some(a) = &access {
             for person in a["people"].as_array().into_iter().flatten() {
-                let role = match person["role"].as_str().unwrap_or("") {
-                    "owner" => "owner",
-                    "edit" => "can edit",
-                    "comment" => "can comment",
-                    _ => "can view",
+                let role = match starbase_design::Role::or_viewer(person["role"].as_str()) {
+                    starbase_design::Role::Owner => "owner",
+                    starbase_design::Role::Editor => "can edit",
+                    starbase_design::Role::Commenter => "can comment",
+                    starbase_design::Role::Viewer => "can view",
                 };
                 access_lines.push(format!("{} ({role})", person["name"].as_str().unwrap_or("")));
             }
@@ -682,7 +682,7 @@ impl Home {
                 }
             }
             if self.details_tab == 2 && is_file {
-                let can_edit = matches!(self.role_of(&item), "owner" | "edit");
+                let can_edit = starbase_design::Role::of_item(self.role_of(&item)).can_restore();
                 let list = self.versions.as_ref().map(|(_, j)| j);
                 version_act = history::ui(ui, list, can_edit);
             } else if self.details_tab == 1 && is_file {
@@ -691,25 +691,27 @@ impl Home {
             } else {
                 egui::Grid::new("home_details_grid").num_columns(2).spacing(vec2(house::L, house::S)).show(ui, |ui| {
                     for (k, v) in &rows {
-                        ui.label(RichText::new(*k).size(house::BODY).color(theme::TEXT_DIM));
-                        ui.label(RichText::new(v).size(house::BODY).color(theme::TEXT));
+                        ui.label(RichText::new(*k).size(house::BODY).color(theme::text_dim()));
+                        ui.label(RichText::new(v).size(house::BODY).color(theme::text()));
                         ui.end_row();
                     }
                     if self.accounts && !matches!(&item, Item::Folder(p) if !p.contains('/')) {
-                        ui.label(RichText::new("Who has access").size(house::BODY).color(theme::TEXT_DIM));
+                        ui.label(RichText::new("Who has access").size(house::BODY).color(theme::text_dim()));
                         ui.vertical(|ui| {
                             if access.is_none() {
-                                ui.label(RichText::new("Loading…").size(house::BODY).color(theme::TEXT_DIM));
+                                ui.label(RichText::new("Loading…").size(house::BODY).color(theme::text_dim()));
                             }
                             for l in &access_lines {
-                                ui.label(RichText::new(l).size(house::BODY).color(theme::TEXT));
+                                ui.label(RichText::new(l).size(house::BODY).color(theme::text()));
                             }
                         });
                         ui.end_row();
                     }
                 });
             }
-            let can_share = self.accounts && self.role_of(&item) == "owner" && !matches!(&item, Item::Folder(p) if !p.contains('/'));
+            let can_share = self.accounts
+                && starbase_design::Role::of_item(self.role_of(&item)).can_share()
+                && !matches!(&item, Item::Folder(p) if !p.contains('/'));
             let labels: &[&str] = if can_share { &["Share…", "Close"] } else { &["Close"] };
             match house::actions_in(ui, labels, ACCENT) {
                 Some(0) if can_share => share = true,

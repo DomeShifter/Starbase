@@ -70,19 +70,19 @@ pub(super) fn rows(list: &Json) -> Vec<String> {
 /// The list, or a note while it loads.
 pub(super) fn ui(ui: &mut egui::Ui, list: Option<&Json>) {
     let Some(list) = list else {
-        ui.label(RichText::new("Loading…").size(house::BODY).color(theme::TEXT_DIM));
+        ui.label(RichText::new("Loading…").size(house::BODY).color(theme::text_dim()));
         return;
     };
     let entries = list["activity"].as_array().map(Vec::as_slice).unwrap_or_default();
     if entries.is_empty() {
-        ui.label(RichText::new("No activity yet.").size(house::BODY).color(theme::TEXT_DIM));
+        ui.label(RichText::new("No activity yet.").size(house::BODY).color(theme::text_dim()));
         return;
     }
     let now = now();
     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
         for (i, e) in entries.iter().enumerate() {
             let text = format!("{} · {}", sentence(e), relative(e["at"].as_i64().unwrap_or(0), now));
-            let r = ui.label(RichText::new(text).size(house::BODY).color(theme::TEXT));
+            let r = ui.label(RichText::new(text).size(house::BODY).color(theme::text()));
             house::target(ui.ctx(), &format!("activity row {i}"), r.rect);
             ui.add_space(house::XS);
         }

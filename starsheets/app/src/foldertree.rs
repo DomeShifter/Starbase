@@ -494,11 +494,13 @@ fn row_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, depth: usize, arrow: 
     let side = painter.layout_no_wrap(right, FontId::proportional(house::NOTE), theme::text_dim());
     let side_w = side.size().x;
     painter.galley(egui::pos2(r.right() - 8.0 - side_w, r.center().y - side.size().y / 2.0), side, theme::text_dim());
-    // One line only: a long name is cut with "…" and shown whole on hover (and in the crumb).
+    // One line; a long name ends in "…" and shows in full on hover (or a long press).
     let room = (r.right() - x - 64.0 - side_w).max(0.0);
-    let (name, cut) = starbase_design::ui::one_line(&painter, &n.name, FontId::proportional(house::BODY), theme::text(), room);
-    painter.galley(egui::pos2(x + 52.0, r.center().y - name.size().y.min(ROW_H) / 2.0), name, theme::text());
+    let name = name_galley(&painter, &n.name, room);
+    let cut = name.elided;
+    painter.galley(egui::pos2(x + 52.0, r.center().y - name.size().y / 2.0), name, theme::text());
     let resp = if cut {
+        house::target(ui.ctx(), &format!("{p}:tree:cut:{id}"), r);
         tree.cut.insert(id.to_string());
         resp.on_hover_text(&n.name)
     } else {
@@ -514,6 +516,13 @@ fn row_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, depth: usize, arrow: 
         return Some(Event::Open(id.to_string()));
     }
     None
+}
+
+/// A tree row's name: always one line, cut with "…" to `width`.
+pub fn name_galley(painter: &egui::Painter, name: &str, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), FontId::proportional(house::BODY), theme::text());
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    painter.layout_job(job)
 }
 
 /// The two-part switch. Returns true when it changed. Targets `<p>:scope:this`, `<p>:scope:all`.
@@ -643,6 +652,27 @@ mod tests {
             ],
             ..Default::default()
         }
+    }
+
+    /// kittest: a long folder name stays on one row (ends in "…", full name on hover); a short one is not cut.
+    #[test]
+    fn kittest_long_name_one_line() {
+        let long = "A very long folder name that would wrap onto three lines in the tree";
+        let mut t = sample();
+        t.nodes[2].name = long.into();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(260.0, 400.0))
+            .with_accessibility_check(false)
+            .build_ui_state(|ui, t: &mut Tree| _ = tree_ui(ui, "t", t), t);
+        h.run();
+        let sizes = house::target_sizes(&h.ctx);
+        assert!(sizes.get("t:tree:cut:me/Tax").is_some(), "long name not cut: {sizes}");
+        assert!(sizes.get("t:tree:cut:me/Holidays").is_none(), "short name cut");
+        let row_h = sizes["t:tree:row:me/Tax"][1].as_f64().unwrap() as f32;
+        assert_eq!(row_h, ROW_H);
+        // The cut name is one line, no taller than the row.
+        let g = name_galley(&h.ctx.layer_painter(egui::LayerId::background()), long, 120.0);
+        assert!(g.elided && g.rows.len() == 1 && g.size().y <= ROW_H, "{:?}", g.size());
     }
 
     fn rows(t: &Tree) -> Vec<String> {
