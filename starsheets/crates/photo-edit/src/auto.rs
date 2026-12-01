@@ -4,15 +4,16 @@
 use image::RgbaImage;
 
 use crate::model::{Edits, RedEye};
+use crate::tone::{exposure_contrast, smoothstep, whites_blacks};
 
 /// Share of pixels clipped at each end when the levels are stretched.
 const CLIP: f32 = 0.005;
 
-/// Edits for `img` (the untouched picture) with the exposure, contrast, shadows, temperature and
-/// tint sliders set from its histogram; everything else in `base` is kept. Deterministic.
+/// Edits for `img` (the untouched picture) with the exposure, contrast, whites, blacks, temperature
+/// and tint sliders set from its histogram; everything else in `base` is kept. Deterministic.
 pub fn auto_enhance(img: &RgbaImage, base: &Edits) -> Edits {
     let mut e = base.clone();
-    (e.exposure, e.contrast, e.shadows, e.temperature, e.tint) = (0.0, 0, 0, 0, 0);
+    (e.exposure, e.contrast, e.whites, e.blacks, e.temperature, e.tint) = (0.0, 0, 0, 0, 0, 0);
     // Sample at most ~250k pixels on a fixed stride so big pictures cost little.
     let n = img.width() as usize * img.height() as usize;
     if n == 0 {
@@ -50,15 +51,34 @@ pub fn auto_enhance(img: &RgbaImage, base: &Edits) -> Edits {
     if hi - lo < 0.02 {
         return e; // a flat picture: nothing to stretch
     }
-    // White point to 0.97 by brightness (EV, in linear light), black point down by Shadows.
+    // Brightness: half way to a median of 0.45 (EV, in linear light, at most one stop).
     let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-    e.exposure = (lin(0.97) / lin(hi.max(0.05))).log2().clamp(-2.0, 2.0);
-    e.exposure = (e.exposure * 100.0).round() / 100.0;
-    e.shadows = -((lo * 220.0).round().clamp(0.0, 60.0) as i32);
+    let mut acc = 0;
+    let mut med = 0.5;
+    for (i, h) in hist.iter().enumerate() {
+        acc += h;
+        if acc * 2 >= cnt {
+            med = i as f32 / 255.0;
+            break;
+        }
+    }
+    e.exposure = (0.5 * (lin(0.45) / lin(med.max(0.02))).log2()).clamp(-1.0, 1.0);
+    e.exposure = (e.exposure * 20.0).round() / 20.0;
     // Mild contrast, more for a narrow range.
     e.contrast = ((0.85 - (hi - lo)) * 60.0).round().clamp(0.0, 30.0) as i32;
+    // Where the ends of the histogram are now: whites pull the top to 0.98, blacks the bottom to 0.02.
+    let (hi2, lo2) = (exposure_contrast(hi, e.exposure, e.contrast), exposure_contrast(lo, e.exposure, e.contrast));
+    let m_hi = smoothstep(0.25, 1.0, hi2).max(0.05);
+    let a = (0.98 / hi2.max(0.05) - 1.0) / m_hi; // the 1/wp - 1 the whites step has to give
+    e.whites = ((1.0 - 1.0 / (1.0 + a)) / 0.3 * 100.0).round().clamp(-100.0, 100.0) as i32;
+    let m_lo = (1.0 - smoothstep(0.0, 0.75, lo2)).max(0.05);
+    let bs = (lo2 - 0.02) / 0.98 / m_lo; // the black shift to remove
+    e.blacks = (-(bs / 0.2) * 100.0).round().clamp(-100.0, 0.0) as i32;
     // Grey-world: pull the red/blue and green/magenta balance towards neutral, at 70 %.
-    let (mr, mg, mb) = ((sum[0] / cnt as f64) as f32, (sum[1] / cnt as f64) as f32, (sum[2] / cnt as f64) as f32);
+    // The channel means as they stand after exposure, contrast, whites and blacks.
+    let (w, b) = (e.whites as f32 / 100.0, e.blacks as f32 / 100.0);
+    let mean = |c: usize| 255.0 * whites_blacks(exposure_contrast((sum[c] / cnt as f64 / 255.0) as f32, e.exposure, e.contrast), w, b);
+    let (mr, mg, mb) = (mean(0), mean(1), mean(2));
     if mr + mb > 1.0 && mg > 1.0 {
         let t = (mb - mr) / (0.15 * (mr + mb));
         let rb = (mr + mb) / 2.0;

@@ -34,7 +34,7 @@ const DARKTABLE_XMP: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 /// Lightroom-style: our crs fields mixed with ones we don't own, as attributes and elements.
 const LIGHTROOM_XMP: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
 <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-<rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+1.00" crs:Clarity2012="+20" crs:HasCrop="True" crs:CropLeft="0.1" crs:CropTop="0.2" crs:CropRight="0.9" crs:CropBottom="0.8" crs:CropAngle="3">
+<rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+1.00" crs:Texture="+20" crs:HasCrop="True" crs:CropLeft="0.1" crs:CropTop="0.2" crs:CropRight="0.9" crs:CropBottom="0.8" crs:CropAngle="3">
 <crs:Contrast2012>+25</crs:Contrast2012>
 <crs:ToneCurveName2012>Linear</crs:ToneCurveName2012>
 </rdf:Description>
@@ -97,7 +97,7 @@ fn lightroom_fields_are_imported_and_only_ours_replaced() {
     let e = edits(r#"{"exposure": 0.3}"#);
     let Merged::Write(m) = merge(Some(LIGHTROOM_XMP.as_bytes()), Some(&e), &G).unwrap() else { panic!() };
     let t = String::from_utf8(m).unwrap();
-    assert!(t.contains(r#"crs:Clarity2012="+20""#) && t.contains("<crs:ToneCurveName2012>Linear</crs:ToneCurveName2012>"), "kept: {t}");
+    assert!(t.contains(r#"crs:Texture="+20""#) && t.contains("<crs:ToneCurveName2012>Linear</crs:ToneCurveName2012>"), "kept: {t}");
     assert!(!t.contains("<crs:Contrast2012>") && !t.contains(r#"crs:CropAngle="3""#) && t.matches("Exposure2012").count() == 1, "ours replaced: {t}");
 }
 
