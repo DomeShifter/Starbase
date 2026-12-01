@@ -250,10 +250,10 @@ pub const PANEL_CELL: f32 = 96.0;
 pub const PANEL_ICON: f32 = 44.0;
 pub const PANEL_NAME: f32 = 13.0;
 
-/// The bold UI font at `size` (the app registers it as "ui-bold"; plain without it).
+/// The bold UI font at `size`: the design crate's own Roboto Medium ([`crate::header::bold`]), the same in
+/// every app whatever fonts the app installs.
 pub fn bold_font(ctx: &egui::Context, size: f32) -> egui::FontId {
-    let family = egui::FontFamily::Name("ui-bold".into());
-    if ctx.fonts(|f| f.definitions().families.contains_key(&family)) { egui::FontId::new(size, family) } else { egui::FontId::proportional(size) }
+    crate::header::bold(ctx, size)
 }
 
 /// The app logo top left; a click opens the switcher panel with the seven apps (their shared
@@ -271,17 +271,24 @@ pub fn app_switcher(ui: &mut Ui, look: &Look, logo: Option<egui::Image<'static>>
         None => letter_tile(ui.painter(), rect, look, current),
     }
     out.targets.push(("bar:logo".into(), rect));
-    let shown = egui::Popup::menu(&button).id(ui.scope_id().with("bar_apps_panel")).show(|ui| {
+    let panel_id = ui.scope_id().with("bar_apps_panel");
+    // Esc closes the panel even when the app took the key first (Sheets' grid consumes Escape).
+    if egui::Popup::is_id_open(ui.ctx(), panel_id) && escape_pressed(ui.ctx()) {
+        egui::Popup::close_id(ui.ctx(), panel_id);
+    }
+    let pc = panel_colours(look.text == Look::DARK.text);
+    let shown = egui::Popup::menu(&button).id(panel_id).frame(pc.frame()).show(|ui| {
         ui.set_min_width(3.0 * PANEL_CELL + 2.0 * GAP);
         egui::Grid::new("bar_apps_grid").spacing(vec2(GAP, GAP)).show(ui, |ui| {
             for (i, (slug, name)) in APPS.iter().enumerate() {
                 let (cell, _) = ui.allocate_exact_size(vec2(PANEL_CELL, PANEL_CELL), Sense::hover());
                 let r = ui.interact(cell, ui.scope_id().with(("bar_app", *slug)), Sense::click()).on_hover_text(*name);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *name));
-                if *slug == current {
-                    ui.painter().rect_filled(cell, 8.0, look.selected);
+                let on = *slug == current;
+                if on {
+                    ui.painter().rect_filled(cell, 10.0, pc.sel);
                 } else if r.hovered() || r.has_focus() {
-                    ui.painter().rect_filled(cell, 8.0, look.hover);
+                    ui.painter().rect_filled(cell, 10.0, pc.hover);
                 }
                 let icon = Rect::from_center_size(Pos2::new(cell.center().x, cell.min.y + 12.0 + PANEL_ICON / 2.0), vec2(PANEL_ICON, PANEL_ICON));
                 match app_logo(slug, PANEL_ICON) {
@@ -293,7 +300,7 @@ pub fn app_switcher(ui: &mut Ui, look: &Look, logo: Option<egui::Image<'static>>
                     egui::Align2::CENTER_CENTER,
                     *name,
                     bold_font(ui.ctx(), PANEL_NAME),
-                    look.text,
+                    if on { pc.sel_text } else { pc.text },
                 );
                 out.targets.push((format!("bar:app:{slug}"), cell));
                 if r.clicked() {
@@ -310,6 +317,52 @@ pub fn app_switcher(ui: &mut Ui, look: &Look, logo: Option<egui::Image<'static>>
         out.targets.push(("bar:apps-panel".into(), shown.response.rect));
     }
     out
+}
+
+/// The switcher panel's colours, all from the shared design tokens ([`crate::deep_space`]), never from the
+/// host app's egui visuals, so the panel looks the same from every app.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PanelColours {
+    pub fill: Color32,
+    pub line: Color32,
+    pub text: Color32,
+    pub sel: Color32,
+    pub sel_text: Color32,
+    pub hover: Color32,
+}
+
+impl PanelColours {
+    /// The panel's frame: 14 px corners, 12 px inside, a one-pixel edge and the dialog shadow.
+    pub fn frame(&self) -> egui::Frame {
+        egui::Frame::new()
+            .fill(self.fill)
+            .stroke(Stroke::new(1.0, self.line))
+            .corner_radius(14)
+            .inner_margin(12)
+            .shadow(crate::ui::shadow_of(crate::deep_space::shadow::DIALOG))
+    }
+}
+
+/// [`PanelColours`] for light or dark.
+pub fn panel_colours(dark: bool) -> PanelColours {
+    let p = crate::deep_space::palette(dark);
+    let c = crate::ui::rgb;
+    let t = c(p.text);
+    let a = (255 * crate::deep_space::STATE_HOVER as u32 / 100) as u8;
+    PanelColours {
+        fill: c(crate::deep_space::dialog_bg(dark)),
+        line: c(p.line),
+        text: t,
+        sel: c(p.sel),
+        sel_text: c(p.sel_text),
+        hover: Color32::from_rgba_unmultiplied(t.r(), t.g(), t.b(), a),
+    }
+}
+
+/// Escape went down this frame, read from the raw events so an app that consumed the key still closes
+/// the panel.
+fn escape_pressed(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, .. })))
 }
 
 /// A rounded accent tile with the app's first letter, for an app without a built-in logo.
@@ -404,5 +457,78 @@ mod tests {
         assert_eq!(slugs, ["drive", "photos", "sheets", "docs", "slides", "kanban", "notes"]);
         assert_eq!(switch_url("../", "drive"), "../");
         assert_eq!(switch_url("../", "docs"), "../?app=docs");
+    }
+
+    /// Kittest window with the top-bar logo; `eat_escape` plays an app (Sheets' grid) that consumes
+    /// Escape before the bar is drawn. State: (look, eat_escape, panel shown this frame).
+    fn switcher(look: &'static crate::ui::Look, eat_escape: bool) -> egui_kittest::Harness<'static, (&'static crate::ui::Look, bool, bool)> {
+        egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+            |ui, st: &mut (&'static crate::ui::Look, bool, bool)| {
+                if st.1 {
+                    ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                }
+                let out = app_switcher(ui, st.0, None, "sheets");
+                st.2 = out.targets.iter().any(|t| t.0 == "bar:apps-panel");
+            },
+            (look, eat_escape, false),
+        )
+    }
+
+    #[test]
+    fn escape_closes_the_switcher_even_when_the_app_ate_the_key() {
+        use egui_kittest::kittest::Queryable;
+        for eat in [false, true] {
+            let mut h = switcher(&crate::ui::Look::LIGHT, eat);
+            h.get_by_label("Starbase apps").click();
+            h.run_steps(3);
+            assert!(h.state().2, "panel opens (eat={eat})");
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+            assert!(!h.state().2, "Esc closes the panel (eat={eat})");
+        }
+    }
+
+    #[test]
+    fn switcher_panel_fill_is_the_shared_token_not_the_host_visuals() {
+        use egui_kittest::kittest::Queryable;
+        for (look, dark) in [(&crate::ui::Look::LIGHT, false), (&crate::ui::Look::DARK, true)] {
+            let want = crate::ui::rgb(crate::deep_space::dialog_bg(dark));
+            assert_eq!(panel_colours(dark).fill, want);
+            let mut h = switcher(look, false);
+            // A host app with its own grey window colour (Docs and Slides) must not change the panel.
+            h.ctx.all_styles_mut(|st| {
+                st.visuals.window_fill = Color32::from_gray(44);
+                st.visuals.panel_fill = Color32::from_gray(44);
+            });
+            h.get_by_label("Starbase apps").click();
+            h.run_steps(3);
+            assert!(h.state().2);
+            let fills: Vec<Color32> = h
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Rect(r) => Some(r.fill),
+                    _ => None,
+                })
+                .collect();
+            assert!(fills.contains(&want), "panel painted with the token (dark={dark})");
+            assert!(!fills.contains(&Color32::from_gray(44)), "host grey not used (dark={dark})");
+        }
+        assert_eq!(crate::deep_space::dialog_bg(true), 0x1A1F3A);
+    }
+
+    #[test]
+    fn bold_names_use_the_shared_face_in_every_app() {
+        let mut h = egui_kittest::Harness::builder().build_ui_state(|ui, got: &mut Option<egui::FontId>| *got = Some(bold_font(ui.ctx(), 13.0)), None);
+        let want = egui::FontFamily::Name(crate::header::BOLD_FAMILY.into());
+        // No app font setup at all (Docs, Slides), then an app that throws all fonts away for its own.
+        for replace in [false, true] {
+            if replace {
+                h.ctx.set_fonts(egui::FontDefinitions::default());
+            }
+            h.run_steps(3);
+            assert_eq!(h.state().as_ref().map(|f| f.family.clone()), Some(want.clone()), "replace={replace}");
+        }
     }
 }

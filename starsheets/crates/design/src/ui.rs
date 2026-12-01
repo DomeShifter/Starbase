@@ -21,13 +21,13 @@ pub use view_bar::*;
 pub mod people_picker;
 pub mod version_history;
 
-const fn rgb(hex: crate::Hex) -> Color32 {
+pub(crate) const fn rgb(hex: crate::Hex) -> Color32 {
     let [r, g, b] = crate::parts(hex);
     Color32::from_rgb(r, g, b)
 }
 
 /// A `deep_space::shadow` token as an egui shadow (black at the token's alpha).
-fn shadow_of(s: crate::deep_space::Shadow) -> egui::epaint::Shadow {
+pub(crate) fn shadow_of(s: crate::deep_space::Shadow) -> egui::epaint::Shadow {
     egui::epaint::Shadow { offset: [0, s.y], blur: s.blur, spread: 0, color: Color32::from_black_alpha(s.alpha) }
 }
 
