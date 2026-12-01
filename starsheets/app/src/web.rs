@@ -340,6 +340,11 @@ impl eframe::App for WebShell {
                 menus_folded: self.shell.menus_folded,
             };
             test.process(ui.ctx(), parts);
+            // `?gallery&test`: the house style's component gallery (house_kit.rs), no sign-in needed.
+            if query().contains("gallery") {
+                crate::house::gallery(ui);
+                return;
+            }
         }
         // Signed out, or not yet known: the sign-in page (index.html) or first-time setup and
         // sign-up (account.rs dialogs) on a plain page, with nothing of Drive or a file behind.
@@ -365,6 +370,8 @@ impl eframe::App for WebShell {
             copy_without_https(&ctx);
             return;
         }
+        // "Restored … Undo" after a restore (version history is closed by then).
+        self.files.history_toast(&mut self.app, ui.ctx());
         // Version history takes the whole window (versions.rs); the open file stays underneath.
         if self.files.history_open() {
             let ctx = ui.ctx().clone();
@@ -1133,17 +1140,7 @@ fn set_tab_title(file: Option<&str>, photos: bool, kanban: bool, notes: bool) {
         None if notes => "Starbase Notes".to_string(),
         None => "Starbase Drive".to_string(),
     };
-    let icon = if file.is_some() {
-        "favicon"
-    } else if photos {
-        "starphotos"
-    } else if kanban {
-        "starkanban"
-    } else if notes {
-        "starnotes"
-    } else {
-        "stardrive"
-    };
+    let icon = crate::tabicon::tab_icon(file.is_some(), photos, kanban, notes);
     let shown = format!("{icon}\n{title}");
     SHOWN.with(|s| {
         if *s.borrow() != shown
@@ -1152,7 +1149,7 @@ fn set_tab_title(file: Option<&str>, photos: bool, kanban: bool, notes: bool) {
             doc.set_title(&title);
             for (id, ext) in [("tab_icon_ico", "ico"), ("tab_icon_svg", "svg")] {
                 if let Some(link) = doc.get_element_by_id(id) {
-                    let _ = link.set_attribute("href", &format!("{icon}.{ext}"));
+                    let _ = link.set_attribute("href", &crate::tabicon::href(icon, ext));
                 }
             }
             *s.borrow_mut() = shown;

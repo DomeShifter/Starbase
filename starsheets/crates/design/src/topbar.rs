@@ -21,8 +21,13 @@ pub const ICON_BOX: f32 = 36.0;
 pub const ICON: f32 = 20.0;
 /// The gap between the right-hand pieces.
 pub const GAP: f32 = 8.0;
+/// One height for the right-hand controls on the header line: Search menus, Share and the
+/// account picture (James 2026-11-30: Share stood taller than the other two).
+pub const CONTROL_H: f32 = 32.0;
+/// The account picture (round, this wide and tall).
+pub const ACCOUNT: f32 = CONTROL_H;
 /// The Share pill.
-pub const SHARE: [f32; 2] = [96.0, 36.0];
+pub const SHARE: [f32; 2] = [96.0, CONTROL_H];
 /// The app logo top left.
 pub const LOGO: f32 = 36.0;
 /// How long "Saved" stays beside the icon after a save, in seconds.
@@ -151,7 +156,15 @@ pub fn right_cluster(ui: &mut Ui, look: &Look, bar: &Right, account: impl FnOnce
 }
 
 /// One square icon button of the bar: hover tint, a selected tint when its panel is open.
-fn icon_button(ui: &mut Ui, look: &Look, id: &str, open: bool, enabled: bool, tip: &str, draw: fn(&egui::Painter, Rect, Color32)) -> egui::Response {
+pub(crate) fn icon_button(
+    ui: &mut Ui,
+    look: &Look,
+    id: &str,
+    open: bool,
+    enabled: bool,
+    tip: &str,
+    draw: fn(&egui::Painter, Rect, Color32),
+) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(vec2(ICON_BOX, ICON_BOX), Sense::hover());
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let r = ui.interact(rect, ui.scope_id().with(id), sense).on_hover_text(tip);
@@ -288,6 +301,14 @@ pub fn switch_url(home: &str, slug: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn share_search_and_account_share_one_height() {
+        assert_eq!(SHARE[1], CONTROL_H);
+        assert_eq!(ACCOUNT, CONTROL_H);
+        assert_eq!(crate::header::SHARE_H, CONTROL_H);
+        assert_eq!(crate::header::SEARCH_H, CONTROL_H);
+    }
 
     #[test]
     fn every_save_kind_has_the_guide_word() {

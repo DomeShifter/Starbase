@@ -90,7 +90,7 @@ def check(browser, testn):
         # Settings > Storage > Choose folder…: dim notes, no New folder
         s.click_text("account:avatar", button=3)
         assert s.wait_for(lambda: tg("settings:dark"), secs=6), "Settings did not open"
-        s.click_text("tab:Storage")
+        s.click_text("tab:Folders")
         assert s.wait_for(lambda: tg("settings:storage:choose"), secs=8), "no Choose folder…"
         s.click_text("settings:storage:choose")
         st = lambda: s.snapshot("account.storage") or {}  # noqa: E731

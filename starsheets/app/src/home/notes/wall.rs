@@ -104,7 +104,14 @@ fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, can_edit: bool, cata
                     let mut on = note.items[i].0;
                     let words = RichText::new(&note.items[i].1).size(house::BODY);
                     let words = if on { words.color(theme::text_dim()).strikethrough() } else { words.color(theme::text()) };
-                    let tick = ui.add_enabled(can_edit, egui::Checkbox::new(&mut on, words));
+                    let tick = ui
+                        .horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let tick = ui.add_enabled_ui(can_edit, |ui| house::checkbox(ui, &mut on, "")).inner;
+                            ui.add(egui::Label::new(words).selectable(false));
+                            tick
+                        })
+                        .inner;
                     house::target(ui.ctx(), &format!("notes:card:{index}:item:{row}"), tick.rect);
                     if tick.changed() {
                         act = Some(Act::Tick(i));
@@ -287,7 +294,7 @@ fn list_rows(ui: &mut Ui, editor: &mut Editor) {
                 }
                 let _ = grip.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to move");
             }
-            let tick = ui.checkbox(&mut editor.items[i].0, "");
+            let tick = house::checkbox(ui, &mut editor.items[i].0, "");
             house::target(ui.ctx(), &format!("notes:item:{row}:tick"), tick.rect);
             let width = (ui.available_width() - 44.0).max(60.0);
             let words = ui.add(house::field(&mut editor.items[i].1, house::BODY).id_salt(("notes_item", i)).desired_width(width));
@@ -487,22 +494,33 @@ impl Notes {
         }
     }
 
-    /// After a delete: the note is in the notebook's bin, and one click brings it back.
+    /// After a delete: the note is in the notebook's bin, and Undo on the shared message bar
+    /// brings it back.
     fn undo_line(&mut self, ui: &mut Ui) {
-        let Some(id) = self.undo.clone() else { return };
-        ui.add_space(house::S);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Note moved to the bin.").size(house::NOTE).color(theme::text_dim()));
-            let undo = ui.add(house::link("Undo"));
-            house::target(ui.ctx(), "notes:undo", undo.rect);
-            if undo.clicked()
-                && let Some(book) = &mut self.book
+        use starbase_design::ui::message_bar as bar;
+        let ctx = ui.ctx().clone();
+        let Some(id) = self.undo.clone() else {
+            if self.undo_said.take().is_some() {
+                bar::clear(&ctx, "notes");
+            }
+            return;
+        };
+        if self.undo_said.as_deref() != Some(id.as_str()) {
+            bar::say(&ctx, "notes", "Note moved to the bin.", Some("Undo"));
+            self.undo_said = Some(id.clone());
+        }
+        if bar::take_action(&ctx, "notes") {
+            if let Some(book) = &mut self.book
                 && book.restore(&id, &now())
             {
                 self.dirty = true;
-                self.undo = None;
             }
-        });
+            self.undo = None;
+        } else if bar::current(&ctx).is_none_or(|m| m.owner != "notes") {
+            self.undo = None;
+            self.undo_said = None;
+        }
+        house::show_message(&ctx);
     }
 
     fn wall(&mut self, ui: &mut Ui, can_edit: bool) {

@@ -13,6 +13,7 @@ name = "starsheets-server"
 path = "src/main.rs"
 
 [dependencies]
+starbase-design = { path = "../design" }
 axum = { version = "0.8", features = ["ws"] }
 gridcraft-engine = { workspace = true }
 starsheets-sync = { path = "../sync", features = ["thumbs"] }
@@ -67,10 +68,12 @@ notify = "9.0"
 # Face recognition (photos/ml.rs): ONNX Runtime, only with `--features ml`. 2.0 is still a
 # release candidate; using it was agreed by the project owner (2026-11).
 ort = { version = "=2.0.0-rc.10", optional = true }
+# The SigLIP 2 text tokenizer (descriptive search). Pure-Rust regex: no C build.
+tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"], optional = true }
 
 [features]
 # Face recognition in Photos (downloads the ONNX Runtime library at build time).
-ml = ["dep:ort"]
+ml = ["dep:ort", "dep:tokenizers"]
 
 [dev-dependencies]
 # Already in the build through axum; lets the tests send requests through the router.

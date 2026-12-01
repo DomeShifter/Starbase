@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Real-input check of Docs version history's back arrow (board #21), Chromium + Firefox.
-New Doc: type, wait saved; open history (click the save icon); click the back arrow (target history-back):
+New Doc: type, wait saved; open history (click the save icon); click the panel × (target history:close; the Back arrow is gone, card 151):
 expects history closed, mode editing, typing works. Then again with an older version picked, after a
 Restore, and with Escape. One line per step; PASS only if all hold.
     docs-history-back-input.py --testn 50
@@ -40,7 +40,7 @@ def run(base, testn, rowxy):
                     return s.snapshot("shell.dialogs.versionHistory") is True
                 def back_to_editing(how, tag):
                     if how == "click":
-                        x, y = s._locate("history-back"); s.click_xy(x, y, settle=2)
+                        x, y = s._locate("history:close"); s.click_xy(x, y, settle=2)
                     else:
                         s.key("Escape", settle=2)
                     closed = poll(lambda: s.snapshot("shell.dialogs.versionHistory") is False and s.snapshot("shell.mode") == "editing")

@@ -45,6 +45,8 @@ pub mod current {
         pub const HEADING: f32 = 16.0;
         /// The Drive / Photos search box.
         pub const SEARCH: f32 = 16.0;
+        /// Info panel section headings (card-info option A).
+        pub const INFO_HEAD: f32 = 15.0;
     }
 
     /// Corner radii in pixels.
@@ -63,6 +65,14 @@ pub mod current {
         pub const MENU_INSET: i8 = 16;
         pub const VIEW_BAR_HEIGHT: f32 = 56.0;
         pub const ICON: f32 = 24.0;
+        /// The viewer bar's round buttons and pills (card-info round 3).
+        pub const VIEW_BAR_BTN: f32 = 40.0;
+        /// The gap between the viewer bar's buttons, and between a pill's icon and word.
+        pub const VIEW_BAR_GAP: f32 = 8.0;
+        /// The icon in front of an Info panel section heading.
+        pub const INFO_HEAD_ICON: f32 = 18.0;
+        /// The Info panel's label column.
+        pub const INFO_LABEL_W: f32 = 88.0;
     }
 
     /// Sheets' chrome (the GridCraft tokens it overrides) and the Drive / Photos / Kanban shell.
@@ -134,6 +144,14 @@ pub mod current {
         pub const VIEW_BAR_HOVER_PREMULTIPLIED: [u8; 4] = [31, 31, 31, 31];
         pub const VIEW_BAR_DIM: Hex = 0xBDC1C6;
         pub const VIEW_BAR_LINK: Hex = 0x8AB4F8;
+        /// A viewer bar button under the pointer (card-info round 3).
+        pub const VIEW_BAR_BTN_HOVER: Hex = 0x3C4043;
+        /// A viewer bar toggle that is on (Info open): navy.
+        pub const VIEW_BAR_ON: Hex = 0x394457;
+        /// The 1 px outline of an outlined viewer bar pill (Edit).
+        pub const VIEW_BAR_OUTLINE: Hex = 0x80868B;
+        /// Info panel section headings on the dark viewer.
+        pub const VIEW_BAR_HEAD: Hex = 0xE8EAED;
         /// Folder colours a user can pick, in menu order.
         pub const FOLDER_COLOURS: [(&str, Hex); 14] = [
             ("Slate", 0x5B6B7F),
@@ -171,12 +189,22 @@ pub mod current {
 
     /// Photos: the map view, the grey box drawn while a picture loads and the dark box behind a video.
     pub mod photos {
-        use super::Hex;
+        use super::{Hex, Rgba};
         pub const MAP_SEA: Hex = 0x171A1F;
         pub const MAP_LAND: Hex = 0x2B3037;
         pub const MAP_COAST: Hex = 0x5F6670;
         pub const MAP_BORDER: Hex = 0x4A5058;
         pub const MAP_LABEL: Hex = 0x9AA0A6;
+        /// The grey square that stands for a picture still loading on the map.
+        pub const MAP_MARKER: Hex = 0x5F6368;
+        /// The red pin of a single place.
+        pub const MAP_PIN: Hex = 0xEA4335;
+        /// The dark, slightly see-through bar behind the List | Map switch, round buttons and the top strip.
+        pub const MAP_SCRIM: Rgba = [0x10, 0x11, 0x14, 235];
+        /// The lit half of the List | Map switch.
+        pub const MAP_SWITCH_LIT: Rgba = [255, 255, 255, 24];
+        /// A faint dark wash over a picture on the map list tile.
+        pub const MAP_TILE_SHADE: Rgba = [0, 0, 0, 40];
         pub const LOADING: Hex = 0xE8EAED;
         pub const VIDEO_BOX: Hex = 0x3C4043;
         /// The photo editor (card #95, mockup card95-main.svg): the stage behind the picture, a step
@@ -323,7 +351,9 @@ pub mod current {
     }
 }
 
-/// The approved Deep Space colours (design guide, tokens.json "A-deep-space"). Not used yet (#55).
+/// The approved Deep Space colours (design guide, tokens.json "A-deep-space"), extended by the house
+/// style (starsheets/docs/house-style.md, card 139 step 1). The house buttons use them; the rest of
+/// the apps move over app by app (#55). Contrast ratios are checked in `tests.rs`.
 pub mod deep_space {
     use super::Hex;
 
@@ -343,6 +373,26 @@ pub mod deep_space {
         pub line: Hex,
         pub text: Hex,
         pub muted: Hex,
+        /// Edges of text boxes, drop-downs, outlined buttons, chips (3:1 on `bg`).
+        pub outline: Hex,
+        /// Error text and outlines, the danger button's fill, dot badges.
+        pub error: Hex,
+        /// Text on a danger (`error`) button.
+        pub on_error: Hex,
+        /// "Valid" ticks and done states: text and icons only, never a button.
+        pub success: Hex,
+        /// Warning icons and lines.
+        pub warning: Hex,
+        /// Snackbar background (the inverse of the page), its text and its action (Undo).
+        pub toast_bg: Hex,
+        pub toast_text: Hex,
+        pub toast_action: Hex,
+        /// Tooltip background (white text), the same in both modes.
+        pub tip_bg: Hex,
+        /// Black behind a dialog, alpha 0–255.
+        pub scrim_alpha: u8,
+        /// Shadow alpha in percent of the light one (dark shows shadows less, so they are stronger there).
+        pub shadow_percent: u8,
     }
 
     pub const LIGHT: Palette = Palette {
@@ -360,6 +410,17 @@ pub mod deep_space {
         line: 0xDADDEA,
         text: 0x161A2E,
         muted: 0x5A6078,
+        outline: 0x767B93,
+        error: 0xB3261E,
+        on_error: 0xFFFFFF,
+        success: 0x1E6B3A,
+        warning: 0x8A5300,
+        toast_bg: 0x2E3350,
+        toast_text: 0xFFFFFF,
+        toast_action: 0xC3CBFF,
+        tip_bg: 0x3C4043,
+        scrim_alpha: 82,
+        shadow_percent: 100,
     };
 
     pub const DARK: Palette = Palette {
@@ -377,7 +438,63 @@ pub mod deep_space {
         line: 0x2C3254,
         text: 0xE8EAF6,
         muted: 0xA0A6C2,
+        outline: 0x7A80A6,
+        error: 0xF2B8B5,
+        on_error: 0x601410,
+        success: 0x8FD5A4,
+        warning: 0xF5C26B,
+        toast_bg: 0xE8EAF6,
+        toast_text: 0x161A2E,
+        toast_action: 0x25338F,
+        tip_bg: 0x3C4043,
+        scrim_alpha: 128,
+        shadow_percent: 150,
     };
+
+    /// The light or dark palette.
+    pub const fn palette(dark: bool) -> Palette {
+        if dark { DARK } else { LIGHT }
+    }
+
+    /// Disabled content is `text` at this many percent, a disabled container at `DISABLED_FILL`.
+    pub const DISABLED_TEXT: u8 = 38;
+    pub const DISABLED_FILL: u8 = 12;
+    /// State layers: the content colour at this many percent over the resting fill.
+    pub const STATE_HOVER: u8 = 8;
+    pub const STATE_PRESSED: u8 = 12;
+    pub const STATE_DRAGGED: u8 = 16;
+
+    /// A drop shadow: offset down, blur and black alpha (0–255) in the light look; dark multiplies
+    /// the alpha by `Palette::shadow_percent` %.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Shadow {
+        pub y: i8,
+        pub blur: u8,
+        pub alpha: u8,
+    }
+
+    pub mod shadow {
+        use super::Shadow;
+        /// Elevation 1: menus, cards, snackbars, the drag card.
+        pub const MENU: Shadow = Shadow { y: 2, blur: 6, alpha: 38 };
+        /// Elevation 2: dialogs.
+        pub const DIALOG: Shadow = Shadow { y: 8, blur: 24, alpha: 51 };
+    }
+
+    /// How long things move, in milliseconds. With "reduce motion" all are 0.
+    pub mod motion {
+        /// Hover and pressed fades; things leaving.
+        pub const FAST: u32 = 100;
+        /// Menus, tooltips, snackbars coming in (fade + 4 px slide).
+        pub const NORMAL: u32 = 150;
+        /// Side panels, dialogs.
+        pub const SLOW: u32 = 200;
+        /// Before a spinner may show.
+        pub const SPINNER_DELAY: u32 = 300;
+        /// Snackbar on screen: plain / with an action (Undo).
+        pub const SNACKBAR: u32 = 4000;
+        pub const SNACKBAR_ACTION: u32 = 8000;
+    }
 }
 
 /// Alignment edges and icon boxes for a 1280 px window (design guide, grid.json). Not used yet (#55).
@@ -498,9 +615,58 @@ pub mod guide {
     }
 }
 
+/// Version history panel tints (card 151, contrast in the design notes: all pairs >= 4.5:1).
+pub mod history {
+    use super::Hex;
+
+    /// One theme's version history tints.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Tints {
+        /// The picked row.
+        pub selected: Hex,
+        /// The error box.
+        pub warn: Hex,
+        /// The "Read only" strip over an older version.
+        pub read_only: Hex,
+        /// A changed cell, paragraph or slide.
+        pub changed: Hex,
+        /// The "Restored … Undo" message: background, text and the Undo word.
+        pub toast: Hex,
+        pub toast_text: Hex,
+        pub toast_accent: Hex,
+    }
+
+    pub const LIGHT: Tints = Tints {
+        selected: 0xE3E6FA,
+        warn: 0xFCEEEE,
+        read_only: 0xEEF0FB,
+        changed: 0xFFF0B3,
+        toast: 0x303134,
+        toast_text: 0xE8EAED,
+        toast_accent: 0xAEB8FF,
+    };
+
+    pub const DARK: Tints = Tints {
+        selected: 0x2B3566,
+        warn: 0x3A2A20,
+        read_only: 0x26283A,
+        changed: 0x4A3F12,
+        toast: 0xE8EAED,
+        toast_text: 0x1F1F1F,
+        toast_accent: 0x25338F,
+    };
+}
+
+pub mod people;
+
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "egui")]
+pub mod header;
+pub mod headerfit;
+#[cfg(feature = "egui")]
+pub mod share_rule;
 #[cfg(feature = "egui")]
 pub mod topbar;
 #[cfg(feature = "egui")]
@@ -510,3 +676,18 @@ pub mod ui;
 mod blocks_check;
 
 pub mod browser;
+
+/// WCAG contrast ratio of two palette colours (1.0 ..= 21.0); text needs at least 4.5.
+pub fn contrast(a: Hex, b: Hex) -> f32 {
+    let lum = |h| {
+        let ch = parts(h).map(|v| {
+            let x = f32::from(v) / 255.0;
+            if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+        });
+        0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+pub mod role;
+pub use role::Role;

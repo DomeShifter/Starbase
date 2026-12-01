@@ -187,7 +187,7 @@ async fn status(app: &Shared, me: Option<auth::User>) -> Response<Body> {
 
 /// A folder checked for a listing: its path, the store's ids of the files in it (path → id), my
 /// role there, and whether that role is mine by name (not through a link).
-type Checked = (String, HashMap<String, String>, sharing::Role, bool);
+type Checked = (String, HashMap<String, String>, sharing::Role, bool, bool);
 
 /// Lists media from Drive without registering a Photos folder or queuing index work.
 async fn browse_my_files(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>, deep: bool, sort: String, desc: bool) -> Response<Body> {
@@ -197,7 +197,7 @@ async fn browse_my_files(app: &Shared, q: &HashMap<String, String>, me: Option<a
         use crate::mounts::{Root, private_path, roots, within};
 
         let Root::Available(root) = roots(&a.store, &me).my_files else {
-            return error(403, "My Files location is unavailable.");
+            return error(403, "Starbase Drive location is unavailable.");
         };
         let folder = match requested {
             Some(path) => match store::rel(Some(&path)) {
@@ -207,6 +207,7 @@ async fn browse_my_files(app: &Shared, q: &HashMap<String, String>, me: Option<a
             None => root.clone(),
         };
         let in_my_files = |path: &str| within(path, &root) && (!private_path(path) || private_path(&root));
+        super::give_mount_ids(&a.store);
         let acc = sharing::Access::new(&a.store, a.auth, Some(&me));
         let role = acc.folder_role(&folder);
         if !in_my_files(&folder) || role < sharing::Role::View || !acc.folder_listed(&folder) {
@@ -279,6 +280,7 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     let q2 = q.clone();
     // Who may see the folder, and the store's ids of the files in it (under the store lock).
     let checked = blocking(app, move |a| -> Result<Checked, Response<Body>> {
+        super::give_mount_ids(&a.store);
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
         let (folder, role, named) = folder_of(a, &acc, &q2)?;
         let inside = |p: &str| {
@@ -286,11 +288,13 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
             parent == folder || (deep && (folder.is_empty() || parent.starts_with(&format!("{folder}/"))))
         };
         let ids = acc.file_paths.iter().filter(|(_, p)| inside(p)).map(|(id, p)| (p.clone(), id.clone())).collect();
-        Ok((folder, ids, role, named))
+        // A server folder given to me as "Can view" shows its pictures without asking (card 116).
+        let given_view = acc.view_only(&folder);
+        Ok((folder, ids, role, named, given_view))
     })
     .await
     .unwrap_or_else(|| Err(error(500, "server error")));
-    let (folder, ids, role, named) = match checked {
+    let (folder, ids, role, named, given_view) = match checked {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -298,6 +302,10 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     let f2 = folder.clone();
     let got = off(move || {
         let svc = service(&a.store)?;
+        if !svc.covers(&f2) && given_view {
+            // Previews only: the pictures themselves don't change, so a viewer needn't ask.
+            svc.enable(&f2, "server").ok()?;
+        }
         if !svc.covers(&f2) {
             return Some((false, Vec::new(), HashMap::new(), 0));
         }
@@ -407,6 +415,7 @@ pub(super) fn stack_raw_pairs(photos: Vec<Value>) -> Vec<Value> {
 async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>) -> Response<Body> {
     let q2 = q.clone();
     let checked = blocking(app, move |a| -> Result<Checked, Response<Body>> {
+        super::give_mount_ids(&a.store);
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
         let (folder, role, named) = folder_of(a, &acc, &q2)?;
         let inside = |p: &str| {
@@ -414,11 +423,11 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             parent == folder || folder.is_empty() || parent.starts_with(&format!("{folder}/"))
         };
         let ids = acc.file_paths.iter().filter(|(_, p)| inside(p)).map(|(id, p)| (p.clone(), id.clone())).collect();
-        Ok((folder, ids, role, named))
+        Ok((folder, ids, role, named, false))
     })
     .await
     .unwrap_or_else(|| Err(error(500, "server error")));
-    let (folder, ids, role, named) = match checked {
+    let (folder, ids, role, named, _) = match checked {
         Ok(c) => c,
         Err(r) => return r,
     };

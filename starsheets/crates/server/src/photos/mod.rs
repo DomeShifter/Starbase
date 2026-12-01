@@ -31,6 +31,9 @@
 pub mod albums;
 pub mod crs;
 pub mod decode;
+pub mod describe;
+#[cfg(test)]
+mod describe_tests;
 pub mod edits;
 mod events;
 mod everything;
@@ -38,6 +41,7 @@ pub mod export;
 pub mod faces;
 #[cfg(test)]
 mod faces_tests;
+pub mod forget;
 pub mod index;
 pub mod info;
 pub mod jxl;
@@ -318,6 +322,10 @@ pub struct Photos {
     /// The last full rescan: (started, seconds it took, files found).
     last_scan: Mutex<Option<(u64, f64, usize)>>,
     scanning: AtomicBool,
+    /// Scans finished (from 1, so the first list after start-up runs `give_mount_ids`), and the
+    /// count `give_mount_ids` last ran at.
+    scans_finished: AtomicU64,
+    mount_ids_at: AtomicU64,
     made: AtomicU64,
     cache_bytes: AtomicU64,
     screen_jpeg_bytes: AtomicU64,
@@ -405,6 +413,13 @@ pub fn cache_root(store: &Store) -> PathBuf {
     .0
 }
 
+/// [`Photos::give_mount_ids`] for the Photos lists (under the store lock, before `Access::new`).
+pub(crate) fn give_mount_ids(store: &Store) {
+    if let Some(p) = service(store) {
+        p.give_mount_ids();
+    }
+}
+
 pub fn service(store: &Store) -> Option<Arc<Photos>> {
     let mut all = SERVICES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(p) = all.get(&store.root) {
@@ -460,6 +475,8 @@ impl Photos {
             scan_now: Mutex::default(),
             last_scan: Mutex::new(None),
             scanning: AtomicBool::new(false),
+            scans_finished: AtomicU64::new(1),
+            mount_ids_at: AtomicU64::new(0),
             made: AtomicU64::new(0),
             cache_bytes: AtomicU64::new(0),
             screen_jpeg_bytes: AtomicU64::new(0),
@@ -524,6 +541,33 @@ impl Photos {
         self.watch_folder(folder);
         self.request_scan(folder, true, true);
         Ok(())
+    }
+
+    /// Turns Photos on for every folder an account listed for Photos in Settings > Folders, so
+    /// a listed folder is scanned even when no folder above it was switched on (#146: a folder
+    /// inside an assigned mount, listed as a second Photos folder, stayed empty because the
+    /// scanner only walks switched-on folders). Returns the folders it switched on.
+    pub fn follow_libraries(&self) -> Vec<String> {
+        if !self.store.spaces {
+            return Vec::new();
+        }
+        let mut added = Vec::new();
+        for user in crate::auth::users(&self.store) {
+            for folder in crate::mounts::listed_photo_folders(&self.store, &user) {
+                if !self.covers(&folder) && !added.iter().any(|a: &String| inside(&folder, a)) && self.db().enable(&folder, &user.username).is_ok() {
+                    added.push(folder);
+                }
+            }
+        }
+        if !added.is_empty() {
+            if let Ok(list) = self.db().enabled() {
+                *self.enabled.lock().unwrap_or_else(|e| e.into_inner()) = list;
+            }
+            for folder in &added {
+                self.watch_folder(folder);
+            }
+        }
+        added
     }
 
     /// Turns Photos off for `folder` and every folder inside it: their pictures leave the index
@@ -865,14 +909,22 @@ impl Photos {
         crate::mounts::photo_allows(scope, path)
     }
 
+    /// Whether the scanner reads `path`: the owner's library allows it, or someone else's does
+    /// (a viewer who listed a server folder given to them: the owner never listed it, #365).
+    fn library_ok(libraries: &HashMap<String, Vec<crate::mounts::Root>>, path: &str) -> bool {
+        Self::library_allows(path, libraries.get(crate::store::space_of(path)).map(Vec::as_slice))
+            || libraries.values().any(|roots| crate::mounts::photo_allows(Some(roots), path))
+    }
+
     fn in_current_library(&self, path: &str) -> bool {
-        let scope = self
-            .store
-            .spaces
-            .then(|| crate::auth::users(&self.store))
-            .and_then(|users| users.into_iter().find(|user| user.username == crate::store::space_of(path)))
-            .and_then(|user| crate::mounts::photo_scope(&self.store, &user));
-        Self::library_allows(path, scope.as_deref())
+        if !self.store.spaces {
+            return Self::library_allows(path, None);
+        }
+        let libraries: HashMap<String, Vec<crate::mounts::Root>> = crate::auth::users(&self.store)
+            .into_iter()
+            .filter_map(|user| crate::mounts::photo_scope(&self.store, &user).map(|roots| (user.username, roots)))
+            .collect();
+        Self::library_ok(&libraries, path)
     }
 
     /// Picture files at and below `folder` (only that folder unless `deep`): path → (size,
@@ -895,10 +947,9 @@ impl Photos {
                 // Never through a symbolic link (store.rs walk_dir says why).
                 let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
                 let rel = crate::store::join(&here, &name);
-                let scope = libraries.get(crate::store::space_of(&rel)).map(Vec::as_slice);
-                if !Self::library_allows(&rel, scope)
+                if !Self::library_ok(libraries, &rel)
                     && !(m.is_dir()
-                        && scope.is_some_and(|roots| {
+                        && libraries.values().any(|roots| {
                             roots.iter().any(|r| matches!(r, crate::mounts::Root::Available(root) if crate::mounts::within(root, &rel)))
                         }))
                 {
@@ -946,7 +997,10 @@ impl Photos {
     /// is on for. Returns how many picture files were found; new or changed ones are queued.
     /// Runs on the scanner thread (tests call it directly).
     fn scan(&self, scopes: &[(String, bool)]) -> usize {
-        let scopes = self.covered_scopes(scopes);
+        // A folder just switched on from the list is scanned in this same pass, not an hour later.
+        let mut wanted = scopes.to_vec();
+        wanted.extend(self.follow_libraries().into_iter().map(|f| (f, true)));
+        let scopes = self.covered_scopes(&wanted);
         let libraries: HashMap<_, _> = if self.store.spaces {
             crate::auth::users(&self.store)
                 .into_iter()
@@ -984,7 +1038,7 @@ impl Photos {
         }
         // A picture outside every folder Photos covers is not "gone": its row, faces and names
         // stay (hidden), so a folder added back finds them again.
-        let covered = |path: &str| Self::library_allows(path, libraries.get(crate::store::space_of(path)).map(Vec::as_slice));
+        let covered = |path: &str| Self::library_ok(&libraries, path);
         let gone: Vec<&index::Row> = rows.values().filter(|r| !present.contains_key(&r.path) && covered(&r.path)).collect();
         let mut new: Vec<&String> = present.keys().filter(|p| !rows.contains_key(*p)).collect();
         new.sort();
@@ -1053,7 +1107,34 @@ impl Photos {
         }
         self.enqueue(wait, false);
         self.forget_thumbs(removed_hashes);
+        self.scans_finished.fetch_add(1, Ordering::AcqRel);
         found
+    }
+
+    /// Store ids for the pictures indexed in extra folders (`<account>/starbase-mounts/...`):
+    /// the Photos lists start from the store's ids, and `Store::walk` never goes into those
+    /// folders, so without this they'd stay hidden until someone opened the folder in Drive.
+    /// Reads the index, never the disk tree, and only once per finished scan. Under the store lock.
+    pub(crate) fn give_mount_ids(&self) {
+        let at = self.scans_finished.load(Ordering::Acquire);
+        if self.mount_ids_at.swap(at, Ordering::AcqRel) == at {
+            return;
+        }
+        let paths: Vec<String> = {
+            let db = self.db();
+            // Each account's extra folders, whether Photos is on for one of them or the whole account.
+            let accounts: HashSet<String> = db.enabled().unwrap_or_default().iter().filter_map(|f| f.split('/').next().map(String::from)).collect();
+            accounts
+                .iter()
+                .flat_map(|acct| db.in_folder(&format!("{acct}/{}", crate::mounts::DIRECTORY), true).unwrap_or_default())
+                .map(|r| r.path)
+                .filter(|p| crate::mounts::private_path(p))
+                .collect()
+        };
+        if let Err(e) = self.store.give_extra_ids(&paths) {
+            eprintln!("Photos: couldn't give ids to pictures in extra folders: {e}");
+            self.mount_ids_at.store(0, Ordering::Release);
+        }
     }
 
     /// Asks the scanner thread for a scan of `folder` (deep: with everything inside); `urgent`
@@ -1258,6 +1339,7 @@ impl Photos {
     pub fn full_scan(&self) {
         self.scanning.store(true, Ordering::Relaxed);
         let (started, t) = (now_secs(), Instant::now());
+        self.follow_libraries();
         let on: Vec<(String, bool)> = self.enabled.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|f| (f.clone(), true)).collect();
         let found = if on.is_empty() { 0 } else { self.scan(&on) };
         *self.last_scan.lock().unwrap_or_else(|e| e.into_inner()) = Some((started, t.elapsed().as_secs_f64(), found));

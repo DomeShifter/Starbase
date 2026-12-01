@@ -341,11 +341,14 @@ fn tooltip_count(ctx: &egui::Context) -> usize {
 
 fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
     let others: Vec<Value> = crate::live::others().iter().map(|o| json!({ "username": o.username, "name": o.name })).collect();
+    if crate::house::gallery_shown() {
+        return json!({ "screen": "gallery", "gallery": crate::house::gallery_state(), "snackbar": crate::house::snackbar_state(), "targets": crate::house::targets(ctx) });
+    }
     if !crate::account::app_shown() {
         return json!({ "screen": "signin", "account": crate::account::test_state(ctx) });
     }
     if p.home.active {
-        return json!({ "screen": "home", "home": p.home.test_state(), "tooltips": tooltip_count(ctx), "account": crate::account::test_state(ctx), "targets": crate::house::targets(ctx), "target_sizes": crate::house::target_sizes(ctx), "cmdsearch": crate::house::cmdsearch_state(ctx) });
+        return json!({ "screen": "home", "snackbar": crate::house::snackbar_state(), "message_bar": starbase_design::ui::message_bar::current(ctx).map(|m| json!({ "text": m.text, "action": m.action, "owner": m.owner })), "home": p.home.test_state(), "avatars": starbase_design::ui::avatars_drawn().into_iter().collect::<std::collections::BTreeMap<_, _>>(), "tooltips": tooltip_count(ctx), "account": crate::account::test_state(ctx), "targets": crate::house::targets(ctx), "target_sizes": crate::house::target_sizes(ctx), "cmdsearch": crate::house::cmdsearch_state(ctx) });
     }
     let Some(doc) = p.app.session.active() else {
         return json!({ "screen": "sheet", "file": null, "mention": crate::notes::mentions::test_state() });
@@ -413,6 +416,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
     json!({
         "screen": "sheet",
         // The top bar (card #51): the save icon's state and the word beside it.
+        "header": ctx.data(|m| m.get_temp::<(String, usize, usize, f32)>(egui::Id::unique(crate::shell::HEADER_STATE))).map(|(chip, shown, all, gap)| json!({"chip": chip, "menus_shown": shown, "menus": all, "gap": gap})),
         "bar": ctx.data(|m| m.get_temp::<(&'static str, &'static str)>(egui::Id::unique("starbase_bar_state"))).map(|(k, w)| json!({"save": k, "word": w})),
         "mention": crate::notes::mentions::test_state(),
         "spell": crate::spelling::test_state(p.app.editor.as_ref().map(|e| e.text.as_str())),
@@ -435,6 +439,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "sheets": sheets,
         "active": active.a1(),
         "selection": ranges.join(","),
+        "avatars": starbase_design::ui::avatars_drawn().into_iter().collect::<std::collections::BTreeMap<_, _>>(),
         "freeze": wb.active().and_then(|s| s.freeze).map(|(r, c)| json!({ "rows": r, "cols": c })),
         // The sheet's grid size (rows × columns); `sized` false = Excel's full grid.
         "grid": wb.active().map(|s| json!({ "rows": s.row_count(), "cols": s.col_count(), "sized": s.grid_rows.is_some() })),

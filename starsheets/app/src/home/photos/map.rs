@@ -32,6 +32,13 @@ const LABEL: Color32 = crate::theme::rgb(starbase_design::current::photos::MAP_L
 const CLUSTER: f32 = 72.0;
 /// A stack's cover side.
 const THUMB: f32 = 56.0;
+/// A marker's square while its picture loads (never white).
+const MARKER_GREY: Color32 = crate::theme::rgb(starbase_design::current::photos::MAP_MARKER);
+/// Width of each half of the List/Map switch, and its height.
+const SWITCH_HALF: f32 = 64.0;
+const SWITCH_H: f32 = 32.0;
+/// Gap between the map edge and the controls on it.
+const EDGE: f32 = 12.0;
 const MIN_ZOOM: f32 = 0.0;
 const MAX_ZOOM: f32 = 18.0;
 /// The offline preview needs a wide enough view for the bundled map's regional detail.
@@ -281,7 +288,9 @@ pub(in crate::home) struct PlacesMap {
     /// The stack open in the bottom strip (picture indexes).
     open: Option<Vec<usize>>,
     /// Stacks drawn last frame, for the test hook: (screen rect, picture indexes).
-    drawn: Vec<(Rect, Vec<usize>)>,
+    drawn: Vec<(Rect, Vec<usize>, bool)>,
+    /// The List/Map switch and the +, −, fit-all buttons as drawn last frame (test hook).
+    ctl: Vec<(&'static str, Rect)>,
     /// Thumbnails on screen in the open strip last frame (screen rects, clipped to the panel).
     strip: Vec<Rect>,
     /// What the open strip drew last frame, for the test hook.
@@ -362,6 +371,32 @@ fn fill_uv(tw: f32, th: f32, r: Rect) -> Rect {
     }
 }
 
+/// The segmented List | Map switch drawn in `rect`: `list` says which half is lit. Returns the
+/// half just clicked (true = List). Targeted `places:switch-list` / `places:switch-map`.
+pub(super) fn places_switch(ui: &mut Ui, rect: Rect, list: bool) -> Option<bool> {
+    let dark = theme::rgba(starbase_design::current::photos::MAP_SCRIM);
+    ui.painter().rect_filled(rect, 16, dark);
+    let mut hit = None;
+    for (i, (name, label)) in [("list", "List"), ("map", "Map")].into_iter().enumerate() {
+        let half = Rect::from_min_size(rect.min + vec2(i as f32 * SWITCH_HALF, 0.0), vec2(SWITCH_HALF, SWITCH_H));
+        let on = (i == 0) == list;
+        let resp = ui.interact(half, ui.scope_id().with(("places-switch", name)), Sense::click());
+        if on {
+            ui.painter().rect_filled(half.shrink(2.0), 14, theme::BLUE);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(half.shrink(2.0), 14, theme::rgba(starbase_design::current::photos::MAP_SWITCH_LIT));
+        }
+        let colour = if on { Color32::WHITE } else { LABEL };
+        ui.painter().text(half.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(house::BODY), colour);
+        house::target(ui.ctx(), &format!("places:switch-{name}"), half);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, label));
+        if resp.clicked() && !on {
+            hit = Some(i == 0);
+        }
+    }
+    hit
+}
+
 impl PlacesMap {
     /// Opens a stack in the bottom strip: newest first, scrolled to the top.
     fn open_stack(&mut self, mut ix: Vec<usize>) {
@@ -425,7 +460,8 @@ impl PlacesMap {
         json!({
             "list": self.list, "loaded": self.loaded, "zoom": self.zoom, "centre": self.centre, "pictures": self.pics.len(),
             "tiles": self.tiles.as_ref().map(|t| &t.1), "view": self.view.as_ref().map(r),
-            "stacks": self.drawn.iter().map(|(rc, ix)| json!({"rect": r(rc), "count": ix.len()})).collect::<Vec<_>>(),
+            "stacks": self.drawn.iter().map(|(rc, ix, ok)| json!({"rect": r(rc), "count": ix.len(), "loaded": *ok, "badge": ix.len() > 1})).collect::<Vec<_>>(),
+            "controls": self.ctl.iter().map(|(n, rc)| json!({"name": n, "rect": r(rc)})).collect::<Vec<_>>(),
             "open": self.open.as_ref().map(Vec::len), "strip": self.strip.iter().map(r).collect::<Vec<_>>(),
             "strip_body": self.seen.body.as_ref().map(r), "strip_first": self.seen.first, "strip_rows": self.seen.rows,
             "strip_row_h": self.seen.row_h, "strip_scroll": self.seen.offset, "strip_total": self.seen.total,
@@ -459,7 +495,7 @@ impl PhotoMode {
         self.draw_tiles(&ctx, store, &painter, view);
         (self.map.centre, self.map.zoom) = saved;
         let pin = view.center();
-        painter.circle_filled(pin, 7.0, Color32::from_rgb(0xEA, 0x43, 0x35));
+        painter.circle_filled(pin, 7.0, crate::theme::rgb(starbase_design::current::photos::MAP_PIN));
         painter.circle_stroke(pin, 7.0, Stroke::new(2.0, Color32::WHITE));
         house::target(&ctx, "viewer:info:map", view);
         ui.interact(view, egui::Id::unique("info_mini_map"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
@@ -487,25 +523,10 @@ impl PhotoMode {
             self.map.fitted = false;
             self.map.open = None;
         }
-        // Card 127 step 1: the buttons sit at the right of the title row (right to left, so
-        // they read List, Fit all, −, +); step 6 moves them onto the map's corner.
         house::page_title_row(ui, "places", "Places", |ui| {
-            if self.pill(ui, "+", false) {
-                let v = self.map.view.unwrap_or(Rect::ZERO);
-                self.map.zoom_at(v, v.center(), 1.0);
-            }
-            if self.pill(ui, "−", false) {
-                let v = self.map.view.unwrap_or(Rect::ZERO);
-                self.map.zoom_at(v, v.center(), -1.0);
-            }
-            if self.pill(ui, "Fit all", false) {
-                self.map.fitted = false;
-            }
-            if self.pill(ui, "List", false) {
-                self.map.list = true;
-            }
             if self.map.loaded && self.map.pics.is_empty() {
-                ui.label(RichText::new("No pictures with a position (GPS) yet.").size(house::NOTE).color(theme::text_dim()));
+                let filtered = !self.shell.query.trim().is_empty() || self.shell.types.iter().any(|t| *t);
+                ui.label(RichText::new(places_empty_text(filtered)).size(house::NOTE).color(theme::text_dim()));
             }
         });
         ui.add_space(house::S);
@@ -527,8 +548,15 @@ impl PhotoMode {
         if let Some((_, credit)) = &self.map.tiles
             && self.map.zoom >= TILES_FROM
         {
-            painter.text(view.max - vec2(6.0, strip_h + 4.0), egui::Align2::RIGHT_BOTTOM, credit, egui::FontId::proportional(house::CAPS), LABEL);
+            painter.text(
+                pos2(view.min.x + 6.0, view.max.y - strip_h - 4.0),
+                egui::Align2::LEFT_BOTTOM,
+                credit,
+                egui::FontId::proportional(house::CAPS),
+                LABEL,
+            );
         }
+        self.map_controls(ui, view, strip_h);
         self.map.strip.clear();
         if self.map.open.is_none() {
             self.map.seen = StripSeen::default();
@@ -536,6 +564,35 @@ impl PhotoMode {
         }
         if self.map.open.is_some() {
             self.strip_ui(ui, &ctx, store, strip);
+        }
+    }
+
+    /// The List/Map switch (top right) and the round +, −, fit-all buttons (bottom right).
+    fn map_controls(&mut self, ui: &mut Ui, view: Rect, strip_h: f32) {
+        self.map.ctl.clear();
+        let sw = Rect::from_min_size(pos2(view.max.x - EDGE - 2.0 * SWITCH_HALF, view.min.y + EDGE), vec2(2.0 * SWITCH_HALF, SWITCH_H));
+        if let Some(list) = places_switch(ui, sw, false) {
+            self.map.list = list;
+        }
+        self.map.ctl.push(("switch", sw));
+        let side = house::BUTTON_HEIGHT;
+        let gap = 6.0;
+        let x = view.max.x - EDGE - side;
+        let mut y = view.max.y - strip_h - EDGE - 3.0 * side - 2.0 * gap;
+        for (name, icon, tip) in [("zoom-in", "add", "Zoom in"), ("zoom-out", "remove", "Zoom out"), ("fit-all", "fit_screen", "Show all pictures")] {
+            let r = Rect::from_min_size(pos2(x, y), Vec2::splat(side));
+            y += side + gap;
+            ui.painter().circle_filled(r.center(), side / 2.0, theme::rgba(starbase_design::current::photos::MAP_SCRIM));
+            let resp = ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| house::icon_button(ui, icon, tip, false)).inner;
+            house::target(ui.ctx(), &format!("places:{name}"), r);
+            self.map.ctl.push((name, r));
+            if resp.clicked() {
+                match name {
+                    "zoom-in" => self.map.zoom_at(view, view.center(), 1.0),
+                    "zoom-out" => self.map.zoom_at(view, view.center(), -1.0),
+                    _ => self.map.fitted = false,
+                }
+            }
         }
     }
 
@@ -627,7 +684,8 @@ impl PhotoMode {
                 }
             }
             // Town names, more of them as you zoom in.
-            let most = (m.zoom * 2.5) as u8;
+            // Far out only the biggest cities; the rest as you zoom in.
+            let most = if m.zoom < 2.0 { 0 } else { ((m.zoom - 2.0) * 2.0 + 1.0) as u8 };
             for l in wd.labels.iter().filter(|l| l.rank <= most) {
                 let at = m.to_screen(view, l.at, shift);
                 if view.contains(at) {
@@ -680,11 +738,13 @@ impl PhotoMode {
                 let cover = &self.map.pics[ix[0]];
                 let (id, v) = (cover.id.clone(), cover.v.clone());
                 painter.rect_filled(r.expand(2.0), 6, Color32::WHITE);
-                painter.rect_filled(r, 4, LAND);
+                painter.rect_filled(r, 4, MARKER_GREY);
                 self.want_id(ctx, store, &id, v.as_deref(), SMALL);
+                let mut loaded = false;
                 if let Some(t) = self.tex.get(&(id, SMALL), self.frame) {
                     let [tw, th] = t.size();
-                    painter.image(t.id(), r, super::cover_uv(tw as f32, th as f32), Color32::WHITE);
+                    starbase_design::ui::small_round(egui::Image::new((t.id(), r.size())).uv(super::cover_uv(tw as f32, th as f32))).paint_at(ui, r);
+                    loaded = true;
                 }
                 if ix.len() > 1 {
                     let b = r.right_top() + vec2(-2.0, 2.0);
@@ -696,7 +756,7 @@ impl PhotoMode {
                 if click.is_some_and(|c| r.contains(c) && c.y < view.max.y - strip_h) {
                     clicked = Some(ix.clone());
                 }
-                self.map.drawn.push((r, ix.clone()));
+                self.map.drawn.push((r, ix.clone(), loaded));
             }
         }
         if let Some(ix) = clicked {
@@ -709,7 +769,7 @@ impl PhotoMode {
     fn strip_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, strip: Rect) {
         let Some(ix) = self.map.open.clone() else { return };
         let painter = ui.painter_at(strip);
-        painter.rect_filled(strip, 0, Color32::from_rgba_unmultiplied(0x10, 0x11, 0x14, 240));
+        painter.rect_filled(strip, 0, theme::rgba(starbase_design::current::photos::MAP_SCRIM));
         let head = Rect::from_min_size(strip.min, vec2(strip.width(), 36.0));
         let n = ix.len();
         let place = self.map.pics[ix[0]].place.clone().unwrap_or_default();
@@ -772,7 +832,7 @@ impl PhotoMode {
                         ui.painter().image(t.id(), r, fill_uv(tw as f32, th as f32, r), Color32::WHITE);
                     }
                     if resp.hovered() {
-                        ui.painter().rect_filled(r, 4, Color32::from_black_alpha(40));
+                        ui.painter().rect_filled(r, 4, theme::rgba(starbase_design::current::photos::MAP_TILE_SHADE));
                     }
                     let shown = r.intersect(clip);
                     if shown.height() >= 4.0 && shown.width() >= 4.0 {
@@ -859,8 +919,19 @@ impl PhotoMode {
     }
 }
 
+/// The Places empty line: says so when a search or type filter hides the pictures (review #12).
+fn places_empty_text(filtered: bool) -> &'static str {
+    if filtered { "No pictures with a position match the search or filter." } else { "No pictures with a position (GPS) yet." }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn places_empty_says_when_filtered() {
+        assert!(super::places_empty_text(true).contains("match"));
+        assert!(super::places_empty_text(false).contains("yet"));
+    }
+
     use super::*;
 
     #[test]

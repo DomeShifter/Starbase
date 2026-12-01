@@ -5,8 +5,8 @@ Chromium + Firefox. Light by default; dark with STARBASE_THEME=dark.
 Run:  python3 testing/folder-picker-input.py --testn N
 
 Real clicks/keys: right-click the avatar > Settings > Folders > Drive folders > Edit (the "Change folder" pop-up);
-it opens inside the current folder; the breadcrumb's "My Files" goes back up; a double-click on PickA goes inside
-(breadcrumb My Files › PickA); the ▸ arrow on Inner goes inside it; Backspace goes back up; a click on Inner
+it opens inside the current folder; the breadcrumb's "Starbase Drive" goes back up; a double-click on PickA goes inside
+(breadcrumb Starbase Drive › PickA); the ▸ arrow on Inner goes inside it; Backspace goes back up; a click on Inner
 selects it and the main button reads "Use Inner"; Esc closes without changing the list; reopen, select Inner,
 press "Use Inner": the Drive list now shows ada/PickA/Inner. Restores the Drive list at the end.
 Counts changes against what it read first (the test library is not empty)."""
@@ -50,7 +50,7 @@ def check(browser, testn):
         s.click_text(f"{P}:crumb:0")
         assert s.wait_for(lambda: ed().get("at") == "" and "PickA" in ed().get("folders", []), secs=8), ("crumb", ed())
         s.double_click_text(f"{P}:browse:PickA")
-        assert s.wait_for(lambda: ed().get("crumbs") == ["My Files", "PickA"], secs=8), ("double-click", ed())
+        assert s.wait_for(lambda: ed().get("crumbs") == ["Starbase Drive", "PickA"], secs=8), ("double-click", ed())
         assert s.wait_for(lambda: "Inner" in ed().get("folders", []), secs=8), ed()
         s.click_text(f"{P}:open:Inner")
         assert s.wait_for(lambda: ed().get("at") == "PickA/Inner" and not ed().get("loading"), secs=8), ("arrow", ed())
@@ -59,7 +59,7 @@ def check(browser, testn):
         assert s.wait_for(lambda: ed().get("at") == "PickA" and not ed().get("loading"), secs=8), ("backspace", ed())
         s.click_text(f"{P}:browse:Inner")
         assert s.wait_for(lambda: ed().get("selected") == "Inner", secs=6), ("select", ed())
-        assert ed().get("main") == "Use Inner" and ed().get("will_use") == "Will use: My Files › PickA › Inner", ed()
+        assert ed().get("main") == "Use Inner" and ed().get("will_use") == "Will use: Starbase Drive › PickA › Inner", ed()
         s.shot(f"{browser}-picker-selected")
         s.key("Escape")
         assert s.wait_for(lambda: not state().get("editor"), secs=6), "Esc did not close"

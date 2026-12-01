@@ -9,6 +9,11 @@ use crate::theme::rgb;
 use starbase_design::current as d;
 use starbase_design::ui;
 
+// The house style's step 1 pieces (house-style.md): settings_section, list, list_row, snackbar…
+#[path = "house_kit.rs"]
+mod kit;
+pub use kit::*;
+
 /// A premultiplied `[r, g, b, a]` from the design crate (all look values live in crates/design).
 const fn premultiplied([r, g, b, a]: [u8; 4]) -> Color32 {
     Color32::from_rgba_premultiplied(r, g, b, a)
@@ -72,6 +77,17 @@ pub const MENU_INSET: i8 = d::size::MENU_INSET;
 /// dark text and card colours, with `accent` (green or blue) on the main button.
 pub fn look_in(accent: Color32) -> ui::Look {
     ui::Look { accent, on_accent: Color32::WHITE, ..look() }
+}
+
+/// The house style's palette for the current look (Photo Mode's dark look answers dark).
+pub fn palette() -> starbase_design::deep_space::Palette {
+    starbase_design::deep_space::palette(theme::photo_dark())
+}
+
+/// The shared pieces' colours with the house style's navy main colour and its red for danger.
+pub fn house_look() -> ui::Look {
+    let p = palette();
+    ui::Look { accent: rgb(p.fill), on_accent: rgb(p.on), edge: rgb(p.outline), danger: rgb(p.error), ..look() }
 }
 
 /// [`look_in`] for menus and quiet buttons: the current theme's colours as they are.
@@ -143,6 +159,17 @@ pub fn confirm(ctx: &egui::Context, name: &str, title: &str, line: &str, action:
     answer
 }
 
+/// [`confirm`] with `extra` under the line (e.g. an owner-only "for everyone" checkbox).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn confirm_with(ctx: &egui::Context, name: &str, title: &str, line: &str, action: &str, extra: impl FnOnce(&mut Ui)) -> ui::Confirm {
+    crate::input::note_modal(ctx);
+    let (answer, rects) = ui::confirm_dialog_with(ctx, &look(), name, title, line, action, extra);
+    for (rect, which) in rects.into_iter().zip(["cancel", "ok"]) {
+        target(ctx, &format!("{name}:{which}"), rect);
+    }
+    answer
+}
+
 /// Where the labelled controls were last drawn, keyed by label, with the pass that drew them.
 #[derive(Clone, Default)]
 struct Targets(std::collections::BTreeMap<String, (u64, egui::Rect)>);
@@ -152,6 +179,13 @@ struct Targets(std::collections::BTreeMap<String, (u64, egui::Rect)>);
 pub fn target(ctx: &egui::Context, label: &str, rect: egui::Rect) {
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Targets>(egui::Id::NULL).0.insert(label.to_owned(), (pass, rect)));
+}
+
+/// Where `label` was drawn in this pass, if it was (to give a control a second, older name).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn target_rect(ctx: &egui::Context, label: &str) -> Option<egui::Rect> {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<Targets>(egui::Id::NULL)).and_then(|t| t.0.get(label).filter(|(p, _)| *p == pass).map(|(_, r)| *r))
 }
 
 /// The controls drawn in the latest pass: label → centre `[x, y]` in points (CSS pixels at 100%).
@@ -413,7 +447,7 @@ pub(crate) const PHOTOS_SCAN_SAID: &str = "starbase_photos_scan_said";
 pub fn empty_view(ui: &mut Ui, key: &str, icon: &str, heading: &str, line: &str, button: Option<&str>, second: Option<&str>) -> Option<EmptyClick> {
     let img = crate::icons::icon_in(icon, theme::text_dim());
     let top = ui.cursor().top();
-    let got = ui::empty_page(ui, &look_in(BLUE), img, heading, line, button, second);
+    let got = ui::empty_page(ui, &house_look(), img, heading, line, button, second);
     let ctx = ui.ctx().clone();
     target(&ctx, &format!("empty:{key}"), egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top()));
     let mut click = None;
@@ -702,9 +736,9 @@ pub fn text(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(BODY).color(theme::text()));
 }
 
-/// The main button: a green pill with white text.
+/// The main button: a navy pill (`deep_space` `fill`) with `on` text, light or dark (house style).
 pub fn primary(text: &str) -> ui::Pill {
-    primary_in(text, GREEN)
+    ui::primary_button(&house_look(), text)
 }
 
 /// A main button in another accent ([`BLUE`] in the Share dialog, as in Google's).
@@ -722,9 +756,9 @@ pub fn primary_off(text: &str) -> ui::Pill {
     primary(text)
 }
 
-/// Any other button: a white pill with a grey outline and green text.
+/// Any other button: a pill with a 1 px `outline` edge and navy (`accent`) text.
 pub fn secondary(text: &str) -> ui::Pill {
-    secondary_in(text, GREEN)
+    ui::secondary_button(&house_look(), text)
 }
 
 /// Any other button, its text in another accent.
@@ -732,20 +766,33 @@ pub fn secondary_in(text: &str, accent: Color32) -> ui::Pill {
     ui::secondary_button(&look_in(accent), text)
 }
 
-/// A text-only button (green, no outline), for actions inside a list such as "Restore".
+/// A text-only button (navy `accent`, no outline), for actions inside a list such as "Restore".
 pub fn link(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_string()).size(BODY).color(GREEN)).frame(false)
+    text_button(text)
 }
 
 /// A dialog's buttons, at the bottom right with 24 px above and 8 px between. The last one is
 /// the main (green) one. Returns the index of the one clicked.
 pub fn actions(ui: &mut Ui, labels: &[&str]) -> Option<usize> {
-    actions_in(ui, labels, GREEN)
+    footer(ui, labels, &house_look(), true)
 }
 
 /// A dialog's buttons in another accent.
 pub fn actions_in(ui: &mut Ui, labels: &[&str], accent: Color32) -> Option<usize> {
     footer(ui, labels, &look_in(accent), true)
+}
+
+/// `actions_in` with each button's own enabled state; also returns every button's rect.
+pub fn actions_each(ui: &mut Ui, labels: &[&str], accent: Color32, enabled: &[bool]) -> (Option<usize>, Vec<egui::Rect>) {
+    let rs = ui::dialog_footer_each(ui, &look_in(accent), labels, enabled);
+    let mut hit = None;
+    for (i, (l, r)) in labels.iter().zip(&rs).enumerate() {
+        target(ui.ctx(), l, r.rect);
+        if r.clicked() {
+            hit = Some(i);
+        }
+    }
+    (hit, rs.iter().map(|r| r.rect).collect())
 }
 
 /// `actions_in` with a light accent: `ink` is the main button's text colour.
@@ -756,7 +803,7 @@ pub fn actions_on(ui: &mut Ui, labels: &[&str], accent: Color32, ink: Color32) -
 /// A dialog's buttons with the main (last) one greyed out and not clickable while `main_on` is
 /// false, e.g. "Add" before anything is chosen.
 pub fn actions_gated(ui: &mut Ui, labels: &[&str], main_on: bool) -> Option<usize> {
-    footer(ui, labels, &look_in(GREEN), main_on)
+    footer(ui, labels, &house_look(), main_on)
 }
 
 /// The dialog footer in `look`, the main (last) button greyed out until `ready`.
@@ -1133,38 +1180,45 @@ mod tests {
     }
 }
 
-static TOAST: std::sync::Mutex<Option<(String, f64)>> = std::sync::Mutex::new(None);
-
-/// A short confirmation at the bottom of the screen ("Sharing saved"). Shown for 2.5 s by `show_toast`.
+/// A short confirmation on the shared message bar ("Sharing saved"; `ui::message_bar`).
 pub fn toast(ctx: &egui::Context, text: &str) {
-    let until = ctx.input(|i| i.time) + 2.5;
-    *TOAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((text.to_string(), until));
-    ctx.request_repaint();
+    starbase_design::ui::message_bar::say(ctx, "app", text, None);
 }
 
-/// The toast showing now, if any (for the test hook; `show_toast` clears it once it has run out).
+/// The app-wide message showing now, if any (for the test hook).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn toast_text() -> Option<String> {
-    TOAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(t, _)| t.clone())
+    TOAST_SEEN.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+static TOAST_SEEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Draws the shared message bar (once a frame, however many screens call it) and names its
+/// targets: `message-bar`, `message-bar:action`, `message-bar:close`.
+pub fn show_message(ctx: &egui::Context) -> starbase_design::ui::MessageBarOut {
+    show_message_in(ctx, None)
+}
+
+/// Like [`show_message`], on the bottom-left edge of `inside` (a dialog) when given.
+pub fn show_message_in(ctx: &egui::Context, inside: Option<egui::Rect>) -> starbase_design::ui::MessageBarOut {
+    let out = starbase_design::ui::message_bar::show_in(ctx, crate::theme::look(), inside);
+    *TOAST_SEEN.lock().unwrap_or_else(|e| e.into_inner()) = starbase_design::ui::message_bar::current(ctx).map(|m| m.text);
+    name_message_targets(ctx, &out);
+    out
+}
+
+/// Names a drawn message bar's parts for the test hook.
+pub fn name_message_targets(ctx: &egui::Context, out: &starbase_design::ui::MessageBarOut) {
+    for (name, rect) in [("message-bar", out.bar), ("message-bar:action", out.action), ("message-bar:close", out.close)] {
+        if let Some(r) = rect {
+            target(ctx, name, r);
+        }
+    }
 }
 
 /// Draws the current toast, if any. Call once a frame from a screen that can raise one.
 pub fn show_toast(ctx: &egui::Context) {
-    let Some((text, until)) = TOAST.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
-    if ctx.input(|i| i.time) >= until {
-        *TOAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        return;
-    }
-    egui::Area::new(egui::Id::unique("house_toast_area"))
-        .order(egui::Order::Tooltip)
-        .anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -32.0))
-        .interactable(false)
-        .show(ctx, |ui| {
-            Frame::new().fill(Color32::from_rgb(40, 40, 40)).corner_radius(8).inner_margin(vec2(16.0, 10.0)).show(ui, |ui| {
-                ui.label(RichText::new(text).size(BODY).color(Color32::WHITE));
-            });
-        });
-    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    show_message(ctx);
 }
 
 /// A shared side panel's remembered state (`starbase_design::ui::side_panel`, card #54). On the web

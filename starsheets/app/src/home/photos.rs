@@ -27,6 +27,7 @@ mod people;
 mod pick;
 pub(crate) mod scan;
 mod scrub;
+pub(super) mod search;
 mod share;
 pub(super) mod shell;
 mod timeline;
@@ -218,6 +219,7 @@ pub(super) fn stars_on(ids: &[String], photos: &[Pic], drive: impl Fn(&str) -> O
 }
 
 /// Answers, from the network or a decoder (possibly another thread on the desktop).
+#[allow(clippy::large_enum_variant)] // a Card grew by the people count (card 111); answers are few
 pub(super) enum Got {
     Listed(u64, Result<Json, String>),
     /// How many pictures the subfolders of an empty folder hold.
@@ -231,6 +233,12 @@ pub(super) enum Got {
     Cards(albums::Tab, Json),
     /// Every picture with a position, for the Places map (map.rs).
     Map(Json),
+    /// A person's pictures, for their search chip (search.rs).
+    PersonPics(String, Json),
+    /// The AI tags settings, for whether descriptive search is offered (card 144).
+    DescribeState(Json),
+    /// A descriptive search's matches: the phrase and `{"found": [{"v", "score"}]}`.
+    Described(String, Json),
     /// The Duplicates list for a folder (dups.rs).
     Dups(String, Json),
     Opened(albums::Tab, String, Json),
@@ -355,6 +363,8 @@ pub const LOCKED_HINT: &str = "Hide private pictures: right-click a picture and 
 pub(super) struct PhotoMode {
     /// The switch: show folders as photos.
     pub on: bool,
+    /// The view the search text was typed in: leaving it clears the search (review #11).
+    pub search_tab: albums::Tab,
     /// The shared viewer opened from Drive, independently of the photo library.
     pub drive_viewer: bool,
     booted: bool,
@@ -422,6 +432,16 @@ pub(super) struct PhotoMode {
     pub dated: timeline::Dated,
     /// The folder filter in the library's title row, filled by the shell each frame (None: not shown).
     pub folder_chip: Option<FolderChip>,
+    /// The folder tree (shared tree, card tree PR 3): rows, open folders, Find, focus.
+    pub ftree: crate::foldertree::Tree,
+    /// Pictures directly in each folder, from the last whole-library listing (None: not yet).
+    pub counts: Option<std::collections::BTreeMap<String, u64>>,
+    /// The count line the folder header drew this frame (the grid bar then leaves its own out).
+    pub header_count: Option<String>,
+    /// The count the grid bar drew this frame (test hook: the count must show once).
+    bar_count: Option<String>,
+    /// The tree's switch side, remembered (None: not read from the settings yet).
+    pub tree_side: Option<crate::foldertree::Scope>,
     /// Upload from this device (upload.rs).
     pub up: upload::Uploads,
     /// Photo Mode's room: dark look, set of pictures, type filter, search (shell.rs).
@@ -434,6 +454,8 @@ pub(super) struct PhotoMode {
     keys_free: bool,
     /// The grid's ⋮ menu (View options, Slideshow) is open (card 127).
     pub(super) more_open: bool,
+    /// The search suggestions under "Search photos" are showing (card 127 step 5).
+    pub(super) suggest_open: bool,
     /// Ctrl/⌘-V presses the grid acted on (test hook: tells a lost key from a lost paste).
     paste_keys: u32,
     /// The folder menu's Paste has something to take (Starbase's own Copy, or an https page that may
@@ -444,6 +466,7 @@ pub(super) struct PhotoMode {
 impl Default for PhotoMode {
     fn default() -> PhotoMode {
         PhotoMode {
+            search_tab: albums::Tab::default(),
             on: false,
             drive_viewer: false,
             booted: false,
@@ -488,14 +511,26 @@ impl Default for PhotoMode {
             lk: locked::Locked::default(),
             dated: timeline::Dated::default(),
             folder_chip: None,
+            ftree: crate::foldertree::Tree::default(),
+            counts: None,
+            header_count: None,
+            bar_count: None,
+            tree_side: None,
             out: Vec::new(),
             bg_open: false,
             keys_free: false,
             more_open: false,
+            suggest_open: false,
             paste_keys: 0,
             can_paste: false,
         }
     }
+}
+
+/// True when the search text should be cleared: the user moved to another view (Places,
+/// People, ...) since typing it, so it must not silently filter that view (review #11, #12).
+pub(super) fn search_left(typed_in: albums::Tab, now: albums::Tab, query: &str) -> bool {
+    typed_in != now && !query.trim().is_empty()
 }
 
 impl PhotoMode {
@@ -686,8 +721,21 @@ impl PhotoMode {
         self.can_enable = v["can_enable"].as_bool().unwrap_or(false);
         self.can_disable = v["can_disable"].as_bool().unwrap_or(false);
         self.waiting = v["waiting"].as_u64().unwrap_or(0);
+        if self.shell.scope == shell::Scope::All && self.alb.tab == albums::Tab::Photos {
+            self.counts = Some(folder_counts(v));
+        }
         let pics = Self::parse_pics(v);
         self.set_pics(pics);
+    }
+
+    /// The tree switch's side (Include subfolders until changed; remembered per app).
+    pub(super) fn tree_scope(&mut self, store: &Backend) -> crate::foldertree::Scope {
+        *self.tree_side.get_or_insert_with(|| super::viewopts::load_tree_scope(store, "tree_scope_photos", crate::foldertree::Scope::WithSubfolders))
+    }
+
+    pub(super) fn set_tree_scope(&mut self, store: &Backend, side: crate::foldertree::Scope) {
+        self.tree_side = Some(side);
+        super::viewopts::save_tree_scope(store, "tree_scope_photos", side);
     }
 
     fn parse_pics(v: &Json) -> Vec<Pic> {
@@ -732,7 +780,7 @@ impl PhotoMode {
     /// The picture with id `id` in the full list and the shown one (search hits change with its
     /// labels or AI tags), changed by `f`; the search runs again.
     pub(super) fn edit_pic(&mut self, id: &str, f: impl Fn(&mut Pic)) {
-        for p in self.shell.full.iter_mut().filter(|p| p.id == id) {
+        for p in self.shell.full.iter_mut().chain(self.pics.iter_mut()).filter(|p| p.id == id) {
             f(p);
         }
         self.refilter();
@@ -786,6 +834,16 @@ impl PhotoMode {
             match g {
                 Got::Cards(t, v) => self.alb.take_cards(t, &v),
                 Got::Map(v) => self.map.take(&v),
+                Got::PersonPics(id, v) => {
+                    let ids = Self::parse_pics(&v).into_iter().map(|p| p.id).collect();
+                    self.shell.people_files.insert(id, ids);
+                    self.refilter();
+                }
+                Got::DescribeState(v) => self.shell.describe_on = v["describe"]["usable"].as_bool() == Some(true),
+                Got::Described(q, v) => {
+                    self.shell.take_described(&q, &v);
+                    self.refilter();
+                }
                 Got::Opened(t, key, v) => self.take_opened(t, &key, &v),
                 Got::AlbumMembers(key, v) => self.alb.share.take_members(&key, &v),
                 Got::AlbumUsers(v) => self.alb.share.take_users(&v),
@@ -1268,6 +1326,7 @@ impl PhotoMode {
         self.pick_ui(ui, store);
         self.upload_ui(ui);
         ui.add_space(house::S);
+        self.search_chips_ui(ui, store);
         if self.pics.is_empty() {
             if self.loading {
                 ui.add_space(house::XL);
@@ -1410,7 +1469,11 @@ impl PhotoMode {
         }
         // Esc clears the selection, Ctrl/⌘-A selects every picture listed (when no viewer, dialog
         // or text box has the keys).
-        let free = self.viewer.is_none() && self.pick.dialog.is_none() && self.pick.picker.is_none() && ctx.memory(|m| m.focused().is_none());
+        let free = self.viewer.is_none()
+            && !self.alb.share.is_open()
+            && self.pick.dialog.is_none()
+            && self.pick.picker.is_none()
+            && ctx.memory(|m| m.focused().is_none());
         self.keys_free = free;
         if free && !self.alb.selected.is_empty() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.clear_selection();
@@ -1564,11 +1627,15 @@ impl PhotoMode {
                 ui.set_min_height(house::BUTTON_HEIGHT);
             }
             let n = self.pics.len();
-            let mut text = format!("{n} {}", if n == 1 { "picture" } else { "pictures" });
+            // In a folder the header's count line is the one count; the grid bar only adds "preparing".
+            let mut text = if self.header_count.is_some() { String::new() } else { format!("{n} {}", if n == 1 { "picture" } else { "pictures" }) };
             if self.waiting > 0 {
-                text.push_str(&format!(" · preparing {}", self.waiting));
+                text.push_str(&format!("{}preparing {}", if text.is_empty() { "" } else { " · " }, self.waiting));
             }
-            ui.label(RichText::new(text).size(house::NOTE).color(theme::text_dim()));
+            self.bar_count = Some(text.clone()).filter(|t| !t.is_empty());
+            if !text.is_empty() {
+                ui.add(egui::Label::new(RichText::new(text).size(house::NOTE).color(theme::text_dim())).wrap_mode(egui::TextWrapMode::Extend));
+            }
             self.folder_chip_ui(ui);
         });
     }
@@ -1578,7 +1645,7 @@ impl PhotoMode {
         let line = if self.can_enable {
             "Starbase makes small previews of the pictures in this folder and the folders inside it. The pictures themselves don't change."
         } else {
-            "Ask the folder's owner to turn on Photos here."
+            "Only someone who can change this folder can turn on Photos here. Ask them to."
         };
         let main = self.can_enable.then_some("Turn on");
         match house::empty_view(ui, "ask", "photo_library", "Show this folder as photos?", line, main, Some("Show as files")) {
@@ -1598,6 +1665,7 @@ impl PhotoMode {
     pub(super) fn test_state(&self, shown: bool) -> Json {
         use serde_json::json;
         let has = |id: &str, s: u32| self.tex.has(&(id.to_string(), s));
+        let count_lines: Vec<String> = [self.header_count.clone(), self.bar_count.clone()].into_iter().flatten().collect();
         json!({
             "on": self.on,
             "bgMenuOpen": self.bg_open,
@@ -1625,6 +1693,14 @@ impl PhotoMode {
             "dark": crate::theme::photo_dark(),
             "query": self.shell.query,
             // The search results' names in order (own-word hits first), at most 50.
+            // Card 127 step 5: the suggestions under the search box (group + label + key, in order)
+            // and the filter chips on the results.
+            "suggestOpen": self.suggest_open,
+            "suggestions": self.suggestions().iter().map(|c| json!({ "group": c.group(), "label": c.label(), "key": c.key() })).collect::<Vec<_>>(),
+            "describeOn": self.shell.describe_on,
+            "described": self.shell.described.iter().map(|(q, s)| (q.clone(), json!(s.len()))).collect::<serde_json::Map<_, _>>(),
+            "chips": self.shell.chips.iter().map(|c| json!({ "label": c.label(), "key": c.key() })).collect::<Vec<_>>(),
+            "searching": self.shell.searching(),
             "searchHits": self.pics.iter().take(50).map(|p| p.name.as_str()).collect::<Vec<_>>(),
             "total": self.shell.full.len(),
             "newestFirst": self.newest_first,
@@ -1632,7 +1708,14 @@ impl PhotoMode {
             "waiting": self.waiting,
             "error": self.error,
             "count": self.pics.len(),
+            "countLines": count_lines,
             "library": self.dated_state(),
+            "tree": {
+                "tree": self.ftree.snapshot(),
+                "side": self.tree_side.map(|s| s.word()),
+                "libraryView": self.shell.scope == shell::Scope::All,
+                "counted": self.counts.as_ref().map(|c| c.len()),
+            },
             "favourites": { "count": self.shell.full.iter().filter(|p| p.starred).count(), "view": if self.shell.starred_only { "favourites" } else { "library" }, "shown": self.pics.iter().filter(|p| p.starred).count() },
             "empty": self.empty_test_state(),
             "albums": self.alb.test_state(),
@@ -1646,7 +1729,7 @@ impl PhotoMode {
             "bestFormat": match best_format() { Some(true) => "jxl", Some(false) => "jpeg", None => "unknown" },
             "textures": { "count": self.tex.len(), "bytes": self.tex.total, "budget": self.tex.budget, "asking": self.asking.len(), "requests": self.image_requests },
             "items": self.pics.iter().take(60).map(|p| json!({
-                "id": p.id, "name": p.name, "starred": p.starred, "taken": p.taken, "state": p.state, "v": p.v, "media": p.media, "width": p.width, "height": p.height, "duration": p.duration, "stack": p.stack.iter().map(|f| &f.name).collect::<Vec<_>>(),
+                "id": p.id, "name": p.name, "starred": p.starred, "taken": p.taken, "place": p.place, "state": p.state, "v": p.v, "media": p.media, "width": p.width, "height": p.height, "duration": p.duration, "stack": p.stack.iter().map(|f| &f.name).collect::<Vec<_>>(),
                 "thumb": has(&p.id, SMALL), "large": has(&p.id, LARGE), "screen": has(&p.id, SCREEN), "original": has(&p.id, ORIGINAL),
             })).collect::<Vec<_>>(),
             "photo_edit": self.editor.as_ref().map_or_else(|| json!({ "open": false }), |e| e.test_state()),
@@ -1779,6 +1862,15 @@ pub(crate) async fn decode_web(bytes: Vec<u8>, max: u32) -> Option<egui::ColorIm
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn leaving_search_clears_it() {
+        use super::albums::Tab;
+        assert!(super::search_left(Tab::Photos, Tab::Places, "gpszzzzq"));
+        assert!(super::search_left(Tab::Photos, Tab::Favourites, "x"));
+        assert!(!super::search_left(Tab::Photos, Tab::Photos, "x"));
+        assert!(!super::search_left(Tab::Photos, Tab::Places, "  "));
+    }
+
     use super::*;
 
     /// Remembers settings like a browser's local storage; nothing else.
@@ -1976,4 +2068,15 @@ mod tests {
         assert_eq!(c.size, [10, 5]);
         assert!(decode_native(b"not a picture", 100).is_none());
     }
+}
+
+/// Pictures directly in each folder, from a listing's `folder` fields.
+fn folder_counts(v: &Json) -> std::collections::BTreeMap<String, u64> {
+    let mut c = std::collections::BTreeMap::new();
+    for p in v["photos"].as_array().into_iter().flatten() {
+        if let Some(f) = p["folder"].as_str() {
+            *c.entry(f.to_string()).or_insert(0) += 1;
+        }
+    }
+    c
 }

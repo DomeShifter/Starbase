@@ -510,6 +510,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A server folder (under the account's extra-folders directory) lists its nested folders
+    /// with "Include subfolders" exactly like a home folder: Holiday 4 + Beach 3 = 7.
+    #[test]
+    fn server_folders_include_their_subfolders() {
+        let dir = std::env::temp_dir().join(format!("starbase-photo-index-{}", crate::store::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ix = Index::open(&dir.join("index.sqlite")).unwrap();
+        let media = format!("ann/{}/Media", crate::mounts::DIRECTORY);
+        for i in 0..4 {
+            ix.found(&format!("{media}/Holiday/h{i}.jpg"), 10, 1, "image/jpeg", true).unwrap();
+        }
+        for i in 0..3 {
+            ix.found(&format!("{media}/Holiday/Beach/b{i}.jpg"), 10, 1, "image/jpeg", true).unwrap();
+        }
+        ix.found(&format!("{media}/Holiday0/x.jpg"), 10, 1, "image/jpeg", true).unwrap();
+        ix.found(&format!("{media}/Family/f.jpg"), 10, 1, "image/jpeg", true).unwrap();
+        assert_eq!(ix.in_folder(&format!("{media}/Holiday"), false).unwrap().len(), 4);
+        assert_eq!(ix.in_folder(&format!("{media}/Holiday"), true).unwrap().len(), 7);
+        assert_eq!(ix.in_folder(&media, true).unwrap().len(), 9);
+        drop(ix);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn rows_follow_the_files() {
         let dir = std::env::temp_dir().join(format!("starbase-photo-index-{}", crate::store::random_hex(6)));
