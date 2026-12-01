@@ -200,6 +200,23 @@ fn menu_bars_use_the_shared_title() {
     }
 }
 
+/// The HEADER_ONLY pieces on one line of app code. A call INTO the design crate by its full path
+/// (`starbase_design::topbar::app_logo(`: an app asking for a logo) is allowed; drawing the piece
+/// in the app is not.
+fn header_only_hits(code: &str) -> Vec<&'static str> {
+    let code = code.replace("starbase_design::topbar::app_logo(", "");
+    HEADER_ONLY.into_iter().filter(|n| code.contains(n)).collect()
+}
+
+#[test]
+fn header_check_allows_asking_the_design_crate_for_a_logo_but_not_hand_made_pieces() {
+    assert!(header_only_hits("starbase_design::topbar::app_logo(slug, size)").is_empty());
+    assert_eq!(header_only_hits("topbar::app_logo(slug, 40.0)"), ["topbar::app_logo("]);
+    assert_eq!(header_only_hits("let sw = app_switcher(ui, look, None, \"x\");"), ["app_switcher("]);
+    assert_eq!(header_only_hits("fn avatar(ui: &mut Ui) {"), ["fn avatar("]);
+    assert_eq!(header_only_hits("x = starbase_design::topbar::app_logo(a, b); fn paint_avatar("), ["fn paint_avatar("]);
+}
+
 #[test]
 fn header_pieces_live_in_the_design_crate() {
     let root = repo_root();
@@ -214,8 +231,8 @@ fn header_pieces_live_in_the_design_crate() {
                 if code.starts_with("//") {
                     continue;
                 }
-                for needle in HEADER_ONLY {
-                    if code.contains(needle) {
+                for needle in header_only_hits(code) {
+                    {
                         bad.push(format!("{}:{}: {needle}", f.strip_prefix(&root).unwrap_or(&f).display(), n + 1));
                     }
                 }
