@@ -683,7 +683,12 @@ impl Store {
     fn plain_bin(&self, rel_bin: &str) -> io::Result<PathBuf> {
         let bin = self.full(rel_bin);
         fs::create_dir_all(&bin)?;
-        if !self.no_links(rel_bin) || !fs::symlink_metadata(&bin)?.is_dir() {
+        let mut p = self.root.clone();
+        let linked = rel_bin.split('/').filter(|x| !x.is_empty()).any(|part| {
+            p.push(part);
+            fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink())
+        });
+        if linked || !fs::symlink_metadata(&bin)?.is_dir() {
             return Err(io::Error::other("the Bin folder there isn't a plain folder"));
         }
         Ok(bin)
@@ -1057,10 +1062,7 @@ impl Store {
         }
         let mut data = Vec::new();
         self.open_safe(relpath).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such file"))?.read_to_end(&mut data)?;
-        bins.insert(
-            self.bin_key(space, &target),
-            json!({"original": relpath, "deleted": now() as i64, "files": {}, "folders": {}, "bin": rel_bin}),
-        );
+        bins.insert(self.bin_key(space, &target), json!({"original": relpath, "deleted": now() as i64, "files": {}, "folders": {}, "bin": rel_bin}));
         self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
         fs::write(bin.join(&target), data)
     }
@@ -1297,10 +1299,7 @@ impl Store {
         let mut folders = self.load_folders();
         let folder_ids: Map<String, Value> = folders.iter().filter_map(|(id, p)| Some((under(p)?, json!(id)))).collect();
         let key = self.bin_key(space, &target);
-        bins.insert(
-            key.clone(),
-            json!({"original": relpath, "deleted": now() as i64, "files": file_ids, "folders": folder_ids, "bin": rel_bin}),
-        );
+        bins.insert(key.clone(), json!({"original": relpath, "deleted": now() as i64, "files": file_ids, "folders": folder_ids, "bin": rel_bin}));
         self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
         #[cfg(test)]
         if CRASH_AFTER_RECORD.with(std::cell::Cell::get) {
@@ -1789,9 +1788,7 @@ impl Store {
         }
         let mut bins = self.load_json(&self.bin_index_path());
         let prefix = format!("{space}/");
-        let mine = |k: &str| -> bool {
-            if self.spaces { k.strip_prefix(&prefix).is_some_and(|r| !r.contains('/')) } else { !k.contains('/') }
-        };
+        let mine = |k: &str| -> bool { if self.spaces { k.strip_prefix(&prefix).is_some_and(|r| !r.contains('/')) } else { !k.contains('/') } };
         let mut changed = false;
         // A put-back cut off by a restart: clear its marker and what it left behind.
         for (k, info) in bins.iter_mut() {
@@ -2571,7 +2568,10 @@ mod tests {
         fs::write(store.full(&target), b"").unwrap();
         let ino = fs::metadata(store.full(&target)).unwrap().ino();
         let mut bins = Map::new();
-        bins.insert("ann/Old".into(), json!({"original": target, "deleted": now() as i64, "restoring": target, "boot": "earlier", "stage": stage, "claim": ino}));
+        bins.insert(
+            "ann/Old".into(),
+            json!({"original": target, "deleted": now() as i64, "restoring": target, "boot": "earlier", "stage": stage, "claim": ino}),
+        );
         store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
         let (_, v) = call(&store, "GET", "bin?space=ann");
         assert_eq!((v[0]["name"].as_str(), v[0]["restoring"].as_bool()), (Some("Old"), Some(false)), "{v}");
