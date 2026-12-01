@@ -660,9 +660,10 @@ fn params(text: &str) -> serde_json::Value {
 /// rounded grey on hover (#DDE3EA), darker while pressed or while its menu is open (#C9D3DF),
 /// the same as Starbase Docs. (A button drawn with `.frame(false)` would get no fill at all.)
 fn flat(ui: &mut Ui) {
-    use theme::{HOVER, PRESSED};
+    // In dark the light HOVER/PRESSED fills would sit under light text and hide an open menu's name.
+    let (hover, pressed) = if theme::photo_dark() { (theme::hover(), theme::drive_selection()) } else { (theme::HOVER, theme::PRESSED) };
     let w = &mut ui.style_mut().visuals.widgets;
-    for (state, fill) in [(&mut w.inactive, egui::Color32::TRANSPARENT), (&mut w.hovered, HOVER), (&mut w.active, PRESSED), (&mut w.open, PRESSED)] {
+    for (state, fill) in [(&mut w.inactive, egui::Color32::TRANSPARENT), (&mut w.hovered, hover), (&mut w.active, pressed), (&mut w.open, pressed)] {
         state.bg_stroke = Stroke::NONE;
         state.weak_bg_fill = fill;
         state.corner_radius = egui::CornerRadius::same(4);

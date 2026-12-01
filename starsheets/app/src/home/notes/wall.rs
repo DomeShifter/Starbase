@@ -104,7 +104,14 @@ fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, can_edit: bool, cata
                     let mut on = note.items[i].0;
                     let words = RichText::new(&note.items[i].1).size(house::BODY);
                     let words = if on { words.color(theme::text_dim()).strikethrough() } else { words.color(theme::text()) };
-                    let tick = ui.add_enabled(can_edit, egui::Checkbox::new(&mut on, words));
+                    let tick = ui
+                        .horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let tick = ui.add_enabled_ui(can_edit, |ui| house::checkbox(ui, &mut on, "")).inner;
+                            ui.add(egui::Label::new(words).selectable(false));
+                            tick
+                        })
+                        .inner;
                     house::target(ui.ctx(), &format!("notes:card:{index}:item:{row}"), tick.rect);
                     if tick.changed() {
                         act = Some(Act::Tick(i));
@@ -287,7 +294,7 @@ fn list_rows(ui: &mut Ui, editor: &mut Editor) {
                 }
                 let _ = grip.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to move");
             }
-            let tick = ui.checkbox(&mut editor.items[i].0, "");
+            let tick = house::checkbox(ui, &mut editor.items[i].0, "");
             house::target(ui.ctx(), &format!("notes:item:{row}:tick"), tick.rect);
             let width = (ui.available_width() - 44.0).max(60.0);
             let words = ui.add(house::field(&mut editor.items[i].1, house::BODY).id_salt(("notes_item", i)).desired_width(width));

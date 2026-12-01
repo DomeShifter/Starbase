@@ -150,7 +150,9 @@ pub(super) fn shared_with_me(a: &App, me: &Option<auth::User>) -> Vec<(Value, Ve
         for al in albums::load_for(a, &u.username) {
             let Some(role) = role_in(&al, &u.username, &me.username) else { continue };
             let vis = files_of(&al).iter().filter_map(|f| sight.of(&al, f)).collect();
-            let card = json!({"id": al["id"], "name": al["name"], "owner": u.username, "owner_name": u.name, "role": role.name()});
+            let card = json!({"id": al["id"], "name": al["name"], "owner": u.username, "owner_name": u.name, "role": role.name(),
+                // The other people in it, seen from me: the owner plus every member but me (card 111).
+                "people": members_of(&al).len()});
             out.push((card, vis));
         }
     }

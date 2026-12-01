@@ -219,6 +219,7 @@ pub(super) fn stars_on(ids: &[String], photos: &[Pic], drive: impl Fn(&str) -> O
 }
 
 /// Answers, from the network or a decoder (possibly another thread on the desktop).
+#[allow(clippy::large_enum_variant)] // a Card grew by the people count (card 111); answers are few
 pub(super) enum Got {
     Listed(u64, Result<Json, String>),
     /// How many pictures the subfolders of an empty folder hold.
