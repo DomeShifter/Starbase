@@ -269,10 +269,13 @@ fn a_viewer_gets_a_greyed_toolbar() {
 fn the_default_slide_font_is_in_the_program() {
     crate::fonts::add();
     let families = crate::fonts::families();
-    assert!(families.iter().any(|f| f == "Inter"), "Inter is bundled: {families:?}");
+    assert!(families.iter().any(|f| f == "Inter"), "Inter stays bundled for existing decks: {families:?}");
+    assert!(families.iter().any(|f| f == "Roboto"), "Roboto is bundled: {families:?}");
     let mut app = app_with(Services::default());
+    crate::fonts::default_look(&mut app.session);
+    assert!(!app.session.active().unwrap().is_dirty(), "the default font is no unsaved change");
     let f = app.session.execute("format.state", &json!({})).unwrap_or_default();
-    assert_eq!(f["font"], "Inter", "a new presentation's text is Inter");
+    assert_eq!(f["font"], starbase_design::DEFAULT_FONT, "a new presentation's text is the shared default");
     let more = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts/more");
     assert!(crate::fonts::MORE.iter().all(|f| more.join(f).is_file()), "every fetched face is in fonts/more");
 }
