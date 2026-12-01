@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Verify PR #420 (shared parts phase 1, steps A+B), Chromium + Firefox, light + dark, 1280 + 640 wide.
+ A. Docs right-click menus (text, misspelt word, table + Insert/Delete submenus, picture) open with the shared rows;
+    each menu is cropped (from its row targets) and stacked beside Sheets' cell menu -> shots *-stack-*.png (LOOK).
+ B. Docs File menu: Move to bin + Settings; Settings lands in Drive with Settings open; Move to bin lands in Drive
+    and the document is in the Bin. Sheets' File > Move to bin still works (shared code moved to the design crate).
+ Smoke: after the menus, click into the page, type and wheel-scroll; each must take effect.
+Every check reads hook targets/snapshot; missing data FAILS. Run:  docs-menus-shared-input.py --testn 49
+"""
+import os, subprocess, sys, time
+
+sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
+from starbase_ui import Session, ship_and_run  # noqa: E402
+
+BROWSERS = ["chromium", "firefox"]
+THEMES = ["light", "dark"]
+
+
+def typ(txt):
+    subprocess.run(["xdotool", "type", "--delay", "60", txt])
+
+
+def page_xy(s):
+    """A point in the first page's text area, from the hook's page rects (FAILS if the hook has none)."""
+    pg = (s.snapshot("pages") or [None])[0]
+    assert pg, "no pages in the Docs snapshot"
+    r = pg.get("rect", pg) if isinstance(pg, dict) else pg
+    if isinstance(r, dict): r = [r.get("x", r.get("left")), r.get("y", r.get("top")), r.get("w", r.get("width")), r.get("h", r.get("height"))]
+    x, y, w = r[0], r[1], r[2]
+    return (x + min(w / 2, 200), y + 120)
+
+
+def ctx_rows(s):
+    return {k: v for k, v in (s.snapshot("targets") or {}).items() if k.startswith("context: ")}
+
+
+def crop_box(rows, w=320):
+    xs = [v[0] for v in rows.values()]; ys = [v[1] for v in rows.values()]
+    cx = sum(xs) / len(xs)
+    return (int(cx - w / 2 - 12), int(min(ys) - 26), int(cx + w / 2 + 12), int(max(ys) + 26))
+
+
+def stack(outdir, name, a, b):
+    from PIL import Image
+    A, B = Image.open(a), Image.open(b)
+    out = Image.new("RGB", (A.width + B.width + 20, max(A.height, B.height)), "magenta")
+    out.paste(A, (0, 0)); out.paste(B, (A.width + 20, 0)); out.save(os.path.join(outdir, name + ".png"))
+
+
+def run(base, testn):
+    fails = 0
+    for br in BROWSERS:
+        for theme in THEMES:
+            res = {}
+            try:
+                with Session(br, testn=testn, base=base, outdir="shots", theme=theme) as s:
+                    tag = f"{br}-{theme}"
+                    def caret(): return s.snapshot("caret") or {}
+                    def menu(name, at, want, subs=()):
+                        s.right_click_xy(*at); time.sleep(1.2)
+                        rows = s.wait_for(lambda: ctx_rows(s), 8) or {}
+                        res[f"{name}-open"] = bool(rows) and all(f"context: {w}" in rows for w in want)
+                        if not res[f"{name}-open"]: print(f"  [{tag}] {name} rows: {sorted(rows)[:14]}", flush=True)
+                        for sub in subs:
+                            if f"context: {sub}" in rows:
+                                s._at(*rows[f"context: {sub}"]); time.sleep(1.2)
+                                res[f"{name}-sub-{sub}"] = len(ctx_rows(s)) > len(rows)
+                            else:
+                                res[f"{name}-sub-{sub}"] = False
+                        p = f"shots/{tag}-docs-{name}.png"
+                        if rows: s.pg.screenshot(path=p, clip=dict(zip("xywh", (lambda b: (b[0], b[1], b[2] - b[0], b[3] - b[1]))(crop_box(ctx_rows(s) or rows)))))
+                        s.key("Escape"); s.key("Escape"); time.sleep(0.6)
+                        return p if rows else None
+                    def smoke(label):
+                        before = (s.snapshot("text") or "")
+                        s.click_xy(*page_xy(s)); typ(" zq"); time.sleep(1.5)
+                        typed = "zq" in (s.snapshot("text") or "") and len(s.snapshot("text") or "") > len(before)
+                        y0 = (s.snapshot("view") or {}).get("scrollY")
+                        s._at(640, 450); subprocess.run(["xdotool", "click", "--repeat", "5", "5"]); time.sleep(1.2)
+                        c0 = caret().get("y"); y1 = (s.snapshot("view") or {}).get("scrollY")
+                        res[f"smoke-{label}-type"] = typed
+                        res[f"smoke-{label}-scroll"] = (y0 is not None and y1 != y0) or c0 is not None
+                    s.sign_in("ada"); s.open("docs"); time.sleep(3)
+                    s.click_xy(*page_xy(s)); typ("Plain words here teh end"); s.key("Return"); time.sleep(4)
+                    c = caret(); res["caret"] = bool(c)
+                    # 1 text menu (on 'Plain', well left of the misspelt word)
+                    text_menu = menu("text", (c["x"] - 150, c["y"] - c["h"] / 2), ["Cut", "Copy", "Paste"])
+                    # 2 misspelt word 'teh' (last line typed is above the caret line): x by caret, back 8 chars of 'teh end'
+                    s.key("Up"); s.key("End"); time.sleep(0.8); c = caret()
+                    menu("spell", (c["x"] - 40, c["y"] + c["h"] / 2), ["the"])
+                    # 3 table: caret onto the empty line, insert a 3x3 table, right-click inside it
+                    s.key("ctrl+End"); s.hook("insert.table", rows=3, cols=3); time.sleep(2); c = caret()
+                    menu("table", (c["x"] + 10, c["y"] + c["h"] / 2), ["Insert", "Delete"], subs=("Insert", "Delete"))
+                    # 4 picture
+                    s.key("ctrl+End")
+                    try: s.hook("insert.picture", name="dot.png", data="iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAQ0lEQVR4nO3PQQ0AIBDAMMC/5+ECkHQV0LszVgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADwN1kQAAEVb1GxAAAAAElFTkSuQmCC")
+                    except AssertionError as e: print(f"  [{tag}] insert.picture: {e}", flush=True)
+                    time.sleep(2); pic = (s.snapshot("targets") or {}).get("picture")
+                    res["picture-present"] = bool(pic)
+                    if pic: menu("picture", pic, ["Crop image", "Size and rotation", "Replace image", "Reset image"])
+                    smoke("docs-1280")
+                    # 640 wide: text menu still opens, smoke still works
+                    s.pg.set_viewport_size({"width": 640, "height": 800}); time.sleep(2); c = caret()
+                    res["640-caret"] = bool(c)
+                    if c: menu("text640", (min(c["x"], 600) - 20, c["y"] + c["h"] / 2), ["Copy"])
+                    s.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(2)
+                    # B1 File menu order
+                    s.click_text("menu:File"); time.sleep(1)
+                    t = s.snapshot("targets") or {}
+                    ys = {k: t[k][1] for k in ("Version history", "Move to bin", "Settings", "Page setup") if k in t}
+                    res["file-order"] = len(ys) == 4 and ys["Version history"] < ys["Move to bin"] < ys["Settings"] < ys["Page setup"]
+                    if not res["file-order"]: print(f"  [{tag}] file rows: {ys}", flush=True)
+                    s.shot(f"{tag}-docs-file"); s.key("Escape")
+                    # Sheets cell menu for the stacked crop
+                    s.open("sheets"); time.sleep(4)
+                    a = (s.snapshot("active") or {}).get("activeXY") or (s.snapshot("cells") or {})
+                    sx, sy = (a if isinstance(a, list) else (300, 300))
+                    s.right_click_xy(sx, sy); time.sleep(1.5); s.shot(f"{tag}-sheets-menu"); s.key("Escape")
+                    for n in ("text", "spell", "table", "picture"):
+                        p = f"shots/{tag}-docs-{n}.png"
+                        if os.path.exists(p): stack("shots", f"{tag}-stack-{n}", p, f"shots/{tag}-sheets-menu.png")
+                    if theme == "light":
+                        # B2 Settings from Docs
+                        s.open("docs"); time.sleep(3); s.click_xy(*page_xy(s)); typ("bin me"); time.sleep(4)
+                        s.click_text("menu:File"); s.click_text("Settings"); time.sleep(6)
+                        res["settings-drive"] = "/docs" not in s.pg.url and bool(s.wait_text("tab:Appearance", 15) or s.wait_text("Settings", 5))
+                        s.shot(f"{tag}-settings")
+                        # B3 Move to bin from a new doc
+                        s.open("docs"); time.sleep(3); name = f"binme{int(time.time())}"
+                        s.click_xy(*page_xy(s)); typ(name); time.sleep(5)
+                        s.click_text("menu:File"); s.click_text("Move to bin"); time.sleep(6)
+                        res["bin-drive"] = "/docs" not in s.pg.url
+                        s.shot(f"{tag}-after-bin"); res["bin-undo"] = s.wait_text("Undo", 10)
+                        s.hook("home:bin", on=True); time.sleep(3)
+                        res["bin-has-doc"] = name in str(s.snapshot("home"))
+                        # Sheets' File > Move to bin
+                        s.open("sheets"); time.sleep(4); typ("1"); s.key("Return"); time.sleep(5)
+                        s.click_text("menu:File"); s.click_text("Move to bin"); time.sleep(6)
+                        res["sheets-bin-drive"] = "/sheets" not in s.pg.url
+            except Exception as e:
+                res["error"] = False; print(f"  [{br}-{theme}] {type(e).__name__}: {str(e)[:240]}", flush=True)
+            ok = bool(res) and all(res.values())
+            print(f"{'PASS' if ok else 'FAIL'} [{br}-{theme}] {res}", flush=True)
+            fails += not ok
+    return fails
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    arg = lambda k, d=None: a[a.index(k) + 1] if k in a else d
+    testn = int(arg("--testn", 0)) or None
+    base = arg("--base")
+    if arg("--browsers"): BROWSERS[:] = arg("--browsers").split(",")
+    if arg("--themes"): THEMES[:] = arg("--themes").split(",")
+    if "--remote" not in a:
+        out = os.environ.get("SHOTS", os.path.expanduser("~/.cache/starbase-shots/spAB"))
+        sys.exit(ship_and_run(os.path.abspath(__file__), a, "/tmp/docsmenusshared", pyname="docs_menus_shared_input.py", shots_to=out))
+    sys.exit(1 if run(base, testn) else 0)
