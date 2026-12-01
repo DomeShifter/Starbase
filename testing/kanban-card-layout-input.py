@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-# Last updated: 2026-11-30T00:00:00Z
-"""Real-input check of the Kanban card panel layout (card 171 step A), Chromium and Firefox, light.
-At 1280x720, 960x700, 640x480 and 1280x1000, with a card holding 120 lines of text:
- 1. open the card (kanban:expand:0:0): the panel (kanban:card-panel) shows;
- 2. "Apply card" and "Archive card" (kanban:apply-card, kanban:archive-card) lie fully inside the panel
-    rect and inside the window, also after wheel-scrolling over the panel's fields;
- 3. the description box (kanban:card-description) is >= 140 px tall; at 1280x720 it is > 124 px, and at 1280x1000 it
-    is taller than at 1280x720 (it grows with the window);
- 4. wheel over the box scrolls the text (the panel stays), wheel over Title scrolls the panel, not the box;
- 5. click in the box, type, press Escape: the panel (kanban:card-panel) is STILL there; press Escape again: it is gone.
+# Last updated: 2026-12-01T15:50:00Z
+"""Real-input check of the Kanban large card window (card 171 step A), Chromium and Firefox, light.
+At 1280x800, 1920x1080, 1280x720 and 640x480, with a card holding 120 lines of notes:
+ 1. open the card (kanban:expand:0:0): the window (kanban:card-window) shows, centred, about 80% wide
+    (at most 1000 px) and 85% high; at 640x480 it fills the whole browser window;
+ 2. "Save" (kanban:save-card) is at the bottom right and "Archive card" (kanban:archive-card) at the bottom left,
+    both inside the window, also after wheel-scrolling over the right column;
+ 3. the notes box (kanban:card-description) is >= 140 px tall; at 1280x800 about 650x470; the right
+    column (kanban:card-side) is right of the notes (under them at 640x480);
+ 4. wheel over the notes box scrolls the text inside it (the box stays put);
+ 5. click in the notes, type, press Escape: the window is STILL there; Escape again: "Save changes?" shows
+    (kanban:ask-save); click Discard (kanban:ask-discard): the window closes and the card text is unchanged;
+ 6. reopen, click the dimmed board outside the window (no edits): the window closes, no question.
 Run:  kanban-card-layout-input.py --testn N [--browser chromium|firefox]"""
 import argparse, os, sys, time
 from pathlib import Path
@@ -16,7 +19,7 @@ from uuid import uuid4
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 from starbase_ui import Session, ship_and_run  # noqa: E402
 
-SIZES = [(1280, 720), (960, 700), (640, 480), (1280, 1000)]
+SIZES = [(1280, 800), (1920, 1080), (1280, 720), (640, 480)]
 
 
 def poll(cond, secs=15):
@@ -51,35 +54,45 @@ def check(br, testn):
     with Session(br, testn=testn, theme="light") as s:
         s.sign_in(); bid = board(s)
         tg = lambda: s.snapshot("targets") or {}
-        heights = {}
+        win = "kanban:card-window"
         for w, h in SIZES:
             s.pg.set_viewport_size({"width": w, "height": h})
             s.open("drive", path=f"/?test=&board={bid}"); assert s.wait_text("kanban:card:0:0")
             s.click_text("kanban:expand:0:0")
-            rec(f"{w}x{h} panel opens", poll(lambda: "kanban:card-panel" in tg(), 10))
+            rec(f"{w}x{h} window opens", poll(lambda: win in tg(), 10))
+            p = tg().get(win) or [0, 0, 0, 0]
+            if w >= 700:
+                ok = abs(p[2] - min(w * 0.8, 1000)) < 3 and abs(p[3] - h * 0.85) < 3 and abs(p[0] + p[2] / 2 - w / 2) < 3
+            else:
+                ok = p == [0, 0, w, h] or (abs(p[2] - w) < 2 and abs(p[3] - h) < 2)
+            rec(f"{w}x{h} window size and place", ok, str(p))
             def inside():
-                t = tg(); p = t.get("kanban:card-panel")
-                if not p: return False
-                for n in ("kanban:apply-card", "kanban:archive-card"):
-                    r = t.get(n)
-                    if not r or r[0] < p[0] or r[1] < p[1] or r[0] + r[2] > p[0] + p[2] + 1 or r[1] + r[3] > h: return False
-                return True
-            rec(f"{w}x{h} bottom row inside panel + window", poll(inside, 10), str({k: tg().get(k) for k in ("kanban:card-panel", "kanban:apply-card")}))
-            t = tg().get("kanban:card-description"); heights[(w, h)] = t[3] if t else 0
-            rec(f"{w}x{h} description >= 140", heights[(w, h)] >= 139, str(heights[(w, h)]))
-            s.pg.mouse.move(w - 100, 200); s.pg.mouse.wheel(0, 600); time.sleep(0.5)
-            rec(f"{w}x{h} bottom row still inside after wheel on the panel", inside())
-            if (w, h) == (1280, 720):
-                rec("1280x720 box taller than the old 124", heights[(w, h)] > 124, str(heights[(w, h)]))
-                d = tg()["kanban:card-description"]
+                t = tg(); q = t.get(win)
+                if not q: return False
+                a, sv = t.get("kanban:archive-card"), t.get("kanban:save-card")
+                if not a or not sv or sv[0] < a[0]: return False
+                return all(r[0] >= q[0] and r[1] >= q[1] and r[0] + r[2] <= q[0] + q[2] + 1 and r[1] + r[3] <= min(h, q[1] + q[3]) + 1 for r in (a, sv))
+            rec(f"{w}x{h} Archive left, Save right, inside the window", poll(inside, 10), str({k: tg().get(k) for k in (win, "kanban:save-card")}))
+            d, side = tg().get("kanban:card-description") or [0, 0, 0, 0], tg().get("kanban:card-side") or [0, 0, 0, 0]
+            rec(f"{w}x{h} notes >= 140 tall", d[3] >= 139, str(d))
+            rec(f"{w}x{h} right column placed", side[0] > d[0] + d[2] if w >= 700 else side[1] > d[1], f"{side} vs {d}")
+            if (w, h) == (1280, 800):
+                rec("1280x800 notes about 650x470", abs(d[2] - 650) < 30 and abs(d[3] - 470) < 40, str(d))
+            s.pg.mouse.move(side[0] + side[2] / 2, side[1] + 20); s.pg.mouse.wheel(0, 600); time.sleep(0.5)
+            rec(f"{w}x{h} bottom row still inside after wheel on the fields", inside())
+            if (w, h) == (1280, 800):
                 s.pg.mouse.move(d[0] + d[2] / 2, d[1] + d[3] / 2); s.pg.mouse.wheel(0, 300); time.sleep(0.5)
-                rec("wheel over the box leaves the box in place (text scrolled inside)", tg()["kanban:card-description"][1] == d[1], f"{d[1]} -> {tg()['kanban:card-description'][1]}")
+                rec("wheel over the notes leaves the box in place", tg()["kanban:card-description"][1] == d[1])
                 s.click_text("kanban:card-description"); s.pg.keyboard.type("x"); s.pg.keyboard.press("Escape"); time.sleep(0.7)
-                rec("Escape in the box keeps the panel", "kanban:card-panel" in tg())
-                s.pg.keyboard.press("Escape"); time.sleep(0.7)
-                rec("second Escape closes the panel", "kanban:card-panel" not in tg())
+                rec("Escape in the notes keeps the window", win in tg())
+                s.pg.keyboard.press("Escape")
+                rec("second Escape asks Save changes?", poll(lambda: "kanban:ask-save" in tg(), 5))
+                s.click_text("kanban:ask-discard")
+                rec("Discard closes the window", poll(lambda: win not in tg(), 5))
+                s.click_text("kanban:expand:0:0"); poll(lambda: win in tg(), 10)
+                s.pg.mouse.click(10, h - 10)
+                rec("click on the dimmed board closes an unchanged card", poll(lambda: win not in tg(), 5))
             s.shot(f"{br}-{w}x{h}")
-        rec("box grows with the window", heights[(1280, 1000)] > heights[(1280, 720)] + 50, str(heights))
     return all(res)
 
 

@@ -122,7 +122,7 @@ pub fn big_dialog<S>(
 ) -> BigDialogOut {
     // Escape in a text box only leaves the box: egui drops its focus in the same frame, so look
     // at whether one had it when this frame began (card 171).
-    let typing = ctx.wants_keyboard_input();
+    let typing = ctx.egui_wants_keyboard_input();
     let (rect, narrow) = big_dialog_rect(ctx.content_rect());
     let radius = if narrow { 0 } else { DIALOG_RADIUS };
     let frame = Frame::new().fill(look.card).inner_margin(Margin::ZERO).corner_radius(CornerRadius::same(radius)).shadow(egui::epaint::Shadow {

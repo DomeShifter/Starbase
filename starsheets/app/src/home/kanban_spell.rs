@@ -53,7 +53,6 @@ pub enum Kind {
     Line,
     /// One line in the title size (the card window's header, card 171).
     Title,
-    Multi,
     /// A multi-line box at least this tall (points): it fills the room it is given.
     Fill(f32),
 }
@@ -140,8 +139,7 @@ pub fn edit(ui: &mut Ui, name: &str, text: &mut String, kind: Kind) -> egui::Res
     let output = match kind {
         Kind::Line => house::field(text, house::BODY).id(id).desired_width(f32::INFINITY).show(ui),
         Kind::Title => house::field(text, 20.0).id(id).desired_width(f32::INFINITY).show(ui),
-        Kind::Multi | Kind::Fill(_) => {
-            let fill = if let Kind::Fill(h) = kind { h } else { 0.0 };
+        Kind::Fill(fill) => {
             egui::TextEdit::multiline(text)
                 .id(id)
                 .font(egui::FontId::proportional(house::BODY))

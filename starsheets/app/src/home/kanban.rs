@@ -224,7 +224,7 @@ pub(super) struct Kanban {
     polls: u32,
     reloads: u32,
     /// The card window as last drawn: (window, notes box, right column, narrow form), card 171.
-    card_window: (egui::Rect, egui::Rect, egui::Rect, bool),
+    card_window: Option<(egui::Rect, egui::Rect, egui::Rect, bool)>,
     /// The card window was asked to close with unsaved edits: "Save changes?" is showing.
     ask_save: bool,
     /// Someone else saved a newer board while this tab had edits of its own: the newer board waits
@@ -313,7 +313,6 @@ struct CardFlow<'a> {
     board: &'a Board,
     card: &'a mut Card,
     index: Option<usize>,
-    from: usize,
     to: &'a mut usize,
     save: bool,
     trash: bool,
@@ -622,7 +621,7 @@ impl Kanban {
         serde_json::json!({
             "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(), "landing": self.landing,
             "dirty": self.dirty, "pending": self.pending, "cardDialog": self.editor.is_some(),
-            "cardWindow": { "rect": rect_json(self.card_window.0), "notes": rect_json(self.card_window.1), "side": rect_json(self.card_window.2), "narrow": self.card_window.3 }, "askSave": self.ask_save,
+            "cardWindow": self.card_window.filter(|_| self.editor.is_some()).map(|(w, n, s, narrow)| serde_json::json!({ "rect": rect_json(w), "notes": rect_json(n), "side": rect_json(s), "narrow": narrow })), "askSave": self.ask_save,
             "changedElsewhere": self.remote.is_some(), "merges": self.merges, "notice": self.notice, "polls": self.polls, "reloads": self.reloads,
             "numbering": self.board.as_ref().map(|b| b.numbering), "archiveOpen": self.archive_open,
             "archived": self.board.as_ref().map(|b| b.archive.iter().map(|c| c.title.clone()).collect::<Vec<_>>()), "confirmDelete": self.delete_from_archive.is_some(), "urlBoard": query_board(), "columns": columns, "spell": super::kanban_spell::test_state(),
@@ -904,7 +903,7 @@ impl Kanban {
         let has_remote = self.remote.is_some();
         let writable = self.writable;
         let look = theme::look();
-        let mut flow = CardFlow { board, card, index: *index, from: *from, to, save: false, trash: false, reload: false };
+        let mut flow = CardFlow { board, card, index: *index, to, save: false, trash: false, reload: false };
         let out = blocks::big_dialog(
             ctx,
             look,
@@ -951,7 +950,7 @@ impl Kanban {
         house::target(ctx, "kanban:card-window", out.rect);
         house::target(ctx, "kanban:card-panel", out.rect);
         let notes = house::target_rect(ctx, "kanban:card-description").unwrap_or(egui::Rect::NOTHING);
-        self.card_window = (out.rect, notes, out.side, out.narrow);
+        self.card_window = Some((out.rect, notes, out.side, out.narrow));
         let (mut save, trash, reload) = (flow.save, flow.trash, flow.reload);
         let mut close = false;
         if self.ask_save {
