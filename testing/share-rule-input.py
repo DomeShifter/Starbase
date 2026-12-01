@@ -29,17 +29,22 @@ WIDTH = int(args[args.index("--width") + 1]) if "--width" in args else 1280
 
 
 class _S(U.Session):
+    narrow = True  # False for ada's set-up session: its click positions need the full 1280 window
+
     def __enter__(self):
         r = super().__enter__()
-        r.pg.set_viewport_size({"width": WIDTH, "height": 800})
+        if self.narrow:
+            r.pg.set_viewport_size({"width": WIDTH, "height": 800})
         return r
 
     def shot(self, name):
         return super().shot(f"w{WIDTH}-{br}-{name}")
 
 
-def Sess():  # noqa: E301,F811
-    return _S(browser=br, base=base)
+def Sess(narrow=True):  # noqa: E301,F811
+    s = _S(browser=br, base=base)
+    s.narrow = narrow
+    return s
 
 
 TARGET = {"sheets": "bar:share", "docs": "bar:share", "slides": "bar:share", "album": "album:share", "details": "Share…"}
@@ -78,7 +83,7 @@ if "--auto" in args:
     # a Drive file and three albums (bob Viewer/Editor/Manager); then bob (and ada, the owner) are checked.
     tag = str(int(time.time()))[-6:]
     fid = {}
-    with Sess() as a:
+    with Sess(narrow=False) as a:
         a.sign_in("ada")
         for app, path, role in (("sheets", "/?new=1&test", "view"), ("sheets", "/?new=1&test", "edit"),
                                 ("docs", "/docs/?new=1&test", "comment"), ("docs", "/docs/?new=1&test", "edit"),
@@ -181,6 +186,9 @@ if AUTO:
                 check(f"album {role}: no note", not hover and not tap)
                 check(f"album {role}: Share opens the share window", dlg)
             b.shot(f"share-album-{role}-{expect}")
+    if "--albumsonly" in args:
+        print("ALL PASS" if not fails else f"FAILED: {fails}")
+        sys.exit(1 if fails else 0)
     # Drive details: bob, "Shared with me", right-click the file, Details
     with Sess() as b:
         b.sign_in("bob").open("drive")
