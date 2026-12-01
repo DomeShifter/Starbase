@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-01T18:08:23Z
+# Last updated: 2026-12-01T20:26:26Z
 """Card 130 step E: ONE app switcher everywhere (written, not yet run: the verify helper runs it).
 Run:  card130_switcher_input.py http://<host>:<port> --browser chromium|firefox [--user NAME]
 Expects, in EVERY app (drive, photos, sheets, docs, slides, kanban, notes): clicking the app's own logo (target
@@ -44,6 +44,7 @@ def main():
         if app == "kanban":
             S.open("drive"); time.sleep(3); S.click_text("New"); S.click_text("New Kanban board")
             S.click_text("kanban:board-name"); S.pg.keyboard.type(f"c130e smoke {int(time.time())}"); S.click_text("kanban:create")
+            rec("kanban smoke: new board open", bool(S.wait_text("kanban:add:0", secs=30)))
             for i in range(14):
                 S.click_text("kanban:add:0"); S.click_text("kanban:card-title"); S.pg.keyboard.type(f"Card {i}"); S.click_text("kanban:apply-card")
             rec("kanban smoke: 14 cards on the board", bool(S.wait_text("kanban:card:0:13")))
@@ -52,6 +53,14 @@ def main():
         prep(app)
         W = S.pg.viewport_size["width"]; clip = {"x": 60, "y": 140, "width": W - 120, "height": 560}
         wx, wy = W // 2, 420
+        if app == "photos":  # the seeded folders start as "Show this folder as photos?": turn them on, use a tile
+            if "photos:tile:0" not in targets():  # same call as the page's "Turn on" button (home/photos.rs switch)
+                for f in ("", "seed-dates", "seed-gps"):
+                    S.ctx.request.post(S.base + "/api/photos/enable?folder=" + f)
+                go("photos")
+            rec("photos smoke: photo tiles shown", bool(S.wait_text("photos:tile:0", secs=30)))
+            r = targets().get("photos:tile:0")
+            if r: wx, wy = (int(r[0]) + 20, int(r[1]) + 20) if isinstance(r, (list, tuple)) else (int(r["x"]) + 20, int(r["y"]) + 20)
         if app == "kanban":
             r = targets().get("kanban:card:0:2"); rec("kanban smoke: card rect for the wheel", r is not None)
             if r: wx, wy = (int(r[0]), int(r[1])) if isinstance(r, (list, tuple)) else (int(r["x"]), int(r["y"]))
@@ -95,8 +104,8 @@ def main():
                     px = "#%02X%02X%02X" % d
                     rec(f"{t}: dark panel pixel {want}", px == want, px)
                 S.shot(f"{br}-{w}-{mode}-{app}-panel")
-                S.key("Escape"); time.sleep(0.8)
-                rec(f"{t}: Esc closes the panel" + (" (Sheets grid has focus)" if app == "sheets" else ""), "bar:apps-panel" not in targets())
+                S.key("Escape")  # the hook snapshot can lag a frame behind the screen: wait up to 4 s, fail if still open
+                rec(f"{t}: Esc closes the panel" + (" (Sheets grid has focus)" if app == "sheets" else ""), bool(S.wait_for(lambda: "bar:apps-panel" not in targets(), secs=4)))
                 S.shot(f"{br}-{w}-{mode}-{app}-closed")
             S.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(1)
             if mode == "light": smoke(app)
