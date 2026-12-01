@@ -914,8 +914,11 @@ thread_local! {
 }
 
 /// Settings tabs (card 116 A3: Server and Storage are sections of Folders now).
+/// Settings tab shown at each place, by its number inside (0 Appearance, 1 Photos, 2 Folders, 3 Backups).
+const TAB_ORDER: [usize; 4] = [0, 2, 1, 3];
+
 fn settings_labels(owner: bool) -> &'static [&'static str] {
-    if owner { &["Appearance", "Photos", "Folders", "Backups"] } else { &["Appearance", "Photos", "Folders"] }
+    if owner { &["Appearance", "Folders", "Photos", "Backups"] } else { &["Appearance", "Folders", "Photos"] }
 }
 
 fn settings_dialog<R>(ctx: &egui::Context, close: &mut bool, body: impl FnOnce(&mut Ui) -> R) -> R {
@@ -1733,7 +1736,10 @@ impl Account {
         if self.settings_tab >= labels.len() {
             self.settings_tab = 0;
         }
-        let changed = house::tabs(ui, &mut self.settings_tab, labels);
+        // Shown in the mockup's order (Folders before Photos); the tab numbers inside stay the same.
+        let mut shown = TAB_ORDER.iter().position(|&t| t == self.settings_tab).unwrap_or(0);
+        let changed = house::tabs(ui, &mut shown, labels);
+        self.settings_tab = TAB_ORDER[shown];
         if changed {
             self.load_owner_tab(ui.ctx());
         }
@@ -2399,6 +2405,9 @@ impl Account {
             ("all", "All of My files", "Every picture in My files and its folders."),
             ("only", "Only these folders inside it", "Only the folders listed here."),
         ];
+        // Mockup frame S3: the two choices sit close together, no gap between the rows.
+        let spacing = ui.spacing().item_spacing.y;
+        ui.spacing_mut().item_spacing.y = 0.0;
         for (n, (name, label, hint)) in choices.into_iter().enumerate() {
             let r =
                 ui.add_enabled_ui(!self.busy, |ui| house::radio_row(ui, &format!("settings:photos:look:{name}"), &mut mode, n, label, hint)).inner;
@@ -2408,6 +2417,7 @@ impl Account {
                 self.path_call(ctx, Method::Post, "api/library-paths/photos-mode".into(), Some(json!({"mode": name})), said, None);
             }
         }
+        ui.spacing_mut().item_spacing.y = spacing;
         if only {
             ui.horizontal(|ui| {
                 ui.add_space(40.0); // under the words, past the radio column
@@ -3644,8 +3654,8 @@ mod storage_picker_tests {
 mod settings_tab_tests {
     #[test]
     fn one_folders_tab_and_no_server_or_storage_tab() {
-        assert_eq!(super::settings_labels(true), ["Appearance", "Photos", "Folders", "Backups"]);
-        assert_eq!(super::settings_labels(false), ["Appearance", "Photos", "Folders"]);
+        assert_eq!(super::settings_labels(true), ["Appearance", "Folders", "Photos", "Backups"]);
+        assert_eq!(super::settings_labels(false), ["Appearance", "Folders", "Photos"]);
     }
 }
 
