@@ -60,7 +60,7 @@ def check(browser, testn):
         assert not kb().get("notice")
 
         # B: the same card. I open "Shared" and rename it; they rename it too.
-        s.click_text("Shared")
+        s.click_text("kanban:expand:0:0")
         s.click_text("kanban:card-title")
         s.pg.keyboard.press("End")
         s.pg.keyboard.type(" by me")
@@ -70,12 +70,15 @@ def check(browser, testn):
         ok = s.wait_for(lambda: kb().get("notice") and not kb().get("dirty"), secs=15)
         assert ok, str(kb())[:600]
         cols = str(kb().get("columns"))
-        assert "Shared by them" in cols and "Shared by me (your copy)" in cols, cols
+        # Card 172: no "(your copy)" twin any more; mine is kept and theirs is in a [Clash] note.
+        assert "Shared by me" in cols and "(your copy)" not in cols, cols
+        saved = [c for c in s.pg.request.get(api).json()["columns"][0]["cards"] if c["title"].startswith("Shared")]
+        assert len(saved) == 1 and "Shared by them" in saved[0]["description"], saved
         assert s.wait_text("kanban:merge-notice")
         s.shot(f"kanban-merge-{browser}")
         s.click_text("kanban:merge-notice-ok")
         assert s.wait_for(lambda: not kb().get("notice"))
-        print(f"PASS {browser}: different-card merge, same-card conflict kept both + notice", flush=True)
+        print(f"PASS {browser}: different-card merge, same-card clash kept as a note + notice", flush=True)
 
 
 if __name__ == "__main__":
