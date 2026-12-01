@@ -240,7 +240,9 @@ pub fn app_logo(slug: &str, px: f32) -> Option<egui::Image<'static>> {
 
 /// Like [`app_logo`] for a caller that has a fixed, known slug (an unknown slug shows Drive's logo).
 pub fn app_logo_or_drive(slug: &str, px: f32) -> egui::Image<'static> {
-    app_logo(slug, px).or_else(|| app_logo("drive", px)).unwrap_or_else(|| egui::Image::new(egui::ImageSource::Bytes { uri: "bytes://starbase_design/none.svg".into(), bytes: APP_LOGOS[0].2.into() }))
+    app_logo(slug, px).or_else(|| app_logo("drive", px)).unwrap_or_else(|| {
+        egui::Image::new(egui::ImageSource::Bytes { uri: "bytes://starbase_design/none.svg".into(), bytes: APP_LOGOS[0].2.into() })
+    })
 }
 
 /// The app logo top left; a click opens the switcher panel with the seven apps (their shared
