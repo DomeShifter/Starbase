@@ -36,6 +36,7 @@ def run(br):
     a1 = s.snapshot("active")
     ok_click = bool(a1) and a1 != a0
     s.pg.keyboard.type("smoke77", delay=60); s.pg.keyboard.press("Enter"); s.pg.wait_for_timeout(1000)
+    s.pg.keyboard.press("ArrowUp"); s.pg.wait_for_timeout(500)  # Enter moved the selection down; cells only lists the selection
     ok_type = bool(s.wait_for(lambda: "smoke77" in json.dumps(s.snapshot("cells")), secs=8))
     before = s.pg.screenshot()
     s.pg.mouse.move(600, 500); s.pg.mouse.wheel(0, 800); s.pg.wait_for_timeout(1000)
