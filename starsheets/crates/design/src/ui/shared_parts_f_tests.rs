@@ -38,7 +38,14 @@ fn error_page_buttons_sit_side_by_side_and_click() {
         for (w, hgt) in SIZES {
             let mut h = Harness::builder().with_size(vec2(w, hgt)).build_ui_state(
                 |ui, st: &mut Option<PageOut>| {
-                    *st = Some(error_page(ui, look, None, "Couldn't open this spreadsheet", "The server didn't answer. Check your connection, then try again.", Some("Go to Drive")));
+                    *st = Some(error_page(
+                        ui,
+                        look,
+                        None,
+                        "Couldn't open this spreadsheet",
+                        "The server didn't answer. Check your connection, then try again.",
+                        Some("Go to Drive"),
+                    ));
                 },
                 None,
             );
@@ -55,9 +62,10 @@ fn error_page_buttons_sit_side_by_side_and_click() {
 fn binned_page_has_open_bin_and_home() {
     for look in LOOKS {
         for (w, hgt) in SIZES {
-            let mut h = Harness::builder()
-                .with_size(vec2(w, hgt))
-                .build_ui_state(|ui, st: &mut Option<PageOut>| *st = Some(binned_page(ui, look, None, "Aurélie moved it to the Bin on 28 Nov.")), None);
+            let mut h = Harness::builder().with_size(vec2(w, hgt)).build_ui_state(
+                |ui, st: &mut Option<PageOut>| *st = Some(binned_page(ui, look, None, "Aurélie moved it to the Bin on 28 Nov.")),
+                None,
+            );
             h.run();
             let out = h.state().as_ref().unwrap();
             inside(window(w, hgt), &out.targets, "binned page");

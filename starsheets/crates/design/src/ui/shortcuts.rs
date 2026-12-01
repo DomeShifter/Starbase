@@ -82,7 +82,7 @@ pub fn shortcuts_dialog(
         .inner_margin(Margin::same(space::XL as i8))
         .corner_radius(CornerRadius::same(DIALOG_RADIUS))
         .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(60) });
-    let shown = egui::Modal::new(egui::Id::new("starbase_shortcuts")).frame(frame).show(ctx, |ui| {
+    let shown = egui::Modal::new(egui::Id::unique("starbase_shortcuts")).frame(frame).show(ctx, |ui| {
         ui.set_width(width - 2.0 * space::XL);
         out.columns = if width >= 640.0 { 2 } else { 1 };
         let top = ui.cursor().min;

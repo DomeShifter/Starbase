@@ -424,15 +424,17 @@ impl FolderPick {
         let join = |at: &str, name: &str| [self.place_id(), at, name].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("/");
         let here = self.at();
         // At the top of a place with others beside it, the other places are listed like folders.
-        let others: Vec<usize> = if self.at.is_empty() && self.places.len() > 1 { (0..self.places.len()).filter(|i| *i != self.place).collect() } else { Vec::new() };
+        let others: Vec<usize> =
+            if self.at.is_empty() && self.places.len() > 1 { (0..self.places.len()).filter(|i| *i != self.place).collect() } else { Vec::new() };
         let mut rows: Vec<PickRow> =
             self.folders.iter().map(|f| PickRow { name: f.name.clone(), current: join(&here, &f.name) == current }).collect();
         rows.extend(others.iter().map(|i| PickRow { name: self.places[*i].label.clone(), current: false }));
         let main = if self.verb.starts_with("Copy") { "Copy here" } else { "Move here" };
+        let heading = self.crumbs().last().cloned().unwrap_or_default();
         let view = PickView {
             title: &self.title,
             now_in,
-            here: self.crumbs().last().map_or("", String::as_str),
+            here: &heading,
             can_back: !self.at.is_empty() || self.place > 0,
             rows: &rows,
             loading: self.loading,

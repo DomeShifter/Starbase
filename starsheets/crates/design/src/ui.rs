@@ -487,14 +487,7 @@ pub fn empty_page(
 /// centred dim 48 px icon, a 16 px heading, one 14 px line, then `buttons` side by side, each
 /// `(label, filled)`: filled = the main look, else outlined. Returns one response per button.
 /// Starts [`space::XL`] from the top.
-pub fn status_page(
-    ui: &mut Ui,
-    look: &Look,
-    icon: Option<egui::Image<'_>>,
-    heading: &str,
-    line: &str,
-    buttons: &[(&str, bool)],
-) -> Vec<Response> {
+pub fn status_page(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, heading: &str, line: &str, buttons: &[(&str, bool)]) -> Vec<Response> {
     let mut out = Vec::new();
     ui.add_space(space::XL);
     ui.vertical_centered(|ui| {

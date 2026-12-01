@@ -9,7 +9,14 @@ impl Home {
         if let Some(why) = self.load_failed.clone() {
             self.empty_kind = Some("error");
             let icon = crate::icons::icon_in("cloud_off", theme::look().dim);
-            let page = starbase_design::ui::error_page(ui, theme::look(), icon, "Couldn\u{2019}t load your files", &format!("{why} Check your connection, then try again."), None);
+            let page = starbase_design::ui::error_page(
+                ui,
+                theme::look(),
+                icon,
+                "Couldn\u{2019}t load your files",
+                &format!("{why} Check your connection, then try again."),
+                None,
+            );
             for (n, r) in &page.targets {
                 house::target(ui.ctx(), n, *r);
             }
