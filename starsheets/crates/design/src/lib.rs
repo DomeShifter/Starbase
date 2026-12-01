@@ -673,6 +673,8 @@ pub mod account;
 #[cfg(feature = "egui")]
 pub mod header;
 pub mod headerfit;
+#[cfg(feature = "note")]
+pub mod note;
 #[cfg(feature = "egui")]
 pub mod share_rule;
 #[cfg(feature = "egui")]
