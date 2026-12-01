@@ -143,7 +143,7 @@ impl History {
     /// returns the Undo ask once clicked.
     pub fn restored_ui(&mut self, ctx: &egui::Context) -> Option<Ask> {
         let st = self.restored.as_mut().filter(|s| s.toast.is_some())?;
-        let out = vh::restore_toast(ctx, &theme::look(), egui::Rect::NOTHING, st);
+        let out = vh::restore_toast(ctx, theme::look(), egui::Rect::NOTHING, st);
         for (name, r) in &out.targets {
             house::target(ctx, name, *r);
         }
@@ -265,8 +265,12 @@ impl History {
                     ui.label(RichText::new(title).size(house::TITLE).color(theme::TEXT));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = house::S;
-                        if self.selected != CURRENT && ui.add(house::primary_in("Restore this version", house::BLUE)).clicked() {
-                            self.asks.push(Ask::Restore(self.selected.clone()));
+                        if self.selected != CURRENT {
+                            let b = ui.add(house::primary_in("Restore this version", house::BLUE));
+                            house::target(ui.ctx(), "versions:restore", b.rect);
+                            if b.clicked() {
+                                self.asks.push(Ask::Restore(self.selected.clone()));
+                            }
                         }
                         if ui.add(house::secondary_in("Make a copy", house::BLUE)).clicked() {
                             self.asks.push(Ask::Copy(self.selected.clone()));
@@ -387,6 +391,7 @@ impl History {
             resp.on_hover_text("More actions");
         }
         let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+        house::target(ui.ctx(), &format!("versions:row:{}", v.id), r.rect);
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, v.title()));
         if r.clicked() && !on_menu {
             self.select(&v.id);
@@ -510,7 +515,8 @@ mod tests {
         h.restored_message("25 November, 06:40".into());
         let ctx = egui::Context::default();
         let mut ask = None;
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| ask = h.restored_ui(ui.ctx()));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| ask = h.restored_ui(ui.ctx()));
+        out.textures_delta.clear();
         assert_eq!(ask, None);
         let names: Vec<String> = house::targets(&ctx).as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
         assert!(names.iter().any(|n| n == "message-bar:action"), "the shared bar with Undo shows: {names:?}");
