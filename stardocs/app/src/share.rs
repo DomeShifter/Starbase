@@ -107,10 +107,6 @@ fn person(p: &Json) -> Person {
     }
 }
 
-pub(crate) fn avatar(ui: &mut Ui, name: &str, colour: &str, size: f32) -> egui::Response {
-    starbase_design::ui::avatar(ui, name, colour, size)
-}
-
 fn pick(ui: &mut Ui, id: &str, width: f32, current: &mut usize, labels: &[&str]) {
     egui::ComboBox::from_id_salt(id)
         .width(width)
@@ -284,7 +280,7 @@ impl Share {
             heading(ui, "People with access");
             for (i, p) in self.people.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    avatar(ui, &p.name, &p.colour, 30.0);
+                    starbase_design::account::avatar(ui, &p.name, &p.colour, None, 30.0);
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
