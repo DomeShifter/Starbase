@@ -50,6 +50,8 @@ impl Message {
 pub struct MessageBarOut {
     /// The whole bar (`message-bar`).
     pub bar: Option<Rect>,
+    /// The words (for checks that the actions sit on the same line).
+    pub words: Option<Rect>,
     /// The action button (`message-bar:action`).
     pub action: Option<Rect>,
     /// The close × (`message-bar:close`).
@@ -120,13 +122,15 @@ pub fn message_bar_in(ui: &mut Ui, look: &Look, width: f32, words: &str, action:
 fn bar_body(ui: &mut Ui, look: &Look, width: f32, words: &str, action: Option<&str>, second: Option<&str>, close: bool) -> MessageBarOut {
     let (bg, fg, act) = colours(look);
     let pad = space::L;
+    // With actions and no ×, the last action's words end `pad + ACTION_PAD` from the edge (mockup 174: 20 px).
+    let right = if close || action.is_none() { space::S } else { pad - ACTION_PAD };
     Frame::new()
         .fill(bg)
         .corner_radius(CornerRadius::same(radius::PANEL))
         .shadow(super::shadow_of(deep_space::shadow::MENU))
-        .inner_margin(egui::Margin { left: pad as i8, right: space::S as i8, top: space::S as i8, bottom: space::S as i8 })
+        .inner_margin(egui::Margin { left: pad as i8, right: right as i8, top: space::S as i8, bottom: space::S as i8 })
         .show(ui, |ui| {
-            let inner = (width - pad - space::S).max(0.0);
+            let inner = (width - pad - right).max(0.0);
             ui.set_width(inner);
             ui.set_min_height(ROW - 2.0 * space::S);
             bar_row(ui, words, [action, second], close, inner, fg, act)
@@ -134,25 +138,43 @@ fn bar_body(ui: &mut Ui, look: &Look, width: f32, words: &str, action: Option<&s
         .inner
 }
 
+/// Padding either side of an action's words (its click area).
+const ACTION_PAD: f32 = space::XS;
+/// Gap between the words and the first action, and between two actions (mockup 174: ~24 px between
+/// "Discard" and "Send" once both pads are added).
+const ACTION_GAP: f32 = space::L;
+
+/// One action of the bar ("Undo", "Discard", "Send"): bold house face in the bar's accent colour, no frame.
+fn action_button(ui: &mut Ui, label: &str, act: Color32) -> egui::Response {
+    let font = crate::header::bold_font(ui.ctx(), text::BODY);
+    ui.add(egui::Button::new(RichText::new(label).font(font).color(act)).frame(false))
+}
+
 fn bar_row(ui: &mut Ui, words: &str, [action, second]: [Option<&str>; 2], close: bool, inner: f32, fg: Color32, act: Color32) -> MessageBarOut {
     let mut out = MessageBarOut::default();
-    let font = egui::FontId::proportional(text::BODY);
-    let button_w = |s: &str| ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), fg).size().x) + 2.0 * space::S;
-    let close_w = if close { button_w("\u{00D7}") } else { 0.0 };
-    let action_w = action.map_or(0.0, button_w) + second.map_or(0.0, button_w);
-    let text_w = (inner - close_w - action_w - space::S).max(40.0);
-    ui.horizontal(|ui| {
-        ui.allocate_ui(vec2(text_w, 0.0), |ui| {
+    let ctx = ui.ctx().clone();
+    let width_of = |s: &str, font: egui::FontId| ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font, fg).size().x) + 2.0 * ACTION_PAD;
+    let bold = crate::header::bold_font(&ctx, text::BODY);
+    let close_w = if close { width_of("\u{00D7}", egui::FontId::proportional(text::BODY)) + ACTION_GAP } else { 0.0 };
+    let actions = [action, second].into_iter().flatten().map(|a| width_of(a, bold.clone()) + ACTION_GAP).sum::<f32>();
+    let text_w = (inner - close_w - actions).max(40.0);
+    let row_h = ROW - 2.0 * space::S;
+    let centred = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(vec2(inner, row_h), centred, |ui| {
+        ui.spacing_mut().item_spacing.x = ACTION_GAP;
+        ui.spacing_mut().button_padding = vec2(ACTION_PAD, space::XS);
+        let w = ui.allocate_ui_with_layout(vec2(text_w, row_h), centred, |ui| {
             ui.set_width(text_w);
-            ui.add(egui::Label::new(RichText::new(words).size(text::BODY).color(fg)).wrap());
+            ui.add(egui::Label::new(RichText::new(words).size(text::BODY).color(fg)).wrap()).rect
         });
+        out.words = Some(w.inner);
         if let Some(a) = action {
-            let r = ui.add(egui::Button::new(RichText::new(a).size(text::BODY).strong().color(act)).frame(false));
+            let r = action_button(ui, a, act);
             out.action = Some(r.rect);
             out.action_clicked = r.clicked();
         }
         if let Some(a) = second {
-            let r = ui.add(egui::Button::new(RichText::new(a).size(text::BODY).strong().color(act)).frame(false));
+            let r = action_button(ui, a, act);
             out.second = Some(r.rect);
             out.second_clicked = r.clicked();
         }
@@ -329,6 +351,11 @@ mod tests {
                 let (bar, first, second) = (out.bar.unwrap(), out.action.unwrap(), out.second.unwrap());
                 assert!(window.contains_rect(bar) && bar.contains_rect(first) && bar.contains_rect(second), "{width}");
                 assert!(first.right() <= second.left(), "Discard before Send");
+                assert!(second.left() - first.right() >= ACTION_GAP, "a clear gap between Discard and Send: {first:?} {second:?}");
+                let words = out.words.unwrap();
+                for r in [first, second] {
+                    assert!((r.center().y - words.center().y).abs() < 1.5, "actions on the words' line: {r:?} {words:?}");
+                }
                 assert!(out.close.is_none(), "no × on a question");
                 let mid = (bar.left() + bar.right()) / 2.0;
                 assert!((mid - width / 2.0).abs() < 1.0, "bottom-centre (E13): {width}");

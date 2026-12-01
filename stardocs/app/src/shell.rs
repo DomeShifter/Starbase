@@ -1198,7 +1198,7 @@ impl Shell {
             "saved": saved,
             "notice": link.and_then(Link::notice),
             // Card 174: the offline bar and the unsent-changes question (targets save:unsent-*).
-            "offlineBar": link.is_some_and(Link::offline),
+            "offlineBar": link.is_some_and(Link::offline).then_some(starbase_design::save::OFFLINE_BAR),
             "unsent": link.and_then(Link::unsent_words),
             "saveIcon": link.map(|l| self.save_info(app, l).kind.word()),
             "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
