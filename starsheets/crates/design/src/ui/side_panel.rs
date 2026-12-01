@@ -89,6 +89,16 @@ fn width_of(ctx: &egui::Context, id: &str, stored: f32, area_width: f32) -> f32 
     fixed(ctx, id).map_or_else(|| clamp_side_width(stored, area_width), |w| w.clamp(0.0, area_width.max(0.0)))
 }
 
+/// Gives panel `id` its first width, used until the person resizes it (an app whose panel is
+/// narrower than [`SIDE_PANEL_WIDTH`]). Does nothing once a state is remembered.
+pub fn set_side_default(ctx: &egui::Context, id: &str, width: f32) {
+    ctx.data_mut(|d| {
+        if d.get_persisted::<(bool, f32)>(key(id)).is_none() {
+            d.insert_persisted(key(id), (false, width));
+        }
+    });
+}
+
 /// The panel's remembered state (the default when never opened).
 pub fn side_state(ctx: &egui::Context, id: &str) -> SideState {
     ctx.data_mut(|d| d.get_persisted::<(bool, f32)>(key(id))).map_or_else(SideState::default, |(open, width)| SideState { open, width })
@@ -182,7 +192,7 @@ pub fn side_panel<R>(ui: &mut Ui, look: &Look, id: &str, title: &str, area: Rect
         c.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.add_space(space::S); // centres the title on the 36 px close button
-                ui.label(RichText::new(title).size(text::BODY).strong().color(look.text));
+                ui.label(RichText::new(title).size(text::PANEL_TITLE).color(look.text));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (r, resp) = ui.allocate_exact_size(vec2(CLOSE, CLOSE), Sense::click());

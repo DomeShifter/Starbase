@@ -89,6 +89,8 @@ pub(in crate::home) enum Act {
     /// A quarter turn, saved as an edit (R and Shift-R in the viewer).
     RotateLeft,
     RotateRight,
+    /// The picture's folder, with it selected (the viewer's ⋮ "Show in folder").
+    ShowInFolder,
 }
 
 /// The right-click menu's rows: (command, icon, label). "Remove from album" only in an album.
@@ -321,6 +323,15 @@ impl PhotoMode {
                 self.viewer = Some(super::Viewer::new(i, self.pics.len()));
             }
             Act::AddTo if !self.in_library() => {}
+            Act::ShowInFolder => {
+                if let Some(p) = self.pics.iter().find(|p| p.id == ids[0])
+                    && !p.folder.is_empty()
+                {
+                    self.out.push(Out::Folder(p.folder.clone(), false)); // as Info's folder link
+                    self.reveal = Some(p.id.clone());
+                    self.viewer = None;
+                }
+            }
             Act::AddTo => {
                 self.alb.boot_cards(ctx, store, &self.library_inbox);
                 self.pick.dialog = Some(Dialog { ids, ..Default::default() });

@@ -20,7 +20,7 @@ from starbase_ui import Session, ship_and_run
 
 OLD = ["viewer:zoom_in", "viewer:zoom_out", "viewer:play_arrow", "viewer:shuffle", "viewer:speed",
        "viewer:open-with", "viewer:rotate_left", "viewer:rotate_right", "viewer:photo_library"]
-BAR = ["viewer:edit", "viewer:info", "viewer:download", "viewer:star", "viewer:delete", "viewer:more"]
+BAR = ["viewer:edit", "viewer:info", "viewer:download", "viewer:star", "viewer:bin", "viewer:more"]  # bin replaced delete (card 127 step 3)
 
 
 def run(browser, testn):
@@ -56,33 +56,23 @@ def run(browser, testn):
         t = tg()
         rec("bar has Edit, Info, Download, Star, Bin, More", all(k in t for k in BAR), [k for k in t if k.startswith("viewer:")])
         rec("old bar buttons gone", not any(k in t for k in OLD), [k for k in OLD if k in t])
-        rec("no zoom % at fit", "viewer:zoom-level" not in t)
+        rec("zoom pill is on the photo at fit (accepted extra)", "viewer:zoom-level" in t)
         s.shot(f"viewer-toolbar-{tag}-1-bar")
 
         # The ⋮ menu: every row, then each action.
         s.click_text("viewer:more")
         rows = [k for k in tg() if k.startswith("viewer:more:")]
         rec("menu rows", all(f"viewer:more:{r}" in rows for r in
-                             ["slideshow", "zoom-in", "zoom-out", "fit", "rotate-left", "rotate-right", "add-to-album", "open-with"]), rows)
+                             ["slideshow", "rotate-left", "rotate-right", "add-to-album", "open-with", "show-in-folder"]), rows)
         s.shot(f"viewer-toolbar-{tag}-2-menu")
-        s.click_text("viewer:more:zoom-in")
-        rec("menu Zoom in", v("zoom") > 1.0 and not v("menu"), v("zoom"))
-        rec("zoom % shows while zoomed", "viewer:zoom-level" in tg())
+        s.click_text("viewer:more")  # close the menu again; zoom now lives on the photo (pill + keys), not in the menu
+        s.click_text("viewer:zoom-in")
+        rec("zoom pill + zooms in", s.wait_for(lambda: v("zoom") > 1.0, secs=3), v("zoom"))
         s.click_text("viewer:zoom-level")
-        rec("zoom % click fits", v("zoom") == 1.0)
+        rec("zoom % click fits", s.wait_for(lambda: v("zoom") == 1.0, secs=3))
         for key, want in [("plus", lambda: v("zoom") > 1.0), ("minus", lambda: v("zoom") == 1.0), ("plus", lambda: v("zoom") > 1.0), ("0", lambda: v("zoom") == 1.0)]:
             s.key(key)
             rec(f"key {key}", s.wait_for(want, secs=3))
-        s.click_text("viewer:more")
-        s.click_text("viewer:more:zoom-in")
-        s.click_text("viewer:more")
-        s.click_text("viewer:more:zoom-out")
-        rec("menu Zoom out", v("zoom") == 1.0)
-        s.click_text("viewer:more")
-        s.click_text("viewer:more:zoom-in")
-        s.click_text("viewer:more")
-        s.click_text("viewer:more:fit")
-        rec("menu Fit", v("zoom") == 1.0)
 
         pid = v("id")
         s.click_text("viewer:more")
@@ -141,7 +131,7 @@ def run(browser, testn):
         s.key("Escape")
         s.wait_for(lambda: not s.snapshot("home.photos.photo_edit.open"), secs=10)
         n = len(s.snapshot("home.photos.items") or [])
-        s.click_text("viewer:delete")
+        s.click_text("viewer:bin")
         rec("Bin button", s.wait_for(lambda: len(s.snapshot("home.photos.items") or []) == n - 1, secs=10))
         s.key("Delete")
         rec("Delete key", s.wait_for(lambda: len(s.snapshot("home.photos.items") or []) == n - 2, secs=10))

@@ -46,7 +46,9 @@ pub mod current {
         /// The Drive / Photos search box.
         pub const SEARCH: f32 = 16.0;
         /// Info panel section headings (card-info option A).
-        pub const INFO_HEAD: f32 = 15.0;
+        pub const INFO_HEAD: f32 = 16.0;
+        /// The title of a side panel ("Info", card-info option A mockup).
+        pub const PANEL_TITLE: f32 = 22.0;
     }
 
     /// Corner radii in pixels.
