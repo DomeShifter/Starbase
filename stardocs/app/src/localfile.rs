@@ -340,8 +340,6 @@ fn wall_clock() -> f64 {
 impl Link {
     /// What the title row says once saved.
     pub const SAVED: &str = "Saved to this computer";
-    /// The logo's tooltip: it opens a file.
-    pub const HOME_TIP: &str = "Open a document";
 
     pub fn new(store: Box<dyn Store>, folders: Folders) -> Self {
         let state = State {
@@ -472,8 +470,8 @@ impl Link {
     pub fn has_history(&self) -> bool {
         false
     }
-    pub fn load_history(&self) {}
-    pub fn take_history(&self) -> Option<Result<Vec<crate::versions::Version>, String>> {
+    pub fn load_history(&self, _all: bool) {}
+    pub fn take_history(&self) -> Option<Result<crate::versions::Listing, String>> {
         None
     }
     pub fn previewing(&self) -> bool {

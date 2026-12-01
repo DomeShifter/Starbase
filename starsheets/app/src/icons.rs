@@ -41,10 +41,16 @@ const ICONS: &[(&str, &[u8])] = &[
     ("decimal_decrease", include_bytes!("../icons/decimal_decrease.svg")),
     ("decimal_increase", include_bytes!("../icons/decimal_increase.svg")),
     ("delete", include_bytes!("../icons/delete.svg")),
+    ("copyright", include_bytes!("../icons/copyright.svg")),
     ("description", include_bytes!("../icons/description.svg")),
+    ("share", include_bytes!("../icons/share.svg")),
     ("download", include_bytes!("../icons/download.svg")),
     ("edit", include_bytes!("../icons/edit.svg")),
+    ("crop", include_bytes!("../icons/crop.svg")),
+    ("tune", include_bytes!("../icons/tune.svg")),
+    ("photo_filter", include_bytes!("../icons/photo_filter.svg")),
     ("rotate_left", include_bytes!("../icons/rotate_left.svg")),
+    ("flip", include_bytes!("../icons/flip.svg")),
     ("rotate_right", include_bytes!("../icons/rotate_right.svg")),
     ("white_rotate_left", include_bytes!("../icons/white_rotate_left.svg")),
     ("white_rotate_right", include_bytes!("../icons/white_rotate_right.svg")),
@@ -84,6 +90,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("white_zoom_out", include_bytes!("../icons/white_zoom_out.svg")),
     ("white_download", include_bytes!("../icons/white_download.svg")),
     ("white_info", include_bytes!("../icons/white_info.svg")),
+    ("white_more_vert", include_bytes!("../icons/white_more_vert.svg")),
     ("white_star", include_bytes!("../icons/white_star.svg")),
     ("white_star_fill", include_bytes!("../icons/white_star_fill.svg")),
     ("white_delete", include_bytes!("../icons/white_delete.svg")),
@@ -107,6 +114,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("numbers_123", include_bytes!("../icons/numbers_123.svg")),
     ("percent", include_bytes!("../icons/percent.svg")),
     ("pivot_table_chart", include_bytes!("../icons/pivot_table_chart.svg")),
+    ("fit_screen", include_bytes!("../icons/fit_screen.svg")),
     ("print", include_bytes!("../icons/print.svg")),
     ("redo", include_bytes!("../icons/redo.svg")),
     ("remove", include_bytes!("../icons/remove.svg")),
@@ -119,6 +127,9 @@ const ICONS: &[(&str, &[u8])] = &[
     ("spellcheck", include_bytes!("../icons/spellcheck.svg")),
     ("stardocs", include_bytes!("../icons/stardocs.svg")),
     ("stardrive", include_bytes!("../icons/stardrive.svg")),
+    ("starphotos", include_bytes!("../icons/starphotos.svg")),
+    ("starkanban", include_bytes!("../icons/starkanban.svg")),
+    ("starnotes", include_bytes!("../icons/starnotes.svg")),
     ("starsheets", include_bytes!("../icons/starsheets.svg")),
     ("starslides", include_bytes!("../icons/starslides.svg")),
     ("sticky_note_2", include_bytes!("../icons/sticky_note_2.svg")),
@@ -134,6 +145,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("text_rotation_none", include_bytes!("../icons/text_rotation_none.svg")),
     ("undo", include_bytes!("../icons/undo.svg")),
     ("upload", include_bytes!("../icons/upload.svg")),
+    ("drive_folder_upload", include_bytes!("../icons/drive_folder_upload.svg")),
     ("vertical_align_bottom", include_bytes!("../icons/vertical_align_bottom.svg")),
     ("vertical_align_center", include_bytes!("../icons/vertical_align_center.svg")),
     ("vertical_align_top", include_bytes!("../icons/vertical_align_top.svg")),
@@ -148,6 +160,10 @@ const ICONS: &[(&str, &[u8])] = &[
     ("draft", include_bytes!("../icons/draft.svg")),
     ("movie", include_bytes!("../icons/movie.svg")),
     ("music_note", include_bytes!("../icons/music_note.svg")),
+    ("queue_music", include_bytes!("../icons/queue_music.svg")),
+    ("skip_next", include_bytes!("../icons/skip_next.svg")),
+    ("skip_previous", include_bytes!("../icons/skip_previous.svg")),
+    ("volume_up", include_bytes!("../icons/volume_up.svg")),
     ("picture_as_pdf", include_bytes!("../icons/picture_as_pdf.svg")),
     ("arrow_back", include_bytes!("../icons/arrow_back.svg")),
     ("arrow_forward", include_bytes!("../icons/arrow_forward.svg")),
@@ -172,6 +188,8 @@ const ICONS: &[(&str, &[u8])] = &[
     ("photo_mode", include_bytes!("../icons/photo_mode.svg")),
     ("dark_mode", include_bytes!("../icons/dark_mode.svg")),
     ("light_mode", include_bytes!("../icons/light_mode.svg")),
+    ("event", include_bytes!("../icons/event.svg")),
+    ("location_on", include_bytes!("../icons/location_on.svg")),
 ];
 
 /// The icon called `name`, 18 px, or None if it isn't embedded (the test below checks the names
@@ -188,13 +206,19 @@ pub fn icon(name: &str) -> Option<Image<'static>> {
     )
 }
 
+/// The SVG text with its `#444746` fill swapped for `colour`, and the colour's hex.
+fn filled(bytes: &[u8], colour: egui::Color32) -> (String, String) {
+    let hex = format!("#{:02X}{:02X}{:02X}", colour.r(), colour.g(), colour.b());
+    let svg = String::from_utf8_lossy(bytes).replace("#444746", &hex);
+    (hex, svg)
+}
+
 /// The icon called `name` filled with `colour` (white on the dark filter view bar, blue for a
 /// ticked box). The SVGs are filled `#444746`, and a tint only multiplies colours, so it can
 /// darken an icon but never lighten it or turn it blue: the fill itself is swapped instead.
 pub fn icon_in(name: &str, colour: egui::Color32) -> Option<Image<'static>> {
     let (n, bytes) = ICONS.iter().find(|(n, _)| *n == name)?;
-    let hex = format!("#{:02X}{:02X}{:02X}", colour.r(), colour.g(), colour.b());
-    let svg = String::from_utf8_lossy(bytes).replace("#444746", &hex);
+    let (hex, svg) = filled(bytes, colour);
     let bytes: std::sync::Arc<[u8]> = svg.into_bytes().into();
     Some(
         Image::new(ImageSource::Bytes { uri: format!("bytes://starsheets/{n}-{}.svg", &hex[1..]).into(), bytes: egui::load::Bytes::Shared(bytes) })
@@ -213,6 +237,16 @@ pub fn logo(size: f32) -> Option<Image<'static>> {
     Some(Image::new(ImageSource::Bytes { uri: "bytes://starsheets/logo.svg".into(), bytes: (*bytes).into() }).fit_to_exact_size(vec2(size, size)))
 }
 
+/// An app's logo by its icon name (starsheets, stardocs, starslides, …) at `size` px, in colour.
+#[cfg(target_arch = "wasm32")]
+pub fn app_logo(name: &str, size: f32) -> Option<Image<'static>> {
+    let (n, bytes) = ICONS.iter().find(|(n, _)| *n == name)?;
+    Some(
+        Image::new(ImageSource::Bytes { uri: format!("bytes://starsheets/{n}_app_logo.svg").into(), bytes: (*bytes).into() })
+            .fit_to_exact_size(vec2(size, size)),
+    )
+}
+
 /// The StarDrive logo (app/icons/stardrive.svg; app/stardrive.svg is the same, as the home screen's tab icon) at `size` px, in colour.
 pub fn drive_logo(size: f32) -> Option<Image<'static>> {
     let (_, bytes) = ICONS.iter().find(|(n, _)| *n == "stardrive")?;
@@ -220,4 +254,50 @@ pub fn drive_logo(size: f32) -> Option<Image<'static>> {
         Image::new(ImageSource::Bytes { uri: "bytes://starsheets/stardrive_logo.svg".into(), bytes: (*bytes).into() })
             .fit_to_exact_size(vec2(size, size)),
     )
+}
+
+/// The Starbase Notes logo (app/icons/starnotes.svg; app/starnotes.svg is the same, as a notebook's tab icon) at `size` px, in colour.
+#[cfg(target_arch = "wasm32")]
+pub fn notes_logo(size: f32) -> Option<Image<'static>> {
+    let (_, bytes) = ICONS.iter().find(|(n, _)| *n == "starnotes")?;
+    Some(
+        Image::new(ImageSource::Bytes { uri: "bytes://starsheets/starnotes_logo.svg".into(), bytes: (*bytes).into() })
+            .fit_to_exact_size(vec2(size, size)),
+    )
+}
+
+/// The Starbase Kanban logo (app/icons/starkanban.svg; app/starkanban.svg is the same, as a board's tab icon) at `size` px, in colour.
+#[cfg(target_arch = "wasm32")]
+pub fn kanban_logo(size: f32) -> Option<Image<'static>> {
+    let (_, bytes) = ICONS.iter().find(|(n, _)| *n == "starkanban")?;
+    Some(
+        Image::new(ImageSource::Bytes { uri: "bytes://starsheets/starkanban_logo.svg".into(), bytes: (*bytes).into() })
+            .fit_to_exact_size(vec2(size, size)),
+    )
+}
+
+/// The Starbase Photos logo (app/icons/starphotos.svg; app/starphotos.svg is the same, as Photo Mode's tab icon) at `size` px, in colour.
+pub fn photos_logo(size: f32) -> Option<Image<'static>> {
+    let (_, bytes) = ICONS.iter().find(|(n, _)| *n == "starphotos")?;
+    Some(
+        Image::new(ImageSource::Bytes { uri: "bytes://starsheets/starphotos_logo.svg".into(), bytes: (*bytes).into() })
+            .fit_to_exact_size(vec2(size, size)),
+    )
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::*;
+
+    /// The "+ New" button's "+" is the label's colour: the SVG's grey fill is swapped, not tinted (card 79).
+    #[test]
+    fn add_icon_takes_the_requested_fill() {
+        let (_, bytes) = ICONS.iter().find(|(n, _)| *n == "add").unwrap();
+        assert!(String::from_utf8_lossy(bytes).contains("#444746"));
+        for (colour, hex) in [(egui::Color32::WHITE, "#FFFFFF"), (egui::Color32::from_rgb(0x12, 0x34, 0xAB), "#1234AB")] {
+            let (h, svg) = filled(bytes, colour);
+            assert_eq!(h, hex);
+            assert!(svg.contains(hex) && !svg.contains("#444746"), "{svg}");
+        }
+    }
 }

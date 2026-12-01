@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="800" height="780" viewBox="0 0 800 780" font-family="Roboto, Arial, sans-serif">
+  <!-- Card #139 mockup: Settings > Folders after the conventions pass. Dark (Deep Space DARK palette). -->
+  <defs>
+    <symbol id="pencil" viewBox="0 0 24 24"><path fill="#A0A6C2" d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></symbol>
+    <symbol id="cross" viewBox="0 0 24 24"><path fill="#A0A6C2" d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></symbol>
+    <symbol id="crossw" viewBox="0 0 24 24"><path fill="#E8EAF6" d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path fill="#A0A6C2" d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></symbol>
+    <symbol id="warn" viewBox="0 0 24 24"><path fill="#F2B8B5" d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path fill="#AEB8FF" d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></symbol>
+  </defs>
+
+  <!-- dialog surface -->
+  <rect width="800" height="780" fill="#0E1226"/>
+  <!-- title row -->
+  <text x="24" y="42" font-size="22" fill="#E8EAF6">Settings</text>
+  <use href="#crossw" x="752" y="20" width="24" height="24"/>
+  <!-- tabs -->
+  <g font-size="14" fill="#A0A6C2">
+    <text x="24" y="94">Appearance</text>
+    <text x="134" y="94">Photos</text>
+    <text x="220" y="94" fill="#AEB8FF" font-weight="500">Folders</text>
+    <text x="306" y="94">Backups</text>
+    <text x="394" y="94">Server</text>
+    <text x="474" y="94">Storage</text>
+  </g>
+  <rect x="214" y="109" width="64" height="3" rx="1.5" fill="#AEB8FF"/>
+  <rect x="0" y="112" width="800" height="1" fill="#2C3254"/>
+
+  <!-- ===== Section 1: Drive folders ===== -->
+  <text x="24" y="150" font-size="16" font-weight="700" fill="#E8EAF6">Drive folders</text>
+  <text x="24" y="172" font-size="12" fill="#A0A6C2">Drive shows these folders as My Files. Taking one off the list never deletes files.</text>
+
+  <!-- list card -->
+  <rect x="24.5" y="188.5" width="751" height="168" rx="12" fill="#151A33" stroke="#2C3254"/>
+  <!-- row 1 -->
+  <use href="#folder" x="44" y="206" width="20" height="20"/>
+  <text x="80" y="210" font-size="14" fill="#E8EAF6">Documents</text>
+  <text x="80" y="228" font-size="12" fill="#A0A6C2">My Files › Documents</text>
+  <rect x="25" y="244" width="750" height="1" fill="#2C3254"/>
+  <!-- row 2: hovered, long name ellipsised, icon actions + tooltip -->
+  <rect x="25" y="245" width="750" height="55" fill="#1F2543"/>
+  <use href="#folder" x="44" y="262" width="20" height="20"/>
+  <text x="80" y="266" font-size="14" fill="#E8EAF6">Projects &amp; Activities (shared projects folder for the whole househ…</text>
+  <text x="80" y="284" font-size="12" fill="#A0A6C2">Shared drive › Documents › Family › Projects &amp; Activities › Archive 2019–20…</text>
+  <circle cx="702" cy="272" r="18" fill="#2C3254"/>
+  <use href="#pencil" x="693" y="263" width="18" height="18"/>
+  <use href="#cross" x="738" y="262" width="20" height="20"/>
+  <!-- tooltip above the pencil -->
+  <rect x="656" y="222" width="92" height="24" rx="4" fill="#E8EAF6"/>
+  <text x="702" y="238" font-size="12" text-anchor="middle" fill="#161A2E">Change folder</text>
+  <rect x="25" y="300" width="750" height="1" fill="#2C3254"/>
+  <!-- row 3: inline confirm after clicking X -->
+  <rect x="25" y="301" width="750" height="55" fill="#26305F" opacity="0.55"/>
+  <text x="44" y="324" font-size="14" fill="#E8EAF6">Take “Music” off this list?</text>
+  <text x="44" y="342" font-size="12" fill="#A0A6C2">Your files stay where they are.</text>
+  <text x="604" y="333" font-size="14" font-weight="500" fill="#AEB8FF">Cancel</text>
+  <rect x="664" y="310" width="96" height="36" rx="18" fill="#F2B8B5"/>
+  <text x="712" y="333" font-size="14" font-weight="500" text-anchor="middle" fill="#601410">Remove</text>
+
+  <!-- add action: text button under the list -->
+  <use href="#plus" x="28" y="373" width="20" height="20"/>
+  <text x="54" y="388" font-size="14" font-weight="500" fill="#AEB8FF">Add folder</text>
+
+  <!-- divider between sections -->
+  <rect x="24" y="424" width="752" height="1" fill="#2C3254"/>
+
+  <!-- ===== Section 2: Photos folders ===== -->
+  <text x="24" y="466" font-size="16" font-weight="700" fill="#E8EAF6">Photos folders</text>
+  <text x="24" y="488" font-size="12" fill="#A0A6C2">Photos looks for pictures in these folders. Names you gave to faces are kept if you take one off.</text>
+  <rect x="24.5" y="504.5" width="751" height="112" rx="12" fill="#151A33" stroke="#2C3254"/>
+  <use href="#folder" x="44" y="522" width="20" height="20"/>
+  <text x="80" y="526" font-size="14" fill="#E8EAF6">Pictures</text>
+  <text x="80" y="544" font-size="12" fill="#A0A6C2">My Files › Pictures</text>
+  <!-- icons always visible at low emphasis (shown here at rest) -->
+  <use href="#pencil" x="693" y="523" width="18" height="18" opacity="0.7"/>
+  <use href="#cross" x="738" y="522" width="20" height="20" opacity="0.7"/>
+  <rect x="25" y="560" width="750" height="1" fill="#2C3254"/>
+  <use href="#warn" x="44" y="578" width="20" height="20"/>
+  <text x="80" y="582" font-size="14" fill="#E8EAF6">Old phone backup</text>
+  <text x="80" y="600" font-size="12" fill="#F2B8B5">Not available: the folder was moved or the drive is not connected</text>
+  <use href="#pencil" x="693" y="579" width="18" height="18" opacity="0.7"/>
+  <use href="#cross" x="738" y="578" width="20" height="20" opacity="0.7"/>
+
+  <use href="#plus" x="28" y="633" width="20" height="20"/>
+  <text x="54" y="648" font-size="14" font-weight="500" fill="#AEB8FF">Add folder</text>
+
+  <!-- snackbar, bottom-left -->
+  <rect x="24" y="708" width="344" height="48" rx="4" fill="#E8EAF6"/>
+  <text x="40" y="737" font-size="14" fill="#161A2E">Folder added.</text>
+  <text x="300" y="737" font-size="14" font-weight="500" fill="#25338F">Undo</text>
+
+  <!-- annotation -->
+  <text x="776" y="770" font-size="10" text-anchor="end" fill="#5A6078">Card #139 mockup · dark · 800 px</text>
+</svg>

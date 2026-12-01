@@ -3,6 +3,54 @@
 use super::*;
 
 impl Home {
+    /// Drive's one empty page (folder, Recent, Starred, a search, Shared, a kind): the shared
+    /// empty state, with Upload files and New folder where files can be added.
+    fn empty_page(&mut self, ui: &mut Ui, a_folder: bool) {
+        if self.loading {
+            self.empty_kind = None;
+            ui.add_space(house::XL);
+            ui.vertical_centered(|ui| ui.label(RichText::new("Loading…").color(theme::text_dim())));
+            return;
+        }
+        let here = self.here();
+        let (kind, icon, title, hint): (&'static str, &str, &str, &str) = if !self.search.trim().is_empty() {
+            ("search", "search", "Nothing matches", "Try other words, or clear the filters.")
+        } else {
+            match &self.view {
+                _ if a_folder && folder_missing(&self.view, |p| self.folder(p).is_some()) => (
+                    "missing",
+                    "folder_open",
+                    "This folder doesn't exist or was moved",
+                    "It may have been renamed, moved, deleted, or you may no longer have access. Go back to Starbase Drive.",
+                ),
+                Some(View::Recent) => ("recent", "history", "No recent files", "Files you open show here."),
+                Some(View::Starred) => ("starred", "star", "Nothing starred yet", "Right-click a file or folder and choose Star to keep it here."),
+                Some(View::Shared(None)) => {
+                    ("shared", "folder_shared", "Nothing shared with you yet", "When someone shares a file or folder with you, it shows here.")
+                }
+                Some(View::Kind(_)) => ("kind", "description", "None yet", "Use the New button above to make one."),
+                _ if a_folder && here.is_some() => ("folder", "folder_open", "This folder is empty", "Drop files here, or upload them."),
+                _ if a_folder => ("folder", "folder_open", "This folder is empty", "Files and folders added here will show up here."),
+                _ => ("other", "folder_open", "Nothing here yet", ""),
+            }
+        };
+        self.empty_kind = Some(kind);
+        let can_add = kind == "folder" && here.is_some();
+        match house::empty_page(ui, icon, title, hint, can_add, can_add) {
+            Some(house::EmptyPick::Upload) => {
+                if let Some(folder) = here {
+                    self.upload_files_to(ui.ctx(), &folder);
+                }
+            }
+            Some(house::EmptyPick::NewFolder) => {
+                if let Some(folder) = here {
+                    self.new_folder_in(ui.ctx(), &folder, false);
+                }
+            }
+            None => {}
+        }
+    }
+
     pub(super) fn main_ui(&mut self, ui: &mut Ui) {
         if let Some(folder) = self.photo_folder() {
             self.photo_main_ui(ui, &folder);
@@ -25,6 +73,13 @@ impl Home {
                     .on_disabled_hover_text(tip)
                     .clicked()
             };
+            // Narrow window: the folders live in the "Menu" drawer.
+            if ui.ctx().content_rect().width() < 760.0 {
+                let r = super::header::pill_button(ui, "drive:menu", "menu", "Menu");
+                if r.clicked() {
+                    self.menu_open = !self.menu_open;
+                }
+            }
             if nav(ui, "arrow_back", !self.back.is_empty(), "Back (your mouse's back button)") {
                 self.go_back();
             }
@@ -35,51 +90,77 @@ impl Home {
                 self.go_up();
             }
             ui.add_space(house::S);
-            let last = crumbs.len().saturating_sub(1);
-            for (i, (label, view)) in crumbs.into_iter().enumerate() {
-                if i > 0 {
-                    ui.label(RichText::new("›").size(20.0).color(theme::TEXT_DIM));
-                }
-                let r = ui.add(
-                    egui::Button::new(RichText::new(&label).size(22.0).color(if i == last { theme::TEXT } else { theme::TEXT_DIM })).frame(false),
-                );
-                let folder = match &view {
-                    Some(View::Mine(p) | View::Everyone(p)) if !p.is_empty() => Some(p.clone()),
-                    Some(View::Shared(Some(p))) => Some(p.clone()),
-                    _ => None,
-                };
-                if self.dragging.is_some()
-                    && r.contains_pointer()
-                    && let Some(f) = folder
-                {
-                    ui.painter().rect_stroke(r.rect, 6, Stroke::new(2.0, ACCENT), egui::StrokeKind::Outside);
-                    ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("home_drop"), f));
-                }
-                if r.clicked()
-                    && let Some(v) = view
-                {
-                    self.navigate(v);
-                }
-            }
-            if searching
-                && ui
-                    .add(egui::Button::new(RichText::new("×").size(22.0).color(theme::TEXT_DIM)).frame(false))
-                    .on_hover_text("Clear search")
-                    .clicked()
-            {
-                self.search.clear();
-                self.filters = Default::default();
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let toggle = |ui: &mut Ui, icon: &str, on: bool, tip: &str| {
-                    let b = match crate::icons::icon(icon) {
-                        Some(img) => egui::Button::image(img.fit_to_exact_size(vec2(20.0, 20.0))),
-                        None => egui::Button::new(tip),
+            // The crumbs get only the room the right-hand buttons leave (measured last frame), so a
+            // narrow window truncates them instead of drawing them under Sort / Grid / List.
+            let reserve_id = egui::Id::unique("drive_crumb_reserve");
+            let reserve = ui.ctx().data(|d| d.get_temp::<f32>(reserve_id)).unwrap_or(320.0);
+            let crumb_w = (ui.available_width() - reserve - house::S).max(0.0);
+            let crumb_h = ui.available_height().clamp(36.0, 44.0);
+            let crumb_rect = egui::Rect::from_min_size(ui.cursor().min, vec2(crumb_w, crumb_h));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(crumb_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                ui.set_max_width(crumb_w);
+                ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                house::target(ui.ctx(), "drive:crumbs", ui.max_rect());
+                let last = crumbs.len().saturating_sub(1);
+                // A deep path folds its middle into "… ▾" (a menu of the folded folders).
+                let max = if ui.ctx().content_rect().width() < 760.0 { 3 } else { 5 };
+                for (k, c) in crate::foldertree::crumbs(crumbs.len(), max).into_iter().enumerate() {
+                    if k > 0 {
+                        ui.label(RichText::new("›").size(20.0).color(theme::text_dim()));
+                    }
+                    let i = match c {
+                        crate::foldertree::Crumb::Part(i) => i,
+                        crate::foldertree::Crumb::More(hidden) => {
+                            let r = ui.add(house::quiet_in("… ▾", theme::text_dim()));
+                            house::target(ui.ctx(), "drive:crumb:more", r.rect);
+                            egui::Popup::menu(&r).show(|ui| {
+                                house::menu(ui, 220.0);
+                                for h in hidden {
+                                    if house::menu_row(ui, Some("folder"), &crumbs[h].0, "", true)
+                                        && let Some(v) = crumbs[h].1.clone()
+                                    {
+                                        self.navigate(v);
+                                    }
+                                }
+                            });
+                            continue;
+                        }
                     };
-                    ui.add(b.fill(if on { theme::SHARE } else { Color32::WHITE }).corner_radius(16).min_size(vec2(44.0, 32.0)))
-                        .on_hover_text(tip)
+                    let (label, view) = crumbs[i].clone();
+                    let r = ui.add(
+                        egui::Button::new(RichText::new(&label).size(22.0).color(if i == last { theme::text() } else { theme::text_dim() }))
+                            .frame(false)
+                            .wrap_mode(egui::TextWrapMode::Truncate),
+                    );
+                    let folder = match &view {
+                        Some(View::Mine(p) | View::Everyone(p)) if !p.is_empty() => Some(p.clone()),
+                        Some(View::Shared(Some(p))) => Some(p.clone()),
+                        _ => None,
+                    };
+                    if self.dragging.is_some()
+                        && r.contains_pointer()
+                        && let Some(f) = folder
+                    {
+                        ui.painter().rect_stroke(r.rect, 6, Stroke::new(2.0, ACCENT), egui::StrokeKind::Outside);
+                        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("home_drop"), f));
+                    }
+                    if r.clicked()
+                        && let Some(v) = view
+                    {
+                        self.navigate(v);
+                    }
+                }
+                if searching
+                    && ui
+                        .add(egui::Button::new(RichText::new("×").size(22.0).color(theme::text_dim())).frame(false))
+                        .on_hover_text("Clear search")
                         .clicked()
-                };
+                {
+                    self.search.clear();
+                    self.filters = Default::default();
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let photos = self.photo_folder().is_some();
                 // [Grid | ▾] and [List | ▾]: the ▾ holds that view's options (viewopts.rs).
                 let (grid, more) = self.view_button(ui, "grid_view", !self.list && !photos, "Grid");
@@ -97,14 +178,16 @@ impl Home {
                     self.store.set_setting("starsheets_home_list", "1");
                     self.photos.set_on(&self.store, false);
                 }
-                if self.store.has_photos() && toggle(ui, "photo_mode", photos, "Photo Mode") {
-                    self.photos.set_on(&self.store, true);
-                    self.search.clear();
-                }
                 ui.add_space(house::S);
                 self.sort_menu(ui);
+                let used = ui.min_rect().width() + house::S;
+                ui.ctx().data_mut(|d| d.insert_temp(reserve_id, used));
+                house::target(ui.ctx(), "drive:viewbar", ui.min_rect());
             });
         });
+        if !searching {
+            self.scope_row(ui);
+        }
         if let Some(e) = self.error.clone() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
@@ -121,43 +204,25 @@ impl Home {
             self.bin_ui(ui);
             return;
         }
+        if self.view == Some(View::Sharing) && self.search.trim().is_empty() {
+            self.sharing_ui(ui);
+            return;
+        }
         if self.view == Some(View::Storage) {
             self.storage_header(ui);
         }
-        if let Some(folder) = self.photo_folder() {
-            self.photos.ui(ui, &self.store, &folder);
-            self.photo_outs(ui.ctx());
-            return;
+        if let Some(View::Kind(kind)) = self.view
+            && self.search.trim().is_empty()
+        {
+            self.kind_header(ui, kind);
         }
         let (folders, files) = self.contents();
         let ctx = ui.ctx().clone();
         let mut clicked_item = false;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let a_folder = matches!(self.view, Some(View::Mine(_) | View::Everyone(_) | View::Shared(Some(_))));
-            if folders.is_empty() && files.is_empty() && a_folder && !self.loading && self.search.trim().is_empty() {
-                let here = self.here();
-                if empty_folder(ui, here.is_some())
-                    && let Some(folder) = here
-                {
-                    super::templates::open(ui.ctx(), &folder);
-                }
-            } else if folders.is_empty() && files.is_empty() {
-                let empty = if self.loading {
-                    "Loading…"
-                } else if !self.search.trim().is_empty() {
-                    "Nothing matches."
-                } else {
-                    match self.view {
-                        Some(View::Shared(None)) => {
-                            "Nothing has been shared with you yet. When someone shares a file or folder with you, it shows here."
-                        }
-                        Some(View::Starred) => "Nothing starred yet. Right-click a file or folder and choose Star to keep it here.",
-                        Some(View::Recent) => "Files you open show here.",
-                        _ => "Nothing here yet.",
-                    }
-                };
-                ui.add_space(house::XL);
-                ui.label(RichText::new(empty).size(house::BODY).color(theme::TEXT_DIM));
+            if folders.is_empty() && files.is_empty() {
+                self.empty_page(ui, a_folder);
             }
             let order = self.shown(&folders, &files);
             self.card_sub = files.iter().any(|f| !self.card_sub_text(f).is_empty());
@@ -214,8 +279,17 @@ impl Home {
         if !clicked_item {
             bg.context_menu(|ui| {
                 house::menu(ui, 260.0);
+                if self.view_only_here() {
+                    // Card 116: greyed, with the reason (never into my own folder instead).
+                    house::menu_row(ui, Some("note_add"), "New spreadsheet", "", false);
+                    house::menu_row(ui, Some("description"), "New document", "", false);
+                    house::menu_row(ui, Some("create_new_folder"), "New folder", "", false);
+                    house::menu_row(ui, Some("content_paste"), "Paste", "", false);
+                    super::view_only_note(ui);
+                    return;
+                }
                 let here = self.here();
-                let into = here.clone().unwrap_or_else(|| self.space.clone());
+                let Some(into) = here.clone().or_else(|| self.mine_root().map(str::to_string)) else { return };
                 if house::menu_row(ui, Some("note_add"), "New spreadsheet", "", true) {
                     self.new_file(&into, false);
                 }
@@ -230,7 +304,7 @@ impl Home {
                 }
                 if house::menu_row(ui, Some("create_new_folder"), "New folder", "", true) {
                     if here.is_none() {
-                        self.navigate(View::Mine(self.space.clone()));
+                        self.navigate(View::Mine(into.clone()));
                     }
                     call(&self.store, &self.inbox, ui.ctx(), Method::Post, format!("api/folders?path={}&name=New%20folder", enc(&into)), None, |b| {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
@@ -319,11 +393,11 @@ impl Home {
             r,
             12,
             if sel {
-                theme::SHARE
+                theme::drive_selection()
             } else if resp.hovered() {
-                theme::HOVER
+                theme::hover()
             } else {
-                theme::TOOLBAR
+                theme::drive_surface()
             },
         );
         folder_icon(ui, f, Rect::from_center_size(r.left_center() + vec2(24.0, 0.0), vec2(22.0, 22.0)));
@@ -334,8 +408,8 @@ impl Home {
             img.paint_at(ui, Rect::from_center_size(r.right_center() - vec2(if f.starred { 40.0 } else { 18.0 }, 0.0), vec2(16.0, 16.0)));
         }
         if !self.renaming_ui(ui, &item, Rect::from_min_max(r.min + vec2(44.0, 8.0), r.max - vec2(8.0, 8.0))) {
-            let galley = p.layout(self.folder_label(&f.path), FontId::proportional(14.0), theme::TEXT, cw - 76.0);
-            p.galley(egui::pos2(r.left() + 44.0, r.center().y - galley.size().y.min(20.0) / 2.0), galley, theme::TEXT);
+            let galley = p.layout(self.folder_label(&f.path), FontId::proportional(14.0), theme::text(), cw - 76.0);
+            p.galley(egui::pos2(r.left() + 44.0, r.center().y - galley.size().y.min(20.0) / 2.0), galley, theme::text());
         }
         if f.starred
             && let Some(img) = crate::icons::icon("star_fill")
@@ -362,28 +436,28 @@ impl Home {
             r,
             12,
             if sel {
-                theme::SHARE
+                theme::drive_selection()
             } else if resp.hovered() {
-                theme::HOVER
+                theme::hover()
             } else {
-                theme::TOOLBAR
+                theme::drive_surface()
             },
         );
         let pic = Rect::from_min_size(r.min + vec2(8.0, 8.0), vec2(cw - 16.0, ph - 8.0));
-        p.rect_filled(pic, 6, Color32::WHITE);
+        p.rect_filled(pic, 6, theme::card());
         folder_icon(ui, f, Rect::from_center_size(pic.center(), vec2(64.0, 64.0)));
         let line = Rect::from_min_max(egui::pos2(r.left() + 8.0, r.top() + ph), r.max - vec2(8.0, 4.0));
         folder_icon(ui, f, Rect::from_center_size(egui::pos2(line.left() + 10.0, line.top() + 16.0), vec2(18.0, 18.0)));
         if !self.renaming_ui(ui, &item, Rect::from_min_size(egui::pos2(line.left() + 26.0, line.top() + 4.0), vec2(line.width() - 30.0, 26.0))) {
-            let name = one_line(&p, self.folder_label(&f.path), 14.0, theme::TEXT, line.width() - 52.0);
-            p.galley(egui::pos2(line.left() + 28.0, line.top() + 6.0), name, theme::TEXT);
+            let name = one_line(&p, self.folder_label(&f.path), 14.0, theme::text(), line.width() - 52.0);
+            p.galley(egui::pos2(line.left() + 28.0, line.top() + 6.0), name, theme::text());
         }
         let (newest, _) = self.folder_stats(&f.path);
         if self.vo.dates {
             let sub = if newest > 0 { format!("Folder · {}", ago(newest)) } else { "Folder".into() };
-            p.text(egui::pos2(line.left() + 28.0, line.top() + 36.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.0), theme::TEXT_DIM);
+            p.text(egui::pos2(line.left() + 28.0, line.top() + 36.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.0), theme::text_dim());
         }
-        let resp = resp.on_hover_text(self.folder_label(&f.path));
+        let resp = if pointer_on(ui, r) { resp.on_hover_text(self.folder_label(&f.path)) } else { resp };
         self.interact(ui, &item, &resp, clicked_item);
     }
 
@@ -401,17 +475,24 @@ impl Home {
             r,
             12,
             if sel {
-                theme::SHARE
+                theme::drive_selection()
             } else if resp.hovered() {
-                theme::HOVER
+                theme::hover()
             } else {
-                theme::TOOLBAR
+                theme::drive_surface()
             },
         );
-        // The picture, on white, in the top part.
+        // The picture, on the card colour (white in light), in the top part.
         let pic = Rect::from_min_size(r.min + vec2(8.0, 8.0), vec2(cw - 16.0, ph - 8.0));
-        p.rect_filled(pic, 6, Color32::WHITE);
+        p.rect_filled(pic, 6, theme::card());
         match self.thumbs.get(&f.id).map(|(_, t)| t) {
+            Some(Thumb::Ready(tex)) if self.vo.previews && file_kind(&f.name) == "video" => {
+                let size = tex.size_vec2();
+                let scale = (pic.width() / size.x).max(pic.height() / size.y);
+                let visible = vec2(pic.width() / (size.x * scale), pic.height() / (size.y * scale));
+                let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), visible);
+                rounded_image(&p, tex.id(), pic, uv, 6);
+            }
             Some(Thumb::Ready(tex)) if self.vo.previews => {
                 // The picture's full width (columns A to L, as Drive shows), cut off at the bottom.
                 let tw = tex.size_vec2();
@@ -420,7 +501,7 @@ impl Home {
                     egui::pos2(0.0, 0.0),
                     egui::pos2((pic.width() / (tw.x * scale)).min(1.0), (pic.height() / (tw.y * scale)).min(1.0)),
                 );
-                p.image(tex.id(), pic, uv, Color32::WHITE);
+                rounded_image(&p, tex.id(), pic, uv, 6);
             }
             _ => {
                 if let Some(img) = crate::icons::icon(kind) {
@@ -428,14 +509,14 @@ impl Home {
                 }
             }
         }
-        p.rect_stroke(pic, 6, Stroke::new(1.0, theme::DIVIDER), egui::StrokeKind::Inside);
+        p.rect_stroke(pic, 6, Stroke::new(1.0, theme::divider()), egui::StrokeKind::Inside);
         let line = Rect::from_min_max(egui::pos2(r.left() + 8.0, r.top() + ph), r.max - vec2(8.0, 4.0));
         if let Some(img) = crate::icons::icon(kind) {
             img.paint_at(ui, Rect::from_center_size(egui::pos2(line.left() + 10.0, line.top() + 16.0), vec2(18.0, 18.0)));
         }
         if !self.renaming_ui(ui, &item, Rect::from_min_size(egui::pos2(line.left() + 26.0, line.top() + 4.0), vec2(line.width() - 30.0, 26.0))) {
-            let name = one_line(&p, shown_name(&f.name).to_string(), 14.0, theme::TEXT, line.width() - 52.0);
-            p.galley(egui::pos2(line.left() + 28.0, line.top() + 6.0), name, theme::TEXT);
+            let name = one_line(&p, shown_name(&f.name).to_string(), 14.0, theme::text(), line.width() - 52.0);
+            p.galley(egui::pos2(line.left() + 28.0, line.top() + 6.0), name, theme::text());
         }
         if f.starred
             && let Some(img) = crate::icons::icon("star_fill")
@@ -446,8 +527,8 @@ impl Home {
         let has_sub = !sub.is_empty();
         if has_sub {
             // Cut to the card's width: a long snippet must not run past the card.
-            let g = one_line(&p, sub, 12.0, theme::TEXT_DIM, line.width() - 52.0);
-            p.galley(egui::pos2(line.left() + 28.0, line.top() + 36.0 - g.size().y / 2.0), g, theme::TEXT_DIM);
+            let g = one_line(&p, sub, 12.0, theme::text_dim(), line.width() - 52.0);
+            p.galley(egui::pos2(line.left() + 28.0, line.top() + 36.0 - g.size().y / 2.0), g, theme::text_dim());
         }
         if f.shared
             && let Some(img) = crate::icons::icon("group")
@@ -456,12 +537,15 @@ impl Home {
             let (x, y) = if has_sub { (line.right() - 10.0, line.top() + 36.0) } else { (line.right() - 30.0, line.top() + 16.0) };
             img.paint_at(ui, Rect::from_center_size(egui::pos2(x, y), vec2(14.0, 14.0)));
         }
-        let resp = resp.on_hover_text(&f.name);
+        let resp = if pointer_on(ui, r) { resp.on_hover_text(&f.name) } else { resp };
         self.interact(ui, &item, &resp, clicked_item);
     }
 
     /// A file card's second line: the date line (when shown), a search snippet, or the owner's name; empty when none applies.
     pub(super) fn card_sub_text(&self, f: &FileRow) -> String {
+        if let Some(line) = self.in_folder_line(f) {
+            return line;
+        }
         match (&self.view, f.opened) {
             (Some(View::Recent), Some(t)) if self.vo.dates => format!("You opened {}", ago(t)),
             _ if self.found_snippet(&f.id).is_some() => self.found_snippet(&f.id).unwrap_or_default().to_string(),
@@ -470,6 +554,58 @@ impl Home {
             _ if !self.vo.dates => String::new(),
             _ => format!("Modified {}", ago(f.modified)),
         }
+    }
+
+    /// The "This folder | Include subfolders" switch with its count line, under the title, for a
+    /// folder (not Recent, Starred, …). A view-only folder says why Share and New are greyed.
+    /// Targets: `drive:scope:this`, `drive:scope:all`, `drive:scope:count`, `drive:share:why`.
+    pub(super) fn scope_row(&mut self, ui: &mut Ui) {
+        let Some(top) = (match self.view.as_ref() {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => Some(p.clone()),
+            _ => None,
+        }) else {
+            return;
+        };
+        let (here, all) = self.scope_counts(&top);
+        let (access, load) = self.shown_state();
+        let why = crate::foldertree::share_blocked(access, load);
+        let failed = load == crate::foldertree::Load::Failed;
+        ui.horizontal_wrapped(|ui| {
+            let mut scope = self.scope();
+            if crate::foldertree::scope_ui(ui, "drive", &mut scope, !failed) {
+                self.scope_all = scope == crate::foldertree::Scope::WithSubfolders;
+                self.store.set_setting("tree_scope_drive", if self.scope_all { "all" } else { "this" });
+            }
+            ui.add_space(house::S);
+            let r = ui
+                .label(RichText::new(crate::foldertree::count_line(scope, here, all, ("item", "items"))).size(house::NOTE).color(theme::text_dim()));
+            house::target(ui.ctx(), "drive:scope:count", r.rect);
+            if self.accounts {
+                ui.add_space(house::S);
+                let r = ui.add_enabled(why.is_none(), house::quiet("Share"));
+                house::target(ui.ctx(), "drive:share", r.rect);
+                if r.clicked() {
+                    #[cfg(target_arch = "wasm32")]
+                    crate::share::share_item(ui.ctx(), true, &top, &self.folder_label(&top));
+                }
+            }
+            if let Some(why) = why {
+                ui.add_space(house::S);
+                house::note(ui, why);
+            }
+        });
+    }
+
+    /// With "Include subfolders" on, a file from a subfolder says where it is: "In Raw › 2024".
+    pub(super) fn in_folder_line(&self, f: &FileRow) -> Option<String> {
+        if !self.scope_all || !self.search.trim().is_empty() {
+            return None;
+        }
+        let top = match self.view.as_ref()? {
+            View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) => p,
+            _ => return None,
+        };
+        sub_folder_line(top, &f.folder)
     }
 
     /// The words around the match inside this file, while a search that found text in it is shown.
@@ -495,7 +631,7 @@ impl Home {
                 Align2::LEFT_CENTER,
                 super::viewopts::col_label(key, storage),
                 FontId::proportional(13.0),
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
             if key == "name" {
                 continue;
@@ -504,7 +640,7 @@ impl Home {
             let r = ui.interact(edge, egui::Id::unique(("home_col_edge", key)), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
             house::target(ui.ctx(), &format!("List column edge {}", super::viewopts::col_label(key, storage)), edge);
             if r.hovered() || r.dragged() {
-                ui.painter().vline(edge.center().x, h.y_range(), Stroke::new(2.0, theme::DIVIDER));
+                ui.painter().vline(edge.center().x, h.y_range(), Stroke::new(2.0, theme::divider()));
             }
             if r.dragged() {
                 // Left makes this column wider (and Name narrower), never past either's minimum.
@@ -515,7 +651,7 @@ impl Home {
                 self.vo.save(&self.store);
             }
         }
-        ui.painter().hline(h.x_range(), h.bottom(), Stroke::new(1.0, theme::DIVIDER));
+        ui.painter().hline(h.x_range(), h.bottom(), Stroke::new(1.0, theme::divider()));
         let rows: Vec<ListRow> = order
             .iter()
             .filter_map(|item| match item {
@@ -544,7 +680,7 @@ impl Home {
             .collect();
         for ListRow { item, name, icon, owner, modified, size, starred } in rows {
             let snippet = match &item {
-                Item::File(id) => self.found_snippet(id).map(str::to_string),
+                Item::File(id) => self.found_snippet(id).map(str::to_string).or_else(|| self.file(id).and_then(|f| self.in_folder_line(f))),
                 Item::Folder(_) => None,
             };
             let (r, resp) = ui.allocate_exact_size(vec2(w, ROW), Sense::click_and_drag());
@@ -552,7 +688,7 @@ impl Home {
             if self.selected.contains(&item) {
                 p.rect_filled(r, 6, house::SELECTED);
             } else if resp.hovered() {
-                p.rect_filled(r, 6, theme::MENU_HOVER);
+                p.rect_filled(r, 6, theme::menu_hover());
             }
             let icon_rect = Rect::from_center_size(r.left_center() + vec2(20.0, 0.0), vec2(20.0, 20.0));
             match &item {
@@ -568,16 +704,16 @@ impl Home {
                 // Cut short with "…" before the next column (the full name on hover), ★ after it.
                 let room = name_w - 44.0 - house::L - if starred { 24.0 } else { 0.0 };
                 let shown = if matches!(item, Item::File(_)) { shown_name(&name) } else { &name };
-                let galley = one_line(&p, shown.to_string(), 14.0, theme::TEXT, room);
+                let galley = one_line(&p, shown.to_string(), 14.0, theme::text(), room);
                 let at = r.left_center() + vec2(44.0, -galley.size().y / 2.0);
                 let end = at.x + galley.size().x;
                 if galley.elided {
                     resp = resp.on_hover_text(&name);
                 }
-                p.galley(at, galley, theme::TEXT);
+                p.galley(at, galley, theme::text());
                 let star_room = if starred { 24.0 } else { 0.0 };
                 if starred {
-                    p.text(egui::pos2(end + 8.0, r.center().y), Align2::LEFT_CENTER, "★", FontId::proportional(14.0), theme::TEXT);
+                    p.text(egui::pos2(end + 8.0, r.center().y), Align2::LEFT_CENTER, "★", FontId::proportional(14.0), theme::text());
                 }
                 // "@ name": that person mentioned you in a comment (gone once you open the file).
                 if let Item::File(id) = &item
@@ -590,8 +726,8 @@ impl Home {
                     let x = end + if starred { 30.0 } else { 14.0 };
                     let left = r.left() + room + 44.0 - x;
                     if left > 40.0 {
-                        let g = one_line(&p, s, 12.0, theme::TEXT_DIM, left);
-                        p.galley(egui::pos2(x, r.center().y - g.size().y / 2.0), g, theme::TEXT_DIM);
+                        let g = one_line(&p, s, 12.0, theme::text_dim(), left);
+                        p.galley(egui::pos2(x, r.center().y - g.size().y / 2.0), g, theme::text_dim());
                     }
                 }
             }
@@ -603,18 +739,18 @@ impl Home {
                 };
                 let place =
                     if self.accounts { place.strip_prefix(self.space.as_str()).unwrap_or(&place).trim_start_matches('/').to_string() } else { place };
-                let place = if place.is_empty() { "My files".to_string() } else { place };
-                let place = one_line(&p, place, 13.0, theme::TEXT_DIM, ow - house::M);
-                p.galley(r.left_center() + vec2(ox, -7.0), place, theme::TEXT_DIM);
+                let place = if place.is_empty() { "Starbase Drive".to_string() } else { place };
+                let place = one_line(&p, place, 13.0, theme::text_dim(), ow - house::M);
+                p.galley(r.left_center() + vec2(ox, -7.0), place, theme::text_dim());
             } else if let Some((ox, ow)) = owner_col {
-                let who = one_line(&p, self.person(&owner), 13.0, theme::TEXT_DIM, ow - house::M);
-                p.galley(r.left_center() + vec2(ox, -who.size().y / 2.0), who, theme::TEXT_DIM);
+                let who = one_line(&p, self.person(&owner), 13.0, theme::text_dim(), ow - house::M);
+                p.galley(r.left_center() + vec2(ox, -who.size().y / 2.0), who, theme::text_dim());
             }
             // Each column cut short before the next one.
             let cell = |key: &str, text: String| {
                 if let Some((x, cw)) = x_of(key) {
-                    let g = one_line(&p, text, 13.0, theme::TEXT_DIM, cw - house::M);
-                    p.galley(r.left_center() + vec2(x, -g.size().y / 2.0), g, theme::TEXT_DIM);
+                    let g = one_line(&p, text, 13.0, theme::text_dim(), cw - house::M);
+                    p.galley(r.left_center() + vec2(x, -g.size().y / 2.0), g, theme::text_dim());
                 }
             };
             if modified > 0 {
@@ -720,6 +856,20 @@ impl Home {
             // Other files: Drive's preview over the list (pictures, PDFs, sound, films, text; else
             // "No preview available" with Download).
             Item::File(id) => {
+                #[cfg(target_arch = "wasm32")]
+                if let Some(f) = self.file(id) {
+                    let param = if super::kanban::is_board(&f.name) {
+                        Some("board")
+                    } else if super::notes::is_notebook(&f.name) {
+                        Some("notes")
+                    } else {
+                        None
+                    };
+                    if let Some(param) = param {
+                        open_in_new_tab(param, id);
+                        return;
+                    }
+                }
                 let name = self.file(id).map(|f| f.name.clone()).unwrap_or_default();
                 // This computer's own files open where they belong: Sheets, Docs, else the
                 // system's default app (localstore.rs).
@@ -731,6 +881,8 @@ impl Home {
                         }
                     }
                     // Anything else: Drive's preview ("No preview available" for unknown types).
+                    // A sound file plays in the music bar; Preview in the right-click menu still opens the player.
+                    Opens::Preview if file_kind(&name) == "audio" => self.play_music(ctx, id),
                     Opens::Preview | Opens::Download => self.preview(ctx, id),
                 }
             }
@@ -745,6 +897,20 @@ impl Home {
         };
         self.renaming = Some((item.clone(), shown, true));
     }
+}
+
+/// Opens a board (`board`) or notebook (`notes`) in a new browser tab, like Sheets and Docs: the same
+/// page with `?<param>=<id>`, keeping other parameters (the test hook's `test`) and dropping the other app's.
+#[cfg(target_arch = "wasm32")]
+fn open_in_new_tab(param: &str, id: &str) {
+    let Some(w) = web_sys::window() else { return };
+    let path = w.location().pathname().unwrap_or_else(|_| "/".into());
+    let search = w.location().search().unwrap_or_default();
+    let Ok(q) = web_sys::UrlSearchParams::new_with_str(&search) else { return };
+    q.delete("board");
+    q.delete("notes");
+    q.set(param, id);
+    let _ = w.open_with_url_and_target(&format!("{path}?{}", String::from(q.to_string())), "_blank");
 }
 
 /// What a file is, from its name: "sheet", "doc", or for other files (the server's own list is
@@ -762,7 +928,7 @@ pub(super) fn file_kind(name: &str) -> &'static str {
     match ext {
         "png" | "jpg" | "jpeg" | "jfif" | "gif" | "webp" | "avif" | "bmp" | "ico" | "tif" | "tiff" => "image",
         "mp3" | "wav" | "ogg" | "oga" | "opus" | "flac" | "m4a" | "aac" => "audio",
-        "mp4" | "m4v" | "webm" | "ogv" | "mov" => "video",
+        _ if starsheets_sync::is_video_name(&lower) => "video",
         "pdf" => "pdf",
         "txt" | "text" | "md" | "markdown" | "log" | "json" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf" | "env" | "tsv" | "rs" | "py"
         | "js" | "mjs" | "ts" | "tsx" | "jsx" | "c" | "h" | "cc" | "cpp" | "hpp" | "java" | "kt" | "go" | "rb" | "php" | "sh" | "bash" | "zsh"
@@ -772,8 +938,29 @@ pub(super) fn file_kind(name: &str) -> &'static str {
     }
 }
 
+/// Still images that Photos lists, including camera originals.
+pub(super) fn photos_image(name: &str) -> bool {
+    if file_kind(name) == "image" {
+        return true;
+    }
+    let ext = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
+    matches!(ext.as_deref(), Some("jpe" | "heic" | "heif" | "dng" | "cr2" | "cr3" | "nef" | "arw" | "orf" | "rw2" | "raf" | "pef" | "srw"))
+}
+
+/// Pictures supported by the server's unindexed 1024-pixel viewer endpoint.
+pub(super) fn photo_preview(name: &str) -> bool {
+    let ext = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
+    matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg" | "jfif" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff"))
+}
+
 /// The icon of a file's type.
 pub(super) fn kind_icon(name: &str) -> &'static str {
+    if name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("kanban")) {
+        return "starkanban";
+    }
+    if super::notes::is_notebook(name) {
+        return "starnotes";
+    }
     match file_kind(name) {
         "sheet" | "doc" => crate::store::app_icon(name),
         "image" => "image",
@@ -822,7 +1009,7 @@ fn shown_name(name: &str) -> &str {
 }
 
 /// `text` on one line, at most `width` wide: cut short with "…" when longer (as Drive does).
-fn one_line(p: &egui::Painter, text: String, size: f32, colour: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+pub(super) fn one_line(p: &egui::Painter, text: String, size: f32, colour: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text, FontId::proportional(size), colour);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
     p.layout_job(job)
@@ -830,34 +1017,6 @@ fn one_line(p: &egui::Painter, text: String, size: f32, colour: Color32, width: 
 
 /// An empty folder, as in Google Drive: a round picture, "Drop files here" and how else to add
 /// something; for a folder you can only view, just that it is empty.
-/// The empty folder's picture and words; `true` when "Start from a template" was clicked.
-fn empty_folder(ui: &mut Ui, can_add: bool) -> bool {
-    ui.vertical_centered(|ui| {
-        ui.add_space(64.0);
-        let (r, _) = ui.allocate_exact_size(vec2(120.0, 120.0), Sense::hover());
-        ui.painter().circle_filled(r.center(), 60.0, theme::TOOLBAR);
-        if let Some(img) = crate::icons::icon(if can_add { "upload" } else { "folder_open" }) {
-            img.fit_to_exact_size(vec2(56.0, 56.0)).paint_at(ui, Rect::from_center_size(r.center(), vec2(56.0, 56.0)));
-        }
-        ui.add_space(house::L);
-        let (head, sub) = if can_add {
-            ("Drop files here", "or use the New button to make a spreadsheet, a document or a folder")
-        } else {
-            ("This folder is empty", "Files and folders added here will show up here.")
-        };
-        ui.label(RichText::new(head).size(house::TITLE).color(theme::TEXT));
-        ui.add_space(house::XS);
-        ui.label(RichText::new(sub).size(house::BODY).color(theme::TEXT_DIM));
-        can_add && {
-            ui.add_space(house::S);
-            let r = ui.add(house::link("Start from a template"));
-            house::target(ui.ctx(), "Start from a template", r.rect);
-            r.clicked()
-        }
-    })
-    .inner
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Opens, kind_icon, opens_as, shown_name};
@@ -867,6 +1026,8 @@ mod tests {
         assert_eq!((kind_icon("a.xlsx"), opens_as("a.xlsx")), ("starsheets", Opens::Editor));
         assert_eq!((kind_icon("a.DOCX"), opens_as("a.DOCX")), ("stardocs", Opens::Editor));
         assert_eq!((kind_icon("Talk.pptx"), opens_as("Talk.pptx")), ("starslides", Opens::Editor));
+        assert_eq!(kind_icon("Sprint.kanban"), "starkanban");
+        assert_eq!(kind_icon("Shopping.notes"), "starnotes");
         assert_eq!((kind_icon("a.JPG"), opens_as("a.JPG")), ("image", Opens::Preview));
         assert_eq!((kind_icon("a.pdf"), opens_as("a.pdf")), ("picture_as_pdf", Opens::Preview));
         assert_eq!((kind_icon("a.mp4"), opens_as("a.mp4")), ("movie", Opens::Preview));
@@ -876,7 +1037,20 @@ mod tests {
         for n in ["a.html", "a.svg", "a.exe", "README"] {
             assert_eq!((kind_icon(n), opens_as(n)), ("draft", Opens::Download), "{n}");
         }
-        for icon in ["starsheets", "stardocs", "starslides", "image", "picture_as_pdf", "movie", "music_note", "description", "draft"] {
+        for icon in [
+            "starsheets",
+            "stardocs",
+            "starslides",
+            "starphotos",
+            "starkanban",
+            "starnotes",
+            "image",
+            "picture_as_pdf",
+            "movie",
+            "music_note",
+            "description",
+            "draft",
+        ] {
             assert!(crate::icons::has(icon), "{icon}");
         }
     }
@@ -889,4 +1063,90 @@ mod tests {
         assert_eq!(shown_name("notes.odt"), "notes.odt");
         assert_eq!(shown_name(".xlsx"), ".xlsx");
     }
+}
+
+/// A picture clipped to the tile's corner radius (a plain `image` paints square corners that
+/// spill over the rounded tile).
+fn rounded_image(p: &egui::Painter, id: egui::TextureId, rect: Rect, uv: Rect, radius: u8) {
+    p.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(id, uv));
+}
+
+impl Home {
+    /// The top of a file-type page (app selector, card 68): a button that makes a new file of this
+    /// type in My files; the list below holds every one I can open, newest first.
+    fn kind_header(&mut self, ui: &mut Ui, kind: &'static str) {
+        let label = match kind {
+            "sheet" => "New spreadsheet",
+            "doc" => "New document",
+            _ => "New presentation",
+        };
+        let Some(root) = self.mine_root().map(str::to_string) else { return };
+        ui.horizontal(|ui| {
+            let icon = match kind {
+                "sheet" => "note_add",
+                "doc" => "description",
+                _ => "slideshow",
+            };
+            let mut button = egui::Button::new(RichText::new(label).size(house::BODY));
+            if let Some(img) = crate::icons::icon(icon) {
+                button = egui::Button::image_and_text(img.fit_to_exact_size(vec2(20.0, 20.0)), RichText::new(label).size(house::BODY));
+            }
+            let enabled = kind != "slides" || self.store.has_slides();
+            let response = ui.add_enabled(enabled, button.min_size(vec2(0.0, 36.0)).corner_radius(18));
+            house::target(ui.ctx(), "kind:new", response.rect);
+            if response.clicked() {
+                match kind {
+                    "sheet" => self.new_file(&root, false),
+                    "doc" => self.new_file(&root, true),
+                    _ => {
+                        if let Err(e) = self.store.new_presentation(&root) {
+                            self.error = Some(e);
+                        }
+                    }
+                }
+            }
+        });
+        ui.add_space(house::M);
+    }
+}
+
+/// Whether the open folder view names a folder that isn't there (a typed or old address, a
+/// folder that was moved, deleted or unshared): the empty page then says so and offers no
+/// Upload or New folder, which would go nowhere. A space's own top ("ada") is never missing.
+pub(super) fn folder_missing(view: &Option<View>, known: impl Fn(&str) -> bool) -> bool {
+    match view {
+        Some(View::Mine(p)) | Some(View::Shared(Some(p))) | Some(View::Everyone(p)) => p.contains('/') && !known(p),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod missing_tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_that_is_not_listed_is_missing_but_a_space_top_never_is() {
+        let known = |p: &str| p == "ada/Team";
+        assert!(folder_missing(&Some(View::Mine("ada/nope".into())), known));
+        assert!(!folder_missing(&Some(View::Mine("ada/Team".into())), known));
+        assert!(!folder_missing(&Some(View::Mine("ada".into())), known));
+        assert!(folder_missing(&Some(View::Shared(Some("bob/gone".into()))), known));
+        assert!(!folder_missing(&Some(View::Recent), known));
+        assert!(!folder_missing(&None, known));
+    }
+}
+
+/// "In a › b" for a file in `folder`, below the shown folder `top`; none when it is `top` itself.
+pub(super) fn sub_folder_line(top: &str, folder: &str) -> Option<String> {
+    if folder == top {
+        return None;
+    }
+    let rest = if top.is_empty() { folder } else { folder.strip_prefix(top)?.strip_prefix('/')? };
+    Some(format!("In {}", rest.split('/').collect::<Vec<_>>().join(" \u{203a} ")))
+}
+
+/// The pointer is really over `r` now: the name tooltip must go once the pointer leaves the card
+/// (or the page), not stay behind on screen.
+fn pointer_on(ui: &Ui, r: Rect) -> bool {
+    ui.input(|i| i.pointer.has_pointer() && i.pointer.hover_pos().is_some_and(|p| r.contains(p)))
 }

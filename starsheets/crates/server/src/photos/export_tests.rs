@@ -149,6 +149,7 @@ async fn exports_are_new_files_for_people_who_may_add_them() {
         auth: true,
         site: None,
         rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
         oidc: None,
     });
     let url = |id: &str| format!("/api/photos/export/{id}");
@@ -237,6 +238,7 @@ async fn shared_downloads_leave_the_location_out() {
         auth: true,
         site: None,
         rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
         oidc: None,
     });
     let folder = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Trip").unwrap().0;

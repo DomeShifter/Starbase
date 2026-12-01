@@ -4,16 +4,25 @@
 use egui::Color32;
 use gridcraft_ui_egui::theme::{self, Tokens};
 
-const fn rgb(hex: u32) -> Color32 {
-    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+use starbase_design::current::sheets as ds;
+
+/// A design-crate colour (`0xRRGGBB`) as an egui colour.
+pub const fn rgb(hex: u32) -> Color32 {
+    let [r, g, b] = starbase_design::parts(hex);
+    Color32::from_rgb(r, g, b)
+}
+
+/// A design-crate colour with transparency (not premultiplied) as an egui colour.
+pub fn rgba([r, g, b, a]: starbase_design::Rgba) -> Color32 {
+    Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
 /// Sheets blue (selection, accent).
-pub const BLUE: Color32 = rgb(0x1A73E8);
+pub const BLUE: Color32 = rgb(ds::BLUE);
 /// Page background behind the chrome.
-pub const PAGE: Color32 = rgb(0xF9FBFD);
+pub const PAGE: Color32 = rgb(ds::PAGE);
 /// The toolbar pill.
-pub const TOOLBAR: Color32 = rgb(0xEDF2FA);
+pub const TOOLBAR: Color32 = rgb(ds::TOOLBAR);
 
 thread_local! {
     /// The toolbar background chosen in Settings › Style (None = TOOLBAR).
@@ -30,60 +39,68 @@ pub fn set_toolbar(colour: Option<Color32>) {
     TOOLBAR_CHOICE.with(|c| c.set(colour));
 }
 /// The Share button.
-pub const SHARE: Color32 = rgb(0xC2E7FF);
-pub const TEXT: Color32 = rgb(0x1F1F1F);
-pub const TEXT_DIM: Color32 = rgb(0x444746);
-pub const HOVER: Color32 = rgb(0xDDE3EA);
+pub const SHARE: Color32 = rgb(ds::SHARE);
+pub const TEXT: Color32 = rgb(ds::TEXT);
+pub const TEXT_DIM: Color32 = rgb(ds::TEXT_DIM);
+pub const HOVER: Color32 = rgb(ds::HOVER);
 /// Menu row hover.
-pub const MENU_HOVER: Color32 = rgb(0xF1F3F4);
+pub const MENU_HOVER: Color32 = rgb(ds::MENU_HOVER);
 /// Menu dividers.
-pub const DIVIDER: Color32 = rgb(0xDADCE0);
+pub const DIVIDER: Color32 = rgb(ds::DIVIDER);
 /// Pressed buttons.
-pub const PRESSED: Color32 = rgb(0xC9D3DF);
+pub const PRESSED: Color32 = rgb(ds::PRESSED);
 /// A toolbar button that is on (Bold on a bold cell): Google's light blue, as in Starbase Docs.
-pub const ON: Color32 = rgb(0xD3E3FD);
+pub const ON: Color32 = rgb(ds::ON);
 /// The thin box round the font size.
-pub const BOX: Color32 = rgb(0x747775);
+pub const BOX: Color32 = rgb(ds::BOX);
 /// The active sheet tab's background.
-pub const ACTIVE_TAB: Color32 = rgb(0xE1E9F7);
+pub const ACTIVE_TAB: Color32 = rgb(ds::ACTIVE_TAB);
+
+/// The look of the shared command search (crates/cmdsearch), Deep Space like the other dialogs.
+pub fn cmd_look() -> starbase_cmdsearch::Look {
+    starbase_cmdsearch::Look { card: card(), text: text(), dim: text_dim(), hover: menu_hover(), radius: 8 }
+}
 
 pub fn light() -> Tokens {
     let mut t = Tokens::light();
     t.window = PAGE;
     t.ribbon = PAGE;
-    t.ribbon_border = rgb(0xE1E3E1);
+    t.ribbon_border = rgb(ds::RIBBON_BORDER);
     t.text = TEXT;
     t.text_dim = TEXT_DIM;
     t.accent = BLUE;
-    t.accent_dark = rgb(0x0B57D0);
-    t.accent_soft = rgb(0xD3E3FD);
+    t.accent_dark = rgb(ds::ACCENT_DARK);
+    t.accent_soft = rgb(ds::ACCENT_SOFT);
     t.hover = HOVER;
     t.pressed = PRESSED;
-    t.gridline = rgb(0xE2E3E3);
-    t.header_bg = rgb(0xF8F9FA);
+    t.gridline = rgb(ds::GRIDLINE);
+    t.header_bg = rgb(ds::HEADER_BG);
     t.header_text = TEXT_DIM;
-    t.header_line = rgb(0xC4C7C5);
-    t.header_sel_bg = rgb(0xD3E3FD);
-    t.header_sel_text = rgb(0x0B57D0);
-    t.header_all_bg = rgb(0xD3E3FD);
-    t.sel_fill = Color32::from_rgba_unmultiplied(0x1A, 0x73, 0xE8, 0x1A);
-    t.active_row = Color32::from_rgba_unmultiplied(0x1A, 0x73, 0xE8, 0x26);
+    t.header_line = rgb(ds::HEADER_LINE);
+    t.header_sel_bg = rgb(ds::HEADER_SEL_BG);
+    t.header_sel_text = rgb(ds::HEADER_SEL_TEXT);
+    t.header_all_bg = rgb(ds::HEADER_ALL_BG);
+    t.sel_fill = rgba(ds::SEL_FILL);
+    t.active_row = rgba(ds::ACTIVE_ROW);
     t.sel_border = BLUE;
     t.tab_bar = PAGE;
-    t.tab_active = rgb(0xE1E9F7);
+    t.tab_active = rgb(ds::ACTIVE_TAB);
     t.status_bar = PAGE;
     t.sheet_fill = BLUE;
     t.sheet_focus = BLUE;
-    t.error_check_green = rgb(0x188038);
+    t.error_check_green = rgb(ds::ERROR_CHECK_GREEN);
     t.sheets_marks = true;
     t.sheets_formula_bar = true;
-    t.on_accent = Color32::WHITE;
+    t.on_accent = rgb(ds::ON_ACCENT);
     t
 }
 
 /// Installs the palette (dark keeps GridCraft's for now) and re-applies egui's visuals.
 pub fn install(ctx: &egui::Context) {
-    Tokens::install(ctx, light(), Tokens::dark());
+    let mut dark = Tokens::dark();
+    dark.sheets_marks = true;
+    dark.sheets_formula_bar = true;
+    Tokens::install(ctx, light(), dark);
     theme::apply(ctx, false);
     // Padding, corners and shadows for every window, menu and dialog (house.rs).
     crate::house::install(ctx);
@@ -113,47 +130,107 @@ pub fn sync_dark(ctx: &egui::Context, want: bool) {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn drive_storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok()?
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn set_drive_dark(dark: bool) {
+    if let Some(storage) = drive_storage() {
+        let _ = storage.set_item("starbase_drive_dark", if dark { "1" } else { "0" });
+    }
+}
+
+pub fn drive_dark() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        drive_storage().and_then(|storage| storage.get_item("starbase_drive_dark").ok().flatten()).as_deref() == Some("1")
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        false
+    }
+}
+
 /// Like `TEXT`, but dark in Photo Mode's dark look.
 pub fn text() -> Color32 {
-    if photo_dark() { rgb(0xE8EAED) } else { TEXT }
+    if photo_dark() { rgb(ds::dark::TEXT) } else { TEXT }
 }
 
 /// Like `TEXT_DIM`, but dark in Photo Mode's dark look.
 pub fn text_dim() -> Color32 {
-    if photo_dark() { rgb(0xA6ABB1) } else { TEXT_DIM }
+    if photo_dark() { rgb(ds::dark::TEXT_DIM) } else { TEXT_DIM }
 }
 
 /// Like `SHARE`, but dark in Photo Mode's dark look.
 pub fn share() -> Color32 {
-    if photo_dark() { rgb(0x2B4465) } else { SHARE }
+    if photo_dark() { rgb(ds::dark::SHARE) } else { SHARE }
 }
 
 /// Like `BOX`, but dark in Photo Mode's dark look.
 pub fn edge() -> Color32 {
-    if photo_dark() { rgb(0x5F6368) } else { BOX }
+    if photo_dark() { rgb(ds::dark::EDGE) } else { BOX }
 }
 
 /// Like `DIVIDER`, but dark in Photo Mode's dark look.
 pub fn divider() -> Color32 {
-    if photo_dark() { rgb(0x3C4043) } else { DIVIDER }
+    if photo_dark() { rgb(ds::dark::DIVIDER) } else { DIVIDER }
 }
 
 /// Like `PAGE`, but dark in Photo Mode's dark look.
 pub fn page() -> Color32 {
-    if photo_dark() { rgb(0x101114) } else { PAGE }
+    if photo_dark() { rgb(ds::dark::PAGE) } else { PAGE }
 }
 
 /// Like `MENU_HOVER`, but dark in Photo Mode's dark look.
 pub fn menu_hover() -> Color32 {
-    if photo_dark() { rgb(0x2A2D32) } else { MENU_HOVER }
+    if photo_dark() { rgb(ds::dark::MENU_HOVER) } else { MENU_HOVER }
 }
 
 /// Like `HOVER`, but dark in Photo Mode's dark look.
 pub fn hover() -> Color32 {
-    if photo_dark() { rgb(0x33363B) } else { HOVER }
+    if photo_dark() { rgb(ds::dark::HOVER) } else { HOVER }
 }
 
 /// A card, field or panel: white, or a step lighter than the page in the dark look.
 pub fn card() -> Color32 {
-    if photo_dark() { rgb(0x1B1D21) } else { Color32::WHITE }
+    if photo_dark() { rgb(ds::dark::CARD) } else { rgb(ds::CARD) }
+}
+
+/// Raised surfaces and selected items in the Drive layout.
+pub fn drive_surface() -> Color32 {
+    if photo_dark() { rgb(ds::dark::DRIVE_SURFACE) } else { TOOLBAR }
+}
+
+pub fn drive_selection() -> Color32 {
+    if photo_dark() { rgb(ds::dark::DRIVE_SELECTION) } else { SHARE }
+}
+
+/// The colours for the shared design pieces (`starbase_design::ui`, card #70): dark in Photo Mode's
+/// dark look, light everywhere else (the same switch as `text()`).
+pub fn look() -> &'static starbase_design::ui::Look {
+    starbase_design::ui::Look::pick(photo_dark())
+}
+
+#[cfg(test)]
+mod dialog_text_tests {
+    use super::*;
+
+    /// Dialog values (Drive Details: Type, Owner, Size, Your access) use `text()` and labels
+    /// `text_dim()` on `card()`: both must pass 4.5:1 in the dark look and the light one.
+    #[test]
+    fn dialog_text_passes_contrast_in_dark_and_light() {
+        for dark in [true, false] {
+            set_photo_dark(dark);
+            let hex = |c: Color32| [c.r(), c.g(), c.b()];
+            let ratio = |a: Color32, b: Color32| {
+                let (a, b) = (hex(a), hex(b));
+                starbase_design::contrast(u32::from_be_bytes([0, a[0], a[1], a[2]]), u32::from_be_bytes([0, b[0], b[1], b[2]]))
+            };
+            assert!(ratio(text(), card()) >= 4.5, "values, dark={dark}");
+            assert!(ratio(text_dim(), card()) >= 4.5, "labels, dark={dark}");
+        }
+        set_photo_dark(false);
+    }
 }

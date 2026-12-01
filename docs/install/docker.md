@@ -80,6 +80,56 @@ Already run a sign-in service such as Authelia, Authentik, Keycloak or Pocket ID
 use it (OpenID Connect) alongside its own passwords: see
 [starsheets/docs/oidc.md](../../starsheets/docs/oidc.md).
 
+## Separate Starbase Drive and Photos locations
+
+In the browser, open **Settings → Photos** to choose a folder inside Starbase Drive as
+your Photos library. With a separate library, the Photos folder tree and features
+such as People and Moments use that library. The Starbase Drive tree still lets you
+browse your other images and videos.
+
+An administrator can also assign Docker bind mounts to an individual account.
+Create the account first. To assign a mount for an account called `ann`:
+
+1. Add a bind mount in Compose from your storage directory to
+   `/data/ann/starbase-mounts/Library`. Give the container's user access to the
+   source directory. Use a dedicated target here and keep other mounts out of
+   its subtree.
+2. In the data volume, add a `mount_account` field to
+   `.starsheets/people/ann.json`, preserving its other settings. Keep the
+   existing field if present. Otherwise generate a new value with
+   `openssl rand -hex 16`. Make changes to preference files while Starbase is
+   stopped so writes from the app cannot overwrite them.
+3. Add the assignment to `.starsheets/mounts.json` in the same data volume,
+   preserving entries for other accounts. Substitute the account key from step 2.
+
+   ```json
+   {
+     "<mount_account>": {
+       "library": "ann/starbase-mounts/Library"
+     }
+   }
+   ```
+
+4. Recreate the container with Compose. Sign in as the assigned account and
+   choose the mount in **Settings → Photos**. Select **Same as Starbase Drive** to
+   use one location for both.
+
+Starbase includes mounted files in its backup. The browser's Restore command
+skips private mount folders. Restore them with restic to staging storage, then
+copy them back to the original private mount with the container stopped.
+
+### Extra folders and Starbase's own backup
+
+Starbase's daily backup (Settings → Backups) covers every account's files, and by
+default also each extra folder you connected in `mounts.json`, **except** folders
+that are network shares (`cifs`, `smb3`, `nfs`, `nfs4`, read from the container's
+mount table): a NAS usually keeps its own snapshots, and a large share could fill
+the backup disk. The owner can switch each folder on or off under
+**Settings → Backups → Extra folders** ("<account> › <name>"). The choice is kept
+in `.starsheets/mount-backup.json` (`{"<account>/starbase-mounts/<name>": true|false}`);
+`mounts.json` itself is unchanged and keeps its plain string entries. Each backup
+records which extra folders it included (`last.folders` in `GET /api/backup`).
+
 ## Backups
 
 Starbase backs itself up once a day, encrypted, to the folder mounted as `/backups`. It keeps the
@@ -167,7 +217,7 @@ docker rm -f starbase   # your files stay in the data folder
 
 With Compose: `docker compose pull && docker compose up -d`.
 
-To stay on one version, use a tag such as `ghcr.io/domeshifter/starbase:0.1.0` instead of `latest`.
+To stay on one version, use a tag such as `ghcr.io/domeshifter/starbase:0.2.0` instead of `latest`.
 
 ## From outside your home
 
@@ -183,7 +233,22 @@ through for live editing. Settings for proxies: [deploy.md, Security settings](.
 | `STARBASE_AUTH=off` | No sign-in at all, for a private network you trust |
 | `STARBASE_OIDC_*` | Single sign-on through your own sign-in service ([details](../../starsheets/docs/oidc.md)) |
 | `STARBASE_PUBLIC_URL` | The address people use from outside, e.g. `https://office.example.com` |
+| `STARBASE_LANGUAGETOOL_URL` | Grammar checking on the server by LanguageTool, e.g. `http://languagetool:8010` (see below). Not set: off |
 | `TZ` | Time zone for the backup hour, e.g. `Europe/London` (default UTC) |
 | `LOCATION` | How the apps tell people where files are kept ("Saved to …"; default "the server") |
 | `KEEP` | The most earlier versions kept per file (default 100). All versions from the last day are kept, then one an hour for a week, then one a day; past the limit the ones closest together go first. Named versions are always kept |
 | `--user 1234:1234` | Run as another user, so the files belong to that user on the host (then `chown` the folders to that user instead of 1000) |
+
+## Grammar checking with LanguageTool (optional)
+
+The apps check grammar in the browser on their own. For a second, stronger check, run
+LanguageTool next to Starbase: `docker/compose.yml` has it as an optional service.
+
+1. Uncomment `STARBASE_LANGUAGETOOL_URL: "http://languagetool:8010"` under `starbase`.
+2. Start both: `docker compose --profile grammar up -d`.
+
+LanguageTool needs about 1 GB of memory (Java heap 768 MB, container capped at 1.2 GB) and
+1.2 GB of disk. It has no published port: only Starbase reaches it, over an internal network.
+Starbase sends it the paragraphs being checked (signed-in people only, 20,000 characters at a time,
+British or American English as chosen for spelling) and keeps nothing: no text is stored or logged.
+Spelling, style and typography suggestions are left out (Starbase's own spell check does spelling).

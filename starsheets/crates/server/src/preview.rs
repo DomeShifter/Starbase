@@ -132,7 +132,17 @@ pub fn kind(name: &str) -> Kind {
         "mp4" | "m4v" => Kind::Video("video/mp4"),
         "webm" => Kind::Video("video/webm"),
         "ogv" => Kind::Video("video/ogg"),
-        "mov" => Kind::Video("video/quicktime"),
+        // A .mov is an MP4 in all but name; Firefox refuses to play anything labelled "video/quicktime".
+        "mov" => Kind::Video("video/mp4"),
+        // Sent as it is (no converting): browsers that read Matroska play it, the others say they can't.
+        "mkv" => Kind::Video("video/x-matroska"),
+        // The rest of the video list: sent as they are; the viewers ask for the prepared copy first.
+        "avi" => Kind::Video("video/x-msvideo"),
+        "wmv" => Kind::Video("video/x-ms-wmv"),
+        "mpg" | "mpeg" => Kind::Video("video/mpeg"),
+        "m2ts" | "mts" => Kind::Video("video/mp2t"),
+        "3gp" => Kind::Video("video/3gpp"),
+        "flv" => Kind::Video("video/x-flv"),
         "pdf" => Kind::Pdf,
         "txt" | "text" | "md" | "markdown" | "log" | "json" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf" | "env" | "tsv" | "rs" | "py"
         | "js" | "mjs" | "ts" | "tsx" | "jsx" | "c" | "h" | "cc" | "cpp" | "hpp" | "java" | "kt" | "go" | "rb" | "php" | "sh" | "bash" | "zsh"
@@ -283,6 +293,18 @@ async fn stream(f: Found, headers: &HeaderMap, extra: &[(header::HeaderName, Str
     b.header(header::CONTENT_LENGTH, count).body(Body::from_stream(body)).unwrap()
 }
 
+/// A prepared, playable copy of a video (playable.rs; access already checked), sent like `/raw`.
+pub async fn stream_mp4(file: std::fs::File, name: String, version: String, who: String, headers: &HeaderMap) -> Response<Body> {
+    let extra = [
+        (header::CONTENT_TYPE, "video/mp4".to_string()),
+        (header::CONTENT_DISPOSITION, disposition("inline", &name)),
+        (header::CACHE_CONTROL, "no-store".to_string()),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        (header::CONTENT_SECURITY_POLICY, SANDBOX.to_string()),
+    ];
+    stream(Found { file, name, version, who, strip: false }, headers, &extra).await
+}
+
 /// GET /api/files/ID for a file that isn't a spreadsheet or document: a download.
 pub async fn download(app: &Shared, me: Option<auth::User>, id: String, headers: &HeaderMap) -> Response<Body> {
     let f = match find(app, me, id, false).await {
@@ -409,6 +431,36 @@ pre{align-self:stretch;margin:0;padding:16px;background:var(--bar);border:1px so
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every video type and the label it is sent with (the browser decides from the label whether to try).
+    #[test]
+    fn video_types_and_their_labels() {
+        let table = [
+            ("a.mp4", "video/mp4"),
+            ("a.m4v", "video/mp4"),
+            ("a.webm", "video/webm"),
+            ("a.ogv", "video/ogg"),
+            // A .mov goes out as mp4: Firefox refuses "video/quicktime" even when it can play what is inside.
+            ("Clip.MOV", "video/mp4"),
+            ("Film.mkv", "video/x-matroska"),
+        ];
+        for (name, label) in table {
+            assert_eq!(kind(name), Kind::Video(label), "{name}");
+        }
+        for name in ["a.avi", "a.wmv", "a.mpg", "a.3gp", "a.flv", "a.m2ts"] {
+            assert!(matches!(kind(name), Kind::Video(_)), "{name}");
+        }
+        assert_eq!(kind("main.ts"), Kind::Text, "TypeScript stays text");
+        for ext in starsheets_sync::VIDEO_EXTS {
+            let name = format!("a.{ext}");
+            assert!(matches!(kind(&name), Kind::Video(_)), "{name}");
+            assert!(crate::photos::media_of(&name).is_some_and(|(m, t)| m.starts_with("video/") && !t), "{name} in Photos");
+        }
+        // Photos lists the same video types (it plays them from the same raw route).
+        for (name, _) in table {
+            assert!(crate::photos::media_of(name).is_some_and(|(media, thumbs)| media.starts_with("video/") && !thumbs), "{name}");
+        }
+    }
 
     #[test]
     fn streams_are_limited_per_person() {

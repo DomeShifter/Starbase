@@ -1,0 +1,981 @@
+//! The wall of note cards, the box that takes a new note, and the dialog that edits one.
+
+use egui::{Color32, RichText, Ui, vec2};
+
+use super::{
+    book::{self, Note, State, View},
+    state::{Editor, Notes, Sure, new_id, now},
+};
+use crate::{house, theme};
+
+/// The narrowest a card gets before the wall drops a column.
+const CARD: f32 = 240.0;
+const PREVIEW_LINES: usize = 10;
+const PREVIEW_CHARS: usize = 600;
+/// The height of one checklist row.
+const ROW: f32 = 24.0;
+/// How wide the cards are when the wall is switched to a list.
+const LIST_WIDTH: f32 = 640.0;
+
+/// What a click on a card asked for.
+enum Act {
+    Open,
+    /// Tick or untick a checklist row (its place in the note's `items`).
+    Tick(usize),
+    Pin(bool),
+    Colour(Option<String>),
+    Archive,
+    Unarchive,
+    Bin,
+    Restore,
+    Forever,
+    /// Give the note a label, or take it off.
+    Label(String, bool),
+}
+
+fn shown(note: &Note) -> String {
+    book::preview(&note.text, PREVIEW_LINES, PREVIEW_CHARS)
+}
+
+/// A note colour's shade in the look that is showing (light or dark); none for no colour.
+fn tint(colour: Option<&str>) -> Option<Color32> {
+    let [r, g, b] = book::shade(colour?, theme::photo_dark())?;
+    Some(Color32::from_rgb(r, g, b))
+}
+
+/// The colour choices in a row, "no colour" first. Answers the one clicked.
+fn swatches(ui: &mut Ui, current: Option<&str>) -> Option<Option<String>> {
+    let current = current.filter(|name| book::shade(name, false).is_some());
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(house::XS, house::XS);
+        for name in std::iter::once(None).chain(book::COLOURS.iter().map(|colour| Some(colour.0))) {
+            let (rect, response) = ui.allocate_exact_size(vec2(ROW, ROW), egui::Sense::click());
+            let stroke = if current == name { egui::Stroke::new(2.0, house::BLUE) } else { egui::Stroke::new(1.0, theme::divider()) };
+            ui.painter().circle(rect.center(), 10.0, tint(name).unwrap_or_else(theme::card), stroke);
+            if name.is_none() {
+                let reach = vec2(6.0, -6.0);
+                ui.painter().line_segment([rect.center() - reach, rect.center() + reach], egui::Stroke::new(1.0, theme::text_dim()));
+            }
+            house::target(ui.ctx(), &format!("notes:colour:{}", name.unwrap_or("none")), rect);
+            let tip = match name {
+                Some(name) => format!("{}{}", name[..1].to_uppercase(), &name[1..]),
+                None => "No colour".to_string(),
+            };
+            if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                picked = Some(name.map(str::to_string));
+            }
+        }
+    });
+    picked
+}
+
+/// A card's height before it is drawn, near enough to share the cards out between the columns.
+fn estimate(note: &Note, inner: f32) -> f32 {
+    let per_line = (inner / 7.0).max(8.0);
+    let title = if note.title.is_empty() { 0.0 } else { 22.0 };
+    let body = if note.is_list() {
+        note.items.len().min(PREVIEW_LINES + 1) as f32 * ROW
+    } else {
+        shown(note).lines().map(|line| (line.chars().count() as f32 / per_line).ceil().max(1.0)).sum::<f32>() * 18.0
+    };
+    let chips = if note.labels.is_empty() { 0.0 } else { 26.0 };
+    let actions = if note.state == State::Active { 0.0 } else { 36.0 };
+    2.0 * house::M + title + body + chips + actions
+}
+
+fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, can_edit: bool, catalog: &[String]) -> Option<Act> {
+    let mut act = None;
+    let fill = tint(note.colour.as_deref());
+    // The card itself takes the click; the tick boxes inside it are drawn after, so they come first.
+    let builder = egui::UiBuilder::new().id_salt(("notes_card", &note.id)).sense(egui::Sense::click());
+    let scope = ui.scope_builder(builder, |ui| {
+        let frame = house::card_frame().inner_margin(egui::Margin::same(house::M as i8));
+        fill.map_or(frame, |fill| frame.fill(fill)).show(ui, |ui| {
+            ui.set_width(inner);
+            if !note.title.is_empty() {
+                let title =
+                    ui.add(egui::Label::new(RichText::new(&note.title).size(house::BODY).strong().color(theme::text())).wrap().selectable(false));
+                house::target(ui.ctx(), &format!("notes:card:{index}:title"), title.rect);
+            }
+            if note.is_list() {
+                let order = book::shown_order(&note.items);
+                for (row, &i) in order.iter().take(PREVIEW_LINES).enumerate() {
+                    let mut on = note.items[i].0;
+                    let words = RichText::new(&note.items[i].1).size(house::BODY);
+                    let words = if on { words.color(theme::text_dim()).strikethrough() } else { words.color(theme::text()) };
+                    let tick = ui
+                        .horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let tick = ui.add_enabled_ui(can_edit, |ui| house::checkbox(ui, &mut on, "")).inner;
+                            ui.add(egui::Label::new(words).selectable(false));
+                            tick
+                        })
+                        .inner;
+                    house::target(ui.ctx(), &format!("notes:card:{index}:item:{row}"), tick.rect);
+                    if tick.changed() {
+                        act = Some(Act::Tick(i));
+                    }
+                }
+                if order.len() > PREVIEW_LINES {
+                    let more = format!("+ {} more", order.len() - PREVIEW_LINES);
+                    ui.label(RichText::new(more).size(house::NOTE).color(theme::text_dim()));
+                }
+            } else {
+                let text = shown(note);
+                if !text.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(text).size(house::BODY).color(theme::text())).wrap().selectable(false));
+                }
+            }
+            if !note.labels.is_empty() {
+                ui.add_space(house::XS);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(house::XS, house::XS);
+                    for (j, name) in note.labels.iter().enumerate() {
+                        let chip = egui::Frame::NONE
+                            .stroke(egui::Stroke::new(1.0, theme::divider()))
+                            .corner_radius(10)
+                            .inner_margin(egui::Margin::symmetric(6, 1))
+                            .show(ui, |ui| {
+                                ui.add(egui::Label::new(RichText::new(name).size(house::NOTE).color(theme::text_dim())).selectable(false))
+                            });
+                        house::target(ui.ctx(), &format!("notes:card:{index}:label:{j}"), chip.response.rect);
+                    }
+                });
+            }
+            // The archive and the bin have their actions on the card itself, always in view.
+            if can_edit && note.state != State::Active {
+                ui.add_space(house::XS);
+                ui.horizontal(|ui| {
+                    let (first, second) = if note.state == State::Binned { ("Restore", "Delete forever") } else { ("Unarchive", "Move to bin") };
+                    let one = ui.add(house::quiet(first));
+                    house::target(
+                        ui.ctx(),
+                        &format!("notes:card:{index}:{}", if note.state == State::Binned { "restore" } else { "unarchive" }),
+                        one.rect,
+                    );
+                    if one.clicked() {
+                        act = Some(if note.state == State::Binned { Act::Restore } else { Act::Unarchive });
+                    }
+                    let two = ui.add(house::quiet(second));
+                    house::target(ui.ctx(), &format!("notes:card:{index}:{}", if note.state == State::Binned { "forever" } else { "bin" }), two.rect);
+                    if two.clicked() {
+                        act = Some(if note.state == State::Binned { Act::Forever } else { Act::Bin });
+                    }
+                });
+            }
+        });
+    });
+    let response = scope.response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let rect = response.rect;
+    house::target(ui.ctx(), &format!("notes:card:{index}"), rect);
+    if response.clicked() && act.is_none() && note.state != State::Binned {
+        act = Some(Act::Open);
+    }
+    if !can_edit || note.state == State::Binned {
+        return act;
+    }
+    response.context_menu(|ui| {
+        house::menu(ui, 240.0);
+        if house::menu_row(ui, None, "Open", "", true) {
+            act = Some(Act::Open);
+            ui.close();
+        }
+        house::menu_sep(ui);
+        if note.state == State::Active {
+            if house::menu_row(ui, None, if note.pinned { "Unpin" } else { "Pin to top" }, "", true) {
+                act = Some(Act::Pin(!note.pinned));
+                ui.close();
+            }
+            if house::menu_row(ui, None, "Archive", "", true) {
+                act = Some(Act::Archive);
+                ui.close();
+            }
+        } else if house::menu_row(ui, None, "Unarchive", "", true) {
+            act = Some(Act::Unarchive);
+            ui.close();
+        }
+        if !catalog.is_empty() {
+            house::menu_sep(ui);
+            for name in catalog {
+                let has = note.labels.contains(name);
+                let row = if has { format!("Remove label {name}") } else { format!("Add label {name}") };
+                if house::menu_row(ui, None, &row, "", true) {
+                    act = Some(Act::Label(name.clone(), !has));
+                    ui.close();
+                }
+            }
+        }
+        house::menu_sep(ui);
+        ui.horizontal(|ui| {
+            ui.add_space(f32::from(house::MENU_INSET));
+            if let Some(colour) = swatches(ui, note.colour.as_deref()) {
+                act = Some(Act::Colour(colour));
+                ui.close();
+            }
+        });
+        // File actions come last, and "Move to bin" is the very last row, in red.
+        house::menu_sep(ui);
+        if house::menu_row_danger(ui, None, "Move to bin", "", true) {
+            act = Some(Act::Bin);
+            ui.close();
+        }
+    });
+    // "Pin" / "Unpin" in the card's top right corner while the pointer is over the card.
+    if note.state == State::Active && ui.rect_contains_pointer(rect) {
+        let spot = egui::Rect::from_min_size(egui::pos2(rect.right() - 54.0, rect.top() + house::XS), vec2(50.0, 22.0));
+        let pin =
+            ui.interact(spot, ui.scope_id().with(("notes_pin", &note.id)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let back = if pin.hovered() { theme::hover() } else { fill.unwrap_or_else(theme::card) };
+        ui.painter().rect_filled(spot, 11.0, back);
+        let words = if note.pinned { "Unpin" } else { "Pin" };
+        ui.painter().text(spot.center(), egui::Align2::CENTER_CENTER, words, egui::FontId::proportional(house::NOTE), theme::text());
+        house::target(ui.ctx(), &format!("notes:card:{index}:pin"), spot);
+        if pin.clicked() {
+            act = Some(Act::Pin(!note.pinned));
+        }
+    }
+    act
+}
+
+/// One group of cards (the pinned ones, or the others) laid out in columns. `first` is the number of
+/// the group's first card on the whole wall. Answers the card clicked and what the click asked for.
+fn grid(ui: &mut Ui, notes: &[&Note], first: usize, can_edit: bool, catalog: &[String], one_column: bool) -> Option<(String, Act)> {
+    let gap = house::L;
+    // The cards' soft shadow needs a little room at the right edge.
+    let room = (ui.available_width() - house::M).max(CARD);
+    // The list: one column of wide cards instead of the wall.
+    let room = if one_column { room.min(LIST_WIDTH) } else { room };
+    let count = if one_column { 1 } else { (((room + gap) / (CARD + gap)).floor() as usize).clamp(1, 8) };
+    let width = (room - gap * (count as f32 - 1.0)) / count as f32;
+    let inner = width - 2.0 * house::M;
+    let heights: Vec<f32> = notes.iter().map(|note| estimate(note, inner)).collect();
+    let columns = book::columns(&heights, count, gap);
+    let mut asked = None;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing = vec2(gap, gap);
+        for column in &columns {
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                for &i in column {
+                    if let Some(act) = card(ui, first + i, notes[i], inner, can_edit, catalog) {
+                        asked = Some((notes[i].id.clone(), act));
+                    }
+                }
+            });
+        }
+    });
+    asked
+}
+
+/// The rows of a checklist in the note dialog: a grip to drag a row, its tick box, its words and a
+/// button to remove it; ticked rows sink under "Done"; a last field adds a row.
+fn list_rows(ui: &mut Ui, editor: &mut Editor) {
+    let order = book::shown_order(&editor.items);
+    let open = editor.items.iter().filter(|item| !item.0).count();
+    let mut places: Vec<(usize, egui::Rect)> = Vec::new();
+    let mut remove = None;
+    for (row, &i) in order.iter().enumerate() {
+        let done = editor.items[i].0;
+        if row == open {
+            house::caps(ui, "Done");
+        }
+        let line = ui.horizontal(|ui| {
+            let (spot, grip) = ui.allocate_exact_size(vec2(16.0, ROW), if done { egui::Sense::hover() } else { egui::Sense::drag() });
+            if !done {
+                for x in [-3.0, 3.0] {
+                    for y in [-5.0, 0.0, 5.0] {
+                        ui.painter().circle_filled(spot.center() + vec2(x, y), 1.5, theme::text_dim());
+                    }
+                }
+                house::target(ui.ctx(), &format!("notes:item:{row}:grip"), spot);
+                if grip.drag_started() {
+                    editor.drag = Some(i);
+                }
+                let _ = grip.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to move");
+            }
+            let tick = house::checkbox(ui, &mut editor.items[i].0, "");
+            house::target(ui.ctx(), &format!("notes:item:{row}:tick"), tick.rect);
+            let width = (ui.available_width() - 44.0).max(60.0);
+            let words = ui.add(house::field(&mut editor.items[i].1, house::BODY).id_salt(("notes_item", i)).desired_width(width));
+            house::target(ui.ctx(), &format!("notes:item:{row}:text"), words.rect);
+            let cut = ui.add(house::quiet_with(Some("close"), "", false)).on_hover_text("Remove item");
+            house::target(ui.ctx(), &format!("notes:item:{row}:remove"), cut.rect);
+            if cut.clicked() {
+                remove = Some(i);
+            }
+        });
+        if !done {
+            places.push((i, line.response.rect));
+        }
+    }
+    if let Some(from) = editor.drag {
+        // The row nearest the pointer is where the dragged row lands: a line shows the place.
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        let nearest = |a: &&(usize, egui::Rect), b: &&(usize, egui::Rect), y: f32| (a.1.center().y - y).abs().total_cmp(&(b.1.center().y - y).abs());
+        let target = pointer.and_then(|p| places.iter().min_by(|a, b| nearest(a, b, p.y)).copied());
+        if let Some((to, rect)) = target
+            && to != from
+        {
+            let below = places.iter().position(|place| place.0 == to) > places.iter().position(|place| place.0 == from);
+            let y = if below { rect.bottom() } else { rect.top() };
+            ui.painter().hline(rect.x_range(), y, egui::Stroke::new(2.0, house::BLUE));
+        }
+        if !ui.input(|i| i.pointer.primary_down()) {
+            if let Some((to, _)) = target {
+                book::move_item(&mut editor.items, from, to);
+            }
+            editor.drag = None;
+        }
+    }
+    if let Some(i) = remove.filter(|i| *i < editor.items.len()) {
+        editor.items.remove(i);
+    }
+    let add = ui.add(house::field(&mut editor.new_item, house::BODY).id_salt("notes_item_new").hint_text("List item").desired_width(f32::INFINITY));
+    house::target(ui.ctx(), "notes:item-new", add.rect);
+    if add.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        keep_new_item(editor);
+        add.request_focus();
+    }
+}
+
+/// The notebook's labels as buttons to switch on or off for the open note, and a field for a new one.
+fn label_picker(ui: &mut Ui, editor: &mut Editor, catalog: &[String]) {
+    let known: Vec<String> = catalog.iter().chain(editor.created.iter()).cloned().collect();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(house::XS, house::XS);
+        for (i, name) in known.iter().enumerate() {
+            let on = editor.labels.contains(name);
+            let button = ui.add(house::quiet_with(Some("label"), name, on));
+            house::target(ui.ctx(), &format!("notes:note-label:{i}"), button.rect);
+            if button.clicked() {
+                if on {
+                    editor.labels.retain(|l| l != name);
+                } else {
+                    editor.labels.push(name.clone());
+                }
+            }
+        }
+    });
+    let field =
+        ui.add(house::field(&mut editor.new_label, house::BODY).id_salt("notes_note_label_new").hint_text("New label").desired_width(f32::INFINITY));
+    house::target(ui.ctx(), "notes:note-label-new", field.rect);
+    if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        let name = std::mem::take(&mut editor.new_label).trim().to_string();
+        let same = known.iter().find(|l| l.to_lowercase() == name.to_lowercase()).cloned();
+        if let Some(existing) = same {
+            if !editor.labels.contains(&existing) {
+                editor.labels.push(existing);
+            }
+        } else if !name.is_empty() && name.chars().count() <= book::MAX_LABEL && known.len() < book::MAX_LABELS {
+            editor.created.push(name.clone());
+            editor.labels.push(name);
+        }
+        field.request_focus();
+    }
+}
+
+/// The words in the "List item" field become the checklist's last row.
+fn keep_new_item(editor: &mut Editor) {
+    let words = std::mem::take(&mut editor.new_item);
+    if !words.trim().is_empty() && editor.items.len() < book::MAX_ITEMS {
+        editor.items.push((false, words));
+    }
+}
+
+impl Notes {
+    pub(super) fn body(&mut self, ui: &mut Ui) {
+        if let Some(error) = &self.error {
+            ui.colored_label(house::ERROR, error);
+        }
+        if self.finding || (self.pending && self.book.is_none()) {
+            let _ = house::status_line(ui, house::Status::Loading, "Opening your notebook…");
+            return;
+        }
+        if self.book.is_none() {
+            return;
+        }
+        if self.newer {
+            house::note(ui, "This notebook was made by a newer Starbase Notes, so it is view-only here.");
+        } else if !self.writable {
+            house::note(ui, "View only: you can read this notebook but not change it.");
+        }
+        let can_edit = self.can_edit();
+        egui::ScrollArea::vertical().id_salt("notes_wall").auto_shrink([false, false]).show(ui, |ui| {
+            self.toolbar(ui);
+            if can_edit && self.view == View::Notes {
+                self.capture(ui);
+            }
+            if can_edit {
+                self.undo_line(ui);
+            }
+            self.wall(ui, can_edit);
+        });
+        self.confirm_ui(ui.ctx());
+    }
+
+    /// The box at the top: click, type, click away (or "Add note", or Ctrl+Enter) and the note is kept.
+    fn capture(&mut self, ui: &mut Ui) {
+        let width = ui.available_width().min(560.0);
+        let pad = ((ui.available_width() - width) / 2.0).max(0.0);
+        let inner = width - 2.0 * house::L;
+        let open = self.draft_open || self.draft_list || !self.draft_title.is_empty() || !self.draft_text.is_empty();
+        let (mut add, mut focused) = (false, false);
+        ui.add_space(house::S);
+        let row = ui.horizontal_top(|ui| {
+            ui.add_space(pad);
+            house::card_frame()
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(inner);
+                        if open {
+                            let title = ui.add(
+                                house::field(&mut self.draft_title, house::BODY)
+                                    .id_salt("notes_new_title")
+                                    .hint_text("Title")
+                                    .desired_width(f32::INFINITY),
+                            );
+                            house::target(ui.ctx(), "notes:new-title", title.rect);
+                            focused |= title.has_focus();
+                        }
+                        let rows = if open { 3 } else { 1 };
+                        let text = ui.add(
+                            // Own ids: the title appears above only once the box is open, and must not take over the focus of the text.
+                            egui::TextEdit::multiline(&mut self.draft_text)
+                                .id_salt("notes_new_text")
+                                .hint_text(if self.draft_list { "One list item on each line" } else { "Take a note…" })
+                                .desired_rows(rows)
+                                .desired_width(f32::INFINITY),
+                        );
+                        house::target(ui.ctx(), "notes:new-text", text.rect);
+                        focused |= text.has_focus();
+                        if open {
+                            ui.horizontal(|ui| {
+                                let button = ui.add(house::primary("Add note"));
+                                house::target(ui.ctx(), "notes:add", button.rect);
+                                add = button.clicked();
+                                let list = ui.add(house::quiet_with(Some("check_box"), "Checklist", self.draft_list));
+                                house::target(ui.ctx(), "notes:new-list", list.rect);
+                                if list.on_hover_text("Make this note a checklist: every line becomes a row to tick").clicked() {
+                                    self.draft_list = !self.draft_list;
+                                }
+                            });
+                        }
+                    });
+                })
+                .response
+                .rect
+        });
+        let rect = row.inner;
+        house::target(ui.ctx(), "notes:new", rect);
+        let away = open && ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p)));
+        let keyed = focused && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+        if add || away || keyed {
+            self.commit_draft();
+        } else {
+            self.draft_open = focused || self.draft_list || !self.draft_title.is_empty() || !self.draft_text.is_empty();
+        }
+    }
+
+    fn commit_draft(&mut self) {
+        let (title, text) = (std::mem::take(&mut self.draft_title), std::mem::take(&mut self.draft_text));
+        let list = std::mem::take(&mut self.draft_list);
+        self.draft_open = false;
+        let (id, now, label) = (new_id(), now(), self.filter.label.clone());
+        if let Some(book) = &mut self.book
+            && (if list { book.add_list(&id, &title, &book::to_items(&text), &now) } else { book.add(&id, &title, &text, &now) })
+        {
+            // Written while a label is picked: the note gets that label.
+            if let Some(label) = label {
+                book.set_label(&id, &label, true, &now);
+            }
+            self.dirty = true;
+            self.undo = None;
+        }
+    }
+
+    /// After a delete: the note is in the notebook's bin, and Undo on the shared message bar
+    /// brings it back.
+    fn undo_line(&mut self, ui: &mut Ui) {
+        use starbase_design::ui::message_bar as bar;
+        let ctx = ui.ctx().clone();
+        let Some(id) = self.undo.clone() else {
+            if self.undo_said.take().is_some() {
+                bar::clear(&ctx, "notes");
+            }
+            return;
+        };
+        if self.undo_said.as_deref() != Some(id.as_str()) {
+            bar::say(&ctx, "notes", "Note moved to the bin.", Some("Undo"));
+            self.undo_said = Some(id.clone());
+        }
+        if bar::take_action(&ctx, "notes") {
+            if let Some(book) = &mut self.book
+                && book.restore(&id, &now())
+            {
+                self.dirty = true;
+            }
+            self.undo = None;
+        } else if bar::current(&ctx).is_none_or(|m| m.owner != "notes") {
+            self.undo = None;
+            self.undo_said = None;
+        }
+        house::show_message(&ctx);
+    }
+
+    fn wall(&mut self, ui: &mut Ui, can_edit: bool) {
+        let Some(book) = &self.book else { return };
+        // A filter on a label that is gone (deleted or renamed) is dropped.
+        if self.filter.label.as_ref().is_some_and(|l| !book.labels.contains(l)) {
+            self.filter.label = None;
+        }
+        let (view, one_column) = (self.view, self.list_mode);
+        let shown = book.shown(view, &self.filter);
+        let (pinned, others): (Vec<&Note>, Vec<&Note>) =
+            if view == View::Notes { shown.iter().copied().partition(|note| note.pinned) } else { (Vec::new(), shown.clone()) };
+        ui.add_space(house::L);
+        let mut empty_bin = false;
+        // An empty bin shows only the shared empty page (its hint says the same thing).
+        if view == View::Bin && book.count(State::Binned) > 0 {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Notes in the bin stay here until you empty it.").size(house::NOTE).color(theme::text_dim()));
+                if can_edit && book.count(State::Binned) > 0 {
+                    let button = ui.add(house::secondary("Empty bin"));
+                    house::target(ui.ctx(), "notes:empty-bin", button.rect);
+                    empty_bin = button.clicked();
+                }
+            });
+            ui.add_space(house::S);
+        }
+        if pinned.is_empty() && others.is_empty() {
+            let (icon, text) = match (self.filter.is_set(), view) {
+                (true, _) => ("search", ("No matches", "No notes match the search and filters.")),
+                (_, View::Archive) => ("archive", ("Nothing is archived", "Archive a note to keep it out of the way.")),
+                (_, View::Bin) => ("delete", ("The bin is empty", "Notes you delete wait here until you empty it.")),
+                (_, View::Notes) if can_edit => ("sticky_note_2", ("No notes yet", "Write your first one in the box above.")),
+                _ => ("sticky_note_2", ("No notes", "This notebook has no notes.")),
+            };
+            let (title, hint) = text;
+            house::empty_state(ui, Some(icon), title, hint, None);
+            self.apply_bin(empty_bin);
+            return;
+        }
+        // Pinned notes stay in their own group at the top; the same order as `Notebook::shown`.
+        let mut asked = None;
+        let catalog = book.labels.clone();
+        if !pinned.is_empty() {
+            house::caps(ui, "Pinned");
+            ui.add_space(house::S);
+            asked = grid(ui, &pinned, 0, can_edit, &catalog, one_column);
+            ui.add_space(house::L);
+            if !others.is_empty() {
+                house::caps(ui, "Others");
+                ui.add_space(house::S);
+            }
+        }
+        if !others.is_empty() {
+            asked = grid(ui, &others, pinned.len(), can_edit, &catalog, one_column).or(asked);
+        }
+        ui.add_space(house::L);
+        self.apply_bin(empty_bin);
+        let Some((id, act)) = asked else { return };
+        let Some(book) = &mut self.book else { return };
+        let now = now();
+        let changed = match act {
+            Act::Open => {
+                self.editor = book.get(&id).map(Editor::of);
+                false
+            }
+            Act::Tick(index) => can_edit && book.tick(&id, index, &now),
+            Act::Pin(on) => can_edit && book.pin(&id, on, &now),
+            Act::Colour(colour) => can_edit && book.colour(&id, colour.as_deref(), &now),
+            Act::Archive => can_edit && book.archive(&id, &now),
+            Act::Unarchive => can_edit && book.unarchive(&id, &now),
+            Act::Restore => can_edit && book.restore(&id, &now),
+            Act::Forever => {
+                // Asked first: the confirm dialog does the deleting (`confirm_ui`).
+                if can_edit {
+                    self.confirm = Some(Sure::Forever(id));
+                }
+                false
+            }
+            Act::Label(name, on) => can_edit && book.set_label(&id, &name, on, &now),
+            Act::Bin => {
+                let binned = can_edit && book.bin(&id, &now);
+                if binned {
+                    self.undo = Some(id);
+                }
+                binned
+            }
+        };
+        if changed {
+            self.dirty = true;
+        }
+    }
+
+    fn apply_bin(&mut self, empty: bool) {
+        if empty && self.can_edit() && self.book.as_ref().is_some_and(|b| b.count(State::Binned) > 0) {
+            self.confirm = Some(Sure::EmptyBin);
+        }
+    }
+
+    /// The "can't be undone" dialog for Delete forever and Empty bin.
+    pub(super) fn confirm_ui(&mut self, ctx: &egui::Context) {
+        let Some(sure) = self.confirm.clone() else { return };
+        let (title, line, action) = match &sure {
+            Sure::Forever(_) => ("Delete this note forever?", "It can't be restored after this.", "Delete forever"),
+            Sure::EmptyBin => ("Empty the bin?", "Every note in the bin is deleted forever. This can't be undone.", "Empty bin"),
+        };
+        match house::confirm(ctx, "notes:confirm", title, line, action) {
+            starbase_design::ui::Confirm::Open => {}
+            starbase_design::ui::Confirm::Cancel => self.confirm = None,
+            starbase_design::ui::Confirm::Yes => {
+                self.confirm = None;
+                if !self.can_edit() {
+                    return;
+                }
+                let Some(book) = &mut self.book else { return };
+                let changed = match sure {
+                    Sure::Forever(id) => book.delete_forever(&id),
+                    Sure::EmptyBin => book.empty_bin() > 0,
+                };
+                if changed {
+                    self.dirty = true;
+                    self.undo = None;
+                }
+            }
+        }
+    }
+
+    /// The search box, the label and colour filters, and the wall / list switch.
+    fn toolbar(&mut self, ui: &mut Ui) {
+        let Some(book) = &self.book else { return };
+        let catalog = book.labels.clone();
+        let list_mode = self.list_mode;
+        ui.add_space(house::S);
+        ui.horizontal(|ui| {
+            let search =
+                ui.add(house::field(&mut self.filter.search, house::BODY).id_salt("notes_search").hint_text("Search notes").desired_width(260.0));
+            house::target(ui.ctx(), "notes:search", search.rect);
+            let name = self.filter.label.clone();
+            let button = ui
+                .add(house::quiet_with(Some("label"), name.as_deref().unwrap_or("Label"), name.is_some()))
+                .on_hover_text("Show only notes with a label");
+            house::target(ui.ctx(), "notes:filter-label", button.rect);
+            egui::Popup::menu(&button).show(|ui| {
+                house::menu(ui, 220.0);
+                if house::menu_row(ui, None, "All labels", "", name.is_some()) {
+                    self.filter.label = None;
+                    ui.close();
+                }
+                for (i, label) in catalog.iter().enumerate() {
+                    let row = ui.add(
+                        egui::Button::new(RichText::new(label).size(house::BODY))
+                            .min_size(vec2(ui.available_width(), 32.0))
+                            .selected(name.as_ref() == Some(label)),
+                    );
+                    house::target(ui.ctx(), &format!("notes:filter-label:{i}"), row.rect);
+                    if row.clicked() {
+                        self.filter.label = Some(label.clone());
+                        ui.close();
+                    }
+                }
+                if catalog.is_empty() {
+                    house::empty_state(ui, None, "No labels yet", "Make one with Edit labels.", None);
+                }
+            });
+            let colour = self.filter.colour.clone();
+            let button = ui.add(house::quiet_with(Some("palette"), "Colour", colour.is_some())).on_hover_text("Show only notes of one colour");
+            house::target(ui.ctx(), "notes:filter-colour", button.rect);
+            egui::Popup::menu(&button).show(|ui| {
+                house::menu(ui, 240.0);
+                ui.add_space(house::S);
+                if let Some(picked) = swatches(ui, colour.as_deref()) {
+                    self.filter.colour = picked;
+                    ui.close();
+                }
+                ui.add_space(house::S);
+            });
+            if self.filter.is_set() {
+                let clear = ui.add(house::link("Clear"));
+                house::target(ui.ctx(), "notes:filter-clear", clear.rect);
+                if clear.clicked() {
+                    self.filter = book::Filter::default();
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (icon, tip) = if list_mode { ("grid_view", "Show the notes as a wall") } else { ("view_list", "Show the notes as a list") };
+                let switch = house::icon_button(ui, icon, tip, false);
+                house::target(ui.ctx(), "notes:layout", switch.rect);
+                if switch.clicked() {
+                    self.list_mode = !self.list_mode;
+                }
+            });
+        });
+    }
+
+    /// The left panel: Notes, each label, Archive and Bin.
+    pub(super) fn side(&mut self, ui: &mut Ui) {
+        let Some(book) = &self.book else { return };
+        let catalog = book.labels.clone();
+        let can_edit = self.can_edit();
+        let width = ui.available_width();
+        let row = |ui: &mut Ui, icon: Option<&str>, text: &str, on: bool, label: &str| {
+            let button = ui.add(house::quiet_with(icon, text, on).min_size(vec2(width, 32.0)));
+            house::target(ui.ctx(), label, button.rect);
+            button.clicked()
+        };
+        ui.add_space(house::S);
+        if row(ui, Some("sticky_note_2"), "Notes", self.view == View::Notes && self.filter.label.is_none(), "notes:nav:notes") {
+            self.view = View::Notes;
+            self.filter.label = None;
+        }
+        if !catalog.is_empty() {
+            ui.add_space(house::S);
+            house::caps(ui, "Labels");
+        }
+        for (i, name) in catalog.iter().enumerate() {
+            let on = self.view == View::Notes && self.filter.label.as_ref() == Some(name);
+            if row(ui, Some("label"), name, on, &format!("notes:nav:label:{i}")) {
+                self.view = View::Notes;
+                self.filter.label = if on { None } else { Some(name.clone()) };
+            }
+        }
+        if can_edit && row(ui, Some("edit"), "Edit labels", false, "notes:edit-labels") {
+            self.labels_ui = Some(super::state::LabelsUi { new: String::new(), rows: catalog.iter().map(|l| (l.clone(), l.clone())).collect() });
+        }
+        ui.add_space(house::S);
+        if row(ui, None, "Archive", self.view == View::Archive, "notes:nav:archive") {
+            self.view = View::Archive;
+        }
+        if row(ui, Some("delete"), "Bin", self.view == View::Bin, "notes:nav:bin") {
+            self.view = View::Bin;
+        }
+    }
+
+    /// "Edit labels": add a label, rename one (Enter or click away) or delete one.
+    pub(super) fn labels_ui(&mut self, ctx: &egui::Context) {
+        let can_edit = self.can_edit();
+        let Some(ui_state) = &mut self.labels_ui else { return };
+        let Some(book) = &mut self.book else { return };
+        let (mut close, mut changed, mut finished) = (false, false, false);
+        let now = now();
+        let mut rebuild = false;
+        house::dialog(ctx, "notes_labels", 380.0, "Edit labels", Some(&mut close), |ui| {
+            let field = ui.add(
+                house::field(&mut ui_state.new, house::BODY).id_salt("notes_label_new").hint_text("Create a label").desired_width(f32::INFINITY),
+            );
+            house::target(ui.ctx(), "notes:label-new", field.rect);
+            let add = ui.add_enabled(can_edit && !ui_state.new.trim().is_empty(), house::primary("Add label"));
+            house::target(ui.ctx(), "notes:label-add", add.rect);
+            if (add.clicked() || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))) && book.add_label(&ui_state.new) {
+                ui_state.new.clear();
+                changed = true;
+                rebuild = true;
+            }
+            house::gap(ui);
+            for (i, (name, typed)) in ui_state.rows.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() - 44.0).max(60.0);
+                    let words = ui.add(house::field(typed, house::BODY).id_salt(("notes_label_row", i)).desired_width(width));
+                    house::target(ui.ctx(), &format!("notes:label-row:{i}"), words.rect);
+                    if can_edit && words.lost_focus() && typed.trim() != name.as_str() {
+                        if book.rename_label(name, typed, &now) {
+                            changed = true;
+                        } else {
+                            // Blank or taken: back to the name it had.
+                            *typed = name.clone();
+                        }
+                        rebuild = true;
+                    }
+                    let cut = ui.add_enabled(can_edit, house::quiet_with(Some("delete"), "", false)).on_hover_text("Delete label");
+                    house::target(ui.ctx(), &format!("notes:label-row:{i}:delete"), cut.rect);
+                    if cut.clicked() && book.delete_label(name, &now) {
+                        changed = true;
+                        rebuild = true;
+                    }
+                });
+            }
+            house::gap(ui);
+            let done = ui.add(house::primary("Done"));
+            house::target(ui.ctx(), "notes:labels-done", done.rect);
+            finished = done.clicked();
+        });
+        close |= finished;
+        if rebuild {
+            ui_state.rows = book.labels.iter().map(|l| (l.clone(), l.clone())).collect();
+        }
+        if changed {
+            self.dirty = true;
+        }
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.labels_ui = None;
+        }
+    }
+
+    /// A note opened from the wall. Closing it any way keeps the changes; "Delete" moves it to the bin.
+    pub(super) fn edit_ui(&mut self, ctx: &egui::Context) {
+        let can_edit = self.can_edit();
+        let Some(editor) = &mut self.editor else { return };
+        let (mut close, mut done, mut delete, mut archive) = (false, false, false, false);
+        let catalog = self.book.as_ref().map(|b| b.labels.clone()).unwrap_or_default();
+        house::dialog(ctx, "notes_note", 460.0, "Note", Some(&mut close), |ui| {
+            ui.add_enabled_ui(can_edit, |ui| {
+                let title = ui.add(house::field(&mut editor.title, house::BODY).hint_text("Title").desired_width(f32::INFINITY));
+                house::target(ui.ctx(), "notes:note-title", title.rect);
+                egui::ScrollArea::vertical().id_salt("notes_note_text").max_height(320.0).show(ui, |ui| {
+                    if editor.list {
+                        list_rows(ui, editor);
+                    } else {
+                        let text = ui.add(egui::TextEdit::multiline(&mut editor.text).hint_text("Note").desired_rows(8).desired_width(f32::INFINITY));
+                        house::target(ui.ctx(), "notes:note-text", text.rect.intersect(ui.clip_rect()));
+                    }
+                });
+                house::gap(ui);
+                ui.horizontal(|ui| {
+                    let list = ui.add(house::quiet_with(Some("check_box"), "Checklist", editor.list));
+                    house::target(ui.ctx(), "notes:note-list", list.rect);
+                    if list.on_hover_text("Switch between a checklist and plain text: every line is a row").clicked() {
+                        // One or the other: the lines become rows, or the rows become lines.
+                        if editor.list {
+                            keep_new_item(editor);
+                            editor.text = book::to_text(&editor.items);
+                            editor.items.clear();
+                        } else {
+                            editor.items = book::to_items(&editor.text);
+                            editor.text.clear();
+                        }
+                        editor.list = !editor.list;
+                        editor.drag = None;
+                    }
+                    let pin = ui.add(house::quiet_with(None, if editor.pinned { "Pinned" } else { "Pin to top" }, editor.pinned));
+                    house::target(ui.ctx(), "notes:note-pin", pin.rect);
+                    if pin.clicked() {
+                        editor.pinned = !editor.pinned;
+                    }
+                });
+                if let Some(colour) = swatches(ui, editor.colour.as_deref()) {
+                    editor.colour = colour;
+                }
+                label_picker(ui, editor, &catalog);
+            });
+            house::gap(ui);
+            ui.horizontal(|ui| {
+                let button = ui.add(house::primary("Done"));
+                house::target(ui.ctx(), "notes:note-done", button.rect);
+                done = button.clicked();
+                if can_edit {
+                    let button = ui.add(house::secondary(if editor.archived { "Unarchive" } else { "Archive" }));
+                    house::target(ui.ctx(), "notes:note-archive", button.rect);
+                    archive = button.clicked();
+                    let button = ui.add(house::secondary("Delete"));
+                    house::target(ui.ctx(), "notes:note-delete", button.rect);
+                    delete = button.clicked();
+                }
+            });
+        });
+        if !(close || done || delete || archive || ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+            return;
+        }
+        let Some(mut editor) = self.editor.take() else { return };
+        let Some(book) = &mut self.book else { return };
+        if !can_edit {
+            return;
+        }
+        let now = now();
+        // A note emptied of all its words goes to the bin as it was, like a deleted one.
+        if editor.list {
+            keep_new_item(&mut editor);
+        }
+        let items = if editor.list { book::tidy(&editor.items) } else { Vec::new() };
+        if delete || (editor.title.trim().is_empty() && editor.text.trim().is_empty() && items.is_empty()) {
+            if book.bin(&editor.id, &now) {
+                self.dirty = true;
+                self.undo = Some(editor.id);
+            }
+        } else {
+            // A checklist left with no rows is kept as a text note with its title.
+            let mut changed = if items.is_empty() {
+                book.edit(&editor.id, &editor.title, &editor.text, &now)
+            } else {
+                book.edit_list(&editor.id, &editor.title, &items, &now)
+            };
+            changed |= book.pin(&editor.id, editor.pinned && !editor.archived, &now);
+            // Labels typed in the dialog that the notebook does not list yet join its list.
+            for name in &editor.created {
+                changed |= book.add_label(name);
+            }
+            let have = book.get(&editor.id).map(|n| n.labels.clone()).unwrap_or_default();
+            for name in have.iter().filter(|name| !editor.labels.contains(name)) {
+                changed |= book.set_label(&editor.id, name, false, &now);
+            }
+            for name in editor.labels.iter().filter(|name| !have.contains(name)) {
+                changed |= book.set_label(&editor.id, name, true, &now);
+            }
+            if archive {
+                changed |= if editor.archived { book.unarchive(&editor.id, &now) } else { book.archive(&editor.id, &now) };
+            }
+            // A colour name from a newer version is left as it is.
+            changed |= book.colour(&editor.id, editor.colour.as_deref(), &now);
+            self.dirty |= changed;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    fn binned_notes() -> Notes {
+        let mut notes = Notes { writable: true, book: Some(book::Notebook::default()), ..Notes::default() };
+        let book = notes.book.as_mut().unwrap();
+        for id in ["a", "b"] {
+            assert!(book.add(id, id, "words", "t1"));
+            assert!(book.bin(id, "t2"));
+        }
+        notes
+    }
+
+    /// Drives `confirm_ui` through its two buttons (by their test-hook names) and answers the
+    /// state it left.
+    fn answer(sure: Sure, button: &str) -> Notes {
+        let mut h = Harness::builder().with_size(egui::vec2(700.0, 500.0)).build_ui_state(|ui, notes: &mut Notes| notes.confirm_ui(ui.ctx()), {
+            let mut n = binned_notes();
+            n.confirm = Some(sure);
+            n
+        });
+        h.run();
+        h.get_by_label(button).click();
+        h.run();
+        h.run();
+        h.into_state()
+    }
+
+    #[test]
+    fn delete_forever_asks_first_cancel_keeps_the_note_ok_removes_it() {
+        let kept = answer(Sure::Forever("a".into()), "Cancel");
+        assert!(kept.confirm.is_none() && kept.book.as_ref().unwrap().get("a").is_some() && !kept.dirty, "Cancel keeps it");
+        let gone = answer(Sure::Forever("a".into()), "Delete forever");
+        assert!(gone.confirm.is_none() && gone.book.as_ref().unwrap().get("a").is_none() && gone.dirty, "OK removes it");
+        assert!(gone.book.as_ref().unwrap().get("b").is_some(), "only that note");
+    }
+
+    #[test]
+    fn empty_bin_asks_first() {
+        assert_eq!(answer(Sure::EmptyBin, "Cancel").book.unwrap().count(State::Binned), 2);
+        assert_eq!(answer(Sure::EmptyBin, "Empty bin").book.unwrap().count(State::Binned), 0);
+    }
+
+    #[test]
+    fn an_empty_bin_and_an_empty_wall_use_the_shared_empty_page() {
+        for (view, title) in [(View::Bin, "The bin is empty"), (View::Archive, "Nothing is archived"), (View::Notes, "No notes yet")] {
+            let mut h = Harness::builder().with_size(egui::vec2(700.0, 500.0)).build_ui_state(
+                |ui, notes: &mut Notes| notes.wall(ui, true),
+                Notes { writable: true, book: Some(book::Notebook::default()), view, ..Notes::default() },
+            );
+            h.run();
+            h.get_by_label(title);
+        }
+    }
+}

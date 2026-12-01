@@ -12,14 +12,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use egui::{Align, Color32, Layout, RichText, Ui, vec2};
+use egui::{Align, Layout, RichText, Ui, vec2};
 use serde_json::{Value as Json, json};
 use wordcraft_ui_egui::WordApp;
 
 use crate::server::{Link, api, fetch};
-use crate::shell::{BLUE, SHARE, TEXT, TEXT_DIM};
-
-const ERROR: Color32 = Color32::from_rgb(0xB3, 0x26, 0x1E);
+use crate::theme::palette;
 
 #[derive(Clone)]
 struct Person {
@@ -100,6 +98,7 @@ fn call(
 }
 
 fn person(p: &Json) -> Person {
+    starbase_design::ui::know_person(p["username"].as_str().unwrap_or(""), p["colour"].as_str().unwrap_or(""));
     Person {
         username: p["username"].as_str().unwrap_or("").into(),
         name: p["name"].as_str().unwrap_or("").into(),
@@ -108,42 +107,29 @@ fn person(p: &Json) -> Person {
     }
 }
 
-fn parse_colour(c: &str) -> Color32 {
-    Color32::from_hex(c).unwrap_or(Color32::from_rgb(0x5F, 0x63, 0x68))
-}
-
 pub(crate) fn avatar(ui: &mut Ui, name: &str, colour: &str, size: f32) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(vec2(size, size), egui::Sense::click());
-    let p = ui.painter();
-    p.circle_filled(rect.center(), size / 2.0, parse_colour(colour));
-    let letter: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
-    p.text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(size * 0.5), Color32::WHITE);
-    r
+    starbase_design::ui::avatar(ui, name, colour, size)
 }
 
 fn pick(ui: &mut Ui, id: &str, width: f32, current: &mut usize, labels: &[&str]) {
-    egui::ComboBox::from_id_salt(id).width(width).selected_text(RichText::new(labels[(*current).min(labels.len() - 1)]).color(TEXT)).show_ui(
-        ui,
-        |ui| {
+    egui::ComboBox::from_id_salt(id)
+        .width(width)
+        .selected_text(RichText::new(labels[(*current).min(labels.len() - 1)]).color(palette().text))
+        .show_ui(ui, |ui| {
             for (i, l) in labels.iter().enumerate() {
                 ui.selectable_value(current, i, *l);
             }
-        },
-    );
+        });
 }
 
 fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(12.0);
-    ui.label(RichText::new(text).size(14.0).strong().color(TEXT));
+    ui.label(RichText::new(text).size(14.0).strong().color(palette().text));
     ui.add_space(4.0);
 }
 
 fn note(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(12.0).color(TEXT_DIM));
-}
-
-fn button(text: &str, fill: Color32, colour: Color32) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_string()).size(14.0).color(colour)).fill(fill).corner_radius(18.0).min_size(vec2(84.0, 36.0))
+    ui.label(RichText::new(text).size(12.0).color(palette().text_dim));
 }
 
 /// Copies `text`. Browsers offer the clipboard API only on https (or localhost), so on a plain
@@ -243,7 +229,7 @@ impl Share {
         if !self.open {
             return;
         }
-        let owner = self.you == "owner";
+        let owner = starbase_design::Role::or_viewer(Some(&self.you)).can_share();
         let mut close = false;
         let mut save = false;
         // Anchored by its top edge, not its centre: adding a person makes the dialog taller, and
@@ -252,18 +238,20 @@ impl Share {
         let top = (ctx.content_rect().height() * 0.12).clamp(24.0, 120.0);
         let modal = egui::Modal::new(id)
             .area(egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, vec2(0.0, top)))
-            .frame(egui::Frame::popup(&ctx.global_style()).fill(Color32::WHITE).corner_radius(8.0).inner_margin(24.0));
+            .frame(egui::Frame::popup(&ctx.global_style()).fill(palette().card).corner_radius(8.0).inner_margin(24.0));
         let shown = modal.show(ctx, |ui| {
             ui.set_width(520.0);
-            ui.label(RichText::new(format!("Share \"{}\"", self.name)).size(22.0).color(TEXT));
+            let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+            ui.label(RichText::new(format!("Share \"{}\"", self.name)).size(22.0).color(palette().text));
             if !self.loaded {
                 ui.add_space(12.0);
                 note(ui, "Loading…");
                 if let Some(e) = &self.error {
-                    ui.label(RichText::new(e).size(12.0).color(ERROR));
+                    ui.label(RichText::new(e).size(12.0).color(palette().error));
                 }
-                ui.add_space(12.0);
-                if ui.add(button("Close", Color32::WHITE, BLUE)).clicked() {
+                let b = starbase_design::ui::dialog_footer(ui, look, &["Close"], true);
+                crate::shell::target(ui.ctx(), "share: close", b[0].rect);
+                if b[0].clicked() {
                     close = true;
                 }
                 return;
@@ -283,12 +271,9 @@ impl Share {
                     self.add = self.add.min(refs.len() - 1);
                     pick(ui, "stardocs_share_add", 250.0, &mut self.add, &refs);
                     pick(ui, "stardocs_share_add_role", 100.0, &mut self.add_role, &ROLES[..3]);
-                    let h = ui.spacing().interact_size.y;
-                    let add = egui::Button::new(RichText::new("Add").size(14.0).color(BLUE))
-                        .fill(Color32::WHITE)
-                        .corner_radius(h / 2.0)
-                        .min_size(vec2(64.0, h));
-                    if ui.add(add).clicked()
+                    let add = ui.add(starbase_design::ui::secondary_button(look, "Add"));
+                    crate::shell::target(ui.ctx(), "share: add", add.rect);
+                    if add.clicked()
                         && let Some(u) = others.get(self.add)
                     {
                         self.people.push(Person { role: ROLE_NAMES[self.add_role.min(2)].into(), ..u.clone() });
@@ -303,11 +288,11 @@ impl Share {
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(RichText::new(&p.name).size(14.0).color(TEXT));
+                        ui.label(RichText::new(&p.name).size(14.0).color(palette().text));
                         note(ui, &p.username);
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if p.role == "owner" {
+                        if starbase_design::Role::or_viewer(Some(&p.role)).is_owner() {
                             note(ui, "Owner");
                         } else if owner {
                             pick(ui, &format!("stardocs_share_role_{i}"), 130.0, &mut self.picks[i], &ROLES);
@@ -324,18 +309,19 @@ impl Share {
             if owner {
                 pick(ui, "stardocs_share_link", 380.0, &mut self.link, &LINKS);
             } else {
-                ui.label(RichText::new(LINKS[self.link]).size(14.0).color(TEXT));
+                ui.label(RichText::new(LINKS[self.link]).size(14.0).color(palette().text));
                 note(ui, "Only the owner can change who has access.");
             }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 let mut url = self.link_url();
-                let width = ui.available_width() - 110.0;
-                // The button takes the text box's height, so the two line up.
-                let h = ui.add(egui::TextEdit::singleline(&mut url).desired_width(width).margin(vec2(8.0, 6.0))).rect.height();
+                let width = ui.available_width() - 120.0;
+                let field = ui.allocate_ui(vec2(width, 36.0), |ui| starbase_design::ui::text_field(ui, look, "share_link", &mut url, "")).inner;
+                crate::shell::target(ui.ctx(), "share: link", field.rect);
                 let copy =
-                    button(if self.copied { "Copied" } else { "Copy link" }, Color32::WHITE, BLUE).corner_radius(h / 2.0).min_size(vec2(84.0, h));
-                if ui.add(copy).clicked() {
+                    ui.add(starbase_design::ui::secondary_button(look, if self.copied { "Copied" } else { "Copy link" }).min_size(vec2(100.0, 36.0)));
+                crate::shell::target(ui.ctx(), "share: copy link", copy.rect);
+                if copy.clicked() {
                     self.copied = copy_text(&url);
                     self.copy_failed = !self.copied;
                 }
@@ -347,21 +333,24 @@ impl Share {
             }
             if let Some(e) = &self.error {
                 ui.add_space(6.0);
-                ui.label(RichText::new(e).size(12.0).color(ERROR));
+                ui.label(RichText::new(e).size(12.0).color(palette().error));
             }
-            ui.add_space(16.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if owner {
-                    if ui.add(button("Done", BLUE, Color32::WHITE)).clicked() {
-                        save = true;
-                    }
-                    if ui.add(button("Cancel", Color32::WHITE, BLUE)).clicked() {
-                        close = true;
-                    }
-                } else if ui.add(button("Done", SHARE, TEXT)).clicked() {
+            if owner {
+                let b = starbase_design::ui::dialog_footer(ui, look, &["Cancel", "Done"], true);
+                crate::shell::target(ui.ctx(), "share: cancel", b[0].rect);
+                crate::shell::target(ui.ctx(), "share: done", b[1].rect);
+                if b[1].clicked() {
+                    save = true;
+                } else if b[0].clicked() {
                     close = true;
                 }
-            });
+            } else {
+                let b = starbase_design::ui::dialog_footer(ui, look, &["Done"], true);
+                crate::shell::target(ui.ctx(), "share: done", b[0].rect);
+                if b[0].clicked() {
+                    close = true;
+                }
+            }
         });
         if close || shown.should_close() {
             self.open = false;
@@ -370,7 +359,7 @@ impl Share {
             self.error = None;
             let mut people = serde_json::Map::new();
             for (p, pick) in self.people.iter().zip(&self.picks) {
-                if p.role != "owner" {
+                if !starbase_design::Role::or_viewer(Some(&p.role)).is_owner() {
                     people.insert(p.username.clone(), json!(ROLE_NAMES[(*pick).min(3)]));
                 }
             }

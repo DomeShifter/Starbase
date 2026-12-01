@@ -1,0 +1,403 @@
+//! Shared albums (docs/photos-api.md, "Shared albums"): an album's owner lets named people in as
+//! Viewer, Editor or Manager. The member list lives inside the album, in the owner's album file
+//! (`"members": [["anna", "viewer"], …]`); the owner is always a Manager and is never on the list.
+//!
+//! The **album pass** opens a picture to a member ONLY through these album routes: the album
+//! itself, `thumb/ID/SIZE?album=OWNER/ID`, `info/ID?album=` and `faces/ID?album=`. It is not part
+//! of `sharing::Access::file_role`, so Drive listings, search, zip downloads, previews, comments
+//! and the guest's own Timeline, Places, People and Events never see these pictures.
+//!
+//! A picture shows in a shared album while the album's owner, or the person who added it, may
+//! still see it through their own account (so a picture moved to the Locked folder or the Bin
+//! drops out for everyone at once). Unknown album, not a member, picture not in the album: all
+//! the same 404. Guests never get a picture's folder; where it was taken and the names of the
+//! people in it are shown unless the owner turns them off for that album (James 2026-11-29).
+//!
+//! - `GET albums/OWNER/ID`: `{"id", "owner", "name", "role", "members": [{"username", "name",
+//!   "role"}], "show_places", "show_names", "photos", "waiting"}`.
+//! - `POST albums/OWNER/ID/ACT`: `star` `{"files", "on"}` (anyone in it: my own star);
+//!   `add` `{"files"}` (Editor: only pictures I may see myself, never locked ones), `remove`
+//!   `{"files"}` (Editor: the files stay); `rename` `{"name"}`, `delete`, `members`
+//!   `{"members": [[username, role]]}` (the whole list, accounts on this server only) and
+//!   `settings` `{"show_places", "show_names"}` (Manager).
+
+use std::collections::{HashMap, HashSet};
+
+use axum::body::Body;
+use axum::http::Response;
+use serde_json::{Value, json};
+
+use super::albums::{self, Seen, files_of, rows_of, seen};
+use super::routes::{mark_stars, photo_json, stars_of};
+use crate::{App, Shared, auth, blocking, error, send_json, sharing};
+
+const MAX_MEMBERS: usize = 200;
+const MAX_FILES: usize = 20_000;
+
+/// A member's role in an album (the same words as Shared Drives).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Role {
+    Viewer,
+    Editor,
+    Manager,
+}
+
+impl Role {
+    fn parse(s: &str) -> Option<Role> {
+        match s {
+            "viewer" => Some(Role::Viewer),
+            "editor" => Some(Role::Editor),
+            "manager" => Some(Role::Manager),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Role::Viewer => "viewer",
+            Role::Editor => "editor",
+            Role::Manager => "manager",
+        }
+    }
+}
+
+fn not_found() -> Response<Body> {
+    error(404, "no such album")
+}
+
+fn user_named(a: &App, name: &str) -> Option<auth::User> {
+    auth::users(&a.store).into_iter().find(|u| u.username == name)
+}
+
+fn members_of(al: &Value) -> Vec<(String, Role)> {
+    al["members"].as_array().into_iter().flatten().filter_map(|m| Some((m[0].as_str()?.to_string(), Role::parse(m[1].as_str()?)?))).collect()
+}
+
+fn role_in(al: &Value, owner: &str, me: &str) -> Option<Role> {
+    if me == owner {
+        return Some(Role::Manager);
+    }
+    members_of(al).into_iter().find(|(u, _)| u == me).map(|(_, r)| r)
+}
+
+/// Whether guests see where the album's pictures were taken (`show_places`) or the names of the
+/// people in them (`show_names`): shown unless the owner turned it off.
+fn shows(al: &Value, key: &str) -> bool {
+    al[key].as_bool().unwrap_or(true)
+}
+
+fn ids_of(b: &Value) -> Vec<String> {
+    b["files"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).take(MAX_FILES).collect()
+}
+
+/// `owner`'s albums, where album `id` is in them, and my role in it; the same 404 otherwise.
+fn find(a: &App, me: &Option<auth::User>, owner: &str, id: &str) -> Result<(Vec<Value>, usize, Role), Response<Body>> {
+    let me = me.as_ref().ok_or_else(not_found)?;
+    if !a.auth || user_named(a, owner).is_none() {
+        return Err(not_found());
+    }
+    let all = albums::load_for(a, owner);
+    let at = all.iter().position(|al| al["id"] == id).ok_or_else(not_found)?;
+    let role = role_in(&all[at], owner, &me.username).ok_or_else(not_found)?;
+    Ok((all, at, role))
+}
+
+/// Who still sees each picture of an album: its owner, or whoever added it. One `Access` per
+/// person, built when first needed.
+struct Sight<'a> {
+    a: &'a App,
+    owner: String,
+    accs: HashMap<String, Option<sharing::Access>>,
+}
+
+impl<'a> Sight<'a> {
+    fn new(a: &'a App, owner: &str) -> Sight<'a> {
+        Sight { a, owner: owner.to_string(), accs: HashMap::new() }
+    }
+
+    fn of(&mut self, al: &Value, file: &str) -> Option<Seen> {
+        let adder = al["added"][file].as_str().map(str::to_string);
+        for who in std::iter::once(self.owner.clone()).chain(adder) {
+            let a = self.a;
+            // A removed account sees nothing (never the "no sign-in" everything).
+            let acc = self.accs.entry(who.clone()).or_insert_with(|| user_named(a, &who).map(|u| sharing::Access::new(&a.store, a.auth, Some(&u))));
+            if let Some(s) = acc.as_ref().and_then(|acc| seen(a, acc, file)) {
+                return Some(s);
+            }
+        }
+        None
+    }
+}
+
+/// The album pass: the picture's path and the album, when `file` is in album `OWNER/ID`, I am a
+/// member and the picture still shows in it. `None` for everything else.
+pub(super) fn pass(a: &App, me: &Option<auth::User>, album: &str, file: &str) -> Option<(String, Value)> {
+    let (owner, id) = album.split_once('/')?;
+    let (mut all, at, _) = find(a, me, owner, id).ok()?;
+    let al = all.swap_remove(at);
+    if !files_of(&al).iter().any(|f| f == file) {
+        return None;
+    }
+    Sight::new(a, owner).of(&al, file).map(|s| (s.1, al))
+}
+
+/// The albums other people shared with me: a card (no count or cover yet) and the pictures in it.
+pub(super) fn shared_with_me(a: &App, me: &Option<auth::User>) -> Vec<(Value, Vec<Seen>)> {
+    let Some(me) = me.as_ref().filter(|_| a.auth) else { return Vec::new() };
+    let mut out = Vec::new();
+    for u in auth::users(&a.store).into_iter().filter(|u| u.username != me.username) {
+        let mut sight = Sight::new(a, &u.username);
+        for al in albums::load_for(a, &u.username) {
+            let Some(role) = role_in(&al, &u.username, &me.username) else { continue };
+            let vis = files_of(&al).iter().filter_map(|f| sight.of(&al, f)).collect();
+            let card = json!({"id": al["id"], "name": al["name"], "owner": u.username, "owner_name": u.name, "role": role.name(),
+                // The other people in it, seen from me: the owner plus every member but me (card 111).
+                "people": members_of(&al).len()});
+            out.push((card, vis));
+        }
+    }
+    out
+}
+
+/// The people in album `al` of `owner`, the owner (a Manager) first, as `[{"username", "name", "role"}]`.
+pub(super) fn people(a: &App, owner: &str, al: &Value) -> Value {
+    let users: HashMap<String, String> = auth::users(&a.store).into_iter().map(|u| (u.username, u.name)).collect();
+    let person = |u: &str, r: Role| json!({"username": u, "name": users.get(u).cloned().unwrap_or_default(), "role": r.name()});
+    json!(std::iter::once(person(owner, Role::Manager)).chain(members_of(al).iter().map(|(u, r)| person(u, *r))).collect::<Vec<_>>())
+}
+
+pub(super) async fn open(app: &Shared, me: Option<auth::User>, owner: String, id: String) -> Response<Body> {
+    let stars = stars_of(app, me.as_ref()).await;
+    let mine = me.as_ref().is_some_and(|u| u.username == owner);
+    let got = blocking(app, move |a| -> Result<(Value, Role, Value, Vec<Seen>), Response<Body>> {
+        let (mut all, at, role) = find(a, &me, &owner, &id)?;
+        let al = all.swap_remove(at);
+        let places = shows(&al, "show_places");
+        let mut sight = Sight::new(a, &owner);
+        // The owner keeps the usual rule for positions; guests follow the album's switch.
+        let vis = files_of(&al).iter().filter_map(|f| sight.of(&al, f)).map(|(i, p, g)| (i, p, if mine { g } else { places })).collect();
+        let members = people(a, &owner, &al);
+        Ok((al, role, members, vis))
+    })
+    .await;
+    let (al, role, members, vis) = match got {
+        Some(Ok(g)) => g,
+        Some(Err(e)) => return e,
+        None => return error(500, "server error"),
+    };
+    let app = app.clone();
+    let (rows, waiting) = tokio::task::spawn_blocking(move || rows_of(&app, vis)).await.unwrap_or_default();
+    let mut photos: Vec<Value> = rows
+        .iter()
+        .map(|(id, r, g)| {
+            let mut p = photo_json(r, id, *g);
+            if !mine {
+                // The owner's folders mean nothing to guests and would show how their files are laid out.
+                p["folder"] = json!("");
+            }
+            p
+        })
+        .collect();
+    mark_stars(&mut photos, &stars);
+    send_json(
+        &json!({
+            "id": al["id"], "owner": members[0]["username"], "name": al["name"], "role": role.name(), "members": members,
+            "show_places": shows(&al, "show_places"), "show_names": shows(&al, "show_names"), "photos": photos, "waiting": waiting,
+        }),
+        200,
+    )
+}
+
+fn set_added(al: &mut Value, file: &str, who: Option<&str>) {
+    if !al["added"].is_object() {
+        al["added"] = json!({});
+    }
+    if let Some(m) = al["added"].as_object_mut() {
+        match who {
+            Some(w) => m.insert(file.to_string(), json!(w)),
+            None => m.remove(file),
+        };
+    }
+}
+
+/// The new member list from `{"members": [[username, role]]}`: real accounts only, never the owner.
+fn new_members(a: &App, owner: &str, b: &Value) -> Result<Vec<Value>, Response<Body>> {
+    let users: HashSet<String> = auth::users(&a.store).into_iter().map(|u| u.username).collect();
+    let mut out: Vec<(String, Role)> = Vec::new();
+    for m in b["members"].as_array().ok_or_else(|| error(400, "Send the members as a list."))? {
+        let (Some(u), Some(r)) = (m[0].as_str(), m[1].as_str().and_then(Role::parse)) else {
+            return Err(error(400, "Each member is a username and a role: viewer, editor or manager."));
+        };
+        if u == owner {
+            return Err(error(400, "The album's owner is always a Manager and can't be changed or removed."));
+        }
+        if !users.contains(u) {
+            return Err(error(400, &format!("There's no account called {u} on this server.")));
+        }
+        out.retain(|(x, _)| x != u);
+        out.push((u.to_string(), r));
+    }
+    if out.len() > MAX_MEMBERS {
+        return Err(error(400, "That's too many people for one album."));
+    }
+    Ok(out.into_iter().map(|(u, r)| json!([u, r.name()])).collect())
+}
+
+pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, id: String, act: String, b: Value) -> Response<Body> {
+    let r = blocking(app, move |a| -> Result<Value, Response<Body>> {
+        let (mut all, at, role) = find(a, &me, &owner, &id)?;
+        let Some(me) = me else { return Err(not_found()) };
+        let need = match act.as_str() {
+            "star" => Role::Viewer,
+            "add" | "remove" => Role::Editor,
+            "rename" | "delete" | "members" | "settings" => Role::Manager,
+            _ => return Err(error(404, "not found")),
+        };
+        if role < need {
+            return Err(error(403, if need == Role::Editor { "Viewers can't change this album." } else { "Only the album's Managers can do that." }));
+        }
+        // The delete and the places/names switches are the owner's own, like Google Photos.
+        if matches!(act.as_str(), "delete" | "settings") && me.username != owner {
+            return Err(error(403, "Only the album's owner can do that."));
+        }
+        let ids = ids_of(&b);
+        let mut changed: Vec<String> = Vec::new();
+        match act.as_str() {
+            "star" => {
+                // My own star, on pictures in this album that still show in it.
+                let on = b["on"].as_bool().unwrap_or(true);
+                let have: HashSet<String> = files_of(&all[at]).into_iter().collect();
+                let mut sight = Sight::new(a, &owner);
+                for f in ids.iter().filter(|f| have.contains(*f)) {
+                    if sight.of(&all[at], f).is_some() {
+                        crate::spaces::set_star(&a.store, &me, &format!("f:{f}"), on).map_err(|_| error(500, "couldn't save the star"))?;
+                        changed.push(f.clone());
+                    }
+                }
+                return Ok(json!({"on": on, "ids": changed}));
+            }
+            "add" => {
+                // Only my own pictures or ones I may edit (not view-only ones from a third person, never
+                // through any album, never locked ones).
+                let acc = sharing::Access::new(&a.store, a.auth, Some(&me));
+                let mut files = files_of(&all[at]);
+                for f in &ids {
+                    if !files.contains(f) && files.len() < MAX_FILES && acc.file_role(f) >= sharing::Role::Edit && seen(a, &acc, f).is_some() {
+                        files.push(f.clone());
+                        changed.push(f.clone());
+                        if me.username != owner {
+                            set_added(&mut all[at], f, Some(&me.username));
+                        }
+                    }
+                }
+                all[at]["files"] = json!(files);
+            }
+            "remove" => {
+                let gone: HashSet<&String> = ids.iter().collect();
+                let files = files_of(&all[at]);
+                changed = files.iter().filter(|f| gone.contains(f)).cloned().collect();
+                all[at]["files"] = json!(files.into_iter().filter(|f| !gone.contains(f)).collect::<Vec<_>>());
+                for f in &changed {
+                    set_added(&mut all[at], f, None);
+                }
+            }
+            "rename" => {
+                let n = b["name"].as_str().unwrap_or("").trim().to_string();
+                if n.is_empty() || n.chars().count() > 80 || n.chars().any(char::is_control) {
+                    return Err(error(400, "An album's name is 1 to 80 characters."));
+                }
+                all[at]["name"] = json!(n);
+            }
+            "members" => all[at]["members"] = json!(new_members(a, &owner, &b)?),
+            "settings" => {
+                for k in ["show_places", "show_names"] {
+                    if let Some(on) = b[k].as_bool() {
+                        all[at][k] = json!(on);
+                    }
+                }
+            }
+            _ => {
+                // delete: the album goes for everyone; the pictures stay where they are.
+                all.remove(at);
+                albums::save_for(a, &owner, all)?;
+                return Ok(json!({"deleted": true}));
+            }
+        }
+        let al = &all[at];
+        let out = json!({"id": al["id"], "name": al["name"], "count": files_of(al).len(), "added": if act == "add" { changed.len() } else { 0 }, "ids": changed,
+            "members": al["members"], "show_places": shows(al, "show_places"), "show_names": shows(al, "show_names")});
+        albums::save_for(a, &owner, all)?;
+        Ok(out)
+    })
+    .await;
+    match r {
+        Some(Ok(v)) => send_json(&v, 200),
+        Some(Err(e)) => e,
+        None => error(500, "server error"),
+    }
+}
+
+/// `GET info/ID?album=` or `faces/ID?album=` through the album pass. `None` when I may see the
+/// picture through my own account (the usual route answers then, unchanged).
+pub(super) async fn details(app: &Shared, me: Option<auth::User>, album: String, id: String, faces: bool) -> Option<Response<Body>> {
+    let r = blocking(app, move |a| -> Option<Result<Value, Response<Body>>> {
+        if sharing::file_role(&a.store, a.auth, me.as_ref(), &id) >= sharing::Role::View {
+            return None;
+        }
+        let Some((path, al)) = pass(a, &me, &album, &id) else { return Some(Err(not_found())) };
+        if faces {
+            // The owner's names (names only: no links into the owner's People pages).
+            let owner = album.split_once('/').map(|(o, _)| o).unwrap_or_default();
+            let got = if shows(&al, "show_names") { user_named(a, owner).and_then(|u| super::people::in_photo(a, Some(u), &id).ok()) } else { None };
+            let people: Vec<Value> = got
+                .as_ref()
+                .and_then(|g| g["people"].as_array())
+                .into_iter()
+                .flatten()
+                .map(|p| json!({"name": p["name"], "box": p["box"]}))
+                .collect();
+            return Some(Ok(json!({"on": got.is_some(), "people": people, "unnamed": 0})));
+        }
+        let file = a.store.safe_file(&path).and_then(|p| std::fs::File::open(p).ok());
+        let mut d = super::info::details_of(file.as_ref());
+        if !shows(&al, "show_places") {
+            (d.lat, d.lon, d.alt) = (None, None, None);
+        }
+        Some(Ok(json!({"exif": d, "info": {}, "keywords": [], "folder": "", "etag": null, "writable": false,
+            "reason": "This picture is shared with you in an album.", "album": true})))
+    })
+    .await;
+    match r {
+        Some(None) => None,
+        Some(Some(Ok(v))) => Some(send_json(&v, 200)),
+        Some(Some(Err(e))) => Some(e),
+        None => Some(error(500, "server error")),
+    }
+}
+
+/// After `username`'s account is removed: off every album's member list (and no longer the one
+/// who added a picture), and their own albums go, so a new account with that name starts empty.
+pub fn forget_person(a: &crate::store::Store, username: &str) {
+    let _ = std::fs::remove_file(albums::path_for(a, username));
+    for u in auth::users(a) {
+        let path = albums::path_for(a, &u.username);
+        let mut all = a.load_json(&path);
+        let Some(Value::Array(list)) = all.get_mut("albums") else { continue };
+        let mut changed = false;
+        for al in list.iter_mut() {
+            if let Some(Value::Array(m)) = al.get_mut("members") {
+                let before = m.len();
+                m.retain(|x| x[0].as_str() != Some(username));
+                changed |= m.len() != before;
+            }
+            if let Some(Value::Object(m)) = al.get_mut("added") {
+                let before = m.len();
+                m.retain(|_, w| w.as_str() != Some(username));
+                changed |= m.len() != before;
+            }
+        }
+        if changed {
+            let _ = a.save_json(&path, &Value::Object(all));
+        }
+    }
+}

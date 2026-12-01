@@ -83,7 +83,11 @@ struct State {
     retry: Option<(Vec<u8>, f64)>,
     /// The signed-in person's name, until the page signs comments with it.
     author: Option<String>,
+    /// Who is signed in: name, username, avatar colour (for the account button).
+    me: Option<(String, String, String)>,
     view_only: bool,
+    /// The server says this person may only comment (or view): Share is greyed for them.
+    cannot_change: bool,
     /// Files read from the server, waiting to open in the app on the next frame.
     opened: Vec<(String, Vec<u8>)>,
     /// When the first-slide preview picture is due (ms), and when the last one went.
@@ -96,7 +100,7 @@ pub struct Link {
     state: Rc<RefCell<State>>,
     ctx: egui::Context,
     /// The Share and Version history dialogs.
-    dialogs: Rc<RefCell<(crate::dialogs::Share, crate::dialogs::History, crate::dialogs::Pick)>>,
+    dialogs: Rc<RefCell<(crate::dialogs::Share, crate::history_web::Panel, crate::dialogs::Pick)>>,
 }
 
 fn query_param(key: &str) -> Option<String> {
@@ -144,10 +148,11 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok((200, _, body)) = fetch("GET", &api("api/info"), None, None).await {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                let user = &v["user"];
-                let name = user["name"].as_str().filter(|n| !n.trim().is_empty()).or_else(|| user["username"].as_str());
-                if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
-                    link.state.borrow_mut().author = Some(name.to_string());
+                if let Some(me) = crate::who::from_info(&v) {
+                    let mut st = link.state.borrow_mut();
+                    st.author = Some(me.author);
+                    st.me = Some((me.name, me.username, me.colour));
+                    drop(st);
                     link.ctx.request_repaint();
                 }
             }
@@ -160,10 +165,12 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok((200, _, body)) = fetch("GET", &url, None, None).await {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                if v["you"].as_str() == Some("view") {
+                let you = v["you"].as_str().unwrap_or("view");
+                if !starbase_design::Role::or_viewer(Some(you)).can_edit() {
                     link.state.borrow_mut().view_only = true;
-                    link.ctx.request_repaint();
                 }
+                link.state.borrow_mut().cannot_change = !starbase_design::share_rule::can_share(you);
+                link.ctx.request_repaint();
             }
         });
     }
@@ -315,6 +322,22 @@ impl Link {
     /// Every frame, before DeckCraft's: open what the server sent, sign comments with the
     /// signed-in person's name, show news.
     pub fn before(&self, app: &mut SlideApp) {
+        // Version history: an older version shown read only, or back to the file as it is now.
+        let shows = self.dialogs.borrow_mut().1.take_show();
+        for show in shows {
+            match show {
+                crate::history_web::Show::Version(bytes) => {
+                    let name = self.name();
+                    app.open_from_host(Some(&name), &bytes);
+                }
+                crate::history_web::Show::Current => {
+                    if let Some(id) = self.id() {
+                        let link = self.clone();
+                        wasm_bindgen_futures::spawn_local(async move { link.read(&id).await });
+                    }
+                }
+            }
+        }
         let opened = std::mem::take(&mut self.state.borrow_mut().opened);
         for (name, bytes) in opened {
             app.open_from_host(Some(&name), &bytes);
@@ -360,7 +383,7 @@ impl Link {
         }
         self.maybe_thumb(app, ctx, t);
         let mut s = self.state.borrow_mut();
-        if !dirty || s.view_only || s.id.is_none() || app.show.is_some() {
+        if !dirty || s.view_only || s.id.is_none() || self.dialogs.borrow().1.previewing() || app.show.is_some() {
             s.dirty_since = None;
             return;
         }
@@ -422,7 +445,7 @@ impl Link {
     }
 
     fn view_only_now(&self) -> bool {
-        self.state.borrow().view_only
+        self.state.borrow().view_only || self.dialogs.borrow().1.previewing()
     }
 
     /// One save: the file itself, or (changed elsewhere) a kept copy. A failed save hands its
@@ -436,6 +459,12 @@ impl Link {
             self.fail("Not saved: the presentation isn't on the server yet");
             return Err(bytes);
         };
+        // Saving over a server file must name the version it was opened at (the server refuses
+        // otherwise, and a retry cannot help): say so instead of sending it without.
+        if version.is_empty() {
+            self.fail("Not saved: this presentation's version is unknown, so saving could overwrite someone else's changes. Open it again from the home screen.");
+            return Ok(());
+        }
         let why = match fetch("PUT", &api(&format!("api/files/{id}")), Some(&version), Some(&bytes)).await {
             Ok((200 | 201, _, body)) => {
                 self.took(&body);
@@ -523,10 +552,21 @@ impl crate::shell::Drive for Link {
         self.dialogs.borrow().1.is_open()
     }
 
+    fn history_panel(&self, ctx: &egui::Context, look: &starbase_design::ui::Look, area: egui::Rect) -> Vec<(String, egui::Rect)> {
+        self.dialogs.borrow_mut().1.ui(ctx, look, area)
+    }
+
+    fn history_room(&self, ui: &mut egui::Ui) -> egui::Rect {
+        self.dialogs.borrow().1.reserve(ui)
+    }
+
+    fn history_snapshot(&self) -> String {
+        self.dialogs.borrow().1.snapshot()
+    }
+
     fn dialogs(&self, ctx: &egui::Context) {
         let mut d = self.dialogs.borrow_mut();
         d.0.ui(ctx);
-        d.1.ui(ctx);
         d.2.ui(ctx);
     }
 
@@ -556,7 +596,17 @@ impl crate::shell::Drive for Link {
     }
 
     fn view_only(&self) -> bool {
-        self.state.borrow().view_only
+        // An older version on screen is read only (card 151).
+        self.state.borrow().view_only || self.dialogs.borrow().1.previewing()
+    }
+
+    fn can_change(&self) -> bool {
+        let s = self.state.borrow();
+        !s.view_only && !s.cannot_change
+    }
+
+    fn me(&self) -> Option<(String, String, String)> {
+        self.state.borrow().me.clone()
     }
 
     fn home(&self) {

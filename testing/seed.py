@@ -3,7 +3,7 @@
     python3 -I testing/seed.py --url $URL --set gps [--user U --password P] [--folder NAME]
 
 --url/--user/--password also come from STARBASE_URL / STARBASE_USER / STARBASE_PASSWORD.
-Sets: dates, gps, shapes, types, docs. Signs in (POST api/login), creates the folder
+Sets: dates, gps, shapes, types, stack, docs. Signs in (POST api/login), creates the folder
 (POST api/folders), uploads each file (POST api/files?as_is=1, keeps the name), and for picture sets enables Photos
 (POST api/photos/enable) and polls GET api/photos?folder=... until every file's state is
 "ready" (or "unsupported"/"failed", which are reported). Fails naming the files still
@@ -29,11 +29,13 @@ class Client:
         self.base = base.rstrip("/") + "/"
         self.op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
-    def call(self, method, path, body=None, ctype=None):
+    def call(self, method, path, body=None, ctype=None, if_match=None):
         data = body if isinstance(body, bytes) else (json.dumps(body).encode() if body is not None else None)
         req = urllib.request.Request(self.base + path, data=data, method=method)
         if data is not None:
             req.add_header("Content-Type", ctype or "application/json")
+        if if_match:
+            req.add_header("If-Match", if_match)
         try:
             with self.op.open(req, timeout=60) as r:
                 raw = r.read()

@@ -1,0 +1,1077 @@
+//! Ready-made egui pieces (card #70): page and section titles, the two button kinds, text and
+//! search fields, list rows and the empty state. They take every size, gap, corner and colour from
+//! this crate's tokens, so a page built from them can't drift from the design guide.
+//!
+//! Each piece takes a [`Look`]: [`Look::LIGHT`] or [`Look::DARK`]. The app picks one from its own
+//! dark-mode switch (Sheets: `theme::look()`). Only built with the `egui` feature, so the rest of
+//! the crate stays free of egui.
+//!
+//! `testing`'s design-blocks check (`blocks_check.rs`) fails when new app code sizes text by hand or
+//! builds raw buttons / text boxes instead of using these.
+
+use crate::current::{house, radius, size, space, text};
+use egui::{Color32, CornerRadius, Frame, Margin, Response, RichText, Sense, Stroke, Ui, vec2};
+
+mod side_panel;
+pub use side_panel::*;
+pub mod message_bar;
+pub use message_bar::{Message, MessageBarOut, message_bar};
+mod view_bar;
+pub use view_bar::*;
+pub mod version_history;
+
+const fn rgb(hex: crate::Hex) -> Color32 {
+    let [r, g, b] = crate::parts(hex);
+    Color32::from_rgb(r, g, b)
+}
+
+/// A `deep_space::shadow` token as an egui shadow (black at the token's alpha).
+fn shadow_of(s: crate::deep_space::Shadow) -> egui::epaint::Shadow {
+    egui::epaint::Shadow { offset: [0, s.y], blur: s.blur, spread: 0, color: Color32::from_black_alpha(s.alpha) }
+}
+
+/// The colours the pieces use, light or dark.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    /// Titles, labels, typed text.
+    pub text: Color32,
+    /// Hints, placeholders, second lines.
+    pub dim: Color32,
+    /// Main button fill and secondary button text.
+    pub accent: Color32,
+    /// Text on the main button.
+    pub on_accent: Color32,
+    /// Field and secondary button background.
+    pub card: Color32,
+    /// Field and secondary button outline.
+    pub edge: Color32,
+    /// List row under the pointer.
+    pub hover: Color32,
+    /// List row that is picked.
+    pub selected: Color32,
+    /// Destructive actions: the "Move to bin" menu row, the "Delete forever" button.
+    pub danger: Color32,
+}
+
+impl Look {
+    pub const LIGHT: Look = Look {
+        text: rgb(crate::current::sheets::TEXT),
+        dim: rgb(crate::current::sheets::TEXT_DIM),
+        accent: rgb(crate::deep_space::LIGHT.fill),
+        on_accent: rgb(crate::deep_space::LIGHT.on),
+        card: rgb(crate::current::sheets::CARD),
+        edge: rgb(crate::current::sheets::BOX),
+        hover: rgb(crate::current::sheets::MENU_HOVER),
+        selected: rgb(house::SELECTED),
+        danger: rgb(house::DELETE),
+    };
+
+    pub const DARK: Look = Look {
+        text: rgb(crate::current::sheets::dark::TEXT),
+        dim: rgb(crate::current::sheets::dark::TEXT_DIM),
+        accent: rgb(crate::deep_space::DARK.fill),
+        on_accent: rgb(crate::deep_space::DARK.on),
+        card: rgb(crate::current::sheets::dark::CARD),
+        edge: rgb(crate::current::sheets::dark::EDGE),
+        hover: rgb(crate::current::sheets::dark::MENU_HOVER),
+        selected: rgb(crate::current::sheets::dark::DRIVE_SELECTION),
+        danger: rgb(DANGER_DARK),
+    };
+
+    /// [`Look::DARK`] when `dark`, else [`Look::LIGHT`].
+    pub const fn pick(dark: bool) -> &'static Look {
+        if dark { &Look::DARK } else { &Look::LIGHT }
+    }
+}
+
+/// The destructive red on a dark background (lighter, so it reads on the dark card).
+const DANGER_DARK: crate::Hex = 0xF28B82;
+
+/// Text size of a page title (Photos, Albums, Kanban boards…).
+pub const PAGE_TITLE: f32 = text::TITLE;
+/// Text size of a section title inside a page.
+pub const SECTION_TITLE: f32 = text::SEARCH;
+/// Smallest width of a button, so short labels still make a comfortable target.
+pub const BUTTON_MIN_WIDTH: f32 = 88.0;
+/// Height of a [`list_row`]: the comfortable 40 px of the guide (36-44 px), not the dense grid row.
+pub const LIST_ROW_HEIGHT: f32 = 40.0;
+/// Height of a [`menu_row`] (guide section 8).
+pub const MENU_ROW_HEIGHT: f32 = 32.0;
+/// Side padding of a menu row, and the gap between a menu's edge and anything in it.
+pub const MENU_INSET: f32 = 16.0;
+/// Corner radius of a dialog box ([`confirm_dialog`]).
+pub const DIALOG_RADIUS: u8 = 12;
+/// Size of the icon at the start of a menu row or quiet button.
+pub const ICON_SIZE: f32 = 20.0;
+
+/// The title of a page: one per page, top left, [`PAGE_TITLE`] size.
+pub fn page_title(ui: &mut Ui, look: &Look, title: &str) -> Response {
+    ui.label(RichText::new(title).size(PAGE_TITLE).color(look.text))
+}
+
+/// The title of a section inside a page, [`SECTION_TITLE`] size, bold.
+pub fn section_title(ui: &mut Ui, look: &Look, title: &str) -> Response {
+    ui.label(RichText::new(title).size(SECTION_TITLE).strong().color(look.text))
+}
+
+/// The main button of a page or dialog: an accent pill with light text, the label exactly in the
+/// middle (painted at the pill's centre, not laid out from the left). One per place.
+pub fn primary_button(look: &Look, label: &str) -> Pill {
+    Pill { label: label.to_string(), fill: look.accent, text: look.on_accent, stroke: Stroke::NONE, off: look.dim, min: None }
+}
+
+/// The red button of a confirm dialog ("Delete forever"): like [`primary_button`] in
+/// [`Look::danger`].
+pub fn danger_button(look: &Look, label: &str) -> Pill {
+    Pill { label: label.to_string(), fill: look.danger, text: look.on_accent, stroke: Stroke::NONE, off: look.dim, min: None }
+}
+
+/// Any other button: a card-coloured pill with an outline and accent text, label centred.
+pub fn secondary_button(look: &Look, label: &str) -> Pill {
+    Pill { label: label.to_string(), fill: look.card, text: look.accent, stroke: Stroke::new(1.0, look.edge), off: look.dim, min: None }
+}
+
+/// A pill button from [`primary_button`] / [`secondary_button`]; add it with `ui.add` or
+/// `ui.add_enabled` (disabled = greyed fill and text).
+#[must_use = "add it with ui.add(…)"]
+pub struct Pill {
+    label: String,
+    fill: Color32,
+    text: Color32,
+    stroke: Stroke,
+    off: Color32,
+    min: Option<egui::Vec2>,
+}
+
+impl Pill {
+    /// At least this size instead of [`BUTTON_MIN_WIDTH`] x the button height (a row of
+    /// equal-width buttons, a button that may be narrower than the usual minimum).
+    pub fn min_size(mut self, min: egui::Vec2) -> Self {
+        self.min = Some(min);
+        self
+    }
+
+    /// Another fill (a lit filter pill).
+    pub fn fill(mut self, fill: Color32) -> Self {
+        self.fill = fill;
+        self
+    }
+
+    /// The label on the button.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// The width this button will take in `ui` (to decide whether a row of buttons still fits).
+    pub fn width(&self, ui: &Ui) -> f32 {
+        let font = egui::FontId::proportional(text::BODY);
+        let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
+        let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
+        (galley.size().x + 2.0 * space::L).max(min.x)
+    }
+}
+
+impl egui::Widget for Pill {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let font = egui::FontId::proportional(text::BODY);
+        let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
+        let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
+        let width = self.width(ui);
+        let (rect, response) = ui.allocate_exact_size(vec2(width, size::BUTTON_HEIGHT.max(min.y)), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &self.label));
+        if ui.is_rect_visible(rect) {
+            let enabled = ui.is_enabled();
+            let fill = if !enabled {
+                self.off.gamma_multiply(0.25)
+            } else if response.is_pointer_button_down_on() {
+                self.fill.gamma_multiply(0.8)
+            } else if response.hovered() {
+                self.fill.gamma_multiply(0.9)
+            } else {
+                self.fill
+            };
+            let colour = if enabled { self.text } else { self.off };
+            let painter = ui.painter();
+            painter.rect(rect, CornerRadius::same(radius::BUTTON), fill, self.stroke, egui::StrokeKind::Inside);
+            let pos = rect.center() - galley.size() / 2.0;
+            painter.galley(pos, galley, colour);
+        }
+        if ui.is_enabled() { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
+    }
+}
+
+/// The frame around a field: card fill, an outline (accent and thicker while typing), rounded,
+/// padded [`space::M`] at the sides.
+fn field_frame(look: &Look, focused: bool, corner: u8) -> Frame {
+    let stroke = if focused { Stroke::new(2.0, look.accent) } else { Stroke::new(1.0, look.edge) };
+    // The thicker focus ring takes its extra pixel from the padding, so focusing a field never
+    // moves what is below it (a click that ends typing lands where it was aimed).
+    let less = if focused { 1 } else { 0 };
+    Frame::new()
+        .fill(look.card)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(corner))
+        .inner_margin(Margin::symmetric(space::M as i8 - less, space::XS as i8 - less))
+}
+
+fn framed_field(ui: &mut Ui, look: &Look, edit: egui::TextEdit<'_>, id: egui::Id, font: f32, hint: &str, corner: u8) -> Response {
+    let focused = ui.memory(|m| m.has_focus(id));
+    field_frame(look, focused, corner)
+        .show(ui, |ui| {
+            ui.set_min_height(size::FIELD_HEIGHT - 2.0 * space::XS);
+            ui.add(
+                edit.id(id)
+                    .frame(Frame::NONE)
+                    .font(egui::FontId::proportional(font))
+                    .text_color(look.text)
+                    .hint_text(RichText::new(hint).size(font).color(look.dim))
+                    .desired_width(f32::INFINITY)
+                    .align(egui::Align2::LEFT_CENTER),
+            )
+        })
+        .inner
+}
+
+/// A one-line text field: rounded, padded, [`text::BODY`] text, the placeholder in the dim colour.
+/// `id_salt` keeps two fields on one page apart. Returns the text box's response.
+pub fn text_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str) -> Response {
+    let id = ui.scope_id().with(("starbase_field", id_salt));
+    framed_field(ui, look, egui::TextEdit::singleline(value), id, text::BODY, hint, radius::FIELD)
+}
+
+/// [`text_field`] for a password: the typed text shows as dots.
+pub fn password_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str) -> Response {
+    let id = ui.scope_id().with(("starbase_field", id_salt));
+    framed_field(ui, look, egui::TextEdit::singleline(value).password(true), id, text::BODY, hint, radius::FIELD)
+}
+
+/// A text box that grows with what is typed (a note, a comment): like [`text_field`], several lines.
+pub fn text_area(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str) -> Response {
+    let id = ui.scope_id().with(("starbase_area", id_salt));
+    framed_field(ui, look, egui::TextEdit::multiline(value).desired_rows(1), id, text::BODY, hint, radius::PANEL)
+}
+
+/// A search bar: a fully rounded field with [`text::SEARCH`] text.
+pub fn search_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str) -> Response {
+    let id = ui.scope_id().with(("starbase_search", id_salt));
+    framed_field(ui, look, egui::TextEdit::singleline(value), id, text::SEARCH, hint, radius::BUTTON)
+}
+
+/// One row of a list (boards, albums, settings): the full width, [`LIST_ROW_HEIGHT`] tall, the
+/// label at the left and an optional dim second text at the right; a soft fill under the pointer
+/// and when `selected`. Click it like a button.
+pub fn list_row(ui: &mut Ui, look: &Look, label: &str, detail: Option<&str>, selected: bool) -> Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, LIST_ROW_HEIGHT), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter_at(rect);
+        let fill = if selected {
+            look.selected
+        } else if response.hovered() {
+            look.hover
+        } else {
+            Color32::TRANSPARENT
+        };
+        painter.rect_filled(rect, CornerRadius::same(radius::FIELD), fill);
+        // A hairline divider under every row, inset like the text (hidden under a filled row).
+        if fill == Color32::TRANSPARENT {
+            let y = rect.bottom() - 0.5;
+            painter.hline((rect.left() + space::L)..=(rect.right() - space::L), y, Stroke::new(1.0, look.edge.gamma_multiply(0.6)));
+        }
+        let font = egui::FontId::proportional(text::BODY);
+        let left = rect.left_center() + vec2(space::L, 0.0);
+        painter.text(left, egui::Align2::LEFT_CENTER, label, font, look.text);
+        if let Some(detail) = detail {
+            let right = rect.right_center() - vec2(space::L, 0.0);
+            painter.text(right, egui::Align2::RIGHT_CENTER, detail, egui::FontId::proportional(text::NOTE), look.dim);
+        }
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The empty state of a page: centred, [`space::XL`] from the top, a bold title, one dim hint
+/// line and, when `button` is given, one main button. Returns that button's response, if any.
+pub fn empty_state(ui: &mut Ui, look: &Look, title: &str, hint: &str, button: Option<&str>) -> Option<Response> {
+    empty_state_with_icon(ui, look, None, title, hint, button)
+}
+
+/// [`empty_state`] with a 48 px icon above the title (tint it with [`Look::dim`]).
+pub fn empty_state_with_icon(
+    ui: &mut Ui,
+    look: &Look,
+    icon: Option<egui::Image<'_>>,
+    title: &str,
+    hint: &str,
+    button: Option<&str>,
+) -> Option<Response> {
+    let mut clicked = None;
+    ui.add_space(space::XL);
+    ui.vertical_centered(|ui| {
+        if let Some(img) = icon {
+            ui.add(img.fit_to_exact_size(vec2(48.0, 48.0)));
+            ui.add_space(space::M);
+        }
+        if !title.is_empty() {
+            ui.label(RichText::new(title).size(text::BODY).strong().color(look.text));
+        }
+        if !hint.is_empty() {
+            ui.add_space(space::XS);
+            ui.label(RichText::new(hint).size(text::NOTE).color(look.dim));
+        }
+        if let Some(b) = button {
+            ui.add_space(space::L);
+            clicked = Some(ui.add(primary_button(look, b)));
+        }
+    });
+    clicked
+}
+
+/// What an [`empty_page`] drew: its buttons' responses (each `None` when not asked for).
+pub struct EmptyPage {
+    pub main: Option<Response>,
+    pub second: Option<Response>,
+}
+
+/// The one empty page for every app (card 127): a centred dim 48 px icon, a 16 px heading, one
+/// 14 px line, then up to two buttons side by side: the main one (`button`, filled) and a
+/// secondary one (`second`, outlined), e.g. "Turn on" and "Show as files". A page whose way
+/// forward is elsewhere passes only `second`. Starts [`space::XL`] from the top.
+pub fn empty_page(
+    ui: &mut Ui,
+    look: &Look,
+    icon: Option<egui::Image<'_>>,
+    heading: &str,
+    line: &str,
+    button: Option<&str>,
+    second: Option<&str>,
+) -> EmptyPage {
+    let mut out = EmptyPage { main: None, second: None };
+    ui.add_space(space::XL);
+    ui.vertical_centered(|ui| {
+        if let Some(img) = icon {
+            ui.add(img.fit_to_exact_size(vec2(48.0, 48.0)));
+            ui.add_space(space::M);
+        }
+        if !heading.is_empty() {
+            ui.label(RichText::new(heading).size(text::HEADING).strong().color(look.text));
+        }
+        if !line.is_empty() {
+            ui.add_space(space::XS);
+            ui.label(RichText::new(line).size(text::BODY).color(look.dim));
+        }
+        if button.is_none() && second.is_none() {
+            return;
+        }
+        ui.add_space(space::L);
+        // Measure the row first so the pair sits centred, main button on the left.
+        let pills: Vec<(bool, Pill)> = [(true, button), (false, second)]
+            .into_iter()
+            .filter_map(|(main, l)| l.map(|l| (main, if main { primary_button(look, l) } else { secondary_button(look, l) })))
+            .collect();
+        let widths: Vec<f32> = pills.iter().map(|(_, p)| pill_width(ui, p)).collect();
+        let total = widths.iter().sum::<f32>() + space::S * (widths.len() as f32 - 1.0);
+        let left = ui.max_rect().center().x - total / 2.0;
+        let top = ui.cursor().top();
+        let mut x = left;
+        for ((main, pill), w) in pills.into_iter().zip(widths) {
+            let rect = egui::Rect::from_min_size(egui::pos2(x, top), vec2(w, size::BUTTON_HEIGHT));
+            let r = ui.put(rect, pill);
+            x += w + space::S;
+            if main { out.main = Some(r) } else { out.second = Some(r) }
+        }
+    });
+    out
+}
+
+/// How wide a [`Pill`] lays out: its text plus padding, at least [`BUTTON_MIN_WIDTH`].
+fn pill_width(ui: &Ui, p: &Pill) -> f32 {
+    let w = ui.painter().layout_no_wrap(p.label.clone(), egui::FontId::proportional(text::BODY), Color32::WHITE).size().x;
+    (w + 2.0 * space::L).max(BUTTON_MIN_WIDTH).max(p.min.map_or(0.0, |m| m.x))
+}
+
+/// A quiet button: no frame until hovered, [`size::ROW_HEIGHT`] high, round; an optional icon
+/// before the text (`label` empty = icon only); lit with [`Look::selected`] when `on`. Toolbar
+/// actions, the selection bar, sorting: everything that is neither the main action nor a menu row.
+pub fn quiet_button(look: &Look, icon: Option<egui::Image<'static>>, label: &str, on: bool) -> egui::Button<'static> {
+    let t = RichText::new(label.to_string()).size(text::BODY).color(look.text);
+    let b = match icon.map(|i| i.fit_to_exact_size(vec2(ICON_SIZE, ICON_SIZE))) {
+        Some(img) if label.is_empty() => egui::Button::image(img),
+        Some(img) => egui::Button::image_and_text(img, t),
+        None => egui::Button::new(t),
+    };
+    let b = b.frame_when_inactive(on).corner_radius(CornerRadius::same(radius::BUTTON)).min_size(vec2(size::ROW_HEIGHT, size::ROW_HEIGHT));
+    if on { b.fill(look.selected) } else { b }
+}
+
+// ---------------------------------------------------------------- menus (guide section 8)
+
+/// Sets a menu's `Ui` up the guide's way: flat full-width rows [`MENU_INSET`] from the sides,
+/// [`MENU_ROW_HEIGHT`] tall, [`Look::hover`] under the pointer, no corners on the rows. Call first
+/// thing inside the menu's closure; `width` is the menu's width (220 plain, 320 with shortcuts or
+/// icons).
+pub fn menu_style(ui: &mut Ui, look: &Look, width: f32) {
+    ui.set_min_width(width);
+    ui.set_max_width(width);
+    let st = ui.style_mut();
+    st.spacing.button_padding = vec2(MENU_INSET, 7.0);
+    st.spacing.item_spacing = vec2(14.0, 0.0);
+    st.spacing.icon_width = 10.0;
+    let w = &mut st.visuals.widgets;
+    for (state, fill) in
+        [(&mut w.inactive, Color32::TRANSPARENT), (&mut w.hovered, look.hover), (&mut w.active, look.hover), (&mut w.open, look.hover)]
+    {
+        state.bg_stroke = Stroke::NONE;
+        state.weak_bg_fill = fill;
+        state.corner_radius = CornerRadius::ZERO;
+        state.expansion = 0.0;
+    }
+}
+
+fn row(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, label: &str, keys: &str, enabled: bool, colour: Color32) -> Response {
+    let text = RichText::new(label).size(text::BODY).color(colour);
+    let has_icon = icon.is_some();
+    let b = match icon {
+        Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(ICON_SIZE, ICON_SIZE)), text),
+        None => egui::Button::new(text),
+    };
+    // A menu row is always one line: a long label (a 150-character folder name) is cut with "..."
+    // and the whole name shows on hover.
+    let b = b.wrap_mode(egui::TextWrapMode::Truncate);
+    let room = ui.available_width() - 2.0 * MENU_INSET - if has_icon { ICON_SIZE + 14.0 } else { 0.0 };
+    let full = ui.painter().layout_no_wrap(label.to_owned(), egui::FontId::proportional(text::BODY), colour).size().x;
+    // The shortcut column: grey, at the right edge of the row.
+    let b = if keys.is_empty() { b } else { b.shortcut_text(RichText::new(keys).size(text::NOTE).color(look.dim)) };
+    let r = ui.add_enabled(enabled, b.min_size(vec2(ui.available_width(), MENU_ROW_HEIGHT)));
+    if full > room { r.on_hover_text(label) } else { r }
+}
+
+/// One menu row: an optional icon, the label, and its keyboard shortcut grey at the right. A row
+/// that can't be used now is greyed out (`enabled` false) rather than hidden.
+pub fn menu_row(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, label: &str, keys: &str, enabled: bool) -> Response {
+    row(ui, look, icon, label, keys, enabled, look.text)
+}
+
+/// The destructive menu row ("Move to bin"): red text, the last row of its menu after a divider.
+pub fn menu_row_danger(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, label: &str, keys: &str, enabled: bool) -> Response {
+    row(ui, look, icon, label, keys, enabled, look.danger)
+}
+
+/// How long a greyed control's reason note stays after a click or tap, in seconds.
+pub const TAP_SECS: f64 = 3.0;
+
+/// Keeps the menu (or other popup) that `ui` is drawn in open after this frame's click. egui
+/// closes a menu on any click inside it, which hid the reason note of a greyed row the moment it
+/// was tapped (touch screens have no hover). Does nothing outside a popup.
+pub fn keep_menu_open(ui: &Ui) {
+    if egui::containers::menu::is_in_menu(ui) {
+        // egui's Popup closes only when the click's press started while it was open; it keeps that
+        // flag under `<popup id>.with("press_started_while_open")`, and the popup's id is its layer's.
+        let key = ui.layer_id().id.with("press_started_while_open");
+        ui.ctx().data_mut(|d| d.insert_temp(key, false));
+    }
+}
+
+/// The reason a greyed control can't be used (`text`), shown under it on hover and for
+/// [`TAP_SECS`] after a click or tap. A click inside a menu keeps the menu open
+/// ([`keep_menu_open`]). `r` must sense clicks (e.g. `ui.interact(rect, id, Sense::click())`).
+/// Returns whether the note is showing.
+pub fn reason_note(ui: &Ui, r: &Response, id: egui::Id, text: &str) -> bool {
+    let ctx = ui.ctx();
+    let now = ctx.input(|i| i.time);
+    let key = id.with("reason_note_tap");
+    if r.clicked() {
+        ctx.data_mut(|d| d.insert_temp(key, now));
+        keep_menu_open(ui);
+    }
+    let tapped = ctx.data(|d| d.get_temp::<f64>(key)).is_some_and(|t| now - t < TAP_SECS);
+    if tapped {
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+    let on = tapped || r.hovered();
+    if on {
+        egui::Area::new(id.with("reason_note"))
+            .order(egui::Order::Tooltip)
+            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(egui::pos2(r.rect.max.x, r.rect.max.y + 6.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.label(text);
+                });
+            });
+    }
+    on
+}
+
+/// A [`menu_row`] that, when greyed, explains why: `reason` shows on hover and after a click or
+/// tap, and the click keeps the menu open ([`reason_note`]).
+pub fn menu_row_reason(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, label: &str, keys: &str, enabled: bool, reason: &str) -> Response {
+    let r = menu_row(ui, look, icon, label, keys, enabled);
+    if !enabled {
+        let id = ui.scope_id().with(("menu_row_reason", label));
+        let hit = ui.interact(r.rect, id, Sense::click());
+        reason_note(ui, &hit, id, reason);
+    }
+    r
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    /// A greyed menu row with a reason: clicking it keeps the context menu open and shows the
+    /// reason (touch has no hover). Before the fix the click closed the menu, note and all.
+    #[test]
+    fn click_on_greyed_row_keeps_menu_open_and_shows_reason() {
+        let mut h = Harness::new_ui(|ui| {
+            let r = ui.add(egui::Button::new("Item"));
+            r.context_menu(|ui| {
+                let look = Look::pick(false);
+                menu_row_reason(ui, look, None, "Share…", "", false, "Why not");
+                menu_row(ui, look, None, "Open", "", true);
+            });
+        });
+        h.run();
+        h.get_by_label("Item").click_secondary();
+        h.run();
+        assert!(h.query_by_label("Open").is_some(), "menu opened");
+        h.get_by_label("Share…").click();
+        h.run();
+        assert!(h.query_by_label("Open").is_some(), "menu still open after clicking the greyed row");
+        assert!(h.query_by_label("Why not").is_some(), "reason shown after the click");
+    }
+}
+
+// ---------------------------------------------------------------- overflow toolbar (card 52)
+
+/// Room kept for the "..." (More) button at the right end of an [`overflow_toolbar`]: Docs' `MORE`.
+pub const MORE_WIDTH: f32 = 34.0;
+/// Width assumed for an item that has not been drawn yet (before the first frame measures it).
+pub const GUESSED_ITEM_WIDTH: f32 = 40.0;
+
+/// Where an [`overflow_toolbar`] item is being drawn: in the bar, or in the "..." menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Bar,
+    Menu,
+}
+
+/// A toolbar item's drawing closure.
+pub type DrawFn<'a> = Box<dyn FnMut(&mut Ui, Place) + 'a>;
+
+/// One unit of an [`overflow_toolbar`]: a single button (Sheets) or a whole group of buttons
+/// (Docs, Slides). A unit is never split: it is in the bar or in the menu, whole.
+pub struct ToolbarItem<'a> {
+    /// A stable name (for the caller's test-hook target).
+    pub name: &'a str,
+    /// Draws the unit. In [`Place::Bar`] it is drawn inline; in [`Place::Menu`] it gets the menu's
+    /// `Ui` (draw a [`menu_row`] with the same click action, label and icon, or the group itself,
+    /// as Docs does).
+    pub draw: DrawFn<'a>,
+}
+
+/// What [`overflow_toolbar`] did this frame, for the caller's test hook.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ToolbarOut {
+    /// How many items (from the left) are in the bar.
+    pub shown: usize,
+    /// How many items went into the menu.
+    pub hidden: usize,
+    /// Where the "..." button was drawn (`None` when nothing is hidden). Register it as a target.
+    pub more: Option<egui::Rect>,
+}
+
+/// How many of the `widths` (left to right, each including its trailing gap) fit in `room` pixels.
+/// All of them when they fit; otherwise as many as fit in `room - more`, the rest overflowing from
+/// the last item backwards. Items are whole units, so groups are never cut. Never fewer than one
+/// when there is anything to show: "..." alone would hide every tool. An unmeasured item (width
+/// 0 or less) counts as [`GUESSED_ITEM_WIDTH`].
+pub fn fit_count(widths: &[f32], room: f32, more: f32) -> usize {
+    let w = |x: f32| if x > 0.0 { x } else { GUESSED_ITEM_WIDTH };
+    let total: f32 = widths.iter().map(|x| w(*x)).sum();
+    if total <= room {
+        return widths.len();
+    }
+    let room = room - more;
+    let mut used = 0.0;
+    let n = widths
+        .iter()
+        .take_while(|x| {
+            used += w(**x);
+            used <= room
+        })
+        .count();
+    n.max(1.min(widths.len()))
+}
+
+/// A toolbar that lays its `items` out left to right and, when the width runs out, moves the last
+/// ones into a "..." (More) button at the right end, like Docs' More menu. `reserve_right` is
+/// width kept free at the right (Docs' mode box and arrow). `more_icon` is the button's picture
+/// (Docs: `more_vert`; none = the text "..."). Item widths are measured as drawn and remembered in
+/// egui's memory under `id_salt`; the first frame uses guesses and repaints when a width changed,
+/// so a wrong guess lasts one frame. Clicks on hidden items act exactly like the bar's.
+pub fn overflow_toolbar(
+    ui: &mut Ui,
+    look: &Look,
+    id_salt: &str,
+    reserve_right: f32,
+    more_icon: Option<egui::Image<'static>>,
+    items: &mut [ToolbarItem<'_>],
+) -> ToolbarOut {
+    let id = ui.scope_id().with(("overflow_toolbar", id_salt));
+    let before: Option<Vec<f32>> = ui.data(|d| d.get_temp(id));
+    let mut widths = before.clone().unwrap_or_default();
+    widths.resize(items.len(), 0.0);
+    let room = ui.available_width() - reserve_right;
+    let shown = fit_count(&widths, room, MORE_WIDTH);
+    let mut out = ToolbarOut { shown, hidden: items.len() - shown, more: None };
+    ui.horizontal(|ui| {
+        for (i, it) in items.iter_mut().take(shown).enumerate() {
+            let x = ui.cursor().left();
+            (it.draw)(ui, Place::Bar);
+            widths[i] = ui.cursor().left() - x;
+        }
+        if shown < items.len() {
+            let menu = |ui: &mut Ui| {
+                menu_style(ui, look, 320.0);
+                for it in items.iter_mut().skip(shown) {
+                    (it.draw)(ui, Place::Menu);
+                }
+            };
+            let r = match more_icon {
+                Some(img) => ui.menu_image_button(img.fit_to_exact_size(vec2(ICON_SIZE, ICON_SIZE)), menu).response,
+                None => ui.menu_button("...", menu).response,
+            };
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "More"));
+            out.more = Some(r.rect);
+        }
+    });
+    if before.as_deref() != Some(&widths[..]) {
+        ui.data_mut(|d| d.insert_temp(id, widths));
+        ui.ctx().request_repaint();
+    }
+    out
+}
+
+// ---------------------------------------------------------------- dialogs
+
+/// A dialog's buttons: [`space::XL`] - [`space::S`] above, right-aligned, [`space::S`] apart, in
+/// `labels` order, so Cancel sits left of the main button. The last one is the main button,
+/// greyed out when `main_enabled` is false. Returns every button's response, in `labels` order.
+pub fn dialog_footer(ui: &mut Ui, look: &Look, labels: &[&str], main_enabled: bool) -> Vec<Response> {
+    footer(ui, labels, |i, l| if i + 1 == labels.len() { (primary_button(look, l), main_enabled) } else { (secondary_button(look, l), true) })
+}
+
+/// [`dialog_footer`] with each button's own enabled state (`enabled[i]`, missing = on), e.g. a
+/// greyed Share left of Close for a viewer (share_rule).
+pub fn dialog_footer_each(ui: &mut Ui, look: &Look, labels: &[&str], enabled: &[bool]) -> Vec<Response> {
+    footer(ui, labels, |i, l| {
+        let on = enabled.get(i).copied().unwrap_or(true);
+        (if i + 1 == labels.len() { primary_button(look, l) } else { secondary_button(look, l) }, on)
+    })
+}
+
+fn footer(ui: &mut Ui, labels: &[&str], pick: impl Fn(usize, &str) -> (Pill, bool)) -> Vec<Response> {
+    ui.add_space(space::XL - space::S);
+    let mut out = Vec::with_capacity(labels.len());
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = space::S;
+        // Right to left: the last (main) button first, so it ends up at the right edge.
+        for (i, l) in labels.iter().enumerate().rev() {
+            let (b, enabled) = pick(i, l);
+            out.push(ui.add_enabled(enabled, b));
+        }
+    });
+    out.reverse();
+    out
+}
+
+/// What the user did with a [`confirm_dialog`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confirm {
+    /// Still open.
+    Open,
+    /// Cancel, Escape or a click outside.
+    Cancel,
+    /// The red action button.
+    Yes,
+}
+
+/// A confirm dialog for something that can't be undone ("Delete forever"): a title, one line,
+/// then Cancel and the red `action` button at the bottom right. [`DIALOG_RADIUS`] corners.
+pub fn confirm_dialog(ctx: &egui::Context, look: &Look, id: &str, title: &str, line: &str, action: &str) -> Confirm {
+    confirm_dialog_at(ctx, look, id, title, line, action).0
+}
+
+/// [`confirm_dialog`] that also says where its Cancel and action buttons are (for test hooks).
+pub fn confirm_dialog_at(ctx: &egui::Context, look: &Look, id: &str, title: &str, line: &str, action: &str) -> (Confirm, Vec<egui::Rect>) {
+    confirm_dialog_with(ctx, look, id, title, line, action, |_| {})
+}
+
+/// [`confirm_dialog_at`] with `extra` drawn under the line (a checkbox such as "for everyone").
+pub fn confirm_dialog_with(
+    ctx: &egui::Context,
+    look: &Look,
+    id: &str,
+    title: &str,
+    line: &str,
+    action: &str,
+    extra: impl FnOnce(&mut Ui),
+) -> (Confirm, Vec<egui::Rect>) {
+    let frame = Frame::new()
+        .fill(look.card)
+        .inner_margin(Margin::same(space::XL as i8))
+        .corner_radius(CornerRadius::same(DIALOG_RADIUS))
+        .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
+    let shown = egui::Modal::new(egui::Id::unique(("starbase_confirm", id))).frame(frame).show(ctx, |ui| {
+        ui.set_width(360.0);
+        ui.label(RichText::new(title).size(text::TITLE).color(look.text));
+        ui.add_space(space::M);
+        ui.label(RichText::new(line).size(text::BODY).color(look.dim));
+        extra(ui);
+        let labels = ["Cancel", action];
+        footer(ui, &labels, |i, l| if i == 1 { (danger_button(look, l), true) } else { (secondary_button(look, l), true) })
+    });
+    let rects = shown.inner.iter().map(|r| r.rect).collect();
+    let answer = if shown.inner.get(1).is_some_and(Response::clicked) {
+        Confirm::Yes
+    } else if shown.inner.first().is_some_and(Response::clicked) || shown.should_close() {
+        Confirm::Cancel
+    } else {
+        Confirm::Open
+    };
+    (answer, rects)
+}
+
+/// One line of text that never wraps: anything wider than `max_w` is cut with "…" (tree rows,
+/// list rows, any long name in a fixed-height row). Returns the galley and whether it was cut, so
+/// the caller can show the full text on hover.
+pub fn one_line(painter: &egui::Painter, text: &str, font: egui::FontId, color: Color32, max_w: f32) -> (std::sync::Arc<egui::Galley>, bool) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_w.max(0.0));
+    let g = painter.layout_job(job);
+    let cut = g.elided;
+    (g, cut)
+}
+
+/// The last character a galley actually draws (after any "…" cut), for tests and test hooks.
+pub fn last_char(g: &egui::Galley) -> Option<char> {
+    g.rows.last().and_then(|r| r.glyphs.last()).map(|x| x.chr)
+}
+
+#[cfg(test)]
+mod tests {
+    /// One source: a saved colour reaches comments ("Name (user)") and history dots (username),
+    /// a rename (new display name) keeps it, and an account without one is hashed by username.
+    #[test]
+    fn account_colour_is_one_per_account() {
+        let saved = crate::people::css(crate::people::PALETTE[3]);
+        super::know_person("ann", &saved);
+        let want = super::rgb(crate::people::PALETTE[3]);
+        assert_eq!(super::person_colour(&saved, "Ann"), want, "avatar");
+        assert_eq!(super::account_colour("Ann Lee (ann)"), want, "comment");
+        assert_eq!(super::account_colour("ann"), want, "history dot");
+        assert_eq!(super::account_colour("Annie Renamed (ann)"), want, "after a rename");
+        assert_eq!(super::account_colour("Bob (bob)"), super::rgb(crate::people::person_colour("bob")), "no saved colour: username");
+        assert_eq!(super::account_colour("Guest Gail"), super::rgb(crate::people::person_colour("Guest Gail")), "guest: name");
+    }
+
+    use super::*;
+
+    #[test]
+    fn one_line_cuts_long_names_with_an_ellipsis() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = ui.painter().clone();
+            let font = egui::FontId::proportional(14.0);
+            let long = "x".repeat(150);
+            for w in [200.0, 600.0] {
+                let (short, cut) = one_line(&p, "Holidays", font.clone(), Color32::WHITE, w);
+                assert!(!cut);
+                let (g, cut) = one_line(&p, &long, font.clone(), Color32::WHITE, w);
+                assert!(cut, "150 characters are cut at {w}");
+                assert_eq!(g.rows.len(), 1, "one line at {w}");
+                assert!((g.size().y - short.size().y).abs() < 0.5, "same height as a short name");
+                assert!(g.size().x <= w + 0.5);
+                assert_eq!(last_char(&g), Some('…'), "ends in an ellipsis at {w}");
+            }
+        });
+        out.textures_delta.clear();
+    }
+
+    fn lum(c: Color32) -> u32 {
+        (u32::from(c.r()) * 3 + u32::from(c.g()) * 6 + u32::from(c.b())) / 10
+    }
+
+    #[test]
+    fn looks_are_light_and_dark() {
+        let (l, d) = (Look::LIGHT, Look::DARK);
+        assert!(lum(l.card) > 200 && lum(l.text) < 60, "light: dark text on a light card");
+        assert!(lum(d.card) < 60 && lum(d.text) > 200, "dark: light text on a dark card");
+        assert!(lum(l.dim) > lum(l.text) && lum(d.dim) < lum(d.text), "placeholders are dimmer than text");
+        assert_eq!(Look::pick(true), &Look::DARK);
+        assert_eq!(Look::pick(false), &Look::LIGHT);
+    }
+
+    #[test]
+    fn every_piece_takes_the_token_sizes() {
+        for look in [&Look::LIGHT, &Look::DARK] {
+            let ctx = egui::Context::default();
+            let mut rects = Vec::new();
+            let (mut a, mut b, mut c) = (String::new(), String::new(), String::new());
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                rects.push(("page", page_title(ui, look, "Albums").rect));
+                rects.push(("section", section_title(ui, look, "Recent").rect));
+                rects.push(("primary", ui.add(primary_button(look, "New")).rect));
+                rects.push(("secondary", ui.add(secondary_button(look, "Cancel")).rect));
+                rects.push(("field", text_field(ui, look, "a", &mut a, "Name").rect));
+                rects.push(("area", text_area(ui, look, "b", &mut b, "Take a note…").rect));
+                rects.push(("search", search_field(ui, look, "c", &mut c, "Search").rect));
+                rects.push(("row", list_row(ui, look, "Board", Some("Folder"), false).rect));
+                assert!(empty_state(ui, look, "Nothing yet", "Make one.", Some("New")).is_some());
+            });
+            out.textures_delta.clear();
+            let get = |name: &str| rects.iter().find(|(n, _)| *n == name).unwrap().1;
+            assert!(get("page").height() > get("section").height(), "{rects:?}");
+            assert!(get("section").height() > 0.0);
+            for name in ["primary", "secondary"] {
+                assert!(get(name).height() >= size::BUTTON_HEIGHT - 0.5, "{name}: {rects:?}");
+                assert!(get(name).width() >= BUTTON_MIN_WIDTH - 0.5, "{name}: {rects:?}");
+            }
+            assert!((get("row").height() - LIST_ROW_HEIGHT).abs() < 0.5, "{rects:?}");
+            assert!(get("row").width() > 100.0, "rows take the full width: {rects:?}");
+            for name in ["field", "area", "search"] {
+                assert!(get(name).height() > 10.0, "{name}: {rects:?}");
+            }
+        }
+    }
+
+    fn run(ctx: &egui::Context, f: impl FnMut(&mut Ui)) {
+        let mut out = ctx.run_ui(egui::RawInput::default(), f);
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn empty_page_centres_main_and_secondary_buttons() {
+        for look in [&Look::LIGHT, &Look::DARK] {
+            let ctx = egui::Context::default();
+            let (mut both, mut one, mut none, mut mid) = (None, None, None, 0.0);
+            run(&ctx, |ui| {
+                mid = ui.max_rect().center().x;
+                both = Some(empty_page(ui, look, None, "Show this folder as photos?", "Line.", Some("Turn on"), Some("Show as files")));
+                one = Some(empty_page(ui, look, None, "Face grouping is off", "Line.", None, Some("Turn on in Settings")));
+                none = Some(empty_page(ui, look, None, "No matches", "Line.", None, None));
+            });
+            let both = both.unwrap();
+            let (m, s) = (both.main.unwrap().rect, both.second.unwrap().rect);
+            assert!(m.right() <= s.left(), "main left of secondary: {m:?} {s:?}");
+            assert!((m.top() - s.top()).abs() < 0.5, "one row");
+            assert!(((m.left() + s.right()) / 2.0 - mid).abs() < 1.0, "the pair is centred");
+            assert!((m.height() - size::BUTTON_HEIGHT).abs() < 0.5);
+            let one = one.unwrap();
+            assert!(one.main.is_none() && ((one.second.unwrap().rect.center().x) - mid).abs() < 1.0);
+            let none = none.unwrap();
+            assert!(none.main.is_none() && none.second.is_none());
+        }
+    }
+
+    #[test]
+    fn menu_rows_are_full_width_and_greyable() {
+        for look in [&Look::LIGHT, &Look::DARK] {
+            let ctx = egui::Context::default();
+            let mut rows = Vec::new();
+            run(&ctx, |ui| {
+                menu_style(ui, look, 320.0);
+                rows.push(menu_row(ui, look, None, "Rename", "Ctrl+R", true));
+                rows.push(menu_row(ui, look, None, "Paste", "", false));
+                rows.push(menu_row_danger(ui, look, None, "Move to bin", "Delete", true));
+            });
+            for r in &rows {
+                assert!((r.rect.height() - MENU_ROW_HEIGHT).abs() < 0.5, "{:?}", r.rect);
+                assert!((r.rect.width() - 320.0).abs() < 0.5, "rows fill the menu: {:?}", r.rect);
+            }
+            assert!(!rows[1].enabled(), "a row that can't be used is greyed, not hidden");
+            assert!(rows[0].enabled() && rows[2].enabled());
+            assert!(rows[2].rect.top() > rows[0].rect.top(), "the bin row comes last");
+        }
+        assert_ne!(Look::LIGHT.danger, Look::LIGHT.text);
+        assert!(Look::LIGHT.danger.r() > Look::LIGHT.danger.g() && Look::DARK.danger.r() > Look::DARK.danger.g(), "danger is red");
+    }
+
+    #[test]
+    fn footer_puts_cancel_left_of_the_main_button_at_the_right() {
+        let ctx = egui::Context::default();
+        let mut got = Vec::new();
+        let mut width = 0.0;
+        run(&ctx, |ui| {
+            width = ui.max_rect().right();
+            got = dialog_footer(ui, &Look::LIGHT, &["Cancel", "Save"], false);
+        });
+        assert_eq!(got.len(), 2);
+        let (cancel, save) = (got[0].rect, got[1].rect);
+        assert!(cancel.right() <= save.left(), "Cancel left of Save: {cancel:?} {save:?}");
+        assert!((save.left() - cancel.right() - space::S).abs() < 0.5, "8 px apart");
+        assert!((save.right() - width).abs() < 0.5, "right-aligned: {save:?} vs {width}");
+        assert!(got[0].enabled() && !got[1].enabled(), "the main button can be greyed out");
+    }
+
+    #[test]
+    fn confirm_dialog_stays_open_until_answered() {
+        let ctx = egui::Context::default();
+        let mut answer = Confirm::Cancel;
+        for _ in 0..2 {
+            run(&ctx, |ui| answer = confirm_dialog(ui.ctx(), &Look::DARK, "bin", "Delete forever?", "This can't be undone.", "Delete forever"));
+        }
+        assert_eq!(answer, Confirm::Open);
+    }
+
+    #[test]
+    fn quiet_and_sized_pills() {
+        let ctx = egui::Context::default();
+        let (mut q, mut p) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+        run(&ctx, |ui| {
+            q = ui.add(quiet_button(&Look::LIGHT, None, "Sort", true)).rect;
+            p = ui.add(secondary_button(&Look::LIGHT, "Go").min_size(vec2(0.0, size::BUTTON_HEIGHT))).rect;
+            assert!(empty_state_with_icon(ui, &Look::LIGHT, None, "Empty", "", None).is_none());
+        });
+        assert!(q.height() >= size::ROW_HEIGHT - 0.5 && q.width() >= size::ROW_HEIGHT - 0.5, "{q:?}");
+        assert!(p.width() < BUTTON_MIN_WIDTH, "min_size replaces the usual minimum width: {p:?}");
+        assert_eq!(danger_button(&Look::LIGHT, "Delete forever").label(), "Delete forever");
+    }
+
+    #[test]
+    fn fit_count_hides_from_the_last_item_and_keeps_groups_whole() {
+        // Docs' five groups (its remembered widths), 2000 px down to 300 px.
+        let g = [151.0, 79.0, 95.0, 125.0, 155.0];
+        let total: f32 = g.iter().sum();
+        assert_eq!(fit_count(&g, 2000.0, MORE_WIDTH), 5, "wide: nothing hidden");
+        assert_eq!(fit_count(&g, total, MORE_WIDTH), 5, "exactly enough room: nothing hidden");
+        assert_eq!(fit_count(&g, total - 1.0, MORE_WIDTH), 4, "one pixel short: the last group moves");
+        assert_eq!(fit_count(&g, 400.0, MORE_WIDTH), 3, "151+79+95 = 325 <= 366");
+        let mut last = 5;
+        for room in (300..=2000).rev().step_by(7) {
+            let n = fit_count(&g, room as f32, MORE_WIDTH);
+            assert!(n <= last, "narrowing never shows more items");
+            assert!((1..=5).contains(&n), "never zero shown, never more than there are");
+            let used: f32 = g[..n].iter().sum();
+            assert!(n == 5 || used <= room as f32 - MORE_WIDTH, "shown items fit beside the More button");
+            last = n;
+        }
+    }
+
+    #[test]
+    fn fit_count_edge_cases() {
+        assert_eq!(fit_count(&[], 100.0, MORE_WIDTH), 0);
+        assert_eq!(fit_count(&[200.0, 50.0], 10.0, MORE_WIDTH), 1, "one item always stays in the bar");
+        assert_eq!(fit_count(&[0.0, 0.0], 1000.0, MORE_WIDTH), 2, "unmeasured items use the guess");
+        assert_eq!(fit_count(&[0.0; 10], 200.0, MORE_WIDTH), 4, "10 guessed items of 40: 4 fit beside More");
+        assert_eq!(fit_count(&[30.0; 20], 500.0, MORE_WIDTH), 15, "single buttons (Sheets)");
+    }
+
+    #[test]
+    fn overflow_toolbar_puts_the_rest_in_more() {
+        let ctx = egui::Context::default();
+        let mut outs = Vec::new();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_max_width(200.0);
+                let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+                let mut items: Vec<ToolbarItem> = names
+                    .iter()
+                    .map(|n| ToolbarItem {
+                        name: n,
+                        draw: Box::new(move |ui: &mut Ui, _| {
+                            ui.add_sized([50.0, 24.0], egui::Button::new(*n));
+                        }),
+                    })
+                    .collect();
+                outs.push(overflow_toolbar(ui, &Look::LIGHT, "t", 0.0, None, &mut items));
+            });
+            out.textures_delta.clear();
+        }
+        let o = outs.last().unwrap();
+        assert!(o.shown >= 1 && o.shown < 8 && o.hidden == 8 - o.shown, "some items overflow: {o:?}");
+        assert!(o.more.is_some(), "the More button is drawn");
+    }
+}
+
+/// A picture with the small rounded corners of a thumbnail tile (the map's place markers).
+pub fn small_round(img: egui::Image<'_>) -> egui::Image<'_> {
+    img.corner_radius(4)
+}
+
+thread_local! {
+    /// Avatars drawn in the last frames, `(name, #RRGGBB)`: for the apps' test hooks (one colour per person).
+    static AVATARS: std::cell::RefCell<std::collections::BTreeMap<String, String>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// The colour of a person (see [`crate::people`]): their saved `#RRGGBB` when valid, else hashed from `key`.
+pub fn person_colour(saved: &str, key: &str) -> Color32 {
+    rgb(crate::people::fill(saved, key))
+}
+
+thread_local! {
+    /// Saved colours of the accounts this app has seen (`username -> #RRGGBB`): the signed-in
+    /// account, live people, share lists and version history. See [`account_colour`].
+    static PEOPLE: std::cell::RefCell<std::collections::BTreeMap<String, String>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Notes an account's saved colour (empty `saved` is ignored), so its comments and history dots
+/// use it too.
+pub fn know_person(username: &str, saved: &str) {
+    if !username.trim().is_empty() && crate::people::parse(saved).is_some() {
+        PEOPLE.with(|p| p.borrow_mut().insert(username.trim().to_string(), saved.to_string()));
+    }
+}
+
+/// The saved colour of a known account ("" when unknown).
+pub fn known_colour(username: &str) -> String {
+    PEOPLE.with(|p| p.borrow().get(username.trim()).cloned().unwrap_or_default())
+}
+
+/// The ONE colour of a recorded author (a comment's "Name (username)" or history's username):
+/// the account's saved colour when known, else `person_colour(username)`. A bare name that is no
+/// known account (a guest, an old comment) is hashed by that name.
+pub fn account_colour(author: &str) -> Color32 {
+    let hex = account_hex(author);
+    // For the test hooks: history dots show up as "dot:<author>" beside the avatars.
+    AVATARS.with(|a| a.borrow_mut().insert(format!("dot:{}", author.trim()), crate::people::css(hex)));
+    rgb(hex)
+}
+
+/// [`account_colour`] as `#RRGGBB`, for [`avatar`]'s `saved`.
+pub fn account_css(author: &str) -> String {
+    crate::people::css(account_hex(author))
+}
+
+fn account_hex(author: &str) -> crate::Hex {
+    let (_, user) = crate::people::author_parts(author);
+    let key = user.unwrap_or(author.trim());
+    crate::people::fill(&known_colour(key), key)
+}
+
+/// A person's round letter icon: the first letter of `name` in white on their colour (`saved`,
+/// else hashed from `name`). The one avatar every app draws; its colour passes 4.5:1 for the letter.
+pub fn avatar(ui: &mut Ui, name: &str, saved: &str, size: f32) -> Response {
+    let fill = crate::people::fill(saved, name);
+    let (rect, r) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let p = ui.painter();
+    p.circle_filled(rect.center(), size / 2.0, rgb(fill));
+    p.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        crate::people::initial(name),
+        egui::FontId::proportional(size * 0.5),
+        rgb(crate::people::INITIALS),
+    );
+    let label = format!("Avatar {name}");
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    AVATARS.with(|a| a.borrow_mut().insert(name.to_string(), crate::people::css(fill)));
+    r
+}
+
+/// The avatars drawn so far, name -> `#RRGGBB` (test hooks: the same person has the same colour in every app).
+pub fn avatars_drawn() -> Vec<(String, String)> {
+    AVATARS.with(|a| a.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+}

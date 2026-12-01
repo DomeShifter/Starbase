@@ -1,13 +1,17 @@
 //! Photo Mode's own room: while it is open the window is dark, the left Drive list and the
 //! Drive's New/list/grid controls are gone, and the top bar holds only photo things: back to the
-//! Drive, "Search photos", the SET switch (this folder / with subfolders / everything), the
-//! Type filter and the sun/moon. Leaving puts the Drive back as it was (theme::sync_dark).
+//! Drive, "Search photos", the folder tree with its This folder / Include subfolders switch, the
+//! Type filter. It is always dark, whatever the Drive's look. Leaving puts the Drive back as it was (theme::sync_dark).
 
 use egui::{RichText, Ui, vec2};
 
-use super::super::Home;
+use super::super::{Home, header, name_of, under};
+use super::albums::{NavRow, Tab, nav_rows};
+use super::search::{Chip, parse_date, text_part, year_month};
 use super::{PhotoMode, Pic};
+use crate::foldertree::{self, Access, Node, Section};
 use crate::{house, theme};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Which pictures every Photo Mode view works on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -22,20 +26,12 @@ pub(in crate::home) enum Scope {
 }
 
 impl Scope {
-    const ALL: [Scope; 3] = [Scope::Folder, Scope::Sub, Scope::All];
-
+    /// For the test hook (web only).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn label(self) -> &'static str {
         match self {
             Scope::Folder => "This folder",
             Scope::Sub => "This folder and subfolders",
-            Scope::All => "Everything",
-        }
-    }
-
-    fn short(self) -> &'static str {
-        match self {
-            Scope::Folder => "This folder",
-            Scope::Sub => "With subfolders",
             Scope::All => "Everything",
         }
     }
@@ -67,58 +63,171 @@ pub(in crate::home) fn kind_of(p: &Pic) -> Option<usize> {
     })
 }
 
+#[derive(Default)]
+pub(in crate::home) struct Navigation {
+    pub photos_folder: Option<String>,
+    pub my_files_folder: Option<String>,
+    pub tree_open: bool,
+    /// The narrow-window "Menu" drawer (pages, then folders) is open.
+    pub drawer_open: bool,
+}
+
 pub(in crate::home) struct Shell {
-    /// The dark look (the default in Photo Mode; the sun/moon switches it for this session).
-    pub dark: bool,
     pub scope: Scope,
+    pub scope_root: Option<String>,
     /// The Type filter: which of `KINDS` are shown (none ticked = all).
     pub types: [bool; 7],
     /// The "Search photos" text.
     pub query: String,
+    /// The Favourites view: only the pictures I starred.
+    pub starred_only: bool,
     /// Everything the server listed; `PhotoMode::pics` is this, filtered.
     pub full: Vec<Pic>,
+    /// The search's filter chips (card 127 step 5): a picture must pass every one.
+    pub chips: Vec<Chip>,
+    /// A person's picture ids, asked for when their chip is added.
+    pub people_files: HashMap<String, HashSet<String>>,
+    /// Descriptive search (card 144): offered when the server says it is usable; a phrase's
+    /// matching picture ids with their scores once the server answered (missing = not yet).
+    pub describe_on: bool,
+    pub describe_asked: bool,
+    pub described: HashMap<String, HashMap<String, f32>>,
+    /// An album's picture ids (from the album list).
+    pub album_files: HashMap<String, HashSet<String>>,
+    /// The set shown before a search widened it to Everything (put back when it is cleared).
+    pub before_search: Option<Scope>,
 }
 
 impl Default for Shell {
     fn default() -> Shell {
-        Shell { dark: true, scope: Scope::Folder, types: [false; 7], query: String::new(), full: Vec::new() }
+        Shell {
+            scope: Scope::Folder,
+            scope_root: None,
+            types: [false; 7],
+            query: String::new(),
+            starred_only: false,
+            full: Vec::new(),
+            chips: Vec::new(),
+            people_files: HashMap::new(),
+            describe_on: false,
+            describe_asked: false,
+            described: HashMap::new(),
+            album_files: HashMap::new(),
+            before_search: None,
+        }
     }
 }
 
 impl Shell {
-    /// Whether `p` passes the Type filter and the search (every word in its name, place, camera or date).
+    /// Whether `p` passes the Type filter and the search (see [`search_rank`]).
     pub fn matches(&self, p: &Pic) -> bool {
-        if self.types.iter().any(|t| *t) && !kind_of(p).is_some_and(|k| self.types[k]) {
-            return false;
-        }
-        let q = self.query.trim().to_lowercase();
-        if q.is_empty() {
-            return true;
-        }
-        let hay = format!(
-            "{} {} {} {} {}",
-            p.name,
-            p.place.as_deref().unwrap_or(""),
-            p.camera.as_deref().unwrap_or(""),
-            p.taken.as_deref().unwrap_or(""),
-            super::date_label(p.taken.as_deref(), p.modified)
-        )
-        .to_lowercase();
-        q.split_whitespace().all(|w| hay.contains(w))
+        self.rank(p).is_some()
     }
 
+    /// None when `p` is filtered out; else where it goes in the results (0 first).
+    fn rank(&self, p: &Pic) -> Option<u8> {
+        if self.types.iter().any(|t| *t) && !kind_of(p).is_some_and(|k| self.types[k]) {
+            return None;
+        }
+        if self.starred_only && !p.starred {
+            return None;
+        }
+        if !self.chips.iter().all(|c| c.passes(p, &self.people_files, &self.album_files)) {
+            return None;
+        }
+        if !self.chips.iter().all(|c| !matches!(c, Chip::Described(q) if !self.described.get(q).is_some_and(|s| s.contains_key(&p.id)))) {
+            return None;
+        }
+        if let Some(d) = parse_date(&self.query)
+            && !year_month(p).is_some_and(|ym| d.holds(ym))
+        {
+            return None;
+        }
+        search_rank(p, text_part(&self.query))
+    }
+
+    /// Whether a search is on (words typed or a chip): the results then come from the whole
+    /// library.
+    pub fn searching(&self) -> bool {
+        !self.query.trim().is_empty() || !self.chips.is_empty()
+    }
+
+    /// The pictures that pass, ranked: found through their own words first, then those found
+    /// only through an AI tag (each group keeps the list's order).
+    /// Takes a descriptive search's answer: the ids of the listed pictures whose `v` it found.
+    pub fn take_described(&mut self, q: &str, v: &serde_json::Value) {
+        let vs: HashMap<&str, f32> =
+            v["found"].as_array().into_iter().flatten().filter_map(|f| Some((f["v"].as_str()?, f["score"].as_f64().unwrap_or(0.0) as f32))).collect();
+        let ids = self.full.iter().filter_map(|p| Some((p.id.clone(), *vs.get(p.v.as_deref()?)?))).collect();
+        self.described.insert(q.to_string(), ids);
+    }
+
+    /// A picture's descriptive-search score: the sum over the description chips (0 without any).
+    fn described_score(&self, p: &Pic) -> f32 {
+        self.chips
+            .iter()
+            .filter_map(|c| match c {
+                Chip::Described(q) => self.described.get(q).and_then(|s| s.get(&p.id)).copied(),
+                _ => None,
+            })
+            .sum()
+    }
+
+    /// The hits: by rank, then (with a description chip) best description score first.
     pub fn filtered(&self) -> Vec<Pic> {
-        self.full.iter().filter(|p| self.matches(p)).cloned().collect()
+        let mut hits: Vec<(u8, f32, &Pic)> = self.full.iter().filter_map(|p| self.rank(p).map(|r| (r, self.described_score(p), p))).collect();
+        hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)));
+        hits.into_iter().map(|h| h.2.clone()).collect()
     }
 
     pub fn filtering(&self) -> bool {
-        self.types.iter().any(|t| *t) || !self.query.trim().is_empty()
+        self.types.iter().any(|t| *t) || self.searching()
     }
+}
+
+/// Where a picture goes for the search `query`: None = not a hit; 0 = every word is in its own
+/// words (name, place, camera, date, the labels people typed; any part of them, any case);
+/// 1 = some word is found only in an AI tag. An AI tag matches a word when one of the tag's
+/// words starts with it ("boat" and "boa" find "boat", "oat" does not). The list's `ai` holds
+/// only tags that are on and not removed, so removed tags and AI tags turned off find nothing.
+pub(in crate::home) fn search_rank(p: &Pic, query: &str) -> Option<u8> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Some(0);
+    }
+    let own = format!(
+        "{} {} {} {} {} {}",
+        p.name,
+        p.place.as_deref().unwrap_or(""),
+        p.camera.as_deref().unwrap_or(""),
+        p.taken.as_deref().unwrap_or(""),
+        super::date_label(p.taken.as_deref(), p.modified),
+        p.labels.join(" ")
+    )
+    .to_lowercase();
+    let ai: Vec<String> = p.ai.iter().map(|t| t.to_lowercase()).collect();
+    let in_ai = |w: &str| ai.iter().any(|t| t.split(|c: char| !c.is_alphanumeric()).any(|part| part.starts_with(w)));
+    let mut rank = 0;
+    for w in q.split_whitespace() {
+        if own.contains(w) {
+            continue;
+        }
+        if !in_ai(w) {
+            return None;
+        }
+        rank = 1;
+    }
+    Some(rank)
 }
 
 impl PhotoMode {
     /// `pics` again from the full list, after the filter or the search changed.
     pub(in crate::home) fn refilter(&mut self) {
+        // The viewer over Drive has Drive's pictures in `pics`, not a listing: rebuilding them from
+        // the (empty) listing emptied the viewer and closed it after an Info save (#380).
+        if self.drive_viewer {
+            return;
+        }
         self.pics = self.shell.filtered();
         let ids: std::collections::HashSet<&str> = self.pics.iter().map(|p| p.id.as_str()).collect();
         self.alb.selected.retain(|id| ids.contains(id.as_str()));
@@ -128,9 +237,10 @@ impl PhotoMode {
     }
 
     /// The search text, from the top bar (empty outside Photo Mode).
-    pub(in crate::home) fn shell_query(&mut self, q: &str) {
+    pub(in crate::home) fn shell_query(&mut self, ctx: &egui::Context, store: &crate::store::Backend, q: &str) {
         if self.shell.query != q {
             self.shell.query = q.to_string();
+            self.search_scope(ctx, store);
             self.refilter();
         }
     }
@@ -150,116 +260,150 @@ impl PhotoMode {
     }
 }
 
-/// A rounded button for the top bar: an optional icon and a label.
-fn pill(ui: &mut Ui, icon: Option<&str>, label: &str, on: bool) -> egui::Response {
-    let text = RichText::new(label).size(house::BODY).color(theme::text());
-    let b = match icon.and_then(crate::icons::icon) {
-        Some(img) if label.is_empty() => egui::Button::image(img.fit_to_exact_size(vec2(20.0, 20.0))),
-        Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(18.0, 18.0)), text),
-        None => egui::Button::new(text),
-    };
-    ui.add(b.fill(if on { theme::share() } else { theme::menu_hover() }).corner_radius(16).min_size(vec2(36.0, 32.0)))
+/// One part of the View menu (and, in a narrow window, of the one overflow menu).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ViewItem {
+    /// A small-caps section heading.
+    Head(&'static str),
+    Sep,
+    /// The Type rows (All types, then each kind).
+    Types,
+    /// Newest first / Oldest first.
+    Sort,
+    /// Starts the slideshow.
+    Slideshow,
+}
+
+/// The View menu, top to bottom: Type, Sort (which pictures show is the folder tree's switch). In a narrow window the toolbar's
+/// Slideshow and Scan now join it (when they apply), as one overflow menu. Upload is in the
+/// top bar's "+ New" menu at every width.
+pub(super) fn view_items(grid: bool, slideshow: bool) -> Vec<ViewItem> {
+    use ViewItem::*;
+    let mut v = vec![Head("Type"), Types];
+    if grid {
+        v.extend([Sep, Head("Sort"), Sort]);
+    }
+    if slideshow {
+        v.extend([Sep, Slideshow]);
+    }
+    v
+}
+
+/// The grid's set for the tree's switch: Library is everything; a folder is that folder alone
+/// or with its subfolders.
+pub(in crate::home) fn grid_scope(library: bool, side: foldertree::Scope) -> Scope {
+    match (library, side) {
+        (true, _) => Scope::All,
+        (false, foldertree::Scope::ThisFolder) => Scope::Folder,
+        (false, foldertree::Scope::WithSubfolders) => Scope::Sub,
+    }
+}
+
+/// Photos' tree rows: `folders` (path, section, access) with their pictures counted including
+/// subfolders from `counts` (pictures directly in each folder). Once counts are known, a folder
+/// shows only when it or a folder inside it holds pictures; before that every folder shows,
+/// without a count.
+pub(in crate::home) fn picture_nodes(folders: &[(String, Section, Access)], counts: Option<&BTreeMap<String, u64>>) -> Vec<Node> {
+    let total = |p: &str| counts.map(|c| c.iter().filter(|(k, _)| under(k, p)).map(|(_, n)| *n).sum::<u64>());
+    let kept: Vec<&(String, Section, Access)> = folders.iter().filter(|(p, ..)| total(p).is_none_or(|n| n > 0)).collect();
+    kept.iter()
+        .map(|(p, section, access)| {
+            let parent = kept.iter().map(|(q, ..)| q).filter(|q| q.as_str() != p && under(p, q)).max_by_key(|q| q.len()).cloned();
+            Node {
+                id: p.clone(),
+                parent,
+                name: name_of(p).to_string(),
+                section: *section,
+                access: *access,
+                count: total(p),
+                load: foldertree::Load::Ready,
+                has_children: kept.iter().any(|(q, ..)| q != p && under(q, p)),
+            }
+        })
+        .collect()
 }
 
 impl Home {
-    /// The top bar in Photo Mode.
+    /// The top bar in Photo Mode (card 127): the app logos and name, search, then only Upload
+    /// and the account picture. View options and Slideshow are in the page's ⋮ menu
+    /// ([`Home::photo_more_ui`]), Scan now is in Settings > Photos, and the Drive logo at the top
+    /// left goes back to Drive.
     pub(in crate::home) fn photo_top_ui(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
-        let narrow = ui.available_width() < 640.0;
+        let folder = self.photo_folder();
+        let pm = &self.photos;
+        // Uploading, sorting and Slideshow belong to the picture grid (Photos and My Files).
+        let grid = folder.is_some() && pm.enabled == Some(true) && pm.alb.tab.folder_grid();
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let back = pill(ui, Some("arrow_back"), "", false).on_hover_text("Back to Drive");
-            house::target(&ctx, "photo-exit", back.rect);
-            if back.clicked() {
-                self.photos.set_on(&self.store, false);
-                self.search.clear();
-            }
-            if let Some(img) = crate::icons::icon_in("photo_mode", theme::BLUE) {
-                ui.add(img.fit_to_exact_size(vec2(28.0, 28.0)));
-            }
-            if !narrow {
-                ui.label(RichText::new("Photo Mode").size(22.0).color(theme::text()));
-                ui.add_space(house::M);
-            }
-            let reserve = if narrow { 130.0 } else { 520.0 };
-            let w = (ui.available_width() - reserve).clamp(120.0, 700.0);
-            let search = house::field(&mut self.search, house::SEARCH_TEXT)
-                .id(egui::Id::unique("photo_search"))
-                .hint_text(RichText::new("Search photos").size(house::SEARCH_TEXT))
-                .frame(egui::Frame::NONE)
-                .margin(vec2(0.0, 0.0))
-                .min_size(vec2(0.0, 24.0))
-                .desired_width((w - 64.0).max(60.0));
-            let boxed = ui.allocate_ui_with_layout(vec2(w, 48.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                egui::Frame::NONE
-                    .fill(if theme::photo_dark() { theme::menu_hover() } else { theme::toolbar() })
-                    .corner_radius(24)
-                    .inner_margin(egui::Margin::symmetric(16, 12))
-                    .show(ui, |ui| {
-                        if let Some(img) = crate::icons::icon("search") {
-                            ui.add(img.fit_to_exact_size(vec2(20.0, 20.0)));
-                        }
-                        ui.add_space(house::S);
-                        ui.add(search);
-                    });
-            });
-            house::target(&ctx, "photo-search", boxed.response.rect);
+            #[cfg(target_arch = "wasm32")]
+            self.workspace_menu(ui, header::Workspace::Photos);
+            #[cfg(not(target_arch = "wasm32"))]
+            header::brand(ui, crate::icons::photos_logo(36.0), "Photos", Some("photo-logo"));
+            let input = header::search(ui, &mut self.search, "photo_search", "Search photos", "photo-search");
+            self.photo_suggest_ui(ui, &input);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                #[cfg(target_arch = "wasm32")]
-                crate::account::me_ui(ui);
+                ui.spacing_mut().item_spacing.x = house::S;
+                self.header_account(ui);
+                // Desktop has no Drive logo to click: it keeps a way back.
                 #[cfg(not(target_arch = "wasm32"))]
-                self.connect.menu_ui(ui, &self.store);
-                if narrow {
-                    let b = pill(ui, Some("filter_list"), "", self.photos.shell.filtering()).on_hover_text("Set, type and theme");
-                    house::target(&ctx, "photo-menu", b.rect);
-                    egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                        house::menu(ui, 280.0);
-                        house::caps(ui, "Set");
-                        self.scope_rows(ui, &ctx);
-                        house::menu_sep(ui);
-                        house::caps(ui, "Type");
-                        self.type_rows(ui);
-                        house::menu_sep(ui);
-                        self.theme_row(ui);
-                    });
-                } else {
-                    let dark = self.photos.shell.dark;
-                    let t = pill(ui, Some(if dark { "light_mode" } else { "dark_mode" }), "", false).on_hover_text(if dark {
-                        "Light theme"
-                    } else {
-                        "Dark theme"
-                    });
-                    house::target(&ctx, "photo-theme", t.rect);
-                    if t.clicked() {
-                        self.photos.shell.dark = !dark;
-                    }
-                    let n = self.photos.shell.types.iter().filter(|t| **t).count();
-                    let label = match n {
-                        0 => "All types".to_string(),
-                        1 => KINDS[self.photos.shell.types.iter().position(|t| *t).unwrap_or(0)].to_string(),
-                        n => format!("{n} types"),
-                    };
-                    let ty = pill(ui, Some("filter_list"), &label, n > 0);
-                    house::target(&ctx, "photo-type", ty.rect);
-                    egui::Popup::menu(&ty).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                        house::menu(ui, 200.0);
-                        self.type_rows(ui);
-                    });
-                    let set = pill(ui, Some("folder"), self.photos.shell.scope.short(), self.photos.shell.scope != Scope::Folder);
-                    house::target(&ctx, "photo-set", set.rect);
-                    egui::Popup::menu(&set).show(|ui| {
-                        house::menu(ui, 280.0);
-                        self.scope_rows(ui, &ctx);
-                    });
+                if header::switch(ui, "Return to Drive", "photo-exit", true) {
+                    self.photos.set_on(&self.store, false);
+                    self.search.clear();
                 }
+                self.photo_new_ui(ui, folder.as_deref(), grid);
             });
         });
     }
 
-    fn scope_rows(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        for s in Scope::ALL {
-            let on = self.photos.shell.scope == s;
-            if house::menu_row(ui, Some(if on { "check" } else { "" }), s.label(), "", true) {
-                self.photos.set_scope(ctx, &self.store, s);
+    /// The ⋮ menu at the right of a picture grid's first row (card 127): View options (Show,
+    /// Type, Sort) and Slideshow. Targeted `photos:more`.
+    pub(in crate::home) fn photo_more_ui(&mut self, ui: &mut Ui) {
+        let folder = self.photo_folder();
+        let pm = &self.photos;
+        if !(folder.is_some() && pm.enabled == Some(true) && pm.alb.tab.folder_grid()) {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let items = view_items(true, !pm.pics.is_empty());
+        let lit = pm.shell.filtering();
+        let top = ui.max_rect().right_top();
+        let rect = egui::Rect::from_min_max(top - vec2(house::BUTTON_HEIGHT, 0.0), top + vec2(0.0, house::BUTTON_HEIGHT));
+        let mut row =
+            ui.new_child(egui::UiBuilder::new().id_salt("photos_more").max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        let b = house::icon_button(&mut row, "more_vert", "View options and more", lit);
+        house::target(&ctx, "photos:more", b.rect);
+        let open = egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            house::menu(ui, 280.0);
+            self.view_menu_ui(ui, &ctx, &items, folder.as_deref());
+        });
+        self.photos.more_open = open.is_some();
+    }
+
+    /// The rows of the View menu (see [`view_items`]).
+    fn view_menu_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, items: &[ViewItem], folder: Option<&str>) {
+        for it in items {
+            match *it {
+                ViewItem::Head(h) => {
+                    let r = ui.horizontal(|ui| house::caps(ui, h)).response;
+                    house::target(ctx, &format!("photos:view:{}", h.to_lowercase()), r.rect);
+                }
+                ViewItem::Sep => house::menu_sep(ui),
+                ViewItem::Types => self.type_rows(ui),
+                ViewItem::Sort => {
+                    for (newest, label) in [(true, "Newest first"), (false, "Oldest first")] {
+                        let on = self.photos.newest_first == newest;
+                        if house::menu_row(ui, Some(if on { "check" } else { "" }), label, "", true)
+                            && !on
+                            && let Some(f) = folder
+                        {
+                            self.photos.set_newest(ctx, &self.store, f, newest);
+                        }
+                    }
+                }
+                ViewItem::Slideshow => {
+                    if house::menu_row(ui, Some("slideshow"), "Slideshow", "", true) {
+                        self.photos.slideshow(ctx);
+                    }
+                }
             }
         }
     }
@@ -278,13 +422,6 @@ impl Home {
         }
     }
 
-    fn theme_row(&mut self, ui: &mut Ui) {
-        let dark = self.photos.shell.dark;
-        if house::menu_row(ui, Some(if dark { "light_mode" } else { "dark_mode" }), if dark { "Light theme" } else { "Dark theme" }, "", true) {
-            self.photos.shell.dark = !dark;
-        }
-    }
-
     /// The middle of the window in Photo Mode: only the pictures.
     pub(in crate::home) fn photo_main_ui(&mut self, ui: &mut Ui, folder: &str) {
         if let Some(e) = self.error.clone() {
@@ -295,13 +432,366 @@ impl Home {
                 }
             });
         }
-        self.photos.ui(ui, &self.store, folder);
+        if ui.ctx().content_rect().width() < crate::foldertree::DRAWER_BELOW {
+            // Pages, then folders, in one drawer behind a "Menu" button (shared with Drive).
+            let mut open = self.photo_nav.drawer_open;
+            let h = ui.ctx().content_rect().height();
+            crate::foldertree::drawer_ui(ui, "photos", &mut open, |ui| {
+                ui.vertical(|ui| self.photo_nav_ui(ui));
+                if self.shown_photo_tree().is_some() {
+                    ui.separator();
+                    self.photo_tree_ui(ui, folder, (h - 200.0).max(180.0));
+                }
+            });
+            self.photo_nav.drawer_open = open;
+            ui.separator();
+            if let Some(path) = self.photo_folder() {
+                self.photo_place_ui(ui);
+                self.photo_more_ui(ui);
+                self.photos.tab_ui(ui, &self.store, &path);
+            }
+        } else {
+            ui.horizontal_top(|ui| {
+                let tree = ui.ctx().animate_bool(egui::Id::unique("photos_folder_tree"), self.shown_photo_tree().is_some());
+                if tree > 0.0 {
+                    // Reveal the panel from the left, keeping its controls at their final size.
+                    let (r, _) = ui.allocate_exact_size(vec2(216.0 * tree, ui.available_height()), egui::Sense::hover());
+                    let bounds = egui::Rect::from_min_size(r.min, vec2(216.0, r.height()));
+                    let mut tree_ui =
+                        ui.new_child(egui::UiBuilder::new().id_salt("photos_tree").max_rect(bounds).layout(egui::Layout::top_down(egui::Align::Min)));
+                    tree_ui.set_clip_rect(ui.clip_rect().intersect(r));
+                    self.photo_tree_ui(&mut tree_ui, folder, r.height());
+                }
+                // No rule between the folders and the pictures: the gap alone separates them.
+                if let Some(path) = self.photo_folder() {
+                    ui.vertical(|ui| {
+                        self.photo_place_ui(ui);
+                        self.photo_more_ui(ui);
+                        self.photos.tab_ui(ui, &self.store, &path)
+                    });
+                }
+            });
+        }
         self.photo_outs(ui.ctx());
+    }
+
+    pub(in crate::home) fn photo_nav_ui(&mut self, ui: &mut Ui) {
+        ui.add_space(house::S);
+        ui.spacing_mut().item_spacing.y = house::XS;
+        for row in nav_rows(self.photos_my_files_root().is_some()) {
+            match row {
+                NavRow::Divider => super::albums::nav_divider(ui),
+                NavRow::Go(tab, label, icon) => {
+                    let r = ui.add(house::quiet_with(Some(icon), label, self.photos.alb.tab == tab).min_size(vec2(120.0, house::BUTTON_HEIGHT)));
+                    house::target(ui.ctx(), label, r.rect);
+                    if label == "Library" {
+                        // Older click scripts still name this row "Photos".
+                        house::target(ui.ctx(), "Photos", r.rect);
+                    }
+                    if r.clicked() {
+                        let from = self.photos.alb.tab;
+                        self.photos.go(tab);
+                        let open = !self.photo_nav.tree_open || from != tab;
+                        self.photo_nav.tree_open = matches!(tab, Tab::MyFiles | Tab::Photos);
+                        if open && let Some(root) = self.shown_photo_tree().map(str::to_string) {
+                            let key = if tab == Tab::MyFiles { "photos:my-files:" } else { "photos:library:" };
+                            self.expanded.insert(format!("{key}{root}"));
+                            if tab == Tab::Photos && self.photo_nav.photos_folder.is_none() {
+                                self.photo_nav.photos_folder = Some(self.photo_folder().unwrap_or(root));
+                            }
+                        }
+                        // "Photos" in the list is the Library: everything, no folder.
+                        if tab == Tab::Photos
+                            && let Some(root) = self.photos_root().map(str::to_string)
+                        {
+                            self.photo_filter_folder(ui.ctx(), &root, true);
+                        }
+                        if matches!(tab, Tab::MyFiles) != matches!(from, Tab::MyFiles) {
+                            self.search.clear();
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
+        }
+    }
+
+    fn shown_photo_tree(&self) -> Option<&str> {
+        if !self.photo_nav.tree_open {
+            return None;
+        }
+        match self.photos.alb.tab {
+            Tab::MyFiles => self.photos_my_files_root(),
+            Tab::Photos => self.photos_root(),
+            _ => None,
+        }
+    }
+
+    fn photo_tree_ui(&mut self, ui: &mut Ui, _current: &str, height: f32) {
+        let Some(root) = self.shown_photo_tree().map(str::to_string) else { return };
+        let tab = self.photos.alb.tab;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Folders").size(house::BODY).color(theme::text()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let hide = house::icon_button(ui, "chevron_left", "Hide folders", false);
+                house::target(ui.ctx(), "photos:tree:hide", hide.rect);
+                if hide.clicked() {
+                    self.photo_nav.tree_open = false;
+                }
+            });
+        });
+        self.fill_photo_tree(&root);
+        let ctx = ui.ctx().clone();
+        if self.accounts && tab == Tab::Photos {
+            // Server folders' insides are read when shown (once each): the added folders and the open rows.
+            let open: Vec<String> =
+                self.photo_extras.iter().chain(self.photos.ftree.expanded.iter()).filter(|p| crate::home::in_extra(p)).cloned().collect();
+            for p in open {
+                self.ask_lazy(&ctx, &p, "");
+            }
+        }
+        let event = egui::ScrollArea::vertical()
+            .id_salt(("photos_folder_tree", tab == Tab::MyFiles))
+            .auto_shrink([false, false])
+            .max_height((height - house::BUTTON_HEIGHT).max(house::BUTTON_HEIGHT))
+            .show(ui, |ui| foldertree::tree_ui(ui, "photos", &mut self.photos.ftree))
+            .inner;
+        match event {
+            Some(foldertree::Event::Open(path)) => self.photo_open_tree_folder(&ctx, &path),
+            Some(foldertree::Event::Expand(_)) | None => {}
+        }
+    }
+
+    /// The tree's rows for this frame: the folders under the library (Your folders) and the server
+    /// folders added to Photos (Server folders), only those holding pictures once the library's
+    /// counts are known.
+    fn fill_photo_tree(&mut self, root: &str) {
+        let mine = self.photos.alb.tab == Tab::MyFiles;
+        let extras = if mine { Vec::new() } else { self.photo_extras.clone() };
+        let mut folders: Vec<(String, Section, Access)> = Vec::new();
+        for e in &extras {
+            if !under(e, root) && self.folder(e).is_none() {
+                folders.push((e.clone(), Section::Server, Access::OnlyYou));
+            }
+        }
+        for f in &self.folders {
+            let yours = f.path != root && under(&f.path, root) && self.photo_nav_path(root, &f.path);
+            let server = !yours && extras.iter().any(|e| under(&f.path, e));
+            if !(yours || server) {
+                continue;
+            }
+            // Same badges as Drive's tree (#371): exceptions only.
+            let access = match &f.sharing {
+                _ if !crate::home::may_edit(&f.role) => Access::CanView,
+                Some(s) if !s.people.is_empty() => Access::Shared(s.people.len() as u32),
+                _ if f.shared => Access::Shared(1),
+                _ => Access::OnlyYou,
+            };
+            folders.push((f.path.clone(), if yours { Section::Yours } else { Section::Server }, access));
+        }
+        let counts = if mine { None } else { self.photos.counts.as_ref() };
+        self.photos.ftree.nodes = picture_nodes(&folders, counts);
+        let library = self.photos.shell.scope == Scope::All;
+        self.photos.ftree.selected = if library { None } else { self.photo_folder().filter(|p| p != root) };
+    }
+
+    /// Opens a folder from the tree or the crumbs, with the remembered switch side.
+    fn photo_open_tree_folder(&mut self, ctx: &egui::Context, path: &str) {
+        self.photo_pick_folder(ctx, path);
+        let scope = grid_scope(false, self.photos.tree_scope(&self.store));
+        self.photos.shell.scope = scope;
+        self.photos.sub = scope == Scope::Sub;
+        self.photos.ftree.reveal(path);
+        self.photos.ftree.selected = Some(path.to_string());
+    }
+
+    /// Above the grid: the crumbs ("Library › …"), the This folder / Include subfolders switch and
+    /// the count line. Library (everything) has no folder, so the switch is off there.
+    fn photo_place_ui(&mut self, ui: &mut Ui) {
+        self.photos.header_count = None;
+        if self.photos.alb.tab != Tab::Photos {
+            return;
+        }
+        let (Some(root), Some(current)) = (self.photos_root().map(str::to_string), self.photo_folder()) else { return };
+        let library = self.photos.shell.scope == Scope::All || current == root;
+        let mut parts = vec!["Library".to_string()];
+        let mut paths = vec![root.clone()];
+        if !library {
+            let base = self.photo_extras.iter().find(|e| under(&current, e) && !under(e, &root)).cloned().unwrap_or_else(|| root.clone());
+            let mut at = base.clone();
+            if base != root {
+                parts.push(name_of(&base).to_string());
+                paths.push(base.clone());
+            }
+            for seg in current.strip_prefix(&base).unwrap_or("").split('/').filter(|s| !s.is_empty()) {
+                at = format!("{at}/{seg}");
+                parts.push(seg.to_string());
+                paths.push(at.clone());
+            }
+        }
+        let ctx = ui.ctx().clone();
+        ui.horizontal_wrapped(|ui| {
+            if let Some(i) = foldertree::crumbs_ui(ui, "photos", &parts, 5) {
+                if i == 0 {
+                    self.photo_filter_folder(&ctx, &root, true);
+                } else if let Some(p) = paths.get(i) {
+                    self.photo_open_tree_folder(&ctx, &p.clone());
+                }
+            }
+            ui.add_space(house::M);
+            let mut side = self.photos.tree_scope(&self.store);
+            if foldertree::scope_ui(ui, "photos", &mut side, !library) {
+                self.photos.set_tree_scope(&self.store, side);
+                self.photos.set_scope(&ctx, &self.store, grid_scope(library, side));
+            }
+            if !library && let Some(c) = &self.photos.counts {
+                let all = c.iter().filter(|(k, _)| under(k, &current)).map(|(_, n)| *n).sum();
+                let line = foldertree::count_line(side, c.get(&current).copied().unwrap_or(0), all, ("picture", "pictures"));
+                ui.add(egui::Label::new(RichText::new(&line).size(house::NOTE).color(theme::text_dim())).wrap_mode(egui::TextWrapMode::Extend));
+                self.photos.header_count = Some(line);
+            }
+        });
+    }
+
+    /// Shows `path` in Photos (the folder list on the left, and the library's folder filter).
+    pub(in crate::home) fn photo_pick_folder(&mut self, ctx: &egui::Context, path: &str) {
+        if self.photos.shell.scope == Scope::All {
+            self.photos.shell.scope = Scope::Folder;
+            self.photos.sub = false;
+        }
+        let chosen = if self.photos.browse_my_files() { &mut self.photo_nav.my_files_folder } else { &mut self.photo_nav.photos_folder };
+        *chosen = Some(path.to_string());
+        self.photos.reset_folder();
+        ctx.request_repaint();
+    }
+
+    /// The library's folder filter chose `path`: every picture in the library when `all` ("All
+    /// folders", also when the top folder itself holds none), else just that folder.
+    pub(in crate::home) fn photo_filter_folder(&mut self, ctx: &egui::Context, path: &str, all: bool) {
+        self.photo_pick_folder(ctx, path);
+        if all {
+            self.photos.shell.scope = Scope::All;
+            self.photos.sub = true;
+        }
     }
 }
 
 impl Shell {
     fn filtering_types(&self) -> bool {
         self.types.iter().any(|t| *t)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The View menu: Type, Sort in that order (Show moved to the folder tree's switch) (no Theme: Photo Mode is always dark); Sort only with a picture grid; the
+    /// narrow overflow menu adds Slideshow and Scan now (Scan now always); Upload is never in it
+    /// (it lives in the "+ New" menu).
+    #[test]
+    fn the_view_menu_has_type_sort() {
+        let heads = |v: Vec<ViewItem>| v.into_iter().filter_map(|i| if let ViewItem::Head(h) = i { Some(h) } else { None }).collect::<Vec<_>>();
+        assert_eq!(heads(view_items(true, true)), ["Type", "Sort"]);
+        assert_eq!(heads(view_items(false, false)), ["Type"]);
+        // Card 127: Slideshow is the ⋮ menu's last row when there are pictures; Scan now is gone
+        // (Settings > Photos).
+        assert!(view_items(true, true).ends_with(&[ViewItem::Sep, ViewItem::Slideshow]));
+        assert!(!view_items(true, false).contains(&ViewItem::Slideshow));
+    }
+
+    /// The tree keeps folders holding pictures and their parents, counts include subfolders,
+    /// server folders sit in their own section; with no counts yet every folder shows.
+    #[test]
+    fn picture_tree_keeps_folders_with_pictures() {
+        let f = |p: &str, s| (p.to_string(), s, Access::OnlyYou);
+        let folders = vec![
+            f("/me/Holidays", Section::Yours),
+            f("/me/Holidays/2024", Section::Yours),
+            f("/me/Holidays/2024/Rome", Section::Yours),
+            f("/me/Empty", Section::Yours),
+            f("/me/Docs", Section::Yours),
+            f("/nas/Team", Section::Server),
+            f("/nas/Team/Raw", Section::Server),
+        ];
+        let counts: BTreeMap<String, u64> =
+            [("/me/Holidays/2024/Rome", 5), ("/me/Holidays", 2), ("/nas/Team/Raw", 40)].into_iter().map(|(k, n)| (k.to_string(), n)).collect();
+        let nodes = picture_nodes(&folders, Some(&counts));
+        let ids: Vec<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["/me/Holidays", "/me/Holidays/2024", "/me/Holidays/2024/Rome", "/nas/Team", "/nas/Team/Raw"]);
+        let get = |id: &str| nodes.iter().find(|n| n.id == id).unwrap();
+        assert_eq!(get("/me/Holidays").count, Some(7));
+        assert_eq!(get("/me/Holidays/2024").count, Some(5));
+        assert_eq!(get("/me/Holidays/2024").parent.as_deref(), Some("/me/Holidays"));
+        assert!(get("/me/Holidays/2024").has_children);
+        assert!(!get("/me/Holidays/2024/Rome").has_children);
+        assert_eq!(get("/me/Holidays").parent, None);
+        assert_eq!(get("/nas/Team").section, Section::Server);
+        assert_eq!(get("/nas/Team").count, Some(40));
+        let none = picture_nodes(&folders, None);
+        assert_eq!(none.len(), folders.len());
+        assert!(none.iter().all(|n| n.count.is_none()));
+    }
+
+    /// The switch sets the grid: Library is everything whatever the side; a folder follows it.
+    #[test]
+    fn the_switch_changes_the_grid_scope() {
+        use foldertree::Scope as Side;
+        assert_eq!(grid_scope(true, Side::ThisFolder), Scope::All);
+        assert_eq!(grid_scope(true, Side::WithSubfolders), Scope::All);
+        assert_eq!(grid_scope(false, Side::ThisFolder), Scope::Folder);
+        assert_eq!(grid_scope(false, Side::WithSubfolders), Scope::Sub);
+    }
+
+    fn pic(id: &str, labels: &[&str], ai: &[&str]) -> Pic {
+        Pic {
+            id: id.into(),
+            name: format!("{id}.jpg"),
+            media: "image/jpeg".into(),
+            labels: labels.iter().map(|s| s.to_string()).collect(),
+            ai: ai.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    /// The search over own labels and AI tags: (labels, AI tags, query) → rank (None = not found).
+    #[test]
+    fn search_finds_labels_and_ai_tags_whole_word_or_prefix() {
+        let cases: &[(&[&str], &[&str], &str, Option<u8>)] = &[
+            (&[], &["boat"], "boat", Some(1)),
+            (&[], &["Boat"], "BOAT", Some(1)),
+            (&[], &["boat"], "boa", Some(1)),
+            (&[], &["sailing boat"], "boat", Some(1)),
+            (&[], &["boat"], "oat", None),
+            (&[], &["boat"], "boats", None),
+            (&[], &[], "boat", None),
+            (&["Holiday"], &[], "holi", Some(0)),
+            (&["Holiday"], &["boat"], "holiday boat", Some(1)),
+            (&["Holiday"], &["boat"], "holiday car", None),
+            (&["boat trip"], &["boat"], "boat", Some(0)),
+            (&[], &["dog"], "", Some(0)),
+            (&[], &["dog"], "x1", Some(0)),
+        ];
+        for (labels, ai, q, want) in cases {
+            assert_eq!(search_rank(&pic("x1", labels, ai), q), *want, "labels {labels:?} ai {ai:?} query {q:?}");
+        }
+    }
+
+    /// Removed tags and AI tags turned off are simply not in the list's `ai`: nothing found; own
+    /// labels are found either way. Results: own words first, then AI-only hits, list order kept.
+    #[test]
+    fn search_ranks_own_words_first() {
+        let mut sh = Shell { query: "boat".into(), ..Default::default() };
+        sh.full =
+            vec![pic("a", &[], &["boat"]), pic("b", &["Boat"], &[]), pic("c", &[], &["dog"]), pic("d", &[], &["boat"]), pic("e", &["boat"], &[])];
+        let ids = |sh: &Shell| sh.filtered().into_iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(ids(&sh), ["b", "e", "a", "d"]);
+        // AI tags off (the list carries none) or the tag removed: only own labels still find it.
+        for p in sh.full.iter_mut() {
+            p.ai.clear();
+        }
+        assert_eq!(ids(&sh), ["b", "e"]);
+        sh.query.clear();
+        assert_eq!(ids(&sh).len(), 5);
     }
 }

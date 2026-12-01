@@ -165,7 +165,7 @@ impl Home {
     /// One half-pair of the segmented view buttons, [List | ▾] / [Grid | ▾], drawn right to left
     /// (the ▾ first). Returns (main clicked, the ▾'s response).
     pub(super) fn view_button(&mut self, ui: &mut Ui, icon: &str, on: bool, tip: &str) -> (bool, egui::Response) {
-        let fill = if on { theme::SHARE } else { Color32::WHITE };
+        let fill = if on { theme::drive_selection() } else { theme::card() };
         let mut out = (false, None);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -309,4 +309,17 @@ mod tests {
             assert!(!col_label(k, false).is_empty() && !col_label(k, true).is_empty());
         }
     }
+}
+
+/// A folder tree switch side remembered under `key` ("this" / "all"); `default` until set.
+pub(super) fn load_tree_scope(store: &Backend, key: &str, default: crate::foldertree::Scope) -> crate::foldertree::Scope {
+    match store.setting(key).as_deref() {
+        Some("this") => crate::foldertree::Scope::ThisFolder,
+        Some("all") => crate::foldertree::Scope::WithSubfolders,
+        _ => default,
+    }
+}
+
+pub(super) fn save_tree_scope(store: &Backend, key: &str, side: crate::foldertree::Scope) {
+    store.set_setting(key, if side == crate::foldertree::Scope::ThisFolder { "this" } else { "all" });
 }

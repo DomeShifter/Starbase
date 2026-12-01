@@ -12,8 +12,6 @@ use super::*;
 
 /// The most actions kept for Ctrl+Z.
 const KEEP: usize = 30;
-/// How long the note after a move or a delete stays (seconds).
-const NOTE_SECS: f64 = 8.0;
 
 /// Works out an action's step from the server's answer (None: it did nothing).
 pub(super) type Then = Box<dyn FnOnce(&Json) -> Option<Step>>;
@@ -47,8 +45,12 @@ impl Step {
         match self {
             Step::Star { id, on } => (Method::Post, format!("api/files/{id}/star"), Some(format!("{{\"on\":{}}}", !on).into_bytes())),
             Step::Rotate { id, left } => (Method::Post, format!("api/photos/rotate/{id}"), Some(rotate_body(!left))),
-            Step::AlbumAdd { album, ids } => (Method::Post, format!("api/photos/albums/{}/remove", enc(album)), files(ids)),
-            Step::AlbumRemove { album, ids } => (Method::Post, format!("api/photos/albums/{}/add", enc(album)), files(ids)),
+            Step::AlbumAdd { album, ids } => {
+                (Method::Post, format!("api/photos/albums/{}/remove", crate::home::photos::albums::album_path(album)), files(ids))
+            }
+            Step::AlbumRemove { album, ids } => {
+                (Method::Post, format!("api/photos/albums/{}/add", crate::home::photos::albums::album_path(album)), files(ids))
+            }
             _ => {
                 let (m, u) = self.drive_request();
                 (m, u, None)
@@ -123,6 +125,11 @@ pub(super) struct Waiting {
     naming: bool,
 }
 
+/// When a note said at `now` hides: the shared message bar's own timer (4 s, 8 s with a button).
+fn bar_until(now: f64, button: bool) -> f64 {
+    starbase_design::ui::Message::new(now, "drive", "", button.then_some("Undo")).until
+}
+
 /// The note at the bottom: what was done, and Undo for the action `serial` while it's the last.
 pub(super) struct Note {
     pub(super) text: String,
@@ -185,7 +192,7 @@ impl Undo {
             self.done.remove(0);
         }
         if w.note {
-            self.note = Some(Note { text: w.label, serial: Some(serial), until: now + NOTE_SECS });
+            self.note = Some(Note { text: w.label, serial: Some(serial), until: bar_until(now, true) });
         }
     }
 
@@ -208,7 +215,7 @@ impl Undo {
     }
 
     fn say(&mut self, text: String, now: f64) {
-        self.note = Some(Note { text, serial: None, until: now + NOTE_SECS });
+        self.note = Some(Note { text, serial: None, until: bar_until(now, false) });
     }
 }
 
@@ -274,51 +281,22 @@ impl Home {
 
     /// The note at the bottom left, as Google Drive's: "Moved to X   Undo".
     pub(super) fn note_ui(&mut self, ctx: &egui::Context) {
-        let now = ctx.input(|i| i.time);
         let Some(note) = &self.undo.note else { return };
-        if now > note.until {
-            self.undo.note = None;
-            return;
-        }
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64((note.until - now).max(0.05)));
         let can_undo = note.serial.is_some() && self.undo.done.last().map(|a| a.serial) == note.serial;
-        let text = note.text.clone();
-        let screen = ctx.content_rect();
-        let mut clicked = false;
-        let mut closed = false;
-        egui::Area::new(egui::Id::unique("home_note"))
-            .order(egui::Order::Tooltip)
-            .fixed_pos(egui::pos2(screen.left() + house::XL, screen.bottom() - house::XL - 48.0))
-            .show(ctx, |ui| {
-                egui::Frame::NONE
-                    .fill(house::TIP_BG)
-                    .corner_radius(house::PANEL_RADIUS)
-                    .inner_margin(egui::Margin { left: 16, right: 8, top: 6, bottom: 6 })
-                    .shadow(egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(60) })
-                    .show(ui, |ui| {
-                        ui.set_min_height(36.0);
-                        ui.horizontal_centered(|ui| {
-                            ui.label(RichText::new(&text).size(house::BODY).color(Color32::WHITE));
-                            ui.add_space(house::L);
-                            let light_blue = theme::SHARE;
-                            if can_undo
-                                && ui
-                                    .add(egui::Button::new(RichText::new("Undo").size(house::BODY).strong().color(light_blue)).frame(false))
-                                    .clicked()
-                            {
-                                clicked = true;
-                            }
-                            let x = egui::Button::new(RichText::new("\u{2715}").size(house::BODY).color(Color32::WHITE)).frame(false);
-                            if ui.add(x).on_hover_text("Close").clicked() {
-                                closed = true;
-                            }
-                        });
-                    });
-            });
-        if clicked {
+        let mut msg = Some(starbase_design::ui::Message {
+            text: note.text.clone(),
+            action: can_undo.then(|| "Undo".to_string()),
+            owner: "drive".into(),
+            until: note.until,
+        });
+        let out = starbase_design::ui::message_bar(ctx, crate::theme::look(), &mut msg);
+        house::name_message_targets(ctx, &out);
+        if out.action_clicked {
             self.undo(ctx);
-        } else if closed {
+        } else if out.closed || msg.is_none() {
             self.undo.note = None;
+        } else if let (Some(n), Some(m)) = (self.undo.note.as_mut(), msg) {
+            n.until = m.until;
         }
     }
 

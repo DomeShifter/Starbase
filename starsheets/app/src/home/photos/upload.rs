@@ -44,7 +44,7 @@ pub(in crate::home) struct Uploads {
     pub files: Vec<Up>,
     /// Something was saved since the grid was last asked for.
     dirty: bool,
-    /// Where the Upload button was drawn (top-left, test hook).
+    /// Where the "+ New" button (whose menu has Upload photos) was drawn (centre, test hook).
     // Only the web test hook reads it.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub btn: Option<[f32; 2]>,
@@ -75,13 +75,20 @@ impl Uploads {
 
 impl PhotoMode {
     /// Opens the device's picker (pictures and videos).
-    pub(super) fn upload_pick(&self, ctx: &egui::Context, store: &Backend) {
+    pub(in crate::home) fn upload_pick(&self, ctx: &egui::Context, store: &Backend) {
         let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
         store.pick_media(Box::new(move |name, bytes| PhotoMode::push(&inbox, &ctx, Got::Picked(name, bytes))));
     }
 
+    /// Paste: the pictures on the computer's clipboard (`from_key`: the Ctrl+V paste event's).
+    /// The answer comes back as `Got::OsPaste`, also when there is nothing (never silent).
+    pub(in crate::home) fn paste_os_pictures(&self, ctx: &egui::Context, store: &Backend, from_key: bool) {
+        let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
+        store.paste_pictures(from_key, Box::new(move |got| PhotoMode::push(&inbox, &ctx, Got::OsPaste(got))));
+    }
+
     /// A file came from the picker: line it up.
-    pub(super) fn upload_add(&mut self, folder: &str, name: String, bytes: Vec<u8>) {
+    pub(in crate::home) fn upload_add(&mut self, folder: &str, name: String, bytes: Vec<u8>) {
         self.up.files.push(Up { name, folder: folder.to_string(), bytes: Some(Rc::new(bytes)), state: State::Waiting, tries: 0, retry_at: 0.0 });
     }
 
@@ -140,6 +147,9 @@ impl PhotoMode {
         }
         if self.up.dirty && !self.up.busy() {
             self.up.dirty = false;
+            // The new pictures reach the index a moment after the upload answers (the first listing
+            // can still say 0 waiting): keep listing for a while, as after a paste.
+            self.relist_until = now + super::PASTE_RELIST_FOR;
             if let Some(f) = folder {
                 self.list(ctx, store, f);
             }

@@ -24,3 +24,12 @@ The spelling word list (dictionary/en-GB.txt in the web build) is made from SCOW
 Checker Oriented Word Lists), Copyright 2000-2016 by Kevin Atkinson and others, as packaged by
 wordlist-english; it is downloaded at build time and served with its copyright and permission
 notice in dictionary/LICENSE.txt.
+
+The shared spell checker (crates/spell, `starbase-spell`) uses craft-proof from craft-libs
+(https://github.com/storytold/craft-libs), MIT OR Apache-2.0. Its English (UK) and English (US)
+Hunspell dictionaries in crates/spell/data/ are copied from craft-i18n
+(https://github.com/storytold/craft-i18n, language-data/en-gb and en-us) and are made from SCOWL,
+Copyright 2000-2026 by Kevin Atkinson and others; the copyright and permission notices travel
+with them in crates/spell/data/en-gb/LICENCE-SCOWL.txt and en-us/LICENCE-SCOWL.txt and must be
+served next to the dictionary files in the web build. The modern-words supplement
+crates/spell/data/en-us/en-extra.txt is craft-i18n's (MIT OR Apache-2.0).

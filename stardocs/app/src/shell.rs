@@ -5,18 +5,11 @@
 
 use egui::{Align, Button, Color32, Layout, RichText, Stroke, Ui, vec2};
 use serde_json::{Value, json};
-use wordcraft_ui_egui::WordApp;
+use wordcraft_ui_egui::{CommentsBeside, WordApp};
 
-use crate::icons;
+use crate::{icons, theme::palette as chrome_palette};
 
 pub const BLUE: Color32 = Color32::from_rgb(0x0B, 0x57, 0xD0);
-pub const PAGE: Color32 = Color32::from_rgb(0xF9, 0xFB, 0xFD);
-pub const TOOLBAR: Color32 = Color32::from_rgb(0xED, 0xF2, 0xFA);
-pub const TEXT: Color32 = Color32::from_rgb(0x1F, 0x1F, 0x1F);
-pub const TEXT_DIM: Color32 = Color32::from_rgb(0x44, 0x47, 0x46);
-pub const DIVIDER: Color32 = Color32::from_rgb(0xC7, 0xC7, 0xC7);
-pub const ON: Color32 = Color32::from_rgb(0xD3, 0xE3, 0xFD);
-pub const SHARE: Color32 = Color32::from_rgb(0xC2, 0xE7, 0xFF);
 
 /// A menu entry: a command (label, id, params as JSON text, shortcut shown), a sub-menu, a line,
 /// an on/off setting with a tick (label, command id, what it reads, shortcut shown; see
@@ -147,7 +140,15 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Toggle("Print layout", "view.printLayout", "stardocs.print", ""),
             Toggle("Show ruler", "view.ruler", "ruler", ""),
             Toggle("Show outline", "view.navigationPane", "navPane", "Ctrl+Alt+H"),
-            Toggle("Show comments", "view.commentsPane", "commentsPane", ""),
+            Sub(
+                "Comments options",
+                &[
+                    Toggle("Hide comments", "stardocs.commentsHide", "stardocs.commentsHide", ""),
+                    Toggle("Minimise comments", "stardocs.commentsMinimise", "stardocs.commentsMinimise", ""),
+                    Toggle("Expand comments", "stardocs.commentsExpand", "stardocs.commentsExpand", ""),
+                    Toggle("Show comment side-bar", "stardocs.commentsSideBar", "stardocs.commentsSideBar", ""),
+                ],
+            ),
             Toggle("Show word count", "stardocs.words", "stardocs.words", ""),
             Toggle("Show non-printing characters", "view.marks", "marks", "Ctrl+8"),
             Toggle("Show the menus", "stardocs.compact", "stardocs.menus", "Ctrl+Shift+F"),
@@ -164,7 +165,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
                 ],
             ),
             Sep,
-            Cmd("Full screen", "view.fullScreen", NO, ""),
+            Cmd("Full screen", "view.fullScreen", NO, "F11"),
         ],
     ),
     (
@@ -544,9 +545,18 @@ pub struct Shell {
     fonts: Option<Vec<String>>,
     /// The title being typed over (server documents: the file's name).
     renaming: Option<String>,
+    /// The top bar's save state and its word, for the test hook (card #51).
+    bar: Option<(&'static str, &'static str)>,
+    /// Card 52: the header's state for the test hook: (chip words, menus shown, menus in all, gap).
+    header: Option<(String, usize, usize, f32)>,
     share: crate::share::Share,
     flags: Flags,
+    comments_given: CommentsGiven,
+    /// The shared side panel's last frame, for the test hook: (open, width, pushed over the page).
+    comments_side: (bool, f32, bool),
     shortcuts: crate::shortcuts::Shortcuts,
+    /// Alt+/: the shared command search (crates/cmdsearch).
+    palette: starbase_cmdsearch::Palette,
     word_count: crate::wordcount::WordCount,
     /// The colour being mixed in the Custom colour dialog, while it is open.
     custom: Option<Color32>,
@@ -561,10 +571,6 @@ pub struct Shell {
     restart_focus: bool,
     /// Insert › Emoji's picker.
     emoji: crate::emoji::Emoji,
-    /// Each toolbar group's width last frame, to decide which fit.
-    widths: Widths,
-    /// The same for the picture tools' groups, shown while a picture is selected.
-    picture_widths: [f32; 5],
     /// How many toolbar groups didn't fit and are in the ⋮ menu.
     in_more: usize,
     /// Whether the toolbar showed the picture tools last frame.
@@ -588,25 +594,6 @@ const OPEN_ZOOM_FRAMES: u8 = 10;
 const PX_PER_PT: f32 = 96.0 / 72.0;
 const PAGE_ROOM: f32 = 2.0 * 18.0 + 20.0;
 
-/// The toolbar groups' widths, starting from a guess.
-struct Widths([f32; 9]);
-impl Default for Widths {
-    fn default() -> Self {
-        Self(GUESSED_WIDTHS)
-    }
-}
-impl std::ops::Deref for Widths {
-    type Target = [f32; 9];
-    fn deref(&self) -> &[f32; 9] {
-        &self.0
-    }
-}
-impl std::ops::DerefMut for Widths {
-    fn deref_mut(&mut self) -> &mut [f32; 9] {
-        &mut self.0
-    }
-}
-
 /// StarDocs' own on/off settings, kept in the browser between visits ([`FLAGS_KEY`]).
 #[derive(Clone, Copy, PartialEq, Default)]
 struct Flags {
@@ -625,6 +612,8 @@ struct Flags {
     name_version: bool,
     /// How many pages sit side by side in Print layout (View › Pages side by side).
     pages: Pages,
+    /// How comments show (View › Comments options).
+    comments: Comments,
     /// Read from storage yet.
     loaded: bool,
 }
@@ -675,6 +664,61 @@ impl Pages {
     }
 }
 
+/// View › Comments options: the four ways comments show, one at a time. Kept with the other
+/// flags, so each browser remembers its user's pick.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub(crate) enum Comments {
+    /// Nothing: no cards, no icons, no fill behind the commented text.
+    Hidden,
+    /// A small icon at the page's right edge per thread; its card opens while the pointer is on it.
+    Minimised,
+    /// Each thread's card right of the page (the default, as before).
+    #[default]
+    Expanded,
+    /// Only in the comments side-bar; nothing right of the page.
+    SideBar,
+}
+
+impl Comments {
+    /// The command id (also the menu key) and the stored word for each choice.
+    pub(crate) const ALL: [(Comments, &'static str, &'static str); 4] = [
+        (Comments::Hidden, "stardocs.commentsHide", "commentsHide"),
+        (Comments::Minimised, "stardocs.commentsMinimise", "commentsMinimise"),
+        (Comments::Expanded, "stardocs.commentsExpand", "commentsExpand"),
+        (Comments::SideBar, "stardocs.commentsSideBar", "commentsSideBar"),
+    ];
+
+    fn from_id(id: &str) -> Option<Comments> {
+        Self::ALL.iter().find(|(_, i, _)| *i == id).map(|(c, _, _)| *c)
+    }
+
+    fn from_stored(v: &str) -> Comments {
+        Self::ALL.iter().find(|(_, _, w)| v.split(',').any(|x| x == *w)).map_or(Comments::Expanded, |(c, _, _)| *c)
+    }
+
+    pub(crate) fn word(self) -> &'static str {
+        Self::ALL.iter().find(|(c, _, _)| *c == self).map_or("commentsExpand", |(_, _, w)| w)
+    }
+
+    /// What WordCraft shows right of the page for this choice. The side-bar keeps the fill
+    /// behind commented text (the cards themselves give way to the open side-bar).
+    fn beside(self) -> CommentsBeside {
+        match self {
+            Comments::Hidden => CommentsBeside::Hidden,
+            Comments::Minimised => CommentsBeside::Icons,
+            Comments::Expanded | Comments::SideBar => CommentsBeside::Cards,
+        }
+    }
+}
+
+/// What [`Shell::settle_comments`] last gave WordCraft: for which document, and which choice.
+#[derive(Clone, Copy, PartialEq, Default)]
+struct CommentsGiven {
+    at: Option<(u64, Comments)>,
+    /// The choice to go back to when the side-bar is closed with its own button.
+    back: Comments,
+}
+
 const FLAGS_KEY: &str = "stardocs.flags";
 
 /// Where the flags are kept: the browser's `localStorage`, or a per-thread map in native tests.
@@ -704,14 +748,28 @@ pub(crate) mod store {
     }
 }
 
+/// The app name in the shared compact-mode key (`starbase.compact.docs`).
+const COMPACT_APP: &str = "docs";
+
+/// Compact mode at start: the shared key wins; otherwise the old `stardocs.flags` word (so
+/// nobody loses the setting they had).
+pub(crate) fn initial_compact(shared: Option<bool>, old: Option<&str>) -> bool {
+    shared.unwrap_or_else(|| old.is_some_and(|v| v.contains("compact")))
+}
+
 impl Flags {
     /// Fills in the stored settings the first time; afterwards writes them back when they change.
     fn sync(&mut self, before: Flags) {
         if !self.loaded {
             self.loaded = true;
-            if let Some(v) = store::get(FLAGS_KEY) {
+            let old = store::get(FLAGS_KEY);
+            self.compact = initial_compact(starbase_design::browser::load_compact(COMPACT_APP), old.as_deref());
+            if old.as_deref().is_some_and(|v| v.contains("compact")) {
+                // Move the old stored word to the shared key (it is no longer written to FLAGS_KEY).
+                starbase_design::browser::save_compact(COMPACT_APP, self.compact);
+            }
+            if let Some(v) = old {
                 self.words = v.contains("words");
-                self.compact = v.contains("compact");
                 self.pages = if v.contains("pages1") {
                     Pages::One
                 } else if v.contains("pages2") {
@@ -719,16 +777,15 @@ impl Flags {
                 } else {
                     Pages::Auto
                 };
+                self.comments = Comments::from_stored(&v);
             }
-        } else if (self.words, self.compact, self.pages) != (before.words, before.compact, before.pages) {
+        } else if (self.words, self.compact, self.pages, self.comments) != (before.words, before.compact, before.pages, before.comments) {
+            let comments = (self.comments != Comments::Expanded).then_some(self.comments.word());
             let pages = (self.pages != Pages::Auto).then_some(self.pages.word());
-            let v = [("words", self.words), ("compact", self.compact)]
-                .iter()
-                .filter(|(_, on)| *on)
-                .map(|(k, _)| *k)
-                .chain(pages)
-                .collect::<Vec<_>>()
-                .join(",");
+            if self.compact != before.compact {
+                starbase_design::browser::save_compact(COMPACT_APP, self.compact);
+            }
+            let v = [("words", self.words)].iter().filter(|(_, on)| *on).map(|(k, _)| *k).chain(pages).chain(comments).collect::<Vec<_>>().join(",");
             store::set(FLAGS_KEY, &v);
         }
     }
@@ -747,6 +804,7 @@ fn is_on(app: &mut WordApp, flags: &Flags, key: &str) -> bool {
         "stardocs.words" => flags.words,
         "stardocs.menus" => !flags.compact,
         k if Pages::from_id(k).is_some() => Pages::from_id(k) == Some(flags.pages),
+        k if Comments::from_id(k).is_some() => Comments::from_id(k) == Some(flags.comments),
         "stardocs.print" => app.run("view.state", json!({})).ok().is_some_and(|v| v["mode"] == "print"),
         "trackChanges" => app.session.doc.settings.track_changes,
         "para.spaceBefore" => selection_para(app).space_before > 0.0,
@@ -788,6 +846,8 @@ pub fn greyed(app: &WordApp, id: &str) -> bool {
         "table.merge" => wordcraft_engine::cmd::table::selected_cells(&app.session).len() < 2,
         "stardocs.restartNumbering" => !in_numbered_list(app),
         "stardocs.useMyStyles" => !crate::mystyles::have_saved(),
+        // The browser's full screen is ours, not an engine command: the engine would grey it out.
+        "view.fullScreen" => false,
         // Format › Image: WordCraft's crop mode, and the items it keys to a selected picture.
         "ui.crop" => !wordcraft_ui_egui::widgets::enabled(app, id),
         "ui.changePicture" | "view.altTextPane" => app.session.why_disabled("picture.reset").is_some(),
@@ -841,6 +901,10 @@ fn is_own(id: &str) -> bool {
             | "stardocs.pages1"
             | "stardocs.pages2"
             | "stardocs.pagesAuto"
+            | "stardocs.commentsHide"
+            | "stardocs.commentsMinimise"
+            | "stardocs.commentsExpand"
+            | "stardocs.commentsSideBar"
             | "stardocs.shortcuts"
             | "stardocs.editing"
             | "stardocs.suggesting"
@@ -869,6 +933,8 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
             flags.pages = Pages::from_id(id).unwrap_or_default();
             flags.pages.choose(app);
         }
+        // Given to WordCraft by `Shell::settle_comments` on the next frame.
+        (id, _) if Comments::from_id(id).is_some() => flags.comments = Comments::from_id(id).unwrap_or_default(),
         ("stardocs.shortcuts", _) => flags.shortcuts = true,
         ("stardocs.restartNumbering", _) => flags.restart = true,
         ("stardocs.emoji", _) => flags.emoji = true,
@@ -950,6 +1016,35 @@ pub fn docs_look(doc: &mut wordcraft_doc::Document) {
     (s.margin_top, s.margin_bottom, s.margin_left, s.margin_right) = (72.0, 72.0, 72.0, 72.0);
 }
 
+/// Every menu command as (menu path, id, parameters, keys), in menu order, for the command search.
+fn menu_commands() -> Vec<(String, &'static str, &'static str, &'static str)> {
+    fn walk(items: &[Item], path: &str, out: &mut Vec<(String, &'static str, &'static str, &'static str)>) {
+        for item in items {
+            match item {
+                Cmd(label, id, p, keys) => out.push((format!("{path} › {label}"), id, p, keys)),
+                Toggle(label, id, _, keys) => out.push((format!("{path} › {label}"), id, NO, keys)),
+                Flip(off, _, id, _) => out.push((format!("{path} › {off}"), id, NO, "")),
+                Sub(label, sub) => walk(sub, &format!("{path} › {label}"), out),
+                Sep | TableGrid => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (menu, items) in MENUS {
+        walk(items, menu, &mut out);
+    }
+    out
+}
+
+fn cmdsearch_state(ctx: &egui::Context) -> Value {
+    let s = starbase_cmdsearch::last_state(ctx);
+    json!({ "open": s.open, "mode": s.mode, "query": s.query, "pick": s.pick, "results": s.results, "recents": s.recents })
+}
+
+fn palette_card() -> egui::Color32 {
+    crate::theme::palette().card
+}
+
 fn params(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|_| json!({}))
 }
@@ -975,6 +1070,14 @@ pub fn caret_off_object(app: &mut WordApp) {
 pub fn run(app: &mut WordApp, id: &str, p: Value) {
     if matches!(id, "insert.pageBreak" | "text.pageBreak") {
         caret_off_object(app);
+    }
+    if matches!(id, "edit.copy" | "edit.cut") {
+        crate::pasting::copied();
+    }
+    if id == "view.fullScreen" {
+        // The browser's own full screen for the whole page (the engine has no such command).
+        starbase_design::browser::toggle_fullscreen();
+        return;
     }
     let r = match id.strip_prefix("ui.dialog:") {
         Some(name) => app.run("ui.dialog", json!({ "name": name })),
@@ -1093,6 +1196,8 @@ impl Shell {
             "saved": saved,
             "notice": link.and_then(Link::notice),
             "saveIcon": link.map(|l| self.save_info(app, l).kind.word()),
+            "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
+            "header": self.header.as_ref().map(|(chip, shown, all, gap)| json!({"chip": chip, "menus_shown": shown, "menus": all, "gap": gap})),
             "viewOnly": link.is_some_and(Link::view_only),
             "commentOnly": link.is_some_and(Link::comment_only),
             "mode": match Mode::of(app) {
@@ -1103,8 +1208,20 @@ impl Shell {
                 Mode::Editing => "editing",
             },
             "compact": self.flags.compact,
+            // The command search (Alt+/), at the top as Sheets reports it.
+            "cmdsearch": self.ctx.as_ref().map_or(Value::Null, cmdsearch_state),
+            "fullscreen": starbase_design::browser::is_fullscreen(),
             "wordCountShown": self.flags.words,
             "pagesSideBySide": self.flags.pages.word(),
+            "commentsMode": self.flags.comments.word(),
+            "commentsPaneOpen": app.session.view.comments_pane,
+            // The shared Version history panel's state (card 151), as in every app.
+            "history": self.history.snapshot(),
+            "commentsPanel": {
+                "open": self.comments_side.0,
+                "width": self.comments_side.1,
+                "pushed": self.comments_side.2,
+            },
             "pageCols": app.canvas.cols,
             "canvasRect": app.canvas.canvas_rect.map(|r| [r.min.x, r.min.y, r.width(), r.height()]),
             "pageRects": app.canvas.page_rects.iter().map(|r| [r.min.x, r.min.y, r.width(), r.height()]).collect::<Vec<_>>(),
@@ -1114,6 +1231,7 @@ impl Shell {
                 "versionHistory": self.history.open,
                 "nameVersion": self.history.naming(),
                 "shortcuts": self.shortcuts.open,
+                "cmdsearch": self.ctx.as_ref().map_or(Value::Null, cmdsearch_state),
                 "customColour": self.custom.is_some(),
                 "restartNumbering": self.restart.is_some(),
                 "emoji": self.emoji.open,
@@ -1123,7 +1241,6 @@ impl Shell {
                 "font": cur.font, "fontShownAs": cur.shown_as, "size": cur.size, "style": cur.style,
                 "bold": cur.bold, "italic": cur.italic, "underline": cur.underline, "zoom": cur.zoom,
                 "painting": app.session.painter.is_some(),
-                "groupWidths": self.widths.to_vec(),
                 "pictureTools": self.picture_shown,
                 "groupsInMoreMenu": self.in_more,
                 "groupRoom": self.room,
@@ -1133,6 +1250,7 @@ impl Shell {
             "versions": {
                 "listed": self.history.list.as_ref().map(Vec::len),
                 "selected": self.history.open.then(|| self.history.selected.clone()),
+                "panel": self.history.snapshot(),
                 "error": self.history.error,
                 "previewing": link.is_some_and(Link::previewing),
             },
@@ -1142,19 +1260,26 @@ impl Shell {
     /// Draws the title row, menus and toolbar above the page. Call before `WordApp::ui`.
     pub fn ui(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) {
         self.ctx = Some(ui.ctx().clone());
+        #[cfg(not(target_arch = "wasm32"))]
         crate::theme::keep_light(app);
         crate::theme::install(ui.ctx());
         let before = self.flags;
         if !self.flags.loaded {
             // Docs has no floating mini toolbar over selected text.
             app.ui.mini_toolbar = false;
+            // F11 = View > Full screen.
+            starbase_design::browser::install_f11();
             // A selected picture's right-click menu: Format › Image's items.
             app.set_picture_menu(Some(picture_menu));
+            // Menu Paste by the Paste standard (pasting.rs, crate starbase-clipboard).
+            app.set_menu_paste(Some(crate::pasting::menu_paste));
         }
         self.flags.sync(before);
+        self.settle_comments(app);
+        crate::pasting::frame(app, ui.ctx());
         self.keys(app, ui.ctx());
         egui::Panel::top("stardocs_head")
-            .frame(egui::Frame::NONE.fill(PAGE).inner_margin(egui::Margin { left: 12, right: 16, top: 8, bottom: 6 }))
+            .frame(egui::Frame::NONE.fill(chrome_palette().page).inner_margin(egui::Margin { left: 12, right: 16, top: 2, bottom: 6 }))
             .show(ui, |ui| {
                 self.share.logic(link, ui.ctx());
                 // Version history is a mode of its own, as in Google Docs: its bar replaces the
@@ -1173,6 +1298,7 @@ impl Shell {
                 self.toolbar(app, ui, may_edit);
             });
         self.version_history(app, ui, link);
+        self.comments_panel(app, ui);
         self.zoom_on_open(app, ui.available_width());
         app.session.view.max_page_cols = self.flags.pages.max_cols();
         self.share.ui(ui.ctx());
@@ -1190,6 +1316,7 @@ impl Shell {
         }
         self.emoji.ui(app, ui.ctx());
         self.shortcuts.ui(ui.ctx(), MENUS);
+        self.command_search(app, ui.ctx(), link);
         if self.flags.words {
             self.word_count.ui(app, ui.ctx());
         }
@@ -1230,6 +1357,65 @@ impl Shell {
         }
     }
 
+    /// View › Comments options › Show comment side-bar: Comments in the shared right-hand side
+    /// panel (card #54), the same width, header, close button and resize edge as every other
+    /// panel. The room it takes is left free on the right before the page is drawn, so on a wide
+    /// window the page moves aside; narrower, the panel lies over it. The threads are WordCraft's
+    /// (`WordApp::comments_body`); everything else here is the panel.
+    fn comments_panel(&mut self, app: &mut WordApp, ui: &mut Ui) {
+        const ID: &str = "docs-comments";
+        app.set_comments_hosted(true);
+        // One colour per account: comment avatars match the account avatar and history dots.
+        app.set_person_colour(starbase_design::ui::account_colour);
+        let ctx = ui.ctx().clone();
+        let mut open = app.session.view.comments_pane;
+        let area = ui.available_rect_before_wrap();
+        restore_side(&ctx, ID);
+        let room = starbase_design::ui::side_room(&ctx, ID, area.width(), open);
+        if room > 0.0 {
+            egui::Panel::right("stardocs_comments_room").exact_size(room).frame(egui::Frame::NONE).show_separator_line(false).show(ui, |_| ());
+        }
+        let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+        let mut add = false;
+        // The shared layer above the page (card #109): an Area of our own sized to the whole page
+        // area, drawn every frame even with the panel shut, lay over the page and took its clicks
+        // (it was movable, so it sensed drags) and its wheel scrolling: Docs could not be typed in.
+        let sp = starbase_design::ui::side_panel_on_top(&ctx, look, ID, "Comments", area, &mut open, |c| {
+            let r = c.add(starbase_design::ui::secondary_button(look, "Add a comment"));
+            target(c.ctx(), "comments:add", r.rect);
+            add = r.clicked();
+            c.add_space(8.0);
+            if !app.comments_body(c) {
+                starbase_design::ui::empty_state(c, look, "No comments yet", "Select some text, then add a comment.", None);
+            }
+        });
+        if add {
+            run(app, "review.newComment", json!({"text": ""}));
+        }
+        if open != app.session.view.comments_pane {
+            run(app, "view.commentsPane", json!({"value": open}));
+        }
+        self.comments_side = (sp.inner.is_some(), sp.width, sp.pushed);
+        if sp.inner.is_some() {
+            target(&ctx, "comments:panel", sp.rect);
+            if let Some(c) = &sp.close {
+                target(&ctx, "comments:close", c.rect);
+            }
+            if let Some(g) = sp.grip {
+                target(&ctx, "comments:resize", g);
+            }
+        }
+        if sp.changed {
+            save_side(&ctx, ID);
+        }
+    }
+
+    /// Opens File › Version history, as the menu does (tests).
+    #[cfg(test)]
+    pub fn open_history(&mut self) {
+        self.flags.history = true;
+    }
+
     /// File › Version history: the panel on the right (drawn before the page, so the page takes
     /// the room left), the naming dialog, and what they ask of the server link.
     fn version_history(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) {
@@ -1247,7 +1433,7 @@ impl Shell {
         self.history.dialog(ui.ctx());
         for ask in self.history.take_asks() {
             let Some(link) = server else {
-                if ask == Ask::Load {
+                if let Ask::Load(_) = ask {
                     self.history.loaded(Err(crate::versions::NO_SERVER.to_string()));
                 } else if let Ask::Name(..) = ask {
                     app.status(crate::versions::NO_SERVER.to_string());
@@ -1255,7 +1441,7 @@ impl Shell {
                 continue;
             };
             match ask {
-                Ask::Load => link.load_history(),
+                Ask::Load(all) => link.load_history(all),
                 Ask::Show(v) if v == crate::versions::CURRENT => link.end_preview(),
                 Ask::Show(v) => {
                     // Edits not saved yet go to the server before the earlier version is shown.
@@ -1266,20 +1452,27 @@ impl Shell {
                 }
                 Ask::Restore(v) => {
                     let when = self.history.list.iter().flatten().find(|x| x.id == v).map(|x| crate::versions::when(x.saved)).unwrap_or_default();
-                    self.history.selected = crate::versions::CURRENT.to_string();
+                    self.history.restoring();
                     link.restore_version(&v, &when);
                 }
+                // Undo of a restore: no `restoring` (it would show a second "Restored …" message
+                // for the version just selected).
+                Ask::Undo(v) => link.restore_version(&v, ""),
                 Ask::Copy(v) => link.copy_version(&v),
                 Ask::Name(v, name) => link.name_version(&v, &name),
                 Ask::Close => link.end_preview(),
             }
         }
         // While the history shows, the document is read-only (whichever version is shown).
+        // Checked every frame, not only when the history opens: showing an older version loads
+        // it as a new session (not viewing), and in Chromium that can land after the history
+        // opened, which left the old version editable.
         match (self.history.open, self.history_mode) {
             (true, None) => {
                 self.history_mode = Some(Mode::of(app));
                 set_mode(app, Mode::Viewing);
             }
+            (true, Some(_)) if Mode::of(app) != Mode::Viewing => set_mode(app, Mode::Viewing),
             (false, Some(mode)) => {
                 self.history_mode = None;
                 set_mode(app, mode);
@@ -1329,6 +1522,10 @@ impl Shell {
         // would otherwise match it too (egui ignores an extra Shift).
         if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(ctrl_alt | Modifiers::SHIFT, Key::H))) {
             self.flags.history = true;
+        }
+        // Escape leaves the version history, like its back arrow (the naming dialog takes its own Escape).
+        if self.history.open && !self.history.naming() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.history.close();
         }
         // Ctrl+Enter on a selected picture, shape or chart: Docs keeps the object and breaks the
         // page after it. WordCraft would type the break over the selection (deleting the object),
@@ -1380,6 +1577,37 @@ impl Shell {
         }
     }
 
+    /// Alt+/: every menu command in one searchable list (the shared box); a pick runs as the menu would.
+    fn command_search(&mut self, app: &mut WordApp, ctx: &egui::Context, link: Option<&Link>) {
+        self.palette.keys(ctx, false);
+        if !self.palette.is_open() {
+            return;
+        }
+        let all = menu_commands();
+        let commands: Vec<starbase_cmdsearch::Command> = all
+            .iter()
+            .enumerate()
+            .map(|(i, (label, id, _, keys))| starbase_cmdsearch::Command::new(i.to_string(), label.clone(), *keys).enabled(!greyed(app, id)))
+            .collect();
+        let look = starbase_cmdsearch::Look {
+            card: palette_card(),
+            text: chrome_palette().text,
+            dim: chrome_palette().text_dim,
+            hover: chrome_palette().menu_hover,
+            radius: 8,
+        };
+        let picked = self.palette.ui(ctx, &look, &commands);
+        if !self.palette.is_open() {
+            // The page takes the keyboard back once the box has gone (canvas.rs waits for modals).
+            app.canvas.want_focus = true;
+        }
+        if let Some(i) = picked
+            && let Some((_, id, p, _)) = i.parse::<usize>().ok().and_then(|i| all.get(i))
+        {
+            run_menu(app, ctx, &mut self.flags, link, id, params(p));
+        }
+    }
+
     fn toolbar(&mut self, app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
         let editable = may_edit && Mode::of(app) != Mode::Viewing;
         let cur = current(app);
@@ -1388,84 +1616,91 @@ impl Shell {
         // A selected picture: Docs swaps the text tools for the picture's (crop, replace, wrapping).
         let picture = editable && picture_wrap(app).is_some();
         self.picture_shown = picture;
-        if self.picture_widths == [0.0; 5] {
-            self.picture_widths = GUESSED_PICTURE_WIDTHS;
-        }
-        let (groups, widths): (&[Group], &mut [f32]) =
-            if picture { (&PICTURE_GROUPS, &mut self.picture_widths[..]) } else { (&GROUPS, &mut self.widths[..]) };
+        let groups: &[Group] = if picture { &PICTURE_GROUPS } else { &GROUPS };
+        let salt = if picture { "docs-picture" } else { "docs-text" };
         let in_more = &mut self.in_more;
         let right_end = &mut self.right_end;
         let room_seen = &mut self.room;
-        let mut tools = Tools { app, cur: &cur, fonts: &fonts, custom: &mut self.custom };
-        egui::Frame::NONE.fill(TOOLBAR).corner_radius(24.0).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                flat(ui);
-                tight(ui);
-                // As many groups as fit, in order; the rest go into the ⋮ menu (as Docs does),
-                // leaving room for the mode box and arrow at the right end.
-                // The right end's width as drawn last frame (a guess before the first).
-                let mut room = ui.available_width() - if *right_end > 0.0 { *right_end + 8.0 } else { RIGHT_END };
-                *room_seen = room;
-                let mut shown = groups.len();
-                let mut used = 0.0;
-                for (i, w) in widths.iter().enumerate() {
-                    if used + w > room {
-                        shown = i;
-                        break;
-                    }
-                    used += w;
-                }
-                if shown < groups.len() {
-                    room -= MORE;
-                    used = 0.0;
-                    shown = widths
+        let tools = std::cell::RefCell::new(Tools { app, cur: &cur, fonts: &fonts, custom: &mut self.custom });
+        let framed =
+            egui::Frame::NONE.fill(chrome_palette().toolbar).corner_radius(24.0).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    flat(ui);
+                    tight(ui);
+                    // As many groups as fit, in order; the rest go into the "..." menu (the shared
+                    // overflow_toolbar), leaving room for the mode box and arrow at the right end
+                    // (its width as drawn last frame, a guess before the first).
+                    let reserve = if *right_end > 0.0 { *right_end + 8.0 } else { RIGHT_END };
+                    *room_seen = ui.available_width() - reserve;
+                    let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+                    let n = groups.len();
+                    let mut items: Vec<starbase_design::ui::ToolbarItem> = groups
                         .iter()
-                        .take_while(|w| {
-                            used += *w;
-                            used <= room
-                        })
-                        .count();
-                }
-                *in_more = groups.len() - shown;
-                ui.add_enabled_ui(editable, |ui| {
-                    for (i, g) in groups.iter().take(shown).enumerate() {
-                        let x = ui.cursor().left();
-                        tools.draw(ui, *g);
-                        if i + 1 < groups.len() {
-                            bar(ui);
-                        }
-                        widths[i] = ui.cursor().left() - x;
-                    }
-                    if shown < groups.len() {
-                        icon_menu(ui, "more_vert", "More", |ui| {
-                            for g in &groups[shown..] {
-                                ui.horizontal(|ui| {
-                                    flat(ui);
-                                    tight(ui);
-                                    tools.draw(ui, *g);
-                                });
+                        .enumerate()
+                        .map(|(i, g)| {
+                            let g = *g;
+                            let tools = &tools;
+                            starbase_design::ui::ToolbarItem {
+                                name: g.name(),
+                                draw: Box::new(move |ui: &mut Ui, place| match place {
+                                    starbase_design::ui::Place::Bar => {
+                                        tools.borrow_mut().draw(ui, g);
+                                        if i + 1 < n {
+                                            bar(ui);
+                                        }
+                                    }
+                                    starbase_design::ui::Place::Menu => {
+                                        ui.horizontal(|ui| {
+                                            flat(ui);
+                                            tight(ui);
+                                            tools.borrow_mut().draw(ui, g);
+                                        });
+                                    }
+                                }),
                             }
-                        });
+                        })
+                        .collect();
+                    let out = ui
+                        .add_enabled_ui(editable, |ui| {
+                            starbase_design::ui::overflow_toolbar(ui, look, salt, reserve, icons::icon("more_vert"), &mut items)
+                        })
+                        .inner;
+                    *in_more = out.hidden;
+                    if let Some(r) = out.more {
+                        target(ui.ctx(), "toolbar:more", r);
                     }
+                    // The right end: the mode switch and the compact-mode arrow (Docs' "Hide the menus").
+                    let end = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let start = ui.cursor().right();
+                        let (icon, tip) = if flags.compact {
+                            ("keyboard_arrow_down", "Show the menus (Ctrl+Shift+F)")
+                        } else {
+                            ("keyboard_arrow_up", "Hide the menus (Ctrl+Shift+F)")
+                        };
+                        // Card 52: in compact mode the way back is labelled ("Show menus").
+                        let arrow = if flags.compact {
+                            let b = starbase_design::ui::quiet_button(
+                                starbase_design::ui::Look::pick(crate::theme::is_dark()),
+                                None,
+                                "Show menus",
+                                false,
+                            );
+                            ui.add(b.min_size(vec2(32.0, 28.0))).on_hover_text(tip)
+                        } else {
+                            icon_button(ui, icon, false).on_hover_text(tip)
+                        };
+                        target(ui.ctx(), "toolbar:compact", arrow.rect);
+                        if arrow.clicked() {
+                            flags.compact = !flags.compact;
+                        }
+                        mode_switch(tools.borrow_mut().app, ui, may_edit);
+                        start - ui.cursor().right()
+                    });
+                    *right_end = end.inner;
                 });
-                // The right end: the mode switch and the compact-mode arrow (Docs' "Hide the menus").
-                let end = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let start = ui.cursor().right();
-                    let (icon, tip) = if flags.compact {
-                        ("keyboard_arrow_down", "Show the menus (Ctrl+Shift+F)")
-                    } else {
-                        ("keyboard_arrow_up", "Hide the menus (Ctrl+Shift+F)")
-                    };
-                    if icon_button(ui, icon, false).on_hover_text(tip).clicked() {
-                        flags.compact = !flags.compact;
-                    }
-                    mode_switch(tools.app, ui, may_edit);
-                    start - ui.cursor().right()
-                });
-                *right_end = end.inner;
             });
-        });
+        target(ui.ctx(), "chrome:toolbar", framed.response.rect);
     }
 
     /// Docs' custom colour: a small dialog with a colour picker, opened from the text colour menu.
@@ -1475,12 +1710,12 @@ impl Shell {
         let Some(mut text) = self.restart.take() else { return };
         let mut done = None;
         let modal = egui::Modal::new(egui::Id::unique("stardocs_restart_numbering"))
-            .frame(egui::Frame::popup(&ctx.global_style()).fill(Color32::WHITE).corner_radius(8.0).inner_margin(20.0));
+            .frame(egui::Frame::popup(&ctx.global_style()).fill(chrome_palette().card).corner_radius(8.0).inner_margin(20.0));
         let shown = modal.show(ctx, |ui| {
-            ui.label(RichText::new("Restart numbering").size(18.0).color(TEXT));
+            ui.label(RichText::new("Restart numbering").size(18.0).color(chrome_palette().text));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Start at").size(14.0).color(TEXT));
+                ui.label(RichText::new("Start at").size(14.0).color(chrome_palette().text));
                 let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(80.0));
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Start at"));
                 if std::mem::take(&mut self.restart_focus) {
@@ -1520,9 +1755,9 @@ impl Shell {
         let Some(mut c) = self.custom else { return };
         let mut done = None;
         let modal = egui::Modal::new(egui::Id::unique("stardocs_custom_colour"))
-            .frame(egui::Frame::popup(&ctx.global_style()).fill(Color32::WHITE).corner_radius(8.0).inner_margin(20.0));
+            .frame(egui::Frame::popup(&ctx.global_style()).fill(chrome_palette().card).corner_radius(8.0).inner_margin(20.0));
         let shown = modal.show(ctx, |ui| {
-            ui.label(RichText::new("Custom colour").size(18.0).color(TEXT));
+            ui.label(RichText::new("Custom colour").size(18.0).color(chrome_palette().text));
             ui.add_space(8.0);
             egui::widgets::color_picker::color_picker_color32(ui, &mut c, egui::widgets::color_picker::Alpha::Opaque);
             ui.add_space(8.0);
@@ -1567,12 +1802,28 @@ enum Group {
     /// Its text wrapping, one button a way as Docs shows them.
     Wrap,
 }
+impl Group {
+    /// The group's name for the test hook.
+    fn name(self) -> &'static str {
+        match self {
+            Group::History => "history",
+            Group::Zoom => "zoom",
+            Group::Style => "style",
+            Group::Font => "font",
+            Group::Size => "size",
+            Group::Text => "text",
+            Group::Insert => "insert",
+            Group::Align => "align",
+            Group::Lists => "lists",
+            Group::Picture => "picture",
+            Group::Wrap => "wrap",
+        }
+    }
+}
 const GROUPS: [Group; 9] =
     [Group::History, Group::Zoom, Group::Style, Group::Font, Group::Size, Group::Text, Group::Insert, Group::Align, Group::Lists];
-pub const GUESSED_WIDTHS: [f32; 9] = [151.0, 79.0, 129.0, 109.0, 99.0, 151.0, 95.0, 151.0, 168.0];
 /// The toolbar while a picture is selected, as Docs': the text tools give way to the picture's.
 const PICTURE_GROUPS: [Group; 5] = [Group::History, Group::Zoom, Group::Insert, Group::Picture, Group::Wrap];
-const GUESSED_PICTURE_WIDTHS: [f32; 5] = [151.0, 79.0, 95.0, 125.0, 155.0];
 /// The picture tools' wrapping buttons: Format › Image › Text wrapping's ways, with their icons.
 const WRAPS: [(&str, &str, &str); 5] = [
     ("art_track", "In line with text", "inline"),
@@ -1600,7 +1851,6 @@ fn picture_wrap(app: &WordApp) -> Option<&'static str> {
 }
 /// Room kept for the mode box and the compact-mode arrow, and for the ⋮ button.
 const RIGHT_END: f32 = 170.0;
-const MORE: f32 = 34.0;
 
 /// What the toolbar's groups draw with.
 struct Tools<'a> {
@@ -1765,7 +2015,7 @@ fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
         Mode::Suggesting => ("rate_review", "Suggesting"),
         Mode::Editing => ("edit", "Editing"),
     };
-    let text = RichText::new(label).size(14.0).color(TEXT_DIM);
+    let text = RichText::new(label).size(14.0).color(chrome_palette().text_dim);
     let button = match icons::icon(icon) {
         Some(img) => Button::image_and_text(img, text),
         None => Button::new(text),
@@ -1789,7 +2039,7 @@ fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
             (Mode::Suggesting, "rate_review", "Suggesting", "Edits become suggestions"),
             (Mode::Viewing, "visibility", "Viewing", "Read or print the final document"),
         ] {
-            let text = RichText::new(format!("{title}\n{about}")).size(14.0).color(TEXT);
+            let text = RichText::new(format!("{title}\n{about}")).size(14.0).color(chrome_palette().text);
             let item = match icons::icon(icon) {
                 Some(img) => Button::image_and_text(img, text),
                 None => Button::new(text),
@@ -1822,88 +2072,131 @@ fn font_names(app: &mut WordApp) -> Vec<String> {
 }
 
 impl Shell {
+    /// Card 52 (design A5, shared with Sheets and Slides: starbase_design::header): logo spanning
+    /// two lines; line 1 = name (middle truncated, full name on hover, click to rename) + save chip
+    /// (= version history); line 2 = the menus, overflowing into "More"; right block = Search
+    /// menus, comments, Share, account, always visible.
     fn title_and_menus(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) {
-        ui.horizontal(|ui| {
-            ui.add_space(4.0);
-            let logo = ui.add(icons::logo(36.0).sense(egui::Sense::click()));
-            ui.add_space(6.0);
-            if let Some(link) = link {
-                if logo.on_hover_text(Link::HOME_TIP).clicked() {
-                    link.home();
-                }
-            } else {
-                logo.on_hover_text("Starbase Docs");
-            }
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.horizontal(|ui| self.title(app, ui, link));
-                ui.horizontal(|ui| {
-                    flat(ui);
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.spacing_mut().button_padding = vec2(7.0, 2.0);
-                    for (title, items) in MENUS {
-                        menu_bar_menu(ui, title, |ui| menu_items(app, ui, &mut self.flags, items, link));
+        let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+        let info = link
+            .map(|l| self.save_info(app, l))
+            .unwrap_or_else(|| starbase_savestate::SaveInfo { kind: starbase_savestate::SaveKind::Offline, ..Default::default() });
+        let share = match link {
+            // Opening failed (or hasn't finished), or a share is being saved: greyed.
+            Some(l) if l.id().is_some() && l.name().is_empty() => Some(false),
+            Some(_) if self.share.waiting() => Some(false),
+            // A document on this computer (the desktop program's local mode): no Share.
+            Some(l) if !l.can_share() => None,
+            // Viewers and commenters: greyed with the note, never hidden (share_rule, James 2026-11-30).
+            Some(l) if !share_allowed(l.view_only(), l.comment_only()) => Some(false),
+            Some(_) => Some(true),
+            None => Some(false),
+        }
+        .map(|enabled| starbase_design::header::Share { enabled, shared_with: None });
+        let bar = starbase_design::header::Bar {
+            save: &info,
+            dark: crate::theme::is_dark(),
+            page: chrome_palette().page,
+            comments: Some(is_on(app, &self.flags, "commentsPane")),
+            share,
+            search: true,
+        };
+        let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
+        let mut switch = None;
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), starbase_design::header::HEIGHT), egui::Sense::hover());
+        let out = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
+                    starbase_design::header::Part::Logo => {
+                        // The app switcher (card #51): the same logo button and seven-app panel as Sheets and Drive.
+                        let sw = starbase_design::topbar::app_switcher(ui, look, Some(icons::logo(starbase_design::topbar::LOGO)), "docs");
+                        for (name, rect) in &sw.targets {
+                            target(ui.ctx(), name, *rect);
+                        }
+                        switch = sw.chosen;
+                        None
                     }
-                });
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // Your avatar at the far right, as in Starbase Sheets and Slides: a small menu
-                // with who you are and the way back to the home screen.
-                #[cfg(target_arch = "wasm32")]
-                if let Some((name, username, colour)) = link.and_then(Link::me) {
-                    ui.add_space(8.0);
-                    let r = crate::share::avatar(ui, &name, &colour, 32.0).on_hover_text(format!("{name} ({username})"));
-                    egui::Popup::menu(&r).show(|ui| {
-                        ui.set_min_width(240.0);
-                        ui.add_space(6.0);
-                        ui.vertical_centered(|ui| {
-                            crate::share::avatar(ui, &name, &colour, 56.0);
-                            ui.label(RichText::new(format!("Hi, {name}!")).size(18.0).color(TEXT));
-                            ui.label(RichText::new(&username).size(13.0).color(TEXT_DIM));
+                    starbase_design::header::Part::Name(room) => {
+                        ui.scope(|ui| {
+                            ui.set_max_width(room);
+                            self.title(app, ui, link, room);
                         });
-                        ui.add_space(6.0);
-                        if ui.button(RichText::new("Starbase home").size(14.0).color(TEXT)).clicked() {
-                            if let Some(l) = link {
-                                l.home();
-                            }
-                            ui.close();
+                        None
+                    }
+                    starbase_design::header::Part::Menu(i) => {
+                        flat(ui);
+                        ui.spacing_mut().button_padding = vec2(starbase_design::header::MENU_PAD, 2.0);
+                        let (title, items) = MENUS[i];
+                        Some(menu_bar_menu(ui, title, |ui| menu_items(app, ui, &mut self.flags, items, link)))
+                    }
+                    starbase_design::header::Part::MoreGroup(i) => {
+                        menu_items(app, ui, &mut self.flags, MENUS[i].1, link);
+                        None
+                    }
+                    starbase_design::header::Part::Account => {
+                        // Your avatar: who you are and the way back to the home screen.
+                        #[cfg(target_arch = "wasm32")]
+                        if let Some((name, username, colour)) = link.and_then(Link::me) {
+                            let r = crate::share::avatar(ui, &name, &colour, starbase_design::topbar::ACCOUNT)
+                                .on_hover_text(format!("{name} ({username})"));
+                            egui::Popup::menu(&r).show(|ui| {
+                                ui.set_min_width(240.0);
+                                ui.add_space(6.0);
+                                ui.vertical_centered(|ui| {
+                                    crate::share::avatar(ui, &name, &colour, 56.0);
+                                    ui.label(RichText::new(format!("Hi, {name}!")).size(18.0).color(chrome_palette().text));
+                                    ui.label(RichText::new(&username).size(13.0).color(chrome_palette().text_dim));
+                                });
+                                ui.add_space(6.0);
+                                if ui.button(RichText::new("Starbase home").size(14.0).color(chrome_palette().text)).clicked() {
+                                    if let Some(l) = link {
+                                        l.home();
+                                    }
+                                    ui.close();
+                                }
+                            });
+                            return Some(r);
                         }
-                    });
-                    ui.add_space(8.0);
-                }
-                let label = if self.share.waiting() { "Saving…" } else { "Share" };
-                let share = Button::new(RichText::new(label).size(14.0).color(TEXT)).fill(SHARE).corner_radius(18.0).min_size(vec2(84.0, 36.0));
-                match link {
-                    // Opening failed (or hasn't finished): nothing to share yet.
-                    Some(link) if link.id().is_some() && link.name().is_empty() && !self.share.waiting() => {
-                        ui.add_enabled(false, share).on_disabled_hover_text("The document isn't open");
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let _ = ui;
+                        None
                     }
-                    // A document on this computer (the desktop program's local mode): no one to
-                    // share with, so no button.
-                    Some(link) if !link.can_share() => {}
-                    Some(link) => {
-                        if ui.add(share).on_hover_text("Share this document with people on this server").clicked() {
-                            self.share.ask(app, link, ui.ctx());
-                        }
-                    }
-                    None => {
-                        ui.add_enabled(false, share)
-                            .on_disabled_hover_text("Sharing needs a Starbase server: open the document from the home screen");
-                    }
-                }
-                // Docs' comment history button: opens WordCraft's comments panel.
-                ui.add_space(8.0);
-                flat(ui);
-                let open = is_on(app, &self.flags, "commentsPane");
-                if icon_button(ui, "comment", open).on_hover_text("Show all comments").clicked() {
-                    run(app, "view.commentsPane", json!({}));
-                }
-            });
-        });
+                })
+            })
+            .inner;
+        if let Some(slug) = switch {
+            go_app(link, slug);
+        }
+        for (name, rect) in &out.targets {
+            target(ui.ctx(), name, *rect);
+        }
+        // The old names the tests and scripts know.
+        for (old, new) in [("save-icon", "bar:save"), ("comments-button", "bar:comments")] {
+            if let Some((_, r)) = out.targets.iter().find(|t| t.0 == new) {
+                target(ui.ctx(), old, *r);
+            }
+        }
+        target(ui.ctx(), "chrome:title-menus", rect);
+        self.bar = Some((info.kind.word(), ""));
+        self.header = Some((out.chip.clone(), out.menus_shown, MENUS.len(), out.gap));
+        if out.comments {
+            run(app, "view.commentsPane", json!({}));
+        }
+        if out.history && link.is_some() && info.history {
+            self.flags.history = true;
+        }
+        if out.search {
+            self.palette.open(starbase_cmdsearch::Mode::Search);
+        }
+        if out.share
+            && let Some(l) = link
+        {
+            self.share.ask(app, l, ui.ctx());
+        }
     }
 
     /// The document's name (click to rename a server document) and, beside it, how saving is going.
-    fn title(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) {
+    fn title(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>, room: f32) {
         let server_name = link.map(Link::name).filter(|n| !n.is_empty());
         let stem = match &server_name {
             Some(n) => n.rsplit_once('.').map_or(n.as_str(), |(s, _)| s).to_string(),
@@ -1927,13 +2220,13 @@ impl Shell {
             // Docs' rename box hugs the name (it grows as you type), with a 2 px blue outline and
             // 4 px corners.
             let font = egui::FontId::proportional(18.0);
-            let width = ui.painter().layout_no_wrap(text.clone(), font.clone(), TEXT).size().x + 18.0; // the 6 px margins, and room for the caret
+            let width = ui.painter().layout_no_wrap(text.clone(), font.clone(), chrome_palette().text).size().x + 18.0; // the 6 px margins, and room for the caret
             let edit = ui
                 .scope(|ui| {
                     let v = ui.visuals_mut();
-                    v.selection.stroke = Stroke::new(2.0, BLUE);
+                    v.selection.stroke = Stroke::new(2.0, chrome_palette().accent);
                     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
-                        w.bg_stroke = Stroke::new(2.0, BLUE);
+                        w.bg_stroke = Stroke::new(2.0, chrome_palette().accent);
                         w.corner_radius = egui::CornerRadius::same(4);
                     }
                     ui.add(egui::TextEdit::singleline(text).font(font).margin(vec2(6.0, 0.0)).desired_width(width.clamp(40.0, 600.0)))
@@ -1956,31 +2249,21 @@ impl Shell {
                 self.renaming = None;
             }
         } else {
-            let label = ui.add(egui::Label::new(RichText::new(&stem).size(18.0).color(TEXT)).sense(egui::Sense::click()));
-            if (server_name.is_some() || new_doc) && label.on_hover_text("Rename").clicked() {
+            // Card 52: cut in the middle to fit; the full name on hover and in the rename box.
+            let shown = starbase_design::header::fit_name(ui, &stem, room);
+            let label = ui.add(
+                egui::Label::new(RichText::new(shown).size(starbase_design::header::NAME_TEXT).color(chrome_palette().text))
+                    .sense(egui::Sense::click()),
+            );
+            if (server_name.is_some() || new_doc) && label.on_hover_text(&stem).clicked() {
                 self.renaming = Some(stem.clone());
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(RENAME), true));
             }
         }
-        if let Some(link) = link {
-            // The save-state icon shared with Sheets and Slides (to-do 3 row 38); its card says
-            // what the old text beside the name said, shorter.
-            ui.add_space(6.0);
-            let info = self.save_info(app, link);
-            let pal = starbase_savestate::SavePalette::house(TEXT_DIM, PAGE);
-            let out = starbase_savestate::save_icon(ui, &info, &pal);
-            target(ui.ctx(), "save-icon", out.response.rect);
-            if let Some(card) = out.card {
-                target(ui.ctx(), "save-icon-card", card);
-            }
-            if out.response.clicked() && info.history {
-                self.flags.history = true;
-            }
-            if let Some(notice) = link.notice() {
-                ui.add_space(10.0);
-                ui.add(egui::Label::new(RichText::new(&notice).size(13.0).color(Color32::from_rgb(0x8a, 0x5a, 0x00))).truncate());
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
-            }
+        if let Some(notice) = link.and_then(Link::notice) {
+            ui.add_space(10.0);
+            ui.add(egui::Label::new(RichText::new(&notice).size(13.0).color(chrome_palette().notice)).truncate());
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
         }
     }
 }
@@ -1995,11 +2278,6 @@ const ROW_INSET: f32 = 16.0;
 /// The icon column: 20 px icons (or ticks), 12 px before the label.
 const ICON: f32 = 20.0;
 const ICON_GAP: f32 = 12.0;
-/// Shortcuts and submenu arrows: Docs' grey.
-const KEYS_GREY: Color32 = Color32::from_rgb(0x5F, 0x63, 0x68);
-/// Menu dividers.
-const MENU_LINE: Color32 = Color32::from_rgb(0xDA, 0xDC, 0xE0);
-
 /// Sets a menu's `Ui` up the Docs way: flat full-width one-line rows, 32 px tall, grey on
 /// hover (the frame round it is [`docs_menu_style`]).
 fn menu_look(ui: &mut Ui) {
@@ -2013,9 +2291,9 @@ fn menu_look(ui: &mut Ui) {
     let w = &mut st.visuals.widgets;
     for (state, fill) in [
         (&mut w.inactive, Color32::TRANSPARENT),
-        (&mut w.hovered, crate::theme::MENU_HOVER),
-        (&mut w.active, crate::theme::HOVER),
-        (&mut w.open, crate::theme::MENU_HOVER),
+        (&mut w.hovered, chrome_palette().menu_hover),
+        (&mut w.active, chrome_palette().hover),
+        (&mut w.open, chrome_palette().menu_hover),
     ] {
         state.bg_stroke = Stroke::NONE;
         state.weak_bg_fill = fill;
@@ -2036,19 +2314,51 @@ fn docs_menu_style() -> egui::style::StyleModifier {
 }
 
 /// One of the menu bar's menus with [`docs_menu_style`].
-fn menu_bar_menu(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+fn menu_bar_menu(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) -> egui::Response {
     let config = egui::containers::menu::MenuConfig::new().style(docs_menu_style());
-    let (r, _) = egui::containers::menu::MenuButton::new(RichText::new(title).size(14.0).color(TEXT)).config(config).ui(ui, add);
+    let (r, _) = egui::containers::menu::MenuButton::new(RichText::new(title).size(14.0).color(chrome_palette().text)).config(config).ui(ui, add);
     target(ui.ctx(), &format!("menu:{title}"), r.rect);
+    r
 }
 
 /// Where the labelled controls were last drawn, keyed by label, with the pass that drew them.
 #[derive(Clone, Default)]
 struct Targets(std::collections::BTreeMap<String, (u64, egui::Rect)>);
 
+/// A side panel's remembered open state and width, put back on the web the first time it is
+/// asked for (desktop: the egui memory is persisted by the shell).
+fn restore_side(ctx: &egui::Context, id: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let done = egui::Id::unique(("side-panel-restored", id));
+        if !ctx.data(|d| d.get_temp::<bool>(done).unwrap_or(false)) {
+            ctx.data_mut(|d| d.insert_temp(done, true));
+            if let Some(st) = web_sys::window()
+                .and_then(|w| w.local_storage().ok().flatten())
+                .and_then(|s| s.get_item(&format!("starbase.side.{id}")).ok().flatten())
+                .and_then(|t| starbase_design::ui::SideState::from_text(&t))
+            {
+                starbase_design::ui::set_side_state(ctx, id, st);
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (ctx, id);
+}
+
+/// Saves a side panel's open state and width for the next visit (web: local storage).
+fn save_side(ctx: &egui::Context, id: &str) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = s.set_item(&format!("starbase.side.{id}"), &starbase_design::ui::side_state(ctx, id).to_text());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (ctx, id);
+}
+
 /// Remembers where a menu or menu entry was drawn, for the test hook's `targets`: real-click
 /// tests read the spot from there instead of guessing positions (as in Starbase Sheets).
-fn target(ctx: &egui::Context, label: &str, rect: egui::Rect) {
+pub(crate) fn target(ctx: &egui::Context, label: &str, rect: egui::Rect) {
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Targets>(egui::Id::NULL).0.insert(label.to_owned(), (pass, rect)));
 }
@@ -2058,8 +2368,11 @@ fn target(ctx: &egui::Context, label: &str, rect: egui::Rect) {
 pub fn targets(ctx: &egui::Context) -> serde_json::Value {
     let all = ctx.data(|d| d.get_temp::<Targets>(egui::Id::NULL)).unwrap_or_default().0;
     let last = all.values().map(|(p, _)| *p).max().unwrap_or(0);
-    let map: serde_json::Map<String, serde_json::Value> =
+    let mut map: serde_json::Map<String, serde_json::Value> =
         all.into_iter().filter(|(_, (p, _))| p + 1 >= last).map(|(k, (_, r))| (k, serde_json::json!([r.center().x, r.center().y]))).collect();
+    for (name, x, y) in starbase_cmdsearch::targets(ctx) {
+        map.insert(name, serde_json::json!([x, y]));
+    }
     serde_json::Value::Object(map)
 }
 
@@ -2088,8 +2401,11 @@ pub(crate) fn menu_row(icon: Option<&str>, column: bool, label: &str, keys: &str
     let b = row_start(icon, column, label);
     // The shortcut's stretch keeps the label at the left; without one an empty growing space
     // does (an empty shortcut text would add a space to the entry's name).
-    let b =
-        if keys.is_empty() { b.right_text(egui::Atom::grow()) } else { b.shortcut_text(RichText::new(keys.to_string()).size(13.0).color(KEYS_GREY)) };
+    let b = if keys.is_empty() {
+        b.right_text(egui::Atom::grow())
+    } else {
+        b.shortcut_text(RichText::new(keys.to_string()).size(13.0).color(chrome_palette().meta))
+    };
     b.min_size(vec2(width, ROW))
 }
 
@@ -2101,14 +2417,14 @@ fn sub_row(icon: Option<&str>, column: bool, label: &str, width: f32) -> Button<
     let b = row_start(icon, column, label);
     let b = match icons::icon_px("arrow_right", ICON) {
         Some(arrow) => b.right_text(arrow),
-        None => b.right_text(egui::containers::menu::SubMenuButton::arrow_atom(Some(KEYS_GREY))),
+        None => b.right_text(egui::containers::menu::SubMenuButton::arrow_atom(Some(chrome_palette().meta))),
     };
     b.min_size(vec2(width, ROW))
 }
 
 /// A menu row's icon column (an icon, a tick, or the same space blank) and label.
 fn row_start(icon: Option<&str>, column: bool, label: &str) -> Button<'static> {
-    let text = RichText::new(label.to_string()).size(14.0).color(TEXT);
+    let text = RichText::new(label.to_string()).size(14.0).color(chrome_palette().text);
     match icon.and_then(|n| icons::icon_px(n, ICON)) {
         Some(img) if column => Button::image_and_text(img, text),
         // Keeps the label lined up with its iconed neighbours.
@@ -2123,7 +2439,7 @@ fn row_start(icon: Option<&str>, column: bool, label: &str) -> Button<'static> {
 /// How wide a menu is: its longest label plus shortcut, the icon column and the padding (at
 /// least 240 px, as Docs' shortest menus).
 fn menu_width(app: &mut WordApp, ui: &Ui, flags: &Flags, items: &[Item], column: bool) -> f32 {
-    let measure = |t: &str, size: f32| ui.painter().layout_no_wrap(t.to_string(), egui::FontId::proportional(size), TEXT).size().x;
+    let measure = |t: &str, size: f32| ui.painter().layout_no_wrap(t.to_string(), egui::FontId::proportional(size), chrome_palette().text).size().x;
     let widest = items
         .iter()
         .map(|i| {
@@ -2139,7 +2455,7 @@ fn menu_width(app: &mut WordApp, ui: &Ui, flags: &Flags, items: &[Item], column:
 fn menu_sep(ui: &mut Ui, width: f32) {
     ui.add_space(8.0);
     let (r, _) = ui.allocate_exact_size(vec2(width, 1.0), egui::Sense::hover());
-    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, MENU_LINE));
+    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, chrome_palette().menu_line));
     ui.add_space(8.0);
 }
 
@@ -2184,7 +2500,9 @@ fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item],
             Toggle(_, id, key, _) => {
                 // A tick in the icon column when it is on, as Docs' View menu shows.
                 let tick = is_on(app, flags, key).then_some("check");
-                if ui.add_enabled(!greyed(app, id), menu_row(tick, column, label, keys, width)).clicked() {
+                let r = ui.add_enabled(!greyed(app, id), menu_row(tick, column, label, keys, width));
+                target(ui.ctx(), label, r.rect);
+                if r.clicked() {
                     run_menu(app, ui.ctx(), flags, link, id, json!({}));
                     ui.close();
                 }
@@ -2208,7 +2526,8 @@ fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item],
             }
             Sub(_, sub) => {
                 let b = sub_row(icons::menu_icon_name(label), column, label, width);
-                egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| menu_items(app, ui, flags, sub, link));
+                let (r, _) = egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| menu_items(app, ui, flags, sub, link));
+                target(ui.ctx(), label, r.rect);
             }
             Sep => menu_sep(ui, width),
         }
@@ -2279,11 +2598,16 @@ fn table_grid(app: &mut WordApp, ui: &mut Ui) {
             let min = rect.min + vec2(c as f32 * (CELL + GAP), r as f32 * (CELL + GAP));
             let cell = egui::Rect::from_min_size(min, vec2(CELL, CELL));
             let lit = r < pick.0 && c < pick.1;
-            painter.rect_filled(cell, 2.0, if lit { ON } else { Color32::WHITE });
-            painter.rect_stroke(cell, 2.0, Stroke::new(1.0, if lit { BLUE } else { DIVIDER }), egui::StrokeKind::Inside);
+            painter.rect_filled(cell, 2.0, if lit { chrome_palette().active } else { chrome_palette().card });
+            painter.rect_stroke(
+                cell,
+                2.0,
+                Stroke::new(1.0, if lit { chrome_palette().accent } else { chrome_palette().divider }),
+                egui::StrokeKind::Inside,
+            );
         }
     }
-    ui.label(RichText::new(format!("{} × {}", pick.1, pick.0)).size(13.0).color(TEXT_DIM));
+    ui.label(RichText::new(format!("{} × {}", pick.1, pick.0)).size(13.0).color(chrome_palette().text_dim));
     if resp.clicked() {
         run(app, "insert.table", json!({ "rows": pick.0, "cols": pick.1 }));
         ui.close();
@@ -2299,12 +2623,15 @@ fn tight(ui: &mut Ui) {
 }
 
 /// Toolbar and menu bar buttons are flat until hovered, as in Docs: a rounded 4 px grey on hover
-/// ([`HOVER`](crate::theme::HOVER)), darker while pressed or while its menu is open. (StarSheets'
-/// toolbar uses the same colours.) A button that is on (Bold in bold text) is light blue ([`ON`]).
+/// and a stronger shade while pressed or while its menu is open. A selected button uses blue.
 fn flat(ui: &mut Ui) {
-    use crate::theme::{HOVER, PRESSED};
     let w = &mut ui.visuals_mut().widgets;
-    for (state, fill) in [(&mut w.inactive, Color32::TRANSPARENT), (&mut w.hovered, HOVER), (&mut w.active, PRESSED), (&mut w.open, PRESSED)] {
+    for (state, fill) in [
+        (&mut w.inactive, Color32::TRANSPARENT),
+        (&mut w.hovered, chrome_palette().hover),
+        (&mut w.active, chrome_palette().pressed),
+        (&mut w.open, chrome_palette().pressed),
+    ] {
         state.bg_stroke = Stroke::NONE;
         state.weak_bg_fill = fill;
         state.corner_radius = egui::CornerRadius::same(4);
@@ -2315,8 +2642,29 @@ fn flat(ui: &mut Ui) {
 fn bar(ui: &mut Ui) {
     ui.add_space(4.0);
     let (r, _) = ui.allocate_exact_size(vec2(1.0, 20.0), egui::Sense::hover());
-    ui.painter().rect_filled(r, 0.0, DIVIDER);
+    ui.painter().rect_filled(r, 0.0, chrome_palette().divider);
     ui.add_space(4.0);
+}
+
+/// The app switcher's pick: Drive's page for that app (`../?app=<slug>`). The desktop program has
+/// no Drive, so there the logo opens a document as before.
+fn go_app(link: Option<&Link>, slug: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = link;
+        if slug != "docs"
+            && let Some(w) = web_sys::window()
+        {
+            let _ = w.location().set_href(&starbase_design::topbar::switch_url("../", slug));
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = slug;
+        if let Some(l) = link {
+            l.home();
+        }
+    }
 }
 
 fn icon_button(ui: &mut Ui, name: &str, on: bool) -> egui::Response {
@@ -2325,7 +2673,7 @@ fn icon_button(ui: &mut Ui, name: &str, on: bool) -> egui::Response {
         None => Button::new(name),
     };
     // A set fill would also replace the hover and pressed fills: only a button that is on has one.
-    let b = if on { b.fill(ON) } else { b };
+    let b = if on { b.fill(chrome_palette().active) } else { b };
     ui.add(b.corner_radius(4.0).min_size(vec2(26.0, 28.0)))
 }
 
@@ -2407,18 +2755,18 @@ fn drop_menu(ui: &mut Ui, text: &str, width: f32, add: impl FnOnce(&mut Ui)) -> 
         let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
         let p = ui.painter();
         if open || resp.is_pointer_button_down_on() {
-            p.rect_filled(rect, 4.0, crate::theme::PRESSED);
+            p.rect_filled(rect, 4.0, chrome_palette().pressed);
         } else if resp.hovered() {
-            p.rect_filled(rect, 4.0, crate::theme::HOVER);
+            p.rect_filled(rect, 4.0, chrome_palette().hover);
         }
         let room = rect.width() - 6.0 - ARROW - 2.0;
-        let galley = egui::WidgetText::from(RichText::new(text).size(14.0).color(TEXT_DIM)).into_galley(
+        let galley = egui::WidgetText::from(RichText::new(text).size(14.0).color(chrome_palette().text_dim)).into_galley(
             ui,
             Some(egui::TextWrapMode::Truncate),
             room,
             egui::TextStyle::Button,
         );
-        p.galley(egui::pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0), galley, TEXT_DIM);
+        p.galley(egui::pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0), galley, chrome_palette().text_dim);
         if let Some(arrow) = icons::icon_px("arrow_drop_down", ARROW) {
             let at = egui::Rect::from_center_size(egui::pos2(rect.right() - 2.0 - ARROW / 2.0, rect.center().y), vec2(ARROW, ARROW));
             arrow.paint_at(ui, at);
@@ -2446,14 +2794,14 @@ fn size_box(app: &mut WordApp, ui: &mut Ui, size: f64) {
         .char_limit(5)
         .align(egui::Align2::CENTER_CENTER)
         .font(egui::FontId::proportional(14.0))
-        .text_color(TEXT_DIM)
+        .text_color(chrome_palette().text_dim)
         .margin(vec2(4.0, 5.0))
         .background_color(Color32::TRANSPARENT);
     let r = ui
         .scope(|ui| {
             let w = &mut ui.visuals_mut().widgets;
             for s in [&mut w.inactive, &mut w.hovered] {
-                s.bg_stroke = Stroke::new(1.0, TEXT_DIM);
+                s.bg_stroke = Stroke::new(1.0, chrome_palette().text_dim);
             }
             ui.add(edit)
         })
@@ -2511,7 +2859,7 @@ fn palette<'a>(ui: &mut Ui, colours: impl Iterator<Item = (&'a str, &'a str)>, m
             let colour = Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
             let (r, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::click());
             ui.painter().circle_filled(r.center(), 9.0, colour);
-            ui.painter().circle_stroke(r.center(), 9.0, Stroke::new(1.0, DIVIDER));
+            ui.painter().circle_stroke(r.center(), 9.0, Stroke::new(1.0, chrome_palette().divider));
             if resp.on_hover_text(*value).clicked() {
                 pick(value);
                 ui.close();
@@ -2528,4 +2876,59 @@ fn palette<'a>(ui: &mut Ui, colours: impl Iterator<Item = (&'a str, &'a str)>, m
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn should_guard_unload(dirty: bool, save_pending: bool, server_unsaved: bool) -> bool {
     dirty || save_pending || server_unsaved
+}
+
+impl Shell {
+    /// Keeps View › Comments options and WordCraft in step, every frame. A choice just made in
+    /// the menu, or restored for a document just opened, is given to WordCraft: the side-bar open
+    /// or shut, and cards, icons or nothing right of the page. After that WordCraft's own changes
+    /// are followed: the comments button and the side-bar's close button open and shut the
+    /// side-bar (closing it goes back to the choice before it), and a comment added while
+    /// comments are hidden shows them again.
+    fn settle_comments(&mut self, app: &mut WordApp) {
+        let doc = app.session.document_id();
+        let mut pick = self.flags.comments;
+        if self.comments_given.at != Some((doc, pick)) {
+            app.session.view.comments_pane = pick == Comments::SideBar;
+            app.set_comments_beside(pick.beside());
+        } else if app.session.view.comments_pane != (pick == Comments::SideBar) {
+            pick = if app.session.view.comments_pane { Comments::SideBar } else { self.comments_given.back };
+            app.set_comments_beside(pick.beside());
+        } else if pick == Comments::Hidden && app.comments_beside() != CommentsBeside::Hidden {
+            pick = Comments::Expanded;
+        }
+        if pick != Comments::SideBar {
+            self.comments_given.back = pick;
+        }
+        self.flags.comments = pick;
+        self.comments_given.at = Some((doc, pick));
+    }
+}
+
+/// The one Share rule (starbase_design::share_rule): only editors and owners may share.
+fn share_allowed(view_only: bool, comment_only: bool) -> bool {
+    !view_only && !comment_only
+}
+
+#[cfg(test)]
+mod share_rule_tests {
+    use super::share_allowed;
+
+    #[test]
+    fn viewer_and_commenter_greyed_editor_enabled() {
+        assert!(!share_allowed(true, false), "viewer greyed");
+        assert!(!share_allowed(false, true), "commenter greyed");
+        assert!(share_allowed(false, false), "editor/owner enabled");
+    }
+
+    /// Docs' header: viewer and commenter see Share greyed and the note on click; an editor opens it.
+    #[test]
+    fn header_viewer_greyed_with_note_editor_enabled() {
+        use starbase_design::header::{Share, ShareProbe, probe_share};
+        let state = |v, c| Some(Share { enabled: share_allowed(v, c), shared_with: None });
+        let greyed = ShareProbe { shown: true, opened: false, note: true };
+        assert_eq!(probe_share(state(true, false)), greyed, "viewer");
+        assert_eq!(probe_share(state(false, true)), greyed, "commenter");
+        assert_eq!(probe_share(state(false, false)), ShareProbe { shown: true, opened: true, note: false }, "editor");
+    }
 }

@@ -313,52 +313,22 @@ impl ChartPanel {
     pub fn ui(&mut self, app: &mut SheetApp, ui: &mut Ui) {
         let Some(id) = self.chart else { return };
         let Some(chart) = charts(app).into_iter().find(|c| c.id == id) else { return };
-        egui::Panel::right("starsheets_chart_editor")
-            .exact_size(PANEL_W + 32.0 + crate::house::SCROLL_ROOM)
-            .resizable(false)
-            .frame(house::panel_frame())
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Chart editor").size(16.0).color(theme::TEXT));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if house::close_button(ui) {
-                            self.close();
-                        }
-                    });
-                });
-                if self.chart.is_none() {
-                    return;
-                }
-                let tab = *self.tab.get_or_insert(Tab::Setup);
-                ui.horizontal(|ui| {
-                    for (t, label) in [(Tab::Setup, "Setup"), (Tab::Customise, "Customise")] {
-                        let on = tab == t;
-                        let colour = if on { house::GREEN } else { theme::TEXT_DIM };
-                        let r = ui.add(
-                            egui::Button::new(RichText::new(label).size(house::BODY).color(colour))
-                                .frame(false)
-                                .min_size(vec2(PANEL_W / 2.0 - 4.0, 36.0)),
-                        );
-                        if on {
-                            ui.painter().hline(r.rect.x_range().shrink(8.0), r.rect.bottom(), Stroke::new(3.0, house::GREEN));
-                        }
-                        if r.clicked() {
-                            self.tab = Some(t);
-                        }
-                    }
-                });
-                ui.add_space(house::S);
-                egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(crate::house::panel_scroll_height(ui)).show(ui, |ui| {
-                    // White fields inside the scrolling part only: the scroll handle takes the
-                    // fill of the panel around it.
-                    house::form_style(ui);
-                    ui.set_width(PANEL_W);
-                    match tab {
-                        Tab::Setup => self.setup(app, ui, &chart),
-                        Tab::Customise => self.customise(app, ui, &chart),
-                    }
-                });
-            });
+        let closed = crate::panels::framed(ui, "starsheets_chart_editor", "Chart editor", "chart", |ui| {
+            ui.set_width(PANEL_W);
+            let tab = *self.tab.get_or_insert(Tab::Setup);
+            let mut idx = usize::from(tab == Tab::Customise);
+            if house::tabs(ui, &mut idx, &["Setup", "Customise"]) {
+                self.tab = Some(if idx == 1 { Tab::Customise } else { Tab::Setup });
+            }
+            ui.add_space(house::S);
+            match tab {
+                Tab::Setup => self.setup(app, ui, &chart),
+                Tab::Customise => self.customise(app, ui, &chart),
+            }
+        });
+        if closed {
+            self.close();
+        }
     }
 
     fn setup(&mut self, app: &mut SheetApp, ui: &mut Ui, c: &Chart) {
@@ -383,7 +353,7 @@ impl ChartPanel {
         house::label(ui, "Data range", "");
         let source = plain_range(app, c.source.as_deref().unwrap_or_default());
         let draft = self.range_draft.get_or_insert_with(|| source.clone());
-        let r = ui.add(egui::TextEdit::singleline(draft).desired_width(PANEL_W).margin(vec2(house::M, house::S + 1.0)).hint_text("e.g. A1:D10"));
+        let r = house::text_box(ui, "chart:range", draft, "e.g. A1:D10");
         if r.lost_focus() || (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
             let want = draft.trim().to_string();
             if !want.is_empty() && want != source {
@@ -397,7 +367,7 @@ impl ChartPanel {
         house::label(ui, "X-axis", "The labels along the bottom (a range, or empty for none).");
         let cats = plain_range(app, c.series.first().and_then(|s| s.categories.as_deref()).unwrap_or_default());
         let draft = self.x_draft.get_or_insert_with(|| cats.clone());
-        let r = ui.add(egui::TextEdit::singleline(draft).desired_width(PANEL_W).margin(vec2(house::M, house::S + 1.0)).hint_text("e.g. A2:A10"));
+        let r = house::text_box(ui, "chart:xaxis", draft, "e.g. A2:A10");
         if r.lost_focus() || (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
             let want = draft.trim().to_string();
             if want != cats {
@@ -482,8 +452,7 @@ impl ChartPanel {
             };
             house::label(ui, "Title text", "");
             let mut text = now.clone().unwrap_or_default();
-            let r =
-                ui.add(egui::TextEdit::singleline(&mut text).desired_width(PANEL_W).margin(vec2(house::M, house::S + 1.0)).hint_text("Type a title"));
+            let r = house::text_box(ui, "chart:title", &mut text, "Type a title");
             if r.changed() {
                 // Live, as in Sheets; an emptied title is removed.
                 let v = if text.is_empty() { serde_json::Value::Null } else { json!(text) };
@@ -581,7 +550,7 @@ impl ChartPanel {
             let now = [c.value_axis.min, c.value_axis.max];
             for (k, (key, label)) in [("axisMin", "Min"), ("axisMax", "Max")].into_iter().enumerate() {
                 house::label(ui, label, "");
-                if let Some(v) = axis_bound(ui, &mut self.axis_drafts[k], now[k]) {
+                if let Some(v) = axis_bound(ui, if k == 0 { "chart:min" } else { "chart:max" }, &mut self.axis_drafts[k], now[k]) {
                     // A value that doesn't fit yet (a Max below the Min while typing) is left for the next key.
                     let _ = app.run("chart.set", json!({ "chart": id, key: v }));
                 }
@@ -599,9 +568,9 @@ impl ChartPanel {
 
 /// A Min or Max box: the bound as typed (empty = automatic). Returns what to set when the text
 /// changed to a number or to nothing: a number, or null for automatic.
-fn axis_bound(ui: &mut Ui, draft: &mut Option<String>, now: Option<f64>) -> Option<serde_json::Value> {
+fn axis_bound(ui: &mut Ui, salt: &str, draft: &mut Option<String>, now: Option<f64>) -> Option<serde_json::Value> {
     let mut text = draft.clone().unwrap_or_else(|| now.map(|v| v.to_string()).unwrap_or_default());
-    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(PANEL_W).margin(vec2(house::M, house::S + 1.0)).hint_text("Auto"));
+    let r = house::text_box(ui, salt, &mut text, "Auto");
     if r.lost_focus() {
         *draft = None;
     }

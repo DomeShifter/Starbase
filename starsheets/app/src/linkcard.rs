@@ -397,16 +397,12 @@ impl LinkCard {
                     ui.horizontal(|ui| {
                         let button = |ui: &mut Ui, icon: &str, tip: &str| match icons::icon(icon) {
                             Some(img) => ui.add(Button::image(img).frame(false)).on_hover_text(tip),
-                            None => ui.add(Button::new(tip).frame(false)),
+                            None => ui.add(house::quiet(tip)),
                         };
                         if can_open {
                             let label = if matches!(kind, LinkKind::Internal(_)) { "Go to" } else { "Open" };
-                            let open = match icons::icon("open_in_new") {
-                                Some(img) => Button::image_and_text(img, RichText::new(label).size(house::BODY).color(house::BLUE)),
-                                None => Button::new(RichText::new(label).size(house::BODY).color(house::BLUE)),
-                            };
                             if ui
-                                .add(open.frame(false))
+                                .add(house::quiet_with(Some("open_in_new"), label, false))
                                 .on_hover_text(if label == "Open" { "Open in a new tab" } else { "Go to this place" })
                                 .clicked()
                             {
@@ -424,7 +420,7 @@ impl LinkCard {
                                 action = Some(Action::Remove);
                             }
                         }
-                        if !via_hover && ui.add(Button::new("✕").frame(false)).on_hover_text("Close").clicked() {
+                        if !via_hover && ui.add(house::quiet("✕")).on_hover_text("Close").clicked() {
                             action = Some(Action::Close);
                         }
                     });

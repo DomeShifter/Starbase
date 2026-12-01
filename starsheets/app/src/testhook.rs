@@ -56,6 +56,9 @@ pub struct Parts<'a> {
     pub home: &'a mut Home,
     pub files: &'a Files,
     pub compact: bool,
+    /// Card 52: toolbar tools in the "..." menu, and whether the menus are folded into "Menu".
+    pub toolbar_hidden: usize,
+    pub menus_folded: bool,
 }
 
 impl TestHook {
@@ -331,13 +334,21 @@ fn formula_images_ready(app: &SheetApp) -> Vec<String> {
         .collect()
 }
 
+/// Tooltip layers on screen right now (a hovered card title must show exactly one, or none when not cut off).
+fn tooltip_count(ctx: &egui::Context) -> usize {
+    ctx.memory(|m| m.areas().visible_layer_ids().into_iter().filter(|l| l.order == egui::Order::Tooltip).count())
+}
+
 fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
     let others: Vec<Value> = crate::live::others().iter().map(|o| json!({ "username": o.username, "name": o.name })).collect();
+    if crate::house::gallery_shown() {
+        return json!({ "screen": "gallery", "gallery": crate::house::gallery_state(), "snackbar": crate::house::snackbar_state(), "targets": crate::house::targets(ctx) });
+    }
     if !crate::account::app_shown() {
         return json!({ "screen": "signin", "account": crate::account::test_state(ctx) });
     }
     if p.home.active {
-        return json!({ "screen": "home", "home": p.home.test_state(), "account": crate::account::test_state(ctx), "targets": crate::house::targets(ctx) });
+        return json!({ "screen": "home", "snackbar": crate::house::snackbar_state(), "message_bar": starbase_design::ui::message_bar::current(ctx).map(|m| json!({ "text": m.text, "action": m.action, "owner": m.owner })), "home": p.home.test_state(), "avatars": starbase_design::ui::avatars_drawn().into_iter().collect::<std::collections::BTreeMap<_, _>>(), "tooltips": tooltip_count(ctx), "account": crate::account::test_state(ctx), "targets": crate::house::targets(ctx), "target_sizes": crate::house::target_sizes(ctx), "cmdsearch": crate::house::cmdsearch_state(ctx) });
     }
     let Some(doc) = p.app.session.active() else {
         return json!({ "screen": "sheet", "file": null, "mention": crate::notes::mentions::test_state() });
@@ -404,11 +415,21 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
     let linked = p.files.linked().filter(|(uid, _)| *uid == doc.uid);
     json!({
         "screen": "sheet",
+        // The top bar (card #51): the save icon's state and the word beside it.
+        "header": ctx.data(|m| m.get_temp::<(String, usize, usize, f32)>(egui::Id::unique(crate::shell::HEADER_STATE))).map(|(chip, shown, all, gap)| json!({"chip": chip, "menus_shown": shown, "menus": all, "gap": gap})),
+        "bar": ctx.data(|m| m.get_temp::<(&'static str, &'static str)>(egui::Id::unique("starbase_bar_state"))).map(|(k, w)| json!({"save": k, "word": w})),
         "mention": crate::notes::mentions::test_state(),
+        "spell": crate::spelling::test_state(p.app.editor.as_ref().map(|e| e.text.as_str())),
+        "datePicker": crate::datepicker::test_state(ctx),
         // The Paste standard (crate starbase-clipboard).
         "pastePromptShown": starbase_clipboard::prompt_shown(),
         "ownCopyCurrent": starbase_clipboard::own_copy_current(),
+        // Card 85: how many conditional-format and data-validation rules the active sheet holds (the cf and dv panels add them).
+        "ruleCounts": doc.wb.active().map(|sh| json!({ "cf": sh.cond_formats.len(), "dv": sh.validations.len(), "charts": sh.charts.len() })),
+        // Card 85 PR 2: named ranges (the ones the panel lists) and sheets, to check Done / Remove in those panels.
+        "namedRanges": wb.names.iter().filter(|n| !n.hidden && !n.name.starts_with("_sc_") && !n.name.starts_with("_gc_")).map(|n| n.name.as_str()).collect::<Vec<_>>(),
         "targets": crate::house::targets(ctx),
+        "cmdsearch": crate::house::cmdsearch_state(ctx),
         "account": crate::account::test_state(ctx),
         "file": doc.display_title(),
         "fileId": linked.map(|(_, id)| id),
@@ -418,6 +439,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "sheets": sheets,
         "active": active.a1(),
         "selection": ranges.join(","),
+        "avatars": starbase_design::ui::avatars_drawn().into_iter().collect::<std::collections::BTreeMap<_, _>>(),
         "freeze": wb.active().and_then(|s| s.freeze).map(|(r, c)| json!({ "rows": r, "cols": c })),
         // The sheet's grid size (rows × columns); `sized` false = Excel's full grid.
         "grid": wb.active().map(|s| json!({ "rows": s.row_count(), "cols": s.col_count(), "sized": s.grid_rows.is_some() })),
@@ -433,6 +455,10 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "imagesReady": formula_images_ready(&*p.app),
         "linkCard": crate::linkcard::shown(),
         "external": json!({ "verdict": crate::external::verdict().map(|v| format!("{v:?}")), "held": crate::external::held_count() }),
+        "imports": crate::importbar::state(),
+        // Where the active cell is (centre, in points), so a script can hover it with the real mouse.
+        "activeXY": crate::linkcard::cell_rect(&*p.app, active).map(|r| json!([r.center().x, r.center().y])),
+        "errorTip": crate::errortip::shown(),
         "history": p.files.history_state(),
         "cell": cell,
         "format": format,
@@ -446,6 +472,9 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "peers": others.len(),
         "people": others,
         "compact": p.compact,
+        "toolbar_hidden": p.toolbar_hidden,
+        "menus_folded": p.menus_folded,
+        "fullscreen": starbase_design::browser::is_fullscreen(),
     })
 }
 

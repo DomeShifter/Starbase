@@ -5,11 +5,16 @@
 //! `cargo build -p starsheets` builds the desktop program instead (native.rs).
 // Windows release builds are windowed programs: no console window opens beside them.
 // `--version`/`--help` join the terminal that started them (starbase_connect::attach_terminal).
+#![recursion_limit = "256"] // the Photos test-state json! has grown past the default
 #![cfg_attr(all(windows, not(debug_assertions), not(test)), windows_subsystem = "windows")]
-#![recursion_limit = "256"]
 
 #[cfg(target_arch = "wasm32")]
 mod account;
+#[cfg(any(target_arch = "wasm32", test))]
+mod aitags;
+#[cfg(target_arch = "wasm32")]
+mod avatar;
+mod avatarcrop;
 // The leave-page guard: its rule is tested natively.
 mod altcolours;
 mod autolink;
@@ -39,6 +44,10 @@ mod filebrowser;
 #[cfg(target_arch = "wasm32")]
 mod files;
 mod findreplace;
+#[cfg(any(target_arch = "wasm32", test))]
+mod folderlist;
+mod folderpick;
+mod foldertree;
 mod fonts;
 mod formulaimages;
 mod home;
@@ -47,6 +56,7 @@ mod house;
 mod icons;
 #[cfg(target_arch = "wasm32")]
 mod images;
+mod importbar;
 mod input;
 mod linkcard;
 #[cfg(target_arch = "wasm32")]
@@ -78,7 +88,9 @@ mod shell;
 mod shortcuts;
 mod smartfill;
 mod spelling;
+mod spellprefs;
 mod store;
+mod tabicon;
 #[cfg(target_arch = "wasm32")]
 mod testhook;
 #[cfg(target_arch = "wasm32")]

@@ -1,0 +1,14 @@
+[package]
+name = "starbase-cmdsearch"
+description = "The one command search every Starbase app shares: Alt+/ lists every command with its keys, recent ones first; Ctrl+/ lists the keyboard shortcuts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+# egui only, no app code: Sheets (this workspace), Docs, Slides and Drive each hand it their
+# commands and a `Look` made from their own theme, and run whatever id comes back.
+[dependencies]
+egui = "0.37"

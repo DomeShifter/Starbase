@@ -13,6 +13,7 @@ use crate::{Shared, auth, blocking, error, send_json, sharing};
 pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, me: Option<auth::User>) -> Response<Body> {
     let stars = stars_of(app, me.as_ref()).await;
     let mine = blocking(app, move |a| {
+        super::give_mount_ids(&a.store);
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
         acc.file_paths.keys().filter_map(|id| seen(a, &acc, id)).collect::<Vec<_>>()
     })
@@ -45,6 +46,7 @@ pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, me: Option<au
     let Ok((rows, waiting)) = got else { return error(500, "server error") };
     let mut photos: Vec<Value> = rows.iter().map(|(id, r, gps)| photo_json(r, id, *gps)).collect();
     mark_stars(&mut photos, &stars);
+    let photos = super::tags_api::attach(app, photos).await;
     let photos = stack_raw_pairs(photos);
     send_json(
         &json!({"folder": "", "sub": true, "all": true, "role": "view", "enabled": true, "can_enable": false, "can_disable": false, "photos": photos, "waiting": waiting}),

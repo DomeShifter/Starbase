@@ -24,9 +24,19 @@ pub(crate) enum Method {
     Delete,
 }
 
+/// What a Paste found on the computer's clipboard: how it went ("ok", "none", "mine": Starbase's
+/// own Copy is there, "denied", "insecure": plain http) and the pictures (name, bytes).
+#[derive(Debug, Default)]
+pub(crate) struct Pasted {
+    pub status: String,
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
 /// The answer to one call: the status and the body, or why there was none.
 pub(crate) type Answer = Result<(u16, Vec<u8>), String>;
 /// What to do with the answer; it runs on the UI thread, during [`Store::poll`] or straight away.
+/// The files of a picked folder: path from the folder, bytes.
+pub(crate) type PickedFolder = Vec<(String, Vec<u8>)>;
 pub(crate) type Done = Box<dyn FnOnce(Answer)>;
 
 pub(crate) trait Store {
@@ -50,9 +60,24 @@ pub(crate) trait Store {
     fn new_file(&self, folder: &str, document: bool) -> Result<(), String>;
     /// Asks which files to upload; `got` gets each one picked (name, bytes).
     fn pick_files(&self, got: Box<dyn Fn(String, Vec<u8>)>);
+    /// Asks for a folder to upload; `got` gets all its files at once, named by path from the folder
+    /// picked (`Pics/2024/a.jpg`). Only the web app offers it.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    fn pick_folder(&self, _got: Box<dyn Fn(PickedFolder)>) {}
     /// Asks for pictures and videos (a phone offers its camera roll and camera); default: any file.
     fn pick_media(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
         self.pick_files(got);
+    }
+    /// Pictures on the computer's clipboard (`from_key`: the Ctrl+V paste event's). `got` is called
+    /// once with what came (status "ok", "none", "mine", "denied" or "insecure"; see index.html).
+    fn paste_pictures(&self, _from_key: bool, got: Box<dyn FnOnce(Pasted)>) {
+        got(Pasted { status: "none".into(), files: Vec::new() });
+    }
+    /// Starbase's own Copy happened: put `text` on the computer's clipboard to stand for it.
+    fn clip_mark(&self, _text: &str) {}
+    /// Whether a menu's Paste may read pictures from the computer's clipboard (https pages).
+    fn can_read_clipboard(&self) -> bool {
+        false
     }
     /// Hands a downloaded file to the person (the browser's download, or a Save dialog).
     fn download(&self, name: &str, bytes: &[u8]) -> Result<(), String>;
@@ -61,6 +86,10 @@ pub(crate) trait Store {
     fn set_setting(&self, key: &str, value: &str);
     /// The folder to show first, if one was asked for (`?dir=` on the web).
     fn start_dir(&self) -> Option<String> {
+        None
+    }
+    /// The app page to show first (`?app=<slug>` on the web: an editor's app switcher, card #51).
+    fn start_app(&self) -> Option<String> {
         None
     }
     /// Whether to open "New from a template" at once (`?templates=1` on the web: an editor's
@@ -207,7 +236,7 @@ pub(crate) fn has_data(wb: &Workbook) -> bool {
 /// file (cells carry it while open: the server's and this tab's copies are read the same way).
 pub(crate) fn xlsx(wb: &Workbook, name: &str) -> Result<Vec<u8>, String> {
     let mut wb = wb.clone();
-    starsheets_sync::clip_into_host(&mut wb);
+    starsheets_sync::into_host(&mut wb);
     gridcraft_engine::io::save_bytes(&wb, name).map_err(|e| e.to_string())
 }
 
@@ -280,8 +309,24 @@ impl Store for ServerStore {
         crate::web::pick_any(got);
     }
 
+    fn pick_folder(&self, got: Box<dyn Fn(PickedFolder)>) {
+        crate::web::pick_folder(got);
+    }
+
     fn pick_media(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
         crate::web::pick_media(got);
+    }
+
+    fn paste_pictures(&self, from_key: bool, got: Box<dyn FnOnce(Pasted)>) {
+        crate::web::paste_pictures(from_key, got);
+    }
+
+    fn clip_mark(&self, text: &str) {
+        crate::web::clip_mark(text);
+    }
+
+    fn can_read_clipboard(&self) -> bool {
+        crate::web::can_read_clipboard()
     }
 
     fn download(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
@@ -301,6 +346,11 @@ impl Store for ServerStore {
     fn start_dir(&self) -> Option<String> {
         let search = web_sys::window()?.location().search().ok()?;
         web_sys::UrlSearchParams::new_with_str(&search).ok()?.get("dir").filter(|d| !d.is_empty())
+    }
+
+    fn start_app(&self) -> Option<String> {
+        let search = web_sys::window()?.location().search().ok()?;
+        web_sys::UrlSearchParams::new_with_str(&search).ok()?.get("app").filter(|d| !d.is_empty())
     }
 
     fn start_templates(&self) -> bool {

@@ -40,38 +40,14 @@ struct Shared {
     start: Cell<Option<&'static str>>,
 }
 
-fn document() -> Option<web_sys::Document> {
-    web_sys::window()?.document()
-}
-
 /// Whether the page is full screen now.
 pub fn is_on() -> bool {
-    document().and_then(|d| d.fullscreen_element()).is_some()
-}
-
-/// Calls `name` on `target` (a promise-returning full screen method); a refusal is logged, not
-/// left as an unhandled rejection.
-fn call(target: &wasm_bindgen::JsValue, name: &str) {
-    let Ok(f) = js_sys::Reflect::get(target, &name.into()).and_then(|f| f.dyn_into::<js_sys::Function>()) else { return };
-    match f.call0(target) {
-        Ok(p) => {
-            if let Ok(p) = p.dyn_into::<js_sys::Promise>() {
-                let caught = Closure::<dyn FnMut(wasm_bindgen::JsValue)>::new(move |e: wasm_bindgen::JsValue| log::info!("full screen: {e:?}"));
-                let _ = p.catch(&caught);
-                caught.forget();
-            }
-        }
-        Err(e) => log::info!("full screen: {e:?}"),
-    }
+    starbase_design::browser::is_fullscreen()
 }
 
 fn request(shared: &Shared) {
     shared.asked.set(Some(js_sys::Date::now()));
-    if !is_on()
-        && let Some(el) = document().and_then(|d| d.document_element())
-    {
-        call(&el, "requestFullscreen");
-    }
+    starbase_design::browser::request_fullscreen();
 }
 
 /// The show a key press starts, as DeckCraft's shortcuts: F5 and Ctrl/Cmd+Shift+Enter from the
@@ -150,13 +126,11 @@ impl Fullscreen {
         } else if on && self.shared.asked.get().is_some_and(|t| js_sys::Date::now() - t > 1500.0) {
             // Asked for with a show's key, but no show started (the key did something else).
             self.shared.asked.set(None);
-            if let Some(d) = document() {
-                call(&d, "exitFullscreen");
-            }
+            starbase_design::browser::exit_fullscreen();
         }
         if !showing && self.showing {
-            if on && let Some(d) = document() {
-                call(&d, "exitFullscreen");
+            if on {
+                starbase_design::browser::exit_fullscreen();
             }
             self.granted = false;
         }

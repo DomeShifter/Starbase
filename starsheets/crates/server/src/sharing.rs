@@ -165,8 +165,11 @@ pub struct Access {
     /// Folder path → id, and file id → path.
     pub folder_ids: HashMap<String, String>,
     pub file_paths: HashMap<String, String>,
-    /// Locked pictures (photos/locked.rs): left out of every list and refused to everyone.
     hidden: std::collections::HashSet<String>,
+    private_roots: Vec<String>,
+    /// Server folders given to me as "Can view" (card 116): I may look, never change.
+    view_roots: Vec<String>,
+    photo_root: std::sync::OnceLock<Option<Vec<crate::mounts::Root>>>,
 }
 
 impl Access {
@@ -184,12 +187,49 @@ impl Access {
         let group = |g: &str| -> HashMap<String, Share> {
             all.get(g).and_then(Value::as_object).map(|m| m.iter().map(|(k, v)| (k.clone(), parse(v))).collect()).unwrap_or_default()
         };
-        let folder_ids: HashMap<String, String> = store.synced_folders().unwrap_or_default().into_iter().map(|(id, p)| (p, id)).collect();
+        let private_roots: Vec<_> =
+            user.filter(|_| auth && store.spaces).map(|user| crate::mounts::choices(store, user).into_values().collect()).unwrap_or_default();
+        let view_roots: Vec<String> = user
+            .filter(|_| auth && store.spaces)
+            .map(|u| crate::mounts::view_only_roots(store, &u.username).into_iter().filter(|r| private_roots.contains(r)).collect())
+            .unwrap_or_default();
+        let allowed = |path: &str| !crate::mounts::private_path(path) || private_roots.iter().any(|root| crate::mounts::within(path, root));
+        let folder_ids: HashMap<String, String> =
+            store.synced_folders().unwrap_or_default().into_iter().filter(|(_, p)| allowed(p)).map(|(id, p)| (p, id)).collect();
         let by_id = group("folders");
         let folders = folder_ids.iter().filter_map(|(p, id)| Some((p.clone(), by_id.get(id)?.clone()))).collect();
-        let hidden = crate::photos::locked::hidden_for(store, user.map(|u| u.username.as_str()), with_mine);
-        let file_paths = store.synced_index().unwrap_or_default().into_iter().filter(|(id, _)| !hidden.contains(id)).collect();
-        Access { auth, user: user.cloned(), files: group("files"), folders, folder_ids, file_paths, hidden }
+        let mut hidden = crate::photos::locked::hidden_for(store, user.map(|u| u.username.as_str()), with_mine);
+        let file_paths = store
+            .synced_index()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(id, p)| {
+                if !allowed(p) {
+                    hidden.insert(id.clone());
+                }
+                !hidden.contains(id)
+            })
+            .collect();
+        Access {
+            auth,
+            user: user.cloned(),
+            files: group("files"),
+            folders,
+            folder_ids,
+            file_paths,
+            hidden,
+            private_roots,
+            view_roots,
+            photo_root: std::sync::OnceLock::new(),
+        }
+    }
+
+    pub fn photo_root(&self, store: &Store) -> Option<&[crate::mounts::Root]> {
+        self.photo_root.get_or_init(|| self.user.as_ref().and_then(|u| crate::mounts::photo_scope(store, u))).as_deref()
+    }
+
+    pub fn photo_allowed(&self, store: &Store, path: &str) -> bool {
+        crate::mounts::photo_allows(self.photo_root(store), path)
     }
 
     fn me(&self) -> &str {
@@ -225,6 +265,15 @@ impl Access {
 
     /// What I may do with the folder at `relpath` ("" = the top).
     pub fn folder_role(&self, relpath: &str) -> Role {
+        if crate::mounts::private_path(relpath) {
+            return if self.view_only(relpath) {
+                Role::View
+            } else if self.private_roots.iter().any(|root| crate::mounts::within(relpath, root)) {
+                Role::Owner
+            } else {
+                Role::None
+            };
+        }
         if self.admin() {
             return Role::Owner;
         }
@@ -235,6 +284,17 @@ impl Access {
             return Role::Owner;
         }
         self.role_from(self.shares_above(relpath).cloned(), false)
+    }
+
+    /// Inside a server folder given to me as "Can view": browse, open and download only.
+    pub fn view_only(&self, path: &str) -> bool {
+        crate::mounts::private_path(path) && self.view_roots.iter().any(|root| crate::mounts::within(path, root))
+    }
+
+    /// Inside a server folder given to me, even one that sits in another account's space
+    /// (one server folder can go to several accounts, card 116 step 3).
+    fn in_given_folder(&self, path: &str) -> bool {
+        crate::mounts::private_path(path) && self.private_roots.iter().any(|root| crate::mounts::within(path, root))
     }
 
     /// What I may do with a file.
@@ -249,7 +309,10 @@ impl Access {
         if self.user.is_none() {
             return Role::None;
         }
-        if crate::store::space_of(path) == self.me() {
+        if self.view_only(path) {
+            return Role::View;
+        }
+        if crate::store::space_of(path) == self.me() || self.in_given_folder(path) {
             return Role::Owner;
         }
         let own = self.files.get(file).cloned().into_iter();
@@ -267,7 +330,7 @@ impl Access {
     /// in). A file opened only through its link isn't listed, as in Drive.
     pub fn file_listed(&self, file: &str) -> bool {
         let Some(path) = self.file_paths.get(file) else { return false };
-        if self.admin() || crate::store::space_of(path) == self.me() {
+        if self.admin() || crate::store::space_of(path) == self.me() || self.in_given_folder(path) {
             return true;
         }
         let own = self.files.get(file).cloned().into_iter();
@@ -275,6 +338,10 @@ impl Access {
     }
 
     pub fn folder_listed(&self, relpath: &str) -> bool {
+        if crate::mounts::private_path(relpath) {
+            // The owner and anyone it was given to (Can view too) list its subfolders.
+            return self.folder_role(relpath) > Role::None;
+        }
         if self.admin() || crate::store::space_of(relpath) == self.me() {
             return true;
         }
@@ -287,6 +354,34 @@ impl Access {
     }
     pub fn folder_shared(&self, relpath: &str) -> bool {
         self.folders.get(relpath).is_some_and(Share::is_shared)
+    }
+
+    /// My own share of one of my files, for the Drive's "Sharing" view: who it's shared with and
+    /// what the link allows. None when it isn't in my folder, or isn't shared right now; so the
+    /// server's owner, who sees everyone's files, still gets only their own shares here.
+    /// `public`: the file has a public link that hasn't run out.
+    pub fn my_file_share(&self, file: &str, public: bool) -> Option<Value> {
+        let path = self.file_paths.get(file)?;
+        self.my_share(path, self.files.get(file), public)
+    }
+
+    /// As `my_file_share`, for one of my folders.
+    pub fn my_folder_share(&self, relpath: &str) -> Option<Value> {
+        self.my_share(relpath, self.folders.get(relpath), false)
+    }
+
+    fn my_share(&self, path: &str, share: Option<&Share>, public: bool) -> Option<Value> {
+        let me = self.me();
+        if me.is_empty() || crate::store::space_of(path) != me || crate::mounts::private_path(path) {
+            return None;
+        }
+        let people: Vec<Value> =
+            share.iter().flat_map(|s| &s.people).filter(|(u, _)| u != me).map(|(u, r)| json!({ "username": u, "role": r.name() })).collect();
+        let link = share.map_or(Role::None, |s| s.link);
+        if people.is_empty() && link == Role::None && !public {
+            return None;
+        }
+        Some(json!({ "people": people, "link": link.name(), "public": public }))
     }
 
     /// Shared with me by name and not inside something else shared with me: the tops of "Shared
@@ -348,6 +443,9 @@ pub fn describe(store: &Store, item: Item, relpath: &str, you: Role) -> Value {
 /// Applies the Share dialog's changes: `people` maps username → "view", "comment", "edit" or
 /// "remove"; `link` is "none", "view", "comment" or "edit".
 pub fn update(store: &Store, item: Item, relpath: &str, body: &Value) -> Result<(), String> {
+    if crate::mounts::private_path(relpath) {
+        return Err("Files and folders on account mounts are private.".into());
+    }
     let mut share = get(store, item);
     let owner = owner_of(store, relpath);
     let known: Vec<String> = auth::users(store).into_iter().map(|u| u.username).collect();

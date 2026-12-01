@@ -1,7 +1,9 @@
 //! Photos → Places as a world map: a built-in offline base map (Natural Earth, public domain,
 //! built by scripts/worldmap.py into assets/worldmap.bin), optional detailed tiles fetched through
 //! the server (`STARBASE_MAP_TILES`), and the pictures stacked where they were taken. Clicking a
-//! stack opens it in a strip along the bottom of the map; a picture there opens the viewer.
+//! stack opens it in a panel along the bottom of the map: three rows of small pictures, newest
+//! first, scrolling up and down, with the library's date slider on the right when the stack has more
+//! than three rows; a picture there opens the viewer.
 
 // The stack and strip rects are kept for the web test hook only.
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -15,27 +17,46 @@ use serde_json::Value as Json;
 #[cfg(target_arch = "wasm32")]
 use serde_json::json;
 
-use super::{Got, PhotoMode, Pic, SMALL, Viewer};
+use super::{Got, PhotoMode, Pic, SMALL, Viewer, scrub};
 use crate::house;
 use crate::store::Backend;
 use crate::theme;
 
 /// The map's own palette: dark, so Photo Mode's dark theme carries on into it.
-const SEA: Color32 = Color32::from_rgb(0x17, 0x1A, 0x1F);
-const LAND: Color32 = Color32::from_rgb(0x2B, 0x30, 0x37);
-const COAST: Color32 = Color32::from_rgb(0x5F, 0x66, 0x70);
-const BORDER: Color32 = Color32::from_rgb(0x4A, 0x50, 0x58);
-const LABEL: Color32 = Color32::from_rgb(0x9A, 0xA0, 0xA6);
+const SEA: Color32 = crate::theme::rgb(starbase_design::current::photos::MAP_SEA);
+const LAND: Color32 = crate::theme::rgb(starbase_design::current::photos::MAP_LAND);
+const COAST: Color32 = crate::theme::rgb(starbase_design::current::photos::MAP_COAST);
+const BORDER: Color32 = crate::theme::rgb(starbase_design::current::photos::MAP_BORDER);
+const LABEL: Color32 = crate::theme::rgb(starbase_design::current::photos::MAP_LABEL);
 /// Stacks closer than this on screen (points) become one.
 const CLUSTER: f32 = 72.0;
 /// A stack's cover side.
 const THUMB: f32 = 56.0;
+/// A marker's square while its picture loads (never white).
+const MARKER_GREY: Color32 = crate::theme::rgb(starbase_design::current::photos::MAP_MARKER);
+/// Width of each half of the List/Map switch, and its height.
+const SWITCH_HALF: f32 = 64.0;
+const SWITCH_H: f32 = 32.0;
+/// Gap between the map edge and the controls on it.
+const EDGE: f32 = 12.0;
 const MIN_ZOOM: f32 = 0.0;
 const MAX_ZOOM: f32 = 18.0;
+/// The offline preview needs a wide enough view for the bundled map's regional detail.
+const MINI_OVERVIEW_ZOOM: f32 = 6.0;
+const MINI_TILE_ZOOM: f32 = 11.0;
+/// The Places map's zoom when opened from the small map.
+const PLACES_ZOOM: f32 = 13.0;
 /// Past this zoom the built-in map shows its close-up band (1:50m).
 const CLOSE_UP: f32 = 2.6;
 /// Detailed tiles (when the server has them) take over from this zoom.
 const TILES_FROM: f32 = 3.0;
+
+/// Rows of pictures the open panel shows at once.
+const STRIP_ROWS: f32 = 3.0;
+/// The gap between the panel's pictures, both ways.
+const STRIP_GAP: f32 = 6.0;
+/// A full row is widened up to this much to end flush right (its pictures are cropped a little).
+const STRIP_STRETCH: f32 = 1.25;
 
 const WORLD: &[u8] = include_bytes!("../../../assets/worldmap.bin");
 
@@ -267,13 +288,123 @@ pub(in crate::home) struct PlacesMap {
     /// The stack open in the bottom strip (picture indexes).
     open: Option<Vec<usize>>,
     /// Stacks drawn last frame, for the test hook: (screen rect, picture indexes).
-    drawn: Vec<(Rect, Vec<usize>)>,
-    /// Thumbnails in the open strip last frame (screen rects).
+    drawn: Vec<(Rect, Vec<usize>, bool)>,
+    /// The List/Map switch and the +, −, fit-all buttons as drawn last frame (test hook).
+    ctl: Vec<(&'static str, Rect)>,
+    /// Thumbnails on screen in the open strip last frame (screen rects, clipped to the panel).
     strip: Vec<Rect>,
+    /// What the open strip drew last frame, for the test hook.
+    seen: StripSeen,
+    /// Scroll the open strip to this offset on the next frame.
+    strip_to: Option<f32>,
+    /// The strip's date slider is pressed: where its bubble shows, and the month it names.
+    bubble: Option<(f32, String)>,
     view: Option<Rect>,
 }
 
+/// The open strip as drawn last frame: its picture area, the rows, and how far it is scrolled.
+#[derive(Default)]
+struct StripSeen {
+    body: Option<Rect>,
+    /// The first picture on screen (its place in the stack's order).
+    first: Option<usize>,
+    rows: usize,
+    row_h: f32,
+    offset: f32,
+    total: f32,
+    /// The date slider, when the stack is big enough to have one, and its months (label, pictures).
+    slider: Option<Rect>,
+    months: Vec<(String, usize)>,
+}
+
+/// Puts a stack's pictures newest first (taken date, else modified), the same order as the library.
+pub(super) fn newest_first(pics: &[Pic], ix: &mut [usize]) {
+    ix.sort_by_key(|&i| std::cmp::Reverse(super::timeline::when(&pics[i])));
+}
+
+/// A picture's width over its height as the strip draws it (very long or tall ones are held in).
+fn strip_ratio(p: &Pic) -> f32 {
+    if p.width > 0 && p.height > 0 { (p.width as f32 / p.height as f32).clamp(0.3, 3.0) } else { 1.0 }
+}
+
+/// Lays pictures out in rows that are all `h` tall and at most `width` wide: (first, end, widen)
+/// per row. `widen` scales the row's pictures sideways so a full row ends flush right; the last
+/// row, and a row too short to reach within `STRIP_STRETCH`, keep their own widths.
+pub(super) fn strip_rows(ratios: &[f32], width: f32, h: f32, gap: f32) -> Vec<(usize, usize, f32)> {
+    let mut rows = Vec::new();
+    let (mut a, mut sum) = (0usize, 0.0f32);
+    let widen = |a: usize, b: usize, sum: f32| {
+        let room = width - gap * (b - a - 1) as f32;
+        let f = room / sum.max(1.0);
+        if f > STRIP_STRETCH { 1.0 } else { f }
+    };
+    for (i, &r) in ratios.iter().enumerate() {
+        let w = h * r;
+        if i > a && sum + w + gap * (i - a) as f32 > width {
+            rows.push((a, i, widen(a, i, sum)));
+            a = i;
+            sum = 0.0;
+        }
+        sum += w;
+    }
+    if a < ratios.len() {
+        // The last row keeps its widths, unless one picture alone is wider than the panel.
+        let f = widen(a, ratios.len(), sum);
+        rows.push((a, ratios.len(), f.min(1.0)));
+    }
+    rows
+}
+
+/// The part of a `tw` × `th` texture that fills `r` without squashing (crops the overflow evenly).
+fn fill_uv(tw: f32, th: f32, r: Rect) -> Rect {
+    let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    if tw <= 0.0 || th <= 0.0 || r.width() <= 0.0 || r.height() <= 0.0 {
+        return full;
+    }
+    let (ta, ra) = (tw / th, r.width() / r.height());
+    if ta > ra {
+        let cut = (1.0 - ra / ta) / 2.0;
+        Rect::from_min_max(pos2(cut, 0.0), pos2(1.0 - cut, 1.0))
+    } else {
+        let cut = (1.0 - ta / ra) / 2.0;
+        Rect::from_min_max(pos2(0.0, cut), pos2(1.0, 1.0 - cut))
+    }
+}
+
+/// The segmented List | Map switch drawn in `rect`: `list` says which half is lit. Returns the
+/// half just clicked (true = List). Targeted `places:switch-list` / `places:switch-map`.
+pub(super) fn places_switch(ui: &mut Ui, rect: Rect, list: bool) -> Option<bool> {
+    let dark = theme::rgba(starbase_design::current::photos::MAP_SCRIM);
+    ui.painter().rect_filled(rect, 16, dark);
+    let mut hit = None;
+    for (i, (name, label)) in [("list", "List"), ("map", "Map")].into_iter().enumerate() {
+        let half = Rect::from_min_size(rect.min + vec2(i as f32 * SWITCH_HALF, 0.0), vec2(SWITCH_HALF, SWITCH_H));
+        let on = (i == 0) == list;
+        let resp = ui.interact(half, ui.scope_id().with(("places-switch", name)), Sense::click());
+        if on {
+            ui.painter().rect_filled(half.shrink(2.0), 14, theme::BLUE);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(half.shrink(2.0), 14, theme::rgba(starbase_design::current::photos::MAP_SWITCH_LIT));
+        }
+        let colour = if on { Color32::WHITE } else { LABEL };
+        ui.painter().text(half.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(house::BODY), colour);
+        house::target(ui.ctx(), &format!("places:switch-{name}"), half);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, label));
+        if resp.clicked() && !on {
+            hit = Some(i == 0);
+        }
+    }
+    hit
+}
+
 impl PlacesMap {
+    /// Opens a stack in the bottom strip: newest first, scrolled to the top.
+    fn open_stack(&mut self, mut ix: Vec<usize>) {
+        newest_first(&self.pics, &mut ix);
+        self.open = Some(ix);
+        self.strip_to = Some(0.0);
+    }
+
     pub fn take(&mut self, v: &Json) {
         self.all = PhotoMode::parse_pics(v);
         self.all.retain(|p| p.gps.is_some());
@@ -329,8 +460,14 @@ impl PlacesMap {
         json!({
             "list": self.list, "loaded": self.loaded, "zoom": self.zoom, "centre": self.centre, "pictures": self.pics.len(),
             "tiles": self.tiles.as_ref().map(|t| &t.1), "view": self.view.as_ref().map(r),
-            "stacks": self.drawn.iter().map(|(rc, ix)| json!({"rect": r(rc), "count": ix.len()})).collect::<Vec<_>>(),
+            "stacks": self.drawn.iter().map(|(rc, ix, ok)| json!({"rect": r(rc), "count": ix.len(), "loaded": *ok, "badge": ix.len() > 1})).collect::<Vec<_>>(),
+            "controls": self.ctl.iter().map(|(n, rc)| json!({"name": n, "rect": r(rc)})).collect::<Vec<_>>(),
             "open": self.open.as_ref().map(Vec::len), "strip": self.strip.iter().map(r).collect::<Vec<_>>(),
+            "strip_body": self.seen.body.as_ref().map(r), "strip_first": self.seen.first, "strip_rows": self.seen.rows,
+            "strip_row_h": self.seen.row_h, "strip_scroll": self.seen.offset, "strip_total": self.seen.total,
+            "strip_slider": self.seen.slider.as_ref().map(r), "strip_bubble": self.bubble.as_ref().map(|b| &b.1),
+            "strip_months": self.seen.months.iter().map(|m| json!([m.0, m.1])).collect::<Vec<_>>(),
+            "strip_order": self.open.iter().flatten().map(|&i| json!({"name": self.pics[i].name, "taken": self.pics[i].taken})).collect::<Vec<_>>(),
         })
     }
 }
@@ -340,8 +477,37 @@ impl PhotoMode {
     pub(super) fn map_boot(&mut self, ctx: &egui::Context, store: &Backend) {
         if !self.map.asked {
             self.map.asked = true;
-            super::albums::get(ctx, store, &self.inbox, "api/photos/places?all=1", Got::Map);
+            super::albums::get(ctx, store, &self.library_inbox, "api/photos/places?all=1", Got::Map);
         }
+    }
+
+    /// The Info panel's small map around (`lat`, `lon`) with a pin: the built-in map, and the
+    /// server's tiles once the Places map knows them. Returns whether it was clicked.
+    pub(in crate::home) fn mini_map(&mut self, ui: &Ui, store: &Backend, view: Rect, lat: f64, lon: f64) -> bool {
+        let ctx = ui.ctx().clone();
+        self.map_boot(&ctx, store);
+        let saved = (self.map.centre, self.map.zoom);
+        self.map.centre = mercator(lat, lon);
+        self.map.zoom = if self.map.tiles.is_some() { MINI_TILE_ZOOM } else { MINI_OVERVIEW_ZOOM };
+        let painter = ui.painter_at(view);
+        painter.rect_filled(view, 4, SEA);
+        self.draw_base(&painter, view);
+        self.draw_tiles(&ctx, store, &painter, view);
+        (self.map.centre, self.map.zoom) = saved;
+        let pin = view.center();
+        painter.circle_filled(pin, 7.0, crate::theme::rgb(starbase_design::current::photos::MAP_PIN));
+        painter.circle_stroke(pin, 7.0, Stroke::new(2.0, Color32::WHITE));
+        house::target(&ctx, "viewer:info:map", view);
+        ui.interact(view, egui::Id::unique("info_mini_map"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    }
+
+    /// The Places map (not its list), centred close in on (`lat`, `lon`).
+    pub(in crate::home) fn places_at(&mut self, lat: f64, lon: f64) {
+        self.map.list = false;
+        self.map.centre = mercator(lat, lon);
+        self.map.zoom = PLACES_ZOOM;
+        self.map.fitted = true;
+        self.map.open = None;
     }
 
     /// The Places map, filling `ui`.
@@ -357,24 +523,10 @@ impl PhotoMode {
             self.map.fitted = false;
             self.map.open = None;
         }
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Places").size(house::TITLE).color(theme::text()));
-            if self.pill(ui, "List", false) {
-                self.map.list = true;
-            }
-            if self.pill(ui, "Fit all", false) {
-                self.map.fitted = false;
-            }
-            if self.pill(ui, "−", false) {
-                let v = self.map.view.unwrap_or(Rect::ZERO);
-                self.map.zoom_at(v, v.center(), -1.0);
-            }
-            if self.pill(ui, "+", false) {
-                let v = self.map.view.unwrap_or(Rect::ZERO);
-                self.map.zoom_at(v, v.center(), 1.0);
-            }
+        house::page_title_row(ui, "places", "Places", |ui| {
             if self.map.loaded && self.map.pics.is_empty() {
-                ui.label(RichText::new("No pictures with a position (GPS) yet.").size(house::NOTE).color(theme::text_dim()));
+                let filtered = !self.shell.query.trim().is_empty() || self.shell.types.iter().any(|t| *t);
+                ui.label(RichText::new(places_empty_text(filtered)).size(house::NOTE).color(theme::text_dim()));
             }
         });
         ui.add_space(house::S);
@@ -396,11 +548,51 @@ impl PhotoMode {
         if let Some((_, credit)) = &self.map.tiles
             && self.map.zoom >= TILES_FROM
         {
-            painter.text(view.max - vec2(6.0, strip_h + 4.0), egui::Align2::RIGHT_BOTTOM, credit, egui::FontId::proportional(house::CAPS), LABEL);
+            painter.text(
+                pos2(view.min.x + 6.0, view.max.y - strip_h - 4.0),
+                egui::Align2::LEFT_BOTTOM,
+                credit,
+                egui::FontId::proportional(house::CAPS),
+                LABEL,
+            );
         }
+        self.map_controls(ui, view, strip_h);
         self.map.strip.clear();
+        if self.map.open.is_none() {
+            self.map.seen = StripSeen::default();
+            self.map.bubble = None;
+        }
         if self.map.open.is_some() {
             self.strip_ui(ui, &ctx, store, strip);
+        }
+    }
+
+    /// The List/Map switch (top right) and the round +, −, fit-all buttons (bottom right).
+    fn map_controls(&mut self, ui: &mut Ui, view: Rect, strip_h: f32) {
+        self.map.ctl.clear();
+        let sw = Rect::from_min_size(pos2(view.max.x - EDGE - 2.0 * SWITCH_HALF, view.min.y + EDGE), vec2(2.0 * SWITCH_HALF, SWITCH_H));
+        if let Some(list) = places_switch(ui, sw, false) {
+            self.map.list = list;
+        }
+        self.map.ctl.push(("switch", sw));
+        let side = house::BUTTON_HEIGHT;
+        let gap = 6.0;
+        let x = view.max.x - EDGE - side;
+        let mut y = view.max.y - strip_h - EDGE - 3.0 * side - 2.0 * gap;
+        for (name, icon, tip) in [("zoom-in", "add", "Zoom in"), ("zoom-out", "remove", "Zoom out"), ("fit-all", "fit_screen", "Show all pictures")] {
+            let r = Rect::from_min_size(pos2(x, y), Vec2::splat(side));
+            y += side + gap;
+            ui.painter().circle_filled(r.center(), side / 2.0, theme::rgba(starbase_design::current::photos::MAP_SCRIM));
+            let resp = ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| house::icon_button(ui, icon, tip, false)).inner;
+            house::target(ui.ctx(), &format!("places:{name}"), r);
+            self.map.ctl.push((name, r));
+            if resp.clicked() {
+                match name {
+                    "zoom-in" => self.map.zoom_at(view, view.center(), 1.0),
+                    "zoom-out" => self.map.zoom_at(view, view.center(), -1.0),
+                    _ => self.map.fitted = false,
+                }
+            }
         }
     }
 
@@ -492,7 +684,8 @@ impl PhotoMode {
                 }
             }
             // Town names, more of them as you zoom in.
-            let most = (m.zoom * 2.5) as u8;
+            // Far out only the biggest cities; the rest as you zoom in.
+            let most = if m.zoom < 2.0 { 0 } else { ((m.zoom - 2.0) * 2.0 + 1.0) as u8 };
             for l in wd.labels.iter().filter(|l| l.rank <= most) {
                 let at = m.to_screen(view, l.at, shift);
                 if view.contains(at) {
@@ -545,11 +738,13 @@ impl PhotoMode {
                 let cover = &self.map.pics[ix[0]];
                 let (id, v) = (cover.id.clone(), cover.v.clone());
                 painter.rect_filled(r.expand(2.0), 6, Color32::WHITE);
-                painter.rect_filled(r, 4, LAND);
+                painter.rect_filled(r, 4, MARKER_GREY);
                 self.want_id(ctx, store, &id, v.as_deref(), SMALL);
+                let mut loaded = false;
                 if let Some(t) = self.tex.get(&(id, SMALL), self.frame) {
                     let [tw, th] = t.size();
-                    painter.image(t.id(), r, super::cover_uv(tw as f32, th as f32), Color32::WHITE);
+                    starbase_design::ui::small_round(egui::Image::new((t.id(), r.size())).uv(super::cover_uv(tw as f32, th as f32))).paint_at(ui, r);
+                    loaded = true;
                 }
                 if ix.len() > 1 {
                     let b = r.right_top() + vec2(-2.0, 2.0);
@@ -561,19 +756,20 @@ impl PhotoMode {
                 if click.is_some_and(|c| r.contains(c) && c.y < view.max.y - strip_h) {
                     clicked = Some(ix.clone());
                 }
-                self.map.drawn.push((r, ix.clone()));
+                self.map.drawn.push((r, ix.clone(), loaded));
             }
         }
         if let Some(ix) = clicked {
-            self.map.open = Some(ix);
+            self.map.open_stack(ix);
         }
     }
 
-    /// The open stack: a strip along the bottom, the map's width and half its height.
+    /// The open stack: a panel along the bottom, the map's width and half its height, holding
+    /// three rows of pictures (newest first) that scroll up and down.
     fn strip_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, strip: Rect) {
         let Some(ix) = self.map.open.clone() else { return };
         let painter = ui.painter_at(strip);
-        painter.rect_filled(strip, 0, Color32::from_rgba_unmultiplied(0x10, 0x11, 0x14, 240));
+        painter.rect_filled(strip, 0, theme::rgba(starbase_design::current::photos::MAP_SCRIM));
         let head = Rect::from_min_size(strip.min, vec2(strip.width(), 36.0));
         let n = ix.len();
         let place = self.map.pics[ix[0]].place.clone().unwrap_or_default();
@@ -586,37 +782,96 @@ impl PhotoMode {
         );
         let close = Rect::from_center_size(head.right_center() - vec2(22.0, 0.0), Vec2::splat(28.0));
         let cr = ui.interact(close, ui.scope_id().with("map-strip-close"), Sense::click());
+        house::target(ctx, "places-strip-close", close);
         painter.text(close.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(22.0), Color32::WHITE);
         if cr.clicked() {
             self.map.open = None;
             return;
         }
         let body = Rect::from_min_max(pos2(strip.min.x + house::S, head.max.y), strip.max - vec2(house::S, house::S));
-        let h = body.height().max(40.0);
+        // The panel keeps its size; the pictures are small enough for three rows with a gap between.
+        let h = ((body.height() - STRIP_GAP * (STRIP_ROWS - 1.0)) / STRIP_ROWS).max(24.0);
+        let mut width = (body.width() - house::SCROLL_ROOM).max(60.0);
+        let ratios: Vec<f32> = ix.iter().map(|&i| strip_ratio(&self.map.pics[i])).collect();
+        let mut rows = strip_rows(&ratios, width, h, STRIP_GAP);
+        // The date slider is only for a stack with more than the three rows on screen.
+        let slider = (rows.len() as f32 > STRIP_ROWS).then(|| Rect::from_min_max(pos2(body.max.x - scrub::WIDTH, body.min.y), body.max));
+        if slider.is_some() {
+            width = (width - scrub::WIDTH).max(60.0);
+            rows = strip_rows(&ratios, width, h, STRIP_GAP);
+        }
+        let total = (rows.len() as f32 * (h + STRIP_GAP) - STRIP_GAP).max(1.0);
+        house::target(ctx, "places-strip", body);
         let mut open = None;
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
-        egui::ScrollArea::horizontal().id_salt("map-strip").auto_shrink([false, false]).show(&mut child, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = vec2(house::S, 0.0);
-                for (k, &i) in ix.iter().enumerate() {
-                    let p = &self.map.pics[i];
-                    let ratio = if p.width > 0 && p.height > 0 { p.width as f32 / p.height as f32 } else { 1.0 };
+        let mut first = None;
+        let pictures = Rect::from_min_max(body.min, pos2(body.min.x + width + house::SCROLL_ROOM, body.max.y));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(pictures));
+        let mut sa = egui::ScrollArea::vertical().id_salt("map-strip").auto_shrink([false, false]);
+        if let Some(o) = self.map.strip_to.take() {
+            sa = sa.vertical_scroll_offset(o.clamp(0.0, (total - body.height()).max(0.0)));
+        }
+        let out = sa.show_viewport(&mut child, |ui, vp| {
+            let (area, _) = ui.allocate_exact_size(vec2(width, total), Sense::hover());
+            let clip = ui.clip_rect();
+            for (row, &(a, b, widen)) in rows.iter().enumerate() {
+                let top = row as f32 * (h + STRIP_GAP);
+                if top + h < vp.min.y || top > vp.max.y {
+                    continue;
+                }
+                let mut x = area.min.x;
+                for k in a..b {
+                    let p = &self.map.pics[ix[k]];
                     let (id, v) = (p.id.clone(), p.v.clone());
-                    let (r, resp) = ui.allocate_exact_size(vec2((h * ratio).clamp(h * 0.3, h * 3.0), h), Sense::click());
-                    if ui.is_rect_visible(r) {
-                        self.want_id(ctx, store, &id, v.as_deref(), SMALL);
-                        ui.painter().rect_filled(r, 4, LAND);
-                        if let Some(t) = self.tex.get(&(id, SMALL), self.frame) {
-                            ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                        }
+                    let r = Rect::from_min_size(pos2(x, area.min.y + top), vec2(h * ratios[k] * widen, h));
+                    x = r.max.x + STRIP_GAP;
+                    let resp = ui.interact(r, ui.scope_id().with(("map-strip", k)), Sense::click());
+                    self.want_id(ctx, store, &id, v.as_deref(), SMALL);
+                    ui.painter().rect_filled(r, 4, LAND);
+                    if let Some(t) = self.tex.get(&(id, SMALL), self.frame) {
+                        let [tw, th] = t.size();
+                        ui.painter().image(t.id(), r, fill_uv(tw as f32, th as f32, r), Color32::WHITE);
                     }
-                    self.map.strip.push(r);
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r, 4, theme::rgba(starbase_design::current::photos::MAP_TILE_SHADE));
+                    }
+                    let shown = r.intersect(clip);
+                    if shown.height() >= 4.0 && shown.width() >= 4.0 {
+                        first.get_or_insert(k);
+                        self.map.strip.push(shown);
+                        house::target(ctx, &format!("places-strip-pic-{k}"), shown);
+                    }
                     if resp.clicked() {
                         open = Some(k);
                     }
                 }
-            });
+            }
+            vp.min.y
         });
+        let mut months = Vec::new();
+        if let Some(rect) = slider {
+            let spans = scrub::months(ix.iter().map(|&i| &self.map.pics[i]));
+            months = spans.iter().map(|&(y, m, n)| (scrub::label(y, m), n)).collect();
+            let counts: Vec<(i32, usize)> = spans.iter().map(|&(y, _, n)| (y, n)).collect();
+            // The marker follows the first picture on screen, as the ticks are spaced by pictures.
+            let cur = first.unwrap_or(0) as f32 / ix.len().max(1) as f32;
+            house::target(ctx, "places-strip-slider", rect);
+            // A hover (`pressed` false) is not acted on here.
+            match scrub::show(ui, rect, "map-strip-scrub", &counts, cur).filter(|hit| hit.pressed) {
+                Some(hit) => {
+                    let row = rows.iter().position(|r| hit.index < r.1).unwrap_or(0);
+                    self.map.strip_to = Some(row as f32 * (h + STRIP_GAP));
+                    self.map.bubble = Some((hit.y, months[hit.month].0.clone()));
+                    ctx.request_repaint();
+                }
+                None => self.map.bubble = None,
+            }
+            if let Some((y, label)) = &self.map.bubble {
+                scrub::bubble(ui, rect, *y, label);
+            }
+        } else {
+            self.map.bubble = None;
+        }
+        self.map.seen = StripSeen { body: Some(body), first, rows: rows.len(), row_h: h, offset: out.inner, total, slider, months };
         if let Some(k) = open {
             self.open_from_map(k);
         }
@@ -629,7 +884,7 @@ impl PhotoMode {
         self.viewer = Some(Viewer::new(k, self.pics.len()));
     }
 
-    /// Test hook: `home:photos:map` {list?, zoom?, lat?, lon?, stack?, picture?, close?}.
+    /// Test hook: `home:photos:map` {list?, zoom?, lat?, lon?, stack?, picture?, strip_scroll?, close?}.
     #[cfg(target_arch = "wasm32")]
     pub(in crate::home) fn map_test(&mut self, p: &Json) -> Result<(), String> {
         if let Some(l) = p.get("list").and_then(Json::as_bool) {
@@ -645,7 +900,10 @@ impl PhotoMode {
         }
         if let Some(s) = p.get("stack").and_then(Json::as_u64) {
             let ix = self.map.drawn.get(s as usize).ok_or("no such stack on screen")?.1.clone();
-            self.map.open = Some(ix);
+            self.map.open_stack(ix);
+        }
+        if let Some(o) = p.get("strip_scroll").and_then(Json::as_f64) {
+            self.map.strip_to = Some(o as f32);
         }
         if let Some(k) = p.get("picture").and_then(Json::as_u64) {
             let n = self.map.open.as_ref().map_or(0, Vec::len);
@@ -661,8 +919,19 @@ impl PhotoMode {
     }
 }
 
+/// The Places empty line: says so when a search or type filter hides the pictures (review #12).
+fn places_empty_text(filtered: bool) -> &'static str {
+    if filtered { "No pictures with a position match the search or filter." } else { "No pictures with a position (GPS) yet." }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn places_empty_says_when_filtered() {
+        assert!(super::places_empty_text(true).contains("match"));
+        assert!(super::places_empty_text(false).contains("yet"));
+    }
+
     use super::*;
 
     #[test]
@@ -711,6 +980,71 @@ mod tests {
         z = cluster(&pts, 256.0 * 2f32.powi(16), CLUSTER);
         assert_eq!(z.len(), 3);
         assert_eq!(z.iter().map(|s| s.1.len()).sum::<usize>(), 3);
+    }
+
+    fn pic(taken: Option<&str>, modified: i64) -> Pic {
+        Pic { taken: taken.map(str::to_string), modified, width: 300, height: 200, ..Default::default() }
+    }
+
+    #[test]
+    fn an_opened_stack_is_newest_first() {
+        // Taken dates win over modified times; no taken date falls back to modified (1 Jan 2021 here).
+        let pics = [
+            pic(Some("2020-05-01T10:00:00"), 9_999_999_999),
+            pic(Some("2024-08-02T09:00:00"), 0),
+            pic(None, 1_609_459_200),
+            pic(Some("2024-08-02T18:30:00"), 0),
+        ];
+        let mut ix = vec![0, 1, 2, 3];
+        newest_first(&pics, &mut ix);
+        assert_eq!(ix, [3, 1, 2, 0]);
+        // Equal dates keep the order they came in.
+        let same = [pic(Some("2024-01-01"), 0), pic(Some("2024-01-01"), 5)];
+        let mut ix = vec![1, 0];
+        newest_first(&same, &mut ix);
+        assert_eq!(ix, [1, 0]);
+    }
+
+    #[test]
+    fn strip_rows_keep_every_picture_and_fit_the_width() {
+        let (h, gap) = (60.0, STRIP_GAP);
+        // Each shape of picture, and each count from none to many, at several panel widths.
+        for ratios in [vec![], vec![1.5], vec![1.5; 7], vec![0.3, 3.0, 1.0, 0.75, 1.33, 1.78, 0.56, 3.0, 3.0, 0.3], vec![1.0; 40], vec![3.0; 5]] {
+            for width in [100.0f32, 420.0, 1180.0] {
+                let rows = strip_rows(&ratios, width, h, gap);
+                // Every picture once, in order.
+                let mut next = 0;
+                for &(a, b, widen) in &rows {
+                    assert_eq!(a, next);
+                    assert!(b > a);
+                    next = b;
+                    let used: f32 = ratios[a..b].iter().map(|r| h * r * widen).sum::<f32>() + gap * (b - a - 1) as f32;
+                    assert!(used <= width + 0.01, "{used} > {width} for {ratios:?}");
+                    assert!(widen <= STRIP_STRETCH + 1e-4, "{widen}");
+                }
+                assert_eq!(next, ratios.len());
+                // Full rows end flush right or keep their widths; the last row is never widened.
+                if let Some(&(_, _, widen)) = rows.last() {
+                    assert!(widen <= 1.0);
+                }
+            }
+        }
+        // 40 squares, 60 tall with a 6 gap, in 420 points: 6 a row (6 × 60 + 5 × 6 = 390), so 7 rows.
+        let rows = strip_rows(&[1.0; 40], 420.0, 60.0, 6.0);
+        assert_eq!(rows.len(), 7);
+        assert_eq!((rows[0].0, rows[0].1), (0, 6));
+        assert!((rows[0].2 - 65.0 / 60.0).abs() < 1e-4, "{}", rows[0].2);
+    }
+
+    #[test]
+    fn fill_uv_crops_without_squashing() {
+        let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 50.0));
+        // A square picture in a 2:1 tile: the middle half of its height.
+        assert_eq!(fill_uv(80.0, 80.0, r), Rect::from_min_max(pos2(0.0, 0.25), pos2(1.0, 0.75)));
+        // A 4:1 picture in a 2:1 tile: the middle half of its width.
+        assert_eq!(fill_uv(400.0, 100.0, r), Rect::from_min_max(pos2(0.25, 0.0), pos2(0.75, 1.0)));
+        // The same shape: all of it.
+        assert_eq!(fill_uv(200.0, 100.0, r), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
     }
 
     #[test]

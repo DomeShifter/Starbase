@@ -111,6 +111,7 @@ async fn setup() -> (Shared, String, String, String, String, String) {
         auth: true,
         site: None,
         rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
         oidc: None,
     });
     let code = auth::setup_code(&app.store);

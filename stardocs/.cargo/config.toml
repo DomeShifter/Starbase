@@ -1,0 +1,9 @@
+# craft-proof (Docs proofing) embeds its English Language data from this craft-i18n checkout, which
+# scripts/fetch-upstream.sh fetches at the rev in upstream/wordcraft/craft-i18n.rev. The English
+# dictionaries themselves are NOT embedded: fetch-upstream.sh empties them, and Docs downloads the
+# shared /spell/<lang>/ files at run time (app/src/dict.rs). English only: keeps the wasm small.
+[env]
+CRAFT_I18N_DIR = { value = "upstream/craft-i18n", relative = true }
+CRAFT_PROOF_EMBED = "en"
+# A missing upstream/craft-i18n fails the build instead of quietly dropping the Language data.
+CRAFT_I18N_REQUIRED = "1"

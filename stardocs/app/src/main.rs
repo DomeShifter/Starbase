@@ -36,11 +36,14 @@ mod emoji;
 mod icons;
 mod looks;
 mod mystyles;
+mod pasting;
 mod prefs;
 mod shell;
 mod shortcuts;
 mod theme;
 mod versions;
+#[cfg(any(target_arch = "wasm32", test))]
+mod who;
 mod wordcount;
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -59,6 +62,14 @@ mod share;
 mod testhook;
 #[cfg(target_arch = "wasm32")]
 mod web;
+// The account's own spelling words (words.rs): the bookkeeping builds natively for its tests.
+// English spelling from the shared dictionaries (downloaded on the web, not built in).
+mod dict;
+#[cfg(any(target_arch = "wasm32", test))]
+mod words;
+// Grammar checking through Starbase's shared background checker (web only).
+#[cfg(target_arch = "wasm32")]
+mod grammar;
 
 // The desktop: the document is a local file (`localfile` stands where the browser's server link
 // does), and there is no Share dialog without a server.
