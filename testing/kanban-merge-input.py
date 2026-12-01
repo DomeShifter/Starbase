@@ -60,7 +60,7 @@ def check(browser, testn):
         assert not kb().get("notice")
 
         # B: the same card. I open "Shared" and rename it; they rename it too.
-        s.click_text("Shared")
+        s.click_text("kanban:expand:0:0")
         s.click_text("kanban:card-title")
         s.pg.keyboard.press("End")
         s.pg.keyboard.type(" by me")
@@ -72,7 +72,7 @@ def check(browser, testn):
         cols = str(kb().get("columns"))
         # Card 172: no "(your copy)" twin any more; mine is kept and theirs is in a [Clash] note.
         assert "Shared by me" in cols and "(your copy)" not in cols, cols
-        saved = s.pg.request.get(api).json()["columns"][0]["cards"]
+        saved = [c for c in s.pg.request.get(api).json()["columns"][0]["cards"] if c["title"].startswith("Shared")]
         assert len(saved) == 1 and "Shared by them" in saved[0]["description"], saved
         assert s.wait_text("kanban:merge-notice")
         s.shot(f"kanban-merge-{browser}")

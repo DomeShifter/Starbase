@@ -259,7 +259,9 @@ def check(browser, testn, theme, width, base_mode, full):
         for ch in slow:
             s.pg.keyboard.type(ch)
             time.sleep(0.35)
-        wait_remote()
+        # Card 172: while the new-card panel is still untouched bob's card is taken in silently (no note, no merge);
+        # once typing has begun it is merged or noted. Either way bob's card must be on my board by now.
+        assert s.wait_for(lambda: "Bob added" in cols() or kb().get("changedElsewhere") or (kb().get("merges") or 0) > seen["merges"], secs=12), "S5: bob's card never arrived " + str(kb())[:400]
         s.click_text("kanban:apply-card")
         assert s.wait_for(lambda: not kb().get("dirty") and slow in cols() and "Bob added" in cols(), secs=SAVE_WAIT), "S5 failed, full state: " + str(kb())
         print(f"{tag} S5 PASS: every slowly typed letter kept, bob's card too", flush=True)

@@ -55,7 +55,7 @@ def check(browser, testn):
 
         # A: their tick lands while my panel is open and untouched; then I edit the title.
         reset()
-        s.click_text("Shared")
+        s.click_text("kanban:expand:0:0")
         assert s.wait_for(lambda: kb().get("cardDialog"))
         put(lambda b: card(b)["checklist"][0].__setitem__(0, True))
         assert s.wait_for(lambda: (edit().get("checklist") or [{}])[0].get("done"), secs=15), str(edit())
@@ -70,7 +70,8 @@ def check(browser, testn):
 
         # B: different description lines.
         reset()
-        s.click_text("Shared")
+        s.click_text("kanban:expand:0:0")
+        assert s.wait_for(lambda: kb().get("cardDialog") and "kanban:card-description" in (s.snapshot().get("targets") or {}), secs=10), ("panel did not open", str(kb())[:300])
         s.click_text("kanban:card-description")
         s.pg.keyboard.press("Control+Home")
         s.pg.keyboard.type("my ")
@@ -86,7 +87,8 @@ def check(browser, testn):
 
         # C: the same line: one card, a [Clash] note holding both.
         reset()
-        s.click_text("Shared")
+        s.click_text("kanban:expand:0:0")
+        assert s.wait_for(lambda: kb().get("cardDialog") and "kanban:card-description" in (s.snapshot().get("targets") or {}), secs=10), ("panel did not open", str(kb())[:300])
         s.click_text("kanban:card-description")
         s.pg.keyboard.press("Control+Home")
         s.pg.keyboard.type("my ")
@@ -106,7 +108,7 @@ def check(browser, testn):
         print(f"PASS {browser} C: same line kept as a clash note, no twin", flush=True)
 
         # D: they delete the card while I have it open.
-        s.click_text("Shared")
+        s.click_text("kanban:expand:0:0")
         assert s.wait_for(lambda: kb().get("cardDialog"))
         put(lambda b: b["columns"][0]["cards"].clear())
         assert s.wait_for(lambda: "deleted the card" in (kb().get("notice") or ""), secs=15), str(kb())[:600]
