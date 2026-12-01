@@ -272,15 +272,7 @@ pub(super) fn brand(ui: &mut Ui, logo: Option<egui::Image<'static>>, name: &str,
     }
 }
 
-/// The common "+ New" button of Drive and Photos: it sits in the top bar where the search bar used
-/// to start, only as wide as its icon and word need, with the search bar to its right. The house's
-/// flat button with a light blue tint ("Compose" blue), or the selection tint in the dark theme.
-/// The caller hangs its own menu on the returned response.
-pub(super) fn new_button(ui: &mut Ui, target: &str) -> egui::Response {
-    pill_button(ui, target, "add", "New")
-}
-
-/// The blue pill of [`new_button`] with another icon and word (Photos' "Upload", card 127).
+/// A blue pill with an icon and a word in a top bar (Kanban's "New column").
 pub(super) fn pill_button(ui: &mut Ui, target: &str, icon: &str, word: &str) -> egui::Response {
     let look = theme::look();
     let label = RichText::new(word).size(15.0).color(look.on_accent);

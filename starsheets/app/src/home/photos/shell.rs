@@ -329,15 +329,11 @@ pub(in crate::home) fn picture_nodes(folders: &[(String, Kind, Access)], counts:
 }
 
 impl Home {
-    /// The top bar in Photo Mode (card 127): the app logos and name, search, then only Upload
-    /// and the account picture. View options and Slideshow are in the page's ⋮ menu
+    /// The top bar in Photo Mode (card 127): the app logos and name, search, then only the account
+    /// picture (Upload moved to the top of the side menu, card 170 step 7). View options and Slideshow are in the page's ⋮ menu
     /// ([`Home::photo_more_ui`]), Scan now is in Settings > Photos, and the Drive logo at the top
     /// left goes back to Drive.
     pub(in crate::home) fn photo_top_ui(&mut self, ui: &mut Ui) {
-        let folder = self.photo_folder();
-        let pm = &self.photos;
-        // Uploading, sorting and Slideshow belong to the picture grid (Photos and My Files).
-        let grid = folder.is_some() && pm.enabled == Some(true) && pm.alb.tab.folder_grid();
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             #[cfg(target_arch = "wasm32")]
             self.workspace_menu(ui, header::Workspace::Photos);
@@ -354,9 +350,17 @@ impl Home {
                     self.photos.set_on(&self.store, false);
                     self.search.clear();
                 }
-                self.photo_new_ui(ui, folder.as_deref(), grid);
             });
         });
+    }
+
+    /// Where Upload puts new pictures: the open folder, and whether a picture grid that takes
+    /// uploads is shown (uploading, sorting and Slideshow belong to the picture grid).
+    fn photo_upload_where(&self) -> (Option<String>, bool) {
+        let folder = self.photo_folder();
+        let pm = &self.photos;
+        let grid = folder.is_some() && pm.enabled == Some(true) && pm.alb.tab.folder_grid();
+        (folder, grid)
     }
 
     /// The ⋮ menu at the right of a picture grid's first row (card 127): View options (Show,
@@ -482,7 +486,12 @@ impl Home {
         let storage = self.storage_words();
         let drawer = ctx.content_rect().width() < foldertree::DRAWER_BELOW;
         let menu = foldertree::Menu { views: &rows, view: open, storage: Some(storage.as_deref()), height, drawer };
-        let event = foldertree::side_menu(ui, "photos", &mut self.photos.ftree, menu, |_| {});
+        // Upload sits at the top of the menu (card 170 step 7); the tree is lent to the menu
+        // while it draws, as Upload needs all of `self`.
+        let (folder, grid) = self.photo_upload_where();
+        let mut ftree = std::mem::take(&mut self.photos.ftree);
+        let event = foldertree::side_menu(ui, "photos", &mut ftree, menu, |ui| self.photo_new_ui(ui, folder.as_deref(), grid));
+        self.photos.ftree = ftree;
         // The old target names, so older scripts still find the rows.
         for (_, key, label, _) in &views {
             if let Some(r) = house::target_rect(&ctx, &format!("photos:menu:view:{key}")) {
@@ -958,6 +967,19 @@ mod tests {
             h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
             h.run_steps(3);
         }
+    }
+
+    /// kittest, card 170 step 7: Upload is the first thing in Photos' side menu, above My
+    /// files, under all three of its names.
+    #[test]
+    fn kittest_upload_tops_the_side_menu() {
+        let h = photos_menu(photos_family(true));
+        let t = house::targets(&h.ctx);
+        let y = |k: &str| t.get(k).and_then(|c| c[1].as_f64()).unwrap_or_else(|| panic!("missing target {k}"));
+        assert_eq!(y("photos:upload"), y("photos:menu:upload"));
+        assert_eq!(y("photos:new"), y("photos:menu:upload"));
+        let first = h.state().photos.ftree.nodes.iter().find(|n| n.parent.is_none()).map(|n| n.id.clone()).expect("My files");
+        assert!(y("photos:menu:upload") < y(&format!("photos:tree:row:{first}")), "Upload sits above My files");
     }
 
     /// kittest, card 170 D1/D2: My files first, the added folder, then the line, the views in the

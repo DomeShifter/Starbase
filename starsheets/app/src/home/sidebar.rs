@@ -50,16 +50,18 @@ impl Home {
         }
     }
 
-    /// The top bar's "+ New" button and its menu: a spreadsheet, a document, a folder, or files
-    /// from this computer, made in the folder shown (or in My files).
+    /// The "+ New" button at the top of the side menu (card 170 step 7, was in the top bar) and
+    /// its menu: a spreadsheet, a document, a folder, or files from this computer, made in the
+    /// folder shown (or in My files). Targets `drive:menu:new` and the old `New`.
     pub(super) fn new_ui(&mut self, ui: &mut Ui) {
         let here = self.here();
         if self.view_only() {
             // A folder I can only view: New is greyed; the reason is the line under the title.
-            ui.add_enabled_ui(false, |ui| header::new_button(ui, "New"));
+            let r = ui.add_enabled_ui(false, |ui| drive_new_button(ui)).inner;
+            r.on_disabled_hover_text("You can only view this folder");
             return;
         }
-        let new = header::new_button(ui, "New");
+        let new = drive_new_button(ui);
         let open = egui::Popup::menu(&new).show(|ui| {
             house::menu(ui, 260.0);
             if self.view_only_here() {
@@ -115,12 +117,13 @@ impl Home {
         self.new_open = open.is_some();
     }
 
-    /// Photos' "+ New" button, in the same place as Drive's, with the same menu style: a new
-    /// folder in the folder shown, or pictures from this computer (`grid`: a picture grid that
-    /// takes uploads is shown).
+    /// Photos' "Upload" button, in the same place as Drive's New (the top of the side menu,
+    /// card 170 step 7), with the same menu style: a new folder in the folder shown, or pictures
+    /// from this computer (`grid`: a picture grid that takes uploads is shown). Targets
+    /// `photos:menu:upload` and the old `photos:new`, `photos:upload`.
     pub(super) fn photo_new_ui(&mut self, ui: &mut Ui, folder: Option<&str>, grid: bool) {
-        // Card 127: "Upload" at the right of the top bar, next to the account picture.
-        let new = header::pill_button(ui, "photos:new", "upload", "Upload");
+        let new = house::side_top_button(ui, "photos:menu:upload", "upload", "Upload");
+        house::target(ui.ctx(), "photos:new", new.rect);
         house::target(ui.ctx(), "photos:upload", new.rect);
         self.photos.up.btn = Some([new.rect.center().x, new.rect.center().y]);
         let open = egui::Popup::menu(&new).show(|ui| {
@@ -174,7 +177,10 @@ impl Home {
         let storage = self.storage_words();
         let drawer = ui.ctx().content_rect().width() < foldertree::DRAWER_BELOW;
         let menu = foldertree::Menu { views: &rows, view: open, storage: Some(storage.as_deref()), height, drawer };
-        let event = foldertree::side_menu(ui, "drive", &mut self.ftree, menu, |_| {});
+        // The tree is lent to the menu while New (which needs all of `self`) draws in its slot.
+        let mut tree = std::mem::take(&mut self.ftree);
+        let event = foldertree::side_menu(ui, "drive", &mut tree, menu, |ui| self.new_ui(ui));
+        self.ftree = tree;
         // The old target names, so older scripts still find the rows.
         let ctx = ui.ctx().clone();
         for (key, label, _, _) in &views {
@@ -444,6 +450,14 @@ pub(super) fn id_view(id: &str) -> Option<View> {
 
 /// Where Drive's "Locked" entry goes first: nowhere when a folder is shown (Photo Mode opens
 /// over it), else My files.
+/// Drive's "+ New" at the top of the side menu (card 170 step 7): `drive:menu:new`, and the old
+/// target `New` that scripts click.
+fn drive_new_button(ui: &mut Ui) -> egui::Response {
+    let r = house::side_top_button(ui, "drive:menu:new", "add", "New");
+    house::target(ui.ctx(), "New", r.rect);
+    r
+}
+
 fn locked_view(view: Option<&View>, space: &str) -> Option<View> {
     match view {
         Some(View::Mine(_) | View::Shared(Some(_))) => None,
@@ -495,6 +509,32 @@ mod tests {
 
     fn rows(h: &egui_kittest::Harness<'_, Home>) -> Vec<String> {
         serde_json::from_value(h.state().ftree.snapshot()["rows"].clone()).unwrap_or_default()
+    }
+
+    /// kittest, card 170 step 7: "+ New" is the first thing in the side menu, above My files,
+    /// under both its names, and a click opens its menu.
+    #[test]
+    fn kittest_new_tops_the_side_menu() {
+        let mut h = menu_ui(family(true), vec2(1280.0, 800.0));
+        let t = house::targets(&h.ctx);
+        let y = |k: &str| t.get(k).and_then(|c| c[1].as_f64()).unwrap_or_else(|| panic!("missing target {k}"));
+        assert_eq!(y("New"), y("drive:menu:new"));
+        assert!(y("drive:menu:new") < y("drive:tree:row:m:me"), "New sits above My files");
+        let r = house::target_rect(&h.ctx, "drive:menu:new").expect("rect");
+        assert_eq!(r.height(), starbase_design::ui::SIDE_TOP_H);
+        assert!(r.left() - h.ctx.content_rect().left() < 12.0, "New starts at the column's left: {r:?}");
+        click(&mut h, "drive:menu:new");
+        assert!(h.state().new_open, "a click opens New's menu");
+    }
+
+    fn click(h: &mut egui_kittest::Harness<'_, Home>, target: &str) {
+        let at = house::target_rect(&h.ctx, target).expect("target").center();
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(3);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(3);
+        }
     }
 
     /// kittest, card 170 D1: the owner's menu order, then the views, then Storage.

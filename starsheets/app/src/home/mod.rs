@@ -1767,7 +1767,6 @@ impl Home {
             }
             #[cfg(not(target_arch = "wasm32"))]
             header::brand(ui, crate::icons::drive_logo(36.0), "Starbase Drive", None);
-            self.new_ui(ui);
             header::search(ui, &mut self.search, "home_search", "Search in Drive", "drive:search");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = house::S;

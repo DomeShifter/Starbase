@@ -531,6 +531,52 @@ pub fn side_line(ui: &mut Ui, look: &Look) {
     ui.add_space(10.0);
 }
 
+/// Height of [`side_top_button`] (card 170 mockup `.btn`).
+pub const SIDE_TOP_H: f32 = 44.0;
+
+/// Size of the icon on [`side_top_button`].
+pub const SIDE_TOP_ICON: f32 = 18.0;
+
+/// The button at the top of a side menu (card 170 mockup `.btn`): Drive's "New", Photos'
+/// "Upload". Only as wide as its icon and word, [`SIDE_TOP_H`] high, corner 16, 20 px either side,
+/// filled with [`Look::selected`] and the normal text colour, 14 px; 2 px in from the left and
+/// top with 10 px under it. Disabled (a folder you can only view): drawn at 45 %. Hang a menu on
+/// the returned response.
+pub fn side_top_button(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, word: &str) -> Response {
+    ui.add_space(2.0);
+    let enabled = ui.is_enabled();
+    let font = egui::FontId::proportional(text::BODY);
+    let galley = ui.painter().layout_no_wrap(word.to_string(), font, look.text);
+    let icon_w = if icon.is_some() { SIDE_TOP_ICON + space::S } else { 0.0 };
+    let width = 20.0 + icon_w + galley.size().x + 20.0;
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), SIDE_TOP_H), Sense::hover());
+    let rect = egui::Rect::from_min_size(row.min + vec2(2.0, 0.0), vec2(width, SIDE_TOP_H));
+    let response = ui.interact(rect, ui.id().with(("side_top", word)), if enabled { Sense::click() } else { Sense::hover() });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, word));
+    if ui.is_rect_visible(rect) {
+        let fill = if response.is_pointer_button_down_on() {
+            look.selected.gamma_multiply(0.85)
+        } else if response.hovered() && enabled {
+            look.selected.gamma_multiply(0.92)
+        } else {
+            look.selected
+        };
+        let alpha = if enabled { 1.0 } else { 0.45 };
+        let ink = look.text.gamma_multiply(alpha);
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(16), fill.gamma_multiply(alpha));
+        let mut x = rect.left() + 20.0;
+        if let Some(icon) = icon {
+            let at = egui::Rect::from_min_size(egui::pos2(x, rect.center().y - SIDE_TOP_ICON / 2.0), vec2(SIDE_TOP_ICON, SIDE_TOP_ICON));
+            icon.tint(ink).paint_at(ui, at);
+            x += icon_w;
+        }
+        ui.painter().galley_with_override_text_color(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, ink);
+    }
+    ui.add_space(10.0);
+    if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
+}
+
 /// The empty state of a page: centred, [`space::XL`] from the top, a bold title, one dim hint
 /// line and, when `button` is given, one main button. Returns that button's response, if any.
 pub fn empty_state(ui: &mut Ui, look: &Look, title: &str, hint: &str, button: Option<&str>) -> Option<Response> {

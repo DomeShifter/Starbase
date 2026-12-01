@@ -263,6 +263,14 @@ pub fn side_line(ui: &mut egui::Ui) {
     ui::side_line(ui, &look())
 }
 
+/// The New/Upload button at the top of the side menu ([`ui::side_top_button`], card 170),
+/// with its Google-style icon, registered as test target `target`.
+pub fn side_top_button(ui: &mut egui::Ui, target: &str, icon: &str, word: &str) -> egui::Response {
+    let r = ui::side_top_button(ui, &look(), crate::icons::icon(icon), word);
+    self::target(ui.ctx(), target, r.rect);
+    r
+}
+
 /// The colour that dims the page behind a drawer ([`ui::scrim`]).
 pub fn scrim() -> egui::Color32 {
     ui::scrim()
