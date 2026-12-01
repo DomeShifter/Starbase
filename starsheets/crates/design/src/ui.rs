@@ -478,15 +478,7 @@ pub fn reason_note(ui: &Ui, r: &Response, id: egui::Id, text: &str) -> bool {
 
 /// A [`menu_row`] that, when greyed, explains why: `reason` shows on hover and after a click or
 /// tap, and the click keeps the menu open ([`reason_note`]).
-pub fn menu_row_reason(
-    ui: &mut Ui,
-    look: &Look,
-    icon: Option<egui::Image<'_>>,
-    label: &str,
-    keys: &str,
-    enabled: bool,
-    reason: &str,
-) -> Response {
+pub fn menu_row_reason(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, label: &str, keys: &str, enabled: bool, reason: &str) -> Response {
     let r = menu_row(ui, look, icon, label, keys, enabled);
     if !enabled {
         let id = ui.id().with(("menu_row_reason", label));
