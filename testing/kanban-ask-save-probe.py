@@ -29,11 +29,13 @@ def main(br, testn):
             a, w = s.snapshot("home.kanban.askSave"), "kanban:card-window" in tg()
             rec(f"{field}: first Escape keeps the window, no question", a is False and w, f"ask={a} win={w}")
             s.pg.keyboard.press("Escape")
+            # The question is drawn the frame after askSave turns on: wait (max 1 s) for it, then sample 2 s.
+            rec(f"{field}: second Escape asks Save changes?", kcl.poll(lambda: "kanban:ask-discard" in tg(), 1))
             line = []
             for i in range(20):
                 t = tg(); line.append((s.snapshot("home.kanban.askSave") is True, "kanban:ask-discard" in t, "kanban:card-window" in t))
                 time.sleep(0.1)
-            rec(f"{field}: second Escape asks and the question stays 2 s (20 samples)", all(all(x) for x in line), str(line[:2] + line[-2:]))
+            rec(f"{field}: the question stays 2 s (20 samples)", all(all(x) for x in line), str(line[:2] + line[-2:]))
         for field in ("kanban:card-title", "kanban:card-description"):
             edit(field, " zz"); s.click_text("kanban:ask-discard"); kcl.poll(lambda: "kanban:card-window" not in tg(), 5)
         edit("kanban:card-description", " keepme")

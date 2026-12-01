@@ -347,7 +347,8 @@ fn card_notes(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
 /// The card window's right column: Label, Due date, Column, Checklist (card 171 mockup order).
 fn card_side(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
     let look = theme::look();
-    ui.add_enabled_ui(writable, |ui| {
+    // Only the fields' own rect: in the narrow form they share one ui with the notes above them.
+    let side = ui.add_enabled_ui(writable, |ui| {
         ui.label("Label");
         house::text_box(ui, "kanban:card-label", &mut f.card.label, "");
         ui.add_space(house::S);
@@ -400,7 +401,7 @@ fn card_side(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
             f.card.checklist.push((false, String::new()));
         }
     });
-    house::target(ui.ctx(), "kanban:card-side", ui.min_rect());
+    house::target(ui.ctx(), "kanban:card-side", side.response.rect);
 }
 
 impl Kanban {
