@@ -2131,7 +2131,9 @@ mod tests {
         let ctx = egui::Context::default();
         let mut ed = Editor::open(&ctx, &store, "p1", "pic.jpg");
         ed.set_source(&egui::ColorImage::new([64, 48], vec![Color32::from_rgb(120, 90, 60); 64 * 48]));
-        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+        // 1/60 s a frame, so two quick clicks fit egui's 0.3 s double-click window (the default
+        // step is 0.5 s a frame).
+        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0).build_ui_state(
             |ui, st: &mut St| {
                 let o = st.ed.ui(ui.ctx(), &st.store);
                 if o != Outcome::Open {
@@ -2218,8 +2220,8 @@ mod tests {
         assert_eq!(h.state().ed.edits.contrast, 0, "double click resets");
     }
 
-    /// Like `press` but one frame only: `run()` keeps stepping while the hover tip repaints (~2 s
-    /// of test time), and egui does not count a press held that long as a click.
+    /// Like `press` but one frame only: `run()` keeps stepping while the hover tip repaints, and
+    /// a double click must fit in egui's 0.3 s window.
     fn click_step(h: &mut Harness<'static, St>, at: egui::Pos2, down: bool) {
         h.event(egui::Event::PointerMoved(at));
         h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE });

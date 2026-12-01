@@ -207,7 +207,9 @@ mod tests {
 
     /// A real window with one -100..100 slider (step 1, reset 0), 400 wide.
     fn harness() -> egui_kittest::Harness<'static, f32> {
-        egui_kittest::Harness::builder().with_size(egui::vec2(440.0, 120.0)).build_ui_state(
+        // 1/60 s a frame: the default step is long enough (0.5 s a click) that two clicks are never
+        // a double click (egui's window is 0.3 s).
+        egui_kittest::Harness::builder().with_size(egui::vec2(440.0, 120.0)).with_step_dt(1.0 / 60.0).build_ui_state(
             |ui, v: &mut f32| {
                 Slider::new("Contrast", -100.0, 100.0).step(1.0).reset(0.0).width(400.0).show(ui, v);
             },
@@ -218,8 +220,8 @@ mod tests {
     fn press(h: &mut egui_kittest::Harness<'static, f32>, at: egui::Pos2, down: bool) {
         h.event(egui::Event::PointerMoved(at));
         h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: egui::Modifiers::NONE });
-        // One frame, not `run()`: run() keeps stepping while the hover tip repaints (~2 s of
-        // test time), and egui does not count a press held that long as a click.
+        // One frame, not `run()`: run() keeps stepping while the hover tip repaints, and a
+        // double click must fit in egui's 0.3 s window.
         h.step();
     }
 
