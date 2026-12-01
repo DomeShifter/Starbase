@@ -263,7 +263,9 @@ pub fn app_switcher(ui: &mut Ui, look: &Look, logo: Option<egui::Image<'static>>
     let (rect, _) = ui.allocate_exact_size(vec2(LOGO, LOGO), Sense::hover());
     let button = ui.interact(rect, ui.scope_id().with("bar_logo"), Sense::click()).on_hover_text("Starbase apps");
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Starbase apps"));
-    if button.hovered() || button.has_focus() {
+    let panel_id = ui.scope_id().with("bar_apps_panel");
+    // the logo stays tinted while its panel is open (mockup card130-switcher-settings)
+    if button.hovered() || button.has_focus() || egui::Popup::is_id_open(ui.ctx(), panel_id) {
         ui.painter().rect_filled(rect.expand(2.0), 8.0, look.hover);
     }
     match logo {
@@ -271,7 +273,6 @@ pub fn app_switcher(ui: &mut Ui, look: &Look, logo: Option<egui::Image<'static>>
         None => letter_tile(ui.painter(), rect, look, current),
     }
     out.targets.push(("bar:logo".into(), rect));
-    let panel_id = ui.scope_id().with("bar_apps_panel");
     // Esc closes the panel even when the app took the key first (Sheets' grid consumes Escape).
     if egui::Popup::is_id_open(ui.ctx(), panel_id) && escape_pressed(ui.ctx()) {
         egui::Popup::close_id(ui.ctx(), panel_id);
