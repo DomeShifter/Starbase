@@ -510,7 +510,16 @@ mod tests {
         assert_eq!(t.menu.views, ["recent", "starred", "shared", "sharing", "bin"]);
         assert!(t.menu.storage);
         assert!(t.menu.views_in_sight, "views and Storage fit at 1280x800");
-        for target in ["drive:menu:view:recent", "drive:menu:view:bin", "drive:menu:storage", "drive:menu:line", "drive:tree:row:m:me", "Recent", "drive:sharing", "Storage"] {
+        for target in [
+            "drive:menu:view:recent",
+            "drive:menu:view:bin",
+            "drive:menu:storage",
+            "drive:menu:line",
+            "drive:tree:row:m:me",
+            "Recent",
+            "drive:sharing",
+            "Storage",
+        ] {
             assert!(house::targets(&h.ctx).get(target).is_some(), "missing target {target}");
         }
         // Inside Everyone's files the owner's own space is "My files" too (A5).
