@@ -306,6 +306,93 @@ fn same_card(a: &Card, b: &Card) -> bool {
     a.title == b.title && a.description == b.description && a.label == b.label && a.due == b.due && a.checklist == b.checklist
 }
 
+/// What the card panel's two parts (the fields above, the pinned bottom row) share (card 171).
+struct CardFlow<'a> {
+    board: &'a Board,
+    card: &'a mut Card,
+    index: Option<usize>,
+    from: usize,
+    to: &'a mut usize,
+    save: bool,
+    trash: bool,
+    reload: bool,
+}
+
+/// The shortest the description box gets (about six lines); a shorter window scrolls the fields above.
+const DESCRIPTION_MIN: f32 = 140.0;
+
+/// The card's fields, in one scroll area. The description takes the room the other fields leave
+/// (their height is measured the frame before), at least [`DESCRIPTION_MIN`]; long text scrolls
+/// inside the box. Test targets: `kanban:card-description` and the field names.
+fn card_fields(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
+    let ctx = ui.ctx().clone();
+    let others_id = egui::Id::new("kanban_card_others_height");
+    let others = ctx.data_mut(|d| d.get_temp::<f32>(others_id)).unwrap_or(300.0);
+    let room = ui.available_height();
+    let box_h = (room - others).max(DESCRIPTION_MIN).floor();
+    let out = egui::ScrollArea::vertical().id_salt("kanban_card_scroll").auto_shrink([false, false]).show(ui, |ui| {
+        ui.add_enabled_ui(writable, |ui| {
+            ui.label("Title");
+            let title = super::kanban_spell::edit(ui, "title", &mut f.card.title, super::kanban_spell::Kind::Line);
+            house::target(ui.ctx(), "kanban:card-title", title.rect);
+            ui.label("Description");
+            // Its own wheel: the box scrolls while the pointer is over it and has text to scroll, the panel otherwise.
+            egui::ScrollArea::vertical().id_salt("kanban_description").min_scrolled_height(box_h).max_height(box_h).show(ui, |ui| {
+                let description = super::kanban_spell::edit(ui, "description", &mut f.card.description, super::kanban_spell::Kind::Fill(box_h));
+                let visible = description.rect.intersect(ui.clip_rect());
+                house::target(ui.ctx(), "kanban:card-description", visible);
+            });
+            ui.label("Label");
+            house::text_box(ui, "kanban:card-label", &mut f.card.label, "");
+            ui.label("Due date");
+            house::text_box(ui, "kanban:card-due", &mut f.card.due, "YYYY-MM-DD");
+            ui.label("Checklist");
+            let mut remove = None;
+            egui::ScrollArea::vertical().max_height(145.0).show(ui, |ui| {
+                for (i, (done, text)) in f.card.checklist.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(done, "");
+                        // Leave room for the Remove button: an unbounded field pushed it, and the Apply button
+                        // below, past the panel's right edge (kw104).
+                        let item = super::kanban_spell::edit_in_row(ui, &format!("checklist:{i}"), text, CHECKLIST_REMOVE_WIDTH);
+                        house::target(ui.ctx(), &format!("kanban:checklist:{i}"), item.rect);
+                        if ui.add(house::quiet("Remove")).clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+            });
+            if let Some(i) = remove {
+                f.card.checklist.remove(i);
+            }
+            let add_item = ui.add(house::quiet("Add checklist item"));
+            if target(ui, "kanban:add-checklist", add_item) {
+                f.card.checklist.push((false, String::new()));
+            }
+            if f.index.is_some() && f.board.columns.len() > 1 {
+                ui.label("Move to column");
+                let valid = !f.card.title.trim().is_empty();
+                let menu = egui::ComboBox::from_id_salt("kanban_card_column").selected_text(&f.board.columns[*f.to].name).show_ui(ui, |ui| {
+                    for (i, column) in f.board.columns.iter().enumerate().filter(|(i, _)| *i != f.from) {
+                        let option = ui.add_enabled(valid, egui::Button::new(&column.name).frame(false));
+                        if target(ui, &format!("kanban:move-to:{i}"), option) {
+                            *f.to = i;
+                            f.save = true;
+                            ui.close();
+                        }
+                    }
+                });
+                house::target(ui.ctx(), "kanban:move", menu.response.rect);
+            }
+        });
+    });
+    let now = (out.content_size.y - box_h).max(0.0);
+    if (now - others).abs() > 0.5 {
+        ctx.data_mut(|d| d.insert_temp(others_id, now));
+        ctx.request_repaint();
+    }
+}
+
 impl Kanban {
     fn request(
         &mut self,
@@ -815,82 +902,36 @@ impl Kanban {
             return;
         };
         let mut open = true;
-        let mut save = false;
-        let mut trash = false;
         let has_remote = self.remote.is_some();
-        let mut reload = false;
         let title = if index.is_some() { "Card" } else { "New card" };
+        // Escape in a text box only leaves the box: egui drops its focus in the same frame, so look
+        // at whether one had it when this frame began (card 171).
+        let typing = ctx.wants_keyboard_input();
+        let mut flow = CardFlow { board, card, index: *index, from: *from, to, save: false, trash: false, reload: false };
         let sp = starbase_design::ui::side_panel_on_top(ctx, theme::look(), CARD_PANEL, title, area, &mut open, |ui| {
-            egui::ScrollArea::vertical().id_salt("kanban_card_scroll").auto_shrink([false, false]).show(ui, |ui| {
-                ui.add_enabled_ui(self.writable, |ui| {
-                    ui.label("Title");
-                    let title = super::kanban_spell::edit(ui, "title", &mut card.title, super::kanban_spell::Kind::Line);
-                    house::target(ui.ctx(), "kanban:card-title", title.rect);
-                    ui.label("Description");
-                    egui::ScrollArea::vertical().id_salt("kanban_description").max_height(124.0).show(ui, |ui| {
-                        let description = super::kanban_spell::edit(ui, "description", &mut card.description, super::kanban_spell::Kind::Multi);
-                        let visible = description.rect.intersect(ui.clip_rect());
-                        house::target(ui.ctx(), "kanban:card-description", visible);
-                    });
-                    ui.label("Label");
-                    house::text_box(ui, "kanban:card-label", &mut card.label, "");
-                    ui.label("Due date");
-                    house::text_box(ui, "kanban:card-due", &mut card.due, "YYYY-MM-DD");
-                    ui.label("Checklist");
-                    let mut remove = None;
-                    egui::ScrollArea::vertical().max_height(145.0).show(ui, |ui| {
-                        for (i, (done, text)) in card.checklist.iter_mut().enumerate() {
-                            ui.horizontal(|ui| {
-                                ui.checkbox(done, "");
-                                // Leave room for the Remove button: an unbounded field pushed it, and the Apply button
-                                // below, past the panel's right edge (kw104).
-                                let item = super::kanban_spell::edit_in_row(ui, &format!("checklist:{i}"), text, CHECKLIST_REMOVE_WIDTH);
-                                house::target(ui.ctx(), &format!("kanban:checklist:{i}"), item.rect);
-                                if ui.add(house::quiet("Remove")).clicked() {
-                                    remove = Some(i);
-                                }
-                            });
-                        }
-                    });
-                    if let Some(i) = remove {
-                        card.checklist.remove(i);
-                    }
-                    let add_item = ui.add(house::quiet("Add checklist item"));
-                    if target(ui, "kanban:add-checklist", add_item) {
-                        card.checklist.push((false, String::new()));
-                    }
-                    if index.is_some() && board.columns.len() > 1 {
-                        ui.label("Move to column");
-                        let valid = !card.title.trim().is_empty();
-                        let menu = egui::ComboBox::from_id_salt("kanban_card_column").selected_text(&board.columns[*to].name).show_ui(ui, |ui| {
-                            for (i, column) in board.columns.iter().enumerate().filter(|(i, _)| *i != *from) {
-                                let option = ui.add_enabled(valid, egui::Button::new(&column.name).frame(false));
-                                if target(ui, &format!("kanban:move-to:{i}"), option) {
-                                    *to = i;
-                                    save = true;
-                                    ui.close();
-                                }
-                            }
-                        });
-                        house::target(ui.ctx(), "kanban:move", menu.response.rect);
-                    }
+            starbase_design::ui::with_pinned_footer(
+                ui,
+                &mut flow,
+                |ui, f| card_fields(ui, f, self.writable),
+                |ui, f| {
                     ui.add_space(house::M);
-                    let labels: &[&str] = if index.is_some() { &["Archive card", "Apply card"] } else { &["Apply card"] };
-                    let hits = blocks::dialog_footer(ui, theme::look(), labels, !card.title.trim().is_empty());
+                    let labels: &[&str] = if f.index.is_some() { &["Archive card", "Apply card"] } else { &["Apply card"] };
+                    let hits = blocks::dialog_footer(ui, theme::look(), labels, !f.card.title.trim().is_empty());
                     if let Some(apply) = hits.last() {
                         house::target(ui.ctx(), "kanban:apply-card", apply.rect);
-                        save |= apply.clicked();
+                        f.save |= apply.clicked();
                     }
-                    if index.is_some() {
+                    if f.index.is_some() {
                         house::target(ui.ctx(), "kanban:archive-card", hits[0].rect);
-                        trash = hits[0].clicked();
+                        f.trash = hits[0].clicked();
                     }
-                });
-                // Below the buttons, never above: a newer board turning up must not move "Apply card"
-                // out from under the pointer (card #112: the click then missed, about 1 run in 5).
-                reload = remote_note(ui, has_remote);
-            });
+                    // Below the buttons, never above: a newer board turning up must not move "Apply card"
+                    // out from under the pointer (card #112: the click then missed, about 1 run in 5).
+                    f.reload = remote_note(ui, has_remote);
+                },
+            );
         });
+        let (save, trash, reload) = (flow.save, flow.trash, flow.reload);
         if let Some(c) = &sp.close {
             house::target(ctx, "kanban:card-close", c.rect);
         }
@@ -927,7 +968,7 @@ impl Kanban {
             board.archive.push(board.columns[*from].cards.remove(i));
             self.dirty = true;
         }
-        if close || save || trash || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if close || save || trash || (!typing && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
             self.editor = None;
         }
     }
@@ -1373,6 +1414,77 @@ mod search_tests {
         }
         let unnumbered = Card { title: "Old".into(), ..Default::default() };
         assert!(!unnumbered.matches("120"));
+    }
+}
+
+#[cfg(test)]
+mod panel_layout_tests {
+    use super::*;
+    use egui_kittest::Harness;
+
+    fn kanban() -> std::cell::RefCell<Kanban> {
+        let mut k = Kanban::default();
+        let mut board = Board::default();
+        board.columns[0].cards.push(Card { uid: 1, title: "Shared".into(), description: "line\n".repeat(200), ..Card::default() });
+        let card = board.columns[0].cards[0].clone();
+        k.board = Some(board);
+        k.writable = true;
+        k.editor = Some((0, Some(0), 0, card));
+        std::cell::RefCell::new(k)
+    }
+
+    /// (panel, archive, apply, description) rects after the layout settled at this window size.
+    fn rects(k: &std::cell::RefCell<Kanban>, w: f32, h: f32) -> [egui::Rect; 4] {
+        let seen = std::cell::RefCell::new([egui::Rect::NOTHING; 4]);
+        let mut harness = Harness::builder().with_size(vec2(w, h)).build_ui(|ui| {
+            let area = ui.max_rect();
+            k.borrow_mut().edit_ui(ui, area);
+            let c = ui.ctx();
+            let get = |n: &str| house::target_rect(c, n).unwrap_or(egui::Rect::NOTHING);
+            *seen.borrow_mut() = [get("kanban:card-panel"), get("kanban:archive-card"), get("kanban:apply-card"), get("kanban:card-description")];
+        });
+        harness.run();
+        harness.run();
+        *seen.borrow()
+    }
+
+    /// Card 171 step A: the bottom row stays inside the panel (and the window) at every size, and the
+    /// description box is taller than the old 124 px and grows with the window.
+    #[test]
+    fn bottom_row_pinned_and_description_fills() {
+        let mut heights = Vec::new();
+        for (w, h) in [(1280.0, 720.0), (960.0, 700.0), (640.0, 480.0), (1280.0, 1000.0)] {
+            let k = kanban();
+            let [panel, archive, apply, description] = rects(&k, w, h);
+            assert!(panel.width() > 0.0, "panel drawn at {w}x{h}");
+            for (name, r) in [("Archive card", archive), ("Apply card", apply)] {
+                assert!(r.width() > 0.0 && panel.contains_rect(r), "{name} outside the panel at {w}x{h}: {r:?} in {panel:?}");
+                assert!(r.bottom() <= h, "{name} below the window at {w}x{h}");
+            }
+            assert!(description.height() >= 140.0 - 1.0, "box under six lines at {w}x{h}: {}", description.height());
+            heights.push(description.height());
+        }
+        assert!(heights[0] > 124.0, "box no taller than the old 124 px at 1280x720: {}", heights[0]);
+        assert!(heights[3] > heights[0] + 50.0, "box did not grow with the window: {heights:?}");
+    }
+
+    /// Escape in a text box leaves the box only; with nothing focused it still closes the panel.
+    #[test]
+    fn escape_in_a_box_keeps_the_panel_open() {
+        let k = kanban();
+        let mut harness = Harness::builder().with_size(vec2(1280.0, 720.0)).build_ui(|ui| {
+            let area = ui.max_rect();
+            k.borrow_mut().edit_ui(ui, area);
+        });
+        harness.run();
+        harness.ctx.memory_mut(|m| m.request_focus(egui::Id::NULL.with(("kanban_field", "description"))));
+        harness.run();
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(k.borrow().editor.is_some(), "Escape in the description closed the panel");
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(k.borrow().editor.is_none(), "Escape with nothing focused should close the panel");
     }
 }
 

@@ -48,10 +48,12 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 }
 
 /// The kind of text box.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Line,
     Multi,
+    /// A multi-line box at least this tall (points): it fills the room it is given.
+    Fill(f32),
 }
 
 /// Byte ranges to char ranges (the text box counts chars).
@@ -135,13 +137,17 @@ pub fn edit(ui: &mut Ui, name: &str, text: &mut String, kind: Kind) -> egui::Res
     let id = egui::Id::NULL.with(("kanban_field", name));
     let output = match kind {
         Kind::Line => house::field(text, house::BODY).id(id).desired_width(f32::INFINITY).show(ui),
-        Kind::Multi => egui::TextEdit::multiline(text)
-            .id(id)
-            .font(egui::FontId::proportional(house::BODY))
-            .margin(vec2(house::S, house::XS))
-            .desired_rows(4)
-            .desired_width(f32::INFINITY)
-            .show(ui),
+        Kind::Multi | Kind::Fill(_) => {
+            let fill = if let Kind::Fill(h) = kind { h } else { 0.0 };
+            egui::TextEdit::multiline(text)
+                .id(id)
+                .font(egui::FontId::proportional(house::BODY))
+                .margin(vec2(house::S, house::XS))
+                .desired_rows(4)
+                .min_size(vec2(0.0, fill))
+                .desired_width(f32::INFINITY)
+                .show(ui)
+        }
     };
     let response = output.response.response.clone();
     let changed = *text != before;

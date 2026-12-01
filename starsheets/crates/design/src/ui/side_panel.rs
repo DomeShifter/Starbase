@@ -247,6 +247,33 @@ pub fn side_panel_on_top<R>(
         .inner
 }
 
+/// A side panel body in two parts (card 171): `middle` fills the room above, `footer` is PINNED to
+/// the bottom edge of `ui` and never scrolls off it. `state` is handed to both in turn, so they can
+/// share what they edit. Call it from a [`side_panel`] body (or any [`Ui`] with a bounded height).
+/// The footer's height is measured the frame before (a first frame guesses [`FOOTER_GUESS`]) and
+/// the next frame is asked for when it changed. `middle` gets a `Ui` whose height is the room left.
+pub fn with_pinned_footer<S>(ui: &mut Ui, state: &mut S, middle: impl FnOnce(&mut Ui, &mut S), footer: impl FnOnce(&mut Ui, &mut S)) {
+    let rect = ui.available_rect_before_wrap();
+    let id = ui.scope_id("pinned_footer_height");
+    let guess = ui.ctx().data_mut(|d| d.get_temp::<f32>(id)).unwrap_or(FOOTER_GUESS);
+    let h = guess.clamp(0.0, rect.height().max(0.0));
+    let split = rect.bottom() - h;
+    let layout = egui::Layout::top_down(egui::Align::Min);
+    let mut mid = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(rect.min, pos2(rect.right(), split))).layout(layout));
+    middle(&mut mid, state);
+    let mut foot = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(rect.left(), split), rect.max)).layout(layout));
+    footer(&mut foot, state);
+    let measured = foot.min_rect().height();
+    if (measured - guess).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(id, measured));
+        ui.ctx().request_repaint();
+    }
+    ui.allocate_rect(rect, Sense::hover());
+}
+
+/// The footer height assumed before the first frame has measured it.
+pub const FOOTER_GUESS: f32 = 64.0;
+
 /// Leaves the room panel `id` needs on the right of `ui` (an empty right-hand egui panel) when it
 /// is open and pushes; returns that room (0 = nothing reserved).
 pub fn reserve_side_room(ui: &mut Ui, id: &str, open: bool) -> f32 {
@@ -266,6 +293,33 @@ pub fn reserve_side_room(ui: &mut Ui, id: &str, open: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_footer_sits_at_the_bottom_whatever_the_middle_holds() {
+        use egui_kittest::Harness;
+        for (w, h, rows) in [(360.0, 720.0, 3), (360.0, 480.0, 60)] {
+            let seen = std::cell::Cell::new(Rect::NOTHING);
+            let mut harness = Harness::builder().with_size(vec2(w, h)).build_ui(|ui| {
+                with_pinned_footer(
+                    ui,
+                    &mut (),
+                    |ui, ()| {
+                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                            for i in 0..rows {
+                                ui.label(format!("row {i}"));
+                            }
+                        });
+                    },
+                    |ui, ()| {
+                        seen.set(ui.button("Footer").rect);
+                    },
+                );
+            });
+            harness.run();
+            let r = seen.get();
+            assert!(r.bottom() <= h && r.bottom() > h - 40.0, "footer not at the bottom at {w}x{h}: {r:?}");
+        }
+    }
 
     #[test]
     fn width_is_clamped() {
