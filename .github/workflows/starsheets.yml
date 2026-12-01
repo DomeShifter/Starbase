@@ -50,9 +50,20 @@ jobs:
           shared-key: starsheets-wasm-release
           workspaces: starsheets
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Cache trunk binary
+        id: trunk-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/trunk-bin
+          key: trunk-${{ env.TRUNK_VERSION }}-linux-x86_64
       - name: Install trunk
         run: |
-          curl -sSfL "https://github.com/trunk-rs/trunk/releases/download/${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz" | tar xz -C /usr/local/bin trunk
+          if [ ! -x "$HOME/trunk-bin/trunk" ]; then
+            mkdir -p "$HOME/trunk-bin"
+            curl -sSfL --retry 5 --retry-delay 5 --retry-all-errors -o "$RUNNER_TEMP/trunk.tar.gz" "https://github.com/trunk-rs/trunk/releases/download/${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz"
+            tar xzf "$RUNNER_TEMP/trunk.tar.gz" -C "$HOME/trunk-bin" trunk
+          fi
+          install -m 0755 "$HOME/trunk-bin/trunk" /usr/local/bin/trunk
           trunk --version
       - name: Fetch web fonts (Google Fonts, OFL/Apache)
         run: python3 scripts/fetch-fonts.py
