@@ -106,8 +106,7 @@ pub fn shortcuts_dialog(
         let list = filter_shortcuts(groups, search);
         out.shown = list.iter().flat_map(|g| g.rows.iter().map(|r| r.name.clone())).collect();
         let height = (ctx.content_rect().height() - 300.0).clamp(160.0, 520.0);
-        let mut list_rect = egui::Rect::NOTHING;
-        egui::ScrollArea::vertical().id_salt("shortcuts_list").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+        let scroll = egui::ScrollArea::vertical().id_salt("shortcuts_list").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
             let cols = split_columns(list, out.columns);
             let full = ui.available_width();
             let gap = space::XL * 2.0;
@@ -123,9 +122,8 @@ pub fn shortcuts_dialog(
                 tallest = tallest.max(child.min_rect().height());
             }
             ui.allocate_space(vec2(full, tallest));
-            list_rect = ui.min_rect();
         });
-        out.targets.push(("shortcuts:list".into(), list_rect));
+        out.targets.push(("shortcuts:list".into(), scroll.inner_rect));
         if out.shown.is_empty() {
             ui.add_space(space::M);
             ui.label(RichText::new("No shortcut matches.").size(text::BODY).color(look.dim));
