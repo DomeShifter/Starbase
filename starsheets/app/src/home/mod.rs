@@ -155,7 +155,7 @@ enum Reply {
     PhotoPaths(Json),
     Bin(Vec<BinRow>),
     /// Storage figures: used, in the bin, free on the disk (None: unknown).
-    Storage(u64, u64, Option<u64>),
+    Storage(u64, u64, Option<u64>, Option<u64>),
     Refresh,
     /// A picture pasted into the Photos folder shown: list it again.
     PhotosPasted,
@@ -225,7 +225,7 @@ pub struct Home {
     folders: Vec<FolderRow>,
     bin: Vec<BinRow>,
     /// Bytes used by my files, bytes in my bin, free bytes on the disk (from api/usage).
-    storage: Option<(u64, u64, Option<u64>)>,
+    storage: Option<(u64, u64, Option<u64>, Option<u64>)>,
     /// My own folder ("" without accounts), whether I'm the server's owner, the tops of "Shared
     /// with me", and everyone's names.
     space: String,
@@ -662,7 +662,7 @@ impl Home {
     fn load_storage(&mut self, ctx: &egui::Context) {
         call(&self.store, &self.inbox, ctx, Method::Get, "api/usage".into(), None, |b| {
             let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-            Reply::Storage(v["used"].as_u64().unwrap_or(0), v["bin"].as_u64().unwrap_or(0), v["free"].as_u64())
+            Reply::Storage(v["used"].as_u64().unwrap_or(0), v["bin"].as_u64().unwrap_or(0), v["free"].as_u64(), v["total"].as_u64())
         });
     }
 
@@ -1487,7 +1487,7 @@ impl Home {
                     self.bin = b;
                     self.loading = false;
                 }
-                Reply::Storage(u, b, f) => self.storage = Some((u, b, f)),
+                Reply::Storage(u, b, f, t) => self.storage = Some((u, b, f, t)),
                 Reply::Refresh => self.refresh(ctx),
                 Reply::PhotosPasted => {
                     self.refresh(ctx);

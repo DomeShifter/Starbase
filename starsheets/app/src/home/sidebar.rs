@@ -228,7 +228,8 @@ impl Home {
         let mut v = vec![("recent", "Recent", "schedule", None), ("starred", "Starred", "star", Some(starred))];
         if self.accounts {
             v.push(("shared", "Shared with me", "folder_shared", Some(self.shared_folders.len() as u64)));
-            v.push(("sharing", "Sharing", "group", None));
+            let sharing = (self.folders.iter().filter(|f| f.sharing.is_some()).count() + self.files.iter().filter(|f| f.sharing.is_some()).count()) as u64;
+            v.push(("sharing", "Sharing", "group", Some(sharing)));
         }
         v.push(("bin", "Bin", "delete", (!self.bin.is_empty()).then_some(self.bin.len() as u64)));
         // Photos' Locked folder, findable from the Drive too (desktop only, A2).
@@ -238,11 +239,12 @@ impl Home {
         v
     }
 
-    /// The words under Storage: "412 GB used of 2 TB" (used + free), or just what is used.
+    /// The words under Storage: "412 GB used of 2 TB" (the disk size the server sends; used + free from an older server), or just what is used.
     pub(super) fn storage_words(&self) -> Option<String> {
-        self.storage.map(|(used, _, free)| match free {
-            Some(f) => format!("{} used of {}", size_text(used), size_text(used + f)),
-            None => format!("{} used", size_text(used)),
+        self.storage.map(|(used, _, free, total)| match (total, free) {
+            (Some(t), _) => format!("{} used of {}", size_text(used), size_text(t)),
+            (None, Some(f)) => format!("{} used of {}", size_text(used), size_text(used + f)),
+            (None, None) => format!("{} used", size_text(used)),
         })
     }
 
@@ -364,6 +366,10 @@ impl Home {
                 });
                 let mut tops: Vec<&str> = self.folders.iter().map(|f| f.path.as_str()).filter(|p| !p.is_empty() && !p.contains('/')).collect();
                 tops.sort();
+                // Everyone's files counts every account's items (the mockup's "788").
+                if let Some(e) = out.iter_mut().find(|n| n.id == "e:") {
+                    e.count = Some(tops.iter().map(|t| counts.get(t).copied().unwrap_or(0)).sum());
+                }
                 for t in tops {
                     let name = match self.person(t) {
                         p if p == "me" => "My files".to_string(),
@@ -522,6 +528,10 @@ mod tests {
         ] {
             assert!(house::targets(&h.ctx).get(target).is_some(), "missing target {target}");
         }
+        let views = h.state().drive_views();
+        assert!(views.iter().any(|v| v.0 == "sharing" && v.3 == Some(0)), "{views:?}");
+        let every = h.state().tree_nodes().into_iter().find(|n| n.id == "e:").expect("everyone");
+        assert_eq!(every.count, Some(0));
         // Inside Everyone's files the owner's own space is "My files" too (A5).
         let own = h.state().tree_nodes().into_iter().find(|n| n.id == "e:me").expect("own space");
         assert_eq!(own.name, "My files");
