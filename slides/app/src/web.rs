@@ -83,7 +83,7 @@ pub fn start() {
                         if let Err(e) = deckcraft_engine::sample::open_sample(&mut app.session) {
                             log::error!("sample deck: {e}");
                         }
-                    } else if let Err(e) = app.run("file.new", serde_json::json!({})) {
+                    } else if let Err(e) = app.run("file.new", serde_json::json!({})).map(|_| crate::fonts::default_look(&mut app.session)) {
                         log::error!("new presentation: {e}");
                     }
                     if let Some(link) = &link {

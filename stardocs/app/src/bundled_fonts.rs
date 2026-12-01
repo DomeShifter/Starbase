@@ -61,6 +61,12 @@ fn add_files(files: Vec<(Vec<u8>, String)>, what: &str) {
 /// Adds the bundled fonts before any text is laid out. In the browser Carlito and Caladea are
 /// not in the program (3.0 MB, 0.83 MB brotli: a tenth more to download): [`fetch_office`] fetches them.
 pub fn add() {
+    use starbase_design::fonts::roboto;
+    let mut faces = vec![roboto::REGULAR, roboto::BOLD];
+    // The browser fetches the italics after start ([`fetch_office`]); a desktop carries them.
+    #[cfg(not(target_arch = "wasm32"))]
+    faces.extend(roboto::italics());
+    add_files(faces.into_iter().map(|b| (b.to_vec(), starbase_design::DEFAULT_FONT.to_string())).collect(), "Roboto (new documents' font)");
     add_files(ARIMO.iter().map(|b| (b.to_vec(), "Arimo".to_string())).collect(), "Arimo (the bundled stand-in for Arial)");
     add_files(vec![(NOTO_EMOJI.to_vec(), "Noto Emoji".to_string())], "Noto Emoji (the emoji fallback)");
     #[cfg(not(target_arch = "wasm32"))]
@@ -75,13 +81,24 @@ pub fn add() {
 /// drawn in a fallback font is laid out again in them. A file that fails is logged and left out.
 #[cfg(target_arch = "wasm32")]
 pub fn fetch_office(ctx: egui::Context) {
+    let roboto: Vec<(String, &'static str)> =
+        starbase_design::fonts::roboto::ITALIC_FILES.iter().map(|f| (format!("roboto/{f}"), starbase_design::DEFAULT_FONT)).collect();
+    fetch_batch(ctx.clone(), roboto, "Roboto italics (new documents' font)");
+    let office = OFFICE.iter().map(|(f, family)| (format!("office/{f}"), *family)).collect();
+    fetch_batch(ctx, office, "Carlito and Caladea (the bundled stand-ins for Calibri and Cambria)");
+}
+
+/// Fetches `files` (url, family) and adds them together once all have arrived (Roboto's italics
+/// first: until then italic text draws in the regular face, then the document is laid out again).
+#[cfg(target_arch = "wasm32")]
+fn fetch_batch(ctx: egui::Context, files: Vec<(String, &'static str)>, what: &'static str) {
     use std::cell::RefCell;
     use std::rc::Rc;
     let got: Rc<RefCell<(usize, Vec<(Vec<u8>, String)>)>> = Rc::default();
-    for (file, family) in OFFICE {
+    let n = files.len();
+    for (url, family) in files {
         let (got, ctx) = (got.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
-            let url = format!("office/{file}");
             match crate::server::fetch("GET", &url, None, None).await {
                 Ok((200, _, bytes)) => got.borrow_mut().1.push((bytes, family.to_string())),
                 Ok((code, ..)) => log::warn!("{url}: error {code}"),
@@ -89,8 +106,8 @@ pub fn fetch_office(ctx: egui::Context) {
             }
             let mut g = got.borrow_mut();
             g.0 += 1;
-            if g.0 == OFFICE.len() && !g.1.is_empty() {
-                add_files(std::mem::take(&mut g.1), "Carlito and Caladea (the bundled stand-ins for Calibri and Cambria)");
+            if g.0 == n && !g.1.is_empty() {
+                add_files(std::mem::take(&mut g.1), what);
                 ctx.request_repaint();
             }
         });

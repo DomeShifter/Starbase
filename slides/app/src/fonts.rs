@@ -38,7 +38,15 @@ pub fn add() {
     let db = deckcraft_fonts::FontDb::global();
     let added: usize = INTER.iter().map(|b| db.add_font(b.to_vec())).sum();
     if added < INTER.len() {
-        log::warn!("Inter (the default slide font) didn't load fully");
+        log::warn!("Inter (the DeckCraft theme font) didn't load fully");
+    }
+    use starbase_design::fonts::roboto;
+    let mut faces = vec![roboto::REGULAR, roboto::BOLD];
+    // The browser fetches the italics after start ([`fetch_more`]); a desktop carries them.
+    #[cfg(not(target_arch = "wasm32"))]
+    faces.extend(roboto::italics());
+    if faces.iter().map(|b| db.add_font(b.to_vec())).sum::<usize>() < faces.len() {
+        log::warn!("Roboto (new presentations' font) didn't load fully");
     }
     // The desktop program carries the rest in it too: nothing to fetch.
     #[cfg(not(target_arch = "wasm32"))]
@@ -65,6 +73,19 @@ const MORE_BYTES: [&[u8]; 13] = [
     include_bytes!("../fonts/more/Caladea-BoldItalic.ttf"),
 ];
 
+/// Card 143: a new blank presentation's theme fonts (headings and body) become the shared default
+/// ([`starbase_design::DEFAULT_FONT`]). Call right after `file.new` without a template; the deck stays
+/// unchanged-since-saved and gets no undo step. Templates and opened files keep their own fonts.
+pub fn default_look(session: &mut deckcraft_engine::Session) {
+    let Ok(st) = session.doc_mut() else { return };
+    let font = starbase_design::DEFAULT_FONT;
+    for m in &mut std::sync::Arc::make_mut(&mut st.doc).masters {
+        let f = &mut std::sync::Arc::make_mut(m).theme.fonts;
+        (f.name, f.major.latin, f.minor.latin) = (font.into(), font.into(), font.into());
+    }
+    st.saved_doc = st.doc.clone();
+}
+
 /// The families DeckCraft can draw with now (the test hook reports them).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the browser's test hook; the tests check it"))]
 pub fn families() -> Vec<String> {
@@ -75,10 +96,10 @@ pub fn families() -> Vec<String> {
 /// were added, so the slides can be drawn again. A file that fails is logged and left out.
 #[cfg(target_arch = "wasm32")]
 pub fn fetch_more(arrived: std::rc::Rc<std::cell::Cell<usize>>, ctx: egui::Context) {
-    for file in MORE {
+    let roboto = starbase_design::fonts::roboto::ITALIC_FILES.iter().map(|f| format!("roboto/{f}"));
+    for url in MORE.iter().map(|f| format!("more/{f}")).chain(roboto) {
         let (arrived, ctx) = (arrived.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
-            let url = format!("more/{file}");
             match crate::server::fetch("GET", &url, None, None).await {
                 Ok((200, _, bytes)) => {
                     let n = deckcraft_fonts::FontDb::global().add_font(bytes);
