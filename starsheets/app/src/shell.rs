@@ -1154,15 +1154,20 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
     #[cfg(not(target_arch = "wasm32"))]
     let share = None;
     #[cfg(target_arch = "wasm32")]
-    let me = crate::account::header_me(ui.ctx()).map(|(m, pic)| (m.name, m.username, m.colour, pic));
+    let me = crate::account::header_me(ui.ctx()).map(|(m, pic)| (m.name, m.username, m.colour, pic, m.owner));
     #[cfg(not(target_arch = "wasm32"))]
-    let me: Option<(String, String, String, Option<egui::TextureHandle>)> = None;
-    let me = me.as_ref().map(|(name, username, colour, pic)| starbase_design::account::Me {
+    let me: Option<(String, String, String, Option<egui::TextureHandle>, bool)> = None;
+    let me = me.as_ref().map(|(name, username, colour, pic, owner)| starbase_design::account::Me {
         name,
         username,
         colour,
         picture: pic.clone(),
         can_edit_picture: true,
+        #[cfg(target_arch = "wasm32")]
+        has_password: crate::account::has_password(),
+        #[cfg(not(target_arch = "wasm32"))]
+        has_password: true,
+        owner: *owner,
     });
     let bar = starbase_design::header::Bar {
         save: &info,
@@ -1181,10 +1186,8 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
             None
         }
         starbase_design::header::Part::Menu(i) => {
-            flat(ui);
-            ui.spacing_mut().button_padding = vec2(starbase_design::header::MENU_PAD, 2.0);
             let (title, items) = MENUS[i];
-            Some(ui.menu_button(RichText::new(title).size(crate::house::BODY).color(theme::text()), |ui| menu_items(app, ui, items)).response)
+            Some(starbase_design::header::menu_title(ui, look, title, None, |ui| menu_items(app, ui, items)))
         }
         starbase_design::header::Part::MoreGroup(i) => {
             menu_items(app, ui, MENUS[i].1);
@@ -1197,13 +1200,6 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
                 crate::account::others_ui(ui);
                 ui.add_space(8.0);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = ui;
-            None
-        }
-        starbase_design::header::Part::AccountMenu => {
-            #[cfg(target_arch = "wasm32")]
-            crate::account::menu_rows(ui);
             #[cfg(not(target_arch = "wasm32"))]
             let _ = ui;
             None

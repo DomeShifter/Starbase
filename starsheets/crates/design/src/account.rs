@@ -2,10 +2,13 @@
 //! app) and its menu head. Moved here from Sheets' `account.rs` and the copies in Docs' `share.rs`
 //! and Slides' `shell.rs`, so every app draws the same circle in the same place.
 //!
-//! The app gives only data ([`Me`]) and its own menu rows (a closure); the crate draws the button,
-//! the popup, the big picture with the optional pencil, "Hi, name!" and the username.
+//! The app gives only data ([`Me`]); the crate draws the button, the popup, the big picture with the
+//! optional pencil, "Hi, name!", the username AND the rows under them ([`rows`], card 155 follow-up,
+//! James 2026-12-01: Drive's menu is the one, the same in Drive, Photos, Sheets, Docs, Slides, Notes
+//! and Kanban). The app only carries out the [`Action`] a row asked for ([`Out::action`]).
 //!
-//! Test-hook names: `bar:account` (= `account:avatar`), `account:avatar-edit`.
+//! Test-hook names: `bar:account` (= `account:avatar`), `account:avatar-edit`, and one
+//! `account:row:<key>` per row ([`Action::key`]).
 
 use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui, vec2};
 
@@ -22,6 +25,138 @@ pub struct Me<'a> {
     pub picture: Option<egui::TextureHandle>,
     /// Shows the pencil on the big picture (the app has a picture editor).
     pub can_edit_picture: bool,
+    /// The account has a password ("Change password…"; else "Set a password…", single sign-on).
+    pub has_password: bool,
+    /// The server's owner (adds "People…").
+    pub owner: bool,
+}
+
+/// What a row of the account menu asked for. The app carries it out: Sheets and Drive open their
+/// dialogs, Docs and Slides send the browser to Drive with `?account=<key>` (sign out they do
+/// themselves).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// "Your name and colour" (also "Set a password…" for a single sign-on account).
+    Profile,
+    Password,
+    TwoStep,
+    Devices,
+    Settings,
+    People,
+    SignOut,
+}
+
+impl Action {
+    /// The request name the apps already use (`?account=<key>`, Sheets' dialog requests).
+    pub fn key(self) -> &'static str {
+        match self {
+            Action::Profile => "profile",
+            Action::Password => "password",
+            Action::TwoStep => "twostep",
+            Action::Devices => "devices",
+            Action::Settings => "settings",
+            Action::People => "people",
+            Action::SignOut => "signout",
+        }
+    }
+
+    /// The other way round (`?account=` in Drive's address); `None` for anything else.
+    pub fn from_key(key: &str) -> Option<Action> {
+        ALL.iter().copied().find(|a| a.key() == key)
+    }
+}
+
+const ALL: [Action; 7] =
+    [Action::Profile, Action::Password, Action::TwoStep, Action::Devices, Action::Settings, Action::People, Action::SignOut];
+
+/// The menu's rows for `me`, top to bottom: (icon, label, action). `None` = a divider. The one list
+/// every app shows (a test checks Docs/Slides/Sheets all get this from here).
+pub fn row_list(me: &Me) -> Vec<Option<(&'static str, &'static str, Action)>> {
+    let mut v = vec![None];
+    v.push(Some(if me.has_password {
+        ("lock", "Change password…", Action::Password)
+    } else {
+        ("lock", "Set a password…", Action::Profile)
+    }));
+    v.push(Some(("lock", "Two-step sign-in…", Action::TwoStep)));
+    v.push(Some(("", "Your devices…", Action::Devices)));
+    v.push(Some(("settings", "Settings…", Action::Settings)));
+    if me.owner {
+        v.push(Some(("group", "People…", Action::People)));
+    }
+    v.push(None);
+    v.push(Some(("", "Sign out", Action::SignOut)));
+    v
+}
+
+thread_local! {
+    static FLAGS: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((true, false)) };
+}
+
+/// Docs and Slides: remember from `api/info` whether the account has a password (`sso.password`,
+/// true when there is no single sign-on) and is the owner (`user.owner`), for [`remembered`].
+pub fn remember(has_password: bool, owner: bool) {
+    FLAGS.with(|f| f.set((has_password, owner)));
+}
+
+/// What [`remember`] kept: (has a password, owner). Before it: (true, false).
+pub fn remembered() -> (bool, bool) {
+    FLAGS.with(|f| f.get())
+}
+
+/// Where Docs and Slides send the browser for a row: Drive, which opens that dialog (or signs out).
+pub fn drive_address(action: Action) -> String {
+    format!("../?account={}", action.key())
+}
+
+/// The account menu's icons (the same files as Sheets' toolbar set), so Docs and Slides draw them too.
+const ICONS: &[(&str, &[u8])] = &[
+    ("lock", include_bytes!("../../../app/icons/lock.svg")),
+    ("settings", include_bytes!("../../../app/icons/settings.svg")),
+    ("group", include_bytes!("../../../app/icons/group.svg")),
+];
+
+/// A row icon in the menu's grey; a row without one gets a see-through stand-in so every label
+/// starts at the same x.
+fn row_icon(look: &Look, name: &str) -> egui::Image<'static> {
+    let (n, bytes) = ICONS.iter().find(|(n, _)| *n == name).copied().unwrap_or(ICONS[0]);
+    let c = look.dim;
+    let hex = format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
+    let svg = String::from_utf8_lossy(bytes).replace("#444746", &hex);
+    let img = egui::Image::new(egui::ImageSource::Bytes { uri: format!("bytes://starbase-account/{n}-{hex}.svg").into(), bytes: svg.into_bytes().into() });
+    if name.is_empty() { img.tint(Color32::TRANSPARENT) } else { img }
+}
+
+/// The rows under the head: "Your name and colour", then [`row_list`]. Returns the row clicked.
+pub fn rows(ui: &mut Ui, look: &Look, me: &Me, targets: &mut Vec<(String, Rect)>) -> Option<Action> {
+    let mut hit = None;
+    ui.vertical_centered(|ui| {
+        let r = ui.add(crate::ui::secondary_button(look, "Your name and colour"));
+        targets.push((format!("account:row:{}", Action::Profile.key()), r.rect));
+        if r.clicked() {
+            hit = Some(Action::Profile);
+        }
+        ui.add_space(8.0);
+    });
+    for row in row_list(me) {
+        let Some((icon, label, action)) = row else {
+            ui.add_space(8.0);
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, look.edge));
+            ui.add_space(8.0);
+            continue;
+        };
+        let r = crate::ui::menu_row(ui, look, Some(row_icon(look, icon)), label, "", true);
+        targets.push((format!("account:row:{}", action.key()), r.rect));
+        targets.push((label.to_string(), r.rect));
+        if r.clicked() {
+            hit = Some(action);
+        }
+    }
+    if hit.is_some() {
+        ui.close();
+    }
+    hit
 }
 
 /// What the account button did this frame.
@@ -32,6 +167,8 @@ pub struct Out {
     pub edit_picture: bool,
     /// Right-click on the button (Sheets opens Settings).
     pub secondary: bool,
+    /// The menu row clicked this frame.
+    pub action: Option<Action>,
 }
 
 /// The button's size (same as Share and the search box).
@@ -89,9 +226,10 @@ fn edit_button(ui: &Ui, look: &Look, icon: Rect, out: &mut Vec<(String, Rect)>) 
     r.clicked()
 }
 
-/// The account button and its menu: the head (username, big picture, "Hi, name!") then the
-/// app's own `rows`. Pushes its hook targets into `targets`.
-pub fn button(ui: &mut Ui, look: &Look, me: &Me, targets: &mut Vec<(String, Rect)>, rows: &mut dyn FnMut(&mut Ui)) -> Out {
+/// The account button and its menu: the head (username, big picture, "Hi, name!") then the shared
+/// [`rows`]. Pushes its hook targets into `targets`. The menu's text is the header font
+/// ([`crate::header::font`]), so Docs' and Slides' own font installs cannot make it look different.
+pub fn button(ui: &mut Ui, look: &Look, me: &Me, targets: &mut Vec<(String, Rect)>) -> Out {
     let mut out = Out::default();
     let r = avatar(ui, me.name, me.colour, me.picture.as_ref(), SIZE).on_hover_text(format!("{} ({})", me.name, me.username));
     out.rect = Some(r.rect);
@@ -100,6 +238,7 @@ pub fn button(ui: &mut Ui, look: &Look, me: &Me, targets: &mut Vec<(String, Rect
     targets.push(("account:avatar".into(), r.rect));
     egui::Popup::menu(&r).id(menu_id()).show(|ui| {
         ui.set_min_width(280.0);
+        ui.style_mut().override_font_id = Some(crate::header::font(ui.ctx(), crate::current::text::BODY));
         ui.vertical_centered(|ui| {
             ui.add_space(8.0);
             ui.label(RichText::new(me.username).size(13.0).color(look.dim));
@@ -113,7 +252,7 @@ pub fn button(ui: &mut Ui, look: &Look, me: &Me, targets: &mut Vec<(String, Rect
             ui.label(RichText::new(format!("Hi, {}!", me.name)).size(22.0).color(look.text));
             ui.add_space(8.0);
         });
-        rows(ui);
+        out.action = rows(ui, look, me, targets);
     });
     out
 }
@@ -129,5 +268,20 @@ mod tests {
         assert_eq!(letter("--"), "?");
         assert_eq!(parse_colour("#ff0000"), Color32::from_rgb(255, 0, 0));
         assert_eq!(parse_colour("nope"), Color32::from_rgb(0x5F, 0x63, 0x68));
+    }
+
+    /// Drive's menu, for everyone: password row by kind, People only for the owner, Sign out last.
+    #[test]
+    fn one_row_list() {
+        let labels = |me: &Me| row_list(me).into_iter().map(|r| r.map_or("-", |(_, l, _)| l)).collect::<Vec<_>>();
+        let plain = Me { has_password: true, ..Default::default() };
+        assert_eq!(labels(&plain), ["-", "Change password…", "Two-step sign-in…", "Your devices…", "Settings…", "-", "Sign out"]);
+        let sso_owner = Me { owner: true, ..Default::default() };
+        assert_eq!(labels(&sso_owner), ["-", "Set a password…", "Two-step sign-in…", "Your devices…", "Settings…", "People…", "-", "Sign out"]);
+        for a in ALL {
+            assert_eq!(Action::from_key(a.key()), Some(a));
+        }
+        assert_eq!(Action::from_key("bogus"), None);
+        assert_eq!(drive_address(Action::SignOut), "../?account=signout");
     }
 }

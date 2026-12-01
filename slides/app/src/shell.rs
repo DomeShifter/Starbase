@@ -533,7 +533,10 @@ impl Shell {
             share,
             search: true,
             app: "slides",
-            me: me.as_ref().map(|(name, username, colour)| starbase_design::account::Me { name, username, colour, ..Default::default() }),
+            me: me.as_ref().map(|(name, username, colour)| {
+                let (has_password, owner) = starbase_design::account::remembered();
+                starbase_design::account::Me { name, username, colour, has_password, owner, ..Default::default() }
+            }),
         };
         let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
         let mut slideshow = false;
@@ -547,23 +550,11 @@ impl Shell {
                     None
                 }
                 starbase_design::header::Part::Menu(i) => {
-                    flat(ui, pal);
-                    ui.spacing_mut().button_padding = vec2(starbase_design::header::MENU_PAD, 2.0);
                     let (title, items) = MENUS[i];
-                    Some(menu_bar_menu(ui, title, pal, |ui| self.menu_items(app, ui, drive, items, pal)))
+                    Some(menu_bar_menu(ui, look, title, pal, |ui| self.menu_items(app, ui, drive, items, pal)))
                 }
                 starbase_design::header::Part::MoreGroup(i) => {
                     self.menu_items(app, ui, drive, MENUS[i].1, pal);
-                    None
-                }
-                starbase_design::header::Part::AccountMenu => {
-                    // Slides' row under the shared head: back to the home screen.
-                    if ui.button(RichText::new("Starbase home").size(14.0).color(pal.text)).clicked() {
-                        if let Some(d) = drive {
-                            d.home();
-                        }
-                        ui.close();
-                    }
                     None
                 }
                 starbase_design::header::Part::Extras => {
@@ -586,6 +577,13 @@ impl Shell {
                 }
             })
         });
+        // A row of the shared account menu: Drive opens that dialog, or signs out (card 155).
+        #[cfg(target_arch = "wasm32")]
+        if let Some(action) = out.account.action
+            && let Some(w) = web_sys::window()
+        {
+            let _ = w.location().set_href(&starbase_design::account::drive_address(action));
+        }
         if let (Some(slug), Some(d)) = (out.switch, drive) {
             go_app(d, slug);
         }
@@ -1194,9 +1192,8 @@ fn save_info(app: &SlideApp, d: &dyn Drive) -> starbase_savestate::SaveInfo {
 const TOOL_GROUPS: [&str; 7] = ["history", "zoom", "insert", "font", "text", "look", "slide"];
 
 /// One of the menu bar's menus, in the window's menu style; its place is a test-hook target.
-fn menu_bar_menu(ui: &mut Ui, title: &str, pal: &Palette, add: impl FnOnce(&mut Ui)) -> egui::Response {
-    let config = egui::containers::menu::MenuConfig::new().style(menu_style(*pal));
-    let (r, _) = egui::containers::menu::MenuButton::new(RichText::new(title).size(14.0).color(pal.text)).config(config).ui(ui, add);
+fn menu_bar_menu(ui: &mut Ui, look: &starbase_design::ui::Look, title: &str, pal: &Palette, add: impl FnOnce(&mut Ui)) -> egui::Response {
+    let r = starbase_design::header::menu_title(ui, look, title, Some(menu_style(*pal)), add);
     target(ui.ctx(), &format!("menu:{title}"), r.rect);
     r
 }

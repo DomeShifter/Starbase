@@ -75,8 +75,6 @@ pub enum Part {
     MoreGroup(usize),
     /// App-only buttons just left of the account picture (Slides' Slideshow, Sheets' people here).
     Extras,
-    /// The app's own rows in the account menu, under the shared head.
-    AccountMenu,
 }
 
 /// What happened, and where everything is (for the test hook).
@@ -311,6 +309,41 @@ fn saved_for(ui: &Ui, kind: SaveKind) -> f64 {
     since
 }
 
+/// One top-level menu of the menu bar (File, Edit, View…), the same in every app (card 155 follow-up,
+/// James 2026-12-01: Slides' menus were in a different font). Flat button, [`MENU_PAD`] each side,
+/// [`MENU_TEXT`] in the header [`font`], [`Look::text`]; hover and open fill from `look`. `popup`
+/// is the app's own dropdown style (`None` = egui's menu style). Every app's `Part::Menu` draws
+/// through this; a test checks no app draws its own.
+pub fn menu_title(
+    ui: &mut Ui,
+    look: &Look,
+    title: &str,
+    popup: Option<egui::style::StyleModifier>,
+    add: impl FnOnce(&mut Ui),
+) -> egui::Response {
+    menu_bar_look(ui, look);
+    let text = RichText::new(title).font(font(ui.ctx(), MENU_TEXT)).color(look.text);
+    let mut config = egui::containers::menu::MenuConfig::new();
+    if let Some(style) = popup {
+        config = config.style(style);
+    }
+    egui::containers::menu::MenuButton::new(text).config(config).ui(ui, add).0
+}
+
+/// The menu bar buttons' look: no outline, see-through until hovered, `look.hover` under the pointer
+/// and `look.selected` while open, 4 px corners, [`MENU_PAD`] side padding.
+pub fn menu_bar_look(ui: &mut Ui, look: &Look) {
+    ui.spacing_mut().button_padding = vec2(MENU_PAD, 2.0);
+    let w = &mut ui.style_mut().visuals.widgets;
+    for (state, fill) in [(&mut w.inactive, Color32::TRANSPARENT), (&mut w.hovered, look.hover), (&mut w.active, look.selected), (&mut w.open, look.selected)]
+    {
+        state.bg_stroke = Stroke::NONE;
+        state.weak_bg_fill = fill;
+        state.corner_radius = egui::CornerRadius::same(4);
+        state.expansion = 0.0;
+    }
+}
+
 /// The header's own face: Roboto Regular (OFL 1.1, `starsheets/app/fonts/OFL.txt`), registered once under
 /// this name by [`font`], so no app's own font install (Docs' Inter, Slides' Inter, Sheets' Roboto roles)
 /// can change the header's widths. Every header text goes through [`font`], never `FontId::proportional`.
@@ -474,9 +507,7 @@ fn keyboard(ui: &Ui, buttons: &[egui::Response]) {
 fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn FnMut(&mut Ui, Part) -> Option<egui::Response>, out: &mut Out) {
     ui.spacing_mut().item_spacing.x = 0.0;
     if let Some(me) = &bar.me {
-        out.account = crate::account::button(ui, look, me, &mut out.targets, &mut |ui| {
-            draw(ui, Part::AccountMenu);
-        });
+        out.account = crate::account::button(ui, look, me, &mut out.targets);
         ui.add_space(topbar::GAP);
     }
     if let Some(share) = bar.share {
@@ -850,9 +881,11 @@ mod tests {
                         ui.label(RichText::new(shown).font(font(ui.ctx(), NAME_TEXT)));
                         None
                     }
-                    Part::Menu(i) => Some(ui.menu_button(RichText::new(titles[i]).font(font(ui.ctx(), MENU_TEXT)), |ui| ui.label("x")).response),
+                    Part::Menu(i) => Some(menu_title(ui, &look, titles[i], None, |ui| {
+                        ui.label("x");
+                    })),
                     Part::MoreGroup(_) => None,
-                    Part::Extras | Part::AccountMenu => None,
+                    Part::Extras => None,
                 });
             });
         });
