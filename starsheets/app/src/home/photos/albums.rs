@@ -225,6 +225,16 @@ pub(super) enum Head {
     AddPhotos,
 }
 
+/// The width left in the row that is actually on screen (a parent area can run past the window).
+fn visible_room(ui: &egui::Ui) -> f32 {
+    ui.available_width().min(ui.clip_rect().right() - ui.cursor().min.x).max(0.0)
+}
+
+/// Where the drawn width of one set of title-row buttons is remembered.
+fn buttons_key(head: &[Head], more: &[More]) -> egui::Id {
+    egui::Id::NULL.with(("album_buttons_w", format!("{head:?}{more:?}")))
+}
+
 /// The house button for one of an album's title-row buttons.
 fn head_pill(h: Head) -> starbase_design::ui::Pill {
     match h {
@@ -768,15 +778,15 @@ impl PhotoMode {
             // Right to left: the first added is the rightmost (⋮), Share ends up leftmost.
             // At narrow widths (e.g. 640) the buttons don't fit beside the title: they get their own row
             // below it instead of being pushed off the window's right edge.
-            wrap = self.album_buttons_width(ui, &head, &more) > ui.available_width();
+            // The room is what is visible: the page's area can run past the window's right edge
+            // (a viewer's album at 640 did), and the buttons are laid out against that edge.
+            wrap = self.album_buttons_width(ui, &head, &more) > visible_room(ui);
             if !wrap {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.album_buttons(ui, store, c, &head, &more));
+                self.album_buttons_row(ui, store, c, &head, &more);
             }
         });
         if wrap {
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.album_buttons(ui, store, c, &head, &more));
-            });
+            ui.horizontal(|ui| self.album_buttons_row(ui, store, c, &head, &more));
         }
         if albums && !c.owner.is_empty() {
             let r = ui.label(
@@ -792,11 +802,26 @@ impl PhotoMode {
         }
     }
 
-    /// How wide the title row's buttons (Share, Slideshow, Add photos, ⋮) are, with their gaps.
+    /// How wide the title row's buttons (Share, Slideshow, Add photos, ⋮) are, with their gaps: the
+    /// larger of the estimate and what the buttons really took when last drawn (any role's set).
     fn album_buttons_width(&self, ui: &Ui, head: &[Head], more: &[More]) -> f32 {
         let gap = ui.spacing().item_spacing.x;
         let pills: f32 = head.iter().map(|h| head_pill(*h).width(ui) + gap).sum();
-        pills + if more.is_empty() { 0.0 } else { house::BUTTON_HEIGHT + gap }
+        let guess = pills + if more.is_empty() { 0.0 } else { house::BUTTON_HEIGHT + gap };
+        let drawn: f32 = ui.ctx().data(|d| d.get_temp(buttons_key(head, more))).unwrap_or(0.0);
+        guess.max(drawn)
+    }
+
+    /// The buttons, right-aligned inside the visible part of the row, and remembers their real width.
+    fn album_buttons_row(&mut self, ui: &mut Ui, store: &Backend, c: &Card, head: &[Head], more: &[More]) {
+        let size = egui::vec2(visible_room(ui), ui.spacing().interact_size.y.max(house::BUTTON_HEIGHT));
+        let r = ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let right = ui.cursor().min.x;
+            self.album_buttons(ui, store, c, head, more);
+            right - ui.cursor().min.x
+        });
+        let w = r.inner;
+        ui.ctx().data_mut(|d| d.insert_temp(buttons_key(head, more), w));
     }
 
     /// The title row's buttons, laid out right to left.
@@ -1029,30 +1054,41 @@ impl PhotoMode {
 mod tests {
     use super::*;
 
-    /// At a 640-wide window an album's title row can't hold Share, Slideshow, Add photos and ⋮
-    /// next to a long title: the buttons move to their own row and stay inside the window.
+    /// At a 640-wide window an album's title row can't hold its buttons next to a long title: the
+    /// buttons move to their own row and stay inside the window, for every role (a viewer's row is
+    /// the greyed Share + Slideshow, a manager's has Add photos and the more menu too).
     #[test]
     fn album_buttons_stay_inside_a_640_window() {
         use egui_kittest::Harness;
-        let store = Backend::default();
-        let mut pm = PhotoMode::default();
-        pm.alb.tab = Tab::Albums;
-        pm.alb.role = "manager".into();
-        pm.pics.push(super::super::Pic::default());
-        let card = Card { name: "Summer holiday in the Lake District, 2026".into(), ..Card::default() };
-        const NAMES: [&str; 4] = ["album:slideshow", "album:share", "album:add", "album:more"];
-        // target_rect only answers for the pass that is drawing, so read the spots inside the frame.
-        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let out = seen.clone();
-        let mut h = Harness::builder().with_size(egui::vec2(640.0, 400.0)).build_ui(move |ui| {
-            pm.album_head_ui(ui, &store, &card);
-            *out.borrow_mut() = NAMES.iter().map(|t| house::target_rect(ui.ctx(), t)).collect();
-        });
-        h.run();
-        let win = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0));
-        for (t, r) in NAMES.iter().zip(seen.borrow().iter()) {
-            let r = r.unwrap_or_else(|| panic!("{t} not drawn"));
-            assert!(win.contains_rect(r), "{t} at {r:?} is outside the 640 window");
+        for (role, owner, names) in [
+            ("manager", "", &["album:slideshow", "album:share", "album:add", "album:more"][..]),
+            ("viewer", "bob", &["album:slideshow", "album:share"][..]),
+            ("editor", "bob", &["album:slideshow", "album:share", "album:add"][..]),
+        ] {
+            let store = Backend::default();
+            let mut pm = PhotoMode::default();
+            pm.alb.tab = Tab::Albums;
+            pm.alb.role = role.into();
+            pm.pics.push(super::super::Pic::default());
+            let card =
+                Card { name: "Summer holiday in the Lake District, 2026".into(), owner: owner.into(), owner_name: owner.into(), ..Card::default() };
+            let names: Vec<&'static str> = names.to_vec();
+            let ns = names.clone();
+            // target_rect only answers for the pass that is drawing, so read the spots inside the frame.
+            let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let out = seen.clone();
+            // The real page's area can run wider than the window (seen for a viewer at 640: the
+            // buttons were laid out against a right edge past the window); give the row such a parent.
+            let mut h = Harness::builder().with_size(egui::vec2(640.0, 400.0)).build_ui(move |ui| {
+                ui.allocate_ui(egui::vec2(720.0, 400.0), |ui| pm.album_head_ui(ui, &store, &card));
+                *out.borrow_mut() = ns.iter().map(|t| house::target_rect(ui.ctx(), t)).collect();
+            });
+            h.run();
+            let win = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0));
+            for (t, r) in names.iter().zip(seen.borrow().iter()) {
+                let r = r.unwrap_or_else(|| panic!("{role}: {t} not drawn"));
+                assert!(win.contains_rect(r), "{role}: {t} at {r:?} is outside the 640 window");
+            }
         }
     }
 
