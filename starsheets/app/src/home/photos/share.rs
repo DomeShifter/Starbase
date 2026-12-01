@@ -59,12 +59,23 @@ fn to_send(people: &[Member], picks: &[usize]) -> Json {
 
 /// My username (the owner of my own albums).
 #[cfg(target_arch = "wasm32")]
-fn my_username() -> String {
+pub(super) fn my_username() -> String {
     crate::account::me().map(|m| m.username).unwrap_or_default()
 }
 #[cfg(not(target_arch = "wasm32"))]
-fn my_username() -> String {
+pub(super) fn my_username() -> String {
     String::new()
+}
+
+/// The album's link, `…?app=photos&album=OWNER/ID` (my own album's key is just its id).
+fn album_link(key: &str) -> String {
+    let key = if key.contains('/') { key.to_string() } else { format!("{}/{key}", my_username()) };
+    #[cfg(target_arch = "wasm32")]
+    let base = web_sys::window().and_then(|w| w.location().href().ok()).unwrap_or_default();
+    #[cfg(not(target_arch = "wasm32"))]
+    let base = String::new();
+    let base = base.split(['?', '#']).next().unwrap_or("").to_string();
+    format!("{base}?app=photos&album={}", crate::store::enc(&key))
 }
 
 impl AlbumShare {
@@ -197,6 +208,20 @@ impl AlbumShare {
             ui.add_space(house::S);
             let r = ui.checkbox(&mut self.link, "Anyone signed in with the link can view");
             house::target(ctx, "albumshare:link", r.rect);
+            if self.link {
+                // The album's address (as Drive's Copy link): Photos opens it by OWNER/ID.
+                let url = album_link(&self.key);
+                let r = ui.add(house::secondary_in("Copy link", house::BLUE));
+                house::target(ctx, "albumshare:copy", r.rect);
+                if r.clicked() {
+                    #[cfg(target_arch = "wasm32")]
+                    if let Some(w) = web_sys::window() {
+                        let _ = w.navigator().clipboard().write_text(&url);
+                    }
+                    house::toast(ctx, "Link copied");
+                }
+                house::note(ui, "Anyone you send it to signs in here first. Press Done to switch the link on.");
+            }
             match house::actions_in(ui, &["Cancel", "Done"], house::BLUE) {
                 Some(0) => close = true,
                 Some(_) => save = true,

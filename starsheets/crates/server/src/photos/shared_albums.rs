@@ -79,7 +79,11 @@ fn role_in(al: &Value, owner: &str, me: &str) -> Option<Role> {
         return Some(Role::Manager);
     }
     // "Anyone signed in with the link" (card 127 step 10, as Drive's link setting): a Viewer.
-    members_of(al).into_iter().find(|(u, _)| u == me).map(|(_, r)| r).or_else(|| (!me.is_empty() && al["link"].as_bool() == Some(true)).then_some(Role::Viewer))
+    members_of(al)
+        .into_iter()
+        .find(|(u, _)| u == me)
+        .map(|(_, r)| r)
+        .or_else(|| (!me.is_empty() && al["link"].as_bool() == Some(true)).then_some(Role::Viewer))
 }
 
 /// Whether guests see where the album's pictures were taken (`show_places`) or the names of the

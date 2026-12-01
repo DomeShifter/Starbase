@@ -833,7 +833,12 @@ impl PhotoMode {
         got.append(&mut self.library_inbox.lock().unwrap_or_else(|e| e.into_inner()));
         for g in got {
             match g {
-                Got::Cards(t, v) => self.alb.take_cards(t, &v),
+                Got::Cards(t, v) => {
+                    self.alb.take_cards(t, &v);
+                    if t == albums::Tab::Albums {
+                        self.open_linked(ctx, store);
+                    }
+                }
                 Got::Map(v) => self.map.take(&v),
                 Got::PersonPics(id, v) => {
                     let ids = Self::parse_pics(&v).into_iter().map(|p| p.id).collect();

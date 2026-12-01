@@ -207,6 +207,27 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
     assert_eq!(names(&get(&app, &url, Some("bob"), &[]).await), ["a.jpg", "k.jpg"]);
     assert_eq!(get(&app, &format!("/api/photos/thumb/{d}/256?{pass}"), Some("bob"), &[]).await.status, 404);
 
+    // "Anyone signed in with the link" (role_in): off, a non-member gets the plain 404; on, any
+    // signed-in person views; off again, closed again.
+    assert_eq!(get(&app, &url, Some("dan"), &[]).await.status, 404, "link off: non-member denied");
+    assert_eq!(post(&app, &format!("{url}/settings"), "ann", json!({"link": true})).await.json["link"], true);
+    let g = get(&app, &url, Some("dan"), &[]).await;
+    assert_eq!(g.status, 200, "link on: signed-in viewer allowed");
+    assert_eq!(names(&g), ["a.jpg", "k.jpg"]);
+    assert_eq!(post(&app, &format!("{url}/add"), "dan", json!({"files": [a]})).await.status, 403, "link gives Viewer only");
+    assert_eq!(post(&app, &format!("{url}/settings"), "ann", json!({"link": false})).await.json["link"], false);
+    assert_eq!(get(&app, &url, Some("dan"), &[]).await.status, 404, "link off again");
+
+    // A hidden album (made to share a few pictures) is off "My albums", listed under "Shared by me".
+    let h = post(&app, "/api/photos/albums", "ann", json!({"name": "2 pictures", "files": [a], "hidden": true})).await;
+    let hid = h.json["id"].as_str().unwrap().to_string();
+    let list = get(&app, "/api/photos/albums", Some("ann"), &[]).await;
+    let ids_in = |k: &str| -> Vec<String> { list.json[k].as_array().into_iter().flatten().filter_map(|c| c["id"].as_str().map(str::to_string)).collect() };
+    assert!(!ids_in("albums").contains(&hid), "{}", list.json);
+    assert!(ids_in("albums").contains(&al), "{}", list.json);
+    assert_eq!(ids_in("shared_by_me"), [hid.clone()], "{}", list.json);
+    assert_eq!(post(&app, &format!("/api/photos/albums/{hid}/delete"), "ann", json!({})).await.status, 200);
+
     // Account removal: off every member list. The owner deleting the album keeps the files.
     crate::photos::shared_albums::forget_person(&app.store, "bob");
     assert_eq!(get(&app, &url, Some("bob"), &[]).await.status, 404);

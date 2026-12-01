@@ -171,6 +171,11 @@ pub(in crate::home) struct Albums {
     pub ppl: super::people::People,
     /// Albums other people shared with me ("Shared with me").
     pub(super) shared: Vec<Card>,
+    /// My hidden albums, made to share a few pictures ("Shared by me", card 127 step 10).
+    pub(super) by_me: Vec<Card>,
+    /// An album to open once the Albums page loads, from the link `?album=OWNER/ID`.
+    pub(super) link_album: Option<String>,
+    link_read: bool,
     /// Pictures I see only through a shared album: picture id → the album (OWNER/ID), sent as
     /// `?album=` with its thumbnail, info and faces (the server's album pass).
     pub(super) pass: HashMap<String, String>,
@@ -462,6 +467,7 @@ impl Albums {
         match t {
             Tab::Albums => {
                 self.albums = cards(v, "albums");
+                self.by_me = cards(v, "shared_by_me");
                 self.shared = cards(v, "shared").into_iter().filter(|c| !c.owner.is_empty()).collect();
                 for c in &self.shared {
                     if let Some((id, _)) = &c.cover {
@@ -506,6 +512,7 @@ impl Albums {
                 "members": self.members.iter().map(|m| json!([m.username, m.role])).collect::<Vec<_>>()})),
             "shared": self.shared.iter().map(|c| json!({"id": c.id, "name": c.name, "owner": c.owner, "owner_name": c.owner_name,
                 "role": c.role, "count": c.count})).collect::<Vec<_>>(),
+            "shared_by_me": c(&self.by_me),
             "share": self.share.test_state(),
             "selecting": !self.selected.is_empty(), "selected": sel,
             "ask": format!("{:?}", self.ask), "more": self.more,
@@ -518,6 +525,39 @@ impl Albums {
 }
 
 impl PhotoMode {
+    /// Once per page load: the link `?album=OWNER/ID` (Share › Copy link) opens the Albums page,
+    /// and the album when its list arrives.
+    pub(in crate::home) fn take_album_link(&mut self) {
+        if std::mem::replace(&mut self.alb.link_read, true) {
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let key = web_sys::window()
+            .and_then(|w| w.location().search().ok())
+            .and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok())
+            .and_then(|p| p.get("album"))
+            .filter(|k| k.contains('/'));
+        #[cfg(not(target_arch = "wasm32"))]
+        let key: Option<String> = None;
+        if let Some(k) = key {
+            self.go(Tab::Albums);
+            self.alb.link_album = Some(k);
+        }
+    }
+
+    /// The linked album, opened when the Albums list arrives: mine by its id, someone else's by OWNER/ID.
+    pub(in crate::home) fn open_linked(&mut self, ctx: &egui::Context, store: &Backend) {
+        let Some(k) = self.alb.link_album.take() else { return };
+        let Some((owner, id)) = k.split_once('/') else { return };
+        let mine = super::share::my_username() == owner;
+        let c = if mine {
+            Card { id: id.into(), name: "Album".into(), ..Default::default() }
+        } else {
+            Card { id: id.into(), name: "Album".into(), owner: owner.into(), owner_name: owner.into(), role: "viewer".into(), ..Default::default() }
+        };
+        self.open_card(ctx, store, c);
+    }
+
     pub(in crate::home) fn go(&mut self, t: Tab) {
         if self.alb.tab != t {
             self.alb.tab = t;
@@ -674,7 +714,8 @@ impl PhotoMode {
             _ => self.alb.places.clone(),
         };
         let shared = if t == Tab::Albums { self.alb.shared.clone() } else { Vec::new() };
-        if list.is_empty() && shared.is_empty() {
+        let by_me = if t == Tab::Albums { self.alb.by_me.clone() } else { Vec::new() };
+        if list.is_empty() && shared.is_empty() && by_me.is_empty() {
             let (icon, title, hint) = if t == Tab::Albums {
                 ("collections", "No albums yet", "Make one, or right-click pictures in Photos and choose Add to album.")
             } else if t == Tab::Events {
@@ -691,9 +732,14 @@ impl PhotoMode {
         }
         let mut open = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            // Albums: mine, then the ones other people shared with me (as Google Photos).
-            for (part, cards) in [("My albums", &list), ("Shared with me", &shared)] {
-                if !shared.is_empty() {
+            // Albums: mine, the hidden ones I made to share a few pictures ("Shared by me"), then
+            // the ones other people shared with me (as Google Photos).
+            let parts = !shared.is_empty() || !by_me.is_empty();
+            for (part, cards) in [("My albums", &list), ("Shared by me", &by_me), ("Shared with me", &shared)] {
+                if part != "My albums" && cards.is_empty() {
+                    continue;
+                }
+                if parts {
                     let r = ui.label(RichText::new(part).size(house::BODY).strong().color(theme::text()));
                     house::target(&ctx, &format!("albums:{part}"), r.rect);
                     ui.add_space(house::S);
@@ -709,7 +755,7 @@ impl PhotoMode {
                         }
                     }
                 });
-                if shared.is_empty() {
+                if !parts {
                     if t == Tab::Albums && self.alb.albums.is_empty() {
                         ui.add_space(house::S);
                         house::note(ui, "No albums yet. Click New album, or right-click pictures in Photos and choose Add to album.");
@@ -1023,7 +1069,7 @@ impl PhotoMode {
                 self.create(ctx, store, &n, false);
             }
             "home:photos:album:open" => {
-                let c = find(&self.alb.albums, &s("album")).or_else(|| find(&self.alb.shared, &s("album"))).ok_or("no such album")?;
+                let c = find(&self.alb.albums, &s("album")).or_else(|| find(&self.alb.by_me, &s("album"))).or_else(|| find(&self.alb.shared, &s("album"))).ok_or("no such album")?;
                 self.alb.tab = Tab::Albums;
                 self.open_card(ctx, store, c);
             }
