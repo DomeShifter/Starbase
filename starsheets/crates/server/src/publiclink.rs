@@ -71,6 +71,24 @@ pub fn describe(store: &Store, id: &str) -> Value {
     }
 }
 
+/// Whether `body.public` would change this file's public link. Co-editors may not change it
+/// (card 159), but the apps' old Share dialog sends it back unchanged with every save.
+pub fn would_change(store: &Store, id: &str, body: &Value) -> bool {
+    let Some(p) = body.get("public").and_then(Value::as_object) else { return false };
+    let now = describe(store, id);
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or(false);
+    if on != now["on"].as_bool().unwrap_or(false) {
+        return true;
+    }
+    if !on {
+        return false;
+    }
+    let had_password = now["has_password"].as_bool().unwrap_or(false);
+    p.get("password").and_then(Value::as_str).is_some_and(|pw| !pw.is_empty() || had_password)
+        || p.get("expires").and_then(Value::as_str).is_some_and(|e| e.trim() != now["expires"].as_str().unwrap_or(""))
+        || p.get("no_download").and_then(Value::as_bool).is_some_and(|n| n != now["no_download"].as_bool().unwrap_or(false))
+}
+
 /// Applies `body.public`: `{on, expires: "YYYY-MM-DD" or "", no_download, password}` (a password
 /// that is absent keeps the old one, an empty one removes it).
 pub fn update(store: &Store, id: &str, body: &Value) -> Result<(), String> {
