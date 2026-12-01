@@ -469,6 +469,123 @@ fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
     }
 }
 
+/// The store lock every caller holds around a store call (main.rs `App::lock`). Process-wide, so
+/// a Bin copy that has to cross disks can run on its own thread without it and take it only to
+/// finish ([`Store::finish_restore_copy`]).
+pub static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The hidden Bin at the top of a server folder (a NAS share mounted at
+/// `<account>/starbase-mounts/<name>`): binning inside a share is a rename on the share's own
+/// disk, never a copy to the server. Starts with "." (not listed, hidden over SMB by most
+/// clients) and is left out of Starbase's backups (the NAS's own snapshots cover the share).
+pub const SHARE_BIN: &str = ".starbase-bin";
+
+/// The server folder (`<account>/starbase-mounts/<name>`) that `relpath` is strictly inside.
+pub fn share_of(relpath: &str) -> Option<String> {
+    let parts: Vec<&str> = relpath.split('/').collect();
+    (parts.len() > 3 && parts[1] == crate::mounts::DIRECTORY).then(|| parts[..3].join("/"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: pretend every Bin move crosses disks.
+    static FORCE_CROSS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests: stop right after the Bin record is written, as a crash would.
+    static CRASH_AFTER_RECORD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests: every account has its server folders granted (no real mounts in a test).
+    static GRANT_MOUNTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn test_grant() -> bool {
+    #[cfg(test)]
+    if GRANT_MOUNTS.with(std::cell::Cell::get) {
+        return true;
+    }
+    false
+}
+
+/// `a` (an existing file or folder) and the folder `dir` are on the same disk: a rename works.
+fn same_disk(a: &Path, dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    #[cfg(test)]
+    if FORCE_CROSS.with(std::cell::Cell::get) {
+        return false;
+    }
+    match (fs::symlink_metadata(a), fs::metadata(dir)) {
+        (Ok(x), Ok(y)) => x.dev() == y.dev(),
+        _ => false,
+    }
+}
+
+/// A put-back from the Bin that has to copy across disks: done on its own thread, without the
+/// store lock, into a hidden staging name next to its target; then finished under the lock.
+struct RestoreCopy {
+    root: PathBuf,
+    keep: usize,
+    spaces: bool,
+    src: PathBuf,
+    side: PathBuf,
+    key: String,
+    info: Value,
+    folder: String,
+    target: String,
+    exact: bool,
+    is_dir: bool,
+}
+
+impl RestoreCopy {
+    /// Copies (no store lock held), then finishes under the lock; a failure cleans up after
+    /// itself and leaves the item in the bin, ready to try again.
+    fn run(self) {
+        let store = Store { root: self.root.clone(), keep: self.keep, spaces: self.spaces };
+        let stage = store.full(&self.folder).join(format!(".starbase-restoring-{}", random_hex(6)));
+        let copied = copy_tree(&self.src, &stage).and_then(|()| {
+            if !self.is_dir && fs::symlink_metadata(&self.side).is_ok_and(|m| m.is_file()) {
+                copy_tree(&self.side, &sidecar_of(&stage))
+            } else {
+                Ok(())
+            }
+        });
+        let aside = {
+            let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            match copied.and_then(|()| store.finish_restore_copy(&self, &stage)) {
+                Ok(aside) => Some(aside),
+                Err(e) => {
+                    eprintln!("bin: putting back {} failed: {e}", self.target);
+                    remove_any(&stage);
+                    remove_any(&sidecar_of(&stage));
+                    let dst = store.full(&self.target);
+                    if !self.is_dir && fs::symlink_metadata(&dst).is_ok_and(|m| m.is_file() && m.len() == 0) {
+                        let _ = fs::remove_file(&dst);
+                    }
+                    let mut bins = store.load_json(&store.bin_index_path());
+                    if let Some(Value::Object(entry)) = bins.get_mut(&self.key) {
+                        entry.remove("restoring");
+                    }
+                    let _ = store.save_json(&store.bin_index_path(), &Value::Object(bins));
+                    None
+                }
+            }
+        };
+        if let Some(aside) = aside {
+            remove_any(&aside);
+        }
+    }
+}
+
+/// Deletes a file or folder if it is there (a staging copy, or a bin copy already put back).
+fn remove_any(p: &Path) {
+    match fs::symlink_metadata(p) {
+        Ok(m) if m.is_dir() => {
+            let _ = fs::remove_dir_all(p);
+        }
+        Ok(_) => {
+            let _ = fs::remove_file(p);
+        }
+        Err(_) => {}
+    }
+}
+
 // ---------------------------------------------------------------- the store
 
 pub struct Store {
@@ -543,6 +660,37 @@ impl Store {
     }
     fn bin_key(&self, space: &str, name: &str) -> String {
         if self.spaces && !space.is_empty() { format!("{space}/{name}") } else { name.to_string() }
+    }
+    /// The bin something at `relpath` goes to: inside a server folder, that share's own hidden
+    /// Bin ([`SHARE_BIN`], same disk); otherwise its owner's bin.
+    fn bin_for(&self, relpath: &str) -> PathBuf {
+        match share_of(relpath) {
+            Some(share) if self.spaces => self.full(&share).join(SHARE_BIN),
+            _ => self.bin(if self.spaces { space_of(relpath) } else { "" }),
+        }
+    }
+    /// Every bin folder of `space`: its own, then each of its server folders' hidden Bins (never
+    /// through a symbolic link). The Bin page lists them together; names are unique across them.
+    fn bins_of(&self, space: &str) -> Vec<PathBuf> {
+        let mut out = vec![self.bin(space)];
+        if self.spaces && !space.is_empty() {
+            let mut shares: Vec<PathBuf> = fs::read_dir(self.full(&crate::mounts::account_mount_dir(space)))
+                .map(|rd| {
+                    rd.flatten()
+                        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+                        .map(|e| e.path().join(SHARE_BIN))
+                        .filter(|b| fs::symlink_metadata(b).is_ok_and(|m| m.is_dir()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            shares.sort();
+            out.extend(shares);
+        }
+        out
+    }
+    /// Something named `name` is in one of `space`'s bins.
+    fn in_bins(&self, space: &str, name: &str) -> bool {
+        self.bins_of(space).iter().any(|b| fs::symlink_metadata(b.join(name)).is_ok())
     }
 
     pub fn full(&self, relpath: &str) -> PathBuf {
@@ -847,13 +995,13 @@ impl Store {
     pub fn copy_to_bin(&self, relpath: &str) -> io::Result<()> {
         use std::io::Read;
         let space = if self.spaces { space_of(relpath) } else { "" };
-        let bin = self.bin(space);
+        let bin = self.bin_for(relpath);
         fs::create_dir_all(&bin)?;
         let name = base_of(relpath);
         let (stem, ext) = splitext(&name);
         let mut target = name;
         let mut n = 1;
-        while bin.join(&target).exists() {
+        while self.in_bins(space, &target) {
             n += 1;
             target = numbered(&stem, n, &ext);
         }
@@ -1065,18 +1213,29 @@ impl Store {
         Ok(())
     }
 
-    /// Moves a file or folder into the bin (its owner's, with spaces), remembering where it was
-    /// and the ids of everything in it.
+    /// Moves a file or folder into the bin (its owner's, with spaces; inside a server folder, that
+    /// share's own hidden Bin), remembering where it was and the ids of everything in it. Always a
+    /// rename on one disk: never a copy (a big folder would hold the store lock for minutes and
+    /// could fill the server's disk). The record is written BEFORE the move, so a crash can leave
+    /// a record without an item (ignored) but never an item without a record.
     fn to_bin(&self, relpath: &str, index: &mut Index) -> io::Result<String> {
         let space = if self.spaces { space_of(relpath) } else { "" };
-        let bin = self.bin(space);
+        let bin = self.bin_for(relpath);
         fs::create_dir_all(&bin)?;
+        if !fs::symlink_metadata(&bin)?.is_dir() {
+            return Err(io::Error::other("the Bin folder there isn't a plain folder"));
+        }
+        let src = self.full(relpath);
+        if !same_disk(&src, &bin) {
+            return Err(io::Error::other("this is on another disk than its Bin, so it can't go to the Bin"));
+        }
         let name = base_of(relpath);
-        let (stem, ext) = if self.full(relpath).is_file() { splitext(&name) } else { (name.clone(), String::new()) };
-        // Its own name; only a clash with something already in the bin adds " (2)", " (3)"…
+        let was_file = src.is_file();
+        let (stem, ext) = if was_file { splitext(&name) } else { (name.clone(), String::new()) };
+        // Its own name; only a clash with something already in one of the bins adds " (2)", " (3)"…
         let mut target = name;
         let mut n = 1;
-        while bin.join(&target).exists() {
+        while self.in_bins(space, &target) {
             n += 1;
             target = numbered(&stem, n, &ext);
         }
@@ -1086,20 +1245,29 @@ impl Store {
         let file_ids: Map<String, Value> = index.iter().filter_map(|(id, p)| Some((under(p)?, json!(id)))).collect();
         let mut folders = self.load_folders();
         let folder_ids: Map<String, Value> = folders.iter().filter_map(|(id, p)| Some((under(p)?, json!(id)))).collect();
-        let was_file = self.full(relpath).is_file();
-        move_any(&self.full(relpath), &bin.join(&target))?;
-        let side = sidecar_of(&self.full(relpath));
+        let key = self.bin_key(space, &target);
+        let mut bins = self.load_json(&self.bin_index_path());
+        bins.insert(key.clone(), json!({"original": relpath, "deleted": now() as i64, "files": file_ids, "folders": folder_ids}));
+        self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
+        #[cfg(test)]
+        if CRASH_AFTER_RECORD.with(std::cell::Cell::get) {
+            return Err(io::Error::other("crashed"));
+        }
+        if let Err(e) = fs::rename(&src, bin.join(&target)) {
+            let mut bins = self.load_json(&self.bin_index_path());
+            bins.remove(&key);
+            let _ = self.save_json(&self.bin_index_path(), &Value::Object(bins));
+            return Err(e);
+        }
+        let side = sidecar_of(&src);
         if was_file && fs::symlink_metadata(&side).is_ok_and(|m| m.is_file()) {
             fs::create_dir_all(bin.join(".sidecars"))?;
-            move_any(&side, &binned_sidecar(&bin, &target))?;
+            fs::rename(&side, binned_sidecar(&bin, &target))?;
         }
         index.retain(|_, p| under(p).is_none());
         self.save_index(index)?;
         folders.retain(|_, p| under(p).is_none());
         self.save_folders(&folders)?;
-        let mut bins = self.load_json(&self.bin_index_path());
-        bins.insert(self.bin_key(space, &target), json!({"original": relpath, "deleted": now() as i64, "files": file_ids, "folders": folder_ids}));
-        self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
         Ok(target)
     }
 
@@ -1566,25 +1734,38 @@ impl Store {
         if self.spaces && (space.is_empty() || space.contains('/')) {
             return Err(Bad::new(400, "which bin?"));
         }
-        let bin = self.bin(&space);
         let mut bins = self.load_json(&self.bin_index_path());
-        let mut present: Vec<String> = fs::read_dir(&bin)
-            .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with('.')).collect())
-            .unwrap_or_default();
-        present.sort();
+        // Every item in the space's bins (its own and its server folders'), and which bin holds it.
+        let mut where_: BTreeMap<String, PathBuf> = BTreeMap::new();
+        for dir in self.bins_of(&space) {
+            for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if !n.starts_with('.') {
+                    where_.entry(n).or_insert_with(|| dir.clone());
+                }
+            }
+        }
+        let mut present: Vec<String> = where_.keys().cloned().collect();
+        // Something in a bin without a record (put there by hand, or from before records came
+        // first) counts from when it was first seen, never from its own modified time: a rename
+        // keeps an old file's time, which would delete it at once.
+        let unknown: Vec<&String> = present.iter().filter(|n| !bins.contains_key(&self.bin_key(&space, n))).collect();
+        if !unknown.is_empty() {
+            for n in unknown {
+                bins.insert(self.bin_key(&space, n), json!({"original": n, "deleted": now() as i64, "files": {}, "folders": {}, "first_seen": true}));
+            }
+            self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))?;
+        }
+        let bin_of = |name: &str| -> PathBuf { where_.get(name).cloned().unwrap_or_else(|| self.bin(&space)) };
         let deleted_at = |bins: &Map<String, Value>, name: &str| -> i64 {
-            bins.get(&self.bin_key(&space, name))
-                .and_then(|i| i.get("deleted"))
-                .and_then(Value::as_i64)
-                .or_else(|| fs::metadata(bin.join(name)).ok().map(|m| mtime(&m).0))
-                .unwrap_or(0)
+            bins.get(&self.bin_key(&space, name)).and_then(|i| i.get("deleted")).and_then(Value::as_i64).unwrap_or(0)
         };
         // Things deleted more than BIN_DAYS ago go for good.
         let too_old = now() as i64 - BIN_DAYS * 86400;
         let old: Vec<String> = present.iter().filter(|n| deleted_at(&bins, n) < too_old).cloned().collect();
         if !old.is_empty() {
             for name in &old {
-                self.forget(&bin, &space, name, &mut bins)?;
+                self.forget(&bin_of(name), &space, name, &mut bins)?;
             }
             present.retain(|n| !old.contains(n));
             self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))?;
@@ -1594,7 +1775,7 @@ impl Store {
             ([], "GET") => {
                 let mut out = Vec::new();
                 for name in &present {
-                    let m = fs::metadata(bin.join(name))?;
+                    let m = fs::metadata(bin_of(name).join(name))?;
                     let info = bins.get(&self.bin_key(&space, name)).cloned().unwrap_or(json!({}));
                     out.push(json!({
                         "name": name,
@@ -1614,6 +1795,10 @@ impl Store {
                 let key = self.bin_key(&space, name);
                 let info = bins.get(&key).cloned().unwrap_or(json!({}));
                 let original = info.get("original").and_then(Value::as_str).unwrap_or(name).to_string();
+                if info.get("restoring").is_some() {
+                    return Err(Bad::new(409, "That is already being put back."));
+                }
+                let bin = bin_of(name);
                 // An Undo (?expect=<where it was>&exact=1) puts back exactly what it binned, exactly
                 // where it was, or says why not: never somewhere else or under another name.
                 let exact = qs(q, "exact") == Some("1");
@@ -1624,6 +1809,9 @@ impl Store {
                 let private = crate::mounts::private_path(&original);
                 if private {
                     let grant = self.spaces
+                        && space_of(&original) == space
+                        && test_grant()
+                        || self.spaces
                         && space_of(&original) == space
                         && crate::auth::users(self)
                             .iter()
@@ -1640,6 +1828,9 @@ impl Store {
                     folder = space.clone();
                 }
                 let src = bin.join(name);
+                if !same_disk(&src, &self.full(&folder)) {
+                    return self.restore_by_copy(&bins, &key, &info, &bin, name, &folder, &original, exact);
+                }
                 let target = if src.is_dir() {
                     let free = if exact {
                         self.exact_folder_name(&folder, &base_of(&original))?
@@ -1647,7 +1838,7 @@ impl Store {
                         self.free_folder_name(&folder, &base_of(&original))?
                     };
                     let t = join(&folder, &free);
-                    move_any(&src, &self.full(&t))?;
+                    fs::rename(&src, self.full(&t))?;
                     t
                 } else {
                     let (stem, ext) = split_existing(&base_of(&original));
@@ -1656,27 +1847,7 @@ impl Store {
                     with_sidecar(&src, &binned_sidecar(&bin, name), &self.full(&t), false)?;
                     t
                 };
-                // The ids come back with it: versions and sharing are kept.
-                let at = |sub: &str| if sub.is_empty() { target.clone() } else { format!("{target}/{sub}") };
-                if let Some(ids) = info.get("files").and_then(Value::as_object) {
-                    for (sub, id) in ids {
-                        if let Some(id) = id.as_str() {
-                            index.retain(|_, p| *p != at(sub));
-                            index.insert(id.to_string(), at(sub));
-                        }
-                    }
-                    self.save_index(index)?;
-                }
-                if let Some(ids) = info.get("folders").and_then(Value::as_object) {
-                    let mut folders = self.load_folders();
-                    for (sub, id) in ids {
-                        if let Some(id) = id.as_str() {
-                            folders.retain(|_, p| *p != at(sub));
-                            folders.insert(id.to_string(), at(sub));
-                        }
-                    }
-                    self.save_folders(&folders)?;
-                }
+                self.put_ids_back(&info, &target, index)?;
                 bins.remove(&key);
                 self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
                 ok(json!({"path": target}))
@@ -1690,13 +1861,115 @@ impl Store {
                     if !present.contains(&name) || name.contains('/') {
                         continue;
                     }
-                    self.forget(&bin, &space, &name, &mut bins)?;
+                    self.forget(&bin_of(&name), &space, &name, &mut bins)?;
                 }
                 self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
                 ok(json!({"ok": true}))
             }
             _ => Err(Bad::new(404, "not found")),
         }
+    }
+
+    /// The ids of what was binned come back with it: versions and sharing are kept.
+    fn put_ids_back(&self, info: &Value, target: &str, index: &mut Index) -> io::Result<()> {
+        let at = |sub: &str| if sub.is_empty() { target.to_string() } else { format!("{target}/{sub}") };
+        if let Some(ids) = info.get("files").and_then(Value::as_object) {
+            for (sub, id) in ids {
+                if let Some(id) = id.as_str() {
+                    index.retain(|_, p| *p != at(sub));
+                    index.insert(id.to_string(), at(sub));
+                }
+            }
+            self.save_index(index)?;
+        }
+        if let Some(ids) = info.get("folders").and_then(Value::as_object) {
+            let mut folders = self.load_folders();
+            for (sub, id) in ids {
+                if let Some(id) = id.as_str() {
+                    folders.retain(|_, p| *p != at(sub));
+                    folders.insert(id.to_string(), at(sub));
+                }
+            }
+            self.save_folders(&folders)?;
+        }
+        Ok(())
+    }
+
+    /// Puts back something whose bin is on another disk than the folder it goes to (an item
+    /// binned before server folders had their own Bin): the name is reserved and the record
+    /// marked now; the copy runs on its own thread WITHOUT the store lock, and only the last
+    /// step (renames + records) takes it. Answers at once with `"copying": true`.
+    #[allow(clippy::too_many_arguments)]
+    fn restore_by_copy(
+        &self,
+        bins: &Map<String, Value>,
+        key: &str,
+        info: &Value,
+        bin: &Path,
+        name: &str,
+        folder: &str,
+        original: &str,
+        exact: bool,
+    ) -> R<Reply> {
+        let src = bin.join(name);
+        let is_dir = src.is_dir();
+        let target = if is_dir {
+            let free = if exact { self.exact_folder_name(folder, &base_of(original))? } else { self.free_folder_name(folder, &base_of(original))? };
+            join(folder, &free)
+        } else {
+            // claim_* reserves the name with an empty file; the copy replaces it at the end.
+            let (stem, ext) = split_existing(&base_of(original));
+            let claimed = if exact { self.claim_exact(folder, &stem, &ext, None)? } else { self.claim_name(folder, &stem, &ext, None)? };
+            join(folder, &claimed)
+        };
+        let mut bins = bins.clone();
+        if let Some(Value::Object(entry)) = bins.get_mut(key) {
+            entry.insert("restoring".into(), json!(target));
+        } else {
+            bins.insert(key.to_string(), json!({"original": original, "deleted": now() as i64, "files": {}, "folders": {}, "restoring": target}));
+        }
+        self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
+        let job = RestoreCopy {
+            root: self.root.clone(),
+            keep: self.keep,
+            spaces: self.spaces,
+            side: binned_sidecar(bin, name),
+            src,
+            key: key.to_string(),
+            info: info.clone(),
+            folder: folder.to_string(),
+            target: target.clone(),
+            exact,
+            is_dir,
+        };
+        std::thread::spawn(move || job.run());
+        ok(json!({"path": target, "copying": true}))
+    }
+
+    /// The last step of a [`RestoreCopy`], under the store lock: the copy takes its real name,
+    /// the ids come back, the record goes, and the bin's copy is renamed aside (hidden) to be
+    /// deleted after the lock is let go. Returns that aside path.
+    fn finish_restore_copy(&self, job: &RestoreCopy, stage: &Path) -> io::Result<PathBuf> {
+        let dst = self.full(&job.target);
+        if job.is_dir && fs::symlink_metadata(&dst).is_ok() {
+            return Err(io::Error::other(if job.exact { "the name was taken meanwhile" } else { "the name was taken meanwhile; try again" }));
+        }
+        // A file: the empty claim made for it is replaced.
+        fs::rename(stage, &dst)?;
+        let staged_side = sidecar_of(stage);
+        if fs::symlink_metadata(&staged_side).is_ok_and(|m| m.is_file()) {
+            let to = sidecar_of(&dst);
+            if fs::symlink_metadata(&to).is_err() { fs::rename(&staged_side, &to)? } else { fs::remove_file(&staged_side)? }
+        }
+        let mut index = self.load_index();
+        self.put_ids_back(&job.info, &job.target, &mut index)?;
+        let aside = job.src.with_file_name(format!(".purging-{}", random_hex(6)));
+        fs::rename(&job.src, &aside)?;
+        let _ = fs::remove_file(&job.side);
+        let mut bins = self.load_json(&self.bin_index_path());
+        bins.remove(&job.key);
+        self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
+        Ok(aside)
     }
 
     /// Deletes something in a bin for good, with the versions of the files in it.
@@ -2006,11 +2279,146 @@ mod tests {
         fs::write(library.join("Photo.jpg"), b"fixture").unwrap();
         let file = format!("ann/{}/Library/Photo.jpg", crate::mounts::DIRECTORY);
         let name = store.to_bin(&file, &mut store.synced_index().unwrap()).unwrap();
-        fs::remove_dir(&library).unwrap();
 
+        // Not granted (no mount): it stays in the share's own Bin.
         assert_eq!(call(&store, "POST", &format!("bin/restore?space=ann&name={name}")).0, 409);
-        assert!(store.bin("ann").join(&name).is_file());
+        assert!(library.join(SHARE_BIN).join(&name).is_file());
         assert!(!dir.join("ann/Photo.jpg").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A store with ann's server folder "Library" holding folder "Big" (300 files).
+    fn share_store() -> (PathBuf, Store, PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("starsheets-share-bin-{}", random_hex(6)));
+        let store = Store { root: dir.clone(), keep: 3, spaces: true };
+        let library = dir.join("ann").join(crate::mounts::DIRECTORY).join("Library");
+        fs::create_dir_all(library.join("Big/sub")).unwrap();
+        for i in 0..300 {
+            fs::write(library.join(format!("Big/sub/f{i}.txt")), b"data").unwrap();
+        }
+        (dir, store, library, format!("ann/{}/Library/Big", crate::mounts::DIRECTORY))
+    }
+
+    fn ino(p: &Path) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(p).unwrap().ino()
+    }
+
+    #[test]
+    fn a_server_folder_bins_into_its_own_share_by_rename_and_comes_back() {
+        let (dir, store, library, big) = share_store();
+        let before = ino(&library.join("Big"));
+        let name = store.to_bin(&big, &mut store.synced_index().unwrap()).unwrap();
+        // Renamed into the share's hidden Bin: the same folder (inode), nothing copied to the server.
+        assert_eq!(ino(&library.join(SHARE_BIN).join(&name)), before);
+        assert!(!dir.join("ann/.bin").join(&name).exists() && !library.join("Big").exists());
+        let (code, v) = call(&store, "GET", "bin?space=ann");
+        assert_eq!((code, v[0]["name"].as_str(), v[0]["original"].as_str(), v[0]["folder"].as_bool()), (200, Some("Big"), Some(big.as_str()), Some(true)));
+        // Names are unique across ann's bins: another "Big" in her own bin is "Big (2)".
+        fs::create_dir_all(dir.join("ann/Big")).unwrap();
+        assert_eq!(store.to_bin("ann/Big", &mut store.synced_index().unwrap()).unwrap(), "Big (2)");
+        GRANT_MOUNTS.with(|g| g.set(true));
+        let (code, v) = call(&store, "POST", &format!("bin/restore?space=ann&name={name}&expect={big}&exact=1"));
+        GRANT_MOUNTS.with(|g| g.set(false));
+        assert_eq!((code, v["path"].as_str(), v.get("copying")), (200, Some(big.as_str()), None), "{v}");
+        assert_eq!(ino(&library.join("Big")), before);
+        assert_eq!(fs::read_dir(library.join("Big/sub")).unwrap().count(), 300);
+        assert!(!store.load_json(&store.bin_index_path()).contains_key(&format!("ann/{name}")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_bin_record_is_written_before_the_move() {
+        let (dir, store, library, big) = share_store();
+        // A crash right after the record: the item is untouched, the stray record is harmless.
+        CRASH_AFTER_RECORD.with(|c| c.set(true));
+        assert!(store.to_bin(&big, &mut store.synced_index().unwrap()).is_err());
+        CRASH_AFTER_RECORD.with(|c| c.set(false));
+        assert!(store.load_json(&store.bin_index_path()).contains_key("ann/Big"));
+        assert!(library.join("Big/sub/f0.txt").is_file());
+        assert_eq!(call(&store, "GET", "bin?space=ann").1, json!([]));
+        // Binning again works and keeps a fresh record.
+        assert_eq!(store.to_bin(&big, &mut store.synced_index().unwrap()).unwrap(), "Big");
+        assert_eq!(call(&store, "GET", "bin?space=ann").1.as_array().map(Vec::len), Some(1));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bin_move_across_disks_is_refused_never_copied() {
+        let (dir, store, library, big) = share_store();
+        FORCE_CROSS.with(|c| c.set(true));
+        let r = store.to_bin(&big, &mut store.synced_index().unwrap());
+        FORCE_CROSS.with(|c| c.set(false));
+        assert!(r.is_err());
+        assert!(library.join("Big/sub/f299.txt").is_file());
+        assert!(!library.join(SHARE_BIN).join("Big").exists() && !dir.join("ann/.bin/Big").exists(), "no half copy");
+        assert!(!store.load_json(&store.bin_index_path()).contains_key("ann/Big"), "no record left");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn purge_and_empty_bin_reach_the_share_bin() {
+        let (dir, store, library, big) = share_store();
+        store.to_bin(&big, &mut store.synced_index().unwrap()).unwrap();
+        fs::create_dir_all(library.join("Old")).unwrap();
+        store.to_bin(&format!("ann/{}/Library/Old", crate::mounts::DIRECTORY), &mut store.synced_index().unwrap()).unwrap();
+        // An item with no record and an old modified time counts from first seen: not purged.
+        fs::write(library.join(SHARE_BIN).join("stray.txt"), b"s").unwrap();
+        let old = SystemTime::now() - std::time::Duration::from_secs(400 * 86400);
+        fs::File::options().write(true).open(library.join(SHARE_BIN).join("stray.txt")).unwrap().set_modified(old).unwrap();
+        let mut bins = store.load_json(&store.bin_index_path());
+        bins["ann/Old"]["deleted"] = json!(now() as i64 - (BIN_DAYS + 1) * 86400);
+        store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
+        let (_, v) = call(&store, "GET", "bin?space=ann");
+        let names: Vec<&str> = v.as_array().unwrap().iter().filter_map(|i| i["name"].as_str()).collect();
+        assert_eq!((names.len(), names.contains(&"Big"), names.contains(&"stray.txt")), (2, true, true), "{v}");
+        assert!(!library.join(SHARE_BIN).join("Old").exists(), "30 days: gone from the share");
+        assert_eq!(call(&store, "DELETE", "bin?space=ann").0, 200);
+        assert_eq!(fs::read_dir(library.join(SHARE_BIN)).unwrap().filter_map(Result::ok).filter(|e| !e.file_name().to_string_lossy().starts_with('.')).count(), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cross_disk_put_back_copies_without_the_store_lock() {
+        let (dir, store, library, _) = share_store();
+        // An item binned before shares had their own Bin: in ann's own bin, on another disk.
+        let mut index = store.synced_index().unwrap();
+        fs::create_dir_all(dir.join("ann/.bin")).unwrap();
+        fs::rename(library.join("Big"), dir.join("ann/.bin/Big")).unwrap();
+        let original = format!("ann/{}/Library/Big", crate::mounts::DIRECTORY);
+        let mut bins = Map::new();
+        bins.insert("ann/Big".into(), json!({"original": original, "deleted": now() as i64, "files": {}, "folders": {}}));
+        store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
+        index.clear();
+        let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        GRANT_MOUNTS.with(|g| g.set(true));
+        FORCE_CROSS.with(|c| c.set(true));
+        let (code, v) = call(&store, "POST", "bin/restore?space=ann&name=Big");
+        FORCE_CROSS.with(|c| c.set(false));
+        GRANT_MOUNTS.with(|g| g.set(false));
+        assert_eq!((code, v["path"].as_str(), v["copying"].as_bool()), (200, Some(original.as_str()), Some(true)), "{v}");
+        assert_eq!(call(&store, "POST", "bin/restore?space=ann&name=Big").0, 409, "already being put back");
+        // The whole copy happens while the store lock is held elsewhere (here).
+        let staged = || {
+            fs::read_dir(&library).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with(".starbase-restoring-")).map(|e| e.path())
+        };
+        let t0 = std::time::Instant::now();
+        while staged().is_none_or(|s| fs::read_dir(s.join("sub")).map_or(0, Iterator::count) < 300) {
+            assert!(t0.elapsed().as_secs() < 20, "the copy waited for the lock");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!library.join("Big").exists(), "finished only under the lock");
+        drop(guard);
+        while library.join("Big").exists().then(|| dir.join("ann/.bin/Big").exists()).unwrap_or(true) {
+            assert!(t0.elapsed().as_secs() < 20, "never finished");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(fs::read_dir(library.join("Big/sub")).unwrap().count(), 300);
+        let t1 = std::time::Instant::now();
+        while store.load_json(&store.bin_index_path()).contains_key("ann/Big") {
+            assert!(t1.elapsed().as_secs() < 5);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

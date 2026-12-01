@@ -106,7 +106,7 @@ async fn setup() -> (Shared, String, String, String, String, String) {
     let app: Shared = Arc::new(crate::App {
         store: st,
         base: dir,
-        lock: Mutex::new(()),
+        lock: &store::LOCK,
         location: "here".into(),
         auth: true,
         site: None,

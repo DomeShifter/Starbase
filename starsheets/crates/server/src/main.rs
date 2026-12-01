@@ -91,7 +91,8 @@ struct App {
     /// The folder the server was given (STORE); files are kept in a folder inside it that the
     /// owner can choose (`.starsheets-root` in here, see storage()).
     base: PathBuf,
-    lock: Mutex<()>,
+    /// The store lock: one process-wide lock (store::LOCK), so a Bin copy can finish on its own thread.
+    lock: &'static Mutex<()>,
     location: String,
     auth: bool,
     site: Option<PathBuf>,
@@ -2947,7 +2948,7 @@ async fn serve() {
     let app = Arc::new(App {
         store,
         base,
-        lock: Mutex::new(()),
+        lock: &store::LOCK,
         location: env("LOCATION", "the server"),
         auth,
         site,
@@ -3079,7 +3080,7 @@ mod tests {
         Arc::new(App {
             store,
             base: dir,
-            lock: Mutex::new(()),
+            lock: &store::LOCK,
             location: "here".into(),
             auth,
             site: None,
