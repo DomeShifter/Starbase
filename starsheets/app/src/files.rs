@@ -1343,7 +1343,7 @@ async fn fetch_send(
     if let Some(b) = body {
         // A small save survives the tab closing straight after (the browser's keepalive limit is 64 KB).
         if b.len() < 60_000 {
-            let _ = js_sys::Reflect::set(&init, &"keepalive".into(), &true.into());
+            let _ = js_sys::Reflect::set(init, &"keepalive".into(), &true.into());
         }
         init.set_body(&js_sys::Uint8Array::from(b.as_slice()));
     }
