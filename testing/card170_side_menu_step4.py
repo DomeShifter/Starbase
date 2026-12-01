@@ -54,4 +54,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if "--remote" in sys.argv:
+        main()
+    else:  # run on CT105 under xvfb; shots come back to ~/.cache/starbase-shots/s170m
+        import starbase_ui as ui
+        d = os.path.expanduser("~/.cache/starbase-shots/s170m")
+        sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/s170m-step4", pyname="p.py", shots_to=d))
