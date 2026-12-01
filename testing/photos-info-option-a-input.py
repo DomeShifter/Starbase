@@ -13,7 +13,7 @@ from urllib.parse import quote
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, ship_and_run
 
-ORDER = ["When", "Where", "People", "Camera", "File", "Tags", "Title and description", "Rights"]
+ORDER = ["When", "Where", "People", "Camera", "File", "Albums", "Tags", "Title and description", "Rights", "Keywords", "Photo ID"]
 
 
 def run(browser, testn):  # Photos is always dark
