@@ -227,6 +227,22 @@ try:
 except Exception as e:
     print("INFO name edge not measured:", e)
 
+# layout (card 155): the title and the first menu word start at the same x, and the app icon is one block
+# as tall as both rows (title row + menu row), read from the cropped header shots
+try:
+    from PIL import Image
+    for a in ("sheets", "docs", "slides"):
+        im = Image.open(f"{SHOTS}/hdr-{a}-light-1280-crop.png").convert("RGB"); bg = im.getpixel((300, 2))
+        ink = lambda x, y: sum(abs(u - v) for u, v in zip(im.getpixel((x, y)), bg)) > 150
+        tx = min(x for x in range(54, 200) for y in range(8, 34) if ink(x, y))
+        mx = min(x for x in range(54, 200) for y in range(36, 60) if ink(x, y))
+        check(a, "light", "title x == first menu (File) x within 1 px", abs(tx - mx) <= 1, (tx, mx))
+        ys = [y for y in range(0, 64) for x in range(8, 50) if ink(x, y)]
+        top = min(y for y in range(0, 64) for x in range(54, 200) if ink(x, y)); bot = max(y for y in range(0, 64) for x in range(54, 200) if ink(x, y))
+        check(a, "light", "icon block spans both rows (within 6 px of title top and menu bottom)", bool(ys) and abs(min(ys) - top) <= 6 and abs(max(ys) - bot) <= 6, (min(ys or [0]), max(ys or [0]), top, bot))
+except Exception as e:
+    print("INFO layout not measured:", e)
+
 # same place in every app, per width and theme
 for w in (1280, 960):
     for tag in ("light",):
