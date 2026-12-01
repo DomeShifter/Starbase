@@ -407,11 +407,8 @@ fn parse_markdown(text: &str) -> (Vec<Block>, bool) {
     (md.blocks, more)
 }
 
-/// Links in a previewed file open only when they are web or mail links.
-fn safe_link(url: &str) -> bool {
-    let u = url.trim_start().to_ascii_lowercase();
-    u.starts_with("http://") || u.starts_with("https://") || u.starts_with("mailto:")
-}
+// Links in a previewed file open only when they are web or mail links (shared with card notes).
+use starbase_design::note::safe_link;
 
 enum Body {
     /// Monospace text with this highlighter language ("" = no colours).

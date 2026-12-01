@@ -945,6 +945,8 @@ pub fn keep_imports(s: &mut Session, now: &Workbook) -> bool {
 #[cfg(test)]
 mod tests;
 
+pub mod textmerge;
+
 #[cfg(feature = "thumbs")]
 pub mod thumb;
 
