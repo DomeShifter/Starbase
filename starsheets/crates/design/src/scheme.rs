@@ -90,7 +90,12 @@ pub fn load() -> Scheme {
     #[cfg(target_arch = "wasm32")]
     {
         let get = |k: &str| web_sys::window().and_then(|w| w.local_storage().ok().flatten()).and_then(|s| s.get_item(k).ok().flatten());
-        from_stored(get(KEY).as_deref(), get(OLD_DARK_KEY).as_deref())
+        let (new, old) = (get(KEY), get(OLD_DARK_KEY));
+        let scheme = from_stored(new.as_deref(), old.as_deref());
+        if new.is_none() && old.is_some() {
+            save(scheme); // carry the old Dark switch over once
+        }
+        scheme
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -107,6 +112,38 @@ pub fn save(scheme: Scheme) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = scheme;
+}
+
+/// For apps that hold a plain "dark?" flag (Docs, Slides): the flag follows the saved choice and the
+/// computer's setting live. A change made in another tab (storage event) or in the computer's
+/// light/dark setting updates it and repaints. One implementation for every app (card 121).
+#[cfg(all(target_arch = "wasm32", feature = "egui"))]
+pub fn watch_dark(ctx: &egui::Context) -> std::rc::Rc<std::cell::Cell<bool>> {
+    use wasm_bindgen::JsCast;
+    let media = web_sys::window().and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok().flatten());
+    let computer = std::rc::Rc::new(std::cell::Cell::new(media.as_ref().is_some_and(|m| m.matches())));
+    let dark = std::rc::Rc::new(std::cell::Cell::new(load().is_dark(computer.get())));
+    let refresh = {
+        let (dark, computer, ctx, media) = (dark.clone(), computer.clone(), ctx.clone(), media.clone());
+        move || {
+            if let Some(m) = &media {
+                computer.set(m.matches());
+            }
+            let next = load().is_dark(computer.get());
+            if dark.replace(next) != next {
+                ctx.request_repaint();
+            }
+        }
+    };
+    let on_change = wasm_bindgen::closure::Closure::<dyn Fn()>::new(refresh);
+    if let Some(window) = web_sys::window() {
+        let _ = window.add_event_listener_with_callback("storage", on_change.as_ref().unchecked_ref());
+    }
+    if let Some(m) = &media {
+        let _ = m.add_event_listener_with_callback("change", on_change.as_ref().unchecked_ref());
+    }
+    on_change.forget();
+    dark
 }
 
 thread_local! {
