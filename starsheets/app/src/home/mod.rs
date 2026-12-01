@@ -1381,13 +1381,7 @@ impl Home {
         match self.view.clone() {
             // Inside an extra folder: its own name, then the folders below it.
             Some(View::Mine(p)) if let Some(top) = extra => walk(&mut parts, &top, name_of(&top).to_string(), &p, &View::Mine),
-            Some(View::Mine(p)) => walk(
-                &mut parts,
-                self.mine_root().unwrap_or(&self.space),
-                "My files".into(),
-                &p,
-                &View::Mine,
-            ),
+            Some(View::Mine(p)) => walk(&mut parts, self.mine_root().unwrap_or(&self.space), "My files".into(), &p, &View::Mine),
             Some(View::Shared(None)) => parts.push(("Shared with me".into(), Some(View::Shared(None)))),
             Some(View::Shared(Some(p))) => {
                 parts.push(("Shared with me".into(), Some(View::Shared(None))));
