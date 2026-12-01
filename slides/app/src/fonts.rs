@@ -41,7 +41,7 @@ pub fn add() {
         log::warn!("Inter (the DeckCraft theme font) didn't load fully");
     }
     use starbase_design::fonts::roboto;
-    #[cfg_attr(target_arch = "wasm32", allow(unused_mut, reason = "the desktop adds the italics"))]
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut, clippy::useless_vec, reason = "the desktop adds the italics"))]
     let mut faces = vec![roboto::REGULAR, roboto::BOLD];
     // The browser fetches the italics after start ([`fetch_more`]); a desktop carries them.
     #[cfg(not(target_arch = "wasm32"))]
