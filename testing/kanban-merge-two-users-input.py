@@ -129,7 +129,7 @@ def check(browser, testn, theme, width, base_mode, full):
         s.pg.keyboard.type("!")
         s.pg.keyboard.press("Backspace")
         s.click_text("kanban:card-close")
-        assert s.wait_for(lambda: not kb().get("cardDialog"), secs=5)
+        assert s.wait_for(lambda: not kb().get("cardDialog"), secs=5), ("smoke: card panel did not close", kb(), {k: v for k, v in (s.snapshot("targets") or {}).items() if "kanban:card" in k})
         print(f"{tag} smoke click+type: ok (card opened by click, text typed, panel closed)", flush=True)
         assert smoke_scroll, "smoke: wheel did not scroll the board"
 

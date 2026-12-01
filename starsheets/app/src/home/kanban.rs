@@ -13,7 +13,7 @@ use super::{
 mod merge;
 
 use crate::{
-    files::{Method, enc, fetch},
+    files::{Method, TIMED_OUT, enc, fetch_with_timeout},
     house, theme,
 };
 
@@ -177,10 +177,25 @@ enum Response {
     /// The newer board fetched after a conflict.
     Theirs(Board, String),
     Failed(String),
+    /// No answer within [`REQUEST_TIMEOUT_MS`]: the change stays unsaved and is sent again later.
+    TimedOut,
+}
+
+/// How long a save or read may take before it is given up (a stalled server must not leave a save
+/// "pending" for ever). A repeat of a save that did land is safe: its old version gets a 409, and
+/// the merge finds this tab's change already in the newer board.
+const REQUEST_TIMEOUT_MS: i32 = 15_000;
+
+/// Seconds to wait before the `n`th retry after a timed-out request: 2, 4, 8, 16, then 30.
+fn retry_delay(n: u32) -> f64 {
+    f64::from(1u32 << n.clamp(1, 5)).min(30.0)
 }
 
 #[derive(Default)]
 pub(super) struct Kanban {
+    /// Timed-out requests in a row, and when (egui time) the next automatic save may go.
+    retries: u32,
+    retry_at: f64,
     name: String,
     id: String,
     version: String,
@@ -306,10 +321,11 @@ impl Kanban {
         self.epoch = self.epoch.wrapping_add(1);
         let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
-            let response = match fetch(method, &url, bytes, version).await {
+            let response = match fetch_with_timeout(method, &url, bytes, version, Some(REQUEST_TIMEOUT_MS)).await {
                 Ok((200 | 201, headers, bytes)) => finish(headers, bytes),
                 Ok((409, _, _)) => Ok(Response::Conflict),
                 Ok((status, _, bytes)) => Err(super::said(&serde_json::from_slice(&bytes).unwrap_or_default(), status)),
+                Err(error) if error == TIMED_OUT => Ok(Response::TimedOut),
                 Err(error) => Err(error),
             };
             *inbox.borrow_mut() = Some(response.unwrap_or_else(Response::Failed));
@@ -338,6 +354,7 @@ impl Kanban {
                     self.create_in = None;
                 }
                 Response::Saved(version) => {
+                    self.retries = 0;
                     self.version = version;
                     if let Some(saved) = self.saving.take() {
                         // Edits made while the save was out are still unsaved.
@@ -351,8 +368,22 @@ impl Kanban {
                 Response::Conflict => self.fetch_theirs(ctx),
                 Response::Theirs(board, version) => self.merge_in(board, version),
                 Response::Failed(error) => self.error = Some(error),
+                Response::TimedOut => self.timed_out(ctx),
             }
         }
+    }
+
+    /// A request got no answer: keep the change as "unsaved" and let autosave send it again after a
+    /// growing pause. Nothing is dropped; `saving` is replaced by the next save.
+    fn timed_out(&mut self, ctx: &egui::Context) {
+        if self.board.is_none() {
+            self.error = Some(format!("{TIMED_OUT}. Reopen the board to try again."));
+            return;
+        }
+        self.retries += 1;
+        let wait = retry_delay(self.retries);
+        self.retry_at = ctx.input(|i| i.time) + wait;
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
     }
 
     /// Whether the user has something on screen that a reload would throw away.
@@ -435,7 +466,7 @@ impl Kanban {
         let url = format!("api/files/{}", enc(&self.id));
         wasm_bindgen_futures::spawn_local(async move {
             let mut polled = Polled { epoch, version: None, board: None };
-            if let Ok((200, headers, bytes)) = fetch(Method::Get, &url, None, None).await
+            if let Ok((200, headers, bytes)) = fetch_with_timeout(Method::Get, &url, None, None, Some(REQUEST_TIMEOUT_MS)).await
                 && let Some(version) = headers.get("ETag").ok().flatten()
             {
                 let version: String = version.trim_matches('"').into();
@@ -1210,7 +1241,7 @@ impl Kanban {
                 self.confirm_close = Some(destination);
             }
         }
-        if self.dirty && !self.pending && (self.error.is_none() || save) {
+        if self.dirty && !self.pending && ((self.error.is_none() && ctx.input(|i| i.time) >= self.retry_at) || save) {
             self.save(&ctx);
         }
         if let Some(destination) = self.confirm_close {
@@ -1350,6 +1381,39 @@ mod notice_tests {
         let (after, reload) = *seen.borrow();
         assert_eq!(Some(before), after, "Apply card moved when the newer board arrived");
         assert!(reload.is_some(), "Reload offered");
+    }
+
+    /// A save that never gets an answer times out: the change stays unsaved (not lost, no error),
+    /// autosave waits a growing pause, and a repeat of a save that had in fact landed merges
+    /// without doubling the card.
+    #[test]
+    fn timed_out_save_retries_without_dropping_or_doubling() {
+        let ctx = egui::Context::default();
+        let mut k = Kanban::default();
+        let mut mine = Board::default();
+        mine.columns[0].cards.push(Card { uid: 7, title: "new".into(), ..Card::default() });
+        k.base = Some(Board::default());
+        k.board = Some(mine.clone());
+        k.writable = true;
+        k.dirty = true;
+        // The save went out and nothing ever came back.
+        k.pending = true;
+        k.saving = Some(mine.clone());
+        *k.inbox.borrow_mut() = Some(Response::TimedOut);
+        k.accept_reply(&ctx);
+        assert!(!k.pending && k.dirty && k.error.is_none(), "timed-out save must go back to unsaved, retrying");
+        assert_eq!(k.board.as_ref().unwrap().columns[0].cards.len(), 1);
+        assert!(k.retry_at >= 2.0, "first retry waits");
+        *k.inbox.borrow_mut() = Some(Response::TimedOut);
+        k.pending = true;
+        k.accept_reply(&ctx);
+        assert!(k.retry_at >= 4.0, "backoff grows");
+        assert_eq!(retry_delay(9), 30.0);
+        // The first save had landed after all: the retry gets a 409, and the newer board already
+        // holds the card. Merging must not add it twice.
+        k.merge_in(mine, "v2".into());
+        let titles: Vec<_> = k.board.as_ref().unwrap().columns.iter().flat_map(|c| &c.cards).map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["new"]);
     }
 
     /// Card #112: once a merge has happened the "changed by someone else" banner is gone.

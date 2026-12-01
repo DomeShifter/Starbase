@@ -1194,8 +1194,23 @@ pub(crate) async fn fetch(
     body: Option<Vec<u8>>,
     if_match: Option<String>,
 ) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
+    fetch_with_timeout(method, url, body, if_match, None).await
+}
+
+/// What a request that ran out of time fails with (see [`fetch_with_timeout`]).
+pub(crate) const TIMED_OUT: &str = "the file server did not answer in time";
+
+/// [`fetch`] that gives up after `timeout_ms` (the request is aborted and fails with [`TIMED_OUT`]),
+/// so a stalled server can't leave a save "pending" for ever.
+pub(crate) async fn fetch_with_timeout(
+    method: Method,
+    url: &str,
+    body: Option<Vec<u8>>,
+    if_match: Option<String>,
+    timeout_ms: Option<i32>,
+) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
     let _writing = (!matches!(method, Method::Get)).then(Writing::new);
-    let (status, headers, bytes) = fetch_inner(method, url, body, if_match).await?;
+    let (status, headers, bytes) = fetch_inner(method, url, body, if_match, timeout_ms).await?;
     // A session made through single sign-on has ended: the server says it can be renewed at the
     // provider without asking, and account.rs does that at a quiet moment instead of showing the
     // sign-in box.
@@ -1205,9 +1220,50 @@ pub(crate) async fn fetch(
     Ok((status, headers, bytes))
 }
 
-async fn fetch_inner(method: Method, url: &str, body: Option<Vec<u8>>, if_match: Option<String>) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
+async fn fetch_inner(
+    method: Method,
+    url: &str,
+    body: Option<Vec<u8>>,
+    if_match: Option<String>,
+    timeout_ms: Option<i32>,
+) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
     let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
     let init = web_sys::RequestInit::new();
+    let w = web_sys::window().ok_or("no window")?;
+    // The timer aborts the request (and the body read); `fired` tells that apart from a network error.
+    let fired = Rc::new(std::cell::Cell::new(false));
+    let timer = match timeout_ms {
+        Some(ms) => {
+            let controller = web_sys::AbortController::new().map_err(js)?;
+            init.set_signal(Some(&controller.signal()));
+            let fired = fired.clone();
+            let abort = wasm_bindgen::closure::Closure::once_into_js(move || {
+                fired.set(true);
+                controller.abort();
+            });
+            Some(w.set_timeout_with_callback_and_timeout_and_arguments_0(abort.unchecked_ref(), ms).map_err(js)?)
+        }
+        None => None,
+    };
+    let result = fetch_send(&w, &init, method, url, body, if_match).await;
+    if let Some(handle) = timer {
+        w.clear_timeout_with_handle(handle);
+    }
+    if fired.get() && result.is_err() {
+        return Err(TIMED_OUT.into());
+    }
+    result
+}
+
+async fn fetch_send(
+    w: &web_sys::Window,
+    init: &web_sys::RequestInit,
+    method: Method,
+    url: &str,
+    body: Option<Vec<u8>>,
+    if_match: Option<String>,
+) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
+    let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
     init.set_method(match method {
         Method::Get => "GET",
         Method::Post => "POST",
@@ -1226,8 +1282,7 @@ async fn fetch_inner(method: Method, url: &str, body: Option<Vec<u8>>, if_match:
         headers.set("If-Match", &v).map_err(js)?;
     }
     init.set_headers(&headers);
-    let req = web_sys::Request::new_with_str_and_init(url, &init).map_err(js)?;
-    let w = web_sys::window().ok_or("no window")?;
+    let req = web_sys::Request::new_with_str_and_init(url, init).map_err(js)?;
     let resp: web_sys::Response = wasm_bindgen_futures::JsFuture::from(w.fetch_with_request(&req))
         .await
         .map_err(|_| "the file server can't be reached".to_string())?
