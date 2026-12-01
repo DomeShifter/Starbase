@@ -3,7 +3,7 @@
 
 Per browser (chromium, firefox) x theme (light, dark) x width (1280, 400):
   Drive, Photos, Notes: right-click the first item -> Move to bin (Delete in Notes) -> bar with text + Undo + x
-  in one spot bottom-left, inside the window -> Undo brings the item back -> delete again, x closes the bar ->
+  in one spot bottom-centre, inside the window -> Undo brings the item back -> delete again, x closes the bar ->
   delete again, the bar hides by itself (~8 s). Smoke: click into main content, type, wheel-scroll, each asserted.
 Docs, Sheets, Slides: version history Restore shows the same bar with Undo; Undo puts the newer version back.
 Run: python3 testing/message-bar-input.py --testn N [--browsers chromium,firefox] [--dump]
@@ -110,7 +110,7 @@ def look_at_bar(s, tag, W, H, places):
     # targets are centre points [x, y]
     check(0 < b[0] < W and 0 < b[1] < H, f"{tag}: bar inside window {b}")
     check(0 < act[0] < W and 0 < x[0] < W and act[1] > H / 2 and x[1] > H / 2, f"{tag}: Undo {act} and x {x} inside window {W}")
-    check(b[1] > H / 2 and (W < 600 or b[0] < W / 2) and act[0] < x[0], f"{tag}: bottom-left {b}")
+    check(b[1] > H / 2 and abs(b[0] - W / 2) < 8 and act[0] < x[0], f"{tag}: bottom-centre {b}")
     places.append((tag, round(b[0]), round(b[1])))
 
 

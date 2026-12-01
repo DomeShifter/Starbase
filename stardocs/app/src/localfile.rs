@@ -46,6 +46,7 @@ pub enum Saved {
     Saving,
     Done,
     /// Never on this computer (the browser's server link only, card 174); here so the shell matches one list.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "only the browser's server link goes offline"))]
     Offline,
     Failed(String),
 }

@@ -1,5 +1,5 @@
 //! The one message bar ("Moved to the bin   Undo") every app uses for something that already
-//! happened. Bottom-left, house snackbar colours (light and dark), an optional action button (Undo,
+//! happened. Bottom-centre, house snackbar colours (light and dark), an optional action button (Undo,
 //! Open album…), a close ×, and an auto-hide timer (4 s, 8 s with an action, kept while hovered).
 //! The text wraps on a narrow window so the button always stays on screen.
 //!
@@ -18,7 +18,7 @@ use egui::{Align2, Color32, CornerRadius, Frame, Rect, RichText, Ui, vec2};
 
 /// The widest the bar gets.
 pub const MESSAGE_BAR_MAX_WIDTH: f32 = 480.0;
-/// The bar's gap from the window's left and bottom edges.
+/// The bar's gap from the window's bottom edge (and the least gap at its sides).
 pub const MESSAGE_BAR_MARGIN: f32 = space::XL;
 const ROW: f32 = 48.0;
 
@@ -77,7 +77,7 @@ pub fn message_bar(ctx: &egui::Context, look: &Look, msg: &mut Option<Message>) 
     message_bar_at(ctx, look, msg, None)
 }
 
-/// Like [`message_bar`], but with `inside` set it sits on that rect's bottom-left edge (a dialog
+/// Like [`message_bar`], but with `inside` set it sits centred on that rect's bottom edge (a dialog
 /// such as Settings, card 116) instead of the window's.
 pub fn message_bar_at(ctx: &egui::Context, look: &Look, msg: &mut Option<Message>, inside: Option<Rect>) -> MessageBarOut {
     let now = ctx.input(|i| i.time);
@@ -92,8 +92,8 @@ pub fn message_bar_at(ctx: &egui::Context, look: &Look, msg: &mut Option<Message
     let (words, action) = (m.text.clone(), m.action.clone());
     let area = egui::Area::new(egui::Id::unique("starbase_message_bar")).order(egui::Order::Tooltip);
     let area = match inside {
-        Some(r) => area.pivot(Align2::LEFT_BOTTOM).fixed_pos(r.left_bottom() + vec2(MESSAGE_BAR_MARGIN, -MESSAGE_BAR_MARGIN)),
-        None => area.anchor(Align2::LEFT_BOTTOM, vec2(MESSAGE_BAR_MARGIN, -MESSAGE_BAR_MARGIN)),
+        Some(r) => area.pivot(Align2::CENTER_BOTTOM).fixed_pos(r.center_bottom() + vec2(0.0, -MESSAGE_BAR_MARGIN)),
+        None => area.anchor(Align2::CENTER_BOTTOM, vec2(0.0, -MESSAGE_BAR_MARGIN)),
     };
     let area = area.show(ctx, |ui| {
         out = bar_body(ui, look, width, &words, action.as_deref(), None, true);
@@ -173,7 +173,7 @@ pub fn choice_bar(ctx: &egui::Context, look: &Look, words: &str, first: &str, se
     let mut out = MessageBarOut::default();
     let area = egui::Area::new(egui::Id::unique("starbase_choice_bar"))
         .order(egui::Order::Tooltip)
-        .anchor(Align2::LEFT_BOTTOM, vec2(MESSAGE_BAR_MARGIN, -MESSAGE_BAR_MARGIN))
+        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -MESSAGE_BAR_MARGIN))
         .show(ctx, |ui| {
             out = bar_body(ui, look, width, words, Some(first), Some(second), false);
         });
@@ -182,29 +182,24 @@ pub fn choice_bar(ctx: &egui::Context, look: &Look, words: &str, first: &str, se
 }
 
 /// The bar while a file can't be saved because the server can't be reached ("Offline: kept here,
-/// sent when you're back", card 174): shown from the moment `offline` turns true until it turns
-/// false again, unless closed with its × (then not again until the next time offline).
+/// sent when you're back", card 174): shown, bottom-centre and only as wide as its words, for as
+/// long as `offline` is true. No × and no timer (the mockup): it goes when the connection is back.
 pub fn offline_bar(ctx: &egui::Context, look: &Look, offline: bool) -> MessageBarOut {
-    let id = egui::Id::unique("starbase_offline_bar");
-    let mut msg: Option<Message> = ctx.data(|d| d.get_temp(id)).flatten();
-    let closed: bool = ctx.data(|d| d.get_temp(id.with("closed"))).unwrap_or(false);
     if !offline {
-        ctx.data_mut(|d| {
-            d.insert_temp(id, None::<Message>);
-            d.insert_temp(id.with("closed"), false);
+        return MessageBarOut::default();
+    }
+    let words = crate::save::OFFLINE_BAR;
+    let font = egui::FontId::proportional(text::BODY);
+    let text_w = ctx.fonts_mut(|f| f.layout_no_wrap(words.to_string(), font, Color32::WHITE).size().x);
+    let width = (text_w + 2.0 * space::L + space::S).min(message_bar_width(ctx.content_rect().width()));
+    let mut out = MessageBarOut::default();
+    let area = egui::Area::new(egui::Id::unique("starbase_offline_bar"))
+        .order(egui::Order::Tooltip)
+        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -MESSAGE_BAR_MARGIN))
+        .show(ctx, |ui| {
+            out = bar_body(ui, look, width, words, None, None, false);
         });
-        return MessageBarOut::default();
-    }
-    if closed {
-        return MessageBarOut::default();
-    }
-    let m = msg.get_or_insert_with(|| Message::new(0.0, "save", crate::save::OFFLINE_BAR, None));
-    m.until = f64::INFINITY;
-    let out = message_bar(ctx, look, &mut msg);
-    ctx.data_mut(|d| {
-        d.insert_temp(id, if out.closed { None } else { msg });
-        d.insert_temp(id.with("closed"), out.closed);
-    });
+    out.bar = Some(area.response.rect);
     out
 }
 
@@ -335,9 +330,30 @@ mod tests {
                 assert!(window.contains_rect(bar) && bar.contains_rect(first) && bar.contains_rect(second), "{width}");
                 assert!(first.right() <= second.left(), "Discard before Send");
                 assert!(out.close.is_none(), "no × on a question");
-                h.get_by_label("Send").click();
+                let mid = (bar.left() + bar.right()) / 2.0;
+                assert!((mid - width / 2.0).abs() < 1.0, "bottom-centre (E13): {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn offline_bar_sits_bottom_centre_fits_its_words_and_has_no_close() {
+        for look in [&Look::LIGHT, &Look::DARK] {
+            for width in [1280.0, 640.0] {
+                let mut h = Harness::builder().with_size(vec2(width, 800.0)).build_ui_state(
+                    |ui, st: &mut (MessageBarOut, &'static Look, bool)| {
+                        st.0 = offline_bar(&ui.ctx().clone(), st.1, st.2);
+                    },
+                    (MessageBarOut::default(), look, true),
+                );
                 h.run();
-                assert!(h.state().0.second_clicked || h.state().0.bar.is_some());
+                let bar = h.state().0.bar.unwrap();
+                assert!((bar.center().x - width / 2.0).abs() < 1.0, "bottom-centre: {bar:?}");
+                assert!(bar.bottom() > 700.0 && bar.width() < MESSAGE_BAR_MAX_WIDTH, "{bar:?}");
+                assert!(h.state().0.close.is_none(), "no × on the offline bar");
+                h.state_mut().2 = false;
+                h.run();
+                assert!(h.state().0.bar.is_none(), "gone when back online");
             }
         }
     }

@@ -936,10 +936,10 @@ impl Link {
                 return Ok(());
             }
             Ok((code, _, body)) => match starbase_design::save::classify(Ok(code), &reason(code, &body)) {
-                Reply::Offline(why) => return Err(self.offline(bytes, why)),
+                Reply::Offline(why) => return Err(self.went_offline(bytes, why)),
                 _ => format!("Not saved ({})", reason(code, &body)),
             },
-            Err(e) => return Err(self.offline(bytes, e)),
+            Err(e) => return Err(self.went_offline(bytes, e)),
         };
         self.fail(&format!("{why}. Trying again by itself; keep this tab open."));
         let reply = Reply::Failed(why);
@@ -948,7 +948,7 @@ impl Link {
 
     /// The server can't be reached: "Offline" (the bar says the rest), and the change is kept in
     /// this browser for this person and file so a closed tab loses nothing.
-    fn offline(&self, bytes: Vec<u8>, why: String) -> (Vec<u8>, Reply) {
+    fn went_offline(&self, bytes: Vec<u8>, why: String) -> (Vec<u8>, Reply) {
         let mut s = self.state.borrow_mut();
         s.saved = Saved::Offline;
         if let (Some(id), Some((_, user, _))) = (s.id.clone(), s.me.clone()) {
