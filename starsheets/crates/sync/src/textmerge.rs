@@ -15,6 +15,13 @@ pub const CLASH_END: &str = "[Clash end]";
 /// which at worst gives a clash note (both kept), never lost text. Bounds work on any input.
 const MAX_CELLS: usize = 1_000_000;
 
+/// Whether two items are the same entry, or fully equal.
+pub type Same<'a, T> = &'a dyn Fn(&T, &T) -> bool;
+/// Writes a clashing block into the output: (theirs, mine, out).
+pub type Clash<'a, T> = &'a mut dyn FnMut(&[T], &[T], &mut Vec<T>);
+/// Combines one entry present in all three: (base, mine, theirs).
+pub type Pick<'a, T> = &'a mut dyn FnMut(&T, &T, &T) -> T;
+
 /// The merged sequence and how many clashes kept both versions.
 pub struct Merged<T> {
     pub items: Vec<T>,
@@ -22,7 +29,7 @@ pub struct Merged<T> {
 }
 
 /// For each item of `a`, its partner in `b` from a longest common subsequence (both increasing).
-fn matches<T>(a: &[T], b: &[T], same: &dyn Fn(&T, &T) -> bool) -> Vec<Option<usize>> {
+fn matches<T>(a: &[T], b: &[T], same: Same<T>) -> Vec<Option<usize>> {
     let mut map = vec![None; a.len()];
     let pre = a.iter().zip(b).take_while(|(x, y)| same(x, y)).count();
     let suf = a[pre..].iter().rev().zip(b[pre..].iter().rev()).take_while(|(x, y)| same(x, y)).count();
@@ -68,10 +75,10 @@ pub fn merge_seq<T: Clone>(
     base: &[T],
     mine: &[T],
     theirs: &[T],
-    same: &dyn Fn(&T, &T) -> bool,
-    eq: &dyn Fn(&T, &T) -> bool,
-    pick: &mut dyn FnMut(&T, &T, &T) -> T,
-    clash: &mut dyn FnMut(&[T], &[T], &mut Vec<T>),
+    same: Same<T>,
+    eq: Same<T>,
+    pick: Pick<T>,
+    clash: Clash<T>,
 ) -> Merged<T> {
     let ma = matches(base, mine, same);
     let ta = matches(base, theirs, same);
@@ -96,8 +103,8 @@ fn resolve<T: Clone>(
     base: &[T],
     mine: &[T],
     theirs: &[T],
-    eq: &dyn Fn(&T, &T) -> bool,
-    clash: &mut dyn FnMut(&[T], &[T], &mut Vec<T>),
+    eq: Same<T>,
+    clash: Clash<T>,
     out: &mut Merged<T>,
 ) {
     let all_eq = |x: &[T], y: &[T]| x.len() == y.len() && x.iter().zip(y).all(|(p, q)| eq(p, q));
@@ -183,10 +190,18 @@ mod tests {
         let base = vec![(false, "a"), (false, "b")];
         let mine = vec![(false, "A"), (false, "b")];
         let theirs = vec![(false, "a"), (true, "b")];
-        let merged = merge_seq(&base, &mine, &theirs, &|x, y| x.1 == y.1, &|x, y| x == y, &mut |b, m, t| (if m.0 == b.0 { t.0 } else { m.0 }, m.1), &mut |t, m, out| {
-            out.extend_from_slice(t);
-            out.extend_from_slice(m);
-        });
+        let merged = merge_seq(
+            &base,
+            &mine,
+            &theirs,
+            &|x, y| x.1 == y.1,
+            &|x, y| x == y,
+            &mut |b, m, t| (if m.0 == b.0 { t.0 } else { m.0 }, m.1),
+            &mut |t, m, out| {
+                out.extend_from_slice(t);
+                out.extend_from_slice(m);
+            },
+        );
         assert_eq!((merged.items, merged.clashes), (vec![(false, "A"), (true, "b")], 0));
     }
 }
