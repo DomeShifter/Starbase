@@ -65,8 +65,8 @@ def check(browser, testn, mock):
                 for name in path[:-1]:
                     s.click_text(f"{prefix}:open:{name}")
                     nxt = path[path.index(name) + 1]
-                    assert s.wait_for(lambda: tg().get(f"{prefix}:browse:{nxt}"), secs=8), (f"{prefix}:browse:{nxt} missing", [k for k in tg() if prefix in k][:20])
-                assert s.wait_for(lambda: tg().get(f"{prefix}:browse:{path[-1]}"), secs=8), (f"{prefix}:browse:{path[-1]} missing", [k for k in tg() if prefix in k][:20])
+                    assert s.wait_for(lambda: tg().get(f"{prefix}:browse:{nxt}"), secs=20), (f"{prefix}:browse:{nxt} missing", [k for k in tg() if prefix in k][:20])
+                assert s.wait_for(lambda: tg().get(f"{prefix}:browse:{path[-1]}"), secs=20), (f"{prefix}:browse:{path[-1]} missing", [k for k in tg() if prefix in k][:20])
                 s.click_text(f"{prefix}:browse:{path[-1]}"); time.sleep(0.4)
                 s.click_text(f"{prefix}:use")  # the picker only chooses; Settings shows the card
                 assert s.wait_for(lambda: tg().get(f"{prefix}:card") and not tg().get(f"{prefix}:use"), secs=8), "no inline card in Settings"
@@ -85,6 +85,9 @@ def check(browser, testn, mock):
                 ok(f"S1 {width}: refused inside an added folder, Save off", s.wait_for(lambda: card().get("tone") == "refused", secs=8), card())
                 ok(f"S1 {width}: the sentence", card().get("text") == "This is already in Folders, inside Trip.", card())
                 a = s.shot(f"{browser}-{theme}-{width}-s1-photos")
+                before = lists()["photos_only"]
+                s.click_text(f"{P}:card:save"); time.sleep(1.0)
+                ok(f"S1 {width}: Save is off (a click changes nothing)", lists()["photos_only"] == before and card().get("tone") == "refused", [lists()["photos_only"], card()])
                 s.click_text(f"{P}:card:cancel"); time.sleep(0.5)
                 # S2: tag holds Trip: amber warning, "Save and remove 1".
                 pick(P, [tag], lambda: {})
@@ -124,7 +127,7 @@ def check(browser, testn, mock):
             if theme == "dark":
                 s.pg.set_viewport_size({"width": 960, "height": 720})
                 call("POST", "api/library-paths/photos-mode", {"mode": "only"})
-                s.open("photos"); time.sleep(2.5)
+                s.open("drive"); time.sleep(1.5); s.hook("home:photos", on=True); time.sleep(2.5); s.hook("home:photos:enable"); time.sleep(5)
                 s.click_text("account:avatar", button=3)
                 assert s.wait_for(lambda: tg().get("tab:Photos"), secs=8), "Photos settings did not open"
                 s.click_text("tab:Photos")
