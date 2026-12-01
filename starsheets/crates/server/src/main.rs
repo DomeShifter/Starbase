@@ -1547,11 +1547,12 @@ async fn gate(
                         }
                         return Err(send_json(&json!({ "recorded": recorded, "no_access": no_access }), 200));
                     }
+                    // Anyone who can change it may share it; the rules are in sharing::update (card 159).
                     (["sharing"], "POST") => {
-                        need(role, Role::Owner)?;
-                        return Err(match sharing::update(store, Item::File(id), &path, &json) {
-                            Ok(()) => send_json(&sharing::describe(store, Item::File(id), &path, role), 200),
-                            Err(why) => error(400, &why),
+                        need(role, Role::View)?;
+                        return Err(match sharing::update(store, Item::File(id), &path, &json, role) {
+                            Ok(skipped) => send_json(&sharing::saved(store, Item::File(id), &path, role, skipped), 200),
+                            Err((code, why)) => error(code, &why),
                         });
                     }
                     // External content (IMAGE pictures from the web): blocked in files that
@@ -1637,10 +1638,10 @@ async fn gate(
                                 send_json(&sharing::describe(store, Item::Folder(&id), &path, role), 200)
                             }
                             (["sharing"], "POST") => {
-                                need(role, Role::Owner)?;
-                                match sharing::update(store, Item::Folder(&id), &path, &json) {
-                                    Ok(()) => send_json(&sharing::describe(store, Item::Folder(&id), &path, role), 200),
-                                    Err(why) => error(400, &why),
+                                need(role, Role::View)?;
+                                match sharing::update(store, Item::Folder(&id), &path, &json, role) {
+                                    Ok(skipped) => send_json(&sharing::saved(store, Item::Folder(&id), &path, role, skipped), 200),
+                                    Err((code, why)) => error(code, &why),
                                 }
                             }
                             (["colour"], "POST") => {
