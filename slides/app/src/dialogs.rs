@@ -14,7 +14,6 @@ use starbase_design::current::{radius, space, text};
 use crate::dialog_kit::{self as kit, look};
 use crate::server::{api, fetch};
 
-
 #[derive(Clone)]
 struct Person {
     username: String,
