@@ -17,8 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::people_picker::{ROW, SEARCH_FROM};
 use super::{
-    Confirm, Look, avatar, chip, dialog_footer_left_with, dialog_footer_note, house_dropdown, link_icon, lock_icon, question_dialog, search_field,
-    secondary_button, share_icon,
+    Confirm, Look, avatar, chip, dialog_footer_left_with, dialog_footer_note, drill_row, house_dropdown, link_icon, lock_icon, question_dialog,
+    search_field_painted, search_icon, secondary_button, share_icon,
 };
 use crate::Role;
 use crate::current::{space, text};
@@ -550,7 +550,7 @@ impl ShareDialog {
             }
             let many = self.people.len() > SEARCH_FROM;
             if many {
-                let r = search_field(ui, look, &format!("{id}:search"), &mut self.search, "Search people by name");
+                let r = search_field_painted(ui, look, &format!("{id}:search"), &mut self.search, "Search people by name", search_icon);
                 out.search = Some(r.rect);
                 ui.add_space(space::S);
             }
@@ -688,8 +688,7 @@ impl ShareDialog {
             ui.separator();
             // General access (folded into "Link settings" on a short window).
             let show_general = if fold {
-                let words = format!("Link settings  \u{b7}  {}", link_label(self.link));
-                let r = super::list_row(ui, look, &words, None, self.link_settings_open);
+                let r = drill_row(ui, look, lock_icon, "Link settings", link_label(self.link), self.link_settings_open);
                 out.link_settings = Some(r.rect);
                 if r.clicked() {
                     self.link_settings_open = !self.link_settings_open;

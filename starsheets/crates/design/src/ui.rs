@@ -269,7 +269,7 @@ fn field_frame(look: &Look, focused: bool, corner: u8) -> Frame {
 }
 
 fn framed_field(ui: &mut Ui, look: &Look, edit: egui::TextEdit<'_>, id: egui::Id, font: f32, hint: &str, corner: u8) -> Response {
-    framed_field_icon(ui, look, edit, id, font, hint, corner, None)
+    framed_field_icon(ui, look, edit, id, font, hint, corner, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -282,15 +282,23 @@ fn framed_field_icon(
     hint: &str,
     corner: u8,
     icon: Option<egui::Image<'static>>,
+    paint: Option<fn(&Ui, Rect, Color32)>,
 ) -> Response {
     let focused = ui.memory(|m| m.has_focus(id));
     field_frame(look, focused, corner)
         .show(ui, |ui| {
             ui.set_min_height(size::FIELD_HEIGHT - 2.0 * space::XS);
-            let Some(icon) = icon else { return ui.add(edit_of(edit, id, font, look, hint)) };
+            if icon.is_none() && paint.is_none() {
+                return ui.add(edit_of(edit, id, font, look, hint));
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::S;
-                ui.add(icon.tint(look.dim).fit_to_exact_size(vec2(ICON_SIZE, ICON_SIZE)));
+                if let Some(icon) = icon {
+                    ui.add(icon.tint(look.dim).fit_to_exact_size(vec2(ICON_SIZE, ICON_SIZE)));
+                } else if let Some(paint) = paint {
+                    let (r, _) = ui.allocate_exact_size(vec2(ICON_SIZE, ICON_SIZE), Sense::hover());
+                    paint(ui, r, look.dim);
+                }
                 ui.add(edit_of(edit, id, font, look, hint))
             })
             .inner
@@ -343,7 +351,20 @@ pub fn search_field_icon(
     icon: Option<egui::Image<'static>>,
 ) -> Response {
     let id = ui.scope_id().with(("starbase_search", id_salt));
-    framed_field_icon(ui, look, egui::TextEdit::singleline(value), id, text::BODY, hint, radius::BUTTON, icon)
+    framed_field_icon(ui, look, egui::TextEdit::singleline(value), id, text::BODY, hint, radius::BUTTON, icon, None)
+}
+
+/// [`search_field_icon`] with one of the design crate's painted icons (e.g. [`view_bar::search_icon`]).
+pub fn search_field_painted(
+    ui: &mut Ui,
+    look: &Look,
+    id_salt: &str,
+    value: &mut dyn egui::TextBuffer,
+    hint: &str,
+    paint: fn(&Ui, Rect, Color32),
+) -> Response {
+    let id = ui.scope_id().with(("starbase_search", id_salt));
+    framed_field_icon(ui, look, egui::TextEdit::singleline(value), id, text::BODY, hint, radius::BUTTON, None, Some(paint))
 }
 
 /// A two-part (or more) switch: ONE outlined pill, the chosen part filled in the accent with
@@ -1394,4 +1415,33 @@ pub fn chevron(ui: &Ui, r: Rect, c: Color32) {
     let m = r.center();
     let pts = vec![egui::pos2(m.x - s * 0.7, m.y - s * 0.35), egui::pos2(m.x, m.y + s * 0.35), egui::pos2(m.x + s * 0.7, m.y - s * 0.35)];
     ui.painter().add(egui::Shape::line(pts, Stroke::new(1.6, c)));
+}
+
+/// A row that opens more settings (the Share window's "Link settings" on a short window): an icon,
+/// the title with a dim line under it, and a chevron at the right (pointing down while `open`).
+/// Full width, a soft fill under the pointer. Click it like a button.
+pub fn drill_row(ui: &mut Ui, look: &Look, icon: fn(&Ui, Rect, Color32), label: &str, sub: &str, open: bool) -> Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, LIST_ROW_HEIGHT + space::M), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    if ui.is_rect_visible(rect) {
+        if response.hovered() {
+            ui.painter().rect_filled(rect, CornerRadius::same(radius::FIELD), look.hover);
+        }
+        let x = rect.left() + space::XS;
+        icon(ui, Rect::from_center_size(egui::pos2(x + ICON_SIZE / 2.0, rect.center().y), vec2(ICON_SIZE, ICON_SIZE) * 0.8), look.dim);
+        let tx = x + ICON_SIZE + space::S;
+        let p = ui.painter();
+        p.text(egui::pos2(tx, rect.center().y - 1.0), egui::Align2::LEFT_BOTTOM, label, egui::FontId::proportional(text::BODY), look.text);
+        p.text(egui::pos2(tx, rect.center().y + 1.0), egui::Align2::LEFT_TOP, sub, egui::FontId::proportional(text::NOTE), look.dim);
+        let c = Rect::from_center_size(egui::pos2(rect.right() - space::S - 7.0, rect.center().y), vec2(14.0, 14.0));
+        if open {
+            chevron(ui, c, look.dim);
+        } else {
+            let m = c.center();
+            let pts = vec![egui::pos2(m.x - 2.5, m.y - 5.0), egui::pos2(m.x + 2.5, m.y), egui::pos2(m.x - 2.5, m.y + 5.0)];
+            ui.painter().add(egui::Shape::line(pts, Stroke::new(1.6, look.dim)));
+        }
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

@@ -31,6 +31,18 @@ pub fn share_icon(ui: &Ui, r: Rect, c: Color32) {
     crate::header::nodes(ui.painter(), r, c);
 }
 
+/// A magnifying glass (search boxes), centred in `r`.
+pub fn search_icon(ui: &Ui, r: Rect, c: Color32) {
+    let s = r.width().min(r.height());
+    let stroke = Stroke::new((s * 0.09).max(1.5), c);
+    let centre = r.center() - egui::vec2(s * 0.08, s * 0.08);
+    let rad = s * 0.27;
+    ui.painter().circle_stroke(centre, rad, stroke);
+    let d = std::f32::consts::FRAC_1_SQRT_2;
+    let a = centre + egui::vec2(rad * d, rad * d);
+    ui.painter().line_segment([a, a + egui::vec2(s * 0.2, s * 0.2)], stroke);
+}
+
 /// Two linked chain loops (Copy link), centred in `r`.
 pub fn link_icon(ui: &Ui, r: Rect, c: Color32) {
     let s = r.width().min(r.height());
