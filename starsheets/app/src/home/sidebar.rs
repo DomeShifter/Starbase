@@ -62,6 +62,14 @@ impl Home {
         let new = header::new_button(ui, "New");
         let open = egui::Popup::menu(&new).show(|ui| {
             house::menu(ui, 260.0);
+            if self.view_only_here() {
+                // Card 116: shown, but greyed, with the reason.
+                house::menu_row(ui, Some("upload"), "Upload file", "", false);
+                house::menu_row(ui, Some("drive_folder_upload"), "Upload folder", "", false);
+                house::menu_row(ui, Some("create_new_folder"), "New folder", "", false);
+                super::view_only_note(ui);
+                return;
+            }
             let Some(folder) = here.clone().or_else(|| self.mine_root().map(str::to_string)) else {
                 ui.label("Starbase Drive is unavailable.");
                 return;

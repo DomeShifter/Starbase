@@ -96,7 +96,9 @@ impl Home {
             if (copy || cut) && !self.selected.is_empty() {
                 self.set_clipboard(self.selected.clone(), cut);
             }
-            if paste && let Some(h) = self.here() {
+            if paste && self.view_only_here() {
+                self.error = Some(super::VIEW_ONLY.into());
+            } else if paste && let Some(h) = self.here() {
                 self.paste_into(ctx, h);
             }
         }
