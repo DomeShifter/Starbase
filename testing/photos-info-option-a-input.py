@@ -49,8 +49,16 @@ def run(browser, testn):  # Photos is always dark
             heads = v.get("info_sections") or []
             assert heads == [h for h in ORDER if h in heads], heads
             s.shot(f"optA-info-{browser}-{width}")
-        # Keep working: arrow paging, zoom, bin with undo, close.
+        # Tags: "+ Add tag" opens a box; Enter adds a chip; its x takes it off again.
         s.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(1)
+        tags = lambda: dict(s.snapshot("home.photos.viewer.info_rows") or []).get("Tags", "")
+        s.click_text("viewer:info:add-tag"); time.sleep(0.8)
+        s.pg.keyboard.type("harbour"); s.key("Return")
+        assert s.wait_for(lambda: tags() == "harbour", secs=10), tags()
+        s.shot(f"optA-tag-added-{browser}")
+        s.click_text("viewer:info:tag-remove:0")
+        assert s.wait_for(lambda: tags() == "", secs=10), tags()
+        # Keep working: arrow paging, zoom, bin with undo, close.
         s.key("ArrowRight")
         assert s.wait_for(lambda: s.snapshot("home.photos.viewer.id") == ids[1], secs=10), "arrow paging"
         s.key("ArrowLeft")

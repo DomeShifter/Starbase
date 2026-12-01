@@ -931,6 +931,8 @@ pub(super) enum Sec {
     Text(String, bool),
     /// "In folder", then the folder (its server path) as a link with the folders above it.
     Folder(String),
+    /// The picture's own tags as chips, then "+ Add tag" for someone who may edit it.
+    Tags(Vec<String>),
     /// A typed field (server name, value, placeholder shown when empty).
     Edit(&'static str, String, String),
     /// The small map at (lat, lon).
@@ -1131,10 +1133,10 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
             .collect()
     };
     let ai = ai_tags(d);
-    let tags = shown(&["labels"]);
-    if !tags.is_empty() || !ai.is_empty() {
+    let tags: Vec<String> = d["info"]["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).map(str::to_string).collect();
+    if writable || !tags.is_empty() || !ai.is_empty() {
         out.push(Sec::Head("Tags", "label"));
-        out.extend(tags);
+        out.push(Sec::Tags(tags));
         if !ai.is_empty() {
             out.push(Sec::AiTags(ai));
         }
@@ -1622,6 +1624,47 @@ fn info_panel(
                     }
                 }
                 Sec::AiTags(tags) => ai_tags_row(c, &ctx, &tags, writable, &mut ai),
+                Sec::Tags(tags) => {
+                    // Option A: each tag a chip (× takes it off), then "+ Add tag", which turns into a
+                    // box for one new tag; Enter or clicking away adds it, Esc drops it.
+                    let adding = writable && edit.as_ref().is_some_and(|e| e.0 == "tag");
+                    let joined = |t: &[&String]| t.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
+                    c.horizontal_wrapped(|row| {
+                        row.spacing_mut().item_spacing = vec2(house::XS, house::XS);
+                        for (n, t) in tags.iter().enumerate() {
+                            let (chip, x) = sui::info_chip(row, t, writable);
+                            house::target(&ctx, &format!("viewer:info:tag:{n}"), chip.rect);
+                            if let Some(x) = x {
+                                house::target(&ctx, &format!("viewer:info:tag-remove:{n}"), x.rect);
+                                if x.clicked() {
+                                    save = Some(("labels".into(), joined(&tags.iter().filter(|o| *o != t).collect::<Vec<_>>())));
+                                }
+                            }
+                        }
+                        if writable && !adding {
+                            let r = sui::info_add_pill(row, &painter_for("add"), "Add tag").on_hover_text("Add a tag to this picture");
+                            house::target(&ctx, "viewer:info:add-tag", r.rect);
+                            if r.clicked() {
+                                *edit = Some(("tag".into(), String::new()));
+                            }
+                        }
+                    });
+                    if adding && let Some(e) = edit.as_mut() {
+                        c.add_space(house::XS);
+                        let r = sui::text_field(c, &sui::Look::DARK, "info_field:tag", &mut e.1, "New tag");
+                        house::target(&ctx, "viewer:info:field:tag", r.rect);
+                        if r.lost_focus() {
+                            let typed = edit.take().map(|e| e.1).unwrap_or_default();
+                            if !ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !typed.trim().is_empty() {
+                                let mut all: Vec<&String> = tags.iter().collect();
+                                all.push(&typed);
+                                save = Some(("labels".into(), joined(&all)));
+                            }
+                        } else if !r.has_focus() {
+                            r.request_focus();
+                        }
+                    }
+                }
                 Sec::People => {
                     if matches!(people, InfoPeople::OutsideLibrary) {
                         continue;
@@ -1859,9 +1902,9 @@ mod tests {
         let at = |f: &dyn Fn(&Sec) -> bool| s.iter().position(f).unwrap();
         assert_eq!(at(&|x| matches!(x, Sec::Map(..))), at(&|x| x == &Sec::Head("Where", "location_on")) + 1);
         assert!(at(&|x| matches!(x, Sec::Folder(f) if f == "ann/Trip")) < at(&|x| x == &Sec::Head("Tags", "label")));
-        assert_eq!(at(&|x| matches!(x, Sec::AiTags(..))), at(&|x| matches!(x, Sec::Edit("labels", ..))) + 1);
+        assert_eq!(at(&|x| matches!(x, Sec::AiTags(..))), at(&|x| matches!(x, Sec::Tags(t) if t == &["sea"])) + 1);
         let edits = s.iter().filter_map(|x| if let Sec::Edit(f, ..) = x { Some(*f) } else { None }).collect::<Vec<_>>();
-        assert_eq!(edits, ["labels", "title", "caption", "copyright", "artist"]);
+        assert_eq!(edits, ["title", "caption", "copyright", "artist"]);
         let rows = info_lines(&p, &[], &d);
         let get = |k: &str| rows.iter().find(|r| r.0 == k).map(|r| r.1.clone()).unwrap_or_default();
         assert_eq!((get("Title"), get("Day"), get("Time zone")), ("Bay".into(), "Sunday".into(), "UTC+01:00".into()));
@@ -1946,7 +1989,7 @@ mod tests {
         // Best first; a word that is already one of the picture's tags, repeats and blanks left out.
         assert_eq!(ai_tags(&d).iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["sky", "beach"]);
         let s = info_sections(&p, &[], &d, &[]);
-        let at = |h: &str| s.iter().position(|x| matches!((x, h), (Sec::Edit("labels", ..), "Tags") | (Sec::AiTags(_), "AI tags")));
+        let at = |h: &str| s.iter().position(|x| matches!((x, h), (Sec::Tags(_), "Tags") | (Sec::AiTags(_), "AI tags")));
         assert_eq!(at("AI tags"), at("Tags").map(|i| i + 1), "the AI row sits right under the people's own tags");
         assert!(info_lines(&p, &[], &d).contains(&("AI tags", "sky, beach".to_string())));
         // Plain words (the picture lists' "ai" form) work too.
@@ -2173,6 +2216,7 @@ mod tests {
                 last = r.top();
             }
             for t in [
+                "viewer:info:add-tag",
                 "photos:info-people-unnamed",
                 "viewer:info:ai-keep:0",
                 "viewer:info:ai-remove:0",
