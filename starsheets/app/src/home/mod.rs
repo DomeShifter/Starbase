@@ -1578,13 +1578,16 @@ impl Home {
                     }
                 }
                 Reply::Error(e) => {
-                    if self.loading && self.files.is_empty() && !e.is_empty() {
+                    // The list itself could not be read: the error page says so (with Try again),
+                    // so no second message above it and no asking again by itself in a loop.
+                    let list_failed = self.loading && self.files.is_empty() && !e.is_empty();
+                    if list_failed {
                         self.load_failed = Some(e.clone());
                     }
                     self.loading = false;
                     // An empty error is "please sign in" (the sign-in box or a renewal follows):
                     // asking again would only get 401 again, over and over.
-                    if !e.is_empty() {
+                    if !e.is_empty() && !list_failed {
                         self.error = Some(e);
                         // The desktop lists again by itself a little later (a server that can't
                         // be reached isn't asked again and again).

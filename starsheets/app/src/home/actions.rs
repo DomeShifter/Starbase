@@ -442,12 +442,25 @@ impl Home {
         tops
     }
 
+    /// The folder an item is in now (from Drive's latest list).
+    fn parent_now(&self, item: &Item) -> Option<String> {
+        match item {
+            Item::File(id) => self.file(id).map(|f| f.folder.clone()),
+            Item::Folder(p) => Some(parent_of(p).to_string()),
+        }
+    }
+
     /// Answers the picker's "what's inside" from the folders Drive already has loaded.
     fn answer_move_browse(&self, pick: &mut crate::folderpick::FolderPick, mv: &MoveTo, ask: crate::folderpick::Ask) {
         let crate::folderpick::Ask::Browse { place, at } = ask else { return };
         let full = join_path(&place, &at);
         let moving: Vec<&str> = mv.items.iter().filter_map(|i| if let Item::Folder(p) = i { Some(p.as_str()) } else { None }).collect();
-        let (folders, here) = move_folders(&self.folders, &full, &moving, mv.cut, |p| self.drive_path(p));
+        let (folders, mut here) = move_folders(&self.folders, &full, &moving, mv.cut, |p| self.drive_path(p));
+        // Moving into the folder the items are in now does nothing: Move here is off there.
+        // Their parent is read from Drive's list now, not from when the picker opened.
+        if mv.cut && here.is_none() && !mv.items.is_empty() && mv.items.iter().all(|i| self.parent_now(i).as_deref() == Some(full.as_str())) {
+            here = Some("Already in this folder".into());
+        }
         pick.set_folders(&place, &at, folders);
         pick.block_here(&place, &at, here);
     }

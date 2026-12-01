@@ -14,7 +14,7 @@ impl Home {
                 theme::look(),
                 icon,
                 "Couldn\u{2019}t load your files",
-                &format!("{why} Check your connection, then try again."),
+                &format!("{} Check your connection, then try again.", sentence(&why)),
                 None,
             );
             for (n, r) in &page.targets {
@@ -244,6 +244,8 @@ impl Home {
             let a_folder = matches!(self.view, Some(View::Mine(_) | View::Everyone(_) | View::Shared(Some(_))));
             if folders.is_empty() && files.is_empty() {
                 self.empty_page(ui, a_folder);
+            } else {
+                self.empty_kind = None;
             }
             let order = self.shown(&folders, &files);
             self.card_sub = files.iter().any(|f| !self.card_sub_text(f).is_empty());
@@ -1177,4 +1179,25 @@ pub(super) fn sub_folder_line(top: &str, folder: &str) -> Option<String> {
 /// (or the page), not stay behind on screen.
 fn pointer_on(ui: &Ui, r: Rect) -> bool {
     ui.input(|i| i.pointer.has_pointer() && i.pointer.hover_pos().is_some_and(|p| r.contains(p)))
+}
+
+/// "the file server can't be reached" -> "The file server can't be reached." (an error read out as a sentence).
+fn sentence(why: &str) -> String {
+    let why = why.trim();
+    let mut c = why.chars();
+    let mut out: String = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
+    if !out.is_empty() && !out.ends_with(['.', '!', '?']) {
+        out.push('.');
+    }
+    out
+}
+
+#[cfg(test)]
+mod sentence_tests {
+    #[test]
+    fn errors_read_as_sentences() {
+        assert_eq!(super::sentence("the file server can't be reached"), "The file server can't be reached.");
+        assert_eq!(super::sentence("Timed out."), "Timed out.");
+        assert_eq!(super::sentence(""), "");
+    }
 }
