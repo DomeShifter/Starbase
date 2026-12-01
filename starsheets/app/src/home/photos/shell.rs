@@ -500,8 +500,12 @@ impl Home {
                     (Some(mine), Some(lib)) if path == mine && lib != mine => lib.to_string(),
                     _ => path,
                 };
-                self.photo_nav.tree_open = true;
-                self.photo_open_tree_folder(&ctx, &path);
+                // Everyone's files itself only opens and closes; its rows are `e:<path>`.
+                if path != "e:" {
+                    let path = path.strip_prefix("e:").map_or(path.clone(), str::to_string);
+                    self.photo_nav.tree_open = true;
+                    self.photo_open_tree_folder(&ctx, &path);
+                }
                 ctx.request_repaint();
             }
             Some(foldertree::MenuEvent::Folder(foldertree::Event::Expand(_))) | None => {}
@@ -591,6 +595,8 @@ impl Home {
         // Counts on every row, My files too (mockup A); the note "Counts include subfolders" follows.
         let counts = self.photos.counts.as_ref();
         self.photos.ftree.nodes = picture_nodes(&folders, counts);
+        let others = self.photo_other_nodes();
+        self.photos.ftree.nodes.extend(others);
         if let Some(top) = self.photos.ftree.nodes.iter_mut().find(|n| n.id == root_owned) {
             top.name = "My files".to_string();
         }
@@ -602,6 +608,65 @@ impl Home {
             self.photos.ftree.reveal(id);
         }
         self.photos.ftree.selected = selected;
+    }
+
+    /// The rows after My files and the added folders, the same as Drive's (card 170 D1, E5):
+    /// folders shared with me ("From Sam · Can view"), then for the owner Everyone's files
+    /// ("All accounts") with each account's space under it (the owner's own is "My files").
+    /// Shared rows use the folder's path as id; Everyone's rows are `e:<path>` (my own space
+    /// is also the My files row), and `e:` itself only opens and closes.
+    fn photo_other_nodes(&self) -> Vec<Node> {
+        let mut out = Vec::new();
+        if !self.accounts {
+            return out;
+        }
+        let counts = self.photos.counts.as_ref();
+        let total = |p: &str| counts.map(|c| c.iter().filter(|(k, _)| under(k, p)).map(|(_, n)| *n).sum::<u64>());
+        let walk = |out: &mut Vec<Node>, pre: &str, top: &str, name: String, kind: Kind, parent: Option<String>| {
+            let mut stack = vec![(top.to_string(), name, parent)];
+            while let Some((path, name, parent)) = stack.pop() {
+                let id = format!("{pre}{path}");
+                let kids = self.folder_children(&path);
+                let owner = (kind == Kind::Shared && parent.is_none()).then(|| self.person(path.split('/').next().unwrap_or("")));
+                out.push(Node {
+                    id: id.clone(),
+                    parent,
+                    name,
+                    kind,
+                    owner,
+                    access: self.access_of(&path),
+                    count: total(&path),
+                    load: foldertree::Load::Ready,
+                    has_children: !kids.is_empty(),
+                });
+                for k in kids {
+                    stack.push((k.clone(), name_of(&k).to_string(), Some(id.clone())));
+                }
+            }
+        };
+        // A shared folder that is also an added folder shows once, as the added one (A7).
+        for top in self.shared_folders.iter().filter(|t| !self.photo_extras.contains(t)) {
+            walk(&mut out, "", top, name_of(top).to_string(), Kind::Shared, None);
+        }
+        if self.admin {
+            let spaces: Vec<String> = self.folders.iter().filter(|f| !f.path.is_empty() && !f.path.contains('/')).map(|f| f.path.clone()).collect();
+            out.push(Node {
+                id: "e:".into(),
+                parent: None,
+                name: "Everyone's files".into(),
+                kind: Kind::Everyone,
+                owner: None,
+                access: Access::Shared(self.people.len() as u32),
+                count: None,
+                load: foldertree::Load::Ready,
+                has_children: !spaces.is_empty(),
+            });
+            for sp in spaces {
+                let name = if sp == self.space { "My files".to_string() } else { self.person(&sp) };
+                walk(&mut out, "e:", &sp, name, Kind::Everyone, Some("e:".into()));
+            }
+        }
+        out
     }
 
     /// Opens a folder from the tree or the crumbs, with the remembered switch side.
@@ -840,6 +905,34 @@ mod tests {
         h.photo_extras = vec!["nas".into()];
         h.photos.on = true;
         h
+    }
+
+    /// The owner, with Sam's "Holiday 2024" shared with me and Sam's space under Everyone's files.
+    fn photos_family(admin: bool) -> Home {
+        let mut h = photos_home();
+        h.admin = admin;
+        for (p, role) in [("sam", "viewer"), ("sam/Holiday 2024", "viewer")] {
+            h.folders.push(FolderRow { path: p.into(), role: role.into(), ..Default::default() });
+        }
+        h.shared_folders = vec!["sam/Holiday 2024".into()];
+        h
+    }
+
+    /// kittest, D1 in Photos (E5, the same menu as Drive): shared with me with its note, then
+    /// for the owner the gap and Everyone's files; a family member sees neither.
+    #[test]
+    fn kittest_photos_menu_order_shared_and_everyone() {
+        let h = photos_menu(photos_family(true));
+        assert_eq!(top_names(&h), ["My files", "nas", "Holiday 2024", "Everyone's files"]);
+        let t = &h.state().photos.ftree;
+        let notes = t.snapshot()["notes"].clone();
+        assert!(notes.as_array().is_some_and(|n| n.iter().any(|w| w == "From sam · Can view")), "{notes}");
+        assert!(notes.as_array().is_some_and(|n| n.iter().any(|w| w == "All accounts")), "{notes}");
+        assert!(t.lines().contains(&foldertree::Line::Gap));
+        assert_eq!(t.node("e:me").map(|n| n.name.as_str()), Some("My files"));
+        let h = photos_menu(photos_family(false));
+        assert_eq!(top_names(&h), ["My files", "nas", "Holiday 2024"]);
+        assert!(!h.state().photos.ftree.lines().contains(&foldertree::Line::Gap));
     }
 
     fn photos_menu(home: Home) -> egui_kittest::Harness<'static, Home> {
