@@ -390,7 +390,12 @@ mod tests {
         let mut h = Harness::builder().with_size(vec2(1280.0, 720.0)).build_ui_state(
             |ui, st: &mut (PeoplePicker, PickerOut)| {
                 let ctx = ui.ctx().clone();
+                // Keep the answer: the frames after the click draw the dialog closed-and-reopened as Open.
+                let keep = st.1.answer;
                 st.1 = st.0.show(&ctx, &Look::LIGHT, "t");
+                if st.1.answer == Answer::Open {
+                    st.1.answer = keep;
+                }
             },
             (pick, PickerOut::default()),
         );
