@@ -111,10 +111,14 @@ def main():
         if opt("--scroll", None):
             open_path(opt("--scroll", ""))
         if app == "photos":
-            grid = [v for k, v in tg().items() if k.startswith("photos:tile:")]
+            # targets are tile CENTRES [x, y]; target_sizes gives each tile's [w, h] (real rects, no box maths).
+            sz = s.snapshot("target_sizes") or {}
+            grid = [(v, sz.get(k)) for k, v in tg().items() if k.startswith("photos:tile:")]
+            rec("photos: tile sizes present", bool(grid) and all(z for _, z in grid), f"{len(grid)} tiles")
             ys = {}
-            for r in grid:
-                ys.setdefault(round(r[1]), []).append(r[3] - r[1])
+            for c, z in grid:
+                if z and 0 < c[1] < 800:
+                    ys.setdefault(round(c[1] / 4), []).append(z[1])
             hs = [statistics.median(v) for v in ys.values()]
             per = [len(v) for v in ys.values()]
             band = (115, 127) if w >= 1100 else (135, 145) if w >= 900 else (0, 999)
