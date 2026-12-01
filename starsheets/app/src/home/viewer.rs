@@ -48,6 +48,8 @@ pub(super) struct Viewer {
     /// The Info panel's width and whether it pushed the picture aside (false: it lay over it), for tests.
     pub info_width: f32,
     pub info_pushed: bool,
+    /// The Info panel opened below the picture as a sheet (a narrow window, card-info option A).
+    pub info_sheet: bool,
     /// Showing the stacked RAW file instead of the JPEG.
     pub raw: bool,
     /// The ⋮ menu is showing.
@@ -111,6 +113,7 @@ impl Viewer {
             info_restored: false,
             info_width: 0.0,
             info_pushed: false,
+            info_sheet: false,
             raw: false,
             menu: false,
             with: false,
@@ -225,8 +228,6 @@ pub(super) enum More {
     OpenWith,
     /// The photo's folder, with the photo selected (card 127 step 3).
     ShowInFolder,
-    /// Move to bin (card 127 step 3: off the bar, into ⋮ as in Google Photos).
-    Bin,
 }
 
 impl More {
@@ -236,7 +237,6 @@ impl More {
             More::Slideshow => 0,
             More::RotateLeft | More::RotateRight => 2,
             More::AddTo | More::Remove | More::OpenWith | More::ShowInFolder => 3,
-            More::Bin => 4,
         }
     }
 
@@ -250,7 +250,6 @@ impl More {
             More::Remove => "remove-from-album",
             More::OpenWith => "open-with",
             More::ShowInFolder => "show-in-folder",
-            More::Bin => "bin",
         }
     }
 }
@@ -274,7 +273,6 @@ pub(super) fn more_rows(guest: Option<bool>, in_library: bool, in_album: bool) -
     }
     if mine {
         v.push((More::OpenWith, "open_in_new", "Open with\u{2026}", ""));
-        v.push((More::Bin, "delete", "Move to bin", "Delete"));
     }
     v
 }
@@ -291,6 +289,9 @@ fn row_rect(ui: &egui::Ui, top: f32) -> Rect {
 /// The Info panel's width: the picture shrinks to the left of it.
 /// The Info panel's id in the shared side panel's memory (card #54).
 const INFO_PANEL: &str = "photos-info";
+
+/// The Info panel's first width (card-info option A: about 320 px at 1280); it can still be dragged.
+const INFO_WIDTH: f32 = 320.0;
 
 /// True while the viewer's keys belong to a text box (an album picker, an Info field).
 /// `editing`: an Info field had the keys last frame. egui lets go of focus on Escape (and
@@ -474,10 +475,19 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         let (name, date) = (p.name.clone(), date_label(p.taken.as_deref(), p.modified));
         let id = p.id.clone();
         // An open Info panel pushes the picture aside on a wide window, lies over it on a narrow one.
-        let side = starbase_design::ui::side_room(ctx, INFO_PANEL, rect.width(), v.info);
-        let beside = if v.info { starbase_design::ui::side_width(ctx, INFO_PANEL, rect.width()) } else { 0.0 };
+        // A narrow window: Info opens below the picture as a sheet the window's width.
+        let sheet_top = info_sheet_top(rect);
+        v.info_sheet = v.info && sheet_top.is_some();
+        sui::set_side_fixed(ctx, INFO_PANEL, sheet_top.map(|_| rect.width()));
+        sui::set_side_default(ctx, INFO_PANEL, INFO_WIDTH);
+        let side = if sheet_top.is_some() { 0.0 } else { sui::side_room(ctx, INFO_PANEL, rect.width(), v.info) };
+        let beside = if v.info && sheet_top.is_none() { sui::side_width(ctx, INFO_PANEL, rect.width()) } else { 0.0 };
         let mut area = rect.shrink2(vec2(0.0, 56.0));
         area.max.x -= side;
+        if let Some(top) = sheet_top.filter(|_| v.info) {
+            area.max.y = top - house::S;
+        }
+        let photo_bottom = area.max.y.max(area.min.y);
         let is_video = p.is_video();
         // Bigger on screen than the 1024 copy: the 2560 screen copy (never the original).
         let want_screen = pm.in_library() && !is_video && !v.raw && {
@@ -571,76 +581,106 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         let bar = Rect::from_min_size(rect.min, vec2(rect.width(), house::VIEW_BAR_HEIGHT));
         painter.rect_filled(bar, 0, house::VIEW_BAR);
         house::target(ctx, "viewer:bar", bar);
-        let mut bar_ui =
-            ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(house::L, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        house::view_bar_style(&mut bar_ui);
-        bar_ui.spacing_mut().item_spacing.x = house::XS;
-        if button(&mut bar_ui, "white_close", "Close (Esc)") {
-            open = false;
-        }
-        bar_ui.add_space(house::S);
-        bar_ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add_space(house::M); // two text lines (about 32 px) centred in the 56 px bar
-            let shown = match (&raw_file, v.raw) {
-                (Some(f), true) => f.name.clone(),
-                _ => name.clone(),
-            };
-            ui.add(egui::Label::new(RichText::new(&shown).size(house::BODY).color(house::VIEW_BAR_TEXT)).truncate());
-            ui.label(RichText::new(format!("{date} · {} of {}", v.pos + 1, n)).size(house::NOTE).color(house::VIEW_BAR_DIM));
-        });
-        // Google Photos / Apple Photos: only the everyday actions stay on the bar (Edit, Info,
-        // Favourite, Download); the rest (slideshow, zoom, rotate, albums, Open with) sit in
-        // the ⋮ menu, and the slideshow's speed and shuffle live on its own strip at the bottom.
+        // Option A (card-info): back arrow on the left, then the name and date; on the right, at a
+        // fixed pitch (40 px buttons, 8 px gaps), Edit | Info | Share | download | star | ⋮ | bin.
+        // The buttons are placed first so the name only gets what is left (nothing is pushed off).
         let guest = pm.guest();
         let rows = more_rows(guest, pm.in_library(), pm.open_album().is_some());
-        let words = bar_ui.max_rect().width() >= BAR_WORDS_MIN;
-        bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = starbase_design::current::size::VIEW_BAR_GAP;
-            if !rows.is_empty() {
-                let r = house::icon_button(ui, "white_more_vert", "More options", v.menu);
-                house::target(ui.ctx(), "viewer:more", r.rect);
-                if r.clicked() {
-                    v.menu = !v.menu;
-                    v.with = false;
+        let words = bar.width() >= BAR_WORDS_MIN;
+        let keys = bar_keys(guest, !rows.is_empty(), raw_file.is_some(), cfg!(target_arch = "wasm32"));
+        let slots = bar_slots(bar, &keys, words);
+        let back = bar_back(bar);
+        for (k, r) in &slots {
+            let mut c = ui.new_child(egui::UiBuilder::new().max_rect(*r).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            house::view_bar_style(&mut c);
+            let ui = &mut c;
+            match *k {
+                "raw" => {
+                    let label = if v.raw { "JPEG" } else { "RAW" };
+                    let tip = if v.raw { "Show the JPEG (Alt-R)" } else { "Show the RAW file (Alt-R)" };
+                    if bar_text(ui, None, label, tip, v.raw, "viewer:raw").clicked() {
+                        v.raw = !v.raw;
+                    }
                 }
-                menu_at = Some(r.rect);
-            }
-            let starred = pm.pics.get(v.index()).is_some_and(|p| p.starred);
-            if guest.is_none() && toggle(ui, if starred { "white_star_fill" } else { "white_star" }, "Favourite (F)", starred) {
-                acts.push(super::photos::Act::Favourite);
-            }
-            if guest.is_none() && button(ui, "white_download", "Download original") {
-                if let Some(f) = &raw_file {
-                    download(&f.id);
+                "edit" => {
+                    if bar_pill(ui, "edit", "Edit", 88.0, "Edit (E)", true, words, "viewer:edit") {
+                        edit = true;
+                    }
                 }
-                download(&id);
-                crate::house::toast(ctx, "Downloading the original");
-            }
-            // The Share dialog lives in the web app only (the desktop app has no server sharing).
-            #[cfg(target_arch = "wasm32")]
-            if guest.is_none() && bar_pill(ui, "share", "Share", 100.0, "Share", false, words, "viewer:share") {
-                let name = pm.pics.get(v.index()).map(|p| p.name.clone()).unwrap_or_default();
-                crate::share::share_item(ctx, false, &id, &name);
-            }
-            if bar_round(ui, "info", "Info (I)", v.info) {
-                v.info = !v.info;
-            }
-            if guest.is_none() && bar_pill(ui, "edit", "Edit", 88.0, "Edit (E)", true, words, "viewer:edit") {
-                edit = true;
-            }
-            if raw_file.is_some() {
-                let label = if v.raw { "JPEG" } else { "RAW" };
-                let tip = if v.raw { "Show the JPEG (Alt-R)" } else { "Show the RAW file (Alt-R)" };
-                if bar_text(ui, None, label, tip, v.raw, "viewer:raw").clicked() {
-                    v.raw = !v.raw;
+                "info" => {
+                    if bar_round(ui, "info", "Info (I)", v.info) {
+                        v.info = !v.info;
+                    }
+                }
+                "share" => {
+                    if bar_pill(ui, "share", "Share", 100.0, "Share", false, words, "viewer:share") {
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            let name = pm.pics.get(v.index()).map(|p| p.name.clone()).unwrap_or_default();
+                            crate::share::share_item(ctx, false, &id, &name);
+                        }
+                    }
+                }
+                "download" => {
+                    if button(ui, "white_download", "Download original") {
+                        if let Some(f) = &raw_file {
+                            download(&f.id);
+                        }
+                        download(&id);
+                        crate::house::toast(ctx, "Downloading the original");
+                    }
+                }
+                "star" => {
+                    let starred = pm.pics.get(v.index()).is_some_and(|p| p.starred);
+                    if toggle(ui, if starred { "white_star_fill" } else { "white_star" }, "Favourite (F)", starred) {
+                        acts.push(super::photos::Act::Favourite);
+                    }
+                }
+                "more" => {
+                    let r = sui::view_bar_round(ui, &painter_for("white_more_vert"), "More options", v.menu);
+                    house::target(ui.ctx(), "viewer:more", r.rect);
+                    if r.clicked() {
+                        v.menu = !v.menu;
+                        v.with = false;
+                    }
+                    menu_at = Some(r.rect);
+                }
+                _ => {
+                    let r = sui::view_bar_round(ui, &painter_for("white_delete"), "Move to bin (Delete)", false);
+                    house::target(ui.ctx(), "viewer:bin", r.rect);
+                    if r.clicked() {
+                        acts.push(super::photos::Act::Delete);
+                    }
                 }
             }
-        });
+        }
+        {
+            let mut c = ui.new_child(egui::UiBuilder::new().max_rect(back).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            house::view_bar_style(&mut c);
+            let r = sui::view_bar_round(&mut c, &painter_for("arrow_back"), "Back (Esc)", false);
+            house::target(ctx, "viewer:back", r.rect);
+            house::target(ctx, "viewer:close", r.rect);
+            if r.clicked() {
+                open = false;
+            }
+        }
+        let title_right = slots.first().map_or(bar.right() - house::L, |s| s.1.left()) - house::S;
+        let title = Rect::from_x_y_ranges(back.right() + house::S..=title_right.max(back.right() + house::S), bar.y_range());
+        let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(title).layout(egui::Layout::top_down(egui::Align::Min)));
+        house::view_bar_style(&mut bar_ui);
+        bar_ui.spacing_mut().item_spacing.y = 0.0;
+        bar_ui.add_space(house::M); // two text lines (about 32 px) centred in the 56 px bar
+        let shown = match (&raw_file, v.raw) {
+            (Some(f), true) => f.name.clone(),
+            _ => name.clone(),
+        };
+        bar_ui.add(egui::Label::new(RichText::new(&shown).size(house::BODY).color(house::VIEW_BAR_TEXT)).truncate());
+        bar_ui.add(egui::Label::new(RichText::new(format!("{date} · {} of {}", v.pos + 1, n)).size(house::NOTE).color(house::VIEW_BAR_DIM)).truncate());
         // Zoom at the bottom right, as round buttons: − / how big / + (Google Photos). The
         // percentage is one picture pixel per screen pixel; a click on it fits the picture again.
         if !v.show && !is_video {
-            zoom_buttons(ctx, &mut v, pos2(rect.right() - side - house::L, rect.bottom() - house::L));
+            let bottom = if v.info_sheet { photo_bottom } else { rect.bottom() - house::L };
+            zoom_buttons(ctx, &mut v, pos2(rect.right() - side - house::L, bottom));
         }
         if v.menu
             && let Some(at) = menu_at
@@ -708,7 +748,6 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                     More::Remove => acts.push(Act::Remove),
                     More::OpenWith => {}
                     More::ShowInFolder => acts.push(Act::ShowInFolder),
-                    More::Bin => acts.push(Act::Delete),
                 }
             } else if ctx.input(|i| i.pointer.any_pressed())
                 && !r.response.contains_pointer()
@@ -757,7 +796,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                 v.stop_show();
             }
         }
-        let info_area = Rect::from_min_max(pos2(rect.left(), rect.top() + house::VIEW_BAR_HEIGHT), rect.max);
+        let info_area = Rect::from_min_max(pos2(rect.left(), sheet_top.unwrap_or(rect.top() + house::VIEW_BAR_HEIGHT)), rect.max);
         if !v.info {
             // Closed by I, Esc or the bar's ⓘ: keep the shared panel's memory in step.
             let sp = starbase_design::ui::side_panel(ui, &starbase_design::ui::Look::DARK, INFO_PANEL, "Info", info_area, &mut v.info, |_| ());
@@ -817,7 +856,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         // Arrows at the sides (the right one beside the Info panel).
         if n > 1 {
             for (icon, by, x) in [("white_chevron_left", -1, rect.left() + 36.0), ("white_chevron_right", 1, rect.right() - 36.0 - beside)] {
-                let r = Rect::from_center_size(pos2(x, rect.center().y), vec2(48.0, 48.0));
+                let r = Rect::from_center_size(pos2(x, area.center().y), vec2(48.0, 48.0));
                 let hit = ui.interact(r, egui::Id::unique(("photo_arrow", by)), Sense::click());
                 painter.circle_filled(r.center(), 24.0, Color32::from_black_alpha(if hit.hovered() { 180 } else { 110 }));
                 if let Some(img) = crate::icons::icon(icon) {
@@ -882,13 +921,17 @@ fn p_has_size(w: f32, h: f32) -> bool {
     w > 1.0 && h > 1.0
 }
 
-/// The Info panel's sections, top to bottom.
+/// The Info panel's lines, top to bottom (card-info option A): a heading starts each section.
 #[derive(Debug, PartialEq)]
 pub(super) enum Sec {
-    /// Read-only facts: heading, icon, rows (label, value).
-    Facts(&'static str, &'static str, Vec<(&'static str, String)>),
-    /// A typed field (server name, label, icon, value, placeholder shown when empty).
-    Edit(&'static str, &'static str, &'static str, String, String),
+    /// A section heading: name, icon (test target `viewer:info:section:<name>`).
+    Head(&'static str, &'static str),
+    /// A line of text; dim when `true` (the quieter second line).
+    Text(String, bool),
+    /// "In folder", then the folder (its server path) as a link with the folders above it.
+    Folder(String),
+    /// A typed field (server name, value, placeholder shown when empty).
+    Edit(&'static str, String, String),
     /// The small map at (lat, lon).
     Map(f64, f64),
     People,
@@ -914,84 +957,40 @@ fn shutter(t: f64) -> String {
     if t >= 0.5 { format!("{} s", (t * 10.0).round() / 10.0) } else { format!("1/{} s", (1.0 / t).round()) }
 }
 
-/// The Info panel's sections for picture `p` with the server's details `d` (`{}` while asking)
-/// and the named people in it (for the default title). Empty fact rows are left out; the typed
-/// fields always show (their placeholder when empty).
-pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::albums::Card], d: &Json, people: &[String]) -> Vec<Sec> {
-    let (x, i) = (&d["exif"], &d["info"]);
-    let text = |v: &Json| v.as_str().unwrap_or("").to_string();
-    let year = p.taken.as_deref().filter(|t| t.len() >= 4).map(|t| t[..4].to_string());
-    let default_title = match (people.is_empty(), &year) {
-        (false, Some(y)) => format!("{} / {y}", people.join(", ")),
-        (false, None) => people.join(", "),
-        _ => "Add a title".into(),
-    };
-    // Facts first (when, where, who, camera, file), then what people type (card-info, option A).
-    // "Description" is the word Google Photos and Immich use; the stored field stays `caption`.
-    let words = [
-        Sec::Edit("title", "Title", "format_size", text(&i["title"]), default_title),
-        Sec::Edit(
-            "caption",
-            "Description",
-            "description",
-            text(&i["caption"]),
-            x["description"].as_str().map_or("Add a description".into(), str::to_string),
-        ),
-    ];
+/// The picture's facts as labelled rows (also the test hook's `info_rows`); empty ones left out.
+fn fact_rows(p: &super::photos::Pic, d: &Json) -> Vec<(&'static str, String)> {
+    let x = &d["exif"];
     let mut out = vec![];
-    let format = p.name.rsplit_once('.').map(|(_, e)| e.to_uppercase()).unwrap_or_default();
-    let mut file = vec![("Name", p.name.clone())];
-    if let Some(f) = d["folder"].as_str().filter(|f| !f.is_empty()) {
-        file.push(("Folder", f.to_string()));
-    }
-    if p.width > 0 {
-        file.push(("Size", format!("{format}{}{} × {} px, {}", if format.is_empty() { "" } else { ", " }, p.width, p.height, human(p.size))));
-    }
-    if !p.stack.is_empty() {
-        let mut files = vec![format!("{}, {}", p.name, human(p.size))];
-        files.extend(p.stack.iter().map(|f| format!("{}, {}", f.name, human(f.size))));
-        file.push(("Files", files.join("\n")));
-    }
-    let file_sec = Sec::Facts("File", "image", file);
-    let mut date = vec![];
     if let Some(t) = p.taken.as_deref().filter(|t| t.len() >= 10)
         && let (Ok(y), Ok(m), Ok(dd)) = (t[..4].parse::<i32>(), t[5..7].parse::<u32>(), t[8..10].parse::<u32>())
     {
-        date.push(("Day", weekday(y, m, dd).to_string()));
+        out.push(("Day", weekday(y, m, dd).to_string()));
     }
-    date.push(("Taken", date_label(p.taken.as_deref(), p.modified)));
+    out.push(("Taken", date_label(p.taken.as_deref(), p.modified)));
     if let Some(z) = x["zone"].as_str() {
-        date.push(("Time zone", format!("UTC{z}")));
+        out.push(("Time zone", format!("UTC{z}")));
     }
-    out.push(Sec::Facts("Date", "event", date));
     if let Some((lat, lon)) = p.gps {
-        let mut place = vec![];
         if let Some(pl) = &p.place {
-            place.push(("Place", pl.clone()));
+            out.push(("Place", pl.clone()));
         }
-        place.push(("Position", format!("{lat:.4}, {lon:.4}")));
+        out.push(("Position", format!("{lat:.4}, {lon:.4}")));
         if let Some(a) = num(&x["alt"]) {
-            place.push(("Altitude", format!("{a:.0} m")));
+            out.push(("Altitude", format!("{a:.0} m")));
         }
-        out.push(Sec::Facts("Place", "location_on", place));
-        out.push(Sec::Map(lat, lon));
     }
-    out.push(Sec::People);
-    let mut cam = vec![];
     let camera = [x["make"].as_str(), x["model"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(" ");
     if !camera.is_empty() {
-        cam.push(("Camera", camera));
+        out.push(("Camera", camera));
     } else if let Some(c) = &p.camera {
-        cam.push(("Camera", c.clone()));
+        out.push(("Camera", c.clone()));
     }
     let exp = [x["iso"].as_u64().map(|n| format!("ISO {n}")), num(&x["exposure"]).map(shutter)].into_iter().flatten().collect::<Vec<_>>();
     if !exp.is_empty() {
-        cam.push(("Exposure", exp.join(", ")));
+        out.push(("Exposure", exp.join(", ")));
     }
-    out.push(Sec::Facts("Camera", "photo_mode", cam));
-    let mut lens = vec![];
     if let Some(l) = x["lens"].as_str() {
-        lens.push(("Lens", l.to_string()));
+        out.push(("Lens", l.to_string()));
     }
     let optics = [
         num(&x["focal"]).map(|f| format!("{} mm", (f * 10.0).round() / 10.0)),
@@ -1002,27 +1001,20 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
     .flatten()
     .collect::<Vec<_>>();
     if !optics.is_empty() {
-        lens.push(("Optics", optics.join(", ")));
+        out.push(("Optics", optics.join(", ")));
     }
-    out.push(Sec::Facts("Lens", "zoom_in", lens));
-    out.push(file_sec);
-    if !albums.is_empty() {
-        out.push(Sec::Albums);
+    out.push(("Name", p.name.clone()));
+    if let Some(f) = d["folder"].as_str().filter(|f| !f.is_empty()) {
+        out.push(("Folder", f.to_string()));
     }
-    let labels = i["labels"].as_array().map(|a| a.iter().filter_map(|l| l.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-    out.push(Sec::Edit("labels", "Tags", "label", labels, "Add tags, separated by commas".into()));
-    let ai = ai_tags(d);
-    if !ai.is_empty() {
-        out.push(Sec::AiTags(ai));
+    let format = p.name.rsplit_once('.').map(|(_, e)| e.to_uppercase()).unwrap_or_default();
+    if p.width > 0 {
+        out.push(("Size", format!("{format}{}{} × {} px, {}", if format.is_empty() { "" } else { ", " }, p.width, p.height, human(p.size))));
     }
-    out.extend(words);
-    for (k, label, icon, exif) in [
-        ("subject", "Subject", "sticky_note_2", None),
-        ("copyright", "Copyright", "copyright", x["copyright"].as_str()),
-        ("artist", "Artist", "palette", x["artist"].as_str()),
-        ("licence", "Licence", "language", None),
-    ] {
-        out.push(Sec::Edit(k, label, icon, text(&i[k]), exif.map_or_else(|| format!("Add {}", label.to_lowercase()), str::to_string)));
+    if !p.stack.is_empty() {
+        let mut files = vec![format!("{}, {}", p.name, human(p.size))];
+        files.extend(p.stack.iter().map(|f| format!("{}, {}", f.name, human(f.size))));
+        out.push(("Files", files.join("\n")));
     }
     let mut keys: Vec<String> = p.place.iter().flat_map(|pl| pl.split(',').map(|s| s.trim().to_string())).collect();
     for k in d["keywords"].as_array().into_iter().flatten().filter_map(|k| k.as_str()) {
@@ -1032,27 +1024,166 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
     }
     keys.retain(|k| !k.is_empty());
     if !keys.is_empty() {
-        out.push(Sec::Facts("Keywords", "search", vec![("Keywords", keys.join(" · "))]));
+        out.push(("Keywords", keys.join(" · ")));
     }
     if let Some(u) = x["unique_id"].as_str() {
-        out.push(Sec::Facts("Photo ID", "numbers_123", vec![("Camera ID", u.to_string())]));
+        out.push(("Camera ID", u.to_string()));
     }
-    out.retain(|s| !matches!(s, Sec::Facts(_, _, rows) if rows.is_empty()));
     out
 }
 
-/// The same facts as one list (the test hook's `info_rows`): fact rows, then typed fields that are set.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(super) fn info_lines(p: &super::photos::Pic, albums: &[&super::photos::albums::Card], d: &Json) -> Vec<(&'static str, String)> {
-    info_sections(p, albums, d, &[])
-        .into_iter()
-        .flat_map(|s| match s {
-            Sec::Facts(_, _, rows) => rows,
-            Sec::Edit(_, label, _, v, _) if !v.is_empty() => vec![(label, v)],
-            Sec::AiTags(t) => vec![("AI tags", t.into_iter().map(|(w, _)| w).collect::<Vec<_>>().join(", "))],
-            _ => vec![],
+/// The typed fields of the Info answer: (server name, hook label, value, placeholder).
+fn typed_fields(p: &super::photos::Pic, d: &Json, people: &[String]) -> Vec<(&'static str, &'static str, String, String)> {
+    let (x, i) = (&d["exif"], &d["info"]);
+    let text = |v: &Json| v.as_str().unwrap_or("").to_string();
+    let year = p.taken.as_deref().filter(|t| t.len() >= 4).map(|t| t[..4].to_string());
+    let default_title = match (people.is_empty(), &year) {
+        (false, Some(y)) => format!("{} / {y}", people.join(", ")),
+        (false, None) => people.join(", "),
+        _ => "Add a title".into(),
+    };
+    let labels = i["labels"].as_array().map(|a| a.iter().filter_map(|l| l.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    // "Description" is the word Google Photos and Immich use; the stored field stays `caption`.
+    let mut v = vec![
+        ("labels", "Tags", labels, "Add tag".to_string()),
+        ("title", "Title", text(&i["title"]), default_title),
+        ("caption", "Description", text(&i["caption"]), x["description"].as_str().map_or("Add a description".into(), str::to_string)),
+    ];
+    for (k, label, exif) in
+        [("subject", "Subject", None), ("copyright", "Copyright", x["copyright"].as_str()), ("artist", "Artist", x["artist"].as_str()), ("licence", "Licence", None)]
+    {
+        v.push((k, label, text(&i[k]), exif.map_or_else(|| format!("Add {}", label.to_lowercase()), str::to_string)));
+    }
+    v
+}
+
+/// The Info panel for picture `p` with the server's details `d` (`{}` while asking) and the named
+/// people in it (for the default title). Option A order: When, Where, People, Camera, File,
+/// Albums, Tags, Title and description, Rights, then Keywords and Photo ID when there are any.
+/// A section with nothing to show is left out; typed fields show (empty) only to someone who may
+/// change them, and Subject and Licence only once they have a value.
+pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::albums::Card], d: &Json, people: &[String]) -> Vec<Sec> {
+    let x = &d["exif"];
+    let writable = d["writable"].as_bool() == Some(true);
+    let facts = fact_rows(p, d);
+    let get = |k: &str| facts.iter().find(|r| r.0 == k).map(|r| r.1.clone());
+    let mut out = vec![Sec::Head("When", "event")];
+    let taken = get("Taken").unwrap_or_default();
+    out.push(Sec::Text(get("Day").map_or(taken.clone(), |day| format!("{day} {taken}")), false));
+    let source = if p.taken.is_some() { "From the photo" } else { "From the file's date" };
+    out.push(Sec::Text(get("Time zone").map_or(source.to_string(), |z| format!("{source} · time zone {z}")), true));
+    if let Some((lat, lon)) = p.gps {
+        out.extend([Sec::Head("Where", "location_on"), Sec::Map(lat, lon)]);
+        if let Some(pl) = get("Place") {
+            out.push(Sec::Text(pl, false));
+        }
+        let at = [get("Position"), get("Altitude")].into_iter().flatten().collect::<Vec<_>>();
+        out.push(Sec::Text(at.join(" · "), true));
+    }
+    out.push(Sec::People);
+    let cam = [get("Camera"), get("Lens")].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    let exposure = [
+        num(&x["aperture"]).map(|a| format!("ƒ/{}", (a * 10.0).round() / 10.0)),
+        num(&x["exposure"]).map(shutter),
+        x["iso"].as_u64().map(|n| format!("ISO {n}")),
+        num(&x["focal"]).map(|f| format!("{} mm", (f * 10.0).round() / 10.0)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
+    if !cam.is_empty() || !exposure.is_empty() {
+        out.push(Sec::Head("Camera", "photo_mode"));
+        if !cam.is_empty() {
+            out.push(Sec::Text(cam, false));
+        }
+        if !exposure.is_empty() {
+            out.push(Sec::Text(exposure, true));
+        }
+    }
+    out.extend([Sec::Head("File", "image"), Sec::Text(p.name.clone(), false)]);
+    let format = p.name.rsplit_once('.').map(|(_, e)| e.to_uppercase()).unwrap_or_default();
+    let shape = (p.width > 0).then(|| format!("{} × {} px", p.width, p.height));
+    let kind = [(!format.is_empty()).then_some(format), shape, (p.size > 0).then(|| human(p.size))].into_iter().flatten().collect::<Vec<_>>();
+    if !kind.is_empty() {
+        out.push(Sec::Text(kind.join(" · "), true));
+    }
+    if let Some(f) = get("Files") {
+        out.push(Sec::Text(f, true));
+    }
+    if let Some(f) = get("Folder") {
+        out.push(Sec::Folder(f));
+    }
+    if !albums.is_empty() {
+        out.extend([Sec::Head("Albums", "photo_library"), Sec::Albums]);
+    }
+    let fields = typed_fields(p, d, people);
+    let shown = |keys: &[&str]| -> Vec<Sec> {
+        fields
+            .iter()
+            .filter(|f| keys.contains(&f.0))
+            .filter(|f| !f.2.is_empty() || (writable && !matches!(f.0, "subject" | "licence")))
+            .map(|f| Sec::Edit(f.0, f.2.clone(), f.3.clone()))
+            .collect()
+    };
+    let ai = ai_tags(d);
+    let tags = shown(&["labels"]);
+    if !tags.is_empty() || !ai.is_empty() {
+        out.push(Sec::Head("Tags", "label"));
+        out.extend(tags);
+        if !ai.is_empty() {
+            out.push(Sec::AiTags(ai));
+        }
+    }
+    let words = shown(&["title", "caption", "subject"]);
+    if !words.is_empty() {
+        out.push(Sec::Head("Title and description", "description"));
+        out.extend(words);
+        if writable {
+            out.push(Sec::Text("Title shows under the photo; description is for longer notes.".into(), true));
+        }
+    }
+    let rights = shown(&["copyright", "artist", "licence"]);
+    if !rights.is_empty() {
+        out.push(Sec::Head("Rights", "copyright"));
+        out.extend(rights);
+    }
+    if let Some(k) = get("Keywords") {
+        out.extend([Sec::Head("Keywords", "search"), Sec::Text(k, false)]);
+    }
+    if let Some(u) = get("Camera ID") {
+        out.extend([Sec::Head("Photo ID", "numbers_123"), Sec::Text(u, false)]);
+    }
+    out
+}
+
+/// The Info panel's section headings in order (the test hook's `info_sections`).
+pub(super) fn info_heads(secs: &[Sec]) -> Vec<&'static str> {
+    secs.iter()
+        .filter_map(|s| match s {
+            Sec::Head(h, _) => Some(*h),
+            _ => None,
         })
         .collect()
+}
+
+/// The same facts as one labelled list (the test hook's `info_rows`): facts, then typed fields
+/// that are set and the AI tags.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(super) fn info_lines(p: &super::photos::Pic, _albums: &[&super::photos::albums::Card], d: &Json) -> Vec<(&'static str, String)> {
+    let mut out = fact_rows(p, d);
+    for (field, label, v, _) in typed_fields(p, d, &[]) {
+        if !v.is_empty() {
+            out.push((label, v));
+        }
+        if field == "labels" {
+            let ai = ai_tags(d);
+            if !ai.is_empty() {
+                out.push(("AI tags", ai.into_iter().map(|(w, _)| w).collect::<Vec<_>>().join(", ")));
+            }
+        }
+    }
+    out
 }
 
 /// The AI tags of the Info answer (`ai_tags`: `[{"word", "score"}]`, empty when AI tags are off or
@@ -1168,54 +1299,85 @@ fn unnamed_label(n: u64) -> String {
 }
 
 /// The faces' size in the Info panel's People section.
-const FACE_D: f32 = 28.0;
+const FACE_D: f32 = 36.0;
+
+/// The width of one face and its name in the People section.
+const FACE_CELL: f32 = 56.0;
+
+/// Below this window width Info opens below the picture as a sheet (card-info option A at 640).
+const SHEET_BELOW: f32 = 800.0;
+
+/// Where the Info sheet starts in viewer `rect` on a narrow window (None: a side panel). The picture
+/// keeps the top 40 % under the bar.
+pub(super) fn info_sheet_top(rect: Rect) -> Option<f32> {
+    let top = rect.top() + house::VIEW_BAR_HEIGHT;
+    (rect.width() < SHEET_BELOW).then(|| top + (rect.bottom() - top) * 0.4)
+}
+
+/// The viewer bar's buttons left to right (card-info option A): Edit | Info | Share | download |
+/// star | ⋮ | bin, with RAW/JPEG first for a RAW pair. `guest`: in an album shared with me (looking
+/// only); `menu`: ⋮ has rows; `share`: the web app (the desktop app has no server sharing).
+pub(super) fn bar_keys(guest: Option<bool>, menu: bool, raw: bool, share: bool) -> Vec<&'static str> {
+    let mine = guest.is_none();
+    let mut v = vec![];
+    if raw {
+        v.push("raw");
+    }
+    if mine {
+        v.push("edit");
+    }
+    v.push("info");
+    if mine && share {
+        v.push("share");
+    }
+    if mine {
+        v.extend(["download", "star"]);
+    }
+    if menu {
+        v.push("more");
+    }
+    if mine {
+        v.push("bin");
+    }
+    v
+}
+
+/// A bar button's width: 40 px, the Edit and Share pills wider while they say their word.
+fn bar_key_width(key: &str, words: bool) -> f32 {
+    match key {
+        "edit" => sui::view_bar_pill_width(88.0, words),
+        "share" => sui::view_bar_pill_width(100.0, words),
+        "raw" => 56.0,
+        _ => starbase_design::current::size::VIEW_BAR_BTN,
+    }
+}
+
+/// Where each of `keys` goes on bar `bar`: right-aligned, 8 px apart, centred on the bar.
+pub(super) fn bar_slots(bar: Rect, keys: &[&'static str], words: bool) -> Vec<(&'static str, Rect)> {
+    let h = starbase_design::current::size::VIEW_BAR_BTN;
+    let mut x = bar.right() - house::L;
+    let mut out: Vec<(&'static str, Rect)> = keys
+        .iter()
+        .rev()
+        .map(|k| {
+            let w = bar_key_width(k, words);
+            let r = Rect::from_min_size(pos2(x - w, bar.center().y - h / 2.0), vec2(w, h));
+            x -= w + starbase_design::current::size::VIEW_BAR_GAP;
+            (*k, r)
+        })
+        .collect();
+    out.reverse();
+    out
+}
+
+/// The back arrow's place on the bar: its left end.
+pub(super) fn bar_back(bar: Rect) -> Rect {
+    let h = starbase_design::current::size::VIEW_BAR_BTN;
+    Rect::from_min_size(pos2(bar.left() + house::L, bar.center().y - h / 2.0), vec2(h, h))
+}
 
 /// Below this bar width the Edit and Share pills show their icon only.
 const BAR_WORDS_MIN: f32 = 960.0;
-
-/// One fact row in the Info panel: dim label, then the value (album names as links).
-fn info_row(
-    c: &mut egui::Ui,
-    ctx: &egui::Context,
-    k: &str,
-    v: &str,
-    albums: &[&super::photos::albums::Card],
-    go: &mut Option<super::photos::albums::Card>,
-    folder: &mut Option<String>,
-) {
-    sui::info_row(c, k, |val| {
-        if k == "Albums" {
-            for (n, a) in albums.iter().enumerate() {
-                let r = sui::info_link(val, &a.name);
-                house::target(ctx, &format!("viewer:info:album:{n}"), r.rect);
-                if r.clicked() {
-                    *go = Some((*a).clone());
-                }
-            }
-        } else if k == "Folder" {
-            // The folder's own name as a link (opens it in Photos' folder view), the server
-            // folders above it on a grey line so two folders of the same name differ.
-            let (name, above) = folder_label(v);
-            let r = val.horizontal(|h| {
-                h.spacing_mut().item_spacing.x = house::XS;
-                if let Some(img) = crate::icons::icon_in("folder", house::VIEW_BAR_LINK) {
-                    h.add(img.fit_to_exact_size(vec2(house::BODY + 2.0, house::BODY + 2.0)));
-                }
-                h.add(egui::Label::new(RichText::new(name).size(house::BODY).color(house::VIEW_BAR_LINK)).sense(Sense::click()))
-            });
-            let r = sui::link_hover(val, r.inner.on_hover_text("Open this folder in Photos"));
-            house::target(ctx, "viewer:info:folder", r.rect);
-            if r.clicked() {
-                *folder = Some(v.to_string());
-            }
-            if !above.is_empty() {
-                sui::info_note(val, &above);
-            }
-        } else {
-            sui::info_text(val, v);
-        }
-    });
-}
 
 /// What was asked for in the Info panel this frame.
 struct InfoOut {
@@ -1245,59 +1407,59 @@ pub(super) fn folder_label(path: &str) -> (String, String) {
     }
 }
 
-/// A section heading in the Info panel: its icon, then the name in capitals.
-/// The "AI tags" row: each tag a chip with a dashed-looking outline (so it reads apart from the
-/// people's own tags); for someone who may edit the picture, Keep (it becomes one of the picture's
-/// tags) and Remove (wrong: gone for everyone). Targets: `viewer:info:ai-tags` (the row),
-/// `viewer:info:ai-tag:N`, `viewer:info:ai-keep:N`, `viewer:info:ai-remove:N`.
+/// The "Suggested by AI" tags under the picture's own tags: each a chip with a dashed-looking
+/// outline (so it reads apart from the people's own tags); for someone who may edit the picture,
+/// ✓ (keep: it becomes one of the picture's tags) and ✕ (wrong: gone for everyone) inside the chip.
+/// Targets: `viewer:info:ai-tags` (the row), `viewer:info:ai-tag:N`, `viewer:info:ai-keep:N`,
+/// `viewer:info:ai-remove:N`.
 fn ai_tags_row(c: &mut egui::Ui, ctx: &egui::Context, tags: &[(String, f64)], writable: bool, out: &mut Option<(String, bool)>) {
-    info_heading(c, "AI tags", "photo_filter");
     let top = c.cursor().top();
-    let chip = |ui: &mut egui::Ui, n: usize, word: &str, score: f64| {
-        let r = egui::Frame::new()
-            .stroke(egui::Stroke::new(1.0, house::VIEW_BAR_DIM))
-            .corner_radius(egui::CornerRadius::same(house::BUTTON_RADIUS))
-            .inner_margin(egui::Margin::symmetric(house::S as i8, house::XS as i8))
-            .show(ui, |ui| ui.label(RichText::new(word).size(house::BODY).italics().color(house::VIEW_BAR_TEXT)))
-            .response;
-        let tip = if score > 0.0 { format!("Suggested by AI ({:.0}% sure)", score * 100.0) } else { "Suggested by AI".to_string() };
-        let r = r.on_hover_text(tip);
-        house::target(ctx, &format!("viewer:info:ai-tag:{n}"), r.rect);
-    };
-    if writable {
-        c.spacing_mut().item_spacing.y = house::XS;
+    c.add_space(house::S);
+    let note = if writable { "Suggested by AI: \u{2713} keep it, \u{2715} wrong" } else { "Suggested by AI" };
+    sui::info_note(c, note);
+    c.add_space(house::XS);
+    c.horizontal_wrapped(|row| {
+        row.spacing_mut().item_spacing = vec2(house::XS, house::XS);
         for (n, (word, score)) in tags.iter().enumerate() {
-            c.horizontal(|row| {
-                row.spacing_mut().item_spacing.x = house::XS;
-                chip(row, n, word, *score);
-                row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
-                    let r = house::icon_button(row, "white_close", &format!("Remove \"{word}\": it's wrong (for everyone)"), false);
-                    house::target(ctx, &format!("viewer:info:ai-remove:{n}"), r.rect);
-                    if r.clicked() {
-                        *out = Some((word.clone(), false));
+            let r = egui::Frame::new()
+                .stroke(egui::Stroke::new(1.0, house::VIEW_BAR_DIM))
+                .corner_radius(egui::CornerRadius::same(255))
+                .inner_margin(egui::Margin::symmetric(house::S as i8, 2))
+                .show(row, |ui| {
+                    ui.spacing_mut().item_spacing.x = house::XS;
+                    if let Some(img) = crate::icons::icon_in("photo_filter", house::VIEW_BAR_LINK) {
+                        ui.add(img.fit_to_exact_size(vec2(14.0, 14.0)));
                     }
-                    let r = row.add(house::quiet_in("Keep", house::VIEW_BAR_LINK)).on_hover_text(format!("Add \"{word}\" to this picture's tags"));
-                    house::target(ctx, &format!("viewer:info:ai-keep:{n}"), r.rect);
-                    if r.clicked() {
-                        *out = Some((word.clone(), true));
+                    ui.label(RichText::new(word).size(house::NOTE).color(house::VIEW_BAR_TEXT));
+                    if writable {
+                        for (icon, keep, tip) in [("check", true, format!("Keep \"{word}\": add it to this picture's tags")), ("close", false, format!("\"{word}\" is wrong: remove it (for everyone)"))] {
+                            let (b, r) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                            let r = r.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if r.hovered() {
+                                ui.painter().circle_filled(b.center(), 12.0, house::VIEW_BAR_FIELD);
+                            }
+                            if let Some(img) = crate::icons::icon_in(icon, house::VIEW_BAR_TEXT) {
+                                img.paint_at(ui, Rect::from_center_size(b.center(), vec2(16.0, 16.0)));
+                            }
+                            house::target(ctx, &format!("viewer:info:ai-{}:{n}", if keep { "keep" } else { "remove" }), b);
+                            if r.clicked() {
+                                *out = Some((word.clone(), keep));
+                            }
+                        }
                     }
-                });
-            });
+                })
+                .response;
+            let tip = if *score > 0.0 { format!("Suggested by AI ({:.0}% sure)", score * 100.0) } else { "Suggested by AI".to_string() };
+            let r = r.on_hover_text(tip);
+            house::target(ctx, &format!("viewer:info:ai-tag:{n}"), r.rect);
         }
-        c.spacing_mut().item_spacing.y = 0.0;
-    } else {
-        c.horizontal_wrapped(|row| {
-            row.spacing_mut().item_spacing = vec2(house::XS, house::XS);
-            for (n, (word, score)) in tags.iter().enumerate() {
-                chip(row, n, word, *score);
-            }
-        });
-    }
+    });
     house::target(ctx, "viewer:info:ai-tags", Rect::from_min_max(pos2(c.max_rect().left(), top), pos2(c.max_rect().right(), c.cursor().top())));
 }
 
-fn info_heading(c: &mut egui::Ui, heading: &str, icon: &str) {
-    sui::info_heading(c, heading, &painter_for(icon));
+/// A section heading in the Info panel: its icon, then the name.
+fn info_heading(c: &mut egui::Ui, heading: &str, icon: &str) -> egui::Response {
+    sui::info_heading(c, heading, &painter_for(icon))
 }
 
 /// After the shared side panel ran: test-hook state, test targets, and saving its state when it changed.
@@ -1348,23 +1510,72 @@ fn info_panel(
     let saved: Vec<(&str, String)> = secs
         .iter()
         .filter_map(|s| match s {
-            Sec::Edit(f, _, _, v, _) => Some((*f, v.clone())),
+            Sec::Edit(f, v, _) => Some((*f, v.clone())),
             _ => None,
         })
         .collect();
     egui::ScrollArea::vertical().auto_shrink([false, true]).show(c, |c| {
+        let mut first_edit = true;
         for sec in secs {
-            let (heading, icon, rows) = match sec {
-                Sec::Facts(h, i, rows) => (h, i, rows),
-                Sec::Albums => ("Albums", "photo_library", vec![("Albums", String::new())]),
+            match sec {
+                Sec::Head(h, icon) => {
+                    first_edit = true;
+                    let r = info_heading(c, h, icon);
+                    house::target(&ctx, &format!("viewer:info:section:{h}"), r.rect);
+                }
+                Sec::Text(t, dim) => {
+                    if dim {
+                        c.add(egui::Label::new(RichText::new(t).size(house::NOTE).color(house::VIEW_BAR_DIM)).wrap());
+                    } else {
+                        c.add(egui::Label::new(RichText::new(t).size(house::BODY).color(house::VIEW_BAR_TEXT)).wrap());
+                    }
+                    c.add_space(2.0);
+                }
+                Sec::Folder(path) => {
+                    // The folder's own name as a link (opens it in Photos' folder view), the server
+                    // folders above it on a grey line so two folders of the same name differ.
+                    c.add_space(house::S);
+                    sui::info_note(c, "In folder");
+                    c.add_space(house::XS);
+                    let (name, above) = folder_label(&path);
+                    let r = c.horizontal(|h| {
+                        h.spacing_mut().item_spacing.x = house::XS;
+                        if let Some(img) = crate::icons::icon_in("folder", house::VIEW_BAR_LINK) {
+                            h.add(img.fit_to_exact_size(vec2(house::BODY + 2.0, house::BODY + 2.0)));
+                        }
+                        h.add(egui::Label::new(RichText::new(name).size(house::BODY).color(house::VIEW_BAR_LINK)).sense(Sense::click()))
+                    });
+                    let r = sui::link_hover(c, r.inner.on_hover_text("Open this folder in Photos"));
+                    house::target(&ctx, "viewer:info:folder", r.rect);
+                    if r.clicked() {
+                        folder = Some(path.clone());
+                    }
+                    if !above.is_empty() {
+                        sui::info_note(c, &above);
+                    }
+                }
+                Sec::Albums => {
+                    c.horizontal_wrapped(|w| {
+                        w.spacing_mut().item_spacing = vec2(house::S, house::XS);
+                        for (n, a) in albums.iter().enumerate() {
+                            let r = sui::info_link(w, &a.name);
+                            house::target(&ctx, &format!("viewer:info:album:{n}"), r.rect);
+                            if r.clicked() {
+                                go = Some((*a).clone());
+                            }
+                        }
+                    });
+                }
                 Sec::Map(lat, lon) => {
-                    c.add_space(house::M);
                     let (r, _) = c.allocate_exact_size(vec2(c.available_width(), 120.0), Sense::hover());
                     map = Some((r, lat, lon));
-                    continue;
+                    c.add_space(house::S);
                 }
-                Sec::Edit(field, label, icon, value, ph) => {
-                    info_heading(c, label, icon);
+                Sec::Edit(field, value, ph) => {
+                    if !first_edit {
+                        c.add_space(house::S);
+                    }
+                    first_edit = false;
                     if writable {
                         // Always the shared boxed field (dark colours), so leaving it does not
                         // change the panel's height: the click that ends typing lands where it
@@ -1401,30 +1612,27 @@ fn info_panel(
                         let r = c.add(egui::Label::new(RichText::new(shown).size(house::BODY).color(colour)).wrap());
                         house::target(&ctx, &format!("viewer:info:edit:{field}"), r.rect);
                     }
-                    continue;
                 }
-                Sec::AiTags(tags) => {
-                    ai_tags_row(c, &ctx, &tags, writable, &mut ai);
-                    continue;
-                }
+                Sec::AiTags(tags) => ai_tags_row(c, &ctx, &tags, writable, &mut ai),
                 Sec::People => {
                     if matches!(people, InfoPeople::OutsideLibrary) {
                         continue;
                     }
-                    // PEOPLE: each named person (round face + name, opens their page), then the unnamed faces.
-                    c.add_space(house::L);
+                    // Each named person (round face, name under it: opens their page), then the
+                    // unnamed faces as "+N  Name them".
                     let top = c.cursor().top();
-                    c.label(RichText::new("PEOPLE").size(house::CAPS).strong().color(house::VIEW_BAR_DIM));
-                    c.add_space(house::M);
-                    c.spacing_mut().item_spacing.y = house::XS;
+                    let r = info_heading(c, "People", "group");
+                    house::target(&ctx, "viewer:info:section:People", r.rect);
                     if let Some(note) = people_note(people) {
-                        c.label(RichText::new(note).size(house::NOTE).color(house::VIEW_BAR_DIM));
+                        sui::info_note(c, note);
                     }
                     if let InfoPeople::Found(named, unnamed) = people {
-                        for (n, (card, tex)) in named.iter().enumerate() {
-                            let r = c.horizontal(|row| {
-                                row.spacing_mut().item_spacing.x = house::S;
-                                let (face, _) = row.allocate_exact_size(vec2(FACE_D, FACE_D), Sense::hover());
+                        c.horizontal_wrapped(|row| {
+                            row.spacing_mut().item_spacing = vec2(house::S, house::S);
+                            for (n, (card, tex)) in named.iter().enumerate() {
+                                let (cell, r) = row.allocate_exact_size(vec2(FACE_CELL, FACE_D + 18.0), Sense::click());
+                                let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&card.name);
+                                let face = Rect::from_center_size(pos2(cell.center().x, cell.top() + FACE_D / 2.0), vec2(FACE_D, FACE_D));
                                 match tex {
                                     Some(t) => {
                                         egui::Image::new((t.id(), face.size())).corner_radius(FACE_D / 2.0).paint_at(row, face);
@@ -1433,47 +1641,46 @@ fn info_panel(
                                         row.painter().circle_filled(face.center(), FACE_D / 2.0, house::VIEW_BAR_FIELD);
                                     }
                                 }
-                                row.label(RichText::new(&card.name).size(house::BODY).color(house::VIEW_BAR_LINK));
-                            });
-                            let r = c
-                                .interact(r.response.rect, egui::Id::unique(("info_person", n)), Sense::click())
-                                .on_hover_cursor(egui::CursorIcon::PointingHand);
-                            house::target(&ctx, &format!("photos:info-person:{n}"), r.rect);
-                            if r.hovered() {
-                                c.painter().hline(r.rect.x_range(), r.rect.bottom(), egui::Stroke::new(1.0, house::VIEW_BAR_LINK));
+                                let name = row.painter().layout(
+                                    card.name.clone(),
+                                    egui::FontId::proportional(house::NOTE),
+                                    if r.hovered() { house::VIEW_BAR_LINK } else { house::VIEW_BAR_TEXT },
+                                    FACE_CELL,
+                                );
+                                let at = pos2(cell.center().x - name.size().x.min(FACE_CELL) / 2.0, face.bottom() + 2.0);
+                                row.painter().with_clip_rect(cell).galley(at, name, house::VIEW_BAR_TEXT);
+                                house::target(&ctx, &format!("photos:info-person:{n}"), cell);
+                                if r.clicked() {
+                                    who = Some(Some(card.clone()));
+                                }
                             }
-                            if r.clicked() {
-                                who = Some(Some(card.clone()));
+                            if *unnamed > 0 {
+                                let (cell, r) = row.allocate_exact_size(vec2(FACE_CELL, FACE_D + 18.0), Sense::click());
+                                let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(unnamed_label(*unnamed));
+                                let face = Rect::from_center_size(pos2(cell.center().x, cell.top() + FACE_D / 2.0), vec2(FACE_D, FACE_D));
+                                let p = row.painter();
+                                p.circle_stroke(face.center(), FACE_D / 2.0 - 0.5, egui::Stroke::new(1.0, house::VIEW_BAR_DIM));
+                                p.text(face.center(), egui::Align2::CENTER_CENTER, format!("+{unnamed}"), egui::FontId::proportional(house::NOTE), house::VIEW_BAR_TEXT);
+                                p.text(
+                                    pos2(cell.center().x, face.bottom() + 2.0),
+                                    egui::Align2::CENTER_TOP,
+                                    "Name them",
+                                    egui::FontId::proportional(house::NOTE),
+                                    house::VIEW_BAR_LINK,
+                                );
+                                house::target(&ctx, "photos:info-people-unnamed", cell);
+                                if r.clicked() {
+                                    who = Some(None);
+                                }
                             }
-                        }
-                        if *unnamed > 0 {
-                            let r = c
-                                .add(
-                                    egui::Label::new(RichText::new(unnamed_label(*unnamed)).size(house::BODY).color(house::VIEW_BAR_LINK))
-                                        .sense(Sense::click()),
-                                )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand);
-                            house::target(&ctx, "photos:info-people-unnamed", r.rect);
-                            if r.clicked() {
-                                who = Some(None);
-                            }
-                        }
+                        });
                     }
                     house::target(
                         &ctx,
                         "photos:info-people",
                         Rect::from_min_max(pos2(c.max_rect().left(), top), pos2(c.max_rect().right(), c.cursor().top())),
                     );
-                    c.spacing_mut().item_spacing.y = 0.0;
-                    continue;
                 }
-            };
-            info_heading(c, heading, icon);
-            for (i, (k, v)) in rows.iter().enumerate() {
-                if i > 0 {
-                    c.add_space(house::S);
-                }
-                info_row(c, &ctx, k, v, albums, &mut go, &mut folder);
             }
         }
         if crate::home::LOCKED_PHOTOS_VISIBLE {
@@ -1606,66 +1813,93 @@ mod tests {
     #[test]
     fn info_sections_in_order_with_exif_and_typed_fields() {
         let mut p = super::super::photos::Pic { name: "IMG_2041.jpg".into(), ..Default::default() };
-        let heads = |s: &[Sec]| {
-            s.iter()
-                .map(|x| match x {
-                    Sec::Facts(h, ..) => *h,
-                    Sec::Edit(_, l, ..) => *l,
-                    Sec::Map(..) => "map",
-                    Sec::People => "People",
-                    Sec::Albums => "Albums",
-                    Sec::AiTags(..) => "AI tags",
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            heads(&info_sections(&p, &[], &json!({}), &[])),
-            ["Date", "People", "File", "Tags", "Title", "Description", "Subject", "Copyright", "Artist", "Licence"]
-        );
+        // Nothing known and not writable: only When and File (empty sections hidden).
+        assert_eq!(info_heads(&info_sections(&p, &[], &json!({}), &[])), ["When", "File"]);
+        // Writable: the typed sections show their empty boxes (Subject and Licence only once set).
+        let w = json!({"writable": true});
+        assert_eq!(info_heads(&info_sections(&p, &[], &w, &[])), ["When", "File", "Tags", "Title and description", "Rights"]);
         p.width = 4032;
         p.height = 3024;
         p.size = 3_100_000;
         p.taken = Some("2024-07-14T19:05:33".into());
         p.gps = Some((38.72, -9.14));
         p.place = Some("Lisbon, Portugal".into());
-        let d = json!({"folder": "ann/Trip", "exif": {"make": "Google", "model": "Pixel 8", "iso": 640, "exposure": 0.0833, "lens": "Main", "focal": 6.9, "aperture": 1.8, "focal35": 26, "zone": "+01:00", "alt": 12.4, "unique_id": "U1"}, "info": {"title": "Bay", "labels": ["sea"]}, "keywords": ["Trip", "sea"]});
+        let d = json!({"writable": true, "folder": "ann/Trip", "exif": {"make": "Google", "model": "Pixel 8", "iso": 640, "exposure": 0.0833, "lens": "Main", "focal": 6.9, "aperture": 1.8, "focal35": 26, "zone": "+01:00", "alt": 12.4, "unique_id": "U1"}, "info": {"title": "Bay", "labels": ["sea"]}, "keywords": ["Trip", "sea"], "ai_tags": [{"word": "boat", "score": 0.8}]});
         let s = info_sections(&p, &[], &d, &["Ann".into()]);
         assert_eq!(
-            heads(&s),
-            [
-                "Date",
-                "Place",
-                "map",
-                "People",
-                "Camera",
-                "Lens",
-                "File",
-                "Tags",
-                "Title",
-                "Description",
-                "Subject",
-                "Copyright",
-                "Artist",
-                "Licence",
-                "Keywords",
-                "Photo ID"
-            ]
+            info_heads(&s),
+            ["When", "Where", "People", "Camera", "File", "Tags", "Title and description", "Rights", "Keywords", "Photo ID"]
         );
+        let text = |s: &[Sec]| s.iter().filter_map(|x| if let Sec::Text(t, _) = x { Some(t.clone()) } else { None }).collect::<Vec<_>>();
+        let t = text(&s);
+        for want in [
+            "Sunday 14 Jul 2024, 19:05",
+            "From the photo · time zone UTC+01:00",
+            "Lisbon, Portugal",
+            "38.7200, -9.1400 · 12 m",
+            "Google Pixel 8 · Main",
+            "ƒ/1.8 · 1/12 s · ISO 640 · 6.9 mm",
+            "IMG_2041.jpg",
+            "JPG · 4032 × 3024 px · 3.1 MB",
+        ] {
+            assert!(t.iter().any(|x| x == want), "{want} missing from {t:?}");
+        }
+        // The map sits right under Where; the folder under File; the AI tags under Tags.
+        let at = |f: &dyn Fn(&Sec) -> bool| s.iter().position(f).unwrap();
+        assert_eq!(at(&|x| matches!(x, Sec::Map(..))), at(&|x| x == &Sec::Head("Where", "location_on")) + 1);
+        assert!(at(&|x| matches!(x, Sec::Folder(f) if f == "ann/Trip")) < at(&|x| x == &Sec::Head("Tags", "label")));
+        assert_eq!(at(&|x| matches!(x, Sec::AiTags(..))), at(&|x| matches!(x, Sec::Edit("labels", ..))) + 1);
+        let edits = s.iter().filter_map(|x| if let Sec::Edit(f, ..) = x { Some(*f) } else { None }).collect::<Vec<_>>();
+        assert_eq!(edits, ["labels", "title", "caption", "copyright", "artist"]);
         let rows = info_lines(&p, &[], &d);
         let get = |k: &str| rows.iter().find(|r| r.0 == k).map(|r| r.1.clone()).unwrap_or_default();
         assert_eq!((get("Title"), get("Day"), get("Time zone")), ("Bay".into(), "Sunday".into(), "UTC+01:00".into()));
         assert_eq!((get("Exposure"), get("Optics")), ("ISO 640, 1/12 s".into(), "6.9 mm, ƒ/1.8, 26 mm (35 mm equiv.)".into()));
         assert_eq!((get("Position"), get("Altitude"), get("Size")), ("38.7200, -9.1400".into(), "12 m".into(), "JPG, 4032 × 3024 px, 3.1 MB".into()));
-        assert_eq!(get("Keywords"), "Lisbon · Portugal · Trip · sea");
-        assert!(s.iter().any(|x| matches!(x, Sec::Edit("title", _, _, v, _) if v == "Bay")));
+        assert_eq!((get("Keywords"), get("AI tags"), get("Tags")), ("Lisbon · Portugal · Trip · sea".into(), "boat".into(), "sea".into()));
+        assert!(s.iter().any(|x| matches!(x, Sec::Edit("title", v, _) if v == "Bay")));
         // No year in the empty title's hint (it read like part of the instruction).
-        assert!(info_sections(&p, &[], &json!({}), &[]).iter().any(|x| matches!(x, Sec::Edit("title", _, _, _, h) if h == "Add a title")));
-        assert!(
-            info_sections(&p, &[], &json!({}), &[])
-                .iter()
-                .any(|x| matches!(x, Sec::Edit("caption", "Description", _, _, h) if h == "Add a description"))
-        );
+        assert!(info_sections(&p, &[], &w, &[]).iter().any(|x| matches!(x, Sec::Edit("title", _, h) if h == "Add a title")));
+        assert!(info_sections(&p, &[], &w, &[]).iter().any(|x| matches!(x, Sec::Edit("caption", _, h) if h == "Add a description")));
+        // A set Subject shows (in Title and description) even though empty ones don't.
+        let sub = json!({"writable": true, "info": {"subject": "Sea"}});
+        assert!(info_sections(&p, &[], &sub, &[]).iter().any(|x| matches!(x, Sec::Edit("subject", v, _) if v == "Sea")));
         assert_eq!(info_with(&d, "labels", "sea, , boats ")["labels"], json!(["sea", "boats"]));
+    }
+
+    #[test]
+    fn the_bar_keeps_a_fixed_pitch_and_fits_at_1280_and_640() {
+        for (w, words) in [(1280.0, true), (640.0, false)] {
+            let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, house::VIEW_BAR_HEIGHT));
+            let keys = bar_keys(None, true, false, true);
+            assert_eq!(keys, ["edit", "info", "share", "download", "star", "more", "bin"]);
+            let slots = bar_slots(bar, &keys, w >= BAR_WORDS_MIN);
+            assert_eq!(w >= BAR_WORDS_MIN, words);
+            let back = bar_back(bar);
+            assert!(back.left() >= bar.left() && slots[0].1.left() - back.right() > 120.0, "{w}: room for the name");
+            for (k, r) in &slots {
+                assert!(bar.contains_rect(*r), "{w}: {k} off the bar");
+                assert_eq!(r.height(), 40.0);
+                if !words || !matches!(*k, "edit" | "share") {
+                    assert_eq!(r.width(), 40.0, "{w}: {k} is a 40 px button");
+                }
+            }
+            for p in slots.windows(2) {
+                assert_eq!(p[1].1.left() - p[0].1.right(), 8.0, "{w}: 8 px between {} and {}", p[0].0, p[1].0);
+            }
+            assert_eq!(slots.last().unwrap().1.right(), w - house::L);
+        }
+        // A shared album: looking only (Info, and ⋮ when it has rows); no bin, edit or star.
+        assert_eq!(bar_keys(Some(false), true, false, true), ["info", "more"]);
+        assert_eq!(bar_keys(None, true, true, false), ["raw", "edit", "info", "download", "star", "more", "bin"]);
+    }
+
+    #[test]
+    fn info_opens_below_the_picture_on_a_narrow_window() {
+        let r = |w: f32| Rect::from_min_size(pos2(0.0, 0.0), vec2(w, 720.0));
+        assert_eq!(info_sheet_top(r(1280.0)), None);
+        let top = info_sheet_top(r(640.0)).unwrap();
+        assert!(top > house::VIEW_BAR_HEIGHT + 200.0 && top < 400.0, "{top}");
     }
 
     #[test]
@@ -1679,14 +1913,11 @@ mod tests {
     fn every_info_heading_has_its_own_icon() {
         let mut p = super::super::photos::Pic { width: 10, height: 10, ..Default::default() };
         p.gps = Some((1.0, 2.0));
-        let d = json!({"exif": {"model": "X", "lens": "L"}, "ai_tags": [{"word": "sky", "score": 0.9}]});
-        let mut seen: Vec<&str> = vec![];
+        let d = json!({"writable": true, "exif": {"model": "X", "lens": "L"}, "ai_tags": [{"word": "sky", "score": 0.9}], "keywords": ["k"]});
+        let mut seen: Vec<&str> = vec!["group"];
+        assert!(crate::icons::icon("group").is_some(), "People icon missing");
         for x in info_sections(&p, &[], &d, &[]) {
-            let icon = match x {
-                Sec::Facts(_, i, _) | Sec::Edit(_, _, i, ..) => i,
-                Sec::AiTags(..) => "photo_filter",
-                _ => continue,
-            };
+            let Sec::Head(_, icon) = x else { continue };
             assert!(!seen.contains(&icon), "{icon} used twice");
             assert!(crate::icons::icon(icon).is_some(), "{icon} missing");
             seen.push(icon);
@@ -1821,10 +2052,10 @@ mod tests {
         let keys = |rows: Vec<(More, &str, &str, &str)>| rows.iter().map(|r| r.0.key()).collect::<Vec<_>>().join(" ");
         assert_eq!(
             keys(more_rows(None, true, true)),
-            "slideshow rotate-left rotate-right add-to-album show-in-folder remove-from-album open-with bin"
+            "slideshow rotate-left rotate-right add-to-album show-in-folder remove-from-album open-with"
         );
-        assert_eq!(keys(more_rows(None, false, false)), "slideshow rotate-left rotate-right open-with bin", "Drive: no albums");
-        assert_eq!(keys(more_rows(None, true, false)), "slideshow rotate-left rotate-right add-to-album show-in-folder open-with bin");
+        assert_eq!(keys(more_rows(None, false, false)), "slideshow rotate-left rotate-right open-with", "Drive: no albums");
+        assert_eq!(keys(more_rows(None, true, false)), "slideshow rotate-left rotate-right add-to-album show-in-folder open-with");
         // A shared album: looking only, and Remove for Editors; never the bin.
         assert_eq!(keys(more_rows(Some(false), true, true)), "slideshow");
         assert_eq!(keys(more_rows(Some(true), true, true)), "slideshow remove-from-album");
@@ -1832,8 +2063,9 @@ mod tests {
         for (m, _, label, keys) in more_rows(None, true, true) {
             assert!(matches!(m, More::OpenWith | More::ShowInFolder) || !keys.is_empty(), "{label} has no shortcut");
         }
-        // Move to bin sits last, after a line, as in Google Photos.
-        assert_eq!(more_rows(None, true, true).last().map(|r| r.0), Some(More::Bin));
+        // Move to bin has its own button on the bar (card-info option A), never in ⋮.
+        assert!(bar_keys(None, true, false).ends_with(&["more", "bin"]));
+        assert!(!bar_keys(Some(true), true, false).contains(&"bin"));
     }
 
     #[test]
@@ -1904,6 +2136,39 @@ mod tests {
         );
         h.run();
         h
+    }
+
+    /// Kittest: the drawn panel (320 px side panel at 1280, the 640 px sheet) shows option A's
+    /// sections top to bottom, every one inside the panel's width.
+    #[test]
+    fn the_drawn_info_panel_follows_option_a() {
+        for width in [320.0, 640.0] {
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(width, 2400.0)).build_ui(move |ui| {
+                ui.ctx().set_visuals(egui::Visuals::dark());
+                let mut p = super::super::photos::Pic { id: "p1".into(), name: "IMG_1.jpg".into(), width: 40, height: 30, size: 5000, ..Default::default() };
+                p.taken = Some("2024-12-20T14:32:00".into());
+                p.gps = Some((54.6, -3.13));
+                let d = json!({"writable": true, "folder": "ann/Trip", "exif": {"model": "Pixel 8", "iso": 100, "copyright": "Ann"}, "ai_tags": [{"word": "cat", "score": 0.9}]});
+                let people = InfoPeople::Found(vec![], 2);
+                let mut edit = None;
+                house::view_bar_style(ui);
+                ui.spacing_mut().item_spacing = vec2(house::S, 0.0);
+                info_panel(ui, &p, &[], false, &people, &d, &[], &mut edit);
+            });
+            h.run();
+            let ctx = h.ctx.clone();
+            let mut last = f32::MIN;
+            for sec in ["When", "Where", "People", "Camera", "File", "Tags", "Title and description", "Rights"] {
+                let r = house::target_rect(&ctx, &format!("viewer:info:section:{sec}")).unwrap_or_else(|| panic!("{width}: {sec} not drawn"));
+                assert!(r.top() > last, "{width}: {sec} out of order");
+                assert!(r.right() <= width + 0.5, "{width}: {sec} clipped");
+                last = r.top();
+            }
+            for t in ["photos:info-people-unnamed", "viewer:info:ai-keep:0", "viewer:info:ai-remove:0", "viewer:info:folder", "viewer:info:field:copyright"] {
+                let r = house::target_rect(&ctx, t).unwrap_or_else(|| panic!("{width}: {t} not drawn"));
+                assert!(r.right() <= width + 0.5, "{width}: {t} clipped");
+            }
+        }
     }
 
     fn click_at(h: &mut egui_kittest::Harness<'static, InfoSt>, at: egui::Pos2) {

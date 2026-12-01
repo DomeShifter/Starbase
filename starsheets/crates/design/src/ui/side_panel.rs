@@ -89,6 +89,16 @@ fn width_of(ctx: &egui::Context, id: &str, stored: f32, area_width: f32) -> f32 
     fixed(ctx, id).map_or_else(|| clamp_side_width(stored, area_width), |w| w.clamp(0.0, area_width.max(0.0)))
 }
 
+/// Gives panel `id` its first width, used until the person resizes it (an app whose panel is
+/// narrower than [`SIDE_PANEL_WIDTH`]). Does nothing once a state is remembered.
+pub fn set_side_default(ctx: &egui::Context, id: &str, width: f32) {
+    ctx.data_mut(|d| {
+        if d.get_persisted::<(bool, f32)>(key(id)).is_none() {
+            d.insert_persisted(key(id), (false, width));
+        }
+    });
+}
+
 /// The panel's remembered state (the default when never opened).
 pub fn side_state(ctx: &egui::Context, id: &str) -> SideState {
     ctx.data_mut(|d| d.get_persisted::<(bool, f32)>(key(id))).map_or_else(SideState::default, |(open, width)| SideState { open, width })
