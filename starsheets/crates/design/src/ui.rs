@@ -311,8 +311,7 @@ pub fn search_field_icon(
 pub fn segmented(ui: &mut Ui, look: &Look, labels: &[&str], chosen: usize, widths: &[f32]) -> Vec<Response> {
     let font = egui::FontId::proportional(text::BODY);
     let galleys: Vec<_> = labels.iter().map(|l| ui.painter().layout_no_wrap(l.to_string(), font.clone(), look.text)).collect();
-    let ws: Vec<f32> =
-        galleys.iter().enumerate().map(|(i, g)| (g.size().x + 2.0 * space::L).max(widths.get(i).copied().unwrap_or(0.0))).collect();
+    let ws: Vec<f32> = galleys.iter().enumerate().map(|(i, g)| (g.size().x + 2.0 * space::L).max(widths.get(i).copied().unwrap_or(0.0))).collect();
     let (rect, _) = ui.allocate_exact_size(vec2(ws.iter().sum(), size::BUTTON_HEIGHT), Sense::hover());
     let enabled = ui.is_enabled();
     let r = radius::BUTTON;
@@ -322,12 +321,13 @@ pub fn segmented(ui: &mut Ui, look: &Look, labels: &[&str], chosen: usize, width
     for i in 0..labels.len() {
         let part = egui::Rect::from_min_size(egui::pos2(x, rect.top()), vec2(ws[i], rect.height()));
         x += ws[i];
-        let id = ui.id().with(("starbase_segmented", i));
+        let id = ui.scope_id().with(("starbase_segmented", rect.left() as i32, i));
         let resp = ui.interact(part, id, if enabled { Sense::click() } else { Sense::hover() });
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, i == chosen, labels[i]));
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, i == chosen, labels[i]));
         let first = i == 0;
         let last = i + 1 == labels.len();
-        let corner = CornerRadius { nw: if first { r } else { 0 }, sw: if first { r } else { 0 }, ne: if last { r } else { 0 }, se: if last { r } else { 0 } };
+        let corner =
+            CornerRadius { nw: if first { r } else { 0 }, sw: if first { r } else { 0 }, ne: if last { r } else { 0 }, se: if last { r } else { 0 } };
         let (fill, colour) = if i == chosen {
             (if enabled { look.selected } else { look.hover }, if enabled { look.text } else { look.dim })
         } else if resp.hovered() && enabled {

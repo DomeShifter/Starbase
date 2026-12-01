@@ -606,12 +606,15 @@ impl Home {
         let count = if library {
             None
         } else {
-            self.photos.counts.as_ref().map(|c| {
-                let all = c.iter().filter(|(k, _)| under(k, &current)).map(|(_, n)| *n).sum();
-                foldertree::count_both(c.get(&current).copied().unwrap_or(0), all, ("picture", "pictures"))
-            })
-            // Counts not loaded yet (opened straight into a folder): the grid's own number, on the chip row.
-            .or_else(|| Some(foldertree::count_line(side, self.photos.pics.len() as u64, self.photos.pics.len() as u64, ("picture", "pictures"))))
+            self.photos
+                .counts
+                .as_ref()
+                .map(|c| {
+                    let all = c.iter().filter(|(k, _)| under(k, &current)).map(|(_, n)| *n).sum();
+                    foldertree::count_both(c.get(&current).copied().unwrap_or(0), all, ("picture", "pictures"))
+                })
+                // Counts not loaded yet (opened straight into a folder): the grid's own number, on the chip row.
+                .or_else(|| Some(foldertree::count_line(side, self.photos.pics.len() as u64, self.photos.pics.len() as u64, ("picture", "pictures"))))
         };
         let access = (!library).then(|| self.access_of(&current));
         let title = parts.pop().unwrap_or_default();
