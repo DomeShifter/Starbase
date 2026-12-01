@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # Last updated: 2026-12-01T09:22:31Z
 """Real-input check, card tree left-list layout (mockup A, ~/.cache/mockups/tree/img/card-tree-A-*).
-Seed first: python3 -I testing/seed.py --url <URL> --password adapassword --set dates
+Seed first (pictures in a folder, so the grid scrolls; ~/.cache/starbase-venv has Pillow):
+  ~/.cache/starbase-venv/bin/python -I testing/seed.py --url <URL> --password adapassword --set dates --folder Holidays
 Run: card_tree_left_list.py http://<host>:<port> --browser chromium|firefox --app photos|drive [--width 1280|960|640] [--theme dark|light]
 Checks (hook target centres, never guessed):
   1280/960: the folder rows sit in the LEFT list (x < 300), BELOW the pages and the divider; Find a folder above them;
@@ -47,8 +48,13 @@ def main():
         if app == "photos":
             rec("Duplicates not in the left list", "Duplicates" not in t)
         s.shot(f"{app}-{br}-{w}-1-list")
-        # Open the first folder row: the title block appears in the content card.
-        s.click_text(rows[0]); time.sleep(4)
+        # Open the folder with the most pictures (seeded): the title block appears in the content card.
+        counts = tree().get("counts") or {}
+        best = max(counts, key=counts.get, default=None)
+        rec("a folder row has pictures (seeded)", bool(best) and counts[best] > 0, counts)
+        if app == "photos": rec("Counts include subfolders note", "Counts include subfolders" in str(s.pg.content()) or f"{p}:tree:note" in tg())
+        target = f"{p}:tree:row:{best}" if best and f"{p}:tree:row:{best}" in tg() else rows[0]
+        s.click_text(target); time.sleep(4)
         if w < 760 and f"{p}:menu:close" in tg(): s.click_text(f"{p}:menu:close"); time.sleep(1.5)
         t = tg()
         title, chip = t.get(f"{p}:head:title"), t.get(f"{p}:head:chip")
@@ -61,6 +67,9 @@ def main():
             rec("switch on the chip's row at 1280 / own row below 1100", same == (w >= 1100), (this, chip))
         if share and this: rec("Share right of the switch", share[0] > this[0] and abs(share[1] - this[1]) < 8, (share, this))
         s.shot(f"{app}-{br}-{w}-2-folder")
+        if app == "photos" and title:
+            cl = (s.snapshot("home.photos") or {}).get("countLines") or []
+            rec("count on the chip row (one line, from the title block)", len(cl) == 1 and "picture" in cl[0], cl)
         if app == "photos" and w >= 760:
             rec("Upload still shown", "photos:upload" in tg())
             s.click_text("photos:more"); time.sleep(1.5)
@@ -76,6 +85,15 @@ def main():
         s.pg.mouse.move(w * 0.7, 500); s.pg.mouse.wheel(0, 600); time.sleep(1.5)
         b1 = tg()
         rec("wheel scrolls the content", any(k in b1 and b1[k][1] != y for k, y in b0.items()) or any(k not in b1 for k in b0), len(b0))
+        # A server folder, when the box has one: it opens like any other.
+        if w < 760: s.click_text(f"{p}:menu"); time.sleep(2)
+        server = next((k for k in tg() if k.startswith(f"{p}:tree:row:") and ("starbase-mounts" in k or ":x:" in k)), None)
+        if server:
+            s.click_text(server); time.sleep(4)
+            rec("server folder opens with the title block", f"{p}:head:title" in tg(), server)
+        else:
+            print("NOTE no server folder on this box", flush=True)
+        if w < 760 and f"{p}:menu:close" in tg(): s.click_text(f"{p}:menu:close"); time.sleep(1.5)
         s.shot(f"{app}-{br}-{w}-3-end")
     print("RESULT", "PASS" if res and all(res) else "FAIL"); sys.exit(0 if res and all(res) else 1)
 

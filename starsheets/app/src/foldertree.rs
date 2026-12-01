@@ -327,6 +327,7 @@ impl Tree {
             "no_match": self.lines().contains(&Line::NoMatch),
             "cut_rows": self.cut.iter().collect::<Vec<_>>(),
             "more_below": self.more_below,
+            "counts": self.nodes.iter().filter_map(|n| n.count.map(|c| (n.id.clone(), c))).collect::<std::collections::BTreeMap<_, _>>(),
         })
     }
 }
@@ -369,6 +370,15 @@ pub fn count_line(scope: Scope, here: u64, all: u64, noun: (&str, &str)) -> Stri
         Scope::WithSubfolders => all,
     };
     format!("{} {}", thousands(c), if c == 1 { noun.0 } else { noun.1 })
+}
+
+/// Both counts on the chip row (mockup A): "11,686 pictures with subfolders · 224 in this folder";
+/// just "224 pictures" when there are no pictures deeper down.
+pub fn count_both(here: u64, all: u64, noun: (&str, &str)) -> String {
+    if all <= here {
+        return count_line(Scope::ThisFolder, here, here, noun);
+    }
+    format!("{} {} with subfolders · {} in this folder", thousands(all), noun.1, thousands(here))
 }
 
 /// Why Share (and the switch, for a failed folder) is greyed, or none when it is not.
@@ -441,7 +451,7 @@ pub fn list_divider(ui: &mut Ui) {
 }
 
 fn find_ui(ui: &mut Ui, p: &str, tree: &mut Tree) -> egui::Id {
-    let find = house::text_box(ui, &format!("{p}:tree:find"), &mut tree.find, "Find a folder");
+    let find = house::search_box(ui, &format!("{p}:tree:find"), &mut tree.find, "Find a folder");
     house::target(ui.ctx(), &format!("{p}:tree:find"), find.rect);
     if tree.nodes.iter().any(|n| n.count.is_some()) {
         ui.add_space(house::XS);
@@ -580,38 +590,36 @@ pub fn name_galley(painter: &egui::Painter, name: &str, width: f32) -> std::sync
 /// The two-part switch. Returns true when it changed. Targets `<p>:scope:this`, `<p>:scope:all`.
 pub fn scope_ui(ui: &mut Ui, p: &str, scope: &mut Scope, enabled: bool) -> bool {
     let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for (s, key, w) in [(Scope::ThisFolder, "this", SWITCH_W.0), (Scope::WithSubfolders, "all", SWITCH_W.1)] {
-            let r = ui.add_enabled(enabled, egui::Button::selectable(*scope == s, s.word()).min_size(vec2(w, 32.0)));
-            house::target(ui.ctx(), &format!("{p}:scope:{key}"), r.rect);
-            if r.clicked() && *scope != s {
-                *scope = s;
-                changed = true;
-            }
-        }
-        if enabled
-            && ui.input(|i| i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowRight))
-            && ui.memory(|m| m.focused().is_some_and(|f| f == ui.scope_id()))
-        {
-            *scope = if *scope == Scope::ThisFolder { Scope::WithSubfolders } else { Scope::ThisFolder };
+    let all = [Scope::ThisFolder, Scope::WithSubfolders];
+    let chosen = all.iter().position(|s| s == scope).unwrap_or(0);
+    let parts = ui
+        .add_enabled_ui(enabled, |ui| {
+            house::segmented(ui, &[Scope::ThisFolder.word(), Scope::WithSubfolders.word()], chosen, &[SWITCH_W.0, SWITCH_W.1])
+        })
+        .inner;
+    for (i, (r, key)) in parts.iter().zip(["this", "all"]).enumerate() {
+        house::target(ui.ctx(), &format!("{p}:scope:{key}"), r.rect);
+        if r.clicked() && *scope != all[i] {
+            *scope = all[i];
             changed = true;
         }
-    });
+    }
     changed
 }
 
 /// Below this window width Drive and Photos fold their pages and folder tree into the "Menu" drawer.
 pub const DRAWER_BELOW: f32 = 760.0;
 /// Width of the open drawer.
-pub const DRAWER_W: f32 = 280.0;
+pub const DRAWER_W: f32 = 320.0;
+/// The drawer starts under the top bar (mockup A 640).
+pub const DRAWER_TOP: f32 = 64.0;
 
 /// The narrow-window "Menu" button and, when `open`, a drawer over the left edge holding
 /// `contents` (pages first, then folders: the caller draws them in that order). Escape, the
 /// "Close" button or a click outside closes it. Shared by Drive and Photos.
 /// Targets `<p>:menu`, `<p>:menu:close`.
 pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&mut Ui)) {
-    let b = ui.add(egui::Button::selectable(*open, "Menu"));
+    let b = ui.add(house::secondary("Menu").icon(crate::icons::icon("menu")).min_size(vec2(96.0, 36.0)));
     house::target(ui.ctx(), &format!("{p}:menu"), b.rect);
     if b.clicked() {
         *open = !*open;
@@ -622,17 +630,26 @@ pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&m
     }
     let ctx = ui.ctx().clone();
     let screen = ctx.content_rect();
-    let rect = Rect::from_min_size(screen.min, vec2(DRAWER_W.min(screen.width()), screen.height()));
+    // Under the top bar (mockup A 640: y 64), the page behind dimmed.
+    let top = screen.top() + DRAWER_TOP;
+    let rect = Rect::from_min_max(egui::pos2(screen.left(), top), egui::pos2(screen.left() + DRAWER_W.min(screen.width()), screen.bottom()));
+    let dim = Rect::from_min_max(egui::pos2(screen.left(), top), screen.max);
+    ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new((p, "menu_dim")))).rect_filled(dim, 0.0, egui::Color32::from_black_alpha(140));
     let area = egui::Area::new(egui::Id::unique((p, "menu_drawer"))).order(egui::Order::Foreground).fixed_pos(rect.min).show(&ctx, |ui| {
         house::panel_frame().show(ui, |ui| {
             ui.set_min_size(rect.size() - vec2(32.0, 32.0));
             ui.set_max_width(rect.width() - 32.0);
-            let close = ui.add(house::link("Close"));
+            let close = ui
+                .horizontal(|ui| {
+                    ui.label(RichText::new("Menu").size(house::SEARCH_TEXT).strong().color(theme::text()));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| house::icon_button(ui, "close", "Close", false)).inner
+                })
+                .inner;
             house::target(ui.ctx(), &format!("{p}:menu:close"), close.rect);
             if close.clicked() {
                 *open = false;
             }
-            ui.separator();
+            ui.add_space(house::S);
             egui::ScrollArea::vertical().id_salt((p, "menu_scroll")).show(ui, contents);
         })
     });
@@ -691,7 +708,7 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     house::target(ui.ctx(), &format!("{p}:head:title"), t.rect);
     let icon_share = w < DRAWER_BELOW;
     let controls_w =
-        head.scope.map_or(0.0, |_| SWITCH_W.0 + SWITCH_W.1) + head.share.map_or(0.0, |_| house::S + if icon_share { 40.0 } else { 92.0 });
+        head.scope.map_or(0.0, |_| SWITCH_W.0 + SWITCH_W.1) + head.share.map_or(0.0, |_| house::S + if icon_share { 40.0 } else { 108.0 });
     let controls = |ui: &mut Ui, out: &mut HeadOut| {
         if let Some((mut scope, enabled)) = head.scope
             && scope_ui(ui, p, &mut scope, enabled)
@@ -703,7 +720,7 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
             let r = if icon_share {
                 ui.add_enabled_ui(enabled, |ui| house::icon_button(ui, "share", "Share", false)).inner
             } else {
-                ui.add_enabled(enabled, house::quiet_with(Some("share"), "Share", false).min_size(vec2(92.0, 32.0)))
+                ui.add_enabled(enabled, house::secondary("Share").icon(crate::icons::icon("share")))
             };
             house::target(ui.ctx(), &format!("{p}:share"), r.rect);
             out.share = r.clicked();

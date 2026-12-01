@@ -244,6 +244,18 @@ pub fn text_box(ui: &mut Ui, salt: &str, text: &mut dyn egui::TextBuffer, hint: 
     r
 }
 
+/// "Find a folder" and other in-list searches: the rounded search field with a search icon.
+pub fn search_box(ui: &mut Ui, salt: &str, text: &mut dyn egui::TextBuffer, hint: &str) -> egui::Response {
+    let r = ui::search_field_icon(ui, &look(), salt, text, hint, crate::icons::icon("search"));
+    target(ui.ctx(), salt, r.rect);
+    r
+}
+
+/// The shared two-part switch ([`ui::segmented`]); the clicked part's index, if any.
+pub fn segmented(ui: &mut Ui, labels: &[&str], chosen: usize, widths: &[f32]) -> Vec<egui::Response> {
+    ui::segmented(ui, &look(), labels, chosen, widths)
+}
+
 /// [`text_box`] for a password (dots instead of the text).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn password_box(ui: &mut Ui, salt: &str, text: &mut dyn egui::TextBuffer, hint: &str) -> egui::Response {

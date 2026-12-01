@@ -556,7 +556,8 @@ impl Home {
             let access = self.access_of(&f.path);
             folders.push((f.path.clone(), if yours { Section::Yours } else { Section::Server }, access));
         }
-        let counts = if mine { None } else { self.photos.counts.as_ref() };
+        // Counts on every row, My files too (mockup A); the note "Counts include subfolders" follows.
+        let counts = self.photos.counts.as_ref();
         self.photos.ftree.nodes = picture_nodes(&folders, counts);
         let library = self.photos.shell.scope == Scope::All;
         self.photos.ftree.selected = if library { None } else { self.photo_folder().filter(|p| p != root) };
@@ -607,8 +608,10 @@ impl Home {
         } else {
             self.photos.counts.as_ref().map(|c| {
                 let all = c.iter().filter(|(k, _)| under(k, &current)).map(|(_, n)| *n).sum();
-                foldertree::count_line(side, c.get(&current).copied().unwrap_or(0), all, ("picture", "pictures"))
+                foldertree::count_both(c.get(&current).copied().unwrap_or(0), all, ("picture", "pictures"))
             })
+            // Counts not loaded yet (opened straight into a folder): the grid's own number, on the chip row.
+            .or_else(|| Some(foldertree::count_line(side, self.photos.pics.len() as u64, self.photos.pics.len() as u64, ("picture", "pictures"))))
         };
         let access = (!library).then(|| self.access_of(&current));
         let title = parts.pop().unwrap_or_default();
