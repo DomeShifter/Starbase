@@ -1468,7 +1468,11 @@ impl PhotoMode {
         }
         // Esc clears the selection, Ctrl/⌘-A selects every picture listed (when no viewer, dialog
         // or text box has the keys).
-        let free = self.viewer.is_none() && self.pick.dialog.is_none() && self.pick.picker.is_none() && ctx.memory(|m| m.focused().is_none());
+        let free = self.viewer.is_none()
+            && !self.alb.share.is_open()
+            && self.pick.dialog.is_none()
+            && self.pick.picker.is_none()
+            && ctx.memory(|m| m.focused().is_none());
         self.keys_free = free;
         if free && !self.alb.selected.is_empty() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.clear_selection();
