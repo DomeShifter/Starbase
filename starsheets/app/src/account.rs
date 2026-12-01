@@ -600,6 +600,9 @@ struct PathUndo {
     removed: Vec<Json>,
 }
 
+/// Shown in Settings > Folders and > Photos until the lists arrive.
+const LOADING_FOLDERS: &str = "Loading folders…";
+
 /// The list's key in `GET api/library-paths` for a list name in the URL ("photos-only" → "photos_only").
 fn list_key(kind: &str) -> &'static str {
     match kind {
@@ -1840,7 +1843,7 @@ impl Account {
                 self.load_paths(ctx);
                 ctx.request_repaint_after(std::time::Duration::from_millis(200));
             }
-            house::note(ui, "Loading folders…");
+            house::note(ui, LOADING_FOLDERS);
             return;
         };
         let username = me().map(|m| m.username).unwrap_or_default();
@@ -2261,7 +2264,7 @@ impl Account {
             if !self.paths_asked.get() {
                 self.load_paths(ctx);
             }
-            house::note(ui, "Loading folders…");
+            house::note(ui, LOADING_FOLDERS);
             return;
         };
         let username = me().map(|m| m.username).unwrap_or_default();
