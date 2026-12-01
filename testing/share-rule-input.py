@@ -2,7 +2,7 @@
 Rule: Share is GREYED (never hidden) for viewers, commenters and items that failed to open, with the note
 "Only people who can change this folder can share it" on hover AND after a click/tap; editors and owners
 get it enabled. Photos albums: only the album's managers may share (the server refuses others).
-Args: BASE_URL --browser chromium|firefox --as USER --cases app:path:expect,...
+Args: BASE_URL --browser chromium|firefox [--width PX window width, default 1280] --as USER --cases app:path:expect,...
   app = sheets|docs|slides (header target bar:share) | drive (right-click menu row "Share…") | album (album:share)
          | details (Drive details dialog footer "Share…": the verify helper opens Details on the item first)
   path = the page to open as USER (a file/album already shared to USER with the role under test; set it up
@@ -25,6 +25,23 @@ base = next(a for a in args if a.startswith("http"))
 br = args[args.index("--browser") + 1] if "--browser" in args else "chromium"
 user = args[args.index("--as") + 1] if "--as" in args else "bob"
 cases = [c.split(":", 2) for c in args[args.index("--cases") + 1].split(",")]
+WIDTH = int(args[args.index("--width") + 1]) if "--width" in args else 1280
+
+
+class _S(U.Session):
+    def __enter__(self):
+        r = super().__enter__()
+        r.pg.set_viewport_size({"width": WIDTH, "height": 800})
+        return r
+
+    def shot(self, name):
+        return super().shot(f"w{WIDTH}-{br}-{name}")
+
+
+def Sess():  # noqa: E301,F811
+    return _S(browser=br, base=base)
+
+
 TARGET = {"sheets": "bar:share", "docs": "bar:share", "slides": "bar:share", "album": "album:share", "details": "Share…"}
 fails = []
 DIALOG = ("share:dialog", "share: done", "share: link", "Copy link", "Share link", "Done", "Cancel")
@@ -61,7 +78,7 @@ if "--auto" in args:
     # a Drive file and three albums (bob Viewer/Editor/Manager); then bob (and ada, the owner) are checked.
     tag = str(int(time.time()))[-6:]
     fid = {}
-    with U.Session(browser=br, base=base) as a:
+    with Sess() as a:
         a.sign_in("ada")
         for app, path, role in (("sheets", "/?new=1&test", "view"), ("sheets", "/?new=1&test", "edit"),
                                 ("docs", "/docs/?new=1&test", "comment"), ("docs", "/docs/?new=1&test", "edit"),
@@ -97,7 +114,7 @@ if "--auto" in args:
 else:
     AUTO = None
 
-with U.Session(browser=br, base=base) as s:
+with Sess() as s:
     s.sign_in(user)
     for app, path, expect in cases:
         if app in ("sheets", "docs", "slides"):
@@ -136,7 +153,7 @@ def share_target(s):
 
 if AUTO:
     for role, expect in (() if "--skipalbums" in args else (("viewer", "greyed"), ("editor", "greyed"), ("manager", "enabled"))):
-        with U.Session(browser=br, base=base) as b:
+        with Sess() as b:
             b.sign_in("bob").open("drive", tab="photos")
             b.wait_text("Albums", 20)
             b.click_text("Albums")
@@ -165,7 +182,7 @@ if AUTO:
                 check(f"album {role}: Share opens the share window", dlg)
             b.shot(f"share-album-{role}-{expect}")
     # Drive details: bob, "Shared with me", right-click the file, Details
-    with U.Session(browser=br, base=base) as b:
+    with Sess() as b:
         b.sign_in("bob").open("drive")
         b.click_text("Shared with me"); time.sleep(3)
         for nm, expect in (("rule-view", "greyed"), ("rule-edit", "enabled")):
