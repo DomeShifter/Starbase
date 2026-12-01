@@ -215,7 +215,7 @@ pub fn info_chip(ui: &mut Ui, label: &str, removable: bool) -> (Response, Option
 /// The "+ Add tag" pill on the dark Info panel: an outlined round button with an icon and a word.
 pub fn info_add_pill(ui: &mut Ui, paint: PaintIcon<'_>, label: &str) -> Response {
     let font = egui::FontId::proportional(text::NOTE);
-    let w = ui.fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), VIEW_TEXT).size().x);
+    let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), VIEW_TEXT).size().x;
     let (rect, r) = ui.allocate_exact_size(vec2(space::M + 16.0 + space::XS + w + space::M, CHIP_H), Sense::click());
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     back(ui, &r, None);
