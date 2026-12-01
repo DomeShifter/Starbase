@@ -60,8 +60,16 @@ async fn ai_tags_are_the_owners_switch_and_stay_apart_from_labels() {
     }
     assert_eq!(post(&app, "/api/photos/tags/models", "ada", json!({})).await.status, 403);
     // The owner: a model size, never a made-up one, and a body that says something.
+    // Card 110: turning AI tags on picks no model, so nothing downloads until the owner picks one.
+    let fresh = get(&app, "/api/photos/tags", Some("boss"), &[]).await;
+    assert_eq!(fresh.json["model_chosen"], false, "{}", fresh.json);
+    let on = post(&app, "/api/photos/tags", "boss", json!({"on": true})).await;
+    assert_eq!((on.json["on"].clone(), on.json["model_chosen"].clone()), (json!(true), json!(false)), "{}", on.json);
+    assert!(!ph.tags_model_chosen(), "on alone is not a model choice");
+    ph.with_db(|ix| tags::set_on(ix, false)).unwrap();
     let own = post(&app, "/api/photos/tags", "boss", json!({"model": "light"})).await;
     assert_eq!((own.status, &own.json["model"]), (200, &json!("light")), "{}", own.json);
+    assert_eq!(own.json["model_chosen"], true, "picking a size is the choice");
     assert!(own.json["download"].is_object(), "the owner sees the download state");
     assert_eq!(post(&app, "/api/photos/tags", "boss", json!({"model": "huge"})).await.status, 400);
     assert_eq!(post(&app, "/api/photos/tags", "boss", json!({})).await.status, 400);

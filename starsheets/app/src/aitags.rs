@@ -65,6 +65,16 @@ pub(crate) fn test_state() -> Json {
     STATE.with(|s| s.borrow().clone())
 }
 
+/// The heading and line shown once AI tags are on and no model is picked yet (card 110).
+pub(crate) const PICK_TITLE: &str = "Choose a model";
+pub(crate) const PICK_HELP: &str = "Nothing has been downloaded yet. Pick the model that suits this server below; picking it starts the download.";
+
+/// Whether the owner has picked a model (card 110). An older server that doesn't say counts as
+/// picked, as before.
+pub(crate) fn model_chosen(state: &Json) -> bool {
+    state["model_chosen"].as_bool() != Some(false)
+}
+
 /// The model the server says is chosen ("standard" when it says nothing).
 pub(crate) fn current_model(state: &Json) -> &str {
     state["model"].as_str().filter(|k| MODELS.iter().any(|m| m.key == *k)).unwrap_or("standard")
@@ -141,7 +151,16 @@ pub(crate) fn ui(ui: &mut Ui, ctx: &egui::Context, state: Option<&Json>, blocked
         ask = Some(Ask::On(on));
     }
     house::gap(ui);
-    let current = current_model(state);
+    // Card 110: turning AI tags on downloads nothing; the owner first picks a model here, seeing
+    // what each one costs, and picking it is what starts the download.
+    let chosen = model_chosen(state);
+    let current = if chosen { current_model(state) } else { "" };
+    if on && !chosen && can_toggle {
+        let r = house::section(ui, PICK_TITLE);
+        house::target(ctx, "settings:ai-tags-pick", r.rect);
+        house::note(ui, PICK_HELP);
+        ui.add_space(house::S);
+    }
     for m in &MODELS {
         let label = if have_model(state, m.key) { format!("{} ✔", m.name) } else { m.name.to_string() };
         let r = ui.add_enabled(can_toggle && free, egui::RadioButton::new(current == m.key, RichText::new(label).size(house::BODY)));
@@ -159,7 +178,7 @@ pub(crate) fn ui(ui: &mut Ui, ctx: &egui::Context, state: Option<&Json>, blocked
     house::gap(ui);
     let can_download = state["can_download"].as_bool() == Some(true);
     let have = have_model(state, current);
-    if can_download && !have && downloading.is_none() {
+    if chosen && can_download && !have && downloading.is_none() {
         let r = house::button_row(ui, "settings:ai-tags-download", "Model", "The chosen model is not on this server yet.", "Download model", free);
         if r.clicked() {
             ask = Some(Ask::Download);
@@ -225,7 +244,9 @@ pub(crate) fn ui(ui: &mut Ui, ctx: &egui::Context, state: Option<&Json>, blocked
             "model": current,
             "models": MODELS.iter().map(|m| json!({"key": m.key, "name": m.name, "help": model_help(m), "chosen": current == m.key})).collect::<Vec<_>>(),
             "haveModel": have,
-            "downloadButton": can_download && !have && downloading.is_none(),
+            "modelChosen": chosen,
+            "askToPick": on && !chosen && can_toggle,
+            "downloadButton": chosen && can_download && !have && downloading.is_none(),
             "downloading": downloading.as_ref().map(|(f, t)| json!({"fraction": f, "text": t})),
             "error": state["download"]["error"].clone(),
             "tagged": tagged,
@@ -260,6 +281,14 @@ mod describe_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_model_until_picked() {
+        assert!(!model_chosen(&json!({"model_chosen": false})));
+        assert!(model_chosen(&json!({"model_chosen": true})));
+        assert!(model_chosen(&json!({})), "older servers: as before");
+        assert!(PICK_HELP.contains("Nothing has been downloaded"));
+    }
 
     #[test]
     fn model_defaults_to_standard() {

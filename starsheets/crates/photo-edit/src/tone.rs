@@ -29,7 +29,7 @@ fn contrast_curve(y: f32, k: f32) -> f32 {
     y + (target - y) * k.abs()
 }
 
-fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+pub(crate) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -81,21 +81,121 @@ fn filter(name: FilterName, r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     }
 }
 
+/// Whites (`w`) and blacks (`b`), -1..=1, on a channel value: whites stretch (+) or pull in (-) the
+/// top end, blacks lift (+) or crush (-) the bottom end. Each fades out towards the other end, 0 is
+/// the identity, and the result stays monotonic.
+pub(crate) fn whites_blacks(v: f32, w: f32, b: f32) -> f32 {
+    let mut v = v;
+    if w != 0.0 {
+        let wp = 1.0 - 0.3 * w;
+        v += (v / wp - v) * smoothstep(0.25, 1.0, v);
+    }
+    if b != 0.0 {
+        let bs = -0.2 * b;
+        let target = (v - bs) / (1.0 - bs);
+        v += (target - v) * (1.0 - smoothstep(0.0, 0.75, v));
+    }
+    v.clamp(0.0, 1.0)
+}
+
+/// Mean over a (2r+1) window along rows or columns (edges repeat), via running sums.
+fn box_pass(src: &[f32], w: usize, h: usize, r: usize, rows: bool) -> Vec<f32> {
+    let (outer, inner) = if rows { (h, w) } else { (w, h) };
+    let at = |o: usize, i: usize| if rows { o * w + i } else { i * w + o };
+    let mut out = vec![0f32; src.len()];
+    let mut pre = vec![0f64; inner + 1];
+    for o in 0..outer {
+        for i in 0..inner {
+            pre[i + 1] = pre[i] + src[at(o, i)] as f64;
+        }
+        for i in 0..inner {
+            let (a, b) = (i.saturating_sub(r), (i + r).min(inner - 1));
+            out[at(o, i)] = ((pre[b + 1] - pre[a]) / (b + 1 - a) as f64) as f32;
+        }
+    }
+    out
+}
+
+/// Two box blurs each way: close to a Gaussian of the same reach.
+fn blur(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+    let mut v = src.to_vec();
+    for _ in 0..2 {
+        v = box_pass(&v, w, h, r, true);
+        v = box_pass(&v, w, h, r, false);
+    }
+    v
+}
+
+/// Dehaze and clarity: the two steps that look at a pixel's surroundings. They run first, on the
+/// picture as it is, with radii that follow the picture's size (so a small preview matches the
+/// full export). Dehaze removes a veil of airlight estimated from the blurred darkest channel
+/// (negative adds haze); clarity adds contrast to the mid-tones around a wide blur.
+fn local(img: &mut RgbaImage, e: &Edits) {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let side = w.max(h);
+    let mut px: Vec<[f32; 3]> = img.pixels().map(|p| [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0]).collect();
+    let dh = e.dehaze as f32 / 100.0;
+    if dh > 0.0 {
+        let dark: Vec<f32> = px.iter().map(|p| p[0].min(p[1]).min(p[2])).collect();
+        let d = blur(&dark, w, h, (side / 20).max(1));
+        let mut tops: Vec<f32> = px.iter().map(|p| p[0].max(p[1]).max(p[2])).collect();
+        let k = ((tops.len() as f32 * 0.99) as usize).min(tops.len() - 1);
+        let a = tops.select_nth_unstable_by(k, f32::total_cmp).1.clamp(0.6, 1.0);
+        for (p, d) in px.iter_mut().zip(d) {
+            let t = (1.0 - 0.7 * dh * d / a).max(0.35);
+            for c in p.iter_mut() {
+                *c = ((*c - a) / t + a).clamp(0.0, 1.0);
+            }
+        }
+    } else if dh < 0.0 {
+        let t = 1.0 + 0.5 * dh; // 1 down to 0.5
+        for p in px.iter_mut() {
+            for c in p.iter_mut() {
+                *c = *c * t + 0.85 * (1.0 - t);
+            }
+        }
+    }
+    let cl = e.clarity as f32 / 100.0;
+    if cl != 0.0 {
+        let l: Vec<f32> = px.iter().map(|p| luma(p[0], p[1], p[2])).collect();
+        let b = blur(&l, w, h, (side / 40).max(1));
+        for ((p, l), b) in px.iter_mut().zip(l).zip(b) {
+            let d = cl * (l - b) * 4.0 * l.clamp(0.0, 1.0) * (1.0 - l.clamp(0.0, 1.0));
+            for c in p.iter_mut() {
+                *c = (*c + d).clamp(0.0, 1.0);
+            }
+        }
+    }
+    for (o, p) in img.pixels_mut().zip(px) {
+        (o[0], o[1], o[2]) = (to_u8(p[0]), to_u8(p[1]), to_u8(p[2]));
+    }
+}
+
+/// The exposure and contrast curve on one value 0..=1 (what Auto reads the histogram through).
+pub(crate) fn exposure_contrast(v: f32, exposure: f32, contrast: i32) -> f32 {
+    let y = if exposure != 0.0 { linear_to_srgb((srgb_to_linear(v) * 2f32.powf(exposure)).min(1.0)) } else { v };
+    contrast_curve(y, contrast as f32 / 100.0)
+}
+
 fn to_u8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
 pub(crate) fn apply(img: &mut RgbaImage, e: &Edits) {
+    if (e.clarity != 0 || e.dehaze != 0) && img.width() > 0 && img.height() > 0 {
+        local(img, e);
+    }
     // Exposure (linear light) and contrast are per channel: one 256-entry table.
     let mut lut = [0f32; 256];
     let ev = 2f32.powf(e.exposure);
     let k = e.contrast as f32 / 100.0;
+    let (wh, bl) = (e.whites as f32 / 100.0, e.blacks as f32 / 100.0);
     for (c, v) in lut.iter_mut().enumerate() {
         let mut y = c as f32 / 255.0;
         if e.exposure != 0.0 {
             y = linear_to_srgb((srgb_to_linear(y) * ev).min(1.0));
         }
-        *v = contrast_curve(y, k);
+        *v = whites_blacks(contrast_curve(y, k), wh, bl);
     }
     let (hl, sh) = (e.highlights as f32 / 100.0, e.shadows as f32 / 100.0);
     let hs = hl != 0.0 || sh != 0.0;
@@ -156,6 +256,22 @@ mod tests {
                 let v = l + highlights_shadows(l, h, s);
                 assert!(v >= prev - 1e-6, "h/s {h},{s} not monotonic at {l}");
                 assert!((-1e-6..=1.0 + 1e-6).contains(&v));
+                prev = v;
+            }
+        }
+    }
+
+    #[test]
+    fn whites_blacks_are_identity_at_zero_and_monotonic() {
+        for i in 0..=1000 {
+            let v = i as f32 / 1000.0;
+            assert_eq!(whites_blacks(v, 0.0, 0.0), v);
+        }
+        for (w, b) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 1.0)] {
+            let mut prev = -1.0;
+            for i in 0..=1000 {
+                let v = whites_blacks(i as f32 / 1000.0, w, b);
+                assert!(v >= prev - 1e-6, "w/b {w},{b} not monotonic at {i}");
                 prev = v;
             }
         }
