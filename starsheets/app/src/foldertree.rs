@@ -622,7 +622,11 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
         }
         let line_top = ui.cursor().top();
         house::side_line(ui);
-        house::target(ui.ctx(), &format!("{p}:menu:line"), Rect::from_min_size(egui::pos2(ui.cursor().left(), line_top), vec2(ui.available_width(), 23.0)));
+        house::target(
+            ui.ctx(),
+            &format!("{p}:menu:line"),
+            Rect::from_min_size(egui::pos2(ui.cursor().left(), line_top), vec2(ui.available_width(), 23.0)),
+        );
         for v in menu.views {
             let count = v.count.map(thousands);
             let out = house::side_row(
@@ -1491,7 +1495,13 @@ mod tests {
         fn many(n: usize) -> Tree {
             let mut t = super::menu_tree();
             for i in 0..n {
-                t.nodes.push(Node { id: format!("x:F{i:02}"), name: format!("Folder {i:02}"), kind: Kind::Added, count: Some(7), ..Default::default() });
+                t.nodes.push(Node {
+                    id: format!("x:F{i:02}"),
+                    name: format!("Folder {i:02}"),
+                    kind: Kind::Added,
+                    count: Some(7),
+                    ..Default::default()
+                });
             }
             t
         }
@@ -1501,7 +1511,19 @@ mod tests {
         #[test]
         fn owner_menu_top_to_bottom() {
             let h = menu_h(super::menu_tree(), vec2(300.0, 800.0), None, false);
-            let order = ["drive:new", "drive:tree:row:m:", "drive:tree:row:x:Zeta", "drive:tree:row:x:Alpha", "drive:tree:row:s:sam/Holiday", "drive:tree:row:e:", "drive:menu:line", "drive:menu:view:recent", "drive:menu:view:starred", "drive:menu:view:bin", "drive:menu:storage"];
+            let order = [
+                "drive:new",
+                "drive:tree:row:m:",
+                "drive:tree:row:x:Zeta",
+                "drive:tree:row:x:Alpha",
+                "drive:tree:row:s:sam/Holiday",
+                "drive:tree:row:e:",
+                "drive:menu:line",
+                "drive:menu:view:recent",
+                "drive:menu:view:starred",
+                "drive:menu:view:bin",
+                "drive:menu:storage",
+            ];
             let ys: Vec<f32> = order.iter().map(|n| y(&h, n)).collect();
             assert!(ys.windows(2).all(|w| w[0] < w[1]), "{order:?} {ys:?}");
             // The 10 px gap before Everyone's files (rows are 34 apart otherwise).
