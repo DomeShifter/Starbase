@@ -139,16 +139,14 @@ pub fn edit(ui: &mut Ui, name: &str, text: &mut String, kind: Kind) -> egui::Res
     let output = match kind {
         Kind::Line => house::field(text, house::BODY).id(id).desired_width(f32::INFINITY).show(ui),
         Kind::Title => house::field(text, 20.0).id(id).desired_width(f32::INFINITY).show(ui),
-        Kind::Fill(fill) => {
-            egui::TextEdit::multiline(text)
-                .id(id)
-                .font(egui::FontId::proportional(house::BODY))
-                .margin(vec2(house::S, house::XS))
-                .desired_rows(4)
-                .min_size(vec2(0.0, fill))
-                .desired_width(f32::INFINITY)
-                .show(ui)
-        }
+        Kind::Fill(fill) => egui::TextEdit::multiline(text)
+            .id(id)
+            .font(egui::FontId::proportional(house::BODY))
+            .margin(vec2(house::S, house::XS))
+            .desired_rows(4)
+            .min_size(vec2(0.0, fill))
+            .desired_width(f32::INFINITY)
+            .show(ui),
     };
     let response = output.response.response.clone();
     let changed = *text != before;

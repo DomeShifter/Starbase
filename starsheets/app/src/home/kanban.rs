@@ -354,15 +354,18 @@ fn card_side(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
             ui.add_space(house::S);
             ui.label("Column");
             let valid = !f.card.title.trim().is_empty();
-            let menu = egui::ComboBox::from_id_salt("kanban_card_column").width(ui.available_width() - 8.0).selected_text(&f.board.columns[*f.to].name).show_ui(ui, |ui| {
-                for (i, column) in f.board.columns.iter().enumerate() {
-                    let option = ui.add_enabled(valid, egui::Button::selectable(i == *f.to, &column.name));
-                    if target(ui, &format!("kanban:move-to:{i}"), option) {
-                        *f.to = i;
-                        ui.close();
+            let menu = egui::ComboBox::from_id_salt("kanban_card_column")
+                .width(ui.available_width() - 8.0)
+                .selected_text(&f.board.columns[*f.to].name)
+                .show_ui(ui, |ui| {
+                    for (i, column) in f.board.columns.iter().enumerate() {
+                        let option = ui.add_enabled(valid, egui::Button::selectable(i == *f.to, &column.name));
+                        if target(ui, &format!("kanban:move-to:{i}"), option) {
+                            *f.to = i;
+                            ui.close();
+                        }
                     }
-                }
-            });
+                });
             house::target(ui.ctx(), "kanban:move", menu.response.rect);
         }
         ui.add_space(house::S);
@@ -954,7 +957,14 @@ impl Kanban {
         let (mut save, trash, reload) = (flow.save, flow.trash, flow.reload);
         let mut close = false;
         if self.ask_save {
-            let (answer, dismissed, rects) = blocks::question_dialog(ctx, look, "kanban-ask-save", "Save changes?", "This card has changes that are not saved yet.", &["Discard", "Save"]);
+            let (answer, dismissed, rects) = blocks::question_dialog(
+                ctx,
+                look,
+                "kanban-ask-save",
+                "Save changes?",
+                "This card has changes that are not saved yet.",
+                &["Discard", "Save"],
+            );
             if let [discard, keep] = rects[..] {
                 house::target(ctx, "kanban:ask-discard", discard);
                 house::target(ctx, "kanban:ask-save", keep);
@@ -1467,7 +1477,13 @@ mod panel_layout_tests {
             k.borrow_mut().edit_ui(ui);
             let c = ui.ctx();
             let get = |n: &str| house::target_rect(c, n).unwrap_or(egui::Rect::NOTHING);
-            *seen.borrow_mut() = [get("kanban:card-window"), get("kanban:archive-card"), get("kanban:save-card"), get("kanban:card-description"), get("kanban:card-side")];
+            *seen.borrow_mut() = [
+                get("kanban:card-window"),
+                get("kanban:archive-card"),
+                get("kanban:save-card"),
+                get("kanban:card-description"),
+                get("kanban:card-side"),
+            ];
         });
         harness.run();
         harness.run();

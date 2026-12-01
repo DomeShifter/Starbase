@@ -77,7 +77,7 @@ pub fn more_button(ui: &mut Ui, look: &Look, what: &str) -> Response {
 fn round_button(ui: &mut Ui, look: &Look, d: f32, what: &str, draw: impl FnOnce(&egui::Painter, egui::Pos2, Stroke)) -> Response {
     let (r, resp) = ui.allocate_exact_size(vec2(d, d), Sense::click());
     let what_owned = what.to_owned();
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &what_owned));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &what_owned));
     if resp.hovered() || resp.has_focus() {
         ui.painter().circle_filled(r.center(), d / 2.0, look.hover);
     }
@@ -132,14 +132,16 @@ pub fn big_dialog<S>(
         color: egui::Color32::from_black_alpha(60),
     });
     let mut parts = (Rect::NOTHING, Rect::NOTHING);
-    let shown = egui::Modal::new(egui::Id::new(("starbase_big_dialog", id))).frame(frame).backdrop_color(scrim()).show(ctx, |ui| {
+    let shown = egui::Modal::new(egui::Id::unique(("starbase_big_dialog", id))).frame(frame).backdrop_color(scrim()).show(ctx, |ui| {
         ui.set_min_size(rect.size());
         ui.set_max_size(rect.size());
         let rect = ui.max_rect();
         let line = Stroke::new(1.0, look.edge);
         // Header: title field | ⋮ | X.
         let head = Rect::from_min_size(rect.min, vec2(rect.width(), BIG_DIALOG_HEADER));
-        let mut h = ui.new_child(egui::UiBuilder::new().max_rect(head.shrink2(vec2(space::L, space::S))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        let mut h = ui.new_child(
+            egui::UiBuilder::new().max_rect(head.shrink2(vec2(space::L, space::S))).layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
         h.spacing_mut().item_spacing.x = space::S;
         let close = close_button(&mut h, look, &format!("Close {what}"));
         let more = more_button(&mut h, look, "More");
@@ -190,7 +192,8 @@ pub fn big_dialog<S>(
             |ui, s| {
                 let r = ui.max_rect();
                 ui.painter().hline(r.x_range(), r.top(), line);
-                let mut f = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink2(vec2(space::XL, 0.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+                let mut f =
+                    ui.new_child(egui::UiBuilder::new().max_rect(r.shrink2(vec2(space::XL, 0.0))).layout(egui::Layout::top_down(egui::Align::Min)));
                 footer(&mut f, s);
                 ui.allocate_rect(Rect::from_min_size(r.min, vec2(r.width(), f.min_rect().height())), Sense::hover());
             },
@@ -212,7 +215,7 @@ pub fn question_dialog(ctx: &egui::Context, look: &Look, id: &str, title: &str, 
         .inner_margin(Margin::same(space::XL as i8))
         .corner_radius(CornerRadius::same(DIALOG_RADIUS))
         .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(60) });
-    let shown = egui::Modal::new(egui::Id::new(("starbase_question", id))).frame(frame).show(ctx, |ui| {
+    let shown = egui::Modal::new(egui::Id::unique(("starbase_question", id))).frame(frame).show(ctx, |ui| {
         ui.set_width(360.0);
         ui.label(egui::RichText::new(title).size(crate::current::text::TITLE).color(look.text));
         ui.add_space(space::M);
