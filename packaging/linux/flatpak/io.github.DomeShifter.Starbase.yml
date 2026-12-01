@@ -238,11 +238,11 @@ modules:
           - slides
       # icons.sh reads the apps' SVGs; only these files are needed from the app folders.
       - type: file
-        path: ../../../starsheets/app/favicon.svg
-        dest: starsheets/app
+        path: ../../../starsheets/app/icons/starsheets.svg
+        dest: starsheets/app/icons
       - type: file
-        path: ../../../starsheets/app/stardrive.svg
-        dest: starsheets/app
+        path: ../../../starsheets/app/icons/stardrive.svg
+        dest: starsheets/app/icons
       - type: file
         path: ../../../stardocs/app/icons/stardocs_logo.svg
         dest: stardocs/app/icons
