@@ -19,6 +19,8 @@ def main():
     with Session(br, base=base, theme="light") as s:
         tg = lambda: s.snapshot("targets") or {}
         sc = lambda: (s.snapshot("home.account.scheme") or s.snapshot("account.scheme") or {})
+        def ck(name, **kw):  # busy box: wait for the target (missing after 40 s = the click below fails loudly)
+            s.wait_for(lambda: name in tg(), secs=40); s.click_text(name, **kw)
         s.pg.emulate_media(color_scheme="light")
         for cs, want_dark in (("dark", True), ("light", False)):
             pgx = s.ctx.new_page(); pgx.emulate_media(color_scheme=cs); pgx.goto(s.base + "/", wait_until="commit")
@@ -26,41 +28,41 @@ def main():
             lum = pgx.evaluate("(()=>{const m=getComputedStyle(document.getElementById('ss_signin_back') || document.body).backgroundColor.match(/\\d+/g).map(Number);return (m[0]+m[1]+m[2])/3})()")
             rec(f"sign-in page follows browser ({cs})", (lum < 128) == want_dark, lum); pgx.screenshot(path=f"shots/{br}-signin-{cs}.png"); pgx.close()
         s.sign_in("ada"); s.open("drive", path="/?test"); time.sleep(2)
-        s.click_text("account:avatar", button=3)
+        ck("account:avatar", button=3)
         rec("Settings opens on Appearance", s.wait_for(lambda: tg().get("appearance:now"), secs=8))
         t = tg(); xs = [t.get(f"appearance:scheme:{k}", [0])[0] for k in ("system", "light", "dark")]
         rec("three parts, left to right: Match system, Light, Dark", all(xs) and xs == sorted(xs), xs)
         rec("default is Match system", sc().get("choice") == "system", sc())
         s.shot(f"{br}-1-default-light")
-        s.click_text("appearance:scheme:dark"); time.sleep(1)
+        ck("appearance:scheme:dark"); time.sleep(1)
         rec("Dark: choice saved and dark showing", sc().get("choice") == "dark" and sc().get("dark") is True, sc()); s.shot(f"{br}-2-dark")
-        s.pg.reload(); time.sleep(3)
-        s.click_text("account:avatar", button=3); s.wait_for(lambda: tg().get("appearance:now"), secs=8)
+        s.pg.reload(wait_until="commit"); time.sleep(3)
+        ck("account:avatar", button=3); s.wait_for(lambda: tg().get("appearance:now"), secs=8)
         rec("Dark survives a reload", sc().get("choice") == "dark", sc())
-        s.click_text("appearance:scheme:system"); time.sleep(1)
+        ck("appearance:scheme:system"); time.sleep(1)
         s.pg.emulate_media(color_scheme="dark"); time.sleep(2)
         rec("Match system turns dark live, no reload", sc().get("dark") is True and sc().get("system_dark") is True, sc()); s.shot(f"{br}-3-system-dark")
-        s.click_text("appearance:scheme:light"); time.sleep(1)
+        ck("appearance:scheme:light"); time.sleep(1)
         rec("Light wins over a dark computer", sc().get("dark") is False, sc()); s.shot(f"{br}-4-light-on-dark-computer")
         s.pg.emulate_media(color_scheme="light")
         # mockup gate: Settings > Appearance at 1280/960/640, light + dark
         for k in ("light", "dark"):
-            s.click_text(f"appearance:scheme:{k}"); time.sleep(1)
+            ck(f"appearance:scheme:{k}"); time.sleep(1)
             for w in (1280, 960, 640):
                 s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(1.5)
                 if not tg().get("appearance:now"):
-                    s.click_text("account:avatar", button=3); s.wait_for(lambda: tg().get("appearance:now"), secs=8)
+                    ck("account:avatar", button=3); s.wait_for(lambda: tg().get("appearance:now"), secs=8)
                 rec(f"Appearance visible at {w} {k}", bool(tg().get("appearance:now")), tg().get("appearance:now")); s.shot(f"{br}-mock-{w}-{k}")
         s.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(1)
         # Photos stays dark under Light
-        s.click_text("appearance:scheme:light"); time.sleep(1)
+        ck("appearance:scheme:light"); time.sleep(1)
         s.pg.keyboard.press("Escape"); s.open("drive", tab="photos"); time.sleep(3)
         rec("Photos under Light: choice light", sc().get("choice") == "light", sc()); s.shot(f"{br}-6-photos-under-light")
         # the choice reaches Docs and Slides (one shared reader): Dark, Light, Match system
         def pick(k):
             s.open("drive", path="/?test"); time.sleep(2)
-            s.click_text("account:avatar", button=3); s.wait_for(lambda: tg().get("appearance:now"), secs=8)
-            s.click_text(f"appearance:scheme:{k}"); time.sleep(1)
+            ck("account:avatar", button=3); s.wait_for(lambda: tg().get("appearance:now"), secs=8)
+            ck(f"appearance:scheme:{k}"); time.sleep(1)
         def app_dark(app):
             s.open(app); time.sleep(3)
             if app == "docs": v = s.snapshot("theme.interface"); return None if v is None else v == "dark"
@@ -75,12 +77,35 @@ def main():
             for app in ("docs", "slides"):
                 got = app_dark(app); rec(f"Match system, browser {cs}: {app}", got is not None and got == want, got)
         s.pg.emulate_media(color_scheme="light")
-        # smoke: click into content, type, wheel
+        # smoke (card 109): Drive, Docs, Slides: click into the content, type, wheel-scroll; each must take effect
         s.pg.evaluate("localStorage.removeItem('starbase_drive_dark'); localStorage.setItem('starbase.scheme','light')")
-        s.open("drive", path="/?test"); time.sleep(2)
-        before = s.snapshot() or {}
-        s.pg.mouse.wheel(0, 400); time.sleep(1); s.shot(f"{br}-8-after-wheel")
-        rec("smoke: page still responds after wheel", bool(s.snapshot()), "")
+        from urllib.parse import quote
+        req = s.pg.request; tag = f"c121s{br[:2]}{int(time.time()) % 100000}"
+        fol = req.post(f"{s.base}/api/folders?path=ada&name={quote(tag)}").json()["path"]
+        for i in range(40): req.post(f"{s.base}/api/files?folder={quote(fol)}&name={tag}-{i:02d}.txt&as_is=1", data=b"x")
+        s.open("drive", path="/?test"); s.hook("home:photos", on=False); time.sleep(2)  # Drive remembers the Photos tab from above
+        if not s.wait_for(lambda: "drive:search" in tg(), secs=30): s.shot(f"{br}-8-no-search"); rec("smoke drive: search box shown", False, sorted(tg())[:15])
+        s.click_text("drive:search"); s.pg.keyboard.type(tag, delay=30)
+        rec("smoke drive: typing reaches search", s.wait_for(lambda: tag in str((s.snapshot("home") or {}).get("search")), secs=10), (s.snapshot("home") or {}).get("search"))
+        it = f"item:{tag}-03.txt"
+        ok = s.wait_for(lambda: tg().get(it), secs=10)
+        if not ok: rec("smoke drive: item listed", False, it)
+        else:
+            ck(it)
+            rec("smoke drive: click selects an item", s.wait_for(lambda: (s.snapshot("home") or {}).get("selected") == 1, secs=10), (s.snapshot("home") or {}).get("selected"))
+            y0 = tg()[it][1]; s.pg.mouse.move(tg()[it][0] + 40, y0 + 10); s.pg.mouse.wheel(0, 1500); time.sleep(1.5)
+            y1 = (tg().get(it) or [0, None])[1]
+            rec("smoke drive: wheel scrolls the list", y1 != y0, (y0, y1))
+        s.shot(f"{br}-8-smoke-drive")
+        for app in ("docs", "slides"):
+            s.open(app); time.sleep(4)
+            clip = {"x": 200, "y": 150, "width": 800, "height": 500}
+            a0 = s.pg.screenshot(clip=clip); before = str(s.snapshot())
+            s.pg.mouse.click(640, 420); time.sleep(1); a0 = s.pg.screenshot(clip=clip); s.pg.keyboard.type("smokeword", delay=20); time.sleep(1.5)
+            a1 = s.pg.screenshot(clip=clip)
+            rec(f"smoke {app}: click + typing changes the content", "smokeword" in str(s.snapshot()) or a1 != a0, "")
+            s.pg.mouse.move(640, 420); s.pg.mouse.wheel(0, 900); time.sleep(1.5)
+            rec(f"smoke {app}: wheel scrolls the content", s.pg.screenshot(clip=clip) != a1, ""); s.shot(f"{br}-8-smoke-{app}")
     # old Dark switch carries over (own session: the harness theme= option rewrites that key on every load)
     with Session(br, base=base) as s:
         sc = lambda: (s.snapshot("home.account.scheme") or s.snapshot("account.scheme") or {})
