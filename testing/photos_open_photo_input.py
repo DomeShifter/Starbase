@@ -11,8 +11,7 @@ Expects (desktop window, Photos is dark only):
  5. More (viewer:more) lists slideshow, rotate, add to album, open with and Move to bin (viewer:more:bin) last.
  6. No grid hover label ("name\\ndate" tooltip) on top of the open photo.
  7. Info (viewer:info) opens the right side panel (viewer:info-panel).
- 8. Inside an album I own: Share (viewer:share) opens the album's Share dialog (albumshare:dialog) over the photo;
-    home.photos.viewer.share_open is true. Outside an album there is no Share button (single-photo share = step 10).
+ 8. Share (viewer:share) on the bar opens the photo's own Share dialog (share:dialog) over the photo.
 Not built: "Show in folder" in More (needs a Drive-path jump; listed in the PR)."""
 import glob, os, sys, time, urllib.parse
 sys.path.insert(0, os.path.expanduser("~/.claude/tools")); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -72,21 +71,9 @@ def main():
     S.click_text("viewer:info"); time.sleep(1)
     rec("7 Info side panel", "viewer:info-panel" in tg() and vw().get("info"))
     S.shot(f"{tag}-3-info")
-    rec("8 no Share outside an album", "viewer:share" not in tg())
-    S.key("Escape"); S.key("Escape"); time.sleep(1)
-    # 8: into an album, open the photo, Share.
-    ids = [x["id"] for x in pg.request.get(f"{S.base}/api/photos?all=1").json()["photos"][:2]]
-    r = pg.request.post(f"{S.base}/api/photos/albums", data={"name": f"Share {tag}", "files": ids}); assert r.ok, r.text()
-    pg.reload(wait_until="commit"); time.sleep(3); S.open("drive", tab="photos"); time.sleep(4)
-    S.click_text("tab-Albums") if "tab-Albums" in tg() else S.click_text("Albums"); time.sleep(2)
-    S.click_text(f"album-card:Share {tag}"); time.sleep(3)
-    S.shot(f"{tag}-album")
-    for (x0, y0) in [(420, 330), (420, 400), (480, 300), (380, 450)]:  # the album grid has no tile targets: try the first tile's area
-        if vw().get("id"): break
-        pg.mouse.dblclick(x0, y0); time.sleep(2)
-    rec("8 Share on the bar in an album", "viewer:share" in tg() and vw().get("share_from_bar"))
+    rec("8 Share on the bar", "viewer:share" in tg())
     S.click_text("viewer:share"); time.sleep(2)
-    rec("8 album Share dialog over the photo", vw().get("share_open") and "albumshare:dialog" in tg())
+    rec("8 Share dialog over the photo", "share:dialog" in tg() and bool(vw().get("id")))
     S.shot(f"{tag}-4-share")
     print(f"{sum(res)}/{len(res)} passed", flush=True)
     return 0 if all(res) else 1
