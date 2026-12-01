@@ -610,6 +610,11 @@ impl Kanban {
         let mut destination = None;
         let mut rename = None;
         let width = ((ui.available_width() - 72.0) / 3.0).clamp(286.0, 380.0);
+        // Drive's "+ New" pill (card 115), worded for the board; above the columns so it never
+        // scrolls out of sight on a wide board.
+        if writable && super::header::pill_button(ui, "kanban:new-column", "add", "New column").clicked() {
+            self.column = Some(ColumnEditor { index: None, name: String::new(), limit: 0, colour: None });
+        }
         egui::ScrollArea::horizontal().id_salt("kanban_columns").show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 for (index, column) in board.columns.iter().enumerate() {
@@ -777,10 +782,6 @@ impl Kanban {
                             }
                         }
                     });
-                }
-                // Drive's "+ New" pill (card 115): the same blue button, worded for the board.
-                if writable && super::header::pill_button(ui, "kanban:new-column", "add", "New column").clicked() {
-                    self.column = Some(ColumnEditor { index: None, name: String::new(), limit: 0, colour: None });
                 }
             });
         });
