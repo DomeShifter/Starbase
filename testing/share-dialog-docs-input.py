@@ -23,7 +23,7 @@ def tg(s):
 
 
 def dlg(s):
-    return U.dig(s.snapshot(), "dialogs", "shareDialog", default=None) or {}
+    return U.dig(s.snapshot(), "shell", "dialogs", "shareDialog", default=None) or {}
 
 
 def api(s, method, path, body=None):
@@ -59,13 +59,16 @@ def smoke(s, w, h, tag):
     for _ in range(45):
         subprocess.run(["xdotool", "key", "Return"])
     time.sleep(1.5)
-    clip = {"x": w // 2 - 150, "y": 150, "width": 300, "height": h - 250}
-    a = s.pg.screenshot(clip=clip)
+    def pages():
+        r = U.dig(s.snapshot(), "shell", "pageRects", default=None)
+        assert r, f"{tag} smoke wheel scroll: no shell.pageRects in the snapshot"
+        return r
+    a = pages()
     s._at(w // 2, int(h * 0.55))
     for _ in range(8):
         subprocess.run(["xdotool", "click", "4"]); time.sleep(0.2)
     time.sleep(1.5)
-    assert s.pg.screenshot(clip=clip) != a, f"{tag} smoke wheel scroll: page did not move"
+    assert pages() != a, f"{tag} smoke wheel scroll: page did not move (pageRects {a[0]} unchanged)"
 
 
 def run(browser, size, dark):
