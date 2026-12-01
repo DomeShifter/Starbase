@@ -9,6 +9,7 @@ Docs: version history Restore shows the same bar with Undo.
 Run: python3 testing/message-bar-input.py --testn N [--browsers chromium,firefox] [--dump]
 """
 import argparse
+import os
 import subprocess
 import sys
 import time
@@ -17,7 +18,24 @@ from pathlib import Path
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, ship_and_run  # noqa: E402
 
+
+
+def seed_server():
+    """After a server reset there is no Drive item and no Photos: put the repo seed kit's sets in (idempotent:
+    a set that already exists is left alone), so the checks never depend on what an earlier run left behind."""
+    argv = sys.argv
+    testn = argv[argv.index("--testn") + 1]
+    seed = str(Path(__file__).resolve().parent / "seed.py")
+    for st in ("dates", "types"):  # dates = pictures for Photos; types = files for Drive
+        r = subprocess.run([os.environ.get("SEED_PY", sys.executable), "-I", seed, "--url", f"http://192.168.178.105:{3100 + int(testn)}",
+                            "--user", "ada", "--password", "adapassword", "--set", st, "--folder", f"seed-{st}"],
+                           capture_output=True, text=True)
+        print(f"seed {st}: rc={r.returncode} {(r.stdout + r.stderr).strip()[-120:]}", flush=True)
+
+
 if "--remote" not in sys.argv:
+    if "--no-seed" not in sys.argv and "--dump" not in sys.argv:
+        seed_server()
     sys.exit(ship_and_run(str(Path(__file__).resolve()), sys.argv[1:], "/tmp/message-bar", shots_to=str(Path.home() / ".cache/starbase-shots/toast1v")))
 
 ap = argparse.ArgumentParser()
@@ -28,6 +46,7 @@ ap.add_argument("--widths", default="1280,400")
 ap.add_argument("--apps", default="drive,photos,notes,docs")
 ap.add_argument("--testn", type=int, required=True)
 ap.add_argument("--dump", action="store_true")
+ap.add_argument("--no-seed", action="store_true")
 a = ap.parse_args()
 fails = []
 
@@ -154,23 +173,38 @@ def smoke(s, app, tag):
         check(False, f"{tag}: smoke search box {box} missing")
 
 
+def docs_saved(s, secs=60):
+    end = time.time() + secs
+    while time.time() < end:
+        if s.snapshot("shell.saveIcon") == "saved":
+            return True
+        time.sleep(0.3)
+    return False
+
+
 def docs_restore(s, tag):
     s.open("docs"); time.sleep(3)
     s.click_xy(640, 420)
-    subprocess.run(["xdotool", "type", "--delay", "60", "first"]); time.sleep(4)
-    subprocess.run(["xdotool", "type", "--delay", "60", " second"]); time.sleep(5)
+    subprocess.run(["xdotool", "type", "--delay", "60", "First"]); docs_saved(s); time.sleep(2)  # version 1
+    subprocess.run(["xdotool", "type", "--delay", "60", " second"]); docs_saved(s); time.sleep(2)  # version 2
     x, y = s._locate("save-icon")
     s.click_xy(x, y, settle=3)
     s.shot(f"{tag}-docs-history")
-    s.click_xy(1100, 255, settle=2)  # the older version row in the panel (the panel has no per-row hook target)
-    s.click_text("history-restore", settle=1.5)
+    s.click_xy(1150, 277, settle=2)  # the older version row in the panel (no per-row hook target)
+    s.shot(f"{tag}-docs-picked")
+    check("history:restore" in targets(s), f"{tag}: docs history has Restore: {[n for n in targets(s) if 'history' in n]}")
+    s.click_text("history:restore", settle=1.5)
     s.wait_for(lambda: shown(s), secs=8)
     s.shot(f"{tag}-docs-restore")
     ts = targets(s)
-    check("message-bar:action" in ts, f"{tag}: docs restore shows the message bar with Undo: {[n for n in ts if 'bar' in n]}")
-    if "message-bar:action" in ts:
-        s.click_text("message-bar:action"); time.sleep(1.5)
-        check("first second" in (s.snapshot("text") or "").replace("  ", " ") or "second" in (s.snapshot("text") or ""), f"{tag}: docs Undo brings the text back: {s.snapshot('text')!r}")
+    txt = (s.snapshot("text") or "").strip()
+    check(txt == "First", f"{tag}: docs text went back to First: {txt!r}")
+    undo = "message-bar:action" if "message-bar:action" in ts else None
+    check(undo is not None, f"{tag}: docs restore shows the shared bar with Undo: {[n for n in ts if 'bar' in n or 'undo' in n]}")
+    if undo:
+        s.click_text(undo); time.sleep(2)
+        txt = (s.snapshot("text") or "").strip()
+        check(txt == "First second", f"{tag}: docs Undo brings back First second: {txt!r}")
 
 
 if a.dump:
