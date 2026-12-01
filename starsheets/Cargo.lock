@@ -9197,6 +9197,7 @@ dependencies = [
  "egui_kittest",
  "js-sys",
  "log",
+ "pulldown-cmark",
  "starbase-savestate",
  "wasm-bindgen",
  "web-sys",

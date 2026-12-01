@@ -241,6 +241,7 @@ fn new_on_server(folder: &str) -> Result<(String, String), String> {
     let server = starbase_connect::saved().ok_or("this computer isn't connected to a Starbase server")?;
     let mut app = SlideApp::new(Session::new(), Services::default());
     app.run("file.new", serde_json::json!({}))?;
+    crate::fonts::default_look(&mut app.session);
     let doc = app.session.active().map(|d| d.doc.clone()).ok_or("no presentation")?;
     let bytes = deckcraft_engine::cmd::file::save_bytes(&doc, "pptx").map_err(|e| e.to_string())?;
     crate::serverfile::create(&starbase_connect::Renewing::new(server), folder, localfile::NEW_NAME, &bytes)

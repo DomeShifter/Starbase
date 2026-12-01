@@ -24,7 +24,7 @@ JSON.parse(await starslides.wait(starslides.state())) // the window and presenta
 view only, theme), `documents` (title, unsaved changes, file name: always a .pptx on the server),
 `slides` (count), `current`, `view`, `notes`, `pane`, `tool`, `format`, `showing` (slideshow on),
 `status`, `author` (who signs new comments), `fonts` (the families DeckCraft can draw with:
-Inter at once; Liberation Sans, Carlito and Caladea once fetched), `theme` (`mode`, `dark`, and
+Roboto and Inter at once; Liberation Sans, Carlito and Caladea once fetched), `theme` (`mode`, `dark`, and
 whether DeckCraft's half and egui are dark too).
 
 Our own commands: `slides.new`, `slides.home`, `slides.rename {name}`, `slides.download {format:

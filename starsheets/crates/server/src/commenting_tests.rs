@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 
 use std::io::{Read, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
@@ -106,7 +106,7 @@ async fn setup() -> (Shared, String, String, String, String, String) {
     let app: Shared = Arc::new(crate::App {
         store: st,
         base: dir,
-        lock: Mutex::new(()),
+        lock: &store::LOCK,
         location: "here".into(),
         auth: true,
         site: None,

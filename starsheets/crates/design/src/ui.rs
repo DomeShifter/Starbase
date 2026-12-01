@@ -22,12 +22,16 @@ pub mod folder_picker;
 pub use folder_picker::*;
 pub mod pages;
 pub use pages::*;
+pub mod chip;
 pub mod people_picker;
 #[cfg(test)]
 mod shared_parts_f_tests;
 pub mod shortcuts;
 pub use shortcuts::*;
 pub mod version_history;
+pub use chip::{ChipIcon, ChipTone, LABEL_COLOURS, due_chip, icon_chip, label_chip, label_chip_removable, label_colour_swatches, label_colours};
+pub mod calendar;
+pub use calendar::{Calendar, CalendarOut, calendar};
 
 const fn rgb(hex: crate::Hex) -> Color32 {
     let [r, g, b] = crate::parts(hex);
