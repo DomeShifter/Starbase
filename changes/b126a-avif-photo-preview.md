@@ -1,0 +1,1 @@
+- Drive: AVIF pictures now open in the Photos viewer like every other picture, instead of the older Drive picture preview (card 126).

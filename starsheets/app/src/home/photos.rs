@@ -1033,6 +1033,12 @@ impl PhotoMode {
         self.want_id(ctx, store, &id, v.as_deref(), size);
     }
 
+    /// Whether picture `id` (outside the library: opened from Drive) is one the browser decodes
+    /// itself because the server can't draw it ([`super::items::browser_drawn`]).
+    fn browser_drawn(&self, id: &str) -> bool {
+        !self.in_library() && self.pics.iter().any(|p| p.id == id && super::items::browser_drawn(&p.name))
+    }
+
     /// The same for a picture by its id and content tag (an album's cover).
     pub fn want_id(&mut self, ctx: &egui::Context, store: &Backend, id: &str, v: Option<&str>, size: u32) {
         let k: Key = (id.to_string(), size);
@@ -1051,7 +1057,8 @@ impl PhotoMode {
         } else if size == ORIGINAL && self.alb.pass.contains_key(id) {
             // Shared with me through an album: the album pass gives the screen size, not the file.
             format!("api/photos/thumb/{id}/{SCREEN}?v={}", v.unwrap_or(""))
-        } else if size == ORIGINAL {
+        } else if size == ORIGINAL || self.browser_drawn(id) {
+            // AVIF from Drive: the server has no copy of it, the browser decodes the file (at `size`).
             format!("api/files/{id}/raw")
         } else if self.browse_my_files() && size == SMALL {
             // Pictures show whole (the Photos timeline's look), not as the Drive's cropped card tile;
@@ -1085,6 +1092,7 @@ impl PhotoMode {
         self.asking.insert(k.clone());
         self.image_requests += 1;
         let max = ctx.input(|inp| inp.max_texture_side).min(8192) as u32;
+        let max = if size != ORIGINAL && self.browser_drawn(id) { max.min(size) } else { max };
         let inbox = if id.starts_with("face/") { self.library_inbox.clone() } else { self.inbox.clone() };
         let ctx2 = ctx.clone();
         store.call(
