@@ -775,21 +775,18 @@ impl PhotoMode {
         // how many others are in it. Photos is dark only, so it is always light on dark.
         if let Some((n, note)) = people_badge(c) {
             let font = egui::FontId::proportional(house::NOTE);
-            let galley = p.layout_no_wrap(n, font, Color32::WHITE);
+            let galley = p.layout_no_wrap(n, font, theme::text());
             let icon = 14.0;
             let size = vec2(6.0 + icon + 4.0 + galley.size().x + 8.0, 22.0);
             let badge = egui::Rect::from_min_size(egui::pos2(img.min.x + 8.0, img.max.y - 8.0 - size.y), size);
-            p.rect_filled(badge, size.y / 2.0, Color32::from_black_alpha(170));
+            p.rect_filled(badge, size.y / 2.0, theme::page().gamma_multiply(0.85));
             let at = egui::Rect::from_center_size(egui::pos2(badge.min.x + 6.0 + icon / 2.0, badge.center().y), vec2(icon, icon));
-            if let Some(i) = crate::icons::icon_in("group", Color32::WHITE) {
+            if let Some(i) = crate::icons::icon_in("group", theme::text()) {
                 i.paint_at(ui, at);
             }
-            p.galley(egui::pos2(at.max.x + 4.0, badge.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
+            p.galley(egui::pos2(at.max.x + 4.0, badge.center().y - galley.size().y / 2.0), galley, theme::text());
             house::target(ctx, &format!("album-shared:{}", c.name), badge);
-            if ui.rect_contains_pointer(badge) {
-                egui::Tooltip::always_open(ctx.clone(), ui.layer_id(), egui::Id::new(("album-shared", &c.name)), egui::PopupAnchor::Pointer)
-                    .show(|ui| ui.label(note));
-            }
+            ui.interact(badge, ui.id().with(("album-shared", &c.name)), Sense::hover()).on_hover_text(note);
         }
         let name: String = if c.name.chars().count() > 26 { c.name.chars().take(24).chain("…".chars()).collect() } else { c.name.clone() };
         p.text(rect.min + vec2(2.0, COVER_H + 8.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(house::BODY), theme::text());
