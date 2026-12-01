@@ -148,7 +148,7 @@ pub struct HistoryState {
     pub selected: Option<u64>,
     /// Keyboard position (arrows move it, Enter shows that version).
     pub cursor: Option<u64>,
-    /// The "◆ Named versions" chip.
+    /// The "Named versions" chip.
     pub named_only: bool,
     pub show_changes: bool,
     /// Groups opened, by their newest version.
@@ -324,6 +324,48 @@ pub fn panel_width(width: f32) -> f32 {
     if width < NARROW { SLIM_WIDTH.min(width) } else { (width * PANEL_SHARE).clamp(PANEL_MIN_WIDTH, PANEL_MAX_WIDTH) }
 }
 
+/// The page left for the document beside the open panel and below the read-only strip
+/// (`strip` tall: pass 0 unless an older version is shown). Pure, for tests.
+pub fn content_rect(area: Rect, st: &HistoryState, strip: f32) -> Rect {
+    if !st.open {
+        return area;
+    }
+    let mut r = area;
+    r.max.x = (area.right() - panel_width(area.width())).max(area.left());
+    if strip > 0.0 {
+        r.min.y = (area.top() + strip.max(0.0)).min(area.bottom());
+    }
+    r
+}
+
+/// Reserves [`content_rect`]'s leftovers in `ui` as empty egui panels (right = the history
+/// panel, top = the read-only strip), so an app's central panel drawn afterwards fits beside
+/// them instead of under them. Returns the content rect. Shared by any app whose document
+/// view is drawn by an engine after the shell (Slides).
+pub fn reserve_room(ui: &mut Ui, st: &HistoryState, strip: f32) -> Rect {
+    let area = ui.available_rect_before_wrap();
+    let want = content_rect(area, st, strip);
+    let right = area.right() - want.right();
+    if right > 0.0 {
+        egui::Panel::right(egui::Id::unique(PANEL_ID).with("room"))
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(right)
+            .frame(egui::Frame::NONE)
+            .show(ui, |_| ());
+    }
+    let top = want.top() - area.top();
+    if top > 0.0 {
+        egui::Panel::top(egui::Id::unique(PANEL_ID).with("strip-room"))
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(top)
+            .frame(egui::Frame::NONE)
+            .show(ui, |_| ());
+    }
+    want
+}
+
 /// The old two-step narrow flow is dropped (one layout, slimmer panel): always false.
 pub fn is_narrow(_width: f32) -> bool {
     false
@@ -460,7 +502,7 @@ fn select(st: &mut HistoryState, v: u64, narrow: bool, out: &mut HistoryOut) {
 fn body(ui: &mut Ui, look: &Look, rows: &[VersionRow], st: &mut HistoryState, out: &mut HistoryOut) {
     // The chip: the diamond is the key to the rail.
     ui.horizontal(|ui| {
-        let label = "◆ Named versions";
+        let label = "Named versions";
         let pill = if st.named_only { primary_button(look, label) } else { secondary_button(look, label) };
         let chip = ui.add(pill.min_size(vec2(0.0, 32.0)));
         out.target("history:named-chip", chip.rect);

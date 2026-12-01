@@ -1215,6 +1215,8 @@ impl Shell {
             "pagesSideBySide": self.flags.pages.word(),
             "commentsMode": self.flags.comments.word(),
             "commentsPaneOpen": app.session.view.comments_pane,
+            // The shared Version history panel's state (card 151), as in every app.
+            "history": self.history.snapshot(),
             "commentsPanel": {
                 "open": self.comments_side.0,
                 "width": self.comments_side.1,
@@ -1248,6 +1250,7 @@ impl Shell {
             "versions": {
                 "listed": self.history.list.as_ref().map(Vec::len),
                 "selected": self.history.open.then(|| self.history.selected.clone()),
+                "panel": self.history.snapshot(),
                 "error": self.history.error,
                 "previewing": link.is_some_and(Link::previewing),
             },
@@ -1405,6 +1408,12 @@ impl Shell {
         }
     }
 
+    /// Opens File › Version history, as the menu does (tests).
+    #[cfg(test)]
+    pub fn open_history(&mut self) {
+        self.flags.history = true;
+    }
+
     /// File › Version history: the panel on the right (drawn before the page, so the page takes
     /// the room left), the naming dialog, and what they ask of the server link.
     fn version_history(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) {
@@ -1422,7 +1431,7 @@ impl Shell {
         self.history.dialog(ui.ctx());
         for ask in self.history.take_asks() {
             let Some(link) = server else {
-                if ask == Ask::Load {
+                if let Ask::Load(_) = ask {
                     self.history.loaded(Err(crate::versions::NO_SERVER.to_string()));
                 } else if let Ask::Name(..) = ask {
                     app.status(crate::versions::NO_SERVER.to_string());
@@ -1430,7 +1439,7 @@ impl Shell {
                 continue;
             };
             match ask {
-                Ask::Load => link.load_history(),
+                Ask::Load(all) => link.load_history(all),
                 Ask::Show(v) if v == crate::versions::CURRENT => link.end_preview(),
                 Ask::Show(v) => {
                     // Edits not saved yet go to the server before the earlier version is shown.
@@ -1444,17 +1453,24 @@ impl Shell {
                     self.history.restoring();
                     link.restore_version(&v, &when);
                 }
+                // Undo of a restore: no `restoring` (it would show a second "Restored …" message
+                // for the version just selected).
+                Ask::Undo(v) => link.restore_version(&v, ""),
                 Ask::Copy(v) => link.copy_version(&v),
                 Ask::Name(v, name) => link.name_version(&v, &name),
                 Ask::Close => link.end_preview(),
             }
         }
         // While the history shows, the document is read-only (whichever version is shown).
+        // Checked every frame, not only when the history opens: showing an older version loads
+        // it as a new session (not viewing), and in Chromium that can land after the history
+        // opened, which left the old version editable.
         match (self.history.open, self.history_mode) {
             (true, None) => {
                 self.history_mode = Some(Mode::of(app));
                 set_mode(app, Mode::Viewing);
             }
+            (true, Some(_)) if Mode::of(app) != Mode::Viewing => set_mode(app, Mode::Viewing),
             (false, Some(mode)) => {
                 self.history_mode = None;
                 set_mode(app, mode);
