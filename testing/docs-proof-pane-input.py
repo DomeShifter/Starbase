@@ -14,7 +14,7 @@ def check(n, ok, d=""):
     print(("PASS " if ok else "FAIL ") + f"[{tag}] {n}" + ("" if ok else f" ({str(d)[:300]})"), flush=True)
     if not ok: fails.append(n)
 with U.Session(br, base=base, outdir="shots", theme="dark" if dark else "light") as s:
-    s.ctx.close(); s.ctx = s.b.new_context(viewport={"width": W, "height": H}); s.pg = s.ctx.new_page()
+    s.ctx.close(); s.ctx = s.b.new_context(viewport={"width": W, "height": H}); U.set_theme(s.ctx, dark); s.pg = s.ctx.new_page()
     s.sign_in("ada"); s.open("docs", path="/docs/?new=1&test"); time.sleep(3)
     call = lambda e: s._call("stardocs." + e)
     def body(): return (s.snapshot("text") or "")
