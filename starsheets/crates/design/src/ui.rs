@@ -352,6 +352,10 @@ pub fn segmented(ui: &mut Ui, look: &Look, labels: &[&str], chosen: usize, width
     if let Some((part, corner)) = lit.filter(|_| enabled) {
         ui.painter().rect_stroke(part, corner, Stroke::new(1.0, look.accent), egui::StrokeKind::Inside);
     }
+    // A clicked part takes the keyboard focus, so Left / Right work straight after.
+    if let Some(r) = out.iter().find(|r| r.clicked()) {
+        r.request_focus();
+    }
     let mut picked = out.iter().position(|r| r.clicked()).filter(|&i| i != chosen);
     if enabled && out.iter().any(Response::has_focus) {
         let (left, right) = ui.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));

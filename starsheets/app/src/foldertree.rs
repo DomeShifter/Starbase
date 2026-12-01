@@ -634,7 +634,7 @@ pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&m
     let top = screen.top() + DRAWER_TOP;
     let rect = Rect::from_min_max(egui::pos2(screen.left(), top), egui::pos2(screen.left() + DRAWER_W.min(screen.width()), screen.bottom()));
     let dim = Rect::from_min_max(egui::pos2(screen.left(), top), screen.max);
-    ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new((p, "menu_dim")))).rect_filled(dim, 0.0, house::scrim());
+    ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique((p, "menu_dim")))).rect_filled(dim, 0.0, house::scrim());
     let area = egui::Area::new(egui::Id::unique((p, "menu_drawer"))).order(egui::Order::Foreground).fixed_pos(rect.min).show(&ctx, |ui| {
         house::panel_frame().show(ui, |ui| {
             ui.set_min_size(rect.size() - vec2(32.0, 32.0));
