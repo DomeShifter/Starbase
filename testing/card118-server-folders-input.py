@@ -94,10 +94,15 @@ def check(browser, testn, width):
         for u in ("cara", "dan", "eve", "fay"):
             call("POST", "api/server-folders", {"path": path, "to": u, "access": "change"})
         s.wait_for(lambda: len(next((f for f in server() if f["path"] == path), {}).get("accounts", [])) >= 5, secs=8)
-        time.sleep(2.5)
+        # The open dialog does not refetch: close it (Escape) and reopen Settings > Folders to load the new sharing.
+        s.pg.keyboard.press("Escape"); time.sleep(0.8)
+        s.click_text("account:avatar", button=3)
+        assert s.wait_for(lambda: tg().get("settings:dark"), secs=8), "Settings did not reopen"
+        s.click_text("tab:Folders"); time.sleep(2.0)
         w5 = (tg().get(f"settings:folders:server:row:{path}:faces") or [None])[0]
         ok("+N chip shown with 5 people (faces centre moves left by the wider area)", w1 is not None and w5 is not None and w5 < w1 - 18, (w1, w5))
         s.shot(f"{browser}-{width}-5-chip")
+        s.click_text("settings:folders:jump:1"); time.sleep(1.0)  # back to the Server folders section after the reopen
         # Missing folder: Remove takes it off everyone, Undo gives each back. Needs a folder whose directory is gone.
         missing = [f for f in server() if f.get("mounted") is False and f.get("accounts")]
         if not missing:
