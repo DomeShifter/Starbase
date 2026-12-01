@@ -91,11 +91,11 @@ def smoke(s, app, theme):
         ok = "smoke155" in str(after) or (after.get("documents") != before.get("documents"))
     check(f"{app} {theme}: typing reached the content", ok, str(after)[:300])
     s.key("Escape", settle=0.5)
-    if app == "slides":  # at Fit one slide has nothing to scroll: zoom in twice first (toolbar "Zoom in")
-        z = targets(s).get("Zoom in")
-        check(f"slides {theme}: Zoom in button found", bool(z), sorted(targets(s))[:30])
-        for _ in range(2 if z else 0):
-            s.click_xy(*z, settle=0.8)
+    if app == "slides":  # at Fit one slide has nothing to scroll: zoom in twice first (setup via the
+        # app command; Slides' toolbar buttons have no hook target). The wheel below is real input.
+        for _ in range(2):
+            s.hook("view.zoomIn")
+        time.sleep(1)
     s.shot(f"wh0-{app}-{theme}")
     s._at(*p)
     U.subprocess.run(["xdotool", "click", "--repeat", "10", "--delay", "60", "5"], check=True); time.sleep(1.5)
