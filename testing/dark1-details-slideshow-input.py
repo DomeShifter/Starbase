@@ -8,7 +8,7 @@
  (2) Photos, 640 wide: main grid shot (Slideshow lives in the toolbar menu there), then an album with a
      long name holding the seeded pictures. Targets album:slideshow/share/add/more must sit inside 640;
      a real click on Slideshow must start the viewer playing. Shots photos-640, album-640.
-Needs pictures: python3 -I testing/seed.py --url <base> --set types first.
+Needs pictures: python3 -I testing/seed.py --url <base> --password <pw> --set types first (indexes them in Photos).
 """
 import os, sys, time
 
@@ -39,14 +39,16 @@ def main():
     tag = f"dk{int(time.time())}"
     with ui.Session(br, base=base, theme="dark") as s:
         s.sign_in("ada"); s.open("drive"); time.sleep(2)
-        time.sleep(3); s.right_click_xy(844, 400)  # the Sample doc card in the 1280 grid; s.click_xy(908, 389)  # Details row of that menu
-        ok("details open", s.wait_text("Your access", secs=8))
+        time.sleep(3)
+        s.click_text("item:Sample doc.docx", button=3)  # house targets, never pixel positions
+        s.click_text("Details")
+        ok("details open", bool(s.wait_for(lambda: (s.snapshot().get("targets") or {}).get("Close"), secs=8)))
         s.shot(f"{br}-details-dark")
     with ui.Session(br, base=base) as s:
         s.sign_in("ada"); s.open("drive"); time.sleep(2)
         s.hook("home:photos", on=True); time.sleep(3)
         s.pg.set_viewport_size({"width": 640, "height": 800}); time.sleep(1.5)
-        s.click_xy(271, 435); time.sleep(8)  # "Turn on" photos for this folder (first run)
+        s.hook("home:photos:enable"); time.sleep(3); s.hook("home:photos:sub", on=True); time.sleep(8)  # state set-up (no target on that button): turn Photos on for this folder
         s.shot(f"{br}-photos-640")
         name = f"Summer holiday in the Lake District {tag}"
         s.hook("home:photos:select", all=True)
