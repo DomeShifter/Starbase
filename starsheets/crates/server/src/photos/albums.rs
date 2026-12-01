@@ -5,7 +5,7 @@
 //! album shows a picture only to someone who may see that picture right now (so a picture in a
 //! folder that stopped being shared simply doesn't show up for them).
 //!
-//! - `GET /api/photos/albums`: `{"albums": [{"id", "name", "count", "cover", "files", "shared"}]}` (count = what I
+//! - `GET /api/photos/albums`: `{"albums": [{"id", "name", "count", "cover", "files", "shared", "people"}]}` (people = how many others it is shared with) (count = what I
 //!   can see; shared = I gave it members).
 //! - `POST /api/photos/albums` `{"name", "files"?: [ids]}`: a new album, `{"id", "name", "count"}`.
 //! - `GET /api/photos/albums/ID`: `{"id", "name", "photos", "waiting"}`, newest first.
@@ -193,9 +193,10 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
                 // The ids of the pictures I may see in it: the viewer's Info panel lists a picture's albums from these.
                 let files: Vec<String> = vis.iter().map(|s| s.0.clone()).collect();
                 // Shared with anyone: the Albums page says "· shared" under the card.
-                let shared = al["members"].as_array().is_some_and(|m| !m.is_empty());
+                // How many other people it is shared with (card 111): the card's badge shows it.
+                let people = al["members"].as_array().map_or(0, Vec::len);
                 let hidden = al["hidden"].as_bool() == Some(true);
-                (al["id"].clone(), al["name"].clone(), vis, files, shared, hidden)
+                (al["id"].clone(), al["name"].clone(), vis, files, people, hidden)
             })
             .collect::<Vec<_>>();
         (mine, shared)
@@ -206,9 +207,9 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     let (out, by_me, shared) = tokio::task::spawn_blocking(move || {
         let (mine, shared) = got;
         let (mut out, mut by_me) = (Vec::new(), Vec::new());
-        for (id, name, vis, files, shared, hidden) in mine {
+        for (id, name, vis, files, people, hidden) in mine {
             let (rows, _) = rows_of(&app, vis);
-            let card = json!({"id": id, "name": name, "count": rows.len(), "cover": cover(&rows), "files": files, "shared": shared});
+            let card = json!({"id": id, "name": name, "count": rows.len(), "cover": cover(&rows), "files": files, "shared": people > 0, "people": people});
             if hidden { by_me.push(card) } else { out.push(card) }
         }
         // Albums other people shared with me: no file ids (the Info panel lists only my own albums).

@@ -97,6 +97,7 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
     let g = get(&app, "/api/photos/albums", Some("ann"), &[]).await;
     let card = g.json["albums"].as_array().unwrap().iter().find(|c| c["id"] == json!(al)).cloned().unwrap_or_default();
     assert_eq!(card["shared"], json!(true), "{}", g.json);
+    assert_eq!(card["people"], json!(2), "card 111: shared with two people: {}", g.json);
 
     // Bob sees the album: four pictures, no folders, places shown by default (James 2026-11-29).
     let g = get(&app, &url, Some("bob"), &[]).await;
@@ -108,6 +109,7 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
     let shared = get(&app, "/api/photos/albums", Some("bob"), &[]).await;
     let card = &shared.json["shared"][0];
     assert_eq!((card["owner"].as_str(), card["role"].as_str(), card["count"].as_u64()), (Some("ann"), Some("viewer"), Some(4)), "{}", shared.json);
+    assert_eq!(card["people"], json!(2), "card 111: Bob sees Ann and Cat: {}", shared.json);
     assert_eq!(shared.json["albums"], json!([]), "not one of Bob's own albums");
     assert!(get(&app, "/api/photos/albums", Some("dan"), &[]).await.json["shared"].as_array().unwrap().is_empty());
     assert_eq!(get(&app, &url, Some("dan"), &[]).await.status, 404, "not a member");

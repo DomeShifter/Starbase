@@ -247,7 +247,7 @@ impl SettingsWindow {
 fn updates_section(ui: &mut egui::Ui, on: &mut bool) -> bool {
     house::gap(ui);
     house::label(ui, "Updates", "Starbase connects to nothing unless you ask. This asks GitHub for Starbase's newest release.");
-    ui.checkbox(on, "Check for updates when Starbase starts");
+    house::checkbox(ui, on, "Check for updates when Starbase starts");
     ui.add(house::secondary("Check for updates now")).clicked()
 }
 
@@ -260,10 +260,10 @@ fn spelling_tab(ui: &mut egui::Ui, new_word: &mut String, import: &mut String) {
     house::note(ui, "Misspelt words are underlined while you type in a cell. These choices apply straight away.");
     house::gap(ui);
     let (mut p, words, source, error) = spelling::with(|s| (s.prefs, s.words.clone(), s.source, s.error.clone()));
-    let r = ui.checkbox(&mut p.on, "Check spelling while typing");
+    let r = house::checkbox(ui, &mut p.on, "Check spelling while typing");
     house::target(&ctx, "spell:on", r.rect);
     // Grammar (Docs): blue underlines from the server's checker, while spelling is on.
-    let r = ui.add_enabled(p.on, egui::Checkbox::new(&mut p.grammar, "Grammar check (Docs)"));
+    let r = ui.add_enabled_ui(p.on, |ui| house::checkbox(ui, &mut p.grammar, "Grammar check (Docs)")).inner;
     house::target(&ctx, "spell:grammar", r.rect);
     house::gap(ui);
     house::label(ui, "Language", "British English is the default. Words with a capital letter (names) are never marked in cells.");
