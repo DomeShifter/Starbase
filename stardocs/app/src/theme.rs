@@ -26,7 +26,6 @@ pub(crate) struct Palette {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub accent: Color32,
     pub notice: Color32,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 }
 
 use starbase_design::current::docs as d;
