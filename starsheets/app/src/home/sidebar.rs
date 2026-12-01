@@ -270,7 +270,12 @@ impl Home {
                 _ if f.shared => foldertree::Access::Shared(1),
                 _ => foldertree::Access::OnlyYou,
             },
-            None => foldertree::Access::OnlyYou,
+            // A folder shared with me is often not in my folder list: its files' roles say it (card 170).
+            None => {
+                let folders: Vec<(&str, &str)> = self.folders.iter().map(|f| (f.path.as_str(), f.role.as_str())).collect();
+                let files: Vec<(&str, &str)> = self.files.iter().map(|f| (f.folder.as_str(), f.role.as_str())).collect();
+                if super::view_only_at(&folders, &files, p) { foldertree::Access::CanView } else { foldertree::Access::OnlyYou }
+            }
         }
     }
 

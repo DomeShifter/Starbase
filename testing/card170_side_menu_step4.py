@@ -6,8 +6,8 @@ Usage: card170_side_menu_step4.py URL [--browser chromium|firefox] [--app drive|
 Checks (test hook `tree`; a missing field is a FAIL):
   1 no "Your folders"/"Server folders" headings (no <p>:tree:heading:* targets);
   2 the first row is "My files"; the snapshot has notes/gap/unreachable/menu;
-  3 Drive: bob's shared folder row says "From <bob> · Can view";
-  4 a real click on a row opens it (selected); smoke: wheel-scroll the content."""
+  3 Drive: bob's shared folder row says "From Bob · Can view";
+  4 real clicks: open My files' arrow, click Holidays: it opens (selected); smoke: wheel-scroll the content."""
 import json, os, sys, time
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 from starbase_ui import Session
@@ -28,6 +28,8 @@ def main():
         s.sign_in("ada"); s.open("drive", path="/?test"); s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(2)
         if app == "photos":
             s.hook("home:photos", on=True); time.sleep(2.5); s.hook("home:photos:enable"); time.sleep(5)
+        if w < 760:  # narrow: the menu lives in the drawer
+            s.click_text(f"{app}:menu"); time.sleep(2)
         t = tree()
         rec("1 no section headings", not [k for k in tg() if ":tree:heading:" in k], [k for k in tg() if ":tree:heading:" in k])
         labels, notes = t.get("labels") or [], t.get("notes")
@@ -36,13 +38,16 @@ def main():
         if app == "drive":
             shared = [n for n in (notes or []) if n.startswith("From ")]
             rec("3 shared-with-me row says From bob · Can view", any(n.endswith("· Can view") for n in shared), shared)
-        rows = [k for k in tg() if k.startswith(f"{app}:tree:row:")]
-        if len(rows) > 1:
-            target = rows[1]
-            s.click_text(target); time.sleep(2)
-            rec("4 clicking a row opens it", tree().get("selected") == target.split(":tree:row:", 1)[1], tree().get("selected"))
+        pre = f"{app}:tree:row:"
+        first = next((k[len(pre):] for k in tg() if k.startswith(pre) and k[len(pre):] in (t.get("rows") or [])[:1]), None)
+        if first and f"{app}:tree:toggle:{first}" in tg() and first not in (tree().get("expanded") or []):
+            s.click_text(f"{app}:tree:toggle:{first}"); time.sleep(2)
+        hol = next((k for k in tg() if k.startswith(pre) and k.endswith("/Holidays")), None)
+        if hol:
+            s.click_text(hol); time.sleep(3)
+            rec("4 clicking Holidays in the tree opens it", tree().get("selected") == hol[len(pre):], tree().get("selected"))
         else:
-            rec("4 a second row to click", False, rows)
+            rec("4 Holidays row after opening My files", False, [k for k in tg() if k.startswith(pre)])
         s.shot(f"card170-step4-{br}-{app}-{w}")
         items = sorted(k for k in tg() if k.startswith("item:") or k.startswith("photos:tile:"))
         if items:
