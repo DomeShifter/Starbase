@@ -104,5 +104,5 @@ pub fn icon_px(name: &str, px: f32, tint: Color32) -> Option<Image<'static>> {
 
 /// Starbase Slides' logo at `px` (the shared one from the design crate).
 pub fn logo(px: f32) -> Image<'static> {
-    starbase_design::topbar::app_logo("slides", px).expect("slides is one of the seven apps")
+    starbase_design::topbar::app_logo_or_drive("slides", px)
 }

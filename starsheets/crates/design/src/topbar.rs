@@ -238,6 +238,11 @@ pub fn app_logo(slug: &str, px: f32) -> Option<egui::Image<'static>> {
     )
 }
 
+/// Like [`app_logo`] for a caller that has a fixed, known slug (an unknown slug shows Drive's logo).
+pub fn app_logo_or_drive(slug: &str, px: f32) -> egui::Image<'static> {
+    app_logo(slug, px).or_else(|| app_logo("drive", px)).unwrap_or_else(|| egui::Image::new(egui::ImageSource::Bytes { uri: "bytes://starbase_design/none.svg".into(), bytes: APP_LOGOS[0].2.into() }))
+}
+
 /// The app logo top left; a click opens the switcher panel with the seven apps (their shared
 /// logo from [`app_logo`], and the name).
 pub fn app_switcher(ui: &mut Ui, look: &Look, logo: Option<egui::Image<'static>>, current: &str) -> SwitchOut {
@@ -314,7 +319,15 @@ mod tests {
     /// Each app resolves to its own new logo, and the simplified one is used at 24 px and below.
     #[test]
     fn app_logos_use_the_small_drawing_at_24_px_and_below() {
-        for (slug, name) in [("drive", "stardrive"), ("photos", "starphotos"), ("sheets", "starsheets"), ("docs", "stardocs"), ("slides", "starslides"), ("kanban", "starkanban"), ("notes", "starnotes")] {
+        for (slug, name) in [
+            ("drive", "stardrive"),
+            ("photos", "starphotos"),
+            ("sheets", "starsheets"),
+            ("docs", "stardocs"),
+            ("slides", "starslides"),
+            ("kanban", "starkanban"),
+            ("notes", "starnotes"),
+        ] {
             let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../app/icons/");
             let full = std::fs::read(format!("{dir}{name}.svg")).unwrap();
             let small = std::fs::read(format!("{dir}{name}-small.svg")).unwrap();

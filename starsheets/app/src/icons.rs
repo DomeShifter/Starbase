@@ -188,6 +188,10 @@ const ICONS: &[(&str, &[u8])] = &[
 /// The icon called `name`, 18 px, or None if it isn't embedded (the test below checks the names
 /// the toolbar uses).
 pub fn icon(name: &str) -> Option<Image<'static>> {
+    // An app's own logo (file-type icons: starsheets, stardocs, ...): the shared one, small drawing at 18 px.
+    if let Some(slug) = logo_slug(name) {
+        return app_logo(slug, 18.0);
+    }
     // Photo Mode's dark look: the grey outline icons turn light.
     if crate::theme::photo_dark() {
         return icon_in(name, crate::theme::text_dim());
@@ -221,7 +225,21 @@ pub fn icon_in(name: &str, colour: egui::Color32) -> Option<Image<'static>> {
 
 #[cfg(test)]
 pub fn has(name: &str) -> bool {
-    ICONS.iter().any(|(n, _)| *n == name)
+    logo_slug(name).is_some() || ICONS.iter().any(|(n, _)| *n == name)
+}
+
+/// The design crate's app slug for an icon name like "starkanban".
+fn logo_slug(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "stardrive" => "drive",
+        "starphotos" => "photos",
+        "starsheets" => "sheets",
+        "stardocs" => "docs",
+        "starslides" => "slides",
+        "starkanban" => "kanban",
+        "starnotes" => "notes",
+        _ => return None,
+    })
 }
 
 /// An app's logo by its slug (drive, photos, sheets, docs, slides, kanban, notes) at `size` px, in

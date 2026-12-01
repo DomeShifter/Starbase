@@ -197,7 +197,7 @@ impl CopyTo {
                                 } else if resp.hovered() {
                                     p.rect_filled(rect, 6, theme::MENU_HOVER);
                                 }
-                                if let Some(img) = crate::icons::app_logo("sheets", 18.0) {
+                                if let Some(img) = crate::icons::icon("starsheets") {
                                     img.paint_at(ui, egui::Rect::from_center_size(rect.left_center() + vec2(18.0, 0.0), vec2(18.0, 18.0)));
                                 }
                                 p.text(
