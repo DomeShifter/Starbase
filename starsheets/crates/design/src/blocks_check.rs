@@ -29,7 +29,7 @@ const SERVER_DIR: &str = "starsheets/crates/server/src";
 /// Kinds that count only when a number follows the needle (`.size(14.0)`, not `.size(BODY)`).
 const NUMBER_ONLY: [&str; 2] = ["text-size", "raw-radius"];
 
-const KINDS: [(&str, &[&str]); 9] = [
+const KINDS: [(&str, &[&str]); 10] = [
     ("text-size", &[".size(", "FontId::proportional("]),
     ("raw-button", &["Button::new(", ".button(", ".small_button("]),
     ("raw-textbox", &["TextEdit::singleline(", "TextEdit::multiline(", "text_edit_singleline(", "text_edit_multiline("]),
