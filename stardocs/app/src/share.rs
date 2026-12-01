@@ -120,7 +120,7 @@ fn pick(ui: &mut Ui, id: &str, width: f32, current: &mut usize, labels: &[&str])
 
 fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(12.0);
-    ui.label(RichText::new(text).size(14.0).strong().color(palette().text));
+    starbase_design::ui::section_title(ui, starbase_design::ui::Look::pick(crate::theme::is_dark()), text);
     ui.add_space(4.0);
 }
 
