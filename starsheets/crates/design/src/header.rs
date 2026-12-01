@@ -50,6 +50,10 @@ pub struct Bar<'a> {
     pub share: Option<Share>,
     /// Shows the "Search menus" box.
     pub search: bool,
+    /// The app's slug ("sheets", "docs", "slides", …): its logo and the switcher's "current".
+    pub app: &'static str,
+    /// Who is signed in; `None` hides the account button (desktop files, signed out).
+    pub me: Option<crate::account::Me<'a>>,
 }
 
 /// The Share button's state.
@@ -63,16 +67,16 @@ pub struct Share {
 
 /// The parts the app draws itself (they differ per app).
 pub enum Part {
-    /// The logo / app switcher.
-    Logo,
     /// The name, at most this wide; the app makes it clickable to rename when it may.
     Name(f32),
     /// The top-level menu button of menu `i` (and its popup); return its response.
     Menu(usize),
     /// Menu `i`'s items inside "More" (the heading is drawn already).
     MoreGroup(usize),
-    /// The account picture, rightmost.
-    Account,
+    /// App-only buttons just left of the account picture (Slides' Slideshow, Sheets' people here).
+    Extras,
+    /// The app's own rows in the account menu, under the shared head.
+    AccountMenu,
 }
 
 /// What happened, and where everything is (for the test hook).
@@ -91,6 +95,10 @@ pub struct Out {
     pub gap: f32,
     pub name_room: f32,
     pub targets: Vec<(String, Rect)>,
+    /// The app picked in the switcher (a slug of `topbar::APPS`).
+    pub switch: Option<&'static str>,
+    /// What the account button did.
+    pub account: crate::account::Out,
 }
 
 impl Out {
@@ -132,9 +140,9 @@ pub fn two_line(ui: &mut Ui, look: &Look, bar: &Bar, titles: &[&str], draw: &mut
     // 2. The logo, spanning both lines.
     let logo = ui
         .scope_builder(UiBuilder::new().max_rect(full).layout(Layout::left_to_right(Align::Center)), |ui| {
-            if let Some(r) = draw(ui, Part::Logo) {
-                out.at("bar:logo", r.rect);
-            }
+            let sw = topbar::app_switcher(ui, look, topbar::app_logo(bar.app, topbar::LOGO), bar.app);
+            out.switch = sw.chosen;
+            out.targets.extend(sw.targets);
         })
         .response
         .rect;
@@ -160,6 +168,8 @@ pub fn two_line(ui: &mut Ui, look: &Look, bar: &Bar, titles: &[&str], draw: &mut
             draw(ui, Part::Name(out.name_room));
         });
         out.at("header:name", name.response.rect);
+        let text = ui.ctx().data_mut(|d| d.get_temp::<Rect>(egui::Id::unique(NAME_TEXT_KEY)));
+        out.at("header:name_text", text.unwrap_or(Rect::NOTHING));
         ui.add_space(8.0);
         save_chip(ui, look, bar, icon, &words, &mut out);
     });
@@ -170,7 +180,117 @@ pub fn two_line(ui: &mut Ui, look: &Look, bar: &Bar, titles: &[&str], draw: &mut
     ui.scope_builder(UiBuilder::new().max_rect(line2).layout(Layout::left_to_right(Align::Center)), |ui| {
         menu_row(ui, look, titles, line2.width(), draw, &mut out)
     });
+    let targets = out.targets.clone();
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(TARGETS_KEY), targets));
     out
+}
+
+const TARGETS_KEY: &str = "starbase_header_targets";
+
+/// Where the header drew each piece last frame (test hooks and the apps' kittests).
+pub fn last_targets(ctx: &egui::Context) -> Vec<(String, Rect)> {
+    ctx.data(|d| d.get_temp(egui::Id::unique(TARGETS_KEY))).unwrap_or_default()
+}
+
+/// The header panel's frame: every app uses it, so the header sits at the same x/y everywhere.
+/// `bottom` is the app's own space under whatever else it puts in the panel (toolbar).
+pub fn frame(fill: Color32, bottom: i8) -> egui::Frame {
+    egui::Frame::NONE.fill(fill).inner_margin(egui::Margin { left: 12, right: 16, top: 2, bottom })
+}
+
+/// The header's own area: exactly [`HEIGHT`] tall, full width, at the top of the panel made
+/// with [`frame`]. Apps put nothing above it.
+pub fn place<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> (R, Rect) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
+    (ui.scope_builder(UiBuilder::new().max_rect(rect), add).inner, rect)
+}
+
+const ROOT_KEY: &str = "starbase_header_root";
+
+/// Kittests: remember the app's root area (the harness adds its own margin), so
+/// [`check_app`] builds the reference in the same place.
+pub fn note_root(ui: &Ui) {
+    let r = ui.max_rect();
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(ROOT_KEY), r));
+}
+
+/// The pieces whose place must not depend on the app or the file: (name, compare whole rect).
+/// `header:name` and `header:name_text` (where the name's text starts) by their left edge and
+/// middle, `bar:save` by its middle (it follows the name).
+pub const FIXED: &[(&str, bool)] = &[
+    ("bar:logo", true),
+    ("header:name", false),
+    ("header:name_text", false),
+    ("bar:save", false),
+    ("bar:search", true),
+    ("bar:share", true),
+    ("bar:account", true),
+];
+
+/// The reference header at `w` px: the shared panel, frame and place, with the given Share and
+/// account. Each app's kittest compares its real frame against this (same window, same data).
+pub fn reference(w: f32, root: Rect, share: Option<Share>, me: bool) -> Vec<(String, Rect)> {
+    let ctx = egui::Context::default();
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, 800.0))), ..Default::default() };
+    let titles = ["File"];
+    let mut frame = ctx.run_ui(input, |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(root), |ui| {
+            egui::Panel::top("ref").show_separator_line(false).frame(frame(Color32::WHITE, 0)).show(ui, |ui| {
+                place(ui, |ui| {
+                    let info = SaveInfo { kind: SaveKind::Saved, ..Default::default() };
+                    let me = me.then(|| crate::account::Me { name: "Ada", username: "ada", colour: "#3366cc", ..Default::default() });
+                    let bar = Bar { save: &info, dark: false, page: Color32::WHITE, comments: None, share, search: true, app: "sheets", me };
+                    two_line(ui, &Look::LIGHT, &bar, &titles, &mut |ui, part| match part {
+                        Part::Name(room) => {
+                            name_box(ui, "x", &mut None, room, true, Color32::BLACK);
+                            None
+                        }
+                        Part::Menu(_) => Some(ui.button("File")),
+                        _ => None,
+                    });
+                });
+            });
+        });
+    });
+    frame.textures_delta.clear();
+    last_targets(&ctx)
+}
+
+/// For an app's kittest: compares the header the app just drew in `ctx` (window `w` px wide)
+/// with the shared reference given the same Share/account presence. Empty = identical.
+pub fn check_app(ctx: &egui::Context, w: f32) -> Vec<String> {
+    let got = last_targets(ctx);
+    if got.is_empty() {
+        return vec!["no header drawn".into()];
+    }
+    let has = |n: &str| got.iter().any(|t| t.0 == n);
+    let share = has("bar:share").then_some(Share { enabled: true, shared_with: None });
+    let root = ctx.data(|d| d.get_temp(egui::Id::unique(ROOT_KEY))).unwrap_or_else(|| Rect::from_min_size(Pos2::ZERO, vec2(w, 800.0)));
+    compare(&got, &reference(w, root, share, has("bar:account")))
+}
+
+/// Compares an app's real header (`got`, from [`last_targets`]) with [`reference`]; returns the
+/// differences in words (empty = identical).
+pub fn compare(got: &[(String, Rect)], want: &[(String, Rect)]) -> Vec<String> {
+    let mut bad = Vec::new();
+    for (name, whole) in FIXED {
+        let find = |v: &[(String, Rect)]| v.iter().find(|t| t.0 == *name).map(|t| t.1);
+        match (find(got), find(want)) {
+            (None, None) => {}
+            (Some(g), Some(w)) => {
+                let same = if *whole {
+                    (g.min - w.min).length() < 0.5 && (g.max - w.max).length() < 0.5
+                } else {
+                    (*name == "bar:save" || (g.min.x - w.min.x).abs() < 0.5) && (g.center().y - w.center().y).abs() < 0.5
+                };
+                if !same {
+                    bad.push(format!("{name}: app {g:?} vs shared {w:?}"));
+                }
+            }
+            (g, w) => bad.push(format!("{name}: app {g:?} vs shared {w:?}")),
+        }
+    }
+    bad
 }
 
 /// How long the save state has been what it is (for "Saved 2 min ago").
@@ -191,8 +311,35 @@ fn saved_for(ui: &Ui, kind: SaveKind) -> f64 {
     since
 }
 
+/// The header's own face: Roboto Regular (OFL 1.1, `starsheets/app/fonts/OFL.txt`), registered once under
+/// this name by [`font`], so no app's own font install (Docs' Inter, Slides' Inter, Sheets' Roboto roles)
+/// can change the header's widths. Every header text goes through [`font`], never `FontId::proportional`.
+pub const FAMILY: &str = "sb-header";
+static FACE: &[u8] = include_bytes!("../../../app/fonts/Roboto-Regular.ttf");
+
+/// The header font at `size`. Registers [`FAMILY`] when the context has not got it (first frame, or an app
+/// replaced all its fonts); until egui has taken it the proportional font is used for that one frame.
+pub fn font(ctx: &egui::Context, size: f32) -> FontId {
+    let family = egui::FontFamily::Name(FAMILY.into());
+    if ctx.fonts(|f| f.definitions().families.contains_key(&family)) {
+        return FontId::new(size, family);
+    }
+    let asked = egui::Id::unique("sb-header-font-asked");
+    let pass = ctx.cumulative_pass_nr();
+    let again = ctx.data_mut(|d| d.get_temp::<u64>(asked)) != Some(pass);
+    if again {
+        ctx.data_mut(|d| d.insert_temp(asked, pass));
+        ctx.add_font(egui::epaint::text::FontInsert::new(
+            FAMILY,
+            egui::FontData::from_static(FACE),
+            vec![egui::epaint::text::InsertFontFamily { family: family.clone(), priority: egui::epaint::text::FontPriority::Highest }],
+        ));
+    }
+    FontId::proportional(size)
+}
+
 fn text_width(ui: &Ui, text: &str, size: f32) -> f32 {
-    ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(size), Color32::WHITE).size().x
+    ui.painter().layout_no_wrap(text.to_string(), font(ui.ctx(), size), Color32::WHITE).size().x
 }
 
 /// The chip's width: icon + words + padding (+ "Retry" for a save problem).
@@ -230,7 +377,7 @@ fn save_chip(ui: &mut Ui, look: &Look, bar: &Bar, icon: &str, words: &str, out: 
         _ => history_clock(ui.painter(), icon_rect, colour),
     }
     let text_pos = Pos2::new(icon_rect.max.x + 6.0, rect.center().y);
-    let g = ui.painter().layout_no_wrap(words.to_string(), FontId::proportional(13.0), colour);
+    let g = ui.painter().layout_no_wrap(words.to_string(), font(ui.ctx(), 13.0), colour);
     let tw = g.size().x;
     ui.painter().galley(text_pos - vec2(0.0, g.size().y / 2.0), g, colour);
     if hot {
@@ -245,7 +392,7 @@ fn save_chip(ui: &mut Ui, look: &Look, bar: &Bar, icon: &str, words: &str, out: 
     out.at("bar:history", rect);
     if bar.save.kind == SaveKind::Problem {
         ui.add_space(8.0);
-        let retry = ui.add(egui::Button::new(RichText::new("Retry").size(13.0).color(pal.red)).min_size(vec2(32.0, 24.0)));
+        let retry = ui.add(egui::Button::new(RichText::new("Retry").font(font(ui.ctx(), 13.0)).color(pal.red)).min_size(vec2(32.0, 24.0)));
         out.retry = retry.clicked();
         out.at("bar:retry", retry.rect);
     }
@@ -267,10 +414,10 @@ fn menu_row(ui: &mut Ui, look: &Look, titles: &[&str], room: f32, draw: &mut dyn
     }
     if shown < titles.len() {
         let r = ui
-            .menu_button(RichText::new("More").size(MENU_TEXT).color(look.text), |ui| {
+            .menu_button(RichText::new("More").font(font(ui.ctx(), MENU_TEXT)).color(look.text), |ui| {
                 ui.set_min_width(220.0);
                 for (i, t) in titles.iter().enumerate().skip(shown) {
-                    ui.label(RichText::new(*t).size(12.0).strong().color(look.dim));
+                    ui.label(RichText::new(*t).font(font(ui.ctx(), 12.0)).strong().color(look.dim));
                     draw(ui, Part::MoreGroup(i));
                     ui.add_space(4.0);
                 }
@@ -326,10 +473,13 @@ fn keyboard(ui: &Ui, buttons: &[egui::Response]) {
 /// Account, Share (+ badge), comments, search: right to left.
 fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn FnMut(&mut Ui, Part) -> Option<egui::Response>, out: &mut Out) {
     ui.spacing_mut().item_spacing.x = 0.0;
-    let acc = ui.scope(|ui| draw(ui, Part::Account)).response.rect;
-    out.at("bar:account", acc);
-    if let Some(share) = bar.share {
+    if let Some(me) = &bar.me {
+        out.account = crate::account::button(ui, look, me, &mut out.targets, &mut |ui| {
+            draw(ui, Part::AccountMenu);
+        });
         ui.add_space(topbar::GAP);
+    }
+    if let Some(share) = bar.share {
         let wide = headerfit::share_wide(window);
         let size = if wide { vec2(104.0, SHARE_H) } else { vec2(40.0, SHARE_H) };
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -353,13 +503,7 @@ fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn 
         };
         nodes(ui.painter(), icon, look.on_accent);
         if wide {
-            ui.painter().text(
-                Pos2::new(icon.max.x + 8.0, rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                "Share",
-                FontId::proportional(14.0),
-                look.on_accent,
-            );
+            ui.painter().text(Pos2::new(icon.max.x + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, "Share", font(ui.ctx(), 14.0), look.on_accent);
         }
         match share.shared_with {
             Some(0) => lock_badge(ui.painter(), Pos2::new(rect.max.x - 4.0, rect.min.y + 4.0), look),
@@ -377,12 +521,6 @@ fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn 
             faces(ui, n, look);
         }
     }
-    if let Some(open) = bar.comments {
-        ui.add_space(topbar::GAP);
-        let r = topbar::icon_button(ui, look, "bar_comments", open, true, "Comments (Ctrl+Alt+M)", topbar::speech_bubble);
-        out.comments = r.clicked();
-        out.at("bar:comments", r.rect);
-    }
     if bar.search {
         ui.add_space(topbar::GAP);
         let wide = headerfit::search_wide(window);
@@ -398,13 +536,24 @@ fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn 
                 Pos2::new(glass.max.x + 8.0, rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 "Search menus",
-                FontId::proportional(13.0),
+                font(ui.ctx(), 13.0),
                 look.dim,
             );
         }
         out.search = r.clicked();
         out.at("bar:search", rect);
     }
+    if let Some(open) = bar.comments {
+        ui.add_space(topbar::GAP);
+        let r = topbar::icon_button(ui, look, "bar_comments", open, true, "Comments (Ctrl+Alt+M)", topbar::speech_bubble);
+        out.comments = r.clicked();
+        out.at("bar:comments", r.rect);
+    }
+    // App buttons (Slideshow, people here) sit LEFT of Search, so Share, Search and the
+    // picture keep the same places in every app.
+    ui.add_space(topbar::GAP);
+    let extras = ui.scope(|ui| draw(ui, Part::Extras)).response.rect;
+    out.at("header:extras", extras);
     let _ = ICON_BOX;
 }
 
@@ -420,13 +569,7 @@ fn faces(ui: &mut Ui, n: usize, look: &Look) {
         person(ui.painter(), Rect::from_center_size(c, vec2(14.0, 14.0)), look.dim);
     }
     if extra > 0 {
-        ui.painter().text(
-            Pos2::new(rect.max.x, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            format!("+{extra}"),
-            FontId::proportional(12.0),
-            look.dim,
-        );
+        ui.painter().text(Pos2::new(rect.max.x, rect.center().y), egui::Align2::RIGHT_CENTER, format!("+{extra}"), font(ui.ctx(), 12.0), look.dim);
     }
 }
 
@@ -439,7 +582,7 @@ fn lock_badge(p: &egui::Painter, c: Pos2, look: &Look) {
 
 fn count_badge(p: &egui::Painter, c: Pos2, n: usize, look: &Look) {
     p.circle(c, 9.0, look.card, Stroke::new(1.0, look.edge));
-    p.text(c, egui::Align2::CENTER_CENTER, format!("+{n}"), FontId::proportional(9.0), look.text);
+    p.text(c, egui::Align2::CENTER_CENTER, format!("+{n}"), font(p.ctx(), 9.0), look.text);
 }
 
 /// The share icon: three connected nodes.
@@ -536,6 +679,80 @@ pub fn fit_name(ui: &Ui, name: &str, room: f32) -> String {
     headerfit::middle_truncate(name, |s| text_width(ui, s, NAME_TEXT) + 16.0 <= room)
 }
 
+const NAME_TEXT_KEY: &str = "starbase_header_name_text";
+
+/// The file name in the header, shared by every app so the name's text starts at the same x
+/// everywhere: shown, it is a plain click-to-rename label (no button padding); renaming, a text
+/// box that keeps the keyboard until Enter, Escape or a click elsewhere (the page must not get
+/// the letters: Docs' page took them while its box only asked for focus once). `draft` is the
+/// open rename (`Some` = renaming; the app may set it to start one, e.g. from a menu). Returns
+/// the new name when a rename is confirmed and differs from `name`.
+pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, may_rename: bool, colour: Color32) -> Option<String> {
+    let Some(text) = draft.as_mut() else {
+        let shown = fit_name(ui, name, room);
+        let label = egui::Label::new(RichText::new(shown).font(font(ui.ctx(), NAME_TEXT)).color(colour)).selectable(false);
+        let r = ui.add(if may_rename { label.sense(Sense::click()) } else { label }).on_hover_text(name);
+        // A label's text starts at its left edge.
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(NAME_TEXT_KEY), r.rect));
+        if may_rename && r.clicked() {
+            *draft = Some(name.to_string());
+        }
+        return None;
+    };
+    // The box hugs the name (it grows as you type): 6 px margins, a 2 px accent outline.
+    let font = font(ui.ctx(), NAME_TEXT);
+    let width = (text_width(ui, text, NAME_TEXT) + 18.0).clamp(40.0, room.max(40.0));
+    let r = ui
+        .scope(|ui| {
+            let v = ui.visuals_mut();
+            let accent = v.selection.bg_fill;
+            v.selection.stroke = Stroke::new(2.0, accent);
+            for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
+                w.bg_stroke = Stroke::new(2.0, accent);
+                w.corner_radius = egui::CornerRadius::same(4);
+            }
+            ui.add(egui::TextEdit::singleline(text).font(font).text_color(colour).margin(vec2(6.0, 0.0)).desired_width(width))
+        })
+        .inner;
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(NAME_TEXT_KEY), r.rect.shrink2(vec2(6.0, 0.0))));
+    // It ends on Enter, Tab, Escape or a click elsewhere, never because something else asked
+    // for the keyboard (Docs' page does after a click): then it takes the keyboard straight back,
+    // or the letters would land in the page.
+    let ended = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Tab) || i.pointer.any_pressed());
+    if !r.has_focus() && !ended {
+        r.request_focus();
+    }
+    if r.has_focus() {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(r.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })
+        });
+    }
+    // The whole name starts selected, so typing replaces it.
+    if r.gained_focus()
+        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id)
+    {
+        let all = egui::text_selection::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
+        state.cursor.set_char_range(Some(all));
+        state.store(ui.ctx(), r.id);
+    }
+    let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if ended || cancel {
+        // The Enter that confirms the name is used up here, or the page/grid would read it too.
+        ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, .. })));
+        let new = text.trim().to_string();
+        *draft = None;
+        if !cancel && !new.is_empty() && new != name {
+            return Some(new);
+        }
+    }
+    None
+}
+
+/// Whether the header's rename box is open (the app's page must not take the keyboard then).
+pub fn renaming(draft: &Option<String>) -> bool {
+    draft.is_some()
+}
+
 /// What a person sees of Share in a header, after hovering away and clicking it (for each app's
 /// tests of the one Share rule, `share_rule`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -559,7 +776,7 @@ pub fn probe_share(share: Option<Share>) -> ShareProbe {
         let mut f = ctx.run_ui(input, |ui| {
             egui::Panel::top("probe").exact_size(HEIGHT).show(ui, |ui| {
                 let info = SaveInfo { kind: SaveKind::Saved, ..Default::default() };
-                let bar = Bar { save: &info, dark: false, page: Color32::WHITE, comments: None, share, search: false };
+                let bar = Bar { save: &info, dark: false, page: Color32::WHITE, comments: None, share, search: false, app: "sheets", me: None };
                 got = two_line(ui, &Look::LIGHT, &bar, &["File"], &mut |ui, part| match part {
                     Part::Menu(_) => Some(ui.label("File")),
                     _ => None,
@@ -604,11 +821,19 @@ mod tests {
 
     /// Runs the header in a headless egui frame `w` wide with a long name and 8 menus.
     fn run(w: f32, share: Option<Share>) -> Out {
-        run_in(&egui::Context::default(), w, share, Vec::new())
+        run_app(w, share, "sheets", false)
+    }
+
+    fn run_app(w: f32, share: Option<Share>, app: &'static str, dark: bool) -> Out {
+        run_app_in(&egui::Context::default(), w, share, app, dark, Vec::new())
     }
 
     /// [`run`] on a given context with input events (for clicks).
     fn run_in(ctx: &egui::Context, w: f32, share: Option<Share>, events: Vec<egui::Event>) -> Out {
+        run_app_in(ctx, w, share, "sheets", false, events)
+    }
+
+    fn run_app_in(ctx: &egui::Context, w: f32, share: Option<Share>, app: &'static str, dark: bool, events: Vec<egui::Event>) -> Out {
         let mut got = Out::default();
         let titles = ["File", "Edit", "View", "Insert", "Format", "Data", "Tools", "Help"];
         let name = "A".repeat(150);
@@ -616,17 +841,18 @@ mod tests {
         let mut frame = ctx.run_ui(input, |ui| {
             egui::Panel::top("h").exact_size(HEIGHT).show(ui, |ui| {
                 let info = SaveInfo { kind: SaveKind::Saved, ..Default::default() };
-                let bar = Bar { save: &info, dark: false, page: Color32::WHITE, comments: Some(false), share, search: true };
-                got = two_line(ui, &Look::LIGHT, &bar, &titles, &mut |ui, part| match part {
-                    Part::Logo => Some(ui.add_sized([36.0, 36.0], egui::Label::new("L"))),
+                let me = crate::account::Me { name: "Ada", username: "ada", colour: "#3366cc", ..Default::default() };
+                let bar = Bar { save: &info, dark, page: Color32::WHITE, comments: Some(false), share, search: true, app, me: Some(me) };
+                let look = if dark { Look::DARK } else { Look::LIGHT };
+                got = two_line(ui, &look, &bar, &titles, &mut |ui, part| match part {
                     Part::Name(room) => {
                         let shown = fit_name(ui, &name, room);
-                        ui.label(RichText::new(shown).size(NAME_TEXT));
+                        ui.label(RichText::new(shown).font(font(ui.ctx(), NAME_TEXT)));
                         None
                     }
-                    Part::Menu(i) => Some(ui.menu_button(RichText::new(titles[i]).size(MENU_TEXT), |ui| ui.label("x")).response),
+                    Part::Menu(i) => Some(ui.menu_button(RichText::new(titles[i]).font(font(ui.ctx(), MENU_TEXT)), |ui| ui.label("x")).response),
                     Part::MoreGroup(_) => None,
-                    Part::Account => Some(ui.add_sized([32.0, 32.0], egui::Label::new("me"))),
+                    Part::Extras | Part::AccountMenu => None,
                 });
             });
         });
@@ -698,5 +924,101 @@ mod tests {
     fn desktop_files_get_no_share() {
         let out = run(1280.0, None);
         assert!(out.targets.iter().all(|t| t.0 != "bar:share"));
+    }
+
+    /// Card "One shared app header": Sheets, Docs and Slides given the same data put every shared
+    /// piece (logo, name, chip, search, Share, account) in the same place at the same size, at
+    /// 1280 and 640 px, light and dark.
+    #[test]
+    fn header_font_ignores_the_apps_proportional_font() {
+        let ctx = egui::Context::default();
+        let width = |ctx: &egui::Context| {
+            let mut w = 0.0;
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    w = ui.painter().layout_no_wrap("Untitled document".into(), font(ui.ctx(), NAME_TEXT), Color32::WHITE).size().x;
+                });
+                out.textures_delta.clear();
+            }
+            w
+        };
+        let before = width(&ctx);
+        // An app installs a different Proportional face (the way Docs installs Inter) and drops our family.
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert("wide".into(), std::sync::Arc::new(egui::FontData::from_static(FACE)));
+        fonts.families.insert(egui::FontFamily::Proportional, vec!["wide".into()]);
+        ctx.set_fonts(fonts);
+        let after = width(&ctx);
+        assert!(before > 50.0 && (before - after).abs() < 0.01, "header text width {before} -> {after}");
+    }
+
+    #[test]
+    fn every_app_gets_the_same_header() {
+        let shared = ["bar:logo", "header:name", "bar:save", "bar:search", "bar:share", "bar:account", "header:left", "header:right"];
+        for w in [1280.0, 640.0] {
+            for dark in [false, true] {
+                let share = Some(Share { enabled: true, shared_with: Some(2) });
+                let base = run_app(w, share, "sheets", dark);
+                for app in ["docs", "slides"] {
+                    let other = run_app(w, share, app, dark);
+                    for name in shared {
+                        assert_eq!(rect(&base, name), rect(&other, name), "{app} {w} dark={dark}: {name}");
+                    }
+                }
+                let acc = rect(&base, "bar:account");
+                assert_eq!(acc.size(), vec2(crate::account::SIZE, crate::account::SIZE), "{w}");
+                assert!((acc.max.x - w).abs() < 40.0, "{w}: account is rightmost {acc:?}");
+                assert!(rect(&base, "bar:logo").min.x < 20.0, "{w}: logo far left");
+            }
+        }
+    }
+    /// Card "shared header" (real input on #383): while the name box is open it owns the
+    /// keyboard. A page that asks for the keyboard back (Docs' canvas after a click) does not get
+    /// the letters; they go into the name, and Enter renames.
+    #[test]
+    fn the_name_box_keeps_the_keyboard_from_the_page() {
+        let ctx = egui::Context::default();
+        let mut draft = Some("Report".to_string());
+        let mut page = String::new();
+        let mut renamed = None;
+        let mut frame = |events: Vec<egui::Event>, page_asks: bool, draft: &mut Option<String>, page: &mut String| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), events, ..Default::default() };
+            let mut got = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                got = name_box(ui, "Report", draft, 300.0, true, Color32::BLACK);
+                let r = ui.add(egui::TextEdit::multiline(page));
+                if page_asks && !r.has_focus() {
+                    r.request_focus();
+                }
+            });
+            out.textures_delta.clear();
+            got
+        };
+        // The box takes the keyboard, then the page asks for it back (as Docs' canvas does).
+        for asks in [false, false, true, true, false, false] {
+            frame(Vec::new(), asks, &mut draft, &mut page);
+        }
+        assert!(draft.is_some(), "the page asking for the keyboard does not close the box");
+        for c in ["N", "e", "w"] {
+            frame(vec![egui::Event::Text(c.into())], false, &mut draft, &mut page);
+        }
+        assert_eq!(page, "", "nothing typed reached the page");
+        assert_eq!(draft.as_deref(), Some("New"), "typing replaced the selected name");
+        let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        for _ in 0..2 {
+            if let Some(n) = frame(vec![enter.clone()], false, &mut draft, &mut page) {
+                renamed = Some(n);
+            }
+        }
+        assert_eq!(renamed.as_deref(), Some("New"));
+        assert!(draft.is_none(), "Enter closes the box");
+    }
+
+    /// The shown name is a plain label: its text starts at the name's left edge in every app.
+    #[test]
+    fn the_name_text_starts_where_the_name_does() {
+        let t = reference(1280.0, Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)), None, false);
+        let get = |n: &str| t.iter().find(|x| x.0 == n).map(|x| x.1).expect(n);
+        assert!((get("header:name_text").min.x - get("header:name").min.x).abs() < 0.5);
     }
 }

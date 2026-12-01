@@ -131,14 +131,8 @@ fn renewing_since() -> Option<f64> {
     session_storage().and_then(|s| s.get_item(RENEWING).ok().flatten()).and_then(|v| v.parse().ok())
 }
 
-pub fn parse_colour(hex: &str) -> Color32 {
-    starbase_design::ui::person_colour(hex, "")
-}
-
-/// A round avatar with the first letter of `name`. Returns its response (hover, click).
-pub fn avatar(ui: &mut Ui, name: &str, colour: &str, size: f32) -> egui::Response {
-    starbase_design::ui::avatar(ui, name, colour, size)
-}
+/// `#rrggbb` → colour (the shared one, card "One shared app header").
+pub use starbase_design::account::parse_colour;
 
 /// Shown when a save was refused or a re-read found newer values (another device changed them).
 const CHANGED_ELSEWHERE: &str = "Changed on another device";
@@ -156,7 +150,7 @@ thread_local! {
 
 /// The account menu's id (egui popup memory), so the test hook can open it and say if it's open.
 fn menu_id() -> egui::Id {
-    egui::Id::unique("starsheets_account_menu")
+    starbase_design::account::menu_id()
 }
 
 /// The test hook's `account` part of the snapshot: signed in or not, the sign-in page showing,
@@ -239,69 +233,77 @@ const REQUEST: &str = "starsheets_account_request";
 
 /// The avatars at the right of the title row: the other people in this file (left of Share),
 /// drawn by `others_ui`, and yours with its menu (`me_ui`, at the far right).
+/// The header's account button data (card "One shared app header": the header draws it).
+pub fn header_me(ctx: &egui::Context) -> Option<(Me, Option<egui::TextureHandle>)> {
+    let me = me()?;
+    let pic = crate::avatar::picture(ctx, &me.username);
+    Some((me, pic))
+}
+
+/// After the header drew the account button: right-click opens Settings, the pencil opens the
+/// picture editor; the test hook's old name.
+pub fn header_done(ctx: &egui::Context, out: &starbase_design::account::Out) {
+    if let Some(r) = out.rect {
+        house::target(ctx, "account:avatar", r);
+    }
+    if out.secondary {
+        ctx.data_mut(|m| m.insert_temp(egui::Id::unique(REQUEST), "settings".to_string()));
+    }
+    if out.edit_picture {
+        crate::avatar::open();
+    }
+}
+
+/// The shared account button on its own, for the screens not yet on the shared header (Drive,
+/// Kanban, Notes: they move to `header::two_line` in a later PR).
 pub fn me_ui(ui: &mut Ui) {
+    let Some((m, pic)) = header_me(ui.ctx()) else { return };
+    let me = starbase_design::account::Me { name: &m.name, username: &m.username, colour: &m.colour, picture: pic, can_edit_picture: true };
+    let mut targets = Vec::new();
+    let out = starbase_design::account::button(ui, theme::look(), &me, &mut targets, &mut menu_rows);
+    for (name, rect) in &targets {
+        house::target(ui.ctx(), name, *rect);
+    }
+    header_done(ui.ctx(), &out);
+}
+
+/// Sheets' own rows in the shared account menu (under the head the header draws).
+pub fn menu_rows(ui: &mut Ui) {
     let Some(me) = me() else { return };
-    let r = crate::avatar::show(ui, &me.username, &me.name, &me.colour, starbase_design::topbar::ACCOUNT)
-        .on_hover_text(format!("{} ({})", me.name, me.username));
     let ask = |ui: &Ui, what: &str| ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(REQUEST), what.to_string()));
-    house::target(ui.ctx(), "account:avatar", r.rect);
-    if r.secondary_clicked() {
+    ui.vertical_centered(|ui| {
+        if ui.add(house::secondary("Your name and colour")).clicked() {
+            ask(ui, "profile");
+            ui.close();
+        }
+        ui.add_space(house::S);
+    });
+    house::menu_sep(ui);
+    // An account made through single sign-on has no password: setting one starts in "Your
+    // name and colour", which first confirms who you are at the sign-in service.
+    if HAS_PASSWORD.with(|p| *p.borrow()) {
+        if house::menu_row(ui, Some("lock"), "Change password…", "", true) {
+            ask(ui, "password");
+        }
+    } else if house::menu_row(ui, Some("lock"), "Set a password…", "", true) {
+        ask(ui, "profile");
+    }
+    if house::menu_row(ui, Some("lock"), "Two-step sign-in…", "", true) {
+        ask(ui, "twostep");
+    }
+    if house::menu_row(ui, Some(""), "Your devices…", "", true) {
+        ask(ui, "devices");
+    }
+    if house::menu_row(ui, Some("settings"), "Settings…", "", true) {
         ask(ui, "settings");
     }
-    // Google's account menu: who you are at the top (username, a big avatar, "Hi, name!") with
-    // the main account button under it, then the rest, then Sign out.
-    egui::Popup::menu(&r).id(menu_id()).show(|ui| {
-        house::menu(ui, 300.0);
-        house::menu_inset(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(house::S);
-                house::note(ui, &me.username);
-                ui.add_space(house::M);
-                // Your picture (or letter), with the pencil that opens the picture editor.
-                let big = crate::avatar::show(ui, &me.username, &me.name, &me.colour, 64.0);
-                if crate::avatar::edit_button(ui, big.rect) {
-                    crate::avatar::open();
-                    ui.close();
-                }
-                ui.add_space(house::S);
-                ui.label(RichText::new(format!("Hi, {}!", me.name)).size(22.0).color(theme::text()));
-                ui.add_space(house::M);
-                let profile = ui.add(house::secondary("Your name and colour"));
-                house::target(ui.ctx(), "account:profile", profile.rect);
-                if profile.clicked() {
-                    ask(ui, "profile");
-                    ui.close();
-                }
-                ui.add_space(house::S);
-            });
-        });
-        house::menu_sep(ui);
-        // An account made through single sign-on has no password: setting one starts in "Your
-        // name and colour", which first confirms who you are at the sign-in service.
-        if HAS_PASSWORD.with(|p| *p.borrow()) {
-            if house::menu_row(ui, Some("lock"), "Change password…", "", true) {
-                ask(ui, "password");
-            }
-        } else if house::menu_row(ui, Some("lock"), "Set a password…", "", true) {
-            ask(ui, "profile");
-        }
-        if house::menu_row(ui, Some("lock"), "Two-step sign-in…", "", true) {
-            ask(ui, "twostep");
-        }
-        if house::menu_row(ui, Some(""), "Your devices…", "", true) {
-            ask(ui, "devices");
-        }
-        if house::menu_row(ui, Some("settings"), "Settings…", "", true) {
-            ask(ui, "settings");
-        }
-        if me.owner && house::menu_row(ui, Some("group"), "People…", "", true) {
-            ask(ui, "people");
-        }
-        house::menu_sep(ui);
-        if house::menu_row(ui, Some(""), "Sign out", "", true) {
-            ask(ui, "signout");
-        }
-    });
+    if me.owner && house::menu_row(ui, Some("group"), "People…", "", true) {
+        ask(ui, "people");
+    }
+    house::menu_sep(ui);
+    if house::menu_row(ui, Some(""), "Sign out", "", true) {
+        ask(ui, "signout");
+    }
 }
 
 /// The other people with this file open.
