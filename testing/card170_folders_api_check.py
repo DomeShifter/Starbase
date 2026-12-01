@@ -2,7 +2,7 @@
 # Last updated: 2026-12-01T22:30:00Z
 """API check of card 170 step 2 (server nesting rules, Photos mode, lists version 2). Not yet run by the build helper.
 Run against a test server (no browser needed):
-    card170_folders_api_check.py http://<host>:<port> [--user claude --password <pw>]
+    card170_folders_api_check.py http://<host>:<port> [--user ada --password adapassword]   (the test server's owner account)
 Prints every response and PASS/FAIL per check:
 1. GET /api/library-paths has photos_mode and photos_only; Drive lists no My files entry.
 2. Adding a folder inside My files to Drive or Photos: 400 "This is already in Folders, inside My files." (inside "me").
@@ -37,8 +37,8 @@ class Api:
 def main():
     a = sys.argv[1:]
     base = a[0]
-    user = a[a.index("--user") + 1] if "--user" in a else "claude"
-    pw = a[a.index("--password") + 1] if "--password" in a else "claudepassword"
+    user = a[a.index("--user") + 1] if "--user" in a else "ada"
+    pw = a[a.index("--password") + 1] if "--password" in a else "adapassword"
     res = []
 
     def rec(name, ok):
@@ -47,8 +47,8 @@ def main():
 
     api = Api(base, user, pw)
     top = f"c170-{int(time.time())}"
-    for p in [top, f"{top}/Pics", f"{top}/Pics/Holiday"]:
-        api.call("POST", "api/folders?" + urllib.parse.urlencode({"path": f"{user}/{p}"}))
+    for parent, name in [(user, top), (f"{user}/{top}", "Pics"), (f"{user}/{top}/Pics", "Holiday")]:
+        api.call("POST", "api/folders?" + urllib.parse.urlencode({"path": parent, "name": name}))
     pics, holiday = f"{user}/{top}/Pics", f"{user}/{top}/Pics/Holiday"
 
     code, v = api.call("GET", "api/library-paths")
