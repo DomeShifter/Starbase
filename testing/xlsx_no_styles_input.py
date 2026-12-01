@@ -1,6 +1,6 @@
 """Card-less verify of PR 85: an .xlsx with no xl/styles.xml opens silently in Sheets (no Heads up dialog).
 Run: concatenate ~/.claude/tools/starbase_ui.py + this file, then starbase-browser-kit run JOB file. Chromium + Firefox.
-TODO: smoke (click/type/scroll) and a formula checked through the engine are not yet in this script."""
+Smoke: click a cell, type a value + Enter, wheel-scroll the grid. No formula is involved in this fix (no engine change)."""
 import io, zipfile, json, time, os
 def mk():
     b = io.BytesIO(); z = zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED)
@@ -29,5 +29,19 @@ def run(br):
     print("cells", json.dumps(st.get("cells") or st.get("grid") or {})[:300], "targets", list(t)[:30], flush=True)
     print("grid", json.dumps(st.get("grid"))[:300], "activeXY", st.get("activeXY"), "cell", json.dumps(st.get("cell"))[:200], flush=True)
     if heads: s.hook("OK") if False else s.click_text("OK"); s.pg.wait_for_timeout(800)
+    # Smoke: click into the grid, type, wheel-scroll; each must take effect.
+    a0 = s.snapshot("active"); axy = s.snapshot("activeXY")
+    # activeXY = on-screen centre of the active cell (A1); click well to its right and below, in the empty grid.
+    s.click_xy(axy[0] + 250, axy[1] + 80)
+    a1 = s.snapshot("active")
+    ok_click = bool(a1) and a1 != a0
+    s.pg.keyboard.type("smoke77", delay=60); s.pg.keyboard.press("Enter"); s.pg.wait_for_timeout(1000)
+    ok_type = bool(s.wait_for(lambda: "smoke77" in json.dumps(s.snapshot("cells")), secs=8))
+    before = s.pg.screenshot()
+    s.pg.mouse.move(600, 500); s.pg.mouse.wheel(0, 800); s.pg.wait_for_timeout(1000)
+    ok_wheel = s.pg.screenshot() != before
+    s.shot("smoke")
+    print(f"SMOKE {br}: click={ok_click} (active {a0}->{a1}) type={ok_type} wheel={ok_wheel}", flush=True)
+    assert ok_click and ok_type and ok_wheel, "smoke failed"
     print("after-ok", "OK" in (s.snapshot("targets") or {}), flush=True)
 for b in ("chromium", "firefox"): run(b)
