@@ -39,9 +39,9 @@ impl Workspace {
         match self {
             Self::Drive => crate::icons::drive_logo(size),
             Self::Photos => crate::icons::photos_logo(size),
-            Self::Sheets => crate::icons::app_logo("starsheets", size),
-            Self::Docs => crate::icons::app_logo("stardocs", size),
-            Self::Slides => crate::icons::app_logo("starslides", size),
+            Self::Sheets => crate::icons::app_logo("sheets", size),
+            Self::Docs => crate::icons::app_logo("docs", size),
+            Self::Slides => crate::icons::app_logo("slides", size),
             Self::Kanban => crate::icons::kanban_logo(size),
             Self::Notes => crate::icons::notes_logo(size),
         }
