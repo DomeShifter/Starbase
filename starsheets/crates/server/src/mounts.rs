@@ -926,7 +926,25 @@ fn give_with(store: &Store, path: &str, access: &str, by: &str, to: Option<&str>
     if !matches!(access, "view" | "change") {
         return Err(invalid("Access is \"view\" or \"change\"."));
     }
-    let folder = server_folders_with(store, table).into_iter().find(|f| f.path == path && f.mounted).ok_or_else(not_found)?;
+    // A folder whose mount is gone still has its (empty) mount point: Undo of "Remove" on a Missing folder gives it back.
+    let folder = match server_folders_with(store, table).into_iter().find(|f| f.path == path && f.mounted) {
+        Some(f) => f,
+        None if server_path(path) && safe_folder(store, path) => {
+            let mut parts = path.split('/');
+            ServerFolder {
+                account: parts.next().unwrap_or("").to_string(),
+                name: parts.nth(1).unwrap_or("").to_string(),
+                path: path.to_string(),
+                network: false,
+                mounted: false,
+                given: false,
+                accounts: Vec::new(),
+                access: "change",
+                viewers: Vec::new(),
+            }
+        }
+        None => return Err(not_found()),
+    };
     let to = to.unwrap_or(&folder.account).to_string();
     if !auth::users(store).iter().any(|u| u.username == to) || !safe_folder(store, path) {
         return Err(not_found());
@@ -1660,6 +1678,18 @@ mod tests {
         give_folder(&f.store, "ann/starbase-mounts/Media", "change", "ann", None).unwrap();
         assert!(choices(&f.store, &f.ann).contains_key("Media"));
         assert!(notices(&f.store, "ann").is_empty());
+    }
+
+    #[test]
+    fn undo_of_remove_works_for_a_missing_folder() {
+        let f = Fixture::new();
+        f.directory("ann/starbase-mounts/Gone");
+        // Not mounted (the share went away): a plain directory in the mount namespace is still given back by Undo.
+        let back = give_folder(&f.store, "ann/starbase-mounts/Gone", "view", "owner", Some("bob")).unwrap();
+        assert!(back.given && !back.mounted && back.accounts == vec!["bob".to_string()] && back.viewers == vec!["bob".to_string()]);
+        // A directory outside the mount namespace is still refused.
+        f.directory("ann/Plain");
+        assert_eq!(give_folder(&f.store, "ann/Plain", "change", "owner", None).unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     #[test]
