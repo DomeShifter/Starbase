@@ -233,6 +233,8 @@ fn viewer_bar_strip_toast_and_retry() {
     assert!(!st.open && st.toast.as_deref() == Some("06:40"));
     let out = frame(&ctx, vec![], |c| restore_toast(c, &Look::DARK, area(), &mut st));
     target(&out, "history:undo");
+    target(&out, "message-bar");
+    target(&out, "message-bar:action");
     st.open = true;
     st.error = true;
     let out = frame(&ctx, vec![], |c| version_history(c, &Look::DARK, area(), &rows[..1], &mut st));

@@ -59,7 +59,19 @@ impl Home {
             }
         }
         house::menu_sep(ui);
-        if self.accounts && row(ui, "person_add", "Share…", "", single && !is_space) {
+        // One Share rule (starbase_design::share_rule, James 2026-11-30): editors and owners
+        // share; viewers and commenters see it greyed, with the note on hover and on click/tap.
+        let may_share = drive_share_allowed(self.role_of(item));
+        let share_row = self.accounts && row(ui, "person_add", "Share…", "", single && !is_space && may_share);
+        if self.accounts && single && !is_space && !may_share {
+            let r = rects.borrow().last().map(|(_, r)| *r);
+            if let Some(r) = r
+                && starbase_design::share_rule::note(ui, r, ui.scope_id().with("drive_share_note"))
+            {
+                house::target(ui.ctx(), "share:note", r);
+            }
+        }
+        if share_row {
             let (folder, key) = match item {
                 Item::Folder(p) => (true, p.clone()),
                 Item::File(id) => (false, id.clone()),
@@ -721,14 +733,13 @@ impl Home {
                     }
                 });
             }
-            let can_share = self.accounts
-                && starbase_design::Role::of_item(self.role_of(&item)).can_share()
-                && !matches!(&item, Item::Folder(p) if !p.contains('/'));
-            let labels: &[&str] = if can_share { &["Share…", "Close"] } else { &["Close"] };
-            match house::actions_in(ui, labels, ACCENT) {
-                Some(0) if can_share => share = true,
-                Some(_) => done = true,
-                None => {}
+            // One Share rule: shown to everyone who can open the item, greyed with the note for
+            // viewers and commenters (share_rule, James 2026-11-30). Top-level spaces have none.
+            let shown = self.accounts && !matches!(&item, Item::Folder(p) if !p.contains('/'));
+            match details_footer(ui, shown, drive_share_allowed(self.role_of(&item))) {
+                Footer::Share => share = true,
+                Footer::Close => done = true,
+                Footer::None => {}
             }
         });
         if let (Some(act), Item::File(id)) = (version_act, &item) {
@@ -848,6 +859,66 @@ pub(super) fn paste_message(status: &str) -> &'static str {
     }
 }
 
+/// What was clicked in the details dialog's footer.
+#[derive(Debug, PartialEq, Eq)]
+enum Footer {
+    None,
+    Share,
+    Close,
+}
+
+/// The details dialog's footer: Share (when `shown`; greyed with the note unless `may`) and Close.
+fn details_footer(ui: &mut egui::Ui, shown: bool, may: bool) -> Footer {
+    let labels: &[&str] = if shown { &["Share…", "Close"] } else { &["Close"] };
+    let (hit, rects) = house::actions_each(ui, labels, ACCENT, &[!shown || may, true]);
+    if shown && !may && starbase_design::share_rule::note(ui, rects[0], ui.scope_id().with("details_share_note")) {
+        house::target(ui.ctx(), "share:note", rects[0]);
+    }
+    match hit {
+        Some(0) if shown && may => Footer::Share,
+        Some(i) if i + 1 == labels.len() => Footer::Close,
+        _ => Footer::None,
+    }
+}
+
+/// The one Share rule for Drive items (starbase_design::share_rule): editors and owners.
+fn drive_share_allowed(role: &str) -> bool {
+    starbase_design::share_rule::can_share(role)
+}
+
+#[cfg(test)]
+mod details_share_tests {
+    use super::{Footer, details_footer, drive_share_allowed};
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    /// Runs the details footer for `role` and clicks Share; (what the click did, note shows).
+    fn click_share(role: &str) -> (Footer, bool) {
+        let may = drive_share_allowed(role);
+        let got = std::rc::Rc::new(std::cell::RefCell::new(Footer::None));
+        let g = got.clone();
+        let mut h = Harness::builder().with_size(egui::vec2(500.0, 200.0)).build_ui(move |ui| {
+            let f = details_footer(ui, true, may);
+            if f != Footer::None {
+                *g.borrow_mut() = f;
+            }
+        });
+        h.run();
+        h.get_by_label("Share…").click();
+        h.run();
+        let note = h.query_by_label(starbase_design::share_rule::NOTE).is_some();
+        let f = std::mem::replace(&mut *got.borrow_mut(), Footer::None);
+        (f, note)
+    }
+
+    #[test]
+    fn viewer_and_commenter_greyed_with_note_editor_enabled() {
+        assert_eq!(click_share("view"), (Footer::None, true), "viewer");
+        assert_eq!(click_share("comment"), (Footer::None, true), "commenter");
+        assert_eq!(click_share("edit"), (Footer::Share, false), "editor");
+        assert_eq!(click_share("owner"), (Footer::Share, false), "owner");
+    }
+}
+
 #[cfg(test)]
 mod paste_message_tests {
     #[test]
@@ -867,6 +938,14 @@ mod move_folders_tests {
 
     fn row(path: &str, role: &str) -> FolderRow {
         FolderRow { path: path.into(), role: role.into(), ..FolderRow::default() }
+    }
+
+    #[test]
+    fn share_rule_viewer_and_commenter_greyed_editor_enabled() {
+        assert!(!super::drive_share_allowed("view"), "viewer greyed");
+        assert!(!super::drive_share_allowed("comment"), "commenter greyed");
+        assert!(super::drive_share_allowed("edit"), "editor enabled");
+        assert!(super::drive_share_allowed("owner"), "owner enabled");
     }
 
     #[test]

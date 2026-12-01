@@ -1149,7 +1149,8 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
     let info = save_info(ui.ctx(), dirty);
     let viewer = info.kind == starbase_savestate::SaveKind::ViewOnly;
     #[cfg(target_arch = "wasm32")]
-    let share = (!viewer).then(|| starbase_design::header::Share { enabled: crate::share::can_share(), shared_with: None });
+    // Greyed, never hidden, for viewers and commenters (share_rule, James 2026-11-30).
+    let share = Some(share_state(viewer, crate::share::can_share()));
     #[cfg(not(target_arch = "wasm32"))]
     let share = None;
     let bar = starbase_design::header::Bar { save: &info, dark: theme::photo_dark(), page: theme::page(), comments: None, share, search: true };
@@ -2224,5 +2225,25 @@ mod tests {
         let (t, _, _) = shell_at(1280.0, true);
         assert!(t.get("chrome:title-menus").is_none_or(|v| v.is_null()), "{t}");
         assert!(t.get("toolbar:compact").is_some() && t.get("chrome:toolbar").is_some(), "{t}");
+    }
+}
+
+/// The one Share rule (starbase_design::share_rule): greyed, never hidden, for viewers and
+/// commenters (their save state is View only) and files that can't be shared; enabled otherwise.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn share_state(viewer: bool, shareable: bool) -> starbase_design::header::Share {
+    starbase_design::header::Share { enabled: !viewer && shareable, shared_with: None }
+}
+
+#[cfg(test)]
+mod share_rule_tests {
+    use super::share_state;
+    use starbase_design::header::{ShareProbe, probe_share};
+
+    /// Sheets' header: a viewer or commenter sees Share greyed and the note on click; an editor opens it.
+    #[test]
+    fn viewer_greyed_with_note_editor_enabled() {
+        assert_eq!(probe_share(Some(share_state(true, true))), ShareProbe { shown: true, opened: false, note: true });
+        assert_eq!(probe_share(Some(share_state(false, true))), ShareProbe { shown: true, opened: true, note: false });
     }
 }
