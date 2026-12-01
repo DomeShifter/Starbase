@@ -109,7 +109,18 @@ def smoke(s, app, tag):
         if PROBE: print("PROBE slides snapshot keys", sorted((s.snapshot() or {}).keys()), flush=True)
         from PIL import Image
         sp = s.shot(f"hdr-{app}-{tag}-typed")
-        im = Image.open(sp).convert("RGB").crop((40, 280, 220, 310))
+        full = Image.open(sp).convert("RGB")
+        # The thumbnail is canvas drawing (no element to ask), so find its bounding box: the pixels in the
+        # slide rail that differ from the rail background; then look at its inside (no fixed numbers).
+        rail = full.crop((0, 110, 260, 420)); rbg = rail.getpixel((4, 300))
+        pts = [(x, y) for y in range(0, rail.height, 2) for x in range(0, rail.width, 2) if sum(abs(a - b) for a, b in zip(rail.getpixel((x, y)), rbg)) > 60]
+        check(app, tag, "smoke: slide thumbnail found in the rail", len(pts) > 50, len(pts))
+        if pts:
+            x0, x1, y0, y1 = min(p[0] for p in pts), max(p[0] for p in pts), min(p[1] for p in pts), max(p[1] for p in pts)
+            print(f"INFO thumbnail box x {x0}-{x1} y {y0 + 110}-{y1 + 110}", flush=True)
+            im = rail.crop((x0 + 6, y0 + 6, max(x0 + 7, x1 - 6), max(y0 + 7, y1 - 6)))
+        else:
+            im = rail.crop((0, 0, 2, 2))
         # light: dark text on white thumbnail; dark: light text on dark thumbnail; either way not one flat colour
         check(app, tag, "smoke: typed text shows in the slide thumbnail", len(set(im.getdata())) > 6, len(set(im.getdata())))
         s.key("Escape")
@@ -129,6 +140,8 @@ for app, tag in RUNS:
             resize(s, w)
             t = targets(s)
             seen[(app, tag, w)] = {k: t.get(k) for k in SHARED + ["header:name"]}
+            nt = t.get("header:name_text")
+            if nt and w == 1280: print(f"INFO name_text {app} {tag} {w}: {nt}", flush=True)
             for k in SHARED + ["header:name"]:
                 p = t.get(k)
                 check(app, tag, f"{w}: {k} on screen", bool(p) and 0 < p[0] < w and 0 < p[1] < 80, p)
