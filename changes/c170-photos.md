@@ -1,0 +1,1 @@
+Card 170 step 6: Photos draws its left column through the shared side menu (My files first, added folders, a line, All photos ... Locked, Storage). The "Starbase Drive" row and its separate My files page are gone; Duplicates is a view row again.

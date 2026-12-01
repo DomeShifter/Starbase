@@ -1068,11 +1068,6 @@ impl Home {
         self.photo_library.as_ref().map_or_else(|| self.mine_root(), |root| root.as_deref())
     }
 
-    fn photos_my_files_root(&self) -> Option<&str> {
-        let mine = self.mine_root()?;
-        (mine != self.photos_root()?).then_some(mine)
-    }
-
     /// Whether the window wears Photo Mode's dark look: inside Photo Mode, with Drive set to dark, or
     /// while the photo editor is open, whichever app opened it (card 178: the editor is always dark,
     /// so from a light Drive its labels were dark-on-dark). Closing it puts the host's look back.
@@ -1086,11 +1081,6 @@ impl Home {
         }
         let tab = self.photos.alb.tab;
         let root = self.photos_root()?;
-        if tab == photos::albums::Tab::MyFiles
-            && let Some(mine) = self.photos_my_files_root()
-        {
-            return Some(self.photo_nav.my_files_folder.as_deref().filter(|p| self.photo_folder_listed(mine, p)).unwrap_or(mine).to_string());
-        }
         if tab == photos::albums::Tab::Photos {
             if let Some(path) = &self.photo_nav.photos_folder {
                 return Some(if self.photo_folder_listed(root, path) { path.clone() } else { root.to_string() });
@@ -1503,17 +1493,11 @@ impl Home {
                     if self.photos.on {
                         // Show it: open Photos' folder list with the new folder's parent expanded.
                         let tab = self.photos.alb.tab;
-                        let root = match tab {
-                            photos::albums::Tab::MyFiles => self.photos_my_files_root(),
-                            photos::albums::Tab::Photos => self.photos_root(),
-                            _ => None,
-                        };
-                        if let Some(root) = root.map(str::to_string) {
-                            let key = if tab == photos::albums::Tab::MyFiles { "photos:my-files:" } else { "photos:library:" };
-                            let parent = path.rsplit_once('/').map_or(root.as_str(), |(p, _)| p).to_string();
+                        if tab == photos::albums::Tab::Photos {
+                            let parent = path.rsplit_once('/').map_or("", |(p, _)| p).to_string();
                             self.photo_nav.tree_open = true;
-                            self.expanded.insert(format!("{key}{root}"));
-                            self.expanded.insert(format!("{key}{parent}"));
+                            self.photos.ftree.reveal(&parent);
+                            self.photos.ftree.expanded.insert(parent);
                         }
                         continue;
                     }
@@ -1599,15 +1583,8 @@ impl Home {
                 }
             }
         }
-        if self.photos.alb.tab == photos::albums::Tab::MyFiles && self.photos_my_files_root().is_none() {
-            self.photos.go(photos::albums::Tab::Photos);
-        }
         let folder = self.photo_folder();
-        let scope_root = if self.photos.alb.tab == photos::albums::Tab::MyFiles {
-            self.photos_my_files_root()
-        } else {
-            self.photo_library.as_ref().and_then(|root| root.as_deref())
-        };
+        let scope_root = self.photo_library.as_ref().and_then(|root| root.as_deref());
         if self.photos.shell.scope_root.as_deref() != scope_root {
             self.photos.shell.scope_root = scope_root.map(str::to_string);
             self.photos.reset_folder();
