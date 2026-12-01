@@ -227,6 +227,10 @@ pub(super) struct Kanban {
     card_window: Option<(egui::Rect, egui::Rect, egui::Rect, bool)>,
     /// The card window was asked to close with unsaved edits: "Save changes?" is showing.
     ask_save: bool,
+    /// The input time of the frame that raised "Save changes?". egui can run a second pass of that
+    /// same frame (a new dialog's sizing pass) with the same Escape or click still in it, which used
+    /// to dismiss the question as soon as it appeared (card 171, real input): ignore dismissals then.
+    ask_at: f64,
     /// Someone else saved a newer board while this tab had edits of its own: the newer board waits
     /// here until the user picks "Reload".
     remote: Option<(Board, String)>,
@@ -974,7 +978,7 @@ impl Kanban {
                 Some(_) => save = !card.title.trim().is_empty(),
                 None => {}
             }
-            if answer.is_some() || dismissed {
+            if answer.is_some() || (dismissed && ctx.input(|i| i.time) > self.ask_at) {
                 self.ask_save = false;
             }
         } else if out.dismiss {
@@ -982,7 +986,12 @@ impl Kanban {
                 Some(i) => *from == *to && board.columns[*from].cards.get(i).is_some_and(|c| same_card(c, card)),
                 None => card.title.trim().is_empty() && card.description.trim().is_empty() && card.checklist.is_empty(),
             };
-            if unchanged || !writable { close = true } else { self.ask_save = true }
+            if unchanged || !writable {
+                close = true
+            } else {
+                self.ask_save = true;
+                self.ask_at = ctx.input(|i| i.time);
+            }
         }
         if reload {
             self.reload_remote();

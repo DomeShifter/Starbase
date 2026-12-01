@@ -12,14 +12,15 @@ At 1280x800, 1920x1080, 1280x720 and 640x480, with a card holding 120 lines of n
  5. click in the notes, type, press Escape: the window is STILL there; Escape again: "Save changes?" shows
     (kanban:ask-save); click Discard (kanban:ask-discard): the window closes and the card text is unchanged;
  6. reopen, click the dimmed board outside the window (no edits): the window closes, no question.
-Run:  kanban-card-layout-input.py --testn N [--browser chromium|firefox]"""
+Run:  kanban-card-layout-input.py --testn N [--browser chromium|firefox] [--theme light|dark]
+Shots (window open, untouched): <browser>-<theme>-<w>x<h>.png"""
 import argparse, os, sys, time
 from pathlib import Path
 from uuid import uuid4
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 from starbase_ui import Session, ship_and_run  # noqa: E402
 
-SIZES = [(1280, 800), (1920, 1080), (1280, 720), (640, 480)]
+SIZES = [(1280, 800), (1920, 1080), (1280, 720), (960, 720), (640, 480)]
 
 
 def poll(cond, secs=15):
@@ -48,12 +49,14 @@ def board(s):
     return row["id"]
 
 
-def check(br, testn):
+def check(br, testn, theme="light"):
     res = []
     rec = lambda n, ok, d="": (res.append(ok), print(("PASS " if ok else "FAIL ") + f"{br}: {n}", d, flush=True))
-    with Session(br, testn=testn, theme="light") as s:
+    with Session(br, testn=testn, theme=theme) as s:
         s.sign_in(); bid = board(s)
-        tg = lambda: s.snapshot("targets") or {}
+        def tg():  # label -> [left, top, width, height] from the hook's centres ("targets") and sizes ("target_sizes")
+            st = s.snapshot() or {}; c, z = st.get("targets") or {}, st.get("target_sizes") or {}
+            return {k: [c[k][0] - z[k][0] / 2, c[k][1] - z[k][1] / 2, z[k][0], z[k][1]] for k in c if k in z}
         win = "kanban:card-window"
         for w, h in SIZES:
             s.pg.set_viewport_size({"width": w, "height": h})
@@ -66,6 +69,7 @@ def check(br, testn):
             else:
                 ok = p == [0, 0, w, h] or (abs(p[2] - w) < 2 and abs(p[3] - h) < 2)
             rec(f"{w}x{h} window size and place", ok, str(p))
+            time.sleep(0.5); s.shot(f"{br}-{theme}-{w}x{h}")  # window open, untouched: the mockup comparison shot
             def inside():
                 t = tg(); q = t.get(win)
                 if not q: return False
@@ -83,24 +87,31 @@ def check(br, testn):
             if (w, h) == (1280, 800):
                 s.pg.mouse.move(d[0] + d[2] / 2, d[1] + d[3] / 2); s.pg.mouse.wheel(0, 300); time.sleep(0.5)
                 rec("wheel over the notes leaves the box in place", tg()["kanban:card-description"][1] == d[1])
-                s.click_text("kanban:card-description"); s.pg.keyboard.type("x"); s.pg.keyboard.press("Escape"); time.sleep(0.7)
+                s.click_text("kanban:card-description"); s.pg.keyboard.type(" teh ")
+                typed = lambda: [m["word"] for m in (s.snapshot("home.kanban.spell.marks") or []) if m["field"] == "description"]
+                rec("typing in the notes lands (the spell checker marks the typed 'teh')", poll(lambda: "teh" in typed(), 8), str(typed()))
+                s.pg.keyboard.press("Escape"); time.sleep(0.7)
                 rec("Escape in the notes keeps the window", win in tg())
                 s.pg.keyboard.press("Escape")
                 rec("second Escape asks Save changes?", poll(lambda: "kanban:ask-save" in tg(), 5))
+                time.sleep(1)
+                rec("Save changes? stays up until answered", s.snapshot("home.kanban.askSave") is True and "kanban:ask-discard" in tg(), str(s.snapshot("home.kanban.askSave")) + " " + str(tg().get("kanban:ask-discard")))
                 s.click_text("kanban:ask-discard")
                 rec("Discard closes the window", poll(lambda: win not in tg(), 5))
+                saved = s.pg.request.get(s.base + "/api/files/" + bid).json()["columns"][0]["cards"][0]["description"]
+                rec("typed text made the card dirty and Discard left the saved notes unchanged", saved.endswith("line 119") and "teh" not in saved, saved[-20:])
                 s.click_text("kanban:expand:0:0"); poll(lambda: win in tg(), 10)
                 s.pg.mouse.click(10, h - 10)
                 rec("click on the dimmed board closes an unchanged card", poll(lambda: win not in tg(), 5))
-            s.shot(f"{br}-{w}x{h}")
     return all(res)
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("--testn", type=int, default=21)
     ap.add_argument("--browser", choices=("chromium", "firefox")); ap.add_argument("--remote", action="store_true")
+    ap.add_argument("--theme", choices=("light", "dark"), default="light")
     a = ap.parse_args()
     if not a.remote:
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/kcl", env="set -o pipefail &&", shots_to=str(Path.home() / ".cache/starbase-shots/k171a")))
-    ok = all([check(b, a.testn) for b in ((a.browser,) if a.browser else ("chromium", "firefox"))])
+    ok = all([check(b, a.testn, a.theme) for b in ((a.browser,) if a.browser else ("chromium", "firefox"))])
     sys.exit(0 if ok else 1)
