@@ -365,6 +365,9 @@ pub const MENUS: &[(&str, &[Item])] = &[
 #[derive(Default)]
 pub struct Shell {
     pub mode: Mode,
+    /// The account's light/dark choice as the browser holds it; when set, `mode` follows it every
+    /// frame, so flipping Settings › Appearance › Dark restyles an open presentation (card 117).
+    pub appearance: Option<Rc<Cell<bool>>>,
     /// Alt+/ was taken out of the raw input (see [`take_alt_slash`]): open the menu search.
     pub search_key: bool,
     /// The rename box's text while renaming.
@@ -433,11 +436,15 @@ impl Shell {
     /// Call before `SlideApp::ui`, which takes the room left.
     pub fn ui(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>) {
         let ctx = ui.ctx().clone();
+        if let Some(dark) = &self.appearance {
+            self.mode = if dark.get() { Mode::Dark } else { Mode::Light };
+        }
         let pal = self.palette();
         crate::theme::sync(app, pal.dark);
-        if !pal.dark {
-            // Light whatever the OS prefers (egui would follow it otherwise), as Docs does.
-            ctx.set_theme(egui::ThemePreference::Light);
+        // The account's choice, whatever the OS prefers (egui would follow the OS otherwise).
+        let want = if pal.dark { egui::ThemePreference::Dark } else { egui::ThemePreference::Light };
+        if ctx.options(|o| o.theme_preference) != want {
+            ctx.set_theme(want);
         }
         if app.show.is_some() {
             self.presenting = self.presenter.get();
@@ -1155,8 +1162,13 @@ impl Shell {
                 download(&name, &bytes);
                 return Ok(json!({ "name": name, "bytes": size }));
             }
-            // Slides is light like Drive, Sheets and Docs; "dark" exists for tests and the test hook only.
-            "theme" => self.mode = Mode::parse(p.get("mode").and_then(Value::as_str).unwrap_or("light")),
+            // Normally the account's choice (`appearance`) decides; this sets it by hand (tests, test hook).
+            "theme" => {
+                self.mode = Mode::parse(p.get("mode").and_then(Value::as_str).unwrap_or("light"));
+                if let Some(dark) = &self.appearance {
+                    dark.set(self.mode.is_dark());
+                }
+            }
             "presenter" => {
                 // The slides here, the presenter window (notes, next slide, timer) beside them.
                 self.presenter.set(true);
