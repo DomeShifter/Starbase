@@ -1819,7 +1819,10 @@ mod tests {
     #[test]
     fn the_more_menu_keeps_every_action_the_bar_lost() {
         let keys = |rows: Vec<(More, &str, &str, &str)>| rows.iter().map(|r| r.0.key()).collect::<Vec<_>>().join(" ");
-        assert_eq!(keys(more_rows(None, true, true)), "slideshow rotate-left rotate-right add-to-album show-in-folder remove-from-album open-with bin");
+        assert_eq!(
+            keys(more_rows(None, true, true)),
+            "slideshow rotate-left rotate-right add-to-album show-in-folder remove-from-album open-with bin"
+        );
         assert_eq!(keys(more_rows(None, false, false)), "slideshow rotate-left rotate-right open-with bin", "Drive: no albums");
         assert_eq!(keys(more_rows(None, true, false)), "slideshow rotate-left rotate-right add-to-album show-in-folder open-with bin");
         // A shared album: looking only, and Remove for Editors; never the bin.

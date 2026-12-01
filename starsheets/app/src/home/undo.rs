@@ -277,6 +277,10 @@ impl Home {
             self.error = Some(format!("Couldn't undo all of it: {}", errors.join(" ")));
         }
         self.refresh(ctx);
+        // A bin or restore undone in Photos: list the grid again, as Pasted does.
+        if let Some(f) = self.photos.folder.clone().filter(|_| self.photos.on) {
+            self.photos.list(ctx, &self.store, &f);
+        }
     }
 
     /// The note at the bottom left, as Google Drive's: "Moved to X   Undo".

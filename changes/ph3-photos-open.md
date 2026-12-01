@@ -4,3 +4,5 @@
 ### Fixed
 - Photos: the grid's hover label (name and date) no longer shows on top of the open photo.
 - Photos viewer: the ⋮ menu has "Show in folder", which opens the photo's folder with the photo selected.
+
+- Photos: Ctrl+Z (undo) of Move to bin or Restore now reloads the grid, so the count matches the server straight away.
