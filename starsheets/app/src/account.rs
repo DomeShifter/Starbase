@@ -1866,6 +1866,12 @@ impl Account {
                 let heading = egui::Rect::from_min_max(egui::pos2(ui.min_rect().left(), top), egui::pos2(ui.min_rect().right(), top + 20.0));
                 house::target(ctx, &format!("settings:folders:{kind}"), heading);
             }
+            if !owner {
+                // Card 118: a person who cannot add server folders is told who can.
+                house::gap(ui);
+                let r = ui.label(RichText::new("Need a folder that isn't listed? Ask the owner of this server.").weak());
+                house::target(ctx, "settings:folders:ask-owner", r.rect);
+            }
             if owner {
                 house::divider(ui);
                 tops[1] = ui.cursor().top() - origin;
