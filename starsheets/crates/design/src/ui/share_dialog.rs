@@ -16,7 +16,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::people_picker::{ROW, SEARCH_FROM};
-use super::{Confirm, Look, avatar, chip, dialog_footer_left, dialog_footer_note, question_dialog, search_field};
+use super::{
+    Confirm, Look, avatar, chip, dialog_footer_left_with, dialog_footer_note, house_dropdown, link_icon, lock_icon, question_dialog, search_field,
+    secondary_button, share_icon,
+};
 use crate::Role;
 use crate::current::{space, text};
 use crate::share_rule::{may_set_general, may_set_person};
@@ -525,7 +528,7 @@ impl ShareDialog {
         let mut close = false;
         let shown = modal.show(ctx, |ui| {
             ui.set_width(width);
-            let title = format!("Share \u{201c}{}\u{201d}", self.name);
+            let title = format!("Share \"{}\"", self.name);
             let (g, _) = super::one_line(ui.painter(), &title, egui::FontId::proportional(text::TITLE), look.text, width);
             ui.label(RichText::new(g.text()).size(text::TITLE).color(look.text));
             if let Some(h) = self.kind.hint() {
@@ -597,7 +600,7 @@ impl ShareDialog {
                                 // A lock, not a greyed tick: the owner can't be unticked (mockup).
                                 let side = ui.spacing().interact_size.y;
                                 let (r, t) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
-                                super::lock_icon(ui, r.shrink(2.0), look.dim);
+                                lock_icon(ui, r.shrink(2.0), look.dim);
                                 t.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, false, "Owner (always has access)"));
                                 r
                             }
@@ -644,10 +647,14 @@ impl ShareDialog {
                                 let ink = if on { look.text } else { look.dim };
                                 let label = role.map_or("Removed", role_label);
                                 let choices = self.choices(u);
-                                let m = egui::ComboBox::from_id_salt((id, "share_role", u))
-                                    .width(128.0)
-                                    .selected_text(RichText::new(label).color(ink))
-                                    .show_ui(ui, |ui| {
+                                let m = house_dropdown(
+                                    ui,
+                                    look,
+                                    (id, "share_role", u),
+                                    128.0,
+                                    true,
+                                    RichText::new(label).size(text::BODY).color(ink),
+                                    |ui| {
                                         for c in choices {
                                             let words = c.map_or("Remove access", role_label);
                                             let o = ui.selectable_label(role == c && on, words);
@@ -659,8 +666,8 @@ impl ShareDialog {
                                                 set = Some((p.username.clone(), c));
                                             }
                                         }
-                                    })
-                                    .response;
+                                    },
+                                );
                                 let what = format!("Access for {}", p.shown());
                                 m.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &what));
                                 m.rect
@@ -695,25 +702,36 @@ impl ShareDialog {
             if show_general {
                 let choices = self.link_choices();
                 let mut pick = None;
-                let g = egui::ComboBox::from_id_salt((id, "share_general"))
-                    .width(240.0)
-                    .selected_text(RichText::new(link_label(self.link)).color(look.text))
-                    .show_ui(ui, |ui| {
-                        for c in choices.iter().copied() {
-                            let o = ui.selectable_label(self.link == c, link_label(c));
-                            out.general_options.push((link_word(c), o.rect));
-                            if o.clicked() {
-                                pick = Some(c);
+                let restricted = self.link.is_none();
+                // Mockup: an icon in a soft circle, then the choice as text + chevron, the line under it.
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::hover());
+                    ui.painter().circle_filled(r.center(), 16.0, look.hover);
+                    if restricted {
+                        lock_icon(ui, r.shrink(8.0), look.dim);
+                    } else {
+                        share_icon(ui, r.shrink(8.0), look.dim);
+                    }
+                    ui.add_space(space::S);
+                    ui.vertical(|ui| {
+                        let words = RichText::new(link_label(self.link)).size(text::BODY).color(look.text);
+                        let g = house_dropdown(ui, look, (id, "share_general"), 0.0, false, words, |ui| {
+                            for c in choices.iter().copied() {
+                                let o = ui.selectable_label(self.link == c, link_label(c));
+                                out.general_options.push((link_word(c), o.rect));
+                                if o.clicked() {
+                                    pick = Some(c);
+                                }
                             }
-                        }
-                    })
-                    .response;
-                g.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "General access"));
-                out.general = Some(g.rect);
+                        });
+                        g.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "General access"));
+                        out.general = Some(g.rect);
+                        ui.label(RichText::new(link_sub(self.link)).size(text::NOTE).color(look.dim));
+                    });
+                });
                 if let Some(c) = pick {
                     self.link = c;
                 }
-                ui.label(RichText::new(link_sub(self.link)).size(text::NOTE).color(look.dim));
             }
             if self.copy_failed {
                 ui.add_space(space::S);
@@ -749,7 +767,8 @@ impl ShareDialog {
                 out.note = Some(r);
                 (None, b)
             } else {
-                let (c, b) = dialog_footer_left(ui, look, if copied { "Copied" } else { "Copy link" }, &["Cancel", "Done"], !self.busy);
+                let left = secondary_button(look, if copied { "Copied" } else { "Copy link" }).painted_icon(link_icon);
+                let (c, b) = dialog_footer_left_with(ui, look, left, &["Cancel", "Done"], !self.busy);
                 out.copy = Some(c.rect);
                 (Some(c), b)
             };

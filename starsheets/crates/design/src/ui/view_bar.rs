@@ -31,6 +31,18 @@ pub fn share_icon(ui: &Ui, r: Rect, c: Color32) {
     crate::header::nodes(ui.painter(), r, c);
 }
 
+/// Two linked chain loops (Copy link), centred in `r`.
+pub fn link_icon(ui: &Ui, r: Rect, c: Color32) {
+    let s = r.width().min(r.height());
+    let loop_size = egui::vec2(s * 0.5, s * 0.36);
+    let stroke = Stroke::new((s * 0.09).max(1.5), c);
+    let p = ui.painter();
+    for dx in [-0.2, 0.2] {
+        let b = Rect::from_center_size(r.center() + egui::vec2(s * dx, 0.0), loop_size);
+        p.rect_stroke(b, CornerRadius::same((loop_size.y / 2.0) as u8), stroke, egui::StrokeKind::Middle);
+    }
+}
+
 /// A padlock (owner row, General access "Restricted", Link settings), centred in `r`.
 pub fn lock_icon(ui: &Ui, r: Rect, c: Color32) {
     let s = r.width().min(r.height());

@@ -119,18 +119,45 @@ pub fn section_title(ui: &mut Ui, look: &Look, title: &str) -> Response {
 /// The main button of a page or dialog: an accent pill with light text, the label exactly in the
 /// middle (painted at the pill's centre, not laid out from the left). One per place.
 pub fn primary_button(look: &Look, label: &str) -> Pill {
-    Pill { label: label.to_string(), fill: look.accent, text: look.on_accent, stroke: Stroke::NONE, off: look.dim, min: None, icon: None }
+    Pill {
+        label: label.to_string(),
+        fill: look.accent,
+        text: look.on_accent,
+        stroke: Stroke::NONE,
+        off: look.dim,
+        min: None,
+        icon: None,
+        painted: None,
+    }
 }
 
 /// The red button of a confirm dialog ("Delete forever"): like [`primary_button`] in
 /// [`Look::danger`].
 pub fn danger_button(look: &Look, label: &str) -> Pill {
-    Pill { label: label.to_string(), fill: look.danger, text: look.on_accent, stroke: Stroke::NONE, off: look.dim, min: None, icon: None }
+    Pill {
+        label: label.to_string(),
+        fill: look.danger,
+        text: look.on_accent,
+        stroke: Stroke::NONE,
+        off: look.dim,
+        min: None,
+        icon: None,
+        painted: None,
+    }
 }
 
 /// Any other button: a card-coloured pill with an outline and accent text, label centred.
 pub fn secondary_button(look: &Look, label: &str) -> Pill {
-    Pill { label: label.to_string(), fill: look.card, text: look.accent, stroke: Stroke::new(1.0, look.edge), off: look.dim, min: None, icon: None }
+    Pill {
+        label: label.to_string(),
+        fill: look.card,
+        text: look.accent,
+        stroke: Stroke::new(1.0, look.edge),
+        off: look.dim,
+        min: None,
+        icon: None,
+        painted: None,
+    }
 }
 
 /// A pill button from [`primary_button`] / [`secondary_button`]; add it with `ui.add` or
@@ -144,6 +171,7 @@ pub struct Pill {
     off: Color32,
     min: Option<egui::Vec2>,
     icon: Option<egui::Image<'static>>,
+    painted: Option<fn(&Ui, Rect, Color32)>,
 }
 
 impl Pill {
@@ -157,6 +185,13 @@ impl Pill {
     /// An icon before the label (Share with its icon), [`ICON_SIZE`] square.
     pub fn icon(mut self, icon: Option<egui::Image<'static>>) -> Self {
         self.icon = icon;
+        self
+    }
+
+    /// A painted icon before the label (the design crate's own icons, e.g. [`view_bar::link_icon`]),
+    /// [`ICON_SIZE`] square, in the label's colour.
+    pub fn painted_icon(mut self, paint: fn(&Ui, Rect, Color32)) -> Self {
+        self.painted = Some(paint);
         self
     }
 
@@ -176,7 +211,7 @@ impl Pill {
         let font = egui::FontId::proportional(text::BODY);
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
-        let icon = if self.icon.is_some() { ICON_SIZE + space::XS } else { 0.0 };
+        let icon = if self.icon.is_some() || self.painted.is_some() { ICON_SIZE + space::XS } else { 0.0 };
         (galley.size().x + icon + 2.0 * space::L).max(min.x)
     }
 }
@@ -203,11 +238,15 @@ impl egui::Widget for Pill {
             let colour = if enabled { self.text } else { self.off };
             let painter = ui.painter();
             painter.rect(rect, CornerRadius::same(radius::BUTTON), fill, self.stroke, egui::StrokeKind::Inside);
-            let icon_w = if self.icon.is_some() { ICON_SIZE + space::XS } else { 0.0 };
+            let icon_w = if self.icon.is_some() || self.painted.is_some() { ICON_SIZE + space::XS } else { 0.0 };
             let pos = rect.center() - galley.size() / 2.0 + vec2(icon_w / 2.0, 0.0);
             if let Some(icon) = &self.icon {
                 let at = egui::Rect::from_center_size(egui::pos2(pos.x - space::XS - ICON_SIZE / 2.0, rect.center().y), vec2(ICON_SIZE, ICON_SIZE));
                 icon.clone().tint(colour).paint_at(ui, at);
+            }
+            if let Some(paint) = self.painted {
+                let at = egui::Rect::from_center_size(egui::pos2(pos.x - space::XS - ICON_SIZE / 2.0, rect.center().y), vec2(ICON_SIZE, ICON_SIZE));
+                paint(ui, at, colour);
             }
             painter.galley(pos, galley, colour);
         }
@@ -843,6 +882,11 @@ fn footer(ui: &mut Ui, labels: &[&str], pick: impl Fn(usize, &str) -> (Pill, boo
 /// Share window's "Copy link" left of Cancel / Done. Returns the left button, then the others in
 /// `labels` order.
 pub fn dialog_footer_left(ui: &mut Ui, look: &Look, left: &str, labels: &[&str], main_enabled: bool) -> (Response, Vec<Response>) {
+    dialog_footer_left_with(ui, look, secondary_button(look, left), labels, main_enabled)
+}
+
+/// [`dialog_footer_left`] with a ready-made left button (e.g. Copy link with its link icon).
+pub fn dialog_footer_left_with(ui: &mut Ui, look: &Look, left: Pill, labels: &[&str], main_enabled: bool) -> (Response, Vec<Response>) {
     ui.add_space(space::XL - space::S);
     let mut out = Vec::with_capacity(labels.len());
     let row = ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -852,7 +896,7 @@ pub fn dialog_footer_left(ui: &mut Ui, look: &Look, left: &str, labels: &[&str],
             let b = if main { primary_button(look, l) } else { secondary_button(look, l) };
             out.push(ui.add_enabled(!main || main_enabled, b));
         }
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(secondary_button(look, left))).inner
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(left)).inner
     });
     out.reverse();
     (row.inner, out)
@@ -1303,4 +1347,51 @@ pub fn avatar(ui: &mut Ui, name: &str, saved: &str, size: f32) -> Response {
 /// The avatars drawn so far, name -> `#RRGGBB` (test hooks: the same person has the same colour in every app).
 pub fn avatars_drawn() -> Vec<(String, String)> {
     AVATARS.with(|a| a.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+}
+
+/// The house dropdown (card 159 mockup): a rounded box with a thin outline, the choice and a chevron,
+/// one row high. `framed: false` shows the same menu as plain text + chevron (General access
+/// "Restricted"). The menu's choices are added by `add`.
+pub fn house_dropdown<R>(
+    ui: &mut Ui,
+    look: &Look,
+    id: impl egui::AsIdSalt,
+    width: f32,
+    framed: bool,
+    selected: RichText,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> Response {
+    ui.scope(|ui| {
+        let s = ui.style_mut();
+        s.spacing.button_padding = vec2(space::M, space::XS);
+        s.spacing.interact_size.y = size::ROW_HEIGHT;
+        let w = &mut s.visuals.widgets;
+        for v in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+            v.corner_radius = CornerRadius::same(radius::PANEL);
+            v.expansion = 0.0;
+            if framed {
+                v.bg_stroke = Stroke::new(1.0, look.edge);
+            } else {
+                v.bg_stroke = Stroke::NONE;
+            }
+        }
+        w.inactive.weak_bg_fill = if framed { look.card } else { Color32::TRANSPARENT };
+        w.inactive.bg_fill = w.inactive.weak_bg_fill;
+        w.hovered.weak_bg_fill = look.hover;
+        let ink = look.dim;
+        let mut c = egui::ComboBox::from_id_salt(id).selected_text(selected).icon(move |ui, r, _v, _open| chevron(ui, r, ink));
+        if framed {
+            c = c.width(width);
+        }
+        c.show_ui(ui, add).response
+    })
+    .inner
+}
+
+/// A small down-pointing chevron centred in `r` (the house dropdown's icon).
+pub fn chevron(ui: &Ui, r: Rect, c: Color32) {
+    let s = r.width().min(r.height()).min(14.0) * 0.5;
+    let m = r.center();
+    let pts = vec![egui::pos2(m.x - s * 0.7, m.y - s * 0.35), egui::pos2(m.x, m.y + s * 0.35), egui::pos2(m.x + s * 0.7, m.y - s * 0.35)];
+    ui.painter().add(egui::Shape::line(pts, Stroke::new(1.6, c)));
 }
