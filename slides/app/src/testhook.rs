@@ -170,6 +170,11 @@ fn snapshot(app: &mut SlideApp, shell: &Shell, drive: Option<&dyn Drive>, ctx: &
         "author": app.session.prefs.author,
         "fonts": crate::fonts::families(),
         "fullscreen": crate::fullscreen::is_on(),
+        "shapeCount": app.session.active().and_then(|d| d.doc.slides.get(d.selection.slide)).map(|s| s.shapes.len()),
+        // Debug text of the current slide's shapes: lets a test see pasted text without a shape-list command.
+        "shapeDump": app.session.active().and_then(|d| d.doc.slides.get(d.selection.slide)).map(|s| format!("{:?}", s.shapes)),
+        "pastePromptShown": starbase_clipboard::prompt_shown(),
+        "ownCopyCurrent": starbase_clipboard::own_copy_current(),
         "presenterView": app.ui.presenter_view,
         "perf": {"frameMs": app.perf.frame_ms, "renderMs": app.perf.render_ms, "fps": app.perf.fps},
         "theme": crate::theme::state(app, shell.mode, ctx),

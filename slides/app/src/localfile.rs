@@ -634,7 +634,11 @@ fn save_elsewhere(name: &str, bytes: &[u8]) -> Result<(), String> {
 /// A fresh folder for a test.
 #[cfg(test)]
 pub fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("starslides-{tag}-{}", std::process::id()));
+    // Tests share one process and run in parallel: a tag used twice must still be two folders
+    // (the second call wiped the first test's folder under it).
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("starslides-{tag}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
     dir

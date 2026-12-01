@@ -18,6 +18,7 @@ pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};
 mod view_bar;
 pub use view_bar::*;
+pub mod people_picker;
 pub mod version_history;
 
 const fn rgb(hex: crate::Hex) -> Color32 {
@@ -117,18 +118,18 @@ pub fn section_title(ui: &mut Ui, look: &Look, title: &str) -> Response {
 /// The main button of a page or dialog: an accent pill with light text, the label exactly in the
 /// middle (painted at the pill's centre, not laid out from the left). One per place.
 pub fn primary_button(look: &Look, label: &str) -> Pill {
-    Pill { label: label.to_string(), fill: look.accent, text: look.on_accent, stroke: Stroke::NONE, off: look.dim, min: None }
+    Pill { label: label.to_string(), fill: look.accent, text: look.on_accent, stroke: Stroke::NONE, off: look.dim, min: None, icon: None }
 }
 
 /// The red button of a confirm dialog ("Delete forever"): like [`primary_button`] in
 /// [`Look::danger`].
 pub fn danger_button(look: &Look, label: &str) -> Pill {
-    Pill { label: label.to_string(), fill: look.danger, text: look.on_accent, stroke: Stroke::NONE, off: look.dim, min: None }
+    Pill { label: label.to_string(), fill: look.danger, text: look.on_accent, stroke: Stroke::NONE, off: look.dim, min: None, icon: None }
 }
 
 /// Any other button: a card-coloured pill with an outline and accent text, label centred.
 pub fn secondary_button(look: &Look, label: &str) -> Pill {
-    Pill { label: label.to_string(), fill: look.card, text: look.accent, stroke: Stroke::new(1.0, look.edge), off: look.dim, min: None }
+    Pill { label: label.to_string(), fill: look.card, text: look.accent, stroke: Stroke::new(1.0, look.edge), off: look.dim, min: None, icon: None }
 }
 
 /// A pill button from [`primary_button`] / [`secondary_button`]; add it with `ui.add` or
@@ -141,6 +142,7 @@ pub struct Pill {
     stroke: Stroke,
     off: Color32,
     min: Option<egui::Vec2>,
+    icon: Option<egui::Image<'static>>,
 }
 
 impl Pill {
@@ -148,6 +150,12 @@ impl Pill {
     /// equal-width buttons, a button that may be narrower than the usual minimum).
     pub fn min_size(mut self, min: egui::Vec2) -> Self {
         self.min = Some(min);
+        self
+    }
+
+    /// An icon before the label (Share with its icon), [`ICON_SIZE`] square.
+    pub fn icon(mut self, icon: Option<egui::Image<'static>>) -> Self {
+        self.icon = icon;
         self
     }
 
@@ -167,7 +175,8 @@ impl Pill {
         let font = egui::FontId::proportional(text::BODY);
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
-        (galley.size().x + 2.0 * space::L).max(min.x)
+        let icon = if self.icon.is_some() { ICON_SIZE + space::XS } else { 0.0 };
+        (galley.size().x + icon + 2.0 * space::L).max(min.x)
     }
 }
 
@@ -193,7 +202,12 @@ impl egui::Widget for Pill {
             let colour = if enabled { self.text } else { self.off };
             let painter = ui.painter();
             painter.rect(rect, CornerRadius::same(radius::BUTTON), fill, self.stroke, egui::StrokeKind::Inside);
-            let pos = rect.center() - galley.size() / 2.0;
+            let icon_w = if self.icon.is_some() { ICON_SIZE + space::XS } else { 0.0 };
+            let pos = rect.center() - galley.size() / 2.0 + vec2(icon_w / 2.0, 0.0);
+            if let Some(icon) = &self.icon {
+                let at = egui::Rect::from_center_size(egui::pos2(pos.x - space::XS - ICON_SIZE / 2.0, rect.center().y), vec2(ICON_SIZE, ICON_SIZE));
+                icon.clone().tint(colour).paint_at(ui, at);
+            }
             painter.galley(pos, galley, colour);
         }
         if ui.is_enabled() { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
@@ -215,21 +229,43 @@ fn field_frame(look: &Look, focused: bool, corner: u8) -> Frame {
 }
 
 fn framed_field(ui: &mut Ui, look: &Look, edit: egui::TextEdit<'_>, id: egui::Id, font: f32, hint: &str, corner: u8) -> Response {
+    framed_field_icon(ui, look, edit, id, font, hint, corner, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn framed_field_icon(
+    ui: &mut Ui,
+    look: &Look,
+    edit: egui::TextEdit<'_>,
+    id: egui::Id,
+    font: f32,
+    hint: &str,
+    corner: u8,
+    icon: Option<egui::Image<'static>>,
+) -> Response {
     let focused = ui.memory(|m| m.has_focus(id));
     field_frame(look, focused, corner)
         .show(ui, |ui| {
             ui.set_min_height(size::FIELD_HEIGHT - 2.0 * space::XS);
-            ui.add(
-                edit.id(id)
-                    .frame(Frame::NONE)
-                    .font(egui::FontId::proportional(font))
-                    .text_color(look.text)
-                    .hint_text(RichText::new(hint).size(font).color(look.dim))
-                    .desired_width(f32::INFINITY)
-                    .align(egui::Align2::LEFT_CENTER),
-            )
+            let Some(icon) = icon else { return ui.add(edit_of(edit, id, font, look, hint)) };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::S;
+                ui.add(icon.tint(look.dim).fit_to_exact_size(vec2(ICON_SIZE, ICON_SIZE)));
+                ui.add(edit_of(edit, id, font, look, hint))
+            })
+            .inner
         })
         .inner
+}
+
+fn edit_of<'t>(edit: egui::TextEdit<'t>, id: egui::Id, font: f32, look: &Look, hint: &str) -> egui::TextEdit<'t> {
+    edit.id(id)
+        .frame(Frame::NONE)
+        .font(egui::FontId::proportional(font))
+        .text_color(look.text)
+        .hint_text(RichText::new(hint).size(font).color(look.dim))
+        .desired_width(f32::INFINITY)
+        .align(egui::Align2::LEFT_CENTER)
 }
 
 /// A one-line text field: rounded, padded, [`text::BODY`] text, the placeholder in the dim colour.
@@ -256,6 +292,93 @@ pub fn search_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egu
     let id = ui.scope_id().with(("starbase_search", id_salt));
     framed_field(ui, look, egui::TextEdit::singleline(value), id, text::SEARCH, hint, radius::BUTTON)
 }
+
+/// [`search_field`] with a search icon at its start (the folder tree's "Find a folder").
+pub fn search_field_icon(
+    ui: &mut Ui,
+    look: &Look,
+    id_salt: &str,
+    value: &mut dyn egui::TextBuffer,
+    hint: &str,
+    icon: Option<egui::Image<'static>>,
+) -> Response {
+    let id = ui.scope_id().with(("starbase_search", id_salt));
+    framed_field_icon(ui, look, egui::TextEdit::singleline(value), id, text::BODY, hint, radius::BUTTON, icon)
+}
+
+/// A two-part (or more) switch: ONE outlined pill, the chosen part filled in the accent with
+/// accent-outlined selection fill, the others card-coloured with accent text ("This folder | Include subfolders").
+/// `widths` gives each part's least width. Returns each part's response (click = choose it).
+/// Left / Right while a part has the keyboard focus moves to the part beside it. Returns the newly
+/// chosen part (click or arrow key), if any, and each part's response.
+pub fn segmented(ui: &mut Ui, look: &Look, labels: &[&str], chosen: usize, widths: &[f32]) -> (Option<usize>, Vec<Response>) {
+    let font = egui::FontId::proportional(text::BODY);
+    let galleys: Vec<_> = labels.iter().map(|l| ui.painter().layout_no_wrap(l.to_string(), font.clone(), look.text)).collect();
+    let ws: Vec<f32> = galleys.iter().enumerate().map(|(i, g)| (g.size().x + 2.0 * space::L).max(widths.get(i).copied().unwrap_or(0.0))).collect();
+    let (rect, _) = ui.allocate_exact_size(vec2(ws.iter().sum(), size::BUTTON_HEIGHT), Sense::hover());
+    let enabled = ui.is_enabled();
+    let r = radius::BUTTON;
+    let mut x = rect.left();
+    let mut out = Vec::new();
+    let mut lit = None;
+    for i in 0..labels.len() {
+        let part = egui::Rect::from_min_size(egui::pos2(x, rect.top()), vec2(ws[i], rect.height()));
+        x += ws[i];
+        let id = ui.scope_id().with(("starbase_segmented", rect.left() as i32, i));
+        let resp = ui.interact(part, id, if enabled { Sense::click() } else { Sense::hover() });
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, i == chosen, labels[i]));
+        let first = i == 0;
+        let last = i + 1 == labels.len();
+        let corner =
+            CornerRadius { nw: if first { r } else { 0 }, sw: if first { r } else { 0 }, ne: if last { r } else { 0 }, se: if last { r } else { 0 } };
+        let (fill, colour) = if i == chosen {
+            (if enabled { look.selected } else { look.hover }, if enabled { look.text } else { look.dim })
+        } else if resp.hovered() && enabled {
+            (look.hover, look.accent)
+        } else {
+            (look.card, if enabled { look.accent } else { look.dim })
+        };
+        let painter = ui.painter();
+        painter.rect_filled(part, corner, fill);
+        if i == chosen {
+            lit = Some((part, corner));
+        } else if !last && i + 1 != chosen {
+            painter.vline(part.right(), part.y_range(), Stroke::new(1.0, look.edge));
+        }
+        let g = painter.layout_no_wrap(labels[i].to_string(), font.clone(), colour);
+        painter.galley(part.center() - g.size() / 2.0, g, colour);
+        out.push(if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp });
+    }
+    ui.painter().rect_stroke(rect, CornerRadius::same(r), Stroke::new(1.0, look.edge), egui::StrokeKind::Inside);
+    if let Some((part, corner)) = lit.filter(|_| enabled) {
+        ui.painter().rect_stroke(part, corner, Stroke::new(1.0, look.accent), egui::StrokeKind::Inside);
+    }
+    // A clicked part takes the keyboard focus, so Left / Right work straight after.
+    if let Some(r) = out.iter().find(|r| r.clicked()) {
+        r.request_focus();
+    }
+    let mut picked = out.iter().position(|r| r.clicked()).filter(|&i| i != chosen);
+    if enabled && out.iter().any(Response::has_focus) {
+        let (left, right) = ui.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+        if left && chosen > 0 {
+            picked = Some(chosen - 1);
+        } else if right && chosen + 1 < labels.len() {
+            picked = Some(chosen + 1);
+        }
+        if let Some(i) = picked {
+            out[i].request_focus();
+        }
+    }
+    (picked, out)
+}
+
+/// The colour laid over the page behind a drawer or sheet (dims it).
+pub fn scrim() -> Color32 {
+    Color32::from_black_alpha(SCRIM_ALPHA)
+}
+
+/// How dark the [`scrim`] is (0-255).
+pub const SCRIM_ALPHA: u8 = 140;
 
 /// One row of a list (boards, albums, settings): the full width, [`LIST_ROW_HEIGHT`] tall, the
 /// label at the left and an optional dim second text at the right; a soft fill under the pointer
@@ -519,6 +642,34 @@ pub fn menu_row_reason(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, 
 mod reason_tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    /// The segmented switch: one part per label, a click on the other part reports it.
+    #[test]
+    fn segmented_switch_reports_the_clicked_part() {
+        let mut h = Harness::builder().with_size(vec2(400.0, 80.0)).build_ui_state(
+            |ui, chosen: &mut usize| {
+                let (picked, _) = segmented(ui, &Look::LIGHT, &["This folder", "Include subfolders"], *chosen, &[110.0, 156.0]);
+                if let Some(i) = picked {
+                    *chosen = i;
+                }
+            },
+            1usize,
+        );
+        h.run();
+        let this = h.get_by_label("This folder").rect();
+        let all = h.get_by_label("Include subfolders").rect();
+        assert!((this.width() - 110.0).abs() < 1.0 && all.left() >= this.right() - 0.5, "{this:?} {all:?}");
+        h.get_by_label("This folder").click();
+        h.run();
+        assert_eq!(*h.state(), 0);
+        // The arrow keys move between the halves while one has the focus.
+        h.key_press(egui::Key::ArrowRight);
+        h.run();
+        assert_eq!(*h.state(), 1, "ArrowRight");
+        h.key_press(egui::Key::ArrowLeft);
+        h.run();
+        assert_eq!(*h.state(), 0, "ArrowLeft");
+    }
 
     /// A greyed menu row with a reason: clicking it keeps the context menu open and shows the
     /// reason (touch has no hover). Before the fix the click closed the menu, note and all.

@@ -47,17 +47,24 @@ def seed(store):
 
 class Server:
     def __init__(self, cmd, store, site, auth):
-        self.port = free_port()
-        env = dict(os.environ, STORE=store, PORT=str(self.port), KEEP="2", LOCATION="the test", SITE=site,
+        env = dict(os.environ, STORE=store, KEEP="2", LOCATION="the test", SITE=site,
                    STARSHEETS_AUTH="on" if auth else "off", STARSHEETS_PASSWORD="parity-setup-code")
-        self.proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.cookie = ""
-        for _ in range(100):
-            try:
-                urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/info", timeout=1)
-                return
-            except (urllib.error.URLError, ConnectionError):
-                time.sleep(0.05)
+        # A free port can be taken between asking for it and the server binding it, and a busy
+        # machine can take longer than a few seconds to start the server: wait on a deadline,
+        # and start again on a new port if the server has already exited.
+        for _attempt in range(3):
+            self.port = free_port()
+            self.proc = subprocess.Popen(cmd, env=dict(env, PORT=str(self.port)), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            end = time.monotonic() + 30
+            while time.monotonic() < end and self.proc.poll() is None:
+                try:
+                    urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/info", timeout=2)
+                    return
+                except (urllib.error.URLError, ConnectionError, TimeoutError):
+                    time.sleep(0.05)
+            if self.proc.poll() is None:
+                self.proc.kill()
         raise SystemExit(f"{cmd} did not start")
 
     def call(self, method, path, body=None, headers=None):
@@ -65,7 +72,7 @@ class Server:
         if self.cookie:
             req.add_header("Cookie", self.cookie)
         try:
-            r = urllib.request.urlopen(req, timeout=10)
+            r = urllib.request.urlopen(req, timeout=30)
         except urllib.error.HTTPError as e:
             r = e
         data = r.read()

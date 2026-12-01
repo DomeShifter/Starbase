@@ -1700,16 +1700,18 @@ impl Home {
             .exact_size(TOP)
             .frame(egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin::symmetric(16, 0)))
             .show(ui, |ui| if photo_mode { self.photo_top_ui(ui) } else { self.top_ui(ui) });
-        let separate_sidebar = ui.available_width() >= 760.0;
-        if !photo_mode && !separate_sidebar {
-            self.menu_drawer_ui(ui.ctx());
-        } else if separate_sidebar {
+        let separate_sidebar = ui.available_width() >= crate::foldertree::DRAWER_BELOW;
+        if separate_sidebar {
+            // Pages, a rule, then the folder tree (card tree, mockup A); narrower, all of it is in the "Menu" drawer.
             egui::Panel::left("home_left")
                 .show_separator_line(false)
-                .exact_size(LEFT)
+                .exact_size(crate::foldertree::left_width(ui.available_width()))
                 .resizable(false)
-                .frame(egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 8 }))
-                .show(ui, |ui| if photo_mode { self.photo_nav_ui(ui) } else { self.left_ui(ui) });
+                .frame(egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin { left: 12, right: 8, top: 8, bottom: 8 }))
+                .show(ui, |ui| {
+                    let h = ui.available_height();
+                    if photo_mode { self.photo_left_ui(ui, h) } else { self.left_ui(ui, h) }
+                });
         }
         if let Some(m) = self.music.as_mut()
             && m.ui(ui)
