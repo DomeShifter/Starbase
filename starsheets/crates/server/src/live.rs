@@ -2370,6 +2370,20 @@ pub(crate) mod tests {
         app.rooms.announcements.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Waits until no announcement has been made for `quiet_ms` (at most 60 s): a fixed sleep is
+    /// too short on a busy machine, when each hop takes longer than its usual second or so.
+    fn wait_quiet(app: &Shared, quiet_ms: u64) {
+        let end = Instant::now() + Duration::from_secs(60);
+        let (mut last, mut since) = (announced(app), Instant::now());
+        while Instant::now() < end && since.elapsed() < Duration::from_millis(quiet_ms) {
+            std::thread::sleep(Duration::from_millis(50));
+            let now = announced(app);
+            if now != last {
+                (last, since) = (now, Instant::now());
+            }
+        }
+    }
+
     /// Card #73: A <- B <- C with B closed and C open: an edit in A wakes B without tabs, B
     /// passes the change on, C shows it, and B closes again. D imports from A too but nobody
     /// imports from D: it stays closed.
@@ -2493,12 +2507,12 @@ pub(crate) mod tests {
             edit(&app, &ids[i], &mut tabs[i], "cell.set", formula(&ids[i - 1], range));
             assert!(wait_secs(10, || live_at(&app, &ids[i], "C1") == Value::number(1.0)), "{} reads", names[i]);
         }
-        std::thread::sleep(Duration::from_millis(3500));
+        wait_quiet(&app, 4000);
         let n = announced(&app);
 
         edit(&app, &ids[0], &mut tabs[0], "cell.set", json!({"cell": "A1", "input": "42"}));
         assert!(wait_secs(60, || live_at(&app, &ids[9], "C1") == Value::number(42.0)), "the 10th file shows the edit");
-        std::thread::sleep(Duration::from_millis(4000));
+        wait_quiet(&app, 5000);
         assert_eq!(live_at(&app, &ids[10], "C1"), Value::number(1.0), "the 11th does not");
         assert_eq!(live_at(&app, &ids[11], "C1"), Value::number(1.0));
         assert_eq!(announced(&app) - n, 9, "one message per hop, none past the limit");
