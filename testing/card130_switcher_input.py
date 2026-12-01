@@ -35,16 +35,38 @@ def main():
         S.click_text("bar:app:" + app); time.sleep(3)
     def dark(on):
         ui.set_theme(S.ctx, on)  # init script: applies from the next page load (later scripts win)
+    TYPE_IN = {"drive": "drive:search", "photos": "photo-search", "kanban": "kanban:search", "notes": "notes:new-text"}
+    def prep(app):
+        # give the content something to click and scroll (an empty account proves nothing)
+        if app == "notes":
+            for i in range(14):
+                S.click_text("notes:new-text"); S.pg.keyboard.type(f"Smoke note {i}"); S.click_text("notes:add"); time.sleep(0.3)
+        if app == "kanban":
+            S.open("drive"); time.sleep(3); S.click_text("New"); S.click_text("New Kanban board")
+            S.click_text("kanban:board-name"); S.pg.keyboard.type(f"c130e smoke {int(time.time())}"); S.click_text("kanban:create")
+            for i in range(14):
+                S.click_text("kanban:add:0"); S.click_text("kanban:card-title"); S.pg.keyboard.type(f"Card {i}"); S.click_text("kanban:apply-card")
+            rec("kanban smoke: 14 cards on the board", bool(S.wait_text("kanban:card:0:13")))
     def smoke(app):
         # card 109: click into the main content, type, wheel-scroll; each must change the main area (no silent pass)
+        prep(app)
         W = S.pg.viewport_size["width"]; clip = {"x": 60, "y": 140, "width": W - 120, "height": 560}
-        a = S.pg.screenshot(clip=clip); S.click_xy(W // 2, 420, settle=1.5); b = S.pg.screenshot(clip=clip)
+        wx, wy = W // 2, 420
+        if app == "kanban":
+            r = targets().get("kanban:card:0:2"); rec("kanban smoke: card rect for the wheel", r is not None)
+            if r: wx, wy = (int(r[0]), int(r[1])) if isinstance(r, (list, tuple)) else (int(r["x"]), int(r["y"]))
+        a = S.pg.screenshot(clip=clip); S.click_xy(wx, wy, settle=1.5); b = S.pg.screenshot(clip=clip)
         rec(f"{app} smoke: click into main content took effect", a != b)
+        S.key("Escape"); time.sleep(1); b = S.pg.screenshot(clip=clip)
+        if app in TYPE_IN: S.click_text(TYPE_IN[app]); time.sleep(0.5)
+        else: S.click_xy(W // 2, 420, settle=1.0); b = S.pg.screenshot(clip=clip)
         subprocess.run(["xdotool", "type", "--delay", "60", "smk"]); time.sleep(1.5); c = S.pg.screenshot(clip=clip)
         rec(f"{app} smoke: typing took effect", b != c)
+        if app in TYPE_IN:
+            S.key("ctrl+a"); S.key("BackSpace"); time.sleep(0.5)
         if app in ("sheets", "docs", "slides"):
             subprocess.run(["xdotool", "type", "--delay", "20", "\n".join(f"l{i}" for i in range(40)) + "\n"]); time.sleep(1.5)
-        S.key("Escape"); c = S.pg.screenshot(clip=clip); S._at(W // 2, 420)
+        S.key("Escape"); time.sleep(1); c = S.pg.screenshot(clip=clip); S._at(wx, wy)
         for _ in range(8): subprocess.run(["xdotool", "click", "5"]); time.sleep(0.15)
         time.sleep(1.5); rec(f"{app} smoke: wheel scroll took effect", S.pg.screenshot(clip=clip) != c)
     for mode in ("light", "dark"):
@@ -60,13 +82,17 @@ def main():
                 rec(f"{t}: ONE panel, 7 apps", bool(S.wait_for(lambda: len(cells()) == 7, secs=8)) and "bar:apps-panel" in targets(), str(cells()))
                 tg = targets()
                 # bold names: the shared Roboto Medium face (hook target names the face) in all 7 apps
-                rec(f"{t}: names in the shared bold face", "bar:apps-name-font:sb-ui-bold" in tg, str([k for k in tg if "apps-name-font" in k]))
+                face = "sb-ui-bold"  # hook formats bar:apps-name-font:{fam} (design/topbar.rs)
+                rec(f"{t}: names in the shared bold face", "bar:apps-name-font:" + face in tg, str([k for k in tg if "apps-name-font" in k]))
                 fill = [k.rsplit(":", 1)[1] for k in tg if k.startswith("bar:apps-fill:")]
                 want = "#1A1F3A" if mode == "dark" else None
                 if want: rec(f"{t}: dark panel colour {want}", fill == [want], str(fill))
                 if want and "bar:apps-panel" in tg:  # and on screen: a pixel inside the panel's margin
                     r = tg["bar:apps-panel"]; x, y = (r[0] + 6, r[1] + 30) if isinstance(r, (list, tuple)) else (r["x"] + 6, r["y"] + 30)
-                    px = S.pg.evaluate("([x,y])=>{const c=document.querySelector('canvas');const g=document.createElement('canvas');g.width=1;g.height=1;const k=g.getContext('2d');k.drawImage(c,x*devicePixelRatio,y*devicePixelRatio,1,1,0,0,1,1);const d=k.getImageData(0,0,1,1).data;return '#'+[d[0],d[1],d[2]].map(v=>v.toString(16).padStart(2,'0')).join('').toUpperCase()}", [x, y])
+                    # read the composited screenshot, not the WebGL canvas (no preserveDrawingBuffer: reads #000000)
+                    import io; from PIL import Image
+                    d = Image.open(io.BytesIO(S.pg.screenshot(clip={"x": x, "y": y, "width": 1, "height": 1}))).convert("RGB").getpixel((0, 0))
+                    px = "#%02X%02X%02X" % d
                     rec(f"{t}: dark panel pixel {want}", px == want, px)
                 S.shot(f"{br}-{w}-{mode}-{app}-panel")
                 S.key("Escape"); time.sleep(0.8)
