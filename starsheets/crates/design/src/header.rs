@@ -311,11 +311,11 @@ fn saved_for(ui: &Ui, kind: SaveKind) -> f64 {
     since
 }
 
-/// The header's own face: Roboto Regular (OFL 1.1, `starsheets/app/fonts/OFL.txt`), registered once under
+/// The header's own face: Roboto Regular (OFL 1.1, `starsheets/crates/design/roboto/OFL.txt`), registered once under
 /// this name by [`font`], so no app's own font install (Docs' Inter, Slides' Inter, Sheets' Roboto roles)
 /// can change the header's widths. Every header text goes through [`font`], never `FontId::proportional`.
 pub const FAMILY: &str = "sb-header";
-static FACE: &[u8] = include_bytes!("../../../app/fonts/Roboto-Regular.ttf");
+use crate::fonts::roboto::REGULAR as FACE;
 
 /// The bold UI face: Roboto Medium (same licence), registered by the design crate itself under this name
 /// by [`bold`], so every app gets the same bold names (the switcher panel) without its own font setup.
