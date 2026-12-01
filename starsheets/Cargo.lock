@@ -9200,6 +9200,7 @@ dependencies = [
  "pulldown-cmark",
  "starbase-savestate",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 

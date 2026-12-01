@@ -877,13 +877,11 @@ async fn accounts(
         (["me", "appearance"], "POST") => {
             let Some(me) = me else { return Some(please_sign_in(app, headers)) };
             let word = json.get("scheme").and_then(Value::as_str).unwrap_or("").to_string();
-            let user = me.clone();
-            let saved = blocking(app, move |app| spaces::set_appearance(&app.store, &user, &word)).await;
-            Some(match saved {
+            match blocking(app, move |app| spaces::set_appearance(&app.store, &me, &word)).await {
                 Some(Ok(())) => send_json(&json!({ "ok": true }), 200),
                 Some(Err(why)) => error(400, &why),
                 None => error(500, "Could not save."),
-            })
+            }
         }
         (["me"], "POST") => {
             let Some(me) = me else { return Some(please_sign_in(app, headers)) };

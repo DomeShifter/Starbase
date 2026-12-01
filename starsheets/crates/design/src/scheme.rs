@@ -142,8 +142,35 @@ pub fn watch_dark(ctx: &egui::Context) -> std::rc::Rc<std::cell::Cell<bool>> {
     if let Some(m) = &media {
         let _ = m.add_event_listener_with_callback("change", on_change.as_ref().unchecked_ref());
     }
+    // The choice saved to the account (card 121) wins over this browser's copy: ask the server once
+    // on load, so Docs and Slides match it even in a browser where Drive was never opened.
+    let again: js_sys::Function = on_change.as_ref().unchecked_ref::<js_sys::Function>().clone();
     on_change.forget();
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Some(scheme) = account_scheme().await {
+            if load() != scheme {
+                save(scheme);
+            }
+            let _ = again.call0(&wasm_bindgen::JsValue::NULL);
+        }
+    });
     dark
+}
+
+/// The colour scheme saved to the account (GET /api/info `appearance`); None when signed out,
+/// offline or nothing picked yet (the browser's copy then stays).
+#[cfg(all(target_arch = "wasm32", feature = "egui"))]
+async fn account_scheme() -> Option<Scheme> {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_futures::JsFuture;
+    let reply = JsFuture::from(web_sys::window()?.fetch_with_str("/api/info")).await.ok()?;
+    let reply: web_sys::Response = reply.dyn_into().ok()?;
+    if !reply.ok() {
+        return None;
+    }
+    let info = JsFuture::from(reply.json().ok()?).await.ok()?;
+    let word = js_sys::Reflect::get(&info, &"appearance".into()).ok()?.as_string();
+    Scheme::parse(word.as_deref())
 }
 
 thread_local! {
