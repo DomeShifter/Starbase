@@ -320,7 +320,7 @@ use crate::fonts::roboto::REGULAR as FACE;
 /// The bold UI face: Roboto Medium (same licence), registered by the design crate itself under this name
 /// by [`bold`], so every app gets the same bold names (the switcher panel) without its own font setup.
 pub const BOLD_FAMILY: &str = "sb-ui-bold";
-static BOLD_FACE: &[u8] = include_bytes!("../../../app/fonts/Roboto-Medium.ttf");
+use crate::fonts::roboto::MEDIUM as BOLD_FACE;
 
 /// The header font at `size`. Registers [`FAMILY`] when the context has not got it (first frame, or an app
 /// replaced all its fonts); until egui has taken it the proportional font is used for that one frame.

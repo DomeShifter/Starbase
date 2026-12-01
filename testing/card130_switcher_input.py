@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-01T17:29:11Z
+# Last updated: 2026-12-01T18:08:23Z
 """Card 130 step E: ONE app switcher everywhere (written, not yet run: the verify helper runs it).
 Run:  card130_switcher_input.py http://<host>:<port> --browser chromium|firefox [--user NAME]
 Expects, in EVERY app (drive, photos, sheets, docs, slides, kanban, notes): clicking the app's own logo (target
@@ -58,9 +58,19 @@ def main():
                 rec(f"{t}: no quick logos or four-squares button", not any(k in tg for k in ("workspace:drive", "workspace:photos")))
                 S.click_text("bar:logo")
                 rec(f"{t}: ONE panel, 7 apps", bool(S.wait_for(lambda: len(cells()) == 7, secs=8)) and "bar:apps-panel" in targets(), str(cells()))
+                tg = targets()
+                # bold names: the shared Roboto Medium face (hook target names the face) in all 7 apps
+                rec(f"{t}: names in the shared bold face", "bar:apps-name-font:sb-ui-bold" in tg, str([k for k in tg if "apps-name-font" in k]))
+                fill = [k.rsplit(":", 1)[1] for k in tg if k.startswith("bar:apps-fill:")]
+                want = "#1A1F3A" if mode == "dark" else None
+                if want: rec(f"{t}: dark panel colour {want}", fill == [want], str(fill))
+                if want and "bar:apps-panel" in tg:  # and on screen: a pixel inside the panel's margin
+                    r = tg["bar:apps-panel"]; x, y = (r[0] + 6, r[1] + 30) if isinstance(r, (list, tuple)) else (r["x"] + 6, r["y"] + 30)
+                    px = S.pg.evaluate("([x,y])=>{const c=document.querySelector('canvas');const g=document.createElement('canvas');g.width=1;g.height=1;const k=g.getContext('2d');k.drawImage(c,x*devicePixelRatio,y*devicePixelRatio,1,1,0,0,1,1);const d=k.getImageData(0,0,1,1).data;return '#'+[d[0],d[1],d[2]].map(v=>v.toString(16).padStart(2,'0')).join('').toUpperCase()}", [x, y])
+                    rec(f"{t}: dark panel pixel {want}", px == want, px)
                 S.shot(f"{br}-{w}-{mode}-{app}-panel")
                 S.key("Escape"); time.sleep(0.8)
-                rec(f"{t}: Esc closes the panel", "bar:apps-panel" not in targets())
+                rec(f"{t}: Esc closes the panel" + (" (Sheets grid has focus)" if app == "sheets" else ""), "bar:apps-panel" not in targets())
                 S.shot(f"{br}-{w}-{mode}-{app}-closed")
             S.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(1)
             if mode == "light": smoke(app)

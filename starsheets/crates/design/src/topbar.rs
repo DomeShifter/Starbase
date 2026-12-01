@@ -295,14 +295,23 @@ pub fn app_switcher(ui: &mut Ui, look: &Look, logo: Option<egui::Image<'static>>
                     Some(img) => img.paint_at(ui, icon),
                     None => letter_tile(ui.painter(), icon, look, slug),
                 }
-                ui.painter().text(
+                let name_font = bold_font(ui.ctx(), PANEL_NAME);
+                let name_rect = ui.painter().text(
                     Pos2::new(cell.center().x, cell.max.y - 14.0),
                     egui::Align2::CENTER_CENTER,
                     *name,
-                    bold_font(ui.ctx(), PANEL_NAME),
+                    name_font.clone(),
                     if on { pc.sel_text } else { pc.text },
                 );
                 out.targets.push((format!("bar:app:{slug}"), cell));
+                if i == 0 {
+                    // For the real-input check: which face the names are drawn in (sb-ui-bold in every app).
+                    let fam = match &name_font.family {
+                        egui::FontFamily::Name(n) => n.to_string(),
+                        other => format!("{other:?}").to_lowercase(),
+                    };
+                    out.targets.push((format!("bar:apps-name-font:{fam}"), name_rect));
+                }
                 if r.clicked() {
                     out.chosen = Some(slug);
                     ui.close();
@@ -315,6 +324,9 @@ pub fn app_switcher(ui: &mut Ui, look: &Look, logo: Option<egui::Image<'static>>
     });
     if let Some(shown) = shown {
         out.targets.push(("bar:apps-panel".into(), shown.response.rect));
+        // For the real-input check: the panel fill as #RRGGBB (#1A1F3A dark in every app).
+        let f = pc.fill;
+        out.targets.push((format!("bar:apps-fill:#{:02X}{:02X}{:02X}", f.r(), f.g(), f.b()), shown.response.rect));
     }
     out
 }
@@ -462,7 +474,7 @@ mod tests {
     /// Kittest window with the top-bar logo; `eat_escape` plays an app (Sheets' grid) that consumes
     /// Escape before the bar is drawn. State: (look, eat_escape, panel shown this frame).
     fn switcher(look: &'static crate::ui::Look, eat_escape: bool) -> egui_kittest::Harness<'static, (&'static crate::ui::Look, bool, bool)> {
-        egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
             |ui, st: &mut (&'static crate::ui::Look, bool, bool)| {
                 if st.1 {
                     ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -471,7 +483,13 @@ mod tests {
                 st.2 = out.targets.iter().any(|t| t.0 == "bar:apps-panel");
             },
             (look, eat_escape, false),
-        )
+        );
+        // As an app starts: image loaders (the panel's SVG logos; without them egui paints a warning glyph
+        // the test fonts lack) and the shared faces, before the panel paints.
+        egui_extras::install_image_loaders(&h.ctx);
+        crate::fonts::install_shared_faces(&h.ctx);
+        h.run();
+        h
     }
 
     #[test]
@@ -507,8 +525,9 @@ mod tests {
                 .output()
                 .shapes
                 .iter()
+                // The host's own 1280x800 background is grey on purpose: only shapes smaller than the window count.
                 .filter_map(|c| match &c.shape {
-                    egui::Shape::Rect(r) => Some(r.fill),
+                    egui::Shape::Rect(r) if r.rect.width() < 1000.0 => Some(r.fill),
                     _ => None,
                 })
                 .collect();
