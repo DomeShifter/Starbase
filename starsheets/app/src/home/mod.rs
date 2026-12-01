@@ -1071,6 +1071,13 @@ impl Home {
         (mine != self.photos_root()?).then_some(mine)
     }
 
+    /// Whether the window wears Photo Mode's dark look: inside Photo Mode, with Drive set to dark, or
+    /// while the photo editor is open, whichever app opened it (card 178: the editor is always dark,
+    /// so from a light Drive its labels were dark-on-dark). Closing it puts the host's look back.
+    fn wants_dark(&self, photo_folder: bool) -> bool {
+        photo_folder || theme::drive_dark() || self.photos.editor.is_some()
+    }
+
     fn photo_folder(&self) -> Option<String> {
         if !self.photos.on || !self.store.has_photos() || self.view.is_none() {
             return None;
@@ -1595,7 +1602,7 @@ impl Home {
             self.photos.shell.scope_root = scope_root.map(str::to_string);
             self.photos.reset_folder();
         }
-        theme::sync_dark(ctx, folder.is_some() || theme::drive_dark());
+        theme::sync_dark(ctx, self.wants_dark(folder.is_some()));
         let tab = self.photos.alb.tab;
         if photos::search_left(self.photos.search_tab, tab, &self.search) {
             self.search.clear();
@@ -1735,7 +1742,13 @@ impl Home {
         self.note_ui(&ctx);
         // The photo viewer covers everything and takes the keys while it's open.
         let dialog = self.photos.pick_busy();
+        let editing = self.photos.editor.is_some();
         let viewer_open = viewer::ui(&mut self.photos, &ctx, &self.store);
+        // The photo editor opened or closed this frame (from Drive too): its dark look follows at once (card 178).
+        if self.photos.editor.is_some() != editing {
+            let folder = self.photo_folder().is_some();
+            theme::sync_dark(&ctx, self.wants_dark(folder));
+        }
         if self.photos.drive_viewer {
             self.photo_outs(&ctx);
             if !viewer_open {
@@ -1821,6 +1834,7 @@ impl Home {
             self.photo_nav = Default::default();
             self.photo_nav.photos_folder = Some(root);
             self.photos.go(photos::albums::Tab::Photos);
+            self.photos.take_album_link();
         }
         if next == Workspace::Kanban {
             self.show_kanban_picker();
@@ -2118,5 +2132,71 @@ mod info_save_keeps_viewer_tests {
         click_at(&mut h, egui::pos2(r.center().x, r.bottom() - 10.0));
         h.run();
         still_open(&mut h, &fake, "click elsewhere in the panel");
+    }
+
+    /// WCAG contrast ratio of two colours.
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+        let lum = |c: egui::Color32| {
+            let ch = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// Card 178: Drive in its light look, a picture opened from Drive, then Edit. The editor is the
+    /// one Photos uses (same labels), wears the dark look with readable labels, and closing it
+    /// puts Drive's light look back.
+    #[test]
+    fn the_editor_opened_from_a_light_drive_is_dark_and_drive_is_light_again_after() {
+        use egui_kittest::kittest::Queryable as _;
+        crate::theme::set_photo_dark(false);
+        let fake = Rc::new(Fake::default());
+        let mut home = Home::with_store(Backend(fake.clone()));
+        home.photos.open_from_drive(vec![photos::Pic { id: "p1".into(), name: "IMG_1.jpg".into(), ..Default::default() }], 0);
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
+            |ui, st: &mut St| {
+                st.0.logic(ui.ctx());
+                st.0.ui(ui);
+            },
+            St(home, HashMap::new()),
+        );
+        // As the app starts: the house theme in its light look (egui's own default may be dark).
+        // The app's faces first, as native.rs/web.rs do: the house theme draws in the "ui" family.
+        crate::fonts::install();
+        h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
+        crate::theme::install(&h.ctx);
+        h.run();
+        assert!(!crate::theme::photo_dark() && !h.ctx.global_style().visuals.dark_mode, "Drive starts light");
+        // Edit, as the viewer's Edit button does it.
+        let ctx = h.ctx.clone();
+        let store = h.state().0.store.clone();
+        h.state_mut().0.photos.editor = Some(photo_edit::Editor::open(&ctx, &store, "p1", "IMG_1.jpg"));
+        for _ in 0..3 {
+            h.run();
+        }
+        assert!(crate::theme::photo_dark(), "the editor wears Photo Mode's dark look over a light Drive");
+        assert!(h.ctx.global_style().visuals.dark_mode, "dark egui visuals while editing");
+        // The same panel as in Photos: the Adjust tab's slider names are there.
+        for label in ["Brightness", "Contrast"] {
+            assert!(h.query_all_by_label(label).next().is_some(), "no {label} slider in the editor");
+        }
+        let v = h.ctx.global_style().visuals.clone();
+        let text = v.override_text_color.unwrap_or(v.widgets.noninteractive.fg_stroke.color);
+        for (what, bg) in [("panel", crate::theme::card()), ("page", crate::theme::page()), ("egui panel", v.panel_fill)] {
+            let r = contrast(text, bg);
+            assert!(r >= 4.5, "label text on the {what} contrasts only {r:.2}:1");
+        }
+        let r = contrast(crate::theme::text(), crate::theme::card());
+        assert!(r >= 4.5, "house text on the editor panel contrasts only {r:.2}:1");
+        // Close the editor: Drive is light again.
+        h.state_mut().0.photos.editor = None;
+        for _ in 0..3 {
+            h.run();
+        }
+        assert!(!crate::theme::photo_dark() && !h.ctx.global_style().visuals.dark_mode, "Drive is light again after the editor");
     }
 }

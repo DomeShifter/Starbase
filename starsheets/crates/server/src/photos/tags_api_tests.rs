@@ -29,7 +29,7 @@ async fn ai_tags_are_the_owners_switch_and_stay_apart_from_labels() {
     let app: Shared = Arc::new(crate::App {
         store: s,
         base: root.clone(),
-        lock: std::sync::Mutex::new(()),
+        lock: &crate::store::LOCK,
         location: "here".into(),
         auth: true,
         site: None,

@@ -30,7 +30,7 @@ async fn delete_face_data_and_ai_tags_mine_and_everyone() {
     let app: Shared = Arc::new(crate::App {
         store: s,
         base: root.clone(),
-        lock: std::sync::Mutex::new(()),
+        lock: &crate::store::LOCK,
         location: "here".into(),
         auth: true,
         site: None,

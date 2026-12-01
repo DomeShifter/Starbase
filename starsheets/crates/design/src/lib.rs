@@ -663,6 +663,7 @@ pub mod history {
     };
 }
 
+pub mod days;
 pub mod people;
 
 #[cfg(test)]
@@ -670,6 +671,8 @@ mod tests;
 
 #[cfg(feature = "egui")]
 pub mod account;
+pub mod fonts;
+pub use fonts::DEFAULT_FONT;
 #[cfg(feature = "egui")]
 pub mod header;
 pub mod headerfit;

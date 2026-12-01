@@ -445,6 +445,8 @@ impl Shell {
         }
         let pal = self.palette();
         crate::theme::sync(app, pal.dark);
+        // Card 129: the selected slide in the strip is outlined in the house accent (blue), not DeckCraft's orange.
+        deckcraft_ui_egui::theme::set_selection_outline(&ctx, Some(starbase_design::ui::Look::pick(pal.dark).accent));
         // The account's choice, whatever the OS prefers (egui would follow the OS otherwise).
         let want = if pal.dark { egui::ThemePreference::Dark } else { egui::ThemePreference::Light };
         if ctx.options(|o| o.theme_preference) != want {
@@ -1080,6 +1082,7 @@ impl Shell {
                 Some(d) => d.new_presentation(),
                 None => {
                     app.run("file.new", json!({}))?;
+                    crate::fonts::default_look(&mut app.session);
                 }
             },
             "home" => drive.ok_or("not opened from Starbase")?.home(),

@@ -13,10 +13,10 @@ pub const WIDTH: u32 = 720;
 pub const HEIGHT: u32 = 480;
 const SCALE: f32 = 0.6;
 
-static REGULAR: &[u8] = include_bytes!("../../../app/fonts/Roboto-Regular.ttf");
-static BOLD: &[u8] = include_bytes!("../../../app/fonts/Roboto-Bold.ttf");
-static ITALIC: &[u8] = include_bytes!("../../../app/fonts/Roboto-Italic.ttf");
-static BOLD_ITALIC: &[u8] = include_bytes!("../../../app/fonts/Roboto-BoldItalic.ttf");
+static REGULAR: &[u8] = include_bytes!("../../design/roboto/Roboto-Regular.ttf");
+static BOLD: &[u8] = include_bytes!("../../design/roboto/Roboto-Bold.ttf");
+static ITALIC: &[u8] = include_bytes!("../../design/roboto/Roboto-Italic.ttf");
+static BOLD_ITALIC: &[u8] = include_bytes!("../../design/roboto/Roboto-BoldItalic.ttf");
 
 fn rgb(c: [u8; 3]) -> Color {
     Color::from_rgba8(c[0], c[1], c[2], 255)
