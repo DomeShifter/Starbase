@@ -511,19 +511,14 @@ fn refresh_after(_: Vec<u8>) -> Reply {
     Reply::Refresh
 }
 
-/// A white page picture recoloured for the dark look: light becomes the dark card colour and dark ink
-/// becomes the dark text colour (lightness flipped, hue kept), both from the shared design crate.
+/// A white page picture recoloured for the dark look: white becomes the dark card colour and dark ink
+/// becomes the dark text colour (lightness flipped), both from the shared design crate.
 fn dark_page_picture(mut img: egui::ColorImage) -> egui::ColorImage {
     let (bg, ink) = (theme::card(), theme::text());
     for px in img.pixels.iter_mut() {
         let [r, g, b, a] = px.to_srgba_unmultiplied();
-        // Flip lightness and keep hue: invert, then turn the hue half a circle.
-        let (ir, ig, ib) = (255 - r, 255 - g, 255 - b);
-        let sum = ir.max(ig).max(ib) as u16 + ir.min(ig).min(ib) as u16;
-        let flip = |c: u8| (sum - c as u16).min(255) as f32 / 255.0;
-        let mix = |t: f32, lo: u8, hi: u8| (lo as f32 + t * (hi as f32 - lo as f32)).round() as u8;
-        let (fr, fg, fb) = (flip(ir), flip(ig), flip(ib));
-        *px = Color32::from_rgba_unmultiplied(mix(fr, bg.r(), ink.r()), mix(fg, bg.g(), ink.g()), mix(fb, bg.b(), ink.b()), a);
+        let light = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0;
+        *px = bg.lerp_to_gamma(ink, 1.0 - light).gamma_multiply(a as f32 / 255.0);
     }
     img
 }
