@@ -43,7 +43,7 @@ def menu_box(t):
     if not pts:
         return None
     xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-    return (max(0, int(min(xs)) - 150), max(0, int(min(ys)) - 90), min(W, int(max(xs)) + 150), int(max(ys)) + 24)
+    return (max(0, int(min(xs)) - 136), max(0, int(min(ys)) - 90), min(W, int(max(xs)) + 136), int(max(ys)) + 16)  # inside the 280 px menu: no page behind
 
 
 def img(name):
