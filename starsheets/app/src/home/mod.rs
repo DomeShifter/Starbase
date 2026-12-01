@@ -275,6 +275,8 @@ pub struct Home {
     activity: Option<(String, Json)>,
     /// Details › Versions: the file's history (file id, answer).
     versions: Option<(String, Json)>,
+    /// Details › Versions: the shared panel's state (selection, groups, ⋮, naming).
+    version_st: Option<starbase_design::ui::version_history::HistoryState>,
     search: String,
     /// Alt+/ (search every command) and Ctrl+/ (keyboard shortcuts): commands.rs.
     palette: starbase_cmdsearch::Palette,
@@ -1505,7 +1507,17 @@ impl Home {
                 }
                 Reply::Versions(id, v) => {
                     if matches!(&self.details, Some((Item::File(i), _)) if *i == id) {
-                        self.versions = Some((id, v));
+                        match (&mut self.versions, v["append"].as_bool()) {
+                            // A further page of older versions: add it under the ones shown.
+                            (Some((_, have)), Some(true)) if v.get("error").is_none() => {
+                                let extra = v["versions"].as_array().cloned().unwrap_or_default();
+                                if let Some(list) = have["versions"].as_array_mut() {
+                                    list.extend(extra);
+                                }
+                                have["more"] = v["more"].clone();
+                            }
+                            _ => self.versions = Some((id, v)),
+                        }
                     }
                 }
                 Reply::Access(item, v) => {

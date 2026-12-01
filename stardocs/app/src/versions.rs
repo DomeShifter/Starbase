@@ -286,6 +286,8 @@ impl History {
                     }
                 }
                 vh::Action::ShowChanges(on) => self.state().show_changes = on,
+                // Upload/Download of a picked version are Drive-only (the editors never offer them).
+                vh::Action::Upload | vh::Action::Download(_) => {}
             }
         }
     }

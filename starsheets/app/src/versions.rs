@@ -315,6 +315,8 @@ impl History {
                 Action::Undo => self.asks.push(Ask::Undo),
                 Action::ShowChanges(on) => self.panel.show_changes = on,
                 Action::Restore(_) | Action::Name(..) => {}
+                // Upload/Download of a picked version are Drive-only (the editors never offer them).
+                Action::Upload | Action::Download(_) => {}
             }
         }
     }
