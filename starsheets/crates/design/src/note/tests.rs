@@ -108,7 +108,10 @@ fn dialect() {
     );
     assert_eq!(kinds("- a\n  - b\n    1. c")[1..], [Kind::Bullet { indent: 2, marker: '-' }, Kind::Numbered { indent: 4, number: 1 }]);
     // Images, tables and HTML are kept, never fetched or run.
-    assert_eq!(kinds("![x](https://e.com/p.png)\n\n| a |\n|---|\n\n<script>x</script>"), [Kind::Kept, Kind::Blank, Kind::Kept, Kind::Blank, Kind::Kept]);
+    assert_eq!(
+        kinds("![x](https://e.com/p.png)\n\n| a |\n|---|\n\n<script>x</script>"),
+        [Kind::Kept, Kind::Blank, Kind::Kept, Kind::Blank, Kind::Kept]
+    );
 }
 
 #[test]
@@ -117,7 +120,14 @@ fn styles_and_links() {
     let bold = Style { bold: true, ..Style::default() };
     assert_eq!(runs("a **b** c"), [Run::plain("a "), Run { text: "b".into(), style: bold, link: None }, Run::plain(" c")]);
     let r = runs("see https://example.com/a_(b). ok");
-    assert_eq!(r[1], Run { text: "https://example.com/a_(b)".into(), style: Style::default(), link: Some(Link { url: "https://example.com/a_(b)".into(), bare: true }) });
+    assert_eq!(
+        r[1],
+        Run {
+            text: "https://example.com/a_(b)".into(),
+            style: Style::default(),
+            link: Some(Link { url: "https://example.com/a_(b)".into(), bare: true })
+        }
+    );
     assert_eq!(r[2], Run::plain(". ok"));
     let r = runs("(https://example.com/x)");
     assert_eq!(r[1].text, "https://example.com/x");
@@ -131,7 +141,9 @@ fn styles_and_links() {
 
 #[test]
 fn writer_escapes_symbols_typed_as_text() {
-    for text in ["2 * 3 = 6", "# not a heading", "- not a list", "1. not a list", "> not a quote", "a_b _c_ [d] `e` ~f~ <g> &amp; \\ ![h]", "---", "| x |"] {
+    for text in
+        ["2 * 3 = 6", "# not a heading", "- not a list", "1. not a list", "> not a quote", "a_b _c_ [d] `e` ~f~ <g> &amp; \\ ![h]", "---", "| x |"]
+    {
         let mut note = Note::default();
         note.insert(0, Block::new(Kind::Paragraph, vec![Run::plain(text)]));
         let md = note.to_markdown();

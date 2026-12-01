@@ -61,13 +61,26 @@ pub enum Kind {
     Paragraph,
     /// Level 1..=6 (the editor offers 1-3).
     Heading(u8),
-    Bullet { indent: usize, marker: char },
+    Bullet {
+        indent: usize,
+        marker: char,
+    },
     /// Keeps its own number (a list may start at 4).
-    Numbered { indent: usize, number: u64 },
-    Tick { indent: usize, marker: char, done: bool },
+    Numbered {
+        indent: usize,
+        number: u64,
+    },
+    Tick {
+        indent: usize,
+        marker: char,
+        done: bool,
+    },
     Quote,
     /// Fenced code: the fence as typed (```` ``` ```` or `~~~`) and the info string. Text = the one run.
-    Code { fence: String, info: String },
+    Code {
+        fence: String,
+        info: String,
+    },
     Rule,
     Blank,
     /// Tables, HTML, images, anything else: shown as text, kept byte for byte, deletable as a unit.
@@ -198,7 +211,10 @@ fn indent(l: &str) -> (usize, usize) {
 fn is_rule(l: &str) -> bool {
     let t = l.trim();
     let Some(c) = t.chars().next() else { return false };
-    matches!(c, '-' | '*' | '_') && indent(l).0 <= 3 && t.chars().all(|x| x == c || x == ' ' || x == '\t') && t.chars().filter(|&x| x == c).count() >= 3
+    matches!(c, '-' | '*' | '_')
+        && indent(l).0 <= 3
+        && t.chars().all(|x| x == c || x == ' ' || x == '\t')
+        && t.chars().filter(|&x| x == c).count() >= 3
 }
 
 /// A fence line: (fence char, length, info).
@@ -243,7 +259,7 @@ fn item(l: &str) -> Option<Item<'_>> {
         (Kind::Bullet { indent: cols, marker: first }, 1)
     } else {
         let d = t.chars().take_while(char::is_ascii_digit).count();
-        if !(1..=9).contains(&d) || t[d..].chars().next() != Some('.') {
+        if !(1..=9).contains(&d) || !t[d..].starts_with('.') {
             return None;
         }
         (Kind::Numbered { indent: cols, number: t[..d].parse().ok()? }, d + 1)
