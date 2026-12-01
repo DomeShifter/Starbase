@@ -240,7 +240,9 @@ pub fn button(ui: &mut Ui, look: &Look, me: &Me, targets: &mut Vec<(String, Rect
     out.secondary = r.secondary_clicked();
     targets.push(("bar:account".into(), r.rect));
     targets.push(("account:avatar".into(), r.rect));
-    egui::Popup::menu(&r).id(menu_id()).show(|ui| {
+    // Own fill (Drive's card colour), so Docs' and Slides' own menu colour (dark: grey) cannot change it.
+    let frame = egui::Frame::menu(&ui.ctx().style()).fill(look.card);
+    egui::Popup::menu(&r).id(menu_id()).frame(frame).show(|ui| {
         ui.set_width(280.0);
         ui.style_mut().override_font_id = Some(crate::header::font(ui.ctx(), crate::current::text::BODY));
         ui.vertical_centered(|ui| {

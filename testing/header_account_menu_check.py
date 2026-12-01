@@ -91,6 +91,11 @@ def smoke(s, app, theme):
         ok = "smoke155" in str(after) or (after.get("documents") != before.get("documents"))
     check(f"{app} {theme}: typing reached the content", ok, str(after)[:300])
     s.key("Escape", settle=0.5)
+    if app == "slides":  # at Fit one slide has nothing to scroll: zoom in twice first (toolbar "Zoom in")
+        z = targets(s).get("Zoom in")
+        check(f"slides {theme}: Zoom in button found", bool(z), sorted(targets(s))[:30])
+        for _ in range(2 if z else 0):
+            s.click_xy(*z, settle=0.8)
     s.shot(f"wh0-{app}-{theme}")
     s._at(*p)
     U.subprocess.run(["xdotool", "click", "--repeat", "10", "--delay", "60", "5"], check=True); time.sleep(1.5)
@@ -185,7 +190,8 @@ if W == 1280:
             url = s.pg.url
             s.shot("docs-settings-in-drive")
             check(f"docs settings: landed on Drive ({url})", "/docs" not in url, url)
-            check("docs settings: Settings dialog open in Drive", s.wait_text("Settings", 20), sorted(targets(s))[:30])
+            check("docs settings: Settings dialog open in Drive (account.settingsDialog drawn)",
+                  bool(s.wait_for(lambda: s.snapshot("account.settingsDialog"), 20)), s.snapshot("account"))
             check("docs settings: ?account= removed from the address", "account=" not in s.pg.url, s.pg.url)
     s.open("slides")
     p = targets(s).get("bar:account")
