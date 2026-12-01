@@ -2,17 +2,19 @@
 //!
 //! `base` is the board this tab last read or saved, `mine` is what this tab has now and `theirs`
 //! is the newer board someone else saved. Edits that don't touch the same card are combined; when
-//! both people changed the same card differently, theirs stays and a copy of mine is kept next to
-//! it, so nobody's work disappears.
+//! both people changed the same card, it is merged field by field (card 172): title, label and due
+//! date, checklist items, and the description line by line. Only a real clash (both changed the
+//! same line or field differently) keeps both, as a note inside the description: no twin cards.
 
 use super::{Board, Card, Column, same_card};
+use starsheets_sync::textmerge::{merge_lines, merge_seq};
 
 /// Where a card sits: `Some(column)` or `None` for the archive, then its index.
 type Place = (Option<usize>, usize);
 
 pub(super) struct Merged {
     pub(super) board: Board,
-    /// Titles of cards both people changed: each now has a "(your copy)" twin.
+    /// Titles of cards where both people changed the same line or field: each holds a clash note.
     pub(super) conflicts: Vec<String>,
 }
 
@@ -55,7 +57,7 @@ fn column_props_equal(a: &Column, b: &Column) -> bool {
     a.name == b.name && a.limit == b.limit && a.colour == b.colour
 }
 
-pub(super) fn merge(base: &Board, mine: &Board, theirs: &Board, new_uid: &mut dyn FnMut() -> u64) -> Merged {
+pub(super) fn merge(base: &Board, mine: &Board, theirs: &Board) -> Merged {
     let mut out = theirs.clone();
     let mut conflicts = Vec::new();
 
@@ -120,9 +122,13 @@ pub(super) fn merge(base: &Board, mine: &Board, theirs: &Board, new_uid: &mut dy
                 *current = card.clone();
                 current.number = current.number.or(number);
             } else if !same_card(current, &card) {
-                conflicts.push(card.title.clone());
-                let copy = Card { uid: new_uid(), number: None, title: format!("{} (your copy)", card.title), ..card.clone() };
-                insert(&mut out, (place.0, place.1 + 1), copy);
+                let (merged, clash) = merge_card(&old, &card, current);
+                if clash {
+                    conflicts.push(merged.title.clone());
+                }
+                let number = current.number;
+                *current = merged;
+                current.number = number.or(current.number);
             }
         }
         // My move wins when they left the card where it was.
@@ -148,6 +154,52 @@ pub(super) fn merge(base: &Board, mine: &Board, theirs: &Board, new_uid: &mut dy
     }
     out.normalize_numbering();
     Merged { board: out, conflicts }
+}
+
+/// One field both people may have changed: the changed side wins; when both changed it
+/// differently, mine is kept and theirs goes into a note.
+fn merge_field(name: &str, base: &str, mine: &str, theirs: &str, notes: &mut Vec<String>) -> String {
+    if mine == base || mine == theirs {
+        theirs.to_string()
+    } else if theirs == base {
+        mine.to_string()
+    } else {
+        notes.push(format!("[Clash] {name}: someone else changed it to \"{theirs}\" at the same time. Yours (\"{mine}\") is kept."));
+        mine.to_string()
+    }
+}
+
+/// Combines two people's edits to one card (card 172): title, label and due date field by field,
+/// checklist items lined up by their text (a tick and a rename of another item both stay), the
+/// description line by line. Returns the card and whether a real clash wrote a note.
+pub(super) fn merge_card(base: &Card, mine: &Card, theirs: &Card) -> (Card, bool) {
+    let mut notes = Vec::new();
+    let title = merge_field("Title", &base.title, &mine.title, &theirs.title, &mut notes);
+    let label = merge_field("Label", &base.label, &mine.label, &theirs.label, &mut notes);
+    let due = merge_field("Due date", &base.due, &mine.due, &theirs.due, &mut notes);
+    let checklist = merge_seq(
+        &base.checklist,
+        &mine.checklist,
+        &theirs.checklist,
+        &|a, b| a.1 == b.1,
+        &|a, b| a == b,
+        &mut |b, m, t| (if m.0 == b.0 { t.0 } else { m.0 }, m.1.clone()),
+        // Both rewrote the same items: keep their items and any of mine they don't have.
+        &mut |t, m, out| {
+            out.extend_from_slice(t);
+            out.extend(m.iter().filter(|item| !t.contains(item)).cloned());
+        },
+    );
+    let (mut description, clashes) = merge_lines(&base.description, &mine.description, &theirs.description);
+    if !notes.is_empty() {
+        if !description.is_empty() {
+            description.push_str("\n\n");
+        }
+        description.push_str(&notes.join("\n"));
+    }
+    let clash = clashes > 0 || !notes.is_empty() || checklist.clashes > 0;
+    let uid = if theirs.uid != 0 { theirs.uid } else { mine.uid };
+    (Card { uid, title, number: theirs.number.or(mine.number), description, label, due, checklist: checklist.items }, clash)
 }
 
 /// Where an open card panel `(from, index, to)` belongs once `new` replaces `old`: the same card
@@ -184,20 +236,12 @@ mod tests {
         b.columns.iter().map(|c| c.cards.iter().map(|c| c.title.clone()).collect()).collect()
     }
 
-    fn uid() -> impl FnMut() -> u64 {
-        let mut n = 1000;
-        move || {
-            n += 1;
-            n
-        }
-    }
-
     #[test]
     fn both_add_cards_keeps_both() {
         let base = board(&[&[card(1, "a")], &[]]);
         let mine = board(&[&[card(1, "a"), card(2, "mine")], &[]]);
         let theirs = board(&[&[card(1, "a")], &[card(3, "theirs")]]);
-        let m = merge(&base, &mine, &theirs, &mut uid());
+        let m = merge(&base, &mine, &theirs);
         assert_eq!(titles(&m.board), [vec!["a", "mine"], vec!["theirs"]]);
         assert!(m.conflicts.is_empty());
     }
@@ -207,7 +251,7 @@ mod tests {
         let base = board(&[&[card(1, "a"), card(2, "b")]]);
         let mine = board(&[&[card(1, "a2"), card(2, "b")]]);
         let theirs = board(&[&[card(1, "a"), card(2, "b2")]]);
-        let m = merge(&base, &mine, &theirs, &mut uid());
+        let m = merge(&base, &mine, &theirs);
         assert_eq!(titles(&m.board), [vec!["a2", "b2"]]);
     }
 
@@ -216,19 +260,58 @@ mod tests {
         let base = board(&[&[card(1, "a")], &[]]);
         let mine = board(&[&[], &[card(1, "a")]]);
         let theirs = board(&[&[card(1, "a edited")], &[]]);
-        let m = merge(&base, &mine, &theirs, &mut uid());
+        let m = merge(&base, &mine, &theirs);
         assert_eq!(titles(&m.board), [vec![], vec!["a edited"]]);
     }
 
     #[test]
-    fn same_card_conflict_keeps_both_and_reports() {
+    fn same_card_clash_is_a_note_not_a_twin() {
         let base = board(&[&[card(1, "a")]]);
         let mine = board(&[&[card(1, "mine")]]);
         let theirs = board(&[&[card(1, "theirs")]]);
-        let m = merge(&base, &mine, &theirs, &mut uid());
-        assert_eq!(titles(&m.board), [vec!["theirs", "mine (your copy)"]]);
+        let m = merge(&base, &mine, &theirs);
+        assert_eq!(titles(&m.board), [vec!["mine"]], "no (your copy) twin");
         assert_eq!(m.conflicts, ["mine"]);
-        assert_ne!(m.board.columns[0].cards[1].uid, 1);
+        let description = &m.board.columns[0].cards[0].description;
+        assert!(description.starts_with("[Clash] Title") && description.contains("\"theirs\""), "{description}");
+    }
+
+    /// Card 172: Ben ticks a checklist item while Ada edits the title: both kept, no clash.
+    #[test]
+    fn tick_and_title_edit_both_kept() {
+        let open = Card { uid: 1, title: "Plan".into(), checklist: vec![(false, "Book room".into()), (false, "Invite".into())], ..Card::default() };
+        let ada = Card { title: "Plan trip".into(), ..open.clone() };
+        let mut ben = open.clone();
+        ben.checklist[1].0 = true;
+        let m = merge(&board(&[&[open]]), &board(&[&[ada]]), &board(&[&[ben]]));
+        let card = &m.board.columns[0].cards[0];
+        assert_eq!((card.title.as_str(), card.checklist[1].0, card.checklist[0].0), ("Plan trip", true, false));
+        assert!(m.conflicts.is_empty() && card.description.is_empty());
+        assert_eq!(m.board.columns[0].cards.len(), 1);
+    }
+
+    /// Card 172: both edit different description lines: both kept, no note.
+    #[test]
+    fn different_description_lines_combine() {
+        let open = Card { uid: 1, title: "T".into(), description: "one\ntwo\nthree".into(), ..Card::default() };
+        let ada = Card { description: "ONE\ntwo\nthree".into(), label: "red".into(), ..open.clone() };
+        let ben = Card { description: "one\ntwo\nTHREE".into(), due: "2026-12-24".into(), ..open.clone() };
+        let (card, clash) = merge_card(&open, &ada, &ben);
+        assert!(!clash);
+        assert_eq!((card.description.as_str(), card.label.as_str(), card.due.as_str()), ("ONE\ntwo\nTHREE", "red", "2026-12-24"));
+    }
+
+    /// Card 172: same description line: one card, both texts inside a clash note.
+    #[test]
+    fn same_description_line_writes_note() {
+        let open = Card { uid: 1, title: "T".into(), description: "keep\nline".into(), ..Card::default() };
+        let ada = Card { description: "keep\nAda's line".into(), ..open.clone() };
+        let ben = Card { description: "keep\nBen's line".into(), ..open.clone() };
+        let m = merge(&board(&[&[open]]), &board(&[&[ada]]), &board(&[&[ben]]));
+        assert_eq!(m.board.columns[0].cards.len(), 1, "no twin");
+        let text = &m.board.columns[0].cards[0].description;
+        assert!(text.starts_with("keep\n[Clash]") && text.contains("Ada's line") && text.contains("Ben's line"), "{text}");
+        assert_eq!(m.conflicts, ["T"]);
     }
 
     #[test]
@@ -236,7 +319,7 @@ mod tests {
         let base = board(&[&[card(1, "a"), card(2, "b")]]);
         let mine = board(&[&[]]);
         let theirs = board(&[&[card(1, "a"), card(2, "b edited")]]);
-        let m = merge(&base, &mine, &theirs, &mut uid());
+        let m = merge(&base, &mine, &theirs);
         assert_eq!(titles(&m.board), [vec!["b edited"]]);
     }
 
@@ -245,7 +328,7 @@ mod tests {
         let base = board(&[&[card(1, "a"), card(2, "b")]]);
         let mine = board(&[&[card(1, "a"), card(2, "b mine")]]);
         let theirs = board(&[&[]]);
-        let m = merge(&base, &mine, &theirs, &mut uid());
+        let m = merge(&base, &mine, &theirs);
         assert_eq!(titles(&m.board), [vec!["b mine"]]);
     }
 
@@ -254,7 +337,7 @@ mod tests {
         let base = board(&[&[card(0, "a")]]);
         let mine = board(&[&[card(0, "a"), card(5, "new")]]);
         let theirs = board(&[&[card(0, "a"), card(0, "x")]]);
-        let m = merge(&base, &mine, &theirs, &mut uid());
+        let m = merge(&base, &mine, &theirs);
         assert_eq!(titles(&m.board), [vec!["a", "new", "x"]]);
     }
 
@@ -272,7 +355,7 @@ mod tests {
         theirs.numbering = true;
         theirs.archive.push(Card { number: Some(1), ..card(1, "a") });
         theirs.last_number = 2;
-        let m = merge(&base, &mine, &theirs, &mut uid());
+        let m = merge(&base, &mine, &theirs);
         let numbers: std::collections::HashSet<_> = cards(&m.board).filter_map(|(_, c)| c.number).collect();
         assert_eq!(numbers.len(), 3);
         assert_eq!(m.board.archive.len(), 1);
@@ -297,7 +380,7 @@ mod tests {
         let mut mine = board(&[&[], &[card(1, "n")]]);
         mine.columns[0].name = "Renamed".into();
         let theirs = board(&[&[card(2, "t")]]);
-        let m = merge(&base, &mine, &theirs, &mut uid());
+        let m = merge(&base, &mine, &theirs);
         assert_eq!(m.board.columns[0].name, "Renamed");
         assert_eq!(titles(&m.board), [vec!["t"], vec!["n"]]);
     }

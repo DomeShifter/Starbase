@@ -178,11 +178,11 @@ def check(browser, testn, theme, width, base_mode, full):
             return
         assert ok, "S2 failed, full state: " + str(kb())
         c0 = board_titles()[0][0]
-        i = c0.index("Shared by bob")
-        assert c0[i + 1] == "Shared by ada (your copy)", c0[:6]
+        # Card 172: one card, no "(your copy)" twin; ada's title kept, bob's in a [Clash] note.
+        assert "Shared by ada" in c0 and "Shared by bob" not in c0 and not any("(your copy)" in t for t in c0), c0[:6]
         assert s.wait_text("kanban:merge-notice")
         s.shot(f"S2-notice-{browser}-{theme}-{width}")
-        print(f"{tag} S2 PASS: bob's kept, ada's '(your copy)' right after; note: {kb().get('notice')!r}", flush=True)
+        print(f"{tag} S2 PASS: one card, bob's title in the clash note; note: {kb().get('notice')!r}", flush=True)
         s.click_text("kanban:merge-notice-ok")
         assert s.wait_for(lambda: not kb().get("notice"))
         if not full:
