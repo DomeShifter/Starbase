@@ -2013,6 +2013,9 @@ impl Account {
             house::target(ctx, &format!("settings:folders:share:tick:{u}"), *tick);
             house::target(ctx, &format!("settings:folders:share:access:{u}"), *menu);
         }
+        for (u, word, r) in &out.options {
+            house::target(ctx, &format!("settings:folders:share:option:{u}:{word}"), *r);
+        }
         for (r, name) in out.buttons.iter().zip(["cancel", "done"]) {
             house::target(ctx, &format!("settings:folders:share:{name}"), *r);
         }

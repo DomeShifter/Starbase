@@ -82,6 +82,8 @@ pub struct PickerOut {
     pub rows: Vec<(String, Rect, Rect)>,
     /// Cancel, Done.
     pub buttons: Vec<Rect>,
+    /// The open access menu's choices: username, "change"/"view", rect.
+    pub options: Vec<(String, &'static str, Rect)>,
 }
 
 /// The picker's state; keep it while the dialog is open.
@@ -208,6 +210,7 @@ impl PeoplePicker {
             ui.add_space(space::S);
             let order = self.order();
             let mut toggle = None;
+            let mut options = Vec::new();
             let mut set = None;
             egui::ScrollArea::vertical().id_salt((id, "people")).max_height(ROW * ROWS_SEEN).auto_shrink([false, true]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -241,7 +244,9 @@ impl PeoplePicker {
                                     .selected_text(RichText::new(access.label()).color(ink))
                                     .show_ui(ui, |ui| {
                                         for a in [Access::Change, Access::View] {
-                                            if ui.selectable_label(access == a, a.label()).clicked() {
+                                            let o = ui.selectable_label(access == a, a.label());
+                                            options.push((p.username.clone(), a.word(), o.rect));
+                                            if o.clicked() {
                                                 set = Some((p.username.clone(), a));
                                             }
                                         }
@@ -256,6 +261,7 @@ impl PeoplePicker {
                     out.rows.push((p.username.clone(), tick, menu));
                 }
             });
+            out.options = options;
             if let Some(u) = toggle {
                 self.toggle(&u);
             }
