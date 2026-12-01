@@ -2609,8 +2609,11 @@ mod tests {
         // auto-cropped result; the frame the crop box lives in is the smaller straightened one.
         assert_eq!(tilted, flat, "the Crop preview is the whole picture, not the auto-crop");
         let frame = st.ed.hits[2].unwrap();
-        let (bw, bh) = tilted_size(flat[0] as f32, flat[1] as f32, -27.0);
-        assert!(frame.width() / frame.height() > 0.0 && frame.width() < bw && frame.height() < bh);
+        let mut g = super::flat(&st.ed.edits);
+        g.angle = -27.0;
+        let (sw, sh) = output_size(flat[0] as u32, flat[1] as u32, &g);
+        let want = sw as f32 / sh as f32;
+        assert!((frame.width() / frame.height() - want).abs() < 0.05, "the box frame is the straightened part: {frame:?} vs {want}");
         let c = st.ed.edits.crop;
         assert!(c.l >= 0.0 && c.t >= 0.0 && c.r <= 1.0 && c.b <= 1.0, "box inside the straightened picture");
     }
