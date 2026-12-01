@@ -124,7 +124,7 @@ pub fn big_dialog<S>(
     // BEGINS (Memory::begin_pass), before any widget runs, so "is a box focused now?" is already
     // false here: remember whether a text box had the focus when the previous pass ended (card 171,
     // PR #412: the first Escape in a field asked "Save changes?" at once, the second then dismissed it).
-    let typing_id = egui::Id::new(("starbase_big_dialog_typing", id));
+    let typing_id = egui::Id::unique(("starbase_big_dialog_typing", id));
     let typing = ctx.data(|d| d.get_temp::<bool>(typing_id)).unwrap_or(false) || ctx.text_edit_focused();
     let (rect, narrow) = big_dialog_rect(ctx.content_rect());
     let radius = if narrow { 0 } else { DIALOG_RADIUS };

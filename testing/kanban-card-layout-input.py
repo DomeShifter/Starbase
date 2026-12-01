@@ -85,8 +85,11 @@ def check(br, testn, theme="light"):
             s.pg.mouse.move(side[0] + side[2] / 2, side[1] + 20); s.pg.mouse.wheel(0, 600); time.sleep(0.5)
             rec(f"{w}x{h} bottom row still inside after wheel on the fields", inside())
             if (w, h) == (1280, 800):
-                s.pg.mouse.move(d[0] + d[2] / 2, d[1] + d[3] / 2); s.pg.mouse.wheel(0, 300); time.sleep(0.5)
+                clip = {"x": d[0] + 2, "y": d[1] + 2, "width": d[2] - 4, "height": d[3] - 4}
+                before = s.pg.screenshot(clip=clip)
+                s.pg.mouse.move(d[0] + d[2] / 2, d[1] + d[3] / 2); s.pg.mouse.wheel(0, 300); time.sleep(0.8)
                 rec("wheel over the notes leaves the box in place", tg()["kanban:card-description"][1] == d[1])
+                rec("wheel over the notes scrolls the text (the box's pixels changed)", s.pg.screenshot(clip=clip) != before)
                 s.click_text("kanban:card-description"); s.pg.keyboard.type(" teh ")
                 typed = lambda: [m["word"] for m in (s.snapshot("home.kanban.spell.marks") or []) if m["field"] == "description"]
                 rec("typing in the notes lands (the spell checker marks the typed 'teh')", poll(lambda: "teh" in typed(), 8), str(typed()))
