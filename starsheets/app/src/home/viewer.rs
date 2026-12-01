@@ -223,6 +223,8 @@ pub(super) enum More {
     AddTo,
     Remove,
     OpenWith,
+    /// The photo's folder, with the photo selected (card 127 step 3).
+    ShowInFolder,
     /// Move to bin (card 127 step 3: off the bar, into ⋮ as in Google Photos).
     Bin,
 }
@@ -233,7 +235,7 @@ impl More {
         match self {
             More::Slideshow => 0,
             More::RotateLeft | More::RotateRight => 2,
-            More::AddTo | More::Remove | More::OpenWith => 3,
+            More::AddTo | More::Remove | More::OpenWith | More::ShowInFolder => 3,
             More::Bin => 4,
         }
     }
@@ -247,6 +249,7 @@ impl More {
             More::AddTo => "add-to-album",
             More::Remove => "remove-from-album",
             More::OpenWith => "open-with",
+            More::ShowInFolder => "show-in-folder",
             More::Bin => "bin",
         }
     }
@@ -264,6 +267,7 @@ pub(super) fn more_rows(guest: Option<bool>, in_library: bool, in_album: bool) -
     }
     if in_library && mine {
         v.push((More::AddTo, "photo_library", "Add to album\u{2026}", "L"));
+        v.push((More::ShowInFolder, "folder_open", "Show in folder", ""));
     }
     if in_library && in_album && guest.is_none_or(|edit| edit) {
         v.push((More::Remove, "remove", "Remove from album", "Shift+L"));
@@ -703,6 +707,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                     More::AddTo => acts.push(Act::AddTo),
                     More::Remove => acts.push(Act::Remove),
                     More::OpenWith => {}
+                    More::ShowInFolder => acts.push(Act::ShowInFolder),
                     More::Bin => acts.push(Act::Delete),
                 }
             } else if ctx.input(|i| i.pointer.any_pressed())
@@ -1814,15 +1819,15 @@ mod tests {
     #[test]
     fn the_more_menu_keeps_every_action_the_bar_lost() {
         let keys = |rows: Vec<(More, &str, &str, &str)>| rows.iter().map(|r| r.0.key()).collect::<Vec<_>>().join(" ");
-        assert_eq!(keys(more_rows(None, true, true)), "slideshow rotate-left rotate-right add-to-album remove-from-album open-with bin");
+        assert_eq!(keys(more_rows(None, true, true)), "slideshow rotate-left rotate-right add-to-album show-in-folder remove-from-album open-with bin");
         assert_eq!(keys(more_rows(None, false, false)), "slideshow rotate-left rotate-right open-with bin", "Drive: no albums");
-        assert_eq!(keys(more_rows(None, true, false)), "slideshow rotate-left rotate-right add-to-album open-with bin");
+        assert_eq!(keys(more_rows(None, true, false)), "slideshow rotate-left rotate-right add-to-album show-in-folder open-with bin");
         // A shared album: looking only, and Remove for Editors; never the bin.
         assert_eq!(keys(more_rows(Some(false), true, true)), "slideshow");
         assert_eq!(keys(more_rows(Some(true), true, true)), "slideshow remove-from-album");
         // Every row with a key says which.
         for (m, _, label, keys) in more_rows(None, true, true) {
-            assert!(m == More::OpenWith || !keys.is_empty(), "{label} has no shortcut");
+            assert!(matches!(m, More::OpenWith | More::ShowInFolder) || !keys.is_empty(), "{label} has no shortcut");
         }
         // Move to bin sits last, after a line, as in Google Photos.
         assert_eq!(more_rows(None, true, true).last().map(|r| r.0), Some(More::Bin));

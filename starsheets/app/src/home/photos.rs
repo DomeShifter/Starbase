@@ -89,6 +89,8 @@ pub(super) type Key = (String, u32);
 pub(super) struct Pic {
     pub id: String,
     pub name: String,
+    /// The folder it lives in (the server's `folder`), for "Show in folder".
+    pub folder: String,
     /// The content tag (thumbnail address), when the server has read it.
     pub v: Option<String>,
     pub state: String,
@@ -406,6 +408,8 @@ pub(super) struct PhotoMode {
     failed: HashSet<Key>,
     pub frame: u64,
     pub viewer: Option<Viewer>,
+    /// "Show in folder": the picture to select once its folder is listed.
+    pub reveal: Option<String>,
     /// The viewer's Info panel "People": the picture asked about, and the server's answer
     /// (`GET api/photos/faces/ID`; Null while asking or when it failed).
     pub info_faces: Option<(String, Json)>,
@@ -499,6 +503,7 @@ impl Default for PhotoMode {
             failed: HashSet::new(),
             frame: 0,
             viewer: None,
+            reveal: None,
             info_faces: None,
             info_detail: None,
             info_edit: None,
@@ -747,6 +752,7 @@ impl PhotoMode {
             .map(|p| Pic {
                 id: s(p, "id"),
                 name: s(p, "name"),
+                folder: s(p, "folder"),
                 v: p["v"].as_str().map(str::to_string),
                 state: s(p, "state"),
                 taken: p["taken"].as_str().map(str::to_string),

@@ -3,3 +3,4 @@
 
 ### Fixed
 - Photos: the grid's hover label (name and date) no longer shows on top of the open photo.
+- Photos viewer: the ⋮ menu has "Show in folder", which opens the photo's folder with the photo selected.
