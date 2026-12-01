@@ -209,7 +209,8 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
         let (mut out, mut by_me) = (Vec::new(), Vec::new());
         for (id, name, vis, files, people, hidden) in mine {
             let (rows, _) = rows_of(&app, vis);
-            let card = json!({"id": id, "name": name, "count": rows.len(), "cover": cover(&rows), "files": files, "shared": people > 0, "people": people});
+            let card =
+                json!({"id": id, "name": name, "count": rows.len(), "cover": cover(&rows), "files": files, "shared": people > 0, "people": people});
             if hidden { by_me.push(card) } else { out.push(card) }
         }
         // Albums other people shared with me: no file ids (the Info panel lists only my own albums).
