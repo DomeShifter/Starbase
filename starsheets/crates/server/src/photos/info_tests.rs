@@ -146,7 +146,7 @@ async fn info_is_read_by_viewers_and_saved_by_editors() {
     let app: Shared = Arc::new(crate::App {
         store: s,
         base: root.clone(),
-        lock: std::sync::Mutex::new(()),
+        lock: &crate::store::LOCK,
         location: "here".into(),
         auth: true,
         site: None,

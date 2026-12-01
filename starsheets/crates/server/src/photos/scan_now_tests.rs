@@ -21,7 +21,7 @@ async fn scan_now_queues_only_my_folders_and_waits_between_asks() {
     let app: Shared = Arc::new(crate::App {
         store: s,
         base: root.clone(),
-        lock: std::sync::Mutex::new(()),
+        lock: &crate::store::LOCK,
         location: "here".into(),
         auth: true,
         site: None,

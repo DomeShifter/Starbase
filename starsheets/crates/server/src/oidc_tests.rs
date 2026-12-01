@@ -200,7 +200,7 @@ fn server(cfg: Config) -> Shared {
     Arc::new(App {
         store,
         base: dir,
-        lock: Mutex::new(()),
+        lock: &crate::store::LOCK,
         location: "here".into(),
         auth: true,
         site: None,
