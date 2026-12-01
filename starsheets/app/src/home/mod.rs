@@ -2164,7 +2164,9 @@ mod info_save_keeps_viewer_tests {
             St(home, HashMap::new()),
         );
         // As the app starts: the house theme in its light look (egui's own default may be dark).
-        crate::theme::install(&h.ctx);
+        // Only the visuals: theme::install also installs the palette's fonts, which this test build lacks.
+        gridcraft_ui_egui::theme::apply(&h.ctx, false);
+        crate::house::install(&h.ctx);
         h.run();
         assert!(!crate::theme::photo_dark() && !h.ctx.global_style().visuals.dark_mode, "Drive starts light");
         // Edit, as the viewer's Edit button does it.
