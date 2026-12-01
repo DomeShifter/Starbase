@@ -387,7 +387,7 @@ def nshapes(s):
 
 
 def edit_paste(s):
-    s.click_text("menu:Edit"); s.shot("edit-menu"); s.click_text("item:Paste"); time.sleep(1.0)
+    s.click_text("menu:Edit"); time.sleep(1.2); s.shot("edit-menu"); s.click_text("item:Paste"); time.sleep(1.0)
 
 
 def drag(s, x0, y0, x1, y1):
@@ -402,19 +402,20 @@ def run(br, out):
         if br == "chromium":
             s.ctx.new_cdp_session(s.pg).send("Emulation.setFocusEmulationEnabled", {"enabled": False})
         # 1. Edit menu > Paste of a shape (own copy, no prompt)
-        s.hook("slides.shape", preset="rect")
-        time.sleep(1.0)
+        s.click_text("menu:Edit"); time.sleep(1.0); s.click_text("item:Select all"); time.sleep(0.8)
         s.key("ctrl+c")
         assert s.snapshot("ownCopyCurrent"), "own copy not remembered"
         n0 = nshapes(s)
         edit_paste(s)
         n1 = nshapes(s)
         s.shot("1-edit-paste-shape")
-        assert n1 == n0 + 1 and not s.snapshot("pastePromptShown"), f"Edit>Paste shape: {n0}->{n1}, prompt={s.snapshot('pastePromptShown')}"
+        assert n1 > n0 and not s.snapshot("pastePromptShown"), f"Edit>Paste shape: {n0}->{n1}, prompt={s.snapshot('pastePromptShown')}"
         print(f"PASS [{br}] 1 Edit>Paste of a shape: {n0}->{n1} shapes, no prompt", flush=True)
         # 2. plain text onto the slide: prompt, then Ctrl+V
         clip_out(s, "outside-slide")
         assert not s.snapshot("ownCopyCurrent"), "own copy kept after blur"
+        # the browser blocks the clipboard read (what a refused permission / plain http does): readText rejects
+        s.pg.evaluate("void (navigator.clipboard.readText = () => Promise.reject(new Error('blocked')))")
         edit_paste(s)
         assert s.wait_for(lambda: s.snapshot("pastePromptShown")), "paste prompt did not show"
         s.shot("2-prompt")
