@@ -2166,6 +2166,7 @@ mod info_save_keeps_viewer_tests {
         // As the app starts: the house theme in its light look (egui's own default may be dark).
         // The app's faces first, as native.rs/web.rs do: the house theme draws in the "ui" family.
         crate::fonts::install();
+        h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
         crate::theme::install(&h.ctx);
         h.run();
         assert!(!crate::theme::photo_dark() && !h.ctx.global_style().visuals.dark_mode, "Drive starts light");
