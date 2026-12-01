@@ -715,9 +715,8 @@ impl Shell {
             // Card 52: the name and the menus share one row.
             egui::Panel::top("starsheets_title")
                 .show_separator_line(false)
-                .exact_size(starbase_design::header::HEIGHT)
-                .frame(Frame::NONE.fill(theme::page()).inner_margin(Margin { left: 12, right: 16, top: 2, bottom: 2 }))
-                .show(ui, |ui| self.menus_folded = title_and_menus(app, ui, &mut self.title_draft));
+                .frame(starbase_design::header::frame(theme::page(), 2))
+                .show(ui, |ui| self.menus_folded = starbase_design::header::place(ui, |ui| title_and_menus(app, ui, &mut self.title_draft)).0);
         } else {
             self.menus_folded = false;
         }
@@ -1154,19 +1153,29 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
     let share = Some(share_state(viewer, crate::share::can_share()));
     #[cfg(not(target_arch = "wasm32"))]
     let share = None;
-    let bar = starbase_design::header::Bar { save: &info, dark: theme::photo_dark(), page: theme::page(), comments: None, share, search: true };
+    #[cfg(target_arch = "wasm32")]
+    let me = crate::account::header_me(ui.ctx()).map(|(m, pic)| (m.name, m.username, m.colour, pic));
+    #[cfg(not(target_arch = "wasm32"))]
+    let me: Option<(String, String, String, Option<egui::TextureHandle>)> = None;
+    let me = me.as_ref().map(|(name, username, colour, pic)| starbase_design::account::Me {
+        name,
+        username,
+        colour,
+        picture: pic.clone(),
+        can_edit_picture: true,
+    });
+    let bar = starbase_design::header::Bar {
+        save: &info,
+        dark: theme::photo_dark(),
+        page: theme::page(),
+        comments: None,
+        share,
+        search: true,
+        app: "sheets",
+        me,
+    };
     let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
-    let mut switch = None;
     let out = starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
-        starbase_design::header::Part::Logo => {
-            // The app logo: a click opens the app switcher (card #51, the same seven apps as Drive's).
-            let sw = starbase_design::topbar::app_switcher(ui, look, icons::logo(starbase_design::topbar::LOGO), "sheets");
-            for (name, rect) in &sw.targets {
-                house::target(ui.ctx(), name, *rect);
-            }
-            switch = sw.chosen;
-            None
-        }
         starbase_design::header::Part::Name(room) => {
             rename_box(app, ui, &name, title_draft, room, !viewer);
             None
@@ -1181,21 +1190,28 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
             menu_items(app, ui, MENUS[i].1);
             None
         }
-        starbase_design::header::Part::Account => {
+        starbase_design::header::Part::Extras => {
+            // The other people with this file open, left of your picture.
             #[cfg(target_arch = "wasm32")]
-            {
-                if !crate::live::others().is_empty() {
-                    crate::account::others_ui(ui);
-                    ui.add_space(8.0);
-                }
-                crate::account::me_ui(ui);
+            if !crate::live::others().is_empty() {
+                crate::account::others_ui(ui);
+                ui.add_space(8.0);
             }
             #[cfg(not(target_arch = "wasm32"))]
             let _ = ui;
             None
         }
+        starbase_design::header::Part::AccountMenu => {
+            #[cfg(target_arch = "wasm32")]
+            crate::account::menu_rows(ui);
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = ui;
+            None
+        }
     });
-    if let Some(slug) = switch {
+    #[cfg(target_arch = "wasm32")]
+    crate::account::header_done(ui.ctx(), &out.account);
+    if let Some(slug) = out.switch {
         ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starsheets_files_request"), format!("app:{slug}")));
     }
     for (name, rect) in &out.targets {
@@ -1293,7 +1309,9 @@ pub fn save_info(ctx: &egui::Context, dirty: bool) -> starbase_savestate::SaveIn
             SaveState::Saved => (SaveKind::Saved, get("starsheets_last_edit")),
             SaveState::Saving => (SaveKind::Saving, String::new()),
             SaveState::ViewOnly => (SaveKind::ViewOnly, get("starsheets_last_edit")),
-            SaveState::Connecting => (SaveKind::Offline, "Connecting…".to_string()),
+            // Nothing waiting to be sent: the file on the server is up to date while the live
+            // link (re)connects, so the chip says Saved (as Docs does), not Offline.
+            SaveState::Connecting => (SaveKind::Saved, get("starsheets_last_edit")),
             SaveState::Offline => (SaveKind::Offline, String::new()),
             SaveState::Problem => (SaveKind::Problem, s.text.trim_start_matches("Not saved").trim_start_matches(':').trim().to_string()),
         },
@@ -1566,37 +1584,9 @@ fn list_item(ui: &mut Ui, it: &gridcraft_ui_egui::ListItem<'_>) -> egui::Respons
 
 /// The spreadsheet's name: click it to rename, like Sheets (Enter keeps, Esc cancels).
 fn rename_box(app: &mut SheetApp, ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, may_rename: bool) {
-    let Some(text) = draft.as_mut() else {
-        // Card 52: cut in the middle to fit; the full name on hover and in the rename box.
-        let shown = starbase_design::header::fit_name(ui, name, room);
-        let button = Button::new(RichText::new(shown).size(starbase_design::header::NAME_TEXT).color(theme::text())).frame_when_inactive(false);
-        let r = ui.add_enabled(may_rename, button).on_hover_text(name).on_disabled_hover_text(name);
-        if r.clicked() {
-            *draft = Some(name.to_string());
-        }
-        return;
-    };
-    let r = ui.add(egui::TextEdit::singleline(text).font(egui::FontId::proportional(18.0)).desired_width(room.max(120.0)));
-    if !r.has_focus() && !r.lost_focus() {
-        r.request_focus();
-    }
-    // Like Sheets: the whole name starts selected, so typing replaces it.
-    if r.gained_focus()
-        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id)
-    {
-        let all = egui::text_selection::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
-        state.cursor.set_char_range(Some(all));
-        state.store(ui.ctx(), r.id);
-    }
-    if r.lost_focus() {
-        // The Enter that confirms the name is used up here, or the grid would read it as its
-        // own Enter and start editing the active cell.
-        ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, .. })));
-        let new = text.trim().to_string();
-        if !ui.input(|i| i.key_pressed(egui::Key::Escape)) && !new.is_empty() && new != name {
-            rename_doc(app, &new);
-        }
-        *draft = None;
+    // The shared name box (header.rs): same text start as Docs and Slides, and it keeps the keyboard.
+    if let Some(new) = starbase_design::header::name_box(ui, name, draft, room, may_rename, theme::text()) {
+        rename_doc(app, &new);
     }
 }
 
@@ -2184,6 +2174,25 @@ mod tests {
         let t = house::targets(&h.ctx);
         drop(h);
         (t, shell.toolbar_hidden, shell.menus_folded)
+    }
+
+    /// Card "One shared app header": the real Sheets frame puts every shared header piece exactly
+    /// where the shared header (starbase_design::header::reference) does, at 1280 and 640 px.
+    #[test]
+    fn every_app_gets_the_same_header() {
+        use gridcraft_engine::Session;
+        use gridcraft_ui_egui::Services;
+        for w in [1280.0, 640.0] {
+            let mut app = SheetApp::new(Session::new(), Services::default());
+            let mut shell = Shell { started: true, ..Default::default() };
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(w, 600.0)).allow_missing_glyphs().build_ui(|ui| {
+                starbase_design::header::note_root(ui);
+                shell.ui(&mut app, ui)
+            });
+            h.run();
+            let bad = starbase_design::header::check_app(&h.ctx, w);
+            assert!(bad.is_empty(), "Sheets {w}: {bad:?}");
+        }
     }
 
     /// Card 52 (A5): a two-line header (name + save chip over the menus) above the toolbar;
