@@ -83,6 +83,21 @@ def main():
     S.double_click_text("photo_edit:slider:contrast"); time.sleep(0.8)
     v3 = (ed().get("edits") or {}).get("contrast")
     rec("double-click resets the slider to 0", v3 == 0, f"{v2} -> {v3}")
+    # Real drag (card 97 P0): press on the Contrast handle (middle, 0), move right by a quarter of the width, release.
+    import subprocess
+    c = tgt("photo_edit:slider:contrast"); w = sz("photo_edit:slider:contrast")[0]
+    rec("contrast slider has a width", bool(c) and w > 0, str(w))
+    S._at(c[0], c[1]); subprocess.run(["xdotool", "mousedown", "1"], check=True); time.sleep(0.2)
+    for i in range(1, 6): S._at(c[0] + w * 0.05 * i, c[1])
+    subprocess.run(["xdotool", "mouseup", "1"], check=True); time.sleep(0.8)
+    vd = (ed().get("edits") or {}).get("contrast")
+    rec("drag right by a quarter raises contrast about half way", vd is not None and 30 <= vd <= 70, str(vd))
+    S.click_text("photo_edit:undo"); time.sleep(0.8)
+    vu = (ed().get("edits") or {}).get("contrast")
+    rec("Undo takes the whole drag back (one step)", vu == 0, f"{vd} -> {vu}")
+    S.click_text("photo_edit:redo"); time.sleep(0.8)
+    vr = (ed().get("edits") or {}).get("contrast")
+    rec("Redo brings the drag back", vr == vd, f"{vu} -> {vr}")
     # Reset all lives in the menu.
     S.click_text("photo_edit:menu"); time.sleep(1)
     rec("menu has Reset all edits", bool(tgt("Reset all edits")))

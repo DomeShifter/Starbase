@@ -2183,6 +2183,39 @@ mod tests {
         assert!(ed.test_run(&c, &store, "slider", &json!({"key": "nope", "value": 1})).is_err());
     }
 
+    #[test]
+    fn the_shared_slider_takes_shift_arrows_and_a_double_click_resets_it() {
+        use egui::accesskit::Role;
+        let mut h = harness(reply(true, &[]));
+        h.state_mut().ed.tab = Tab::Adjust;
+        h.run();
+        let at = h.get_by_role_and_label(Role::Slider, "Contrast").rect().center();
+        // A press focuses it (and sets the value under the pointer); then the arrows nudge it.
+        press(&mut h, at, true);
+        press(&mut h, at, false);
+        let v0 = h.state().ed.edits.contrast;
+        h.key_press(Key::ArrowRight);
+        h.run();
+        let v1 = h.state().ed.edits.contrast;
+        assert_eq!(v1 - v0, 1, "{v0} -> {v1}");
+        h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowLeft);
+        h.run();
+        let v2 = h.state().ed.edits.contrast;
+        assert_eq!(v1 - v2, 10, "Shift = ten steps: {v1} -> {v2}");
+        // Move it away from 0, then a double click puts it back.
+        for _ in 0..3 {
+            h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+            h.run();
+        }
+        assert_ne!(h.state().ed.edits.contrast, 0);
+        let off = at + egui::vec2(40.0, 0.0);
+        for _ in 0..2 {
+            press(&mut h, off, true);
+            press(&mut h, off, false);
+        }
+        assert_eq!(h.state().ed.edits.contrast, 0, "double click resets");
+    }
+
     fn press(h: &mut Harness<'static, St>, at: egui::Pos2, down: bool) {
         h.event(egui::Event::PointerMoved(at));
         h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE });
