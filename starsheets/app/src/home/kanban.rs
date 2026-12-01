@@ -1357,6 +1357,26 @@ impl Card {
     }
 }
 
+/// For the test hook: the chips a card face shows (label colour, due words and tone, checklist).
+fn card_chips(card: &Card, today: i64) -> serde_json::Value {
+    let label = card.label.trim();
+    let due = starbase_design::days::due(&card.due, today);
+    let tone = match &due {
+        Some(starbase_design::days::Due::Today) => "today",
+        Some(starbase_design::days::Due::Overdue(_)) => "overdue",
+        Some(starbase_design::days::Due::Unknown(_)) => "unknown",
+        Some(_) => "later",
+        None => "",
+    };
+    serde_json::json!({
+        "label": label,
+        "labelColour": if label.is_empty() { "" } else { blocks::LABEL_COLOURS[blocks::chip::label_colour_index(label, None)].name },
+        "due": due.map(|d| d.words()).unwrap_or_default(),
+        "dueTone": tone,
+        "checklist": if card.checklist.is_empty() { String::new() } else { format!("{}/{}", card.checklist.iter().filter(|(done, _)| *done).count(), card.checklist.len()) },
+    })
+}
+
 #[cfg(test)]
 mod search_tests {
     use super::*;
@@ -1504,24 +1524,4 @@ mod notice_tests {
         let titles: Vec<_> = k.board.as_ref().unwrap().columns.iter().flat_map(|c| &c.cards).map(|c| c.title.as_str()).collect();
         assert_eq!(titles, ["mine", "theirs"]);
     }
-}
-
-/// For the test hook: the chips a card face shows (label colour, due words and tone, checklist).
-fn card_chips(card: &Card, today: i64) -> serde_json::Value {
-    let label = card.label.trim();
-    let due = starbase_design::days::due(&card.due, today);
-    let tone = match &due {
-        Some(starbase_design::days::Due::Today) => "today",
-        Some(starbase_design::days::Due::Overdue(_)) => "overdue",
-        Some(starbase_design::days::Due::Unknown(_)) => "unknown",
-        Some(_) => "later",
-        None => "",
-    };
-    serde_json::json!({
-        "label": label,
-        "labelColour": if label.is_empty() { "" } else { blocks::LABEL_COLOURS[blocks::chip::label_colour_index(label, None)].name },
-        "due": due.map(|d| d.words()).unwrap_or_default(),
-        "dueTone": tone,
-        "checklist": if card.checklist.is_empty() { String::new() } else { format!("{}/{}", card.checklist.iter().filter(|(done, _)| *done).count(), card.checklist.len()) },
-    })
 }

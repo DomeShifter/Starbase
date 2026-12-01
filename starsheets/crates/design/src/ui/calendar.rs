@@ -218,6 +218,8 @@ mod tests {
                 *out = got;
             }
         });
+        // House fonts before the calendar's first real frame (a font added inside a frame panics in kittest).
+        h.ctx.set_fonts(egui::FontDefinitions::default());
         h.run();
         let at = state.borrow().2.get(name).unwrap_or_else(|| panic!("{name} drawn")).center();
         h.input_mut().events.push(egui::Event::PointerMoved(at));
@@ -231,7 +233,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "kittest has no glyph for the year button arrow: install the house fonts first (k124c STATE)"]
     fn clicking_a_day_today_clear_and_next_month() {
         // December 2026 starts on a Tuesday: cell 0 is Monday 30 Nov, cell 5 is Saturday 5 Dec.
         assert_eq!(click("date-picker:day-5", false).0.picked, Some(day(2026, 12, 5)));
