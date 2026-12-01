@@ -1320,8 +1320,7 @@ impl Editor {
     fn adjust_panel(&mut self, ui: &mut Ui) {
         house::caps(ui, "Quick fixes");
         ui.horizontal_wrapped(|ui| {
-            let auto =
-                ui.add(quick_fix("Auto fix", false)).on_hover_text("Set brightness, contrast and colour balance from the picture");
+            let auto = ui.add(quick_fix("Auto fix", false)).on_hover_text("Set brightness, contrast and colour balance from the picture");
             self.hits[0] = Some(auto.rect);
             house::target(ui.ctx(), "photo_edit:auto", auto.rect);
             if auto.clicked() {
