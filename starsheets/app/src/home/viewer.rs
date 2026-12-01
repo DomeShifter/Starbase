@@ -1872,10 +1872,10 @@ mod tests {
     fn info_sections_in_order_with_exif_and_typed_fields() {
         let mut p = super::super::photos::Pic { name: "IMG_2041.jpg".into(), ..Default::default() };
         // Nothing known and not writable: only When and File (empty sections hidden).
-        assert_eq!(info_heads(&info_sections(&p, &[], &json!({}), &[])), ["When", "File"]);
+        assert_eq!(info_heads(&info_sections(&p, &[], &json!({}), &[])), ["When", "People", "File"]);
         // Writable: the typed sections show their empty boxes (Subject and Licence only once set).
         let w = json!({"writable": true});
-        assert_eq!(info_heads(&info_sections(&p, &[], &w, &[])), ["When", "File", "Tags", "Title and description", "Rights"]);
+        assert_eq!(info_heads(&info_sections(&p, &[], &w, &[])), ["When", "People", "File", "Tags", "Title and description", "Rights"]);
         p.width = 4032;
         p.height = 3024;
         p.size = 3_100_000;
