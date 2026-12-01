@@ -27,7 +27,7 @@ async fn locked_pictures_are_hidden_until_the_owner_types_the_password() {
     let app: Shared = Arc::new(crate::App {
         store: s,
         base: root.clone(),
-        lock: std::sync::Mutex::new(()),
+        lock: &crate::store::LOCK,
         location: "here".into(),
         auth: true,
         site: None,

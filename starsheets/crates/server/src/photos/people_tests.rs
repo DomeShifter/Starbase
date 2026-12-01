@@ -30,7 +30,7 @@ async fn a_name_is_seen_only_by_the_account_that_gave_it() {
     let app: Shared = Arc::new(crate::App {
         store: s,
         base: root.clone(),
-        lock: std::sync::Mutex::new(()),
+        lock: &crate::store::LOCK,
         location: "here".into(),
         auth: true,
         site: None,
@@ -203,7 +203,7 @@ async fn one_picture(name: &str, embs: &[[f32; 4]], group: bool) -> (Shared, std
     let app: Shared = Arc::new(crate::App {
         store: s,
         base: root.clone(),
-        lock: std::sync::Mutex::new(()),
+        lock: &crate::store::LOCK,
         location: "here".into(),
         auth: true,
         site: None,
