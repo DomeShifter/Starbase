@@ -1428,7 +1428,7 @@ fn ai_tags_row(c: &mut egui::Ui, ctx: &egui::Context, tags: &[(String, f64)], wr
         for (n, (word, score)) in tags.iter().enumerate() {
             let r = egui::Frame::new()
                 .stroke(egui::Stroke::new(1.0, house::VIEW_BAR_DIM))
-                .corner_radius(egui::CornerRadius::same(255))
+                .corner_radius(egui::CornerRadius::same(house::BUTTON_RADIUS))
                 .inner_margin(egui::Margin::symmetric(house::S as i8, 2))
                 .show(row, |ui| {
                     ui.spacing_mut().item_spacing.x = house::XS;
