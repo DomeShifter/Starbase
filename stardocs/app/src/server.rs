@@ -648,6 +648,25 @@ impl Link {
         });
     }
 
+    /// File › Move to bin: the document goes to the Bin, then the page goes to Drive (its folder).
+    /// A refusal is said in the status line and the document stays open.
+    pub fn move_to_bin(&self) {
+        let Some(id) = self.state.borrow().id.clone() else {
+            self.news("This document hasn't been saved yet".into());
+            self.ctx.request_repaint();
+            return;
+        };
+        let folder = self.state.borrow().folder.clone();
+        let home = if folder.is_empty() { "../".to_string() } else { format!("../?dir={}", enc(&folder)) };
+        let link = self.clone();
+        starbase_design::drive::move_to_bin_then_go(&api(&format!("api/files/{id}")), &home, move |r| {
+            if let Err(e) = r {
+                link.news(format!("Couldn't move to bin: {e}"));
+                link.ctx.request_repaint();
+            }
+        });
+    }
+
     /// Documents on the server have a version history (the desktop's local files don't).
     pub fn has_history(&self) -> bool {
         true

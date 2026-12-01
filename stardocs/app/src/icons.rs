@@ -8,6 +8,8 @@ macro_rules! icons {
 }
 
 static ICONS: &[(&str, &[u8])] = icons!(
+    "delete",
+    "settings",
     "undo",
     "redo",
     "print",
@@ -106,6 +108,8 @@ static MENU_ICONS: &[(&str, &str)] = &[
     ("Open", "folder_open"),
     ("Download", "download"),
     ("Rename", "drive_file_rename_outline"),
+    ("Move to bin", "delete"),
+    ("Settings", "settings"),
     ("Page setup", "article"),
     ("Print", "print"),
     // Edit

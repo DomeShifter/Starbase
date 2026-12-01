@@ -464,31 +464,28 @@ fn renew_sso() {
     let _ = w.location().set_href(&format!("api/oidc/login?silent=1&next={}", crate::files::enc(&here)));
 }
 
-/// The query parameter that reopens "Your name and colour" after confirming who you are at the
-/// sign-in service.
-const AFTER_FRESH: &str = "ss_account";
+/// The query parameter that opens an account window when the page loads: "Your name and colour"
+/// after confirming who you are at the sign-in service, or Settings from Docs' File menu (shared
+/// with the other apps: `starbase_design::drive`).
+const AFTER_FRESH: &str = starbase_design::drive::ACCOUNT_PARAM;
 
 /// Goes to the sign-in service to confirm who you are (`prompt=login`), back to this page with
 /// "Your name and colour" open again: an account with no password may then set one or link a
 /// different sign-in for 10 minutes.
 fn go_fresh_login() {
     let Some(w) = web_sys::window() else { return };
-    let mut here = here();
-    here.push_str(if here.contains('?') { "&" } else { "?" });
-    here.push_str(AFTER_FRESH);
-    here.push_str("=profile");
+    let here = starbase_design::drive::account_link(&here(), "profile");
     crate::files::clear_unsaved_flag();
     let _ = w.location().set_href(&format!("api/oidc/login?fresh=1&next={}", crate::files::enc(&here)));
 }
 
-/// Takes `ss_account=profile` out of the address: whether it was there.
-fn take_after_fresh() -> bool {
-    let Some(w) = web_sys::window() else { return false };
-    let Ok(search) = w.location().search() else { return false };
-    let Ok(params) = web_sys::UrlSearchParams::new_with_str(&search) else { return false };
-    if params.get(AFTER_FRESH).is_none() {
-        return false;
-    }
+/// Takes `ss_account=<window>` out of the address: the account window it asks for (`profile`,
+/// `settings`), if any.
+fn take_after_fresh() -> Option<&'static str> {
+    let w = web_sys::window()?;
+    let search = w.location().search().ok()?;
+    let params = web_sys::UrlSearchParams::new_with_str(&search).ok()?;
+    let asked = params.get(AFTER_FRESH)?;
     params.delete(AFTER_FRESH);
     let rest = String::from(params.to_string());
     let path = w.location().pathname().unwrap_or_default();
@@ -496,7 +493,7 @@ fn take_after_fresh() -> bool {
         let url = if rest.is_empty() { path } else { format!("{path}?{rest}") };
         let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&url));
     }
-    true
+    starbase_design::drive::account_page(Some(&asked))
 }
 
 /// Whether the page came back from single sign-on with something to say (`?sso=`).
@@ -647,7 +644,7 @@ pub struct Account {
     /// no new try before it ends.
     renew_held: bool,
     /// Came back from confirming who you are: open "Your name and colour" once signed in.
-    after_fresh: bool,
+    after_fresh: Option<&'static str>,
     /// Where files are kept (dialog and first-time setup): what the server said, the folder
     /// picked ("" = the top folder), whether to switch to StarSheets files already there, and
     /// when the restart began (waiting for the server to answer again).
@@ -970,8 +967,13 @@ impl Account {
                         self.error = Some(why);
                     }
                     // Back from confirming who you are: "Your name and colour" again.
-                    if auth && signed_in && std::mem::take(&mut self.after_fresh) {
-                        self.open(Dialog::Profile);
+                    // Or Settings, asked for by another app (Docs: File › Settings).
+                    if auth && signed_in && let Some(page) = self.after_fresh.take() {
+                        if page == "profile" {
+                            self.open(Dialog::Profile);
+                        } else {
+                            let _ = request(ctx, page);
+                        }
                     }
                     // A session made through single sign-on has ended: renew it at the provider
                     // (unless that just failed: then the sign-in box says so).

@@ -22,7 +22,8 @@ egui = ["dep:egui", "dep:starbase-savestate"]
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Storage", "EventTarget", "KeyboardEvent"] }
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Storage", "EventTarget", "KeyboardEvent", "Location", "Request", "RequestInit", "RequestCredentials", "Response"] }
 log = { workspace = true }
 
 # Native click tests of the menu pieces in `ui` (accessibility tree, no GPU).

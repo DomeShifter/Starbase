@@ -159,6 +159,9 @@ pub const MENUS: &[(&str, &[Item])] = &[
                 ],
             ),
             Sep,
+            Cmd("Move to bin", "stardocs.bin", NO, ""),
+            Cmd("Settings", "stardocs.settings", NO, ""),
+            Sep,
             Cmd("Page setup", "ui.dialog:pageSetup", NO, ""),
             Cmd("Print", "file.print", NO, "Ctrl+P"),
         ],
@@ -968,6 +971,8 @@ fn is_own(id: &str) -> bool {
             | "stardocs.makeCopy"
             | "stardocs.templates"
             | "stardocs.rename"
+            | "stardocs.bin"
+            | "stardocs.settings"
             | "stardocs.restartNumbering"
             | "stardocs.emoji"
             | "stardocs.versionHistory"
@@ -1021,6 +1026,12 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
             ctx.data_mut(|d| d.insert_temp(egui::Id::unique(RENAME), true));
         }
         ("stardocs.rename", None) => run(app, "ui.dialog:renameDocument", json!({})),
+        // To the Bin, then Drive (the shared call Sheets uses too).
+        ("stardocs.bin", Some(link)) => link.move_to_bin(),
+        ("stardocs.bin", None) => app.status("Move to bin needs a Starbase server"),
+        // Drive's Settings window (Drive opens it from the address).
+        ("stardocs.settings", _) if cfg!(target_arch = "wasm32") => starbase_design::drive::go(&starbase_design::drive::settings_link("../")),
+        ("stardocs.settings", _) => app.status("Settings are in Starbase Drive"),
         ("file.new", Some(link)) => link.new_document(),
         ("file.new", None) => {
             run(app, "file.new", p);
@@ -2949,5 +2960,31 @@ mod shared_menu_tests {
         }
         assert!(body.contains("app.set_menu_look(Some(MENU_LOOK))"), "the shared look is not installed");
         assert!(body.contains("context_items(app, ui, IMAGE)"), "the picture items don't use the shared rows");
+    }
+
+    /// File has Move to bin and Settings, in Sheets' order (after Version history, before Page
+    /// setup), each with an icon, and both are Docs' own commands.
+    #[test]
+    fn file_menu_has_move_to_bin_and_settings() {
+        use super::{Item, MENUS};
+        let file = MENUS.iter().find(|(n, _)| *n == "File").unwrap().1;
+        let labels: Vec<&str> = file
+            .iter()
+            .filter_map(|i| match i {
+                Item::Cmd(l, ..) | Item::Sub(l, _) => Some(*l),
+                _ => None,
+            })
+            .collect();
+        let at = |l: &str| labels.iter().position(|x| *x == l).unwrap_or_else(|| panic!("File has no {l}"));
+        assert!(at("Version history") < at("Move to bin"));
+        assert!(at("Move to bin") < at("Settings"));
+        assert!(at("Settings") < at("Page setup"));
+        for l in ["Move to bin", "Settings"] {
+            let icon = crate::icons::menu_icon_name(l).unwrap_or_else(|| panic!("{l} has no icon"));
+            assert!(crate::icons::icon(icon).is_some(), "{l}: no {icon}.svg");
+        }
+        for id in ["stardocs.bin", "stardocs.settings"] {
+            assert!(super::is_own(id), "{id} is not handled by Docs");
+        }
     }
 }
