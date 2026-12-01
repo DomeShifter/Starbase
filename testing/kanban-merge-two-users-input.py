@@ -8,6 +8,10 @@ with an unsaved card, S5 slow typing while bob adds a card. --base: only run S1 
 Smoke (card 109): click into the board content, type, and wheel-scroll, each asserted."""
 
 import argparse
+
+# A stalled save gives up after 15 s and retries 2 s later (kanban.rs REQUEST_TIMEOUT_MS), so a
+# wait for a save to land must outlast that on a busy build box.
+SAVE_WAIT = 40
 import copy
 from pathlib import Path
 import sys
@@ -58,7 +62,7 @@ def check(browser, testn, theme, width, base_mode, full):
             b["columns"][0]["cards"] = [card("Shared"), card("Mover"), card("Arch"), card("Keep")] + [card(f"Fill {i}") for i in range(10)]
             b["archive"] = [card("Goner")]
         api_put(seed)
-        assert s.wait_for(lambda: "Goner" in str(kb().get("archived")) and "Mover" in cols(), secs=15), kb()
+        assert s.wait_for(lambda: "Goner" in str(kb().get("archived")) and "Mover" in cols(), secs=SAVE_WAIT), kb()
         ctxb = s.b.new_context(viewport={"width": width, "height": 800}, **({"color_scheme": theme} if theme else {}))
         r = ctxb.request.post(s.base + "/api/login", data={"username": "bob", "password": "bobspassword"})
         assert r.ok, r.status
@@ -143,11 +147,11 @@ def check(browser, testn, theme, width, base_mode, full):
         b.click_text("kanban:card-title")
         b.pg.keyboard.type("Theirs")
         b.click_text("kanban:apply-card")
-        assert b.wait_for(lambda: "Theirs" in str((b.snapshot("home.kanban") or {}).get("columns")) and not (b.snapshot("home.kanban") or {}).get("dirty"), secs=15)
+        assert b.wait_for(lambda: "Theirs" in str((b.snapshot("home.kanban") or {}).get("columns")) and not (b.snapshot("home.kanban") or {}).get("dirty"), secs=SAVE_WAIT)
         b.pg.close()
         wait_remote()
         s.click_text("kanban:apply-card")
-        ok = s.wait_for(lambda: "Mine" in cols() and "Theirs" in cols() and not kb().get("dirty"), secs=15)
+        ok = s.wait_for(lambda: "Mine" in cols() and "Theirs" in cols() and not kb().get("dirty"), secs=SAVE_WAIT)
         st = board_titles()
         print(f"{tag} S1 ada board={cols()[:200]} error={kb().get('error')!r} server={st}", flush=True)
         if base_mode:
@@ -163,11 +167,11 @@ def check(browser, testn, theme, width, base_mode, full):
         b = bob_open()
         type_in_card(b, "Shared", " by bob")
         b.click_text("kanban:apply-card")
-        assert b.wait_for(lambda: "Shared by bob" in str((b.snapshot("home.kanban") or {}).get("columns")) and not (b.snapshot("home.kanban") or {}).get("dirty"), secs=15)
+        assert b.wait_for(lambda: "Shared by bob" in str((b.snapshot("home.kanban") or {}).get("columns")) and not (b.snapshot("home.kanban") or {}).get("dirty"), secs=SAVE_WAIT)
         b.pg.close()
         wait_remote()
         s.click_text("kanban:apply-card")
-        ok = s.wait_for(lambda: kb().get("notice") and not kb().get("dirty"), secs=15) if not base_mode else s.wait_for(lambda: kb().get("error"), secs=8)
+        ok = s.wait_for(lambda: kb().get("notice") and not kb().get("dirty"), secs=SAVE_WAIT) if not base_mode else s.wait_for(lambda: kb().get("error"), secs=8)
         print(f"{tag} S2 ada board={cols()[:240]} notice={kb().get('notice')!r} error={kb().get('error')!r} server={board_titles()[0][0][:5]}", flush=True)
         if base_mode:
             s.shot(f"base-S2-{browser}")
@@ -209,7 +213,7 @@ def check(browser, testn, theme, width, base_mode, full):
         print(f"{tag} S3 server before ada saves: {board_titles()}", flush=True)
         wait_remote()
         s.click_text("kanban:apply-card")
-        assert s.wait_for(lambda: not kb().get("dirty") and "Keep edited" in cols(), secs=15), kb()
+        assert s.wait_for(lambda: not kb().get("dirty") and "Keep edited" in cols(), secs=SAVE_WAIT), kb()
         st = board_titles()
         print(f"{tag} S3 after: {st}", flush=True)
         flat = str(st[0])
@@ -225,7 +229,7 @@ def check(browser, testn, theme, width, base_mode, full):
         b.click_text("kanban:card-title")
         b.pg.keyboard.type("Elsewhere")
         b.click_text("kanban:apply-card")
-        assert b.wait_for(lambda: "Elsewhere" in str((b.snapshot("home.kanban") or {}).get("columns")) and not (b.snapshot("home.kanban") or {}).get("dirty"), secs=15)
+        assert b.wait_for(lambda: "Elsewhere" in str((b.snapshot("home.kanban") or {}).get("columns")) and not (b.snapshot("home.kanban") or {}).get("dirty"), secs=SAVE_WAIT)
         b.pg.close()
         assert s.wait_for(lambda: kb().get("changedElsewhere"), secs=12), kb()
         s.shot(f"S4-reload-notice-{browser}-{theme}-{width}")
@@ -248,7 +252,7 @@ def check(browser, testn, theme, width, base_mode, full):
         b.click_text("kanban:card-title")
         b.pg.keyboard.type("Bob added")
         b.click_text("kanban:apply-card")
-        assert b.wait_for(lambda: "Bob added" in str((b.snapshot("home.kanban") or {}).get("columns")) and not (b.snapshot("home.kanban") or {}).get("dirty"), secs=15)
+        assert b.wait_for(lambda: "Bob added" in str((b.snapshot("home.kanban") or {}).get("columns")) and not (b.snapshot("home.kanban") or {}).get("dirty"), secs=SAVE_WAIT)
         b.pg.close()
         s.pg.bring_to_front()
         slow = "Typed slowly while bob adds"
@@ -257,7 +261,7 @@ def check(browser, testn, theme, width, base_mode, full):
             time.sleep(0.35)
         wait_remote()
         s.click_text("kanban:apply-card")
-        assert s.wait_for(lambda: not kb().get("dirty") and slow in cols() and "Bob added" in cols(), secs=15), "S5 failed, full state: " + str(kb())
+        assert s.wait_for(lambda: not kb().get("dirty") and slow in cols() and "Bob added" in cols(), secs=SAVE_WAIT), "S5 failed, full state: " + str(kb())
         print(f"{tag} S5 PASS: every slowly typed letter kept, bob's card too", flush=True)
         ctxb.close()
 
