@@ -147,7 +147,16 @@ const ACTION_GAP: f32 = space::L;
 /// One action of the bar ("Undo", "Discard", "Send"): bold house face in the bar's accent colour, no frame.
 fn action_button(ui: &mut Ui, label: &str, act: Color32) -> egui::Response {
     let font = crate::header::bold_font(ui.ctx(), text::BODY);
-    ui.add(egui::Button::new(RichText::new(label).font(font).color(act)).frame(false))
+    // The accent must win over an app's widget text colours (Docs drew it white, card 174 verify).
+    ui.scope(|ui| {
+        let v = ui.visuals_mut();
+        v.override_text_color = Some(act);
+        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
+            w.fg_stroke.color = act;
+        }
+        ui.add(egui::Button::new(RichText::new(label).font(font).color(act)).frame(false))
+    })
+    .inner
 }
 
 fn bar_row(ui: &mut Ui, words: &str, [action, second]: [Option<&str>; 2], close: bool, inner: f32, fg: Color32, act: Color32) -> MessageBarOut {
