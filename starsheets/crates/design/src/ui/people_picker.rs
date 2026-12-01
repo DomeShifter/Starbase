@@ -224,6 +224,8 @@ impl PeoplePicker {
                     let r = ui.allocate_ui_with_layout(vec2(ui.available_width(), ROW), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = space::M;
                         let tick = ui.checkbox(&mut on, "");
+                        let named = format!("Give {}", p.shown());
+                        tick.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, &named));
                         if tick.changed() {
                             toggle = Some(p.username.clone());
                         }
@@ -239,7 +241,7 @@ impl PeoplePicker {
                             .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.add_space(space::S);
                                 let ink = if on { look.text } else { look.dim };
-                                egui::ComboBox::from_id_salt((id, "access", &p.username))
+                                let menu = egui::ComboBox::from_id_salt((id, "access", &p.username))
                                     .width(128.0)
                                     .selected_text(RichText::new(access.label()).color(ink))
                                     .show_ui(ui, |ui| {
@@ -251,8 +253,10 @@ impl PeoplePicker {
                                             }
                                         }
                                     })
-                                    .response
-                                    .rect
+                                    .response;
+                                let what = format!("Access for {}", p.shown());
+                                menu.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, &what));
+                                menu.rect
                             })
                             .inner;
                         (tick.rect, menu)
@@ -355,7 +359,7 @@ mod tests {
             for (w, hgt) in [(1280.0, 720.0), (640.0, 720.0)] {
                 let mut h = Harness::builder().with_size(vec2(w, hgt)).build_ui_state(
                     |ui, st: &mut (PeoplePicker, PickerOut)| {
-                    let ctx = ui.ctx().clone();
+                        let ctx = ui.ctx().clone();
                         st.1 = st.0.show(&ctx, look, "t");
                     },
                     (mockup_30(), PickerOut::default()),
@@ -385,7 +389,7 @@ mod tests {
         );
         let mut h = Harness::builder().with_size(vec2(1280.0, 720.0)).build_ui_state(
             |ui, st: &mut (PeoplePicker, PickerOut)| {
-                    let ctx = ui.ctx().clone();
+                let ctx = ui.ctx().clone();
                 st.1 = st.0.show(&ctx, &Look::LIGHT, "t");
             },
             (pick, PickerOut::default()),

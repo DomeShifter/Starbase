@@ -3,7 +3,7 @@
 //! Remove (off every account, with Undo). Also the section jump bar pinned under the tabs.
 //! Kept out of account.rs so the row logic is testable on its own.
 
-use egui::{Align, Align2, Color32, FontId, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use egui::{Align, Align2, FontId, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use serde_json::{Value as Json, json};
 use starbase_design::ui::people_picker::{Access, PickPerson};
 
@@ -17,9 +17,7 @@ const LEAD: f32 = 52.0;
 const FACE: f32 = 26.0;
 const FACE_STEP: f32 = 22.0;
 
-fn c(h: starbase_design::Hex) -> Color32 {
-    Color32::from_rgb((h >> 16) as u8, (h >> 8) as u8, h as u8)
-}
+use house::c;
 
 /// One server folder as the list shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -236,12 +234,9 @@ pub fn jump_bar(ui: &mut Ui, rect: Rect, sections: &[&str], current: usize, scro
         for (i, name) in sections.iter().enumerate() {
             let on = i == current;
             let ink = if on { c(p.sel_text) } else { c(p.text) };
-            let b = egui::Button::new(RichText::new(*name).size(house::BODY).color(ink))
-                .fill(if on { c(p.sel) } else { Color32::TRANSPARENT })
-                .stroke(Stroke::NONE)
-                .corner_radius(16)
-                .min_size(vec2(0.0, 32.0));
-            let r = ui.add(b);
+            ui.visuals_mut().selection.bg_fill = c(p.sel);
+            ui.visuals_mut().selection.stroke.color = c(p.sel_text);
+            let r = ui.selectable_label(on, RichText::new(*name).size(house::BODY).color(ink));
             house::target(ui.ctx(), &format!("settings:folders:jump:{i}"), r.rect);
             if r.clicked() {
                 out = Some(Some(i));
