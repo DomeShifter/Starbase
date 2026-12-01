@@ -735,10 +735,10 @@ impl Editor {
         Ok(())
     }
 
-    /// The edits the preview shows: none while comparing; in the Crop tab the whole picture
-    /// (the crop is drawn over it).
+    /// The edits the preview shows: none while comparing; in the Crop tab the whole picture, not
+    /// straightened (the stage turns it and draws the auto-crop box over it).
     fn view_edits(&self) -> Edits {
-        if self.tab == Tab::Crop { uncropped(&self.edits) } else { self.edits.clone() }
+        if self.tab == Tab::Crop { flat(&self.edits) } else { self.edits.clone() }
     }
 
     /// Renders the preview when the edits changed (at most once a frame), at half size while a
@@ -1050,6 +1050,25 @@ impl Editor {
         };
         let [w, h] = tex.size();
         let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+        if self.tab == Tab::Crop && !self.comparing {
+            // The whole picture turned by the angle, with the auto-crop (the straightened
+            // rectangle) as the frame the crop box lives in.
+            let (bound, corners) = tilted_quad(area, w, h, self.edits.angle);
+            let mut g = flat(&self.edits);
+            (g.rot90, g.flip_h, g.angle) = (0, false, self.edits.angle);
+            let (sw, sh) = output_size(w as u32, h as u32, &g);
+            let k = bound.width() / tilted_size(w, h, self.edits.angle).0.max(1.0);
+            let r = Rect::from_center_size(area.center(), vec2(sw as f32, sh as f32) * k);
+            self.hits[2] = Some(r);
+            let mut mesh = egui::Mesh::with_texture(tex.id());
+            for (p, uv) in corners.into_iter().zip([pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)]) {
+                mesh.vertices.push(egui::epaint::Vertex { pos: p, uv, color: Color32::WHITE });
+            }
+            mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+            painter.add(egui::Shape::mesh(mesh));
+            self.crop_ui(ui, r, bound);
+            return;
+        }
         let fit = (area.width() / w).min(area.height() / h);
         let r = Rect::from_center_size(area.center(), vec2(w, h) * fit);
         self.hits[2] = Some(r);
@@ -1058,8 +1077,6 @@ impl Editor {
             let label = Rect::from_min_size(r.min + vec2(house::S, house::S), vec2(72.0, 24.0));
             painter.rect_filled(label, 12, Color32::from_black_alpha(150));
             painter.text(label.center(), egui::Align2::CENTER_CENTER, "Original", egui::FontId::proportional(house::NOTE), Color32::WHITE);
-        } else if self.tab == Tab::Crop {
-            self.crop_ui(ui, r);
         } else if self.red_eye_on && self.tab == Tab::Adjust && self.red_eye_possible() {
             self.red_eye_ui(ui, r);
         }
@@ -1087,18 +1104,20 @@ impl Editor {
         }
     }
 
-    /// The crop box over the picture at `r`: the rest dimmed, thirds lines, handles to drag.
-    fn crop_ui(&mut self, ui: &mut Ui, r: Rect) {
+    /// The crop box over the picture at `r` (the straightened frame): everything else inside
+    /// `outer` dimmed, thirds lines, handles to drag.
+    fn crop_ui(&mut self, ui: &mut Ui, r: Rect, outer: Rect) {
         let c = self.edits.crop;
         let at = |x: f32, y: f32| pos2(r.left() + x * r.width(), r.top() + y * r.height());
         let cr = Rect::from_min_max(at(c.l, c.t), at(c.r, c.b));
         let p = ui.painter();
-        let dim = Color32::from_black_alpha(110);
+        let dim = Color32::from_black_alpha(150);
+        let o = outer.union(r);
         for d in [
-            Rect::from_min_max(r.min, pos2(r.right(), cr.top())),
-            Rect::from_min_max(pos2(r.left(), cr.bottom()), r.max),
-            Rect::from_min_max(pos2(r.left(), cr.top()), pos2(cr.left(), cr.bottom())),
-            Rect::from_min_max(pos2(cr.right(), cr.top()), pos2(r.right(), cr.bottom())),
+            Rect::from_min_max(o.min, pos2(o.right(), cr.top())),
+            Rect::from_min_max(pos2(o.left(), cr.bottom()), o.max),
+            Rect::from_min_max(pos2(o.left(), cr.top()), pos2(cr.left(), cr.bottom())),
+            Rect::from_min_max(pos2(cr.right(), cr.top()), pos2(o.right(), cr.bottom())),
         ] {
             p.rect_filled(d, 0, dim);
         }
@@ -1491,6 +1510,35 @@ fn uncropped(e: &Edits) -> Edits {
     let mut v = e.clone();
     v.crop = Crop::default();
     v
+}
+
+/// The edits without the crop and the straighten angle: what the Crop tab renders (the stage
+/// turns it by the angle itself, so the whole tilted picture shows while straightening).
+fn flat(e: &Edits) -> Edits {
+    let mut v = uncropped(e);
+    v.angle = 0.0;
+    v
+}
+
+/// Width and height of the box around a `w` × `h` picture turned by `angle` degrees.
+fn tilted_size(w: f32, h: f32, angle: f32) -> (f32, f32) {
+    let a = angle.to_radians();
+    let (s, c) = (a.sin().abs(), a.cos().abs());
+    (w * c + h * s, w * s + h * c)
+}
+
+/// A `w` × `h` picture turned `angle` degrees clockwise and fitted into `area`: the box around
+/// it and its corners (top-left, top-right, bottom-right, bottom-left of the picture).
+fn tilted_quad(area: Rect, w: f32, h: f32, angle: f32) -> (Rect, [egui::Pos2; 4]) {
+    let (bw, bh) = tilted_size(w, h, angle);
+    let fit = (area.width() / bw.max(1.0)).min(area.height() / bh.max(1.0));
+    let a = angle.to_radians();
+    let (s, c) = (a.sin(), a.cos());
+    let m = area.center();
+    let (hw, hh) = (w * fit / 2.0, h * fit / 2.0);
+    let turn = |x: f32, y: f32| pos2(m.x + c * x - s * y, m.y + s * x + c * y);
+    let bound = Rect::from_center_size(m, vec2(bw, bh) * fit);
+    (bound, [turn(-hw, -hh), turn(hw, -hh), turn(hw, hh), turn(-hw, hh)])
 }
 
 /// The largest crop of shape `aspect` (width / height in pixels) around `c`'s middle, inside the
@@ -2555,12 +2603,14 @@ mod tests {
         h.run();
         h.run();
         let st = h.state();
-        assert_eq!(st.ed.shown.as_ref().map(|(e, _)| e.angle), Some(-27.0), "the preview was re-rendered with the angle");
+        assert_eq!(st.ed.shown.as_ref().map(|(e, _)| e.angle), Some(0.0), "the Crop preview is not straightened by the renderer");
         let tilted = st.ed.preview.as_ref().map(|t| t.size()).unwrap();
-        let src = st.ed.src.as_ref().unwrap().dimensions();
-        let want = render(st.ed.src.as_ref().unwrap(), &uncropped(&st.ed.edits));
-        assert_eq!(tilted, [want.width() as usize, want.height() as usize]);
-        assert_ne!(tilted, flat, "the picture is turned and auto-cropped: {src:?}");
+        // Card 105: while straightening the whole picture shows (turned on the stage), not the
+        // auto-cropped result; the frame the crop box lives in is the smaller straightened one.
+        assert_eq!(tilted, flat, "the Crop preview is the whole picture, not the auto-crop");
+        let frame = st.ed.hits[2].unwrap();
+        let (bw, bh) = tilted_size(flat[0] as f32, flat[1] as f32, -27.0);
+        assert!(frame.width() / frame.height() > 0.0 && frame.width() < bw && frame.height() < bh);
         let c = st.ed.edits.crop;
         assert!(c.l >= 0.0 && c.t >= 0.0 && c.r <= 1.0 && c.b <= 1.0, "box inside the straightened picture");
     }
