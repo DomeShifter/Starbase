@@ -223,8 +223,10 @@ pub(super) struct Kanban {
     last_poll: f64,
     polls: u32,
     reloads: u32,
-    /// The card details panel as last drawn: width in points, and whether it pushed the board aside.
-    card_panel: (f32, bool),
+    /// The card window as last drawn: (window, notes box, right column, narrow form), card 171.
+    card_window: (egui::Rect, egui::Rect, egui::Rect, bool),
+    /// The card window was asked to close with unsaved edits: "Save changes?" is showing.
+    ask_save: bool,
     /// Someone else saved a newer board while this tab had edits of its own: the newer board waits
     /// here until the user picks "Reload".
     remote: Option<(Board, String)>,
@@ -297,10 +299,10 @@ pub(super) fn listen_for_history(ctx: &egui::Context) {
     on_pop.forget();
 }
 
-/// The card details side panel's id (its remembered width).
-const CARD_PANEL: &str = "kanban-card";
+/// The card window's id (card 171).
+const CARD_WINDOW: &str = "kanban-card";
 /// Width kept free beside a checklist item for its Remove button.
-const CHECKLIST_REMOVE_WIDTH: f32 = 80.0;
+const CHECKLIST_REMOVE_WIDTH: f32 = 40.0;
 
 fn same_card(a: &Card, b: &Card) -> bool {
     a.title == b.title && a.description == b.description && a.label == b.label && a.due == b.due && a.checklist == b.checklist
@@ -318,81 +320,82 @@ struct CardFlow<'a> {
     reload: bool,
 }
 
-/// The shortest the description box gets (about six lines); a shorter window scrolls the fields above.
+/// The shortest the notes box gets (about six lines).
 const DESCRIPTION_MIN: f32 = 140.0;
 
-/// The card fields (Title; Label + Due; Move; Checklist; Description last, so it fills down to the bottom row), in one scroll area. The description takes the room the other fields leave
-/// (their height is measured the frame before), at least [`DESCRIPTION_MIN`]; long text scrolls
-/// inside the box. Test targets: `kanban:card-description` and the field names.
-fn card_fields(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
-    let ctx = ui.ctx().clone();
-    let others_id = egui::Id::new("kanban_card_others_height");
-    let others = ctx.data_mut(|d| d.get_temp::<f32>(others_id)).unwrap_or(300.0);
-    let room = ui.available_height();
-    let box_h = (room - others).max(DESCRIPTION_MIN).floor();
-    let out = egui::ScrollArea::vertical().id_salt("kanban_card_scroll").auto_shrink([false, false]).show(ui, |ui| {
-        ui.add_enabled_ui(writable, |ui| {
-            ui.label("Title");
-            let title = super::kanban_spell::edit(ui, "title", &mut f.card.title, super::kanban_spell::Kind::Line);
-            house::target(ui.ctx(), "kanban:card-title", title.rect);
-            ui.columns(2, |cols| {
-                cols[0].label("Label");
-                house::text_box(&mut cols[0], "kanban:card-label", &mut f.card.label, "");
-                cols[1].label("Due date");
-                house::text_box(&mut cols[1], "kanban:card-due", &mut f.card.due, "YYYY-MM-DD");
-            });
-            if f.index.is_some() && f.board.columns.len() > 1 {
-                ui.label("Move to column");
-                let valid = !f.card.title.trim().is_empty();
-                let menu = egui::ComboBox::from_id_salt("kanban_card_column").selected_text(&f.board.columns[*f.to].name).show_ui(ui, |ui| {
-                    for (i, column) in f.board.columns.iter().enumerate().filter(|(i, _)| *i != f.from) {
-                        let option = ui.add_enabled(valid, egui::Button::new(&column.name).frame(false));
-                        if target(ui, &format!("kanban:move-to:{i}"), option) {
-                            *f.to = i;
-                            f.save = true;
-                            ui.close();
-                        }
-                    }
-                });
-                house::target(ui.ctx(), "kanban:move", menu.response.rect);
-            }
-            ui.label("Checklist");
-            let mut remove = None;
-            egui::ScrollArea::vertical().max_height(145.0).show(ui, |ui| {
-                for (i, (done, text)) in f.card.checklist.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.checkbox(done, "");
-                        // Leave room for the Remove button: an unbounded field pushed it, and the Apply button
-                        // below, past the panel's right edge (kw104).
-                        let item = super::kanban_spell::edit_in_row(ui, &format!("checklist:{i}"), text, CHECKLIST_REMOVE_WIDTH);
-                        house::target(ui.ctx(), &format!("kanban:checklist:{i}"), item.rect);
-                        if ui.add(house::quiet("Remove")).clicked() {
-                            remove = Some(i);
-                        }
-                    });
-                }
-            });
-            if let Some(i) = remove {
-                f.card.checklist.remove(i);
-            }
-            let add_item = ui.add(house::quiet("Add checklist item"));
-            if target(ui, "kanban:add-checklist", add_item) {
-                f.card.checklist.push((false, String::new()));
-            }
-            ui.label("Description");
-            // Its own wheel: the box scrolls while the pointer is over it and has text to scroll, the panel otherwise.
-            egui::ScrollArea::vertical().id_salt("kanban_description").min_scrolled_height(box_h).max_height(box_h).show(ui, |ui| {
-                let description = super::kanban_spell::edit(ui, "description", &mut f.card.description, super::kanban_spell::Kind::Fill(box_h));
-                let visible = description.rect.intersect(ui.clip_rect());
-                house::target(ui.ctx(), "kanban:card-description", visible);
-            });
+fn rect_json(r: egui::Rect) -> serde_json::Value {
+    if r.is_finite() && r.is_positive() { serde_json::json!([r.left(), r.top(), r.width(), r.height()]) } else { serde_json::Value::Null }
+}
+
+/// The card window's left part: "Notes" and the notes box filling the room down to the bottom row
+/// (at least [`DESCRIPTION_MIN`]); long text scrolls inside the box. Target `kanban:card-description`.
+fn card_notes(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
+    ui.add_enabled_ui(writable, |ui| {
+        ui.label("Notes");
+        let box_h = (ui.available_height() - 4.0).max(DESCRIPTION_MIN).floor();
+        // Its own wheel: the box scrolls while the pointer is over it and has text to scroll.
+        egui::ScrollArea::vertical().id_salt("kanban_description").min_scrolled_height(box_h).max_height(box_h).show(ui, |ui| {
+            let description = super::kanban_spell::edit(ui, "description", &mut f.card.description, super::kanban_spell::Kind::Fill(box_h));
+            let visible = description.rect.intersect(ui.clip_rect());
+            house::target(ui.ctx(), "kanban:card-description", visible);
         });
     });
-    let now = (out.content_size.y - box_h).max(0.0);
-    if (now - others).abs() > 0.5 {
-        ctx.data_mut(|d| d.insert_temp(others_id, now));
-        ctx.request_repaint();
-    }
+}
+
+/// The card window's right column: Label, Due date, Column, Checklist (card 171 mockup order).
+fn card_side(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
+    let look = theme::look();
+    ui.add_enabled_ui(writable, |ui| {
+        ui.label("Label");
+        house::text_box(ui, "kanban:card-label", &mut f.card.label, "");
+        ui.add_space(house::S);
+        ui.label("Due date");
+        house::text_box(ui, "kanban:card-due", &mut f.card.due, "YYYY-MM-DD");
+        if f.board.columns.len() > 1 {
+            ui.add_space(house::S);
+            ui.label("Column");
+            let valid = !f.card.title.trim().is_empty();
+            let menu = egui::ComboBox::from_id_salt("kanban_card_column").width(ui.available_width() - 8.0).selected_text(&f.board.columns[*f.to].name).show_ui(ui, |ui| {
+                for (i, column) in f.board.columns.iter().enumerate() {
+                    let option = ui.add_enabled(valid, egui::Button::selectable(i == *f.to, &column.name));
+                    if target(ui, &format!("kanban:move-to:{i}"), option) {
+                        *f.to = i;
+                        ui.close();
+                    }
+                }
+            });
+            house::target(ui.ctx(), "kanban:move", menu.response.rect);
+        }
+        ui.add_space(house::S);
+        let done = f.card.checklist.iter().filter(|(d, _)| *d).count();
+        ui.horizontal(|ui| {
+            ui.label("Checklist");
+            if !f.card.checklist.is_empty() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.weak(format!("{done}/{}", f.card.checklist.len())));
+            }
+        });
+        let mut remove = None;
+        for (i, (done, text)) in f.card.checklist.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.checkbox(done, "");
+                // Leave room for the Remove X: an unbounded field pushed it past the edge (kw104).
+                let item = super::kanban_spell::edit_in_row(ui, &format!("checklist:{i}"), text, CHECKLIST_REMOVE_WIDTH);
+                house::target(ui.ctx(), &format!("kanban:checklist:{i}"), item.rect);
+                let x = blocks::remove_button(ui, look, "Remove checklist item");
+                if target(ui, &format!("kanban:checklist-remove:{i}"), x) {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            f.card.checklist.remove(i);
+        }
+        let add_item = ui.add(house::quiet("+ Add checklist item"));
+        if target(ui, "kanban:add-checklist", add_item) {
+            f.card.checklist.push((false, String::new()));
+        }
+    });
+    house::target(ui.ctx(), "kanban:card-side", ui.min_rect());
 }
 
 impl Kanban {
@@ -619,7 +622,7 @@ impl Kanban {
         serde_json::json!({
             "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(), "landing": self.landing,
             "dirty": self.dirty, "pending": self.pending, "cardDialog": self.editor.is_some(),
-            "cardPanel": { "width": self.card_panel.0, "pushed": self.card_panel.1 },
+            "cardWindow": { "rect": rect_json(self.card_window.0), "notes": rect_json(self.card_window.1), "side": rect_json(self.card_window.2), "narrow": self.card_window.3 }, "askSave": self.ask_save,
             "changedElsewhere": self.remote.is_some(), "merges": self.merges, "notice": self.notice, "polls": self.polls, "reloads": self.reloads,
             "numbering": self.board.as_ref().map(|b| b.numbering), "archiveOpen": self.archive_open,
             "archived": self.board.as_ref().map(|b| b.archive.iter().map(|c| c.title.clone()).collect::<Vec<_>>()), "confirmDelete": self.delete_from_archive.is_some(), "urlBoard": query_board(), "columns": columns, "spell": super::kanban_spell::test_state(),
@@ -889,63 +892,89 @@ impl Kanban {
         }
     }
 
-    /// The card details, in the shared right-hand side panel (card #54) over `area`.
-    fn edit_ui(&mut self, ui: &mut Ui, area: egui::Rect) {
+    /// The card details, in the shared large card window (card 171; was a side panel, card #54).
+    fn edit_ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         let (Some(board), Some((from, index, to, card))) = (&mut self.board, &mut self.editor) else {
-            if house::side_state(ui.ctx(), CARD_PANEL).open {
-                // Closed by Apply, Archive or Esc: keep the shared panel's memory in step.
-                let mut shut = false;
-                starbase_design::ui::side_panel_on_top(ui.ctx(), theme::look(), CARD_PANEL, "Card", area, &mut shut, |_| ());
-                house::remember_side(ui.ctx(), CARD_PANEL);
-            }
+            self.ask_save = false;
             super::kanban_spell::clear();
             return;
         };
-        let mut open = true;
         let has_remote = self.remote.is_some();
-        let title = if index.is_some() { "Card" } else { "New card" };
-        // Escape in a text box only leaves the box: egui drops its focus in the same frame, so look
-        // at whether one had it when this frame began (card 171).
-        let typing = ctx.wants_keyboard_input();
+        let writable = self.writable;
+        let look = theme::look();
         let mut flow = CardFlow { board, card, index: *index, from: *from, to, save: false, trash: false, reload: false };
-        let sp = starbase_design::ui::side_panel_on_top(ctx, theme::look(), CARD_PANEL, title, area, &mut open, |ui| {
-            starbase_design::ui::with_pinned_footer(
-                ui,
-                &mut flow,
-                |ui, f| card_fields(ui, f, self.writable),
-                |ui, f| {
-                    ui.add_space(house::M);
-                    let labels: &[&str] = if f.index.is_some() { &["Archive card", "Apply card"] } else { &["Apply card"] };
-                    let hits = blocks::dialog_footer(ui, theme::look(), labels, !f.card.title.trim().is_empty());
-                    if let Some(apply) = hits.last() {
-                        house::target(ui.ctx(), "kanban:apply-card", apply.rect);
-                        f.save |= apply.clicked();
+        let out = blocks::big_dialog(
+            ctx,
+            look,
+            CARD_WINDOW,
+            "card",
+            &mut flow,
+            |ui, f| {
+                ui.add_enabled_ui(writable, |ui| {
+                    let title = super::kanban_spell::edit(ui, "title", &mut f.card.title, super::kanban_spell::Kind::Title);
+                    house::target(ui.ctx(), "kanban:card-title", title.rect);
+                });
+            },
+            |ui, f| {
+                house::menu(ui, 200.0);
+                if f.index.is_some() && writable {
+                    let row = blocks::menu_row_danger(ui, look, None, "Archive card", "", true);
+                    if target(ui, "kanban:card-menu-archive", row) {
+                        f.trash = true;
+                        ui.close();
                     }
-                    if f.index.is_some() {
-                        house::target(ui.ctx(), "kanban:archive-card", hits[0].rect);
-                        f.trash = hits[0].clicked();
-                    }
-                    // Below the buttons, never above: a newer board turning up must not move "Apply card"
-                    // out from under the pointer (card #112: the click then missed, about 1 run in 5).
-                    f.reload = remote_note(ui, has_remote);
-                },
-            );
-        });
-        let (save, trash, reload) = (flow.save, flow.trash, flow.reload);
-        if let Some(c) = &sp.close {
-            house::target(ctx, "kanban:card-close", c.rect);
+                } else {
+                    blocks::menu_row(ui, look, None, "Nothing here yet", "", false);
+                }
+            },
+            |ui, f| card_notes(ui, f, writable),
+            |ui, f| card_side(ui, f, writable),
+            |ui, f| {
+                let left = f.index.is_some().then_some("Archive card");
+                let (archive, save) = blocks::split_footer(ui, look, left, "Save", writable && !f.card.title.trim().is_empty());
+                house::target(ui.ctx(), "kanban:save-card", save.rect);
+                house::target(ui.ctx(), "kanban:apply-card", save.rect);
+                f.save |= save.clicked();
+                if let Some(a) = archive {
+                    house::target(ui.ctx(), "kanban:archive-card", a.rect);
+                    f.trash |= a.clicked();
+                }
+                // Below the buttons, never above: a newer board turning up must not move "Save"
+                // out from under the pointer (card #112: the click then missed, about 1 run in 5).
+                f.reload = remote_note(ui, has_remote);
+            },
+        );
+        house::target(ctx, "kanban:card-close", out.close.rect);
+        house::target(ctx, "kanban:card-menu", out.more.rect);
+        house::target(ctx, "kanban:card-window", out.rect);
+        house::target(ctx, "kanban:card-panel", out.rect);
+        let notes = house::target_rect(ctx, "kanban:card-description").unwrap_or(egui::Rect::NOTHING);
+        self.card_window = (out.rect, notes, out.side, out.narrow);
+        let (mut save, trash, reload) = (flow.save, flow.trash, flow.reload);
+        let mut close = false;
+        if self.ask_save {
+            let (answer, dismissed, rects) = blocks::question_dialog(ctx, look, "kanban-ask-save", "Save changes?", "This card has changes that are not saved yet.", &["Discard", "Save"]);
+            if let [discard, keep] = rects[..] {
+                house::target(ctx, "kanban:ask-discard", discard);
+                house::target(ctx, "kanban:ask-save", keep);
+            }
+            match answer {
+                Some(0) => close = true,
+                Some(_) => save = !card.title.trim().is_empty(),
+                None => {}
+            }
+            if answer.is_some() || dismissed {
+                self.ask_save = false;
+            }
+        } else if out.dismiss {
+            let unchanged = match *index {
+                Some(i) => *from == *to && board.columns[*from].cards.get(i).is_some_and(|c| same_card(c, card)),
+                None => card.title.trim().is_empty() && card.description.trim().is_empty() && card.checklist.is_empty(),
+            };
+            if unchanged || !writable { close = true } else { self.ask_save = true }
         }
-        if let Some(g) = sp.grip {
-            house::target(ctx, "kanban:card-panel-grip", g);
-        }
-        house::target(ctx, "kanban:card-panel", sp.rect);
-        if sp.changed {
-            house::remember_side(ctx, CARD_PANEL);
-        }
-        self.card_panel = (sp.width, sp.pushed);
-        let close = !open;
         if reload {
             self.reload_remote();
             return;
@@ -970,8 +999,9 @@ impl Kanban {
             board.archive.push(board.columns[*from].cards.remove(i));
             self.dirty = true;
         }
-        if close || save || trash || (!typing && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+        if close || save || trash {
             self.editor = None;
+            self.ask_save = false;
         }
     }
 
@@ -1152,10 +1182,6 @@ impl Kanban {
                 });
             });
 
-        // The card details panel (card #54): on a wide window it pushes the board aside.
-        let side_area = ui.available_rect_before_wrap();
-        house::side_state(&ctx, CARD_PANEL);
-        starbase_design::ui::reserve_side_room(ui, CARD_PANEL, self.editor.is_some());
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme::card()).corner_radius(16).inner_margin(egui::Margin::symmetric(24, 16)))
             .show(ui, |ui| {
@@ -1261,7 +1287,7 @@ impl Kanban {
             set_board_url(Some(&file.id), true);
             *self = Kanban::open(&ctx, &file.id, &file.name, super::may_edit(&file.role));
         }
-        self.edit_ui(ui, side_area);
+        self.edit_ui(ui);
         self.column_ui(&ctx);
         self.confirm_delete(&ctx);
         if self.dirty
@@ -1435,41 +1461,76 @@ mod panel_layout_tests {
         std::cell::RefCell::new(k)
     }
 
-    /// (panel, archive, apply, description) rects after the layout settled at this window size.
-    fn rects(k: &std::cell::RefCell<Kanban>, w: f32, h: f32) -> [egui::Rect; 4] {
-        let seen = std::cell::RefCell::new([egui::Rect::NOTHING; 4]);
+    /// (window, archive, save, notes box, right column) rects after the layout settled at this window size.
+    fn rects(k: &std::cell::RefCell<Kanban>, w: f32, h: f32) -> [egui::Rect; 5] {
+        let seen = std::cell::RefCell::new([egui::Rect::NOTHING; 5]);
         let mut harness = Harness::builder().with_size(vec2(w, h)).build_ui(|ui| {
-            let area = ui.max_rect();
-            k.borrow_mut().edit_ui(ui, area);
+            k.borrow_mut().edit_ui(ui);
             let c = ui.ctx();
             let get = |n: &str| house::target_rect(c, n).unwrap_or(egui::Rect::NOTHING);
-            *seen.borrow_mut() = [get("kanban:card-panel"), get("kanban:archive-card"), get("kanban:apply-card"), get("kanban:card-description")];
+            *seen.borrow_mut() = [get("kanban:card-window"), get("kanban:archive-card"), get("kanban:save-card"), get("kanban:card-description"), get("kanban:card-side")];
         });
         harness.run();
         harness.run();
         *seen.borrow()
     }
 
-    /// Card 171 step A: the bottom row stays inside the panel (and the window) at every size, and the
-    /// description box is taller than the old 124 px and grows with the window.
+    /// Card 171: the card opens as a large centred window (80% wide, at most 1000, 85% high) with
+    /// the notes box filling the left part down to the pinned bottom row and the fields in a right
+    /// column; below 700 px it fills the window with the fields under the notes.
     #[test]
-    fn bottom_row_pinned_and_description_fills() {
-        let mut heights = Vec::new();
-        for (w, h) in [(1280.0, 800.0), (1280.0, 720.0), (960.0, 700.0), (640.0, 480.0), (1280.0, 1000.0)] {
+    fn card_window_layout() {
+        for (w, h) in [(1280.0, 800.0), (1920.0, 1080.0), (1280.0, 720.0), (640.0, 480.0)] {
             let k = kanban();
-            let [panel, archive, apply, description] = rects(&k, w, h);
-            assert!(panel.width() > 0.0, "panel drawn at {w}x{h}");
-            for (name, r) in [("Archive card", archive), ("Apply card", apply)] {
-                assert!(r.width() > 0.0 && panel.contains_rect(r), "{name} outside the panel at {w}x{h}: {r:?} in {panel:?}");
-                assert!(r.bottom() <= h, "{name} below the window at {w}x{h}");
+            let [win, archive, save, notes, side] = rects(&k, w, h);
+            assert!(win.width() > 0.0, "window drawn at {w}x{h}");
+            for (name, r) in [("Archive card", archive), ("Save", save)] {
+                assert!(r.width() > 0.0 && win.contains_rect(r), "{name} outside the window at {w}x{h}: {r:?} in {win:?}");
+                assert!(r.bottom() <= h, "{name} below the browser window at {w}x{h}");
             }
-            let gap = archive.top() - description.bottom();
-            assert!(gap >= 0.0 && gap < 40.0 || description.height() <= 141.0, "box bottom not just above the bottom row at {w}x{h}: gap {gap}");
-            assert!(description.height() >= 140.0 - 1.0, "box under six lines at {w}x{h}: {}", description.height());
-            heights.push(description.height());
+            assert!(archive.center().x < win.center().x && save.center().x > win.center().x, "Archive left, Save right at {w}x{h}");
+            assert!(notes.height() >= 140.0 - 1.0, "notes box under six lines at {w}x{h}: {notes:?}");
+            if w >= 700.0 {
+                assert!((win.width() - (w * 0.8).min(1000.0)).abs() < 2.0, "width at {w}x{h}: {win:?}");
+                assert!((win.height() - h * 0.85).abs() < 2.0, "height at {w}x{h}: {win:?}");
+                assert!((win.center() - egui::pos2(w / 2.0, h / 2.0)).length() < 2.0, "centred at {w}x{h}");
+                assert!(side.left() > notes.right(), "right column beside the notes at {w}x{h}: {side:?} {notes:?}");
+                assert!((side.width() - 280.0).abs() < 2.0, "right column 280 wide: {side:?}");
+                let gap = archive.top() - notes.bottom();
+                assert!((0.0..60.0).contains(&gap), "notes box not down to the bottom row at {w}x{h}: gap {gap}");
+                assert!(notes.width() > win.width() * 0.55, "notes take about two thirds at {w}x{h}: {notes:?}");
+            } else {
+                assert_eq!(win, egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(w, h)), "full window at {w}x{h}");
+                assert!(side.top() > notes.top(), "fields under the notes at {w}x{h}");
+            }
+            if (w, h) == (1280.0, 800.0) {
+                assert!((notes.width() - 650.0).abs() < 30.0 && (notes.height() - 470.0).abs() < 40.0, "notes box about 650x470: {notes:?}");
+            }
         }
-        assert!(heights[1] > 124.0, "box no taller than the old 124 px at 1280x720: {}", heights[1]);
-        assert!(heights[4] > heights[1] + 50.0, "box did not grow with the window: {heights:?}");
+    }
+
+    /// Closing with unsaved edits asks "Save changes?"; Discard closes and keeps the board as it was.
+    #[test]
+    fn unsaved_edits_ask_before_closing() {
+        let k = kanban();
+        let mut harness = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui(|ui| {
+            k.borrow_mut().edit_ui(ui);
+        });
+        harness.run();
+        k.borrow_mut().editor.as_mut().unwrap().3.title = "Changed".into();
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        assert!(k.borrow().ask_save && k.borrow().editor.is_some(), "Escape with edits should ask first");
+        let discard = house::target_rect(&harness.ctx, "kanban:ask-discard").expect("Discard drawn");
+        let at = discard.center();
+        harness.event(egui::Event::PointerMoved(at));
+        harness.run();
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            harness.run();
+        }
+        assert!(k.borrow().editor.is_none(), "Discard should close the card");
+        assert_eq!(k.borrow().board.as_ref().unwrap().columns[0].cards[0].title, "Shared", "Discard kept the edit");
     }
 
     /// Escape in a text box leaves the box only; with nothing focused it still closes the panel.
@@ -1477,15 +1538,14 @@ mod panel_layout_tests {
     fn escape_in_a_box_keeps_the_panel_open() {
         let k = kanban();
         let mut harness = Harness::builder().with_size(vec2(1280.0, 720.0)).build_ui(|ui| {
-            let area = ui.max_rect();
-            k.borrow_mut().edit_ui(ui, area);
+            k.borrow_mut().edit_ui(ui);
         });
         harness.run();
         harness.ctx.memory_mut(|m| m.request_focus(egui::Id::NULL.with(("kanban_field", "description"))));
         harness.run();
         harness.key_press(egui::Key::Escape);
         harness.run();
-        assert!(k.borrow().editor.is_some(), "Escape in the description closed the panel");
+        assert!(k.borrow().editor.is_some(), "Escape in the notes closed the card window");
         harness.key_press(egui::Key::Escape);
         harness.run();
         assert!(k.borrow().editor.is_none(), "Escape with nothing focused should close the panel");
@@ -1527,8 +1587,7 @@ mod notice_tests {
         let k = std::cell::RefCell::new(k);
         let seen = std::cell::RefCell::new((None, None));
         let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui(|ui| {
-            let area = ui.max_rect();
-            k.borrow_mut().edit_ui(ui, area);
+            k.borrow_mut().edit_ui(ui);
             let ctx = ui.ctx();
             *seen.borrow_mut() = (house::target_rect(ctx, "kanban:apply-card"), house::target_rect(ctx, "kanban:reload-dialog"));
         });

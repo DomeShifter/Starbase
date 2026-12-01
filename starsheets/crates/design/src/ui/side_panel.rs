@@ -21,8 +21,6 @@ pub const SIDE_PANEL_MAX_SHARE: f32 = 0.5;
 pub const SIDE_PANEL_PUSH_FROM: f32 = 1100.0;
 /// The draggable strip on the panel's left edge.
 const GRIP: f32 = 8.0;
-/// The close button's square.
-const CLOSE: f32 = 36.0;
 
 /// What a side panel remembers: open or not, and its width in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -195,15 +193,7 @@ pub fn side_panel<R>(ui: &mut Ui, look: &Look, id: &str, title: &str, area: Rect
                 ui.label(RichText::new(title).size(text::PANEL_TITLE).color(look.text));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (r, resp) = ui.allocate_exact_size(vec2(CLOSE, CLOSE), Sense::click());
-                if resp.hovered() {
-                    ui.painter().circle_filled(r.center(), CLOSE / 2.0, look.hover);
-                }
-                let s = 6.0;
-                let x = Stroke::new(1.5, look.text);
-                ui.painter().line_segment([r.center() + vec2(-s, -s), r.center() + vec2(s, s)], x);
-                ui.painter().line_segment([r.center() + vec2(-s, s), r.center() + vec2(s, -s)], x);
-                close = Some(resp.on_hover_text(format!("Close {title}")).on_hover_cursor(egui::CursorIcon::PointingHand));
+                close = Some(super::close_button(ui, look, &format!("Close {title}")));
             });
         });
         c.add_space(space::S);

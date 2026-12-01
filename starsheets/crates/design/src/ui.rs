@@ -14,6 +14,8 @@ use egui::{Color32, CornerRadius, Frame, Margin, Response, RichText, Sense, Stro
 
 mod side_panel;
 pub use side_panel::*;
+mod big_dialog;
+pub use big_dialog::*;
 pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};
 mod view_bar;
