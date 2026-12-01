@@ -312,7 +312,7 @@ impl Home {
         };
         use foldertree::Section::{Server, Yours};
         if let Some(root) = self.mine_root() {
-            let name = if self.accounts { "Starbase Drive" } else { "All files" };
+            let name = if self.accounts { "My files" } else { "All files" };
             walk(&mut out, "m", root, name.to_string(), Yours, None);
         }
         for top in self.extra_tops() {
@@ -560,10 +560,11 @@ mod tests {
         h.view = Some(View::Mine("a".into()));
         let (here, all) = h.scope_counts("a");
         assert_eq!((here, all), (2, 5));
-        assert_eq!(foldertree::count_line(h.scope(), here, all, ("item", "items")), "2 items");
+        let line = |h: &Home| foldertree::count_line(h.scope(), here, Some(all), ("item", "items"), foldertree::Who::Me);
+        assert_eq!(line(&h), "2 items in this folder · 5 with subfolders");
         assert_eq!(h.contents().1.len(), 1);
         h.scope_all = true;
-        assert!(foldertree::count_line(h.scope(), here, all, ("item", "items")) == "5 items");
+        assert_eq!(line(&h), "5 items with subfolders · 2 in this folder");
         assert_eq!(h.contents().1.len(), 3);
         let f3 = h.files[2].clone();
         assert_eq!(h.in_folder_line(&f3).as_deref(), Some("In b \u{203a} c"));
@@ -584,11 +585,12 @@ mod tests {
         let mut home = seeded();
         home.view = Some(View::Mine("a".into()));
         let mut h = row_ui(home);
-        assert!(h.query_by_label("2 items").is_some());
+        assert!(h.query_by_label("2 items in this folder · 5 with subfolders").is_some());
+        assert_eq!(h.state().head_shown["chip"], "Only you");
         h.get_by_label("Include subfolders").click();
         h.run();
         assert!(h.state().scope_all);
-        assert!(h.query_by_label("5 items").is_some());
+        assert!(h.query_by_label("5 items with subfolders · 2 in this folder").is_some());
     }
 
     /// kittest: a view-only folder greys Share and says why.
@@ -596,11 +598,41 @@ mod tests {
     fn kittest_viewer_reason_shown() {
         let mut home = seeded();
         home.accounts = true;
-        home.folders.push(FolderRow { path: "bob/x".into(), role: "view".into(), ..Default::default() });
+        home.folders.push(FolderRow { path: "bob/x".into(), owner: "bob".into(), role: "view".into(), ..Default::default() });
+        home.files.push(FileRow { id: "9".into(), name: "a.txt".into(), folder: "bob/x".into(), ..Default::default() });
+        home.people.insert("bob".into(), Person { name: "Sam".into() });
         home.view = Some(View::Shared(Some("bob/x".into())));
         let h = row_ui(home);
         assert!(h.query_by_label("Only people who can change this folder can share it").is_some());
         assert!(h.query_by_label("Share").is_some());
+        // Card 170: the owner in the count line, and the note under the chip row.
+        assert!(h.query_by_label("1 item · owner Sam").is_some());
+        assert!(h.query_by_label("You can view this folder. To add or change files, ask Sam, who owns it.").is_some());
+        let head = &h.state().head_shown;
+        assert_eq!(head["chip"], "Can view");
+        assert_eq!(head["reason"], "Only people who can change this folder can share it");
+    }
+
+    /// Card 170: a folder with nothing in it says "Empty" on the chip row and has no count line;
+    /// the owner of a view-only folder whose account was removed is said so, never blank.
+    #[test]
+    fn kittest_empty_folder_and_removed_owner() {
+        let mut home = seeded();
+        home.folders.push(FolderRow { path: "a/empty".into(), ..Default::default() });
+        home.view = Some(View::Mine("a/empty".into()));
+        let h = row_ui(home);
+        assert!(h.query_by_label("Empty").is_some());
+        assert!(h.query_by_label("0 items").is_none());
+        assert_eq!(h.state().head_shown["chip"], "Empty");
+        assert!(h.state().head_shown["count"].is_null());
+        let mut home = seeded();
+        home.accounts = true;
+        home.folders.push(FolderRow { path: "gone/x".into(), owner: "gone".into(), role: "view".into(), ..Default::default() });
+        home.people.insert("bob".into(), Person { name: "Sam".into() });
+        home.files.push(FileRow { id: "9".into(), name: "a.txt".into(), folder: "gone/x".into(), ..Default::default() });
+        home.view = Some(View::Shared(Some("gone/x".into())));
+        let h = row_ui(home);
+        assert!(h.query_by_label("1 item · owner (removed account)").is_some());
     }
 
     /// A server folder that can't be read: Failed row, greyed switch and Share with the reason;

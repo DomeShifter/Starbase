@@ -40,6 +40,8 @@ impl Home {
         tree["menu_open"] = json!(self.menu_open);
         let (access, load) = self.shown_state();
         tree["share_blocked"] = json!(crate::foldertree::share_blocked(access, load));
+        // The folder title block (card 170): chip, count line, reason under Share, note.
+        tree["head"] = self.head_shown.clone();
         json!({
             // The left-bar folder tree and the scope switch (card tree, PR 2).
             "tree": tree,
@@ -58,7 +60,7 @@ impl Home {
             "preview": self.file_preview.as_ref().map(|p| p.test_state()),
             // The last right-click menu's rows: [{label, rect: [x0, y0, x1, y1]}].
             "menu": self.menu_rects.iter().map(|(l, r)| json!({ "label": l, "rect": [r.min.x, r.min.y, r.max.x, r.max.y] })).collect::<Vec<_>>(),
-            "photos": self.photos.test_state(self.photo_folder().is_some()),
+            "photos": { let mut p = self.photos.test_state(self.photo_folder().is_some()); p["head"] = self.head_shown.clone(); p },
             // Drive's left list has the "Locked" entry (target "drive:locked").
             "lockedEntry": LOCKED_PHOTOS_VISIBLE && self.photos_available(),
             "view": view,

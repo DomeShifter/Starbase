@@ -246,6 +246,8 @@ pub struct Home {
     shared_folders: Vec<String>,
     shared_files: Vec<String>,
     people: HashMap<String, Person>,
+    /// What the folder title block showed last frame (test hook `tree.head` / `photos.head`).
+    head_shown: serde_json::Value,
     view: Option<View>,
     /// Where you were before (Back) and where Back came from (Forward).
     back: Vec<View>,
@@ -1147,6 +1149,14 @@ impl Home {
         let subs = self.folders.iter().filter(|f| f.path != p && !f.path.is_empty() && in_scope(&f.path, p)).count() as u64;
         let kids = self.folders.iter().filter(|f| f.path != p && parent_of(&f.path) == p).count() as u64;
         (here + kids, all + subs)
+    }
+
+    /// Who owns a folder, by name, for the view-only count line and note; none when the account
+    /// is gone (an empty owner, or one not among the server's people).
+    pub(super) fn folder_owner(&self, p: &str) -> Option<String> {
+        let owner = self.folder(p).map(|f| f.owner.as_str()).unwrap_or_default();
+        let gone = owner.is_empty() || (!self.people.is_empty() && !self.people.contains_key(owner));
+        (!gone).then(|| self.person(owner))
     }
 
     /// The shown folder is one I can only look at (shared with me as a viewer).
