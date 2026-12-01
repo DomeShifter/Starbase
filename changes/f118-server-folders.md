@@ -1,0 +1,1 @@
+- Settings > Folders (owner): Server folders now show one row per folder with the faces of who has it and a Share… button that opens a people picker (tick, Can change / Can view, search for more than 8 people). A missing folder can be removed from everyone at once, with Undo. The section jump bar is always shown under the tabs. (card 118)

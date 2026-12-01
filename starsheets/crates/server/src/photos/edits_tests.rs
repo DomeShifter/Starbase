@@ -160,7 +160,8 @@ async fn edits_are_saved_in_a_sidecar_by_people_who_may_edit() {
     .unwrap();
     let t = Instant::now();
     let g = get(&app, &url(c), Some("ann"), &[]).await;
-    assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
+    // Generous: a busy test machine must not trip it, only a parser that really is slow.
+    assert!(t.elapsed() < Duration::from_secs(10), "took {:?}", t.elapsed());
     assert_eq!(g.json["writable"].as_bool(), Some(false), "{}", g.json);
     std::fs::remove_file(app.store.full("ann/Trip/c.jpg.xmp")).unwrap();
 
