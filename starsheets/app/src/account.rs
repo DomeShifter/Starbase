@@ -304,7 +304,6 @@ fn address_request() -> Option<String> {
     starbase_design::account::Action::from_key(&key).map(|a| a.key().to_string())
 }
 
-
 /// The other people with this file open.
 pub fn others_ui(ui: &mut Ui) {
     let others = crate::live::others();
@@ -1191,10 +1190,11 @@ impl Account {
                 }
             }
         }
-        if me().is_some() && !ADDRESS_ASKED.with(|a| a.replace(true)) {
-            if let Some(key) = address_request() {
-                ctx.data_mut(|m| m.insert_temp(egui::Id::unique(REQUEST), key));
-            }
+        if me().is_some()
+            && !ADDRESS_ASKED.with(|a| a.replace(true))
+            && let Some(key) = address_request()
+        {
+            ctx.data_mut(|m| m.insert_temp(egui::Id::unique(REQUEST), key));
         }
         if let Some(req) = ctx.data_mut(|m| m.remove_temp::<String>(egui::Id::unique(REQUEST))) {
             match req.as_str() {

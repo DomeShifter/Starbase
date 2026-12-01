@@ -66,18 +66,13 @@ impl Action {
     }
 }
 
-const ALL: [Action; 7] =
-    [Action::Profile, Action::Password, Action::TwoStep, Action::Devices, Action::Settings, Action::People, Action::SignOut];
+const ALL: [Action; 7] = [Action::Profile, Action::Password, Action::TwoStep, Action::Devices, Action::Settings, Action::People, Action::SignOut];
 
 /// The menu's rows for `me`, top to bottom: (icon, label, action). `None` = a divider. The one list
 /// every app shows (a test checks Docs/Slides/Sheets all get this from here).
 pub fn row_list(me: &Me) -> Vec<Option<(&'static str, &'static str, Action)>> {
     let mut v = vec![None];
-    v.push(Some(if me.has_password {
-        ("lock", "Change password…", Action::Password)
-    } else {
-        ("lock", "Set a password…", Action::Profile)
-    }));
+    v.push(Some(if me.has_password { ("lock", "Change password…", Action::Password) } else { ("lock", "Set a password…", Action::Profile) }));
     v.push(Some(("lock", "Two-step sign-in…", Action::TwoStep)));
     v.push(Some(("", "Your devices…", Action::Devices)));
     v.push(Some(("settings", "Settings…", Action::Settings)));
@@ -129,7 +124,8 @@ fn row_icon(look: &Look, name: &str) -> egui::Image<'static> {
     let c = look.dim;
     let hex = format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
     let svg = String::from_utf8_lossy(bytes).replace("#444746", &hex);
-    let img = egui::Image::new(egui::ImageSource::Bytes { uri: format!("bytes://starbase-account/{n}-{hex}.svg").into(), bytes: svg.into_bytes().into() });
+    let img =
+        egui::Image::new(egui::ImageSource::Bytes { uri: format!("bytes://starbase-account/{n}-{hex}.svg").into(), bytes: svg.into_bytes().into() });
     if name.is_empty() { img.tint(Color32::TRANSPARENT) } else { img }
 }
 

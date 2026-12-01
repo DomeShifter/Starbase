@@ -335,7 +335,8 @@ pub fn menu_title<R>(
 pub fn menu_bar_look(ui: &mut Ui, look: &Look) {
     ui.spacing_mut().button_padding = vec2(MENU_PAD, 2.0);
     let w = &mut ui.style_mut().visuals.widgets;
-    for (state, fill) in [(&mut w.inactive, Color32::TRANSPARENT), (&mut w.hovered, look.hover), (&mut w.active, look.selected), (&mut w.open, look.selected)]
+    for (state, fill) in
+        [(&mut w.inactive, Color32::TRANSPARENT), (&mut w.hovered, look.hover), (&mut w.active, look.selected), (&mut w.open, look.selected)]
     {
         state.bg_stroke = Stroke::NONE;
         state.weak_bg_fill = fill;
