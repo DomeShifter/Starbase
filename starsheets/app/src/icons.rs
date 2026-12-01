@@ -1,7 +1,7 @@
 //! Toolbar icons: Material Symbols SVGs (Apache-2.0, see app/icons/README.md), embedded at build time.
 
-use starbase_design::topbar::app_logo as design_logo;
 use egui::{Image, ImageSource, vec2};
+use starbase_design::topbar::app_logo as design_logo;
 
 const ICONS: &[(&str, &[u8])] = &[
     ("accessibility_new", include_bytes!("../icons/accessibility_new.svg")),
