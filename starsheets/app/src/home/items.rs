@@ -74,11 +74,13 @@ impl Home {
                     .clicked()
             };
             // Narrow window: the folders live in the "Menu" drawer.
-            if ui.ctx().content_rect().width() < 760.0 {
-                let r = super::header::pill_button(ui, "drive:menu", "menu", "Menu");
-                if r.clicked() {
-                    self.menu_open = !self.menu_open;
-                }
+            if ui.ctx().content_rect().width() < crate::foldertree::DRAWER_BELOW {
+                // Pages, then folders, in the drawer shared with Photos; picking a page or folder closes it.
+                let before = self.view.clone();
+                let mut open = self.menu_open;
+                let h = ui.ctx().content_rect().height();
+                crate::foldertree::drawer_ui(ui, "drive", &mut open, |ui| self.left_ui(ui, (h - 120.0).max(240.0)));
+                self.menu_open = open && self.view == before;
             }
             if nav(ui, "arrow_back", !self.back.is_empty(), "Back (your mouse's back button)") {
                 self.go_back();
@@ -105,8 +107,8 @@ impl Home {
                 // A deep path folds its middle into "… ▾" (a menu of the folded folders).
                 let max = if ui.ctx().content_rect().width() < 760.0 { 3 } else { 5 };
                 for (k, c) in crate::foldertree::crumbs(crumbs.len(), max).into_iter().enumerate() {
-                    if k > 0 {
-                        ui.label(RichText::new("›").size(20.0).color(theme::text_dim()));
+                    if k > 0 && !matches!(c, crate::foldertree::Crumb::Part(i) if i == last) {
+                        ui.label(RichText::new("›").color(theme::text_dim()));
                     }
                     let i = match c {
                         crate::foldertree::Crumb::Part(i) => i,
@@ -126,12 +128,12 @@ impl Home {
                             continue;
                         }
                     };
+                    // The last part is the title under this row (head_ui); the rest are links (mockup A).
+                    if i == last {
+                        continue;
+                    }
                     let (label, view) = crumbs[i].clone();
-                    let r = ui.add(
-                        egui::Button::new(RichText::new(&label).size(22.0).color(if i == last { theme::text() } else { theme::text_dim() }))
-                            .frame(false)
-                            .wrap_mode(egui::TextWrapMode::Truncate),
-                    );
+                    let r = ui.add(house::link(&label).wrap_mode(egui::TextWrapMode::Truncate));
                     let folder = match &view {
                         Some(View::Mine(p) | View::Everyone(p)) if !p.is_empty() => Some(p.clone()),
                         Some(View::Shared(Some(p))) => Some(p.clone()),
@@ -185,9 +187,7 @@ impl Home {
                 house::target(ui.ctx(), "drive:viewbar", ui.min_rect());
             });
         });
-        if !searching {
-            self.scope_row(ui);
-        }
+        self.scope_row(ui, crumbs.last().map_or("", |c| c.0.as_str()), searching);
         if let Some(e) = self.error.clone() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
@@ -556,44 +556,51 @@ impl Home {
         }
     }
 
-    /// The "This folder | Include subfolders" switch with its count line, under the title, for a
-    /// folder (not Recent, Starred, …). A view-only folder says why Share and New are greyed.
-    /// Targets: `drive:scope:this`, `drive:scope:all`, `drive:scope:count`, `drive:share:why`.
-    pub(super) fn scope_row(&mut self, ui: &mut Ui) {
-        let Some(top) = (match self.view.as_ref() {
-            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => Some(p.clone()),
+    /// The title block under the path row (shared with Photos: foldertree::head_ui): the 20 px
+    /// title, then for a folder (not Recent, Starred, …) the access chip, the count line, the
+    /// "This folder | Include subfolders" switch and Share. A view-only folder says why Share is greyed.
+    /// Targets: `drive:head:title`, `drive:head:chip`, `drive:scope:this|all|count`, `drive:share`, `drive:share:why`.
+    pub(super) fn scope_row(&mut self, ui: &mut Ui, title: &str, searching: bool) {
+        let top = match self.view.as_ref() {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) if !searching => Some(p.clone()),
             _ => None,
-        }) else {
+        };
+        let Some(top) = top else {
+            crate::foldertree::head_ui(
+                ui,
+                "drive",
+                crate::foldertree::Head { crumbs: &[], title, access: None, count: None, scope: None, share: None },
+            );
             return;
         };
         let (here, all) = self.scope_counts(&top);
         let (access, load) = self.shown_state();
         let why = crate::foldertree::share_blocked(access, load);
         let failed = load == crate::foldertree::Load::Failed;
-        ui.horizontal_wrapped(|ui| {
-            let mut scope = self.scope();
-            if crate::foldertree::scope_ui(ui, "drive", &mut scope, !failed) {
-                self.scope_all = scope == crate::foldertree::Scope::WithSubfolders;
-                self.store.set_setting("tree_scope_drive", if self.scope_all { "all" } else { "this" });
-            }
-            ui.add_space(house::S);
-            let r = ui
-                .label(RichText::new(crate::foldertree::count_line(scope, here, all, ("item", "items"))).size(house::NOTE).color(theme::text_dim()));
-            house::target(ui.ctx(), "drive:scope:count", r.rect);
-            if self.accounts {
-                ui.add_space(house::S);
-                let r = ui.add_enabled(why.is_none(), house::quiet("Share"));
-                house::target(ui.ctx(), "drive:share", r.rect);
-                if r.clicked() {
-                    #[cfg(target_arch = "wasm32")]
-                    crate::share::share_item(ui.ctx(), true, &top, &self.folder_label(&top));
-                }
-            }
-            if let Some(why) = why {
-                ui.add_space(house::S);
-                house::note(ui, why);
-            }
-        });
+        let scope = self.scope();
+        let out = crate::foldertree::head_ui(
+            ui,
+            "drive",
+            crate::foldertree::Head {
+                crumbs: &[],
+                title,
+                access: Some(access),
+                count: Some(crate::foldertree::count_line(scope, here, all, ("item", "items"))),
+                scope: Some((scope, !failed)),
+                share: self.accounts.then_some(why.is_none()),
+            },
+        );
+        if let Some(scope) = out.scope {
+            self.scope_all = scope == crate::foldertree::Scope::WithSubfolders;
+            self.store.set_setting("tree_scope_drive", if self.scope_all { "all" } else { "this" });
+        }
+        if out.share {
+            #[cfg(target_arch = "wasm32")]
+            crate::share::share_item(ui.ctx(), true, &top, &self.folder_label(&top));
+        }
+        if let Some(why) = why {
+            house::note(ui, why);
+        }
     }
 
     /// With "Include subfolders" on, a file from a subfolder says where it is: "In Raw › 2024".

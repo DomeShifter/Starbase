@@ -56,6 +56,11 @@ impl Access {
         }
     }
 
+    /// The words in the chip under a folder's title (every case, "Only you" too).
+    pub fn chip_word(self) -> String {
+        self.row_word().unwrap_or_else(|| "Only you".to_string())
+    }
+
     pub fn icon(self) -> &'static str {
         match self {
             Access::OnlyYou => "lock",
@@ -124,6 +129,8 @@ pub struct Tree {
     pub selected: Option<String>,
     /// Rows whose name was too long and is drawn cut with "…" (last frame; full name on hover).
     pub cut: BTreeSet<String>,
+    /// Rows are hidden below the bottom of the left list (last frame): "More folders below" shows.
+    pub more_below: bool,
 }
 
 /// What a click or key asked the app to do.
@@ -319,6 +326,7 @@ impl Tree {
             "selected": self.selected,
             "no_match": self.lines().contains(&Line::NoMatch),
             "cut_rows": self.cut.iter().collect::<Vec<_>>(),
+            "more_below": self.more_below,
         })
     }
 }
@@ -398,9 +406,57 @@ pub fn crumbs(len: usize, max: usize) -> Vec<Crumb> {
 /// Draws the tree under a "Find a folder" box. Targets: `<p>:tree:find`, `<p>:tree:row:<id>`,
 /// `<p>:tree:toggle:<id>`, `<p>:tree:heading:<yours|server>`.
 pub fn tree_ui(ui: &mut Ui, p: &str, tree: &mut Tree) -> Option<Event> {
-    let mut event = None;
+    let find = find_ui(ui, p, tree);
+    rows_ui(ui, p, tree, find)
+}
+
+/// The tree as it sits in the left list, under the pages (card tree, mockup A): "Find a folder"
+/// and the note stay put; the rows scroll in the `height` left, with "More folders below" while
+/// some are hidden. Targets as [`tree_ui`], plus `<p>:tree:more`.
+pub fn tree_list_ui(ui: &mut Ui, p: &str, tree: &mut Tree, height: f32) -> Option<Event> {
+    let top = ui.cursor().top();
+    let find = find_ui(ui, p, tree);
+    let cue = if tree.more_below { 24.0 } else { 0.0 };
+    let room = (height - (ui.cursor().top() - top) - cue).max(ROW_H * 2.0);
+    let out = egui::ScrollArea::vertical()
+        .id_salt((p, "tree_list"))
+        .auto_shrink([false, true])
+        .max_height(room)
+        .show(ui, |ui| {
+            let e = rows_ui(ui, p, tree, find);
+            // Rows end below the visible part: some are hidden.
+            (e, ui.min_rect().bottom() > ui.clip_rect().bottom() + 1.0)
+        });
+    let (event, more) = out.inner;
+    tree.more_below = more;
+    if tree.more_below {
+        let r = ui.label(RichText::new("More folders below").size(house::NOTE).color(theme::text_dim()));
+        house::target(ui.ctx(), &format!("{p}:tree:more"), r.rect);
+    }
+    event
+}
+
+/// The thin rule between the pages and the folder tree in the left list.
+pub fn list_divider(ui: &mut Ui) {
+    ui.add_space(house::S);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(r.x_range(), r.center().y, egui::Stroke::new(1.0, theme::divider()));
+    ui.add_space(house::S);
+}
+
+fn find_ui(ui: &mut Ui, p: &str, tree: &mut Tree) -> egui::Id {
     let find = house::text_box(ui, &format!("{p}:tree:find"), &mut tree.find, "Find a folder");
     house::target(ui.ctx(), &format!("{p}:tree:find"), find.rect);
+    if tree.nodes.iter().any(|n| n.count.is_some()) {
+        ui.add_space(house::XS);
+        let r = ui.label(RichText::new("Counts include subfolders").size(house::NOTE).color(theme::text_dim()));
+        house::target(ui.ctx(), &format!("{p}:tree:note"), r.rect);
+    }
+    find.id
+}
+
+fn rows_ui(ui: &mut Ui, p: &str, tree: &mut Tree, find: egui::Id) -> Option<Event> {
+    let mut event = None;
     for line in tree.lines() {
         match line {
             Line::Heading(s) => {
@@ -426,7 +482,7 @@ pub fn tree_ui(ui: &mut Ui, p: &str, tree: &mut Tree) -> Option<Event> {
             }
         }
     }
-    if ui.memory(|m| m.has_focus(find.id)) {
+    if ui.memory(|m| m.has_focus(find)) {
         return event;
     }
     let keys = [
@@ -530,8 +586,8 @@ pub fn scope_ui(ui: &mut Ui, p: &str, scope: &mut Scope, enabled: bool) -> bool 
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        for (s, key) in [(Scope::ThisFolder, "this"), (Scope::WithSubfolders, "all")] {
-            let r = ui.add_enabled(enabled, egui::Button::selectable(*scope == s, s.word()));
+        for (s, key, w) in [(Scope::ThisFolder, "this", SWITCH_W.0), (Scope::WithSubfolders, "all", SWITCH_W.1)] {
+            let r = ui.add_enabled(enabled, egui::Button::selectable(*scope == s, s.word()).min_size(vec2(w, 32.0)));
             house::target(ui.ctx(), &format!("{p}:scope:{key}"), r.rect);
             if r.clicked() && *scope != s {
                 *scope = s;
@@ -590,6 +646,115 @@ pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&m
     }
 }
 
+/// Widths of the switch's two halves (mockup A: 110 + 156).
+pub const SWITCH_W: (f32, f32) = (110.0, 156.0);
+/// From this window width the switch and Share sit on the chip's row (mockup 1280); narrower,
+/// on a row of their own under it (mockup 960 and 640).
+pub const HEAD_ONE_ROW: f32 = 1100.0;
+
+/// Width of the left list (pages, then the folder tree) in a window `w` wide: 300 from 1100 px
+/// (mockup 1280: rows 280 wide), 260 below (mockup 960).
+pub fn left_width(w: f32) -> f32 {
+    if w >= HEAD_ONE_ROW { 300.0 } else { 260.0 }
+}
+
+/// The folder title block at the top of the content card, shared by Drive and Photos.
+pub struct Head<'a> {
+    /// The folders above this one ("Library", "My files", …), drawn as links; may be empty.
+    pub crumbs: &'a [String],
+    pub title: &'a str,
+    /// The chip under the title ("Only you", "Shared with 3", "Can view"); none outside folders.
+    pub access: Option<Access>,
+    /// "11,686 pictures with subfolders · 224 in this folder".
+    pub count: Option<String>,
+    /// The two-part switch and whether it can be used; none outside folders.
+    pub scope: Option<(Scope, bool)>,
+    /// Share, and whether it can be used; none where there is nothing to share.
+    pub share: Option<bool>,
+}
+
+/// What the title block was asked to do this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeadOut {
+    pub crumb: Option<usize>,
+    pub scope: Option<Scope>,
+    pub share: bool,
+}
+
+/// Crumbs (link colour), the 20 px title, then the access chip and the count line with, on the
+/// right, the "This folder | Include subfolders" switch and Share. Below [`HEAD_ONE_ROW`] the
+/// switch and Share wrap onto their own row; below [`DRAWER_BELOW`] Share is an icon.
+/// Targets `<p>:head:title`, `<p>:head:chip`, `<p>:scope:count`, `<p>:scope:this|all`, `<p>:share`.
+pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
+    let mut out = HeadOut::default();
+    let w = ui.ctx().content_rect().width();
+    if !head.crumbs.is_empty() {
+        out.crumb = crumbs_ui(ui, p, head.crumbs, if w < DRAWER_BELOW { 3 } else { 5 });
+    }
+    let t = ui.add(egui::Label::new(RichText::new(head.title).size(20.0).color(theme::text())).truncate());
+    house::target(ui.ctx(), &format!("{p}:head:title"), t.rect);
+    let icon_share = w < DRAWER_BELOW;
+    let controls_w = head.scope.map_or(0.0, |_| SWITCH_W.0 + SWITCH_W.1)
+        + head.share.map_or(0.0, |_| house::S + if icon_share { 40.0 } else { 92.0 });
+    let controls = |ui: &mut Ui, out: &mut HeadOut| {
+        if let Some((mut scope, enabled)) = head.scope
+            && scope_ui(ui, p, &mut scope, enabled)
+        {
+            out.scope = Some(scope);
+        }
+        if let Some(enabled) = head.share {
+            ui.add_space(house::S);
+            let r = if icon_share {
+                ui.add_enabled_ui(enabled, |ui| house::icon_button(ui, "share", "Share", false)).inner
+            } else {
+                ui.add_enabled(enabled, house::quiet_with(Some("share"), "Share", false).min_size(vec2(92.0, 32.0)))
+            };
+            house::target(ui.ctx(), &format!("{p}:share"), r.rect);
+            out.share = r.clicked();
+        }
+    };
+    let one_row = w >= HEAD_ONE_ROW;
+    ui.add_space(house::S);
+    ui.horizontal(|ui| {
+        if let Some(a) = head.access {
+            let r = egui::Frame::NONE
+                .fill(theme::hover())
+                .stroke(egui::Stroke::new(1.0, theme::divider()))
+                .corner_radius(14)
+                .inner_margin(egui::Margin::symmetric(12, 6))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = house::XS;
+                    if let Some(img) = crate::icons::icon(a.icon()) {
+                        ui.add(img.fit_to_exact_size(vec2(14.0, 14.0)));
+                    }
+                    ui.label(RichText::new(a.chip_word()).size(13.0).color(theme::text()));
+                })
+                .response;
+            house::target(ui.ctx(), &format!("{p}:head:chip"), r.rect);
+            ui.add_space(house::S);
+        }
+        let room = if one_row { (ui.available_width() - controls_w - house::M).max(0.0) } else { ui.available_width() };
+        if let Some(c) = &head.count {
+            let r = ui
+                .scope(|ui| {
+                    ui.set_max_width(room);
+                    ui.add(egui::Label::new(RichText::new(c).size(13.0).color(theme::text_dim())).truncate())
+                })
+                .inner;
+            house::target(ui.ctx(), &format!("{p}:scope:count"), r.rect);
+        }
+        if one_row && controls_w > 0.0 {
+            ui.add_space((ui.available_width() - controls_w).max(0.0));
+            controls(ui, &mut out);
+        }
+    });
+    if !one_row && controls_w > 0.0 {
+        ui.add_space(house::S);
+        ui.horizontal(|ui| controls(ui, &mut out));
+    }
+    out
+}
+
 /// The path line; returns the index of a clicked part. Targets `<p>:crumb:<n>`, `<p>:crumb:more`.
 pub fn crumbs_ui(ui: &mut Ui, p: &str, parts: &[String], max: usize) -> Option<usize> {
     let mut hit = None;
@@ -600,7 +765,7 @@ pub fn crumbs_ui(ui: &mut Ui, p: &str, parts: &[String], max: usize) -> Option<u
             }
             match c {
                 Crumb::Part(i) => {
-                    let r = ui.add(house::quiet(&parts[i]));
+                    let r = ui.add(house::link(&parts[i]));
                     house::target(ui.ctx(), &format!("{p}:crumb:{i}"), r.rect);
                     if r.clicked() {
                         hit = Some(i);
@@ -862,6 +1027,61 @@ mod tests {
             h.get_by_label(Scope::WithSubfolders.word()).click();
             h.run();
             assert_eq!(h.state().scope, Scope::WithSubfolders);
+        }
+
+        /// Mockup A: crumbs above the 20 px title; at 1280 the switch and Share sit on the chip's
+        /// row (Share right of the switch), at 960 they wrap to a row of their own.
+        #[test]
+        fn the_title_block_matches_the_mockup_at_1280_and_960() {
+            for (w, one_row) in [(1280.0, true), (960.0, false)] {
+                let mut h = Harness::builder().with_size(vec2(w, 400.0)).build_ui_state(
+                    |ui, _: &mut ()| {
+                        let crumbs = ["Library".to_string(), "My files".to_string()];
+                        head_ui(
+                            ui,
+                            "photos",
+                            Head {
+                                crumbs: &crumbs,
+                                title: "Holidays",
+                                access: Some(Access::OnlyYou),
+                                count: Some("11,686 pictures with subfolders · 224 in this folder".into()),
+                                scope: Some((Scope::WithSubfolders, true)),
+                                share: Some(true),
+                            },
+                        );
+                    },
+                    (),
+                );
+                h.run();
+                let crumb = h.get_by_label("My files").rect();
+                let title = h.get_by_label("Holidays").rect();
+                let chip = h.get_by_label("Only you").rect();
+                let this = h.get_by_label("This folder").rect();
+                let share = h.get_by_label("Share").rect();
+                assert!(crumb.bottom() <= title.top() + 1.0 && title.bottom() <= chip.top() + 1.0, "{w}");
+                assert_eq!((this.center().y - chip.center().y).abs() < 8.0, one_row, "switch row at {w}");
+                assert!(share.left() > this.right() && (share.center().y - this.center().y).abs() < 8.0, "{w}");
+            }
+        }
+
+        /// In the left list the rows scroll under a fixed "Find a folder"; hidden rows say so.
+        #[test]
+        fn a_short_left_list_says_more_folders_below() {
+            let mut t = sample();
+            for i in 0..30 {
+                t.nodes.push(node(&format!("me/F{i:02}"), None, Section::Yours, false));
+            }
+            let mut h = Harness::builder().with_size(vec2(300.0, 600.0)).build_ui_state(
+                |ui, t: &mut Tree| {
+                    tree_list_ui(ui, "photos", t, 300.0);
+                },
+                t,
+            );
+            h.run();
+            h.run();
+            assert!(h.state().more_below);
+            assert!(h.query_by_label("More folders below").is_some());
+            assert!(h.query_by_label("Counts include subfolders").is_some());
         }
 
         #[test]
