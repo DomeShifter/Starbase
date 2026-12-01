@@ -2181,7 +2181,7 @@ mod info_save_keeps_viewer_tests {
         assert!(h.ctx.global_style().visuals.dark_mode, "dark egui visuals while editing");
         // The same panel as in Photos: the Adjust tab's slider names are there.
         for label in ["Brightness", "Contrast"] {
-            h.get_by_label(label);
+            assert!(h.query_all_by_label(label).next().is_some(), "no {label} slider in the editor");
         }
         let v = h.ctx.global_style().visuals.clone();
         let text = v.override_text_color.unwrap_or(v.widgets.noninteractive.fg_stroke.color);
