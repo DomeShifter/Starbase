@@ -537,10 +537,7 @@ mod tests {
             let panel = rects.iter().find(|r| r.fill == want).map(|r| r.rect);
             assert!(panel.is_some(), "panel painted with the token (dark={dark})");
             let panel = panel.unwrap_or(egui::Rect::NOTHING);
-            assert!(
-                !rects.iter().any(|r| panel.contains_rect(r.rect) && r.fill == Color32::from_gray(44)),
-                "host grey not used (dark={dark})"
-            );
+            assert!(!rects.iter().any(|r| panel.contains_rect(r.rect) && r.fill == Color32::from_gray(44)), "host grey not used (dark={dark})");
         }
         assert_eq!(crate::deep_space::dialog_bg(true), 0x1A1F3A);
     }
