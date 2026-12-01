@@ -3,7 +3,10 @@ Settings > Photos: "Look for pictures in" (All of My files / Only these folders 
 picking a folder inside a listed one is refused at once (red line, main button off: S1);
 picking a folder that holds a listed one warns at once (amber line, "Save and remove 1": S2);
 saving it removes the smaller one, and the snackbar's Undo puts both lists back.
-Smoke: click into the list, type, wheel-scroll.
+Also: Drive Settings > Folders refuses a folder inside My files; the Photos mode survives a reload; an
+account saved in the old Pictures-only form opens on "Only these folders inside it". Mockup gate: frames
+S1-S3 (mockup sections 12-14) beside the live dialog at 1280, 960 and 640, Drive light + dark, Photos dark.
+Smoke: search the Drive list (type), click a file (selected), wheel-scroll the list (it moves).
 
     python3 testing/card170_settings_folders_input.py --testn 26
 """
@@ -16,7 +19,7 @@ P = "settings:folders:photos-only"
 FETCH = """async ([m, p, b]) => { const r = await fetch(p, {method: m, headers: {'Content-Type': 'application/json'}, body: b === null ? undefined : JSON.stringify(b)}); return [r.status, await r.json().catch(() => null)]; }"""
 
 
-def check(browser, testn):
+def check(browser, testn, mock):
     fails = []
 
     def ok(name, cond, d=""):
@@ -24,73 +27,143 @@ def check(browser, testn):
         if not cond:
             fails.append(name)
 
-    with Session(browser, testn=testn) as s:
-        s.sign_in("ada"); s.open("drive")
-        s.pg.set_viewport_size({"width": 1280, "height": 720}); time.sleep(1.5)
-        call = lambda *a: s.pg.evaluate(FETCH, list(a))  # noqa: E731
-        tg = lambda: s.snapshot("targets") or {}  # noqa: E731
-        look = lambda: s.snapshot("account.photosLook") or {}  # noqa: E731
-        editor = lambda: look().get("editor") or {}  # noqa: E731
-        lists = lambda: call("GET", "api/library-paths", None)[1]  # noqa: E731
-        tag = f"c170{int(time.time()) % 100000}"
-        for p in (tag, f"{tag}/Trip", f"{tag}/Trip/Day1"):
-            call("POST", "api/folders?" + urllib.parse.urlencode({"path": f"ada/{p}"}), None)
-        call("POST", "api/library-paths/photos-mode", {"mode": "only"})
-        for e in lists()["photos_only"]:
-            call("DELETE", f"api/library-paths/photos-only/{e['id']}", None)
-        r = call("POST", "api/library-paths/photos-only", {"path": f"ada/{tag}/Trip"})
-        assert r[0] == 200, r
-        # API: the dry run answers like Save and writes nothing.
-        r = call("POST", "api/library-paths/photos-only", {"path": f"ada/{tag}", "check": True})
-        ok("dry run: 409 with the folder it would remove", r[0] == 409 and r[1]["would_remove"][0]["path"].endswith("/Trip"), r)
-        ok("dry run wrote nothing", len(lists()["photos_only"]) == 1, lists())
+    tag = f"c170{browser[:2]}{int(time.time()) % 100000}"
+    for theme in ("light", "dark"):
+        with Session(browser, testn=testn, theme=theme) as s:
+            s.sign_in("ada"); s.open("drive")
+            s.pg.set_viewport_size({"width": 1280, "height": 720}); time.sleep(1.5)
+            call = lambda *a: s.pg.evaluate(FETCH, list(a))  # noqa: E731
+            tg = lambda: s.snapshot("targets") or {}  # noqa: E731
+            look = lambda: s.snapshot("account.photosLook") or {}  # noqa: E731
+            editor = lambda: look().get("editor") or {}  # noqa: E731
+            dedit = lambda: (s.snapshot("account.folders") or {}).get("editor") or {}  # noqa: E731
+            lists = lambda: call("GET", "api/library-paths", None)[1]  # noqa: E731
+            if theme == "light":
+                for p in (tag, f"{tag}/Trip", f"{tag}/Trip/Day1", f"{tag}/Pictures"):
+                    call("POST", "api/folders?" + urllib.parse.urlencode({"path": f"ada/{p.rsplit('/', 1)[0]}" if "/" in p else "ada", "name": p.rsplit("/", 1)[-1]}), None)
+                for i in range(40):
+                    call("POST", "api/files?" + urllib.parse.urlencode({"folder": f"ada/{tag}", "name": f"{tag}-{i:02d}.txt", "as_is": 1}), None)
+            call("POST", "api/library-paths/photos-mode", {"mode": "only"})
+            for e in lists()["photos_only"]:
+                call("DELETE", f"api/library-paths/photos-only/{e['id']}", None)
+            r = call("POST", "api/library-paths/photos-only", {"path": f"ada/{tag}/Trip"})
+            assert r[0] == 200, r
+            if theme == "light":
+                r = call("POST", "api/library-paths/photos-only", {"path": f"ada/{tag}", "check": True})
+                ok("dry run: 409 with the folder it would remove", r[0] == 409 and r[1]["would_remove"][0]["path"].endswith("/Trip"), r)
+                ok("dry run wrote nothing", len(lists()["photos_only"]) == 1, lists())
 
-        s.pg.reload(); s.open("drive"); time.sleep(2)
-        s.click_text("account:avatar", button=3)
-        assert s.wait_for(lambda: tg().get("settings:dark"), secs=8), "Settings did not open"
-        s.click_text("tab:Photos")
-        ok("S3: Look for pictures in, Only these chosen", s.wait_for(lambda: look().get("mode") == "only" and tg().get("settings:photos:look:all"), secs=8), look())
-        s.shot(f"{browser}-s3-photos-only")
+            def settings(tab):
+                s.pg.reload(); s.open("drive"); time.sleep(2)
+                s.click_text("account:avatar", button=3)
+                assert s.wait_for(lambda: tg().get("settings:dark"), secs=8), "Settings did not open"
+                s.click_text(f"tab:{tab}"); time.sleep(0.8)
 
-        # S1: My files › tag › Trip › Day1 is inside the listed Trip: refused before Save.
-        s.click_text(f"{P}:add")
-        assert s.wait_for(lambda: tg().get(f"{P}:use") and not editor().get("loading"), secs=10), "no picker"
-        for name in (tag, "Trip"):
-            s.click_text(f"{P}:open:{name}")
-            s.wait_for(lambda: tg().get(f"{P}:browse:Day1" if name == "Trip" else f"{P}:browse:Trip"), secs=8)
-        s.click_text(f"{P}:browse:Day1")
-        ok("S1: refused at once, Save off", s.wait_for(lambda: (editor().get("message") or {}).get("tone") == "refused" and editor().get("main_on") is False, secs=8), editor())
-        ok("S1: the sentence", (editor().get("message") or {}).get("text", "").startswith("This is already in Folders, inside "), editor())
-        s.shot(f"{browser}-s1-refused")
-        s.click_text(f"{P}:cancel"); time.sleep(0.6)
+            def pick(prefix, path, snap):
+                s.click_text(f"{prefix}:add")
+                assert s.wait_for(lambda: tg().get(f"{prefix}:use") and not snap().get("loading"), secs=10), f"no picker for {prefix}"
+                for name in path[:-1]:
+                    s.click_text(f"{prefix}:open:{name}")
+                    nxt = path[path.index(name) + 1]
+                    assert s.wait_for(lambda: tg().get(f"{prefix}:browse:{nxt}"), secs=8), (f"{prefix}:browse:{nxt} missing", [k for k in tg() if prefix in k][:20])
+                assert s.wait_for(lambda: tg().get(f"{prefix}:browse:{path[-1]}"), secs=8), (f"{prefix}:browse:{path[-1]} missing", [k for k in tg() if prefix in k][:20])
+                s.click_text(f"{prefix}:browse:{path[-1]}")
 
-        # S2: My files › tag holds Trip: amber warning, Save says "Save and remove 1".
-        s.click_text(f"{P}:add")
-        assert s.wait_for(lambda: tg().get(f"{P}:browse:{tag}") and not editor().get("loading"), secs=10)
-        s.click_text(f"{P}:browse:{tag}")
-        ok("S2: warning at once", s.wait_for(lambda: (editor().get("message") or {}).get("tone") == "warning", secs=8), editor())
-        ok("S2: Save and remove 1", editor().get("main") == "Save and remove 1", editor())
-        s.shot(f"{browser}-s2-warning")
-        s.click_text(f"{P}:use")
-        ok("saved: tag listed, Trip gone", s.wait_for(lambda: [e["path"] for e in lists()["photos_only"]] == [f"ada/{tag}"], secs=8), lists())
-        s.wait_for(lambda: tg().get("snackbar:action"), secs=6)
-        s.click_text("snackbar:action")  # the snackbar's Undo
-        ok("Undo puts Trip back and takes tag off", s.wait_for(lambda: [e["path"] for e in lists()["photos_only"]] == [f"ada/{tag}/Trip"], secs=10), lists())
-
-        # Back to All of My files by clicking the radio.
-        s.click_text("settings:photos:look:all")
-        ok("All of My files saved", s.wait_for(lambda: lists()["photos_mode"] == "all", secs=8), lists().get("photos_mode"))
-        # Smoke: wheel the settings list, Escape closes.
-        s.pg.mouse.move(640, 400); s.pg.mouse.wheel(0, 300); time.sleep(0.5)
-        s.key("Escape")
+            for width in (1280, 960, 640):
+                s.pg.set_viewport_size({"width": width, "height": 720})
+                # S1 (Drive list): a folder in your own space is refused "inside My files".
+                settings("Folders")
+                pick("settings:folders:drive", [tag], dedit)
+                ok(f"S1 {width}: Drive list refuses a folder inside My files", s.wait_for(lambda: (dedit().get("message") or {}).get("text") == "This is already in Folders, inside My files." and dedit().get("main_on") is False, secs=8), dedit())
+                mk = s.shot(f"{browser}-{theme}-{width}-s1-drive")
+                s.click_text("settings:folders:drive:cancel"); time.sleep(0.5)
+                # S1 (Photos list): Day1 is inside the listed Trip: refused, Save off.
+                s.click_text("tab:Photos"); time.sleep(0.8)
+                pick(P, [tag, "Trip", "Day1"], editor)
+                ok(f"S1 {width}: refused inside an added folder, Save off", s.wait_for(lambda: (editor().get("message") or {}).get("tone") == "refused" and editor().get("main_on") is False, secs=8), editor())
+                ok(f"S1 {width}: the sentence", (editor().get("message") or {}).get("text") == "This is already in Folders, inside Trip.", editor())
+                a = s.shot(f"{browser}-{theme}-{width}-s1-photos")
+                s.click_text(f"{P}:cancel"); time.sleep(0.5)
+                # S2: tag holds Trip: amber warning, "Save and remove 1".
+                pick(P, [tag], editor)
+                ok(f"S2 {width}: warning at once", s.wait_for(lambda: (editor().get("message") or {}).get("tone") == "warning", secs=8), editor())
+                ok(f"S2 {width}: Save and remove 1", editor().get("main") == "Save and remove 1", editor())
+                b = s.shot(f"{browser}-{theme}-{width}-s2")
+                for n, live in ((0, mk), (1, b)):
+                    side(s, mock, n, live, f"{browser}-{theme}-{width}-S{n + 1}-side")
+                if width != 1280:
+                    s.click_text(f"{P}:cancel"); time.sleep(0.5)
+                    continue
+                if theme == "dark":
+                    s.click_text(f"{P}:cancel"); time.sleep(0.5)
+                    continue
+                s.click_text(f"{P}:use")
+                ok("saved: tag listed, Trip gone", s.wait_for(lambda: [e["path"] for e in lists()["photos_only"]] == [f"ada/{tag}"], secs=8), lists())
+                s.wait_for(lambda: tg().get("snackbar:action"), secs=6)
+                s.click_text("snackbar:action")  # the snackbar's Undo
+                ok("Undo puts Trip back and takes tag off", s.wait_for(lambda: [e["path"] for e in lists()["photos_only"]] == [f"ada/{tag}/Trip"], secs=10), lists())
+                # The mode: click All, reload, still All; click Only, reload, still Only.
+                for want in ("all", "only"):
+                    s.click_text(f"settings:photos:look:{want}")
+                    ok(f"{want} saved", s.wait_for(lambda: lists()["photos_mode"] == want, secs=8), lists().get("photos_mode"))
+                    settings("Photos")
+                    ok(f"{want} kept after reload", s.wait_for(lambda: look().get("mode") == want, secs=8), look())
+            if theme == "light":
+                # An account saved in the old single-folder form with only Pictures opens on "Only these folders".
+                r = call("PUT", "api/library-roots", {"my_files": None, "photos": {"folder": f"{tag}/Pictures"}})
+                ok("old Pictures-only form saved", r[0] == 200, r)
+                ls = lists()
+                ok("old Pictures-only form reads as only + Pictures", ls["photos_mode"] == "only" and [e["path"] for e in ls["photos_only"]] == [f"ada/{tag}/Pictures"], ls)
+                settings("Photos")
+                ok("old Pictures-only form shows Only these folders", s.wait_for(lambda: look().get("mode") == "only" and tg().get(f"settings:folders:photos-only:row:ada/{tag}/Pictures"), secs=8), [look().get("mode"), [k for k in tg() if "photos-only:row" in k]])
+                s.shot(f"{browser}-light-pictures-only")
+                call("POST", "api/library-paths/photos-mode", {"mode": "all"})
+            # Photos app settings (frame S3, Photos is always dark): only at 960 in the dark pass.
+            if theme == "dark":
+                s.pg.set_viewport_size({"width": 960, "height": 720})
+                call("POST", "api/library-paths/photos-mode", {"mode": "only"})
+                s.open("photos"); time.sleep(2.5)
+                s.click_text("account:avatar", button=3)
+                assert s.wait_for(lambda: tg().get("tab:Photos"), secs=8), "Photos settings did not open"
+                s.click_text("tab:Photos")
+                ok("S3: Look for pictures in, Only these chosen", s.wait_for(lambda: look().get("mode") == "only" and tg().get("settings:photos:look:all"), secs=8), look())
+                side(s, mock, 2, s.shot(f"{browser}-photos-960-s3"), f"{browser}-photos-960-S3-side")
+                call("POST", "api/library-paths/photos-mode", {"mode": "all"})
+                continue
+            # Smoke (Drive main content): type in search, click a file, wheel-scroll the list.
+            s.pg.set_viewport_size({"width": 1280, "height": 720}); s.pg.reload(); s.open("drive"); time.sleep(2)
+            s.click_text("drive:search"); s.pg.keyboard.type(tag, delay=30)
+            ok("smoke: typing reaches the search", s.wait_for(lambda: (s.snapshot("home") or {}).get("search") not in (None, "", {}), secs=10), (s.snapshot("home") or {}).get("search"))
+            first = f"item:{tag}-03.txt"
+            ok("smoke: search shows the files", s.wait_for(lambda: tg().get(first), secs=10), [k for k in tg() if k.startswith("item:")][:5])
+            if tg().get(first):
+                s.click_text(first)
+                ok("smoke: click selects a file", s.wait_for(lambda: (s.snapshot("home") or {}).get("selected") == 1, secs=8), (s.snapshot("home") or {}).get("selected"))
+                y0 = tg()[first][1]; s.pg.mouse.move(tg()[first][0] + 40, y0 + 10); s.pg.mouse.wheel(0, 1500); time.sleep(1.2)
+                y1 = (tg().get(first) or [0, None])[1]
+                ok("smoke: wheel scrolls the list", y1 != y0, (y0, y1))
     return not fails
+
+
+def side(s, mock, n, live, name):
+    """Mockup frame S(n+1) (mockup section 12+n, rendered in this browser at this width) beside the live shot."""
+    from PIL import Image
+    w = s.pg.viewport_size["width"]
+    pg = s.pg.context.new_page(); pg.set_viewport_size({"width": w, "height": 720})
+    pg.goto("file://" + mock)
+    pg.locator(".frames").nth(11 + n).screenshot(path=f"{s.outdir}/m.png"); pg.close()
+    a, b = Image.open(f"{s.outdir}/m.png").convert("RGB"), Image.open(live).convert("RGB")
+    h = max(a.height, b.height); out = Image.new("RGB", (a.width + b.width + 10, h), "white")
+    out.paste(a, (0, 0)); out.paste(b, (a.width + 10, 0)); out.save(f"{s.outdir}/{name}.png")
+
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("--testn", type=int, required=True); ap.add_argument("--remote", action="store_true")
     a = ap.parse_args()
+    mock = Path.home() / ".cache/mockups/card170-sidemenu/full/index.html"
     if not a.remote:
         shots = str(Path.home() / ".cache/starbase-shots" / os.environ.get("SHOTS", "s170g"))
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-s170g", env="set -o pipefail &&", shots_to=shots))
-    res = [check(b, a.testn) for b in ("chromium", "firefox")]
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-s170g", env="set -o pipefail &&", shots_to=shots, extra={"mockup.html": mock.read_bytes()}))
+    res = [check(b, a.testn, str(Path(__file__).resolve().parent / "mockup.html")) for b in ("chromium", "firefox")]
     print("PASS" if all(res) else "FAIL"); sys.exit(0 if all(res) else 1)
