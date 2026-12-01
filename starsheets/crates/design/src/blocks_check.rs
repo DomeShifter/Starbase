@@ -174,6 +174,10 @@ fn no_new_hand_made_ui() {
 /// Card "One shared app header": the header's shared pieces (app icon + switcher, the account
 /// picture and menu, Share) are drawn only by `starbase_design::header` / `account`. An app that
 /// draws its own copy fails here: pass data to `header::two_line` instead.
+/// Card 130: Drive's own header (Drive, Photos, Kanban, Notes) asks the design crate for the one app
+/// switcher through this single call (the editors get it from `header::two_line`).
+const SWITCHER_CALL: &str = "starbase_design::topbar::app_switcher(";
+
 const HEADER_ONLY: [&str; 7] =
     ["fn avatar(", "fn parse_colour(", "app_switcher(", "topbar::app_logo(", "Share with people or by link", "\"Hi, {", "fn paint_avatar("];
 
@@ -181,7 +185,7 @@ const HEADER_ONLY: [&str; 7] =
 /// (`starbase_design::topbar::app_logo(`: an app asking for a logo) is allowed; drawing the piece
 /// in the app is not.
 fn header_only_hits(code: &str) -> Vec<&'static str> {
-    let code = code.replace("starbase_design::topbar::app_logo(", "");
+    let code = code.replace("starbase_design::topbar::app_logo(", "").replace(SWITCHER_CALL, "");
     HEADER_ONLY.into_iter().filter(|n| code.contains(n)).collect()
 }
 
@@ -217,4 +221,31 @@ fn header_pieces_live_in_the_design_crate() {
         }
     }
     assert!(bad.is_empty(), "draw these through starbase_design::header / account, not in the app:\n{}", bad.join("\n"));
+}
+
+/// Card 130: ONE app switcher everywhere. Outside the design crate the switcher is called from exactly
+/// one place (Drive's header, shared by its four screens); Drive has no grid or quick logos of its own.
+#[test]
+fn one_app_switcher_call_site_outside_the_design_crate() {
+    let root = repo_root();
+    let mut calls = Vec::new();
+    for dir in APP_DIRS {
+        let mut files = Vec::new();
+        rust_files(&root.join(dir), &mut files);
+        for f in files {
+            let src = std::fs::read_to_string(&f).unwrap_or_default();
+            for (n, line) in src.lines().enumerate() {
+                let code = line.trim_start();
+                if !code.starts_with("//") && code.contains(SWITCHER_CALL) {
+                    calls.push(format!("{}:{}", f.strip_prefix(&root).unwrap_or(&f).display(), n + 1));
+                }
+            }
+        }
+    }
+    assert_eq!(calls.len(), 1, "exactly one app-switcher call site expected: {calls:?}");
+    assert!(calls[0].contains("home/header.rs"), "the call lives in Drive's header: {calls:?}");
+    let header = std::fs::read_to_string(root.join("app/src/home/header.rs")).unwrap_or_default();
+    for gone in ["apps_grid", "fn paint_apps_mark", "fn app_button", "Other apps"] {
+        assert!(!header.contains(gone), "Drive's own app grid / quick logos are gone: {gone}");
+    }
 }

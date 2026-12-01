@@ -245,6 +245,17 @@ pub fn app_logo_or_drive(slug: &str, px: f32) -> egui::Image<'static> {
     })
 }
 
+/// The switcher panel: one cell is a square, the logo 44 px, the name 13 px bold under it.
+pub const PANEL_CELL: f32 = 96.0;
+pub const PANEL_ICON: f32 = 44.0;
+pub const PANEL_NAME: f32 = 13.0;
+
+/// The bold UI font at `size` (the app registers it as "ui-bold"; plain without it).
+pub fn bold_font(ctx: &egui::Context, size: f32) -> egui::FontId {
+    let family = egui::FontFamily::Name("ui-bold".into());
+    if ctx.fonts(|f| f.definitions().families.contains_key(&family)) { egui::FontId::new(size, family) } else { egui::FontId::proportional(size) }
+}
+
 /// The app logo top left; a click opens the switcher panel with the seven apps (their shared
 /// logo from [`app_logo`], and the name).
 pub fn app_switcher(ui: &mut Ui, look: &Look, logo: Option<egui::Image<'static>>, current: &str) -> SwitchOut {
@@ -260,12 +271,11 @@ pub fn app_switcher(ui: &mut Ui, look: &Look, logo: Option<egui::Image<'static>>
         None => letter_tile(ui.painter(), rect, look, current),
     }
     out.targets.push(("bar:logo".into(), rect));
-    const CELL: f32 = 88.0;
     let shown = egui::Popup::menu(&button).id(ui.scope_id().with("bar_apps_panel")).show(|ui| {
-        ui.set_min_width(3.0 * CELL + 2.0 * GAP);
+        ui.set_min_width(3.0 * PANEL_CELL + 2.0 * GAP);
         egui::Grid::new("bar_apps_grid").spacing(vec2(GAP, GAP)).show(ui, |ui| {
             for (i, (slug, name)) in APPS.iter().enumerate() {
-                let (cell, _) = ui.allocate_exact_size(vec2(CELL, CELL), Sense::hover());
+                let (cell, _) = ui.allocate_exact_size(vec2(PANEL_CELL, PANEL_CELL), Sense::hover());
                 let r = ui.interact(cell, ui.scope_id().with(("bar_app", *slug)), Sense::click()).on_hover_text(*name);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *name));
                 if *slug == current {
@@ -273,16 +283,16 @@ pub fn app_switcher(ui: &mut Ui, look: &Look, logo: Option<egui::Image<'static>>
                 } else if r.hovered() || r.has_focus() {
                     ui.painter().rect_filled(cell, 8.0, look.hover);
                 }
-                let icon = Rect::from_center_size(cell.center() - vec2(0.0, 10.0), vec2(40.0, 40.0));
-                match app_logo(slug, 40.0) {
+                let icon = Rect::from_center_size(Pos2::new(cell.center().x, cell.min.y + 12.0 + PANEL_ICON / 2.0), vec2(PANEL_ICON, PANEL_ICON));
+                match app_logo(slug, PANEL_ICON) {
                     Some(img) => img.paint_at(ui, icon),
                     None => letter_tile(ui.painter(), icon, look, slug),
                 }
                 ui.painter().text(
-                    Pos2::new(cell.center().x, cell.max.y - 12.0),
+                    Pos2::new(cell.center().x, cell.max.y - 14.0),
                     egui::Align2::CENTER_CENTER,
                     *name,
-                    egui::FontId::proportional(12.0),
+                    bold_font(ui.ctx(), PANEL_NAME),
                     look.text,
                 );
                 out.targets.push((format!("bar:app:{slug}"), cell));
@@ -380,6 +390,12 @@ mod tests {
             let want = if dark { [0xE7B34A, 0x6FD39A, 0xFF8E85] } else { [0x8A5A00, 0x1E7A46, 0xB3261E] };
             assert_eq!([rgb(p.ochre), rgb(p.green), rgb(p.red)], want);
         }
+    }
+
+    #[test]
+    fn switcher_panel_fits_icon_and_bold_name_in_its_cell() {
+        assert_eq!((PANEL_ICON, PANEL_NAME), (44.0, 13.0));
+        assert!(12.0 + PANEL_ICON + 4.0 + PANEL_NAME + 14.0 - PANEL_NAME / 2.0 <= PANEL_CELL);
     }
 
     #[test]
