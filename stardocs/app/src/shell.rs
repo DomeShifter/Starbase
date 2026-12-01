@@ -2316,7 +2316,7 @@ pub(crate) fn save_bars(ctx: &egui::Context, link: &Link) {
     use starbase_design::{save, ui::message_bar};
     let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
     if let Some(words) = link.unsent_words() {
-        let out = message_bar::choice_bar(ctx, &look, &words, save::UNSENT_DISCARD, save::UNSENT_SEND);
+        let out = message_bar::choice_bar(ctx, look, &words, save::UNSENT_DISCARD, save::UNSENT_SEND);
         if let Some(r) = out.bar {
             target(ctx, "save:unsent", r);
         }
@@ -2333,7 +2333,7 @@ pub(crate) fn save_bars(ctx: &egui::Context, link: &Link) {
         }
         return;
     }
-    let out = message_bar::offline_bar(ctx, &look, link.offline());
+    let out = message_bar::offline_bar(ctx, look, link.offline());
     if let Some(r) = out.bar {
         target(ctx, "save:offline-bar", r);
     }
