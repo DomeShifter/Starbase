@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use super::{Look, dialog_footer, search_field};
 use crate::current::{space, text};
-use egui::{Color32, CornerRadius, Frame, Margin, Rect, RichText, Ui, vec2};
+use egui::{Color32, CornerRadius, Frame, Margin, Rect, RichText, vec2};
 
 /// More people than this and the search box shows.
 pub const SEARCH_FROM: usize = 8;
@@ -190,7 +190,7 @@ impl PeoplePicker {
             .corner_radius(CornerRadius::same(super::DIALOG_RADIUS))
             .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
         let width = (ctx.content_rect().width() - 2.0 * space::XL - 48.0).clamp(280.0, 472.0);
-        let shown = egui::Modal::new(egui::Id::new(("starbase_people_picker", id))).frame(frame).show(ctx, |ui| {
+        let shown = egui::Modal::new(egui::Id::unique(("starbase_people_picker", id))).frame(frame).show(ctx, |ui| {
             ui.set_width(width);
             ui.label(RichText::new(&self.title).size(text::TITLE).color(look.text));
             ui.add_space(space::S);
@@ -353,9 +353,10 @@ mod tests {
     fn dialog_with_30_people_has_search_scrolls_and_fits() {
         for look in [&Look::LIGHT, &Look::DARK] {
             for (w, hgt) in [(1280.0, 720.0), (640.0, 720.0)] {
-                let mut h = Harness::builder().with_size(vec2(w, hgt)).build_state(
-                    |ctx, st: &mut (PeoplePicker, PickerOut)| {
-                        st.1 = st.0.show(ctx, look, "t");
+                let mut h = Harness::builder().with_size(vec2(w, hgt)).build_ui_state(
+                    |ui, st: &mut (PeoplePicker, PickerOut)| {
+                    let ctx = ui.ctx().clone();
+                        st.1 = st.0.show(&ctx, look, "t");
                     },
                     (mockup_30(), PickerOut::default()),
                 );
@@ -382,9 +383,10 @@ mod tests {
             people(30).into_iter().filter(|p| ["aurelie", "james", "claude"].contains(&p.username.as_str())).collect(),
             h3,
         );
-        let mut h = Harness::builder().with_size(vec2(1280.0, 720.0)).build_state(
-            |ctx, st: &mut (PeoplePicker, PickerOut)| {
-                st.1 = st.0.show(ctx, &Look::LIGHT, "t");
+        let mut h = Harness::builder().with_size(vec2(1280.0, 720.0)).build_ui_state(
+            |ui, st: &mut (PeoplePicker, PickerOut)| {
+                    let ctx = ui.ctx().clone();
+                st.1 = st.0.show(&ctx, &Look::LIGHT, "t");
             },
             (pick, PickerOut::default()),
         );
