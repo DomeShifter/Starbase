@@ -90,6 +90,13 @@ impl Photos {
         self.with_db(on)
     }
 
+    /// Whether the owner has picked a model (card 110): nothing is downloaded until they have.
+    /// A model already in the models folder counts as picked, so servers set up before this keep
+    /// working.
+    pub fn tags_model_chosen(&self) -> bool {
+        self.with_db(|ix| faces::setting(ix, "ai_tags_model")).is_some() || self.missing_models(super::ml::Purpose::Tags).is_empty()
+    }
+
     /// The tags model in use, as the registry names it ("siglip2-standard" or "siglip2-light").
     pub fn tags_model(&self) -> &'static str {
         model_name(self.with_db(|ix| faces::setting(ix, "ai_tags_model")).as_deref())

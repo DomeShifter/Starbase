@@ -46,7 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # The scripts use tomllib (Python 3.11+); ubuntu-22.04 ships 3.10.
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Fetch GridCraft at the pinned commit of our fork
@@ -93,7 +93,7 @@ jobs:
         run: sudo nohup rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 &
       - uses: actions/checkout@v7
       # The scripts use tomllib (Python 3.11+); ubuntu-22.04 ships 3.10.
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Fetch WordCraft at the pinned commit of our fork
@@ -138,7 +138,7 @@ jobs:
         run: sudo nohup rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 &
       - uses: actions/checkout@v7
       # The scripts use tomllib (Python 3.11+); ubuntu-22.04 ships 3.10.
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Fetch DeckCraft at the pinned commit of our fork

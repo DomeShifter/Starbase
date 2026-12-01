@@ -116,6 +116,14 @@ pub struct Edits {
     pub shadows: i32,
     pub saturation: i32,
     pub vibrance: i32,
+    /// Top end of the tones: + stretches it towards white, - pulls it in.
+    pub whites: i32,
+    /// Bottom end of the tones: + lifts it, - crushes it.
+    pub blacks: i32,
+    /// Local contrast in the mid-tones.
+    pub clarity: i32,
+    /// + removes haze (contrast and colour come back), - adds it.
+    pub dehaze: i32,
     /// Positive = warmer.
     pub temperature: i32,
     /// Positive = magenta, negative = green (as Lightroom).
@@ -139,6 +147,10 @@ impl Default for Edits {
             shadows: 0,
             saturation: 0,
             vibrance: 0,
+            whites: 0,
+            blacks: 0,
+            clarity: 0,
+            dehaze: 0,
             temperature: 0,
             tint: 0,
             filter: None,
@@ -180,6 +192,10 @@ impl Edits {
             && self.shadows == 0
             && self.saturation == 0
             && self.vibrance == 0
+            && self.whites == 0
+            && self.blacks == 0
+            && self.clarity == 0
+            && self.dehaze == 0
             && self.temperature == 0
             && self.tint == 0
             && self.filter.is_none_or(|f| f.amount == 0.0)
@@ -207,6 +223,10 @@ impl Edits {
             ("shadows", self.shadows),
             ("saturation", self.saturation),
             ("vibrance", self.vibrance),
+            ("whites", self.whites),
+            ("blacks", self.blacks),
+            ("clarity", self.clarity),
+            ("dehaze", self.dehaze),
             ("temperature", self.temperature),
             ("tint", self.tint),
         ] {
@@ -297,6 +317,10 @@ struct RawEdits {
     shadows: Option<i64>,
     saturation: Option<i64>,
     vibrance: Option<i64>,
+    whites: Option<i64>,
+    blacks: Option<i64>,
+    clarity: Option<i64>,
+    dehaze: Option<i64>,
     temperature: Option<i64>,
     tint: Option<i64>,
     filter: Option<RawFilter>,
@@ -376,6 +400,10 @@ impl TryFrom<RawEdits> for Edits {
             shadows: slider("shadows", r.shadows)?,
             saturation: slider("saturation", r.saturation)?,
             vibrance: slider("vibrance", r.vibrance)?,
+            whites: slider("whites", r.whites)?,
+            blacks: slider("blacks", r.blacks)?,
+            clarity: slider("clarity", r.clarity)?,
+            dehaze: slider("dehaze", r.dehaze)?,
             temperature: slider("temperature", r.temperature)?,
             tint: slider("tint", r.tint)?,
             filter,
@@ -401,6 +429,10 @@ impl From<Edits> for RawEdits {
             shadows: Some(e.shadows as i64),
             saturation: Some(e.saturation as i64),
             vibrance: Some(e.vibrance as i64),
+            whites: Some(e.whites as i64),
+            blacks: Some(e.blacks as i64),
+            clarity: Some(e.clarity as i64),
+            dehaze: Some(e.dehaze as i64),
             temperature: Some(e.temperature as i64),
             tint: Some(e.tint as i64),
             filter: e.filter.map(|f| RawFilter { name: f.name, amount: Some(wide(f.amount)) }),
