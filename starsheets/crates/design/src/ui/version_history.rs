@@ -847,6 +847,14 @@ pub fn restore_toast(ctx: &egui::Context, look: &Look, area: Rect, st: &mut Hist
     if let Some(r) = bar.close {
         out.target("history:undo-close", r);
     }
+    // The shared bar's own names, as every other app message publishes them (house.rs): real-input
+    // checks look for "message-bar" / "message-bar:action", and without them the restore message
+    // looked missing in Docs and Slides.
+    for (name, r) in [("message-bar", bar.bar), ("message-bar:action", bar.action), ("message-bar:close", bar.close)] {
+        if let Some(r) = r {
+            out.target(name, r);
+        }
+    }
     if bar.action_clicked {
         out.actions.push(Action::Undo);
     }
