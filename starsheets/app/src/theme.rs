@@ -155,6 +155,7 @@ pub fn set_scheme(s: Scheme) {
 
 /// Takes the choice saved to the account (on sign-in): shown at once and cached in this browser,
 /// without saving it back.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the account reply that calls it is browser-only"))]
 pub fn adopt_scheme(s: Scheme) {
     if scheme() != s {
         set_scheme(s);
