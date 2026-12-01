@@ -664,6 +664,7 @@ pub mod history {
 }
 
 pub mod people;
+pub mod days;
 
 #[cfg(test)]
 mod tests;

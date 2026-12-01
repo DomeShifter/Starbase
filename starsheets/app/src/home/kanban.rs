@@ -524,7 +524,10 @@ impl Kanban {
         let columns = self.board.as_ref().map(|b| {
             b.columns
                 .iter()
-                .map(|c| serde_json::json!({ "name": c.name, "cards": c.cards.iter().map(|card| card.title.clone()).collect::<Vec<_>>() }))
+                .map(|c| {
+                    let chips = c.cards.iter().map(|card| card_chips(card, crate::datepicker::today_serial())).collect::<Vec<_>>();
+                    serde_json::json!({ "name": c.name, "cards": c.cards.iter().map(|card| card.title.clone()).collect::<Vec<_>>(), "chips": chips })
+                })
                 .collect::<Vec<_>>()
         });
         serde_json::json!({
@@ -737,18 +740,23 @@ impl Kanban {
                                                         }
                                                         if !card.label.is_empty() || !card.due.is_empty() || !card.checklist.is_empty() {
                                                             ui.horizontal_wrapped(|ui| {
+                                                                ui.spacing_mut().item_spacing = vec2(starbase_design::current::space::S, starbase_design::current::space::XS);
+                                                                let look = theme::look();
+                                                                let at = |ui: &Ui, part: &str, r: egui::Response| {
+                                                                    house::target(ui.ctx(), &format!("kanban:chip-{part}:{index}:{card_index}"), r.rect);
+                                                                };
                                                                 if !card.label.is_empty() {
-                                                                    ui.add(egui::Label::new(&card.label).truncate());
+                                                                    let r = blocks::label_chip(ui, card.label.trim(), None);
+                                                                    at(ui, "label", r);
                                                                 }
-                                                                if !card.due.is_empty() {
-                                                                    ui.add(egui::Label::new(&card.due).truncate());
+                                                                let due = starbase_design::days::due(&card.due, crate::datepicker::today_serial());
+                                                                if let Some(r) = blocks::due_chip(ui, look, due.as_ref()) {
+                                                                    at(ui, "due", r);
                                                                 }
                                                                 if !card.checklist.is_empty() {
-                                                                    ui.label(format!(
-                                                                        "{}/{} checklist",
-                                                                        card.checklist.iter().filter(|(done, _)| *done).count(),
-                                                                        card.checklist.len()
-                                                                    ));
+                                                                    let words = format!("{}/{}", card.checklist.iter().filter(|(done, _)| *done).count(), card.checklist.len());
+                                                                    let r = blocks::icon_chip(ui, look, blocks::ChipIcon::Check, &words, blocks::ChipTone::Plain).on_hover_text("Checklist items done");
+                                                                    at(ui, "checklist", r);
                                                                 }
                                                             });
                                                         }
@@ -1496,4 +1504,24 @@ mod notice_tests {
         let titles: Vec<_> = k.board.as_ref().unwrap().columns.iter().flat_map(|c| &c.cards).map(|c| c.title.as_str()).collect();
         assert_eq!(titles, ["mine", "theirs"]);
     }
+}
+
+/// For the test hook: the chips a card face shows (label colour, due words and tone, checklist).
+fn card_chips(card: &Card, today: i64) -> serde_json::Value {
+    let label = card.label.trim();
+    let due = starbase_design::days::due(&card.due, today);
+    let tone = match &due {
+        Some(starbase_design::days::Due::Today) => "today",
+        Some(starbase_design::days::Due::Overdue(_)) => "overdue",
+        Some(starbase_design::days::Due::Unknown(_)) => "unknown",
+        Some(_) => "later",
+        None => "",
+    };
+    serde_json::json!({
+        "label": label,
+        "labelColour": if label.is_empty() { "" } else { blocks::LABEL_COLOURS[blocks::chip::label_colour_index(label, None)].name },
+        "due": due.map(|d| d.words()).unwrap_or_default(),
+        "dueTone": tone,
+        "checklist": if card.checklist.is_empty() { String::new() } else { format!("{}/{}", card.checklist.iter().filter(|(done, _)| *done).count(), card.checklist.len()) },
+    })
 }
