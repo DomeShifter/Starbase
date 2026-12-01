@@ -1,5 +1,6 @@
-//! The one folder tree of Drive and Photos (card tree, Option A): sections "Your folders" and
-//! "Server folders", an access word on the rows that are the exception ("Shared with 2", "Can
+//! The one side menu of Drive and Photos (card 170, option 1, [`side_menu`]): New/Upload, the
+//! folders (My files, added folders, folders shared with me, a gap, Everyone's files), a line, the
+//! views and Storage. Folder rows carry an access word on the rows that are the exception ("Shared with 2", "Can
 //! view"), counts that always include subfolders, a "Find a folder" box, indent that stops at six
 //! levels, the ARIA tree keys, the always-visible switch "This folder | Include subfolders" with its
 //! count line, and the path crumbs with the middle folded into "… ▾".
@@ -21,26 +22,41 @@ pub const INDENT: f32 = 16.0;
 /// Height of a tree row.
 pub const ROW_H: f32 = 34.0;
 
-/// Which part of the tree a folder sits in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Section {
-    Yours,
-    Server,
+/// What a top folder is: its icon, its note and its place in the menu (card 170 D1: My files,
+/// then added folders in Settings order, then folders shared with me, a gap, Everyone's files).
+/// Folders inside a top folder keep their top folder's kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    #[default]
+    MyFiles,
+    Added,
+    Shared,
+    Everyone,
 }
 
-impl Section {
-    pub fn heading(self) -> &'static str {
+impl Kind {
+    /// The icon of a top row of this kind (rows inside use `folder`).
+    pub fn icon(self) -> &'static str {
         match self {
-            Section::Yours => "Your folders",
-            Section::Server => "Server folders",
+            Kind::MyFiles => "home_storage",
+            Kind::Added => "folder",
+            Kind::Shared => "folder_shared",
+            Kind::Everyone => "group",
         }
     }
 }
 
-/// Who can see or change a folder. Only the exceptions carry a word on their row; "Only you" is
-/// said once, on the "Your folders" heading.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// More top folders than this and "Find a folder" shows (card 170 A8).
+pub const FIND_ABOVE: usize = 8;
+/// A shorter column than this scrolls as one piece, like the drawer (card 170 A9).
+pub const ONE_SCROLL_BELOW: f32 = 560.0;
+/// The words of an unreachable row, in place of its count (card 170 A11).
+pub const UNREACHABLE: &str = "Can't reach this folder";
+
+/// Who can see or change a folder. Only the exceptions carry a word on their row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Access {
+    #[default]
     OnlyYou,
     Shared(u32),
     CanView,
@@ -71,22 +87,25 @@ impl Access {
 }
 
 /// Whether a folder's contents could be read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Load {
+    #[default]
     Ready,
     Loading,
     Failed,
 }
 
 /// One folder in the tree.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Node {
     /// The app's own id for the folder (its path); used in targets and events.
     pub id: String,
     /// The folder above it, or none for a top folder of its section.
     pub parent: Option<String>,
     pub name: String,
-    pub section: Section,
+    pub kind: Kind,
+    /// Who shared it with me (shared-with-me rows: "From Sam · Can view").
+    pub owner: Option<String>,
     pub access: Access,
     /// Pictures (Photos) or items (Drive), subfolders included. None = not known yet.
     pub count: Option<u64>,
@@ -106,7 +125,8 @@ pub enum Arrow {
 /// One line of the drawn tree, top to bottom.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Line {
-    Heading(Section),
+    /// The 10 px gap (no line) before Everyone's files.
+    Gap,
     Row {
         id: String,
         depth: usize,
@@ -131,6 +151,24 @@ pub struct Tree {
     pub cut: BTreeSet<String>,
     /// Rows are hidden below the bottom of the left list (last frame): "More folders below" shows.
     pub more_below: bool,
+    /// The side menu as drawn last frame (for the test hook), see [`side_menu`].
+    pub menu: MenuSeen,
+}
+
+/// What [`side_menu`] drew last frame.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct MenuSeen {
+    /// The view rows, top to bottom (their keys).
+    pub views: Vec<String>,
+    /// The highlighted view, if a view (not a folder) is open.
+    pub view: Option<String>,
+    /// The whole column scrolls as one (drawer or a short window).
+    pub one_scroll: bool,
+    /// "Find a folder" was shown (more than [`FIND_ABOVE`] top folders).
+    pub find: bool,
+    /// The views and Storage were fully inside the column.
+    pub views_in_sight: bool,
+    pub storage: bool,
 }
 
 /// What a click or key asked the app to do.
@@ -159,10 +197,37 @@ impl Tree {
         self.nodes.iter().find(|n| n.id == id)
     }
 
-    fn kids(&self, parent: Option<&str>, section: Section) -> Vec<&Node> {
-        let mut k: Vec<&Node> = self.nodes.iter().filter(|n| n.section == section && n.parent.as_deref() == parent).collect();
-        k.sort_by_key(|n| n.name.to_lowercase());
+    /// Top folders in menu order (kind, then the order given: Settings order); folders inside
+    /// a folder by name.
+    fn kids(&self, parent: Option<&str>) -> Vec<&Node> {
+        let mut k: Vec<&Node> = self.nodes.iter().filter(|n| n.parent.as_deref() == parent).collect();
+        if parent.is_none() {
+            k.sort_by_key(|n| n.kind);
+        } else {
+            k.sort_by_key(|n| n.name.to_lowercase());
+        }
         k
+    }
+
+    /// How many top folders the menu has (My files, added, shared, Everyone's files).
+    pub fn top_count(&self) -> usize {
+        self.nodes.iter().filter(|n| n.parent.is_none()).count()
+    }
+
+    /// The grey words of a row: "All accounts" (Everyone's files), "From Sam · Can view"
+    /// (shared with me), else the access word of an exception; an unreachable row says so.
+    pub fn note(&self, n: &Node) -> Option<String> {
+        if n.load == Load::Failed {
+            return Some(UNREACHABLE.to_string());
+        }
+        match (n.parent.is_none(), n.kind, &n.owner) {
+            (true, Kind::Everyone, _) => Some("All accounts".to_string()),
+            (true, Kind::Shared, Some(o)) => Some(match n.access {
+                Access::CanView => format!("From {o} · Can view"),
+                _ => format!("From {o}"),
+            }),
+            _ => n.access.row_word(),
+        }
     }
 
     fn arrow(&self, n: &Node, open: bool) -> Arrow {
@@ -195,20 +260,15 @@ impl Tree {
         Some(keep)
     }
 
-    /// The lines to draw. The "Server folders" heading is left out when there are none.
+    /// The lines to draw: the top folders in menu order, a gap before Everyone's files.
     pub fn lines(&self) -> Vec<Line> {
         let keep = self.find_keep();
         let mut out = Vec::new();
-        for section in [Section::Yours, Section::Server] {
-            let tops = self.kids(None, section);
-            let shown: Vec<&Node> = tops.into_iter().filter(|n| keep.as_ref().is_none_or(|k| k.contains(&n.id))).collect();
-            if shown.is_empty() && (section == Section::Server || keep.is_some()) {
-                continue;
+        for n in self.kids(None).into_iter().filter(|n| keep.as_ref().is_none_or(|k| k.contains(&n.id))) {
+            if n.kind == Kind::Everyone && !out.is_empty() && !out.contains(&Line::Gap) {
+                out.push(Line::Gap);
             }
-            out.push(Line::Heading(section));
-            for n in shown {
-                self.push_rows(&mut out, n, 0, keep.as_ref());
-            }
+            self.push_rows(&mut out, n, 0, keep.as_ref());
         }
         if keep.is_some() && !out.iter().any(|l| matches!(l, Line::Row { .. })) {
             out.push(Line::NoMatch);
@@ -222,7 +282,7 @@ impl Tree {
         let arrow = self.arrow(n, open);
         out.push(Line::Row { id: n.id.clone(), depth, arrow });
         if arrow == Arrow::Open {
-            for k in self.kids(Some(&n.id), n.section) {
+            for k in self.kids(Some(&n.id)) {
                 if keep.is_none_or(|s| s.contains(&k.id)) {
                     self.push_rows(out, k, depth + 1, keep);
                 }
@@ -330,6 +390,11 @@ impl Tree {
             "cut_rows": self.cut.iter().collect::<Vec<_>>(),
             "more_below": self.more_below,
             "counts": self.nodes.iter().filter_map(|n| n.count.map(|c| (n.id.clone(), c))).collect::<std::collections::BTreeMap<_, _>>(),
+            // Card 170 side menu: each row's grey words, the gap, unreachable rows and the menu parts.
+            "notes": self.row_ids().iter().map(|id| self.node(id).and_then(|n| self.note(n)).unwrap_or_default()).collect::<Vec<_>>(),
+            "gap": self.lines().contains(&Line::Gap),
+            "unreachable": self.nodes.iter().filter(|n| n.load == Load::Failed).map(|n| n.id.clone()).collect::<Vec<_>>(),
+            "menu": self.menu,
         })
     }
 }
@@ -444,7 +509,7 @@ pub fn crumbs(len: usize, max: usize) -> Vec<Crumb> {
 }
 
 /// Draws the tree under a "Find a folder" box. Targets: `<p>:tree:find`, `<p>:tree:row:<id>`,
-/// `<p>:tree:toggle:<id>`, `<p>:tree:heading:<yours|server>`.
+/// `<p>:tree:toggle:<id>`.
 pub fn tree_ui(ui: &mut Ui, p: &str, tree: &mut Tree) -> Option<Event> {
     let find = find_ui(ui, p, tree);
     rows_ui(ui, p, tree, find)
@@ -458,11 +523,18 @@ pub fn tree_list_ui(ui: &mut Ui, p: &str, tree: &mut Tree, height: f32) -> Optio
     let find = find_ui(ui, p, tree);
     let cue = if tree.more_below { 24.0 } else { 0.0 };
     let room = (height - (ui.cursor().top() - top) - cue).max(ROW_H * 2.0);
+    folder_part(ui, p, tree, room, find)
+}
+
+/// The folder rows in their own scroll area `room` high, with "More folders below" while some
+/// are hidden. Target `<p>:tree:more`.
+fn folder_part(ui: &mut Ui, p: &str, tree: &mut Tree, room: f32, find: egui::Id) -> Option<Event> {
     let out = egui::ScrollArea::vertical().id_salt((p, "tree_list")).auto_shrink([false, true]).max_height(room).show(ui, |ui| {
         let e = rows_ui(ui, p, tree, find);
         // Rows end below the visible part: some are hidden.
         (e, ui.min_rect().bottom() > ui.clip_rect().bottom() + 1.0)
     });
+    house::target(ui.ctx(), &format!("{p}:menu:folders"), out.inner_rect);
     let (event, more) = out.inner;
     tree.more_below = more;
     if tree.more_below {
@@ -470,6 +542,166 @@ pub fn tree_list_ui(ui: &mut Ui, p: &str, tree: &mut Tree, height: f32) -> Optio
         house::target(ui.ctx(), &format!("{p}:tree:more"), r.rect);
     }
     event
+}
+
+/// One view row of the side menu, passed in by each app with its real icon (card 170 D2).
+#[derive(Clone, Copy, Debug)]
+pub struct ViewRow<'a> {
+    /// The app's key for the view; used in targets and [`MenuEvent::View`].
+    pub key: &'a str,
+    pub label: &'a str,
+    pub icon: &'a str,
+    pub count: Option<u64>,
+}
+
+/// What [`side_menu`] is given besides the tree.
+pub struct Menu<'a> {
+    pub views: &'a [ViewRow<'a>],
+    /// The open view's key. A view open means no folder is highlighted.
+    pub view: Option<&'a str>,
+    /// The Storage row at the bottom, with its words ("412 GB used of 2 TB") when known.
+    pub storage: Option<Option<&'a str>>,
+    /// Height of the whole column.
+    pub height: f32,
+    /// Drawn in the narrow window's drawer: the column scrolls as one piece (D7).
+    pub drawer: bool,
+}
+
+/// What a click in the side menu asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuEvent {
+    Folder(Event),
+    View(String),
+    Storage,
+}
+
+/// The one side menu of Drive and Photos (card 170 D1, D7, D8), top to bottom: the app's
+/// New/Upload button (`slot`), "Find a folder" (more than [`FIND_ABOVE`] top folders), the
+/// folders (scrolling on their own), a line, the views and Storage. A window shorter than
+/// [`ONE_SCROLL_BELOW`], or the drawer, scrolls the whole column as one.
+/// Targets: `<p>:tree:find`, `<p>:tree:row:<id>`, `<p>:tree:toggle:<id>`, `<p>:menu:folders`,
+/// `<p>:menu:line`, `<p>:menu:view:<key>`, `<p>:menu:storage`, `<p>:tree:more`.
+pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: impl FnOnce(&mut Ui)) -> Option<MenuEvent> {
+    if menu.view.is_some() {
+        tree.selected = None;
+    }
+    let one = menu.drawer || menu.height < ONE_SCROLL_BELOW;
+    let show_find = tree.top_count() > FIND_ABOVE;
+    if !show_find {
+        tree.find.clear();
+    }
+    tree.menu = MenuSeen {
+        views: menu.views.iter().map(|v| v.key.to_string()).collect(),
+        view: menu.view.map(str::to_string),
+        one_scroll: one,
+        find: show_find,
+        views_in_sight: false,
+        storage: menu.storage.is_some(),
+    };
+    let top = ui.cursor().top();
+    let mut event = None;
+    let mut body = |ui: &mut Ui, tree: &mut Tree, room: Option<f32>| {
+        slot(ui);
+        let find = if show_find { Some(menu_find_ui(ui, p, tree, &mut event)) } else { None };
+        let find_id = find.unwrap_or(egui::Id::NULL);
+        let e = match room {
+            Some(bottom) => {
+                let cue = if tree.more_below { 24.0 } else { 0.0 };
+                let room = (menu.height - (ui.cursor().top() - top) - bottom - cue).max(ROW_H * 3.0);
+                folder_part(ui, p, tree, room, find_id)
+            }
+            None => {
+                let r = ui.vertical(|ui| rows_ui(ui, p, tree, find_id));
+                house::target(ui.ctx(), &format!("{p}:menu:folders"), r.response.rect);
+                tree.more_below = false;
+                r.inner
+            }
+        };
+        if let Some(e) = e {
+            event = Some(MenuEvent::Folder(e));
+        }
+        let line_top = ui.cursor().top();
+        house::side_line(ui);
+        house::target(ui.ctx(), &format!("{p}:menu:line"), Rect::from_min_size(egui::pos2(ui.cursor().left(), line_top), vec2(ui.available_width(), 23.0)));
+        for v in menu.views {
+            let count = v.count.map(thousands);
+            let out = house::side_row(
+                ui,
+                house::SideRow {
+                    indent: 6.0,
+                    arrow: None,
+                    icon: crate::icons::icon(v.icon),
+                    busy: false,
+                    name: v.label,
+                    note: None,
+                    count: count.as_deref(),
+                    sub: None,
+                    selected: menu.view == Some(v.key),
+                    bad: false,
+                },
+            );
+            house::target(ui.ctx(), &format!("{p}:menu:view:{}", v.key), out.response.rect);
+            if out.response.clicked() {
+                event = Some(MenuEvent::View(v.key.to_string()));
+            }
+        }
+        let mut last = ui.cursor().top();
+        if let Some(words) = menu.storage {
+            let out = house::side_row(
+                ui,
+                house::SideRow {
+                    indent: 6.0,
+                    arrow: None,
+                    icon: crate::icons::icon("storage"),
+                    busy: false,
+                    name: "Storage",
+                    note: None,
+                    count: None,
+                    sub: words,
+                    selected: menu.view == Some("storage"),
+                    bad: false,
+                },
+            );
+            house::target(ui.ctx(), &format!("{p}:menu:storage"), out.response.rect);
+            if out.response.clicked() {
+                event = Some(MenuEvent::Storage);
+            }
+            last = out.response.rect.bottom();
+        }
+        tree.menu.views_in_sight = last <= ui.clip_rect().bottom() + 0.5;
+    };
+    if one {
+        egui::ScrollArea::vertical().id_salt((p, "side_all")).auto_shrink([false, true]).max_height(menu.height).show(ui, |ui| body(ui, tree, None));
+    } else {
+        let storage_h = match menu.storage {
+            Some(Some(_)) => starbase_design::ui::SIDE_ROW_TALL,
+            Some(None) => ROW_H,
+            None => 0.0,
+        };
+        let bottom = 23.0 + menu.views.len() as f32 * ROW_H + storage_h;
+        body(ui, tree, Some(bottom));
+    }
+    event
+}
+
+/// "Find a folder" in the side menu: Escape empties it, Enter opens the first folder that matches
+/// (E11: the only keys of the box).
+fn menu_find_ui(ui: &mut Ui, p: &str, tree: &mut Tree, event: &mut Option<MenuEvent>) -> egui::Id {
+    let find = house::search_box(ui, &format!("{p}:tree:find"), &mut tree.find, "Find a folder");
+    ui.add_space(house::XS);
+    if find.has_focus() || find.lost_focus() {
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            tree.find.clear();
+        } else if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            let q = tree.find.trim().to_lowercase();
+            let hit = tree.row_ids().into_iter().find(|id| !q.is_empty() && tree.node(id).is_some_and(|n| n.name.to_lowercase().contains(&q)));
+            if let Some(id) = hit {
+                tree.selected = Some(id.clone());
+                *event = Some(MenuEvent::Folder(Event::Open(id)));
+            }
+        }
+    }
+    find.id
 }
 
 /// The thin rule between the pages and the folder tree in the left list.
@@ -495,18 +727,8 @@ fn rows_ui(ui: &mut Ui, p: &str, tree: &mut Tree, find: egui::Id) -> Option<Even
     let mut event = None;
     for line in tree.lines() {
         match line {
-            Line::Heading(s) => {
-                let r = ui.horizontal(|ui| {
-                    ui.label(RichText::new(s.heading()).size(house::NOTE).strong().color(theme::text_dim()));
-                    if s == Section::Yours {
-                        if let Some(img) = crate::icons::icon("lock") {
-                            ui.add(img.fit_to_exact_size(vec2(14.0, 14.0)));
-                        }
-                        ui.label(RichText::new("Only you").size(house::NOTE).color(theme::text_dim()));
-                    }
-                });
-                let key = if s == Section::Yours { "yours" } else { "server" };
-                house::target(ui.ctx(), &format!("{p}:tree:heading:{key}"), r.response.rect);
+            Line::Gap => {
+                ui.add_space(10.0);
             }
             Line::NoMatch => {
                 ui.label(RichText::new("No folders match").size(house::NOTE).color(theme::text_dim()));
@@ -544,65 +766,59 @@ fn rows_ui(ui: &mut Ui, p: &str, tree: &mut Tree, find: egui::Id) -> Option<Even
 
 fn row_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, depth: usize, arrow: Arrow) -> Option<Event> {
     let n = tree.node(id)?.clone();
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+    let note = tree.note(&n);
+    let bad = n.load == Load::Failed;
+    let icon = if bad {
+        "cloud_off"
+    } else if n.parent.is_none() {
+        n.kind.icon()
+    } else {
+        "folder"
+    };
+    // An unreachable row says so in place of its count (A11); the count is never cut.
+    let count = if bad { None } else { n.count.map(thousands) };
+    let out = house::side_row(
+        ui,
+        house::SideRow {
+            indent: 6.0 + depth.min(MAX_INDENT) as f32 * INDENT,
+            arrow: match arrow {
+                Arrow::None => None,
+                Arrow::Open => Some(true),
+                Arrow::Closed => Some(false),
+            },
+            icon: crate::icons::icon(icon),
+            busy: n.load == Load::Loading,
+            name: &n.name,
+            note: note.as_deref(),
+            count: count.as_deref(),
+            sub: None,
+            selected: tree.selected.as_deref() == Some(id),
+            bad,
+        },
+    );
+    let r = out.response.rect;
     house::target(ui.ctx(), &format!("{p}:tree:row:{id}"), r);
-    let painter = ui.painter().clone();
-    if tree.selected.as_deref() == Some(id) {
-        painter.rect_filled(r, 17, theme::drive_selection());
-    } else if resp.hovered() || tree.focus.as_deref() == Some(id) {
-        painter.rect_filled(r, 17, theme::hover());
+    if tree.focus.as_deref() == Some(id) && tree.selected.as_deref() != Some(id) {
+        ui.painter().rect_stroke(r, 17, egui::Stroke::new(1.0, theme::text_dim()), egui::StrokeKind::Inside);
     }
-    let x = r.left() + 4.0 + depth.min(MAX_INDENT) as f32 * INDENT;
-    let arrow_r = Rect::from_center_size(egui::pos2(x + 10.0, r.center().y), vec2(20.0, 20.0));
     let mut toggled = None;
-    if arrow != Arrow::None {
+    if let Some(arrow_r) = out.arrow {
         house::target(ui.ctx(), &format!("{p}:tree:toggle:{id}"), arrow_r);
-        if let Some(img) = crate::icons::icon(if arrow == Arrow::Open { "expand_more" } else { "chevron_right" }) {
-            img.paint_at(ui, arrow_r);
-        }
         if ui.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|q| arrow_r.expand(4.0).contains(q))) {
             toggled = Some(tree.toggle(id));
         }
     }
-    let icon = match n.load {
-        Load::Failed => "warning",
-        Load::Loading => "progress_activity",
-        Load::Ready => "folder",
-    };
-    if let Some(img) = crate::icons::icon(icon) {
-        img.paint_at(ui, Rect::from_center_size(egui::pos2(x + 34.0, r.center().y), vec2(20.0, 20.0)));
-    }
-    // Right side: the access word (exceptions only) and the count.
-    let mut right = String::new();
-    if let Some(w) = n.access.row_word() {
-        right.push_str(&w);
-    }
-    if let Some(c) = n.count {
-        if !right.is_empty() {
-            right.push_str("  ");
-        }
-        right.push_str(&thousands(c));
-    }
-    let side = painter.layout_no_wrap(right, FontId::proportional(house::NOTE), theme::text_dim());
-    let side_w = side.size().x;
-    painter.galley(egui::pos2(r.right() - 8.0 - side_w, r.center().y - side.size().y / 2.0), side, theme::text_dim());
-    // One line; a long name ends in "…" and shows in full on hover (or a long press).
-    let room = (r.right() - x - 64.0 - side_w).max(0.0);
-    let name = name_galley(&painter, &n.name, room);
-    let cut = name.elided;
-    painter.galley(egui::pos2(x + 52.0, r.center().y - name.size().y / 2.0), name, theme::text());
-    let resp = if cut {
+    if out.cut {
         house::target(ui.ctx(), &format!("{p}:tree:cut:{id}"), r);
         tree.cut.insert(id.to_string());
-        resp.on_hover_text(&n.name)
     } else {
         tree.cut.remove(id);
-        resp
-    };
+    }
     if let Some(t) = toggled {
         return t;
     }
-    if resp.clicked() {
+    // A click on an unreachable row is the retry: the app opens it again (A11).
+    if out.response.clicked() {
         tree.focus = Some(id.to_string());
         tree.selected = Some(id.to_string());
         return Some(Event::Open(id.to_string()));
@@ -865,27 +1081,26 @@ pub fn crumbs_ui(ui: &mut Ui, p: &str, parts: &[String], max: usize) -> Option<u
 mod tests {
     use super::*;
 
-    fn node(id: &str, parent: Option<&str>, section: Section, kids: bool) -> Node {
+    fn node(id: &str, parent: Option<&str>, kind: Kind, kids: bool) -> Node {
         Node {
             id: id.into(),
             parent: parent.map(Into::into),
             name: id.rsplit('/').next().unwrap().into(),
-            section,
-            access: Access::OnlyYou,
+            kind,
             count: Some(1),
-            load: Load::Ready,
             has_children: kids,
+            ..Default::default()
         }
     }
 
     fn sample() -> Tree {
         Tree {
             nodes: vec![
-                node("me/Holidays", None, Section::Yours, true),
-                node("me/Holidays/Cornwall", Some("me/Holidays"), Section::Yours, false),
-                node("me/Tax", None, Section::Yours, false),
-                node("nas/Team", None, Section::Server, true),
-                node("nas/Team/Raw", Some("nas/Team"), Section::Server, false),
+                node("me/Holidays", None, Kind::MyFiles, true),
+                node("me/Holidays/Cornwall", Some("me/Holidays"), Kind::MyFiles, false),
+                node("me/Tax", None, Kind::MyFiles, false),
+                node("nas/Team", None, Kind::Added, true),
+                node("nas/Team/Raw", Some("nas/Team"), Kind::Added, false),
             ],
             ..Default::default()
         }
@@ -917,20 +1132,47 @@ mod tests {
     }
 
     #[test]
-    fn sections_sorted_closed() {
+    fn tops_in_kind_order_closed() {
         let t = sample();
-        let l = t.lines();
-        assert_eq!(l[0], Line::Heading(Section::Yours));
         assert_eq!(rows(&t), ["me/Holidays", "me/Tax", "nas/Team"]);
-        assert!(l.contains(&Line::Heading(Section::Server)));
+        assert!(!t.lines().contains(&Line::Gap));
+    }
+
+    /// D1: My files, added folders in the given (Settings) order, shared with me, a gap, then
+    /// Everyone's files; the family member has no Everyone's files and so no gap.
+    #[test]
+    fn menu_order_and_notes() {
+        let mut t = menu_tree();
+        assert_eq!(rows(&t), ["m:", "x:Zeta", "x:Alpha", "s:sam/Holiday", "e:"]);
+        let l = t.lines();
+        assert_eq!(l[4], Line::Gap, "{l:?}");
+        assert_eq!(t.snapshot()["notes"], serde_json::json!(["", "Shared with 2", "", "From Sam · Can view", "All accounts"]));
+        t.nodes.retain(|n| n.kind != Kind::Everyone);
+        assert!(!t.lines().contains(&Line::Gap));
     }
 
     #[test]
-    fn server_heading_hidden_when_none() {
-        let mut t = sample();
-        t.nodes.retain(|n| n.section == Section::Yours);
-        assert!(!t.lines().contains(&Line::Heading(Section::Server)));
-        assert!(t.lines().contains(&Line::Heading(Section::Yours)));
+    fn unreachable_row_says_so_without_count() {
+        let mut t = menu_tree();
+        t.nodes[2].load = Load::Failed;
+        assert_eq!(t.note(&t.nodes[2]).as_deref(), Some(UNREACHABLE));
+        assert_eq!(t.snapshot()["unreachable"], serde_json::json!(["x:Zeta"]));
+    }
+
+    /// The card 170 F-frames' menu: My files, two added (Settings order: Zeta before Alpha),
+    /// one shared with me (view only), Everyone's files.
+    fn menu_tree() -> Tree {
+        let n = |id: &str, name: &str, kind: Kind| Node { id: id.into(), name: name.into(), kind, count: Some(3), ..Default::default() };
+        Tree {
+            nodes: vec![
+                n("e:", "Everyone's files", Kind::Everyone),
+                n("m:", "My files", Kind::MyFiles),
+                Node { access: Access::Shared(2), ..n("x:Zeta", "Zeta", Kind::Added) },
+                n("x:Alpha", "Alpha", Kind::Added),
+                Node { owner: Some("Sam".into()), access: Access::CanView, ..n("s:sam/Holiday", "Holiday", Kind::Shared) },
+            ],
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -959,7 +1201,7 @@ mod tests {
         let mut parent: Option<String> = None;
         for i in 0..9 {
             let id = format!("d{i}");
-            t.nodes.push(node(&id, parent.as_deref(), Section::Yours, i < 8));
+            t.nodes.push(node(&id, parent.as_deref(), Kind::MyFiles, i < 8));
             t.expanded.insert(id.clone());
             parent = Some(id);
         }
@@ -973,7 +1215,6 @@ mod tests {
         let mut t = sample();
         t.find = "corn".into();
         assert_eq!(rows(&t), ["me/Holidays", "me/Holidays/Cornwall"]);
-        assert!(!t.lines().contains(&Line::Heading(Section::Server)));
         t.find = "zzz".into();
         assert_eq!(t.lines(), vec![Line::NoMatch]);
         assert_eq!(t.snapshot()["no_match"], true);
@@ -1158,7 +1399,7 @@ mod tests {
         fn a_short_left_list_says_more_folders_below() {
             let mut t = sample();
             for i in 0..30 {
-                t.nodes.push(node(&format!("me/F{i:02}"), None, Section::Yours, false));
+                t.nodes.push(node(&format!("me/F{i:02}"), None, Kind::MyFiles, false));
             }
             let mut h = Harness::builder().with_size(vec2(300.0, 600.0)).build_ui_state(
                 |ui, t: &mut Tree| {
@@ -1178,7 +1419,7 @@ mod tests {
             for w in [1280.0, 640.0] {
                 let long = "W".repeat(150);
                 let mut t = sample();
-                t.nodes.push(node(&format!("me/{long}"), None, Section::Yours, false));
+                t.nodes.push(node(&format!("me/{long}"), None, Kind::MyFiles, false));
                 let mut h = Harness::builder().with_size(vec2(w, 600.0)).build_ui_state(
                     |ui, t: &mut Tree| {
                         tree_ui(ui, "photos", t);
@@ -1195,6 +1436,177 @@ mod tests {
                 assert!(cut && g.rows.len() == 1);
                 assert_eq!(starbase_design::ui::last_char(&g), Some('…'));
             }
+        }
+
+        /// Card 170 side menu harness: Drive's views, Storage with its words, a "New" slot.
+        struct M {
+            tree: Tree,
+            view: Option<&'static str>,
+            drawer: bool,
+            ev: Vec<MenuEvent>,
+        }
+
+        fn menu_h(tree: Tree, size: egui::Vec2, view: Option<&'static str>, drawer: bool) -> Harness<'static, M> {
+            let mut h = Harness::builder().with_size(size).with_accessibility_check(false).build_ui_state(
+                |ui, m: &mut M| {
+                    let views = [
+                        ViewRow { key: "recent", label: "Recent", icon: "schedule", count: None },
+                        ViewRow { key: "starred", label: "Starred", icon: "star", count: Some(18) },
+                        ViewRow { key: "bin", label: "Bin", icon: "delete", count: Some(23) },
+                    ];
+                    let height = ui.available_height();
+                    let menu = Menu { views: &views, view: m.view, storage: Some(Some("412 GB used of 2 TB")), height, drawer: m.drawer };
+                    let e = side_menu(ui, "drive", &mut m.tree, menu, |ui| {
+                        let r = ui.add(house::secondary("New"));
+                        house::target(ui.ctx(), "drive:new", r.rect);
+                    });
+                    m.ev.extend(e);
+                },
+                M { tree, view, drawer, ev: Vec::new() },
+            );
+            h.run();
+            h.run();
+            h
+        }
+
+        fn at(h: &Harness<'static, M>, name: &str) -> Option<egui::Pos2> {
+            let t = house::targets(&h.ctx);
+            t.get(name).map(|v| egui::pos2(v[0].as_f64().unwrap() as f32, v[1].as_f64().unwrap() as f32))
+        }
+
+        fn y(h: &Harness<'static, M>, name: &str) -> f32 {
+            at(h, name).unwrap_or_else(|| panic!("{name} not drawn: {}", house::targets(&h.ctx))).y
+        }
+
+        fn click(h: &mut Harness<'static, M>, name: &str) {
+            let p = at(h, name).unwrap();
+            h.event(egui::Event::PointerMoved(p));
+            h.run();
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+                h.run();
+            }
+        }
+
+        fn many(n: usize) -> Tree {
+            let mut t = super::menu_tree();
+            for i in 0..n {
+                t.nodes.push(Node { id: format!("x:F{i:02}"), name: format!("Folder {i:02}"), kind: Kind::Added, count: Some(7), ..Default::default() });
+            }
+            t
+        }
+
+        /// F owner frame: New, the folders in D1 order, the gap, Everyone's files, the line, the
+        /// views, Storage; no Find (5 top folders); everything in sight at 1280x800.
+        #[test]
+        fn owner_menu_top_to_bottom() {
+            let h = menu_h(super::menu_tree(), vec2(300.0, 800.0), None, false);
+            let order = ["drive:new", "drive:tree:row:m:", "drive:tree:row:x:Zeta", "drive:tree:row:x:Alpha", "drive:tree:row:s:sam/Holiday", "drive:tree:row:e:", "drive:menu:line", "drive:menu:view:recent", "drive:menu:view:starred", "drive:menu:view:bin", "drive:menu:storage"];
+            let ys: Vec<f32> = order.iter().map(|n| y(&h, n)).collect();
+            assert!(ys.windows(2).all(|w| w[0] < w[1]), "{order:?} {ys:?}");
+            // The 10 px gap before Everyone's files (rows are 34 apart otherwise).
+            assert_eq!(ys[5] - ys[4], ROW_H + 10.0);
+            assert_eq!(ys[3] - ys[2], ROW_H);
+            assert!(at(&h, "drive:tree:find").is_none());
+            let m = &h.state().tree.menu;
+            assert!(m.views_in_sight && !m.one_scroll && !m.find && m.storage, "{m:?}");
+            assert_eq!(m.views, ["recent", "starred", "bin"]);
+        }
+
+        /// F family frame: no Everyone's files, no gap.
+        #[test]
+        fn family_member_has_no_everyones_files() {
+            let mut t = super::menu_tree();
+            t.nodes.retain(|n| n.kind != Kind::Everyone);
+            let h = menu_h(t, vec2(300.0, 800.0), None, false);
+            assert!(at(&h, "drive:tree:row:e:").is_none());
+            assert_eq!(h.state().tree.snapshot()["gap"], false);
+        }
+
+        /// F view frame (All photos / Bin): the view is highlighted, no folder is.
+        #[test]
+        fn a_view_open_highlights_no_folder() {
+            let mut t = super::menu_tree();
+            t.selected = Some("x:Alpha".into());
+            let h = menu_h(t, vec2(300.0, 800.0), Some("bin"), false);
+            assert_eq!(h.state().tree.selected, None);
+            assert_eq!(h.state().tree.menu.view.as_deref(), Some("bin"));
+        }
+
+        /// Clicks: a folder opens it, a view and Storage say so.
+        #[test]
+        fn clicks_open_folders_views_and_storage() {
+            let mut h = menu_h(super::menu_tree(), vec2(300.0, 800.0), None, false);
+            click(&mut h, "drive:tree:row:x:Alpha");
+            click(&mut h, "drive:menu:view:starred");
+            click(&mut h, "drive:menu:storage");
+            assert_eq!(h.state().ev, [MenuEvent::Folder(Event::Open("x:Alpha".into())), MenuEvent::View("starred".into()), MenuEvent::Storage]);
+        }
+
+        /// F unreachable frame: no arrow, "Can't reach this folder" in place of the count, a click retries.
+        #[test]
+        fn unreachable_row_click_retries() {
+            let mut t = super::menu_tree();
+            t.nodes[2].load = Load::Failed;
+            t.nodes[2].has_children = true;
+            let mut h = menu_h(t, vec2(300.0, 800.0), None, false);
+            assert!(at(&h, "drive:tree:toggle:x:Zeta").is_none());
+            assert_eq!(h.state().tree.snapshot()["notes"][1], UNREACHABLE);
+            click(&mut h, "drive:tree:row:x:Zeta");
+            assert_eq!(h.state().ev, [MenuEvent::Folder(Event::Open("x:Zeta".into()))]);
+        }
+
+        /// F twelve-folders frame (1280x800): "Find a folder" shows, the folders scroll on their
+        /// own and the views and Storage stay fully in sight.
+        #[test]
+        fn many_folders_find_and_views_stay() {
+            let h = menu_h(many(12), vec2(300.0, 736.0), None, false);
+            assert!(at(&h, "drive:tree:find").is_some());
+            let m = &h.state().tree.menu;
+            assert!(m.find && m.views_in_sight && !m.one_scroll, "{m:?}");
+            assert!(h.state().tree.more_below);
+            assert!(y(&h, "drive:menu:storage") < 736.0);
+            assert!(y(&h, "drive:tree:find") < y(&h, "drive:tree:row:m:"));
+        }
+
+        /// Find a folder keeps matches (with their parents) and says when nothing matches.
+        #[test]
+        fn find_filters_the_folder_part() {
+            let mut t = many(12);
+            t.find = "folder 03".into();
+            let h = menu_h(t, vec2(300.0, 736.0), None, false);
+            assert_eq!(h.state().tree.snapshot()["rows"], serde_json::json!(["x:F03"]));
+        }
+
+        /// F narrow frame: in the drawer the column scrolls as one piece (Storage below the fold).
+        #[test]
+        fn drawer_scrolls_as_one() {
+            let h = menu_h(many(12), vec2(320.0, 416.0), None, true);
+            let m = &h.state().tree.menu;
+            assert!(m.one_scroll && !m.views_in_sight, "{m:?}");
+            assert!(!h.state().tree.more_below);
+        }
+
+        /// F loading frame: rows without counts, a spinner in place of the icon, nothing breaks.
+        #[test]
+        fn loading_rows_have_no_counts() {
+            let mut t = super::menu_tree();
+            for n in &mut t.nodes {
+                n.count = None;
+                n.load = Load::Loading;
+            }
+            let h = menu_h(t, vec2(300.0, 800.0), None, false);
+            assert_eq!(h.state().tree.snapshot()["counts"], serde_json::json!({}));
+            assert!(at(&h, "drive:tree:row:m:").is_some());
+        }
+
+        /// A long name ends in "…" at 260 px; the note and the count stay.
+        #[test]
+        fn long_name_cut_count_kept() {
+            let mut t = super::menu_tree();
+            t.nodes[4].name = "Kids' school letters and reports 2019-2026".into();
+            let h = menu_h(t, vec2(260.0, 800.0), None, false);
+            assert!(h.state().tree.cut.contains("s:sam/Holiday"), "{:?}", h.state().tree.cut);
         }
     }
 }

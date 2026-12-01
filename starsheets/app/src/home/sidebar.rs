@@ -289,17 +289,19 @@ impl Home {
         let count = |p: &str| Some(counts.get(p).copied().unwrap_or(0));
         let access = |p: &str| self.access_of(p);
         let mut out = Vec::new();
-        let walk = |out: &mut Vec<foldertree::Node>, pre: &str, top: &str, name: String, section: foldertree::Section, parent: Option<String>| {
+        let walk = |out: &mut Vec<foldertree::Node>, pre: &str, top: &str, name: String, kind: foldertree::Kind, parent: Option<String>| {
             let mut stack = vec![(top.to_string(), name, parent)];
             while let Some((path, name, parent)) = stack.pop() {
                 let id = format!("{pre}:{path}");
                 let kids = self.folder_children(&path);
                 let load = self.load_of(pre, &path);
+                let owner = (kind == foldertree::Kind::Shared && parent.is_none()).then(|| self.person(path.split('/').next().unwrap_or("")));
                 out.push(foldertree::Node {
                     id: id.clone(),
                     parent,
                     name,
-                    section,
+                    kind,
+                    owner,
                     access: access(&path),
                     count: count(&path),
                     load,
@@ -310,24 +312,25 @@ impl Home {
                 }
             }
         };
-        use foldertree::Section::{Server, Yours};
+        use foldertree::Kind::{Added, Everyone, MyFiles, Shared};
         if let Some(root) = self.mine_root() {
             let name = if self.accounts { "My files" } else { "All files" };
-            walk(&mut out, "m", root, name.to_string(), Yours, None);
+            walk(&mut out, "m", root, name.to_string(), MyFiles, None);
         }
         for top in self.extra_tops() {
-            walk(&mut out, "x", &top, name_of(&top).to_string(), Server, None);
+            walk(&mut out, "x", &top, name_of(&top).to_string(), Added, None);
         }
         if self.accounts {
             for top in &self.shared_folders {
-                walk(&mut out, "s", top, name_of(top).to_string(), Server, None);
+                walk(&mut out, "s", top, name_of(top).to_string(), Shared, None);
             }
             if self.admin {
                 out.push(foldertree::Node {
                     id: "e:".into(),
                     parent: None,
                     name: "Everyone's files".into(),
-                    section: Server,
+                    kind: Everyone,
+                    owner: None,
                     access: foldertree::Access::Shared(self.people.len() as u32),
                     count: None,
                     load: foldertree::Load::Ready,
@@ -340,7 +343,7 @@ impl Home {
                         p if p == "me" => "Starbase Drive".to_string(),
                         p => p,
                     };
-                    walk(&mut out, "e", t, name, Server, Some("e:".into()));
+                    walk(&mut out, "e", t, name, Everyone, Some("e:".into()));
                 }
             }
         }
@@ -547,7 +550,7 @@ mod tests {
         let a = nodes.iter().find(|n| n.id == "m:a").expect("row a");
         assert_eq!(a.count, Some(3));
         assert!(a.has_children);
-        assert_eq!(a.section, foldertree::Section::Yours);
+        assert_eq!(a.kind, foldertree::Kind::MyFiles);
         let c = nodes.iter().find(|n| n.id == "m:a/b/c").expect("row c");
         assert!(!c.has_children);
         assert_eq!(c.parent.as_deref(), Some("m:a/b"));
