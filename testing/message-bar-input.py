@@ -59,7 +59,10 @@ def check(ok, what):
 
 
 def targets(s):
-    return s.snapshot().get("targets") or {}
+    try:  # a page reload (Sheets restore) briefly has no test hook
+        return s.snapshot().get("targets") or {}
+    except Exception:
+        return {}
 
 
 def first_target(s, prefix):
@@ -224,16 +227,17 @@ def sheets_restore(s, tag):
     s.wait_for(lambda: s.snapshot("fileId"), secs=20)
     s.click_xy(300, 200); typ("two"); s.key("Return"); time.sleep(2); any_saved(s); time.sleep(3)
     s.click_text("save-icon", settle=3)
-    rows = lambda: sorted(n for n in targets(s) if n.startswith("versions:row:"))
-    s.wait_for(lambda: len(rows()) >= 2, secs=20)
-    check(len(rows()) >= 2, f"{tag}: sheets history lists versions: {rows()}")
-    if len(rows()) < 2:
+    rows = lambda: sorted(n for n in targets(s) if n.startswith("versions:row:") and n != "versions:row:current")
+    s.wait_for(lambda: len(rows()) >= 1, secs=20)
+    check(len(rows()) >= 1, f"{tag}: sheets history lists versions: {rows()}")
+    if not rows():
         return
-    s.click_text(rows()[-1], settle=2)
+    s.click_text(rows()[0], settle=2)
     check("versions:restore" in targets(s), f"{tag}: sheets older version offers Restore")
     if "versions:restore" not in targets(s):
         return
-    s.click_text("versions:restore", settle=3)
+    s.click_text("versions:restore", settle=6)
+    s.wait_for(lambda: s.snapshot("fileId") if targets(s) else None, secs=60)
     s.wait_for(lambda: "message-bar:action" in targets(s), secs=40)
     s.shot(f"{tag}-sheets-restore")
     check("message-bar:action" in targets(s), f"{tag}: sheets restore shows the shared bar with Undo after the reload")
