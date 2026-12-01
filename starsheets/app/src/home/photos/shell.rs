@@ -476,11 +476,8 @@ impl Home {
         }
         let views = view_rows();
         let counts = self.photo_view_counts();
-        let rows: Vec<foldertree::ViewRow<'_>> = views
-            .iter()
-            .zip(&counts)
-            .map(|((_, key, label, icon), count)| foldertree::ViewRow { key, label, icon, count: *count })
-            .collect();
+        let rows: Vec<foldertree::ViewRow<'_>> =
+            views.iter().zip(&counts).map(|((_, key, label, icon), count)| foldertree::ViewRow { key, label, icon, count: *count }).collect();
         let open = self.photo_open_view();
         let storage = self.storage_words();
         let drawer = ctx.content_rect().width() < foldertree::DRAWER_BELOW;
@@ -883,11 +880,19 @@ mod tests {
         }
         assert_eq!(t.menu.views, want);
         assert!(t.menu.storage && t.menu.views_in_sight);
-        for target in ["photos:menu:view:all", "photos:menu:view:duplicates", "photos:menu:storage", "photos:menu:line", "photos:tree:row:me", "Library", "Albums"] {
+        for target in [
+            "photos:menu:view:all",
+            "photos:menu:view:duplicates",
+            "photos:menu:storage",
+            "photos:menu:line",
+            "photos:tree:row:me",
+            "Library",
+            "Albums",
+        ] {
             assert!(house::targets(&h.ctx).get(target).is_some(), "missing target {target}");
         }
         // "Starbase Drive" is gone from Photos' list: My files is the tree's first row.
-        assert!(!house::targets(&h.ctx).contains_key("Starbase Drive"));
+        assert!(house::targets(&h.ctx).get("Starbase Drive").is_none());
     }
 
     /// kittest, Acceptance 4: a view open (Albums, or All photos = the library with no folder)
