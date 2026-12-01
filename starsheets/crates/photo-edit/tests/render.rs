@@ -46,6 +46,10 @@ fn serde_round_trip() {
         shadows: 35,
         saturation: -10,
         vibrance: 50,
+        whites: 20,
+        blacks: -30,
+        clarity: 40,
+        dehaze: -10,
         temperature: 15,
         tint: -5,
         filter: Some(Filter { name: FilterName::Sepia, amount: 0.3 }),
@@ -117,6 +121,10 @@ fn bad_edits_made_in_code_never_panic() {
         shadows: 5000,
         saturation: -5000,
         vibrance: i32::MAX,
+        whites: i32::MAX,
+        blacks: i32::MIN,
+        clarity: 9999,
+        dehaze: -9999,
         temperature: i32::MIN,
         tint: 777,
         filter: Some(Filter { name: FilterName::Vivid, amount: f32::NAN }),
@@ -375,8 +383,10 @@ fn auto_widens_the_histogram_and_is_plain_slider_values() {
     let (sd1, range1) = luma_spread(&out);
     assert!(sd1 > sd0 * 1.2 && range1 > range0 * 1.2, "sd {sd0}->{sd1} range {range0}->{range1}");
     // the blue cast is reduced
-    let (a, b) = (px(&img, 32, 32), px(&out, 32, 32));
-    assert!((b[2] as i32 - b[0] as i32).abs() < (a[2] as i32 - a[0] as i32).abs());
+    // the blue cast is smaller than the same stretch without the white balance
+    let plain = render(&img, &Edits { temperature: 0, tint: 0, ..e.clone() });
+    let cast = |p: [u8; 4]| (p[2] as i32 - p[0] as i32).abs();
+    assert!(cast(px(&out, 32, 32)) < cast(px(&plain, 32, 32)), "{:?} vs {:?}", px(&out, 32, 32), px(&plain, 32, 32));
     // keeps other edits, survives JSON
     let kept = Edits { rot90: 1, saturation: 20, ..Edits::default() };
     let e2 = starbase_photo_edit::auto_enhance(&img, &kept);
@@ -418,4 +428,81 @@ fn red_eye_turns_a_red_disk_dark_grey_and_leaves_the_rest() {
 fn red_eye_spots_are_range_checked() {
     assert!(parse(r#"{"red_eye":[{"x":2,"y":0.5,"r":0.05}]}"#).is_err());
     assert!(parse(r#"{"red_eye":[{"x":0.5,"y":0.5,"r":0}]}"#).is_err());
+}
+
+fn ramp() -> RgbaImage {
+    RgbaImage::from_fn(256, 1, |x, _| Rgba([x as u8, x as u8, x as u8, 255]))
+}
+
+#[test]
+fn whites_and_blacks_move_the_ends_of_the_histogram() {
+    let r = ramp();
+    let w = render(&r, &Edits { whites: 100, ..Edits::default() });
+    assert!(px(&w, 200, 0)[0] > 220 && px(&w, 255, 0)[0] == 255 && px(&w, 40, 0)[0] <= 41, "whites +: {:?}", px(&w, 200, 0));
+    let w = render(&r, &Edits { whites: -100, ..Edits::default() });
+    assert!(px(&w, 255, 0)[0] < 240 && px(&w, 40, 0)[0] >= 39, "whites -: {:?}", px(&w, 255, 0));
+    let b = render(&r, &Edits { blacks: 100, ..Edits::default() });
+    assert!(px(&b, 0, 0)[0] > 20 && px(&b, 255, 0)[0] == 255 && px(&b, 230, 0)[0] >= 229, "blacks +: {:?}", px(&b, 0, 0));
+    let b = render(&r, &Edits { blacks: -100, ..Edits::default() });
+    assert!(px(&b, 25, 0)[0] < 12 && px(&b, 240, 0)[0] >= 238, "blacks -: {:?}", px(&b, 25, 0));
+}
+
+/// A picture with a bright left half and dark right half, optionally veiled by haze.
+fn halves(lo: u8, hi: u8) -> RgbaImage {
+    RgbaImage::from_fn(64, 64, |x, _| {
+        let v = if x < 32 { hi } else { lo };
+        Rgba([v, v, v, 255])
+    })
+}
+
+#[test]
+fn clarity_adds_local_contrast_in_the_mid_tones() {
+    let img = halves(100, 150);
+    let out = render(&img, &Edits { clarity: 100, ..Edits::default() });
+    // Next to the edge the difference grows; far from it nothing moves.
+    let (a, b) = (px(&out, 31, 32)[0] as i32, px(&out, 32, 32)[0] as i32);
+    assert!(a - b > 50 + 10, "edge contrast {} -> {}", 50, a - b);
+    let off = render(&img, &Edits { clarity: -100, ..Edits::default() });
+    assert!((px(&off, 31, 32)[0] as i32 - px(&off, 32, 32)[0] as i32) < 50, "negative softens");
+    assert_eq!(px(&render(&flat(64, 64, [120, 120, 120]), &Edits { clarity: 100, ..Edits::default() }), 5, 5)[0], 120, "flat stays flat");
+}
+
+#[test]
+fn dehaze_lifts_contrast_and_saturation_in_hazy_areas() {
+    let img = halves(170, 190);
+    let out = render(&img, &Edits { dehaze: 100, ..Edits::default() });
+    let before = 20;
+    let after = px(&out, 4, 32)[0] as i32 - px(&out, 60, 32)[0] as i32;
+    assert!(after > before * 2, "contrast {before} -> {after}");
+    let tinted = flat(32, 32, [170, 178, 190]);
+    let o = px(&render(&tinted, &Edits { dehaze: 100, ..Edits::default() }), 3, 3);
+    assert!(o[2] as i32 - o[0] as i32 > 20 * 2, "saturation up: {o:?}");
+    let more = px(&render(&img, &Edits { dehaze: -100, ..Edits::default() }), 4, 32)[0] as i32
+        - px(&render(&img, &Edits { dehaze: -100, ..Edits::default() }), 60, 32)[0] as i32;
+    assert!(more < before, "negative adds haze: {more}");
+}
+
+#[test]
+fn new_sliders_are_off_in_old_edits_and_survive_json() {
+    let old = parse(r#"{"v":1,"exposure":0.5,"vibrance":10}"#).unwrap();
+    assert_eq!((old.whites, old.blacks, old.clarity, old.dehaze), (0, 0, 0, 0));
+    assert!(Edits::default().is_identity());
+    let e = Edits { whites: 10, blacks: -20, clarity: 30, dehaze: -40, ..Edits::default() };
+    assert!(!e.is_identity());
+    assert_eq!(parse(&serde_json::to_string(&e).unwrap()).unwrap(), e);
+    assert!(parse(r#"{"clarity":101}"#).is_err());
+}
+
+#[test]
+fn auto_pulls_a_flat_picture_to_the_full_range() {
+    let flatpic = RgbaImage::from_fn(64, 64, |x, y| {
+        let v = 110 + ((x + y) * 50 / 126) as u8;
+        Rgba([v, v, v, 255])
+    });
+    let e = starbase_photo_edit::auto_enhance(&flatpic, &Edits::default());
+    assert!(e.whites > 0 && e.blacks < 0, "{e:?}");
+    let out = render(&flatpic, &e);
+    let (_, range0) = luma_spread(&flatpic);
+    let (_, range1) = luma_spread(&out);
+    assert!(range1 > range0 * 2.0, "range {range0} -> {range1}");
 }

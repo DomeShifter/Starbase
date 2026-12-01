@@ -67,7 +67,7 @@ jobs:
           git config --global core.longpaths true
           echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       # The fetch scripts call python3; Windows only has python.exe (and a Store stub named python3).

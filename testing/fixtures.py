@@ -35,7 +35,7 @@ import zipfile
 
 from PIL import Image, ImageDraw
 
-SETS = ("dates", "gps", "shapes", "types", "stack")
+SETS = ("dates", "gps", "shapes", "types", "stack", "tones")
 
 # (name, lat, lon): the first three are one London street.
 PLACES = [
@@ -138,6 +138,18 @@ def photos(dir, set="dates"):
             pos = (53.9599 + (i % 5) * 0.0003, -1.0873 + (i // 5) * 0.0005)
             w, h = sizes[i % 4]
             out.append(_save(_image(w, h, 200 + i, f"s{i + 1}"), f"{dir}/stack-{i + 1:02d}.jpg", exif=exif_bytes(taken=when, gps=pos)))
+    elif set == "tones":
+        # dark / bright / flat (low contrast, hazy) test pictures for the editor's tone sliders
+        def tone(name, lo, hi, seed):
+            img = _image(320, 240, seed, name).convert("L").convert("RGB")
+            px = img.load()
+            for y in range(240):
+                for x in range(320):
+                    v = px[x, y][0] / 255.0
+                    g = int(lo + (hi - lo) * v)
+                    px[x, y] = (g, g, min(255, g + 6))
+            return _save(img, f"{dir}/tone-{name}.jpg")
+        out += [tone("dark", 5, 70, 11), tone("bright", 185, 252, 12), tone("flat", 110, 150, 13)]
     elif set == "shapes":
         when = datetime.datetime(2025, 8, 1, 12, 0)
         out.append(_save(_image(300, 400, 1, "portrait"), f"{dir}/shape-portrait.jpg", exif=exif_bytes(taken=when)))
