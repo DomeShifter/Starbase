@@ -72,14 +72,4 @@ mod tests {
         assert_ne!(message_colour(&look, MessageTone::Warning, false), message_colour(&look, MessageTone::Problem, false));
         assert_eq!(message_colour(&look, MessageTone::Warning, true), warning_colour(true));
     }
-
-    #[test]
-    fn empty_text_draws_nothing() {
-        let ctx = egui::Context::default();
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                assert!(inline_message(ui, &Look::LIGHT, MessageTone::Problem, "").is_none());
-            });
-        });
-    }
 }

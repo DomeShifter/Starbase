@@ -1803,7 +1803,13 @@ impl Account {
         back.sort_by_key(|e| e["at"].as_u64());
         self.path_queue = back
             .iter()
-            .map(|e| (Method::Post, format!("api/library-paths/{kind}"), Some(json!({"path": e["path"], "label": e["label"], "id": e["id"], "at": e["at"]}))))
+            .map(|e| {
+                (
+                    Method::Post,
+                    format!("api/library-paths/{kind}"),
+                    Some(json!({"path": e["path"], "label": e["label"], "id": e["id"], "at": e["at"]})),
+                )
+            })
             .collect();
         let said = if self.path_queue.is_empty() { "Change undone." } else { "Change undone. Folders put back." };
         match first.or_else(|| self.path_queue.pop_front()) {
@@ -1826,9 +1832,11 @@ impl Account {
             return;
         };
         let username = me().map(|m| m.username).unwrap_or_default();
-        let lists = [
-            ("drive", "Drive folders", "These folders show in Drive's menu under My files, in this order. Remove only takes a folder off this list; it never deletes it."),
-        ];
+        let lists = [(
+            "drive",
+            "Drive folders",
+            "These folders show in Drive's menu under My files, in this order. Remove only takes a folder off this list; it never deletes it.",
+        )];
         let mut state = json!({"editor": null, "confirm": null});
         let owner = me().is_some_and(|m| m.owner);
         let sections: &[&str] = if owner { &["Your folders", "Server folders", "Storage used"] } else { &["Your folders"] };
@@ -1954,7 +1962,8 @@ impl Account {
             editor["root"] = editor["place"].clone();
             state["editor"] = editor;
         }
-        state["undo"] = json!(self.path_undo.as_ref().map(|u| json!({"kind": u.kind, "path": u.path, "change": u.id.is_some(), "removed": u.removed.len()})));
+        state["undo"] =
+            json!(self.path_undo.as_ref().map(|u| json!({"kind": u.kind, "path": u.path, "change": u.id.is_some(), "removed": u.removed.len()})));
         FOLDERS_STATE.with(|s| *s.borrow_mut() = state);
     }
 
@@ -1969,17 +1978,14 @@ impl Account {
                 let path = entry["path"].as_str().unwrap_or_default().to_string();
                 let label = entry["label"].as_str().unwrap_or_default();
                 let available = entry["available"].as_bool() != Some(false);
-                let row = FolderRow::new(&username, &path, label, available);
-                shown
-                    .push(json!({"path": path, "label": label, "available": entry["available"], "name": row.name, "detail": row.detail}));
+                let row = FolderRow::new(username, &path, label, available);
+                shown.push(json!({"path": path, "label": label, "available": entry["available"], "name": row.name, "detail": row.detail}));
                 let t = format!("settings:folders:{kind}:row:{path}");
                 if self.remove_ask.as_ref().is_some_and(|(k, i)| *k == kind && *i == id) {
                     state["confirm"] = json!({"kind": kind, "path": path, "name": row.name});
                     let question = format!("Take \u{201c}{}\u{201d} off this list?", row.name);
                     let answer = ui
-                        .add_enabled_ui(!self.busy, |ui| {
-                            house::confirm_inline(ui, &t, &question, "Your files stay where they are.", "Remove")
-                        })
+                        .add_enabled_ui(!self.busy, |ui| house::confirm_inline(ui, &t, &question, "Your files stay where they are.", "Remove"))
                         .inner;
                     // The old names stay for scripts: `…:remove-ok`, `…:remove-cancel`.
                     for (from, to) in [("confirm", "remove-ok"), ("cancel", "remove-cancel")] {
@@ -1988,9 +1994,7 @@ impl Account {
                         }
                     }
                     match answer {
-                        Some(true) => {
-                            self.path_call(ctx, Method::Delete, format!("api/library-paths/{kind}/{id}"), None, "Folder removed.", None)
-                        }
+                        Some(true) => self.path_call(ctx, Method::Delete, format!("api/library-paths/{kind}/{id}"), None, "Folder removed.", None),
                         Some(false) => self.remove_ask = None,
                         None => {}
                     }
@@ -2002,13 +2006,7 @@ impl Account {
                         house::list_row(
                             ui,
                             &t,
-                            &house::Row {
-                                icon: Some("folder"),
-                                name: &row.name,
-                                detail: &row.detail,
-                                problem: !available,
-                                actions: &actions,
-                            },
+                            &house::Row { icon: Some("folder"), name: &row.name, detail: &row.detail, problem: !available, actions: &actions },
                         )
                     })
                     .inner;
@@ -2251,7 +2249,8 @@ impl Account {
             ("only", "Only these folders inside it", "Only the folders listed here."),
         ];
         for (n, (name, label, hint)) in choices.into_iter().enumerate() {
-            let r = ui.add_enabled_ui(!self.busy, |ui| house::radio_row(ui, &format!("settings:photos:look:{name}"), &mut mode, n, label, hint)).inner;
+            let r =
+                ui.add_enabled_ui(!self.busy, |ui| house::radio_row(ui, &format!("settings:photos:look:{name}"), &mut mode, n, label, hint)).inner;
             house::target(ctx, &format!("settings:photos:look:{name}"), r.rect);
             if r.changed() {
                 let said = if n == 0 { "Photos looks in all of My files." } else { "Photos looks only in the folders listed." };
@@ -3510,7 +3509,10 @@ mod folder_row_tests {
             removal_warning(&n(&["Music"]), "media"),
             "Saving will remove \u{201c}Music\u{201d} from the list, because it's inside \u{201c}media\u{201d}. Its files stay where they are."
         );
-        assert!(removal_warning(&n(&["A", "B"]), "x").starts_with("Saving will remove \u{201c}A\u{201d} and \u{201c}B\u{201d} from the list, because they're"));
+        assert!(
+            removal_warning(&n(&["A", "B"]), "x")
+                .starts_with("Saving will remove \u{201c}A\u{201d} and \u{201c}B\u{201d} from the list, because they're")
+        );
         assert!(removal_warning(&n(&["A", "B", "C", "D", "E"]), "x").contains("\u{201c}C\u{201d} and 2 more"));
         assert_eq!((list_key("photos-only"), list_key("photos"), list_key("drive")), ("photos_only", "photos", "drive"));
         assert_eq!(entry_name(&json!({"path": "srv/media/Music", "label": ""})), "Music");
