@@ -68,6 +68,8 @@ def run(browser, testn, w):
         assert r.ok, r.text()
         s.pg.reload(wait_until="commit")
         to_albums(s, w)
+        if not s.wait_text(f"album-shared:{ALBUM}", 10):  # Firefox once lost the first tab click (1 in 4 runs)
+            to_albums(s, w)
         assert s.wait_text(f"album-shared:{ALBUM}", 20), tg(s)[:40]
         card = next(c for c in albums(s)["albums"] if c["name"] == ALBUM)
         assert card["people"] == 2 and card["line"] == "2 pictures · shared with 2 people", card
