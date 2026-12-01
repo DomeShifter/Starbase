@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Probe (card 171): after an edit, Escape twice asks "Save changes?"; sample askSave + window every
-100 ms for 2 s to see when and how the question goes away. Cases: title edit, notes edit.
+"""Probe (card 171): after an edit, the first Escape only leaves the field (window stays, no question);
+the second asks "Save changes?", which must then stay: sample askSave + question every 100 ms for 2 s.
+Cases: title edit, notes edit. Want ask=True q=True win=True in every sample.
 Run: kanban-ask-save-probe.py --testn N [--browser chromium|firefox]"""
 import argparse, importlib.util, os, sys, time
 from pathlib import Path
@@ -17,7 +18,11 @@ def main(br, testn):
             s.open("drive", path=f"/?test=&board={bid}"); assert s.wait_text("kanban:card:0:0")
             s.click_text("kanban:expand:0:0"); time.sleep(1)
             s.click_text(field); s.pg.keyboard.type(" zz"); time.sleep(0.5)
-            s.pg.keyboard.press("Escape"); time.sleep(0.7); s.pg.keyboard.press("Escape")
+            s.pg.keyboard.press("Escape"); time.sleep(0.7)
+            t = (s.snapshot() or {}).get("targets") or {}
+            print(br, field, "after first Escape (want ask=False win=True):",
+                  f"ask={s.snapshot('home.kanban.askSave')} win={'kanban:card-window' in t}", flush=True)
+            s.pg.keyboard.press("Escape")
             line = []
             for i in range(20):
                 st = s.snapshot() or {}; t = st.get("targets") or {}

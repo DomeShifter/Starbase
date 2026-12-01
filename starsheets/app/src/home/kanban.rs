@@ -227,10 +227,6 @@ pub(super) struct Kanban {
     card_window: Option<(egui::Rect, egui::Rect, egui::Rect, bool)>,
     /// The card window was asked to close with unsaved edits: "Save changes?" is showing.
     ask_save: bool,
-    /// The input time of the frame that raised "Save changes?". egui can run a second pass of that
-    /// same frame (a new dialog's sizing pass) with the same Escape or click still in it, which used
-    /// to dismiss the question as soon as it appeared (card 171, real input): ignore dismissals then.
-    ask_at: f64,
     /// Someone else saved a newer board while this tab had edits of its own: the newer board waits
     /// here until the user picks "Reload".
     remote: Option<(Board, String)>,
@@ -251,8 +247,6 @@ struct Polled {
 }
 
 const POLL_SECONDS: f64 = 5.0;
-/// Seconds after "Save changes?" opens during which Escape or an outside click does not dismiss it.
-const ASK_GRACE: f64 = 0.4;
 
 /// The board named in the address bar (`?board=<id>`), so a reload, a pasted link and the back
 /// button reopen it.
@@ -980,10 +974,7 @@ impl Kanban {
                 Some(_) => save = !card.title.trim().is_empty(),
                 None => {}
             }
-            // A short grace period, not just "a later frame": on the web the question was still dismissed
-            // a frame or two after it opened (PR #412 re-verify: gone within 100 ms of the second Escape,
-            // even after a title-only edit), so the same Escape/click must not close it.
-            if answer.is_some() || (dismissed && ctx.input(|i| i.time) > self.ask_at + ASK_GRACE) {
+            if answer.is_some() || dismissed {
                 self.ask_save = false;
             }
         } else if out.dismiss {
@@ -995,7 +986,6 @@ impl Kanban {
                 close = true
             } else {
                 self.ask_save = true;
-                self.ask_at = ctx.input(|i| i.time);
             }
         }
         if reload {
