@@ -99,7 +99,7 @@ modules:
       # starsheets/scripts/fetch-upstream.sh fetches). pin-engines.sh keeps the two equal.
       - type: git
         url: https://github.com/DomeShifter/gridcraft.git
-        commit: e3960dae46e8d778b354096f8fdce595050fb6e9
+        commit: 8207a64bb65f895144b432151d1b7d9349677088
         dest: starsheets/upstream/gridcraft
       - cargo-sources-starsheets.json
 
@@ -195,7 +195,7 @@ modules:
       # two equal (pin-engines.sh). slides/Cargo.toml is committed, so gen-cargo.py need not run.
       - type: git
         url: https://github.com/DomeShifter/deckcraft.git
-        commit: 2150b7c5dd448b68245c98da0379b357dcedd431
+        commit: b9518f617bdceaa8549fd5cb6e6658787053ad47
         dest: slides/upstream/deckcraft
       - cargo-sources-slides.json
 

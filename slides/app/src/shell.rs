@@ -450,6 +450,7 @@ impl Shell {
         if ctx.options(|o| o.theme_preference) != want {
             ctx.set_theme(want);
         }
+        crate::pasteprompt::before(&ctx);
         if app.show.is_some() {
             self.presenting = self.presenter.get();
         } else if self.presenting {

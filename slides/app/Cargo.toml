@@ -28,6 +28,8 @@ serde_json = { workspace = true }
 egui_extras = { workspace = true, features = ["svg"] }
 # The save-state icon on the title row (shared with Sheets and Docs).
 starbase-savestate = { path = "../../starsheets/crates/savestate" }
+# The Paste standard: own copy, clipboard read, "Press Ctrl+V now" card (pasteprompt.rs).
+starbase-clipboard = { path = "../../starsheets/crates/clipboard" }
 starbase-design = { path = "../../starsheets/crates/design", features = ["egui"] }
 # The one spell checker's languages, dictionary files and the account's words API (web.rs).
 starbase-spell = { path = "../../starsheets/crates/spell" }
