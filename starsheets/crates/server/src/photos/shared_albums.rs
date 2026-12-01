@@ -19,7 +19,8 @@
 //!   `add` `{"files"}` (Editor: only pictures I may see myself, never locked ones), `remove`
 //!   `{"files"}` (Editor: the files stay); `rename` `{"name"}`, `delete`, `members`
 //!   `{"members": [[username, role]]}` (the whole list, accounts on this server only) and
-//!   `settings` `{"show_places", "show_names"}` (Manager).
+//!   `settings` `{"show_places", "show_names", "link"}` (Manager). `link` on: anyone signed in to
+//!   this server who has the album's address opens it as a Viewer (Drive's "anyone with the link").
 
 use std::collections::{HashMap, HashSet};
 
@@ -87,7 +88,12 @@ fn role_in(al: &Value, owner: &str, me: &str) -> Option<Role> {
     if me == owner {
         return Some(Role::Manager);
     }
-    members_of(al).into_iter().find(|(u, _)| u == me).map(|(_, r)| r)
+    // "Anyone signed in with the link" (card 127 step 10, as Drive's link setting): a Viewer.
+    members_of(al)
+        .into_iter()
+        .find(|(u, _)| u == me)
+        .map(|(_, r)| r)
+        .or_else(|| (!me.is_empty() && al["link"].as_bool() == Some(true)).then_some(Role::Viewer))
 }
 
 /// Whether guests see where the album's pictures were taken (`show_places`) or the names of the
@@ -211,7 +217,7 @@ pub(super) async fn open(app: &Shared, me: Option<auth::User>, owner: String, id
     mark_stars(&mut photos, &stars);
     send_json(
         &json!({
-            "id": al["id"], "owner": members[0]["username"], "name": al["name"], "role": role.name(), "members": members,
+            "id": al["id"], "owner": members[0]["username"], "name": al["name"], "role": role.name(), "members": members, "link": al["link"].as_bool() == Some(true),
             "show_places": shows(&al, "show_places"), "show_names": shows(&al, "show_names"), "photos": photos, "waiting": waiting,
         }),
         200,
@@ -371,6 +377,12 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
                 skipped = gone;
             }
             "settings" => {
+                // "Anyone signed in with the link" is General access (Viewer): the shared rule decides.
+                if let Some(on) = b["link"].as_bool() {
+                    let now = (all[at]["link"].as_bool() == Some(true)).then_some(starbase_design::Role::Viewer);
+                    starbase_design::share_rule::may_set_general(role.shared(), now, on.then_some(starbase_design::Role::Viewer)).map_err(|e| error(403, e))?;
+                    all[at]["link"] = json!(on);
+                }
                 for k in ["show_places", "show_names"] {
                     if let Some(on) = b[k].as_bool() {
                         all[at][k] = json!(on);
@@ -386,7 +398,7 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
         }
         let al = &all[at];
         let out = json!({"id": al["id"], "name": al["name"], "count": files_of(al).len(), "added": if act == "add" { changed.len() } else { 0 }, "ids": changed,
-            "members": al["members"], "show_places": shows(al, "show_places"), "show_names": shows(al, "show_names"), "skipped": skipped});
+            "members": al["members"], "show_places": shows(al, "show_places"), "show_names": shows(al, "show_names"), "link": al["link"].as_bool() == Some(true), "skipped": skipped});
         albums::save_for(a, &owner, all)?;
         Ok(out)
     })

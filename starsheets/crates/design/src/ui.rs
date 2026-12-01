@@ -18,8 +18,14 @@ pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};
 mod view_bar;
 pub use view_bar::*;
+pub mod chip;
 pub mod people_picker;
+pub mod slider;
+pub use slider::{DARK_RAIL, Fill, Slider, slider_row};
 pub mod version_history;
+pub use chip::{ChipIcon, ChipTone, LABEL_COLOURS, due_chip, icon_chip, label_chip, label_chip_removable, label_colour_swatches, label_colours};
+pub mod calendar;
+pub use calendar::{Calendar, CalendarOut, calendar};
 
 const fn rgb(hex: crate::Hex) -> Color32 {
     let [r, g, b] = crate::parts(hex);
@@ -638,6 +644,28 @@ pub fn quiet_button(look: &Look, icon: Option<egui::Image<'static>>, label: &str
     let b = b.frame_when_inactive(on).corner_radius(CornerRadius::same(radius::BUTTON)).min_size(vec2(size::ROW_HEIGHT, size::ROW_HEIGHT));
     if on { b.fill(look.selected) } else { b }
 }
+
+/// A dropdown button: a normal outlined button in the normal text colour (never dim, so it does
+/// not look like a label), an optional icon, the current choice as its word and a small arrow at
+/// the right showing that it opens a menu. Open the menu from the response with
+/// `egui::Popup::menu(&r)`. `enabled` false = greyed (a viewer who may not change the choice).
+/// Docs' Editing / Suggesting / Viewing is its first user.
+#[must_use = "add it with ui.add(…) and open its menu from the response"]
+pub fn dropdown_button(look: &Look, icon: Option<egui::Image<'static>>, label: &str, min_width: f32) -> egui::Button<'static> {
+    let t = RichText::new(label.to_string()).size(text::BODY).color(look.text);
+    let b = match icon.map(|i| i.fit_to_exact_size(vec2(ICON_SIZE, ICON_SIZE))) {
+        Some(img) => egui::Button::image_and_text(img, t),
+        None => egui::Button::new(t),
+    };
+    b.shortcut_text(RichText::new(DROPDOWN_ARROW).size(text::BODY).color(look.text))
+        .fill(look.card)
+        .stroke(Stroke::new(1.0, look.edge))
+        .corner_radius(CornerRadius::same(radius::BUTTON))
+        .min_size(vec2(min_width, size::ROW_HEIGHT))
+}
+
+/// The arrow [`dropdown_button`] ends with.
+pub const DROPDOWN_ARROW: &str = "\u{25be}";
 
 // ---------------------------------------------------------------- menus (guide section 8)
 

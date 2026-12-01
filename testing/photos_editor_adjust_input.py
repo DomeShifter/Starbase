@@ -5,9 +5,9 @@ Seed first: python3 -I testing/seed.py --url <URL> --password adapassword --set 
 Run: photos_editor_adjust_input.py http://<host>:<port> --browser chromium|firefox
 Checks: Light and Colour group heads; a real click folds a group; a real click on a slider's left half
 sets a negative value; the group Reset shows only then and zeroes only its group; Tab to a slider and
-the arrow keys nudge it (Shift = 10 steps); Auto fix and Red eye both exist; "Reset all edits" is in the
+the arrow keys nudge it (Shift = 10 steps); a double click resets it (card 97 P0); Auto fix and Red eye both exist; "Reset all edits" is in the
 panel's menu (not loose) and works from there. Shots: <browser>-pe4-N-*."""
-import os, sys, time
+import os, subprocess, sys, time
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 import starbase_ui as ui
 
@@ -79,6 +79,25 @@ def main():
     S.key("shift+Left")
     v2 = (ed().get("edits") or {}).get("contrast") or 0
     rec("Shift+arrow left moves ten steps", v1 - v2 == 10, f"{v1} -> {v2}")
+    # Double-click puts a slider back to 0 (the shared slider part, card 97 P0).
+    S.double_click_text("photo_edit:slider:contrast"); time.sleep(0.8)
+    v3 = (ed().get("edits") or {}).get("contrast")
+    rec("double-click resets the slider to 0", v3 == 0, f"{v2} -> {v3}")
+    # Real drag (card 97 P0): press on the Contrast handle (middle, 0), move right by a quarter of the width, release.
+    import subprocess
+    c = tgt("photo_edit:slider:contrast"); w = sz("photo_edit:slider:contrast")[0]
+    rec("contrast slider has a width", bool(c) and w > 0, str(w))
+    S._at(c[0], c[1]); subprocess.run(["xdotool", "mousedown", "1"], check=True); time.sleep(0.2)
+    for i in range(1, 6): S._at(c[0] + w * 0.05 * i, c[1])
+    subprocess.run(["xdotool", "mouseup", "1"], check=True); time.sleep(0.8)
+    vd = (ed().get("edits") or {}).get("contrast")
+    rec("drag right by a quarter raises contrast about half way", vd is not None and 30 <= vd <= 70, str(vd))
+    S.click_text("photo_edit:undo"); time.sleep(0.8)
+    vu = (ed().get("edits") or {}).get("contrast")
+    rec("Undo takes the whole drag back (one step)", vu == 0, f"{vd} -> {vu}")
+    S.click_text("photo_edit:redo"); time.sleep(0.8)
+    vr = (ed().get("edits") or {}).get("contrast")
+    rec("Redo brings the drag back", vr == vd, f"{vu} -> {vr}")
     # Reset all lives in the menu.
     S.click_text("photo_edit:menu"); time.sleep(1)
     rec("menu has Reset all edits", bool(tgt("Reset all edits")))
@@ -86,6 +105,16 @@ def main():
     S.click_text("Reset all edits"); time.sleep(1)
     e = ed().get("edits") or {}
     rec("Reset all edits clears every slider", all((e.get(k) or 0) == 0 for k in ("contrast", "tint", "saturation", "shadows")))
+    # Smoke (card 109): the wheel scrolls the panel under the pointer (a short window so it overflows).
+    S.pg.set_viewport_size({"width": 1280, "height": 560}); time.sleep(2)
+    y0 = (tgt("photo_edit:slider:contrast") or [0, None])[1]; pc = tgt("photo_edit:panel")
+    if y0 is None or not pc:
+        rec("wheel scrolls the panel", False, "contrast slider or panel target missing")
+    else:
+        S._at(pc[0], pc[1])
+        for _ in range(3): subprocess.run(["xdotool", "click", "5"], check=True); time.sleep(0.3)
+        time.sleep(1); y1 = (tgt("photo_edit:slider:contrast") or [0, -1e9])[1]
+        rec("wheel scrolls the panel", y1 < y0 - 20, f"contrast y {y0:.0f} -> {y1:.0f}")
     S.hook("home:photos:edit", open=False); time.sleep(1)
     print("RESULT", "PASS" if all(res) else "FAIL"); sys.exit(0 if all(res) else 1)
 
