@@ -2007,7 +2007,9 @@ fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
                 Some(img) => Button::image_and_text(img, text),
                 None => Button::new(text),
             };
-            if ui.add(item.selected(to == mode).min_size(vec2(300.0, 44.0))).clicked() {
+            let row = ui.add(item.selected(to == mode).min_size(vec2(300.0, 44.0)));
+            target(ui.ctx(), &format!("mode:{title}"), row.rect);
+            if row.clicked() {
                 set_mode(app, to);
                 ui.close();
             }
