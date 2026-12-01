@@ -19,6 +19,7 @@ pub use message_bar::{Message, MessageBarOut, message_bar};
 mod view_bar;
 pub use view_bar::*;
 pub mod people_picker;
+pub mod share_dialog;
 pub mod version_history;
 
 const fn rgb(hex: crate::Hex) -> Color32 {
@@ -836,6 +837,62 @@ fn footer(ui: &mut Ui, labels: &[&str], pick: impl Fn(usize, &str) -> (Pill, boo
     });
     out.reverse();
     out
+}
+
+/// [`dialog_footer`] with one more (secondary) button at the LEFT edge of the same row, e.g. the
+/// Share window's "Copy link" left of Cancel / Done. Returns the left button, then the others in
+/// `labels` order.
+pub fn dialog_footer_left(ui: &mut Ui, look: &Look, left: &str, labels: &[&str], main_enabled: bool) -> (Response, Vec<Response>) {
+    ui.add_space(space::XL - space::S);
+    let mut out = Vec::with_capacity(labels.len());
+    let row = ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = space::S;
+        for (i, l) in labels.iter().enumerate().rev() {
+            let main = i + 1 == labels.len();
+            let b = if main { primary_button(look, l) } else { secondary_button(look, l) };
+            out.push(ui.add_enabled(!main || main_enabled, b));
+        }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(secondary_button(look, left))).inner
+    });
+    out.reverse();
+    (row.inner, out)
+}
+
+/// A small rounded label ("New", "Selected (12)"): accent-tinted when `on`, outlined otherwise.
+/// Clickable (the caller decides whether a click means anything).
+pub fn chip(look: &Look, label: &str, on: bool) -> egui::Button<'static> {
+    let (fill, ink) = if on { (look.selected, look.accent) } else { (Color32::TRANSPARENT, look.text) };
+    egui::Button::new(RichText::new(label.to_string()).size(text::NOTE).color(ink))
+        .fill(fill)
+        .stroke(if on { egui::Stroke::NONE } else { egui::Stroke::new(1.0, look.edge) })
+        .corner_radius(CornerRadius::same(12))
+        .min_size(vec2(0.0, 22.0))
+}
+
+/// A question that is NOT destructive enough for red ("Discard changes?"): title, one line, then
+/// `keep` (secondary) and the blue `action` button. Same answers and rects as [`confirm_dialog_at`].
+pub fn question_dialog(ctx: &egui::Context, look: &Look, id: &str, title: &str, line: &str, keep: &str, action: &str) -> (Confirm, Vec<egui::Rect>) {
+    let frame = Frame::new()
+        .fill(look.card)
+        .inner_margin(Margin::same(space::XL as i8))
+        .corner_radius(CornerRadius::same(DIALOG_RADIUS))
+        .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
+    let shown = egui::Modal::new(egui::Id::unique(("starbase_question", id))).frame(frame).show(ctx, |ui| {
+        ui.set_width(312.0);
+        ui.label(RichText::new(title).size(text::TITLE).color(look.text));
+        ui.add_space(space::M);
+        ui.label(RichText::new(line).size(text::BODY).color(look.dim));
+        dialog_footer(ui, look, &[keep, action], true)
+    });
+    let rects = shown.inner.iter().map(|r| r.rect).collect();
+    let answer = if shown.inner.get(1).is_some_and(Response::clicked) {
+        Confirm::Yes
+    } else if shown.inner.first().is_some_and(Response::clicked) || shown.should_close() {
+        Confirm::Cancel
+    } else {
+        Confirm::Open
+    };
+    (answer, rects)
 }
 
 /// What the user did with a [`confirm_dialog`].

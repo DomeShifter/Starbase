@@ -27,7 +27,6 @@ pub(crate) struct Palette {
     pub accent: Color32,
     pub notice: Color32,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub error: Color32,
 }
 
 use starbase_design::current::docs as d;
@@ -53,7 +52,6 @@ static LIGHT: Palette = Palette {
     active: rgb(d::LIGHT.active),
     accent: rgb(d::LIGHT.accent),
     notice: rgb(d::LIGHT.notice),
-    error: rgb(d::LIGHT.error),
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -72,7 +70,6 @@ static DARK: Palette = Palette {
     active: rgb(d::DARK.active),
     accent: rgb(d::DARK.accent),
     notice: rgb(d::DARK.notice),
-    error: rgb(d::DARK.error),
 };
 
 #[cfg(target_arch = "wasm32")]
