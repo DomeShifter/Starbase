@@ -46,6 +46,14 @@ def main():
                 s.click_text(f"{p}:menu"); time.sleep(2)
                 ks = [k for k in tg() if k.startswith(pre)]
             return ks
+        def reveal(key):
+            """Wheel the tree until the row's rect is inside the window (rows below "More folders below" are clipped)."""
+            for _ in range(8):
+                r = tg().get(key)
+                if not r or 60 < r[1] and r[3] < 800 - 40:
+                    return
+                tr = tg().get(f"{p}:tree:row:" + (tree().get("rows") or [""])[0]) or [20, 450, 280, 470]
+                s.pg.mouse.move(tr[0] + 40, 600); s.pg.mouse.wheel(0, 200 if r[3] >= 760 else -200); time.sleep(0.8)
         def open_path(path):
             """Expand each folder above `path` with its tree arrow, then click the row (real clicks)."""
             parts = path.split("/")
@@ -59,9 +67,10 @@ def main():
                 rid = hit[0][len(pre):]
                 if i < len(parts):
                     if rid not in (tree().get("expanded") or []):
+                        reveal(f"{p}:tree:toggle:{rid}")
                         s.click_text(f"{p}:tree:toggle:{rid}"); time.sleep(1.5)
                 else:
-                    s.click_text(hit[0]); time.sleep(3)
+                    reveal(hit[0]); s.click_text(hit[0]); time.sleep(3)
             return True
         if w < 760:
             s.click_text(f"{p}:menu"); time.sleep(2)

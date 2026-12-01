@@ -1384,7 +1384,7 @@ impl Home {
             Some(View::Mine(p)) => walk(
                 &mut parts,
                 self.mine_root().unwrap_or(&self.space),
-                if self.accounts { "Starbase Drive".into() } else { "All files".into() },
+                if self.accounts { "My files".into() } else { "All files".into() },
                 &p,
                 &View::Mine,
             ),
