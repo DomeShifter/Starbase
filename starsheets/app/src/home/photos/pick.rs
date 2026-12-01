@@ -133,7 +133,7 @@ pub(super) fn sel_rows(in_album: bool) -> Vec<(Act, &'static str, &'static str, 
         (Act::AddTo, "photo_library", "Add to album", true),
         (Act::Favourite, "star", "Favourite", true),
         (Act::Download, "download", "Download", true),
-        (Act::Share, "share", "Share", true),
+        (Act::Share, "share", "Share", false),
         (Act::Delete, "delete", "Move to bin", true),
     ];
     if in_album {
@@ -952,11 +952,11 @@ fn download(href: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// Card 127 step 10: Share sits on the selection bar; guests can't share; several pictures
+    /// Card 127 step 10: Share sits in the selection bar's More menu; guests can't share; several pictures
     /// go out as a named album.
     #[test]
     fn the_selection_bar_shares() {
-        assert!(sel_rows(false).iter().any(|r| r.0 == Act::Share && r.3));
+        assert!(sel_rows(false).iter().any(|r| r.0 == Act::Share && !r.3));
         assert!(!guest_may(Act::Share, true));
         assert_eq!(share_album_name(3), "Shared 3 photos");
     }
