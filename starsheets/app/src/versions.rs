@@ -143,7 +143,7 @@ impl History {
     /// returns the Undo ask once clicked.
     pub fn restored_ui(&mut self, ctx: &egui::Context) -> Option<Ask> {
         let st = self.restored.as_mut().filter(|s| s.toast.is_some())?;
-        let out = vh::restore_toast(ctx, &theme::look(), ctx.screen_rect(), st);
+        let out = vh::restore_toast(ctx, &theme::look(), egui::Rect::NOTHING, st);
         for (name, r) in &out.targets {
             house::target(ctx, name, *r);
         }
@@ -510,7 +510,7 @@ mod tests {
         h.restored_message("25 November, 06:40".into());
         let ctx = egui::Context::default();
         let mut ask = None;
-        let _ = ctx.run(egui::RawInput::default(), |c| ask = h.restored_ui(c));
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| ask = h.restored_ui(ui.ctx()));
         assert_eq!(ask, None);
         let names: Vec<String> = house::targets(&ctx).as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
         assert!(names.iter().any(|n| n == "message-bar:action"), "the shared bar with Undo shows: {names:?}");
