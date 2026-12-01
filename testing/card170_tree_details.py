@@ -50,10 +50,12 @@ def main():
             """Wheel the tree until the row's rect is inside the window (rows below "More folders below" are clipped)."""
             for _ in range(8):
                 r = tg().get(key)
-                if not r or 60 < r[1] < 800 - 40:  # targets are CENTRES [x, y]
+                fd = tg().get(f"{p}:tree:find")  # the tree list starts below Find a folder (rows above it are clipped)
+                top = fd[1] + 50 if fd else 60
+                if not r or top < r[1] < 800 - 40:  # targets are CENTRES [x, y]
                     return
                 tr = tg().get(f"{p}:tree:row:" + (tree().get("rows") or [""])[0]) or [150, 450]
-                s.pg.mouse.move(tr[0], 600); s.pg.mouse.wheel(0, 200 if r[1] >= 760 else -200); time.sleep(0.8)
+                s.pg.mouse.move(tr[0], 600); s.pg.mouse.wheel(0, 120 if r[1] >= 760 else -120); time.sleep(0.8)
         def shut():
             """Narrow windows: the tree lives in the menu drawer; close it so the content gets the clicks."""
             if w < 760 and any(k.startswith(pre) for k in tg()):
@@ -83,7 +85,17 @@ def main():
                         reveal(f"{p}:tree:toggle:{rid}")
                         s.click_text(f"{p}:tree:toggle:{rid}"); time.sleep(1.5)
                 else:
-                    reveal(hit[0]); s.click_text(hit[0]); time.sleep(3)
+                    # The row must really open: the header title names it (a click during a tree
+                    # scroll animation can land on the wrong row); one retry, then report what is open.
+                    for _ in range(2):
+                        reveal(hit[0]); time.sleep(1); print("  click", hit[0], tg().get(hit[0]), flush=True); s.click_text(hit[0]); time.sleep(3)
+                        if (head().get("title") or "") == parts[-1]:
+                            break
+                        hit = [k for k in rows() if k[len(pre):] == sub or k[len(pre):].endswith(":" + sub)] or hit
+                    ok = (head().get("title") or "") == parts[-1]
+                    if not ok:
+                        s.shot(f"card170-{br}-{app}-{w}-{theme}-notopened"); print("  at", hit[0], tg().get(hit[0]), "title", head().get("title"), flush=True)
+                    return ok
             return True
         if w < 760:
             s.click_text(f"{p}:menu"); time.sleep(2)
@@ -143,7 +155,8 @@ def main():
         key = "photos:tile:0" if app == "photos" else (items[0] if items else "item:<none in the folder>")
         r0 = tg().get(key)
         if not r0:
-            rec("smoke: content item present", False, key)
+            s.shot(f"card170-{br}-{app}-{w}-{theme}-noitem")
+            rec("smoke: content item present", False, f"{key}; targets {sorted(tg())[:30]}")
         else:
             s.click_text(key) if app == "drive" else None
             s.pg.keyboard.press("Escape") if app == "drive" else None
