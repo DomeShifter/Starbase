@@ -163,7 +163,7 @@ async fn two_people_saving_at_once_both_land_person_by_person() {
 async fn folders_follow_the_same_rules() {
     let w = world().await;
     let url = "/api/folders/sharing?path=boss%2FTeam";
-    assert_eq!(post(&w.app, &w.ip, "/api/folders?path=boss&name=Team", &w.boss, json!({})).await.status, 200);
+    assert_eq!(post(&w.app, &w.ip, "/api/folders?path=boss&name=Team", &w.boss, json!({})).await.status, 201, "folder made");
     assert_eq!(post(&w.app, &w.ip, url, &w.boss, json!({"people": {"ann": "edit", "vic": "view"}})).await.status, 200);
     let g = post(&w.app, &w.ip, url, &w.ann, json!({"people": {"dan": "view"}, "link": "comment"})).await;
     assert_eq!(g.status, 200, "{:?}", g.json);
