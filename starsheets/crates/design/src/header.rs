@@ -314,12 +314,12 @@ fn saved_for(ui: &Ui, kind: SaveKind) -> f64 {
 /// [`MENU_TEXT`] in the header [`font`], [`Look::text`]; hover and open fill from `look`. `popup`
 /// is the app's own dropdown style (`None` = egui's menu style). Every app's `Part::Menu` draws
 /// through this; a test checks no app draws its own.
-pub fn menu_title(
+pub fn menu_title<R>(
     ui: &mut Ui,
     look: &Look,
     title: &str,
     popup: Option<egui::style::StyleModifier>,
-    add: impl FnOnce(&mut Ui),
+    add: impl FnOnce(&mut Ui) -> R,
 ) -> egui::Response {
     menu_bar_look(ui, look);
     let text = RichText::new(title).font(font(ui.ctx(), MENU_TEXT)).color(look.text);

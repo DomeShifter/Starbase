@@ -104,6 +104,12 @@ pub fn remembered() -> (bool, bool) {
     FLAGS.with(|f| f.get())
 }
 
+/// After `POST api/logout` (Docs, Slides; same call as Drive): the provider's sign-out address when
+/// the server gave a web one (single sign-on), else Drive's start (the sign-in form).
+pub fn signed_out_address(logout_url: Option<&str>) -> String {
+    logout_url.filter(|u| u.starts_with("https://") || u.starts_with("http://")).map_or_else(|| "../".to_string(), str::to_string)
+}
+
 /// Where Docs and Slides send the browser for a row: Drive, which opens that dialog (or signs out).
 pub fn drive_address(action: Action) -> String {
     format!("../?account={}", action.key())
@@ -282,6 +288,9 @@ mod tests {
             assert_eq!(Action::from_key(a.key()), Some(a));
         }
         assert_eq!(Action::from_key("bogus"), None);
-        assert_eq!(drive_address(Action::SignOut), "../?account=signout");
+        assert_eq!(drive_address(Action::Settings), "../?account=settings");
+        assert_eq!(signed_out_address(None), "../");
+        assert_eq!(signed_out_address(Some("javascript:x")), "../");
+        assert_eq!(signed_out_address(Some("https://id.example/end")), "https://id.example/end");
     }
 }

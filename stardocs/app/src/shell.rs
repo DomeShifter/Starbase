@@ -2130,12 +2130,17 @@ impl Shell {
                 starbase_design::header::Part::Extras => None,
             })
         });
-        // A row of the shared account menu: Drive opens that dialog, or signs out (card 155).
+        // A row of the shared account menu (card 155): Sign out here, in place; the dialogs
+        // (Settings, People…) open in Drive for now.
         #[cfg(target_arch = "wasm32")]
-        if let Some(action) = out.account.action
-            && let Some(w) = web_sys::window()
-        {
-            let _ = w.location().set_href(&starbase_design::account::drive_address(action));
+        match out.account.action {
+            Some(starbase_design::account::Action::SignOut) => crate::server::sign_out(),
+            Some(action) => {
+                if let Some(w) = web_sys::window() {
+                    let _ = w.location().set_href(&starbase_design::account::drive_address(action));
+                }
+            }
+            None => {}
         }
         if let Some(slug) = out.switch {
             go_app(link, slug);
