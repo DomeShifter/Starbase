@@ -186,6 +186,9 @@ impl Files {
             }
             self.handle(app, ctx, r);
         }
+        if let Some(ask) = self.history.restored_ui(ctx) {
+            self.history_ask(app, ctx, ask);
+        }
         if let (Some((name, folder)), Some(l)) = (crate::live::take_moved(), self.link.as_mut()) {
             l.name = name;
             l.folder = folder;
@@ -487,7 +490,20 @@ impl Files {
                             d.path = None;
                             d.saved = d.wb.clone();
                         }
+                        if let Some(st) = web_sys::window().and_then(|w| w.session_storage().ok().flatten())
+                            && let Ok(Some(note)) = st.get_item(crate::versions::RESTORED_KEY)
+                        {
+                            let _ = st.remove_item(crate::versions::RESTORED_KEY);
+                            if let Some(time) = crate::versions::read_restored_note(&note, &id) {
+                                self.history.restored_message(time);
+                            }
+                        }
                         self.link = Some(Link { doc, id, name, version, folder, saved: modified });
+                        if !self.history.open {
+                            for ask in self.history.take_asks() {
+                                self.history_ask(app, ctx, ask);
+                            }
+                        }
                         self.restore = Some(doc);
                         app.after_engine();
                     }
@@ -735,11 +751,28 @@ impl Files {
             }
             // The server keeps the current content as a version first, so a restore loses nothing;
             // the page then opens the file again.
-            Ask::Restore(v) => {
-                let url = format!("{API}/{}/versions/{}/restore", l.id, enc(&v));
+            // The reloaded page shows the shared "Restored … Undo" message from a sessionStorage
+            // note (Undo restores the server's "Before restore" copy and leaves no new note).
+            Ask::Restore(ref v) | Ask::Undo(ref v) => {
+                let url = format!("{API}/{}/versions/{}/restore", l.id, enc(v));
+                let note = match &ask {
+                    Ask::Restore(_) => self
+                        .history
+                        .list
+                        .iter()
+                        .flatten()
+                        .find(|x| &x.id == v)
+                        .map(|x| crate::versions::restored_note(&l.id, &crate::versions::when(x.saved))),
+                    _ => None,
+                };
                 wasm_bindgen_futures::spawn_local(async move {
                     let reply = match fetch(Method::Post, &url, None, None).await {
-                        Ok((s, ..)) if s < 400 => Reply::Navigate(l.id),
+                        Ok((s, ..)) if s < 400 => {
+                            if let (Some(n), Some(st)) = (note, web_sys::window().and_then(|w| w.session_storage().ok().flatten())) {
+                                let _ = st.set_item(crate::versions::RESTORED_KEY, &n);
+                            }
+                            Reply::Navigate(l.id)
+                        }
                         Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, "restore failed")),
                         Err(e) => Reply::HistoryError(e),
                     };

@@ -15,6 +15,7 @@ use gridcraft_ui_egui::SheetApp;
 use serde_json::Value;
 
 use crate::{house, theme};
+use starbase_design::ui::version_history as vh;
 
 /// The id the server gives the file as it is now.
 pub const CURRENT: &str = "current";
@@ -34,6 +35,8 @@ pub struct Version {
     pub name: String,
     /// It was made by restoring the version saved then (Unix seconds).
     pub restored_from: Option<i64>,
+    /// Made by the server itself: "before-restore" for the copy it keeps just before a restore.
+    pub auto: String,
 }
 
 impl Version {
@@ -44,6 +47,7 @@ impl Version {
             author: v["author"].as_str().unwrap_or("").to_string(),
             name: v["name"].as_str().unwrap_or("").to_string(),
             restored_from: v["restored_from"].as_i64(),
+            auto: v["auto"].as_str().unwrap_or("").to_string(),
         }
     }
 
@@ -72,6 +76,8 @@ pub enum Ask {
     /// Show this version (read-only), [`CURRENT`] for the file as it is now.
     Show(String),
     Restore(String),
+    /// Undo of a restore: put back the "Before restore" copy, with no new "Restored …" message.
+    Undo(String),
     Copy(String),
     /// Name a version ([`CURRENT`] for the file as it is now); an empty name removes it.
     Name(String, String),
@@ -94,12 +100,70 @@ pub struct History {
     /// The naming dialog: which version, the name typed, and whether it takes the keyboard next.
     naming: Option<(String, String, bool)>,
     asks: Vec<Ask>,
+    /// The shared "Restored the … version. … Undo" message (design crate `restore_toast`), set
+    /// after the page reloads from a restore; `toast` is `None` once it is gone.
+    pub restored: Option<vh::HistoryState>,
+    /// Undo was clicked before the list (with the "Before restore" copy) arrived.
+    undo_pending: bool,
+}
+
+/// sessionStorage key carrying "<file id>\n<version time>" across the reload a restore makes.
+pub const RESTORED_KEY: &str = "starsheets.restored";
+
+/// The note a restore leaves for the reloaded page.
+pub fn restored_note(file: &str, time: &str) -> String {
+    format!("{file}\n{time}")
+}
+
+/// The version time in a restore note, when it is for this file.
+pub fn read_restored_note(note: &str, file: &str) -> Option<String> {
+    let (f, t) = note.split_once('\n')?;
+    (f == file && !file.is_empty()).then(|| t.to_string())
 }
 
 impl History {
     /// File › Version history (and the clock beside Share).
     pub fn show(&mut self) {
-        *self = History { open: true, selected: CURRENT.to_string(), asks: vec![Ask::Load, Ask::Show(CURRENT.into())], ..History::default() };
+        // The message of a restore just made stays.
+        let restored = self.restored.take();
+        *self =
+            History { open: true, selected: CURRENT.to_string(), asks: vec![Ask::Load, Ask::Show(CURRENT.into())], restored, ..History::default() };
+    }
+
+    /// The page reopened after restoring the version saved at `time`: show the shared message
+    /// with Undo (the list is fetched for the "Before restore" copy Undo puts back).
+    pub fn restored_message(&mut self, time: String) {
+        let mut st = vh::HistoryState::new(vh::Ymd::new(1970, 1, 1));
+        st.toast = Some(time);
+        self.restored = Some(st);
+        self.asks.push(Ask::Load);
+    }
+
+    /// Draws the restore message on the shared bar and names its parts for the test hook;
+    /// returns the Undo ask once clicked.
+    pub fn restored_ui(&mut self, ctx: &egui::Context) -> Option<Ask> {
+        let st = self.restored.as_mut().filter(|s| s.toast.is_some())?;
+        let out = vh::restore_toast(ctx, &theme::look(), ctx.screen_rect(), st);
+        for (name, r) in &out.targets {
+            house::target(ctx, name, *r);
+        }
+        self.restored_actions(out.actions)
+    }
+
+    /// What the restore message's buttons do: Undo puts back the copy the server kept just before.
+    pub fn restored_actions(&mut self, actions: Vec<vh::Action>) -> Option<Ask> {
+        if actions.contains(&vh::Action::Undo) {
+            if let Some(st) = &mut self.restored {
+                st.toast = None;
+            }
+            self.undo_pending = true;
+        }
+        if !self.undo_pending {
+            return None;
+        }
+        let id = self.list.iter().flatten().find(|v| v.auto == "before-restore")?.id.clone();
+        self.undo_pending = false;
+        Some(Ask::Undo(id))
     }
 
     /// The server's answer to [`Ask::Load`].
@@ -436,6 +500,28 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_restore_shows_the_shared_message_and_undo_puts_back_the_newer_version() {
+        let note = restored_note("f1", "25 November, 06:40");
+        assert_eq!(read_restored_note(&note, "f1").as_deref(), Some("25 November, 06:40"));
+        assert_eq!(read_restored_note(&note, "f2"), None, "another file's note is not shown");
+        let mut h = History::default();
+        h.restored_message("25 November, 06:40".into());
+        let ctx = egui::Context::default();
+        let mut ask = None;
+        let _ = ctx.run(egui::RawInput::default(), |c| ask = h.restored_ui(c));
+        assert_eq!(ask, None);
+        let names: Vec<String> = house::targets(&ctx).as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+        assert!(names.iter().any(|n| n == "message-bar:action"), "the shared bar with Undo shows: {names:?}");
+        // Undo before the list arrived waits for it.
+        assert_eq!(h.restored_actions(vec![vh::Action::Undo]), None);
+        let older = Version { id: "3".into(), ..Version::default() };
+        let kept = Version { id: "9".into(), auto: "before-restore".into(), ..Version::default() };
+        h.loaded(Ok(vec![kept, older]));
+        assert_eq!(h.restored_actions(vec![]), Some(Ask::Undo("9".into())));
+        assert_eq!(h.restored.as_ref().and_then(|s| s.toast.clone()), None, "the message goes");
+    }
 
     #[test]
     fn the_history_reply_lists_the_current_version_first() {
