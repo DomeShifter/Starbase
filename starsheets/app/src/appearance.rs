@@ -37,7 +37,8 @@ pub fn ui(ui: &mut egui::Ui) -> Option<Scheme> {
 }
 
 /// The note under the switch (mockup wording, card 121).
-const NOTE: &str = "Saved to your account, so it is the same in every browser you sign in to.\nPhotos always uses the dark appearance, whatever you choose here.";
+const NOTE: &str =
+    "Saved to your account, so it is the same in every browser you sign in to.\nPhotos always uses the dark appearance, whatever you choose here.";
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 /// What the test hook reports: the choice, what the computer says, and what is showing.

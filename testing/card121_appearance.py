@@ -106,10 +106,25 @@ def main():
             rec(f"smoke {app}: click + typing changes the content", "smokeword" in str(s.snapshot()) or a1 != a0, "")
             s.pg.mouse.move(640, 420); s.pg.mouse.wheel(0, 900); time.sleep(1.5)
             rec(f"smoke {app}: wheel scrolls the content", s.pg.screenshot(clip=clip) != a1, ""); s.shot(f"{br}-8-smoke-{app}")
-    # old Dark switch carries over (own session: the harness theme= option rewrites that key on every load)
+        # leave Dark saved to ada's account for the second browser profile below
+        rec("account choice saved", req.post(f"{s.base}/api/me/appearance", data={"scheme": "dark"}).status == 200)
+    # a second browser profile (fresh storage, computer light): the account's Dark wins, Docs + Slides first (Drive never opened here)
+    with Session(br, base=base, theme="light") as s:
+        s.pg.emulate_media(color_scheme="light")
+        s.pg.add_init_script("localStorage.removeItem('starbase.scheme');localStorage.removeItem('starbase_drive_dark')")
+        s.sign_in("ada")
+        for app in ("docs", "slides"):
+            s.open(app); time.sleep(4)
+            got = (s.snapshot("theme.interface") == "dark") if app == "docs" else s.snapshot("theme.dark")
+            rec(f"second profile: {app} opens dark from the account", got is True, got); s.shot(f"{br}-10-profile2-{app}")
+        s.open("drive", path="/?test"); time.sleep(3)
+        sc = lambda: (s.snapshot("home.account.scheme") or s.snapshot("account.scheme") or {})
+        rec("second profile: Drive shows Dark from the account", sc().get("choice") == "dark", sc()); s.shot(f"{br}-10-profile2-drive")
+    # old Dark switch carries over (own session: the harness theme= option rewrites that key on every load).
+    # bob: nothing saved to his account, so this browser's old switch decides.
     with Session(br, base=base) as s:
         sc = lambda: (s.snapshot("home.account.scheme") or s.snapshot("account.scheme") or {})
-        s.sign_in("ada"); s.open("drive", path="/?test")
+        s.sign_in("bob"); s.open("drive", path="/?test")
         s.pg.add_init_script("if(!sessionStorage.seeded){sessionStorage.seeded=1;localStorage.removeItem('starbase.scheme');localStorage.setItem('starbase_drive_dark','1')}")
         s.open("drive", path="/?test"); time.sleep(2)
         rec("old Dark switch carries over", sc().get("choice") == "dark" and sc().get("dark") is True, sc()); s.shot(f"{br}-7-old-switch")
