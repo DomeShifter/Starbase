@@ -38,6 +38,7 @@ def open_versions(s, name, theme="light"):
     s.open("drive"); time.sleep(2)
     s.pg.evaluate(f"localStorage.setItem('starbase_drive_dark','{1 if theme == 'dark' else 0}')")
     s.pg.reload(); time.sleep(4)
+    s.wait_for(lambda: s.snapshot("home.files") is not None and s._locate("drive:search"), secs=40)  # slow reload: search box not up yet
     s.click_text("drive:search"); subprocess.run(["xdotool", "type", "--delay", "40", name[:-5]]); s.key("Return"); time.sleep(3)
     files = s.snapshot("home.files") or []
     r0 = next((f["rect"] for f in files if f.get("rect")), None)
