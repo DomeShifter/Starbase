@@ -623,7 +623,7 @@ impl PhotoMode {
     }
 
     /// Back to the Library (every picture, no folder): how Photos opens.
-    pub(in crate::home) fn to_library(&mut self) {
+    pub(in crate::home) fn open_library(&mut self) {
         self.shell.scope = shell::Scope::All;
         self.sub = true;
         self.reset_folder();
@@ -1976,7 +1976,7 @@ mod tests {
         // Back from a folder: entering Photos again starts on the Library too.
         pm.shell.scope = shell::Scope::Folder;
         pm.sub = false;
-        pm.to_library();
+        pm.open_library();
         assert_eq!((pm.shell.scope, pm.sub, pm.folder.as_deref()), (shell::Scope::All, true, None));
     }
 
