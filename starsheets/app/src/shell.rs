@@ -1433,24 +1433,18 @@ fn menu_icon(label: &str) -> Option<egui::Image<'static>> {
 }
 
 /// Grey for shortcuts and the submenu arrow, as in Sheets.
-const MENU_GREY: egui::Color32 = egui::Color32::from_rgb(0x80, 0x86, 0x8B);
+const MENU_GREY: egui::Color32 = starbase_design::ui::MENU_KEYS;
 
 /// One menu row: icon (or the same space blank when the menu has icons), 14 px label, and the
 /// shortcut in grey on the right. Rows are 32 px tall and fill the menu's width.
 pub fn menu_row(label: &str, keys: &str, with_icons: bool) -> Button<'static> {
-    let text = RichText::new(label.to_string()).size(crate::house::BODY).color(theme::text());
-    let b = match (menu_icon(label).filter(|_| with_icons), with_icons) {
-        (Some(img), _) => Button::image_and_text(img, text),
+    let icon = match (menu_icon(label).filter(|_| with_icons), with_icons) {
+        (Some(img), _) => Some(img),
         // Keeps the label lined up with its iconed neighbours.
-        (None, true) => match icons::icon("add") {
-            Some(blank) => Button::image_and_text(blank.tint(egui::Color32::TRANSPARENT), text),
-            None => Button::new(text),
-        },
-        (None, false) => Button::new(text),
+        (None, true) => icons::icon("add").map(|blank| blank.tint(egui::Color32::TRANSPARENT)),
+        (None, false) => None,
     };
-    // Always add the (maybe empty) shortcut: its stretch keeps the label at the left.
-    let b = b.shortcut_text(RichText::new(keys.to_string()).size(13.0).color(MENU_GREY));
-    b.frame_when_inactive(false).min_size(vec2(0.0, 32.0))
+    starbase_design::ui::menu_row_button(icon, label, keys, theme::text())
 }
 
 /// Sheets-style menu: flat full-width rows with icons, grey shortcuts, ▸ for submenus, and
@@ -1505,10 +1499,7 @@ pub fn pick_rows_from(ui: &mut Ui, width: f32, items: &[String], current: Option
 
 /// A Sheets menu divider: a light line with 8 px above and below.
 pub fn menu_sep_width(ui: &mut Ui, width: f32) {
-    ui.add_space(8.0);
-    let (r, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
-    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, theme::divider()));
-    ui.add_space(8.0);
+    starbase_design::ui::menu_divider(ui, theme::divider(), width);
 }
 
 /// GridCraft's cell and header menus drawn with our rows (patch 0015).
@@ -1895,11 +1886,12 @@ fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[Item]) -> f32 {
             Sub(label, sub) => {
                 // Google's submenu arrow: `arrow_right` the size of the icons (a picture, so the
                 // entry is still named just by its wording), as in Starbase Docs.
-                let b = menu_row(label, "", with_icons).min_size(vec2(width, 32.0));
-                let b = match icons::icon("arrow_right") {
-                    Some(arrow) => b.right_text(arrow),
-                    None => b.right_text(egui::containers::menu::SubMenuButton::arrow_atom(Some(MENU_GREY))),
+                let icon = match (menu_icon(label).filter(|_| with_icons), with_icons) {
+                    (Some(img), _) => Some(img),
+                    (None, true) => icons::icon("add").map(|blank| blank.tint(egui::Color32::TRANSPARENT)),
+                    (None, false) => None,
                 };
+                let b = starbase_design::ui::menu_sub_button(icon, label, icons::icon("arrow_right"), theme::text(), width);
                 egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| {
                     let width = menu_items(app, ui, sub);
                     // Data › Filter views also lists the sheet's views.

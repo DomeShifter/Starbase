@@ -62,7 +62,61 @@ pub const IMAGE: &[Item] = &[
 /// WordCraft's own, whose Size and Crop would open a ribbon tab StarDocs hides (fork change
 /// StarDocs 0007, `WordApp::set_picture_menu`). They are all WordCraft commands.
 pub fn picture_menu(app: &mut WordApp, ui: &mut Ui) {
-    menu_items(app, ui, &mut Flags::default(), IMAGE, None);
+    context_items(app, ui, IMAGE);
+}
+
+/// The page's right-click menus (text, spelling, table, link, equation, picture) drawn with the
+/// shared menu rows, dividers and submenu rows Sheets' menus use (design crate `menu_row_button`,
+/// `menu_sub_button`, `menu_divider`, `menu_style`; fork change StarDocs 0021,
+/// `WordApp::set_menu_look`). WordCraft still decides what is in them.
+pub const MENU_LOOK: wordcraft_ui_egui::MenuLook = wordcraft_ui_egui::MenuLook {
+    style: |ui| starbase_design::ui::menu_style(ui, &menu_colours(), CONTEXT_WIDTH),
+    row: context_row,
+    sub: |label| starbase_design::ui::menu_sub_button(context_icon(label), label, icons::icon("arrow_right"), menu_colours().text, CONTEXT_WIDTH),
+    sep: |ui| starbase_design::ui::menu_divider(ui, starbase_design::ui::menu_line(crate::theme::is_dark()), ui.min_rect().width().max(1.0)),
+};
+
+/// A right-click menu's width: Sheets' cell menu's (320 px, icons and shortcuts).
+const CONTEXT_WIDTH: f32 = 320.0;
+
+fn menu_colours() -> starbase_design::ui::Look {
+    starbase_design::ui::Look::pick(crate::theme::is_dark())
+}
+
+/// A right-click row's icon, or the same space blank so every label lines up, as in Sheets.
+fn context_icon(label: &str) -> Option<egui::Image<'static>> {
+    icons::menu_icon_name(label).and_then(icons::icon).or_else(|| icons::icon("check").map(|b| b.tint(Color32::TRANSPARENT)))
+}
+
+/// One right-click row: the shared menu row with Docs' icon for the label.
+fn context_row(label: &str, keys: &str) -> Button<'static> {
+    starbase_design::ui::menu_row_button(context_icon(label), label, keys, menu_colours().text)
+}
+
+/// StarDocs' own items (Format › Image for a picture) inside a right-click menu, with the same
+/// shared rows as WordCraft's items around them.
+fn context_items(app: &mut WordApp, ui: &mut Ui, items: &[Item]) {
+    for item in items {
+        match item {
+            Cmd(label, id, p, keys) => {
+                let r = ui.add_enabled(!greyed(app, id), context_row(label, keys));
+                target(ui.ctx(), label, r.rect);
+                if r.clicked() {
+                    run_menu(app, ui.ctx(), &mut Flags::default(), None, id, params(p));
+                    ui.close();
+                }
+            }
+            Sub(label, sub) => {
+                let (r, _) = egui::containers::menu::SubMenuButton::from_button((MENU_LOOK.sub)(label)).ui(ui, |ui| {
+                    (MENU_LOOK.style)(ui);
+                    context_items(app, ui, sub)
+                });
+                target(ui.ctx(), label, r.rect);
+            }
+            Sep => (MENU_LOOK.sep)(ui),
+            _ => {}
+        }
+    }
 }
 
 /// Format › Paragraph styles › Options, also at the foot of the toolbar's style box, as in Docs
@@ -1271,6 +1325,8 @@ impl Shell {
             starbase_design::browser::install_f11();
             // A selected picture's right-click menu: Format › Image's items.
             app.set_picture_menu(Some(picture_menu));
+            // Every right-click menu with the shared menu rows, as Sheets' (StarDocs 0021).
+            app.set_menu_look(Some(MENU_LOOK));
             // Menu Paste by the Paste standard (pasting.rs, crate starbase-clipboard).
             app.set_menu_paste(Some(crate::pasting::menu_paste));
         }
@@ -2877,5 +2933,21 @@ mod share_rule_tests {
         assert_eq!(probe_share(state(true, false)), greyed, "viewer");
         assert_eq!(probe_share(state(false, true)), greyed, "commenter");
         assert_eq!(probe_share(state(false, false)), ShareProbe { shown: true, opened: true, note: false }, "editor");
+    }
+}
+
+#[cfg(test)]
+mod shared_menu_tests {
+    /// The right-click menus use the design crate's shared rows (call-site count), and the host
+    /// hook is installed, so Docs' right-click looks like Sheets'.
+    #[test]
+    fn right_click_menus_use_the_shared_rows() {
+        let src = include_str!("shell.rs");
+        let body = &src[..src.find("mod shared_menu_tests").unwrap()];
+        for (part, at_least) in [("ui::menu_row_button(", 1), ("ui::menu_sub_button(", 1), ("ui::menu_divider(", 1), ("ui::menu_style(", 1)] {
+            assert!(body.matches(part).count() >= at_least, "{part} not used by Docs' right-click menus");
+        }
+        assert!(body.contains("app.set_menu_look(Some(MENU_LOOK))"), "the shared look is not installed");
+        assert!(body.contains("context_items(app, ui, IMAGE)"), "the picture items don't use the shared rows");
     }
 }

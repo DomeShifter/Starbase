@@ -1,0 +1,1 @@
+- Docs: every right-click menu (text, spelling, table, link, equation, picture) now uses the same menu rows as Sheets: icons, text size, spacing, dividers and shortcut hints (WordCraft fork change StarDocs 0021, `set_menu_look`). The shared row, submenu row and divider now live in the design crate and Sheets uses them too.

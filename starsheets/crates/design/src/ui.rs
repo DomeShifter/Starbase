@@ -579,6 +579,48 @@ pub fn menu_row_danger(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, 
     row(ui, look, icon, label, keys, enabled, look.danger)
 }
 
+/// Grey of a menu row's shortcut and submenu arrow.
+pub const MENU_KEYS: Color32 = Color32::from_rgb(0x80, 0x86, 0x8B);
+
+/// One menu row as a button, for menus drawn through a fork's host hook (GridCraft's and
+/// WordCraft's `MenuLook`) and the Sheets and Docs menus: `icon` (pass a transparent icon to keep
+/// the label in line with iconed neighbours), the label in `colour`, and the shortcut grey at the
+/// right. 32 px tall; [`menu_style`] makes it fill the menu's width. The (maybe empty) shortcut's
+/// stretch keeps the label at the left.
+pub fn menu_row_button(icon: Option<egui::Image<'static>>, label: &str, keys: &str, colour: Color32) -> egui::Button<'static> {
+    let words = RichText::new(label.to_string()).size(text::BODY).color(colour);
+    let b = match icon {
+        Some(img) => egui::Button::image_and_text(img, words),
+        None => egui::Button::new(words),
+    };
+    let b = b.shortcut_text(RichText::new(keys.to_string()).size(13.0).color(MENU_KEYS));
+    b.frame_when_inactive(false).min_size(vec2(0.0, MENU_ROW_HEIGHT))
+}
+
+/// A menu row that opens a submenu: [`menu_row_button`] `width` wide with `arrow` (the icon set's
+/// `arrow_right`, a picture so the row is still named by its wording; egui's arrow without one)
+/// at the right edge.
+pub fn menu_sub_button(icon: Option<egui::Image<'static>>, label: &str, arrow: Option<egui::Image<'static>>, colour: Color32, width: f32) -> egui::Button<'static> {
+    let b = menu_row_button(icon, label, "", colour).min_size(vec2(width, MENU_ROW_HEIGHT));
+    match arrow {
+        Some(arrow) => b.right_text(arrow),
+        None => b.right_text(egui::containers::menu::SubMenuButton::arrow_atom(Some(MENU_KEYS))),
+    }
+}
+
+/// A menu divider: a light `line` with 8 px above and below, `width` wide.
+pub fn menu_divider(ui: &mut Ui, line: Color32, width: f32) {
+    ui.add_space(8.0);
+    let (r, _) = ui.allocate_exact_size(vec2(width, 1.0), egui::Sense::hover());
+    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, line));
+    ui.add_space(8.0);
+}
+
+/// The menu divider's colour, light or dark.
+pub fn menu_line(dark: bool) -> Color32 {
+    if dark { rgb(crate::current::sheets::dark::DIVIDER) } else { rgb(crate::current::sheets::DIVIDER) }
+}
+
 /// How long a greyed control's reason note stays after a click or tap, in seconds.
 pub const TAP_SECS: f64 = 3.0;
 
