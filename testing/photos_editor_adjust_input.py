@@ -7,7 +7,7 @@ Checks: Light and Colour group heads; a real click folds a group; a real click o
 sets a negative value; the group Reset shows only then and zeroes only its group; Tab to a slider and
 the arrow keys nudge it (Shift = 10 steps); a double click resets it (card 97 P0); Auto fix and Red eye both exist; "Reset all edits" is in the
 panel's menu (not loose) and works from there. Shots: <browser>-pe4-N-*."""
-import os, sys, time
+import os, subprocess, sys, time
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 import starbase_ui as ui
 
