@@ -33,7 +33,7 @@ const AS_PATH: &str = "/starbase";
 /// hold the recovery key; they sit inside the files folder when that is the top of STORE) and
 /// the photo index with its thumbnails (photos/: made again from the pictures).
 const SKIP: &[&str] =
-    &["!*.tmp", "!.moving-*", "!**/.starbase-bin", "!**/.starbase-restoring-*", "!.starsheets-backup.json", "!**/.starsheets/photos-cache"];
+    &["!*.tmp", "!.moving-*", "!**/.starbase-restoring-*", "!.starsheets-backup.json", "!**/.starsheets/photos-cache"];
 /// The name backups are made under (restic's "host"). A container's own name changes whenever it
 /// is made again, and restic compares a backup with the last one from the same host.
 const HOST: &str = "starbase";
