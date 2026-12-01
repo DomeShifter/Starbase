@@ -1,0 +1,19 @@
+# Every app asks starbase_design::Role what someone may do; fails on a new hand-rolled role-word
+# comparison ("viewer"/"editor"/"owner"…) in app code (card "Shared: viewer/editor/owner rules").
+name: Role rules
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  roles:
+    name: No hand-rolled role checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/check-role-strings.sh

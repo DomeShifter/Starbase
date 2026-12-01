@@ -32,11 +32,11 @@ def check(browser, testn):
         s.wait_text("Copied")
         s.click_text("Cancel")
         time.sleep(1)
-        # --- Version history: Close at the bottom right
+        # --- Version history is the shared side panel now (card 151), not a dialog: its X closes it
         s.hook("slides.history")
-        s.wait_text("Close")
+        s.wait_text("history:close")
         s.shot(f"history-{browser}")
-        s.click_text("Close")
+        s.click_text("history:close")
         time.sleep(1)
         # --- Insert image from Drive: the search box is a named target, Cancel closes
         s.hook("slides.driveImage")
