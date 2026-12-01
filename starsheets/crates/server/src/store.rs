@@ -2418,7 +2418,7 @@ mod tests {
         }
         assert!(!library.join("Big").exists(), "finished only under the lock");
         drop(guard);
-        while library.join("Big").exists().then(|| dir.join("ann/.bin/Big").exists()).unwrap_or(true) {
+        while !library.join("Big").exists() || dir.join("ann/.bin/Big").exists() {
             assert!(t0.elapsed().as_secs() < 20, "never finished");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
