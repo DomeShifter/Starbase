@@ -1,5 +1,6 @@
 //! Toolbar icons: Material Symbols SVGs (Apache-2.0, see app/icons/README.md), embedded at build time.
 
+use starbase_design::topbar::app_logo as design_logo;
 use egui::{Image, ImageSource, vec2};
 
 const ICONS: &[(&str, &[u8])] = &[
@@ -247,7 +248,7 @@ fn logo_slug(name: &str) -> Option<&'static str> {
 /// at 24 px and below); app/favicon.svg, app/stardrive.svg and the other tab icons are the same
 /// simplified drawings.
 pub fn app_logo(slug: &str, size: f32) -> Option<Image<'static>> {
-    starbase_design::topbar::app_logo(slug, size)
+    design_logo(slug, size)
 }
 
 /// The StarDrive logo at `size` px.
