@@ -320,18 +320,32 @@ static FACE: &[u8] = include_bytes!("../../../app/fonts/Roboto-Regular.ttf");
 /// The header font at `size`. Registers [`FAMILY`] when the context has not got it (first frame, or an app
 /// replaced all its fonts); until egui has taken it the proportional font is used for that one frame.
 pub fn font(ctx: &egui::Context, size: f32) -> FontId {
-    let family = egui::FontFamily::Name(FAMILY.into());
+    face_font(ctx, FAMILY, FACE, size)
+}
+
+/// The bold face (Roboto Bold), registered once under this name by [`bold_font`]: section titles use it,
+/// since egui's `strong()` only changes the colour, never the weight.
+pub const BOLD_FAMILY: &str = "sb-bold";
+static BOLD_FACE: &[u8] = include_bytes!("../../../app/fonts/Roboto-Bold.ttf");
+
+/// The bold font at `size` (same one-frame fallback as [`font`]).
+pub fn bold_font(ctx: &egui::Context, size: f32) -> FontId {
+    face_font(ctx, BOLD_FAMILY, BOLD_FACE, size)
+}
+
+fn face_font(ctx: &egui::Context, name: &'static str, face: &'static [u8], size: f32) -> FontId {
+    let family = egui::FontFamily::Name(name.into());
     if ctx.fonts(|f| f.definitions().families.contains_key(&family)) {
         return FontId::new(size, family);
     }
-    let asked = egui::Id::unique("sb-header-font-asked");
+    let asked = egui::Id::unique(("sb-font-asked", name));
     let pass = ctx.cumulative_pass_nr();
     let again = ctx.data_mut(|d| d.get_temp::<u64>(asked)) != Some(pass);
     if again {
         ctx.data_mut(|d| d.insert_temp(asked, pass));
         ctx.add_font(egui::epaint::text::FontInsert::new(
-            FAMILY,
-            egui::FontData::from_static(FACE),
+            name,
+            egui::FontData::from_static(face),
             vec![egui::epaint::text::InsertFontFamily { family: family.clone(), priority: egui::epaint::text::FontPriority::Highest }],
         ));
     }

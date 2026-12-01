@@ -153,6 +153,14 @@ pub fn set_scheme(s: Scheme) {
     starbase_design::scheme::save(s);
 }
 
+/// Takes the choice saved to the account (on sign-in): shown at once and cached in this browser,
+/// without saving it back.
+pub fn adopt_scheme(s: Scheme) {
+    if scheme() != s {
+        set_scheme(s);
+    }
+}
+
 /// Whether the Drive and the apps draw dark: the choice wins over the computer's setting.
 /// (Photos is dark whatever this says, see `sync_dark`.)
 pub fn drive_dark() -> bool {
