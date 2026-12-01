@@ -206,6 +206,9 @@ pub(super) struct Kanban {
     board: Option<Board>,
     inbox: Rc<RefCell<Option<Response>>>,
     editor: Option<(usize, Option<usize>, usize, Card)>,
+    /// The open card as it was when the panel opened (or last merged): the common base for a
+    /// field-by-field merge when a newer board arrives (card 172). `None` for a new card.
+    editor_base: Option<Card>,
     column: Option<ColumnEditor>,
     dragging: Option<CardPosition>,
     filter: String,
@@ -404,9 +407,34 @@ impl Kanban {
     fn take_board(&mut self, board: Board, version: String) {
         // An open card panel keeps its (maybe unsaved) text: it follows its card into the new board,
         // or becomes a new card if that card is gone (card #112).
-        if let Some((from, index, to, card)) = self.editor.take() {
+        // Card 172: the panel's copy is merged field by field with the newer card, so the other
+        // person's tick, label or due date survives the next Apply.
+        if let Some((from, index, to, mut card)) = self.editor.take() {
             let old = self.board.as_ref();
             let place = old.and_then(|old| merge::relocate(old, &board, (from, index, to)));
+            match place {
+                Some((column, Some(i), _)) => {
+                    if let (Some(base), Some(theirs)) = (&self.editor_base, board.columns.get(column).and_then(|c| c.cards.get(i))) {
+                        let (merged, clash) = merge::merge_card(base, &card, theirs);
+                        if clash {
+                            self.notice = Some(format!(
+                                "Someone else changed the same lines of the card \"{}\" while you had it open. Both versions are kept: see the [Clash] note in its description.",
+                                merged.title
+                            ));
+                        }
+                        card = merged;
+                        self.editor_base = Some(theirs.clone());
+                    }
+                }
+                Some((_, None, _)) if index.is_some() => {
+                    self.notice = Some(format!(
+                        "Someone else deleted the card \"{}\" while you had it open. Apply card adds it back as a new card; close the panel to let it go.",
+                        card.title
+                    ));
+                    self.editor_base = None;
+                }
+                _ => {}
+            }
             self.editor = place.map(|(from, index, to)| (from, index, to, card));
         }
         if self.delete_from_archive.is_some_and(|i| i >= board.archive.len()) {
@@ -435,11 +463,11 @@ impl Kanban {
     fn merge_in(&mut self, theirs: Board, version: String) {
         let Some(mine) = self.board.clone() else { return self.take_board(theirs, version) };
         let base = self.base.take().unwrap_or_else(|| mine.clone());
-        let merged = merge::merge(&base, &mine, &theirs, &mut new_uid);
+        let merged = merge::merge(&base, &mine, &theirs);
         if !merged.conflicts.is_empty() {
             let n = merged.conflicts.len();
             self.notice = Some(format!(
-                "Someone else changed {} at the same time as you. Both versions are kept: yours is the card marked \"(your copy)\".",
+                "Someone else changed the same lines of {} at the same time as you. Both versions are kept: see the [Clash] note in its description.",
                 if n == 1 { format!("the card \"{}\"", merged.conflicts[0]) } else { format!("{n} of the same cards") }
             ));
         }
@@ -524,12 +552,19 @@ impl Kanban {
         let columns = self.board.as_ref().map(|b| {
             b.columns
                 .iter()
-                .map(|c| serde_json::json!({ "name": c.name, "cards": c.cards.iter().map(|card| card.title.clone()).collect::<Vec<_>>() }))
+                .map(|c| {
+                    let chips = c.cards.iter().map(|card| card_chips(card, crate::datepicker::today_serial())).collect::<Vec<_>>();
+                    serde_json::json!({ "name": c.name, "cards": c.cards.iter().map(|card| card.title.clone()).collect::<Vec<_>>(), "chips": chips })
+                })
                 .collect::<Vec<_>>()
         });
         serde_json::json!({
             "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(), "landing": self.landing,
             "dirty": self.dirty, "pending": self.pending, "cardDialog": self.editor.is_some(),
+            "cardEdit": self.editor.as_ref().map(|(_, index, _, c)| serde_json::json!({
+                "new": index.is_none(), "title": c.title, "label": c.label, "due": c.due, "description": c.description,
+                "checklist": c.checklist.iter().map(|(done, text)| serde_json::json!({"done": done, "text": text})).collect::<Vec<_>>(),
+            })),
             "cardPanel": { "width": self.card_panel.0, "pushed": self.card_panel.1 },
             "changedElsewhere": self.remote.is_some(), "merges": self.merges, "notice": self.notice, "polls": self.polls, "reloads": self.reloads,
             "numbering": self.board.as_ref().map(|b| b.numbering), "archiveOpen": self.archive_open,
@@ -639,6 +674,7 @@ impl Kanban {
                                         let add = house::icon_button(ui, "add", "Add card", false);
                                         if target(ui, &format!("kanban:add:{index}"), add) {
                                             self.editor = Some((index, None, index, Card::default()));
+                                            self.editor_base = None;
                                         }
                                     }
                                     ui.label(RichText::new(&column.name).strong());
@@ -719,6 +755,7 @@ impl Kanban {
                                                             let expand = house::icon_button(ui, "expand_more", "Expand card", false);
                                                             if target(ui, &format!("kanban:expand:{index}:{card_index}"), expand) {
                                                                 self.editor = Some((index, Some(card_index), index, card.clone()));
+                                                                self.editor_base = Some(card.clone());
                                                             }
                                                         });
                                                         if !card.description.trim().is_empty() {
@@ -737,18 +774,39 @@ impl Kanban {
                                                         }
                                                         if !card.label.is_empty() || !card.due.is_empty() || !card.checklist.is_empty() {
                                                             ui.horizontal_wrapped(|ui| {
+                                                                ui.spacing_mut().item_spacing =
+                                                                    vec2(starbase_design::current::space::S, starbase_design::current::space::XS);
+                                                                let look = theme::look();
+                                                                let at = |ui: &Ui, part: &str, r: egui::Response| {
+                                                                    house::target(
+                                                                        ui.ctx(),
+                                                                        &format!("kanban:chip-{part}:{index}:{card_index}"),
+                                                                        r.rect,
+                                                                    );
+                                                                };
                                                                 if !card.label.is_empty() {
-                                                                    ui.add(egui::Label::new(&card.label).truncate());
+                                                                    let r = blocks::label_chip(ui, card.label.trim(), None);
+                                                                    at(ui, "label", r);
                                                                 }
-                                                                if !card.due.is_empty() {
-                                                                    ui.add(egui::Label::new(&card.due).truncate());
+                                                                let due = starbase_design::days::due(&card.due, crate::datepicker::today_serial());
+                                                                if let Some(r) = blocks::due_chip(ui, look, due.as_ref()) {
+                                                                    at(ui, "due", r);
                                                                 }
                                                                 if !card.checklist.is_empty() {
-                                                                    ui.label(format!(
-                                                                        "{}/{} checklist",
+                                                                    let words = format!(
+                                                                        "{}/{}",
                                                                         card.checklist.iter().filter(|(done, _)| *done).count(),
                                                                         card.checklist.len()
-                                                                    ));
+                                                                    );
+                                                                    let r = blocks::icon_chip(
+                                                                        ui,
+                                                                        look,
+                                                                        blocks::ChipIcon::Check,
+                                                                        &words,
+                                                                        blocks::ChipTone::Plain,
+                                                                    )
+                                                                    .on_hover_text("Checklist items done");
+                                                                    at(ui, "checklist", r);
                                                                 }
                                                             });
                                                         }
@@ -1349,6 +1407,26 @@ impl Card {
     }
 }
 
+/// For the test hook: the chips a card face shows (label colour, due words and tone, checklist).
+fn card_chips(card: &Card, today: i64) -> serde_json::Value {
+    let label = card.label.trim();
+    let due = starbase_design::days::due(&card.due, today);
+    let tone = match &due {
+        Some(starbase_design::days::Due::Today) => "today",
+        Some(starbase_design::days::Due::Overdue(_)) => "overdue",
+        Some(starbase_design::days::Due::Unknown(_)) => "unknown",
+        Some(_) => "later",
+        None => "",
+    };
+    serde_json::json!({
+        "label": label,
+        "labelColour": if label.is_empty() { "" } else { blocks::LABEL_COLOURS[blocks::chip::label_colour_index(label, None)].name },
+        "due": due.map(|d| d.words()).unwrap_or_default(),
+        "dueTone": tone,
+        "checklist": if card.checklist.is_empty() { String::new() } else { format!("{}/{}", card.checklist.iter().filter(|(done, _)| *done).count(), card.checklist.len()) },
+    })
+}
+
 #[cfg(test)]
 mod search_tests {
     use super::*;
@@ -1423,6 +1501,48 @@ mod notice_tests {
         let (after, reload) = *seen.borrow();
         assert_eq!(Some(before), after, "Apply card moved when the newer board arrived");
         assert!(reload.is_some(), "Reload offered");
+    }
+
+    /// Card 172: Ben ticks an item while Ada has the card open and edits its title. A newer board
+    /// arriving must merge into her panel, so her Apply keeps his tick.
+    #[test]
+    fn open_panel_merges_newer_board_then_apply_keeps_both() {
+        let mut k = Kanban::default();
+        let open = Card { uid: 7, title: "Plan".into(), checklist: vec![(false, "Invite".into())], description: "a\nb".into(), ..Card::default() };
+        let mut board = Board::default();
+        board.columns[0].cards.push(open.clone());
+        k.board = Some(board.clone());
+        k.editor = Some((0, Some(0), 0, Card { title: "Plan trip".into(), description: "A\nb".into(), ..open.clone() }));
+        k.editor_base = Some(open.clone());
+        let mut newer = board.clone();
+        newer.columns[0].cards[0].checklist[0].0 = true;
+        newer.columns[0].cards[0].description = "a\nB".into();
+        k.take_board(newer, "v2".into());
+        let (_, index, _, card) = k.editor.as_ref().expect("panel stays open");
+        assert_eq!(*index, Some(0));
+        assert_eq!((card.title.as_str(), card.checklist[0].0, card.description.as_str()), ("Plan trip", true, "A\nB"));
+        assert!(k.notice.is_none(), "no clash: {:?}", k.notice);
+        // A second newer board (nothing else changed) leaves her edits alone: the base moved on.
+        let again = k.board.clone().unwrap();
+        k.take_board(again, "v3".into());
+        assert_eq!(k.editor.as_ref().unwrap().3.title, "Plan trip");
+        assert!(k.editor.as_ref().unwrap().3.checklist[0].0);
+    }
+
+    /// Card 172: the open card was deleted by someone else: a clear message, the text is kept.
+    #[test]
+    fn open_card_deleted_elsewhere_says_so() {
+        let mut k = Kanban::default();
+        let open = Card { uid: 7, title: "Gone".into(), ..Card::default() };
+        let mut board = Board::default();
+        board.columns[0].cards.push(open.clone());
+        k.board = Some(board.clone());
+        k.editor = Some((0, Some(0), 0, open.clone()));
+        k.editor_base = Some(open);
+        board.columns[0].cards.clear();
+        k.take_board(board, "v2".into());
+        assert_eq!(k.editor.as_ref().map(|e| (e.1, e.3.title.clone())), Some((None, "Gone".into())));
+        assert!(k.notice.as_deref().is_some_and(|n| n.contains("deleted the card \"Gone\"")), "{:?}", k.notice);
     }
 
     /// The board's New column button is Drive's "+ New" pill (card 115) and opens the column dialog.

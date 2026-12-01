@@ -424,11 +424,12 @@ mod tests {
         let (plan, linked, public, private, q1) =
             (id("ann/Team/Plan.xlsx"), id("ann/Linked.xlsx"), id("ann/Public.xlsx"), id("ann/Private.xlsx"), id("boss/Q1.xlsx"));
         let team = s.synced_folders().unwrap().iter().find(|(_, p)| *p == "ann/Team").unwrap().0.clone();
-        sharing::update(&s, Item::File(&plan), "ann/Team/Plan.xlsx", &json!({"people": {"bob": "edit", "boss": "view"}})).unwrap();
-        sharing::update(&s, Item::File(&linked), "ann/Linked.xlsx", &json!({"link": "comment"})).unwrap();
-        sharing::update(&s, Item::File(&public), "ann/Public.xlsx", &json!({"public": {"on": true}})).unwrap();
-        sharing::update(&s, Item::Folder(&team), "ann/Team", &json!({"people": {"bob": "view"}})).unwrap();
-        sharing::update(&s, Item::File(&q1), "boss/Q1.xlsx", &json!({"people": {"ann": "edit"}})).unwrap();
+        sharing::update(&s, Item::File(&plan), "ann/Team/Plan.xlsx", &json!({"people": {"bob": "edit", "boss": "view"}}), sharing::Role::Owner)
+            .unwrap();
+        sharing::update(&s, Item::File(&linked), "ann/Linked.xlsx", &json!({"link": "comment"}), sharing::Role::Owner).unwrap();
+        sharing::update(&s, Item::File(&public), "ann/Public.xlsx", &json!({"public": {"on": true}}), sharing::Role::Owner).unwrap();
+        sharing::update(&s, Item::Folder(&team), "ann/Team", &json!({"people": {"bob": "view"}}), sharing::Role::Owner).unwrap();
+        sharing::update(&s, Item::File(&q1), "boss/Q1.xlsx", &json!({"people": {"ann": "edit"}}), sharing::Role::Owner).unwrap();
         let live = crate::publiclink::live_files(&s);
         assert_eq!(live.len(), 1, "one public link");
         let of = |u: &auth::User, f: &str| sharing::Access::new(&s, true, Some(u)).my_file_share(f, live.contains(f));
@@ -456,12 +457,13 @@ mod tests {
         assert!(of(&boss, &q1).is_some(), "the owner's own share shows for them");
 
         // A link that has run out isn't an active share.
-        sharing::update(&s, Item::File(&public), "ann/Public.xlsx", &json!({"public": {"on": true, "expires": "2001-01-31"}})).unwrap();
+        sharing::update(&s, Item::File(&public), "ann/Public.xlsx", &json!({"public": {"on": true, "expires": "2001-01-31"}}), sharing::Role::Owner)
+            .unwrap();
         assert!(crate::publiclink::live_files(&s).is_empty());
 
         // Stop sharing (what the view's "Stop sharing" sends): everything off, the file stays.
         let stop = json!({"people": {"bob": "remove", "boss": "remove"}, "link": "none", "public": {"on": false}});
-        sharing::update(&s, Item::File(&plan), "ann/Team/Plan.xlsx", &stop).unwrap();
+        sharing::update(&s, Item::File(&plan), "ann/Team/Plan.xlsx", &stop, sharing::Role::Owner).unwrap();
         assert_eq!(of(&ann, &plan), None);
         assert!(s.root.join("ann/Team/Plan.xlsx").is_file());
         assert_eq!(sharing::file_role(&s, true, Some(&bob), &plan), Role::View, "the folder's own share still applies");
@@ -485,8 +487,9 @@ mod tests {
         let (plan, q1) = (id("ann/Team/Plan.xlsx"), id("boss/Shared/Q1.xlsx"));
         let folders = s.synced_folders().unwrap();
         let shared = folders.iter().find(|(_, p)| *p == "boss/Shared").unwrap().0.clone();
-        sharing::update(&s, Item::File(&q1), "boss/Shared/Q1.xlsx", &json!({"people": {"bob": "edit", "ann": "view"}})).unwrap();
-        sharing::update(&s, Item::Folder(&shared), "boss/Shared", &json!({"people": {"bob": "view"}})).unwrap();
+        sharing::update(&s, Item::File(&q1), "boss/Shared/Q1.xlsx", &json!({"people": {"bob": "edit", "ann": "view"}}), sharing::Role::Owner)
+            .unwrap();
+        sharing::update(&s, Item::Folder(&shared), "boss/Shared", &json!({"people": {"bob": "view"}}), sharing::Role::Owner).unwrap();
         set_star(&s, &bob, "f:x", true).unwrap();
 
         auth::remove(&s, "bob").unwrap();
@@ -526,7 +529,7 @@ mod tests {
         let (q1, private) = (id("ann/Team/Sub/Q1.xlsx"), id("ann/Private.xlsx"));
         let team = s.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Team").unwrap().0;
         assert_eq!(sharing::file_role(&s, true, Some(&bob), &q1), Role::None);
-        sharing::update(&s, Item::Folder(&team), "ann/Team", &json!({"people": {"bob": "edit"}})).unwrap();
+        sharing::update(&s, Item::Folder(&team), "ann/Team", &json!({"people": {"bob": "edit"}}), sharing::Role::Owner).unwrap();
         let a = sharing::Access::new(&s, true, Some(&bob));
         assert_eq!(a.file_role(&q1), Role::Edit, "inside a shared folder");
         assert_eq!(a.folder_role("ann/Team/Sub"), Role::Edit);

@@ -345,11 +345,11 @@ pub fn menu_bar_look(ui: &mut Ui, look: &Look) {
     }
 }
 
-/// The header's own face: Roboto Regular (OFL 1.1, `starsheets/app/fonts/OFL.txt`), registered once under
+/// The header's own face: Roboto Regular (OFL 1.1, `starsheets/crates/design/roboto/OFL.txt`), registered once under
 /// this name by [`font`], so no app's own font install (Docs' Inter, Slides' Inter, Sheets' Roboto roles)
 /// can change the header's widths. Every header text goes through [`font`], never `FontId::proportional`.
 pub const FAMILY: &str = "sb-header";
-static FACE: &[u8] = include_bytes!("../../../app/fonts/Roboto-Regular.ttf");
+use crate::fonts::roboto::REGULAR as FACE;
 
 /// The header font at `size`. Registers [`FAMILY`] when the context has not got it (first frame, or an app
 /// replaced all its fonts); until egui has taken it the proportional font is used for that one frame.

@@ -1083,6 +1083,7 @@ impl Shell {
                 Some(d) => d.new_presentation(),
                 None => {
                     app.run("file.new", json!({}))?;
+                    crate::fonts::default_look(&mut app.session);
                 }
             },
             "home" => drive.ok_or("not opened from Starbase")?.home(),

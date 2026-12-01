@@ -1,0 +1,179 @@
+//! Sharing rules through the real router, as NON-owners (card 159 step A0, with card 164): who
+//! may share, the per-person diff, owner-only settings, deleted accounts and saves at once.
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::Shared;
+use crate::tests::{Got, cookie_of, owned, post, send};
+
+struct World {
+    app: Shared,
+    ip: String,
+    boss: String,
+    /// ann can change, cat can comment, vic can view, eve has no access; dan has an account.
+    ann: String,
+    cat: String,
+    vic: String,
+    eve: String,
+    file: String,
+}
+
+async fn world() -> World {
+    let (app, ip, boss) = owned().await;
+    let mut c = Vec::new();
+    for who in ["ann", "cat", "vic", "eve", "dan"] {
+        let g = post(&app, &ip, "/api/users", &boss, json!({"username": who, "name": who, "password": format!("{who}password")})).await;
+        assert_eq!(g.status, 200, "{:?}", g.json);
+        c.push(cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": who, "password": format!("{who}password")})).await));
+    }
+    let file = send(&app, &ip, "POST", "/api/files?name=Sums.xlsx", &boss, &[], b"sheet".to_vec()).await.json["id"].as_str().unwrap().to_string();
+    let w = World { app, ip, boss, ann: c[0].clone(), cat: c[1].clone(), vic: c[2].clone(), eve: c[3].clone(), file };
+    let g = w
+        .save(
+            &w.boss.clone(),
+            json!({"people": {"ann": "edit", "cat": "comment", "vic": "view"}, "keep_location": true,
+        "public": {"on": true, "expires": "2099-01-31", "password": "secretpassword"}}),
+        )
+        .await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    w
+}
+
+impl World {
+    async fn save(&self, who: &str, body: Value) -> Got {
+        post(&self.app, &self.ip, &format!("/api/files/{}/sharing", self.file), who, body).await
+    }
+    fn now(&self) -> Value {
+        describe(&self.app.store, Item::File(&self.file), "boss/Sums.xlsx", Role::Owner)
+    }
+}
+
+fn people(v: &Value) -> Vec<(String, String)> {
+    v["people"].as_array().unwrap().iter().map(|p| (p["username"].as_str().unwrap().into(), p["role"].as_str().unwrap().into())).collect()
+}
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+}
+
+#[tokio::test]
+async fn a_co_editor_shares_a_diff_and_the_owners_public_link_stays() {
+    let w = world().await;
+    let before = w.now();
+    // Ann (can change) adds Dan and opens General access up to her own role.
+    let g = w.save(&w.ann, json!({"people": {"dan": "edit"}, "link": "edit"})).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    let want = pairs(&[("boss", "owner"), ("ann", "edit"), ("cat", "comment"), ("vic", "view"), ("dan", "edit")]);
+    assert_eq!(people(&g.json), want, "the reply holds the fresh list, everyone else untouched");
+    assert_eq!(g.json["skipped"], json!([]));
+    let after = w.now();
+    assert_eq!(after["public"], before["public"], "token, expiry and password are the owner's");
+    assert_eq!(after["public"]["has_password"], true);
+    assert_eq!(after["keep_location"], true);
+    // She changes and removes people (not the owner).
+    let g = w.save(&w.ann, json!({"people": {"vic": "comment", "cat": "remove"}})).await;
+    assert_eq!(people(&g.json), pairs(&[("boss", "owner"), ("ann", "edit"), ("vic", "comment"), ("dan", "edit")]), "Vic keeps his place");
+    // The old whole-record request (what today's Share dialog sends) still works for her, and
+    // sending the owner-only settings back unchanged changes nothing.
+    let old = json!({"people": {"ann": "edit", "vic": "comment", "dan": "view"}, "link": "view", "keep_location": true,
+        "public": {"on": true, "expires": "2099-01-31", "no_download": false}});
+    let g = w.save(&w.ann, old).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    assert_eq!(people(&g.json).last().unwrap(), &("dan".to_string(), "view".to_string()));
+    assert_eq!(w.now()["public"], before["public"], "the co-editor's save kept the owner's public link");
+}
+
+#[tokio::test]
+async fn owner_only_settings_and_the_owner_are_refused_for_co_editors() {
+    let w = world().await;
+    let before = w.now();
+    let cases = [
+        (json!({"keep_location": false}), "Only the owner can change whether photo locations are shared."),
+        (json!({"public": {"on": false}}), "Only the owner can change the public link."),
+        (json!({"public": {"on": true, "password": ""}}), "Only the owner can change the public link."),
+        (json!({"public": {"on": true, "expires": "2100-01-01"}}), "Only the owner can change the public link."),
+        (json!({"public": {"on": true, "no_download": true}}), "Only the owner can change the public link."),
+        (json!({"public": {"password": "newpassword1"}}), "Only the owner can change the public link."),
+        (json!({"people": {"boss": "view"}}), "Nobody can change or remove the owner."),
+        (json!({"people": {"boss": "remove"}}), "Nobody can change or remove the owner."),
+    ];
+    for (body, why) in cases {
+        let g = w.save(&w.ann, body.clone()).await;
+        assert_eq!((g.status, g.json["error"].as_str()), (403, Some(why)), "{body}");
+    }
+    // `public` without `on` changes nothing for a co-editor (it is not "turn it off").
+    assert_eq!(w.save(&w.ann, json!({"public": {}})).await.status, 200);
+    assert_eq!(w.now(), before);
+    // A refused request changes nothing at all, not even its allowed parts.
+    let g = w.save(&w.ann, json!({"people": {"dan": "view"}, "keep_location": false})).await;
+    assert_eq!(g.status, 403);
+    assert_eq!(w.now(), before);
+    // The owner may change them all.
+    let g = w.save(&w.boss, json!({"keep_location": false, "public": {"on": false}})).await;
+    assert_eq!((g.status, g.json["keep_location"].clone(), g.json["public"]["on"].clone()), (200, json!(false), json!(false)));
+}
+
+#[tokio::test]
+async fn viewers_commenters_and_strangers_may_not_share() {
+    let w = world().await;
+    let before = w.now();
+    for who in [&w.vic, &w.cat] {
+        let g = w.save(who, json!({"people": {"dan": "view"}})).await;
+        assert_eq!((g.status, g.json["error"].as_str()), (403, Some(starbase_design::share_rule::NOT_YOURS)));
+        let g = w.save(who, json!({"link": "view"})).await;
+        assert_eq!(g.status, 403);
+    }
+    assert_eq!(w.save(&w.eve, json!({"people": {"eve": "edit"}})).await.status, 403, "no access at all");
+    assert_eq!(w.now(), before);
+    // A role the server doesn't know is a bad request, not a promotion.
+    assert_eq!(w.save(&w.ann, json!({"people": {"dan": "owner"}})).await.status, 400);
+}
+
+#[tokio::test]
+async fn a_deleted_account_never_blocks_a_save() {
+    let w = world().await;
+    // An account that is gone but still on the list (as an older server could leave it).
+    let mut s = get(&w.app.store, Item::File(&w.file));
+    s.people.push(("ghost".into(), Role::View));
+    set(&w.app.store, Item::File(&w.file), &s).unwrap();
+    // The old dialog sends everyone back, the ghost too: saved, ghost left out with a note.
+    let g = w.save(&w.ann, json!({"people": {"ann": "edit", "cat": "comment", "vic": "edit", "ghost": "view"}})).await;
+    assert_eq!((g.status, g.json["skipped"].clone()), (200, json!(["ghost"])), "{:?}", g.json);
+    assert!(g.json["note"].as_str().unwrap().starts_with("ghost no longer has an account here"));
+    assert!(people(&g.json).contains(&("vic".into(), "edit".into())), "the rest of the save landed");
+    // Remove clears it; a new name nobody has is still refused.
+    let g = w.save(&w.ann, json!({"people": {"ghost": "remove"}})).await;
+    assert!(!people(&g.json).iter().any(|(u, _)| u == "ghost"), "{:?}", g.json);
+    assert_eq!(w.save(&w.ann, json!({"people": {"nobody": "view"}})).await.status, 400);
+    assert_eq!(w.save(&w.ann, json!({"people": {"nobody": "remove"}})).await.status, 200, "removing an unknown account is fine");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_people_saving_at_once_both_land_person_by_person() {
+    let w = world().await;
+    for _ in 0..20 {
+        let (a, b) = tokio::join!(w.save(&w.ann, json!({"people": {"dan": "edit"}})), w.save(&w.boss, json!({"people": {"vic": "comment"}})));
+        assert_eq!((a.status, b.status), (200, 200));
+        let now = people(&w.now());
+        assert!(now.contains(&("dan".into(), "edit".into())) && now.contains(&("vic".into(), "comment".into())), "{now:?}");
+        let (a, b) = tokio::join!(w.save(&w.ann, json!({"people": {"dan": "remove"}})), w.save(&w.boss, json!({"people": {"vic": "view"}})));
+        assert_eq!((a.status, b.status), (200, 200));
+        assert!(!people(&w.now()).iter().any(|(u, _)| u == "dan"));
+    }
+}
+
+#[tokio::test]
+async fn folders_follow_the_same_rules() {
+    let w = world().await;
+    let url = "/api/folders/sharing?path=boss%2FTeam";
+    assert_eq!(post(&w.app, &w.ip, "/api/folders?path=boss&name=Team", &w.boss, json!({})).await.status, 201, "folder made");
+    assert_eq!(post(&w.app, &w.ip, url, &w.boss, json!({"people": {"ann": "edit", "vic": "view"}})).await.status, 200);
+    let g = post(&w.app, &w.ip, url, &w.ann, json!({"people": {"dan": "view"}, "link": "comment"})).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    assert_eq!(g.json["link"], "comment");
+    let g = post(&w.app, &w.ip, url, &w.ann, json!({"keep_location": true})).await;
+    assert_eq!((g.status, g.json["error"].as_str()), (403, Some("Only the owner can change whether photo locations are shared.")));
+    assert_eq!(post(&w.app, &w.ip, url, &w.ann, json!({"public": {"on": true}})).await.status, 403);
+    assert_eq!(post(&w.app, &w.ip, url, &w.vic, json!({"people": {"dan": "edit"}})).await.status, 403);
+}
