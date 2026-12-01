@@ -38,6 +38,7 @@ fn window(width: f32) -> Harness<'static, Win> {
     let win = Win { app, shell: Shell::default(), toolbar: Vec::new() };
     let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
         |ui, w: &mut Win| {
+            starbase_design::header::note_root(ui);
             egui_extras::install_image_loaders(ui.ctx());
             w.app.logic(ui.ctx());
             w.shell.ui(&mut w.app, ui, None);
@@ -1435,6 +1436,17 @@ fn the_page_takes_clicks_and_the_wheel_with_the_comments_panel_shut_or_open() {
         });
         steps(&mut h, 4);
         assert!(page(&mut h).min.y < top - 1.0, "open={open}: the wheel over the page scrolls it ({top} -> {})", page(&mut h).min.y);
+    }
+}
+
+/// Card "One shared app header": the real Docs frame puts every shared header piece exactly
+/// where the shared header (starbase_design::header::reference) does, at 1280 and 640 px.
+#[test]
+fn every_app_gets_the_same_header() {
+    for w in [1280.0, 640.0] {
+        let h = window(w);
+        let bad = starbase_design::header::check_app(&h.ctx, w);
+        assert!(bad.is_empty(), "Docs {w}: {bad:?}");
     }
 }
 

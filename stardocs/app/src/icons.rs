@@ -214,8 +214,3 @@ pub fn icon(name: &str) -> Option<Image<'static>> {
             .fit_to_exact_size(vec2(18.0, 18.0)),
     )
 }
-
-/// StarDocs' own logo (the shared one from the design crate, square), `height` pixels tall and as wide.
-pub fn logo(height: f32) -> Image<'static> {
-    starbase_design::topbar::app_logo_or_drive("docs", height)
-}

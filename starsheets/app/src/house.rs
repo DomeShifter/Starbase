@@ -172,7 +172,7 @@ pub fn confirm_with(ctx: &egui::Context, name: &str, title: &str, line: &str, ac
 
 /// Where the labelled controls were last drawn, keyed by label, with the pass that drew them.
 #[derive(Clone, Default)]
-struct Targets(std::collections::BTreeMap<String, (u64, egui::Rect)>);
+pub(crate) struct Targets(pub(crate) std::collections::BTreeMap<String, (u64, egui::Rect)>);
 
 /// Remembers where a labelled control was drawn, for the test hook's `targets` (app/TESTING.md):
 /// real-click tests read the spot from there instead of guessing positions.

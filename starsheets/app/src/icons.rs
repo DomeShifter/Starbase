@@ -250,11 +250,6 @@ pub fn app_logo(slug: &str, size: f32) -> Option<Image<'static>> {
     starbase_design::topbar::app_logo(slug, size)
 }
 
-/// The StarSheets logo at `size` px.
-pub fn logo(size: f32) -> Option<Image<'static>> {
-    app_logo("sheets", size)
-}
-
 /// The StarDrive logo at `size` px.
 pub fn drive_logo(size: f32) -> Option<Image<'static>> {
     app_logo("drive", size)

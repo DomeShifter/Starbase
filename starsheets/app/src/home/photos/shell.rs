@@ -231,6 +231,9 @@ impl PhotoMode {
         self.pics = self.shell.filtered();
         let ids: std::collections::HashSet<&str> = self.pics.iter().map(|p| p.id.as_str()).collect();
         self.alb.selected.retain(|id| ids.contains(id.as_str()));
+        if let Some(id) = self.reveal.take_if(|id| ids.contains(id.as_str())) {
+            self.alb.selected = std::iter::once(id).collect();
+        }
         if let Some(vw) = &mut self.viewer {
             vw.fit_list(self.pics.len());
         }
