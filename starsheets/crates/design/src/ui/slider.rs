@@ -80,6 +80,9 @@ impl<'a> Slider<'a> {
     pub fn show(&self, ui: &mut Ui, v: &mut f32) -> Response {
         let (min, max) = (self.min, self.max);
         let before = *v;
+        // Read the arrow keys BEFORE egui's slider runs: when it has focus it consumes the arrow
+        // presses (Shift included), so reading them afterwards sees nothing in a real browser.
+        let (dir, shift) = arrow_keys(ui);
         let w = self.width.unwrap_or_else(|| ui.available_width());
         let mut r = ui
             .scope(|ui| {
@@ -103,28 +106,25 @@ impl<'a> Slider<'a> {
         }
         let name = self.name;
         r.widget_info(|| egui::WidgetInfo::slider(true, *v as f64, name));
-        if let Some(reset) = self.reset
-            && r.double_clicked()
-        {
-            *v = reset;
-        }
         // A press focuses it, so a click and then the arrow keys nudge it (a bare egui slider only
         // takes focus from Tab).
         if r.is_pointer_button_down_on() || r.clicked() {
             r.request_focus();
         }
-        if r.has_focus() {
-            let (dir, shift) = r.ctx.input(|i| {
-                let n = i.key_pressed(egui::Key::ArrowRight) as i32 + i.key_pressed(egui::Key::ArrowUp) as i32
-                    - i.key_pressed(egui::Key::ArrowLeft) as i32
-                    - i.key_pressed(egui::Key::ArrowDown) as i32;
-                (n, i.modifiers.shift)
-            });
-            // egui already moved it one step; Shift adds nine more.
-            if dir != 0 && shift {
-                let step = self.step.unwrap_or(((max - min) / 100.0) as f64) as f32;
-                *v = (*v + dir as f32 * 9.0 * step).clamp(min, max);
-            }
+        // Shift + arrow = ten steps from where it was, whether or not egui moved it one step
+        // itself (it does in some browsers and not in others).
+        if r.has_focus() && dir != 0 && shift {
+            let step = self.step.unwrap_or(((max - min) / 100.0) as f64) as f32;
+            *v = (before + dir as f32 * 10.0 * step).clamp(min, max);
+        }
+        // Double click: read from the pointer itself, not `Response::double_clicked` (egui's slider
+        // senses drags, so its response does not always report clicks: the reset was lost).
+        // Last, so the press that set the value under the pointer is undone.
+        if let Some(reset) = self.reset
+            && r.contains_pointer()
+            && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary))
+        {
+            *v = reset;
         }
         let radius = r.rect.height() / 2.5;
         let geo = Geometry { x0: r.rect.left() + radius, x1: r.rect.right() - radius, min, max };
@@ -141,6 +141,16 @@ impl<'a> Slider<'a> {
         }
         r
     }
+}
+
+/// Arrow presses this frame (right/up = +1, left/down = -1) and whether Shift is held.
+fn arrow_keys(ui: &Ui) -> (i32, bool) {
+    ui.input(|i| {
+        let n = i.key_pressed(egui::Key::ArrowRight) as i32 + i.key_pressed(egui::Key::ArrowUp) as i32
+            - i.key_pressed(egui::Key::ArrowLeft) as i32
+            - i.key_pressed(egui::Key::ArrowDown) as i32;
+        (n, i.modifiers.shift)
+    })
 }
 
 /// Value → x along the rail (handle centre at each end).
@@ -187,5 +197,46 @@ mod tests {
         assert_eq!(g.x(0.0), 60.0);
         assert_eq!(g.x(-500.0), 10.0);
         assert_eq!(g.x(500.0), 110.0);
+    }
+
+    /// A real window with one -100..100 slider (step 1, reset 0), 400 wide.
+    fn harness() -> egui_kittest::Harness<'static, f32> {
+        egui_kittest::Harness::builder().with_size(egui::vec2(440.0, 120.0)).build_ui_state(
+            |ui, v: &mut f32| {
+                Slider::new("Contrast", -100.0, 100.0).step(1.0).reset(0.0).width(400.0).show(ui, v);
+            },
+            0.0,
+        )
+    }
+
+    fn press(h: &mut egui_kittest::Harness<'static, f32>, at: egui::Pos2, down: bool) {
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: egui::Modifiers::NONE });
+        h.run();
+    }
+
+    #[test]
+    fn shift_arrows_move_ten_steps_and_a_double_click_resets() {
+        use egui::{Key, Modifiers};
+        let mut h = harness();
+        h.run();
+        let at = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Contrast").rect().center();
+        press(&mut h, at, true);
+        press(&mut h, at, false);
+        let v0 = *h.state();
+        h.key_press(Key::ArrowRight);
+        h.run();
+        assert_eq!(*h.state() - v0, 1.0, "one arrow = one step");
+        h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowLeft);
+        h.run();
+        assert_eq!(v0 + 1.0 - *h.state(), 10.0, "Shift = ten steps");
+        // Double click off the middle: the first press moves it under the pointer, the double
+        // click puts it back to the reset value.
+        let off = at + egui::vec2(80.0, 0.0);
+        for _ in 0..2 {
+            press(&mut h, off, true);
+            press(&mut h, off, false);
+        }
+        assert_eq!(*h.state(), 0.0, "double click resets");
     }
 }
