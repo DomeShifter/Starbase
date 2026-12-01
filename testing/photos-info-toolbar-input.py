@@ -122,8 +122,13 @@ def run(browser, testn):  # Photos has no light theme: dark only
         # Share opens the file's Share dialog.
         s.click_text("viewer:share")
         s.wait_text("Share")
-        s.key("Escape")
+        s.click_text("Cancel")
+        time.sleep(1)
+        if not s.snapshot("home.photos.viewer.info"):
+            s.click_text("viewer:info")
+            time.sleep(1)
         # The folder link opens the folder in Photos and closes the viewer.
+        s.shot("photos-info-before-folder-" + browser)
         s.click_text("viewer:info:folder")
         assert s.wait_for(lambda: s.snapshot("home.photos.viewer") is None, secs=10)
         print(f"PASS {browser}: toolbar Share/Info/Edit, Description wording, folder link opens Photos", flush=True)
