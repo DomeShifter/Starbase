@@ -15,7 +15,7 @@
 #   - Engines: GridCraft, WordCraft and DeckCraft come from our forks as `git` sources pinned to
 #     the commits in starsheets/, stardocs/ and slides/upstream.pin. pin-engines.sh (next to this file)
 #     copies them in; CI runs it before building and warns if the committed lines were behind.
-#   - Fonts: the desktop programs only embed fonts that are committed (starsheets/app/fonts,
+#   - Fonts: the desktop programs only embed fonts that are committed (starsheets/crates/design/roboto,
 #     stardocs/app/fonts). The web fonts and the word list that starsheets/scripts/fetch-*.py
 #     download are used by the web build only, so they are not sources here. If a native build
 #     ever embeds them, add them as `file` sources (url + sha256).

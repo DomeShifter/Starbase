@@ -670,10 +670,14 @@ mod tests;
 
 #[cfg(feature = "egui")]
 pub mod account;
+pub mod fonts;
+pub use fonts::DEFAULT_FONT;
 #[cfg(feature = "egui")]
 pub mod header;
 pub mod headerfit;
-#[cfg(feature = "egui")]
+#[cfg(feature = "note")]
+pub mod note;
+/// No egui in its rules: the server uses them too (card 159); the egui note is gated inside.
 pub mod share_rule;
 #[cfg(feature = "egui")]
 pub mod topbar;

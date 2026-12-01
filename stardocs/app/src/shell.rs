@@ -998,12 +998,12 @@ pub fn docs_defaults(doc: &mut wordcraft_doc::Document) {
     crate::mystyles::apply_saved(doc);
 }
 
-/// Google Docs' look for a new blank document: Arial, 11 pt body text, and Arial for the
-/// headings too (WordCraft's Normal template uses Aptos 12 pt). The margins are already 1 inch
+/// The look of a new blank document: the shared default font ([`starbase_design::DEFAULT_FONT`],
+/// Roboto; card 143), 11 pt body text, and the same font for the headings too (WordCraft's Normal template uses Aptos 12 pt). The margins are already 1 inch
 /// (2.54 cm) all round in WordCraft's blank document; they are set again here so they stay so.
 pub fn docs_look(doc: &mut wordcraft_doc::Document) {
     use wordcraft_doc::styles::{BODY_FONT, HEADING_FONT};
-    const FONT: &str = "Arial";
+    const FONT: &str = starbase_design::DEFAULT_FONT;
     let styles = std::sync::Arc::make_mut(&mut doc.styles);
     styles.default_chr.font = Some(FONT.into());
     styles.default_chr.size = Some(11.0);
