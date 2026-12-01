@@ -3,3 +3,4 @@
 
 ### Fixed
 - A person no longer shows two colours: comments and version history use the account's colour (saved, else from the username), and renaming an account keeps its colour.
+- Docs and Slides comments opened outside a shared link are signed with the signed-in account ("Name (username)") in its colour, not "WordCraft User".

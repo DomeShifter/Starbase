@@ -14,11 +14,21 @@ Usage: python3 -I testing/person-colour-input.py --testn <n> --user ada --passwo
 The clicks (comment, history, rename) use the library's click_text; adapt labels if they moved.
 """
 import argparse
+import time
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 import starbase_ui as sb  # noqa: E402
+
+
+TYP = None
+
+
+def typ(text):
+    TYP.pg.keyboard.type(text, delay=60)
+    time.sleep(0.8)
 
 
 def colours(s, name, user):
@@ -27,26 +37,37 @@ def colours(s, name, user):
 
 
 def run(a, name):
-    with sb.Session(browser=a.browser, testn=a.testn) as s:
+    global TYP
+    with sb.Session(browser=a.browser, testn=a.testn, base=a.base) as s:
+        TYP = s
         s.sign_in(a.user, a.password)
         s.open("sheets", path=a.file)
-        s.click_text("Comment")
-        s.key("Type:Colour check")
-        s.click_text("Comment", clip=None)
+        typ("x")
+        s.key("Return")
+        s.pg.keyboard.press("Control+Alt+m")  # new cell comment
+        typ("Colour check")
+        s.key("Escape")
+        # Insert › Comment (Ctrl+Alt+M) is how Sheets adds one; File › Version history draws the dots.
+        s.click_text("File")
         s.click_text("Version history")
-        s.wait_text("Version history")
+        time.sleep(1.5)
+        s.shot(f"{a.browser}-sheets")
         return colours(s, name, a.user)
 
 
 def docs_comment(a, name):
     """Docs: the engine-drawn comment avatar must use the account colour (was blue, #386)."""
-    with sb.Session(browser=a.browser, testn=a.testn) as s:
+    global TYP
+    with sb.Session(browser=a.browser, testn=a.testn, base=a.base) as s:
+        TYP = s
         s.sign_in(a.user, a.password)
         s.open("docs", path=a.doc)
-        s.key("Type:Colour check")
+        typ("Colour check")
         s.key("ctrl+a")
         s.key("ctrl+alt+m")  # new comment card: its avatar is drawn now
-        s.key("Type:Docs colour check")
+        typ("Docs colour check")
+        time.sleep(1.5)
+        s.shot(f"{a.browser}-docs")
         av = (s.snapshot() or {}).get("avatars") or {}
         account = av.get(name)
         # Comments are signed "Name (username)"; the engine asks the app, which records "dot:<author>".
@@ -55,7 +76,12 @@ def docs_comment(a, name):
 
 
 def main() -> int:
+    if "--remote" not in sys.argv:
+        # Laptop side: ship this script + the library to CT105 and run it there (shots come back to ./shots).
+        return sb.ship_and_run(os.path.abspath(__file__), sys.argv[1:] + ["--remote"], "/tmp/pcolour", pyname="p.py", shots_to=os.path.join(os.getcwd(), "shots"))
     ap = argparse.ArgumentParser()
+    ap.add_argument("--remote", action="store_true")
+    ap.add_argument("--base", default=None)
     ap.add_argument("--testn", required=True)
     ap.add_argument("--user", default="ada")
     ap.add_argument("--password")
