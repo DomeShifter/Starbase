@@ -523,15 +523,17 @@ mod tests {
             assert!(h.state().2);
             // The panel's own shapes: rects inside the token-filled panel rect (the host background and the
             // logo's hover tooltip keep the host's colours, as they should).
-            let rects: Vec<egui::epaint::RectShape> = h
-                .output()
-                .shapes
-                .iter()
-                .filter_map(|c| match &c.shape {
-                    egui::Shape::Rect(r) => Some(r.clone()),
-                    _ => None,
-                })
-                .collect();
+            // Frames with a shadow paint as Shape::Vec([shadow, rect]): flatten. Image rects (the logos, a
+            // texture tinted white) are not fills.
+            fn flat(s: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+                match s {
+                    egui::Shape::Rect(r) if r.brush.is_none() => out.push(r.clone()),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| flat(s, out)),
+                    _ => {}
+                }
+            }
+            let mut rects: Vec<egui::epaint::RectShape> = Vec::new();
+            h.output().shapes.iter().for_each(|c| flat(&c.shape, &mut rects));
             let panel = rects.iter().find(|r| r.fill == want).map(|r| r.rect);
             assert!(panel.is_some(), "panel painted with the token (dark={dark})");
             let panel = panel.unwrap_or(egui::Rect::NOTHING);
