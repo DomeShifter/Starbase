@@ -3745,6 +3745,71 @@ mod tests {
         assert_eq!(l.json["folder_info"][&team]["role"], "view", "{:?}", l.json["folder_info"]);
     }
 
+    /// Card #124 (A1): a Kanban board is saved as a whole-file PUT. Someone who may only view the
+    /// board (shared directly, or through its folder) is refused, with or without the current
+    /// version, and the board is unchanged; an editor's save of the same kind goes through.
+    #[tokio::test]
+    async fn a_viewer_cannot_save_a_kanban_board() {
+        let (app, ip, boss) = owned().await;
+        let mut cookies = Vec::new();
+        for name in ["vic", "val", "eve"] {
+            let pw = format!("{name}password");
+            assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": name, "name": name, "password": pw})).await.status, 200);
+            cookies.push(cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": name, "password": pw})).await));
+        }
+        let (vic, val, eve) = (cookies[0].clone(), cookies[1].clone(), cookies[2].clone());
+        let me = auth::users(&app.store).into_iter().find(|u| u.owner).unwrap().username;
+        let team = format!("{me}/Team");
+        let enc = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+        assert!(send(&app, &ip, "POST", &format!("/api/folders?path={}&name=Team", enc(&me)), &boss, &[], vec![]).await.status < 300);
+        let board = br#"{"columns":[{"name":"To do","cards":[{"title":"Keep me"}]}]}"#.to_vec();
+        let up = |name: &str, folder: Option<&str>| {
+            let url = match folder {
+                Some(f) => format!("/api/files?name={name}&as_is=1&folder={}", enc(f)),
+                None => format!("/api/files?name={name}&as_is=1"),
+            };
+            let (app, ip, boss, board) = (app.clone(), ip.clone(), boss.clone(), board.clone());
+            async move {
+                let r = send(&app, &ip, "POST", &url, &boss, &[], board).await;
+                assert!(r.status < 300, "upload {url}: {} {:?}", r.status, r.json);
+                r.json["id"].as_str().unwrap().to_string()
+            }
+        };
+        let direct = up("Plan.kanban", None).await;
+        let in_team = up("Team.kanban", Some(&team)).await;
+        let g = post(&app, &ip, &format!("/api/files/{direct}/sharing"), &boss, json!({"people": {"vic": "view", "eve": "edit"}})).await;
+        assert_eq!(g.status, 200, "{:?}", g.json);
+        let g = post(&app, &ip, &format!("/api/folders/sharing?path={}", enc(&team)), &boss, json!({"people": {"val": "view"}})).await;
+        assert_eq!(g.status, 200, "{:?}", g.json);
+
+        let changed = br#"{"columns":[]}"#.to_vec();
+        let refused = |s: u16| s == 403 || s == 404;
+        for (who, cookie, id) in [("vic", &vic, &direct), ("val", &val, &in_team)] {
+            // The viewer can open the board and read its version (the ETag, unquoted), as the Kanban app does.
+            let got = send(&app, &ip, "GET", &format!("/api/files/{id}"), cookie, &[], vec![]).await;
+            assert_eq!(got.status, 200, "{who} opens the board");
+            assert_eq!(got.bytes, board, "{who} reads the board");
+            let etag = got.headers.get(header::ETAG).and_then(|v| v.to_str().ok()).expect("an ETag").trim_matches('"').to_string();
+            for if_match in [etag.as_str(), "*"] {
+                let r = send(&app, &ip, "PUT", &format!("/api/files/{id}"), cookie, &[("if-match", if_match)], changed.clone()).await;
+                assert!(refused(r.status), "{who} save with if-match {if_match}: {}", r.status);
+            }
+            let r = send(&app, &ip, "PUT", &format!("/api/files/{id}"), cookie, &[], changed.clone()).await;
+            assert!(refused(r.status), "{who} save without if-match: {}", r.status);
+            // Unchanged for the owner.
+            let after = send(&app, &ip, "GET", &format!("/api/files/{id}"), &boss, &[], vec![]).await;
+            assert_eq!(after.bytes, board, "{who}'s refused save left the board as it was");
+        }
+
+        // An editor's identical save goes through, so the refusal above is about the role.
+        let got = send(&app, &ip, "GET", &format!("/api/files/{direct}"), &eve, &[], vec![]).await;
+        let etag = got.headers.get(header::ETAG).and_then(|v| v.to_str().ok()).expect("an ETag").trim_matches('"').to_string();
+        let r = send(&app, &ip, "PUT", &format!("/api/files/{direct}"), &eve, &[("if-match", &etag)], changed.clone()).await;
+        assert_eq!(r.status, 200, "editor save: {:?}", r.json);
+        let after = send(&app, &ip, "GET", &format!("/api/files/{direct}"), &boss, &[], vec![]).await;
+        assert_eq!(after.bytes, changed, "the editor's save landed");
+    }
+
     #[tokio::test]
     async fn importrange_follows_uploads_restores_sharing_and_the_bin() {
         use crate::live::tests::{Tab, edit, join_as, take_applied};
