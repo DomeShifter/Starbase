@@ -147,16 +147,7 @@ const ACTION_GAP: f32 = space::L;
 /// One action of the bar ("Undo", "Discard", "Send"): bold house face in the bar's accent colour, no frame.
 fn action_button(ui: &mut Ui, label: &str, act: Color32) -> egui::Response {
     let font = crate::header::bold_font(ui.ctx(), text::BODY);
-    // The accent must win over an app's widget text colours (Docs drew it white, card 174 verify).
-    ui.scope(|ui| {
-        let v = ui.visuals_mut();
-        v.override_text_color = Some(act);
-        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
-            w.fg_stroke.color = act;
-        }
-        ui.add(egui::Button::new(RichText::new(label).font(font).color(act)).frame(false))
-    })
-    .inner
+    ui.add(egui::Button::new(RichText::new(label).font(font).color(act)).frame(false))
 }
 
 fn bar_row(ui: &mut Ui, words: &str, [action, second]: [Option<&str>; 2], close: bool, inner: f32, fg: Color32, act: Color32) -> MessageBarOut {
@@ -194,6 +185,13 @@ fn bar_row(ui: &mut Ui, words: &str, [action, second]: [Option<&str>; 2], close:
         }
     });
     out
+}
+
+/// True for the layers the shared bars draw on (message, choice and offline bar). Apps that restyle
+/// the tooltip layer (Docs paints tooltip text white) must leave these alone, or the accent actions
+/// lose their colour (card 174 verify).
+pub fn is_bar_layer(id: egui::Id) -> bool {
+    ["starbase_message_bar", "starbase_choice_bar", "starbase_offline_bar"].into_iter().any(|n| egui::Id::unique(n) == id)
 }
 
 /// A bar that asks: words and two buttons ("Unsent changes from Tuesday found   Discard   Send",
@@ -370,6 +368,28 @@ mod tests {
                 assert!((mid - width / 2.0).abs() < 1.0, "bottom-centre (E13): {width}");
             }
         }
+    }
+
+    #[test]
+    fn choice_bar_actions_are_painted_in_the_accent() {
+        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+            |ui, st: &mut MessageBarOut| {
+                *st = choice_bar(&ui.ctx().clone(), &Look::LIGHT, "Unsent changes", "Discard", "Send");
+            },
+            MessageBarOut::default(),
+        );
+        h.run();
+        let act = colours(&Look::LIGHT).2;
+        let mut seen = Vec::new();
+        for cs in &h.output().shapes {
+            if let egui::Shape::Text(t) = &cs.shape
+                && t.galley.job.text.contains("Send")
+            {
+                seen.push((t.galley.job.sections.iter().map(|s| s.format.color).collect::<Vec<_>>(), t.override_text_color, t.fallback_color));
+            }
+        }
+        eprintln!("SEND PAINT {seen:?} act {act:?}");
+        assert!(seen.iter().any(|(c, o, _)| o.unwrap_or(c[0]) == act), "Send painted in the accent: {seen:?}");
     }
 
     #[test]

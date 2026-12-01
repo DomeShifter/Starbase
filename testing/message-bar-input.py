@@ -134,6 +134,9 @@ def app_flow(s, app, prefix, menu, tag, W, H, places, full=True):
     n0 = count(s, prefix)
     check(n0 >= 3, f"{tag}: seeded items ({n0})")
     name = s.wait_for(lambda: first_name(s, prefix), secs=30)
+    if not name:
+        check(False, f"{tag}: no {prefix}* item on screen after 30 s (nothing seeded?); skipping this app")
+        return
     check(delete_first(s, tag, prefix, menu), f"{tag}: bar after delete")
     pos = name.rsplit(":", 1)[-1].isdigit()  # positional names (tile:0, card:0) can't show "gone"/"back"
     check(pos or name not in targets(s), f"{tag}: {name} gone after delete")
