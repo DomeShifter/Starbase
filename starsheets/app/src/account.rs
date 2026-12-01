@@ -124,7 +124,6 @@ fn renewing_since() -> Option<f64> {
 /// `#rrggbb` → colour (the shared one, card "One shared app header").
 pub use starbase_design::account::parse_colour;
 
-
 /// Shown when a save was refused or a re-read found newer values (another device changed them).
 const CHANGED_ELSEWHERE: &str = "Changed on another device";
 

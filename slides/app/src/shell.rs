@@ -1479,7 +1479,6 @@ pub fn menu_ids() -> Vec<&'static str> {
     out
 }
 
-
 #[cfg(test)]
 mod alt_slash_tests {
     use egui::{Event, Key, Modifiers};

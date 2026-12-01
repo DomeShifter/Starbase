@@ -311,8 +311,35 @@ fn saved_for(ui: &Ui, kind: SaveKind) -> f64 {
     since
 }
 
+/// The header's own face: Roboto Regular (OFL 1.1, `starsheets/app/fonts/OFL.txt`), registered once under
+/// this name by [`font`], so no app's own font install (Docs' Inter, Slides' Inter, Sheets' Roboto roles)
+/// can change the header's widths. Every header text goes through [`font`], never `FontId::proportional`.
+pub const FAMILY: &str = "sb-header";
+static FACE: &[u8] = include_bytes!("../../../app/fonts/Roboto-Regular.ttf");
+
+/// The header font at `size`. Registers [`FAMILY`] when the context has not got it (first frame, or an app
+/// replaced all its fonts); until egui has taken it the proportional font is used for that one frame.
+pub fn font(ctx: &egui::Context, size: f32) -> FontId {
+    let family = egui::FontFamily::Name(FAMILY.into());
+    if ctx.fonts(|f| f.definitions().families.contains_key(&family)) {
+        return FontId::new(size, family);
+    }
+    let asked = egui::Id::unique("sb-header-font-asked");
+    let pass = ctx.cumulative_pass_nr();
+    let again = ctx.data_mut(|d| d.get_temp::<u64>(asked)) != Some(pass);
+    if again {
+        ctx.data_mut(|d| d.insert_temp(asked, pass));
+        ctx.add_font(egui::epaint::text::FontInsert::new(
+            FAMILY,
+            egui::FontData::from_static(FACE),
+            vec![egui::epaint::text::InsertFontFamily { family: family.clone(), priority: egui::epaint::text::FontPriority::Highest }],
+        ));
+    }
+    FontId::proportional(size)
+}
+
 fn text_width(ui: &Ui, text: &str, size: f32) -> f32 {
-    ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(size), Color32::WHITE).size().x
+    ui.painter().layout_no_wrap(text.to_string(), font(ui.ctx(), size), Color32::WHITE).size().x
 }
 
 /// The chip's width: icon + words + padding (+ "Retry" for a save problem).
@@ -350,7 +377,7 @@ fn save_chip(ui: &mut Ui, look: &Look, bar: &Bar, icon: &str, words: &str, out: 
         _ => history_clock(ui.painter(), icon_rect, colour),
     }
     let text_pos = Pos2::new(icon_rect.max.x + 6.0, rect.center().y);
-    let g = ui.painter().layout_no_wrap(words.to_string(), FontId::proportional(13.0), colour);
+    let g = ui.painter().layout_no_wrap(words.to_string(), font(ui.ctx(), 13.0), colour);
     let tw = g.size().x;
     ui.painter().galley(text_pos - vec2(0.0, g.size().y / 2.0), g, colour);
     if hot {
@@ -365,7 +392,7 @@ fn save_chip(ui: &mut Ui, look: &Look, bar: &Bar, icon: &str, words: &str, out: 
     out.at("bar:history", rect);
     if bar.save.kind == SaveKind::Problem {
         ui.add_space(8.0);
-        let retry = ui.add(egui::Button::new(RichText::new("Retry").size(13.0).color(pal.red)).min_size(vec2(32.0, 24.0)));
+        let retry = ui.add(egui::Button::new(RichText::new("Retry").font(font(ui.ctx(), 13.0)).color(pal.red)).min_size(vec2(32.0, 24.0)));
         out.retry = retry.clicked();
         out.at("bar:retry", retry.rect);
     }
@@ -387,10 +414,10 @@ fn menu_row(ui: &mut Ui, look: &Look, titles: &[&str], room: f32, draw: &mut dyn
     }
     if shown < titles.len() {
         let r = ui
-            .menu_button(RichText::new("More").size(MENU_TEXT).color(look.text), |ui| {
+            .menu_button(RichText::new("More").font(font(ui.ctx(), MENU_TEXT)).color(look.text), |ui| {
                 ui.set_min_width(220.0);
                 for (i, t) in titles.iter().enumerate().skip(shown) {
-                    ui.label(RichText::new(*t).size(12.0).strong().color(look.dim));
+                    ui.label(RichText::new(*t).font(font(ui.ctx(), 12.0)).strong().color(look.dim));
                     draw(ui, Part::MoreGroup(i));
                     ui.add_space(4.0);
                 }
@@ -476,13 +503,7 @@ fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn 
         };
         nodes(ui.painter(), icon, look.on_accent);
         if wide {
-            ui.painter().text(
-                Pos2::new(icon.max.x + 8.0, rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                "Share",
-                FontId::proportional(14.0),
-                look.on_accent,
-            );
+            ui.painter().text(Pos2::new(icon.max.x + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, "Share", font(ui.ctx(), 14.0), look.on_accent);
         }
         match share.shared_with {
             Some(0) => lock_badge(ui.painter(), Pos2::new(rect.max.x - 4.0, rect.min.y + 4.0), look),
@@ -515,7 +536,7 @@ fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn 
                 Pos2::new(glass.max.x + 8.0, rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 "Search menus",
-                FontId::proportional(13.0),
+                font(ui.ctx(), 13.0),
                 look.dim,
             );
         }
@@ -548,13 +569,7 @@ fn faces(ui: &mut Ui, n: usize, look: &Look) {
         person(ui.painter(), Rect::from_center_size(c, vec2(14.0, 14.0)), look.dim);
     }
     if extra > 0 {
-        ui.painter().text(
-            Pos2::new(rect.max.x, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            format!("+{extra}"),
-            FontId::proportional(12.0),
-            look.dim,
-        );
+        ui.painter().text(Pos2::new(rect.max.x, rect.center().y), egui::Align2::RIGHT_CENTER, format!("+{extra}"), font(ui.ctx(), 12.0), look.dim);
     }
 }
 
@@ -567,7 +582,7 @@ fn lock_badge(p: &egui::Painter, c: Pos2, look: &Look) {
 
 fn count_badge(p: &egui::Painter, c: Pos2, n: usize, look: &Look) {
     p.circle(c, 9.0, look.card, Stroke::new(1.0, look.edge));
-    p.text(c, egui::Align2::CENTER_CENTER, format!("+{n}"), FontId::proportional(9.0), look.text);
+    p.text(c, egui::Align2::CENTER_CENTER, format!("+{n}"), font(p.ctx(), 9.0), look.text);
 }
 
 /// The share icon: three connected nodes.
@@ -675,7 +690,7 @@ const NAME_TEXT_KEY: &str = "starbase_header_name_text";
 pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, may_rename: bool, colour: Color32) -> Option<String> {
     let Some(text) = draft.as_mut() else {
         let shown = fit_name(ui, name, room);
-        let label = egui::Label::new(RichText::new(shown).size(NAME_TEXT).color(colour)).selectable(false);
+        let label = egui::Label::new(RichText::new(shown).font(font(ui.ctx(), NAME_TEXT)).color(colour)).selectable(false);
         let r = ui.add(if may_rename { label.sense(Sense::click()) } else { label }).on_hover_text(name);
         // A label's text starts at its left edge.
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(NAME_TEXT_KEY), r.rect));
@@ -685,7 +700,7 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
         return None;
     };
     // The box hugs the name (it grows as you type): 6 px margins, a 2 px accent outline.
-    let font = FontId::proportional(NAME_TEXT);
+    let font = font(ui.ctx(), NAME_TEXT);
     let width = (text_width(ui, text, NAME_TEXT) + 18.0).clamp(40.0, room.max(40.0));
     let r = ui
         .scope(|ui| {
@@ -832,10 +847,10 @@ mod tests {
                 got = two_line(ui, &look, &bar, &titles, &mut |ui, part| match part {
                     Part::Name(room) => {
                         let shown = fit_name(ui, &name, room);
-                        ui.label(RichText::new(shown).size(NAME_TEXT));
+                        ui.label(RichText::new(shown).font(font(ui.ctx(), NAME_TEXT)));
                         None
                     }
-                    Part::Menu(i) => Some(ui.menu_button(RichText::new(titles[i]).size(MENU_TEXT), |ui| ui.label("x")).response),
+                    Part::Menu(i) => Some(ui.menu_button(RichText::new(titles[i]).font(font(ui.ctx(), MENU_TEXT)), |ui| ui.label("x")).response),
                     Part::MoreGroup(_) => None,
                     Part::Extras | Part::AccountMenu => None,
                 });
@@ -914,6 +929,29 @@ mod tests {
     /// Card "One shared app header": Sheets, Docs and Slides given the same data put every shared
     /// piece (logo, name, chip, search, Share, account) in the same place at the same size, at
     /// 1280 and 640 px, light and dark.
+    #[test]
+    fn header_font_ignores_the_apps_proportional_font() {
+        let ctx = egui::Context::default();
+        let width = |ctx: &egui::Context| {
+            let mut w = 0.0;
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    w = ui.painter().layout_no_wrap("Untitled document".into(), font(ui.ctx(), NAME_TEXT), Color32::WHITE).size().x;
+                });
+                out.textures_delta.clear();
+            }
+            w
+        };
+        let before = width(&ctx);
+        // An app installs a different Proportional face (the way Docs installs Inter) and drops our family.
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert("wide".into(), std::sync::Arc::new(egui::FontData::from_static(FACE)));
+        fonts.families.insert(egui::FontFamily::Proportional, vec!["wide".into()]);
+        ctx.set_fonts(fonts);
+        let after = width(&ctx);
+        assert!(before > 50.0 && (before - after).abs() < 0.01, "header text width {before} -> {after}");
+    }
+
     #[test]
     fn every_app_gets_the_same_header() {
         let shared = ["bar:logo", "header:name", "bar:save", "bar:search", "bar:share", "bar:account", "header:left", "header:right"];

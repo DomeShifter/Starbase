@@ -204,6 +204,16 @@ try:
         im = Image.open(p).convert("RGB"); bg = im.getpixel((300, 5))
         edge[a] = min(x for x in range(54, 200) for y in range(10, 32) if sum(abs(u - v) for u, v in zip(im.getpixel((x, y)), bg)) > 150)
     check("all", "light", "name left edge (screenshot ink) within 1 px in all three", max(edge.values()) - min(edge.values()) <= 1, edge)
+    # the same header box (x 0-700, y 0-64, left of Search) cut from every app's shot, so thumbnails and rails
+    # below the header never take part; the name's ink must start AND end within 1 px in all three apps
+    ink = {}
+    for a in ("sheets", "docs", "slides"):
+        im = Image.open(f"{SHOTS}/hdr-{a}-light-1280.png").convert("RGB").crop((0, 0, 700, 64))
+        im.save(f"{SHOTS}/hdr-{a}-light-1280-crop.png")
+        bg = im.getpixel((300, 5))
+        cols = [x for x in range(54, 700) if any(sum(abs(u - v) for u, v in zip(im.getpixel((x, y)), bg)) > 150 for y in range(10, 32))]
+        ink[a] = (min(cols), max(cols)) if cols else (0, 0)
+    check("all", "light", "name ink box (cropped header) same left and right edge within 1 px", all(max(v[i] for v in ink.values()) - min(v[i] for v in ink.values()) <= 1 for i in (0, 1)), ink)
 except Exception as e:
     print("INFO name edge not measured:", e)
 

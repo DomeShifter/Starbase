@@ -107,7 +107,6 @@ fn person(p: &Json) -> Person {
     }
 }
 
-
 fn pick(ui: &mut Ui, id: &str, width: f32, current: &mut usize, labels: &[&str]) {
     egui::ComboBox::from_id_salt(id)
         .width(width)
