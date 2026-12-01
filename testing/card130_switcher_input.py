@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-01T21:49:22Z
+# Last updated: 2026-12-01T22:23:46Z
 """Card 130 step E: ONE app switcher everywhere (written, not yet run: the verify helper runs it).
 Run:  card130_switcher_input.py http://<host>:<port> --browser chromium|firefox [--user NAME]
 Expects, in EVERY app (drive, photos, sheets, docs, slides, kanban, notes): clicking the app's own logo (target
@@ -81,6 +81,10 @@ def main():
         S.key("Escape"); time.sleep(1); c = S.pg.screenshot(clip=clip); S._at(wx, wy)
         for _ in range(8): subprocess.run(["xdotool", "click", "5"]); time.sleep(0.15)
         time.sleep(1.5); rec(f"{app} smoke: wheel scroll took effect", S.pg.screenshot(clip=clip) != c)
+    if "--smoke-only" in a:  # e.g. against main/production: card130_switcher_input.py URL --browser firefox --smoke-only slides
+        for app in a[a.index("--smoke-only") + 1].split(","):
+            go(app); S.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(2); smoke(app)
+        print("RESULT", "PASS" if all(res) else "FAIL"); sys.exit(0 if all(res) else 1)
     for mode in ("light", "dark"):
         dark(mode == "dark")
         for app in APPS:
