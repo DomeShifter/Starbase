@@ -19,6 +19,7 @@ pub use message_bar::{Message, MessageBarOut, message_bar};
 mod view_bar;
 pub use view_bar::*;
 pub mod version_history;
+pub mod people_picker;
 
 const fn rgb(hex: crate::Hex) -> Color32 {
     let [r, g, b] = crate::parts(hex);

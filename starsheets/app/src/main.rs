@@ -54,6 +54,8 @@ mod home;
 mod hostdata;
 mod house;
 mod icons;
+#[cfg(any(target_arch = "wasm32", test))]
+mod server_folders;
 #[cfg(target_arch = "wasm32")]
 mod images;
 mod importbar;

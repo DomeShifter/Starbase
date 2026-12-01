@@ -37,7 +37,7 @@ fn small(ui: &mut Ui, s: &str, colour: Color32) -> egui::Response {
 }
 
 /// Paints an icon from `crate::icons` in `colour`, centred in `rect`; a text glyph if there is none.
-fn paint_icon(ui: &Ui, name: &str, fallback: &str, rect: Rect, colour: Color32) {
+pub fn paint_icon(ui: &Ui, name: &str, fallback: &str, rect: Rect, colour: Color32) {
     match crate::icons::icon(name) {
         Some(img) => img.tint(colour).paint_at(ui, Rect::from_center_size(rect.center(), vec2(GLYPH, GLYPH))),
         None => {
