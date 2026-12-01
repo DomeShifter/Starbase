@@ -191,6 +191,12 @@ struct MoveTo {
     /// Move (true) or copy (false).
     cut: bool,
     pick: crate::folderpick::FolderPick,
+    /// "My Drive \u{203a} Budgets": where the items are now.
+    now_in: String,
+    /// The folder they are in now (its full path).
+    current: String,
+    /// The picker's search box.
+    search: String,
 }
 
 /// A move that hands things to someone else, waiting for "Move" in the question.
@@ -326,6 +332,8 @@ pub struct Home {
     /// What Ctrl+Z undoes, and the "Moved to … Undo" note (undo.rs).
     undo: undo::Undo,
     error: Option<String>,
+    /// Why the file list could not be read (the error page, until it loads or Try again).
+    load_failed: Option<String>,
     /// A folder to open once the list arrives (?dir= in the address).
     open_dir: Option<String>,
     /// An app page to open once the list arrives (?app= in the address, card #51).
@@ -711,6 +719,7 @@ impl Home {
     }
 
     fn take_list(&mut self, v: Json) {
+        self.load_failed = None;
         self.loading = false;
         let s = |x: &Json, k: &str| x[k].as_str().unwrap_or("").to_string();
         self.accounts = v.get("space").is_some();
@@ -1569,6 +1578,9 @@ impl Home {
                     }
                 }
                 Reply::Error(e) => {
+                    if self.loading && self.files.is_empty() && !e.is_empty() {
+                        self.load_failed = Some(e.clone());
+                    }
                     self.loading = false;
                     // An empty error is "please sign in" (the sign-in box or a renewal follows):
                     // asking again would only get 401 again, over and over.

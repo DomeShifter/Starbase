@@ -6,10 +6,24 @@ impl Home {
     /// Drive's one empty page (folder, Recent, Starred, a search, Shared, a kind): the shared
     /// empty state, with Upload files and New folder where files can be added.
     fn empty_page(&mut self, ui: &mut Ui, a_folder: bool) {
+        if let Some(why) = self.load_failed.clone() {
+            self.empty_kind = Some("error");
+            let icon = crate::icons::icon_in("cloud_off", theme::look().dim);
+            let page = starbase_design::ui::error_page(ui, theme::look(), icon, "Couldn\u{2019}t load your files", &format!("{why} Check your connection, then try again."), None);
+            for (n, r) in &page.targets {
+                house::target(ui.ctx(), n, *r);
+            }
+            if page.buttons[0].clicked() {
+                self.load_failed = None;
+                self.refresh(&ui.ctx().clone());
+            }
+            return;
+        }
         if self.loading {
             self.empty_kind = None;
-            ui.add_space(house::XL);
-            ui.vertical_centered(|ui| ui.label(RichText::new("Loading…").color(theme::text_dim())));
+            for (n, r) in starbase_design::ui::loading_rows(ui, theme::look(), 8, "Loading your files\u{2026}") {
+                house::target(ui.ctx(), &n, r);
+            }
             return;
         }
         let here = self.here();

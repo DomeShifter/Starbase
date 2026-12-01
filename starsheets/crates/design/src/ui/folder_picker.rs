@@ -1,0 +1,192 @@
+//! The folder picker dialog (shared parts F), as in the approved mockup: "Move "Name"" with ✕, a
+//! "Now in: …" line, a search box, a back arrow with the name of the folder being looked at, its
+//! folders (the one the item sits in greyed, marked "Current location"; the others with a ›),
+//! then "+ New folder" at the left and Cancel / the main button ("Move here") at the right.
+//! It draws what it is given and reports clicks as [`PickAction`]s: the caller does the browsing.
+
+use super::{DIALOG_RADIUS, Look, primary_button, secondary_button};
+use crate::current::{space, text};
+use egui::{Align2, Color32, CornerRadius, FontId, Frame, Margin, RichText, Sense, Ui, vec2};
+
+/// One row of the list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PickRow {
+    pub name: String,
+    /// The place the item is in now: greyed, "Current location", no ›.
+    pub current: bool,
+}
+
+/// What to show.
+pub struct PickView<'a> {
+    /// `Move "Household budget 2027"`.
+    pub title: &'a str,
+    /// "My Drive › Budgets" (shown after "Now in: ").
+    pub now_in: &'a str,
+    /// The folder being looked at.
+    pub here: &'a str,
+    /// Show the back arrow.
+    pub can_back: bool,
+    pub rows: &'a [PickRow],
+    pub loading: bool,
+    /// The main button's words ("Move here") and whether it works (not in the current location).
+    pub main: &'a str,
+    pub main_on: bool,
+    /// Offer "+ New folder".
+    pub new_folder: bool,
+}
+
+/// What was done this frame.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PickAction {
+    Back,
+    /// Go inside the row with this index (in `PickView::rows`, whatever the search shows).
+    Enter(usize),
+    Main,
+    NewFolder,
+    Cancel,
+}
+
+pub struct PickOut {
+    pub actions: Vec<PickAction>,
+    /// The names showing after the search.
+    pub shown: Vec<String>,
+    pub targets: Vec<(String, egui::Rect)>,
+}
+
+const WIDTH: f32 = 480.0;
+const ROW: f32 = 48.0;
+
+/// The rows whose names contain `search` (any case), with their index in `rows`.
+pub fn filter_rows<'a>(rows: &'a [PickRow], search: &str) -> Vec<(usize, &'a PickRow)> {
+    let q = search.trim().to_lowercase();
+    rows.iter().enumerate().filter(|(_, r)| q.is_empty() || r.name.to_lowercase().contains(&q)).collect()
+}
+
+/// Draws the picker. `search` is the box's text (kept by the caller). `icon(name, colour)` gives
+/// "folder", "chevron_right", "arrow_back", "close" and "search".
+pub fn folder_picker(
+    ctx: &egui::Context,
+    look: &Look,
+    search: &mut String,
+    view: &PickView<'_>,
+    icon: &dyn Fn(&str, Color32) -> Option<egui::Image<'static>>,
+) -> PickOut {
+    let mut out = PickOut { actions: Vec::new(), shown: Vec::new(), targets: Vec::new() };
+    let width = (ctx.content_rect().width() - 32.0).min(WIDTH);
+    let frame = Frame::new()
+        .fill(look.card)
+        .inner_margin(Margin::same(space::XL as i8))
+        .corner_radius(CornerRadius::same(DIALOG_RADIUS))
+        .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
+    let shown = egui::Modal::new(egui::Id::new("starbase_folder_picker")).frame(frame).show(ctx, |ui| {
+        ui.set_width(width - 2.0 * space::XL);
+        let top = ui.cursor().min;
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                let (rect, r) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+                if let Some(img) = icon("close", look.dim) {
+                    img.paint_at(ui, egui::Rect::from_center_size(rect.center(), vec2(20.0, 20.0)));
+                }
+                out.targets.push(("picker:close-x".into(), rect));
+                if r.clicked() {
+                    out.actions.push(PickAction::Cancel);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                    ui.add(egui::Label::new(RichText::new(view.title).size(text::TITLE).color(look.text)).truncate());
+                });
+            });
+        });
+        ui.label(RichText::new(format!("Now in: {}", view.now_in)).size(text::BODY).color(look.dim));
+        ui.add_space(space::M);
+        let s = super::search_field_icon(ui, look, "picker", search, "Search folders", icon("search", look.dim));
+        out.targets.push(("picker:search".into(), s.rect));
+        ui.add_space(space::M);
+        // The back arrow and where we are.
+        ui.horizontal(|ui| {
+            let (rect, r) = ui.allocate_exact_size(vec2(24.0, 28.0), Sense::click());
+            if view.can_back {
+                if let Some(img) = icon("arrow_back", look.text) {
+                    img.paint_at(ui, egui::Rect::from_center_size(rect.center(), vec2(20.0, 20.0)));
+                }
+                out.targets.push(("picker:back".into(), rect));
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    out.actions.push(PickAction::Back);
+                }
+            }
+            ui.label(RichText::new(view.here).size(text::BODY).strong().color(look.text));
+        });
+        ui.add_space(space::XS);
+        let height = (ctx.content_rect().height() - 360.0).clamp(96.0, ROW * 6.0);
+        let list_top = ui.cursor().min;
+        egui::ScrollArea::vertical().id_salt("picker_list").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
+            if view.loading {
+                ui.add_space(space::L);
+                ui.vertical_centered(|ui| ui.label(RichText::new("Loading folders…").size(text::BODY).color(look.dim)));
+                return;
+            }
+            let rows = filter_rows(view.rows, search);
+            out.shown = rows.iter().map(|(_, r)| r.name.clone()).collect();
+            if rows.is_empty() {
+                ui.add_space(space::L);
+                let msg = if view.rows.is_empty() { "No folders in here." } else { "No folder matches." };
+                ui.vertical_centered(|ui| ui.label(RichText::new(msg).size(text::BODY).color(look.dim)));
+            }
+            for (i, row) in rows {
+                row_ui(ui, look, icon, i, row, &mut out);
+            }
+        });
+        out.targets.push(("picker:list".into(), egui::Rect::from_min_size(list_top, vec2(ui.available_width(), height))));
+        ui.add_space(space::S);
+        ui.separator();
+        ui.add_space(space::S);
+        ui.horizontal(|ui| {
+            if view.new_folder {
+                let b = ui.add(egui::Button::new(RichText::new("+ New folder").size(text::BODY).color(look.accent)).frame(false));
+                out.targets.push(("picker:new-folder".into(), b.rect));
+                if b.clicked() {
+                    out.actions.push(PickAction::NewFolder);
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = space::S;
+                let main = ui.add_enabled(view.main_on && !view.loading, primary_button(look, view.main));
+                out.targets.push(("picker:main".into(), main.rect));
+                if main.clicked() {
+                    out.actions.push(PickAction::Main);
+                }
+                let cancel = ui.add(secondary_button(look, "Cancel"));
+                out.targets.push(("picker:cancel".into(), cancel.rect));
+                if cancel.clicked() {
+                    out.actions.push(PickAction::Cancel);
+                }
+            });
+        });
+        out.targets.push(("picker:dialog".into(), egui::Rect::from_min_max(top, ui.min_rect().max)));
+    });
+    if shown.should_close() {
+        out.actions.push(PickAction::Cancel);
+    }
+    out
+}
+
+fn row_ui(ui: &mut Ui, look: &Look, icon: &dyn Fn(&str, Color32) -> Option<egui::Image<'static>>, i: usize, row: &PickRow, out: &mut PickOut) {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    let p = ui.painter_at(rect);
+    if r.hovered() {
+        p.rect_filled(rect, CornerRadius::same(8), look.selected);
+    }
+    let ink = if row.current { look.dim.gamma_multiply(0.8) } else { look.text };
+    if let Some(img) = icon("folder", if row.current { ink } else { look.dim }) {
+        img.paint_at(ui, egui::Rect::from_center_size(rect.left_center() + vec2(space::L + 10.0, 0.0), vec2(22.0, 22.0)));
+    }
+    p.text(rect.left_center() + vec2(space::L + 22.0 + space::M, 0.0), Align2::LEFT_CENTER, &row.name, FontId::proportional(text::BODY), ink);
+    if row.current {
+        p.text(rect.right_center() - vec2(space::L, 0.0), Align2::RIGHT_CENTER, "Current location", FontId::proportional(text::NOTE), look.dim);
+    } else if let Some(img) = icon("chevron_right", look.dim) {
+        img.paint_at(ui, egui::Rect::from_center_size(rect.right_center() - vec2(space::L + 8.0, 0.0), vec2(20.0, 20.0)));
+    }
+    out.targets.push((format!("picker:row:{}", row.name), rect));
+    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        out.actions.push(PickAction::Enter(i));
+    }
+}
