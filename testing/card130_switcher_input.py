@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-01T20:26:26Z
+# Last updated: 2026-12-01T20:54:20Z
 """Card 130 step E: ONE app switcher everywhere (written, not yet run: the verify helper runs it).
 Run:  card130_switcher_input.py http://<host>:<port> --browser chromium|firefox [--user NAME]
 Expects, in EVERY app (drive, photos, sheets, docs, slides, kanban, notes): clicking the app's own logo (target
@@ -55,9 +55,9 @@ def main():
         wx, wy = W // 2, 420
         if app == "photos":  # the seeded folders start as "Show this folder as photos?": turn them on, use a tile
             if "photos:tile:0" not in targets():  # same call as the page's "Turn on" button (home/photos.rs switch)
-                for f in ("", "seed-dates", "seed-gps"):
-                    S.ctx.request.post(S.base + "/api/photos/enable?folder=" + f)
-                go("photos")
+                # seed.py's folders are inside My Files: Library shows only the top folder unless "Include subfolders"
+                rec("photos smoke: Photos on for My Files", S.ctx.request.post(S.base + "/api/photos/enable?folder=").status == 200)
+                go("photos"); S.click_text("photos:scope:all"); time.sleep(3)
             rec("photos smoke: photo tiles shown", bool(S.wait_text("photos:tile:0", secs=30)))
             r = targets().get("photos:tile:0")
             if r: wx, wy = (int(r[0]) + 20, int(r[1]) + 20) if isinstance(r, (list, tuple)) else (int(r["x"]) + 20, int(r["y"]) + 20)
@@ -97,12 +97,17 @@ def main():
                 want = "#1A1F3A" if mode == "dark" else None
                 if want: rec(f"{t}: dark panel colour {want}", fill == [want], str(fill))
                 if want and "bar:apps-panel" in tg:  # and on screen: a pixel inside the panel's margin
-                    r = tg["bar:apps-panel"]; x, y = (r[0] + 6, r[1] + 30) if isinstance(r, (list, tuple)) else (r["x"] + 6, r["y"] + 30)
-                    # read the composited screenshot, not the WebGL canvas (no preserveDrawingBuffer: reads #000000)
-                    import io; from PIL import Image
-                    d = Image.open(io.BytesIO(S.pg.screenshot(clip={"x": x, "y": y, "width": 1, "height": 1}))).convert("RGB").getpixel((0, 0))
-                    px = "#%02X%02X%02X" % d
-                    rec(f"{t}: dark panel pixel {want}", px == want, px)
+                    # targets are centres: read the gap between two cells side by side (a cell may be tinted or hovered)
+                    cs = sorted(tuple(tg[k][:2]) for k in tg if k.startswith("bar:app:"))
+                    pair = next(((a, b) for a in cs for b in cs if abs(a[1] - b[1]) < 2 and 0 < b[0] - a[0] < 200), None)
+                    rec(f"{t}: two cells side by side for the pixel probe", pair is not None, str(cs))
+                    if pair:
+                        x, y = (pair[0][0] + pair[1][0]) / 2, pair[0][1]
+                        # read the composited screenshot, not the WebGL canvas (no preserveDrawingBuffer: reads #000000)
+                        import io; from PIL import Image
+                        d = Image.open(io.BytesIO(S.pg.screenshot(clip={"x": x, "y": y, "width": 1, "height": 1}))).convert("RGB").getpixel((0, 0))
+                        px = "#%02X%02X%02X" % d
+                        rec(f"{t}: dark panel pixel {want}", px == want, px)
                 S.shot(f"{br}-{w}-{mode}-{app}-panel")
                 S.key("Escape")  # the hook snapshot can lag a frame behind the screen: wait up to 4 s, fail if still open
                 rec(f"{t}: Esc closes the panel" + (" (Sheets grid has focus)" if app == "sheets" else ""), bool(S.wait_for(lambda: "bar:apps-panel" not in targets(), secs=4)))
