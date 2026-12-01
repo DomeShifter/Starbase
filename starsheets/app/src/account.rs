@@ -1929,7 +1929,13 @@ impl Account {
 
     /// Sends server-folder changes one at a time (card 118: a picker's Done or Remove can change
     /// several accounts); the snackbar says `said` once the last one is back, with Undo when `undo` is given.
-    fn server_run(&mut self, ctx: &egui::Context, calls: Vec<crate::server_folders::Call>, said: &str, undo: Option<Vec<crate::server_folders::Call>>) {
+    fn server_run(
+        &mut self,
+        ctx: &egui::Context,
+        calls: Vec<crate::server_folders::Call>,
+        said: &str,
+        undo: Option<Vec<crate::server_folders::Call>>,
+    ) {
         self.server_queue = calls.into();
         self.server_undo_next = undo;
         if let Some(first) = self.server_queue.pop_front() {
@@ -1960,9 +1966,11 @@ impl Account {
         let help = "Folders the server was given to share (set up in the server's setup file). Share\u{2026} picks who sees each one. Taking someone off never deletes the folder.";
         let rows = self.server_folders.as_ref().map(sf::rows).unwrap_or_default();
         let all = self.everyone();
-        let who = |u: &str| all.iter().find(|a| a.0 == u).map_or((u.to_string(), String::new()), |a| {
-            (if a.1.is_empty() { a.0.clone() } else { a.1.clone() }, a.2.clone())
-        });
+        let who = |u: &str| {
+            all.iter()
+                .find(|a| a.0 == u)
+                .map_or((u.to_string(), String::new()), |a| (if a.1.is_empty() { a.0.clone() } else { a.1.clone() }, a.2.clone()))
+        };
         let act = house::settings_section(ui, "Server folders", help, |ui| sf::list_ui(ui, &rows, &who, !self.busy));
         match act {
             Some(sf::RowAct::Share(path)) => {

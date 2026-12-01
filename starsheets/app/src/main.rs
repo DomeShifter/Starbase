@@ -54,8 +54,6 @@ mod home;
 mod hostdata;
 mod house;
 mod icons;
-#[cfg(any(target_arch = "wasm32", test))]
-mod server_folders;
 #[cfg(target_arch = "wasm32")]
 mod images;
 mod importbar;
@@ -82,6 +80,8 @@ mod protectpanel;
 mod refs;
 #[cfg(not(target_arch = "wasm32"))]
 mod remote;
+#[cfg(any(target_arch = "wasm32", test))]
+mod server_folders;
 mod settings;
 #[cfg(target_arch = "wasm32")]
 mod share;

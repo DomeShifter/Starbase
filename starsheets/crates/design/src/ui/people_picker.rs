@@ -202,7 +202,7 @@ impl PeoplePicker {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("People").size(text::BODY).color(look.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(self.count_line()).size(text::SMALL).color(look.dim));
+                    ui.label(RichText::new(self.count_line()).size(text::NOTE).color(look.dim));
                 });
             });
             ui.add_space(space::S);
@@ -230,7 +230,7 @@ impl PeoplePicker {
                             let name = if p.you { format!("{} (you)", p.shown()) } else { p.shown().to_string() };
                             ui.label(RichText::new(name).size(text::BODY).color(look.text));
                             let under = if p.owner { format!("{} \u{b7} owner", p.username) } else { p.username.clone() };
-                            ui.label(RichText::new(under).size(text::SMALL).color(look.dim));
+                            ui.label(RichText::new(under).size(text::NOTE).color(look.dim));
                         });
                         let menu = ui
                             .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -264,7 +264,7 @@ impl PeoplePicker {
             }
             if self.people.len() > SEARCH_FROM {
                 ui.add_space(space::S);
-                ui.label(RichText::new("Scroll or search for more. People with the folder are listed first.").size(text::SMALL).color(look.dim));
+                ui.label(RichText::new("Scroll or search for more. People with the folder are listed first.").size(text::NOTE).color(look.dim));
             }
             dialog_footer(ui, look, &["Cancel", "Done"], true)
         });
@@ -288,18 +288,12 @@ mod tests {
 
     fn people(n: usize) -> Vec<PickPerson> {
         const NAMES: [&str; 30] = [
-            "Alex", "Aurelie", "Bea", "Cal", "Claude", "Dana", "Eli", "Fay", "Gus", "Hana", "Ivan", "James", "Jo", "Kit", "Lou", "Max", "Ned",
-            "Ola", "Pip", "Quin", "Rae", "Sam", "Tess", "Uma", "Vic", "Wren", "Xia", "Yan", "Zed", "Zoe",
+            "Alex", "Aurelie", "Bea", "Cal", "Claude", "Dana", "Eli", "Fay", "Gus", "Hana", "Ivan", "James", "Jo", "Kit", "Lou", "Max", "Ned", "Ola",
+            "Pip", "Quin", "Rae", "Sam", "Tess", "Uma", "Vic", "Wren", "Xia", "Yan", "Zed", "Zoe",
         ];
         NAMES[..n]
             .iter()
-            .map(|n| PickPerson {
-                username: n.to_lowercase(),
-                name: n.to_string(),
-                colour: String::new(),
-                you: *n == "James",
-                owner: *n == "James",
-            })
+            .map(|n| PickPerson { username: n.to_lowercase(), name: n.to_string(), colour: String::new(), you: *n == "James", owner: *n == "James" })
             .collect()
     }
 
@@ -308,13 +302,8 @@ mod tests {
     }
 
     fn mockup_30() -> PeoplePicker {
-        let h = has(&[
-            ("aurelie", Access::Change),
-            ("claude", Access::View),
-            ("dana", Access::Change),
-            ("james", Access::Change),
-            ("jo", Access::View),
-        ]);
+        let h =
+            has(&[("aurelie", Access::Change), ("claude", Access::View), ("dana", Access::Change), ("james", Access::Change), ("jo", Access::View)]);
         PeoplePicker::new("Share \"Fedora Desktop Dump\"", "People you tick see this server folder under Drive folders.", people(30), h)
     }
 
@@ -381,7 +370,12 @@ mod tests {
     #[test]
     fn three_people_no_search_and_done_reports() {
         let h3 = has(&[("aurelie", Access::Change), ("james", Access::Change)]);
-        let pick = PeoplePicker::new("Share", "line", people(30).into_iter().filter(|p| ["aurelie", "james", "claude"].contains(&p.username.as_str())).collect(), h3);
+        let pick = PeoplePicker::new(
+            "Share",
+            "line",
+            people(30).into_iter().filter(|p| ["aurelie", "james", "claude"].contains(&p.username.as_str())).collect(),
+            h3,
+        );
         let mut h = Harness::builder().with_size(vec2(1280.0, 720.0)).build_state(
             |ctx, st: &mut (PeoplePicker, PickerOut)| {
                 st.1 = st.0.show(ctx, &Look::LIGHT, "t");

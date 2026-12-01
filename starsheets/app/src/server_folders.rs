@@ -61,7 +61,13 @@ pub fn rows(v: &Json) -> Vec<ServerRow> {
                 name: f["name"].as_str().unwrap_or_default().into(),
                 mounted: f["mounted"].as_bool() != Some(false),
                 network: f["network"].as_bool() == Some(true),
-                people: given.into_iter().map(|u| { let a = if viewers.contains(&u) { Access::View } else { Access::Change }; (u, a) }).collect(),
+                people: given
+                    .into_iter()
+                    .map(|u| {
+                        let a = if viewers.contains(&u) { Access::View } else { Access::Change };
+                        (u, a)
+                    })
+                    .collect(),
             }
         })
         .collect()
@@ -95,10 +101,7 @@ pub fn remove_all(row: &ServerRow) -> (Vec<Call>, Vec<Call>) {
 
 /// The calls the picker's Done makes.
 pub fn share_calls(path: &str, changes: &[(String, Option<Access>)]) -> Vec<Call> {
-    changes
-        .iter()
-        .map(|(u, a)| Call { give: a.is_some(), path: path.into(), who: u.clone(), access: a.map_or("change", Access::word) })
-        .collect()
+    changes.iter().map(|(u, a)| Call { give: a.is_some(), path: path.into(), who: u.clone(), access: a.map_or("change", Access::word) }).collect()
 }
 
 /// How many faces show before "+N": 3, or 2 in a narrow window (640).
