@@ -212,7 +212,7 @@ impl<B> SaveLoop<B> {
 /// Changes kept in the browser because they couldn't be sent: whose, which file, from when, the
 /// version they were made on (sending names it, so a file changed since is never overwritten) and
 /// the payload.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Unsent {
     /// When they were kept (seconds since 1970, UTC).
     pub at: f64,

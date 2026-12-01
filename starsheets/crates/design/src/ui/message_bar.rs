@@ -171,7 +171,7 @@ fn bar_row(ui: &mut Ui, words: &str, [action, second]: [Option<&str>; 2], close:
 pub fn choice_bar(ctx: &egui::Context, look: &Look, words: &str, first: &str, second: &str) -> MessageBarOut {
     let width = message_bar_width(ctx.content_rect().width());
     let mut out = MessageBarOut::default();
-    let area = egui::Area::new(egui::Id::new("starbase_choice_bar"))
+    let area = egui::Area::new(egui::Id::unique("starbase_choice_bar"))
         .order(egui::Order::Tooltip)
         .anchor(Align2::LEFT_BOTTOM, vec2(MESSAGE_BAR_MARGIN, -MESSAGE_BAR_MARGIN))
         .show(ctx, |ui| {
@@ -185,7 +185,7 @@ pub fn choice_bar(ctx: &egui::Context, look: &Look, words: &str, first: &str, se
 /// sent when you're back", card 174): shown from the moment `offline` turns true until it turns
 /// false again, unless closed with its × (then not again until the next time offline).
 pub fn offline_bar(ctx: &egui::Context, look: &Look, offline: bool) -> MessageBarOut {
-    let id = egui::Id::new("starbase_offline_bar");
+    let id = egui::Id::unique("starbase_offline_bar");
     let mut msg: Option<Message> = ctx.data(|d| d.get_temp(id)).flatten();
     let closed: bool = ctx.data(|d| d.get_temp(id.with("closed"))).unwrap_or(false);
     if !offline {
