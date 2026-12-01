@@ -133,7 +133,16 @@ pub fn danger_button(look: &Look, label: &str) -> Pill {
 
 /// Any other button: a card-coloured pill with an outline and accent text, label centred.
 pub fn secondary_button(look: &Look, label: &str) -> Pill {
-    Pill { label: label.to_string(), fill: look.card, text: look.accent, stroke: Stroke::new(1.0, look.edge), off: look.dim, min: None, icon: None, font: None }
+    Pill {
+        label: label.to_string(),
+        fill: look.card,
+        text: look.accent,
+        stroke: Stroke::new(1.0, look.edge),
+        off: look.dim,
+        min: None,
+        icon: None,
+        font: None,
+    }
 }
 
 /// A pill button from [`primary_button`] / [`secondary_button`]; add it with `ui.add` or

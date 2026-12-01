@@ -124,8 +124,10 @@ fn row_icon(look: &Look, name: &str) -> egui::Image<'static> {
     let c = look.dim;
     let hex = format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
     let svg = String::from_utf8_lossy(bytes).replace("#444746", &hex);
-    let img =
-        egui::Image::new(egui::ImageSource::Bytes { uri: format!("bytes://starbase-account/{n}-{}.svg", &hex[1..]).into(), bytes: svg.into_bytes().into() });
+    let img = egui::Image::new(egui::ImageSource::Bytes {
+        uri: format!("bytes://starbase-account/{n}-{}.svg", &hex[1..]).into(),
+        bytes: svg.into_bytes().into(),
+    });
     if name.is_empty() { img.tint(Color32::TRANSPARENT) } else { img }
 }
 

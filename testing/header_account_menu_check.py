@@ -175,6 +175,10 @@ if W == 1280:
         r = targets(s).get("account:row:settings")
         check("docs: settings row", bool(r))
         if r:
+            # Docs sends the browser to ../?account=settings, which drops "test" (no hook): put it back before
+            # the page's own scripts run, so the hook exists and Drive still sees account=settings.
+            s.ctx.add_init_script("if(location.search.includes('account=')&&!location.search.includes('test'))"
+                                  "history.replaceState(null,'',location.pathname+location.search+'&test')")
             s.click_xy(*r, settle=2)
             s.pg.wait_for_function("window.starsheets", timeout=180000); time.sleep(5)
             s.hookname = "starsheets"
