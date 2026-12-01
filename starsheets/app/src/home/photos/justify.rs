@@ -129,7 +129,7 @@ mod tests {
 
     #[test]
     fn phone_rows_are_shorter_and_offsets_add_up() {
-        assert_eq!((target_for(390.0), target_for(1200.0)), (110.0, 180.0));
+        assert_eq!((target_for(390.0), target_for(1200.0)), (ROW_PHONE, ROW_DESKTOP));
         let all = rows(&[1.0, 1.0, 1.0, 1.0, 1.0, 1.0], 390.0, 110.0, GAP);
         let (tops, total) = offsets(&all, GAP);
         assert_eq!(tops[0], 0.0);
