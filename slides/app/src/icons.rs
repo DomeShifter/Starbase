@@ -102,8 +102,7 @@ pub fn icon_px(name: &str, px: f32, tint: Color32) -> Option<Image<'static>> {
     source(name).map(|s| Image::new(s).fit_to_exact_size(vec2(px, px)).tint(tint))
 }
 
-/// Starbase Slides' logo at `px`.
+/// Starbase Slides' logo at `px` (the shared one from the design crate).
 pub fn logo(px: f32) -> Image<'static> {
-    Image::new(ImageSource::Bytes { uri: "bytes://slides/starslides_logo.svg".into(), bytes: include_bytes!("../icons/starslides_logo.svg").into() })
-        .fit_to_exact_size(vec2(px, px))
+    starbase_design::topbar::app_logo("slides", px).expect("slides is one of the seven apps")
 }

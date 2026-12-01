@@ -206,23 +206,34 @@ pub struct SwitchOut {
     pub targets: Vec<(String, Rect)>,
 }
 
-/// The seven app logos, one copy for every editor (the SVGs in starsheets/app/icons), by [`APPS`] slug.
-const APP_LOGOS: [(&str, &str, &[u8]); 7] = [
-    ("drive", "stardrive", include_bytes!("../../../app/icons/stardrive.svg")),
-    ("photos", "starphotos", include_bytes!("../../../app/icons/starphotos.svg")),
-    ("sheets", "starsheets", include_bytes!("../../../app/icons/starsheets.svg")),
-    ("docs", "stardocs", include_bytes!("../../../app/icons/stardocs.svg")),
-    ("slides", "starslides", include_bytes!("../../../app/icons/starslides.svg")),
-    ("kanban", "starkanban", include_bytes!("../../../app/icons/starkanban.svg")),
-    ("notes", "starnotes", include_bytes!("../../../app/icons/starnotes.svg")),
+/// The seven app logos, one copy for every editor (the SVGs in starsheets/app/icons), by [`APPS`]
+/// slug: (slug, icon name, full logo, simplified `-small` logo for 24 px and below).
+const APP_LOGOS: [(&str, &str, &[u8], &[u8]); 7] = [
+    ("drive", "stardrive", include_bytes!("../../../app/icons/stardrive.svg"), include_bytes!("../../../app/icons/stardrive-small.svg")),
+    ("photos", "starphotos", include_bytes!("../../../app/icons/starphotos.svg"), include_bytes!("../../../app/icons/starphotos-small.svg")),
+    ("sheets", "starsheets", include_bytes!("../../../app/icons/starsheets.svg"), include_bytes!("../../../app/icons/starsheets-small.svg")),
+    ("docs", "stardocs", include_bytes!("../../../app/icons/stardocs.svg"), include_bytes!("../../../app/icons/stardocs-small.svg")),
+    ("slides", "starslides", include_bytes!("../../../app/icons/starslides.svg"), include_bytes!("../../../app/icons/starslides-small.svg")),
+    ("kanban", "starkanban", include_bytes!("../../../app/icons/starkanban.svg"), include_bytes!("../../../app/icons/starkanban-small.svg")),
+    ("notes", "starnotes", include_bytes!("../../../app/icons/starnotes.svg"), include_bytes!("../../../app/icons/starnotes-small.svg")),
 ];
 
-/// An app's logo by its [`APPS`] slug (drive, photos, sheets, …) at `px` px, in colour. Needs the
-/// app to have installed egui_extras' image loaders (every editor does).
+/// At this size and below an app's logo is its simplified `-small` drawing (fewer details, readable).
+pub const SMALL_LOGO_MAX_PX: f32 = 24.0;
+
+/// Which logo file an app shows at `px`: (icon name, with `-small` when small; svg bytes).
+pub fn logo_source(slug: &str, px: f32) -> Option<(String, &'static [u8])> {
+    let (_, name, full, small) = APP_LOGOS.iter().find(|(s, ..)| *s == slug)?;
+    Some(if px <= SMALL_LOGO_MAX_PX { (format!("{name}-small"), small) } else { (name.to_string(), full) })
+}
+
+/// An app's logo by its [`APPS`] slug (drive, photos, sheets, ...) at `px` px, in colour (the
+/// simplified drawing at 24 px and below). Needs the app to have installed egui_extras' image
+/// loaders (every editor does).
 pub fn app_logo(slug: &str, px: f32) -> Option<egui::Image<'static>> {
-    let (_, name, bytes) = APP_LOGOS.iter().find(|(s, _, _)| *s == slug)?;
+    let (name, bytes) = logo_source(slug, px)?;
     Some(
-        egui::Image::new(egui::ImageSource::Bytes { uri: format!("bytes://starbase_design/{name}_app_logo.svg").into(), bytes: (*bytes).into() })
+        egui::Image::new(egui::ImageSource::Bytes { uri: format!("bytes://starbase_design/{name}_app_logo.svg").into(), bytes: bytes.into() })
             .fit_to_exact_size(vec2(px, px)),
     )
 }
@@ -300,6 +311,26 @@ pub fn switch_url(home: &str, slug: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Each app resolves to its own new logo, and the simplified one is used at 24 px and below.
+    #[test]
+    fn app_logos_use_the_small_drawing_at_24_px_and_below() {
+        for (slug, name) in [("drive", "stardrive"), ("photos", "starphotos"), ("sheets", "starsheets"), ("docs", "stardocs"), ("slides", "starslides"), ("kanban", "starkanban"), ("notes", "starnotes")] {
+            let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../app/icons/");
+            let full = std::fs::read(format!("{dir}{name}.svg")).unwrap();
+            let small = std::fs::read(format!("{dir}{name}-small.svg")).unwrap();
+            assert_ne!(full, small, "{name}: the small drawing differs from the full one");
+            for px in [16.0, 20.0, 24.0] {
+                let (n, b) = logo_source(slug, px).unwrap();
+                assert_eq!((n.as_str(), b), (format!("{name}-small").as_str(), &small[..]), "{slug} at {px}");
+            }
+            for px in [25.0, 36.0, 40.0] {
+                let (n, b) = logo_source(slug, px).unwrap();
+                assert_eq!((n.as_str(), b), (name, &full[..]), "{slug} at {px}");
+            }
+        }
+        assert!(logo_source("nope", 24.0).is_none());
+    }
+
     use super::*;
 
     #[test]
