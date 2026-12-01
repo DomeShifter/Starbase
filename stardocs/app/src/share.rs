@@ -107,9 +107,6 @@ fn person(p: &Json) -> Person {
     }
 }
 
-pub(crate) fn avatar(ui: &mut Ui, name: &str, colour: &str, size: f32) -> egui::Response {
-    starbase_design::ui::avatar(ui, name, colour, size)
-}
 
 fn pick(ui: &mut Ui, id: &str, width: f32, current: &mut usize, labels: &[&str]) {
     egui::ComboBox::from_id_salt(id)

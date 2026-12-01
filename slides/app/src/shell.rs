@@ -521,8 +521,7 @@ impl Shell {
             |d| save_info(app, d),
         );
         let viewer = info.kind == starbase_savestate::SaveKind::ViewOnly;
-        let share =
-            drive.filter(|d| !d.desktop() && !viewer).map(|d| starbase_design::header::Share { enabled: d.file_id().is_some(), shared_with: None });
+        let share = drive.filter(|d| !d.desktop()).map(|d| share_state(viewer, d.can_change(), d.file_id().is_some()));
         // Your avatar (the header draws it, card "One shared app header").
         let me = drive.and_then(|d| d.me());
         let bar = starbase_design::header::Bar {
@@ -1480,9 +1479,6 @@ pub fn menu_ids() -> Vec<&'static str> {
     out
 }
 
-pub(crate) fn avatar(ui: &mut Ui, name: &str, colour: &str, size: f32) -> egui::Response {
-    starbase_design::ui::avatar(ui, name, colour, size)
-}
 
 #[cfg(test)]
 mod alt_slash_tests {

@@ -121,14 +121,9 @@ fn renewing_since() -> Option<f64> {
     session_storage().and_then(|s| s.get_item(RENEWING).ok().flatten()).and_then(|v| v.parse().ok())
 }
 
-pub fn parse_colour(hex: &str) -> Color32 {
-    starbase_design::ui::person_colour(hex, "")
-}
+/// `#rrggbb` → colour (the shared one, card "One shared app header").
+pub use starbase_design::account::parse_colour;
 
-/// A round avatar with the first letter of `name`. Returns its response (hover, click).
-pub fn avatar(ui: &mut Ui, name: &str, colour: &str, size: f32) -> egui::Response {
-    starbase_design::ui::avatar(ui, name, colour, size)
-}
 
 /// Shown when a save was refused or a re-read found newer values (another device changed them).
 const CHANGED_ELSEWHERE: &str = "Changed on another device";
