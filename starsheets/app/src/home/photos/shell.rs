@@ -10,7 +10,7 @@ use super::albums::{NavRow, Tab, nav_rows};
 use super::search::{Chip, parse_date, text_part, year_month};
 use super::{PhotoMode, Pic};
 use crate::foldertree::{self, Access, Node, Section};
-use crate::{house, theme};
+use crate::house;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Which pictures every Photo Mode view works on.
@@ -231,6 +231,9 @@ impl PhotoMode {
         self.pics = self.shell.filtered();
         let ids: std::collections::HashSet<&str> = self.pics.iter().map(|p| p.id.as_str()).collect();
         self.alb.selected.retain(|id| ids.contains(id.as_str()));
+        if let Some(id) = self.reveal.take_if(|id| ids.contains(id.as_str())) {
+            self.alb.selected = std::iter::once(id).collect();
+        }
         if let Some(vw) = &mut self.viewer {
             vw.fit_list(self.pics.len());
         }
@@ -374,6 +377,12 @@ impl Home {
         let open = egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             house::menu(ui, 280.0);
             self.view_menu_ui(ui, &ctx, &items, folder.as_deref());
+            // Duplicates left the left list (card tree): it lives here now.
+            ui.separator();
+            if house::menu_row(ui, Some("content_copy"), "Duplicates", "", true) {
+                self.photos.go(Tab::Duplicates);
+                ui.close();
+            }
         });
         self.photos.more_open = open.is_some();
     }
@@ -423,7 +432,7 @@ impl Home {
     }
 
     /// The middle of the window in Photo Mode: only the pictures.
-    pub(in crate::home) fn photo_main_ui(&mut self, ui: &mut Ui, folder: &str) {
+    pub(in crate::home) fn photo_main_ui(&mut self, ui: &mut Ui, _folder: &str) {
         if let Some(e) = self.error.clone() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
@@ -436,43 +445,28 @@ impl Home {
             // Pages, then folders, in one drawer behind a "Menu" button (shared with Drive).
             let mut open = self.photo_nav.drawer_open;
             let h = ui.ctx().content_rect().height();
-            crate::foldertree::drawer_ui(ui, "photos", &mut open, |ui| {
-                ui.vertical(|ui| self.photo_nav_ui(ui));
-                if self.shown_photo_tree().is_some() {
-                    ui.separator();
-                    self.photo_tree_ui(ui, folder, (h - 200.0).max(180.0));
-                }
-            });
+            crate::foldertree::drawer_ui(ui, "photos", &mut open, |ui| self.photo_left_ui(ui, (h - 120.0).max(240.0)));
             self.photo_nav.drawer_open = open;
-            ui.separator();
-            if let Some(path) = self.photo_folder() {
-                self.photo_place_ui(ui);
-                self.photo_more_ui(ui);
-                self.photos.tab_ui(ui, &self.store, &path);
-            }
-        } else {
-            ui.horizontal_top(|ui| {
-                let tree = ui.ctx().animate_bool(egui::Id::unique("photos_folder_tree"), self.shown_photo_tree().is_some());
-                if tree > 0.0 {
-                    // Reveal the panel from the left, keeping its controls at their final size.
-                    let (r, _) = ui.allocate_exact_size(vec2(216.0 * tree, ui.available_height()), egui::Sense::hover());
-                    let bounds = egui::Rect::from_min_size(r.min, vec2(216.0, r.height()));
-                    let mut tree_ui =
-                        ui.new_child(egui::UiBuilder::new().id_salt("photos_tree").max_rect(bounds).layout(egui::Layout::top_down(egui::Align::Min)));
-                    tree_ui.set_clip_rect(ui.clip_rect().intersect(r));
-                    self.photo_tree_ui(&mut tree_ui, folder, r.height());
-                }
-                // No rule between the folders and the pictures: the gap alone separates them.
-                if let Some(path) = self.photo_folder() {
-                    ui.vertical(|ui| {
-                        self.photo_place_ui(ui);
-                        self.photo_more_ui(ui);
-                        self.photos.tab_ui(ui, &self.store, &path)
-                    });
-                }
-            });
+        }
+        // The pages and the folder tree are in the left list (mockup A), not beside the pictures.
+        if let Some(path) = self.photo_folder() {
+            self.photo_place_ui(ui);
+            self.photo_more_ui(ui);
+            self.photos.tab_ui(ui, &self.store, &path);
         }
         self.photo_outs(ui.ctx());
+    }
+
+    /// The left list (and the narrow window's drawer): the pages, a rule, then the folder tree
+    /// filling the `height` left (mockup A). Duplicates moved to the grid's ⋮ menu.
+    pub(in crate::home) fn photo_left_ui(&mut self, ui: &mut Ui, height: f32) {
+        let top = ui.cursor().top();
+        ui.vertical(|ui| self.photo_nav_ui(ui));
+        if self.shown_photo_tree().is_some() {
+            foldertree::list_divider(ui);
+            let used = ui.cursor().top() - top;
+            self.photo_tree_ui(ui, (height - used).max(foldertree::ROW_H * 3.0));
+        }
     }
 
     pub(in crate::home) fn photo_nav_ui(&mut self, ui: &mut Ui) {
@@ -516,33 +510,20 @@ impl Home {
         }
     }
 
+    /// The library the tree lists: My files on that page, else the photo library (every page).
     fn shown_photo_tree(&self) -> Option<&str> {
-        if !self.photo_nav.tree_open {
-            return None;
-        }
         match self.photos.alb.tab {
             Tab::MyFiles => self.photos_my_files_root(),
-            Tab::Photos => self.photos_root(),
-            _ => None,
+            _ => self.photos_root(),
         }
     }
 
-    fn photo_tree_ui(&mut self, ui: &mut Ui, _current: &str, height: f32) {
+    fn photo_tree_ui(&mut self, ui: &mut Ui, height: f32) {
         let Some(root) = self.shown_photo_tree().map(str::to_string) else { return };
         let tab = self.photos.alb.tab;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Folders").size(house::BODY).color(theme::text()));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let hide = house::icon_button(ui, "chevron_left", "Hide folders", false);
-                house::target(ui.ctx(), "photos:tree:hide", hide.rect);
-                if hide.clicked() {
-                    self.photo_nav.tree_open = false;
-                }
-            });
-        });
         self.fill_photo_tree(&root);
         let ctx = ui.ctx().clone();
-        if self.accounts && tab == Tab::Photos {
+        if self.accounts && tab != Tab::MyFiles {
             // Server folders' insides are read when shown (once each): the added folders and the open rows.
             let open: Vec<String> =
                 self.photo_extras.iter().chain(self.photos.ftree.expanded.iter()).filter(|p| crate::home::in_extra(p)).cloned().collect();
@@ -550,13 +531,7 @@ impl Home {
                 self.ask_lazy(&ctx, &p, "");
             }
         }
-        let event = egui::ScrollArea::vertical()
-            .id_salt(("photos_folder_tree", tab == Tab::MyFiles))
-            .auto_shrink([false, false])
-            .max_height((height - house::BUTTON_HEIGHT).max(house::BUTTON_HEIGHT))
-            .show(ui, |ui| foldertree::tree_ui(ui, "photos", &mut self.photos.ftree))
-            .inner;
-        match event {
+        match foldertree::tree_list_ui(ui, "photos", &mut self.photos.ftree, height) {
             Some(foldertree::Event::Open(path)) => self.photo_open_tree_folder(&ctx, &path),
             Some(foldertree::Event::Expand(_)) | None => {}
         }
@@ -581,15 +556,11 @@ impl Home {
                 continue;
             }
             // Same badges as Drive's tree (#371): exceptions only.
-            let access = match &f.sharing {
-                _ if !crate::home::may_edit(&f.role) => Access::CanView,
-                Some(s) if !s.people.is_empty() => Access::Shared(s.people.len() as u32),
-                _ if f.shared => Access::Shared(1),
-                _ => Access::OnlyYou,
-            };
+            let access = self.access_of(&f.path);
             folders.push((f.path.clone(), if yours { Section::Yours } else { Section::Server }, access));
         }
-        let counts = if mine { None } else { self.photos.counts.as_ref() };
+        // Counts on every row, My files too (mockup A); the note "Counts include subfolders" follows.
+        let counts = self.photos.counts.as_ref();
         self.photos.ftree.nodes = picture_nodes(&folders, counts);
         let library = self.photos.shell.scope == Scope::All;
         self.photos.ftree.selected = if library { None } else { self.photo_folder().filter(|p| p != root) };
@@ -597,6 +568,10 @@ impl Home {
 
     /// Opens a folder from the tree or the crumbs, with the remembered switch side.
     fn photo_open_tree_folder(&mut self, ctx: &egui::Context, path: &str) {
+        // From Albums, People, …: the tree's folders open in the Library.
+        if !matches!(self.photos.alb.tab, Tab::Photos | Tab::MyFiles) {
+            self.photos.go(Tab::Photos);
+        }
         self.photo_pick_folder(ctx, path);
         let scope = grid_scope(false, self.photos.tree_scope(&self.store));
         self.photos.shell.scope = scope;
@@ -619,10 +594,9 @@ impl Home {
         if !library {
             let base = self.photo_extras.iter().find(|e| under(&current, e) && !under(e, &root)).cloned().unwrap_or_else(|| root.clone());
             let mut at = base.clone();
-            if base != root {
-                parts.push(name_of(&base).to_string());
-                paths.push(base.clone());
-            }
+            // Library › My files › … (mockup A); a server folder: Library › its name › ….
+            parts.push(if base == root { "My files".to_string() } else { name_of(&base).to_string() });
+            paths.push(base.clone());
             for seg in current.strip_prefix(&base).unwrap_or("").split('/').filter(|s| !s.is_empty()) {
                 at = format!("{at}/{seg}");
                 parts.push(seg.to_string());
@@ -630,27 +604,50 @@ impl Home {
             }
         }
         let ctx = ui.ctx().clone();
-        ui.horizontal_wrapped(|ui| {
-            if let Some(i) = foldertree::crumbs_ui(ui, "photos", &parts, 5) {
-                if i == 0 {
-                    self.photo_filter_folder(&ctx, &root, true);
-                } else if let Some(p) = paths.get(i) {
-                    self.photo_open_tree_folder(&ctx, &p.clone());
-                }
+        let side = self.photos.tree_scope(&self.store);
+        let count = if library {
+            None
+        } else {
+            self.photos
+                .counts
+                .as_ref()
+                .map(|c| {
+                    let all = c.iter().filter(|(k, _)| under(k, &current)).map(|(_, n)| *n).sum();
+                    foldertree::count_both(c.get(&current).copied().unwrap_or(0), all, ("picture", "pictures"))
+                })
+                // Counts not loaded yet (opened straight into a folder): the grid's own number, on the chip row.
+                .or_else(|| Some(foldertree::count_line(side, self.photos.pics.len() as u64, self.photos.pics.len() as u64, ("picture", "pictures"))))
+        };
+        let access = (!library).then(|| self.access_of(&current));
+        let title = parts.pop().unwrap_or_default();
+        let out = foldertree::head_ui(
+            ui,
+            "photos",
+            foldertree::Head {
+                crumbs: &parts,
+                title: &title,
+                access,
+                count: count.clone(),
+                scope: Some((side, !library)),
+                share: access.map(|a| foldertree::share_blocked(a, foldertree::Load::Ready).is_none()),
+            },
+        );
+        self.photos.header_count = count;
+        if let Some(i) = out.crumb {
+            if i == 0 {
+                self.photo_filter_folder(&ctx, &root, true);
+            } else if let Some(p) = paths.get(i) {
+                self.photo_open_tree_folder(&ctx, &p.clone());
             }
-            ui.add_space(house::M);
-            let mut side = self.photos.tree_scope(&self.store);
-            if foldertree::scope_ui(ui, "photos", &mut side, !library) {
-                self.photos.set_tree_scope(&self.store, side);
-                self.photos.set_scope(&ctx, &self.store, grid_scope(library, side));
-            }
-            if !library && let Some(c) = &self.photos.counts {
-                let all = c.iter().filter(|(k, _)| under(k, &current)).map(|(_, n)| *n).sum();
-                let line = foldertree::count_line(side, c.get(&current).copied().unwrap_or(0), all, ("picture", "pictures"));
-                ui.add(egui::Label::new(RichText::new(&line).size(house::NOTE).color(theme::text_dim())).wrap_mode(egui::TextWrapMode::Extend));
-                self.photos.header_count = Some(line);
-            }
-        });
+        }
+        if let Some(side) = out.scope {
+            self.photos.set_tree_scope(&self.store, side);
+            self.photos.set_scope(&ctx, &self.store, grid_scope(library, side));
+        }
+        if out.share {
+            #[cfg(target_arch = "wasm32")]
+            crate::share::share_item(&ctx, true, &current, name_of(&current));
+        }
     }
 
     /// Shows `path` in Photos (the folder list on the left, and the library's folder filter).

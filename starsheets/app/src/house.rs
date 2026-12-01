@@ -172,7 +172,7 @@ pub fn confirm_with(ctx: &egui::Context, name: &str, title: &str, line: &str, ac
 
 /// Where the labelled controls were last drawn, keyed by label, with the pass that drew them.
 #[derive(Clone, Default)]
-struct Targets(std::collections::BTreeMap<String, (u64, egui::Rect)>);
+pub(crate) struct Targets(pub(crate) std::collections::BTreeMap<String, (u64, egui::Rect)>);
 
 /// Remembers where a labelled control was drawn, for the test hook's `targets` (app/TESTING.md):
 /// real-click tests read the spot from there instead of guessing positions.
@@ -242,6 +242,23 @@ pub fn text_box(ui: &mut Ui, salt: &str, text: &mut dyn egui::TextBuffer, hint: 
     let r = ui::text_field(ui, &look(), salt, text, hint);
     target(ui.ctx(), salt, r.rect);
     r
+}
+
+/// "Find a folder" and other in-list searches: the rounded search field with a search icon.
+pub fn search_box(ui: &mut Ui, salt: &str, text: &mut dyn egui::TextBuffer, hint: &str) -> egui::Response {
+    let r = ui::search_field_icon(ui, &look(), salt, text, hint, crate::icons::icon("search"));
+    target(ui.ctx(), salt, r.rect);
+    r
+}
+
+/// The colour that dims the page behind a drawer ([`ui::scrim`]).
+pub fn scrim() -> egui::Color32 {
+    ui::scrim()
+}
+
+/// The shared two-part switch ([`ui::segmented`]): the newly chosen part, if any, and each part.
+pub fn segmented(ui: &mut Ui, labels: &[&str], chosen: usize, widths: &[f32]) -> (Option<usize>, Vec<egui::Response>) {
+    ui::segmented(ui, &look(), labels, chosen, widths)
 }
 
 /// [`text_box`] for a password (dots instead of the text).

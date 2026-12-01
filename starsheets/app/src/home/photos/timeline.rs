@@ -327,7 +327,8 @@ impl super::PhotoMode {
                         if resp.clicked() {
                             tick = Some(*n);
                         }
-                        let resp = resp.on_hover_text(if all { "Deselect this day" } else { "Select this day" });
+                        let tip = if all { "Deselect this day" } else { "Select this day" };
+                        let resp = if self.viewer.is_none() { resp.on_hover_text(tip) } else { resp };
                         if resp.hovered() {
                             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
