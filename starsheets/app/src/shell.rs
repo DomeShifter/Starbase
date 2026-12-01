@@ -643,7 +643,7 @@ fn current(app: &SheetApp) -> Current {
         Some(st) => {
             Current { font: st.font.name.clone(), size: st.font.size, zoom, bold: st.font.bold, italic: st.font.italic, strike: st.font.strike }
         }
-        None => Current { font: "Arial".into(), size: 10.0, zoom, bold: false, italic: false, strike: false },
+        None => Current { font: starbase_design::DEFAULT_FONT.into(), size: 10.0, zoom, bold: false, italic: false, strike: false },
     }
 }
 
