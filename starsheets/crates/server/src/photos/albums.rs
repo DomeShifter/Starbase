@@ -184,8 +184,10 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     let got = blocking(app, move |a| {
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
         let shared = super::shared_albums::shared_with_me(a, &me);
+        // A hidden album (made to share a few pictures, card 127 step 10) stays off the Albums page.
         let mine = load(a, &me)
             .into_iter()
+            .filter(|al| al["hidden"].as_bool() != Some(true))
             .map(|al| {
                 let vis: Vec<Seen> = files_of(&al).iter().filter_map(|f| seen(a, &acc, f)).collect();
                 // The ids of the pictures I may see in it: the viewer's Info panel lists a picture's albums from these.
@@ -244,7 +246,11 @@ async fn create(app: &Shared, me: Option<auth::User>, b: Value) -> Response<Body
         let id = crate::store::random_hex(6);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let files_n = files.len();
-        all.push(json!({"id": id, "name": name, "created": now, "files": files}));
+        let mut al = json!({"id": id, "name": name, "created": now, "files": files});
+        if b["hidden"].as_bool() == Some(true) {
+            al["hidden"] = json!(true);
+        }
+        all.push(al);
         save(a, &me, all)?;
         Ok(json!({"id": id, "name": name, "count": files_n}))
     })

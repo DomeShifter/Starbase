@@ -412,7 +412,7 @@ impl PhotoMode {
             }
         } else {
             let name = share_album_name(ids.len());
-            super::albums::post_get(ctx, store, &self.library_inbox, "api/photos/albums", json!({ "name": name, "files": ids }), Got::ShareNew);
+            super::albums::post_get(ctx, store, &self.library_inbox, "api/photos/albums", json!({ "name": name, "files": ids, "hidden": true }), Got::ShareNew);
         }
         self.clear_selection();
     }

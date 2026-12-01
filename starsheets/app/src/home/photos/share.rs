@@ -44,6 +44,8 @@ pub(in crate::home) struct AlbumShare {
     users: Vec<User>,
     add: usize,
     add_role: usize,
+    /// "Anyone signed in with the link can view" (card 127 step 10), as the server has it.
+    link: bool,
     error: Option<String>,
     /// The pass it was last drawn in (the library and the album tab both draw it; once a pass).
     drawn: u64,
@@ -88,6 +90,7 @@ impl AlbumShare {
         if self.open && key == self.key {
             self.people = members(v);
             self.picks = self.people.iter().map(|p| role_index(&p.role)).collect();
+            self.link = v["link"].as_bool().unwrap_or(false);
             self.loaded = true;
         }
     }
@@ -114,7 +117,7 @@ impl AlbumShare {
     #[cfg(target_arch = "wasm32")]
     pub fn test_state(&self) -> Json {
         json!({
-            "open": self.open, "loaded": self.loaded, "album": self.key,
+            "open": self.open, "loaded": self.loaded, "album": self.key, "link": self.link,
             "people": self.people.iter().zip(&self.picks).map(|(p, i)| json!([p.username, ROLE_NAMES[*i]])).collect::<Vec<_>>(),
             "error": self.error,
         })
@@ -191,6 +194,9 @@ impl AlbumShare {
             house::gap(ui);
             house::note(ui, "Viewers see the pictures. Editors also add and remove pictures. Managers also rename the album and share it.");
             house::note(ui, "Your folders are never shown to the people you share with.");
+            ui.add_space(house::S);
+            let r = ui.checkbox(&mut self.link, "Anyone signed in with the link can view");
+            house::target(ctx, "albumshare:link", r.rect);
             match house::actions_in(ui, &["Cancel", "Done"], house::BLUE) {
                 Some(0) => close = true,
                 Some(_) => save = true,
@@ -202,6 +208,7 @@ impl AlbumShare {
             close = true;
         }
         if save {
+            post(ctx, store, inbox, &format!("api/photos/albums/{}/settings", album_path(&self.key)), json!({ "link": self.link }));
             post(ctx, store, inbox, &format!("api/photos/albums/{}/members", album_path(&self.key)), to_send(&self.people, &self.picks));
             house::toast(ctx, "Sharing saved");
             close = true;
