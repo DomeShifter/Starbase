@@ -251,8 +251,13 @@ pub fn search_box(ui: &mut Ui, salt: &str, text: &mut dyn egui::TextBuffer, hint
     r
 }
 
-/// The shared two-part switch ([`ui::segmented`]); the clicked part's index, if any.
-pub fn segmented(ui: &mut Ui, labels: &[&str], chosen: usize, widths: &[f32]) -> Vec<egui::Response> {
+/// The colour that dims the page behind a drawer ([`ui::scrim`]).
+pub fn scrim() -> egui::Color32 {
+    ui::scrim()
+}
+
+/// The shared two-part switch ([`ui::segmented`]): the newly chosen part, if any, and each part.
+pub fn segmented(ui: &mut Ui, labels: &[&str], chosen: usize, widths: &[f32]) -> (Option<usize>, Vec<egui::Response>) {
     ui::segmented(ui, &look(), labels, chosen, widths)
 }
 

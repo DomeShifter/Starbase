@@ -591,10 +591,9 @@ impl Home {
         if !library {
             let base = self.photo_extras.iter().find(|e| under(&current, e) && !under(e, &root)).cloned().unwrap_or_else(|| root.clone());
             let mut at = base.clone();
-            if base != root {
-                parts.push(name_of(&base).to_string());
-                paths.push(base.clone());
-            }
+            // Library › My files › … (mockup A); a server folder: Library › its name › ….
+            parts.push(if base == root { "My files".to_string() } else { name_of(&base).to_string() });
+            paths.push(base.clone());
             for seg in current.strip_prefix(&base).unwrap_or("").split('/').filter(|s| !s.is_empty()) {
                 at = format!("{at}/{seg}");
                 parts.push(seg.to_string());

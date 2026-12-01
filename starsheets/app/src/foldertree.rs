@@ -592,17 +592,17 @@ pub fn scope_ui(ui: &mut Ui, p: &str, scope: &mut Scope, enabled: bool) -> bool 
     let mut changed = false;
     let all = [Scope::ThisFolder, Scope::WithSubfolders];
     let chosen = all.iter().position(|s| s == scope).unwrap_or(0);
-    let parts = ui
+    let (picked, parts) = ui
         .add_enabled_ui(enabled, |ui| {
             house::segmented(ui, &[Scope::ThisFolder.word(), Scope::WithSubfolders.word()], chosen, &[SWITCH_W.0, SWITCH_W.1])
         })
         .inner;
-    for (i, (r, key)) in parts.iter().zip(["this", "all"]).enumerate() {
+    for (r, key) in parts.iter().zip(["this", "all"]) {
         house::target(ui.ctx(), &format!("{p}:scope:{key}"), r.rect);
-        if r.clicked() && *scope != all[i] {
-            *scope = all[i];
-            changed = true;
-        }
+    }
+    if let Some(i) = picked {
+        *scope = all[i];
+        changed = true;
     }
     changed
 }
@@ -630,9 +630,11 @@ pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&m
     }
     let ctx = ui.ctx().clone();
     let screen = ctx.content_rect();
-    // Under the top bar (mockup A 640: y 64).
+    // Under the top bar (mockup A 640: y 64), the page beside it dimmed.
     let top = screen.top() + DRAWER_TOP;
     let rect = Rect::from_min_max(egui::pos2(screen.left(), top), egui::pos2(screen.left() + DRAWER_W.min(screen.width()), screen.bottom()));
+    let dim = Rect::from_min_max(egui::pos2(screen.left(), top), screen.max);
+    ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new((p, "menu_dim")))).rect_filled(dim, 0.0, house::scrim());
     let area = egui::Area::new(egui::Id::unique((p, "menu_drawer"))).order(egui::Order::Foreground).fixed_pos(rect.min).show(&ctx, |ui| {
         house::panel_frame().show(ui, |ui| {
             ui.set_min_size(rect.size() - vec2(32.0, 32.0));

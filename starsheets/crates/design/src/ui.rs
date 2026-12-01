@@ -308,7 +308,9 @@ pub fn search_field_icon(
 /// A two-part (or more) switch: ONE outlined pill, the chosen part filled in the accent with
 /// accent-outlined selection fill, the others card-coloured with accent text ("This folder | Include subfolders").
 /// `widths` gives each part's least width. Returns each part's response (click = choose it).
-pub fn segmented(ui: &mut Ui, look: &Look, labels: &[&str], chosen: usize, widths: &[f32]) -> Vec<Response> {
+/// Left / Right while a part has the keyboard focus moves to the part beside it. Returns the newly
+/// chosen part (click or arrow key), if any, and each part's response.
+pub fn segmented(ui: &mut Ui, look: &Look, labels: &[&str], chosen: usize, widths: &[f32]) -> (Option<usize>, Vec<Response>) {
     let font = egui::FontId::proportional(text::BODY);
     let galleys: Vec<_> = labels.iter().map(|l| ui.painter().layout_no_wrap(l.to_string(), font.clone(), look.text)).collect();
     let ws: Vec<f32> = galleys.iter().enumerate().map(|(i, g)| (g.size().x + 2.0 * space::L).max(widths.get(i).copied().unwrap_or(0.0))).collect();
@@ -350,8 +352,28 @@ pub fn segmented(ui: &mut Ui, look: &Look, labels: &[&str], chosen: usize, width
     if let Some((part, corner)) = lit.filter(|_| enabled) {
         ui.painter().rect_stroke(part, corner, Stroke::new(1.0, look.accent), egui::StrokeKind::Inside);
     }
-    out
+    let mut picked = out.iter().position(|r| r.clicked()).filter(|&i| i != chosen);
+    if enabled && out.iter().any(Response::has_focus) {
+        let (left, right) = ui.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+        if left && chosen > 0 {
+            picked = Some(chosen - 1);
+        } else if right && chosen + 1 < labels.len() {
+            picked = Some(chosen + 1);
+        }
+        if let Some(i) = picked {
+            out[i].request_focus();
+        }
+    }
+    (picked, out)
 }
+
+/// The colour laid over the page behind a drawer or sheet (dims it).
+pub fn scrim() -> Color32 {
+    Color32::from_black_alpha(SCRIM_ALPHA)
+}
+
+/// How dark the [`scrim`] is (0-255).
+pub const SCRIM_ALPHA: u8 = 140;
 
 /// One row of a list (boards, albums, settings): the full width, [`LIST_ROW_HEIGHT`] tall, the
 /// label at the left and an optional dim second text at the right; a soft fill under the pointer
@@ -621,8 +643,8 @@ mod reason_tests {
     fn segmented_switch_reports_the_clicked_part() {
         let mut h = Harness::builder().with_size(vec2(400.0, 80.0)).build_ui_state(
             |ui, chosen: &mut usize| {
-                let parts = segmented(ui, &Look::LIGHT, &["This folder", "Include subfolders"], *chosen, &[110.0, 156.0]);
-                if let Some(i) = parts.iter().position(|r| r.clicked()) {
+                let (picked, _) = segmented(ui, &Look::LIGHT, &["This folder", "Include subfolders"], *chosen, &[110.0, 156.0]);
+                if let Some(i) = picked {
                     *chosen = i;
                 }
             },
@@ -635,6 +657,13 @@ mod reason_tests {
         h.get_by_label("This folder").click();
         h.run();
         assert_eq!(*h.state(), 0);
+        // The arrow keys move between the halves while one has the focus.
+        h.key_press(egui::Key::ArrowRight);
+        h.run();
+        assert_eq!(*h.state(), 1, "ArrowRight");
+        h.key_press(egui::Key::ArrowLeft);
+        h.run();
+        assert_eq!(*h.state(), 0, "ArrowLeft");
     }
 
     /// A greyed menu row with a reason: clicking it keeps the context menu open and shows the
