@@ -496,11 +496,12 @@ thread_local! {
     static GRANT_MOUNTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+#[cfg(test)]
 fn test_grant() -> bool {
-    #[cfg(test)]
-    if GRANT_MOUNTS.with(std::cell::Cell::get) {
-        return true;
-    }
+    GRANT_MOUNTS.with(std::cell::Cell::get)
+}
+#[cfg(not(test))]
+fn test_grant() -> bool {
     false
 }
 
