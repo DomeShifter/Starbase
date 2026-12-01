@@ -736,6 +736,8 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
 /// Whether the header's rename box is open (the app's page must not take the keyboard then).
 pub fn renaming(draft: &Option<String>) -> bool {
     draft.is_some()
+}
+
 /// What a person sees of Share in a header, after hovering away and clicking it (for each app's
 /// tests of the one Share rule, `share_rule`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
