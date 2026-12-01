@@ -126,16 +126,17 @@ pub(super) fn members(v: &Json) -> Vec<Member> {
 
 /// A role as the album page says it.
 pub(super) fn role_words(role: &str) -> &'static str {
-    match role {
-        "manager" => "You can manage it",
-        "editor" => "You can add pictures",
+    match starbase_design::Role::or_viewer(Some(role)) {
+        starbase_design::Role::Owner => "You can manage it",
+        starbase_design::Role::Editor => "You can add pictures",
         _ => "You can view",
     }
 }
 
 /// What my role in an album lets me do: (add and remove pictures, share and rename).
 pub(super) fn may(role: &str) -> (bool, bool) {
-    (matches!(role, "editor" | "manager"), role == "manager")
+    let r = starbase_design::Role::or_viewer(Some(role));
+    (r.can_edit(), r.can_share())
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

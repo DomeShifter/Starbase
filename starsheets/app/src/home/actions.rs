@@ -622,11 +622,11 @@ impl Home {
                 if self.accounts {
                     rows.push((
                         "Your access",
-                        match f.role.as_str() {
-                            "owner" => "Owner",
-                            "edit" => "Can edit",
-                            "comment" => "Can comment",
-                            _ => "Can view",
+                        match starbase_design::Role::of_item(&f.role) {
+                            starbase_design::Role::Owner => "Owner",
+                            starbase_design::Role::Editor => "Can edit",
+                            starbase_design::Role::Commenter => "Can comment",
+                            starbase_design::Role::Viewer => "Can view",
                         }
                         .into(),
                     ));
@@ -664,11 +664,11 @@ impl Home {
         let mut access_lines: Vec<String> = Vec::new();
         if let Some(a) = &access {
             for person in a["people"].as_array().into_iter().flatten() {
-                let role = match person["role"].as_str().unwrap_or("") {
-                    "owner" => "owner",
-                    "edit" => "can edit",
-                    "comment" => "can comment",
-                    _ => "can view",
+                let role = match starbase_design::Role::or_viewer(person["role"].as_str()) {
+                    starbase_design::Role::Owner => "owner",
+                    starbase_design::Role::Editor => "can edit",
+                    starbase_design::Role::Commenter => "can comment",
+                    starbase_design::Role::Viewer => "can view",
                 };
                 access_lines.push(format!("{} ({role})", person["name"].as_str().unwrap_or("")));
             }
@@ -721,7 +721,9 @@ impl Home {
                     }
                 });
             }
-            let can_share = self.accounts && self.role_of(&item) == "owner" && !matches!(&item, Item::Folder(p) if !p.contains('/'));
+            let can_share = self.accounts
+                && starbase_design::Role::of_item(self.role_of(&item)).can_share()
+                && !matches!(&item, Item::Folder(p) if !p.contains('/'));
             let labels: &[&str] = if can_share { &["Share…", "Close"] } else { &["Close"] };
             match house::actions_in(ui, labels, ACCENT) {
                 Some(0) if can_share => share = true,

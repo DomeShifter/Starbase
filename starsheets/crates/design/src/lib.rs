@@ -654,3 +654,5 @@ pub mod ui;
 mod blocks_check;
 
 pub mod browser;
+pub mod role;
+pub use role::Role;

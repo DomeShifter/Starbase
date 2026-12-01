@@ -357,3 +357,19 @@ fn naming_lives_only_in_the_menu() {
     assert!(!out.targets.iter().any(|t| t.0 == "history:name-current"));
     assert!(menu_items(&st, true).contains(&"Name this version"));
 }
+
+#[test]
+fn content_rect_leaves_room_for_panel_and_strip() {
+    for w in [1280.0, 640.0] {
+        let area = Rect::from_min_size(pos2(0.0, 80.0), vec2(w, 600.0));
+        let mut st = HistoryState::new(TODAY);
+        assert_eq!(content_rect(area, &st, 40.0), area, "closed = whole page");
+        st.open = true;
+        let r = content_rect(area, &st, 0.0);
+        assert_eq!(r.right(), w - panel_width(w));
+        assert_eq!(r.top(), area.top());
+        let r = content_rect(area, &st, 40.0);
+        assert_eq!(r.top(), 120.0);
+        assert!(r.width() > 0.0 && r.height() > 0.0);
+    }
+}
