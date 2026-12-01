@@ -387,7 +387,7 @@ def nshapes(s):
 
 
 def edit_paste(s):
-    s.click_text("Edit"); s.shot("edit-menu"); s.click_text("Paste"); time.sleep(1.0)
+    s.click_text("menu:Edit"); s.shot("edit-menu"); s.click_text("item:Paste"); time.sleep(1.0)
 
 
 def drag(s, x0, y0, x1, y1):
@@ -403,7 +403,7 @@ def run(br, out):
             s.ctx.new_cdp_session(s.pg).send("Emulation.setFocusEmulationEnabled", {"enabled": False})
         # 1. Edit menu > Paste of a shape (own copy, no prompt)
         s.hook("slides.shape", preset="rect")
-        drag(s, 450, 300, 560, 380)
+        time.sleep(1.0)
         s.key("ctrl+c")
         assert s.snapshot("ownCopyCurrent"), "own copy not remembered"
         n0 = nshapes(s)
@@ -432,10 +432,11 @@ def run(br, out):
         print(f"PASS [{br}] 3 text pasted into a text box", flush=True)
         # 4. smoke: click, type, wheel on the main content
         s0 = len(texts(s))
-        s.click_xy(700, 450); s.key("Return")
+        cx, cy = [v / 2 for v in s.pg.evaluate("[innerWidth, innerHeight]")]
+        s.click_xy(cx, cy); s.key("Return")
         subprocess.run(["xdotool", "type", "--delay", "40", "smoketype"]); time.sleep(1.0)
         assert any("smoketype" in t for t in texts(s)), ("typing had no effect", texts(s))
-        s._at(700, 450)
+        s._at(cx, cy)
         for _ in range(3):
             subprocess.run(["xdotool", "click", "5"]); time.sleep(0.2)
         s.shot("5-smoke")
