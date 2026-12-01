@@ -16,10 +16,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DEST="${1:?usage: icons.sh <dest dir, e.g. AppDir/usr/share/icons>}"
 ID=io.github.DomeShifter.Starbase
 
-SHEETS_SVG="$ROOT/starsheets/app/favicon.svg"
+SHEETS_SVG="$ROOT/starsheets/app/icons/starsheets.svg"
 DOCS_SVG="$ROOT/stardocs/app/icons/stardocs_logo.svg"
 SLIDES_SVG="$ROOT/slides/app/icons/starslides_logo.svg"
-DRIVE_SVG="$ROOT/starsheets/app/stardrive.svg"
+DRIVE_SVG="$ROOT/starsheets/app/icons/stardrive.svg"
 if [[ ! -f "$DRIVE_SVG" ]]; then
   echo "warning: $DRIVE_SVG not found (icons branch not merged yet); using the Starbase Sheets icon for Starbase Drive" >&2
   DRIVE_SVG="$SHEETS_SVG"
