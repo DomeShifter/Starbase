@@ -71,7 +71,11 @@ def main():
         s.click_text(f"{p}:tree:find"); s.pg.keyboard.type("zz-no-such", delay=30); time.sleep(1.5)
         rec("typing in Find a folder filters", len(tree().get("rows") or []) < len(rows) or not any(k.startswith(f"{p}:tree:row:") for k in tg()))
         s.pg.keyboard.press("Control+a"); s.pg.keyboard.press("Backspace"); time.sleep(1)
-        s.pg.mouse.move(w * 0.7, 500); s.pg.mouse.wheel(0, 600); time.sleep(1)
+        if w < 760 and f"{p}:menu:close" in tg(): s.click_text(f"{p}:menu:close"); time.sleep(1.5)
+        b0 = {k: v[1] for k, v in tg().items() if v[0] > w * 0.3 and v[1] > 200}
+        s.pg.mouse.move(w * 0.7, 500); s.pg.mouse.wheel(0, 600); time.sleep(1.5)
+        b1 = tg()
+        rec("wheel scrolls the content", any(k in b1 and b1[k][1] != y for k, y in b0.items()) or any(k not in b1 for k in b0), len(b0))
         s.shot(f"{app}-{br}-{w}-3-end")
     print("RESULT", "PASS" if res and all(res) else "FAIL"); sys.exit(0 if res and all(res) else 1)
 
