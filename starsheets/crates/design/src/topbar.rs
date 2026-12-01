@@ -539,7 +539,8 @@ mod tests {
 
     #[test]
     fn bold_names_use_the_shared_face_in_every_app() {
-        let mut h = egui_kittest::Harness::builder().build_ui_state(|ui, got: &mut Option<egui::FontId>| *got = Some(bold_font(ui.ctx(), 13.0)), None);
+        let mut h =
+            egui_kittest::Harness::builder().build_ui_state(|ui, got: &mut Option<egui::FontId>| *got = Some(bold_font(ui.ctx(), 13.0)), None);
         let want = egui::FontFamily::Name(crate::header::BOLD_FAMILY.into());
         // No app font setup at all (Docs, Slides), then an app that throws all fonts away for its own.
         for replace in [false, true] {
