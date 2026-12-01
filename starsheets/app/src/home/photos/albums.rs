@@ -291,6 +291,26 @@ pub(super) enum NavRow {
 /// Photos, Albums, People, Places, Events); below it are TOOLS AND SETTINGS (things
 /// that manage the library: Duplicates, Locked). A new item goes in the half that fits it; there
 /// is no "More" menu. Every row is a plain row with an icon.
+/// The nav list's divider. In the narrow window the list is a wrapped row: there the line gets a
+/// row of its own, exactly as wide as the room, so nothing pushes the page past its right margin.
+/// (house::menu_sep's add_space ran sideways in the wrapped row: 8 px past the line's right end,
+/// which widened the whole page, so a viewer's album buttons reached the window's edge.)
+pub(in crate::home) fn nav_divider(ui: &mut egui::Ui) {
+    if !ui.layout().is_horizontal() {
+        ui.add_space(house::XS);
+        house::menu_sep(ui);
+        ui.add_space(house::XS);
+        return;
+    }
+    ui.end_row();
+    let h = 2.0 * (house::XS + house::S) + 1.0;
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), h), egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_width(ui.available_width());
+        nav_divider(ui);
+    });
+    ui.end_row();
+}
+
 pub(super) fn nav_rows(my_files: bool) -> Vec<NavRow> {
     use NavRow::*;
     let mut rows = vec![
@@ -1079,9 +1099,28 @@ mod tests {
             let out = seen.clone();
             // The real page's area can run wider than the window (seen for a viewer at 640: the
             // buttons were laid out against a right edge past the window); give the row such a parent.
+            let page_right = std::rc::Rc::new(std::cell::Cell::new(0.0f32));
+            let pr = page_right.clone();
             let mut h = Harness::builder().with_size(egui::vec2(640.0, 400.0)).build_ui(move |ui| {
                 ui.allocate_ui(egui::vec2(720.0, 400.0), |ui| pm.album_head_ui(ui, &store, &card));
                 *out.borrow_mut() = ns.iter().map(|t| house::target_rect(ui.ctx(), t)).collect();
+                // The real narrow page (24 px left, 16 px right margin): the wrapped nav list with its
+                // divider, the rule below it, then the album head. Nothing may widen it past 624.
+                let page = egui::Rect::from_min_max(egui::pos2(24.0, 0.0), egui::pos2(624.0, 400.0));
+                let mut p = ui.new_child(egui::UiBuilder::new().max_rect(page).layout(egui::Layout::top_down(egui::Align::Min)));
+                p.horizontal_wrapped(|ui| {
+                    for row in nav_rows(false) {
+                        match row {
+                            NavRow::Divider => nav_divider(ui),
+                            NavRow::Go(_, label, icon) => {
+                                ui.add(house::quiet_with(Some(icon), label, false).min_size(egui::vec2(120.0, house::BUTTON_HEIGHT)));
+                            }
+                        }
+                    }
+                });
+                p.separator();
+                pm.album_head_ui(&mut p, &store, &card);
+                pr.set(p.min_rect().right().max(p.max_rect().right()));
             });
             h.run();
             let win = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0));
@@ -1089,6 +1128,7 @@ mod tests {
                 let r = r.unwrap_or_else(|| panic!("{role}: {t} not drawn"));
                 assert!(win.contains_rect(r), "{role}: {t} at {r:?} is outside the 640 window");
             }
+            assert!(page_right.get() <= 624.0, "{role}: the page reaches {} (past its 16 px right margin)", page_right.get());
         }
     }
 
