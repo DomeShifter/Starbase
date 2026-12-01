@@ -73,6 +73,8 @@ pub(in crate::home) struct Card {
     pub role: String,
     /// My album has members (the server's `shared`): the card says "· shared".
     pub shared: bool,
+    /// How many other people the album is shared with (card 111): the cover's people badge.
+    pub people: u64,
 }
 
 impl Card {
@@ -187,17 +189,30 @@ pub(in crate::home) struct Albums {
 const CARD_W: f32 = 200.0;
 const COVER_H: f32 = CARD_W * 3.0 / 4.0;
 
-/// The line under an album card: "4 pictures", "4 pictures · shared" (mine, with members), or
-/// "4 pictures · shared by Ann" (someone else's).
+/// The line under an album card: "4 pictures", "4 pictures · shared with 2 people" (mine, with
+/// members), or "4 pictures · shared by Ann" (someone else's).
 pub(super) fn card_line(c: &Card) -> String {
     let n = format!("{} {}", c.count, if c.count == 1 { "picture" } else { "pictures" });
     if !c.owner.is_empty() {
         format!("{n} · shared by {}", c.owner_name)
+    } else if c.people > 0 {
+        format!("{n} · shared with {}", people_words(c.people))
     } else if c.shared {
         format!("{n} · shared")
     } else {
         n
     }
+}
+
+/// "1 person", "3 people".
+fn people_words(n: u64) -> String {
+    format!("{n} {}", if n == 1 { "person" } else { "people" })
+}
+
+/// The people badge on a shared album's cover (card 111): the number of other people in it, and
+/// its hover note ("Shared with 2 people"). None for an album nobody else is in.
+pub(super) fn people_badge(c: &Card) -> Option<(String, String)> {
+    (c.people > 0).then(|| (c.people.to_string(), format!("Shared with {}", people_words(c.people))))
 }
 
 /// The part of a `w` × `h` picture that fills a box of `aspect` (width / height), its middle, as
@@ -352,6 +367,7 @@ pub(super) fn cards(v: &Json, key: &str) -> Vec<Card> {
             owner_name: c["owner_name"].as_str().or(c["owner"].as_str()).unwrap_or("").to_string(),
             role: c["role"].as_str().unwrap_or("").to_string(),
             shared: c["shared"].as_bool().unwrap_or(false),
+            people: c["people"].as_u64().unwrap_or(0),
         })
         .collect()
 }
@@ -495,7 +511,7 @@ impl Albums {
     pub fn test_state(&self) -> Json {
         let c = |v: &Vec<Card>| {
             v.iter()
-                .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "cover": c.cover.as_ref().map(|c| &c.0), "line": card_line(c)}))
+                .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "cover": c.cover.as_ref().map(|c| &c.0), "line": card_line(c), "people": c.people}))
                 .collect::<Vec<_>>()
         };
         let mut sel: Vec<&String> = self.selected.iter().collect();
@@ -505,7 +521,7 @@ impl Albums {
             "open": self.open.as_ref().map(|c| json!({"id": c.id, "name": c.name, "owner": c.owner, "role": self.role,
                 "members": self.members.iter().map(|m| json!([m.username, m.role])).collect::<Vec<_>>()})),
             "shared": self.shared.iter().map(|c| json!({"id": c.id, "name": c.name, "owner": c.owner, "owner_name": c.owner_name,
-                "role": c.role, "count": c.count})).collect::<Vec<_>>(),
+                "role": c.role, "count": c.count, "people": c.people})).collect::<Vec<_>>(),
             "share": self.share.test_state(),
             "selecting": !self.selected.is_empty(), "selected": sel,
             "ask": format!("{:?}", self.ask), "more": self.more,
@@ -754,6 +770,23 @@ impl PhotoMode {
         }
         if resp.hovered() {
             p.rect_filled(img, RADIUS, Color32::from_black_alpha(40));
+        }
+        // Shared albums (card 111): a dark badge at the cover's bottom left, the people icon and
+        // how many others are in it. Photos is dark only, so it is always light on dark.
+        if let Some((n, note)) = people_badge(c) {
+            let font = egui::FontId::proportional(house::NOTE);
+            let galley = p.layout_no_wrap(n, font, theme::text());
+            let icon = 14.0;
+            let size = vec2(6.0 + icon + 4.0 + galley.size().x + 8.0, 22.0);
+            let badge = egui::Rect::from_min_size(egui::pos2(img.min.x + 8.0, img.max.y - 8.0 - size.y), size);
+            p.rect_filled(badge, size.y / 2.0, theme::page().gamma_multiply(0.85));
+            let at = egui::Rect::from_center_size(egui::pos2(badge.min.x + 6.0 + icon / 2.0, badge.center().y), vec2(icon, icon));
+            if let Some(i) = crate::icons::icon_in("group", theme::text()) {
+                i.paint_at(ui, at);
+            }
+            p.galley(egui::pos2(at.max.x + 4.0, badge.center().y - galley.size().y / 2.0), galley, theme::text());
+            house::target(ctx, &format!("album-shared:{}", c.name), badge);
+            ui.interact(badge, ui.scope_id().with(("album-shared", &c.name)), Sense::hover()).on_hover_text(note);
         }
         let name: String = if c.name.chars().count() > 26 { c.name.chars().take(24).chain("…".chars()).collect() } else { c.name.clone() };
         p.text(rect.min + vec2(2.0, COVER_H + 8.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(house::BODY), theme::text());
@@ -1185,6 +1218,8 @@ mod tests {
             (card(1, false, ""), "1 picture"),
             (card(0, false, ""), "0 pictures"),
             (card(4, true, ""), "4 pictures · shared"),
+            (Card { people: 2, ..card(4, true, "") }, "4 pictures · shared with 2 people"),
+            (Card { people: 1, ..card(1, true, "") }, "1 picture · shared with 1 person"),
             (card(2, false, "ann"), "2 pictures · shared by Ann"),
         ] {
             assert_eq!(card_line(&c), want);
@@ -1192,6 +1227,10 @@ mod tests {
         let v = json!({"albums": [{"id": "a", "name": "A", "count": 4, "shared": true}, {"id": "b", "name": "B", "count": 1}]});
         let got: Vec<bool> = cards(&v, "albums").iter().map(|c| c.shared).collect();
         assert_eq!(got, [true, false]);
+        // Card 111: the server's count of other people becomes the cover badge.
+        let v = json!({"albums": [{"id": "a", "name": "A", "people": 3}, {"id": "b", "name": "B"}]});
+        let badges: Vec<_> = cards(&v, "albums").iter().map(people_badge).collect();
+        assert_eq!(badges, [Some(("3".to_string(), "Shared with 3 people".to_string())), None]);
     }
 
     /// Album covers are 4:3 and crop the middle of wide, tall and square pictures.
