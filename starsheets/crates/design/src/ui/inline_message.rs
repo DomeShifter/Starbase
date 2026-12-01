@@ -1,7 +1,7 @@
 //! An inline message under a form part (card 170): a red "can't do this" line or an amber
 //! "this will also happen" warning, each with its icon. Shared by every app's settings and pickers.
 
-use egui::{Align, Color32, Layout, Rect, Response, RichText, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Color32, Rect, Response, RichText, Sense, Stroke, Ui, pos2, vec2};
 
 use super::{Look, rgb};
 
@@ -41,12 +41,20 @@ pub fn inline_message(ui: &mut Ui, look: &Look, tone: MessageTone, text: &str) -
         return None;
     }
     let ink = message_colour(look, tone, ui.visuals().dark_mode);
-    let r = ui.allocate_ui_with_layout(vec2(ui.available_width(), ICON), Layout::left_to_right(Align::Min), |ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let (icon, _) = ui.allocate_exact_size(vec2(ICON, ICON), Sense::hover());
-        paint_icon(ui, icon, tone, ink);
-        ui.add(egui::Label::new(RichText::new(text).color(ink)).wrap().selectable(false));
-    });
+    // A filled box in the tone's colour (pink for a refusal, amber for a warning), card 170 frames S1/S2.
+    let r = egui::Frame::NONE
+        .fill(ink.gamma_multiply(if ui.visuals().dark_mode { 0.22 } else { 0.12 }))
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (icon, _) = ui.allocate_exact_size(vec2(ICON, ICON), Sense::hover());
+                paint_icon(ui, icon, tone, ink);
+                ui.add(egui::Label::new(RichText::new(text).color(ink)).wrap().selectable(false));
+            });
+        });
     Some(r.response)
 }
 
@@ -54,9 +62,11 @@ fn paint_icon(ui: &Ui, r: Rect, tone: MessageTone, ink: Color32) {
     let p = ui.painter();
     match tone {
         MessageTone::Problem => {
-            p.circle_stroke(r.center(), r.width() / 2.0 - 1.0, Stroke::new(1.5, ink));
-            p.line_segment([r.center() + vec2(0.0, -4.5), r.center() + vec2(0.0, 1.5)], Stroke::new(1.8, ink));
-            p.circle_filled(pos2(r.center().x, r.center().y + 4.5), 1.0, ink);
+            // Filled error icon: a solid circle with a light "!".
+            let on = Color32::WHITE;
+            p.circle_filled(r.center(), r.width() / 2.0 - 1.0, ink);
+            p.line_segment([r.center() + vec2(0.0, -4.5), r.center() + vec2(0.0, 1.5)], Stroke::new(1.8, on));
+            p.circle_filled(pos2(r.center().x, r.center().y + 4.5), 1.0, on);
         }
         MessageTone::Warning => crate::header::warning(p, r, ink),
     }

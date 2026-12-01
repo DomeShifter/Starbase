@@ -1903,9 +1903,15 @@ impl Account {
             let origin = ui.min_rect().top();
             self.shared_notes_ui(ui, ctx);
             tops[0] = ui.cursor().top() - origin;
-            let heading = house::section(ui, sections[0]);
-            house::target(ctx, "settings:folders:section:0", heading.rect);
-            house::gap(ui);
+            // The owner's jump bar already names "Your folders"; a heading under it said it twice.
+            if owner {
+                let at = ui.cursor().left_top();
+                house::target(ctx, "settings:folders:section:0", egui::Rect::from_min_size(at, egui::vec2(ui.available_width(), 1.0)));
+            } else {
+                let heading = house::section(ui, sections[0]);
+                house::target(ctx, "settings:folders:section:0", heading.rect);
+                house::gap(ui);
+            }
             for (n, (kind, title, help)) in lists.into_iter().enumerate() {
                 if n > 0 {
                     house::divider(ui);
@@ -2290,37 +2296,41 @@ impl Account {
         let (title, shown) = (if p.id.is_some() { "Change folder" } else { "Add folder" }, p.shown.clone());
         let answer = p.answer.clone();
         let mut act = None;
-        let r = house::card_frame().show(ui, |ui| {
+        let r = house::card_outlined_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            house::caps(ui, title);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.label(RichText::new(title).small().weak());
             let path = ui.label(RichText::new(&shown).strong());
             house::target(ctx, &format!("{t}:path"), path.rect);
-            let save = match &answer {
-                Some(PathAnswer::Refused(why)) => {
-                    ui.add_space(house::S);
-                    if let Some(r) = starbase_design::ui::inline_message(ui, crate::theme::look(), starbase_design::ui::MessageTone::Problem, why) {
-                        house::target(ctx, &format!("{t}:message"), r.rect);
-                    }
-                    None
-                }
-                Some(PathAnswer::Warn(text, n)) => {
-                    ui.add_space(house::S);
-                    if let Some(r) = starbase_design::ui::inline_message(ui, crate::theme::look(), starbase_design::ui::MessageTone::Warning, text) {
-                        house::target(ctx, &format!("{t}:message"), r.rect);
-                    }
-                    Some(format!("Save and remove {n}"))
-                }
-                Some(PathAnswer::Fine) => Some("Save".to_string()),
-                None => None,
+            let tone = match &answer {
+                Some(PathAnswer::Refused(why)) => Some((starbase_design::ui::MessageTone::Problem, why.clone())),
+                Some(PathAnswer::Warn(text, _)) => Some((starbase_design::ui::MessageTone::Warning, text.clone())),
+                _ => None,
             };
-            ui.add_space(house::S);
-            let label = save.clone().unwrap_or_else(|| "Save".into());
-            act = house::actions_gated(ui, &["Cancel", &label], save.is_some() && !self.busy);
-            for (name, l) in [("cancel", "Cancel"), ("save", label.as_str())] {
-                if let Some(r) = house::target_rect(ctx, l) {
-                    house::target(ctx, &format!("{t}:{name}"), r);
+            if let Some((tone, text)) = tone {
+                ui.add_space(4.0);
+                if let Some(r) = starbase_design::ui::inline_message(ui, crate::theme::look(), tone, &text) {
+                    house::target(ctx, &format!("{t}:message"), r.rect);
                 }
             }
+            let save = match &answer {
+                Some(PathAnswer::Warn(_, n)) => Some(format!("Save and remove {n}")),
+                Some(PathAnswer::Fine) => Some("Save".to_string()),
+                _ => None,
+            };
+            ui.add_space(4.0);
+            let label = save.clone().unwrap_or_else(|| "Save".into());
+            let look = crate::theme::look();
+            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 32.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = house::S;
+                let s = ui.add_enabled(save.is_some() && !self.busy, starbase_design::ui::primary_button(look, &label));
+                let c = ui.add(starbase_design::ui::secondary_button(look, "Cancel"));
+                house::target(ctx, &format!("{t}:save"), s.rect);
+                house::target(ctx, &format!("{t}:cancel"), c.rect);
+                house::target(ctx, &label, s.rect);
+                house::target(ctx, "Cancel", c.rect);
+                act = if c.clicked() { Some(0) } else if s.clicked() { Some(1) } else { None };
+            });
         });
         house::target(ctx, &t, r.response.rect);
         if matches!(answer, Some(PathAnswer::Refused(_))) {

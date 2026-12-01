@@ -623,6 +623,10 @@ pub fn dialog_frame() -> Frame {
 }
 
 /// The frame of a floating card (a note, a link, the date picker): 16 px padding.
+/// A card with a thin accent outline and no shadow (an inline editing card, card 170 S1/S2).
+pub fn card_outlined_frame() -> Frame {
+    Frame::NONE.fill(theme::card()).inner_margin(Margin::symmetric(M as i8, S as i8 + 2)).corner_radius(CornerRadius::same(PANEL_RADIUS)).stroke(egui::Stroke::new(1.0, look().accent))
+}
 pub fn card_frame() -> Frame {
     Frame::NONE.fill(theme::card()).inner_margin(Margin::same(L as i8)).corner_radius(CornerRadius::same(PANEL_RADIUS)).shadow(egui::epaint::Shadow {
         offset: [0, 2],
