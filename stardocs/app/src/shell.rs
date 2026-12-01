@@ -1980,7 +1980,7 @@ fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
         Mode::Editing => ("edit", "Editing"),
     };
     let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
-    let button = starbase_design::ui::dropdown_button(&look, icons::icon(icon), label, 116.0);
+    let button = starbase_design::ui::dropdown_button(look, icons::icon(icon), label, 116.0);
     if !may_edit {
         let why = if commenting { "You can comment on this document but not change it" } else { "You can view this document but not change it" };
         let r = ui.add_enabled(false, button).on_disabled_hover_text(why);
