@@ -86,7 +86,7 @@ def check(browser, testn):
         s.pg.keyboard.press("Escape")
         enter_photos(s)
         # 6. Drive logo top left returns to Drive.
-        s.pg.mouse.click(*t()["workspace:drive"])
+        s.click_text("bar:logo"); s.pg.wait_for_timeout(1000); s.click_text("bar:app:drive")
         assert s.wait_text("drive:photo_mode") or "photos:upload" not in t(), "Drive logo did not return to Drive"
         # 7. Smoke: click into the grid, type, wheel-scroll; each must take effect.
         enter_photos(s)

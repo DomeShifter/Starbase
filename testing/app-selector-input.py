@@ -58,7 +58,7 @@ def main():
     tg = lambda: S.snapshot().get("targets") or {}
     click = lambda name: S.click_text(name)  # targets are centre points; the library clicks them
     state = lambda k: find(S.snapshot(), k)
-    rec("bar has drive/photos/apps", all(k in tg() for k in ("workspace:drive", "workspace:photos", "workspace:apps")))
+    rec("bar has the one logo", all(k in tg() for k in ("bar:logo", "workspace:apps")))
     S.shot(f"{br}-{theme}-aps-0-bar")
     # Keyboard from the page: Tab until the app button has focus (hook target "focused:apps"), then Enter opens the panel.
     S.click_text("drive:search"); S.key("Escape")
@@ -94,15 +94,15 @@ def main():
         rec(f"{slug} page", state("view") == {"kind": kind} and "kind:new" in tg(), str(state("view")))
     S.shot(f"{br}-{theme}-aps-2-sheets")
     click("workspace:apps"); click("apps:notes"); time.sleep(2)
-    rec("notes has same bar", "workspace:apps" in tg() and "workspace:drive" in tg())
+    rec("notes has same bar", "bar:logo" in tg())
     S.shot(f"{br}-{theme}-aps-4-notes")
     click("workspace:apps"); click("apps:kanban"); time.sleep(2)
-    rec("kanban has same bar", "workspace:apps" in tg() and "workspace:drive" in tg())
+    rec("kanban has same bar", "bar:logo" in tg())
     S.shot(f"{br}-{theme}-aps-3-kanban")
-    click("workspace:photos"); time.sleep(3)
+    click("bar:logo"); click("bar:app:photos"); time.sleep(3)
     rec("Photos opens", "workspace:apps" in tg() and "photo-logo" in tg())
     S.shot(f"{br}-{theme}-aps-6-photos")
-    click("workspace:drive"); time.sleep(2)
+    click("bar:logo"); click("bar:app:drive"); time.sleep(2)
     rec("back to Drive", isinstance(state("view"), dict) and "mine" in state("view"), str(state("view")))
     print(f"{sum(res)}/{len(res)} passed", flush=True)
     sys.exit(0 if all(res) else 1)

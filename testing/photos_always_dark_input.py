@@ -39,7 +39,7 @@ def main():
     # Card 127: no "Return to Drive" button any more; the Drive logo (workspace:drive) goes back.
     for _ in range(3):
         if "drive:photo_mode" in (S.snapshot("targets") or {}): break
-        S.click_text("workspace:drive"); time.sleep(2.5)
+        S.click_text("bar:logo"); time.sleep(1); S.click_text("bar:app:drive"); time.sleep(2.5)
     rec("left Photo Mode", "drive:photo_mode" in (S.snapshot("targets") or {}))
     S.shot(f"{p}-6-back")
     print("RESULT", "PASS" if all(res) else "FAIL"); sys.exit(0 if all(res) else 1)

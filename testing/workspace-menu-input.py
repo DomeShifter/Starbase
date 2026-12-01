@@ -23,13 +23,13 @@ def check(browser, testn):
         assert response.ok
         existing = response.json()["id"]
 
-        def select(app, point="workspace:switch"):
+        def select(app, point="bar:logo"):
             s.click_text(point)
-            assert all(s.wait_text(f"workspace:{name}", secs=5) for name in ("drive", "photos", "kanban"))
-            s.click_text(f"workspace:{app}")
+            assert all(s.wait_text(f"bar:app:{name}", secs=5) for name in ("drive", "photos", "kanban"))
+            s.click_text(f"bar:app:{app}")
 
         assert "drive:photo_mode" not in s.snapshot("targets")
-        select("photos", "workspace:arrow")
+        select("photos")
         assert s.wait_text("photo-exit")
         assert s.snapshot("home.photos.folder") == "ada"
         select("kanban")
