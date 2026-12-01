@@ -148,13 +148,26 @@ impl<'a> Slider<'a> {
     }
 }
 
-/// Arrow presses this frame (right/up = +1, left/down = -1) and whether Shift is held.
+/// Arrow presses this frame (right/up = +1, left/down = -1) and whether Shift came with them.
+/// Shift is read from each key event's own modifiers, not `i.modifiers`: in a browser a quick
+/// Shift+arrow (Shift down, arrow, Shift up) often lands in one frame, and by then the frame's
+/// modifier state already says Shift is up, so Shift+arrow moved one step instead of ten.
 fn arrow_keys(ui: &Ui) -> (i32, bool) {
+    use egui::Key;
     ui.input(|i| {
-        let n = i.key_pressed(egui::Key::ArrowRight) as i32 + i.key_pressed(egui::Key::ArrowUp) as i32
-            - i.key_pressed(egui::Key::ArrowLeft) as i32
-            - i.key_pressed(egui::Key::ArrowDown) as i32;
-        (n, i.modifiers.shift)
+        let (mut n, mut shift) = (0, false);
+        for e in &i.events {
+            if let egui::Event::Key { key, pressed: true, modifiers, .. } = e {
+                let d = match key {
+                    Key::ArrowRight | Key::ArrowUp => 1,
+                    Key::ArrowLeft | Key::ArrowDown => -1,
+                    _ => continue,
+                };
+                n += d;
+                shift |= modifiers.shift;
+            }
+        }
+        (n, shift || (n != 0 && i.modifiers.shift))
     })
 }
 
@@ -240,6 +253,14 @@ mod tests {
         h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowLeft);
         h.run();
         assert_eq!(v0 + 1.0 - *h.state(), 10.0, "Shift = ten steps");
+        // The browser case: Shift is up again before the frame runs, so only the key event
+        // itself says Shift was held (the frame's modifier state is NONE).
+        let v1 = *h.state();
+        for pressed in [true, false] {
+            h.event(egui::Event::Key { key: Key::ArrowRight, physical_key: None, pressed, repeat: false, modifiers: Modifiers::SHIFT });
+        }
+        h.run();
+        assert_eq!(*h.state() - v1, 10.0, "Shift from the key event's own modifiers = ten steps");
         // Double click off the middle: the first press moves it under the pointer, the double
         // click puts it back to the reset value.
         let off = at + egui::vec2(80.0, 0.0);
