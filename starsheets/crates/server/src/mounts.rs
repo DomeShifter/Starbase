@@ -726,18 +726,27 @@ fn set_backup_with(store: &Store, path: &str, included: bool, table: &MountTable
 /// Exclude globs (rustic, gitignore syntax) for the extra folders left out of the backup. `**/`
 /// because rustic matches globs against the full path on disk, wherever the files folder is.
 pub fn backup_excludes(folders: &[ExtraFolder]) -> Vec<String> {
+    let glob_of = |path: &str| {
+        let mut glob = String::from("!**/");
+        for c in path.chars() {
+            if matches!(c, '*' | '?' | '[' | ']' | '{' | '}' | '\\' | '!') {
+                glob.push('\\');
+            }
+            glob.push(c);
+        }
+        glob
+    };
     folders
         .iter()
-        .filter(|f| !f.included)
-        .map(|f| {
-            let mut glob = String::from("!**/");
-            for c in f.path.chars() {
-                if matches!(c, '*' | '?' | '[' | ']' | '{' | '}' | '\\' | '!') {
-                    glob.push('\\');
-                }
-                glob.push(c);
+        .filter_map(|f| {
+            if !f.included {
+                Some(glob_of(&f.path))
+            } else if f.network {
+                // An included network share: its hidden Bin stays out (the NAS's snapshots cover it).
+                Some(format!("{}/{}", glob_of(&f.path), store::SHARE_BIN))
+            } else {
+                None
             }
-            glob
         })
         .collect()
 }
@@ -1357,7 +1366,11 @@ mod tests {
         assert_eq!(f.store.load_json(&f.store.meta().join("mounts.json"))[&ann]["docs"], "ann/starbase-mounts/Docs");
         assert_eq!(
             backup_excludes(&extra_folders_with(&f.store, &table)),
-            vec!["!**/ann/starbase-mounts/Media".to_string(), "!**/bob/starbase-mounts/Archive".to_string()]
+            vec![
+                "!**/ann/starbase-mounts/Docs/.starbase-bin".to_string(),
+                "!**/ann/starbase-mounts/Media".to_string(),
+                "!**/bob/starbase-mounts/Archive".to_string()
+            ]
         );
         let odd = ExtraFolder {
             path: "ann/starbase-mounts/a*[b]".into(),
