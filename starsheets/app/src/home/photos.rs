@@ -227,6 +227,8 @@ pub(super) enum Got {
     /// How many pictures the subfolders of an empty folder hold.
     Below(String, usize),
     Switched,
+    /// The whole-library listing, asked only for the tree's per-folder counts.
+    Counted(Json),
     Image(Key, Option<egui::ColorImage>),
     /// The server is still making it: ask again later.
     NotYet(Key),
@@ -440,6 +442,8 @@ pub(super) struct PhotoMode {
     pub ftree: crate::foldertree::Tree,
     /// Pictures directly in each folder, from the last whole-library listing (None: not yet).
     pub counts: Option<std::collections::BTreeMap<String, u64>>,
+    /// The counts request is out (or answered): ask once, not every listing.
+    counts_asked: bool,
     /// The count line the folder header drew this frame (the grid bar then leaves its own out).
     pub header_count: Option<String>,
     /// The count the grid bar drew this frame (test hook: the count must show once).
@@ -518,6 +522,7 @@ impl Default for PhotoMode {
             folder_chip: None,
             ftree: crate::foldertree::Tree::default(),
             counts: None,
+            counts_asked: false,
             header_count: None,
             bar_count: None,
             tree_side: None,
@@ -677,6 +682,22 @@ impl PhotoMode {
         } else {
             format!("api/photos?folder={}&sort=taken{order}{extra}{}", enc(folder), if self.sub { "&sub=1" } else { "" })
         };
+        // The tree shows counts on every row: when this listing is not the whole library, ask for it once.
+        if self.counts.is_none() && !self.counts_asked && url != format!("api/photos?all=1&sort=taken{order}") {
+            self.counts_asked = true;
+            let (inbox, ctx3) = (self.inbox.clone(), ctx.clone());
+            store.call(
+                ctx,
+                Method::Get,
+                "api/photos?all=1&sort=taken",
+                None,
+                Box::new(move |a| {
+                    if let Ok((200, b)) = a {
+                        Self::push(&inbox, &ctx3, Got::Counted(serde_json::from_slice(&b).unwrap_or_default()));
+                    }
+                }),
+            );
+        }
         let (inbox, ctx2, request) = (self.inbox.clone(), ctx.clone(), self.list_request);
         store.call(
             ctx,
@@ -933,8 +954,11 @@ impl PhotoMode {
                         }
                     }
                 }
+                Got::Counted(v) => self.counts = Some(folder_counts(&v)),
                 Got::Below(f, n) => self.take_below(&f, n),
                 Got::Switched => {
+                    self.counts = None;
+                    self.counts_asked = false;
                     if let Some(f) = self.folder.clone() {
                         self.list(ctx, store, &f);
                     }

@@ -149,10 +149,11 @@ impl Home {
         self.new_open = open.is_some();
     }
 
-    pub(super) fn left_ui(&mut self, ui: &mut Ui) {
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            self.folder_tree_ui(ui);
-            ui.add_space(house::S);
+    /// The left list (and the narrow window's drawer): Drive's pages, a rule, then the folder
+    /// tree filling the `height` left (card tree, mockup A).
+    pub(super) fn left_ui(&mut self, ui: &mut Ui, height: f32) {
+        let top = ui.cursor().top();
+        ui.vertical(|ui| {
             if self.accounts {
                 self.node(ui, "Shared with me", "folder_shared", Some(View::Shared(None)), None, "sharedlist");
                 let top = ui.cursor().min;
@@ -184,19 +185,22 @@ impl Home {
                 });
             }
         });
+        foldertree::list_divider(ui);
+        let used = ui.cursor().top() - top;
+        self.folder_tree_ui(ui, (height - used).max(foldertree::ROW_H * 3.0));
     }
 
     /// The shared folder tree (card tree, PR 2): "Your folders" (My files and what is in it),
     /// then "Server folders" (the extra folders of Settings > Folders, folders shared with me,
     /// and Everyone's files for admins). Targets: `drive:tree:*` (foldertree.rs).
-    pub(super) fn folder_tree_ui(&mut self, ui: &mut Ui) {
+    pub(super) fn folder_tree_ui(&mut self, ui: &mut Ui, height: f32) {
         self.ftree.nodes = self.tree_nodes();
         let extra = self.extra_tops();
         self.ftree.selected = self.view.as_ref().and_then(view_id).map(|id| match id.strip_prefix("m:") {
             Some(p) if extra.iter().any(|t| under(p, t)) => format!("x:{p}"),
             _ => id,
         });
-        if let Some(e) = foldertree::tree_ui(ui, "drive", &mut self.ftree) {
+        if let Some(e) = foldertree::tree_list_ui(ui, "drive", &mut self.ftree, height) {
             match e {
                 foldertree::Event::Open(id) => {
                     // A server folder that could not be read: opening it tries again.
@@ -248,34 +252,6 @@ impl Home {
 
     /// The "Menu" drawer of a narrow window (below 760 px): a close button, then the folder
     /// tree. Opening a folder closes it. Targets: `drive:menu:close`, the tree's `drive:tree:*`.
-    pub(super) fn menu_drawer_ui(&mut self, ctx: &egui::Context) {
-        if !self.menu_open {
-            return;
-        }
-        let before = self.view.clone();
-        let h = ctx.content_rect().height();
-        egui::Area::new(egui::Id::unique("drive_menu_drawer")).fixed_pos(egui::pos2(0.0, TOP)).order(egui::Order::Foreground).show(ctx, |ui| {
-            egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin::same(12)).stroke(Stroke::new(1.0, theme::divider())).show(ui, |ui| {
-                ui.set_width(LEFT);
-                ui.set_height((h - TOP - 24.0).max(100.0));
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Menu").size(house::BODY).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let r = ui.add(house::quiet("Close"));
-                        house::target(ui.ctx(), "drive:menu:close", r.rect);
-                        if r.clicked() {
-                            self.menu_open = false;
-                        }
-                    });
-                });
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.folder_tree_ui(ui));
-            });
-        });
-        if self.view != before || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.menu_open = false;
-        }
-    }
-
     fn extra_tops(&self) -> Vec<String> {
         if !self.accounts {
             return Vec::new();
@@ -284,6 +260,20 @@ impl Home {
     }
 
     /// Every row the tree may show (it only lists the expanded ones).
+    /// Who can see or change the folder at `p`: the chip under a folder's title and the tree
+    /// rows' words, for Drive and Photos alike.
+    pub(super) fn access_of(&self, p: &str) -> foldertree::Access {
+        match self.folder(p) {
+            Some(f) if !may_edit(&f.role) => foldertree::Access::CanView,
+            Some(f) => match &f.sharing {
+                Some(s) if !s.people.is_empty() => foldertree::Access::Shared(s.people.len() as u32),
+                _ if f.shared => foldertree::Access::Shared(1),
+                _ => foldertree::Access::OnlyYou,
+            },
+            None => foldertree::Access::OnlyYou,
+        }
+    }
+
     pub(super) fn tree_nodes(&self) -> Vec<foldertree::Node> {
         let mut counts: HashMap<&str, u64> = HashMap::new();
         for f in &self.files {
@@ -297,15 +287,7 @@ impl Home {
             }
         }
         let count = |p: &str| Some(counts.get(p).copied().unwrap_or(0));
-        let access = |p: &str| match self.folder(p) {
-            Some(f) if !may_edit(&f.role) => foldertree::Access::CanView,
-            Some(f) => match &f.sharing {
-                Some(s) if !s.people.is_empty() => foldertree::Access::Shared(s.people.len() as u32),
-                _ if f.shared => foldertree::Access::Shared(1),
-                _ => foldertree::Access::OnlyYou,
-            },
-            None => foldertree::Access::OnlyYou,
-        };
+        let access = |p: &str| self.access_of(p);
         let mut out = Vec::new();
         let walk = |out: &mut Vec<foldertree::Node>, pre: &str, top: &str, name: String, section: foldertree::Section, parent: Option<String>| {
             let mut stack = vec![(top.to_string(), name, parent)];
@@ -590,7 +572,8 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     fn row_ui(home: Home) -> egui_kittest::Harness<'static, Home> {
-        let mut h = egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(|ui, h: &mut Home| h.scope_row(ui), home);
+        let mut h =
+            egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(|ui, h: &mut Home| h.scope_row(ui, "a", false), home);
         h.run();
         h
     }

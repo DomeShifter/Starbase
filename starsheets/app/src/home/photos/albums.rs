@@ -335,13 +335,13 @@ pub(super) fn nav_rows(my_files: bool) -> Vec<NavRow> {
         Go(Tab::People, "People", "group"),
         Go(Tab::Places, "Places", "location_on"),
         Go(Tab::Events, "Moments", "event"),
-        Divider,
-        Go(Tab::Duplicates, "Duplicates", "content_copy"),
     ];
     if my_files {
         rows.insert(0, Go(Tab::MyFiles, "Starbase Drive", "home_storage"));
     }
+    // Duplicates is in the grid's ⋮ menu (card tree: the left list is pages, then folders).
     if crate::home::LOCKED_PHOTOS_VISIBLE {
+        rows.push(Divider);
         rows.push(Go(Tab::Locked, "Locked", "lock"));
     }
     rows
@@ -1250,14 +1250,17 @@ mod tests {
         }
     }
 
-    /// The left list: views above the divider, tools and settings below, no More menu.
+    /// The left list: the pages (Locked after a divider when shown); Duplicates moved to the ⋮ menu.
     #[test]
     fn the_left_list_has_views_then_tools() {
         let rows = nav_rows(false);
-        let split = rows.iter().position(|r| *r == NavRow::Divider).unwrap();
-        let names = |s: &[NavRow]| s.iter().filter_map(|r| if let NavRow::Go(_, l, _) = r { Some(*l) } else { None }).collect::<Vec<_>>();
-        assert_eq!(names(&rows[..split]), ["Library", "Favourites", "Albums", "People", "Places", "Moments"]);
-        assert_eq!(names(&rows[split..]), ["Duplicates", "Locked"]);
-        assert_eq!(rows.iter().filter(|r| **r == NavRow::Divider).count(), 1);
+        let names = rows.iter().filter_map(|r| if let NavRow::Go(_, l, _) = r { Some(*l) } else { None }).collect::<Vec<_>>();
+        let locked = crate::home::LOCKED_PHOTOS_VISIBLE;
+        let mut want = vec!["Library", "Favourites", "Albums", "People", "Places", "Moments"];
+        if locked {
+            want.push("Locked");
+        }
+        assert_eq!(names, want);
+        assert_eq!(rows.iter().filter(|r| **r == NavRow::Divider).count(), usize::from(locked));
     }
 }
