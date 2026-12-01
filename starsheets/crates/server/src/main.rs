@@ -461,11 +461,15 @@ async fn accounts(
             }
         }
         (["library-paths", ..], "GET" | "POST" | "PATCH" | "DELETE") => {
-            // Each account lists its own Drive and Photos folders and controls them itself.
+            // Each account lists its own Drive and Photos folders and controls them itself. My files
+            // is always there and never listed; a list holds only added folders (card 170).
             let Some(user) = me else { return Some(error(401, "Sign in first.")) };
+            let mode = (path.get(1) == Some(&"photos-mode")).then(|| json["mode"].as_str().and_then(mounts::PhotosMode::parse));
             let (kind, id) = (path.get(1).and_then(|k| mounts::Kind::parse(k)), path.get(2).map(|id| id.to_string()));
             let m = m.to_string();
             let (folder, label) = (json["path"].as_str().map(str::to_string), json["label"].as_str().map(str::to_string));
+            let remove_inside = json["remove_inside"].as_bool().unwrap_or(false);
+            let (restore_id, at) = (json["id"].as_str().map(str::to_string), json["at"].as_u64().map(|n| n as usize));
             blocking(app, move |a| {
                 let store = &a.store;
                 let listed = |user: &auth::User| -> Result<Value, std::io::Error> {
@@ -475,31 +479,60 @@ async fn accounts(
                             .map(|(entry, root)| json!({"id": entry.id, "path": entry.path, "label": entry.label, "available": matches!(root, mounts::Root::Available(_))}))
                             .collect::<Vec<_>>()))
                     };
-                    Ok(json!({"drive": one(mounts::Kind::Drive)?, "photos": one(mounts::Kind::Photos)?}))
+                    Ok(json!({
+                        "drive": one(mounts::Kind::Drive)?,
+                        "photos": one(mounts::Kind::Photos)?,
+                        "photos_mode": mounts::photos_mode(store, user).name(),
+                        "photos_only": one(mounts::Kind::PhotosOnly)?,
+                    }))
                 };
-                let done = match (m.as_str(), kind, id) {
-                    ("GET", None, None) => return listed(&user).map_or_else(|e| error(403, &e.to_string()), |v| send_json(&v, 200)),
-                    ("POST", Some(kind), None) => folder
+                let done = match (m.as_str(), kind, id, mode) {
+                    ("GET", None, None, None) => return listed(&user).map_or_else(|e| error(403, &e.to_string()), |v| send_json(&v, 200)),
+                    ("POST", None, None, Some(mode)) => mode
+                        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Send {\"mode\": \"all\"} or {\"mode\": \"only\"}."))
+                        .and_then(|mode| mounts::set_photos_mode(store, &user, mode))
+                        .map(|_| None),
+                    ("POST", Some(kind), None, None) => folder
                         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Send {\"path\": ...}."))
-                        .and_then(|f| mounts::add_path(store, &user, kind, &f, label.as_deref().unwrap_or(""))),
-                    ("PATCH" | "POST", Some(kind), Some(id)) => mounts::update_path(store, &user, kind, &id, folder.as_deref(), label.as_deref()),
-                    ("DELETE", Some(kind), Some(id)) => mounts::remove_path(store, &user, kind, &id),
+                        .and_then(|f| {
+                            let label = label.as_deref().unwrap_or("");
+                            mounts::add_path_with_options(store, &user, kind, mounts::Add { path: &f, label, remove_inside, id: restore_id.as_deref(), at })
+                        })
+                        .map(Some),
+                    ("PATCH" | "POST", Some(kind), Some(id), None) => {
+                        mounts::update_path_with_options(store, &user, kind, &id, folder.as_deref(), label.as_deref(), remove_inside).map(Some)
+                    }
+                    ("DELETE", Some(kind), Some(id), None) => mounts::remove_path(store, &user, kind, &id).map(|_| None),
                     _ => return error(404, "not found"),
                 };
                 match done {
-                    Ok(_) => {
+                    Ok(changed) => {
                         // Photos follow the list: new folders are scanned, removed ones are only hidden.
-                        if kind == Some(mounts::Kind::Photos)
+                        if (mode.is_some() || kind.is_some_and(mounts::Kind::photos))
                             && let Some(service) = photos::service(store)
                         {
                             service.request_scan(&user.username, true, true);
                         }
-                        listed(&user).map_or_else(|e| error(500, &e.to_string()), |v| send_json(&v, 200))
+                        listed(&user).map_or_else(
+                            |e| error(500, &e.to_string()),
+                            |mut v| {
+                                if let Some(changed) = changed {
+                                    v["entry"] = json!(changed.entry);
+                                    v["removed"] = json!(changed.removed.iter().map(|(at, e)| json!({"id": e.id, "path": e.path, "label": e.label, "at": at})).collect::<Vec<_>>());
+                                }
+                                send_json(&v, 200)
+                            },
+                        )
                     }
-                    Err(why) => match why.kind() {
-                        std::io::ErrorKind::InvalidInput => error(400, &why.to_string()),
-                        std::io::ErrorKind::NotFound => error(404, &why.to_string()),
-                        std::io::ErrorKind::PermissionDenied => error(403, &why.to_string()),
+                    Err(why) => match (why.kind(), mounts::refusal(&why)) {
+                        (std::io::ErrorKind::AlreadyExists, Some(r)) => send_json(
+                            &json!({"error": why.to_string(), "would_remove": r.would_remove.iter().map(|e| json!({"id": e.id, "path": e.path, "label": e.label})).collect::<Vec<_>>()}),
+                            409,
+                        ),
+                        (std::io::ErrorKind::InvalidInput, Some(r)) => send_json(&json!({"error": why.to_string(), "inside": r.inside}), 400),
+                        (std::io::ErrorKind::InvalidInput, None) => error(400, &why.to_string()),
+                        (std::io::ErrorKind::NotFound, _) => error(404, &why.to_string()),
+                        (std::io::ErrorKind::PermissionDenied, _) => error(403, &why.to_string()),
                         _ => error(500, "server error"),
                     },
                 }
@@ -2265,7 +2298,7 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
     // ?folder=). Mounted folders that were not added are not listed here: Settings offers them.
     let mut extra: Vec<String> = Vec::new();
     if let Ok(list) = mounts::library_paths(&app.store, me, mounts::Kind::Drive) {
-        for (_, root) in list.into_iter().skip(1) {
+        for (_, root) in list {
             if let mounts::Root::Available(path) = root
                 && mounts::private_path(&path)
                 && !extra.contains(&path)
@@ -3251,9 +3284,8 @@ mod tests {
 
         // Photos shows the Can view folder's pictures straight away, with no switch offered:
         // bob picks it in Settings > Photos (instead of his whole space), then opens it.
-        let first = send(&app, &ip, "GET", "/api/library-paths", bob, &[], vec![]).await;
-        let main_id = first.json["photos"][0]["id"].as_str().unwrap().to_string();
-        assert_eq!(send(&app, &ip, "DELETE", &format!("/api/library-paths/photos/{main_id}"), bob, &[], vec![]).await.status, 200);
+        let only = post(&app, &ip, "/api/library-paths/photos-mode", bob, json!({"mode": "only"})).await;
+        assert_eq!((only.status, only.json["photos_mode"].as_str()), (200, Some("only")), "{:?}", only.json);
         let picked = post(&app, &ip, "/api/library-paths/photos", bob, json!({"path": pics})).await;
         assert_eq!(picked.status, 200, "{:?}", picked.json);
         let shown = send(&app, &ip, "GET", &format!("/api/photos?folder={p}"), bob, &[], vec![]).await;
@@ -3342,34 +3374,67 @@ mod tests {
             async move { send(&app, &ip, m, &uri, &who, &h, v.to_string().into_bytes()).await }
         };
         assert_eq!(send(&app, &ip, "GET", "/api/library-paths", "", &[], vec![]).await.status, 401);
+        // Version 2: My files is never listed; Photos looks in all of it.
         let first = call("GET", "/api/library-paths".into(), ada.clone(), json!({})).await;
-        assert_eq!(first.json["photos"][0]["path"], "ada");
-        // The default is the whole space: drop it before adding a folder inside it.
-        let main = first.json["photos"][0]["id"].as_str().unwrap().to_string();
-        assert_eq!(call("POST", "/api/library-paths/photos".into(), ada.clone(), json!({"path": "ada/Pics"})).await.status, 400);
-        assert_eq!(call("DELETE", format!("/api/library-paths/photos/{main}"), ada.clone(), json!({})).await.status, 200);
-        let added = call("POST", "/api/library-paths/photos".into(), ada.clone(), json!({"path": "ada/Pics", "label": "Pictures"})).await;
+        assert_eq!(
+            (first.json["drive"].as_array().map(Vec::len), first.json["photos"].as_array().map(Vec::len)),
+            (Some(0), Some(0)),
+            "{}",
+            first.json
+        );
+        assert_eq!(first.json["photos_mode"], "all");
+        // Inside My files: refused with the exact sentence, for Drive and Photos' added list.
+        for list in ["drive", "photos"] {
+            let r = call("POST", format!("/api/library-paths/{list}"), ada.clone(), json!({"path": "ada/Pics"})).await;
+            assert_eq!(
+                (r.status, r.json["error"].as_str(), r.json["inside"].as_str()),
+                (400, Some("This is already in Folders, inside My files."), Some("me"))
+            );
+        }
+        assert_eq!(call("POST", "/api/library-paths/photos-mode".into(), ada.clone(), json!({"mode": "sometimes"})).await.status, 400);
+        let only = call("POST", "/api/library-paths/photos-mode".into(), ada.clone(), json!({"mode": "only"})).await;
+        assert_eq!((only.status, only.json["photos_mode"].as_str()), (200, Some("only")));
+        std::fs::create_dir_all(app.store.full("ada/Pics/Trip")).unwrap();
+        let trip = call("POST", "/api/library-paths/photos-only".into(), ada.clone(), json!({"path": "ada/Pics/Trip"})).await;
+        let trip_id = trip.json["entry"]["id"].as_str().unwrap().to_string();
+        // A containing folder: 409 listing what it would remove, then confirmed with remove_inside.
+        let r = call("POST", "/api/library-paths/photos-only".into(), ada.clone(), json!({"path": "ada/Pics"})).await;
+        assert_eq!((r.status, r.json["would_remove"][0]["id"].as_str()), (409, Some(trip_id.as_str())), "{}", r.json);
+        let added = call(
+            "POST",
+            "/api/library-paths/photos-only".into(),
+            ada.clone(),
+            json!({"path": "ada/Pics", "label": "Pictures", "remove_inside": true}),
+        )
+        .await;
         assert_eq!(added.status, 200, "{:?}", added.json);
-        assert_eq!(call("POST", "/api/library-paths/drive".into(), ada.clone(), json!({"path": "ada/Docs"})).await.status, 400);
-        // Overlap, someone else's folder, a path with .. and an unknown list are refused.
-        for (list, path) in [("photos", "ada/Pics/x"), ("photos", "bob/Pics"), ("photos", "ada/../bob/Pics"), ("photos", "ada")] {
+        assert_eq!((added.json["removed"][0]["id"].as_str(), added.json["removed"][0]["at"].as_u64()), (Some(trip_id.as_str()), Some(0)));
+        let id = added.json["entry"]["id"].as_str().unwrap().to_string();
+        let r = call("POST", "/api/library-paths/photos-only".into(), ada.clone(), json!({"path": "ada/Pics/Trip"})).await;
+        assert_eq!(
+            (r.status, r.json["error"].as_str(), r.json["inside"].as_str()),
+            (400, Some("This is already in Folders, inside Pictures."), Some(id.as_str()))
+        );
+        // Someone else's folder, a path with .., My files itself and an unknown list are refused.
+        for (list, path) in
+            [("photos-only", "bob/Pics"), ("photos-only", "ada/../bob/Pics"), ("photos-only", "ada"), ("drive", "bob/Pics"), ("drive", "../bob")]
+        {
             let r = call("POST", format!("/api/library-paths/{list}"), ada.clone(), json!({"path": path})).await;
             assert!(r.status == 400, "{path}: {} {:?}", r.status, r.json);
         }
         assert_eq!(call("POST", "/api/library-paths/nothing".into(), ada.clone(), json!({"path": "ada/Pics"})).await.status, 404);
-        // Bob's list is his own and unchanged.
+        // Bob's lists are his own and unchanged.
         let theirs = call("GET", "/api/library-paths".into(), bob.clone(), json!({})).await;
-        assert_eq!(theirs.json["photos"].as_array().unwrap().len(), 1);
-        assert_eq!(theirs.json["photos"][0]["path"], "bob");
-        assert_eq!(theirs.json["drive"][0]["path"], "bob");
-        let id = added.json["photos"].as_array().unwrap().iter().find(|e| e["path"] == "ada/Pics").unwrap()["id"].as_str().unwrap().to_string();
-        assert_eq!(call("DELETE", format!("/api/library-paths/photos/{id}"), bob.clone(), json!({})).await.status, 404);
-        let renamed = call("PATCH", format!("/api/library-paths/photos/{id}"), ada.clone(), json!({"label": "Holiday"})).await;
-        assert_eq!(renamed.json["photos"][0]["label"], "Holiday");
-        let removed = call("DELETE", format!("/api/library-paths/photos/{id}"), ada.clone(), json!({})).await;
+        assert_eq!((theirs.json["photos_mode"].as_str(), theirs.json["photos_only"].as_array().map(Vec::len)), (Some("all"), Some(0)));
+        assert_eq!(call("DELETE", format!("/api/library-paths/photos-only/{id}"), bob.clone(), json!({})).await.status, 404);
+        let renamed = call("PATCH", format!("/api/library-paths/photos-only/{id}"), ada.clone(), json!({"label": "Holiday"})).await;
+        assert_eq!(renamed.json["photos_only"][0]["label"], "Holiday");
+        // Undo of the containing add: delete it, put Trip back with its id and place.
+        let removed = call("DELETE", format!("/api/library-paths/photos-only/{id}"), ada.clone(), json!({})).await;
         assert_eq!(removed.status, 200);
         assert!(app.store.full("ada/Pics").is_dir());
-        assert!(removed.json["photos"].as_array().unwrap().iter().all(|e| e["path"] != "ada/Pics"));
+        let back = call("POST", "/api/library-paths/photos-only".into(), ada.clone(), json!({"path": "ada/Pics/Trip", "id": trip_id, "at": 0})).await;
+        assert_eq!(back.json["photos_only"][0]["id"].as_str(), Some(trip_id.as_str()), "{}", back.json);
     }
 
     #[tokio::test]
