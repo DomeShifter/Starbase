@@ -144,6 +144,20 @@ impl FolderPick {
         }
     }
 
+    /// Swap in a fresh list of places (the account's folders arrived after the picker opened,
+    /// e.g. right after the owner gave this account a server folder). Stays in the same place
+    /// when it is still there; true when the list changed.
+    pub fn set_places(&mut self, places: Vec<Place>) -> bool {
+        let places = short_places(places);
+        if places.iter().map(|p| &p.id).eq(self.places.iter().map(|p| &p.id)) {
+            return false;
+        }
+        let id = self.place_id().to_string();
+        self.place = places.iter().position(|p| p.id == id).unwrap_or(0);
+        self.places = places;
+        true
+    }
+
     pub fn place_id(&self) -> &str {
         self.places.get(self.place).map_or("", |p| p.id.as_str())
     }
@@ -595,6 +609,27 @@ mod tests {
         p.press(Press::Typed("l".into(), 9.0));
         assert_eq!(p.selected, Some(2), "the greyed-out Locked is never jumped to");
         assert_eq!(p.press(Press::Cancel), Some(Ask::Cancel));
+    }
+
+    #[test]
+    fn places_arriving_late_show_the_look_in_choice() {
+        let ctx = egui::Context::default();
+        let drive = vec![Place { id: String::new(), label: "Starbase Drive".into() }];
+        let mut p = FolderPick::new("x", "Add", "t", drive.clone(), "", "");
+        let draw = |p: &mut FolderPick| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                p.show(ui.ctx());
+            });
+            out.textures_delta.clear();
+            house::targets(&ctx).to_string()
+        };
+        assert!(!draw(&mut p).contains("select:t:place"), "one place: no choice");
+        assert!(!p.set_places(drive), "same list: nothing to do");
+        let mut both = vec![Place { id: "m1".into(), label: "ada/starbase-mounts/Media".into() }];
+        both.push(Place { id: String::new(), label: "Starbase Drive".into() });
+        assert!(p.set_places(both));
+        assert_eq!(p.place_id(), "", "still in Starbase Drive");
+        assert!(draw(&mut p).contains("select:t:place"));
     }
 
     #[test]

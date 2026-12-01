@@ -778,15 +778,16 @@ fn version_history_opens_from_the_menu_and_its_keys() {
     let s = h.state_mut().state();
     assert_eq!(s["dialogs"]["versionHistory"], true, "{s}");
     assert_eq!(s["versions"]["error"], crate::versions::NO_SERVER);
-    h.get_by_label_contains("needs a Starbase server");
-    click(&mut h, "Back");
+    h.get_by_label_contains("Couldn't load earlier versions");
+    keys(&mut h, Modifiers::NONE, Key::Escape);
     assert_eq!(h.state_mut().state()["dialogs"]["versionHistory"], false);
     keys(&mut h, Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, Key::H);
     assert_eq!(h.state_mut().state()["dialogs"]["versionHistory"], true, "Ctrl+Alt+Shift+H");
     // The history is a mode of its own, read-only, with its own bar in place of the menus.
     assert_eq!(h.state_mut().state()["mode"], "viewing", "the history shows the document read-only");
     assert!(h.query_by_label("File").is_none(), "no menus while the history shows");
-    click(&mut h, "Back");
+    assert!(h.query_by_label("Back").is_none(), "no Back arrow: the panel's × is the way out");
+    keys(&mut h, Modifiers::NONE, Key::Escape);
     assert_eq!(h.state_mut().state()["mode"], "editing", "back to editing once the history closes");
     keys(&mut h, Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, Key::H);
     keys(&mut h, Modifiers::NONE, Key::Escape);
@@ -1447,4 +1448,25 @@ fn every_app_gets_the_same_header() {
         let bad = starbase_design::header::check_app(&h.ctx, w);
         assert!(bad.is_empty(), "Docs {w}: {bad:?}");
     }
+}
+
+/// Chromium (James's verify run, PR #378): the older version arrived as a new session after the
+/// history had already switched to Viewing, so it came back editable and typing changed it. Any
+/// order of events: while the history is open, the page stays read-only.
+#[test]
+fn older_version_is_read_only_whatever_the_order() {
+    let mut h = window(1200.0);
+    type_text(&mut h, "first");
+    h.state_mut().shell.open_history();
+    steps(&mut h, 3);
+    assert_eq!(h.state_mut().state()["mode"], json!("viewing"), "{}", h.state_mut().state());
+    // The older version lands afterwards as a fresh session (not viewing), the editor still focused.
+    let mut doc = wordcraft_engine::blank_document(&Default::default());
+    crate::shell::docs_defaults(&mut doc);
+    h.state_mut().app.session = Session::new(doc);
+    steps(&mut h, 3);
+    let before = body_text(&mut h);
+    type_text(&mut h, "zzz");
+    assert_eq!(body_text(&mut h), before, "typing must not change an older version");
+    assert_eq!(h.state_mut().state()["mode"], json!("viewing"));
 }

@@ -148,7 +148,7 @@ pub struct HistoryState {
     pub selected: Option<u64>,
     /// Keyboard position (arrows move it, Enter shows that version).
     pub cursor: Option<u64>,
-    /// The "◆ Named versions" chip.
+    /// The "Named versions" chip.
     pub named_only: bool,
     pub show_changes: bool,
     /// Groups opened, by their newest version.
@@ -502,7 +502,7 @@ fn select(st: &mut HistoryState, v: u64, narrow: bool, out: &mut HistoryOut) {
 fn body(ui: &mut Ui, look: &Look, rows: &[VersionRow], st: &mut HistoryState, out: &mut HistoryOut) {
     // The chip: the diamond is the key to the rail.
     ui.horizontal(|ui| {
-        let label = "◆ Named versions";
+        let label = "Named versions";
         let pill = if st.named_only { primary_button(look, label) } else { secondary_button(look, label) };
         let chip = ui.add(pill.min_size(vec2(0.0, 32.0)));
         out.target("history:named-chip", chip.rect);

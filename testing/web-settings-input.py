@@ -77,7 +77,7 @@ def check(browser, testn):
         s.click_text("settings:backups-enabled")
         assert s.wait_for(lambda: backup()["enabled"] is True, secs=8), "Master On was not saved"
 
-        s.click_text("tab:Server")
+        s.click_text("tab:Folders")
         assert s.wait_for(lambda: target("settings:signup") and target("settings:link-preview"), secs=8)
         url = s.base + "/api/link-preview/settings"
         original_preview = s.pg.request.get(url).json()["on"]
@@ -86,7 +86,7 @@ def check(browser, testn):
         s.click_text("settings:link-preview")
         assert s.wait_for(lambda: s.pg.request.get(url).json()["on"] == original_preview, secs=8)
 
-        s.click_text("tab:Storage")
+        s.click_text("tab:Folders")
         assert s.wait_for(lambda: target("settings:storage"), secs=8)
         s.key("Escape")
         s.hook("account:storage")
@@ -97,7 +97,7 @@ def check(browser, testn):
         member.open("drive")
         member.click_text("account:avatar", button=3)
         assert member.wait_for(lambda: (member.snapshot("targets") or {}).get("settings:dark"), secs=6)
-        assert all("tab:" + name not in member.snapshot("targets") for name in ("Backups", "Server", "Storage"))
+        assert all("tab:" + name not in member.snapshot("targets") for name in ("Backups", "Server", "Storage")) and "tab:Folders" in member.snapshot("targets")
     print(f"PASS {browser}: settings, persistent appearance and Photos visibility, owner backup switch", flush=True)
 
 

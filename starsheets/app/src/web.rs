@@ -370,6 +370,8 @@ impl eframe::App for WebShell {
             copy_without_https(&ctx);
             return;
         }
+        // "Restored … Undo" after a restore (version history is closed by then).
+        self.files.history_toast(&mut self.app, ui.ctx());
         // Version history takes the whole window (versions.rs); the open file stays underneath.
         if self.files.history_open() {
             let ctx = ui.ctx().clone();
