@@ -551,7 +551,7 @@ pub fn side_top_button(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, 
     let width = 20.0 + icon_w + galley.size().x + 20.0;
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), SIDE_TOP_H), Sense::hover());
     let rect = egui::Rect::from_min_size(row.min + vec2(2.0, 0.0), vec2(width, SIDE_TOP_H));
-    let response = ui.interact(rect, ui.id().with(("side_top", word)), if enabled { Sense::click() } else { Sense::hover() });
+    let response = ui.interact(rect, ui.scope_id().with(("side_top", word)), if enabled { Sense::click() } else { Sense::hover() });
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, word));
     if ui.is_rect_visible(rect) {
         let fill = if response.is_pointer_button_down_on() {

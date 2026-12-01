@@ -520,15 +520,18 @@ mod tests {
         let y = |k: &str| t.get(k).and_then(|c| c[1].as_f64()).unwrap_or_else(|| panic!("missing target {k}"));
         assert_eq!(y("New"), y("drive:menu:new"));
         assert!(y("drive:menu:new") < y("drive:tree:row:m:me"), "New sits above My files");
-        let r = house::target_rect(&h.ctx, "drive:menu:new").expect("rect");
-        assert_eq!(r.height(), starbase_design::ui::SIDE_TOP_H);
-        assert!(r.left() - h.ctx.content_rect().left() < 12.0, "New starts at the column's left: {r:?}");
+        let size = house::target_sizes(&h.ctx)["drive:menu:new"].clone();
+        let (w, ht) = (size[0].as_f64().expect("w"), size[1].as_f64().expect("h"));
+        assert_eq!(ht as f32, starbase_design::ui::SIDE_TOP_H);
+        let left = t["drive:menu:new"][0].as_f64().expect("x") - w / 2.0;
+        assert!(left < 12.0, "New starts at the column's left: {left}");
         click(&mut h, "drive:menu:new");
         assert!(h.state().new_open, "a click opens New's menu");
     }
 
     fn click(h: &mut egui_kittest::Harness<'_, Home>, target: &str) {
-        let at = house::target_rect(&h.ctx, target).expect("target").center();
+        let c = house::targets(&h.ctx)[target].clone();
+        let at = egui::pos2(c[0].as_f64().expect("x") as f32, c[1].as_f64().expect("y") as f32);
         h.event(egui::Event::PointerMoved(at));
         h.run_steps(3);
         for pressed in [true, false] {
