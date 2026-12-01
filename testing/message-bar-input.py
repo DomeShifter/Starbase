@@ -231,19 +231,18 @@ def sheets_restore(s, tag):
     s.pg.goto(s.base + f"/?file={fid}&test", wait_until="commit"); s.wait_for(lambda: s.snapshot("fileId"), secs=40); time.sleep(3)
     s.click_xy(300, 200); typ("two"); s.key("Return"); time.sleep(2); any_saved(s); time.sleep(3)
     s.click_text("save-icon", settle=3)
-    rows = lambda: sorted(n for n in targets(s) if n.startswith("versions:row:") and n != "versions:row:current")
-    s.wait_for(lambda: len(rows()) >= 1, secs=20)
-    check(len(rows()) >= 1, f"{tag}: sheets history lists versions: {rows()}")
-    if not rows():
-        return
-    s.click_text(rows()[-1], settle=2)  # the newest older version holds "one"
-    check("versions:restore" in targets(s), f"{tag}: sheets older version offers Restore")
-    if "versions:restore" not in targets(s):
+    s.wait_for(lambda: "history:panel" in targets(s), secs=20)
+    check("history:panel" in targets(s), f"{tag}: sheets opens the shared history panel: {[n for n in targets(s) if 'history' in n]}")
+    s.shot(f"{tag}-sheets-history")
+    s.click_xy(1150, 277, settle=2)  # the older version row in the panel (no per-row hook target)
+    s.shot(f"{tag}-sheets-picked")
+    check("history:restore" in targets(s), f"{tag}: sheets older version offers Restore: {[n for n in targets(s) if 'history' in n]}")
+    if "history:restore" not in targets(s):
         return
     # The app's reload goes to plain ?file=<id> (no &test), which would switch the test hook off: add it back before
     # the app starts, without touching what the app does.
     s.pg.add_init_script("if(location.search.indexOf('file=')>=0&&location.search.indexOf('test')<0)history.replaceState(null,'',location.href+'&test')")
-    s.click_text("versions:restore", settle=6)
+    s.click_text("history:restore", settle=6)
     s.wait_for(lambda: s.snapshot("fileId") if targets(s) else None, secs=60)
     check(str(s.snapshot("fileId")) == fid and f"file={fid}" in s.pg.url, f"{tag}: restore reopens the same file: {s.pg.url} {s.snapshot('fileId')}")
     s.wait_for(lambda: "message-bar:action" in targets(s), secs=40)
@@ -285,6 +284,38 @@ def slides_restore(s, tag):
         check(not hist().get("toast") if isinstance(hist(), dict) else True, f"{tag}: slides no restore toast left: {str(hist())[:120]}")
 
 
+def settings_undo(s, tag):
+    """Card 116: Settings > Folders > Remove a folder, the shared bar (with Undo) sits at the dialog's bottom edge."""
+    P = "settings:folders:photos"
+    tg = lambda: s.snapshot("targets") or {}
+    s.open("drive"); time.sleep(2)
+    s.click_text("account:avatar", button=3)
+    check(bool(s.wait_for(lambda: tg().get("settings:dark"), secs=8)), f"{tag}: Settings opens")
+    s.click_text("tab:Folders")
+    s.wait_for(lambda: tg().get(f"{P}:remove:ada"), secs=4)
+    if tg().get(f"{P}:remove:ada"):
+        s.click_text(f"{P}:remove:ada", settle=2)
+    conf = [k for k in tg() if k.startswith("settings:folders:photos:row:") and k.endswith(("confirm", "ok", "yes", "action"))]
+    print("  confirm targets", conf, [k for k in tg() if "confirm" in k], flush=True)
+    if conf:
+        s.click_text(conf[0], settle=0.5)
+        s.shot(f"{tag}-settings-removed")
+        check("message-bar" in tg(), f"{tag}: Settings remove shows the shared bar: {[k for k in tg() if 'bar' in k]}")
+        time.sleep(1)
+    s.click_text(f"{P}:add"); s.wait_for(lambda: tg().get(f"{P}:use") and not ((s.snapshot("account.folders") or {}).get("editor") or {}).get("loading"), secs=10)
+    print("  editor targets", sorted(k for k in tg() if k.startswith("settings:folders:photos") or k.startswith("select")), flush=True)
+    s.click_text(f"{P}:use")
+    ok = s.wait_for(lambda: "message-bar:action" in tg(), secs=10)
+    s.shot(f"{tag}-settings-bar")
+    check(bool(ok), f"{tag}: Settings shows the shared bar with Undo")
+    if ok:
+        dlg = tg().get("settings:dark"); bar = tg().get("message-bar")
+        print("  settings:dark", dlg, "bar", bar, flush=True)
+        s.click_text("message-bar:action", settle=3)
+        s.shot(f"{tag}-settings-undone")
+        check(bool(s.wait_for(lambda: "message-bar:action" not in tg(), secs=15)), f"{tag}: Settings Undo done, the Undo bar is replaced by 'Folder removed'")
+
+
 if a.dump:
     with Session("chromium", testn=a.testn, outdir="shots") as s:
         s.sign_in("ada")
@@ -317,6 +348,8 @@ for br in a.browsers.split(","):
                     sheets_restore(s, f"{br}-{theme}-{W}")
                 if "slides" in a.apps and W == 1280:
                     slides_restore(s, f"{br}-{theme}-{W}")
+                if "settings" in a.apps and W == 1280:
+                    settings_undo(s, f"{br}-{theme}-{W}")
 print("PLACES", places)
 for br in set(p[0].split("-")[0] for p in places):
     ps = [p for p in places if p[0].startswith(br) and "-1280-" in p[0]]
