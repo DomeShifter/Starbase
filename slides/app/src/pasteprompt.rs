@@ -92,16 +92,10 @@ pub fn ui(ctx: &egui::Context) {
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width(360.0);
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(clip::PROMPT_TITLE).size(14.0).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let r = ui.small_button("\u{2715}");
-                        crate::shell::target(ui.ctx(), "paste prompt: close", r.rect);
-                        close = r.clicked();
-                    });
-                });
+                let look = &starbase_design::ui::Look::LIGHT;
+                starbase_design::ui::section_title(ui, look, clip::PROMPT_TITLE);
                 if clip::explain() {
-                    ui.label(egui::RichText::new(clip::PROMPT_REASON).size(12.0).weak());
+                    ui.label(egui::RichText::new(clip::PROMPT_REASON).weak());
                     let mut off = false;
                     let r = ui.checkbox(&mut off, clip::DONT_EXPLAIN);
                     crate::shell::target(ui.ctx(), "paste prompt: don't explain again", r.rect);
@@ -109,6 +103,12 @@ pub fn ui(ctx: &egui::Context) {
                         clip::set_explain(false);
                     }
                 }
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r = ui.add(starbase_design::ui::secondary_button(look, "Close"));
+                    crate::shell::target(ui.ctx(), "paste prompt: close", r.rect);
+                    close = r.clicked();
+                });
             });
         });
     crate::shell::target(ctx, "paste prompt", area.response.rect);
