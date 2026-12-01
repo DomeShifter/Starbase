@@ -969,7 +969,7 @@ mod tests {
         assert_eq!(chosen_text(1), "1 picture chosen");
         assert_eq!(chosen_text(2), "2 pictures chosen");
     }
-    /// The selection bar shows four commands; the rest (Remove from album, Info) are under More.
+    /// The selection bar shows four commands; the rest (Share, Remove from album, Info) are under More.
     #[test]
     fn the_selection_bar_shows_four_then_more() {
         for in_album in [false, true] {
@@ -977,7 +977,7 @@ mod tests {
             let shown: Vec<_> = rows.iter().filter(|r| r.3).map(|r| r.2).collect();
             assert_eq!(shown, ["Add to album", "Favourite", "Download", "Move to bin"]);
             let more: Vec<_> = rows.iter().filter(|r| !r.3).map(|r| r.2).collect();
-            assert_eq!(more, if in_album { vec!["Remove from album", "Info"] } else { vec!["Info"] });
+            assert_eq!(more, if in_album { vec!["Share", "Remove from album", "Info"] } else { vec!["Share", "Info"] });
             for r in rows {
                 assert!(crate::icons::icon(r.1).is_some(), "{}", r.1);
             }
