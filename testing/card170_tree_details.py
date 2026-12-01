@@ -39,18 +39,41 @@ def main():
         if app == "photos":
             s.hook("home:photos", on=True); time.sleep(2.5); s.hook("home:photos:enable"); time.sleep(5)
         p = app
+        pre = f"{p}:tree:row:"
+        def rows():
+            ks = [k for k in tg() if k.startswith(pre)]
+            if not ks and w < 760:
+                s.click_text(f"{p}:menu"); time.sleep(2)
+                ks = [k for k in tg() if k.startswith(pre)]
+            return ks
+        def open_path(path):
+            """Expand each folder above `path` with its tree arrow, then click the row (real clicks)."""
+            parts = path.split("/")
+            for i in range(1, len(parts) + 1):
+                sub = "/".join(parts[:i])
+                hit = [k for k in rows() if k[len(pre):] == sub or k[len(pre):].endswith(":" + sub)]
+                if not hit:
+                    if i == len(parts):
+                        return False
+                    continue
+                rid = hit[0][len(pre):]
+                if i < len(parts):
+                    if rid not in (tree().get("expanded") or []):
+                        s.click_text(f"{p}:tree:toggle:{rid}"); time.sleep(1.5)
+                else:
+                    s.click_text(hit[0]); time.sleep(3)
+            return True
         if w < 760:
             s.click_text(f"{p}:menu"); time.sleep(2)
         t = tree()
         rec("tree snapshot present", bool(t), json.dumps(t)[:200])
-        rec("first row is My files", '"My files"' in json.dumps(t), "")
-        # Open the first folder row under My files (Holidays) by its target.
-        rows = [k for k in tg() if k.startswith(f"{p}:tree:row:")]
-        name = opt("--holidays", "ada/Holidays").rsplit("/", 1)[-1]
-        hol = [k for k in rows if k.endswith("/" + name) or k.endswith(":" + name)]
-        rec("tree row for the seeded folder", bool(hol), f"{name} not in {rows[:12]}")
-        if hol:
-            s.click_text(hol[0]); time.sleep(3)
+        labels, ids = t.get("labels") or [], t.get("rows") or []
+        rec("first row is My files with a count", bool(labels) and labels[0] == "My files" and ids and ids[0] in (t.get("counts") or {}),
+            f"labels {labels[:4]} counts {t.get('counts')}")
+        hol = opt("--holidays", "ada/Holidays")
+        rec("opened the seeded folder by clicking the tree", open_path(hol), f"{hol} not in {rows()[:12]}")
+        if (tree().get("scope") or "this") == "all" or "with subfolders ·" in (head().get("count") or ""):
+            s.click_text(f"{p}:scope:this"); time.sleep(3)
         h = head()
         rec("head snapshot present", bool(h), json.dumps(h))
         c = h.get("count") or ""
@@ -58,19 +81,26 @@ def main():
         s.click_text(f"{p}:scope:all"); time.sleep(3)
         c = head().get("count") or ""
         rec("switch flips the order", "with subfolders ·" in c and c.endswith("in this folder"), c)
+        s.click_text(f"{p}:scope:this"); time.sleep(2)
         if opt("--nosub", None):
-            s.hook("home:open", path=opt("--nosub", "")); time.sleep(3)
+            rec("opened the no-subfolder folder", open_path(opt("--nosub", "")), opt("--nosub", ""))
             c = head().get("count") or ""
             rec("no subfolders: one number", bool(c) and "subfolders" not in c and "·" not in c, c)
+            if app == "photos":
+                s.shot(f"card170-{br}-{app}-{w}-{theme}-nosub")
         if opt("--empty", None):
-            s.hook("home:open", path=opt("--empty", "")); time.sleep(3)
+            rec("opened the empty folder", open_path(opt("--empty", "")), opt("--empty", ""))
             h = head(); rec("empty: chip Empty, no count", h.get("chip") == "Empty" and not h.get("count"), json.dumps(h))
+            s.shot(f"card170-{br}-{app}-{w}-{theme}-empty")
         if opt("--viewer", None):
-            s.hook("home:open", path=opt("--viewer", "")); time.sleep(3)
+            rec("opened the viewer folder", open_path(opt("--viewer", "")), opt("--viewer", ""))
             h = head()
             rec("viewer: owner in count", " · owner " in (h.get("count") or ""), h.get("count"))
             rec("viewer: reason", h.get("reason") == "Only people who can change this folder can share it", h.get("reason"))
             rec("viewer: note", (h.get("note") or "").startswith("You can view this folder. To add or change files, ask "), h.get("note"))
+            s.shot(f"card170-{br}-{app}-{w}-{theme}-viewer")
+        if opt("--scroll", None):
+            open_path(opt("--scroll", ""))
         if app == "photos":
             grid = [v for k, v in tg().items() if k.startswith("photos:tile:")]
             ys = {}
@@ -86,9 +116,8 @@ def main():
             s.click_text(f"{p}:tree:find"); s.pg.keyboard.type("Lak", delay=30); time.sleep(1)
             rec("smoke: typing reached Find a folder", tree().get("find") == "Lak", tree().get("find"))
             s.pg.keyboard.press("Control+a"); s.pg.keyboard.press("Backspace"); time.sleep(1)
-        if opt("--scroll", None):
-            s.hook("home:open", path=opt("--scroll", "")); time.sleep(3)
-        key = "photos:tile:0" if app == "photos" else "item:stack-01.jpg"
+        items = sorted(k for k in tg() if k.startswith("item:"))
+        key = "photos:tile:0" if app == "photos" else (items[0] if items else "item:<none in the folder>")
         r0 = tg().get(key)
         if not r0:
             rec("smoke: content item present", False, key)

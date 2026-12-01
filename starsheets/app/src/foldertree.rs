@@ -320,6 +320,8 @@ impl Tree {
     pub fn snapshot(&self) -> serde_json::Value {
         serde_json::json!({
             "rows": self.row_ids(),
+            // The shown name of each row, in row order (card 170: "My files" first).
+            "labels": self.row_ids().iter().map(|id| self.nodes.iter().find(|n| &n.id == id).map(|n| n.name.clone()).unwrap_or_default()).collect::<Vec<_>>(),
             "expanded": self.expanded.iter().collect::<Vec<_>>(),
             "find": self.find,
             "focus": self.focus,
