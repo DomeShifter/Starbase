@@ -44,6 +44,24 @@ def run(browser, testn, theme):
         if "empty:Show all photos" in tg(s):
             click(s, "empty:Show all photos")
         assert has(s, "photos:tile:0"), "no pictures: seed first"
+        # 0. Smoke: click into the main content, type in search, wheel-scroll; each must take effect.
+        def ntiles():
+            return len([k for k in tg(s) if k.startswith("photos:tile:")])
+        n0 = ntiles()
+        s.click_text("photo-search"); time.sleep(1)
+        s.pg.keyboard.type("zzqq"); s.pg.keyboard.press("Enter"); time.sleep(3)
+        sn = s.snapshot("home.photos") or {}
+        assert ntiles() != n0 or sn.get("chips") or sn.get("described"), f"smoke: typing in search had no effect ({n0} -> {ntiles()})"
+        s.shot("0-smoke-search")
+        s.open("drive", tab="photos")  # leave the search by reloading Photos
+        if s.wait_for(lambda: "empty:Show all photos" in tg(s), secs=4):
+            click(s, "empty:Show all photos")
+        assert has(s, "photos:tile:0"), "smoke: tiles did not come back after clearing the search"
+        before = len(s.pg.screenshot())
+        s.pg.mouse.move(640, 450); s.pg.mouse.wheel(0, 1200); time.sleep(1.5)
+        assert len(s.pg.screenshot()) != before, "smoke: wheel-scroll changed nothing"
+        s.pg.mouse.wheel(0, -3000); time.sleep(1.5)
+        print(f"smoke ok ({browser})", flush=True)
         # 1. One picture: open it, Share in the viewer bar.
         s._at(*s._locate("photos:tile:0"))
         import subprocess
