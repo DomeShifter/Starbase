@@ -71,15 +71,7 @@ fn matches<T>(a: &[T], b: &[T], same: Same<T>) -> Vec<Option<usize>> {
 /// - `eq`: the two items are fully equal (decides who changed what);
 /// - `pick`: combines one entry present in all three (e.g. a checklist item one person ticked);
 /// - `clash`: writes a block both people changed differently into the output (theirs, mine).
-pub fn merge_seq<T: Clone>(
-    base: &[T],
-    mine: &[T],
-    theirs: &[T],
-    same: Same<T>,
-    eq: Same<T>,
-    pick: Pick<T>,
-    clash: Clash<T>,
-) -> Merged<T> {
+pub fn merge_seq<T: Clone>(base: &[T], mine: &[T], theirs: &[T], same: Same<T>, eq: Same<T>, pick: Pick<T>, clash: Clash<T>) -> Merged<T> {
     let ma = matches(base, mine, same);
     let ta = matches(base, theirs, same);
     let mut out = Merged { items: Vec::new(), clashes: 0 };
@@ -99,14 +91,7 @@ pub fn merge_seq<T: Clone>(
 }
 
 /// One block between entries everybody kept.
-fn resolve<T: Clone>(
-    base: &[T],
-    mine: &[T],
-    theirs: &[T],
-    eq: Same<T>,
-    clash: Clash<T>,
-    out: &mut Merged<T>,
-) {
+fn resolve<T: Clone>(base: &[T], mine: &[T], theirs: &[T], eq: Same<T>, clash: Clash<T>, out: &mut Merged<T>) {
     let all_eq = |x: &[T], y: &[T]| x.len() == y.len() && x.iter().zip(y).all(|(p, q)| eq(p, q));
     if all_eq(mine, base) {
         out.items.extend_from_slice(theirs);
