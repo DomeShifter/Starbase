@@ -667,9 +667,7 @@ impl Kanban {
                                     ui.set_width(width);
                                     ui.set_min_height(height);
                                     for (card_index, card) in column.cards.iter().enumerate() {
-                                        if !query.is_empty()
-                                            && ![&card.title, &card.description, &card.label].iter().any(|text| text.to_lowercase().contains(&query))
-                                        {
+                                        if !card.matches(&query) {
                                             continue;
                                         }
                                         let position = (index, card_index);
@@ -1333,6 +1331,48 @@ impl Home {
         let Some(file) = self.file(id).filter(|file| is_board(&file.name)) else { return false };
         self.kanban = Some(Kanban::open(ctx, id, &file.name, super::may_edit(&file.role)));
         true
+    }
+}
+
+impl Card {
+    /// Search filter (lower-cased query): text in the title, description or label, or the card's
+    /// number typed as `120` or `#120` (card #120).
+    fn matches(&self, query: &str) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        let number = query.strip_prefix('#').unwrap_or(query).trim();
+        if !number.is_empty() && self.number.is_some_and(|n| number.parse::<u64>() == Ok(n)) {
+            return true;
+        }
+        [&self.title, &self.description, &self.label].iter().any(|text| text.to_lowercase().contains(query))
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    /// Card #120: a card is found by its number, with or without '#', and by text as before.
+    #[test]
+    fn search_finds_card_by_number() {
+        let card = Card { title: "Kanban search".into(), number: Some(120), description: "Find it".into(), ..Default::default() };
+        for (query, found) in [
+            ("120", true),
+            ("#120", true),
+            ("# 120", true),
+            ("12", false),
+            ("121", false),
+            ("#", false),
+            ("kanban", true),
+            ("find", true),
+            ("", true),
+            ("zzz", false),
+        ] {
+            assert_eq!(card.matches(query), found, "query {query:?}");
+        }
+        let unnumbered = Card { title: "Old".into(), ..Default::default() };
+        assert!(!unnumbered.matches("120"));
     }
 }
 
