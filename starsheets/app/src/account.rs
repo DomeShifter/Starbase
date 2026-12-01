@@ -3639,6 +3639,7 @@ mod card170_settings_tests {
         let mut acc = Account::default();
         acc.paths = Some(json!({"drive": [{"id": "m1", "path": "srv/media/Music", "label": ""}], "photos": [], "photos_mode": "all", "photos_only": []}));
         let mut pick = crate::folderpick::FolderPick::new("Choose a folder for Drive to show", "Add", "settings:folders:drive", acc.mount_places(), "", at);
+        pick.set_folders("", at, Vec::new());
         said(&mut pick);
         acc.path_editor = Some(PathEditor { kind: "drive", id: None, pick, checked: Some((String::new(), at.into())), waiting: true });
         let mut h = Harness::builder().with_size(egui::vec2(1000.0, 720.0)).build_ui_state(|ui, acc: &mut Account| acc.folders_ui(ui, &ui.ctx().clone()), acc);
@@ -3687,6 +3688,6 @@ mod card170_settings_tests {
         let state = PHOTOS_LOOK_STATE.with(|s| s.borrow().clone());
         assert_eq!(state["mode"], "only");
         assert_eq!(state["photos_only"].as_array().map(Vec::len), Some(2), "{state}");
-        assert!(house::target_rect(h.ctx(), "settings:photos:look:all").is_some());
+        assert!(house::target_rect(&h.ctx, "settings:photos:look:all").is_some());
     }
 }
