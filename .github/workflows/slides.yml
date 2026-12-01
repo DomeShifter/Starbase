@@ -54,9 +54,20 @@ jobs:
           shared-key: slides-wasm-release
           workspaces: slides
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Cache trunk binary
+        id: trunk-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/trunk-bin
+          key: trunk-${{ env.TRUNK_VERSION }}-linux-x86_64
       - name: Install trunk
         run: |
-          curl -sSfL "https://github.com/trunk-rs/trunk/releases/download/${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz" | sudo tar xz -C /usr/local/bin trunk
+          if [ ! -x "$HOME/trunk-bin/trunk" ]; then
+            mkdir -p "$HOME/trunk-bin"
+            curl -sSfL --retry 5 --retry-delay 5 --retry-all-errors -o "$RUNNER_TEMP/trunk.tar.gz" "https://github.com/trunk-rs/trunk/releases/download/${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz"
+            tar xzf "$RUNNER_TEMP/trunk.tar.gz" -C "$HOME/trunk-bin" trunk
+          fi
+          sudo install -m 0755 "$HOME/trunk-bin/trunk" /usr/local/bin/trunk
           trunk --version
       # wasm-opt only shrinks the file (~1.5 min); a pull request's build is never served.
       - name: No wasm-opt on pull requests
@@ -132,7 +143,7 @@ jobs:
         run: sudo nohup rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 &
       - uses: actions/checkout@v7
       # The scripts use tomllib (Python 3.11+); ubuntu-22.04 ships 3.10.
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Fetch DeckCraft at the pinned commit of our fork
