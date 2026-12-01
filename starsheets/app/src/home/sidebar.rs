@@ -190,8 +190,8 @@ impl Home {
         self.folder_tree_ui(ui, (height - used).max(foldertree::ROW_H * 3.0));
     }
 
-    /// The shared folder tree (card tree, PR 2): "Your folders" (My files and what is in it),
-    /// then "Server folders" (the extra folders of Settings > Folders, folders shared with me,
+    /// The shared folder tree (card tree, PR 2): My files (and what is in it),
+    /// then the extra folders of Settings > Folders, folders shared with me,
     /// and Everyone's files for admins). Targets: `drive:tree:*` (foldertree.rs).
     pub(super) fn folder_tree_ui(&mut self, ui: &mut Ui, height: f32) {
         self.ftree.nodes = self.tree_nodes();

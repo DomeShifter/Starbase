@@ -538,8 +538,8 @@ impl Home {
         }
     }
 
-    /// The tree's rows for this frame: the folders under the library (Your folders) and the server
-    /// folders added to Photos (Server folders), only those holding pictures once the library's
+    /// The tree's rows for this frame: the folders under the library (My files) and the server
+    /// folders added to Photos, only those holding pictures once the library's
     /// counts are known.
     fn fill_photo_tree(&mut self, root: &str) {
         let mine = self.photos.alb.tab == Tab::MyFiles;

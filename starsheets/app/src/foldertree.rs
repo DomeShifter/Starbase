@@ -1309,7 +1309,7 @@ mod tests {
                         if ui.add(house::link("Library")).clicked() {
                             st.pages += 1;
                         }
-                        ui.label("Your folders");
+                        ui.label("My files");
                     });
                     scope_ui(ui, "photos", &mut st.scope, true);
                 },
@@ -1327,7 +1327,7 @@ mod tests {
             h.run();
             assert!(h.state().open);
             let pages = h.get_by_label("Library").rect().top();
-            assert!(pages < h.get_by_label("Your folders").rect().top());
+            assert!(pages < h.get_by_label("My files").rect().top());
             h.get_by_label("Library").click();
             h.run();
             assert_eq!(h.state().pages, 1);
