@@ -103,7 +103,8 @@ def run(base, testn):
                     rec(br, f"{theme}: menu open, no compare/copy", st.get("menu") == 2 and not st.get("can_compare") and not st.get("can_copy"), st)
                     s.shot(f"{br}-{theme}-editor-menu")
                     s.click_text("history:menu:name"); time.sleep(1)
-                    subprocess.run(["xdotool", "type", "--delay", "40", "First try"]); s.key("Return"); time.sleep(2)
+                    subprocess.run(["xdotool", "type", "--delay", "40", "First try"]); s.shot(f"{br}-{theme}-naming"); s.key("Return"); time.sleep(2)
+                    s.shot(f"{br}-{theme}-named")
                     rows = s.snapshot("home.versions") or []
                     rec(br, f"{theme}: named", any(r.endswith("First try") for r in rows), rows)
                     s.click_text("history:menu-2"); time.sleep(1)
