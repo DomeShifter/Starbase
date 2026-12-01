@@ -50,10 +50,10 @@ def main():
             """Wheel the tree until the row's rect is inside the window (rows below "More folders below" are clipped)."""
             for _ in range(8):
                 r = tg().get(key)
-                if not r or 60 < r[1] and r[3] < 800 - 40:
+                if not r or 60 < r[1] < 800 - 40:  # targets are CENTRES [x, y]
                     return
-                tr = tg().get(f"{p}:tree:row:" + (tree().get("rows") or [""])[0]) or [20, 450, 280, 470]
-                s.pg.mouse.move(tr[0] + 40, 600); s.pg.mouse.wheel(0, 200 if r[3] >= 760 else -200); time.sleep(0.8)
+                tr = tg().get(f"{p}:tree:row:" + (tree().get("rows") or [""])[0]) or [150, 450]
+                s.pg.mouse.move(tr[0], 600); s.pg.mouse.wheel(0, 200 if r[1] >= 760 else -200); time.sleep(0.8)
         def open_path(path):
             """Expand each folder above `path` with its tree arrow, then click the row (real clicks)."""
             parts = path.split("/")
