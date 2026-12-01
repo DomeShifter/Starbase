@@ -177,9 +177,11 @@ fn fits_every_window_light_and_dark_with_5_and_140_people() {
                 assert_eq!(out.selected_chip.is_some(), n > SEARCH_FROM);
                 assert!(out.rows.len() >= 3, "at least 3 rows seen at {w}x{hgt}");
                 assert_eq!(out.buttons.len(), 2);
+                let left = if hgt < FOLD_BELOW { out.note.expect("short window: footer note") } else { out.copy.expect("Copy link") };
+                assert_eq!(out.copy.is_some(), hgt >= FOLD_BELOW, "Copy link only when General access shows");
                 assert!(
-                    out.copy.unwrap().right() < out.buttons[0].left() && out.buttons[0].left() < out.buttons[1].left(),
-                    "Copy link | Cancel | Done"
+                    left.right() < out.buttons[0].left() && out.buttons[0].left() < out.buttons[1].left(),
+                    "Copy link (or the note) | Cancel | Done at {w}x{hgt}"
                 );
                 assert_eq!(out.link_settings.is_some(), hgt < FOLD_BELOW, "folds below {FOLD_BELOW}");
                 assert_eq!(out.rows[0].0, "james", "owner on top");
@@ -219,4 +221,23 @@ fn cancel_with_changes_asks_discard_and_keep_editing_keeps_the_picks() {
     let discard = h.state().1.discard[1].center();
     click(&mut h, discard);
     assert_eq!(h.state().1.event, Some(ShareEvent::Close));
+}
+
+#[test]
+fn owner_row_has_a_lock_and_your_name_says_you() {
+    let h = harness(five(Role::Owner), vec2(1280.0, 800.0), &Look::LIGHT);
+    assert!(h.query_by_label("Owner (always has access)").is_some(), "lock on the owner row");
+    assert!(h.query_by_label("Share with James").is_none(), "no tick box for the owner");
+    assert!(h.query_by_label("James (you)").is_some(), "(you) after your own name");
+    assert!(h.query_by_label("Aurelie (you)").is_none());
+}
+
+#[test]
+fn short_window_footer_says_where_they_find_it() {
+    let h = harness(many(), vec2(640.0, 480.0), &Look::LIGHT);
+    assert!(h.query_by_label(SHARED_NOTE).is_some(), "footer note at 640x480");
+    assert!(h.query_by_label("Copy link").is_none());
+    let h = harness(five(Role::Owner), vec2(640.0, 800.0), &Look::LIGHT);
+    assert!(h.query_by_label(SHARED_NOTE).is_none(), "tall window: Copy link instead");
+    assert!(h.state().1.copy.is_some());
 }

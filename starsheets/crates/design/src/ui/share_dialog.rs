@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::people_picker::{ROW, SEARCH_FROM};
-use super::{Confirm, Look, avatar, chip, dialog_footer_left, question_dialog, search_field};
+use super::{Confirm, Look, avatar, chip, dialog_footer_left, dialog_footer_note, question_dialog, search_field};
 use crate::Role;
 use crate::current::{space, text};
 use crate::share_rule::{may_set_general, may_set_person};
@@ -24,6 +24,9 @@ use egui::{Color32, CornerRadius, Frame, Margin, Rect, RichText, vec2};
 
 /// Rows seen before the list scrolls.
 const ROWS_SEEN: f32 = 7.0;
+/// Where the people added find the item (no email is sent, card 159 spec "Users 2").
+pub const SHARED_NOTE: &str = "They'll see it under Shared with me";
+
 /// Below this window height General access folds into one "Link settings" row (E2).
 pub const FOLD_BELOW: f32 = 560.0;
 
@@ -175,6 +178,8 @@ pub struct ShareOut {
     pub general_options: Vec<(&'static str, Rect)>,
     pub link_settings: Option<Rect>,
     pub copy: Option<Rect>,
+    /// The footer note "They'll see it under Shared with me" (short window, instead of Copy link).
+    pub note: Option<Rect>,
     /// Cancel, Done (or Try again / Close while loading).
     pub buttons: Vec<Rect>,
     /// Keep editing, Discard.
@@ -589,9 +594,12 @@ impl ShareDialog {
                         ui.spacing_mut().item_spacing.x = space::M;
                         let tick = if owner {
                             {
-                                let t = ui.add_enabled(false, egui::Checkbox::without_text(&mut true));
-                                t.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, false, true, "Owner"));
-                                t.rect
+                                // A lock, not a greyed tick: the owner can't be unticked (mockup).
+                                let side = ui.spacing().interact_size.y;
+                                let (r, t) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
+                                super::lock_icon(ui, r.shrink(2.0), look.dim);
+                                t.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, false, "Owner (always has access)"));
+                                r
                             }
                         } else {
                             let mut v = on;
@@ -730,10 +738,20 @@ impl ShareDialog {
             } else if copied {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
             }
-            let (copy, b) = dialog_footer_left(ui, look, if copied { "Copied" } else { "Copy link" }, &["Cancel", "Done"], !self.busy);
-            out.copy = Some(copy.rect);
+            // A short window has no room for Copy link next to General access: the footer says
+            // where the people added find it instead (mockup 640x480), until Link settings is open.
+            let note = fold && !self.link_settings_open;
+            let (copy, b) = if note {
+                let (r, b) = dialog_footer_note(ui, look, SHARED_NOTE, &["Cancel", "Done"], !self.busy);
+                out.note = Some(r);
+                (None, b)
+            } else {
+                let (c, b) = dialog_footer_left(ui, look, if copied { "Copied" } else { "Copy link" }, &["Cancel", "Done"], !self.busy);
+                out.copy = Some(c.rect);
+                (Some(c), b)
+            };
             out.buttons = b.iter().map(|r| r.rect).collect();
-            if copy.clicked() {
+            if copy.is_some_and(|c| c.clicked()) {
                 out.event = Some(ShareEvent::CopyLink);
             } else if b[1].clicked() {
                 match self.changes() {

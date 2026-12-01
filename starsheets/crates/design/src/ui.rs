@@ -10,7 +10,7 @@
 //! builds raw buttons / text boxes instead of using these.
 
 use crate::current::{house, radius, size, space, text};
-use egui::{Color32, CornerRadius, Frame, Margin, Response, RichText, Sense, Stroke, Ui, vec2};
+use egui::{Color32, CornerRadius, Frame, Margin, Rect, Response, RichText, Sense, Stroke, Ui, vec2};
 
 mod side_panel;
 pub use side_panel::*;
@@ -853,6 +853,27 @@ pub fn dialog_footer_left(ui: &mut Ui, look: &Look, left: &str, labels: &[&str],
             out.push(ui.add_enabled(!main || main_enabled, b));
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(secondary_button(look, left))).inner
+    });
+    out.reverse();
+    (row.inner, out)
+}
+
+/// [`dialog_footer_left`] with a dim note on the left instead of a button ("They'll see it under
+/// Shared with me"); returns the note's rect and the buttons.
+pub fn dialog_footer_note(ui: &mut Ui, look: &Look, note: &str, labels: &[&str], main_enabled: bool) -> (Rect, Vec<Response>) {
+    ui.add_space(space::XL - space::S);
+    let mut out = Vec::with_capacity(labels.len());
+    let row = ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = space::S;
+        for (i, l) in labels.iter().enumerate().rev() {
+            let main = i + 1 == labels.len();
+            let b = if main { primary_button(look, l) } else { secondary_button(look, l) };
+            out.push(ui.add_enabled(!main || main_enabled, b));
+        }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(RichText::new(note).size(text::NOTE).color(look.dim)).truncate()).rect
+        })
+        .inner
     });
     out.reverse();
     (row.inner, out)

@@ -39,6 +39,8 @@ pub struct Share {
     /// The reverse of the last save, for the message bar's Undo.
     undo: Option<ShareEvent>,
     out: ShareOut,
+    /// The signed-in username, for "(you)" after your own name.
+    me: String,
 }
 
 fn call(
@@ -109,13 +111,14 @@ impl Share {
         d.link_url = link_url(&id);
         self.dialog = Some(d);
         self.id = id;
+        self.me = link.me().map(|(_, username, _)| username).unwrap_or_default();
         self.fetch(ctx);
     }
 
     fn fetch(&mut self, ctx: &egui::Context) {
         self.users = None;
         self.loaded = None;
-        let me = String::new();
+        let me = self.me.clone();
         let me2 = me.clone();
         call(&self.inbox, ctx, "GET", api(&format!("api/files/{}/sharing", self.id)), None, move |v| Reply::Loaded {
             people: v["people"].as_array().into_iter().flatten().map(|p| person(p, &me)).collect(),
@@ -189,6 +192,7 @@ impl Share {
         json!({
             "loaded": d.loaded, "busy": d.busy, "error": d.error, "discard": d.discard,
             "search": d.search, "selectedOnly": d.selected_only, "selected": d.selected(),
+            "fileId": self.id, "you": self.me, "note": o.note.map(|x| r(&x)), "copy": o.copy.map(|x| r(&x)),
             "countLine": d.count_line(), "summary": d.summary(), "general": starbase_design::ui::share_dialog::link_word(d.link),
             "rows": o.rows.iter().map(|(u, t, m)| json!({"user": u, "ticked": d.ticked(u), "role": starbase_design::ui::share_dialog::role_word(d.shown_role(u)), "tick": r(t), "menu": r(m)})).collect::<Vec<_>>(),
             "options": o.options.iter().map(|(u, w, x)| json!({"user": u, "word": w, "rect": r(x)})).collect::<Vec<_>>(),
@@ -218,6 +222,7 @@ impl Share {
             ("share: general", o.general),
             ("share: link settings", o.link_settings),
             ("share: copy link", o.copy),
+            ("share: footer note", o.note),
             ("share: cancel", o.buttons.first().copied().filter(|_| o.buttons.len() == 2)),
             ("share: close", o.buttons.first().copied().filter(|_| !d.loaded)),
             ("share: done", o.buttons.get(1).copied().filter(|_| d.loaded)),

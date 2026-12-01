@@ -25,19 +25,25 @@ def sharing(s, fid):
 
 def run(browser, testn, size, dark):
     out = f"shots/{browser}-{size[0]}x{size[1]}-{'dark' if dark else 'light'}"
-    with Session(browser, testn=testn, outdir=out, size=size) as s:
+    with Session(browser, testn=testn, outdir=out) as s:
         s.sign_in("ada")
         # A fresh document owned by ada, shared with nobody (seed users: ben, cy, ... exist on the test server).
-        fid = s.pg.request.post(f"{s.base}/api/files", data={"name": "Share159.docx", "kind": "doc"}).json()["id"]
-        s.open("docs", file=fid)
+        # A new document (?new=1), typed into and saved, so the server gives it an id; dark via the account switch.
+        s.pg.set_viewport_size({"width": size[0], "height": size[1]})
         if dark:
-            s.pg.evaluate("localStorage.setItem('starbase_drive_dark','1')"); s.pg.reload(wait_until="commit"); s.open("docs", file=fid)
+            s.pg.evaluate("localStorage.setItem('starbase_drive_dark','1')")
+        s.open("docs", path="/docs/?new=1&test")
+        s.click_xy(size[0] // 2, size[1] // 2); s.pg.keyboard.type("Share test 159"); s.key("Control+s")
+        s.click_text("bar:share")  # the shared header Share button (saves first if needed)
+        assert s.wait_for(lambda: dlg(s).get("loaded"), 30), dlg(s)
+        fid = dlg(s)["fileId"]
         before = sharing(s, fid)
-        s.click_text("share")  # header Share button target
-        assert s.wait_for(lambda: dlg(s).get("loaded"), 20), dlg(s)
         s.shot("1-open")
         rows = [r["user"] for r in dlg(s)["rows"]]
         assert rows and rows[0] == "ada", f"owner first: {rows}"
+        assert dlg(s).get("you") == "ada", "(you) needs the signed-in username"
+        # Short window (640x480): the footer says "They'll see it under Shared with me" instead of Copy link.
+        assert bool(dlg(s).get("note")) == (size[1] < 560), dlg(s)
         other = [u for u in rows if u != "ada"][:2]
         assert len(other) == 2, rows
         s.click_text(f"share: tick {other[0]}")

@@ -31,6 +31,25 @@ pub fn share_icon(ui: &Ui, r: Rect, c: Color32) {
     crate::header::nodes(ui.painter(), r, c);
 }
 
+/// A padlock (owner row, General access "Restricted", Link settings), centred in `r`.
+pub fn lock_icon(ui: &Ui, r: Rect, c: Color32) {
+    let s = r.width().min(r.height());
+    let body = Rect::from_center_size(r.center() + egui::vec2(0.0, s * 0.14), egui::vec2(s * 0.62, s * 0.46));
+    let p = ui.painter();
+    p.rect_filled(body, CornerRadius::same((s * 0.08) as u8), c);
+    let arc = Rect::from_center_size(egui::pos2(body.center().x, body.top() - s * 0.08), egui::vec2(s * 0.38, s * 0.34));
+    let pts: Vec<egui::Pos2> = (0..=12)
+        .map(|i| {
+            let a = std::f32::consts::PI * (i as f32 / 12.0);
+            egui::pos2(arc.center().x - a.cos() * arc.width() / 2.0, arc.center().y - a.sin() * arc.height() / 2.0)
+        })
+        .collect();
+    let mut shackle = vec![egui::pos2(arc.left(), body.top())];
+    shackle.extend(pts);
+    shackle.push(egui::pos2(arc.right(), body.top()));
+    p.add(egui::Shape::line(shackle, Stroke::new((s * 0.1).max(1.5), c)));
+}
+
 fn round() -> CornerRadius {
     CornerRadius::same((size::VIEW_BAR_BTN / 2.0) as u8)
 }
