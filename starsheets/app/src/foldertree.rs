@@ -418,15 +418,11 @@ pub fn tree_list_ui(ui: &mut Ui, p: &str, tree: &mut Tree, height: f32) -> Optio
     let find = find_ui(ui, p, tree);
     let cue = if tree.more_below { 24.0 } else { 0.0 };
     let room = (height - (ui.cursor().top() - top) - cue).max(ROW_H * 2.0);
-    let out = egui::ScrollArea::vertical()
-        .id_salt((p, "tree_list"))
-        .auto_shrink([false, true])
-        .max_height(room)
-        .show(ui, |ui| {
-            let e = rows_ui(ui, p, tree, find);
-            // Rows end below the visible part: some are hidden.
-            (e, ui.min_rect().bottom() > ui.clip_rect().bottom() + 1.0)
-        });
+    let out = egui::ScrollArea::vertical().id_salt((p, "tree_list")).auto_shrink([false, true]).max_height(room).show(ui, |ui| {
+        let e = rows_ui(ui, p, tree, find);
+        // Rows end below the visible part: some are hidden.
+        (e, ui.min_rect().bottom() > ui.clip_rect().bottom() + 1.0)
+    });
     let (event, more) = out.inner;
     tree.more_below = more;
     if tree.more_below {
@@ -694,8 +690,8 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     let t = ui.add(egui::Label::new(RichText::new(head.title).size(20.0).color(theme::text())).truncate());
     house::target(ui.ctx(), &format!("{p}:head:title"), t.rect);
     let icon_share = w < DRAWER_BELOW;
-    let controls_w = head.scope.map_or(0.0, |_| SWITCH_W.0 + SWITCH_W.1)
-        + head.share.map_or(0.0, |_| house::S + if icon_share { 40.0 } else { 92.0 });
+    let controls_w =
+        head.scope.map_or(0.0, |_| SWITCH_W.0 + SWITCH_W.1) + head.share.map_or(0.0, |_| house::S + if icon_share { 40.0 } else { 92.0 });
     let controls = |ui: &mut Ui, out: &mut HeadOut| {
         if let Some((mut scope, enabled)) = head.scope
             && scope_ui(ui, p, &mut scope, enabled)

@@ -572,7 +572,7 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     fn row_ui(home: Home) -> egui_kittest::Harness<'static, Home> {
-        let mut h = egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(|ui, h: &mut Home| h.scope_row(ui), home);
+        let mut h = egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(|ui, h: &mut Home| h.scope_row(ui, "a", false), home);
         h.run();
         h
     }
