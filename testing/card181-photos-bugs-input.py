@@ -4,7 +4,7 @@ Run:  python3 testing/card181-photos-bugs-input.py <TESTN> [chromium|firefox]
 (ships itself to CT105 with starbase_ui.ship_and_run.) Test data, ada's My Files with NO pictures at its top level:
   seed.py --set dates (24 pictures, folder seed-dates) and --set gps (folder seed-gps, pictures with a position).
 Per browser and width:
- 1. Fresh load straight into Photos (Drive has no bar:logo target to click the switcher):
+ 1. App switcher: fresh Drive > header app switcher's Photos entry (workspace:photos), real clicks:
     with no further clicks the Library lists pictures (photos:tile:0), "Show all photos" never shows, libraryView.
  2. Drive's Photos switch: in Drive's seed-gps folder press the real "Photos" switch: same checks, and the
     Library holds more pictures than that one folder (it is every picture, not the folder).
@@ -55,12 +55,22 @@ def library_checks(s, b, w, how):
 
 
 def via_switcher(s, b, w):
-    # Drive's header does not expose the shared switcher's bar:logo target, so this is a fresh page load that
-    # enters Photos the way the switcher's Photos entry does (home:photos tab), then no clicks.
+    # Fresh Drive (files view), then the header app switcher's Photos entry (workspace:photos), real clicks.
     s.pg.set_viewport_size({"width": w, "height": 800})
-    s.open("drive", tab="photos")
-    library_checks(s, b, w, "fresh Photos")
-    s.shot(f"c181-{b}-{w}-1-fresh")
+    s.open("drive"); s.hook("home:photos", on=False); time.sleep(1)
+    s.open("drive"); time.sleep(1)  # a fresh page in the files view
+    # Drive's switcher shows Drive and Photos as buttons (workspace:<slug>); its apps panel holds the other apps.
+    if not check(s.wait_for(lambda: "workspace:photos" in tg(s), secs=10), f"{b} {w} switcher: Photos entry shown"):
+        return
+    before = s.pg.url
+    s.click_text("workspace:photos"); time.sleep(2)
+    if s.pg.url != before and "test" not in s.pg.url:  # a page load drops ?test: same address again, with it
+        rest = s.pg.url.split("://", 1)[1]
+        path = "/" + (rest.split("/", 1)[1] if "/" in rest else "")
+        s.open(path=path + ("&test" if "?" in path else "?test"))
+    print("switcher url", s.pg.url, flush=True)
+    library_checks(s, b, w, "switcher")
+    s.shot(f"c181-{b}-{w}-1-switcher")
 
 
 def via_drive_switch(s, b, w):
@@ -110,7 +120,14 @@ def info_pin(s, b, w):
 
 def smoke(s, b, w):
     s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(1)
-    s.click_text("photo-search"); s.key("ctrl+a"); s.key("BackSpace"); time.sleep(1.5)
+    for _ in range(4):  # back out of the viewer (Escape closes Info first, then the viewer)
+        if not ph(s).get("viewer"): break
+        s.key("Escape"); time.sleep(0.8)
+    check(not ph(s).get("viewer"), f"{b} {w} smoke: back on the grid")
+    s.click_text("photo-search"); time.sleep(0.8); s.pg.keyboard.press("End")
+    for _ in range(6): s.pg.keyboard.press("Backspace"); time.sleep(0.1)
+    time.sleep(1.5)
+    check(ph(s).get("query") == "", f"{b} {w} smoke: search cleared ({ph(s).get('query')!r})")
     tile = tg(s).get("photos:tile:0")
     if not check(tile is not None, f"{b} {w} smoke: a tile to scroll"):
         return
