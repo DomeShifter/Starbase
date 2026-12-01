@@ -326,7 +326,7 @@ pub fn font(ctx: &egui::Context, size: f32) -> FontId {
 /// The bold face (Roboto Bold), registered once under this name by [`bold_font`]: section titles use it,
 /// since egui's `strong()` only changes the colour, never the weight.
 pub const BOLD_FAMILY: &str = "sb-bold";
-static BOLD_FACE: &[u8] = include_bytes!("../../../app/fonts/Roboto-Bold.ttf");
+static BOLD_FACE: &[u8] = crate::fonts::roboto::BOLD;
 
 /// The bold font at `size` (same one-frame fallback as [`font`]).
 pub fn bold_font(ctx: &egui::Context, size: f32) -> FontId {
