@@ -3783,11 +3783,11 @@ mod tests {
         let changed = br#"{"columns":[]}"#.to_vec();
         let refused = |s: u16| s == 403 || s == 404;
         for (who, cookie, id) in [("vic", &vic, &direct), ("val", &val, &in_team)] {
-            // The viewer can open the board and read its version, as the Kanban app does.
+            // The viewer can open the board and read its version (the ETag, unquoted), as the Kanban app does.
             let got = send(&app, &ip, "GET", &format!("/api/files/{id}"), cookie, &[], vec![]).await;
             assert_eq!(got.status, 200, "{who} opens the board");
             assert_eq!(got.bytes, board, "{who} reads the board");
-            let etag = got.headers.get(header::ETAG).and_then(|v| v.to_str().ok()).expect("an ETag").to_string();
+            let etag = got.headers.get(header::ETAG).and_then(|v| v.to_str().ok()).expect("an ETag").trim_matches('"').to_string();
             for if_match in [etag.as_str(), "*"] {
                 let r = send(&app, &ip, "PUT", &format!("/api/files/{id}"), cookie, &[("if-match", if_match)], changed.clone()).await;
                 assert!(refused(r.status), "{who} save with if-match {if_match}: {}", r.status);
@@ -3801,7 +3801,7 @@ mod tests {
 
         // An editor's identical save goes through, so the refusal above is about the role.
         let got = send(&app, &ip, "GET", &format!("/api/files/{direct}"), &eve, &[], vec![]).await;
-        let etag = got.headers.get(header::ETAG).and_then(|v| v.to_str().ok()).expect("an ETag").to_string();
+        let etag = got.headers.get(header::ETAG).and_then(|v| v.to_str().ok()).expect("an ETag").trim_matches('"').to_string();
         let r = send(&app, &ip, "PUT", &format!("/api/files/{direct}"), &eve, &[("if-match", &etag)], changed.clone()).await;
         assert_eq!(r.status, 200, "editor save: {:?}", r.json);
         let after = send(&app, &ip, "GET", &format!("/api/files/{direct}"), &boss, &[], vec![]).await;
