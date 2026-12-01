@@ -20,6 +20,8 @@ mod view_bar;
 pub use view_bar::*;
 pub mod chip;
 pub mod people_picker;
+pub mod slider;
+pub use slider::{DARK_RAIL, Fill, Slider, slider_row};
 pub mod version_history;
 pub use chip::{ChipIcon, ChipTone, LABEL_COLOURS, due_chip, icon_chip, label_chip, label_chip_removable, label_colour_swatches, label_colours};
 pub mod calendar;
