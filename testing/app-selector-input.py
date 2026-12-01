@@ -3,13 +3,13 @@
 """Real-input check of the new App Selector (card 68). Passed in Chromium + Firefox, light + dark (PR #245 verify).
 Run:  app-selector-input.py http://<host>:<port> --browser chromium|firefox [--user NAME] [--dark]
 Steps and expectations (targets come from house::target, state from the test hook's "apps_open"/"view"):
- 1. Drive: top-left shows Drive logo, Photos logo, then the four-rounded-squares button ("workspace:apps").
+ 1. Drive: top-left shows only the Drive logo (bar:logo; #417 removed the Photos quick logo and the four-squares button, "workspace:apps" is an alias of bar:logo).
  2. Click workspace:apps -> panel opens (apps_open true), icons only: apps:sheets, apps:docs, apps:slides, apps:kanban, apps:notes.
  3. Esc -> panel closes. Reopen, click outside (search bar) -> closes.
  4. Tab from the page reaches the apps button; Enter opens the panel with focus on the first icon; Tab/Shift+Tab move, Enter opens.
     Esc closes and leaves focus on the button. Hover shows the tooltip (shot 5); Photos page (shot 6).
  5. Click apps:sheets -> view {kind: sheet}, crumb "Spreadsheets", button target kind:new; same for docs/slides.
- 6. apps:kanban -> Kanban board picker; there the bar looks the same; workspace:drive -> back to My files.
+ 6. apps:kanban -> Kanban board picker; there the bar looks the same; bar:logo -> bar:app:drive -> back to My files.
 Screenshots: <browser>-<theme>-aps-{0-bar,1-panel,2-sheets,3-kanban}."""
 import os, sys, time
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))

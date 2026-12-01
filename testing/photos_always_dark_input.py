@@ -36,7 +36,7 @@ def main():
     rec("info open", bool((S.snapshot("home.photos.viewer") or {}).get("info")))
     S.shot(f"{p}-5-info")
     S.pg.keyboard.press("Escape"); time.sleep(1)
-    # Card 127: no "Return to Drive" button any more; the Drive logo (workspace:drive) goes back.
+    # Card 127: no "Return to Drive" button any more; the app logo switcher (bar:logo -> bar:app:drive) goes back.
     for _ in range(3):
         if "drive:photo_mode" in (S.snapshot("targets") or {}): break
         S.click_text("bar:logo"); time.sleep(1); S.click_text("bar:app:drive"); time.sleep(2.5)
