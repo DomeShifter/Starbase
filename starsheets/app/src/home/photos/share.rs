@@ -45,6 +45,8 @@ pub(in crate::home) struct AlbumShare {
     add: usize,
     add_role: usize,
     error: Option<String>,
+    /// The pass it was last drawn in (the library and the album tab both draw it; once a pass).
+    drawn: u64,
 }
 
 /// The member list sent to the server: everyone but the owner (first) and the people removed.
@@ -119,9 +121,10 @@ impl AlbumShare {
     }
 
     pub fn ui(&mut self, ctx: &egui::Context, store: &Backend, inbox: &Inbox) {
-        if !self.open {
+        if !self.open || self.drawn == ctx.cumulative_pass_nr() {
             return;
         }
+        self.drawn = ctx.cumulative_pass_nr();
         let (mut close, mut save) = (false, false);
         let title = format!("Share \"{}\"", self.name);
         house::dialog(ctx, "photos_album_share", 520.0, &title, None, |ui| {

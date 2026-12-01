@@ -89,6 +89,9 @@ pub(in crate::home) enum Act {
     /// A quarter turn, saved as an edit (R and Shift-R in the viewer).
     RotateLeft,
     RotateRight,
+    /// Share (card 127 step 10): one picture as a Drive file share (link or people), several as
+    /// a new album shared with people (album sharing has no link).
+    Share,
 }
 
 /// The right-click menu's rows: (command, icon, label). "Remove from album" only in an album.
@@ -130,6 +133,7 @@ pub(super) fn sel_rows(in_album: bool) -> Vec<(Act, &'static str, &'static str, 
         (Act::AddTo, "photo_library", "Add to album", true),
         (Act::Favourite, "star", "Favourite", true),
         (Act::Download, "download", "Download", true),
+        (Act::Share, "share", "Share", true),
         (Act::Delete, "delete", "Move to bin", true),
     ];
     if in_album {
@@ -363,6 +367,7 @@ impl PhotoMode {
                 self.out.push(Out::Delete(ids));
             }
             Act::SelectAll => self.select_all(),
+            Act::Share => self.share_photos(ctx, store, ids),
             Act::RotateLeft | Act::RotateRight => self.rotate(ctx, store, ids, act == Act::RotateLeft),
             Act::Remove => {
                 let Some(c) = self.open_album() else { return };
@@ -389,6 +394,31 @@ impl PhotoMode {
             Box::new(move |a| PhotoMode::push(&inbox, &ctx2, answer(a, id, name, asked))),
         );
         self.clear_selection();
+    }
+
+    /// Share pictures (the selection bar; the open photo's Share can call this too). One picture:
+    /// the Drive Share dialog on its file (a link, or named people). Several: a new album holding
+    /// them, then that album's Share dialog (named people).
+    pub(in crate::home) fn share_photos(&mut self, ctx: &egui::Context, store: &Backend, ids: Vec<String>) {
+        if ids.is_empty() {
+            return;
+        }
+        if ids.len() == 1 {
+            let name = self.pics.iter().find(|p| p.id == ids[0]).map(|p| p.name.clone()).unwrap_or_default();
+            crate::share::share_item(ctx, false, &ids[0], &name);
+        } else {
+            let name = share_album_name(ids.len());
+            super::albums::post_get(ctx, store, &self.library_inbox, "api/photos/albums", json!({ "name": name, "files": ids }), Got::ShareNew);
+        }
+        self.clear_selection();
+    }
+
+    /// The album made for a shared selection is back: open its Share dialog.
+    pub(super) fn share_new(&mut self, ctx: &egui::Context, store: &Backend, v: &Json) {
+        let Some(id) = v["id"].as_str() else { return };
+        let c = Card { id: id.to_string(), name: v["name"].as_str().unwrap_or("").to_string(), ..Card::default() };
+        self.alb.share.open(ctx, store, &self.library_inbox, &c);
+        self.alb.changed(ctx, store, &self.library_inbox);
     }
 
     /// A new album named `name`, with `ids` in it.
@@ -840,6 +870,11 @@ impl PhotoMode {
     }
 }
 
+/// The name of the album made to share several pictures.
+pub(super) fn share_album_name(n: usize) -> String {
+    format!("Shared {n} photos")
+}
+
 /// The server's answer to an add or a new album, as an `Added` (or the error).
 fn answer(a: Result<(u16, Vec<u8>), String>, id: String, name: String, asked: u64) -> Got {
     match a {
@@ -913,6 +948,14 @@ fn download(href: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Card 127 step 10: Share sits on the selection bar; guests can't share; several pictures
+    /// go out as a named album.
+    #[test]
+    fn the_selection_bar_shares() {
+        assert!(sel_rows(false).iter().any(|r| r.0 == Act::Share && r.3));
+        assert!(!guest_may(Act::Share, true));
+        assert_eq!(share_album_name(3), "Shared 3 photos");
+    }
     /// The picker footer: greyed "Add" at 0, then "Add N" and a count line.
     #[test]
     fn the_picker_footer_counts_the_choice() {

@@ -245,6 +245,8 @@ pub(super) enum Got {
     /// accounts on this server.
     AlbumMembers(String, Json),
     AlbumUsers(Json),
+    /// The album made to share several pictures (card 127 step 10).
+    ShareNew(Json),
     /// An album changed: ask again.
     Changed,
     /// A person changed (people.rs): what the opened one is called now.
@@ -846,6 +848,7 @@ impl PhotoMode {
                 Got::Opened(t, key, v) => self.take_opened(t, &key, &v),
                 Got::AlbumMembers(key, v) => self.alb.share.take_members(&key, &v),
                 Got::AlbumUsers(v) => self.alb.share.take_users(&v),
+                Got::ShareNew(v) => self.share_new(ctx, store, &v),
                 Got::Dups(f, v) => self.dups.take(&f, &v),
                 Got::Changed => self.alb.changed(ctx, store, &self.library_inbox),
                 Got::PersonIs(id) => self.people_changed(ctx, store, id),
@@ -1323,6 +1326,7 @@ impl PhotoMode {
             self.sel_bar_ui(ui, store);
         }
         self.pick_ui(ui, store);
+        self.alb.share.ui(ui.ctx(), store, &self.library_inbox);
         self.upload_ui(ui);
         ui.add_space(house::S);
         self.search_chips_ui(ui, store);
