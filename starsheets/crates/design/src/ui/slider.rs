@@ -11,7 +11,7 @@
 use egui::{Color32, Rect, Response, RichText, Stroke, Ui, pos2};
 
 /// The rail on a dark background (the default).
-pub const DARK_RAIL: Color32 = Color32::from_white_alpha(46);
+pub const DARK_RAIL: Color32 = Color32::from_rgba_premultiplied(46, 46, 46, 46); // = from_white_alpha(46), as a const
 
 /// Where the fill starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,17 +40,7 @@ impl<'a> Slider<'a> {
     /// A slider called `name` (what a screen reader says) over `min..=max`. Defaults: no step,
     /// no reset, centre fill, the whole available width, a dim white rail and white ink.
     pub fn new(name: &'a str, min: f32, max: f32) -> Self {
-        Slider {
-            name,
-            min,
-            max,
-            step: None,
-            reset: None,
-            fill: Fill::Centre,
-            width: None,
-            rail: DARK_RAIL,
-            ink: Color32::WHITE,
-        }
+        Slider { name, min, max, step: None, reset: None, fill: Fill::Centre, width: None, rail: DARK_RAIL, ink: Color32::WHITE }
     }
     /// One arrow press moves one `step`; values snap to it.
     pub fn step(mut self, step: f64) -> Self {
