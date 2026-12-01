@@ -225,6 +225,10 @@ def sheets_restore(s, tag):
     s.open("sheets"); time.sleep(3)
     s.click_xy(300, 200); typ("one"); s.key("Return"); time.sleep(2); any_saved(s); time.sleep(3)
     s.wait_for(lambda: s.snapshot("fileId"), secs=20)
+    fid = str(s.snapshot("fileId"))
+    check(f"file={fid}" in s.pg.url, f"{tag}: a saved sheet keeps ?file= in the address bar: {s.pg.url}")
+    # Open it the way Drive does (a ?file= link), so the restore reload must come back to this file.
+    s.pg.goto(s.base + f"/?file={fid}&test", wait_until="commit"); s.wait_for(lambda: s.snapshot("fileId"), secs=40); time.sleep(3)
     s.click_xy(300, 200); typ("two"); s.key("Return"); time.sleep(2); any_saved(s); time.sleep(3)
     s.click_text("save-icon", settle=3)
     rows = lambda: sorted(n for n in targets(s) if n.startswith("versions:row:") and n != "versions:row:current")
@@ -232,12 +236,13 @@ def sheets_restore(s, tag):
     check(len(rows()) >= 1, f"{tag}: sheets history lists versions: {rows()}")
     if not rows():
         return
-    s.click_text(rows()[0], settle=2)
+    s.click_text(rows()[-1], settle=2)  # the newest older version holds "one"
     check("versions:restore" in targets(s), f"{tag}: sheets older version offers Restore")
     if "versions:restore" not in targets(s):
         return
     s.click_text("versions:restore", settle=6)
     s.wait_for(lambda: s.snapshot("fileId") if targets(s) else None, secs=60)
+    check(str(s.snapshot("fileId")) == fid and f"file={fid}" in s.pg.url, f"{tag}: restore reopens the same file: {s.pg.url} {s.snapshot('fileId')}")
     s.wait_for(lambda: "message-bar:action" in targets(s), secs=40)
     s.shot(f"{tag}-sheets-restore")
     check("message-bar:action" in targets(s), f"{tag}: sheets restore shows the shared bar with Undo after the reload")
@@ -265,7 +270,7 @@ def slides_restore(s, tag):
     check(len(rows()) >= 1, f"{tag}: slides history lists older versions: {rows()}")
     if not rows():
         return
-    s.click_text(rows()[0], settle=2)
+    s.click_text(rows()[-1], settle=2)  # the newest older version holds "one"
     if "history:restore" not in targets(s):
         check(False, f"{tag}: slides older version offers Restore")
         return
