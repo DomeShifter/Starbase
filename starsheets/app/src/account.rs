@@ -79,7 +79,17 @@ pub fn request(ctx: &egui::Context, what: &str) -> Result<(), String> {
     }
     if !matches!(
         what,
-        "profile" | "password" | "people" | "storage" | "backups" | "devices" | "refocus" | "settings" | "photos-settings" | "server-settings" | "twostep"
+        "profile"
+            | "password"
+            | "people"
+            | "storage"
+            | "backups"
+            | "devices"
+            | "refocus"
+            | "settings"
+            | "photos-settings"
+            | "server-settings"
+            | "twostep"
     ) {
         return Err(format!("no account dialog `{what}`"));
     }
@@ -2930,7 +2940,7 @@ impl Account {
                 return;
             }
             match (self.ts_on, self.ts_setup.clone()) {
-                (None, _) => house::note(ui, "Loading…"),
+                (None, _) => house::note(ui, "Checking two-step sign-in…"),
                 (Some(false), None) => {
                     house::note(
                         ui,

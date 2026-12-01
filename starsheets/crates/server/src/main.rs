@@ -3192,6 +3192,8 @@ mod tests {
         assert_eq!(send(&app, &ip, "DELETE", "/api/users/2fa?username=ann", &ann, &[], vec![]).await.status, 403, "only the owner");
         assert_eq!(send(&app, &ip, "DELETE", "/api/users/2fa?username=ann", &boss, &[], vec![]).await.status, 200);
         assert_eq!(login(None).await.status, 200, "the owner turned it off");
+    }
+
     /// Card 116: one server folder given to ada ("Can change") and bob ("Can view"). Bob may
     /// browse, open and download; every change is refused through the real router.
     #[tokio::test]
