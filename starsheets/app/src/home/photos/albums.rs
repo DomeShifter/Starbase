@@ -786,7 +786,7 @@ impl PhotoMode {
             }
             p.galley(egui::pos2(at.max.x + 4.0, badge.center().y - galley.size().y / 2.0), galley, theme::text());
             house::target(ctx, &format!("album-shared:{}", c.name), badge);
-            ui.interact(badge, ui.id().with(("album-shared", &c.name)), Sense::hover()).on_hover_text(note);
+            ui.interact(badge, ui.scope_id().with(("album-shared", &c.name)), Sense::hover()).on_hover_text(note);
         }
         let name: String = if c.name.chars().count() > 26 { c.name.chars().take(24).chain("…".chars()).collect() } else { c.name.clone() };
         p.text(rect.min + vec2(2.0, COVER_H + 8.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(house::BODY), theme::text());
