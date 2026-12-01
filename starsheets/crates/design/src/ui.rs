@@ -159,6 +159,14 @@ impl Pill {
     pub fn label(&self) -> &str {
         &self.label
     }
+
+    /// The width this button will take in `ui` (to decide whether a row of buttons still fits).
+    pub fn width(&self, ui: &Ui) -> f32 {
+        let font = egui::FontId::proportional(text::BODY);
+        let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
+        let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
+        (galley.size().x + 2.0 * space::L).max(min.x)
+    }
 }
 
 impl egui::Widget for Pill {
@@ -166,7 +174,7 @@ impl egui::Widget for Pill {
         let font = egui::FontId::proportional(text::BODY);
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
-        let width = (galley.size().x + 2.0 * space::L).max(min.x);
+        let width = self.width(ui);
         let (rect, response) = ui.allocate_exact_size(vec2(width, size::BUTTON_HEIGHT.max(min.y)), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &self.label));
         if ui.is_rect_visible(rect) {
@@ -635,9 +643,61 @@ pub fn confirm_dialog_with(
     (answer, rects)
 }
 
+/// One line of text that never wraps: anything wider than `max_w` is cut with "…" (tree rows,
+/// list rows, any long name in a fixed-height row). Returns the galley and whether it was cut, so
+/// the caller can show the full text on hover.
+pub fn one_line(painter: &egui::Painter, text: &str, font: egui::FontId, color: Color32, max_w: f32) -> (std::sync::Arc<egui::Galley>, bool) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_w.max(0.0));
+    let g = painter.layout_job(job);
+    let cut = g.elided;
+    (g, cut)
+}
+
+/// The last character a galley actually draws (after any "…" cut), for tests and test hooks.
+pub fn last_char(g: &egui::Galley) -> Option<char> {
+    g.rows.last().and_then(|r| r.glyphs.last()).map(|x| x.chr)
+}
+
 #[cfg(test)]
 mod tests {
+    /// One source: a saved colour reaches comments ("Name (user)") and history dots (username),
+    /// a rename (new display name) keeps it, and an account without one is hashed by username.
+    #[test]
+    fn account_colour_is_one_per_account() {
+        let saved = crate::people::css(crate::people::PALETTE[3]);
+        super::know_person("ann", &saved);
+        let want = super::rgb(crate::people::PALETTE[3]);
+        assert_eq!(super::person_colour(&saved, "Ann"), want, "avatar");
+        assert_eq!(super::account_colour("Ann Lee (ann)"), want, "comment");
+        assert_eq!(super::account_colour("ann"), want, "history dot");
+        assert_eq!(super::account_colour("Annie Renamed (ann)"), want, "after a rename");
+        assert_eq!(super::account_colour("Bob (bob)"), super::rgb(crate::people::person_colour("bob")), "no saved colour: username");
+        assert_eq!(super::account_colour("Guest Gail"), super::rgb(crate::people::person_colour("Guest Gail")), "guest: name");
+    }
+
     use super::*;
+
+    #[test]
+    fn one_line_cuts_long_names_with_an_ellipsis() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = ui.painter().clone();
+            let font = egui::FontId::proportional(14.0);
+            let long = "x".repeat(150);
+            for w in [200.0, 600.0] {
+                let (short, cut) = one_line(&p, "Holidays", font.clone(), Color32::WHITE, w);
+                assert!(!cut);
+                let (g, cut) = one_line(&p, &long, font.clone(), Color32::WHITE, w);
+                assert!(cut, "150 characters are cut at {w}");
+                assert_eq!(g.rows.len(), 1, "one line at {w}");
+                assert!((g.size().y - short.size().y).abs() < 0.5, "same height as a short name");
+                assert!(g.size().x <= w + 0.5);
+                assert_eq!(last_char(&g), Some('…'), "ends in an ellipsis at {w}");
+            }
+        });
+        out.textures_delta.clear();
+    }
 
     fn lum(c: Color32) -> u32 {
         (u32::from(c.r()) * 3 + u32::from(c.g()) * 6 + u32::from(c.b())) / 10
@@ -838,4 +898,79 @@ mod tests {
 /// A picture with the small rounded corners of a thumbnail tile (the map's place markers).
 pub fn small_round(img: egui::Image<'_>) -> egui::Image<'_> {
     img.corner_radius(4)
+}
+
+thread_local! {
+    /// Avatars drawn in the last frames, `(name, #RRGGBB)`: for the apps' test hooks (one colour per person).
+    static AVATARS: std::cell::RefCell<std::collections::BTreeMap<String, String>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// The colour of a person (see [`crate::people`]): their saved `#RRGGBB` when valid, else hashed from `key`.
+pub fn person_colour(saved: &str, key: &str) -> Color32 {
+    rgb(crate::people::fill(saved, key))
+}
+
+thread_local! {
+    /// Saved colours of the accounts this app has seen (`username -> #RRGGBB`): the signed-in
+    /// account, live people, share lists and version history. See [`account_colour`].
+    static PEOPLE: std::cell::RefCell<std::collections::BTreeMap<String, String>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Notes an account's saved colour (empty `saved` is ignored), so its comments and history dots
+/// use it too.
+pub fn know_person(username: &str, saved: &str) {
+    if !username.trim().is_empty() && crate::people::parse(saved).is_some() {
+        PEOPLE.with(|p| p.borrow_mut().insert(username.trim().to_string(), saved.to_string()));
+    }
+}
+
+/// The saved colour of a known account ("" when unknown).
+pub fn known_colour(username: &str) -> String {
+    PEOPLE.with(|p| p.borrow().get(username.trim()).cloned().unwrap_or_default())
+}
+
+/// The ONE colour of a recorded author (a comment's "Name (username)" or history's username):
+/// the account's saved colour when known, else `person_colour(username)`. A bare name that is no
+/// known account (a guest, an old comment) is hashed by that name.
+pub fn account_colour(author: &str) -> Color32 {
+    let hex = account_hex(author);
+    // For the test hooks: history dots show up as "dot:<author>" beside the avatars.
+    AVATARS.with(|a| a.borrow_mut().insert(format!("dot:{}", author.trim()), crate::people::css(hex)));
+    rgb(hex)
+}
+
+/// [`account_colour`] as `#RRGGBB`, for [`avatar`]'s `saved`.
+pub fn account_css(author: &str) -> String {
+    crate::people::css(account_hex(author))
+}
+
+fn account_hex(author: &str) -> crate::Hex {
+    let (_, user) = crate::people::author_parts(author);
+    let key = user.unwrap_or(author.trim());
+    crate::people::fill(&known_colour(key), key)
+}
+
+/// A person's round letter icon: the first letter of `name` in white on their colour (`saved`,
+/// else hashed from `name`). The one avatar every app draws; its colour passes 4.5:1 for the letter.
+pub fn avatar(ui: &mut Ui, name: &str, saved: &str, size: f32) -> Response {
+    let fill = crate::people::fill(saved, name);
+    let (rect, r) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let p = ui.painter();
+    p.circle_filled(rect.center(), size / 2.0, rgb(fill));
+    p.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        crate::people::initial(name),
+        egui::FontId::proportional(size * 0.5),
+        rgb(crate::people::INITIALS),
+    );
+    let label = format!("Avatar {name}");
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    AVATARS.with(|a| a.borrow_mut().insert(name.to_string(), crate::people::css(fill)));
+    r
+}
+
+/// The avatars drawn so far, name -> `#RRGGBB` (test hooks: the same person has the same colour in every app).
+pub fn avatars_drawn() -> Vec<(String, String)> {
+    AVATARS.with(|a| a.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect())
 }

@@ -96,6 +96,7 @@ fn call(
 }
 
 fn person(p: &Json) -> Person {
+    starbase_design::ui::know_person(p["username"].as_str().unwrap_or(""), p["colour"].as_str().unwrap_or(""));
     Person {
         username: p["username"].as_str().unwrap_or("").into(),
         name: p["name"].as_str().unwrap_or("").into(),
@@ -210,7 +211,7 @@ impl Share {
         if !self.open {
             return;
         }
-        let owner = self.you == "owner";
+        let owner = starbase_design::Role::or_viewer(Some(&self.you)).can_share();
         let mut close = false;
         let mut save = false;
         // Anchored by its top edge, not its centre: adding a person makes the dialog taller, and
@@ -267,7 +268,7 @@ impl Share {
                         note(ui, &p.username);
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if p.role == "owner" {
+                        if starbase_design::Role::or_viewer(Some(&p.role)).is_owner() {
                             note(ui, "Owner");
                         } else if owner {
                             pick(ui, &format!("starslides_share_role_{i}"), 130.0, &mut self.picks[i], &ROLES);
@@ -323,7 +324,7 @@ impl Share {
             self.error = None;
             let mut people = serde_json::Map::new();
             for (p, pick) in self.people.iter().zip(&self.picks) {
-                if p.role != "owner" {
+                if !starbase_design::Role::or_viewer(Some(&p.role)).is_owner() {
                     people.insert(p.username.clone(), json!(ROLE_NAMES[(*pick).min(3)]));
                 }
             }

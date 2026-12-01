@@ -71,6 +71,12 @@ fn colours(look: &Look) -> (Color32, Color32, Color32) {
 /// Draws `msg` (if it hasn't run out; `None` once it has, and the caller drops it). Hovering keeps
 /// it up. The caller acts on `action_clicked` / `closed` and drops its message then.
 pub fn message_bar(ctx: &egui::Context, look: &Look, msg: &mut Option<Message>) -> MessageBarOut {
+    message_bar_at(ctx, look, msg, None)
+}
+
+/// Like [`message_bar`], but with `inside` set it sits on that rect's bottom-left edge (a dialog
+/// such as Settings, card 116) instead of the window's.
+pub fn message_bar_at(ctx: &egui::Context, look: &Look, msg: &mut Option<Message>, inside: Option<Rect>) -> MessageBarOut {
     let now = ctx.input(|i| i.time);
     let Some(m) = msg.as_ref() else { return MessageBarOut::default() };
     if m.expired(now) {
@@ -81,12 +87,14 @@ pub fn message_bar(ctx: &egui::Context, look: &Look, msg: &mut Option<Message>) 
     let width = message_bar_width(screen.width());
     let mut out = MessageBarOut::default();
     let (words, action) = (m.text.clone(), m.action.clone());
-    let area = egui::Area::new(egui::Id::unique("starbase_message_bar"))
-        .order(egui::Order::Tooltip)
-        .anchor(Align2::LEFT_BOTTOM, vec2(MESSAGE_BAR_MARGIN, -MESSAGE_BAR_MARGIN))
-        .show(ctx, |ui| {
-            out = bar_body(ui, look, width, &words, action.as_deref());
-        });
+    let area = egui::Area::new(egui::Id::unique("starbase_message_bar")).order(egui::Order::Tooltip);
+    let area = match inside {
+        Some(r) => area.pivot(Align2::LEFT_BOTTOM).fixed_pos(r.left_bottom() + vec2(MESSAGE_BAR_MARGIN, -MESSAGE_BAR_MARGIN)),
+        None => area.anchor(Align2::LEFT_BOTTOM, vec2(MESSAGE_BAR_MARGIN, -MESSAGE_BAR_MARGIN)),
+    };
+    let area = area.show(ctx, |ui| {
+        out = bar_body(ui, look, width, &words, action.as_deref());
+    });
     out.bar = Some(area.response.rect);
     if area.response.contains_pointer()
         && let Some(m) = msg.as_mut()
@@ -180,6 +188,11 @@ pub fn clear(ctx: &egui::Context, owner: &str) {
 /// Draws the app-wide message. Call once a frame, after the screens that may [`say`] something; a
 /// second call in the same frame draws nothing more and returns the first one's result.
 pub fn show(ctx: &egui::Context, look: &Look) -> MessageBarOut {
+    show_in(ctx, look, None)
+}
+
+/// Like [`show`], anchored to `inside` (see [`message_bar_at`]).
+pub fn show_in(ctx: &egui::Context, look: &Look, inside: Option<Rect>) -> MessageBarOut {
     let pass = ctx.cumulative_pass_nr();
     let drawn = egui::Id::unique("starbase_message_bar_pass");
     if let Some((p, out)) = ctx.data(|d| d.get_temp::<(u64, MessageBarOut)>(drawn))
@@ -187,15 +200,15 @@ pub fn show(ctx: &egui::Context, look: &Look) -> MessageBarOut {
     {
         return MessageBarOut { action_clicked: false, closed: false, ..out };
     }
-    let out = show_now(ctx, look);
+    let out = show_now(ctx, look, inside);
     ctx.data_mut(|d| d.insert_temp(drawn, (pass, out)));
     out
 }
 
-fn show_now(ctx: &egui::Context, look: &Look) -> MessageBarOut {
+fn show_now(ctx: &egui::Context, look: &Look, inside: Option<Rect>) -> MessageBarOut {
     let mut m = current(ctx);
     let owner = m.as_ref().map(|m| m.owner.clone());
-    let out = message_bar(ctx, look, &mut m);
+    let out = message_bar_at(ctx, look, &mut m, inside);
     if out.action_clicked || out.closed {
         m = None;
     }

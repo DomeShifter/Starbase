@@ -261,6 +261,37 @@ pub fn list_row(ui: &mut Ui, target_name: &str, row: &Row) -> Option<Action> {
     clicked
 }
 
+/// A list row (icon, name, second line, like [`list_row`]) with one secondary button at the
+/// right instead of icon buttons, all centred on the row (design check F11). Target
+/// `<target_name>` for the button.
+pub fn list_button_row(ui: &mut Ui, target_name: &str, icon: Option<&str>, name: &str, detail: &str, button: &str, enabled: bool) -> egui::Response {
+    let p = palette();
+    let h = if detail.is_empty() { ROW_ONE } else { ROW_TWO };
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c(p.line)));
+    let mut x = rect.left() + space::L;
+    if let Some(icon) = icon {
+        paint_icon(ui, icon, "\u{25aa}", Rect::from_min_size(rect.min, vec2(LEAD, h)), c(p.muted));
+        x = rect.left() + LEAD;
+    }
+    let inner = Rect::from_min_max(pos2(x, rect.top()), pos2(rect.right() - space::L, rect.bottom()));
+    let mut right = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)));
+    let r = right.add_enabled(enabled, crate::house::secondary(button));
+    target(ui.ctx(), target_name, r.rect);
+    let words = Rect::from_min_max(inner.min, pos2((r.rect.left() - space::S).max(x), inner.bottom()));
+    let mut text_ui = ui.new_child(UiBuilder::new().max_rect(words).layout(Layout::top_down(Align::Min).with_main_align(Align::Center)));
+    text_ui.spacing_mut().item_spacing.y = 2.0;
+    if detail.is_empty() {
+        let line = text_ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(text::BODY)));
+        text_ui.add_space(((h - line) / 2.0).max(0.0));
+    }
+    text_ui.add(egui::Label::new(RichText::new(name).size(text::BODY).color(c(p.text))).truncate());
+    if !detail.is_empty() {
+        text_ui.add(egui::Label::new(RichText::new(detail).size(text::SMALL).color(c(p.muted))).truncate());
+    }
+    r
+}
+
 /// Confirm in the row (rare + large consequences, inside a settings list): the row turns into the
 /// question, a `muted` line on what stays safe, Cancel (text button) and `action` as a danger
 /// button. 56 px. `Some(true)` = confirmed, `Some(false)` = cancelled. Targets `<t>:confirm`, `<t>:cancel`.
@@ -422,7 +453,13 @@ static SNACK_SEEN: std::sync::Mutex<Option<(String, Option<String>)>> = std::syn
 /// Draws the shared message bar; true when a [`snackbar`]'s action (Undo) was clicked this frame.
 /// Call once a frame. Targets `snackbar`, `snackbar:action` (and the `message-bar` ones).
 pub fn show_snackbar(ctx: &egui::Context) -> bool {
-    let out = super::show_message(ctx);
+    show_snackbar_in(ctx, None)
+}
+
+/// Like [`show_snackbar`], but on the bottom-left edge of `inside` (a dialog), so the Undo sits on
+/// the dialog's own edge instead of the window's (card 116).
+pub fn show_snackbar_in(ctx: &egui::Context, inside: Option<egui::Rect>) -> bool {
+    let out = super::show_message_in(ctx, inside);
     *SNACK_SEEN.lock().unwrap_or_else(|e| e.into_inner()) = starbase_design::ui::message_bar::current(ctx).map(|m| (m.text, m.action));
     if let Some(r) = out.bar {
         target(ctx, "snackbar", r);
@@ -479,17 +516,9 @@ pub fn gallery_state() -> Value {
     })
 }
 
-/// WCAG contrast of two palette colours, for the swatches.
+/// WCAG contrast of two palette colours, for the swatches (the shared rule in the design crate).
 fn contrast(a: starbase_design::Hex, b: starbase_design::Hex) -> f32 {
-    let lum = |h| {
-        let ch = starbase_design::parts(h).map(|v| {
-            let x = f32::from(v) / 255.0;
-            if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
-        });
-        0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
-    };
-    let (x, y) = (lum(a), lum(b));
-    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    starbase_design::contrast(a, b)
 }
 
 /// The hidden component gallery (`?gallery` with the test hook on, no menu entry): every house piece
@@ -821,5 +850,31 @@ mod tests {
         h.run();
         state = *h.state();
         assert_eq!(state, (1, true));
+    }
+
+    /// One colour per person: the shared avatar's initial is readable (4.5:1) on its colour in
+    /// light and dark, and the same person gets the same colour each time.
+    #[test]
+    fn avatar_initials_readable_light_and_dark() {
+        use egui_kittest::kittest::Queryable;
+        use starbase_design::people;
+        for dark in [false, true] {
+            let mut h = Harness::builder().with_size(vec2(400.0, 120.0)).build_ui(move |ui| {
+                ui.ctx().set_visuals(if dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+                ui.horizontal(|ui| {
+                    starbase_design::ui::avatar(ui, "Ada Lovelace", "", 32.0);
+                    starbase_design::ui::avatar(ui, "Old Orange", "#E37400", 32.0);
+                });
+            });
+            h.run();
+            h.get_by_label("Avatar Ada Lovelace");
+            let drawn = starbase_design::ui::avatars_drawn();
+            for (name, css) in &drawn {
+                let fill = people::parse(css).unwrap();
+                assert!(people::contrast(fill, people::INITIALS) >= 4.5, "{name} {css} (dark {dark})");
+            }
+            let ada = drawn.iter().find(|d| d.0 == "Ada Lovelace").unwrap();
+            assert_eq!(people::parse(&ada.1), Some(people::person_colour("Ada Lovelace")));
+        }
     }
 }

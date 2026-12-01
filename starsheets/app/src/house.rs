@@ -1183,7 +1183,12 @@ static TOAST_SEEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None
 /// Draws the shared message bar (once a frame, however many screens call it) and names its
 /// targets: `message-bar`, `message-bar:action`, `message-bar:close`.
 pub fn show_message(ctx: &egui::Context) -> starbase_design::ui::MessageBarOut {
-    let out = starbase_design::ui::message_bar::show(ctx, crate::theme::look());
+    show_message_in(ctx, None)
+}
+
+/// Like [`show_message`], on the bottom-left edge of `inside` (a dialog) when given.
+pub fn show_message_in(ctx: &egui::Context, inside: Option<egui::Rect>) -> starbase_design::ui::MessageBarOut {
+    let out = starbase_design::ui::message_bar::show_in(ctx, crate::theme::look(), inside);
     *TOAST_SEEN.lock().unwrap_or_else(|e| e.into_inner()) = starbase_design::ui::message_bar::current(ctx).map(|m| m.text);
     name_message_targets(ctx, &out);
     out

@@ -516,6 +516,9 @@ async fn accounts(
             let m = m.to_string();
             let folder = json["path"].as_str().map(str::to_string);
             let access = json["access"].as_str().unwrap_or("change").to_string();
+            // Card 116 step 3: one folder can go to several accounts ("to" / "from" an account).
+            let to = json["to"].as_str().map(str::to_string);
+            let from = json["from"].as_str().map(str::to_string);
             blocking(app, move |a| {
                 let store = &a.store;
                 let listed = || send_json(&json!({"folders": mounts::server_folders(store)}), 200);
@@ -523,8 +526,8 @@ async fn accounts(
                     ("GET", true, _) => return send_json(&json!({"folders": mounts::notices(store, &user.username)}), 200),
                     ("DELETE", true, _) => mounts::clear_notices(store, &user.username).map(|_| ()),
                     ("GET", false, _) => return listed(),
-                    ("POST", false, Some(f)) => mounts::give_folder(store, &f, &access, &user.username).map(|_| ()),
-                    ("DELETE", false, Some(f)) => mounts::take_folder(store, &f),
+                    ("POST", false, Some(f)) => mounts::give_folder(store, &f, &access, &user.username, to.as_deref()).map(|_| ()),
+                    ("DELETE", false, Some(f)) => mounts::take_folder(store, &f, from.as_deref()),
                     _ => return error(400, "Send {\"path\": ...}."),
                 };
                 match done {
@@ -3065,6 +3068,80 @@ mod tests {
         (app, ip, cookie_of(&g))
     }
 
+    /// Card 116: one server folder given to ada ("Can change") and bob ("Can view"). Bob may
+    /// browse, open and download; every change is refused through the real router.
+    #[tokio::test]
+    async fn a_can_view_server_folder_refuses_every_change() {
+        let (app, ip, boss) = owned().await;
+        let mut cookies = HashMap::new();
+        for n in ["ada", "bob"] {
+            let pw = format!("{n}password");
+            assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": n, "name": n, "password": pw})).await.status, 200);
+            cookies.insert(n, cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": n, "password": pw})).await));
+        }
+        let (ada, bob) = (&cookies["ada"], &cookies["bob"]);
+        let root = "ada/starbase-mounts/Shared";
+        let pics = format!("{root}/Pics");
+        std::fs::create_dir_all(app.store.full(&pics)).unwrap();
+        std::fs::create_dir_all(app.store.full(&format!("{root}/Old"))).unwrap();
+        let file = format!("{pics}/Note.txt");
+        std::fs::write(app.store.full(&file), b"hello").unwrap();
+        mounts::fake_mount(&app.store, root);
+        mounts::give_folder(&app.store, root, "change", "boss", Some("ada")).unwrap();
+        let given = mounts::give_folder(&app.store, root, "view", "boss", Some("bob")).unwrap();
+        assert_eq!((given.viewers.clone(), given.access), (vec!["bob".to_string()], "change"));
+        let id = app.store.give_id(&file);
+        let enc = |s: &str| s.replace('/', "%2F");
+        let (f, p, o) = (format!("/api/files/{id}"), enc(&pics), enc(&format!("{root}/Old")));
+
+        // Looking works: the file opens and the folder lists it, marked "view".
+        let got = send(&app, &ip, "GET", &f, bob, &[], vec![]).await;
+        assert_eq!((got.status, got.bytes.as_slice()), (200, &b"hello"[..]));
+        let list = send(&app, &ip, "GET", &format!("/api/files?folder={p}"), bob, &[], vec![]).await;
+        assert_eq!(list.status, 200, "{:?}", list.json);
+        let row = list.json["files"].as_array().unwrap().iter().find(|x| x["id"] == json!(id)).cloned().expect("bob sees the file");
+        assert_eq!(row["role"], json!("view"));
+
+        // Every change is refused, one by one.
+        let refused: [(&str, String, Vec<u8>); 9] = [
+            ("PUT", f.clone(), b"changed".to_vec()),
+            ("POST", format!("{f}/rename?name=Other.txt"), vec![]),
+            ("DELETE", f.clone(), vec![]),
+            ("POST", format!("{f}/move?folder=bob"), vec![]),
+            ("POST", format!("/api/files?folder={p}&name=New.txt"), b"new".to_vec()),
+            ("POST", format!("/api/folders?path={}", enc(&format!("{root}/Made"))), vec![]),
+            ("POST", format!("/api/folders/rename?path={o}&name=Renamed"), vec![]),
+            ("DELETE", format!("/api/folders?path={o}"), vec![]),
+            ("POST", format!("/api/folders/move?path={o}&to=bob"), vec![]),
+        ];
+        for (method, uri, body) in &refused {
+            let g = send(&app, &ip, method, uri, bob, &[], body.clone()).await;
+            assert_eq!(g.status, 403, "bob {method} {uri}: {:?}", g.json);
+        }
+        assert_eq!(std::fs::read(app.store.full(&file)).unwrap(), b"hello", "the file is unchanged");
+        assert!(app.store.full(&format!("{root}/Old")).is_dir() && !app.store.full(&format!("{root}/Made")).exists());
+
+        // Photos shows the Can view folder's pictures straight away, with no switch offered:
+        // bob picks it in Settings > Photos (instead of his whole space), then opens it.
+        let first = send(&app, &ip, "GET", "/api/library-paths", bob, &[], vec![]).await;
+        let main_id = first.json["photos"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(send(&app, &ip, "DELETE", &format!("/api/library-paths/photos/{main_id}"), bob, &[], vec![]).await.status, 200);
+        let picked = post(&app, &ip, "/api/library-paths/photos", bob, json!({"path": pics})).await;
+        assert_eq!(picked.status, 200, "{:?}", picked.json);
+        let shown = send(&app, &ip, "GET", &format!("/api/photos?folder={p}"), bob, &[], vec![]).await;
+        assert_eq!(shown.status, 200, "{:?}", shown.json);
+        assert_eq!((shown.json["enabled"].as_bool(), shown.json["can_enable"].as_bool()), (Some(true), Some(false)), "{}", shown.json);
+        let switch = send(&app, &ip, "POST", &format!("/api/photos/enable?folder={p}"), bob, &[], vec![]).await;
+        assert_eq!(switch.status, 403, "bob may not turn Photos on himself");
+
+        // Ada ("Can change") still can.
+        assert_eq!(send(&app, &ip, "POST", &format!("/api/folders/rename?path={o}&name=Renamed"), ada, &[], vec![]).await.status, 200);
+        assert_eq!(send(&app, &ip, "POST", &format!("{f}/rename?name=Ada.txt"), ada, &[], vec![]).await.status, 200);
+        // Back to "Can change" for bob: he may now rename it too.
+        mounts::give_folder(&app.store, root, "change", "boss", Some("bob")).unwrap();
+        assert_eq!(send(&app, &ip, "POST", &format!("{f}/rename?name=Other.txt"), bob, &[], vec![]).await.status, 200);
+    }
+
     #[tokio::test]
     async fn my_dictionary_belongs_to_the_signed_in_account() {
         let (app, ip, boss) = owned().await;
@@ -3917,6 +3994,7 @@ mod tests {
         let h = send(&app, &ip, "GET", &format!("/api/files/{id}/history"), &ann, &[], vec![]).await;
         assert_eq!(h.status, 200);
         assert_eq!(h.json["current"]["author"], "ann", "who saved the file as it is now");
+        assert!(h.json["current"]["colour"].as_str().is_some_and(|c| c.starts_with('#')), "the author's account colour comes with it");
         assert_eq!((h.json["can_restore"].as_bool(), h.json["more"].as_bool()), (Some(true), Some(false)));
         let vs = h.json["versions"].as_array().unwrap().clone();
         assert_eq!(vs.len(), 1, "a .docx save keeps the earlier version: {vs:?}");

@@ -3,8 +3,8 @@
 
 Run:  python3 testing/settings-tabs-input.py --testn N      (Chromium + Firefox, light and dark)
 Signed in as the owner (ada): right-click the avatar > Settings. For each tab (Appearance, Photos, Folders, Backups,
-Server, Storage) take a shot; then flip one switch per tab and check it saved: Appearance "settings:dark" (snapshot
-theme), Photos "settings:photos-enabled", Server "settings:link-preview" (GET api/link-preview/settings). Put it back."""
+the one Folders tab) take a shot; then flip one switch per tab and check it saved: Appearance "settings:dark" (snapshot
+theme), Photos "settings:photos-enabled", Folders "settings:link-preview" (in Joining and links) (GET api/link-preview/settings). Put it back."""
 import argparse
 import os
 import sys
@@ -13,14 +13,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, ship_and_run  # noqa: E402
 
-TABS = ["Appearance", "Photos", "Folders", "Backups", "Server", "Storage"]
-SWITCHES = {"Appearance": "settings:dark", "Photos": "settings:photos-enabled", "Server": "settings:link-preview"}
+TABS = ["Appearance", "Photos", "Folders", "Backups"]
+SWITCHES = {"Appearance": "settings:dark", "Photos": "settings:photos-enabled", "Folders": "settings:link-preview"}
 
 
 READ = {
     "Appearance": "localStorage.getItem('starbase_drive_dark')",
     "Photos": "localStorage.getItem('starbase_photos_available')",
-    "Server": "fetch('api/link-preview/settings').then(r => r.text())",
+    "Folders": "fetch('api/link-preview/settings').then(r => r.text())",
 }
 
 

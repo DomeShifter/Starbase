@@ -60,7 +60,10 @@ enum Reply {
     RenamedId(String, String),
     Download(String, Vec<u8>),
     /// Version history's list, or why it couldn't be had.
-    History(Result<Vec<crate::versions::Version>, String>),
+    /// A page of version history; `true` = an older page (`history?before=`).
+    History(Result<crate::versions::Page, String>, bool),
+    /// A restore of this version went through.
+    Restored(String),
     /// A version's content (its id, the .xlsx bytes), to show read-only.
     VersionBytes(String, Result<Vec<u8>, String>),
     /// A version was named: list again.
@@ -185,9 +188,6 @@ impl Files {
                 continue;
             }
             self.handle(app, ctx, r);
-        }
-        if let Some(ask) = self.history.restored_ui(ctx) {
-            self.history_ask(app, ctx, ask);
         }
         if let (Some((name, folder)), Some(l)) = (crate::live::take_moved(), self.link.as_mut()) {
             l.name = name;
@@ -459,9 +459,13 @@ impl Files {
                     self.browser.error = Some(e);
                 }
             }
-            Reply::History(list) => self.history.loaded(list),
+            Reply::History(page, more) => self.history.loaded(page, more),
+            Reply::Restored(v) => self.history.restored(&v),
             Reply::HistoryReload => self.history_ask(app, ctx, crate::versions::Ask::Load),
-            Reply::HistoryError(e) => self.history.error = Some(e),
+            Reply::HistoryError(e) => {
+                self.history.panel.restoring = false;
+                self.history.error = Some(e);
+            }
             Reply::VersionBytes(id, bytes) => {
                 if self.history.open && self.history.selected == id {
                     let name = self.link.as_ref().map(|l| l.name.clone()).unwrap_or_else(|| "version.xlsx".into());
@@ -490,20 +494,7 @@ impl Files {
                             d.path = None;
                             d.saved = d.wb.clone();
                         }
-                        if let Some(st) = web_sys::window().and_then(|w| w.session_storage().ok().flatten())
-                            && let Ok(Some(note)) = st.get_item(crate::versions::RESTORED_KEY)
-                        {
-                            let _ = st.remove_item(crate::versions::RESTORED_KEY);
-                            if let Some(time) = crate::versions::read_restored_note(&note, &id) {
-                                self.history.restored_message(time);
-                            }
-                        }
                         self.link = Some(Link { doc, id, name, version, folder, saved: modified });
-                        if !self.history.open {
-                            for ask in self.history.take_asks() {
-                                self.history_ask(app, ctx, ask);
-                            }
-                        }
                         self.restore = Some(doc);
                         app.after_engine();
                     }
@@ -707,11 +698,34 @@ impl Files {
 
     /// Version history as the test hook reports it: `{selected, versions, shown}`, or null.
     pub fn history_state(&self) -> Json {
-        if !self.history.open {
+        // The shared panel's own snapshot (open, selected place, can_restore, toast, …), plus
+        // what Sheets knows: history mode, the version ids, the rows' two lines.
+        let mut snap: Json = serde_json::from_str(&self.history.panel.snapshot()).unwrap_or_default();
+        if !self.history.open && self.history.panel.toast.is_none() {
             return Json::Null;
         }
-        let ids: Vec<&str> = self.history.list.iter().flatten().map(|v| v.id.as_str()).collect();
-        json!({ "selected": self.history.selected, "versions": ids, "shown": self.history.preview.is_some(), "error": self.history.error })
+        if let Some(m) = snap.as_object_mut() {
+            let ids: Vec<&str> = self.history.list.iter().flatten().map(|v| v.id.as_str()).collect();
+            let lines: Vec<String> = self.history.rows().iter().map(|r| format!("{} | {}", r.first_line(), r.second_line())).collect();
+            m.insert("open".into(), json!(self.history.open));
+            m.insert("panel_open".into(), json!(self.history.panel.open));
+            m.insert("selected_id".into(), json!(self.history.selected));
+            m.insert("versions".into(), json!(ids));
+            m.insert("rows".into(), json!(lines));
+            m.insert("shown".into(), json!(self.history.preview.is_some()));
+            // The shown version's own active cell and where it sits on screen: clicks and the wheel
+            // move these (the open file underneath, reported at the top level, stays put).
+            let shown = self.history.preview.as_ref().and_then(|p| p.session.active().map(|d| (p, d.selection.active)));
+            m.insert(
+                "preview".into(),
+                shown.map_or(
+                    Json::Null,
+                    |(p, a)| json!({"active": a.a1(), "activeXY": crate::linkcard::cell_rect(p, a).map(|r| json!([r.center().x, r.center().y]))}),
+                ),
+            );
+            m.insert("error_text".into(), json!(self.history.error));
+        }
+        snap
     }
 
     /// Version history in place of the spreadsheet: the view, then what it asked for. The shown
@@ -727,14 +741,51 @@ impl Files {
         }
     }
 
+    /// "Restored … Undo" on the page after a restore, and what its Undo asks for.
+    pub fn history_toast(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
+        self.history.toast(ctx);
+        for ask in self.history.take_asks() {
+            self.history_ask(app, ctx, ask);
+        }
+    }
+
     fn history_ask(&mut self, app: &mut SheetApp, ctx: &egui::Context, ask: crate::versions::Ask) {
         use crate::versions::{Ask, CURRENT};
         let Some(l) = self.link.clone() else { return };
         let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
         match ask {
             Ask::Load => get_then(format!("{API}/{}/history", l.id), inbox, ctx2, |r| {
-                Reply::History(r.map(|b| crate::versions::parse(&serde_json::from_slice(&b).unwrap_or_default())))
+                Reply::History(r.map(|b| crate::versions::parse(&serde_json::from_slice(&b).unwrap_or_default())), false)
             }),
+            Ask::More(before) => get_then(format!("{API}/{}/history?before={}", l.id, enc(&before)), inbox, ctx2, |r| {
+                Reply::History(r.map(|b| crate::versions::parse(&serde_json::from_slice(&b).unwrap_or_default())), true)
+            }),
+            // Undo a restore: the newest "Before restore" version the server kept goes back.
+            Ask::Undo => {
+                let list = format!("{API}/{}/history", l.id);
+                wasm_bindgen_futures::spawn_local(async move {
+                    let reply = match fetch(Method::Get, &list, None, None).await {
+                        Ok((s, _, b)) if s < 400 => {
+                            let page = crate::versions::parse(&serde_json::from_slice(&b).unwrap_or_default());
+                            match page.list.iter().find(|v| v.auto == crate::versions::BEFORE_RESTORE) {
+                                Some(v) => {
+                                    let url = format!("{API}/{}/versions/{}/restore", l.id, enc(&v.id));
+                                    match fetch(Method::Post, &url, None, None).await {
+                                        Ok((s, ..)) if s < 400 => Reply::Navigate(l.id),
+                                        Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, "undo failed")),
+                                        Err(e) => Reply::HistoryError(e),
+                                    }
+                                }
+                                None => Reply::HistoryError("Nothing to undo.".into()),
+                            }
+                        }
+                        Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, "undo failed")),
+                        Err(e) => Reply::HistoryError(e),
+                    };
+                    inbox.borrow_mut().push(reply);
+                    ctx2.request_repaint();
+                });
+            }
             // The file as it is now is the open workbook: no need to fetch it.
             Ask::Show(id) if id == CURRENT => {
                 let doc = app
@@ -751,26 +802,12 @@ impl Files {
             }
             // The server keeps the current content as a version first, so a restore loses nothing;
             // the page then opens the file again.
-            // The reloaded page shows the shared "Restored … Undo" message from a sessionStorage
-            // note (Undo restores the server's "Before restore" copy and leaves no new note).
-            Ask::Restore(ref v) | Ask::Undo(ref v) => {
-                let url = format!("{API}/{}/versions/{}/restore", l.id, enc(v));
-                let note = match &ask {
-                    Ask::Restore(_) => self
-                        .history
-                        .list
-                        .iter()
-                        .flatten()
-                        .find(|x| &x.id == v)
-                        .map(|x| crate::versions::restored_note(&l.id, &crate::versions::when(x.saved))),
-                    _ => None,
-                };
+            Ask::Restore(v) => {
+                let url = format!("{API}/{}/versions/{}/restore", l.id, enc(&v));
                 wasm_bindgen_futures::spawn_local(async move {
                     let reply = match fetch(Method::Post, &url, None, None).await {
                         Ok((s, ..)) if s < 400 => {
-                            if let (Some(n), Some(st)) = (note, web_sys::window().and_then(|w| w.session_storage().ok().flatten())) {
-                                let _ = st.set_item(crate::versions::RESTORED_KEY, &n);
-                            }
+                            inbox.borrow_mut().push(Reply::Restored(v));
                             Reply::Navigate(l.id)
                         }
                         Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, "restore failed")),

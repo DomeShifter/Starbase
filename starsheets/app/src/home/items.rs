@@ -279,6 +279,15 @@ impl Home {
         if !clicked_item {
             bg.context_menu(|ui| {
                 house::menu(ui, 260.0);
+                if self.view_only_here() {
+                    // Card 116: greyed, with the reason (never into my own folder instead).
+                    house::menu_row(ui, Some("note_add"), "New spreadsheet", "", false);
+                    house::menu_row(ui, Some("description"), "New document", "", false);
+                    house::menu_row(ui, Some("create_new_folder"), "New folder", "", false);
+                    house::menu_row(ui, Some("content_paste"), "Paste", "", false);
+                    super::view_only_note(ui);
+                    return;
+                }
                 let here = self.here();
                 let Some(into) = here.clone().or_else(|| self.mine_root().map(str::to_string)) else { return };
                 if house::menu_row(ui, Some("note_add"), "New spreadsheet", "", true) {

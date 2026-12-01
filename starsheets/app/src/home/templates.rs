@@ -41,7 +41,7 @@ impl Home {
         let mut chosen = None;
         house::dialog(ctx, "templates_dialog", 620.0, "New from a template", Some(&mut keep), |ui| {
             for (heading, list) in groups() {
-                ui.label(RichText::new(heading).strong().color(theme::TEXT));
+                ui.label(RichText::new(heading).strong().color(theme::text()));
                 ui.horizontal_wrapped(|ui| {
                     for t in list {
                         if card(ui, t).clicked() {
@@ -87,8 +87,8 @@ fn card(ui: &mut Ui, t: &Template) -> egui::Response {
                 if let Some(img) = crate::icons::icon(t.icon) {
                     ui.add(img.fit_to_exact_size(vec2(32.0, 32.0)));
                 }
-                ui.label(RichText::new(t.name).size(15.0).color(theme::TEXT));
-                ui.label(RichText::new(t.blurb).small().color(theme::TEXT_DIM));
+                ui.label(RichText::new(t.name).size(15.0).color(theme::text()));
+                ui.label(RichText::new(t.blurb).small().color(theme::text_dim()));
             });
         })
         .response;

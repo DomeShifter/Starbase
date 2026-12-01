@@ -146,14 +146,10 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok((200, _, body)) = fetch("GET", &api("api/info"), None, None).await {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                let user = &v["user"];
-                let name = user["name"].as_str().filter(|n| !n.trim().is_empty()).or_else(|| user["username"].as_str());
-                if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
-                    let colour = user["colour"].as_str().unwrap_or("#5F6368").to_string();
-                    let username = user["username"].as_str().unwrap_or("").to_string();
+                if let Some(me) = crate::who::from_info(&v) {
                     let mut st = link.state.borrow_mut();
-                    st.author = Some(name.to_string());
-                    st.me = Some((name.to_string(), username, colour));
+                    st.author = Some(me.author);
+                    st.me = Some((me.name, me.username, me.colour));
                     drop(st);
                     link.ctx.request_repaint();
                 }
@@ -167,7 +163,7 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok((200, _, body)) = fetch("GET", &url, None, None).await {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                if v["you"].as_str() == Some("view") {
+                if !starbase_design::Role::or_viewer(v["you"].as_str()).can_edit() {
                     link.state.borrow_mut().view_only = true;
                     link.ctx.request_repaint();
                 }
