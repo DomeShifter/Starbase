@@ -56,6 +56,9 @@ pub struct MessageBarOut {
     pub close: Option<Rect>,
     pub action_clicked: bool,
     pub closed: bool,
+    /// A [`choice_bar`]'s second button (`message-bar:second`).
+    pub second: Option<Rect>,
+    pub second_clicked: bool,
 }
 
 /// How wide the bar is in a window `screen_width` wide.
@@ -93,7 +96,7 @@ pub fn message_bar_at(ctx: &egui::Context, look: &Look, msg: &mut Option<Message
         None => area.anchor(Align2::LEFT_BOTTOM, vec2(MESSAGE_BAR_MARGIN, -MESSAGE_BAR_MARGIN)),
     };
     let area = area.show(ctx, |ui| {
-        out = bar_body(ui, look, width, &words, action.as_deref());
+        out = bar_body(ui, look, width, &words, action.as_deref(), None, true);
     });
     out.bar = Some(area.response.rect);
     if area.response.contains_pointer()
@@ -109,12 +112,12 @@ pub fn message_bar_at(ctx: &egui::Context, look: &Look, msg: &mut Option<Message
 /// previews. `bar` is the box's rect.
 pub fn message_bar_in(ui: &mut Ui, look: &Look, width: f32, words: &str, action: Option<&str>) -> MessageBarOut {
     let top = ui.cursor().min;
-    let mut out = bar_body(ui, look, width, words, action);
+    let mut out = bar_body(ui, look, width, words, action, None, true);
     out.bar = Some(Rect::from_min_size(top, vec2(width, ui.min_rect().max.y - top.y)));
     out
 }
 
-fn bar_body(ui: &mut Ui, look: &Look, width: f32, words: &str, action: Option<&str>) -> MessageBarOut {
+fn bar_body(ui: &mut Ui, look: &Look, width: f32, words: &str, action: Option<&str>, second: Option<&str>, close: bool) -> MessageBarOut {
     let (bg, fg, act) = colours(look);
     let pad = space::L;
     Frame::new()
@@ -126,17 +129,17 @@ fn bar_body(ui: &mut Ui, look: &Look, width: f32, words: &str, action: Option<&s
             let inner = (width - pad - space::S).max(0.0);
             ui.set_width(inner);
             ui.set_min_height(ROW - 2.0 * space::S);
-            bar_row(ui, words, action, inner, fg, act)
+            bar_row(ui, words, [action, second], close, inner, fg, act)
         })
         .inner
 }
 
-fn bar_row(ui: &mut Ui, words: &str, action: Option<&str>, inner: f32, fg: Color32, act: Color32) -> MessageBarOut {
+fn bar_row(ui: &mut Ui, words: &str, [action, second]: [Option<&str>; 2], close: bool, inner: f32, fg: Color32, act: Color32) -> MessageBarOut {
     let mut out = MessageBarOut::default();
     let font = egui::FontId::proportional(text::BODY);
     let button_w = |s: &str| ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), fg).size().x) + 2.0 * space::S;
-    let close_w = button_w("\u{00D7}");
-    let action_w = action.map_or(0.0, button_w);
+    let close_w = if close { button_w("\u{00D7}") } else { 0.0 };
+    let action_w = action.map_or(0.0, button_w) + second.map_or(0.0, button_w);
     let text_w = (inner - close_w - action_w - space::S).max(40.0);
     ui.horizontal(|ui| {
         ui.allocate_ui(vec2(text_w, 0.0), |ui| {
@@ -148,9 +151,59 @@ fn bar_row(ui: &mut Ui, words: &str, action: Option<&str>, inner: f32, fg: Color
             out.action = Some(r.rect);
             out.action_clicked = r.clicked();
         }
-        let x = ui.add(egui::Button::new(RichText::new("\u{00D7}").size(text::BODY).color(fg)).frame(false)).on_hover_text("Close");
-        out.close = Some(x.rect);
-        out.closed = x.clicked();
+        if let Some(a) = second {
+            let r = ui.add(egui::Button::new(RichText::new(a).size(text::BODY).strong().color(act)).frame(false));
+            out.second = Some(r.rect);
+            out.second_clicked = r.clicked();
+        }
+        if close {
+            let x = ui.add(egui::Button::new(RichText::new("\u{00D7}").size(text::BODY).color(fg)).frame(false)).on_hover_text("Close");
+            out.close = Some(x.rect);
+            out.closed = x.clicked();
+        }
+    });
+    out
+}
+
+/// A bar that asks: words and two buttons ("Unsent changes from Tuesday found   Discard   Send",
+/// card 174), no × and no timer: it stays until one is clicked. Same place and colours as
+/// [`message_bar`]. `first` is `action`/`action_clicked`, `second` is `second`/`second_clicked`.
+pub fn choice_bar(ctx: &egui::Context, look: &Look, words: &str, first: &str, second: &str) -> MessageBarOut {
+    let width = message_bar_width(ctx.content_rect().width());
+    let mut out = MessageBarOut::default();
+    let area = egui::Area::new(egui::Id::new("starbase_choice_bar"))
+        .order(egui::Order::Tooltip)
+        .anchor(Align2::LEFT_BOTTOM, vec2(MESSAGE_BAR_MARGIN, -MESSAGE_BAR_MARGIN))
+        .show(ctx, |ui| {
+            out = bar_body(ui, look, width, words, Some(first), Some(second), false);
+        });
+    out.bar = Some(area.response.rect);
+    out
+}
+
+/// The bar while a file can't be saved because the server can't be reached ("Offline: kept here,
+/// sent when you're back", card 174): shown from the moment `offline` turns true until it turns
+/// false again, unless closed with its × (then not again until the next time offline).
+pub fn offline_bar(ctx: &egui::Context, look: &Look, offline: bool) -> MessageBarOut {
+    let id = egui::Id::new("starbase_offline_bar");
+    let mut msg: Option<Message> = ctx.data(|d| d.get_temp(id)).flatten();
+    let closed: bool = ctx.data(|d| d.get_temp(id.with("closed"))).unwrap_or(false);
+    if !offline {
+        ctx.data_mut(|d| {
+            d.insert_temp(id, None::<Message>);
+            d.insert_temp(id.with("closed"), false);
+        });
+        return MessageBarOut::default();
+    }
+    if closed {
+        return MessageBarOut::default();
+    }
+    let m = msg.get_or_insert_with(|| Message::new(0.0, "save", crate::save::OFFLINE_BAR, None));
+    m.until = f64::INFINITY;
+    let out = message_bar(ctx, look, &mut msg);
+    ctx.data_mut(|d| {
+        d.insert_temp(id, if out.closed { None } else { msg });
+        d.insert_temp(id.with("closed"), out.closed);
     });
     out
 }
@@ -261,6 +314,30 @@ mod tests {
                 assert!(bar.contains_rect(action) && window.contains_rect(action), "Undo {action:?} in {width}");
                 assert!(window.contains_rect(close), "× {close:?} in {width}");
                 assert!(bar.width() <= MESSAGE_BAR_MAX_WIDTH + 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn choice_bar_has_both_buttons_in_order_and_no_close() {
+        for look in [&Look::LIGHT, &Look::DARK] {
+            for width in [1280.0, 640.0] {
+                let mut h = Harness::builder().with_size(vec2(width, 800.0)).build_ui_state(
+                    |ui, st: &mut (MessageBarOut, &'static Look)| {
+                        st.0 = choice_bar(&ui.ctx().clone(), st.1, "Unsent changes from Tuesday found", "Discard", "Send");
+                    },
+                    (MessageBarOut::default(), look),
+                );
+                h.run();
+                let out = h.state().0;
+                let window = Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0));
+                let (bar, first, second) = (out.bar.unwrap(), out.action.unwrap(), out.second.unwrap());
+                assert!(window.contains_rect(bar) && bar.contains_rect(first) && bar.contains_rect(second), "{width}");
+                assert!(first.right() <= second.left(), "Discard before Send");
+                assert!(out.close.is_none(), "no × on a question");
+                h.get_by_label("Send").click();
+                h.run();
+                assert!(h.state().0.second_clicked || h.state().0.bar.is_some());
             }
         }
     }

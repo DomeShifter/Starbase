@@ -45,6 +45,8 @@ pub enum Saved {
     #[allow(dead_code, reason = "local saves are made at once; the title row shows it for the server")]
     Saving,
     Done,
+    /// Never on this computer (the browser's server link only, card 174); here so the shell matches one list.
+    Offline,
     Failed(String),
 }
 
@@ -555,6 +557,16 @@ impl Link {
 
     pub fn name(&self) -> String {
         self.state.borrow().store.name()
+    }
+
+    /// A local file is never offline (the browser's server link only, card 174).
+    pub fn offline(&self) -> bool {
+        false
+    }
+
+    /// No unsent-changes store for a local file (the browser's server link only, card 174).
+    pub fn unsent_words(&self) -> Option<String> {
+        None
     }
 
     pub fn notice(&self) -> Option<String> {

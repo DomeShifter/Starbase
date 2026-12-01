@@ -19,9 +19,14 @@
 //! - Exports (PDF, pictures, other formats) still download in the browser.
 //!
 //! The page saves by itself ([`Link::tick`]) a couple of seconds after the last change, like
-//! Google Docs, and the title row shows "Saving…" / "Saved". A save that failed is tried again
-//! every [`RETRY_MS`] until it goes through or a newer save replaces it, and leaving the page
-//! asks first while anything is not yet on the server ([`unsaved`]).
+//! Google Docs, and the title row shows "Saving…" / "Saved". The saving itself is the house save
+//! loop (`starbase_design::save`, card 174 step 2a): one save at a time, a failed one tried again
+//! after 2, 4, 8, 16, then every 30 s until it goes through or a newer save replaces it, and leaving
+//! the page asks first while anything is not yet on the server ([`unsaved`]).
+//! - Server not reachable: "Offline" and the bar "Offline: kept here, sent when you're back"; the
+//!   change is also kept in this browser for this person and file, so a closed tab loses nothing:
+//!   next time "Unsent changes from Tuesday found · Discard / Send". Send saves it over the version
+//!   it was made on (changed since: the conflicted-copy rule above).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -39,8 +44,7 @@ const NOTICE_MS: f64 = 20_000.0;
 /// How long the document must sit unchanged before it saves by itself (milliseconds).
 const QUIET_MS: f64 = 2000.0;
 
-/// How long after a failed save it is tried again (milliseconds).
-const RETRY_MS: f64 = 15_000.0;
+use starbase_design::save::{After, Reply, SaveLoop, Unsent};
 
 /// The home screen's preview picture: the top of page 1, the size of a spreadsheet's (the
 /// server's `thumbs::WIDTH`/`HEIGHT`), drawn here because the server can't lay out documents.
@@ -61,7 +65,7 @@ pub fn unsaved() -> bool {
     CURRENT.with(|c| {
         c.borrow().as_ref().is_some_and(|s| {
             let s = s.borrow();
-            s.busy || s.waiting.is_some() || s.retry.is_some()
+            s.saves.unsaved()
         })
     })
 }
@@ -73,6 +77,8 @@ pub enum Saved {
     Nothing,
     Saving,
     Done,
+    /// The server can't be reached: kept, tried again by itself.
+    Offline,
     Failed(String),
 }
 
@@ -86,10 +92,12 @@ struct State {
     version: String,
     /// The file's name on the server.
     name: String,
-    /// A save is on its way.
-    busy: bool,
-    /// The newest save made while one was on its way.
-    waiting: Option<Vec<u8>>,
+    /// The house save loop: the save on its way, the newest waiting one, one that failed.
+    saves: SaveLoop<Vec<u8>>,
+    /// Unsent changes found in this browser for this person and file, until Discard or Send.
+    unsent: Option<Unsent>,
+    /// The browser was looked in for them (once, when person and file are known).
+    unsent_checked: bool,
     saved: Saved,
     /// Messages for the status line.
     news: Vec<String>,
@@ -99,8 +107,6 @@ struct State {
     dirty_since: Option<f64>,
     /// The next save also downloads (File › Download › Word).
     download_next: bool,
-    /// A save that failed, and when (ms): tried again after [`RETRY_MS`] unless a newer one comes.
-    retry: Option<(Vec<u8>, f64)>,
     /// The signed-in person's name from the server, until the page signs comments with it.
     author: Option<String>,
     /// Who is signed in, for the avatar button: (name, username, colour).
@@ -272,14 +278,14 @@ impl Link {
     fn copy_when_saved(&self, app: &WordApp) {
         let go = {
             let s = self.state.borrow();
-            if !s.copy_pending || s.busy || s.waiting.is_some() {
+            if !s.copy_pending || s.saves.busy() {
                 return;
             }
-            s.retry.is_none() && s.id.is_some() && (!app.session.dirty || s.view_only || s.preview != Preview::None)
+            s.saves.retry_at().is_none() && s.id.is_some() && (!app.session.dirty || s.view_only || s.preview != Preview::None)
         };
         if !go {
             // Not saved (a save that failed, or a new document never saved): say so, no copy.
-            let failing = self.state.borrow().retry.is_some();
+            let failing = self.state.borrow().saves.retry_at().is_some();
             if failing || !app.session.dirty {
                 self.state.borrow_mut().copy_pending = false;
                 self.news("Couldn't make a copy: the document isn't saved yet".to_string());
@@ -418,8 +424,7 @@ impl Link {
     fn reopen(&self) {
         let inbox = {
             let mut s = self.state.borrow_mut();
-            s.waiting = None;
-            s.retry = None;
+            s.saves.drop_pending();
             if s.id.is_some() && s.inbox.is_some() {
                 s.reopening = true;
                 s.generation += 1;
@@ -463,7 +468,7 @@ impl Link {
         let busy = {
             let mut s = self.state.borrow_mut();
             s.dirty_since = None;
-            s.busy
+            s.saves.busy()
         };
         if !busy {
             crate::shell::run(app, "file.save", serde_json::json!({}));
@@ -479,6 +484,11 @@ impl Link {
     pub fn notice(&self) -> Option<String> {
         let s = self.state.borrow();
         s.notice.as_ref().filter(|(_, at)| now() - at < NOTICE_MS).map(|(m, _)| m.clone())
+    }
+
+    /// The server can't be reached (the offline bar shows).
+    pub fn offline(&self) -> bool {
+        self.state.borrow().saved == Saved::Offline
     }
 
     pub fn saved(&self) -> Saved {
@@ -508,18 +518,16 @@ impl Link {
         let t = now();
         let again = {
             let mut s = self.state.borrow_mut();
-            match &s.retry {
-                Some((_, at)) if !s.busy && t - at >= RETRY_MS => s.retry.take().map(|(bytes, _)| (s.name.clone(), bytes)),
-                Some(_) => {
-                    ctx.request_repaint_after(std::time::Duration::from_secs(1));
-                    None
-                }
-                None => None,
+            let again = s.saves.due(t / 1000.0);
+            if again.is_none() && s.saves.retry_at().is_some() {
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
             }
+            again
         };
-        if let Some((name, bytes)) = again {
-            self.save(&name, bytes);
+        if let Some(bytes) = again {
+            self.run(bytes);
         }
+        self.look_for_unsent();
         self.copy_when_saved(app);
         // A commenter: only comments can change (WordCraft refuses the rest), every frame in case
         // the document was opened again (opening ends it).
@@ -594,7 +602,7 @@ impl Link {
         let (id, version) = {
             let s = self.state.borrow();
             let Some(due) = s.thumb_due else { return };
-            if due > t || s.busy || s.waiting.is_some() || s.retry.is_some() || app.session.dirty {
+            if due > t || s.saves.unsaved() || app.session.dirty {
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
                 return;
             }
@@ -816,31 +824,33 @@ impl Link {
         if self.state.borrow().reopening {
             return;
         }
-        {
+        let first = {
             let mut s = self.state.borrow_mut();
             s.saved = Saved::Saving;
-            // A newer save replaces one that failed.
-            s.retry = None;
-            if s.busy {
-                s.waiting = Some(bytes);
-                return;
-            }
-            s.busy = true;
             if s.name.is_empty() {
                 s.name = name.to_string();
             }
+            // A newer save replaces one that failed; one on its way makes it wait.
+            s.saves.queue(bytes)
+        };
+        if let Some(bytes) = first {
+            self.run(bytes);
         }
+    }
+
+    /// Sends `bytes` (the loop is busy), then whatever waited meanwhile.
+    fn run(&self, bytes: Vec<u8>) {
+        self.state.borrow_mut().saved = Saved::Saving;
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let mut next = Some(bytes);
             while let Some(bytes) = next.take() {
-                // A newer save went: one that failed before it is out of date.
-                let retry = link.send(bytes).await.err().map(|b| (b, now()));
-                link.state.borrow_mut().retry = retry;
-                next = link.state.borrow_mut().waiting.take();
+                let r = link.send(bytes).await;
+                if let After::Send(b) = link.state.borrow_mut().saves.answered(r, now() / 1000.0) {
+                    next = Some(b);
+                }
             }
             let mut s = link.state.borrow_mut();
-            s.busy = false;
             if s.saved == Saved::Saving {
                 s.saved = Saved::Done;
             }
@@ -851,7 +861,7 @@ impl Link {
 
     /// One save: the file itself, a new file, or (changed elsewhere) a kept copy. A failed save
     /// hands its bytes back, to try again.
-    async fn send(&self, bytes: Vec<u8>) -> Result<(), Vec<u8>> {
+    async fn send(&self, bytes: Vec<u8>) -> Result<(), (Vec<u8>, Reply)> {
         let (id, version, name, folder, generation, ids) = {
             let s = self.state.borrow();
             // The comment ids the server gave ours, as they are now (a save that waited for the
@@ -916,17 +926,89 @@ impl Link {
                     Err(e) => format!("Not saved: {e}"),
                 }
             }
-            Ok((401, ..)) => "Not saved: you're signed out. Sign in on the home screen in another tab".to_string(),
+            Ok((401, ..)) => {
+                self.fail("Not saved: you're signed out. Sign in on the home screen in another tab. Trying again by itself; keep this tab open.");
+                return Err((bytes, Reply::SignedOut));
+            }
             // Not allowed: trying again can't help, so it isn't retried.
             Ok((403, _, body)) => {
                 self.fail(&format!("Not saved ({}).", reason(403, &body)));
                 return Ok(());
             }
-            Ok((code, _, body)) => format!("Not saved ({})", reason(code, &body)),
-            Err(e) => format!("Not saved: couldn't reach the server ({e})"),
+            Ok((code, _, body)) => match starbase_design::save::classify(Ok(code), &reason(code, &body)) {
+                Reply::Offline(why) => return Err(self.offline(bytes, why)),
+                _ => format!("Not saved ({})", reason(code, &body)),
+            },
+            Err(e) => return Err(self.offline(bytes, e)),
         };
         self.fail(&format!("{why}. Trying again by itself; keep this tab open."));
-        Err(bytes)
+        let reply = Reply::Failed(why);
+        Err((bytes, reply))
+    }
+
+    /// The server can't be reached: "Offline" (the bar says the rest), and the change is kept in
+    /// this browser for this person and file so a closed tab loses nothing.
+    fn offline(&self, bytes: Vec<u8>, why: String) -> (Vec<u8>, Reply) {
+        let mut s = self.state.borrow_mut();
+        s.saved = Saved::Offline;
+        if let (Some(id), Some((_, user, _))) = (s.id.clone(), s.me.clone()) {
+            let u = Unsent { at: now() / 1000.0, version: s.version.clone(), name: s.name.clone(), bytes: bytes.clone() };
+            starbase_design::browser::keep_unsent(&starbase_design::save::unsent_key("docs", &user, &id), &u.to_text());
+        }
+        (bytes, Reply::Offline(why))
+    }
+
+    /// Once person and file are known: unsent changes this browser kept for them (Discard / Send).
+    fn look_for_unsent(&self) {
+        let mut s = self.state.borrow_mut();
+        if s.unsent_checked || s.version.is_empty() || s.view_only {
+            return;
+        }
+        let (Some(id), Some((_, user, _))) = (s.id.clone(), s.me.clone()) else { return };
+        s.unsent_checked = true;
+        let key = starbase_design::save::unsent_key("docs", &user, &id);
+        let found = starbase_design::browser::load_unsent(&key).and_then(|t| Unsent::from_text(&t, now() / 1000.0));
+        if found.is_none() {
+            // Unreadable or older than 14 days.
+            starbase_design::browser::forget_unsent(&key);
+        }
+        s.unsent = found;
+    }
+
+    /// The unsent-changes bar's words, while there are some.
+    pub fn unsent_words(&self) -> Option<String> {
+        let s = self.state.borrow();
+        let u = s.unsent.as_ref()?;
+        let offset = -(js_sys::Date::new_0().get_timezone_offset() as i32);
+        Some(starbase_design::save::unsent_words(u.at, now() / 1000.0, offset))
+    }
+
+    fn unsent_key(&self) -> Option<String> {
+        let s = self.state.borrow();
+        Some(starbase_design::save::unsent_key("docs", &s.me.as_ref()?.1, s.id.as_ref()?))
+    }
+
+    /// Discard: the kept changes are forgotten.
+    pub fn discard_unsent(&self) {
+        self.state.borrow_mut().unsent = None;
+        if let Some(k) = self.unsent_key() {
+            starbase_design::browser::forget_unsent(&k);
+        }
+    }
+
+    /// Send: the kept document is shown and saved over the version it was made on; if the file
+    /// changed since, the usual rule keeps it as a "(conflicted copy)" instead.
+    pub fn send_unsent(&self) {
+        let (u, inbox) = {
+            let mut s = self.state.borrow_mut();
+            let Some(u) = s.unsent.take() else { return };
+            s.version = u.version.clone();
+            (u, s.inbox.clone())
+        };
+        if let Some(inbox) = inbox {
+            inbox.lock().unwrap_or_else(|e| e.into_inner()).push((u.name.clone(), u.bytes.clone()));
+        }
+        self.save(&u.name, u.bytes);
     }
 
     async fn create(&self, folder: &str, name: &str, bytes: &[u8]) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
@@ -951,8 +1033,12 @@ impl Link {
                 let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&format!("?file={id}")));
             }
         }
-        if let Saved::Failed(_) = s.saved {
+        if matches!(s.saved, Saved::Failed(_) | Saved::Offline) {
             s.saved = Saved::Saving;
+        }
+        // On the server now: nothing is left unsent in this browser.
+        if let (Some(id), Some((_, user, _))) = (s.id.as_ref(), s.me.as_ref()) {
+            starbase_design::browser::forget_unsent(&starbase_design::save::unsent_key("docs", user, id));
         }
         s.thumb_due = Some((s.thumb_last + THUMB_MS).max(now()));
         let name = s.name.clone();

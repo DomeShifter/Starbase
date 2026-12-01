@@ -685,6 +685,8 @@ pub mod ui;
 #[cfg(test)]
 mod blocks_check;
 
+/// One save loop, its words and the unsent-changes store (card 174 step 2a); no egui.
+pub mod save;
 pub mod browser;
 
 /// WCAG contrast ratio of two palette colours (1.0 ..= 21.0); text needs at least 4.5.
