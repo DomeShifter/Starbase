@@ -251,6 +251,8 @@ struct Polled {
 }
 
 const POLL_SECONDS: f64 = 5.0;
+/// Seconds after "Save changes?" opens during which Escape or an outside click does not dismiss it.
+const ASK_GRACE: f64 = 0.4;
 
 /// The board named in the address bar (`?board=<id>`), so a reload, a pasted link and the back
 /// button reopen it.
@@ -978,7 +980,10 @@ impl Kanban {
                 Some(_) => save = !card.title.trim().is_empty(),
                 None => {}
             }
-            if answer.is_some() || (dismissed && ctx.input(|i| i.time) > self.ask_at) {
+            // A short grace period, not just "a later frame": on the web the question was still dismissed
+            // a frame or two after it opened (PR #412 re-verify: gone within 100 ms of the second Escape,
+            // even after a title-only edit), so the same Escape/click must not close it.
+            if answer.is_some() || (dismissed && ctx.input(|i| i.time) > self.ask_at + ASK_GRACE) {
                 self.ask_save = false;
             }
         } else if out.dismiss {
