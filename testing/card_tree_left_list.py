@@ -50,10 +50,13 @@ def main():
         s.shot(f"{app}-{br}-{w}-1-list")
         # Open the folder with the most pictures (seeded): the title block appears in the content card.
         counts = tree().get("counts") or {}
-        best = max(counts, key=counts.get, default=None)
-        rec("a folder row has pictures (seeded)", bool(best) and counts[best] > 0, counts)
+        if not any(k.startswith(f"{p}:tree:row:") and k.endswith("Holidays") for k in tg()):
+            s.click_text(f"{p}:tree:find"); s.pg.keyboard.type("Holidays", delay=30); time.sleep(1.5)
+        best = next((k for k in tg() if k.startswith(f"{p}:tree:row:") and k.endswith("Holidays")), None)
+        rec("seeded folder Holidays has a row and a count", bool(best) and any(k.endswith("Holidays") and v > 0 for k, v in counts.items()), counts)
+        if not best: print("RESULT FAIL"); sys.exit(1)
         if app == "photos": rec("Counts include subfolders note", "Counts include subfolders" in str(s.pg.content()) or f"{p}:tree:note" in tg())
-        target = f"{p}:tree:row:{best}" if best and f"{p}:tree:row:{best}" in tg() else rows[0]
+        target = best
         s.click_text(target); time.sleep(4)
         if w < 760 and f"{p}:menu:close" in tg(): s.click_text(f"{p}:menu:close"); time.sleep(1.5)
         t = tg()
