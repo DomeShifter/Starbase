@@ -429,6 +429,101 @@ pub fn menu_row_danger(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, 
     row(ui, look, icon, label, keys, enabled, look.danger)
 }
 
+/// How long a greyed control's reason note stays after a click or tap, in seconds.
+pub const TAP_SECS: f64 = 3.0;
+
+/// Keeps the menu (or other popup) that `ui` is drawn in open after this frame's click. egui
+/// closes a menu on any click inside it, which hid the reason note of a greyed row the moment it
+/// was tapped (touch screens have no hover). Does nothing outside a popup.
+pub fn keep_menu_open(ui: &Ui) {
+    if egui::containers::menu::is_in_menu(ui) {
+        // egui's Popup closes only when the click's press started while it was open; it keeps that
+        // flag under `<popup id>.with("press_started_while_open")`, and the popup's id is its layer's.
+        let key = ui.layer_id().id.with("press_started_while_open");
+        ui.ctx().data_mut(|d| d.insert_temp(key, false));
+    }
+}
+
+/// The reason a greyed control can't be used (`text`), shown under it on hover and for
+/// [`TAP_SECS`] after a click or tap. A click inside a menu keeps the menu open
+/// ([`keep_menu_open`]). `r` must sense clicks (e.g. `ui.interact(rect, id, Sense::click())`).
+/// Returns whether the note is showing.
+pub fn reason_note(ui: &Ui, r: &Response, id: egui::Id, text: &str) -> bool {
+    let ctx = ui.ctx();
+    let now = ctx.input(|i| i.time);
+    let key = id.with("reason_note_tap");
+    if r.clicked() {
+        ctx.data_mut(|d| d.insert_temp(key, now));
+        keep_menu_open(ui);
+    }
+    let tapped = ctx.data(|d| d.get_temp::<f64>(key)).is_some_and(|t| now - t < TAP_SECS);
+    if tapped {
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+    let on = tapped || r.hovered();
+    if on {
+        egui::Area::new(id.with("reason_note"))
+            .order(egui::Order::Tooltip)
+            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(egui::pos2(r.rect.max.x, r.rect.max.y + 6.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.label(text);
+                });
+            });
+    }
+    on
+}
+
+/// A [`menu_row`] that, when greyed, explains why: `reason` shows on hover and after a click or
+/// tap, and the click keeps the menu open ([`reason_note`]).
+pub fn menu_row_reason(
+    ui: &mut Ui,
+    look: &Look,
+    icon: Option<egui::Image<'_>>,
+    label: &str,
+    keys: &str,
+    enabled: bool,
+    reason: &str,
+) -> Response {
+    let r = menu_row(ui, look, icon, label, keys, enabled);
+    if !enabled {
+        let id = ui.id().with(("menu_row_reason", label));
+        let hit = ui.interact(r.rect, id, Sense::click());
+        reason_note(ui, &hit, id, reason);
+    }
+    r
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    /// A greyed menu row with a reason: clicking it keeps the context menu open and shows the
+    /// reason (touch has no hover). Before the fix the click closed the menu, note and all.
+    #[test]
+    fn click_on_greyed_row_keeps_menu_open_and_shows_reason() {
+        let mut h = Harness::new_ui(|ui| {
+            let r = ui.add(egui::Button::new("Item"));
+            r.context_menu(|ui| {
+                let look = Look::pick(false);
+                menu_row_reason(ui, look, None, "Share…", "", false, "Why not");
+                menu_row(ui, look, None, "Open", "", true);
+            });
+        });
+        h.run();
+        h.get_by_label("Item").click_secondary();
+        h.run();
+        assert!(h.query_by_label("Open").is_some(), "menu opened");
+        h.get_by_label("Share…").click();
+        h.run();
+        assert!(h.query_by_label("Open").is_some(), "menu still open after clicking the greyed row");
+        assert!(h.query_by_label("Why not").is_some(), "reason shown after the click");
+    }
+}
+
 // ---------------------------------------------------------------- overflow toolbar (card 52)
 
 /// Room kept for the "..." (More) button at the right end of an [`overflow_toolbar`]: Docs' `MORE`.
