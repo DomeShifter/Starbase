@@ -54,6 +54,11 @@ def main():
                     return
                 tr = tg().get(f"{p}:tree:row:" + (tree().get("rows") or [""])[0]) or [150, 450]
                 s.pg.mouse.move(tr[0], 600); s.pg.mouse.wheel(0, 200 if r[1] >= 760 else -200); time.sleep(0.8)
+        def shut():
+            """Narrow windows: the tree lives in the menu drawer; close it so the content gets the clicks."""
+            if w < 760 and any(k.startswith(pre) for k in tg()):
+                s.pg.keyboard.press("Escape"); time.sleep(1.5)
+                rec("narrow: menu drawer closed", not any(k.startswith(pre) for k in tg()), "tree rows still drawn")
         def open_path(path):
             """Expand each folder above `path` with its tree arrow, then click the row (real clicks)."""
             parts = path.split("/")
@@ -88,7 +93,7 @@ def main():
         rec("first row is My files with a count", bool(labels) and labels[0] == "My files" and ids and ids[0] in (t.get("counts") or {}),
             f"labels {labels[:4]} counts {t.get('counts')}")
         hol = opt("--holidays", "ada/Holidays")
-        rec("opened the seeded folder by clicking the tree", open_path(hol), f"{hol} not in {rows()[:12]}")
+        rec("opened the seeded folder by clicking the tree", open_path(hol), f"{hol} not in {rows()[:12]}"); shut()
         if (tree().get("scope") or "this") == "all" or "with subfolders ·" in (head().get("count") or ""):
             s.click_text(f"{p}:scope:this"); time.sleep(3)
         h = head()
@@ -100,17 +105,17 @@ def main():
         rec("switch flips the order", "with subfolders ·" in c and c.endswith("in this folder"), c)
         s.click_text(f"{p}:scope:this"); time.sleep(2)
         if opt("--nosub", None):
-            rec("opened the no-subfolder folder", open_path(opt("--nosub", "")), opt("--nosub", ""))
+            rec("opened the no-subfolder folder", open_path(opt("--nosub", "")), opt("--nosub", "")); shut()
             c = head().get("count") or ""
             rec("no subfolders: one number", bool(c) and "subfolders" not in c and "·" not in c, c)
             if app == "photos":
                 s.shot(f"card170-{br}-{app}-{w}-{theme}-nosub")
         if opt("--empty", None):
-            rec("opened the empty folder", open_path(opt("--empty", "")), opt("--empty", ""))
+            rec("opened the empty folder", open_path(opt("--empty", "")), opt("--empty", "")); shut()
             h = head(); rec("empty: chip Empty, no count", h.get("chip") == "Empty" and not h.get("count"), json.dumps(h))
             s.shot(f"card170-{br}-{app}-{w}-{theme}-empty")
         if opt("--scroll", None):
-            open_path(opt("--scroll", ""))
+            rec("opened the folder to scroll", open_path(opt("--scroll", "")), f'{opt("--scroll", "")} not in {rows()[:12]}'); shut()
         if app == "photos":
             # targets are tile CENTRES [x, y]; target_sizes gives each tile's [w, h] (real rects, no box maths).
             sz = s.snapshot("target_sizes") or {}
@@ -122,9 +127,13 @@ def main():
                     ys.setdefault(round(c[1] / 4), []).append(z[1])
             hs = [statistics.median(v) for v in ys.values()]
             per = [len(v) for v in ys.values()]
-            band = (115, 127) if w >= 1100 else (135, 145) if w >= 900 else (0, 999)
+            # 960: the mockup notes measure 122-159 px there (justified rows of mixed shapes), target about 140
+            band = (115, 127) if w >= 1100 else (122, 159) if w >= 900 else (0, 999)
             m = statistics.median(hs) if hs else 0
             rec(f"median row height in {band}", band[0] <= m <= band[1], f"median {m:.0f}, per row {per}")
+            if w >= 1100:  # card 170: about 5 to 6 whole pictures across at 1280
+                full = sorted(per)[len(per) // 2] if per else 0
+                rec("about 5-6 pictures per row", 4 <= full <= 7, f"per row {per}")
         # Smoke: type into Find a folder, wheel-scroll the main content (both must take effect).
         if w >= 760:
             s.click_text(f"{p}:tree:find"); s.pg.keyboard.type("Lak", delay=30); time.sleep(1)
@@ -147,7 +156,7 @@ def main():
             s.sign_in(opt("--viewer-user", "bob")); s.open("drive", path="/?test"); s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(3)
             if w < 760:
                 s.click_text(f"{p}:menu"); time.sleep(2)
-            rec("opened the viewer folder", open_path(opt("--viewer", "")), opt("--viewer", ""))
+            rec("opened the viewer folder", open_path(opt("--viewer", "")), opt("--viewer", "")); shut()
             h = head()
             rec("viewer: owner in count", " · owner " in (h.get("count") or ""), h.get("count"))
             rec("viewer: reason", h.get("reason") == "Only people who can change this folder can share it", h.get("reason"))

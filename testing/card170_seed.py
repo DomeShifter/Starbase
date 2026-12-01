@@ -33,6 +33,8 @@ def main():
     if len(have) < 64:  # a re-run does not upload twice
         upload(a, hol, "stack")
         upload(a, lake, "dates")
+    day = a.call("POST", "api/folders?" + q(path=hol, name="Same day")).get("path") or hol + "/Same day"
+    upload(a, day, "oneday")  # 30 pictures of one day: full justified rows to measure
     a.call("POST", "api/photos/enable?" + q(folder=hol))
     t0 = time.time()
     while time.time() - t0 < 120:
@@ -56,7 +58,7 @@ def main():
     for n in ("plan.txt", "list.txt"):
         a.call("POST", "api/files?" + q(folder=av, name=n, as_is=1), b"x", "application/octet-stream")
     a.call("POST", "api/folders/sharing?" + q(path=av), {"people": {"bob": "view"}})
-    print(f"holidays={hol}\nlake={lake}\nempty={empty}\nviewer={av}")
+    print(f"sameday={day}\nholidays={hol}\nlake={lake}\nempty={empty}\nviewer={av}")
 
 
 if __name__ == "__main__":
