@@ -90,17 +90,22 @@ impl Home {
         {
             return;
         }
+        // In Photo Mode the Photos grid handles Ctrl+C/X/V itself (photos.rs): not twice.
+        if self.photo_folder().is_none() {
+            let (copy, cut, paste) = ctx.input_mut(clip_keys);
+            if (copy || cut) && !self.selected.is_empty() {
+                self.set_clipboard(self.selected.clone(), cut);
+            }
+            if paste && self.view_only_here() {
+                self.error = Some(super::VIEW_ONLY.into());
+            } else if paste && let Some(h) = self.here() {
+                self.paste_into(ctx, h);
+            }
+        }
         let events = ctx.input(|i| i.events.clone());
         for ev in events {
-            match ev {
-                egui::Event::Copy if !self.selected.is_empty() => self.clipboard = Some((self.selected.clone(), false)),
-                egui::Event::Cut if !self.selected.is_empty() => self.clipboard = Some((self.selected.clone(), true)),
-                egui::Event::Paste(_) => {
-                    if let Some(h) = self.here() {
-                        self.paste_into(ctx, h);
-                    }
-                }
-                egui::Event::Key { key, pressed: true, modifiers, .. } => match key {
+            if let egui::Event::Key { key, pressed: true, repeat, modifiers, .. } = ev {
+                match key {
                     Key::Enter if self.selected.len() == 1 => {
                         let item = self.selected[0].clone();
                         self.activate(ctx, &item);
@@ -117,10 +122,37 @@ impl Home {
                     }
                     Key::Backspace => self.go_up(),
                     Key::A if modifiers.command => self.selected = self.order(),
+                    // Undo the last move, rename, New folder or Move to bin. Not while typing:
+                    // a focused text box (rename, search) returned above and keeps its own undo.
+                    // One undo per press: holding Ctrl+Z doesn't run through the whole list.
+                    Key::Z if modifiers.command && !modifiers.shift && !repeat => self.undo(ctx),
                     _ => {}
-                },
+                }
+            }
+        }
+    }
+}
+
+/// Ctrl/⌘ + C, X, V pressed this frame: (copy, cut, paste) of Starbase's own file clipboard.
+/// Read from the KEYS, not the browser's copy/paste events: Firefox fires no "paste" event on a page
+/// with nothing editable focused, and eframe sends none when the computer's clipboard holds no text,
+/// so a file copied inside Starbase never pasted (card #36). The browser's clipboard events for the
+/// same keys are dropped here, so nothing acts twice.
+pub(super) fn clip_keys(i: &mut egui::InputState) -> (bool, bool, bool) {
+    let mut out = (false, false, false);
+    for e in &i.events {
+        if let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = e
+            && modifiers.command
+            && !modifiers.alt
+        {
+            match key {
+                egui::Key::C => out.0 = true,
+                egui::Key::X => out.1 = true,
+                egui::Key::V => out.2 = true,
                 _ => {}
             }
         }
     }
+    i.events.retain(|e| !matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)));
+    out
 }

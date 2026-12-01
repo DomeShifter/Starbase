@@ -43,7 +43,7 @@ Answer:
       "media": "image/jpeg", "size": 3811234, "modified": 1721000000,
       "state": "ready", "error": null, "v": "9b1e0c4d2a7f3e10",
       "taken": "2024-07-14T18:30:05+01:00", "width": 3000, "height": 4000, "orientation": 6,
-      "camera": "Canon EOS R6", "gps": { "lat": 51.51, "lon": -0.12, "alt": null } }
+      "camera": "Canon EOS R6", "labels": ["Holiday"], "gps": { "lat": 51.51, "lon": -0.12, "alt": null } }
   ]
 }
 ```
@@ -64,7 +64,15 @@ minute), so new pictures show up without waiting for the regular rescan.
 
 ## Get a thumbnail
 
-`GET /api/photos/thumb/ID/SIZE?v=V`
+`GET /api/photos/thumb/ID/SIZE?v=V[&fmt=best|jpeg]`
+
+SIZE 2560 is the viewer's screen copy (never enlarged, upright, edits applied). `fmt=best` asks for
+the best format the browser said it shows (JPEG XL), anything else gets JPEG. JPEG XL copies are made
+in the background after the thumbnails by the external `cjxl` program (install `libjxl-tools` on
+Debian/Ubuntu, `libjxl` elsewhere; without it the server serves JPEG only and says so once in its
+log). JPEG copies are made only when asked for and kept under 2 GB (least recently shown go first).
+While a copy is being made the answer is 202 with `Retry-After` (the viewer shows the 1024 one).
+
 
 - `SIZE` is `256` (the grid) or `1024` (the viewer). The longest side is at most that; small pictures are never enlarged.
 - JPEG (`image/jpeg`), or PNG when the picture has transparency.
@@ -157,10 +165,12 @@ the sidecar that was read: two saves can't both win, and another app's save in t
 `POST /api/photos/export/ID`, body (every field optional, at most 16 KB):
 
 ```json
-{"format": "jpeg", "quality": 90, "max_side": null, "strip_location": true}
+{"format": "jpeg", "quality": 90, "max_side": null, "strip_location": true, "edits": {}}
 ```
 
-Makes a new file next to the picture with its saved edits: `photo (edited).jpg` (or `.png`),
+Makes a new file next to the picture with its saved edits (or, when `edits` is sent, with those:
+same shape and checks as `PUT` edits, 400 if invalid; the picture's sidecar is never changed, so
+"Save a copy" leaves the original as it was): `photo (edited).jpg` (or `.png`),
 numbered when that name is taken (`photo (edited) (2).jpg`). It never replaces a file: it is
 saved like an upload. Answers 201 with `{"id", "name", "folder", "path"}`. Who may: anyone who may
 add files to the picture's folder (403 otherwise; 403 also for a picture they can't see). 400 for
@@ -189,7 +199,8 @@ its thumbnails stay sharp.
 | `STARBASE_PHOTOS_WORKERS` | 2 | Pictures read at once. Each one runs at low CPU priority and idle disk priority. |
 | `STARBASE_PHOTOS_CHILD_MB` | 1536 (at least 512) | The memory limit of each child process that decodes a picture. |
 | `STARBASE_PHOTOS_RESCAN` | 600 on a network share, 3600 on a local disk | Seconds between full rescans (at least 30). |
-| `STARBASE_PHOTOS_CACHE` | `/cache/photos` when a volume is mounted at `/cache`, else `<storage>/.starsheets/photos-cache` (the log says so) | Where the index (`index.sqlite`) and thumbnails go. Use a local disk when the storage folder is on a NAS share. |
+| `STARBASE_PHOTOS_CACHE` | `/cache/photos` when a volume is mounted at `/cache`; else, if the storage folder is on a network share, a local per-user folder (`$XDG_CACHE_HOME` or `~/.cache`, else `/var/cache`, then `starbase/photos/<id>`); else `<storage>/.starsheets/photos-cache` (the log says which and why) | Where the index (`index.sqlite`) and thumbnails go. Always a local disk: SQLite's locking does not work on NAS shares. |
+| `STARBASE_PHOTOS_NO_JXL` | unset | Set: never make JPEG XL screen copies (JPEG only). |
 | `STARBASE_PHOTOS_CACHE_MB` | 20480 | The most the thumbnails may take. Past it, the least recently shown ones go first. |
 
 Workers × child memory is kept within half of the server's memory limit (the container's
@@ -200,6 +211,16 @@ The cache is never inside anyone's folder and is left out of backups. Deleting i
 picture is read again. The same goes for a damaged index: it is moved aside
 (`index.sqlite.broken-<time>`) and rebuilt. Thumbnails of deleted pictures, or of folders where
 Photos was turned off, are deleted straight away.
+
+## Photos and NAS storage
+
+SQLite cannot lock files on network shares (CIFS/SMB, NFS, FUSE, 9p), so the index and thumbnails
+never go on one. The server checks the storage folder's file system and picks a local folder by
+itself (see `STARBASE_PHOTOS_CACHE` above); the log line `Photos: index and thumbnails in ...`
+says where and why. In Docker, keep the index across container rebuilds with the `./photos-cache:/cache`
+volume that `docker/compose.yml` already has. If the index still can't open, the owner sees
+"Photos needs a local disk for its index..." and everyone else sees "Photos isn't set up on this
+server yet".
 
 ## Finding changes
 
@@ -223,3 +244,78 @@ the file's first bytes, not its name. Only JPEG, PNG, WebP and GIF (first frame)
 and height are checked from the header before decoding: at most 30000 pixels a side, 50 million
 pixels (150 million for JPEG, which is decoded scaled down). A crash is one `failed` picture, never
 the server.
+
+## Albums and Places
+
+Albums are virtual (one small JSON file per person next to the server's other settings, holding file ids). An album only shows a picture to someone who may see it. Code: `crates/server/src/photos/albums.rs`. All routes need a signed-in person.
+
+| Call | Answer |
+|---|---|
+| `GET /api/photos/albums` | `{"albums": [{"id", "name", "count", "cover": {"id", "v"}}]}` (`count` = pictures I can see) |
+| `POST /api/photos/albums` `{"name", "files"?}` | `{"id", "name", "count"}` |
+| `GET /api/photos/albums/ID` | `{"id", "name", "photos": [as the folder listing], "waiting"}`, newest first |
+| `POST /api/photos/albums/ID/rename` `{"name"}`, `/add` `{"files"}`, `/remove` `{"files"}`, `/delete` | `{"id", "name", "count"}` or `{"deleted": true}`; the pictures stay where they are |
+| `GET /api/photos/places` | `{"places": [{"name", "count", "cover"}]}`: pictures with a GPS position I may know (same rule as `gps` above), grouped by the nearest town of 25,000+ people within 80 km (bundled GeoNames list, CC BY 4.0, no network), else by position rounded to 0.1 degree (`52.1°N, 0.2°E`) |
+| `GET /api/photos/places?place=NAME` | `{"place", "photos", "waiting"}` |
+| `GET /api/photos/events` | `{"events": [{"id", "name", "count", "cover"}], "waiting"}`: pictures I may see, with a capture time, grouped into runs: a new event after a gap of 6 h or more, or a jump of more than 50 km between pictures whose position I may know; fewer than 5 pictures is no event. Named `Whitby · 3–5 Aug 2026` (nearest town) or `Sunday 3 Aug 2026`. Computed on every request, nothing stored; newest first |
+| `GET /api/photos/events?event=ID` | `{"event", "id", "name", "photos", "waiting"}` (ID = the first picture's capture time). "Save as album" = `POST /api/photos/albums` with these picture ids |
+
+## Shared albums
+
+An album's owner can let named people on this server in, as **Manager**, **Editor** or **Viewer**
+(`server/src/photos/shared_albums.rs`). The member list is kept inside the album. The owner is
+always a Manager and can't be removed or changed.
+
+- `GET /api/photos/albums` also returns `"shared"`: albums other people shared with me
+  (`id`, `name`, `owner`, `owner_name`, `role`, `count`, `cover`).
+- `GET /api/photos/albums/OWNER/ID`: the album with `role`, `members`, `show_places`,
+  `show_names` and its `photos` (the `folder` of each is blank for guests).
+- `POST /api/photos/albums/OWNER/ID/ACT`: `star` (anyone in it, my own star), `add` and
+  `remove` (Editor; only my own pictures or ones I can edit, never view-only ones from a third person or locked ones;
+  removing keeps the file), `rename` and `members` `{"members": [[username, role]]}` (Manager), `delete` and
+  `settings` `{"show_places", "show_names"}` (the owner only).
+- The **album pass**: `thumb/ID/SIZE?album=OWNER/ID`, `info/ID?album=OWNER/ID` and
+  `faces/ID?album=OWNER/ID` open a picture to a member only while it is in that album. The pass is
+  used nowhere else: Drive lists, search, zip downloads and a guest's own Timeline, Places,
+  People and Events never show these pictures.
+- A picture stays in a shared album while its owner or the person who added it can still see
+  it, so a picture moved to the Locked folder or the Bin drops out for everyone. Unknown
+  album, not a member, picture not in the album: always the same 404.
+- Places and face names are shown to guests unless the owner turns them off for the album;
+  folders are never shown. Removing an account takes it off every member list.
+
+## AI tags (worker)
+
+Off by default (index setting `ai_tags`, switched by the API below). When on, the face worker's thread also suggests tags once faces have nothing to do (never both at once; same low priority and `STARBASE_ML_THREADS`). Needs a build with `--features ml`, the chosen SigLIP 2 picture model in `STARBASE_ML_MODELS`, and a word file. A missing picture model is downloaded by the server once AI tags are on (the pinned release file, size and SHA-256 checked; an outgoing HTTPS request; tried again after an hour if it fails). By default the worker fetches `tag_words.bin` once into the models folder from this project's release on GitHub (an outgoing HTTPS request, 1.7 MB) and checks its pinned SHA-256; a copy with another checksum is fetched again. `STARBASE_TAGS_WORDS` names another word file instead: a path (`STARBASE_TAGS_WORDS_SHA256` optional), or an `https://` address fetched once into the models folder (`STARBASE_TAGS_WORDS_SHA256` required). No usable word file: the worker logs that once and does nothing. How the models and the word file are made: `scripts/photos-models/README.md`.
+
+Word file: a header line `starbase-tag-words 1 <words> 768`, one word per line, then each word's fingerprint (768 little-endian 32-bit floats per word, same order).
+
+## AI tags (API)
+
+AI tags are kept in the index, apart from people's own labels (which stay in the XMP sidecar). An AI tag becomes a label only when someone presses "keep". Code: `crates/server/src/photos/tags_api.rs`. All routes need a signed-in person.
+
+| Call | Answer |
+|---|---|
+| `GET /api/photos/tags` | `{"on", "can_toggle", "model": "standard" or "light", "models": [{"key", "name", "size", "have", "current"}], "can_download", "download": {"busy", "file", "got", "total", "error"}, "note", "missing", "progress": {"done", "all", "tags"}}`. `download`, `missing` and `can_download` are for the server's owner only (others get `null`, `[]`, `false`). The download state is shared with the face models: one download runs at a time |
+| `POST /api/photos/tags` `{"on": bool}` and/or `{"model": "standard"\|"light"}` | The owner only (403 otherwise); the same answer as `GET`. Turning on starts the model download when the file is missing (an outgoing HTTPS request, see above) |
+| `POST /api/photos/tags/models` | The owner only: download the picture model now; the same answer as `GET` |
+| `GET /api/photos/tags/FILE` | `{"on", "tags": [{"word", "score"}]}`, best first, for a picture the caller may see (403 otherwise). Empty while AI tags are off |
+| `POST /api/photos/tags/FILE/remove` `{"word"}` | The tag is wrong: it goes for good, never suggested for that picture again (by any model). Needs the right to edit the picture. `{"tags": [..]}` left; 404 when the word is not one of the picture's tags |
+| `POST /api/photos/tags/FILE/keep` `{"word"}` | Adds the word to the picture's labels (its sidecar, the same save as the Info panel's, so a sidecar that changed meanwhile gives 409) and takes it off the suggestions. `{"labels": [..], "tags": [..]}`. A word that is already a label (any case) is only taken off the suggestions |
+| `GET /api/photos/info/ID` | gains `"ai_tags": [{"word", "score"}]` (`[]` while off), next to `"info"` (their labels), never mixed with it |
+| picture lists (folder, everything) | each picture that has AI tags gains `"ai": ["word", ..]` (only while AI tags are on): the search box can match them like labels |
+
+Tags belong to a picture's content, and every answer is limited to pictures the caller may see right now, so nobody reads tags of a picture they cannot open. The progress counts are for the whole server. Removed tags are kept per picture; a model switch tags the pictures again with the other model.
+
+## People (faces)
+
+Off by default. The server owner turns it on in Photos › People (`POST /api/photos/faces {"on": true}`), or `STARBASE_PHOTOS_FACES=on|off` decides. Needs a build with `--features ml` (ONNX Runtime) and the model files in `STARBASE_ML_MODELS` (default `<photos cache>/models`): `face_detection_yunet_2023mar.onnx` (YuNet, MIT) and `glintr100.onnx` (AuraFace v1, Apache-2.0) or, with `STARBASE_FACES_MODEL=sface`, `face_recognition_sface_2021dec.onnx` (Apache-2.0). `STARBASE_ML_THREADS` sets the ONNX threads (default a quarter of the cores). Faces, embeddings and names are kept in the photo index in the cache folder, never in anyone's folder. A name is per account: only the account that gave it sees it (someone else who can see the same picture sees the face unnamed, or with their own name).
+
+- `GET /api/photos/faces`, `POST /api/photos/faces {"on"}` (owner): on/off, missing model files, progress.
+- `GET /api/photos/people`: named `people` and unnamed `groups` (the first 300; `?groups=N` asks for more, `groups_total` is how many there are; a face with no person and no group is a one-face entry `f<face id>` that opens, names, merges and assigns like a group), each `{"id", "name", "count", "cover": {"id", "v", "box"}}`; only faces in pictures I may see.
+- `GET /api/photos/people/ID`: its `faces` and `photos`.
+- `POST /api/photos/people/ID/name {"name"}`, `/merge {"into"}`, `/remove {"face"}`.
+
+## Descriptive search (card 144)
+
+Off by default (index setting `ai_describe`); only the owner switches it (`POST /api/photos/tags` `{"describe": true}`), and it needs AI tags on. Turning it on starts the download of SigLIP 2's text model (1.13 GB, this project's release) and its tokenizer (34 MB, pinned Hugging Face revision): outgoing HTTPS requests, size and SHA-256 checked, one download at a time with the other models. The text model is loaded on the first search, checked against the word file's own fingerprints, and dropped after 5 minutes without searches. `POST /api/photos/tags/describe` `{"q": "red car at night", "v": ["<v>", …]}` ranks the caller's own pictures (their list's `v`s) by the stored picture fingerprints: `{"q", "found": [{"v", "score"}]}`, best first, at most 300, cosine at least 0.06. 409 while off; 503 while the text model is missing, downloading or failed its check. Off: nothing changes (tag-word search as before).

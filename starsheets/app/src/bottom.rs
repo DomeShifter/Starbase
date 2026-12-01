@@ -7,7 +7,7 @@ use gridcraft_engine::model::{Color, Visibility};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
-use crate::{icons, theme};
+use crate::{house, icons, theme};
 
 /// What the quick-sum box shows.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -163,7 +163,10 @@ impl Bottom {
         egui::Panel::bottom("starsheets_bottom")
             .exact_size(40.0)
             .frame(
-                Frame::NONE.fill(theme::PAGE).inner_margin(Margin { left: 8, right: 12, top: 4, bottom: 4 }).stroke(Stroke::new(1.0, theme::HOVER)),
+                Frame::NONE
+                    .fill(theme::page())
+                    .inner_margin(Margin { left: 8, right: 12, top: 4, bottom: 4 })
+                    .stroke(Stroke::new(1.0, theme::hover())),
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
@@ -176,8 +179,10 @@ impl Bottom {
                     {
                         self.renaming = Some((tab.index, tab.name.clone()));
                     }
+                    // A new sheet goes right after the open one, as in Google Sheets (the engine's
+                    // default; Insert › Sheet and Shift+F11 do the same).
                     if icon_button(ui, "add", "Add sheet (Shift+F11)").clicked() {
-                        app.run_or_alert("home.insertSheet", json!({ "before": list.len() }));
+                        app.run_or_alert("home.insertSheet", json!({}));
                     }
                     let all = match icons::icon("menu") {
                         Some(img) => ui.menu_button(img, |ui| self.all_sheets(app, ui, &list, active)).response,
@@ -254,7 +259,7 @@ impl Bottom {
         for (tab, label) in list.iter().zip(labels) {
             // Sheets ticks the current sheet.
             let row = match (tab.index == active, icons::icon("check")) {
-                (true, Some(tick)) => Button::image_and_text(tick, RichText::new(label).size(14.0).color(theme::TEXT)).shortcut_text(""),
+                (true, Some(tick)) => Button::image_and_text(tick, RichText::new(label).size(14.0).color(theme::text())).shortcut_text(""),
                 _ => crate::shell::menu_row(&label, "", true),
             };
             if ui.add_sized([width, 32.0], row.frame_when_inactive(false)).clicked() {
@@ -296,10 +301,22 @@ impl Bottom {
             }
             return;
         }
-        let colour = if active { theme::BLUE } else { theme::TEXT_DIM };
+        let colour = if theme::photo_dark() {
+            theme::text()
+        } else if active {
+            theme::BLUE
+        } else {
+            theme::text_dim()
+        };
         let text = RichText::new(tab.name.clone()).size(13.5).color(colour);
         let text = if active { text.strong() } else { text };
-        let fill = if active { theme::ACTIVE_TAB } else { egui::Color32::TRANSPARENT };
+        let fill = if !active {
+            egui::Color32::TRANSPARENT
+        } else if theme::photo_dark() {
+            theme::drive_selection()
+        } else {
+            theme::ACTIVE_TAB
+        };
         // Sheets' tab: the name (click to switch, drag to reorder, double-click to rename) and a
         // small ▾ that opens the tab menu. Right-click anywhere on it opens the same menu once.
         let shown = Frame::NONE.fill(fill).corner_radius(6.0).inner_margin(Margin { left: 6, right: 2, top: 0, bottom: 0 }).show(ui, |ui| {
@@ -307,6 +324,8 @@ impl Bottom {
             let name = ui.add(Button::new(text).frame(false).min_size(vec2(56.0, 30.0)).sense(egui::Sense::click_and_drag()));
             let arrow =
                 ui.add(Button::new(RichText::new("▾").size(12.0).color(colour)).frame(false).min_size(vec2(20.0, 30.0))).on_hover_text("Sheet menu");
+            house::target(ui.ctx(), &format!("tab:{}", tab.name), name.rect);
+            house::target(ui.ctx(), &format!("tab:menu:{}", tab.name), arrow.rect);
             (name, arrow)
         });
         let (name, arrow) = shown.inner;
@@ -409,7 +428,7 @@ impl Bottom {
         if let Some((tab, rect)) = deferred {
             ui.painter()
                 .add(egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: egui::Color32::from_black_alpha(50) }.as_shape(rect, 6));
-            ui.painter().rect_filled(rect, 6.0, egui::Color32::WHITE);
+            ui.painter().rect_filled(rect, 6.0, theme::card());
             self.tab_at(app, ui, tab, rect, active, count);
             moving = true;
         }
@@ -469,7 +488,7 @@ impl Bottom {
             ui.label(
                 RichText::new(format!("\"{name}\" and everything on it will be deleted. You can undo this with Ctrl+Z."))
                     .size(crate::house::BODY)
-                    .color(theme::TEXT),
+                    .color(theme::text()),
             );
             match crate::house::actions(ui, &["Cancel", "Delete"]) {
                 Some(1) => delete = true,
@@ -493,16 +512,16 @@ impl Bottom {
         let width = crate::shell::menu_style(ui, false);
         let row = |label: &str| crate::shell::menu_row(label, "", false).min_size(vec2(width, 32.0));
         let s = tab.index;
-        if ui.add_enabled(count > 1, row("Delete")).clicked() {
+        if house::menu_row(ui, None, "Delete", "", count > 1) {
             self.confirm_delete = Some(tab.name.clone());
             ui.close();
         }
-        if ui.add(row("Duplicate")).clicked() {
+        if house::menu_row(ui, None, "Duplicate", "", true) {
             app.run_or_alert("sheet.move", json!({ "sheet": s, "to": s + 1, "copy": true }));
             ui.close();
         }
         // Copy to ▸ New spreadsheet / Existing spreadsheet… (copyto.rs does the work).
-        let copy = row("Copy to").right_text(egui::containers::menu::SubMenuButton::arrow_atom(Some(theme::TEXT_DIM)));
+        let copy = row("Copy to").right_text(egui::containers::menu::SubMenuButton::arrow_atom(Some(theme::text_dim())));
         egui::containers::menu::SubMenuButton::from_button(copy).ui(ui, |ui| {
             let width = crate::shell::menu_style(ui, false);
             let sub = |label: &str| crate::shell::menu_row(label, "", false).min_size(vec2(width, 32.0));
@@ -513,29 +532,29 @@ impl Bottom {
                 }
             }
         });
-        if ui.add(row("Rename")).clicked() {
+        if house::menu_row(ui, None, "Rename", "", true) {
             self.renaming = Some((s, tab.name.clone()));
             ui.close();
         }
-        let colour = row("Change colour").right_text(egui::containers::menu::SubMenuButton::arrow_atom(Some(theme::TEXT_DIM)));
+        let colour = row("Change colour").right_text(egui::containers::menu::SubMenuButton::arrow_atom(Some(theme::text_dim())));
         let now = tab.colour.map(|c| u32::from(c.r()) << 16 | u32::from(c.g()) << 8 | u32::from(c.b()));
         egui::containers::menu::SubMenuButton::from_button(colour).ui(ui, |ui| {
             crate::colourpicker::menu_for(app, ui, "sheet.tabColor", json!({ "sheet": s }), "none", now, false);
         });
-        if ui.add(row("Protect sheet")).clicked() {
+        if house::menu_row(ui, None, "Protect sheet", "", true) {
             ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::protectpanel::REQUEST), s as i64));
             ui.close();
         }
-        if ui.add_enabled(count > 1, row("Hide sheet")).clicked() {
+        if house::menu_row(ui, None, "Hide sheet", "", count > 1) {
             app.run_or_alert("sheet.hide", json!({ "sheet": s }));
             ui.close();
         }
         crate::shell::menu_sep_width(ui, width);
-        if ui.add_enabled(s + 1 < count, row("Move right")).clicked() {
+        if house::menu_row(ui, None, "Move right", "", s + 1 < count) {
             app.run_or_alert("sheet.move", json!({ "sheet": s, "to": s + 1 }));
             ui.close();
         }
-        if ui.add_enabled(s > 0, row("Move left")).clicked() {
+        if house::menu_row(ui, None, "Move left", "", s > 0) {
             app.run_or_alert("sheet.move", json!({ "sheet": s, "to": s - 1 }));
             ui.close();
         }
@@ -567,7 +586,7 @@ impl Bottom {
         };
         // A text-only selection shows Count, as Sheets does.
         let shown = if st.numeric == 0 { QuickSum::Count } else { self.quick };
-        let label = RichText::new(format!("{}: {}  ▾", shown.label(), value(shown))).size(13.0).color(theme::TEXT);
+        let label = RichText::new(format!("{}: {}  ▾", shown.label(), value(shown))).size(13.0).color(theme::text());
         ui.menu_button(label, |ui| {
             ui.set_min_width(200.0);
             for q in QuickSum::ALL {
@@ -584,11 +603,13 @@ impl Bottom {
 }
 
 fn icon_button(ui: &mut Ui, name: &str, tip: &str) -> egui::Response {
-    match icons::icon(name) {
+    let r = match icons::icon(name) {
         Some(img) => ui.add(Button::image(img).frame(false).min_size(vec2(30.0, 30.0))),
         None => ui.add(Button::new(name).frame(false).min_size(vec2(30.0, 30.0))),
     }
-    .on_hover_text(tip)
+    .on_hover_text(tip);
+    house::target(ui.ctx(), &format!("tabs:{name}"), r.rect);
+    r
 }
 
 /// Goes to another sheet. Like Sheets, a cell being typed into is saved first (GridCraft keeps

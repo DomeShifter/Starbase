@@ -348,7 +348,7 @@ impl Desktop {
             app.set_status("This computer isn't connected to a Starbase server: File › Connect to a server…, then open the presentation again.");
         }
         ctx.request_repaint();
-        let mode = crate::theme::Mode::parse(&crate::prefs::get(crate::theme::KEY).unwrap_or_default());
+        let mode = crate::theme::Mode::default();
         Self {
             app,
             shell: crate::shell::Shell::new(mode),
@@ -452,6 +452,11 @@ impl eframe::App for Desktop {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        crate::emacs_keys::strip(ctx, raw);
+        if crate::shell::take_alt_slash(&mut raw.events) {
+            self.shell.search_key = true;
+            ctx.request_repaint();
+        }
         // A presentation dropped on the window opens (here, or in a window of its own); pictures
         // and other files go to DeckCraft, which inserts them.
         let dropped = std::mem::take(&mut raw.dropped_files);
@@ -469,7 +474,7 @@ impl eframe::App for Desktop {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.shell.ui(&mut self.app, ui, Some(&self.link));
         self.app.ui(ui);
-        let pal = self.shell.palette(ui.ctx());
+        let pal = self.shell.palette();
         let app = &mut self.app;
         if let Some(server) = self.connect.ui(ui.ctx(), &pal, &mut |msg| app.set_status(msg)) {
             self.link.set_server(server.as_ref().map(|s| s.url.clone()));

@@ -300,6 +300,7 @@ pub fn make_app(link: &Link, services: Services, stored_prefs: Option<&str>) -> 
     session.system_region = region;
     let mut services = services;
     link.connect(&mut services);
+    crate::dict::install_embedded();
     let mut app = WordApp::new(session, services).with_chrome(HostChrome { title_bar: false, ribbon: false, status_bar: false });
     // The link saves (a moment after the last change); WordCraft's own AutoSave stays off.
     app.autosave = false;
@@ -476,6 +477,7 @@ impl eframe::App for Desktop {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        crate::emacs_keys::strip(ctx, raw);
         // A document dropped on the window opens (here, or in a window of its own); pictures
         // and other files go to WordCraft, which inserts them.
         let dropped = std::mem::take(&mut raw.dropped_files);

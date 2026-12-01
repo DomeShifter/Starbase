@@ -1,6 +1,7 @@
 //! Native tests of the window (egui_kittest's accessibility tree, no GPU): our menus and toolbar
 //! around DeckCraft's slides, with DeckCraft's own title bar, ribbon and status bar off.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests")]
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -123,7 +124,9 @@ fn our_commands_set_the_drawing_tool() {
 }
 
 #[test]
-fn light_and_dark_follow_the_theme_choice_in_both_halves() {
+fn light_is_the_default_and_dark_still_switches_both_halves() {
+    assert_eq!(Mode::default(), Mode::Light, "light-only like Drive, Sheets and Docs");
+    assert_eq!(Mode::parse("system"), Mode::Light);
     let mut h = harness();
     assert!(!h.state().app.ui.brightness.eq(&deckcraft_ui_egui::theme::Brightness::Dark), "light to start");
     {
@@ -141,6 +144,41 @@ fn light_and_dark_follow_the_theme_choice_in_both_halves() {
     h.run_steps(3);
     assert_eq!(h.state().app.ui.brightness, deckcraft_ui_egui::theme::Brightness::Light);
     assert!(!h.ctx.global_style().visuals.dark_mode);
+}
+
+/// Card 117: with the account's dark setting on, the title row, menus and toolbar go dark, and they
+/// follow the setting when it changes while the presentation is open (as Sheets and Docs do).
+#[test]
+fn the_bars_follow_the_accounts_dark_setting() {
+    let dark = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut h = harness();
+    h.state_mut().shell.appearance = Some(dark.clone());
+    h.run_steps(2);
+    assert_eq!(h.state().shell.mode, Mode::Light);
+    dark.set(true);
+    h.run_steps(3);
+    assert_eq!(h.state().shell.mode, Mode::Dark, "the bars follow the setting");
+    assert_eq!(h.state().shell.palette(), crate::theme::Palette::dark());
+    assert!(h.ctx.global_style().visuals.dark_mode, "menus and popups draw with dark visuals");
+    assert_eq!(h.state().app.ui.brightness, deckcraft_ui_egui::theme::Brightness::Dark);
+    dark.set(false);
+    h.run_steps(3);
+    assert_eq!(h.state().shell.mode, Mode::Light);
+    assert!(!h.ctx.global_style().visuals.dark_mode);
+}
+
+/// Text on every bar and menu reads at 4.5:1 or more, light and dark (shared design colours).
+#[test]
+fn bar_text_contrast_is_at_least_4_5() {
+    use starbase_design::current::slides::{DARK, LIGHT};
+    for p in [LIGHT, DARK] {
+        for bg in [p.head, p.toolbar, p.menu, p.menu_hover, p.hover] {
+            for fg in [p.text, p.text_dim] {
+                let c = starbase_design::contrast(fg, bg);
+                assert!(c >= 4.5, "{fg:06x} on {bg:06x} is {c:.2}:1");
+            }
+        }
+    }
 }
 
 #[test]
@@ -164,6 +202,10 @@ fn download_hands_over_a_pptx() {
 /// A pretend server link, to see the title row and what a viewer may do.
 struct FakeDrive {
     view_only: bool,
+    /// The Drive picker was asked for.
+    asked: std::cell::Cell<bool>,
+    /// A picture "chosen" in it, waiting for the shell.
+    picked: RefCell<Option<(String, Vec<u8>)>>,
 }
 
 impl Drive for FakeDrive {
@@ -182,6 +224,12 @@ impl Drive for FakeDrive {
     fn home(&self) {}
     fn new_presentation(&self) {}
     fn rename(&self, _stem: &str) {}
+    fn pick_image(&self) {
+        self.asked.set(true);
+    }
+    fn take_picture(&self) -> Option<(String, Vec<u8>)> {
+        self.picked.borrow_mut().take()
+    }
 }
 
 fn harness_on_server(view_only: bool) -> Harness<'static, (State, FakeDrive)> {
@@ -191,7 +239,10 @@ fn harness_on_server(view_only: bool) -> Harness<'static, (State, FakeDrive)> {
             s.shell.ui(&mut s.app, ui, Some(&*d));
             s.app.ui(ui);
         },
-        (State { app: app_with(Services::default()), shell: Shell::new(Mode::Light) }, FakeDrive { view_only }),
+        (
+            State { app: app_with(Services::default()), shell: Shell::new(Mode::Light) },
+            FakeDrive { view_only, asked: Default::default(), picked: Default::default() },
+        ),
     );
     egui_extras::install_image_loaders(&h.ctx);
     h.run_steps(4);
@@ -202,13 +253,13 @@ fn harness_on_server(view_only: bool) -> Harness<'static, (State, FakeDrive)> {
 fn the_title_row_shows_the_server_name_without_pptx_and_the_save_state() {
     let h = harness_on_server(false);
     assert!(h.query_by_label("Quarterly plan").is_some(), "name without .pptx");
-    assert!(h.query_by_label("Saved to Starbase").is_some());
+    assert!(h.query_by_label_contains("saved").is_some() || h.query_by_label_contains("Saved").is_some(), "the save chip says it is saved");
 }
 
 #[test]
 fn a_viewer_gets_a_greyed_toolbar() {
     let h = harness_on_server(true);
-    assert!(h.query_by_label("View only").is_some());
+    assert!(h.query_all_by_label("View only").next().is_some());
     let new_slide = h.get_by_label("New slide (Ctrl+M)");
     assert!(new_slide.accesskit_node().is_disabled(), "New slide is greyed for a viewer");
 }
@@ -241,4 +292,224 @@ fn presenter_view_asks_for_the_presenter_window_for_one_show() {
     h.run_steps(3);
     assert!(h.state().app.show.is_none());
     assert!(!h.state().shell.presenter_flag().get(), "only for that show: Slideshow shows the slides alone again");
+}
+
+#[test]
+fn the_text_toolbar_sets_size_and_colour_and_they_survive_a_pptx() {
+    let mut h = harness();
+    {
+        let app = &mut h.state_mut().app;
+        let id = app.run("insert.textBox", json!({"rect": [100, 50, 400, 40]})).unwrap()["id"].as_u64().unwrap();
+        app.run("text.edit", json!({"id": id})).unwrap();
+        app.run("text.insert", json!({"text": "Hello"})).unwrap();
+        app.run("text.move", json!({"to": "start", "extend": true})).unwrap();
+    }
+    h.run_steps(3);
+    let size = |h: &mut Harness<'static, State>| h.state_mut().app.session.execute("format.state", &json!({})).unwrap()["size"].as_f64().unwrap();
+    let before = size(&mut h);
+    h.get_by_label("Increase font size").click();
+    h.run_steps(3);
+    assert!(size(&mut h) > before, "the + button made the text bigger");
+    // Fill colour, typed into the colour grid's hex field.
+    h.get_by_label("Fill colour").click();
+    h.run_steps(3);
+    h.get_by_role(egui::accesskit::Role::TextInput).click();
+    h.run_steps(2);
+    h.get_by_role(egui::accesskit::Role::TextInput).type_text("FF0000");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let s = h.state_mut();
+    let doc = s.app.session.active().unwrap().doc.clone();
+    let bytes = deckcraft_engine::cmd::file::save_bytes(&doc, "pptx").unwrap();
+    let mut back = Session::new();
+    let p = deckcraft_engine::cmd::file::open_presentation("t.pptx", &bytes).unwrap();
+    deckcraft_engine::cmd::file::add_opened(&mut back, "t.pptx", None, p);
+    let shapes = format!("{:?}", back.active().unwrap().doc.slides[0].shapes);
+    assert!(shapes.contains("255, g: 0") || shapes.to_uppercase().contains("FF0000"), "the red fill reopened");
+}
+
+#[test]
+fn leave_page_guard_only_while_something_is_unsaved() {
+    use crate::shell::should_guard_unload as g;
+    // (a presentation is dirty, not yet on the server)
+    for (d, s, want) in [(false, false, false), (true, false, true), (false, true, true), (true, true, true)] {
+        assert_eq!(g(d, s), want, "dirty={d} server={s}");
+    }
+}
+
+/// A 1x1 PNG.
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+    0x00, 0x03, 0x01, 0x01, 0x00, 0xC9, 0xFE, 0x92, 0xEF, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+#[test]
+fn insert_image_from_drive_opens_the_picker_and_puts_the_chosen_picture_on_the_slide() {
+    let mut h = harness_on_server(false);
+    {
+        let (s, d) = h.state_mut();
+        s.shell.command(&mut s.app, Some(&*d), "slides.driveImage", json!({})).unwrap();
+        assert!(d.asked.get(), "the command opens the picker");
+    }
+    let before = format!("{:?}", h.state().0.app.session.active().unwrap().doc);
+    *h.state().1.picked.borrow_mut() = Some(("logo.png".into(), PNG.to_vec()));
+    h.run_steps(3);
+    let after = format!("{:?}", h.state().0.app.session.active().unwrap().doc);
+    assert_ne!(before, after, "the chosen picture was inserted: {:?}", h.state().0.app.status);
+    assert!(after.contains("logo.png") || after.len() > before.len());
+    // Nothing is left to insert a second time.
+    assert!(h.state().1.picked.borrow().is_none());
+}
+
+#[test]
+fn insert_image_from_drive_needs_the_server_and_an_editor() {
+    let mut h = harness();
+    let s = h.state_mut();
+    assert!(s.shell.command(&mut s.app, None, "slides.driveImage", json!({})).is_err(), "no server, no Drive");
+    let mut v = harness_on_server(true);
+    let (s, d) = v.state_mut();
+    assert!(!s.shell.allowed(&s.app, Some(&*d), "slides.driveImage"), "a viewer can't insert");
+}
+
+/// An idle window must not keep repainting: after it settles, every frame may only ask for the next
+/// one at least 200 ms later (at most 5 repaints a second), e.g. a caret blink or a clock.
+#[test]
+fn idle_window_does_not_repaint() {
+    let mut h = harness();
+    h.run_steps(20);
+    let mut fast = Vec::new();
+    for _ in 0..20 {
+        h.step();
+        let delay = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        if delay < std::time::Duration::from_millis(200) {
+            let causes: Vec<String> = h.ctx.repaint_causes().iter().map(|c| format!("{}:{} {}", c.file, c.line, c.reason)).collect();
+            fast.push(format!("{delay:?} {causes:?}"));
+        }
+    }
+    assert!(fast.is_empty(), "idle frames asked to repaint again within 200 ms: {fast:#?}");
+}
+
+#[test]
+fn title_and_menus_share_one_row_above_the_toolbar() {
+    let mut h = harness();
+    h.run_steps(4);
+    let t = crate::shell::targets(&h.ctx);
+    let row = t["chrome:title-menus"].clone();
+    let bar = t["chrome:toolbar"].clone();
+    let menu = t["menu:View"].clone();
+    assert!(row.is_array() && bar.is_array() && menu.is_array(), "{t}");
+    assert!((menu[1].as_f64().unwrap() - row[1].as_f64().unwrap()).abs() < 20.0, "menus in the title row: {t}");
+    assert!(bar[1].as_f64().unwrap() > row[1].as_f64().unwrap() + 20.0, "toolbar below: {t}");
+}
+
+fn compact(h: &Harness<'static, State>) -> bool {
+    h.state().shell.state(&h.state().app, None)["compact"].as_bool().unwrap()
+}
+
+#[test]
+fn compact_mode_hides_the_menus_and_a_second_press_brings_them_back() {
+    let mut h = harness();
+    let flip = |h: &mut Harness<'static, State>| {
+        h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F);
+        h.run_steps(3);
+    };
+    assert!(!compact(&h));
+    flip(&mut h);
+    assert!(compact(&h), "Ctrl+Shift+F hides the menus");
+    let t = crate::shell::targets(&h.ctx);
+    assert!(t.get("menu:View").is_none() && t.get("chrome:toolbar").is_some(), "toolbar stays: {t}");
+    flip(&mut h);
+    assert!(!compact(&h));
+    assert!(crate::shell::targets(&h.ctx).get("menu:View").is_some());
+}
+
+#[test]
+fn a_narrow_window_moves_tool_groups_into_the_more_menu() {
+    let mut h = harness();
+    h.set_size(egui::vec2(700.0, 800.0));
+    h.run_steps(6);
+    let st = h.state().shell.state(&h.state().app, None);
+    let narrow = st["toolbar"]["groupsInMoreMenu"].as_u64().unwrap();
+    assert!(narrow > 1, "{st}");
+    let t = crate::shell::targets(&h.ctx);
+    assert!(t.get("toolbar:more").is_some(), "{t}");
+    // Card 52 (A5): no one-button fold; the menus stay under the name (extra ones go into More).
+    assert!(t.get("menu:Menu").is_none() && t.get("menu:File").is_some(), "menus stay in the header: {t}");
+    assert!(t["menu:File"][1].as_f64().unwrap() > t["header:name"][1].as_f64().unwrap() + 15.0, "menus under the name: {t}");
+    assert_eq!(st["header"]["menus"].as_u64(), Some(crate::shell::MENUS.len() as u64), "{st}");
+    h.set_size(egui::vec2(1400.0, 900.0));
+    h.run_steps(6);
+    let st = h.state().shell.state(&h.state().app, None);
+    assert!(st["toolbar"]["groupsInMoreMenu"].as_u64().unwrap() < narrow, "a wide window shows more groups: {st}");
+}
+
+/// Card 52: with the menus hidden no Slideshow rect may stay stored, or a click on
+/// "Show menus" (same place) starts a show through the full-screen listener.
+#[test]
+fn hidden_menus_forget_slideshow_rect() {
+    let ctx = egui::Context::default();
+    let id = crate::shell::slideshow_rect_id();
+    ctx.data_mut(|d| d.insert_temp(id, egui::Rect::from_min_size(egui::pos2(1150.0, 4.0), egui::vec2(118.0, 36.0))));
+    crate::shell::forget_slideshow_rect(&ctx);
+    assert!(ctx.data(|d| d.get_temp::<egui::Rect>(id)).is_none());
+}
+
+/// A drive whose Version history panel is open and showing an older version (strip 40 px).
+struct HistoryDrive(FakeDrive);
+
+impl Drive for HistoryDrive {
+    fn name(&self) -> String {
+        self.0.name()
+    }
+    fn saved(&self) -> Saved {
+        Saved::Done
+    }
+    fn notice(&self) -> Option<String> {
+        None
+    }
+    fn view_only(&self) -> bool {
+        true
+    }
+    fn home(&self) {}
+    fn new_presentation(&self) {}
+    fn rename(&self, _stem: &str) {}
+    fn pick_image(&self) {}
+    fn take_picture(&self) -> Option<(String, Vec<u8>)> {
+        None
+    }
+    fn history_room(&self, ui: &mut egui::Ui) -> egui::Rect {
+        let mut st = starbase_design::ui::version_history::HistoryState::new(starbase_design::ui::version_history::Ymd::new(2026, 11, 30));
+        st.open = true;
+        starbase_design::ui::version_history::reserve_room(ui, &st, 40.0)
+    }
+}
+
+#[test]
+fn the_slide_area_fits_beside_the_history_panel_and_under_the_strip() {
+    use starbase_design::ui::version_history::panel_width;
+    for w in [1280.0_f32, 640.0] {
+        let mut h = Harness::builder().with_size(egui::vec2(w, 800.0)).build_ui_state(
+            |ui, (s, d, left): &mut (State, HistoryDrive, egui::Rect)| {
+                s.app.logic(ui.ctx());
+                let top = ui.available_rect_before_wrap().top();
+                s.shell.ui(&mut s.app, ui, Some(&*d));
+                // What the engine gets for the slide and the thumbnail list.
+                *left = ui.available_rect_before_wrap();
+                assert!(left.top() >= top);
+                s.app.ui(ui);
+            },
+            (
+                State { app: app_with(Services::default()), shell: Shell::new(Mode::Light) },
+                HistoryDrive(FakeDrive { view_only: true, asked: Default::default(), picked: Default::default() }),
+                egui::Rect::NOTHING,
+            ),
+        );
+        h.run_steps(4);
+        let left = h.state().2;
+        assert!(left.right() <= w - panel_width(w) + 0.5, "w={w}: slide area {left:?} runs under the panel");
+        assert!(left.width() > 100.0 && left.height() > 100.0, "w={w}: room left {left:?}");
+        let content = crate::shell::targets(&h.ctx);
+        assert!(content.get("history:content").is_some(), "content target is published");
+    }
 }

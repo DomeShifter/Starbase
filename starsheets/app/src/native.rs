@@ -712,7 +712,8 @@ impl LocalFiles {
                 }
             }
             "new" => shown(launch("starsheets", &["--new".as_ref(), here.as_os_str()]), app),
-            "home" | "home_tab" => shown(launch("starsheets", &["--home".as_ref()]), app),
+            // The desktop Drive has the gallery (New › From a template…).
+            "home" | "home_tab" | "templates" => shown(launch("starsheets", &["--home".as_ref()]), app),
             "copy" => {
                 let Some(d) = app.session.active() else { return };
                 let made = xlsx(&d.wb, "copy.xlsx").and_then(|bytes| {
@@ -877,6 +878,7 @@ impl eframe::App for NativeShell {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        crate::emacs_keys::strip(ctx, raw);
         // Files dropped on the window: uploaded into the folder shown on the home screen; on a
         // spreadsheet, opened (here if it's blank, else in a window of its own).
         for f in std::mem::take(&mut raw.dropped_files) {
@@ -924,6 +926,7 @@ impl eframe::App for NativeShell {
         self.panels.ui(&mut self.app, ui);
         self.messages.ui(&mut self.app, &ctx);
         self.spell.before(&ctx);
+        crate::pasteprompt::before(&ctx);
         self.edit_menu.before(&mut self.app, &ctx);
         self.find.keys(&self.app, &ctx);
         crate::dvpanel::delete_key(&mut self.app);
@@ -950,6 +953,7 @@ impl eframe::App for NativeShell {
         self.panels.protect.warning_ui(&mut self.app, &ctx);
         self.spell.ui(&mut self.app, &ctx);
         self.edit_menu.ui(&mut self.app, &ctx);
+        crate::pasteprompt::ui(&ctx);
         crate::house::style_tooltips(&ctx);
         self.input.end_frame(&ctx);
     }

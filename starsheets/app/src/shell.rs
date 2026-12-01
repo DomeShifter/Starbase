@@ -29,6 +29,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
         "File",
         &[
             Cmd("New spreadsheet", "panel:new", ""),
+            Cmd("New from a template…", "panel:templates", ""),
             Cmd("Open", "panel:open", "Ctrl+O"),
             Cmd("Import", "file.open", ""),
             Cmd("Make a copy", "panel:copy", ""),
@@ -124,6 +125,9 @@ pub const MENUS: &[(&str, &[Item])] = &[
                 ],
             ),
             Sub("Group", &[Cmd("Group", "data.group", "Alt+Shift+→"), Cmd("Ungroup", "data.ungroup", "Alt+Shift+←")]),
+            Cmd("Protected ranges", "panel:protect", ""),
+            Sep,
+            Sub("Hidden sheets", &[Cmd("Show all hidden sheets", "panel:unhideSheets", "")]),
             Sep,
             Sub(
                 "Zoom",
@@ -137,6 +141,8 @@ pub const MENUS: &[(&str, &[Item])] = &[
                     CmdWith("200%", "view.zoom", "", r#"{"percent":200}"#),
                 ],
             ),
+            Cmd("Show the menus", "panel:compact", "Ctrl+Shift+F"),
+            Cmd("Full screen", "panel:fullscreen", "F11"),
         ],
     ),
     (
@@ -149,6 +155,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Sep,
             Cmd("Chart", "panel:chart", ""),
             Cmd("Pivot table", "insert.pivotTable", ""),
+            Cmd("Sparkline", "panel:sparkline", ""),
             Sub("Image", &[Cmd("Insert image in cell", "panel:imageInCell", ""), Cmd("Insert image over cells", "panel:imageOverCells", "")]),
             Sep,
             Sub(
@@ -295,6 +302,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd("Create a filter", "data.filter", ""),
             Sub("Filter views", &[Cmd("Create new filter view", "panel:filterViewNew", ""), Cmd("Save as filter view", "panel:filterViewSave", "")]),
             Cmd("Add a slicer", "insert.slicer", ""),
+            Cmd("Refresh pivot tables", "data.refreshAll", ""),
             Sep,
             Cmd("Protect sheets and ranges", "panel:protect", ""),
             Cmd("Named ranges", "ui:nameManager", ""),
@@ -386,6 +394,60 @@ pub const TOOLBAR: &[Tool] = &[
     Menu("functions", "Functions", FUNCTIONS),
 ];
 
+/// The app's name in the shared compact-mode key (`starbase.compact.sheets`, card 52).
+pub const COMPACT_APP: &str = "sheets";
+/// Room kept at the toolbar's right end for the "Hide the menus" arrow.
+const COMPACT_ARROW_ROOM: f32 = 40.0;
+/// Asks the shell to flip "Hide the menus" (View › Show the menus).
+pub const COMPACT_REQUEST: &str = "starsheets_compact_request";
+/// Whether the menus are hidden, for the View menu's tick (the shell sets it each frame).
+const COMPACT_STATE: &str = "starsheets_compact_state";
+
+/// The toolbar as overflow units: every tool but `Gap`, each with whether a divider follows it.
+pub fn toolbar_units() -> Vec<(&'static Tool, bool)> {
+    let mut out: Vec<(&'static Tool, bool)> = Vec::new();
+    for tool in TOOLBAR {
+        match (tool, out.last_mut()) {
+            (Gap, Some(last)) => last.1 = true,
+            (Gap, None) => {}
+            _ => out.push((tool, false)),
+        }
+    }
+    out
+}
+
+/// A toolbar unit's stable name: its icon (or text), or the control's kind.
+pub fn tool_name(tool: &Tool) -> &'static str {
+    match tool {
+        Btn(icon, ..) | Txt(icon, ..) | Menu(icon, ..) | Colour(icon, ..) => icon,
+        Borders => "borders",
+        Font => "font",
+        FontSize => "fontsize",
+        Zoom => "zoom",
+        Gap => "gap",
+    }
+}
+
+/// A toolbar unit's name in words, without its shortcut (the "..." menu's label).
+pub fn tool_tip(tool: &Tool) -> &'static str {
+    match tool {
+        Btn(_, tip, ..) | Txt(_, tip, ..) | Menu(_, tip, _) | Colour(_, tip, ..) => split_tip(tip).0,
+        Borders => "Borders",
+        Font => "Font",
+        FontSize => "Font size",
+        Zoom => "Zoom",
+        Gap => "",
+    }
+}
+
+/// "Undo (Ctrl+Z)" → ("Undo", "Ctrl+Z"); a tip without a shortcut keeps all its words.
+pub fn split_tip(tip: &'static str) -> (&'static str, &'static str) {
+    match tip.strip_suffix(')').and_then(|t| t.rsplit_once(" (")) {
+        Some((label, keys)) if keys.contains('+') || keys.starts_with('F') => (label, keys),
+        _ => (tip, ""),
+    }
+}
+
 const NUMBER_FORMATS: &[(&str, &str, &str)] = &[
     ("Automatic", "home.numberFormat", r#"{"format":"General"}"#),
     ("Plain text", "home.numberFormat", r#"{"format":"Text"}"#),
@@ -417,7 +479,7 @@ const BORDER_STYLES: &[(&str, &str)] =
 fn line_sample(ui: &Ui, r: egui::Rect, k: usize, on: bool) {
     let p = ui.painter();
     let (x0, x1, y) = (r.left(), r.right(), r.center().y);
-    let c = theme::TEXT;
+    let c = theme::text();
     match BORDER_STYLES[k].1 {
         "medium" => {
             p.hline(x0..=x1, y, Stroke::new(2.0, c));
@@ -540,6 +602,12 @@ pub struct Shell {
     /// Borders menu: the colour and line style the next border is drawn with (to-do row 66).
     border_colour: Option<u32>,
     border_style: usize,
+    /// Card 52: compact mode was read from this browser and F11 was set up (first frame).
+    started: bool,
+    /// How many toolbar tools are in the "..." menu now (test hook).
+    pub toolbar_hidden: usize,
+    /// Whether the menus are folded into one "Menu" button now (test hook).
+    pub menus_folded: bool,
 }
 
 /// What the toolbar shows for the active cell.
@@ -592,9 +660,10 @@ fn params(text: &str) -> serde_json::Value {
 /// rounded grey on hover (#DDE3EA), darker while pressed or while its menu is open (#C9D3DF),
 /// the same as Starbase Docs. (A button drawn with `.frame(false)` would get no fill at all.)
 fn flat(ui: &mut Ui) {
-    use theme::{HOVER, PRESSED};
+    // In dark the light HOVER/PRESSED fills would sit under light text and hide an open menu's name.
+    let (hover, pressed) = if theme::photo_dark() { (theme::hover(), theme::drive_selection()) } else { (theme::HOVER, theme::PRESSED) };
     let w = &mut ui.style_mut().visuals.widgets;
-    for (state, fill) in [(&mut w.inactive, egui::Color32::TRANSPARENT), (&mut w.hovered, HOVER), (&mut w.active, PRESSED), (&mut w.open, PRESSED)] {
+    for (state, fill) in [(&mut w.inactive, egui::Color32::TRANSPARENT), (&mut w.hovered, hover), (&mut w.active, pressed), (&mut w.open, pressed)] {
         state.bg_stroke = Stroke::NONE;
         state.weak_bg_fill = fill;
         state.corner_radius = egui::CornerRadius::same(4);
@@ -611,10 +680,10 @@ fn icon_or_text(ui: &mut Ui, name: &str, tip: &str) -> egui::Response {
 fn tool_button(ui: &mut Ui, name: &str, tip: &str, on: bool) -> egui::Response {
     let b = match icons::icon(name) {
         Some(img) => Button::image(img),
-        None => Button::new(RichText::new(name).size(14.0).color(theme::TEXT_DIM)),
+        None => Button::new(RichText::new(name).size(crate::house::BODY).color(theme::text_dim())),
     };
     // A set fill replaces the hover and pressed fills too: only a button that is on has one.
-    let b = if on { b.fill(theme::ON) } else { b };
+    let b = if on { b.fill(if theme::photo_dark() { theme::drive_selection() } else { theme::ON }) } else { b };
     ui.add(b.min_size(vec2(28.0, 28.0))).on_hover_text(tip)
 }
 
@@ -629,147 +698,248 @@ impl Shell {
         sheets_keys(app, &ctx);
         self.smart.ui(app, &ctx);
         crate::formulaimages::fetch_wanted(&ctx);
-        // Ctrl+Shift+F: hide/show the menus (taken before the grid sees it).
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {
-            self.compact = !self.compact;
+        if !self.started {
+            // Card 52: compact mode is remembered per browser; F11 = View › Full screen.
+            self.started = true;
+            self.compact = starbase_design::browser::load_compact(COMPACT_APP).unwrap_or(false);
+            starbase_design::browser::install_f11();
         }
+        // Ctrl+Shift+F: hide/show the menus (taken before the grid sees it); View › Show the menus.
+        let asked = ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(COMPACT_REQUEST))).is_some();
+        if asked || ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {
+            self.set_compact(!self.compact);
+        }
+        ctx.data_mut(|m| m.insert_temp(egui::Id::unique(COMPACT_STATE), self.compact));
         if !self.compact {
             // No separator lines: Sheets' title, menus and toolbar sit on one plain background.
+            // Card 52: the name and the menus share one row.
             egui::Panel::top("starsheets_title")
                 .show_separator_line(false)
-                .exact_size(64.0)
-                .frame(Frame::NONE.fill(theme::PAGE).inner_margin(Margin { left: 12, right: 16, top: 6, bottom: 0 }))
-                .show(ui, |ui| title_and_menus(app, ui, &mut self.title_draft));
+                .exact_size(starbase_design::header::HEIGHT)
+                .frame(Frame::NONE.fill(theme::page()).inner_margin(Margin { left: 12, right: 16, top: 2, bottom: 2 }))
+                .show(ui, |ui| self.menus_folded = title_and_menus(app, ui, &mut self.title_draft));
+        } else {
+            self.menus_folded = false;
         }
         egui::Panel::top("starsheets_toolbar")
             .show_separator_line(false)
             .exact_size(48.0)
-            .frame(Frame::NONE.fill(theme::PAGE).inner_margin(Margin { left: 12, right: 12, top: 4, bottom: 6 }))
+            .frame(Frame::NONE.fill(theme::page()).inner_margin(Margin { left: 12, right: 12, top: 4, bottom: 6 }))
             .show(ui, |ui| self.toolbar(app, ui));
+        crate::external::bar(ui);
+        crate::importbar::bar(ui);
         self.views.ui(app, ui);
     }
 
     fn toolbar(&mut self, app: &mut SheetApp, ui: &mut Ui) {
         let cur = current(app);
-        Frame::NONE.fill(theme::toolbar()).corner_radius(24.0).inner_margin(Margin::symmetric(12, 4)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_centered(|ui| {
-                flat(ui);
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for tool in TOOLBAR {
-                    match tool {
-                        Btn(icon, tip, id, p) => {
-                            if tool_button(ui, icon, tip, cur.on(id)).clicked() {
-                                if *id == "panel:chart" {
-                                    ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::chartpanel::REQUEST), true));
-                                } else {
-                                    app.run_or_alert(id, params(p));
-                                }
-                            }
-                        }
-                        Txt(text, tip, id, p) => {
-                            let b = ui.add(Button::new(RichText::new(*text).size(15.0).color(theme::TEXT_DIM)).min_size(vec2(28.0, 28.0)));
-                            if b.on_hover_text(*tip).clicked() {
-                                app.run_or_alert(id, params(p));
-                            }
-                        }
-                        Menu(icon, tip, items) => {
-                            let r = match icons::icon(icon) {
-                                Some(img) => ui.menu_button(img, |ui| tool_menu(app, ui, items)).response,
-                                None => {
-                                    ui.menu_button(RichText::new(*icon).size(14.0).color(theme::TEXT_DIM), |ui| tool_menu(app, ui, items)).response
-                                }
-                            };
-                            r.on_hover_text(*tip);
-                        }
-                        Colour(icon, tip, id, reset_label, reset_value) => {
-                            let img = icons::icon(icon);
-                            let _ = reset_label;
-                            let body = |ui: &mut Ui| crate::colourpicker::menu(app, ui, id, reset_value);
-                            let r = match img {
-                                Some(img) => ui.menu_button(img, body).response,
-                                None => ui.menu_button(*icon, body).response,
-                            };
-                            r.on_hover_text(*tip);
-                        }
-                        Borders => self.borders(app, ui),
-                        Font => {
-                            let label = RichText::new(format!("{}  ▾", cur.font)).size(13.0).color(theme::TEXT);
-                            ui.menu_button(label, |ui| {
-                                // Sheets' font menu: each name in its own font, a ✓ by the current one.
-                                menu_style_width(ui, 220.0);
-                                ui.spacing_mut().button_padding.x = 44.0;
-                                egui::ScrollArea::vertical().max_height(crate::house::menu_max_height(ui.ctx()) - 80.0).show(ui, |ui| {
-                                    for f in fonts() {
-                                        let base = egui::FontId::proportional(crate::house::BODY + 1.0);
-                                        let font = match crate::fonts::preview_font(ui.ctx(), f, base.size) {
-                                            // Capitals already match Roboto's height; also meet Roboto's width halfway,
-                                            // so narrow fonts (Impact) and wide ones (Verdana) look about as big.
-                                            Some(p) => {
-                                                let width =
-                                                    |id: egui::FontId| ui.painter().layout_no_wrap(f.to_string(), id, theme::TEXT).size().x.max(1.0);
-                                                let k = (width(base.clone()) / width(p.clone())).sqrt().clamp(0.85, 1.25);
-                                                egui::FontId::new(p.size * k, p.family)
+        let framed = Frame::NONE
+            .fill(if theme::photo_dark() { theme::drive_surface() } else { theme::toolbar() })
+            .corner_radius(24.0)
+            .inner_margin(Margin::symmetric(12, 4))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_centered(|ui| {
+                    flat(ui);
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let look = theme::look();
+                    // Card 52: single buttons overflow into "..." from the right (a Gap line goes
+                    // with the tool before it, so a divider never stands alone).
+                    let out = {
+                        let both = std::cell::RefCell::new((&mut *self, &mut *app));
+                        let cur = &cur;
+                        let mut items: Vec<starbase_design::ui::ToolbarItem> = toolbar_units()
+                            .into_iter()
+                            .map(|(tool, gap)| {
+                                let both = &both;
+                                starbase_design::ui::ToolbarItem {
+                                    name: tool_name(tool),
+                                    draw: Box::new(move |ui: &mut Ui, place| {
+                                        let (shell, app) = &mut *both.borrow_mut();
+                                        match place {
+                                            starbase_design::ui::Place::Bar => {
+                                                shell.tool(app, ui, tool, cur);
+                                                if gap {
+                                                    shell.tool(app, ui, &Gap, cur);
+                                                }
                                             }
-                                            None => base,
-                                        };
-                                        let r = ui.add(
-                                            Button::new(RichText::new(f).font(font).color(theme::TEXT))
-                                                .shortcut_text("")
-                                                .frame_when_inactive(false)
-                                                .min_size(vec2(220.0, crate::house::ROW_HEIGHT)),
-                                        );
-                                        if f == cur.font {
-                                            ui.painter().text(
-                                                r.rect.left_center() + vec2(16.0, 0.0),
-                                                egui::Align2::LEFT_CENTER,
-                                                "✓",
-                                                egui::FontId::proportional(16.0),
-                                                theme::TEXT,
-                                            );
+                                            starbase_design::ui::Place::Menu => shell.menu_tool(app, ui, tool, cur),
                                         }
-                                        if r.clicked() {
-                                            app.run_or_alert("home.fontName", json!({ "name": f }));
-                                            ui.close();
-                                        }
-                                    }
-                                });
-                            })
-                            .response
-                            .on_hover_text("Font");
-                        }
-                        FontSize => self.font_size(app, ui, cur.size),
-                        Zoom => {
-                            ui.menu_button(RichText::new(format!("{}%  ▾", cur.zoom)).size(13.0).color(theme::TEXT), |ui| {
-                                let labels: Vec<String> = ZOOMS.iter().map(|z| format!("{z}%")).collect();
-                                let now = ZOOMS.iter().position(|z| *z == u32::from(cur.zoom));
-                                if let Some(i) = pick_rows(ui, 120.0, &labels, now) {
-                                    app.run_or_alert("view.zoom", json!({ "percent": ZOOMS[i] }));
+                                    }),
                                 }
                             })
-                            .response
-                            .on_hover_text("Zoom");
-                        }
-                        Gap => {
-                            ui.add_space(4.0);
-                            let (r, _) = ui.allocate_exact_size(vec2(1.0, 20.0), Sense::hover());
-                            ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, theme::HOVER));
-                            ui.add_space(4.0);
-                        }
-                    }
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let (icon, tip) = if self.compact {
-                        ("keyboard_arrow_down", "Show the menus (Ctrl+Shift+F)")
-                    } else {
-                        ("keyboard_arrow_up", "Hide the menus (Ctrl+Shift+F)")
+                            .collect();
+                        starbase_design::ui::overflow_toolbar(ui, look, "sheets-toolbar", COMPACT_ARROW_ROOM, icons::icon("more_vert"), &mut items)
                     };
-                    if icon_or_text(ui, icon, tip).clicked() {
-                        self.compact = !self.compact;
+                    self.toolbar_hidden = out.hidden;
+                    if let Some(r) = out.more {
+                        house::target(ui.ctx(), "toolbar:more", r);
                     }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let (icon, tip) = if self.compact {
+                            ("keyboard_arrow_down", "Show the menus (Ctrl+Shift+F)")
+                        } else {
+                            ("keyboard_arrow_up", "Hide the menus (Ctrl+Shift+F)")
+                        };
+                        // Card 52: in compact mode the way back is labelled ("Show menus").
+                        let arrow = if self.compact {
+                            ui.add(house::quiet_with(None, "Show menus", false).min_size(vec2(32.0, 28.0))).on_hover_text(tip)
+                        } else {
+                            icon_or_text(ui, icon, tip)
+                        };
+                        house::target(ui.ctx(), "toolbar:compact", arrow.rect);
+                        if arrow.clicked() {
+                            self.set_compact(!self.compact);
+                        }
+                    });
                 });
             });
-        });
+        house::target(ui.ctx(), "chrome:toolbar", framed.response.rect);
+    }
+
+    /// One toolbar control, drawn in the bar.
+    fn tool(&mut self, app: &mut SheetApp, ui: &mut Ui, tool: &Tool, cur: &Current) {
+        match tool {
+            Btn(icon, tip, id, p) => {
+                if tool_button(ui, icon, tip, cur.on(id)).clicked() {
+                    if *id == "panel:chart" {
+                        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::chartpanel::REQUEST), true));
+                    } else {
+                        app.run_or_alert(id, params(p));
+                    }
+                }
+            }
+            Txt(text, tip, id, p) => {
+                let b = ui.add(Button::new(RichText::new(*text).size(15.0).color(theme::text_dim())).min_size(vec2(28.0, 28.0)));
+                if b.on_hover_text(*tip).clicked() {
+                    app.run_or_alert(id, params(p));
+                }
+            }
+            Menu(icon, tip, items) => {
+                let r = match icons::icon(icon) {
+                    Some(img) => ui.menu_button(img, |ui| tool_menu(app, ui, items)).response,
+                    None => {
+                        ui.menu_button(RichText::new(*icon).size(crate::house::BODY).color(theme::text_dim()), |ui| tool_menu(app, ui, items))
+                            .response
+                    }
+                };
+                r.on_hover_text(*tip);
+            }
+            Colour(icon, tip, id, reset_label, reset_value) => {
+                let img = icons::icon(icon);
+                let _ = reset_label;
+                let body = |ui: &mut Ui| crate::colourpicker::menu(app, ui, id, reset_value);
+                let r = match img {
+                    Some(img) => ui.menu_button(img, body).response,
+                    None => ui.menu_button(*icon, body).response,
+                };
+                r.on_hover_text(*tip);
+            }
+            Borders => self.borders(app, ui),
+            Font => {
+                let label = RichText::new(format!("{}  ▾", cur.font)).size(13.0).color(theme::text());
+                ui.menu_button(label, |ui| {
+                    // Sheets' font menu: each name in its own font, a ✓ by the current one.
+                    menu_style_width(ui, 220.0);
+                    ui.spacing_mut().button_padding.x = 44.0;
+                    egui::ScrollArea::vertical().max_height(crate::house::menu_max_height(ui.ctx()) - 80.0).show(ui, |ui| {
+                        for f in fonts() {
+                            let base = egui::FontId::proportional(crate::house::BODY + 1.0);
+                            let font = match crate::fonts::preview_font(ui.ctx(), f, base.size) {
+                                // Capitals already match Roboto's height; also meet Roboto's width halfway,
+                                // so narrow fonts (Impact) and wide ones (Verdana) look about as big.
+                                Some(p) => {
+                                    let width = |id: egui::FontId| ui.painter().layout_no_wrap(f.to_string(), id, theme::text()).size().x.max(1.0);
+                                    let k = (width(base.clone()) / width(p.clone())).sqrt().clamp(0.85, 1.25);
+                                    egui::FontId::new(p.size * k, p.family)
+                                }
+                                None => base,
+                            };
+                            let r = ui.add(
+                                Button::new(RichText::new(f).font(font).color(theme::text()))
+                                    .shortcut_text("")
+                                    .frame_when_inactive(false)
+                                    .min_size(vec2(220.0, crate::house::ROW_HEIGHT)),
+                            );
+                            if f == cur.font {
+                                ui.painter().text(
+                                    r.rect.left_center() + vec2(16.0, 0.0),
+                                    egui::Align2::LEFT_CENTER,
+                                    "✓",
+                                    egui::FontId::proportional(16.0),
+                                    theme::text(),
+                                );
+                            }
+                            if r.clicked() {
+                                app.run_or_alert("home.fontName", json!({ "name": f }));
+                                ui.close();
+                            }
+                        }
+                    });
+                })
+                .response
+                .on_hover_text("Font");
+            }
+            FontSize => self.font_size(app, ui, cur.size),
+            Zoom => {
+                ui.menu_button(RichText::new(format!("{}%  ▾", cur.zoom)).size(13.0).color(theme::text()), |ui| {
+                    let labels: Vec<String> = ZOOMS.iter().map(|z| format!("{z}%")).collect();
+                    let now = ZOOMS.iter().position(|z| *z == u32::from(cur.zoom));
+                    if let Some(i) = pick_rows(ui, 120.0, &labels, now) {
+                        app.run_or_alert("view.zoom", json!({ "percent": ZOOMS[i] }));
+                    }
+                })
+                .response
+                .on_hover_text("Zoom");
+            }
+            Gap => {
+                ui.add_space(4.0);
+                let (r, _) = ui.allocate_exact_size(vec2(1.0, 20.0), Sense::hover());
+                ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, theme::hover()));
+                ui.add_space(4.0);
+            }
+        }
+    }
+
+    /// One toolbar control that did not fit, drawn as a row of the "..." menu: buttons become a
+    /// labelled menu row (icon, name, shortcut); controls with their own menu keep it, with their
+    /// name beside them.
+    fn menu_tool(&mut self, app: &mut SheetApp, ui: &mut Ui, tool: &Tool, cur: &Current) {
+        match tool {
+            Btn(icon, tip, id, p) | Txt(icon, tip, id, p) => {
+                let (label, keys) = split_tip(tip);
+                let text = RichText::new(label).size(crate::house::BODY).color(theme::text());
+                let b = match icons::icon(icon) {
+                    Some(img) => Button::image_and_text(img, text),
+                    None => Button::new(RichText::new(format!("{icon}   {label}")).size(crate::house::BODY).color(theme::text())),
+                };
+                let b = b.shortcut_text(RichText::new(keys).size(13.0).color(MENU_GREY)).frame_when_inactive(false);
+                let r = ui.add(b.min_size(vec2(ui.available_width(), 32.0)));
+                house::target(ui.ctx(), &format!("more:{}", tool_name(tool)), r.rect);
+                if r.clicked() {
+                    if *id == "panel:chart" {
+                        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::chartpanel::REQUEST), true));
+                    } else {
+                        app.run_or_alert(id, params(p));
+                    }
+                    ui.close();
+                }
+            }
+            _ => {
+                let r = ui.horizontal(|ui| {
+                    flat(ui);
+                    self.tool(app, ui, tool, cur);
+                    ui.label(RichText::new(tool_tip(tool)).size(crate::house::BODY).color(theme::text()));
+                });
+                house::target(ui.ctx(), &format!("more:{}", tool_name(tool)), r.response.rect);
+            }
+        }
+    }
+
+    /// Turns "Hide the menus" on or off and remembers it in this browser (card 52).
+    pub fn set_compact(&mut self, on: bool) {
+        self.compact = on;
+        starbase_design::browser::save_compact(COMPACT_APP, on);
     }
 
     /// Sheets' borders menu: the border presets on the left; on the right the colour and the
@@ -796,7 +966,7 @@ impl Shell {
                     }
                 });
                 let (r, _) = ui.allocate_exact_size(vec2(1.0, 64.0), Sense::hover());
-                ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, theme::DIVIDER));
+                ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, theme::divider()));
                 ui.vertical(|ui| {
                     // The colour button shows the colour in a bar under the pencil.
                     let colour =
@@ -869,7 +1039,7 @@ impl Shell {
                     );
                     let mut picked = None;
                     ui.spacing_mut().button_padding.x = 3.0;
-                    ui.menu_button(RichText::new("▾").size(11.0).color(theme::TEXT_DIM), |ui| {
+                    ui.menu_button(RichText::new("▾").size(11.0).color(theme::text_dim()), |ui| {
                         let labels: Vec<String> = FONT_SIZES.iter().map(u32::to_string).collect();
                         let now = FONT_SIZES.iter().position(|s| f64::from(*s) == f64::from(size));
                         picked = pick_rows(ui, 96.0, &labels, now).map(|i| FONT_SIZES[i]);
@@ -969,89 +1139,92 @@ pub(crate) fn header_name(app: &SheetApp) -> String {
     std::path::Path::new(&shown).file_stem().map_or(shown.clone(), |s| s.to_string_lossy().into_owned())
 }
 
-fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<String>) {
+/// Card 52 (design A5): the two-line header. Logo spanning both lines; line 1 = name (middle
+/// truncated, full name on hover, click to rename) + save chip (= version history); line 2 = the
+/// menus, overflowing into "More"; right block = Search menus, Share, account, always visible.
+/// Returns false (the menus are never folded into one button any more).
+fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<String>) -> bool {
     let name = header_name(app);
     let dirty = app.session.active().is_some_and(|d| d.is_dirty());
-    ui.horizontal(|ui| {
-        // Our own mark (a sheet with a star on a green tile; the favicon is a simplified copy).
-        // A click goes home (files.rs), as Sheets' logo does.
-        let logo = match icons::logo(36.0) {
-            Some(img) => ui.add(img.sense(egui::Sense::click())),
-            None => ui.add(egui::Label::new(RichText::new("★").size(26.0).color(theme::BLUE)).sense(egui::Sense::click())),
-        };
-        if logo.on_hover_text("Starbase Drive").clicked() {
-            ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starsheets_files_request"), "home".to_string()));
+    let look = theme::look();
+    let info = save_info(ui.ctx(), dirty);
+    let viewer = info.kind == starbase_savestate::SaveKind::ViewOnly;
+    #[cfg(target_arch = "wasm32")]
+    // Greyed, never hidden, for viewers and commenters (share_rule, James 2026-11-30).
+    let share = Some(share_state(viewer, crate::share::can_share()));
+    #[cfg(not(target_arch = "wasm32"))]
+    let share = None;
+    let bar = starbase_design::header::Bar { save: &info, dark: theme::photo_dark(), page: theme::page(), comments: None, share, search: true };
+    let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
+    let mut switch = None;
+    let out = starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
+        starbase_design::header::Part::Logo => {
+            // The app logo: a click opens the app switcher (card #51, the same seven apps as Drive's).
+            let sw = starbase_design::topbar::app_switcher(ui, look, icons::logo(starbase_design::topbar::LOGO), "sheets");
+            for (name, rect) in &sw.targets {
+                house::target(ui.ctx(), name, *rect);
+            }
+            switch = sw.chosen;
+            None
         }
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.horizontal(|ui| {
-                rename_box(app, ui, &name, title_draft);
-            });
-            ui.horizontal(|ui| {
-                flat(ui);
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.spacing_mut().button_padding = vec2(7.0, 2.0);
-                for (title, items) in MENUS {
-                    ui.menu_button(RichText::new(*title).size(14.0).color(theme::TEXT), |ui| menu_items(app, ui, items));
-                }
-            });
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            // From the right: your avatar (with its menu), who else is here (to-do 3 row 9), Share,
-            // Files, then the save symbol (to-do 3 row 8).
+        starbase_design::header::Part::Name(room) => {
+            rename_box(app, ui, &name, title_draft, room, !viewer);
+            None
+        }
+        starbase_design::header::Part::Menu(i) => {
+            flat(ui);
+            ui.spacing_mut().button_padding = vec2(starbase_design::header::MENU_PAD, 2.0);
+            let (title, items) = MENUS[i];
+            Some(ui.menu_button(RichText::new(title).size(crate::house::BODY).color(theme::text()), |ui| menu_items(app, ui, items)).response)
+        }
+        starbase_design::header::Part::MoreGroup(i) => {
+            menu_items(app, ui, MENUS[i].1);
+            None
+        }
+        starbase_design::header::Part::Account => {
             #[cfg(target_arch = "wasm32")]
             {
-                crate::account::me_ui(ui);
-                ui.add_space(8.0);
                 if !crate::live::others().is_empty() {
                     crate::account::others_ui(ui);
                     ui.add_space(8.0);
                 }
+                crate::account::me_ui(ui);
             }
-            // Share with a lock, as in Sheets.
-            #[cfg(target_arch = "wasm32")]
-            let share = {
-                let label = RichText::new("Share").size(14.0).color(theme::TEXT);
-                match icons::icon("lock") {
-                    Some(img) => Button::image_and_text(img.fit_to_exact_size(vec2(18.0, 18.0)), label),
-                    None => Button::new(label),
-                }
-                .fill(theme::SHARE)
-                .corner_radius(18.0)
-                .min_size(vec2(96.0, 36.0))
-            };
-            // Files: back to the home screen (the file organiser), in this file's folder. The
-            // logo at the left does the same.
-            #[cfg(target_arch = "wasm32")]
-            let files_button = {
-                let label = RichText::new("Files").size(14.0).color(theme::TEXT);
-                match icons::icon("folder") {
-                    Some(img) => Button::image_and_text(img.fit_to_exact_size(vec2(20.0, 20.0)), label),
-                    None => Button::new(label),
-                }
-                .fill(egui::Color32::WHITE)
-                .stroke(Stroke::new(1.0, theme::BOX))
-                .corner_radius(18.0)
-                .min_size(vec2(92.0, 36.0))
-            };
-            // The desktop app has nothing to share with (its files are on this computer), so it
-            // shows no Share button, as desktop Docs doesn't.
-            #[cfg(target_arch = "wasm32")]
-            {
-                let can = crate::share::can_share();
-                if ui.add_enabled(can, share).on_disabled_hover_text("Sharing needs sign-in on the server").clicked() {
-                    ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::share::REQUEST), ()));
-                }
-                ui.add_space(8.0);
-                if ui.add(files_button).on_hover_text("Your files and folders, in a new tab").clicked() {
-                    ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starsheets_files_request"), "home_tab".to_string()));
-                }
-                ui.add_space(8.0);
-            }
-            save_symbol(ui, dirty);
-        });
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = ui;
+            None
+        }
     });
+    if let Some(slug) = switch {
+        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starsheets_files_request"), format!("app:{slug}")));
+    }
+    for (name, rect) in &out.targets {
+        house::target(ui.ctx(), name, *rect);
+    }
+    // The old name the tests and scripts know.
+    if let Some((_, r)) = out.targets.iter().find(|t| t.0 == "bar:save") {
+        house::target(ui.ctx(), "save-icon", *r);
+    }
+    house::target(ui.ctx(), "chrome:title-menus", ui.min_rect());
+    ui.ctx().data_mut(|m| {
+        m.insert_temp(egui::Id::unique("starbase_bar_state"), (info.kind.word(), ""));
+        m.insert_temp(egui::Id::unique(HEADER_STATE), (out.chip.clone(), out.menus_shown, MENUS.len(), out.gap));
+    });
+    if out.history && info.history {
+        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starsheets_files_request"), "versions".to_string()));
+    }
+    if out.search {
+        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::shortcuts::SEARCH_REQUEST), true));
+    }
+    #[cfg(target_arch = "wasm32")]
+    if out.share {
+        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::share::REQUEST), ()));
+    }
+    false
 }
+
+/// Card 52: the header's state for the test hook: (chip words, menus shown, menus in all, gap).
+pub const HEADER_STATE: &str = "starbase_header_state";
 
 /// Where the open file's saving stands, for the save symbol and the test hook. The words differ
 /// by place ("Saved", "Saved to this computer") but the state doesn't, so nothing matches on the
@@ -1101,54 +1274,41 @@ pub fn set_save_status(ctx: &egui::Context, status: Option<SaveStatus>) {
 }
 
 /// The save symbol's status: what was set, else saved or not by the workbook's changed flag.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the web test hook's only"))]
 pub fn save_status(ctx: &egui::Context, dirty: bool) -> SaveStatus {
     let set = ctx.data(|m| m.get_temp::<SaveStatus>(egui::Id::unique(SAVE_STATUS)));
     set.unwrap_or_else(|| if dirty { SaveStatus::new(SaveState::Problem, "Not saved") } else { SaveStatus::new(SaveState::Saved, "Saved") })
 }
 
-/// The save and change-tracking symbol left of Files (to-do 3 row 8; replaces the "Saved" text
-/// beside the title). A dot shows the state: blue while saving, red when something isn't saved
-/// or the connection is down; none when all is saved. Hover: who changed the file last and when,
-/// then where it is saved. A click opens version history, as Sheets' clock does.
-fn save_symbol(ui: &mut Ui, dirty: bool) {
-    let get = |key: &str| ui.ctx().data(|m| m.get_temp::<String>(egui::Id::unique(key))).unwrap_or_default();
-    let status = save_status(ui.ctx(), dirty);
-    let (last_edit, tip) = (get("starsheets_last_edit"), get("starsheets_save_status_tip"));
-    let dot = match status.state {
-        SaveState::Saved | SaveState::ViewOnly => None,
-        SaveState::Saving => Some(theme::BLUE),
-        SaveState::Connecting | SaveState::Offline | SaveState::Problem => Some(crate::house::ERROR),
+/// What the save-state icon shows: the [`SaveStatus`] with when and who (files.rs, native.rs).
+pub fn save_info(ctx: &egui::Context, dirty: bool) -> starbase_savestate::SaveInfo {
+    use starbase_savestate::{SaveInfo, SaveKind};
+    let get = |key: &str| ctx.data(|m| m.get_temp::<String>(egui::Id::unique(key))).unwrap_or_default();
+    let set = ctx.data(|m| m.get_temp::<SaveStatus>(egui::Id::unique(SAVE_STATUS)));
+    let local = set.as_ref().is_some_and(|s| s.text.contains("this computer"));
+    let (kind, detail) = match set {
+        None if dirty => (SaveKind::Unsaved, String::new()),
+        None => (SaveKind::Saved, String::new()),
+        Some(s) => match s.state {
+            SaveState::Saved => (SaveKind::Saved, get("starsheets_last_edit")),
+            SaveState::Saving => (SaveKind::Saving, String::new()),
+            SaveState::ViewOnly => (SaveKind::ViewOnly, get("starsheets_last_edit")),
+            SaveState::Connecting => (SaveKind::Offline, "Connecting…".to_string()),
+            SaveState::Offline => (SaveKind::Offline, String::new()),
+            SaveState::Problem => (SaveKind::Problem, s.text.trim_start_matches("Not saved").trim_start_matches(':').trim().to_string()),
+        },
     };
-    let button = match icons::icon("history") {
-        Some(img) => Button::image(img.fit_to_exact_size(vec2(24.0, 24.0))),
-        None => Button::new(RichText::new("🕘").size(18.0)),
-    };
-    let r = ui.add(button.frame_when_inactive(false).corner_radius(18.0).min_size(vec2(36.0, 36.0)));
-    if let Some(c) = dot {
-        let at = r.rect.center() + vec2(8.0, -8.0);
-        ui.painter().circle(at, 4.0, c, Stroke::new(1.5, theme::PAGE));
-    }
-    // The live state in words first (the save tip below already covers saving and errors), then
-    // who and when, then where.
-    let mut lines: Vec<String> = Vec::new();
-    if matches!(status.state, SaveState::ViewOnly | SaveState::Connecting | SaveState::Offline) {
-        lines.push(status.text.clone());
-    }
-    if !last_edit.is_empty() {
-        lines.push(last_edit);
-    }
-    if !tip.is_empty() {
-        lines.push(tip);
-    }
-    let r = if lines.is_empty() { r } else { r.on_hover_text(lines.join("\n")) };
-    if r.clicked() {
-        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starsheets_files_request"), "versions".to_string()));
-    }
+    let when = Some(get(SAVE_WHEN)).filter(|w| !w.is_empty());
+    SaveInfo { kind, when, version: None, detail, local, history: !local }
 }
+
+/// The egui memory key holding when the file was last saved, in words.
+pub const SAVE_WHEN: &str = "starsheets_save_when";
 
 /// The Material Symbols icon Sheets shows beside a menu item (docs/sheets-menus.md).
 pub const MENU_ICONS: &[(&str, &str)] = &[
     ("New spreadsheet", "note_add"),
+    ("New from a template…", "note_add"),
     ("Open", "folder_open"),
     ("Import", "upload"),
     ("Make a copy", "content_copy"),
@@ -1260,7 +1420,7 @@ const MENU_GREY: egui::Color32 = egui::Color32::from_rgb(0x80, 0x86, 0x8B);
 /// One menu row: icon (or the same space blank when the menu has icons), 14 px label, and the
 /// shortcut in grey on the right. Rows are 32 px tall and fill the menu's width.
 pub fn menu_row(label: &str, keys: &str, with_icons: bool) -> Button<'static> {
-    let text = RichText::new(label.to_string()).size(14.0).color(theme::TEXT);
+    let text = RichText::new(label.to_string()).size(crate::house::BODY).color(theme::text());
     let b = match (menu_icon(label).filter(|_| with_icons), with_icons) {
         (Some(img), _) => Button::image_and_text(img, text),
         // Keeps the label lined up with its iconed neighbours.
@@ -1304,12 +1464,18 @@ pub fn pick_rows_from(ui: &mut Ui, width: f32, items: &[String], current: Option
     let mut hit = None;
     for (i, label) in items.iter().enumerate() {
         let r = ui.add(
-            Button::new(RichText::new(label).size(crate::house::BODY).color(theme::TEXT))
+            Button::new(RichText::new(label).size(crate::house::BODY).color(theme::text()))
                 .frame_when_inactive(false)
                 .min_size(vec2(width, crate::house::ROW_HEIGHT)),
         );
         if Some(i) == current {
-            ui.painter().text(r.rect.left_center() + vec2(14.0, 0.0), egui::Align2::LEFT_CENTER, "✓", egui::FontId::proportional(16.0), theme::TEXT);
+            ui.painter().text(
+                r.rect.left_center() + vec2(14.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                "✓",
+                egui::FontId::proportional(16.0),
+                theme::text(),
+            );
         }
         if r.clicked() {
             hit = Some(i);
@@ -1323,7 +1489,7 @@ pub fn pick_rows_from(ui: &mut Ui, width: f32, items: &[String], current: Option
 pub fn menu_sep_width(ui: &mut Ui, width: f32) {
     ui.add_space(8.0);
     let (r, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
-    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, theme::DIVIDER));
+    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, theme::divider()));
     ui.add_space(8.0);
 }
 
@@ -1336,7 +1502,7 @@ pub const MENU_LOOK: gridcraft_ui_egui::MenuLook = gridcraft_ui_egui::MenuLook {
     sep: |ui| menu_sep_width(ui, ui.min_rect().width().max(1.0)),
     list_style,
     // The empty shortcut's stretch keeps the label at the left (as in menu_row).
-    list_row: |label| Button::new(RichText::new(label.to_string()).size(14.0).color(theme::TEXT)).shortcut_text(""),
+    list_row: |label| Button::new(RichText::new(label.to_string()).size(crate::house::BODY).color(theme::text())).shortcut_text(""),
     list_item: Some(list_item),
 };
 
@@ -1364,8 +1530,9 @@ const CHIP_GREY: egui::Color32 = egui::Color32::from_rgb(0xE8, 0xEA, 0xED);
 /// without chips and without a colour is plain text. Grey behind the row on hover or keyboard.
 fn list_item(ui: &mut Ui, it: &gridcraft_ui_egui::ListItem<'_>) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(it.size, egui::Sense::click());
+    house::target(ui.ctx(), &format!("list:{}", it.text), rect);
     if r.hovered() || it.selected {
-        ui.painter().rect_filled(rect, 0.0, theme::MENU_HOVER);
+        ui.painter().rect_filled(rect, 0.0, theme::menu_hover());
     }
     let mut x = rect.left() + f32::from(house::MENU_INSET);
     if let Some(ticked) = it.ticked {
@@ -1391,22 +1558,25 @@ fn list_item(ui: &mut Ui, it: &gridcraft_ui_egui::ListItem<'_>) -> egui::Respons
         p.rect_filled(pill, LIST_CHIP_HEIGHT / 2.0, fill);
         p.galley(egui::pos2(pill.left() + LIST_CHIP_PAD, pill.center().y - galley.size().y / 2.0), galley, ink);
     } else {
-        p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, it.text, font, theme::TEXT);
+        p.text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, it.text, font, theme::text());
     }
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, it.ticked.unwrap_or(it.selected), it.text));
     r
 }
 
 /// The spreadsheet's name: click it to rename, like Sheets (Enter keeps, Esc cancels).
-fn rename_box(app: &mut SheetApp, ui: &mut Ui, name: &str, draft: &mut Option<String>) {
+fn rename_box(app: &mut SheetApp, ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, may_rename: bool) {
     let Some(text) = draft.as_mut() else {
-        let r = ui.add(Button::new(RichText::new(name).size(18.0).color(theme::TEXT)).frame_when_inactive(false)).on_hover_text("Rename");
+        // Card 52: cut in the middle to fit; the full name on hover and in the rename box.
+        let shown = starbase_design::header::fit_name(ui, name, room);
+        let button = Button::new(RichText::new(shown).size(starbase_design::header::NAME_TEXT).color(theme::text())).frame_when_inactive(false);
+        let r = ui.add_enabled(may_rename, button).on_hover_text(name).on_disabled_hover_text(name);
         if r.clicked() {
             *draft = Some(name.to_string());
         }
         return;
     };
-    let r = ui.add(egui::TextEdit::singleline(text).font(egui::FontId::proportional(18.0)).desired_width(260.0));
+    let r = ui.add(egui::TextEdit::singleline(text).font(egui::FontId::proportional(18.0)).desired_width(room.max(120.0)));
     if !r.has_focus() && !r.lost_focus() {
         r.request_focus();
     }
@@ -1505,6 +1675,10 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
         ctx.data_mut(|m| m.insert_temp(egui::Id::unique(crate::protectpanel::REQUEST), -1i64));
     } else if id == "panel:customnumber" {
         ctx.data_mut(|m| m.insert_temp(egui::Id::unique(crate::customnumber::REQUEST), true));
+    } else if id == "panel:fullscreen" {
+        starbase_design::browser::toggle_fullscreen();
+    } else if id == "panel:compact" {
+        ctx.data_mut(|m| m.insert_temp(egui::Id::unique(COMPACT_REQUEST), true));
     } else if id == "panel:chart" {
         ctx.data_mut(|m| m.insert_temp(egui::Id::unique(crate::chartpanel::REQUEST), true));
     } else if id == "panel:dropdown" {
@@ -1707,7 +1881,19 @@ fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[Item]) -> f32 {
             Cmd(label, id, keys) | CmdWith(label, id, keys, _) => {
                 let on = entry_enabled(app, id);
                 let text = crate::menuactions::label(&app.session, label);
-                if ui.add_enabled_ui(on, |ui| ui.add_sized([width, 32.0], menu_row(&text, keys, with_icons))).inner.clicked() {
+                let r = ui.add_enabled_ui(on, |ui| ui.add_sized([width, 32.0], menu_row(&text, keys, with_icons))).inner;
+                house::target(ui.ctx(), &text, r.rect);
+                // View › Show the menus: a tick while the menus show (card 52).
+                if *id == "panel:compact" && !ui.ctx().data(|m| m.get_temp::<bool>(egui::Id::unique(COMPACT_STATE))).unwrap_or(false) {
+                    ui.painter().text(
+                        r.rect.left_center() + vec2(ui.spacing().button_padding.x + 9.0, 0.0),
+                        egui::Align2::CENTER_CENTER,
+                        "✓",
+                        egui::FontId::proportional(16.0),
+                        theme::text(),
+                    );
+                }
+                if r.clicked() {
                     let p = match item {
                         CmdWith(.., p) => self::params(p),
                         _ => json!({}),
@@ -1846,6 +2032,7 @@ mod tests {
         }
         let known = [
             "panel:new",
+            "panel:templates",
             "panel:open",
             "panel:copy",
             "panel:bin",
@@ -1864,6 +2051,8 @@ mod tests {
             "panel:customnumber",
             "panel:customcurrency",
             "panel:protect",
+            "panel:fullscreen",
+            "panel:compact",
             "panel:shortcuts",
             "panel:searchMenus",
             "panel:alternatingColours",
@@ -1949,5 +2138,113 @@ mod tests {
             (serde_json::Value::Null, json!(6.0), json!(false))
         );
         assert_eq!(rules(&c), 0);
+    }
+
+    #[test]
+    fn toolbar_units_are_single_tools_with_their_divider() {
+        let units = toolbar_units();
+        assert!(units.iter().all(|(t, _)| !matches!(t, Gap)), "a divider is never a unit of its own");
+        let tools = TOOLBAR.iter().filter(|t| !matches!(t, Gap)).count();
+        assert_eq!(units.len(), tools);
+        let gaps = TOOLBAR.iter().filter(|t| matches!(t, Gap)).count();
+        assert_eq!(units.iter().filter(|u| u.1).count(), gaps, "every divider rides on the tool before it");
+        let mut names: Vec<&str> = units.iter().map(|(t, _)| tool_name(t)).collect();
+        let n = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), n, "toolbar names are unique (hook targets more:<name>)");
+        for (t, _) in &units {
+            assert!(!tool_tip(t).is_empty() && !tool_tip(t).contains('('), "menu label for {}", tool_name(t));
+        }
+    }
+
+    #[test]
+    fn tips_split_into_label_and_keys() {
+        for (tip, want) in [
+            ("Undo (Ctrl+Z)", ("Undo", "Ctrl+Z")),
+            ("Strikethrough (Alt+Shift+5)", ("Strikethrough", "Alt+Shift+5")),
+            ("Insert chart", ("Insert chart", "")),
+            ("Format as currency", ("Format as currency", "")),
+        ] {
+            assert_eq!(split_tip(tip), want);
+        }
+    }
+
+    fn shell_at(width: f32, compact: bool) -> (serde_json::Value, usize, bool) {
+        use gridcraft_engine::Session;
+        use gridcraft_ui_egui::Services;
+        let mut app = SheetApp::new(Session::new(), Services::default());
+        let mut shell = Shell { started: true, compact, ..Default::default() };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(width, 600.0))
+            // The web fonts (with ▾ and friends) load in the browser; a bare harness has egui's only.
+            .allow_missing_glyphs()
+            .build_ui(|ui| shell.ui(&mut app, ui));
+        h.run();
+        let t = house::targets(&h.ctx);
+        drop(h);
+        (t, shell.toolbar_hidden, shell.menus_folded)
+    }
+
+    /// Card 52 (A5): a two-line header (name + save chip over the menus) above the toolbar;
+    /// nothing in "..." on a wide screen.
+    #[test]
+    fn menus_sit_under_the_name_above_the_toolbar() {
+        let (t, hidden, folded) = shell_at(2000.0, false);
+        let y = |k: &str| t[k][1].as_f64().unwrap_or_else(|| panic!("{k} in {t}"));
+        assert!(y("menu:View") > y("header:name") + 15.0, "menus under the name: {t}");
+        assert!(y("chrome:toolbar") > y("menu:View") + 15.0, "toolbar below: {t}");
+        assert!(y("bar:save") < y("menu:View"), "save chip on the name line: {t}");
+        assert_eq!(hidden, 0, "all tools fit at 2000 px");
+        assert!(!folded);
+        assert!(t.get("toolbar:more").is_none_or(|v| v.is_null()));
+        assert!(t.get("menu:More").is_none_or(|v| v.is_null()), "all 8 menus fit: {t}");
+    }
+
+    /// Card 52 (A5): at every width the chip, the search box and the menus stay on screen, the
+    /// right block is never covered, and menus that don't fit go into "More" (never one "Menu").
+    #[test]
+    fn header_holds_at_every_width() {
+        for w in [1280.0, 960.0, 640.0, 500.0] {
+            let (t, _, folded) = shell_at(w, false);
+            let x = |k: &str| t[k][0].as_f64().unwrap_or_else(|| panic!("{w}: {k} in {t}"));
+            assert!(!folded && t.get("menu:Menu").is_none_or(|v| v.is_null()), "{w}: {t}");
+            for k in ["bar:save", "bar:search", "menu:File"] {
+                assert!(x(k) > 0.0 && x(k) < w as f64, "{w}: {k} off screen {t}");
+            }
+            // The left block (chip) ends before the right block (search) starts.
+            assert!(x("bar:save") < x("bar:search"), "{w}: {t}");
+            if w < 600.0 {
+                assert!(t.get("menu:More").is_some_and(|v| !v.is_null()), "{w}: More {t}");
+            }
+        }
+    }
+
+    /// Card 52: compact mode hides the title row; the toolbar (and its arrow) stays.
+    #[test]
+    fn compact_mode_hides_only_the_title_row() {
+        let (t, _, _) = shell_at(1280.0, true);
+        assert!(t.get("chrome:title-menus").is_none_or(|v| v.is_null()), "{t}");
+        assert!(t.get("toolbar:compact").is_some() && t.get("chrome:toolbar").is_some(), "{t}");
+    }
+}
+
+/// The one Share rule (starbase_design::share_rule): greyed, never hidden, for viewers and
+/// commenters (their save state is View only) and files that can't be shared; enabled otherwise.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn share_state(viewer: bool, shareable: bool) -> starbase_design::header::Share {
+    starbase_design::header::Share { enabled: !viewer && shareable, shared_with: None }
+}
+
+#[cfg(test)]
+mod share_rule_tests {
+    use super::share_state;
+    use starbase_design::header::{ShareProbe, probe_share};
+
+    /// Sheets' header: a viewer or commenter sees Share greyed and the note on click; an editor opens it.
+    #[test]
+    fn viewer_greyed_with_note_editor_enabled() {
+        assert_eq!(probe_share(Some(share_state(true, true))), ShareProbe { shown: true, opened: false, note: true });
+        assert_eq!(probe_share(Some(share_state(false, true))), ShareProbe { shown: true, opened: true, note: false });
     }
 }

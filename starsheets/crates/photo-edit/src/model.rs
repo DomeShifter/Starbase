@@ -85,6 +85,18 @@ pub struct Filter {
     pub amount: f32,
 }
 
+/// Most red-eye spots on one photo.
+pub const MAX_RED_EYE: usize = 64;
+
+/// A red-eye spot: centre as fractions of the upright source picture, radius as a fraction of its
+/// shorter side. Applied before rotating and cropping, so it stays on the eye.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RedEye {
+    pub x: f32,
+    pub y: f32,
+    pub r: f32,
+}
+
 /// One photo's edits. `Edits::default()` changes nothing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "RawEdits", into = "RawEdits")]
@@ -109,6 +121,8 @@ pub struct Edits {
     /// Positive = magenta, negative = green (as Lightroom).
     pub tint: i32,
     pub filter: Option<Filter>,
+    /// Red-eye spots, applied first (on the source frame).
+    pub red_eye: Vec<RedEye>,
 }
 
 impl Default for Edits {
@@ -128,14 +142,29 @@ impl Default for Edits {
             temperature: 0,
             tint: 0,
             filter: None,
+            red_eye: Vec::new(),
         }
     }
 }
 
 impl Edits {
+    /// The edits after a quarter turn of what is shown (`left`: anticlockwise), as Google Photos
+    /// does it: the crop turns with the picture, an earlier flip is kept. Four turns one way
+    /// give the edits back.
+    pub fn turned(&self, left: bool) -> Edits {
+        let mut e = self.clone();
+        // Shown = flip(rot(picture)): a turn of what is shown turns the other way underneath when
+        // the picture is flipped.
+        let cw = left == e.flip_h;
+        e.rot90 = (e.rot90 + if cw { 1 } else { 3 }) % 4;
+        let c = e.crop;
+        e.crop = if left { Crop { l: c.t, t: 1.0 - c.r, r: c.b, b: 1.0 - c.l } } else { Crop { l: 1.0 - c.b, t: c.l, r: 1.0 - c.t, b: c.r } };
+        e
+    }
+
     /// True when rendering gives back the same pixels (the aspect hint doesn't count).
     pub fn is_identity(&self) -> bool {
-        self.geometry_is_identity() && self.pixels_are_identity()
+        self.geometry_is_identity() && self.pixels_are_identity() && self.red_eye.is_empty()
     }
 
     /// No rotation, flip, straighten or crop.
@@ -184,6 +213,14 @@ impl Edits {
             if !(-MAX_SLIDER..=MAX_SLIDER).contains(&v) {
                 return Err(EditError(format!("{name} must be -100..=100")));
             }
+        }
+        if self.red_eye.len() > MAX_RED_EYE {
+            return Err(EditError(format!("at most {MAX_RED_EYE} red-eye spots")));
+        }
+        for s in &self.red_eye {
+            check_f("red_eye.x", s.x as f64, 0.0, 1.0)?;
+            check_f("red_eye.y", s.y as f64, 0.0, 1.0)?;
+            check_f("red_eye.r", s.r as f64, 0.001, 0.5)?;
         }
         if let Some(f) = self.filter {
             check_f("filter.amount", f.amount as f64, 0.0, 1.0)?;
@@ -238,6 +275,13 @@ struct RawFilter {
     amount: Option<f64>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct RawRedEye {
+    x: f64,
+    y: f64,
+    r: f64,
+}
+
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct RawEdits {
@@ -256,6 +300,7 @@ struct RawEdits {
     temperature: Option<i64>,
     tint: Option<i64>,
     filter: Option<RawFilter>,
+    red_eye: Option<Vec<RawRedEye>>,
 }
 
 /// f32 → f64 by its shortest decimal form, so 0.1 is written as 0.1, not 0.10000000149011612.
@@ -307,6 +352,18 @@ impl TryFrom<RawEdits> for Edits {
             None => None,
             Some(rf) => Some(Filter { name: rf.name, amount: f("filter.amount", rf.amount, 1.0, 0.0, 1.0)? }),
         };
+        let raw_eyes = r.red_eye.unwrap_or_default();
+        if raw_eyes.len() > MAX_RED_EYE {
+            return Err(EditError(format!("at most {MAX_RED_EYE} red-eye spots")));
+        }
+        let mut red_eye = Vec::with_capacity(raw_eyes.len());
+        for s in raw_eyes {
+            red_eye.push(RedEye {
+                x: f("red_eye.x", Some(s.x), 0.0, 0.0, 1.0)?,
+                y: f("red_eye.y", Some(s.y), 0.0, 0.0, 1.0)?,
+                r: f("red_eye.r", Some(s.r), 0.0, 0.001, 0.5)?,
+            });
+        }
         let e = Edits {
             rot90,
             flip_h: r.flip_h.unwrap_or(false),
@@ -322,6 +379,7 @@ impl TryFrom<RawEdits> for Edits {
             temperature: slider("temperature", r.temperature)?,
             tint: slider("tint", r.tint)?,
             filter,
+            red_eye,
         };
         e.validate()?;
         Ok(e)
@@ -346,6 +404,40 @@ impl From<Edits> for RawEdits {
             temperature: Some(e.temperature as i64),
             tint: Some(e.tint as i64),
             filter: e.filter.map(|f| RawFilter { name: f.name, amount: Some(wide(f.amount)) }),
+            red_eye: if e.red_eye.is_empty() {
+                None
+            } else {
+                Some(e.red_eye.iter().map(|s| RawRedEye { x: wide(s.x), y: wide(s.y), r: wide(s.r) }).collect())
+            },
         }
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+
+    fn same(a: &Edits, b: &Edits) -> bool {
+        let (c, d) = (a.crop, b.crop);
+        a.rot90 == b.rot90 && [c.l - d.l, c.t - d.t, c.r - d.r, c.b - d.b].iter().all(|x| x.abs() < 1e-5)
+    }
+
+    #[test]
+    fn quarter_turns_undo_each_other_and_carry_the_crop() {
+        let mut e = Edits { crop: Crop { l: 0.1, t: 0.2, r: 0.7, b: 0.9 }, ..Edits::default() };
+        for flip in [false, true] {
+            e.flip_h = flip;
+            assert!(same(&e.turned(true).turned(false), &e), "right undoes left (flip {flip})");
+            let mut x = e.clone();
+            for _ in 0..4 {
+                x = x.turned(true);
+            }
+            assert!(same(&x, &e), "four turns (flip {flip})");
+        }
+        e.flip_h = false;
+        assert_eq!(e.turned(true).rot90, 3);
+        assert_eq!(e.turned(false).rot90, 1);
+        e.flip_h = true;
+        assert_eq!(e.turned(true).rot90, 1);
     }
 }

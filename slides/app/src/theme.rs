@@ -3,21 +3,24 @@
 //! dark set); DeckCraft draws the slide list, the canvas and its dialogs with its own light or
 //! dark tokens, switched with its `view.dark` command so both halves always match.
 //!
-//! The choice is View › Theme: Light, Dark or Match the system (the default), kept in the
-//! browser (`localStorage`, key [`KEY`]).
+//! Web Slides takes its appearance from the browser preference in Starbase settings.
+//! Native Slides uses the light appearance.
 
 use deckcraft_ui_egui::SlideApp;
 use egui::Color32;
 use serde_json::json;
+use starbase_design::current::slides as d;
 
-/// Where the choice is kept in the browser.
-pub const KEY: &str = "starslides.theme";
+/// A design-crate colour (`0xRRGGBB`) as an egui colour (all look values live in crates/design).
+const fn rgb(hex: u32) -> Color32 {
+    let [r, g, b] = starbase_design::parts(hex);
+    Color32::from_rgb(r, g, b)
+}
 
-/// View › Theme.
+/// The appearance of the editor shell.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
     #[default]
-    System,
     Light,
     Dark,
 }
@@ -25,27 +28,21 @@ pub enum Mode {
 impl Mode {
     pub fn parse(s: &str) -> Mode {
         match s {
-            "light" => Mode::Light,
             "dark" => Mode::Dark,
-            _ => Mode::System,
+            _ => Mode::Light,
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Mode::System => "system",
             Mode::Light => "light",
             Mode::Dark => "dark",
         }
     }
 
-    /// Whether this choice means dark, with the system's preference for [`Mode::System`].
-    pub fn is_dark(self, ctx: &egui::Context) -> bool {
-        match self {
-            Mode::Light => false,
-            Mode::Dark => true,
-            Mode::System => ctx.input(|i| i.raw.system_theme) == Some(egui::Theme::Dark),
-        }
+    /// Whether this means dark (never the system's preference).
+    pub fn is_dark(self) -> bool {
+        self == Mode::Dark
     }
 }
 
@@ -84,50 +81,50 @@ impl Palette {
     pub fn light() -> Self {
         Palette {
             dark: false,
-            head: Color32::from_rgb(0xF9, 0xFB, 0xFD),
-            toolbar: Color32::from_rgb(0xED, 0xF2, 0xFA),
-            text: Color32::from_rgb(0x1F, 0x1F, 0x1F),
-            text_dim: Color32::from_rgb(0x44, 0x47, 0x46),
-            icon: Color32::from_rgb(0x44, 0x47, 0x46),
-            divider: Color32::from_rgb(0xC7, 0xC7, 0xC7),
-            hover: Color32::from_rgb(0xDD, 0xE3, 0xEA),
-            pressed: Color32::from_rgb(0xC9, 0xD3, 0xDF),
-            on: Color32::from_rgb(0xD3, 0xE3, 0xFD),
-            menu: Color32::WHITE,
-            menu_hover: Color32::from_rgb(0xF1, 0xF3, 0xF4),
-            menu_line: Color32::from_rgb(0xDA, 0xDC, 0xE0),
-            keys: Color32::from_rgb(0x5F, 0x63, 0x68),
-            present: Color32::from_rgb(0xFE, 0xEF, 0xC3),
-            present_text: Color32::from_rgb(0x1F, 0x1F, 0x1F),
-            error: Color32::from_rgb(0xB3, 0x26, 0x1E),
-            notice: Color32::from_rgb(0x8A, 0x5A, 0x00),
-            link: Color32::from_rgb(0x0B, 0x57, 0xD0),
-            on_link: Color32::WHITE,
+            head: rgb(d::LIGHT.head),
+            toolbar: rgb(d::LIGHT.toolbar),
+            text: rgb(d::LIGHT.text),
+            text_dim: rgb(d::LIGHT.text_dim),
+            icon: rgb(d::LIGHT.icon),
+            divider: rgb(d::LIGHT.divider),
+            hover: rgb(d::LIGHT.hover),
+            pressed: rgb(d::LIGHT.pressed),
+            on: rgb(d::LIGHT.on),
+            menu: rgb(d::LIGHT.menu),
+            menu_hover: rgb(d::LIGHT.menu_hover),
+            menu_line: rgb(d::LIGHT.menu_line),
+            keys: rgb(d::LIGHT.keys),
+            present: rgb(d::LIGHT.present),
+            present_text: rgb(d::LIGHT.present_text),
+            error: rgb(d::LIGHT.error),
+            notice: rgb(d::LIGHT.notice),
+            link: rgb(d::LIGHT.link),
+            on_link: rgb(d::LIGHT.on_link),
         }
     }
 
     pub fn dark() -> Self {
         Palette {
             dark: true,
-            head: Color32::from_rgb(0x1B, 0x1B, 0x1B),
-            toolbar: Color32::from_rgb(0x2D, 0x2F, 0x31),
-            text: Color32::from_rgb(0xE3, 0xE3, 0xE3),
-            text_dim: Color32::from_rgb(0xC4, 0xC7, 0xC5),
-            icon: Color32::from_rgb(0xC4, 0xC7, 0xC5),
-            divider: Color32::from_rgb(0x5F, 0x63, 0x68),
-            hover: Color32::from_rgb(0x3C, 0x40, 0x43),
-            pressed: Color32::from_rgb(0x4A, 0x4E, 0x51),
-            on: Color32::from_rgb(0x00, 0x4A, 0x77),
-            menu: Color32::from_rgb(0x2D, 0x2F, 0x31),
-            menu_hover: Color32::from_rgb(0x3C, 0x40, 0x43),
-            menu_line: Color32::from_rgb(0x44, 0x47, 0x4A),
-            keys: Color32::from_rgb(0x9A, 0xA0, 0xA6),
-            present: Color32::from_rgb(0x5C, 0x45, 0x00),
-            present_text: Color32::from_rgb(0xFE, 0xEF, 0xC3),
-            error: Color32::from_rgb(0xF2, 0xB8, 0xB5),
-            notice: Color32::from_rgb(0xF6, 0xC3, 0x5B),
-            link: Color32::from_rgb(0xA8, 0xC7, 0xFA),
-            on_link: Color32::from_rgb(0x06, 0x2E, 0x6F),
+            head: rgb(d::DARK.head),
+            toolbar: rgb(d::DARK.toolbar),
+            text: rgb(d::DARK.text),
+            text_dim: rgb(d::DARK.text_dim),
+            icon: rgb(d::DARK.icon),
+            divider: rgb(d::DARK.divider),
+            hover: rgb(d::DARK.hover),
+            pressed: rgb(d::DARK.pressed),
+            on: rgb(d::DARK.on),
+            menu: rgb(d::DARK.menu),
+            menu_hover: rgb(d::DARK.menu_hover),
+            menu_line: rgb(d::DARK.menu_line),
+            keys: rgb(d::DARK.keys),
+            present: rgb(d::DARK.present),
+            present_text: rgb(d::DARK.present_text),
+            error: rgb(d::DARK.error),
+            notice: rgb(d::DARK.notice),
+            link: rgb(d::DARK.link),
+            on_link: rgb(d::DARK.on_link),
         }
     }
 
@@ -153,7 +150,7 @@ fn brightness(dark: bool) -> deckcraft_ui_egui::theme::Brightness {
 pub fn state(app: &SlideApp, mode: Mode, ctx: &egui::Context) -> serde_json::Value {
     json!({
         "mode": mode.name(),
-        "dark": mode.is_dark(ctx),
+        "dark": mode.is_dark(),
         "deckcraftDark": app.ui.brightness == brightness(true),
         "eguiDark": ctx.global_style().visuals.dark_mode,
     })

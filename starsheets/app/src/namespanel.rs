@@ -2,11 +2,11 @@
 //! "Add a range", and an editor of just a name and a range (no scope or comment). Takes over
 //! GridCraft's Name Manager and Define Name dialogs.
 
-use egui::{RichText, Stroke, Ui, vec2};
+use egui::{RichText, Ui};
 use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
-use crate::{house, theme};
+use crate::house;
 
 const PANEL_W: f32 = 320.0;
 
@@ -109,32 +109,17 @@ impl NamesPanel {
         if !self.open {
             return;
         }
-        egui::Panel::right("starsheets_names").exact_size(PANEL_W + 32.0 + house::SCROLL_ROOM).resizable(false).frame(house::panel_frame()).show(
-            ui,
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Named ranges").size(16.0).color(theme::TEXT));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if house::close_button(ui) {
-                            self.close();
-                        }
-                    });
-                });
-                if !self.open {
-                    return;
-                }
-                ui.add_space(house::S);
-                egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(house::panel_scroll_height(ui)).show(ui, |ui| {
-                    house::form_style(ui);
-                    ui.set_width(PANEL_W);
-                    if self.draft.is_some() {
-                        self.editor(app, ui);
-                    } else {
-                        self.list(app, ui);
-                    }
-                });
-            },
-        );
+        let closed = crate::panels::framed(ui, "starsheets_names", "Named ranges", "names", |ui| {
+            ui.set_width(PANEL_W);
+            if self.draft.is_some() {
+                self.editor(app, ui);
+            } else {
+                self.list(app, ui);
+            }
+        });
+        if closed {
+            self.close();
+        }
     }
 
     fn list(&mut self, app: &mut SheetApp, ui: &mut Ui) {
@@ -149,7 +134,9 @@ impl NamesPanel {
                     .collect()
             })
             .unwrap_or_default();
-        if ui.add(house::link("+ Add a range")).clicked() {
+        let add = ui.add(house::link("+ Add a range"));
+        house::target(ui.ctx(), "names:add", add.rect);
+        if add.clicked() {
             self.add(app);
             return;
         }
@@ -158,13 +145,8 @@ impl NamesPanel {
             house::note(ui, "No named ranges yet. A named range lets formulas say =SUM(Sales) instead of =SUM(B2:B50).");
         }
         for (name, range) in names {
-            let r = ui.add(
-                egui::Button::new(RichText::new(&name).size(house::BODY).strong().color(theme::TEXT))
-                    .right_text(RichText::new(&range).size(house::NOTE).color(theme::TEXT_DIM))
-                    .frame_when_inactive(false)
-                    .min_size(vec2(PANEL_W, 44.0)),
-            );
-            ui.painter().hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(1.0, theme::DIVIDER));
+            let r = house::pick_row(ui, &name, Some(&range));
+            house::target(ui.ctx(), &format!("names:row:{name}"), r.rect);
             if r.clicked() {
                 self.draft = Some(Draft { old: Some(name.clone()), name, range, error: None });
             }
@@ -174,19 +156,15 @@ impl NamesPanel {
     fn editor(&mut self, app: &mut SheetApp, ui: &mut Ui) {
         let Some(d) = self.draft.as_mut() else { return };
         house::label(ui, "Name", "Letters, numbers and _ (no spaces), not like a cell (A1).");
-        ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(PANEL_W).margin(vec2(house::M, house::S + 1.0)));
+        house::text_box(ui, "names:name", &mut d.name, "");
         house::gap(ui);
         house::label(ui, "Range", "");
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut d.range).desired_width(PANEL_W - 40.0 - house::S).margin(vec2(house::M, house::S + 1.0)));
-            let pick = match crate::icons::icon("grid_on") {
-                Some(img) => egui::Button::image(img.fit_to_exact_size(vec2(20.0, 20.0))),
-                None => egui::Button::new("⊞"),
-            };
-            if ui.add(pick.frame(false).min_size(vec2(36.0, 36.0))).on_hover_text("Use the selected cells").clicked() {
-                d.range = selection(app);
-            }
-        });
+        house::text_box(ui, "names:range", &mut d.range, "");
+        let pick = ui.add(house::link("Use the selected cells"));
+        house::target(ui.ctx(), "names:use_selection", pick.rect);
+        if pick.clicked() {
+            d.range = selection(app);
+        }
         if let Some(e) = &d.error {
             ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
         }

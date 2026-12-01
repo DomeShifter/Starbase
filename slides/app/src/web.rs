@@ -60,8 +60,9 @@ pub fn start() {
                         return Ok(Box::new(presenter) as Box<dyn eframe::App>);
                     }
                     let inbox: Inbox = Inbox::default();
-                    let mode = crate::theme::Mode::parse(&crate::prefs::get(crate::theme::KEY).unwrap_or_default());
-                    let shell = Shell::new(mode);
+                    let mode = if drive_dark() { crate::theme::Mode::Dark } else { crate::theme::Mode::Light };
+                    let mut shell = Shell::new(mode);
+                    shell.appearance = Some(watch_appearance(&cc.egui_ctx));
                     let mut services = services(inbox.clone(), cc.egui_ctx.clone(), shell.presenter_flag());
                     if let Some(bridge) = &app_bridge {
                         bridge.connect(&mut services, cc.egui_ctx.clone());
@@ -96,6 +97,7 @@ pub fn start() {
                     let hook = crate::testhook::TestHook::install(&cc.egui_ctx);
                     let fonts = Rc::new(Cell::new(0));
                     crate::fonts::fetch_more(fonts.clone(), cc.egui_ctx.clone());
+                    crate::spelling::start(cc.egui_ctx.clone());
                     Ok(Box::new(WebShell {
                         app,
                         inbox,
@@ -124,6 +126,35 @@ pub fn start() {
             }
         }
     });
+}
+
+/// The shared Starbase appearance preference, saved by the Drive settings.
+fn drive_dark() -> bool {
+    web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item("starbase_drive_dark").ok().flatten())
+        .as_deref()
+        == Some("1")
+}
+
+/// The account's dark setting, kept current when Settings (another tab or the Drive frame) changes
+/// it, as Docs does.
+fn watch_appearance(ctx: &egui::Context) -> Rc<Cell<bool>> {
+    let dark = Rc::new(Cell::new(drive_dark()));
+    if let Some(window) = web_sys::window() {
+        let setting = dark.clone();
+        let ctx = ctx.clone();
+        let changed = wasm_bindgen::closure::Closure::<dyn Fn()>::new(move || {
+            let next = drive_dark();
+            if setting.replace(next) != next {
+                ctx.request_repaint();
+            }
+        });
+        if window.add_event_listener_with_callback("storage", changed.as_ref().unchecked_ref()).is_ok() {
+            changed.forget();
+        }
+    }
+    dark
 }
 
 fn query() -> String {
@@ -185,6 +216,11 @@ impl eframe::App for WebShell {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        crate::emacs_keys::strip(ctx, raw);
+        if crate::shell::take_alt_slash(&mut raw.events) {
+            self.shell.search_key = true;
+            ctx.request_repaint();
+        }
         // Browsers cannot read dropped files synchronously: consume this pass's drops here and
         // deliver them through the inbox once read.
         for f in std::mem::take(&mut raw.dropped_files) {
@@ -280,7 +316,7 @@ fn push_inbox(inbox: &Inbox, event: InboxEvent) {
 fn guard_unload(dirty: Rc<Cell<bool>>) -> Result<(), String> {
     let window = web_sys::window().ok_or("no window")?;
     let guard = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::BeforeUnloadEvent)>::new(move |e: web_sys::BeforeUnloadEvent| {
-        if crate::server::unsaved() || dirty.get() {
+        if crate::shell::should_guard_unload(dirty.get(), crate::server::unsaved()) {
             e.prevent_default();
             e.set_return_value("unsaved");
         }

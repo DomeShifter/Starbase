@@ -60,7 +60,10 @@ enum Reply {
     RenamedId(String, String),
     Download(String, Vec<u8>),
     /// Version history's list, or why it couldn't be had.
-    History(Result<Vec<crate::versions::Version>, String>),
+    /// A page of version history; `true` = an older page (`history?before=`).
+    History(Result<crate::versions::Page, String>, bool),
+    /// A restore of this version went through.
+    Restored(String),
     /// A version's content (its id, the .xlsx bytes), to show read-only.
     VersionBytes(String, Result<Vec<u8>, String>),
     /// A version was named: list again.
@@ -228,8 +231,13 @@ impl Files {
         {
             link.saved = at;
         }
-        let last_edit =
-            live.as_ref().and_then(|l| l.last_edit.clone()).map(|e| format!("Last edit was {} by {}", ago(e.at), e.by)).unwrap_or_default();
+        let last_edit = live.as_ref().and_then(|l| l.last_edit.clone()).map(|e| format!("Last edit by {}", e.by)).unwrap_or_default();
+        let when = self
+            .link
+            .as_ref()
+            .filter(|l| app.session.active().is_some_and(|d| d.uid == l.doc) && l.saved > 0)
+            .map(|l| ago(l.saved))
+            .unwrap_or_default();
         use crate::shell::{SaveState, SaveStatus};
         let status = if let Some(l) = live {
             Some(l.status)
@@ -250,6 +258,7 @@ impl Files {
         ctx.data_mut(|m| {
             m.insert_temp(egui::Id::unique(STATUS_TIP), tip);
             m.insert_temp(egui::Id::unique(LAST_EDIT), last_edit);
+            m.insert_temp(egui::Id::unique(crate::shell::SAVE_WHEN), when);
         });
     }
 
@@ -294,6 +303,11 @@ impl Files {
             "new" => {
                 open_url(&format!("{}?new=1", page_url("")));
             }
+            // File › New from a template…: the Drive's gallery in a new tab, for this file's folder.
+            "templates" => {
+                let dir = self.link.as_ref().map(|l| format!("&dir={}", enc(&l.folder))).unwrap_or_default();
+                open_url(&format!("{}?templates=1{dir}", page_url("")));
+            }
             // The home screen, in this file's folder.
             // The Files button: the home screen in a new tab, at this file's folder.
             "home_tab" => {
@@ -311,6 +325,13 @@ impl Files {
                 }
                 None => go_to(""),
             },
+            // The app switcher (card #51): Drive's home at that app's page.
+            app if app.starts_with("app:") => {
+                let url = starbase_design::topbar::switch_url(&page_url(""), &app[4..]);
+                if let Some(w) = web_sys::window() {
+                    let _ = w.location().set_href(&url);
+                }
+            }
             "versions" => {
                 if self.link.is_some() {
                     self.history.show();
@@ -322,10 +343,20 @@ impl Files {
                 let Some(d) = app.session.active() else { return };
                 let Ok(bytes) = xlsx(&d.wb, "copy.xlsx") else { return };
                 let name = format!("Copy of {}", d.title);
-                send(Method::Post, format!("{API}?name={}", enc(&name)), Some(bytes), None, self.inbox.clone(), ctx.clone(), |_, _, body| {
-                    let v: Json = serde_json::from_slice(&body).unwrap_or_default();
-                    Reply::Navigate(v["id"].as_str().unwrap_or("").to_string())
-                });
+                // A copy of a spreadsheet whose web content is blocked stays blocked (external.rs).
+                let outside = if crate::external::allowed() { "" } else { "&imported=1" };
+                send(
+                    Method::Post,
+                    format!("{API}?name={}{outside}", enc(&name)),
+                    Some(bytes),
+                    None,
+                    self.inbox.clone(),
+                    ctx.clone(),
+                    |_, _, body| {
+                        let v: Json = serde_json::from_slice(&body).unwrap_or_default();
+                        Reply::Navigate(v["id"].as_str().unwrap_or("").to_string())
+                    },
+                );
             }
             "details" => self.details = true,
             "bin" => {
@@ -428,9 +459,13 @@ impl Files {
                     self.browser.error = Some(e);
                 }
             }
-            Reply::History(list) => self.history.loaded(list),
+            Reply::History(page, more) => self.history.loaded(page, more),
+            Reply::Restored(v) => self.history.restored(&v),
             Reply::HistoryReload => self.history_ask(app, ctx, crate::versions::Ask::Load),
-            Reply::HistoryError(e) => self.history.error = Some(e),
+            Reply::HistoryError(e) => {
+                self.history.panel.restoring = false;
+                self.history.error = Some(e);
+            }
             Reply::VersionBytes(id, bytes) => {
                 if self.history.open && self.history.selected == id {
                     let name = self.link.as_ref().map(|l| l.name.clone()).unwrap_or_else(|| "version.xlsx".into());
@@ -450,11 +485,11 @@ impl Files {
                             app.session.close_document(i);
                         }
                         let doc = app.session.active().map_or(0, |d| d.uid);
+                        // As the server does on opening (Google Sheets' Clip and the imports,
+                        // kept in StarSheets' section of the file), so both have the same
+                        // workbook and the server needn't send it again (live.rs Hello `have`).
+                        starsheets_sync::from_host_recalc(&mut app.session);
                         if let Some(d) = app.session.active_mut() {
-                            // As the server does on opening (Google Sheets' Clip, kept in
-                            // StarSheets' section of the file), so both have the same workbook and
-                            // the server needn't send it again (live.rs Hello `have`).
-                            starsheets_sync::clip_from_host(Arc::make_mut(&mut d.wb));
                             d.title = stem(&name);
                             d.path = None;
                             d.saved = d.wb.clone();
@@ -503,7 +538,7 @@ impl Files {
             match gridcraft_engine::io::open_bytes(&name, &bytes).and_then(|(wb, _)| gridcraft_engine::io::save_bytes(&wb, "import.xlsx")) {
                 Ok(xlsx) => send(
                     Method::Post,
-                    format!("{API}?name={}", enc(&stem(&name))),
+                    format!("{API}?name={}&imported=1", enc(&stem(&name))),
                     Some(xlsx),
                     None,
                     self.inbox.clone(),
@@ -523,8 +558,19 @@ impl Files {
     fn autosave(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
         let now = gridcraft_ui_egui::monotonic_ms();
         let Some(d) = app.session.active() else { return };
+        // A new spreadsheet that has just arrived on the server as it was before its first edits:
+        // those edits are live editing's to send (as changes the server can undo), in a moment.
+        // Saving here too put them in the file first, and the first edit could not be undone.
+        // Only a tab that is closing or hidden before live editing connected saves them itself.
+        let waiting = self.link.as_ref().is_some_and(|l| l.doc == d.uid)
+            && app.session.sync_log.as_ref().is_some_and(|steps| steps.iter().any(|s| s.doc == d.uid));
+        let leaving_new = (waiting || crate::live::new_file_unsent(d.uid)) && flush_flag();
+        if waiting && !leaving_new {
+            ctx.request_repaint();
+            return;
+        }
         // A file open for live editing is saved by the server.
-        if crate::live::handles(d.uid) {
+        if crate::live::handles(d.uid) && !leaving_new {
             return;
         }
         let key = (d.uid, Arc::as_ptr(&d.wb) as usize);
@@ -541,7 +587,8 @@ impl Files {
             return;
         }
         // The tab is closing or being hidden (index.html sets the flag): save now, don't wait.
-        let flush = take_flush_flag() || now_wanted;
+        let closing = take_flush_flag();
+        let flush = closing || now_wanted;
         if now - self.changed_at < SAVE_AFTER && !flush {
             ctx.request_repaint_after(std::time::Duration::from_millis(400));
             return;
@@ -558,6 +605,12 @@ impl Files {
         };
         self.busy = true;
         match self.link.clone().filter(|l| l.doc == doc) {
+            // A file whose version is unknown cannot be saved over: the server would refuse, and
+            // sending it without could overwrite someone else's changes.
+            Some(l) if l.version.is_empty() => {
+                self.busy = false;
+                self.error = Some("Not saved: this file's version is unknown, so saving could overwrite someone else's changes. Open it again from the home screen.".into());
+            }
             Some(l) => {
                 let inbox = self.inbox.clone();
                 let (sent2, bytes2) = (sent.clone(), bytes.clone());
@@ -575,7 +628,20 @@ impl Files {
                     }
                 });
             }
-            None => post_new(doc, sent, bytes, title, &self.new_folder, self.inbox.clone(), ctx.clone()),
+            None => {
+                // A new spreadsheet goes up as it was before its first edits, which then follow as
+                // live changes, so the server can undo them (live.rs). Not while the tab closes:
+                // then everything goes now.
+                let base = if closing { None } else { crate::live::new_file_base(app, doc) };
+                let (sent, bytes) = match base.map(|b| xlsx(&b, "book.xlsx").map(|x| (b, x))) {
+                    Some(Ok(pair)) => pair,
+                    Some(Err(_)) | None => {
+                        app.session.sync_log = None;
+                        (sent, bytes)
+                    }
+                };
+                post_new(doc, sent, bytes, title, &self.new_folder, self.inbox.clone(), ctx.clone());
+            }
         }
     }
 
@@ -632,11 +698,34 @@ impl Files {
 
     /// Version history as the test hook reports it: `{selected, versions, shown}`, or null.
     pub fn history_state(&self) -> Json {
-        if !self.history.open {
+        // The shared panel's own snapshot (open, selected place, can_restore, toast, …), plus
+        // what Sheets knows: history mode, the version ids, the rows' two lines.
+        let mut snap: Json = serde_json::from_str(&self.history.panel.snapshot()).unwrap_or_default();
+        if !self.history.open && self.history.panel.toast.is_none() {
             return Json::Null;
         }
-        let ids: Vec<&str> = self.history.list.iter().flatten().map(|v| v.id.as_str()).collect();
-        json!({ "selected": self.history.selected, "versions": ids, "shown": self.history.preview.is_some(), "error": self.history.error })
+        if let Some(m) = snap.as_object_mut() {
+            let ids: Vec<&str> = self.history.list.iter().flatten().map(|v| v.id.as_str()).collect();
+            let lines: Vec<String> = self.history.rows().iter().map(|r| format!("{} | {}", r.first_line(), r.second_line())).collect();
+            m.insert("open".into(), json!(self.history.open));
+            m.insert("panel_open".into(), json!(self.history.panel.open));
+            m.insert("selected_id".into(), json!(self.history.selected));
+            m.insert("versions".into(), json!(ids));
+            m.insert("rows".into(), json!(lines));
+            m.insert("shown".into(), json!(self.history.preview.is_some()));
+            // The shown version's own active cell and where it sits on screen: clicks and the wheel
+            // move these (the open file underneath, reported at the top level, stays put).
+            let shown = self.history.preview.as_ref().and_then(|p| p.session.active().map(|d| (p, d.selection.active)));
+            m.insert(
+                "preview".into(),
+                shown.map_or(
+                    Json::Null,
+                    |(p, a)| json!({"active": a.a1(), "activeXY": crate::linkcard::cell_rect(p, a).map(|r| json!([r.center().x, r.center().y]))}),
+                ),
+            );
+            m.insert("error_text".into(), json!(self.history.error));
+        }
+        snap
     }
 
     /// Version history in place of the spreadsheet: the view, then what it asked for. The shown
@@ -652,14 +741,51 @@ impl Files {
         }
     }
 
+    /// "Restored … Undo" on the page after a restore, and what its Undo asks for.
+    pub fn history_toast(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
+        self.history.toast(ctx);
+        for ask in self.history.take_asks() {
+            self.history_ask(app, ctx, ask);
+        }
+    }
+
     fn history_ask(&mut self, app: &mut SheetApp, ctx: &egui::Context, ask: crate::versions::Ask) {
         use crate::versions::{Ask, CURRENT};
         let Some(l) = self.link.clone() else { return };
         let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
         match ask {
             Ask::Load => get_then(format!("{API}/{}/history", l.id), inbox, ctx2, |r| {
-                Reply::History(r.map(|b| crate::versions::parse(&serde_json::from_slice(&b).unwrap_or_default())))
+                Reply::History(r.map(|b| crate::versions::parse(&serde_json::from_slice(&b).unwrap_or_default())), false)
             }),
+            Ask::More(before) => get_then(format!("{API}/{}/history?before={}", l.id, enc(&before)), inbox, ctx2, |r| {
+                Reply::History(r.map(|b| crate::versions::parse(&serde_json::from_slice(&b).unwrap_or_default())), true)
+            }),
+            // Undo a restore: the newest "Before restore" version the server kept goes back.
+            Ask::Undo => {
+                let list = format!("{API}/{}/history", l.id);
+                wasm_bindgen_futures::spawn_local(async move {
+                    let reply = match fetch(Method::Get, &list, None, None).await {
+                        Ok((s, _, b)) if s < 400 => {
+                            let page = crate::versions::parse(&serde_json::from_slice(&b).unwrap_or_default());
+                            match page.list.iter().find(|v| v.auto == crate::versions::BEFORE_RESTORE) {
+                                Some(v) => {
+                                    let url = format!("{API}/{}/versions/{}/restore", l.id, enc(&v.id));
+                                    match fetch(Method::Post, &url, None, None).await {
+                                        Ok((s, ..)) if s < 400 => Reply::Navigate(l.id),
+                                        Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, "undo failed")),
+                                        Err(e) => Reply::HistoryError(e),
+                                    }
+                                }
+                                None => Reply::HistoryError("Nothing to undo.".into()),
+                            }
+                        }
+                        Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, "undo failed")),
+                        Err(e) => Reply::HistoryError(e),
+                    };
+                    inbox.borrow_mut().push(reply);
+                    ctx2.request_repaint();
+                });
+            }
             // The file as it is now is the open workbook: no need to fetch it.
             Ask::Show(id) if id == CURRENT => {
                 let doc = app
@@ -680,7 +806,10 @@ impl Files {
                 let url = format!("{API}/{}/versions/{}/restore", l.id, enc(&v));
                 wasm_bindgen_futures::spawn_local(async move {
                     let reply = match fetch(Method::Post, &url, None, None).await {
-                        Ok((s, ..)) if s < 400 => Reply::Navigate(l.id),
+                        Ok((s, ..)) if s < 400 => {
+                            inbox.borrow_mut().push(Reply::Restored(v));
+                            Reply::Navigate(l.id)
+                        }
                         Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, "restore failed")),
                         Err(e) => Reply::HistoryError(e),
                     };
@@ -1044,10 +1173,15 @@ fn open_tab(id: &str) -> bool {
     web_sys::window().and_then(|w| w.open_with_url_and_target(&page_url(id), "_blank").ok().flatten()).is_some()
 }
 
+/// Whether the page asked for an immediate save (closing or hiding the tab).
+fn flush_flag() -> bool {
+    web_sys::window().is_some_and(|w| js_sys::Reflect::get(&w, &"__ssFlushNow".into()).is_ok_and(|v| v.is_truthy()))
+}
+
 /// Whether the page asked for an immediate save (closing or hiding the tab); clears the request.
 fn take_flush_flag() -> bool {
     let Some(w) = web_sys::window() else { return false };
-    let on = js_sys::Reflect::get(&w, &"__ssFlushNow".into()).is_ok_and(|v| v.is_truthy());
+    let on = flush_flag();
     if on {
         let _ = js_sys::Reflect::set(&w, &"__ssFlushNow".into(), &false.into());
     }
@@ -1130,8 +1264,23 @@ pub(crate) async fn fetch(
     body: Option<Vec<u8>>,
     if_match: Option<String>,
 ) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
+    fetch_with_timeout(method, url, body, if_match, None).await
+}
+
+/// What a request that ran out of time fails with (see [`fetch_with_timeout`]).
+pub(crate) const TIMED_OUT: &str = "the file server did not answer in time";
+
+/// [`fetch`] that gives up after `timeout_ms` (the request is aborted and fails with [`TIMED_OUT`]),
+/// so a stalled server can't leave a save "pending" for ever.
+pub(crate) async fn fetch_with_timeout(
+    method: Method,
+    url: &str,
+    body: Option<Vec<u8>>,
+    if_match: Option<String>,
+    timeout_ms: Option<i32>,
+) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
     let _writing = (!matches!(method, Method::Get)).then(Writing::new);
-    let (status, headers, bytes) = fetch_inner(method, url, body, if_match).await?;
+    let (status, headers, bytes) = fetch_inner(method, url, body, if_match, timeout_ms).await?;
     // A session made through single sign-on has ended: the server says it can be renewed at the
     // provider without asking, and account.rs does that at a quiet moment instead of showing the
     // sign-in box.
@@ -1141,9 +1290,50 @@ pub(crate) async fn fetch(
     Ok((status, headers, bytes))
 }
 
-async fn fetch_inner(method: Method, url: &str, body: Option<Vec<u8>>, if_match: Option<String>) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
+async fn fetch_inner(
+    method: Method,
+    url: &str,
+    body: Option<Vec<u8>>,
+    if_match: Option<String>,
+    timeout_ms: Option<i32>,
+) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
     let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
     let init = web_sys::RequestInit::new();
+    let w = web_sys::window().ok_or("no window")?;
+    // The timer aborts the request (and the body read); `fired` tells that apart from a network error.
+    let fired = Rc::new(std::cell::Cell::new(false));
+    let timer = match timeout_ms {
+        Some(ms) => {
+            let controller = web_sys::AbortController::new().map_err(js)?;
+            init.set_signal(Some(&controller.signal()));
+            let fired = fired.clone();
+            let abort = wasm_bindgen::closure::Closure::once_into_js(move || {
+                fired.set(true);
+                controller.abort();
+            });
+            Some(w.set_timeout_with_callback_and_timeout_and_arguments_0(abort.unchecked_ref(), ms).map_err(js)?)
+        }
+        None => None,
+    };
+    let result = fetch_send(&w, &init, method, url, body, if_match).await;
+    if let Some(handle) = timer {
+        w.clear_timeout_with_handle(handle);
+    }
+    if fired.get() && result.is_err() {
+        return Err(TIMED_OUT.into());
+    }
+    result
+}
+
+async fn fetch_send(
+    w: &web_sys::Window,
+    init: &web_sys::RequestInit,
+    method: Method,
+    url: &str,
+    body: Option<Vec<u8>>,
+    if_match: Option<String>,
+) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
+    let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
     init.set_method(match method {
         Method::Get => "GET",
         Method::Post => "POST",
@@ -1153,7 +1343,7 @@ async fn fetch_inner(method: Method, url: &str, body: Option<Vec<u8>>, if_match:
     if let Some(b) = body {
         // A small save survives the tab closing straight after (the browser's keepalive limit is 64 KB).
         if b.len() < 60_000 {
-            let _ = js_sys::Reflect::set(&init, &"keepalive".into(), &true.into());
+            let _ = js_sys::Reflect::set(init, &"keepalive".into(), &true.into());
         }
         init.set_body(&js_sys::Uint8Array::from(b.as_slice()));
     }
@@ -1162,8 +1352,7 @@ async fn fetch_inner(method: Method, url: &str, body: Option<Vec<u8>>, if_match:
         headers.set("If-Match", &v).map_err(js)?;
     }
     init.set_headers(&headers);
-    let req = web_sys::Request::new_with_str_and_init(url, &init).map_err(js)?;
-    let w = web_sys::window().ok_or("no window")?;
+    let req = web_sys::Request::new_with_str_and_init(url, init).map_err(js)?;
     let resp: web_sys::Response = wasm_bindgen_futures::JsFuture::from(w.fetch_with_request(&req))
         .await
         .map_err(|_| "the file server can't be reached".to_string())?
@@ -1258,6 +1447,9 @@ fn get_then(url: String, inbox: Rc<RefCell<Vec<Reply>>>, ctx: egui::Context, the
 /// The server's `error` text, or `what` and the status.
 fn server_error(status: u16, body: &[u8], what: &str) -> String {
     let v: Json = serde_json::from_slice(body).unwrap_or_default();
+    if v["error"].as_str().is_some_and(|e| e.trim().eq_ignore_ascii_case("no such file")) {
+        return crate::home::said(&v, status);
+    }
     v["error"].as_str().map_or_else(|| format!("{what} ({status})"), str::to_string)
 }
 
@@ -1265,8 +1457,11 @@ fn server_error(status: u16, body: &[u8], what: &str) -> String {
 fn version_preview(app: &SheetApp, name: &str, bytes: &[u8]) -> Result<SheetApp, String> {
     let (mut wb, _) = gridcraft_engine::io::open_bytes(name, bytes).map_err(|e| gridcraft_ui_egui::clean_error(&e.to_string()))?;
     // As a file opened for editing gets (Google's Clip, from StarSheets' part of the file).
-    starsheets_sync::clip_from_host(&mut wb);
-    let doc = gridcraft_engine::DocState::from_saved(wb, None, stem(name), gridcraft_engine::Trust::FromFile);
+    let imports = starsheets_sync::from_host(&mut wb);
+    let mut doc = gridcraft_engine::DocState::from_saved(wb, None, stem(name), gridcraft_engine::Trust::FromFile);
+    if imports {
+        doc.calc.recalc_all(Arc::make_mut(&mut doc.wb));
+    }
     Ok(version_app(app, doc))
 }
 

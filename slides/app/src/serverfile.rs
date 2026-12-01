@@ -155,8 +155,10 @@ impl Store for ServerDoc {
     }
 
     fn write(&mut self, _name: &str, bytes: &[u8]) -> Result<(), WriteError> {
-        let version = (!self.version.is_empty()).then(|| self.version.clone());
-        let r = self.api.call("PUT", &format!("api/files/{}", enc(&self.id)), Some(bytes), version.as_deref()).map_err(WriteError::Other)?;
+        if self.version.is_empty() {
+            return Err(WriteError::Other("this file's version is unknown, so saving could overwrite someone else's changes; open it again".into()));
+        }
+        let r = self.api.call("PUT", &format!("api/files/{}", enc(&self.id)), Some(bytes), Some(&self.version)).map_err(WriteError::Other)?;
         match r.status {
             200 | 201 => {
                 self.took(&r);

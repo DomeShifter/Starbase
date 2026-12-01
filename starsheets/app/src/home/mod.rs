@@ -22,24 +22,55 @@ use crate::store::{Backend, Method, enc};
 use crate::theme;
 
 mod actions;
+mod activity;
+mod audioface;
 mod bin;
+mod filepreview;
+mod filters;
+mod folder_upload;
+mod header;
+mod history;
 mod input;
 mod items;
+#[cfg(target_arch = "wasm32")]
+mod kanban;
+mod kanban_spell;
+mod musicbar;
+mod notes;
 mod photo_edit;
 mod photos;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use photos::decode_web;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use photos::said;
+/// "Scan for new photos now", run by Settings > Photos (account.rs).
+#[cfg(target_arch = "wasm32")]
+pub(crate) use photos::scan::ScanNow as PhotosScan;
+mod commands;
+mod sharing;
 mod sidebar;
+mod templates;
 #[cfg(target_arch = "wasm32")]
 mod test;
+pub(crate) mod textpreview;
+mod undo;
+mod video;
 mod viewer;
+mod viewopts;
 
 const LEFT: f32 = 256.0;
 const TOP: f32 = 64.0;
 const CARD_W: f32 = 216.0;
 const CARD_H: f32 = 196.0;
 const PIC_H: f32 = 144.0;
+/// Height of a card's second text line (date / owner), dropped when dates are off.
+const SUB_H: f32 = 16.0;
 const CHIP_H: f32 = 48.0;
 const ROW: f32 = 40.0;
 /// Starbase Drive's accent: Google Drive's blue (drop targets, dialog buttons), not Sheets' green.
+/// Keep the Locked implementation and stored data while its browser controls are retired.
+pub(crate) const LOCKED_PHOTOS_VISIBLE: bool = !cfg!(target_arch = "wasm32");
+
 const ACCENT: Color32 = house::BLUE;
 /// Preview pictures fetched at once.
 const THUMBS_AT_ONCE: usize = 4;
@@ -62,9 +93,13 @@ struct FileRow {
     role: String,
     starred: bool,
     shared: bool,
+    /// My own active share of it (None: not mine, or not shared), for the "Sharing" view.
+    sharing: Option<sharing::MyShare>,
     opened: Option<i64>,
     /// Who saved the last change (username), when known.
     changed_by: String,
+    /// Who mentioned you in a comment here (username), until you open the file.
+    mentioned_by: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -74,6 +109,7 @@ struct FolderRow {
     role: String,
     starred: bool,
     shared: bool,
+    sharing: Option<sharing::MyShare>,
     /// The colour you gave it (house::FOLDER_COLOURS), if any.
     colour: Option<Color32>,
 }
@@ -98,22 +134,48 @@ enum View {
     Mine(String),
     /// Shared with me: the tops (None) or inside a shared folder.
     Shared(Option<String>),
+    /// What I'm sharing right now: my files and folders that other people or a link can open.
+    Sharing,
     Recent,
     Starred,
     Bin,
+    /// Storage used, and my files biggest first.
+    Storage,
     /// The server owner's view of every folder ("" = everyone's folders).
     Everyone(String),
+    /// A file-type page of the app selector (card 68): every spreadsheet, document or presentation
+    /// I can open ("sheet", "doc", "slides", as in the Type chip), newest first, with a New button.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    Kind(&'static str),
 }
 
 enum Reply {
     Listed(Json),
+    /// Settings > Folders (`api/library-paths`).
+    PhotoPaths(Json),
     Bin(Vec<BinRow>),
+    /// Storage figures: used, in the bin, free on the disk (None: unknown).
+    Storage(u64, u64, Option<u64>),
     Refresh,
+    /// A picture pasted into the Photos folder shown: list it again.
+    PhotosPasted,
     NewFolder(String),
     Thumb(String, String, Option<egui::ColorImage>),
     Download(String, Vec<u8>),
     /// Who has access to the item in Details.
     Access(Item, Json),
+    /// A file's Activity list (file id, answer).
+    Activity(String, Json),
+    /// A file's version history (file id, answer).
+    Versions(String, Json),
+    /// One request of an undoable action answered: what it did (None: nothing), or why not.
+    Did(u64, Result<Option<undo::Step>, String>),
+    /// One request of an undo answered.
+    Undone(Result<Option<(String, Option<String>)>, String>),
+    /// The files whose text matches a search: (the search, [(file id, snippet)]).
+    Found(String, Vec<(String, String)>),
+    /// One folder inside an extra folder (or a search in it), read when opened.
+    Lazy(Json),
     Error(String),
 }
 
@@ -123,11 +185,12 @@ enum Thumb {
     None,
 }
 
-/// The Move to… picker: what's being moved, the folder picked, and which tree rows are open.
+/// The Move to… / Copy to… picker (card #71): what's being moved or copied, and the picker.
 struct MoveTo {
     items: Vec<Item>,
-    target: Option<String>,
-    expanded: HashSet<String>,
+    /// Move (true) or copy (false).
+    cut: bool,
+    pick: crate::folderpick::FolderPick,
 }
 
 /// A move that hands things to someone else, waiting for "Move" in the question.
@@ -139,6 +202,17 @@ struct PendingMove {
 
 #[derive(Default)]
 pub struct Home {
+    #[cfg(target_arch = "wasm32")]
+    kanban: Option<kanban::Kanban>,
+    /// The board named in the address bar, opened when the file list arrives (kanban.rs).
+    #[cfg(target_arch = "wasm32")]
+    pending_board: Option<String>,
+    /// Starbase Notes, when a notebook is open or being chosen (notes/).
+    #[cfg(target_arch = "wasm32")]
+    notes: Option<notes::Notes>,
+    /// The notebook named in the address bar, opened when the file list arrives (notes/app.rs).
+    #[cfg(target_arch = "wasm32")]
+    pending_notes: Option<String>,
     /// Where the files are: the server, or a folder on disk in the desktop app (store.rs).
     store: Backend,
     /// Shown instead of a spreadsheet (the page was opened without ?file=, ?new or ?folder=).
@@ -150,9 +224,23 @@ pub struct Home {
     files: Vec<FileRow>,
     folders: Vec<FolderRow>,
     bin: Vec<BinRow>,
+    /// Bytes used by my files, bytes in my bin, free bytes on the disk (from api/usage).
+    storage: Option<(u64, u64, Option<u64>)>,
     /// My own folder ("" without accounts), whether I'm the server's owner, the tops of "Shared
     /// with me", and everyone's names.
     space: String,
+    /// Absent before configuration; a configured but missing library has no path.
+    photo_library: Option<Option<String>>,
+    my_files_library: Option<Option<String>>,
+    /// The other folders picked for Photos (Settings > Folders), besides the main one.
+    photo_extras: Vec<String>,
+    /// The extra folders granted to me (card 133): Drive lists them on the left. Their contents
+    /// come one folder at a time when opened (`api/files?folder=`), never with the whole list.
+    extra_folders: Vec<String>,
+    /// Extra-folder listings asked for ("folder\nsearch"), and whether the last one stopped early.
+    lazy_asked: HashSet<String>,
+    /// The searches whose answer was cut short (each answer says so, replies can arrive in any order).
+    lazy_capped: HashSet<String>,
     admin: bool,
     accounts: bool,
     shared_folders: Vec<String>,
@@ -163,7 +251,18 @@ pub struct Home {
     back: Vec<View>,
     forward: Vec<View>,
     expanded: HashSet<String>,
+    /// The left-bar folder tree (card tree, PR 2): expanded rows, "Find a folder", focus.
+    ftree: crate::foldertree::Tree,
+    /// Drive's "how much to show" switch: true = Include subfolders (remembered, `tree_scope_drive`).
+    scope_all: bool,
+    /// Extra folders whose first listing came back, or failed (the tree's Loading / Failed rows).
+    lazy_done: HashSet<String>,
+    lazy_failed: HashSet<String>,
+    /// The narrow-window "Menu" drawer (folders; Drive's pages join it later) is open.
+    menu_open: bool,
     list: bool,
+    /// List columns and grid cards (viewopts.rs).
+    vo: viewopts::ViewOpts,
     /// Sort: by (0 name, 1 date modified, 2 size), Z–A / newest / largest first, and whether
     /// folders are mixed in with files instead of kept at the top.
     sort_by: u8,
@@ -171,16 +270,43 @@ pub struct Home {
     mixed: bool,
     /// Details: the item shown, and who has access to it (from the server) once known.
     details: Option<(Item, Option<Json>)>,
+    /// Details: 0 = Details, 1 = Activity; and the Activity list once it arrives (file id, list).
+    details_tab: usize,
+    activity: Option<(String, Json)>,
+    /// Details › Versions: the file's history (file id, answer).
+    versions: Option<(String, Json)>,
+    /// Details › Versions: the shared panel's state (selection, groups, ⋮, naming).
+    version_st: Option<starbase_design::ui::version_history::HistoryState>,
     search: String,
+    /// Alt+/ (search every command) and Ctrl+/ (keyboard shortcuts): commands.rs.
+    palette: starbase_cmdsearch::Palette,
+    /// Files whose text holds the search words (id → snippet), for the search in `found_for`.
+    found: HashMap<String, String>,
+    found_for: String,
+    /// Whether grid cards carry a second line (date on, or an owner/snippet line somewhere): sets the card height.
+    card_sub: bool,
+    /// The search last sent to the server for text matches.
+    asked: String,
+    /// The chips under the search box (filters.rs).
+    filters: filters::Filters,
     selected: Vec<Item>,
     anchor: Option<Item>,
     clipboard: Option<(Vec<Item>, bool)>,
+    /// The last Photos paste (test hook): what went where, or why nothing did.
+    photo_paste_log: Option<String>,
     renaming: Option<(Item, String, bool)>,
     /// A folder just made with New folder: shown first until it has been named (then the list
     /// sorts it), as in Drive.
     just_made: Option<String>,
+    /// The "+ New" menu (Drive's or Photos') was open in the last frame (test hook).
+    new_open: bool,
     dragging: Option<Vec<Item>>,
+    /// The bin's "Delete forever?" dialog: `Some(None)` = empty the whole bin, `Some(Some(name))` = one item.
     confirm_purge: Option<Option<String>>,
+    /// Which empty page was drawn in the last frame ("folder", "recent", "starred", "search", "bin", ...), for the test hook.
+    empty_kind: Option<&'static str>,
+    /// "Sharing" view: the row whose "Stop sharing" was clicked once (the next click does it).
+    confirm_stop: Option<Item>,
     pending_move: Option<PendingMove>,
     /// Move to…: the folder picker, open for these items.
     move_to: Option<MoveTo>,
@@ -188,9 +314,23 @@ pub struct Home {
     fetching: usize,
     /// "View as photos" (photos.rs, viewer.rs).
     photos: photos::PhotoMode,
+    photo_nav: photos::shell::Navigation,
+    /// The file preview over the Drive (filepreview.rs), when open.
+    file_preview: Option<filepreview::FilePreview>,
+    /// The music bar at the bottom (musicbar.rs): there only once a sound file was opened.
+    music: Option<musicbar::MusicBar>,
+    /// Where each file was last drawn (id → screen rect), for the test hook's real clicks.
+    tile_rects: HashMap<String, egui::Rect>,
+    /// The rows of the last right-click menu drawn (label, screen rect), for the test hook's real clicks.
+    menu_rects: Vec<(String, egui::Rect)>,
+    /// What Ctrl+Z undoes, and the "Moved to … Undo" note (undo.rs).
+    undo: undo::Undo,
     error: Option<String>,
     /// A folder to open once the list arrives (?dir= in the address).
     open_dir: Option<String>,
+    /// An app page to open once the list arrives (?app= in the address, card #51).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    open_app: Option<String>,
     /// The desktop app's "Connect to a server…" (remote.rs).
     #[cfg(not(target_arch = "wasm32"))]
     connect: crate::remote::Connect,
@@ -204,6 +344,57 @@ pub struct Home {
 #[cfg(not(target_arch = "wasm32"))]
 const RELIST_MS: f64 = 10_000.0;
 
+/// Whether a path is inside someone's extra folders (`<account>/starbase-mounts/…`).
+fn in_extra(path: &str) -> bool {
+    path.split('/').nth(1) == Some("starbase-mounts")
+}
+
+/// The file and folder rows of a files listing (the whole Drive, or one extra folder).
+fn parse_rows(v: &Json) -> (Vec<FileRow>, Vec<FolderRow>) {
+    let s = |x: &Json, k: &str| x[k].as_str().unwrap_or("").to_string();
+    let files: Vec<FileRow> = v["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| FileRow {
+            id: s(f, "id"),
+            name: s(f, "name"),
+            folder: s(f, "folder"),
+            modified: f["modified"].as_i64().unwrap_or(0),
+            size: f["size"].as_u64().unwrap_or(0),
+            version: s(f, "version"),
+            owner: s(f, "owner"),
+            role: f["role"].as_str().unwrap_or("owner").into(),
+            starred: f["starred"].as_bool().unwrap_or(false),
+            shared: f["shared"].as_bool().unwrap_or(false),
+            sharing: sharing::MyShare::parse(&f["sharing"]),
+            opened: f["opened"].as_i64(),
+            changed_by: s(f, "changed_by"),
+            mentioned_by: s(f, "mentioned_by"),
+        })
+        .collect();
+    let info = v["folder_info"].as_object().cloned().unwrap_or_default();
+    let folders: Vec<FolderRow> = v["folders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f.as_str())
+        .map(|p| {
+            let i = info.get(p).cloned().unwrap_or_default();
+            FolderRow {
+                path: p.into(),
+                owner: s(&i, "owner"),
+                role: i["role"].as_str().unwrap_or("owner").into(),
+                starred: i["starred"].as_bool().unwrap_or(false),
+                shared: i["shared"].as_bool().unwrap_or(false),
+                sharing: sharing::MyShare::parse(&i["sharing"]),
+                colour: house::folder_colour(i["colour"].as_str().unwrap_or("")),
+            }
+        })
+        .collect();
+    (files, folders)
+}
+
 fn name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
@@ -212,8 +403,17 @@ fn parent_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(p, _)| p)
 }
 
+fn join(folder: &str, name: &str) -> String {
+    if folder.is_empty() { name.to_string() } else { format!("{folder}/{name}") }
+}
+
 fn space_of(path: &str) -> &str {
     path.split('/').next().unwrap_or("")
+}
+
+/// `path` is `top` or inside it; the empty top ("" = everything) holds every path.
+pub(super) fn in_scope(path: &str, top: &str) -> bool {
+    top.is_empty() || under(path, top)
 }
 
 fn under(path: &str, top: &str) -> bool {
@@ -241,25 +441,65 @@ fn call(
     body: Option<Vec<u8>>,
     then: impl FnOnce(Vec<u8>) -> Reply + 'static,
 ) {
+    call_any(store, inbox, ctx, method, url, body, move |r| match r {
+        Ok(bytes) => then(bytes),
+        Err((_, e)) => Reply::Error(e),
+    });
+}
+
+/// As [`call`], but `then` also gets a refusal: (status, the server's words). 401 asks to sign
+/// in and comes back with empty words.
+fn call_any(
+    store: &Backend,
+    inbox: &Rc<RefCell<Vec<Reply>>>,
+    ctx: &egui::Context,
+    method: Method,
+    url: String,
+    body: Option<Vec<u8>>,
+    then: impl FnOnce(Result<Vec<u8>, (u16, String)>) -> Reply + 'static,
+) {
+    call_any_if(store, inbox, ctx, method, url, body, None, then);
+}
+
+/// As [`call_any`], with an `If-Match` header (`*` = replace the file on purpose).
+#[allow(clippy::too_many_arguments)]
+fn call_any_if(
+    store: &Backend,
+    inbox: &Rc<RefCell<Vec<Reply>>>,
+    ctx: &egui::Context,
+    method: Method,
+    url: String,
+    body: Option<Vec<u8>>,
+    if_match: Option<String>,
+    then: impl FnOnce(Result<Vec<u8>, (u16, String)>) -> Reply + 'static,
+) {
     let (inbox2, ctx2) = (inbox.clone(), ctx.clone());
-    store.call(
+    // Kept for the console line below, so an error on screen can be traced to its request.
+    let (what, path) = (format!("{method:?}"), url.split('?').next().unwrap_or("").to_string());
+    store.call_if(
         ctx,
         method,
         &url,
         body,
+        if_match,
         Box::new(move |answer| {
+            match &answer {
+                Ok((s, _)) if *s >= 400 => log::warn!("request {what} /{path} failed: {s}"),
+                Err(e) => log::warn!("request {what} /{path} failed: {e}"),
+                _ => {}
+            }
             let reply = match answer {
-                Ok((s, bytes)) if s < 400 => then(bytes),
+                Ok((s, bytes)) if s < 400 => then(Ok(bytes)),
                 Ok((401, _)) => {
                     #[cfg(target_arch = "wasm32")]
                     crate::account::ask_sign_in();
-                    Reply::Error(String::new())
+                    then(Err((401, String::new())))
                 }
                 Ok((s, bytes)) => {
                     let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
-                    Reply::Error(v["error"].as_str().map_or(format!("The server said {s}."), str::to_string))
+                    then(Err((s, crate::home::photos::said(&v, s))))
                 }
-                Err(e) => Reply::Error(e),
+                Err(e) => then(Err((0, e))),
             };
             inbox2.borrow_mut().push(reply);
             ctx2.request_repaint();
@@ -269,6 +509,18 @@ fn call(
 
 fn refresh_after(_: Vec<u8>) -> Reply {
     Reply::Refresh
+}
+
+/// A white page picture recoloured for the dark look: white becomes the dark card colour and dark ink
+/// becomes the dark text colour (lightness flipped), both from the shared design crate.
+fn dark_page_picture(mut img: egui::ColorImage) -> egui::ColorImage {
+    let (bg, ink) = (theme::card(), theme::text());
+    for px in img.pixels.iter_mut() {
+        let [r, g, b, a] = px.to_srgba_unmultiplied();
+        let light = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0;
+        *px = bg.lerp_to_gamma(ink, 1.0 - light).gamma_multiply(a as f32 / 255.0);
+    }
+    img
 }
 
 fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
@@ -319,6 +571,125 @@ impl Home {
         if self.view == Some(View::Bin) {
             self.load_bin(ctx);
         }
+        self.load_storage(ctx);
+    }
+
+    /// Takes the Photos folder list: every available folder besides the main one. With more than
+    /// one folder, the library starts on all of them.
+    fn take_photo_paths(&mut self, v: &Json) {
+        let root = self.photos_root().unwrap_or("").to_string();
+        let extras: Vec<String> = v["photos"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| e["available"].as_bool() != Some(false))
+            .filter_map(|e| e["path"].as_str().map(str::to_string))
+            .filter(|p| !p.is_empty() && !(under(p, &root) && in_extra(p) == in_extra(&root)))
+            .collect();
+        if extras != self.photo_extras {
+            let first = self.photo_extras.is_empty();
+            self.photo_extras = extras;
+            if first && !self.photo_extras.is_empty() && self.photo_nav.photos_folder.is_none() {
+                self.photos.shell.scope = photos::shell::Scope::All;
+                self.photos.sub = true;
+                self.photos.reset_folder();
+            }
+        }
+    }
+
+    /// Reads one folder of an extra folder (or searches below it), once per folder and search.
+    fn ask_lazy(&mut self, ctx: &egui::Context, folder: &str, q: &str) {
+        if !self.lazy_asked.insert(format!("{folder}\n{q}")) {
+            return;
+        }
+        let search = if q.is_empty() { String::new() } else { format!("&q={}", enc(q)) };
+        let url = format!("api/files?folder={}{search}", enc(folder));
+        let failed = serde_json::json!({ "lazy_failed": folder });
+        call_any(&self.store, &self.inbox, ctx, Method::Get, url, None, move |r| match r {
+            Ok(b) => Reply::Lazy(serde_json::from_slice(&b).unwrap_or(failed)),
+            Err(_) => Reply::Lazy(failed),
+        });
+    }
+
+    /// The folder shown, when it is inside an extra folder, is read when it is opened; a search
+    /// there looks below the folder (the server stops at a few hundred matches).
+    fn lazy_tick(&mut self, ctx: &egui::Context) {
+        let Some(View::Mine(p)) = self.view.clone() else { return };
+        if !self.accounts || !in_extra(&p) {
+            return;
+        }
+        let q = self.search.trim().to_string();
+        if q.chars().count() == 1 {
+            return;
+        }
+        self.ask_lazy(ctx, &p, &q);
+    }
+
+    fn take_lazy(&mut self, v: Json) {
+        if let Some(f) = v["lazy_failed"].as_str() {
+            self.lazy_failed.insert(f.to_string());
+            return;
+        }
+        let Some(folder) = v["lazy"].as_str().map(str::to_string) else { return };
+        self.lazy_failed.remove(&folder);
+        self.lazy_done.insert(folder.clone());
+        let searched = !v["q"].as_str().unwrap_or("").is_empty();
+        if v["capped"].as_bool().unwrap_or(false) {
+            self.lazy_capped.insert(v["q"].as_str().unwrap_or("").to_string());
+        }
+        let (files, folders) = parse_rows(&v);
+        if !searched {
+            self.files.retain(|f| f.folder != folder);
+            self.folders.retain(|f| f.path != folder && parent_of(&f.path) != folder);
+        }
+        let ids: HashSet<String> = self.files.iter().map(|f| f.id.clone()).collect();
+        let paths: HashSet<String> = self.folders.iter().map(|f| f.path.clone()).collect();
+        self.files.extend(files.into_iter().filter(|f| !ids.contains(&f.id)));
+        self.folders.extend(folders.into_iter().filter(|f| !paths.contains(&f.path)));
+    }
+
+    /// Where a search looks: inside the extra folder shown (only there), else everywhere but
+    /// the extra folders (their rows are only the parts opened so far).
+    fn search_scope(&self) -> Option<&str> {
+        match &self.view {
+            Some(View::Mine(p)) if in_extra(p) => Some(p.as_str()),
+            _ => None,
+        }
+    }
+
+    fn load_storage(&mut self, ctx: &egui::Context) {
+        call(&self.store, &self.inbox, ctx, Method::Get, "api/usage".into(), None, |b| {
+            let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+            Reply::Storage(v["used"].as_u64().unwrap_or(0), v["bin"].as_u64().unwrap_or(0), v["free"].as_u64())
+        });
+    }
+
+    /// Search also looks inside files: asks the server which files' text holds the words (once
+    /// per search; an answer for an older search is dropped when it arrives).
+    fn ask_text_matches(&mut self, ctx: &egui::Context) {
+        let q = self.search.trim().to_string();
+        if q == self.asked {
+            return;
+        }
+        self.asked = q.clone();
+        if q.chars().count() < 2 {
+            self.found.clear();
+            self.found_for.clear();
+            return;
+        }
+        let url = format!("api/content-search?q={}", enc(&q));
+        let q2 = q.clone();
+        call_any(&self.store, &self.inbox, ctx, Method::Get, url, None, move |r| {
+            let hits = r.ok().and_then(|b| serde_json::from_slice::<Json>(&b).ok()).map(|v| {
+                v["hits"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter().filter_map(|h| Some((h["id"].as_str()?.to_string(), h["snippet"].as_str().unwrap_or("").to_string()))).collect()
+                    })
+                    .unwrap_or_default()
+            });
+            Reply::Found(q2, hits.unwrap_or_default())
+        });
     }
 
     fn load_bin(&mut self, ctx: &egui::Context) {
@@ -344,51 +715,34 @@ impl Home {
         let s = |x: &Json, k: &str| x[k].as_str().unwrap_or("").to_string();
         self.accounts = v.get("space").is_some();
         self.space = s(&v, "space");
+        let library = |key| v.get(key).map(|path| path.as_str().map(str::to_string));
+        let photos = library("photo_library");
+        if self.photo_library != photos {
+            self.photo_library = photos;
+            self.photos.reset_library();
+        }
+        self.my_files_library = library("my_files_library");
         self.admin = v["admin"].as_bool().unwrap_or(!self.accounts);
-        self.files = v["files"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|f| FileRow {
-                id: s(f, "id"),
-                name: s(f, "name"),
-                folder: s(f, "folder"),
-                modified: f["modified"].as_i64().unwrap_or(0),
-                size: f["size"].as_u64().unwrap_or(0),
-                version: s(f, "version"),
-                owner: s(f, "owner"),
-                role: f["role"].as_str().unwrap_or("owner").into(),
-                starred: f["starred"].as_bool().unwrap_or(false),
-                shared: f["shared"].as_bool().unwrap_or(false),
-                opened: f["opened"].as_i64(),
-                changed_by: s(f, "changed_by"),
-            })
-            .collect();
-        let info = v["folder_info"].as_object().cloned().unwrap_or_default();
-        self.folders = v["folders"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|f| f.as_str())
-            .map(|p| {
-                let i = info.get(p).cloned().unwrap_or_default();
-                FolderRow {
-                    path: p.into(),
-                    owner: s(&i, "owner"),
-                    role: i["role"].as_str().unwrap_or("owner").into(),
-                    starred: i["starred"].as_bool().unwrap_or(false),
-                    shared: i["shared"].as_bool().unwrap_or(false),
-                    colour: house::folder_colour(i["colour"].as_str().unwrap_or("")),
-                }
-            })
-            .collect();
+        let (files, folders) = parse_rows(&v);
+        // Rows read from extra folders aren't in the whole list: keep them; the folder shown is
+        // read again (below).
+        let kept_files: Vec<FileRow> = std::mem::take(&mut self.files).into_iter().filter(|f| in_extra(&f.folder)).collect();
+        let kept_folders: Vec<FolderRow> = std::mem::take(&mut self.folders).into_iter().filter(|f| in_extra(&f.path)).collect();
+        self.files = files.into_iter().filter(|f| !in_extra(&f.folder)).chain(kept_files).collect();
+        self.folders = folders.into_iter().filter(|f| !in_extra(&f.path)).chain(kept_folders).collect();
+        self.extra_folders = v["extra_folders"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
+        self.lazy_asked.clear();
         let list = |k: &str| v["shared"][k].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>();
         self.shared_folders = list("folders");
         self.shared_files = list("files");
         self.people = v["people"].as_array().into_iter().flatten().map(|p| (s(p, "username"), Person { name: s(p, "name") })).collect();
-        if self.view.is_none() {
-            self.view = Some(View::Mine(self.space.clone()));
-            self.expanded.insert(format!("mine:{}", self.space));
+        if self.view.is_none() || matches!(&self.view, Some(View::Mine(path)) if !self.drive_path(path)) {
+            if let Some(root) = self.mine_root().map(str::to_string) {
+                self.expanded.insert(format!("mine:{root}"));
+                self.view = Some(View::Mine(root));
+            } else {
+                self.view = Some(View::Shared(None));
+            }
         }
         if let Some(dir) = self.open_dir.take() {
             self.go_folder(&dir);
@@ -421,17 +775,129 @@ impl Home {
         format!("api/files/{id}/preview")
     }
 
-    /// Opens file `id`'s preview in a new tab (a desktop app connected to a server downloads it).
-    fn preview(&mut self, ctx: &egui::Context, id: &str, name: &str) {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (ctx, name);
-            if let Some(w) = web_sys::window() {
-                let _ = w.open_with_url_and_target(&Self::preview_url(id), "_blank");
+    /// The files the preview's arrows go through: those of the view shown that don't open in an
+    /// editor, in the order shown.
+    fn previewable(&self) -> Vec<String> {
+        self.contents().1.into_iter().filter(|f| items::opens_as(&f.name) != items::Opens::Editor).map(|f| f.id).collect()
+    }
+
+    /// Plays sound file `id` in the music bar; the folder's other sound files become its queue.
+    fn play_music(&mut self, ctx: &egui::Context, id: &str) {
+        let Some(f) = self.file(id) else { return };
+        let name = f.name.clone();
+        let queue = self.folder_songs(&f.folder.clone());
+        self.start_songs(ctx, queue, id, &name);
+    }
+
+    /// Replaces the queue with `queue` and plays `id` in it (opens the bar when it is not there).
+    fn start_songs(&mut self, ctx: &egui::Context, queue: Vec<(String, String)>, id: &str, name: &str) {
+        match self.music.as_mut() {
+            Some(m) => m.play_list(ctx, queue, id, name),
+            None => self.music = Some(musicbar::MusicBar::open(ctx, id, name, queue)),
+        }
+    }
+
+    /// The sound files of folder `path` in the order shown (name order).
+    fn folder_songs(&self, path: &str) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> =
+            self.files.iter().filter(|f| f.folder == path && items::file_kind(&f.name) == "audio").map(|f| (f.id.clone(), f.name.clone())).collect();
+        v.sort_by_key(|(_, n)| n.to_lowercase());
+        v
+    }
+
+    /// The sound files among `targets`: a file as itself, a folder as its sound files. Empty when
+    /// there are none: then the music rows are not in the right-click menu at all.
+    fn songs_of(&self, targets: &[Item]) -> Vec<(String, String)> {
+        let mut v = Vec::new();
+        for t in targets {
+            match t {
+                Item::File(id) => {
+                    if let Some(f) = self.file(id).filter(|f| items::file_kind(&f.name) == "audio") {
+                        v.push((f.id.clone(), f.name.clone()));
+                    }
+                }
+                Item::Folder(p) => v.extend(self.folder_songs(p)),
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        self.download(ctx, id, name);
+        v
+    }
+
+    /// "Play": these songs replace the queue and the first one starts.
+    fn play_songs(&mut self, ctx: &egui::Context, songs: Vec<(String, String)>) {
+        if let Some((id, name)) = songs.first().cloned() {
+            self.start_songs(ctx, songs, &id, &name);
+        }
+    }
+
+    /// "Play next" (`next`) or "Add to queue". With no bar yet the songs just start playing.
+    fn queue_songs(&mut self, ctx: &egui::Context, songs: Vec<(String, String)>, next: bool) {
+        match self.music.as_mut() {
+            Some(m) if next => m.play_next(songs),
+            Some(m) => m.add(songs),
+            None => self.play_songs(ctx, songs),
+        }
+    }
+
+    /// Opens Drive's preview of file `id` over the file list (filepreview.rs).
+    fn preview(&mut self, ctx: &egui::Context, id: &str) {
+        let Some(f) = self.file(id) else { return };
+        if cfg!(target_arch = "wasm32") && self.store.has_photos() && !self.photos.on && items::photo_preview(&f.name) {
+            let pictures: Vec<photos::Pic> = self
+                .contents()
+                .1
+                .into_iter()
+                .filter(|row| items::photo_preview(&row.name))
+                .map(|row| photos::Pic {
+                    id: row.id,
+                    name: row.name,
+                    modified: row.modified,
+                    starred: row.starred,
+                    size: row.size,
+                    ..Default::default()
+                })
+                .collect();
+            if let Some(index) = pictures.iter().position(|p| p.id == id) {
+                self.file_preview = None;
+                self.photos.open_from_drive(pictures, index);
+                return;
+            }
+        }
+        let (name, size, modified, owner) = (f.name.clone(), f.size, f.modified, f.owner.clone());
+        let owner = self.person(&owner);
+        let list = self.previewable();
+        let at = (list.iter().position(|x| x == id).unwrap_or(0), list.len().max(1));
+        self.file_preview = Some(filepreview::FilePreview::open(ctx, &self.store, id, &name, size, modified, owner, at));
+    }
+
+    /// One frame of the preview, if open; whether it was (it takes the keys then).
+    fn file_preview_ui(&mut self, ctx: &egui::Context) -> bool {
+        let Some(p) = self.file_preview.as_mut() else { return false };
+        match p.ui(ctx) {
+            Some(filepreview::Act::Close) => self.file_preview = None,
+            Some(filepreview::Act::Step(by)) => {
+                let (cur, info) = (p.id.clone(), p.info);
+                let list = self.previewable();
+                if !list.is_empty() {
+                    let at = list.iter().position(|x| *x == cur).map_or(0, |i| i as i64);
+                    let next = list[(at + i64::from(by)).rem_euclid(list.len() as i64) as usize].clone();
+                    self.preview(ctx, &next);
+                    if let Some(p) = self.file_preview.as_mut() {
+                        p.info = info;
+                    }
+                }
+            }
+            Some(filepreview::Act::Download(id, name)) => self.download(ctx, &id, &name),
+            Some(filepreview::Act::NewTab(id)) => {
+                #[cfg(target_arch = "wasm32")]
+                if let Some(w) = web_sys::window() {
+                    let _ = w.open_with_url_and_target(&Self::preview_url(&id), "_blank");
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                let _ = id;
+            }
+            None => {}
+        }
+        true
     }
 
     /// Downloads file `id`. In the browser the server sends it as an attachment (streamed, so a
@@ -447,6 +913,38 @@ impl Home {
         }
         let name = name.to_string();
         call(&self.store, &self.inbox, ctx, Method::Get, format!("api/files/{id}"), None, move |b| Reply::Download(name, b));
+    }
+
+    /// Downloads what is selected: a single file as itself, anything else (several items, or a
+    /// folder) as ONE .zip made by the server (`api/zip`), folders with everything below them.
+    pub(crate) fn download_items(&mut self, ctx: &egui::Context, items: &[Item]) {
+        if let [Item::File(id)] = items {
+            let name = self.label_of(&items[0]);
+            return self.download(ctx, id, &name);
+        }
+        let url = Self::zip_url(items);
+        #[cfg(target_arch = "wasm32")]
+        {
+            // The browser saves it as it arrives; the server names it.
+            if let Some(w) = web_sys::window() {
+                let _ = w.location().set_href(&url);
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let name = match items {
+                [Item::Folder(p)] => format!("{}.zip", name_of(p)),
+                _ => "Starbase.zip".to_string(),
+            };
+            call(&self.store, &self.inbox, ctx, Method::Get, url, None, move |b| Reply::Download(name, b));
+        }
+    }
+
+    /// The address of the zip of `items` (files by id, folders by path, one per line).
+    pub(crate) fn zip_url(items: &[Item]) -> String {
+        let files: Vec<&str> = items.iter().filter_map(|i| if let Item::File(id) = i { Some(id.as_str()) } else { None }).collect();
+        let folders: Vec<&str> = items.iter().filter_map(|i| if let Item::Folder(p) = i { Some(p.as_str()) } else { None }).collect();
+        format!("api/zip?files={}&folders={}", enc(&files.join(",")), enc(&folders.join("\n")))
     }
 
     /// A new spreadsheet or document in `folder` (it opens in its own tab or window).
@@ -468,6 +966,7 @@ impl Home {
         self.view = Some(v);
         self.selected.clear();
         self.search.clear();
+        self.filters = Default::default();
         self.renaming = None;
         self.just_made = None;
     }
@@ -492,10 +991,23 @@ impl Home {
         }
     }
 
+    fn mine_root(&self) -> Option<&str> {
+        self.my_files_library.as_ref().map_or(Some(self.space.as_str()), |root| root.as_deref())
+    }
+
+    fn drive_path(&self, path: &str) -> bool {
+        if !self.accounts || space_of(path) != self.space || self.extra_folders.iter().any(|top| under(path, top)) {
+            return true;
+        }
+        self.mine_root().is_some_and(|root| {
+            under(path, root) && (path.split('/').nth(1) != Some("starbase-mounts") || root.split('/').nth(1) == Some("starbase-mounts"))
+        })
+    }
+
     /// The folder above this one, if there is one to go up to.
     fn up_view(&self) -> Option<View> {
         match self.view.clone()? {
-            View::Mine(p) if p != self.space => Some(View::Mine(parent_of(&p).to_string())),
+            View::Mine(p) if self.mine_root() != Some(p.as_str()) && !self.extra_folders.contains(&p) => Some(View::Mine(parent_of(&p).to_string())),
             View::Shared(Some(p)) if self.shared_folders.contains(&p) => Some(View::Shared(None)),
             View::Shared(Some(p)) => Some(View::Shared(Some(parent_of(&p).to_string()))),
             View::Everyone(p) if !p.is_empty() => Some(View::Everyone(parent_of(&p).to_string())),
@@ -511,7 +1023,7 @@ impl Home {
 
     /// Shows a folder in the right place: mine, shared with me, or (the server's owner) anyone's.
     fn go_folder(&mut self, path: &str) {
-        let v = if !self.accounts || under(path, &self.space) {
+        let v = if !self.accounts || (self.mine_root().is_some_and(|root| under(path, root)) && self.drive_path(path)) {
             View::Mine(path.to_string())
         } else if self.shared_folders.iter().any(|top| under(path, top)) {
             View::Shared(Some(path.to_string()))
@@ -523,25 +1035,132 @@ impl Home {
         self.navigate(v);
     }
 
-    /// The folder shown as photos, when "View as photos" is on and a folder is shown (not
-    /// Recent, Starred, the bin, or search results).
+    /// Photo Mode is showing (the browser tab then shows the Starbase Photos name and logo).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn in_photo_mode(&self) -> bool {
+        self.photo_folder().is_some()
+    }
+
+    /// A Kanban board is open (the browser tab then shows the Starbase Kanban logo).
+    #[cfg(target_arch = "wasm32")]
+    pub fn in_kanban(&self) -> bool {
+        self.kanban.is_some()
+    }
+
+    /// Starbase Notes is showing (the browser tab then shows the Starbase Notes logo).
+    #[cfg(target_arch = "wasm32")]
+    pub fn in_notes(&self) -> bool {
+        self.notes.is_some()
+    }
+
+    fn photos_available(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        if !crate::account::photos_available() {
+            return false;
+        }
+        self.store.has_photos()
+    }
+
+    /// The effective Photos library. With no saved settings, it follows My Files.
+    fn photos_root(&self) -> Option<&str> {
+        self.photo_library.as_ref().map_or_else(|| self.mine_root(), |root| root.as_deref())
+    }
+
+    fn photos_my_files_root(&self) -> Option<&str> {
+        let mine = self.mine_root()?;
+        (mine != self.photos_root()?).then_some(mine)
+    }
+
     fn photo_folder(&self) -> Option<String> {
-        if !self.photos.on || !self.store.has_photos() || !self.search.trim().is_empty() {
+        if !self.photos.on || !self.store.has_photos() || self.view.is_none() {
             return None;
         }
-        match self.view.as_ref()? {
-            View::Mine(p) | View::Shared(Some(p)) => Some(p.clone()),
-            View::Everyone(p) if !p.is_empty() => Some(p.clone()),
-            _ => None,
+        let tab = self.photos.alb.tab;
+        let root = self.photos_root()?;
+        if tab == photos::albums::Tab::MyFiles
+            && let Some(mine) = self.photos_my_files_root()
+        {
+            return Some(self.photo_nav.my_files_folder.as_deref().filter(|p| self.photo_folder_listed(mine, p)).unwrap_or(mine).to_string());
         }
+        if tab == photos::albums::Tab::Photos {
+            if let Some(path) = &self.photo_nav.photos_folder {
+                return Some(if self.photo_folder_listed(root, path) { path.clone() } else { root.to_string() });
+            }
+            let drive_folder = match self.view.as_ref() {
+                Some(View::Mine(p) | View::Shared(Some(p))) => Some(p),
+                Some(View::Everyone(p)) if !p.is_empty() => Some(p),
+                _ => None,
+            };
+            if self.photo_library.is_none() && !self.photo_nav.tree_open {
+                return drive_folder.cloned();
+            }
+            if let Some(path) = drive_folder.filter(|p| self.photo_folder_listed(root, p)) {
+                return Some(path.clone());
+            }
+        }
+        Some(root.to_string())
+    }
+
+    fn photo_folder_listed(&self, root: &str, path: &str) -> bool {
+        let known = |r: &str| r == path || self.folder(path).is_some();
+        (self.photo_nav_path(root, path) && known(root))
+            || (root == self.photos_root().unwrap_or_default() && self.photo_extras.iter().any(|e| under(path, e) && known(e)))
+    }
+
+    /// Only folders from the selected tree. The account's mount registry is a
+    /// container for granted roots, not a folder in either library.
+    fn photo_nav_path(&self, root: &str, path: &str) -> bool {
+        (root.is_empty() || under(path, root))
+            && (!self.accounts || path.split('/').nth(1) != Some("starbase-mounts") || root.split('/').nth(1) == Some("starbase-mounts"))
+    }
+
+    /// Inside a folder I can only view (a server folder given as "Can view", card 116).
+    /// Covers every way in (my Drive, Shared with me, a server folder added to my Drive), and a
+    /// folder missing from the list takes the role of the nearest listed folder above it.
+    pub(super) fn view_only_here(&self) -> bool {
+        let path = match self.view.as_ref() {
+            Some(View::Mine(p)) | Some(View::Shared(Some(p))) | Some(View::Everyone(p)) => p,
+            _ => return false,
+        };
+        let folders: Vec<(&str, &str)> = self.folders.iter().map(|f| (f.path.as_str(), f.role.as_str())).collect();
+        let files: Vec<(&str, &str)> = self.files.iter().map(|f| (f.folder.as_str(), f.role.as_str())).collect();
+        view_only_at(&folders, &files, path)
+    }
+
+    /// The scope switch as the shared tree's word.
+    pub(super) fn scope(&self) -> crate::foldertree::Scope {
+        if self.scope_all { crate::foldertree::Scope::WithSubfolders } else { crate::foldertree::Scope::ThisFolder }
+    }
+
+    /// Files in the shown folder, and in it with its subfolders (the count line).
+    pub(super) fn scope_counts(&self, p: &str) -> (u64, u64) {
+        let files = self.files.iter().filter(|f| self.drive_path(&f.folder));
+        let (mut here, mut all) = (0, 0);
+        for f in files {
+            if f.folder == p {
+                here += 1;
+            }
+            if in_scope(&f.folder, p) {
+                all += 1;
+            }
+        }
+        let subs = self.folders.iter().filter(|f| f.path != p && !f.path.is_empty() && in_scope(&f.path, p)).count() as u64;
+        let kids = self.folders.iter().filter(|f| f.path != p && parent_of(&f.path) == p).count() as u64;
+        (here + kids, all + subs)
+    }
+
+    /// The shown folder is one I can only look at (shared with me as a viewer).
+    pub(super) fn view_only(&self) -> bool {
+        matches!(self.view.as_ref(), Some(View::Shared(Some(p))) if self.folder(p).is_some_and(|f| !may_edit(&f.role)))
     }
 
     /// The folder new things go into from here (None: nowhere here, e.g. Recent).
     fn here(&self) -> Option<String> {
         match self.view.as_ref()? {
-            View::Mine(p) => Some(p.clone()),
+            // Card 116: a server folder given as "Can view" takes nothing new.
+            View::Mine(p) => (!self.view_only_here()).then(|| p.clone()),
             View::Shared(Some(p)) => self.folder(p).filter(|f| may_edit(&f.role)).map(|_| p.clone()),
-            View::Everyone(p) if !p.is_empty() => Some(p.clone()),
+            View::Everyone(p) if !p.is_empty() && !self.view_only_here() => Some(p.clone()),
             _ => None,
         }
     }
@@ -550,33 +1169,62 @@ impl Home {
 
     /// The folders and files of the current place (or the search results).
     fn contents(&self) -> (Vec<FolderRow>, Vec<FileRow>) {
+        let drive_folders = || self.folders.iter().filter(|f| self.drive_path(&f.path));
+        let drive_files = || self.files.iter().filter(|f| self.drive_path(&f.folder));
         let q = self.search.trim().to_lowercase();
         if !q.is_empty() {
-            let folders = self
-                .folders
-                .iter()
-                .filter(|f| name_of(&f.path).to_lowercase().contains(&q) && f.path != self.space && f.path.contains('/'))
+            let fl = &self.filters;
+            let scope = self.search_scope();
+            let root_extra = self.mine_root().is_some_and(in_extra);
+            let in_scope = |path: &str| match scope {
+                Some(top) => under(path, top),
+                None => root_extra || !in_extra(path),
+            };
+            let drive_folders = || drive_folders().filter(|f| in_scope(&f.path) && Some(f.path.as_str()) != scope);
+            let drive_files = || drive_files().filter(|f| in_scope(&f.folder));
+            let folders = drive_folders()
+                .filter(|f| name_of(&f.path).to_lowercase().contains(&q) && Some(f.path.as_str()) != self.mine_root() && f.path.contains('/'))
+                .filter(|f| !fl.any() || fl.folder_ok(f, &self.space, self.folder_stats(&f.path).0))
                 .cloned()
                 .collect();
-            let files = self.files.iter().filter(|f| f.name.to_lowercase().contains(&q)).cloned().collect();
+            let text = self.found_for.to_lowercase() == q;
+            let files = drive_files()
+                .filter(|f| (f.name.to_lowercase().contains(&q) || (text && self.found.contains_key(&f.id))) && fl.file_ok(f, &self.space))
+                .cloned()
+                .collect();
             return self.sorted(folders, files);
         }
         let (folders, files): (Vec<FolderRow>, Vec<FileRow>) = match self.view.clone() {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) if self.scope_all => {
+                (Vec::new(), drive_files().filter(|f| in_scope(&f.folder, &p)).cloned().collect())
+            }
             Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => (
-                self.folders.iter().filter(|f| parent_of(&f.path) == p && !f.path.is_empty() && f.path != p).cloned().collect(),
-                self.files.iter().filter(|f| f.folder == p).cloned().collect(),
+                drive_folders().filter(|f| parent_of(&f.path) == p && !f.path.is_empty() && f.path != p).cloned().collect(),
+                drive_files().filter(|f| f.folder == p).cloned().collect(),
             ),
             Some(View::Shared(None)) => (
-                self.folders.iter().filter(|f| self.shared_folders.contains(&f.path)).cloned().collect(),
-                self.files.iter().filter(|f| self.shared_files.contains(&f.id)).cloned().collect(),
+                drive_folders().filter(|f| self.shared_folders.contains(&f.path)).cloned().collect(),
+                drive_files().filter(|f| self.shared_files.contains(&f.id)).cloned().collect(),
             ),
-            Some(View::Starred) => {
-                (self.folders.iter().filter(|f| f.starred).cloned().collect(), self.files.iter().filter(|f| f.starred).cloned().collect())
+            Some(View::Sharing) => {
+                (drive_folders().filter(|f| f.sharing.is_some()).cloned().collect(), drive_files().filter(|f| f.sharing.is_some()).cloned().collect())
             }
+            Some(View::Starred) => (drive_folders().filter(|f| f.starred).cloned().collect(), drive_files().filter(|f| f.starred).cloned().collect()),
             Some(View::Recent) => {
-                let mut files: Vec<FileRow> = self.files.iter().filter(|f| f.opened.is_some()).cloned().collect();
+                let mut files: Vec<FileRow> = drive_files().filter(|f| f.opened.is_some()).cloned().collect();
                 files.sort_by_key(|f| std::cmp::Reverse(f.opened));
                 files.truncate(60);
+                return (Vec::new(), files);
+            }
+            Some(View::Kind(kind)) => {
+                let mut files: Vec<FileRow> = drive_files().filter(|f| filters::kind_of(&f.name) == kind).cloned().collect();
+                files.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
+                return (Vec::new(), files);
+            }
+            Some(View::Storage) => {
+                let mut files: Vec<FileRow> = drive_files().filter(|f| !self.accounts || f.owner == self.space).cloned().collect();
+                files.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name)));
+                files.truncate(200);
                 return (Vec::new(), files);
             }
             Some(View::Bin) | None => (Vec::new(), Vec::new()),
@@ -586,7 +1234,7 @@ impl Home {
 
     /// Newest change and total size of everything in a folder (for sorting folders by date/size).
     fn folder_stats(&self, path: &str) -> (i64, u64) {
-        let inside = self.files.iter().filter(|f| under(&f.folder, path));
+        let inside = self.files.iter().filter(|f| under(&f.folder, path) && self.drive_path(&f.folder));
         inside.fold((0, 0), |(t, s), f| (t.max(f.modified), s + f.size))
     }
 
@@ -633,7 +1281,7 @@ impl Home {
     fn shown(&self, folders: &[FolderRow], files: &[FileRow]) -> Vec<Item> {
         let mut items: Vec<Item> =
             folders.iter().map(|f| Item::Folder(f.path.clone())).chain(files.iter().map(|f| Item::File(f.id.clone()))).collect();
-        if self.mixed && self.view != Some(View::Recent) {
+        if self.mixed && !matches!(self.view, Some(View::Recent | View::Storage)) {
             self.sort_items(&mut items);
         }
         items
@@ -645,26 +1293,18 @@ impl Home {
 
     /// The Sort menu: Sort by, Sort direction, Folders at top.
     fn sort_menu(&mut self, ui: &mut Ui) {
-        let label = RichText::new("Sort").size(house::BODY).color(theme::TEXT);
+        let label = RichText::new("Sort").size(house::BODY).color(theme::text());
         let b = match crate::icons::icon("sort") {
             Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(20.0, 20.0)), label),
             None => egui::Button::new(label),
         };
-        let r = ui.add(b.fill(Color32::WHITE).stroke(Stroke::new(1.0, theme::BOX)).corner_radius(16).min_size(vec2(88.0, 32.0)));
+        let r = ui.add(b.fill(theme::card()).stroke(Stroke::new(1.0, theme::BOX)).corner_radius(16).min_size(vec2(88.0, 32.0)));
+        house::target(ui.ctx(), "Sort", r.rect);
         egui::Popup::menu(&r).show(|ui| {
             house::menu(ui, 240.0);
             let tick = |on: bool| Some(if on { "check" } else { "" });
             house::menu_inset(ui, |ui| house::caps(ui, "Sort by"));
-            for (i, l) in ["Name", "Date modified", "Size"].iter().enumerate() {
-                if house::menu_row(ui, tick(self.sort_by == i as u8), l, "", true) {
-                    // Dates and sizes read best newest / largest first.
-                    if self.sort_by != i as u8 {
-                        self.descending = i != 0;
-                    }
-                    self.sort_by = i as u8;
-                    self.save_sort();
-                }
-            }
+            self.sort_by_rows(ui);
             house::menu_sep(ui);
             house::menu_inset(ui, |ui| house::caps(ui, "Sort direction"));
             let (up, down) = match self.sort_by {
@@ -689,6 +1329,21 @@ impl Home {
         });
     }
 
+    /// The Sort by rows (Sort menu and the Grid ▾ menu).
+    fn sort_by_rows(&mut self, ui: &mut Ui) {
+        let tick = |on: bool| Some(if on { "check" } else { "" });
+        for (i, l) in ["Name", "Date modified", "Size"].iter().enumerate() {
+            if house::menu_row(ui, tick(self.sort_by == i as u8), l, "", true) {
+                // Dates and sizes read best newest / largest first.
+                if self.sort_by != i as u8 {
+                    self.descending = i != 0;
+                }
+                self.sort_by = i as u8;
+                self.save_sort();
+            }
+        }
+    }
+
     fn title(&self) -> Vec<(String, Option<View>)> {
         type Parts = Vec<(String, Option<View>)>;
         let mut parts: Parts = Vec::new();
@@ -700,10 +1355,22 @@ impl Home {
                 parts.push((p.to_string(), Some(make(acc.clone()))));
             }
         }
-        match self.view.clone() {
-            Some(View::Mine(p)) => {
-                walk(&mut parts, &self.space.clone(), if self.accounts { "My files".into() } else { "All files".into() }, &p, &View::Mine)
+        let extra = match &self.view {
+            Some(View::Mine(p)) if self.mine_root().is_none_or(|root| !under(p, root) || !in_extra(root)) => {
+                self.extra_folders.iter().find(|top| under(p, top)).cloned()
             }
+            _ => None,
+        };
+        match self.view.clone() {
+            // Inside an extra folder: its own name, then the folders below it.
+            Some(View::Mine(p)) if let Some(top) = extra => walk(&mut parts, &top, name_of(&top).to_string(), &p, &View::Mine),
+            Some(View::Mine(p)) => walk(
+                &mut parts,
+                self.mine_root().unwrap_or(&self.space),
+                if self.accounts { "Starbase Drive".into() } else { "All files".into() },
+                &p,
+                &View::Mine,
+            ),
             Some(View::Shared(None)) => parts.push(("Shared with me".into(), Some(View::Shared(None)))),
             Some(View::Shared(Some(p))) => {
                 parts.push(("Shared with me".into(), Some(View::Shared(None))));
@@ -716,12 +1383,15 @@ impl Home {
                 if !p.is_empty() {
                     let top = space_of(&p).to_string();
                     let label = self.person(&top);
-                    walk(&mut parts, &top, if label == "me" { "My files".into() } else { label }, &p, &View::Everyone);
+                    walk(&mut parts, &top, if label == "me" { "Starbase Drive".into() } else { label }, &p, &View::Everyone);
                 }
             }
+            Some(View::Sharing) => parts.push(("Sharing".into(), None)),
             Some(View::Recent) => parts.push(("Recent".into(), None)),
             Some(View::Starred) => parts.push(("Starred".into(), None)),
             Some(View::Bin) => parts.push(("Bin".into(), None)),
+            Some(View::Storage) => parts.push(("Storage".into(), None)),
+            Some(View::Kind(kind)) => parts.push((filters::kind_label(kind).into(), None)),
             None => {}
         }
         parts
@@ -732,7 +1402,13 @@ impl Home {
     pub fn logic(&mut self, ctx: &egui::Context) {
         if !self.booted {
             self.booted = true;
+            #[cfg(target_arch = "wasm32")]
+            self.boot_board(ctx);
+            #[cfg(target_arch = "wasm32")]
+            self.boot_notes(ctx);
             self.list = self.store.setting("starsheets_home_list") == Some("1".into());
+            self.scope_all = self.store.setting("tree_scope_drive") == Some("all".into());
+            self.vo = viewopts::ViewOpts::load(&self.store);
             if let Some(s) = self.store.setting("starsheets_home_sort").filter(|s| s.len() == 3) {
                 let b = s.as_bytes();
                 self.sort_by = (b[0] - b'0').min(2);
@@ -740,7 +1416,20 @@ impl Home {
                 self.mixed = b[2] == b'1';
             }
             self.open_dir = self.store.start_dir();
+            self.open_app = self.store.start_app();
+            if self.store.start_templates() {
+                let folder = self.open_dir.clone().unwrap_or_else(|| self.space.clone());
+                templates::open(ctx, &folder);
+            }
             self.photos.boot(&self.store);
+            self.refresh(ctx);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if ctx.data_mut(|data| data.remove_temp::<bool>(egui::Id::unique(crate::account::LIBRARY_SETTINGS_CHANGED))).unwrap_or(false) {
+            self.refresh(ctx);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if ctx.data_mut(|data| data.remove_temp::<bool>(egui::Id::unique(crate::share::SAVED))).unwrap_or(false) {
             self.refresh(ctx);
         }
         self.store.poll();
@@ -752,19 +1441,65 @@ impl Home {
         }
         #[cfg(not(target_arch = "wasm32"))]
         ctx.request_repaint_after(std::time::Duration::from_millis(RELIST_MS as u64));
-        let folder = self.photo_folder();
-        self.photos.logic(ctx, &self.store, folder);
+        if self.photos.on && !self.store.has_photos() {
+            self.photos.set_on(&self.store, false);
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.follow_history(ctx);
+        #[cfg(target_arch = "wasm32")]
+        self.follow_notes_history(ctx);
+        self.ask_text_matches(ctx);
+        self.lazy_tick(ctx);
         let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
         for r in replies {
             match r {
-                Reply::Listed(v) => self.take_list(v),
+                Reply::PhotoPaths(v) => self.take_photo_paths(&v),
+                Reply::Listed(v) => {
+                    self.take_list(v);
+                    if self.accounts {
+                        call(&self.store, &self.inbox, ctx, Method::Get, "api/library-paths".into(), None, |b| {
+                            Reply::PhotoPaths(serde_json::from_slice(&b).unwrap_or_default())
+                        });
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    self.open_pending_board(ctx);
+                    #[cfg(target_arch = "wasm32")]
+                    self.notes_listed(ctx);
+                }
                 Reply::Bin(b) => {
                     self.bin = b;
                     self.loading = false;
                 }
+                Reply::Storage(u, b, f) => self.storage = Some((u, b, f)),
                 Reply::Refresh => self.refresh(ctx),
+                Reply::PhotosPasted => {
+                    self.refresh(ctx);
+                    self.photos.relist_until = ctx.input(|i| i.time) + photos::PASTE_RELIST_FOR;
+                    if let Some(f) = self.photos.folder.clone() {
+                        self.photos.list(ctx, &self.store, &f);
+                    }
+                }
                 Reply::NewFolder(path) => {
                     self.refresh(ctx);
+                    self.undo.made(path.clone());
+                    // Made from Photos' "+ New": Photos has no rename box, the folder keeps its name.
+                    if self.photos.on {
+                        // Show it: open Photos' folder list with the new folder's parent expanded.
+                        let tab = self.photos.alb.tab;
+                        let root = match tab {
+                            photos::albums::Tab::MyFiles => self.photos_my_files_root(),
+                            photos::albums::Tab::Photos => self.photos_root(),
+                            _ => None,
+                        };
+                        if let Some(root) = root.map(str::to_string) {
+                            let key = if tab == photos::albums::Tab::MyFiles { "photos:my-files:" } else { "photos:library:" };
+                            let parent = path.rsplit_once('/').map_or(root.as_str(), |(p, _)| p).to_string();
+                            self.photo_nav.tree_open = true;
+                            self.expanded.insert(format!("{key}{root}"));
+                            self.expanded.insert(format!("{key}{parent}"));
+                        }
+                        continue;
+                    }
                     self.selected = vec![Item::Folder(path.clone())];
                     self.renaming = Some((Item::Folder(path.clone()), name_of(&path).to_string(), true));
                     self.just_made = Some(path);
@@ -777,6 +1512,26 @@ impl Home {
                     };
                     self.thumbs.insert(id, (version, t));
                 }
+                Reply::Activity(id, v) => {
+                    if matches!(&self.details, Some((Item::File(i), _)) if *i == id) {
+                        self.activity = Some((id, v));
+                    }
+                }
+                Reply::Versions(id, v) => {
+                    if matches!(&self.details, Some((Item::File(i), _)) if *i == id) {
+                        match (&mut self.versions, v["append"].as_bool()) {
+                            // A further page of older versions: add it under the ones shown.
+                            (Some((_, have)), Some(true)) if v.get("error").is_none() => {
+                                let extra = v["versions"].as_array().cloned().unwrap_or_default();
+                                if let Some(list) = have["versions"].as_array_mut() {
+                                    list.extend(extra);
+                                }
+                                have["more"] = v["more"].clone();
+                            }
+                            _ => self.versions = Some((id, v)),
+                        }
+                    }
+                }
                 Reply::Access(item, v) => {
                     if let Some((i, a)) = self.details.as_mut()
                         && *i == item
@@ -784,9 +1539,33 @@ impl Home {
                         *a = Some(v);
                     }
                 }
+                Reply::Did(group, r) => {
+                    let now = ctx.input(|i| i.time);
+                    let step = match r {
+                        Ok(step) => step,
+                        Err(e) => {
+                            if !e.is_empty() {
+                                self.error = Some(e);
+                            }
+                            None
+                        }
+                    };
+                    self.undo.answered(group, step, now);
+                    if !self.undo.waiting.contains_key(&group) {
+                        self.refresh(ctx);
+                    }
+                }
+                Reply::Undone(r) => self.undone(ctx, r),
                 Reply::Download(name, bytes) => {
                     if let Err(e) = self.store.download(&name, &bytes) {
                         self.error = Some(e);
+                    }
+                }
+                Reply::Lazy(v) => self.take_lazy(v),
+                Reply::Found(q, hits) => {
+                    if q == self.search.trim() {
+                        self.found = hits.into_iter().collect();
+                        self.found_for = q;
                     }
                 }
                 Reply::Error(e) => {
@@ -803,12 +1582,50 @@ impl Home {
                 }
             }
         }
+        if self.photos.alb.tab == photos::albums::Tab::MyFiles && self.photos_my_files_root().is_none() {
+            self.photos.go(photos::albums::Tab::Photos);
+        }
+        let folder = self.photo_folder();
+        let scope_root = if self.photos.alb.tab == photos::albums::Tab::MyFiles {
+            self.photos_my_files_root()
+        } else {
+            self.photo_library.as_ref().and_then(|root| root.as_deref())
+        };
+        if self.photos.shell.scope_root.as_deref() != scope_root {
+            self.photos.shell.scope_root = scope_root.map(str::to_string);
+            self.photos.reset_folder();
+        }
+        theme::sync_dark(ctx, folder.is_some() || theme::drive_dark());
+        let tab = self.photos.alb.tab;
+        if photos::search_left(self.photos.search_tab, tab, &self.search) {
+            self.search.clear();
+        }
+        self.photos.search_tab = tab;
+        let query = if folder.is_some() { self.search.as_str() } else { "" };
+        self.photos.shell_query(ctx, &self.store, query);
+        self.photos.can_paste = self.clipboard.is_some() || self.store.can_read_clipboard();
+        self.photos.logic(ctx, &self.store, folder);
     }
 
     /// Files dropped on the page or picked with Upload: saved into the folder shown, any type,
     /// under their own name (`as_is`: photo.jpg stays photo.jpg).
     pub fn upload(&mut self, ctx: &egui::Context, name: String, bytes: Vec<u8>) {
-        let folder = self.here().unwrap_or_else(|| self.space.clone());
+        if self.photos.alb.tab.folder_grid()
+            && let Some(folder) = self.photo_folder()
+        {
+            self.photos.upload_add(&folder, name, bytes);
+            ctx.request_repaint();
+            return;
+        }
+        if self.view_only_here() {
+            self.error = Some(VIEW_ONLY.into());
+            ctx.request_repaint();
+            return;
+        }
+        let Some(folder) = self.here().or_else(|| self.mine_root().map(str::to_string)) else {
+            self.error = Some("Starbase Drive is unavailable.".into());
+            return;
+        };
         call(
             &self.store,
             &self.inbox,
@@ -821,21 +1638,26 @@ impl Home {
     }
 
     fn want_thumb(&mut self, ctx: &egui::Context, f: &FileRow) {
-        // Only spreadsheets and documents have a picture: other files show their type's icon.
-        if items::opens_as(&f.name) != items::Opens::Editor {
+        // Spreadsheets, documents, photos, videos and PDFs have a picture: other files show their type's
+        // icon (so does any file the server has no picture of).
+        if items::opens_as(&f.name) != items::Opens::Editor && !matches!(items::file_kind(&f.name), "image" | "video" | "pdf") {
             return;
         }
-        if self.thumbs.get(&f.id).is_some_and(|(v, _)| *v == f.version) || self.fetching >= THUMBS_AT_ONCE {
+        // A page picture (sheet, doc, slides, notes, board) is drawn on white: in dark it is recoloured,
+        // so the light and dark pictures are kept apart and a theme switch fetches again.
+        let dark_page = theme::photo_dark() && !matches!(items::file_kind(&f.name), "image" | "video" | "pdf");
+        let key = if dark_page { format!("{}#dark", f.version) } else { f.version.clone() };
+        if self.thumbs.get(&f.id).is_some_and(|(v, _)| *v == key) || self.fetching >= THUMBS_AT_ONCE {
             return;
         }
         // Keep showing the old picture while the new one comes.
         if let Some((v, _)) = self.thumbs.get_mut(&f.id) {
-            *v = f.version.clone();
+            *v = key.clone();
         } else {
-            self.thumbs.insert(f.id.clone(), (f.version.clone(), Thumb::Loading));
+            self.thumbs.insert(f.id.clone(), (key.clone(), Thumb::Loading));
         }
         self.fetching += 1;
-        let (id, version) = (f.id.clone(), f.version.clone());
+        let (id, version) = (f.id.clone(), key);
         let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
         let url = format!("api/files/{id}/thumb");
         self.store.call(
@@ -845,7 +1667,7 @@ impl Home {
             None,
             Box::new(move |answer| {
                 let img = match answer {
-                    Ok((200, bytes)) => decode_png(&bytes),
+                    Ok((200, bytes)) => decode_png(&bytes).map(|img| if dark_page { dark_page_picture(img) } else { img }),
                     _ => None,
                 };
                 inbox.borrow_mut().push(Reply::Thumb(id, version, img));
@@ -858,34 +1680,71 @@ impl Home {
 
     pub fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        ui.painter().rect_filled(ui.max_rect(), 0, theme::PAGE);
+        #[cfg(target_arch = "wasm32")]
+        if self.kanban.is_some() {
+            self.kanban_ui(ui);
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if self.notes.is_some() {
+            self.notes_ui(ui);
+            return;
+        }
+        crate::prefetch::tick(&ctx, self.loading, ui.input(|i| i.time));
+        self.commands_ui(&ctx);
+        self.templates_ui(&ctx);
+        let photo_mode = self.photo_folder().is_some();
+        ui.painter().rect_filled(ui.max_rect(), 0, theme::page());
         egui::Panel::top("home_top")
             .show_separator_line(false)
             .exact_size(TOP)
-            .frame(egui::Frame::NONE.fill(theme::PAGE).inner_margin(egui::Margin::symmetric(16, 0)))
-            .show(ui, |ui| self.top_ui(ui));
-        egui::Panel::left("home_left")
-            .show_separator_line(false)
-            .exact_size(LEFT)
-            .resizable(false)
-            .frame(egui::Frame::NONE.fill(theme::PAGE).inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 8 }))
-            .show(ui, |ui| self.left_ui(ui));
+            .frame(egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin::symmetric(16, 0)))
+            .show(ui, |ui| if photo_mode { self.photo_top_ui(ui) } else { self.top_ui(ui) });
+        let separate_sidebar = ui.available_width() >= 760.0;
+        if !photo_mode && !separate_sidebar {
+            self.menu_drawer_ui(ui.ctx());
+        } else if separate_sidebar {
+            egui::Panel::left("home_left")
+                .show_separator_line(false)
+                .exact_size(LEFT)
+                .resizable(false)
+                .frame(egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 8 }))
+                .show(ui, |ui| if photo_mode { self.photo_nav_ui(ui) } else { self.left_ui(ui) });
+        }
+        if let Some(m) = self.music.as_mut()
+            && m.ui(ui)
+        {
+            self.music = None;
+        }
         egui::CentralPanel::default()
             .frame(
-                egui::Frame::NONE
-                    .fill(Color32::WHITE)
-                    .corner_radius(egui::CornerRadius { nw: 16, ..Default::default() })
-                    .inner_margin(egui::Margin { left: 24, right: 16, top: 16, bottom: 0 }),
+                egui::Frame::NONE.fill(theme::card()).corner_radius(egui::CornerRadius { nw: 16, ..Default::default() }).inner_margin(egui::Margin {
+                    left: 24,
+                    right: 16,
+                    top: 16,
+                    bottom: 0,
+                }),
             )
             .show(ui, |ui| self.main_ui(ui));
         self.drag_ui(&ctx);
         self.move_to_ui(&ctx);
         self.details_ui(&ctx);
         self.pending_move_ui(&ctx);
+        self.note_ui(&ctx);
         // The photo viewer covers everything and takes the keys while it's open.
-        if !viewer::ui(&mut self.photos, &ctx, &self.store) {
+        let dialog = self.photos.pick_busy();
+        let viewer_open = viewer::ui(&mut self.photos, &ctx, &self.store);
+        if self.photos.drive_viewer {
+            self.photo_outs(&ctx);
+            if !viewer_open {
+                self.photos.finish_drive_viewer();
+            }
+        }
+        if !viewer_open && !dialog && !self.file_preview_ui(&ctx) {
             self.keys(&ctx);
         }
+        // Photos' Add to album, Add photos and its note: over the grid and the viewer.
+        self.photos.overlays(&ctx, &self.store);
         // Connected to a server, or disconnected: the Drive starts again over the new files.
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(store) = self.connect.ui(&ctx) {
@@ -896,43 +1755,95 @@ impl Home {
 
     fn top_ui(&mut self, ui: &mut Ui) {
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            if let Some(img) = crate::icons::drive_logo(36.0) {
-                ui.add(img);
-            }
-            ui.add_space(house::S);
-            ui.label(RichText::new("Starbase Drive").size(22.0).color(theme::TEXT));
-            // The search box starts where it always has, whatever the name's width.
-            let x = ui.cursor().min.x - ui.max_rect().left();
-            ui.add_space((LEFT - 28.0 - x - ui.spacing().item_spacing.x).max(house::M));
-            let search = house::field(&mut self.search, house::SEARCH_TEXT)
-                .id(egui::Id::unique("home_search"))
-                .hint_text(RichText::new("Search in Drive").size(house::SEARCH_TEXT))
-                .frame(egui::Frame::NONE)
-                .margin(vec2(0.0, 0.0))
-                .min_size(vec2(0.0, 24.0))
-                .desired_width((ui.available_width() - 140.0).clamp(200.0, 700.0));
-            let w = (ui.available_width() - 100.0).clamp(220.0, 740.0);
-            ui.allocate_ui_with_layout(vec2(w, 48.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                // One rounded box: the field itself draws no frame of its own.
-                egui::Frame::NONE.fill(theme::TOOLBAR).corner_radius(24).inner_margin(egui::Margin::symmetric(20, 12)).show(ui, |ui| {
-                    if let Some(img) = crate::icons::icon("search") {
-                        ui.add(img.fit_to_exact_size(vec2(20.0, 20.0)));
-                    }
-                    ui.add_space(house::S);
-                    ui.add(search);
-                });
-            });
-            // Who is signed in (the server's accounts; none in the desktop app's local mode).
             #[cfg(target_arch = "wasm32")]
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                crate::account::me_ui(ui);
-            });
-            // The desktop app: "Connect to a server…", or who is signed in on the server.
+            {
+                let current = match self.view {
+                    Some(View::Kind(kind)) => header::Workspace::of_kind(kind).unwrap_or(header::Workspace::Drive),
+                    _ => header::Workspace::Drive,
+                };
+                self.workspace_menu(ui, current);
+            }
             #[cfg(not(target_arch = "wasm32"))]
+            header::brand(ui, crate::icons::drive_logo(36.0), "Starbase Drive", None);
+            self.new_ui(ui);
+            header::search(ui, &mut self.search, "home_search", "Search in Drive", "drive:search");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.connect.menu_ui(ui, &self.store);
+                ui.spacing_mut().item_spacing.x = house::S;
+                self.header_account(ui);
+                if self.photos_available()
+                    && self.photos_root().is_some()
+                    && self.search.trim().is_empty()
+                    && self.here().is_some_and(|folder| self.files.iter().any(|f| f.folder == folder && items::photos_image(&f.name)))
+                    && header::switch(ui, "Photos", "drive:photo_mode", true)
+                {
+                    self.photo_nav = Default::default();
+                    self.photos.go(photos::albums::Tab::Photos);
+                    self.photos.set_on(&self.store, true);
+                    self.search.clear();
+                }
             });
         });
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn can_open_photos(&self) -> bool {
+        self.store.has_photos() && self.photos_root().is_some() && self.view.is_some()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn workspace_menu(&mut self, ui: &mut Ui, current: header::Workspace) {
+        header::set_slides(self.store.has_slides());
+        if self.view.is_some()
+            && let Some(slug) = self.open_app.take()
+            && let Some(next) = header::Workspace::of_slug(&slug)
+        {
+            self.switch_workspace(ui.ctx(), next);
+        }
+        if let Some(next) = header::workspace(ui, current, self.can_open_photos(), true) {
+            self.switch_workspace(ui.ctx(), next);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn switch_workspace(&mut self, ctx: &egui::Context, next: header::Workspace) {
+        use header::Workspace;
+        let root = if next == Workspace::Photos {
+            let Some(root) = self.photos_root() else { return };
+            Some(root.to_string())
+        } else {
+            None
+        };
+        self.search.clear();
+        self.photos.set_on(&self.store, root.is_some());
+        if let Some(root) = root {
+            self.photo_nav = Default::default();
+            self.photo_nav.photos_folder = Some(root);
+            self.photos.go(photos::albums::Tab::Photos);
+        }
+        if next == Workspace::Kanban {
+            self.show_kanban_picker();
+            self.refresh(ctx);
+        }
+        if next == Workspace::Notes {
+            self.show_notes();
+            self.refresh(ctx);
+        }
+        if let Some(kind) = next.kind() {
+            self.navigate(View::Kind(kind));
+        } else if next == Workspace::Drive
+            && matches!(self.view, None | Some(View::Kind(_)))
+            && let Some(root) = self.mine_root().map(str::to_string)
+        {
+            self.navigate(View::Mine(root));
+        }
+        ctx.request_repaint();
+    }
+
+    fn header_account(&mut self, ui: &mut Ui) {
+        #[cfg(target_arch = "wasm32")]
+        crate::account::me_ui(ui);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.connect.menu_ui(ui, &self.store);
     }
 }
 
@@ -953,7 +1864,7 @@ impl Home {
     fn folder_label(&self, path: &str) -> String {
         if self.accounts && !path.contains('/') {
             let p = self.person(path);
-            return if p == "me" { "My files".into() } else { p };
+            return if p == "me" { "Starbase Drive".into() } else { p };
         }
         name_of(path).to_string()
     }
@@ -963,12 +1874,247 @@ fn size_text(n: u64) -> String {
     match n {
         0..=1023 => format!("{n} B"),
         1024..=1_048_575 => format!("{:.0} KB", n as f64 / 1024.0),
-        _ => format!("{:.1} MB", n as f64 / 1_048_576.0),
+        1_048_576..=1_073_741_823 => format!("{:.1} MB", n as f64 / 1_048_576.0),
+        _ => format!("{:.1} GB", n as f64 / 1_073_741_824.0),
     }
 }
 
 /// Whether a role from the server may change a file or add to a folder: "comment" (documents
 /// only) and "view" may not.
+/// Why nothing can be added, renamed, moved or deleted in a "Can view" folder (card 116).
+/// The greyed menus' reason line (card 116): left-aligned, muted 14 px, with the menu rows' inset.
+pub(crate) fn view_only_note(ui: &mut egui::Ui) {
+    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(crate::house::MENU_INSET, 8)).show(ui, |ui| {
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.add(
+                egui::Label::new(egui::RichText::new(VIEW_ONLY).size(crate::house::BODY).color(crate::theme::text_dim()))
+                    .wrap()
+                    .halign(egui::Align::Min),
+            );
+        });
+    });
+}
+
+pub(crate) const VIEW_ONLY: &str = "You can only view this folder. Ask the owner for \"Can change\" to add or change things here.";
+
+/// Whether the folder at `path` is "Can view" for me, from (path, role) of the listed folders
+/// and (folder, role) of the listed files. Card 116: a server folder bob added to his Drive is
+/// not always in the folder list itself, so the nearest listed folder above decides; with none
+/// listed, a file inside that only allows viewing does.
+pub(crate) fn view_only_at(folders: &[(&str, &str)], files: &[(&str, &str)], path: &str) -> bool {
+    let mut at = path.trim_end_matches('/');
+    loop {
+        if let Some((_, role)) = folders.iter().find(|(p, _)| p.trim_end_matches('/') == at) {
+            return !may_edit(role);
+        }
+        match at.rfind('/') {
+            Some(i) if i > 0 => at = &at[..i],
+            _ => break,
+        }
+    }
+    files.iter().any(|(folder, role)| folder.trim_end_matches('/') == path.trim_end_matches('/') && !may_edit(role))
+}
+
 pub(crate) fn may_edit(role: &str) -> bool {
-    !matches!(role, "view" | "comment")
+    starbase_design::Role::of_item(role).can_edit()
+}
+
+#[cfg(test)]
+mod view_only_tests {
+    use super::view_only_at;
+
+    /// Card 116: bob opened a "Can view" server folder he added to his Drive. The folder he is in
+    /// is not itself in his folder list (only the server folder above it is), and he may reach it
+    /// from Shared too: New, right-click and paste must still see it as view-only.
+    #[test]
+    fn a_can_view_server_folder_is_view_only_however_it_was_reached() {
+        let folders = [("bob", "owner"), ("ada/starbase-mounts/NAS", "view")];
+        assert!(view_only_at(&folders, &[], "ada/starbase-mounts/NAS"));
+        assert!(view_only_at(&folders, &[], "ada/starbase-mounts/NAS/Holiday"));
+        // Not listed at all: a view-only file inside decides.
+        assert!(view_only_at(&[], &[("x/starbase-mounts/S", "view")], "x/starbase-mounts/S"));
+        // My own folders stay writable.
+        assert!(!view_only_at(&folders, &[], "bob/Work"));
+        assert!(!view_only_at(&[("ada/starbase-mounts/NAS", "edit")], &[], "ada/starbase-mounts/NAS/a"));
+    }
+}
+
+/// The heading over the ordinary (sign-in) link, so it is never taken for the public one.
+// Used by share.rs, which is built for the browser only.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) const SIGN_IN_LINK: &str = "Link for people with access (they sign in first)";
+
+/// What to say under "Anyone on the internet…": while it is off there is no public address to show.
+// Used by share.rs, which is built for the browser only.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn public_note(on: bool) -> Option<&'static str> {
+    (!on).then_some("Turn this on to get a public link.")
+}
+
+#[cfg(test)]
+mod public_link_tests {
+    use super::*;
+
+    #[test]
+    fn no_public_address_while_off() {
+        assert_eq!(public_note(false), Some("Turn this on to get a public link."));
+        assert_eq!(public_note(true), None);
+        assert!(!SIGN_IN_LINK.contains("public"));
+    }
+}
+
+#[cfg(test)]
+mod photo_folder_tests {
+    use super::*;
+
+    /// A second Photos folder inside a server folder (starbase-mounts) is part of the library:
+    /// it can be picked in Photos > Photos, and the library starts on every folder.
+    #[test]
+    fn a_picked_server_folder_is_listed_in_photos() {
+        let extra = "ada/starbase-mounts/Media/Images/Avatars & Profile Pics";
+        let mut home = Home { accounts: true, photo_library: Some(Some("ada/Photos".into())), ..Default::default() };
+        assert!(!home.photo_folder_listed("ada/Photos", extra));
+        home.take_photo_paths(&serde_json::json!({"photos": [
+            {"id": "1", "path": "ada/Photos"},
+            {"id": "2", "path": extra},
+            {"id": "3", "path": "ada/gone", "available": false},
+        ]}));
+        assert_eq!(home.photo_extras, [extra]);
+        assert!(home.photo_folder_listed("ada/Photos", extra));
+        assert_eq!(home.photos.shell.scope, photos::shell::Scope::All);
+    }
+}
+
+#[cfg(test)]
+mod info_save_keeps_viewer_tests {
+    //! #380: typing a Title in the Photos viewer's Info panel (opened from Drive) and leaving the
+    //! box must save it and keep the viewer open, with the whole home screen running (no browser).
+    use super::*;
+    use crate::store::{Done, Store};
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct Fake {
+        calls: RefCell<Vec<(Method, String)>>,
+    }
+
+    impl Store for Fake {
+        fn call(&self, ctx: &egui::Context, method: Method, url: &str, body: Option<Vec<u8>>, done: Done) {
+            self.call_if(ctx, method, url, body, None, done);
+        }
+        fn call_if(&self, _: &egui::Context, method: Method, url: &str, _: Option<Vec<u8>>, _: Option<String>, done: Done) {
+            self.calls.borrow_mut().push((method, url.to_string()));
+            let a = match method {
+                Method::Get if url.starts_with("api/photos/info/") => {
+                    br#"{"writable":true,"folder":"ann/Trip","etag":"e1","info":{"title":"","caption":""}}"#.to_vec()
+                }
+                Method::Put if url.starts_with("api/photos/info/") => br#"{"etag":"e2"}"#.to_vec(),
+                _ => b"{}".to_vec(),
+            };
+            done(Ok((200, a)));
+        }
+        fn open(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        fn setting(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn set_setting(&self, _: &str, _: &str) {}
+        fn has_photos(&self) -> bool {
+            true
+        }
+    }
+
+    /// The home screen, and where the Info panel's parts were drawn in the latest frame.
+    struct St(Home, HashMap<String, Rect>);
+
+    fn click_at(h: &mut egui_kittest::Harness<'static, St>, at: egui::Pos2) {
+        h.event(egui::Event::PointerMoved(at));
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run();
+        }
+    }
+
+    /// Drive open on a folder, the picture open in the viewer, Info open, "Bay" typed in Title.
+    fn typed_title(fake: &Rc<Fake>) -> egui_kittest::Harness<'static, St> {
+        let mut home = Home::with_store(Backend(fake.clone()));
+        home.photos.open_from_drive(vec![photos::Pic { id: "p1".into(), name: "IMG_1.jpg".into(), ..Default::default() }], 0);
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
+            |ui, st: &mut St| {
+                // As web.rs runs it: the answers (here the save's) are applied in logic, before the frame.
+                st.0.logic(ui.ctx());
+                st.0.ui(ui);
+                for t in [
+                    "viewer:info:field:title",
+                    "viewer:info-panel",
+                    "viewer:info:edit:title",
+                    "viewer:bar",
+                    "viewer:info:folder",
+                    "viewer:info:field:caption",
+                ] {
+                    if let Some(r) = house::target_rect(ui.ctx(), t) {
+                        st.1.insert(t.into(), r);
+                    }
+                }
+            },
+            St(home, HashMap::new()),
+        );
+        h.run();
+        if !h.state().0.photos.viewer.as_ref().is_some_and(|v| v.info) {
+            h.key_press(egui::Key::I);
+            h.run();
+        }
+        for _ in 0..5 {
+            h.run();
+        }
+        // The details as the server sends them for a picture the user may change.
+        h.state_mut().0.photos.info_detail =
+            Some(("p1".into(), serde_json::json!({"writable": true, "folder": "ann/Trip", "etag": "e1", "info": {"title": "", "caption": ""}})));
+        h.run();
+        h.run();
+        let r = *h.state().1.get("viewer:info:edit:title").expect("the Title's edit button is shown");
+        click_at(&mut h, r.center());
+        h.run();
+        h.event(egui::Event::Text("Bay".into()));
+        h.run();
+        assert_eq!(h.state().0.photos.info_edit, Some(("title".into(), "Bay".into())), "typing goes into the Title box");
+        h
+    }
+
+    fn still_open(h: &mut egui_kittest::Harness<'static, St>, fake: &Fake, how: &str) {
+        // A few frames: the save's answer lands and is applied (it once emptied the viewer's pictures).
+        for _ in 0..4 {
+            h.run();
+        }
+        assert_eq!(h.state().0.photos.pics.len(), 1, "{how}: the viewer's picture is still there after the save");
+        assert!(h.state().0.photos.viewer.is_some(), "{how}: the viewer is still open");
+        assert!(h.state().0.photos.drive_viewer, "{how}: still the viewer over Drive");
+        assert!(fake.calls.borrow().iter().any(|(m, u)| *m == Method::Put && u.starts_with("api/photos/info/")), "{how}: the Title was saved");
+    }
+
+    #[test]
+    fn leaving_the_title_box_saves_and_keeps_the_viewer_open() {
+        let fake = Rc::new(Fake::default());
+        let mut h = typed_title(&fake);
+        h.key_press(egui::Key::Tab);
+        h.run();
+        h.run();
+        still_open(&mut h, &fake, "Tab");
+
+        let fake = Rc::new(Fake::default());
+        let mut h = typed_title(&fake);
+        let r = *h.state().1.get("viewer:info-panel").expect("the Info panel");
+        click_at(&mut h, egui::pos2(r.center().x, r.bottom() - 10.0));
+        h.run();
+        still_open(&mut h, &fake, "click elsewhere in the panel");
+    }
 }

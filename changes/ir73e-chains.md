@@ -1,0 +1,2 @@
+### Changed
+- Sheets: IMPORTRANGE changes travel along chains of imports (A into B into C), also through a file in the middle that nobody has open, up to 10 files deep. Two files importing each other's cells show "circular" instead of passing changes back and forth. A loop of imports is found from the files' formulas, so it shows "circular" every time, not only when a value happens to change on the way round.

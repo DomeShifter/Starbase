@@ -455,3 +455,281 @@ fn reopen_goes_to_the_remembered_sheet() {
     Arc::make_mut(&mut hidden.sheets[0]).visibility = gridcraft_engine::model::Visibility::Hidden;
     assert_eq!(pick_sheet(&hidden, first.file_id, &first.name), 1, "a hidden sheet isn't opened on");
 }
+
+/// To-do 3 row 20: a new sheet goes right after the open one (Google Sheets), for everyone: the
+/// replay puts it in the same place, and someone on a later sheet stays on that sheet.
+#[test]
+fn a_new_sheet_goes_right_of_the_open_one_for_everyone() {
+    let mut a = session();
+    a.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    a.execute("home.insertSheet", json!({"name": "Three"})).unwrap();
+    let mut b = copy_of(&a);
+    a.sync_log = Some(Vec::new());
+    b.execute("sheet.activate", json!({"sheet": "Three"})).unwrap();
+    a.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    a.execute("home.insertSheet", json!({})).unwrap();
+    let names = |s: &Session| wb(s).sheets.iter().map(|sh| sh.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&a)[0], "Sheet1");
+    assert_eq!(names(&a)[2..], ["Two".to_string(), "Three".to_string()], "the new sheet is second: {:?}", names(&a));
+    assert_eq!(wb(&a).active_sheet(), 1, "and it is opened");
+    replay(&mut a, &mut b);
+    assert_eq!(names(&b), names(&a));
+    assert_eq!(wb(&b).active().unwrap().name, "Three", "b stays on its own sheet");
+    // Undo takes it away again; a formula on another sheet that names a sheet keeps working.
+    a.execute("sheet.activate", json!({"sheet": "Two"})).unwrap();
+    a.execute("cell.set", json!({"cell": "A1", "input": "=Three!A1+1"})).unwrap();
+    a.execute("edit.undo", json!({})).unwrap();
+    a.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(names(&a), ["Sheet1", "Two", "Three"]);
+}
+
+/// To-do 3 row 18: deleting the last rows (or columns) makes the sheet smaller, as in Google
+/// Sheets; the size survives a save and reopen of the .xlsx, and Add rows grows it again.
+#[test]
+fn deleting_the_last_rows_makes_a_smaller_sheet_that_survives_xlsx() {
+    let mut a = session();
+    let mut b = copy_of(&a);
+    let sh = |s: &Session| wb(s).active().map(|sh| (sh.row_count(), sh.col_count())).unwrap();
+    assert_eq!(sh(&a), (1000, 26), "a new sheet is Google's 1000 x 26");
+    a.execute("cell.set", json!({"cell": "A50", "input": "last"})).unwrap();
+    a.execute("home.deleteRows", json!({"rows": "51:1000"})).unwrap();
+    a.execute("home.deleteColumns", json!({"cols": "F:Z"})).unwrap();
+    assert_eq!(sh(&a), (50, 5));
+    replay(&mut a, &mut b);
+    assert_eq!(sh(&b), (50, 5), "everyone sees the smaller sheet");
+    // Arrows and Ctrl+arrows stop at the end of the grid.
+    a.execute("selection.set", json!({"range": "A1"})).unwrap();
+    a.execute("selection.move", json!({"dr": 1, "jump": true})).unwrap();
+    a.execute("selection.move", json!({"dr": 1, "jump": true})).unwrap();
+    a.execute("selection.move", json!({"dr": 1})).unwrap();
+    assert_eq!(a.active().unwrap().selection.active.a1(), "A50");
+    let bytes = gridcraft_engine::io::save_bytes(&wb(&a), "t.xlsx").unwrap();
+    let (back, _) = gridcraft_engine::io::open_bytes("t.xlsx", &bytes).unwrap();
+    assert_eq!(back.active().map(|s| (s.row_count(), s.col_count())), Some((50, 5)), "the size is in the file");
+    // You can't delete every row; Add rows and inserted rows make it bigger; undo goes back.
+    assert!(a.execute("home.deleteRows", json!({"rows": "1:50"})).is_err());
+    a.execute("sheet.addRows", json!({"count": 1000})).unwrap();
+    assert_eq!(sh(&a), (1050, 5));
+    a.execute("home.insertRows", json!({"rows": "2:3"})).unwrap();
+    assert_eq!(sh(&a), (1052, 5));
+    a.execute("edit.undo", json!({})).unwrap();
+    a.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(sh(&a), (50, 5));
+    // Writing past the end grows the grid (a paste or fill that runs over it).
+    a.execute("cell.set", json!({"cell": "H60", "input": "x"})).unwrap();
+    assert_eq!(sh(&a), (60, 8));
+    a.sync_log = Some(Vec::new());
+    let mut c = copy_of(&a);
+    a.execute("sheet.addRows", json!({"count": 5})).unwrap();
+    replay(&mut a, &mut c);
+    assert_eq!(sh(&c), (65, 8));
+}
+
+/// A file from Excel keeps Excel's full grid; deleting rows that reach its end makes it sized.
+#[test]
+fn excels_full_grid_becomes_sized_when_a_delete_reaches_its_end() {
+    let mut s = session();
+    let mut wb0 = (*wb(&s)).clone();
+    let first = Arc::make_mut(&mut wb0.sheets[0]);
+    first.grid_rows = None;
+    first.grid_cols = None;
+    set_workbook(&mut s, wb0);
+    let size = |s: &Session| wb(s).active().map(|sh| (sh.grid_rows, sh.grid_cols)).unwrap();
+    s.execute("home.deleteRows", json!({"rows": "5:9"})).unwrap();
+    assert_eq!(size(&s), (None, None), "a delete in the middle keeps the full grid");
+    s.execute("home.deleteRows", json!({"rows": "101:1048576"})).unwrap();
+    assert_eq!(size(&s), (Some(100), None));
+}
+
+/// Review of PR #69, 1: a change that only resizes the grid is part of its fingerprint, so a
+/// tab whose replay sized it differently is caught.
+#[test]
+fn a_resize_alone_changes_the_fingerprint() {
+    let mut a = session();
+    let before = wb(&a);
+    a.execute("sheet.addRows", json!({"count": 10})).unwrap();
+    let after = wb(&a);
+    let mut other = (*after).clone();
+    Arc::make_mut(&mut other.sheets[0]).grid_rows = Some(1005);
+    assert_ne!(change_fingerprint(&before, &after), change_fingerprint(&before, &other));
+    assert_ne!(change_fingerprint(&before, &after), change_fingerprint(&before, &before));
+}
+
+/// Review of PR #69, 2: protocol 9 carries grid sizes; a tab on protocol 8 must reload rather
+/// than drop them.
+#[test]
+fn the_protocol_says_grid_sizes_travel() {
+    const _: () = assert!(PROTOCOL >= 10);
+    let hello: ToServer = serde_json::from_str(r#"{"t":"hello","c":{"file":"f","build":"old","client":"t","protocol":8}}"#).unwrap();
+    assert!(matches!(hello, ToServer::Hello { protocol: 8, .. }), "an old tab's hello still reads, so the server can tell it to reload");
+}
+
+/// Review of PR #69, 3: a sheet that arrives with a grid too small for what it holds (another
+/// tab's state, the server's copy) grows to show everything; a broken size is brought into range.
+#[test]
+fn an_arriving_sheet_never_hides_data() {
+    let mut a = session();
+    a.execute("cell.set", json!({"cell": "C60", "input": "below"})).unwrap();
+    let before = wb(&a);
+    let mut small = (*before).clone();
+    Arc::make_mut(&mut small.sheets[0]).grid_rows = Some(1);
+    let patch = make_patch(&before, &small);
+    let got = apply_patch(&before, &patch).unwrap();
+    assert_eq!(got.sheets[0].row_count(), 60, "the state patch can't hide C60");
+    let mut broken = (*before).clone();
+    let sh = Arc::make_mut(&mut broken.sheets[0]);
+    sh.grid_rows = Some(0);
+    sh.grid_cols = Some(u32::MAX);
+    let back = workbook_from_json(&workbook_json(&broken), None).unwrap();
+    assert_eq!((back.sheets[0].grid_rows, back.sheets[0].grid_cols), (Some(60), Some(gridcraft_engine::core::MAX_COLS)));
+}
+
+/// Review of PR #69, 4: what a formula spills past the end grows the grid (Google shows #REF!
+/// there; growing keeps one rule: a sheet's size never hides what it holds), the same in a replay.
+#[test]
+fn a_spill_past_the_end_grows_the_grid() {
+    let mut a = session();
+    let mut b = copy_of(&a);
+    a.execute("cell.set", json!({"cell": "A1", "input": "=SEQUENCE(2000)"})).unwrap();
+    assert_eq!(wb(&a).sheets[0].row_count(), 2000);
+    replay(&mut a, &mut b);
+    assert_eq!(wb(&b).sheets[0].row_count(), 2000);
+}
+
+/// A new spreadsheet goes to the server as it was before the first edit, and the edits follow as
+/// changes (so the server can undo them).
+#[test]
+fn a_new_file_is_uploaded_as_it_was_before_its_first_edits() {
+    let mut s = session();
+    let doc = s.active().unwrap().uid;
+    let blank = wb(&s);
+    assert!(new_file_plan(s.sync_log.as_ref().unwrap(), doc).is_none(), "nothing done yet");
+    s.execute("cell.set", json!({"cell": "A1", "input": "first"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "=SUM(1,2)"})).unwrap();
+    let (base, steps) = new_file_plan(s.sync_log.as_ref().unwrap(), doc).unwrap();
+    assert!(Arc::ptr_eq(&base, &blank));
+    assert_eq!(steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["cell.set", "cell.set"]);
+    assert!(new_file_plan(s.sync_log.as_ref().unwrap(), doc + 1).is_none(), "another document's steps don't count");
+    // Asked again (the upload failed and is tried again), the answer is the same.
+    s.sync_log = Some(steps);
+    assert!(Arc::ptr_eq(&new_file_plan(s.sync_log.as_ref().unwrap(), doc).unwrap().0, &blank));
+    // With an undo among them the steps travel as one finished state.
+    s.execute("edit.undo", json!({})).unwrap();
+    let (base, steps) = new_file_plan(s.sync_log.as_ref().unwrap(), doc).unwrap();
+    assert!(Arc::ptr_eq(&base, &blank));
+    assert_eq!(steps.len(), 1);
+    assert!(!replayable(&steps[0].id));
+    assert!(Arc::ptr_eq(&steps[0].after, &wb(&s)));
+    // Everything undone: the blank file, and nothing to send.
+    s.execute("edit.undo", json!({})).unwrap();
+    let (base, steps) = new_file_plan(s.sync_log.as_ref().unwrap(), doc).unwrap();
+    assert!(Arc::ptr_eq(&base, &blank) && steps.is_empty());
+}
+
+/// IMPORTRANGE (protocol 10): the imports a workbook holds count in its fingerprint, a change
+/// names the cells where it wrote the formula, and imports survive a workbook being put back.
+#[test]
+fn imports_are_fingerprinted_named_and_kept() {
+    use gridcraft_engine::core::{CellError, CellRef, Value};
+    let at = |s: &Session, cell: &str| s.active().unwrap().wb.sheets[0].value(CellRef::parse(cell).unwrap());
+    let mut a = session();
+    let (before, after) = step(&mut a, "cell.set", json!({"cell": "B2", "input": "=IMPORTRANGE(\"abc\",\"A1:B2\")"}));
+    assert_eq!(importrange_written(&before, &after), vec!["Sheet1!B2".to_string()]);
+    // A change somewhere else writes no IMPORTRANGE formula, though one is in the sheet.
+    let (before, after) = step(&mut a, "cell.set", json!({"cell": "H9", "input": "7"}));
+    assert!(importrange_written(&before, &after).is_empty());
+
+    let (wanted, forgot) = wanted_imports(&mut a);
+    assert!(!forgot);
+    assert_eq!(wanted, vec![WantedImport { source: "abc".into(), range: "A1:B2".into(), cells: vec!["Sheet1!B2".into()], ready: false }]);
+
+    let waiting = wb(&a);
+    assert_eq!(set_import(&mut a, "abc", "A1:B2", &Ok(json!([[1, "x"], [true, null]]))), Ok(true));
+    assert_eq!(at(&a, "C2"), Value::text("x"), "the snapshot spills from the formula's cell");
+    assert!(wanted_imports(&mut a).0[0].ready);
+    let ready = wb(&a);
+    assert_ne!(fingerprint(&waiting), fingerprint(&ready), "the fingerprint covers the imports");
+    assert!(importrange_written(&waiting, &ready).is_empty(), "a result that moved is not a formula written");
+
+    // An earlier workbook comes back (undo): it gets the imports the file has now.
+    restore_workbook(&mut a, &waiting);
+    assert!(keep_imports(&mut a, &ready));
+    assert_eq!(at(&a, "C2"), Value::text("x"));
+    assert_eq!(fingerprint(&wb(&a)), fingerprint(&ready));
+    assert!(!keep_imports(&mut a, &ready));
+
+    // An error instead of values, by name; then the formula goes and its import is forgotten.
+    assert_eq!(set_import(&mut a, "abc", "A1:B2", &Err("notFound".into())), Ok(true));
+    assert_eq!(at(&a, "B2"), Value::Error(CellError::Ref));
+    a.execute("cell.set", json!({"cell": "B2", "input": ""})).unwrap();
+    assert_eq!(wanted_imports(&mut a), (Vec::new(), true));
+    assert!(wb(&a).imports.is_empty());
+}
+
+/// IMPORTRANGE snapshots go into StarSheets' section of the .xlsx and come back on opening
+/// (the live room closed in between): the formula and its dependents show the values again,
+/// with nothing fetched, and both readers of the file (server, tab) get the same fingerprint.
+#[test]
+fn imports_survive_saving_and_opening_the_file() {
+    use gridcraft_engine::core::{CellRef, Value};
+    let at = |s: &Session, cell: &str| s.active().unwrap().wb.sheets[0].value(CellRef::parse(cell).unwrap());
+    let mut a = session();
+    a.execute("cell.set", json!({"cell": "B2", "input": "=IMPORTRANGE(\"abc\",\"A1:B2\")"})).unwrap();
+    a.execute("cell.set", json!({"cell": "E1", "input": "=B2+10"})).unwrap();
+    assert_eq!(set_import(&mut a, "abc", "A1:B2", &Ok(json!([[1, "x"], [true, null]]))), Ok(true));
+    assert_eq!(set_import(&mut a, "gone", "A1", &Err("notFound".into())), Ok(true));
+    assert_eq!(at(&a, "E1"), Value::Number(11.0));
+    let mut out = (*wb(&a)).clone();
+    out.host_data = Some("{\"v\":1,\"dv\":[]}".into());
+    into_host(&mut out);
+    let bytes = gridcraft_engine::io::save_bytes(&out, "t.xlsx").unwrap();
+    let open = |bytes: &[u8]| {
+        let mut s = Session::new();
+        let b64 = gridcraft_engine::io::base64_encode(bytes);
+        s.execute("file.open", json!({"name": "t.xlsx", "base64": b64})).unwrap();
+        s
+    };
+    // Opened without the section read: what the room did before E2.
+    let plain = open(&bytes);
+    assert!(matches!(at(&plain, "E1"), Value::Error(_)));
+    let mut b = open(&bytes);
+    from_host_recalc(&mut b);
+    assert_eq!(at(&b, "C2"), Value::text("x"));
+    assert_eq!(at(&b, "E1"), Value::Number(11.0), "dependents are recalculated");
+    assert_eq!(wb(&b).imports, wb(&a).imports);
+    let host: Json = serde_json::from_str(wb(&b).host_data.as_deref().unwrap()).unwrap();
+    assert_eq!(host, json!({"v": 1, "dv": []}), "the list leaves the section while open, other parts stay");
+    let mut c = open(&bytes);
+    from_host_recalc(&mut c);
+    assert_eq!(fingerprint(&wb(&b)), fingerprint(&wb(&c)));
+    // Saving again without imports takes the list out of the section.
+    let mut none = (*wb(&b)).clone();
+    none.imports = Default::default();
+    none.host_data = None;
+    let mut with = none.clone();
+    with.host_data = Some(json!({"v": 1, "imports": []}).to_string());
+    into_host(&mut with);
+    assert_eq!(with.host_data, None);
+}
+
+/// A section from an edited copy may hold anything: bad keys, oversized snapshots and more
+/// than 50 imports are left out, the rest comes back.
+#[test]
+fn imports_from_an_edited_section_are_checked() {
+    let mut list = vec![
+        json!({"source": "ok", "range": "A1", "state": {"error": "notFound"}}),
+        json!({"source": "bad", "range": "not a range", "state": {"error": "notFound"}}),
+        json!({"source": "", "range": "A1", "state": {"error": "notFound"}}),
+        json!({"nonsense": true}),
+    ];
+    for i in 0..80 {
+        list.push(json!({"source": format!("f{i}"), "range": "A1", "state": {"error": "notFound"}}));
+    }
+    let mut wb = (*wb(&session())).clone();
+    wb.host_data = Some(json!({"v": 1, "imports": list}).to_string());
+    assert!(from_host(&mut wb));
+    assert!(wb.imports.len() <= gridcraft_engine::model::IMPORT_MAX_COUNT);
+    assert!(wb.imports.iter().any(|i| i.key.source == "ok"));
+    assert!(!wb.imports.iter().any(|i| i.key.source.is_empty() || i.key.source == "bad"));
+    assert_eq!(wb.host_data, None);
+}

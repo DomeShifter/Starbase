@@ -90,6 +90,8 @@ pub fn start() {
                     crate::theme::install(&cc.egui_ctx);
                     egui_extras::install_image_loaders(&cc.egui_ctx);
                     install_wake(&cc.egui_ctx);
+                    starbase_clipboard::watch_focus();
+                    starbase_clipboard::install_copy_bridge();
                     // `?test`: window.starsheets for agents and scripts (testhook.rs, TESTING.md).
                     let test = crate::testhook::TestHook::install(&cc.egui_ctx);
                     Ok(Box::new(WebShell { test, ..WebShell::new(app, inbox, prefs) }))
@@ -220,7 +222,7 @@ impl eframe::App for WebShell {
     /// near-black grey, which flashed in the grid area each time a file was opened or the page
     /// reloaded (the menus and tabs are drawn before the file arrives; the grid is not).
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        crate::theme::PAGE.to_normalized_gamma_f32()
+        crate::theme::page().to_normalized_gamma_f32()
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -245,6 +247,7 @@ impl eframe::App for WebShell {
             // The home screen: no spreadsheet runs; dropped files are uploaded where you are.
             self.home.logic(ctx);
             crate::account::set_typing(false);
+            crate::unload_guard::set(false);
             self.share.logic(&self.app, ctx, &self.files);
             let dropped: Vec<(String, Vec<u8>)> = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
             for (name, bytes) in dropped {
@@ -253,11 +256,22 @@ impl eframe::App for WebShell {
             crate::house::keep(ctx);
             return;
         }
+        let dark = crate::theme::drive_dark();
+        self.app.ui.dark = dark;
+        crate::theme::sync_dark(ctx, dark);
         self.files.logic(&mut self.app, ctx);
+        // External content (IMAGE pictures): blocked in spreadsheets that aren't this person's own.
+        if let Some(d) = self.app.session.active() {
+            let file = self.files.linked().filter(|(uid, _)| *uid == d.uid).map(|(_, id)| id);
+            crate::external::note_doc(d.uid, file.as_deref(), d.path.is_some(), ctx);
+            // IMPORTRANGE: the Allow bar and Loading state (importbar.rs).
+            crate::importbar::note(&mut self.app, file);
+        }
         // Live editing: send this tab's changes, apply everyone else's (live.rs).
         self.live.logic(&mut self.app, ctx, &self.files);
         self.share.logic(&self.app, ctx, &self.files);
         self.copyto.logic(&self.app, ctx, &self.files);
+        take_menu_paste(&mut self.app);
         self.files.take_imports(&mut self.app, &self.inbox, ctx);
         self.webfonts.logic(&self.app, ctx);
         crate::spelling::logic(&self.app, ctx);
@@ -266,6 +280,18 @@ impl eframe::App for WebShell {
         self.app.logic(ctx);
         // A cell being typed in: renewing the sign-in waits (account.rs).
         crate::account::set_typing(self.app.editor.is_some());
+        // Leaving the tab (Ctrl+W, close, reload) asks first while a cell is being typed in or the
+        // open file has changes not saved yet; never when everything is saved.
+        let dirty = self.app.session.active().is_some_and(|doc| {
+            if let Some(live) = crate::live::status_for(doc.uid) {
+                // Live editing saves on the server without updating the local saved snapshot.
+                // Keep changes made after this frame's live tick protected until it sends them.
+                live.unsaved || self.app.session.sync_log.as_ref().is_some_and(|steps| steps.iter().any(|step| step.doc == doc.uid))
+            } else {
+                doc.is_dirty()
+            }
+        });
+        crate::unload_guard::set(crate::unload_guard::should_guard(self.app.editor.is_some(), dirty));
         // Store changed preferences straight away: a reload or closed tab runs no exit code (#1562).
         // Settings change after input (the frame of a click or key and the one after it, as the
         // change happens in `ui`), so only then, and once a second for anything else.
@@ -295,6 +321,7 @@ impl eframe::App for WebShell {
 
     /// Forwards a browser frame's raw input to the shared app before eframe handles it.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        crate::emacs_keys::strip(ctx, raw);
         drop_alt_text(raw);
         self.input.raw_input(raw);
         self.autolink.saw_input(raw);
@@ -304,8 +331,20 @@ impl eframe::App for WebShell {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if let Some(test) = &self.test {
-            let parts = crate::testhook::Parts { app: &mut self.app, home: &mut self.home, files: &self.files, compact: self.shell.compact };
+            let parts = crate::testhook::Parts {
+                app: &mut self.app,
+                home: &mut self.home,
+                files: &self.files,
+                compact: self.shell.compact,
+                toolbar_hidden: self.shell.toolbar_hidden,
+                menus_folded: self.shell.menus_folded,
+            };
             test.process(ui.ctx(), parts);
+            // `?gallery&test`: the house style's component gallery (house_kit.rs), no sign-in needed.
+            if query().contains("gallery") {
+                crate::house::gallery(ui);
+                return;
+            }
         }
         // Signed out, or not yet known: the sign-in page (index.html) or first-time setup and
         // sign-up (account.rs dialogs) on a plain page, with nothing of Drive or a file behind.
@@ -316,15 +355,23 @@ impl eframe::App for WebShell {
             return;
         }
         let open = (!self.home.active).then(|| self.app.session.active().map(|d| d.display_title())).flatten();
-        set_tab_title(open.as_deref());
+        set_tab_title(
+            open.as_deref(),
+            self.home.active && self.home.in_photo_mode(),
+            self.home.active && self.home.in_kanban(),
+            self.home.active && self.home.in_notes(),
+        );
         if self.home.active {
             let ctx = ui.ctx().clone();
             self.home.ui(ui);
             self.share.ui(&ctx);
             self.account.ui(&ctx);
             crate::house::style_tooltips(&ctx);
+            copy_without_https(&ctx);
             return;
         }
+        // "Restored … Undo" after a restore (version history is closed by then).
+        self.files.history_toast(&mut self.app, ui.ctx());
         // Version history takes the whole window (versions.rs); the open file stays underneath.
         if self.files.history_open() {
             let ctx = ui.ctx().clone();
@@ -357,6 +404,7 @@ impl eframe::App for WebShell {
             // A card or tip for the cell the pointer was over would show beside the menu (row 22).
             self.app.grid.hover_cell = None;
         }
+        crate::pasteprompt::before(&ctx);
         self.edit_menu.before(&mut self.app, &ctx);
         self.find.keys(&self.app, &ctx);
         crate::dvpanel::delete_key(&mut self.app);
@@ -378,6 +426,7 @@ impl eframe::App for WebShell {
         self.share.ui(&ctx);
         self.account.ui(&ctx);
         self.dates.ui(&mut self.app, ui);
+        crate::notes::mentions::set_file(self.files.linked().map(|l| l.1), &ctx);
         self.notes.intercept(&mut self.app, &ctx);
         self.notes.ui(&mut self.app, ui);
         self.error_tip.ui(&self.app, &ctx);
@@ -395,6 +444,7 @@ impl eframe::App for WebShell {
         self.spell.ui(&mut self.app, &ctx);
         self.edit_menu.ui(&mut self.app, &ctx);
         crate::textmenu::after(&self.app, &ctx);
+        crate::pasteprompt::ui(&ctx);
         crate::house::style_tooltips(&ctx);
         note_copies(ui.ctx());
         copy_without_https(ui.ctx());
@@ -403,13 +453,10 @@ impl eframe::App for WebShell {
 }
 
 /// On plain http eframe can't copy (it needs a secure context): take this frame's copied text
-/// and give it to the page's copy bridge (`__ssCopy` in index.html) instead.
-/// Remembers this frame's copied text for menu Paste (editmenu::LAST_COPY), and forgets it once
-/// the tab has lost the focus (something else may have been copied).
+/// and give it to the shared copy bridge (`starbase_clipboard::copy`) instead.
+/// Remembers this frame's copied text for menu Paste (crate starbase-clipboard, which forgets it
+/// once the tab loses the focus: `watch_focus`).
 fn note_copies(ctx: &egui::Context) {
-    if web_sys::window().and_then(|w| w.document()).and_then(|d| d.has_focus().ok()) == Some(false) {
-        crate::editmenu::forget_copy();
-    }
     let last = ctx.output(|o| {
         o.commands.iter().rev().find_map(|c| match c {
             egui::OutputCommand::CopyText(t) => Some(t.clone()),
@@ -440,14 +487,79 @@ fn copy_without_https(ctx: &egui::Context) {
     }
 }
 
-/// Calls the page's copy bridge; true when the text reached the clipboard.
+/// Puts text (and HTML) on the clipboard through the shared copy bridge (works on plain http);
+/// true when the text reached the clipboard.
 fn page_copy(text: &str, html: Option<&str>) -> bool {
+    starbase_clipboard::copy(text, html)
+}
+
+/// What a page clipboard read gave: text and HTML, or nothing.
+type PageClip = Option<(String, Option<String>)>;
+
+thread_local! {
+    /// Answers of the page's clipboard reads, waiting for the next frame (`take_menu_paste`).
+    static MENU_PASTE: std::cell::RefCell<Vec<PageClip>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Menu Paste (Edit > Paste, a cell's right-click Paste): start the page's async clipboard read
+/// (index.html `__ssPasteRead`) inside the click; the answer is queued and `take_menu_paste`
+/// pastes it next frame the way Ctrl+V does. False when the page can't read at all.
+/// By the Paste standard (crate starbase-clipboard): StarSheets' own copy while current is
+/// pasted at once; else the read; on http (or a refused read) the "Press Ctrl+V now" prompt,
+/// whose Ctrl+V pastes at the selected cell. Always answers true: the engine does nothing more.
+fn menu_paste_start(ctx: &egui::Context) -> bool {
+    use starbase_clipboard::{PasteRoute, decide};
+    match decide(crate::editmenu::last_copy().as_deref(), starbase_clipboard::can_read(), false) {
+        PasteRoute::Own(text) => {
+            MENU_PASTE.with(|q| q.borrow_mut().push(Some((text, None))));
+            ctx.request_repaint();
+        }
+        PasteRoute::Read => {
+            if !menu_paste_read(ctx) {
+                starbase_clipboard::show_prompt();
+            }
+        }
+        PasteRoute::Prompt => starbase_clipboard::show_prompt(),
+    }
+    true
+}
+
+/// Starts the page's clipboard read; false when the page has no reader.
+fn menu_paste_read(ctx: &egui::Context) -> bool {
     let Some(w) = web_sys::window() else { return false };
-    let Ok(f) = js_sys::Reflect::get(&w, &"__ssCopy".into()).and_then(|f| f.dyn_into::<js_sys::Function>()) else {
+    let Some(f) = js_sys::Reflect::get(&w, &"__ssPasteRead".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) else {
         return false;
     };
-    let html = html.map_or(JsValue::UNDEFINED, JsValue::from_str);
-    f.call2(&JsValue::NULL, &JsValue::from_str(text), &html).is_ok_and(|v| v.is_truthy())
+    let Ok(promise) = f.call0(&JsValue::NULL).and_then(|p| p.dyn_into::<js_sys::Promise>()) else { return false };
+    let ctx = ctx.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let got = wasm_bindgen_futures::JsFuture::from(promise).await.ok().and_then(|v| {
+            let text = js_sys::Reflect::get(&v, &"text".into()).ok()?.as_string().filter(|t| !t.is_empty())?;
+            let html = js_sys::Reflect::get(&v, &"html".into()).ok().and_then(|h| h.as_string());
+            Some((text, html))
+        });
+        MENU_PASTE.with(|q| q.borrow_mut().push(got));
+        ctx.request_repaint();
+    });
+    true
+}
+
+/// Applies the clipboard read a menu Paste started: its text and HTML through the same
+/// `paste_external` as Ctrl+V; when the page couldn't read, the "Press Ctrl+V now" prompt.
+fn take_menu_paste(app: &mut gridcraft_ui_egui::SheetApp) {
+    let answers: Vec<_> = MENU_PASTE.with(|q| std::mem::take(&mut *q.borrow_mut()));
+    for answer in answers {
+        match answer {
+            Some((text, html)) => {
+                if let Some(w) = web_sys::window() {
+                    let _ = js_sys::Reflect::set(&w, &"__ssPasteHtml".into(), &html.map_or(JsValue::NULL, |h| JsValue::from_str(&h)));
+                }
+                app.paste_external(text.replace("\r\n", "\n"));
+            }
+            // Refused or empty: Ctrl+V can still paste it.
+            None => starbase_clipboard::show_prompt(),
+        }
+    }
 }
 
 fn services(inbox: Inbox, ctx: egui::Context) -> Services {
@@ -455,7 +567,11 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
     let picture_ctx = ctx.clone();
     Services {
         copy_html: Some(Box::new(copy_html)),
-        // Menu Paste: StarSheets' own last copy (the page can't read the clipboard on http).
+        // Menu Paste: the Paste standard (menu_paste_start; answered next frame, take_menu_paste).
+        paste_start: Some(Box::new({
+            let ctx = ctx.clone();
+            move || menu_paste_start(&ctx)
+        })),
         paste_text: Some(Box::new(crate::editmenu::last_copy)),
         // The HTML that came with this paste (index.html keeps it from the browser's paste event).
         paste_html: Some(Box::new(take_paste_html)),
@@ -674,6 +790,150 @@ fn mime_for(name: &str) -> &'static str {
     }
 }
 
+/// The browser's file picker for pictures and videos: `accept="image/*,video/*" multiple`, which
+/// on a phone offers the camera roll and the camera. `got` is called for each file picked.
+pub(crate) fn pick_media(got: Box<dyn Fn(String, Vec<u8>)>) {
+    pick(Some("image/*,video/*"), Some("starbase_photo_upload"), got);
+}
+
+/// Pictures on the computer's clipboard (index.html `__sbPasteImages`): from the Ctrl+V paste
+/// event when `from_key`, else read through the Clipboard API (https only, browser permission).
+/// `got` is called once, also when there is nothing or the browser refused (never silent).
+pub(crate) fn paste_pictures(from_key: bool, got: Box<dyn FnOnce(crate::store::Pasted)>) {
+    let fail = crate::store::Pasted { status: "denied".into(), files: Vec::new() };
+    let Some(w) = web_sys::window() else { return got(fail) };
+    let Some(f) = js_sys::Reflect::get(&w, &"__sbPasteImages".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) else {
+        return got(fail);
+    };
+    let Ok(promise) = f.call1(&JsValue::NULL, &JsValue::from_bool(from_key)).and_then(|p| p.dyn_into::<js_sys::Promise>()) else { return got(fail) };
+    wasm_bindgen_futures::spawn_local(async move {
+        let Ok(res) = wasm_bindgen_futures::JsFuture::from(promise).await else { return got(fail) };
+        let status = js_sys::Reflect::get(&res, &"status".into()).ok().and_then(|s| s.as_string()).unwrap_or_else(|| "denied".into());
+        let list = js_sys::Reflect::get(&res, &"files".into()).unwrap_or(JsValue::UNDEFINED);
+        let mut files = Vec::new();
+        for item in js_sys::Array::from(&list).iter() {
+            let name = js_sys::Reflect::get(&item, &"name".into()).ok().and_then(|n| n.as_string());
+            let bytes = js_sys::Reflect::get(&item, &"bytes".into()).ok().map(|b| js_sys::Uint8Array::new(&b).to_vec());
+            if let (Some(name), Some(bytes)) = (name, bytes) {
+                files.push((name, bytes));
+            }
+        }
+        got(crate::store::Pasted { status, files });
+    });
+}
+
+/// Puts `text` on the computer's clipboard to stand for Starbase's own Copy (index.html `__sbClipMark`).
+pub(crate) fn clip_mark(text: &str) {
+    let Some(w) = web_sys::window() else { return };
+    if let Some(f) = js_sys::Reflect::get(&w, &"__sbClipMark".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) {
+        let _ = f.call1(&JsValue::NULL, &text.into());
+    }
+}
+
+/// Whether the page may read the computer's clipboard from a menu (an https page with the Clipboard API).
+pub(crate) fn can_read_clipboard() -> bool {
+    let Some(w) = web_sys::window() else { return false };
+    let secure = js_sys::Reflect::get(&w, &"isSecureContext".into()).ok().and_then(|v| v.as_bool()).unwrap_or(false);
+    let read = js_sys::Reflect::get(&w.navigator(), &"clipboard".into())
+        .ok()
+        .filter(|c| !c.is_undefined())
+        .and_then(|c| js_sys::Reflect::get(&c, &"read".into()).ok())
+        .is_some_and(|r| r.is_function());
+    secure && read
+}
+
+/// The browser's file picker for any kind of file. `got` is called for each file picked.
+/// Asks for one picture file of the given types (the avatar editor).
+pub(crate) fn pick_picture(types: &str, got: Box<dyn Fn(String, Vec<u8>)>) {
+    pick(Some(types), Some("starbase_avatar_upload"), got);
+}
+
+pub(crate) fn pick_any(got: Box<dyn Fn(String, Vec<u8>)>) {
+    pick(None, None, got);
+}
+
+/// The browser's folder picker: `got` gets every file in the chosen folder at once, named by its path
+/// from the folder picked (`Pics/2024/a.jpg`).
+pub(crate) fn pick_folder(got: Box<dyn Fn(crate::store::PickedFolder)>) {
+    use wasm_bindgen::closure::Closure;
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
+    let Some(input) = doc.create_element("input").ok().and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
+    input.set_type("file");
+    let _ = input.set_attribute("webkitdirectory", "");
+    let _ = input.set_attribute("style", "display:none");
+    let _ = input.set_attribute("id", "starbase_folder_upload");
+    if let Some(body) = doc.body() {
+        let _ = body.append_child(&input);
+    }
+    let got: std::rc::Rc<dyn Fn(crate::store::PickedFolder)> = std::rc::Rc::from(got);
+    let i2 = input.clone();
+    let done = Closure::<dyn FnMut()>::new(move || {
+        let files = i2.files();
+        i2.remove();
+        let Some(files) = files else { return };
+        let got = got.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut all = Vec::new();
+            for n in 0..files.length() {
+                let Some(file) = files.get(n) else { continue };
+                let rel = js_sys::Reflect::get(&file, &JsValue::from_str("webkitRelativePath")).ok().and_then(|v| v.as_string()).unwrap_or_default();
+                let name = if rel.is_empty() { file.name() } else { rel };
+                if let Ok(buf) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
+                    all.push((name, js_sys::Uint8Array::new(&buf).to_vec()));
+                }
+            }
+            if !all.is_empty() {
+                got(all);
+            }
+        });
+    });
+    let _ = input.add_event_listener_with_callback("change", done.as_ref().unchecked_ref());
+    let _ = input.add_event_listener_with_callback("cancel", done.as_ref().unchecked_ref());
+    done.forget();
+    input.click();
+}
+
+/// A hidden `<input type=file multiple>` clicked at once (inside the user's click), read with
+/// `Blob.arrayBuffer`. (The `rfd` crate's picker opened in Firefox but never delivered the files.)
+fn pick(accept: Option<&str>, id: Option<&str>, got: Box<dyn Fn(String, Vec<u8>)>) {
+    use wasm_bindgen::closure::Closure;
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
+    let Some(input) = doc.create_element("input").ok().and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
+    input.set_type("file");
+    if let Some(accept) = accept {
+        input.set_accept(accept);
+    }
+    // Every chooser takes several files; the picture editor (avatar.rs) takes one.
+    input.set_multiple(id != Some("starbase_avatar_upload"));
+    let _ = input.set_attribute("style", "display:none");
+    if let Some(id) = id {
+        let _ = input.set_attribute("id", id);
+    }
+    if let Some(body) = doc.body() {
+        let _ = body.append_child(&input);
+    }
+    let got: std::rc::Rc<dyn Fn(String, Vec<u8>)> = std::rc::Rc::from(got);
+    let i2 = input.clone();
+    let done = Closure::<dyn FnMut()>::new(move || {
+        if let Some(files) = i2.files() {
+            for n in 0..files.length() {
+                let Some(file) = files.get(n) else { continue };
+                let got = got.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Ok(buf) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
+                        got(file.name(), js_sys::Uint8Array::new(&buf).to_vec());
+                    }
+                });
+            }
+        }
+        i2.remove();
+    });
+    let _ = input.add_event_listener_with_callback("change", done.as_ref().unchecked_ref());
+    let _ = input.add_event_listener_with_callback("cancel", done.as_ref().unchecked_ref());
+    done.forget();
+    input.click();
+}
+
 /// Trigger a browser save dialog or download of `bytes` named after `name`.
 pub(crate) fn download_file(name: &str, bytes: &[u8]) -> Result<(), String> {
     download(name, bytes)
@@ -864,7 +1124,7 @@ fn install_wake(ctx: &egui::Context) {
 /// the StarSheets icon, as Google Sheets' tab shows the file's name; "Starbase Drive" with the
 /// Starbase Drive icon on the home screen. eframe's web runner ignores `ViewportCommand::Title`, so the
 /// page's own `document.title` and icon links (index.html) are set here, and only when they change.
-fn set_tab_title(file: Option<&str>) {
+fn set_tab_title(file: Option<&str>, photos: bool, kanban: bool, notes: bool) {
     thread_local!(static SHOWN: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) });
     let title = match file {
         Some(name) => {
@@ -875,9 +1135,12 @@ fn set_tab_title(file: Option<&str>) {
                 .map_or(name, |e| &name[..name.len() - e.len()]);
             if stem.trim().is_empty() { "Untitled spreadsheet".to_string() } else { stem.to_string() }
         }
+        None if photos => "Starbase Photos".to_string(),
+        None if kanban => "Starbase Kanban".to_string(),
+        None if notes => "Starbase Notes".to_string(),
         None => "Starbase Drive".to_string(),
     };
-    let icon = if file.is_some() { "favicon" } else { "stardrive" };
+    let icon = crate::tabicon::tab_icon(file.is_some(), photos, kanban, notes);
     let shown = format!("{icon}\n{title}");
     SHOWN.with(|s| {
         if *s.borrow() != shown
@@ -886,7 +1149,7 @@ fn set_tab_title(file: Option<&str>) {
             doc.set_title(&title);
             for (id, ext) in [("tab_icon_ico", "ico"), ("tab_icon_svg", "svg")] {
                 if let Some(link) = doc.get_element_by_id(id) {
-                    let _ = link.set_attribute("href", &format!("{icon}.{ext}"));
+                    let _ = link.set_attribute("href", &crate::tabicon::href(icon, ext));
                 }
             }
             *s.borrow_mut() = shown;

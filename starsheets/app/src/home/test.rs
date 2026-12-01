@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use super::{Home, Json, View, name_of};
+use super::{Home, Item, Json, LOCKED_PHOTOS_VISIBLE, View, name_of};
 
 impl Home {
     /// Where the home screen is and what it lists, in the order shown.
@@ -12,27 +12,111 @@ impl Home {
         let view = match &self.view {
             Some(View::Mine(p)) => json!({ "mine": p }),
             Some(View::Shared(p)) => json!({ "shared": p }),
+            Some(View::Sharing) => json!("sharing"),
             Some(View::Recent) => json!("recent"),
             Some(View::Starred) => json!("starred"),
             Some(View::Bin) => json!("bin"),
+            Some(View::Storage) => json!("storage"),
             Some(View::Everyone(p)) => json!({ "everyone": p }),
+            Some(View::Kind(k)) => json!({ "kind": k }),
             None => Json::Null,
         };
+        // The app selector's other-apps panel (card 68): its icons are targets "apps:<slug>".
+        #[cfg(target_arch = "wasm32")]
+        let apps_open = super::header::apps_open();
+        #[cfg(not(target_arch = "wasm32"))]
+        let apps_open = false;
+        #[cfg(target_arch = "wasm32")]
+        let kanban = self.kanban.as_ref().map(|k| k.test_state());
+        #[cfg(not(target_arch = "wasm32"))]
+        let kanban: Option<Json> = None;
+        #[cfg(target_arch = "wasm32")]
+        let notes = self.notes.as_ref().map(|n| n.test_state());
+        #[cfg(not(target_arch = "wasm32"))]
+        let notes: Option<Json> = None;
+        let mut tree = self.ftree.snapshot();
+        tree["scope"] = json!(if self.scope_all { "all" } else { "this" });
+        tree["view_only"] = json!(self.view_only());
+        tree["menu_open"] = json!(self.menu_open);
+        let (access, load) = self.shown_state();
+        tree["share_blocked"] = json!(crate::foldertree::share_blocked(access, load));
         json!({
+            // The left-bar folder tree and the scope switch (card tree, PR 2).
+            "tree": tree,
+            "kanban": kanban,
+            "notes": notes,
+            // The "+ New" button of the top bar (targets "New" in Drive, "photos:new" in Photos).
+            "new": json!({ "menu_open": self.new_open }),
+            // What Copy put on Starbase's clipboard: how many, and whether it is a cut.
+            "selected": self.selected.len(),
+            // The last Photos paste: what went where ("copy 1 -> folder"), or why nothing did.
+            "photoPaste": self.photo_paste_log,
+            "move_to": self.move_to.as_ref().map(|m| { let mut j = m.pick.snapshot(); j["cut"] = json!(m.cut); j["count"] = json!(m.items.len()); j }),
+            "clipboard": self.clipboard.as_ref().map(|(items, cut)| json!({ "count": items.len(), "cut": cut })),
+            // The music bar (musicbar.rs): null while closed.
+            "musicBar": self.music.as_ref().map(|m| m.test_state()),
+            "preview": self.file_preview.as_ref().map(|p| p.test_state()),
+            // The last right-click menu's rows: [{label, rect: [x0, y0, x1, y1]}].
+            "menu": self.menu_rects.iter().map(|(l, r)| json!({ "label": l, "rect": [r.min.x, r.min.y, r.max.x, r.max.y] })).collect::<Vec<_>>(),
             "photos": self.photos.test_state(self.photo_folder().is_some()),
+            // Drive's left list has the "Locked" entry (target "drive:locked").
+            "lockedEntry": LOCKED_PHOTOS_VISIBLE && self.photos_available(),
             "view": view,
+            // Card 133: the extra folders on the left, how many folder reads were asked, and
+            // whether the last one stopped early (a capped search).
+            "extra_folders": self.extra_folders,
+            "lazy": json!({ "asked": self.lazy_asked.len(), "capped": self.lazy_capped.contains(self.search.trim()) }),
+            // Which empty page was drawn ("folder", "recent", "starred", "search", "shared", "kind", "bin") or null;
+            // buttons are targets "empty:Upload files" / "empty:New folder". The bin's "Delete forever?" dialog:
+            // null, "all" (Empty bin) or the item's name; its buttons are targets "bin_purge:cancel" / "bin_purge:ok".
+            "empty": self.empty_kind,
+            "bin_confirm": self.confirm_purge.as_ref().map(|c| c.clone().unwrap_or_else(|| "all".into())),
+            "bin_count": self.bin.len(),
+            "sort": self.commands_state(),
+            "list": self.list,
+            "view_opts": json!({ "cols": self.vo.cols_str(), "grid": self.vo.grid_str() }),
+            // Grid card height / picture height for the current size and date setting.
+            "card": json!({ "h": self.vo.card_with(self.vo.dates || self.card_sub).1, "pic": self.vo.card_with(self.vo.dates).2 }),
+            "storage": self.storage.map(|(u, b, f)| json!({ "used": u, "bin": b, "free": f })),
             "loading": self.loading,
+            // Quiet prefetch of Docs and Slides (prefetch.rs): "skipped" / "started" / "done" / null.
+            "prefetch": crate::prefetch::test_state(),
+            // Details › Versions rows ("16:40 · ann · Current version") and the panel state
+            // (selected, menu, naming, can_restore …); targets "history:row-<n>", "history:menu-<n>",
+            // "history:menu:restore", "versions download", "versions upload".
+            "versions": self.versions.as_ref().map(|(_, v)| super::history::rows(v)),
+            "version_panel": self.version_st.as_ref().map(|s| serde_json::from_str::<serde_json::Value>(&s.snapshot()).unwrap_or_default()),
+            "details_tab": self.details_tab,
+            "activity": self.activity.as_ref().map(|(_, v)| super::activity::rows(v)),
             "search": self.search,
+            // Files whose text matched the search, with the snippet shown for each.
+            "found": self.found.iter().map(|(id, s)| json!({ "id": id, "snippet": s })).collect::<Vec<_>>(),
+            "apps_open": apps_open,
+            "filters": { "kind": self.filters.kind, "who": self.filters.who, "when": self.filters.when },
+            // The "Sharing" view's rows in the order shown: [{kind, key, name, with, people, link,
+            // public}], and the row waiting for a second "Stop sharing" click. Each row's buttons are
+            // targets "sharing:manage:<key>" and "sharing:stop:<key>"; the row is "sharing:row:<key>".
+            "sharing": self.sharing_test_state(),
             "error": self.error,
+            "undo": self.undo.done.iter().map(|a| a.label.clone()).collect::<Vec<_>>(),
+            "note": self.note_text(),
             "folders": folders.iter().map(|f| json!({ "path": f.path, "name": name_of(&f.path) })).collect::<Vec<_>>(),
             "files": files
                 .iter()
-                .map(|f| json!({ "id": f.id, "name": f.name, "folder": f.folder, "starred": f.starred, "kind": super::items::file_kind(&f.name) }))
+                .map(|f| {
+                    // The tile picture: "ready" (texture loaded), "loading", "none" (plain icon) or null.
+                    let thumb = self.thumbs.get(&f.id).map(|(_, t)| match t {
+                        super::Thumb::Ready(_) => "ready",
+                        super::Thumb::Loading => "loading",
+                        super::Thumb::None => "none",
+                    });
+                    json!({ "id": f.id, "name": f.name, "folder": f.folder, "starred": f.starred, "mentioned_by": f.mentioned_by, "kind": super::items::file_kind(&f.name), "thumb": thumb, "rect": self.tile_rects.get(&f.id).map(|r| [r.min.x, r.min.y, r.max.x, r.max.y]) })
+                })
                 .collect::<Vec<_>>(),
         })
     }
 
-    /// `home:folder` {path}, `home:search` {text}, `home:refresh`, `home:recent`, `home:starred`,
+    /// `home:folder` {path}, `home:search` {text}, `home:filter` {kind, who, when}, `home:refresh`, `home:move`, `home:delete`, `home:undo`, `home:recent`, `home:starred`,
     /// `home:shared`, `home:bin`; `home:opens` {id} says what opening that file does (without
     /// opening it): `{"opens": "editor" | "preview" | "download", "url"}`.
     pub(crate) fn test_run(&mut self, ctx: &egui::Context, id: &str, params: &Json) -> Result<Json, String> {
@@ -43,7 +127,41 @@ impl Home {
                 self.go_folder(&path);
             }
             "home:search" => self.search = text("text").unwrap_or_default(),
+            // {kind: folder|sheet|doc|slides|image|pdf|null, who: 0..2, when: 0..4}
+            "home:filter" => {
+                self.filters.kind = super::filters::KINDS.iter().map(|(k, _)| *k).find(|k| Some(*k) == text("kind").as_deref());
+                let n = |k: &str| params.get(k).and_then(Json::as_u64).unwrap_or(0) as u8;
+                (self.filters.who, self.filters.when) = (n("who").min(2), n("when").min(4));
+            }
             "home:refresh" => self.refresh(ctx),
+            // Undo (undo.rs): `home:move` {files: [id], folders: [path], to} moves as a drag
+            // does, `home:delete` {files, folders} bins, `home:undo` is Ctrl+Z.
+            "home:move" | "home:delete" => {
+                let list = |k: &str| params.get(k).and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).map(str::to_string);
+                let items: Vec<Item> = list("files").map(Item::File).chain(list("folders").map(Item::Folder)).collect();
+                if items.is_empty() {
+                    return Err(format!("{id} needs {{files}} or {{folders}}"));
+                }
+                if id == "home:delete" {
+                    self.delete(ctx, items);
+                } else {
+                    let to = text("to").ok_or("home:move needs {to}")?;
+                    self.send_to(ctx, items, to, true);
+                }
+            }
+            "home:undo" => self.undo(ctx),
+            // `home:download` {files: [id], folders: [path]}: Download as the menu does it (one
+            // file as itself, else one zip); says which address it fetches.
+            "home:download" => {
+                let list = |k: &str| params.get(k).and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).map(str::to_string);
+                let items: Vec<Item> = list("files").map(Item::File).chain(list("folders").map(Item::Folder)).collect();
+                if items.is_empty() {
+                    return Err("home:download needs {files} or {folders}".into());
+                }
+                let url = if let [Item::File(id)] = items.as_slice() { format!("api/files/{id}") } else { Self::zip_url(&items) };
+                self.download_items(ctx, &items);
+                return Ok(json!({ "url": url }));
+            }
             "home:opens" => {
                 let id = text("id").ok_or("home:opens needs {id}")?;
                 let f = self.file(&id).ok_or("no such file listed")?;
@@ -54,8 +172,38 @@ impl Home {
                 };
                 return Ok(json!({ "opens": opens, "url": url }));
             }
+            // The file preview (filepreview.rs): `home:preview` {id} opens it, `home:preview:close`.
+            "home:preview" => {
+                let id = text("id").ok_or("home:preview needs {id}")?;
+                self.file(&id).ok_or("no such file listed")?;
+                self.preview(ctx, &id);
+            }
+            // `home:music` {id} plays a listed sound file in the bar as a double-click would.
+            "home:music" => {
+                let id = text("id").ok_or("home:music needs {id}")?;
+                self.file(&id).ok_or("no such file listed")?;
+                self.play_music(ctx, &id);
+            }
+            "home:music:close" => self.music = None,
+            "home:preview:close" => self.file_preview = None,
+            // The command search (commands.rs): `home:command` {id} runs a command as picking it would.
+            "home:command" => {
+                let id = text("id").ok_or("home:command needs {id}")?;
+                self.run_command(ctx, &id);
+            }
             "home:recent" => self.navigate(View::Recent),
+            // A file-type page of the app selector: {kind: sheet|doc|slides}.
+            "home:kind" => {
+                let kind = text("kind").ok_or("home:kind needs {kind}")?;
+                let kind = ["sheet", "doc", "slides"].into_iter().find(|k| *k == kind).ok_or("kind is sheet, doc or slides")?;
+                self.navigate(View::Kind(kind));
+            }
+            "home:storage" => {
+                self.navigate(View::Storage);
+                self.load_storage(ctx);
+            }
             "home:starred" => self.navigate(View::Starred),
+            "home:sharing" => self.navigate(View::Sharing),
             "home:shared" => self.navigate(View::Shared(None)),
             "home:bin" => {
                 self.navigate(View::Bin);
@@ -108,6 +256,17 @@ impl Home {
                 let ed = pm.editor.as_mut().ok_or("the editor isn't open")?;
                 ed.test_run(ctx, &self.store, &id["home:photos:edit:".len()..], params)?;
             }
+            "home:photos:locked:unlock" | "home:photos:locked:lock" | "home:photos:locked:idle" | "home:photos:locked:confirm" => {
+                pm.locked_test(ctx, &self.store, id, params)?
+            }
+            "home:photos:map" => pm.map_test(params)?,
+            "home:photos:tab" | "home:photos:dups:keep" | "home:photos:select" | "home:photos:place:open" => {
+                pm.alb_test(ctx, &self.store, id, params)?
+            }
+            "home:photos:click" | "home:photos:menu" | "home:photos:bar" | "home:photos:addto" | "home:photos:picker" | "home:photos:note:open" => {
+                pm.pick_test(ctx, &self.store, id, params)?
+            }
+            id if id.starts_with("home:photos:album:") => pm.alb_test(ctx, &self.store, id, params)?,
             "home:photos:open" => {
                 let i = params.get("index").and_then(Json::as_u64).unwrap_or(0) as usize;
                 if i >= pm.pics.len() {
@@ -125,9 +284,10 @@ impl Home {
                         v.set_shuffle(sh, (now * 1000.0) as u64);
                     }
                     if flag("play", true) {
+                        v.show = true;
                         v.play(now);
                     } else {
-                        v.playing = false;
+                        v.stop_show();
                     }
                 } else {
                     match params.get("key").and_then(Json::as_str).unwrap_or("") {
@@ -136,7 +296,10 @@ impl Home {
                         "zoomin" => v.zoom = (v.zoom * 1.5).min(8.0),
                         "zoomout" => v.zoom = (v.zoom / 1.5).max(1.0),
                         "fit" => v.zoom = 1.0,
-                        "play" => v.play(now),
+                        "play" => {
+                            v.show = true;
+                            v.play(now);
+                        }
                         "pause" => v.playing = false,
                         "close" => pm.viewer = None,
                         k => return Err(format!("unknown key `{k}`")),

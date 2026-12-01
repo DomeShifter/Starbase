@@ -159,8 +159,12 @@ STEPS = [
     ("GET", "/api/files/{new}", None, None, {"_etag": "etag"}),
     ("PUT", "/api/files/{new}", b"v2", {"If-Match": "{etag}"}, None),
     ("PUT", "/api/files/{new}", b"stale", {"If-Match": "{etag}"}, None),
-    ("PUT", "/api/files/{new}", b"v3", None, None),
-    ("PUT", "/api/files/{new}", b"v4", None, None),
+    # An existing file is only saved over with a version (the Rust server refuses without, 428;
+    # the old Python one did not), so each of these reads the current one first.
+    ("GET", "/api/files/{new}", None, None, {"_etag": "etag"}),
+    ("PUT", "/api/files/{new}", b"v3", {"If-Match": "{etag}"}, None),
+    ("GET", "/api/files/{new}", None, None, {"_etag": "etag"}),
+    ("PUT", "/api/files/{new}", b"v4", {"If-Match": "{etag}"}, None),
     ("GET", "/api/files/{new}/versions", None, None, {"_first_v": "v0"}),
     ("GET", "/api/files/{new}/versions/{v0}", None, None, None),
     ("GET", "/api/files/{new}/versions/nope", None, None, None),
@@ -197,6 +201,13 @@ STEPS = [
     ("GET", "/build.json", None, None, None),
 ]
 
+# Extra reply keys the Rust server added on purpose: (method, path prefix, key, why).
+# The Python reply must still be a subset of the Rust one; anything not listed is a difference.
+ALLOWED_EXTRA = [
+    ("DELETE", "/api/files/", "original", "Photos' Undo: where the file was, to put it back from the bin"),
+    ("DELETE", "/api/folders", "original", "Photos' Undo: where the folder was, to put it back from the bin"),
+]
+
 def compare(label, steps, auth):
     results, trees = [], []
     for cmd in ([sys.executable, "-u", PY], [RUST]):
@@ -219,6 +230,13 @@ def compare(label, steps, auth):
         # /api/info gained fields with accounts (setup, user): the old ones must still match.
         if a[1] == "/api/info" and isinstance(b[3], dict):
             b = (*b[:3], {k: v for k, v in b[3].items() if k in a[3]}, b[4])
+        # The Drive's Undo (2026-11-25): a move or rename also answers with the file's id, a delete
+        # with its name in the bin and whose bin it is. New fields only: the old ones must match.
+        if a[0] in ("POST", "DELETE") and isinstance(a[3], dict) and isinstance(b[3], dict):
+            b = (*b[:3], {k: v for k, v in b[3].items() if k in a[3] or k not in ("id", "bin", "space")}, b[4])
+        if isinstance(a[3], dict) and isinstance(b[3], dict):
+            extra = {k for m, p, k, _ in ALLOWED_EXTRA if a[0] == m and a[1].startswith(p)}
+            b = (*b[:3], {k: v for k, v in b[3].items() if k in a[3] or k not in extra}, b[4])
         a_cmp, b_cmp = list(a), list(b)
         # A file restored from the bin keeps its id in the Rust server (its versions and sharing
         # come back); files.py gave it a new one. Ids are compared as names, so drop them here.
@@ -249,7 +267,7 @@ def version_order():
         _, _, data = s.call("POST", "/api/files?name=V", b"v1")
         fid = json.loads(data)["id"]
         for body in (b"v2", b"v3", b"v4", b"v5", b"v6", b"v7", b"v8"):
-            s.call("PUT", f"/api/files/{fid}", body)
+            s.call("PUT", f"/api/files/{fid}", body, {"If-Match": "*"})
         vs = json.loads(s.call("GET", f"/api/files/{fid}/versions")[2])
         got = [s.call("GET", f"/api/files/{fid}/versions/{v['v']}")[2] for v in vs]
     finally:

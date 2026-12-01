@@ -18,26 +18,40 @@
 // `--version`/`--help` join the terminal that started them (starbase_connect::attach_terminal).
 #![cfg_attr(all(windows, not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
+// Shared with Sheets (one definition): Ctrl+H/K/U/W never edit a text box the Emacs way.
+#[path = "../../../starsheets/app/src/emacs_keys.rs"]
+mod emacs_keys;
 mod fonts;
 mod icons;
-mod prefs;
 mod shell;
 mod theme;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod api;
+#[cfg(any(target_arch = "wasm32", test))]
+mod dialog_kit;
+#[cfg(target_arch = "wasm32")]
+mod dialogs;
 #[cfg(target_arch = "wasm32")]
 mod fullscreen;
+mod history;
+#[cfg(target_arch = "wasm32")]
+mod history_web;
 #[cfg(target_arch = "wasm32")]
 mod host;
 #[cfg(target_arch = "wasm32")]
 mod presenter;
 #[cfg(target_arch = "wasm32")]
 mod server;
+#[cfg(any(target_arch = "wasm32", test))]
+mod spelling;
 #[cfg(target_arch = "wasm32")]
 mod testhook;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(any(target_arch = "wasm32", test))]
+#[path = "../../../stardocs/app/src/who.rs"]
+mod who;
 
 // The desktop: the presentation is a local file (`localfile`), or one on a Starbase server this
 // computer is connected to (`connect`, `serverfile`).

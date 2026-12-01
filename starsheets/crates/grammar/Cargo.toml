@@ -1,0 +1,20 @@
+[package]
+name = "starbase-grammar"
+description = "Starbase's grammar checking, the part every app carries: findings, the rule policy, and the messages to the shared background checker (crates/grammar-worker, one wasm file under /spell/grammar/)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# The browser side (src/web.rs): starts the background worker on first use and talks to it.
+web = ["dep:wasm-bindgen", "dep:web-sys"]
+
+[dependencies]
+# No grammar engine here on purpose: Harper is about 8 MB of wasm, so it lives only in
+# crates/grammar-worker and is fetched once for all apps, the first time grammar is checked.
+serde_json = { workspace = true }
+wasm-bindgen = { version = "0.2", optional = true }
+web-sys = { version = "0.3", optional = true, features = ["Worker", "MessageEvent", "Event"] }

@@ -55,6 +55,7 @@ async fn edits_are_saved_in_a_sidecar_by_people_who_may_edit() {
         auth: true,
         site: None,
         rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
         oidc: None,
     });
     let (a, b, c) = (&ids["ann/Trip/a.jpg"], &ids["ann/Trip/b.jpg"], &ids["ann/Trip/c.jpg"]);
@@ -107,7 +108,7 @@ async fn edits_are_saved_in_a_sidecar_by_people_who_may_edit() {
     sharing::set(
         &app.store,
         sharing::Item::Folder(&folder_id),
-        &sharing::Share { people: vec![("bob".into(), sharing::Role::View)], link: sharing::Role::None },
+        &sharing::Share { people: vec![("bob".into(), sharing::Role::View)], link: sharing::Role::None, ..Default::default() },
     )
     .unwrap();
     let g = get(&app, &url(a), Some("bob"), &[]).await;
@@ -190,6 +191,21 @@ async fn edits_are_saved_in_a_sidecar_by_people_who_may_edit() {
     }
     std::fs::remove_file(app.store.full("ann/Trip/a.jpg.xmp")).unwrap();
 
+    // Rotate: a quarter turn saved as an edit, and the other way undoes it.
+    let turns = || async { get(&app, &url(c), Some("ann"), &[]).await.json["edits"]["rot90"].as_u64().unwrap_or(0) };
+    let before = turns().await;
+    let rot = |who: &'static str, dir: &'static str| {
+        let (app, uri) = (app.clone(), format!("/api/photos/rotate/{c}"));
+        async move { send(&app, "POST", &uri, Some(who), &[], &format!("{{\"dir\":\"{dir}\"}}")).await }
+    };
+    let r = rot("ann", "left").await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert_eq!(turns().await, (before + 3) % 4);
+    let r = rot("ann", "right").await;
+    assert_eq!((r.status, turns().await), (200, before), "{}", r.json);
+    assert_eq!(rot("ann", "up").await.status, 400);
+    assert_eq!(rot("bob", "left").await.status, 403, "not theirs");
+
     // A folder the server can't write in (not testable as root, who may write anywhere).
     // SAFETY: geteuid only reads this process's user id.
     if unsafe { libc::geteuid() } != 0 {
@@ -231,6 +247,7 @@ async fn sidecars_go_where_their_picture_goes() {
         auth: true,
         site: None,
         rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
         oidc: None,
     });
     let a = &ids["ann/Trip/a.jpg"];

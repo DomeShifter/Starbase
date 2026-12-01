@@ -29,7 +29,12 @@ use serde_json::Value as Json;
 /// 8: the server names each connection (Welcome `you`; Applied, People and Presence use that
 /// name), so one tab can't pass itself off as another; `NoAccess` when the file stops being
 /// shared with you while it's open.
-pub const PROTOCOL: u32 = 8;
+/// 9: sheets have a grid size (`grid_rows`/`grid_cols`), in fingerprints and in sheet JSON; an
+/// older tab would drop it and turn a sized sheet back into a full grid.
+/// 10: IMPORTRANGE: the workbook's imports (what other files' ranges held when the server read
+/// them) are in the whole-file fingerprint and travel in the workbook's JSON; an older tab
+/// would neither show nor keep them.
+pub const PROTOCOL: u32 = 10;
 
 pub const BUILD: &str = match option_env!("STARSHEETS_BUILD") {
     Some(b) => b,
@@ -305,6 +310,8 @@ pub fn apply_cmd(s: &mut Session, sheet: usize, sel: &Selection, id: &str, param
         return Err("no workbook".into());
     };
     let (view_sheet, view_sel, undo, redo) = (d.wb.active_sheet(), d.selection.clone(), d.undo.clone(), d.redo.clone());
+    // This tab's sheet by identity: someone else's new sheet before it moves it along.
+    let view_uid = d.wb.sheets.get(view_sheet).map(|sh| sh.uid.get());
     d.wb.set_active_sheet(sheet.min(d.wb.sheets.len().saturating_sub(1)));
     d.selection = sel.clone();
     let own = InputLocale::current();
@@ -323,7 +330,8 @@ pub fn apply_cmd(s: &mut Session, sheet: usize, sel: &Selection, id: &str, param
     if let Some(d) = s.active_mut() {
         d.undo = undo;
         d.redo = redo;
-        d.wb.set_active_sheet(view_sheet.min(d.wb.sheets.len().saturating_sub(1)));
+        let back = view_uid.and_then(|u| d.wb.sheets.iter().position(|sh| sh.uid.get() == u)).unwrap_or(view_sheet);
+        d.wb.set_active_sheet(back.min(d.wb.sheets.len().saturating_sub(1)));
         d.selection = view_sel;
     }
     s.sync_log = log;
@@ -486,6 +494,23 @@ fn keep_sheet_unserialized(wb: &mut Workbook, i: usize, from: &Workbook) {
     }
 }
 
+/// Grows every sized grid to hold everything its sheet has (`Sheet::fit_grid_to_content`), and
+/// brings a broken size into range. Run on every workbook or sheet that arrives from somewhere
+/// else (another tab's change, the server's copy), so a size can never hide data.
+pub fn fit_grids(wb: &mut Workbook) {
+    for sh in wb.sheets.iter_mut() {
+        if sh.grid_rows.is_none() && sh.grid_cols.is_none() {
+            continue;
+        }
+        let broken = sh.grid_rows.is_some_and(|n| n == 0 || n > gridcraft_engine::core::MAX_ROWS)
+            || sh.grid_cols.is_some_and(|n| n == 0 || n > gridcraft_engine::core::MAX_COLS);
+        let hidden = sh.content_end().is_some_and(|e| e.row >= sh.row_count() || e.col >= sh.col_count());
+        if broken || hidden {
+            Arc::make_mut(sh).fit_grid_to_content();
+        }
+    }
+}
+
 pub fn workbook_json(wb: &Workbook) -> Whole {
     whole(wb)
 }
@@ -495,6 +520,7 @@ pub fn workbook_from_json(v: &Whole, current: Option<&Workbook>) -> Result<Workb
     if let Some(c) = current {
         keep_unserialized(&mut wb, c);
     }
+    fit_grids(&mut wb);
     Ok(wb)
 }
 
@@ -503,6 +529,7 @@ pub fn workbook_from_json(v: &Whole, current: Option<&Workbook>) -> Result<Workb
 pub fn workbook_from_parts(v: &Whole, spills: &[SheetSpill], current: Option<&Workbook>) -> Result<Workbook, String> {
     let mut wb = workbook_from_json(v, current)?;
     put_spills(&mut wb, spills);
+    fit_grids(&mut wb);
     Ok(wb)
 }
 
@@ -559,6 +586,7 @@ pub fn apply_patch(current: &Workbook, patch: &Patch) -> Result<Workbook, String
     }
     keep_workbook_unserialized(&mut wb, current);
     put_spills(&mut wb, &patch.spills);
+    fit_grids(&mut wb);
     Ok(wb)
 }
 
@@ -697,6 +725,7 @@ fn hash_sheet_shape(h: &mut Fnv, i: usize, sh: &Sheet) {
     h.json(&sh.merges);
     h.json(&sh.cols);
     h.json(&sh.rows);
+    h.json(&(sh.grid_rows, sh.grid_cols));
 }
 
 fn hash_sheet(h: &mut Fnv, i: usize, sh: &Sheet) {
@@ -722,6 +751,8 @@ fn hash_sheet_change(h: &mut Fnv, i: usize, before: &Sheet, after: &Sheet) {
     if after.rows != before.rows {
         h.json(&after.rows);
     }
+    // Always: a change that only resizes the grid (Add rows) must still be checked.
+    h.json(&(after.grid_rows, after.grid_cols));
     for at in after.cells.diff(&before.cells) {
         let (b, a) = (before.cells.get(at), after.cells.get(at));
         // A formula whose result alone moved (NOW(), RAND(), or recalculated after the edit)
@@ -767,7 +798,148 @@ pub fn fingerprint(wb: &Workbook) -> String {
     }
     h.json(&wb.names);
     h.bytes(&(wb.styles.len() as u64).to_le_bytes());
+    // What IMPORTRANGE shows is data the server delivered, the same for every tab (unlike other
+    // formula results): a tab holding another snapshot must notice.
+    if !wb.imports.is_empty() {
+        h.bytes(b"imports");
+        h.json(&wb.imports);
+    }
     format!("{:016x}", h.0)
+}
+
+/// What the server answers an Undo / Redo that has nothing to act on. A tab shows nothing for
+/// these (as in Google Sheets); every other Message is shown.
+pub const NOTHING_TO_UNDO: &str = "Nothing to undo.";
+pub const NOTHING_TO_REDO: &str = "Nothing to redo.";
+
+/// A new spreadsheet's first trip to the server. `log` holds what the tab did before the file
+/// existed there. Returns the workbook to upload (`doc` as it was before those steps) and the steps
+/// to send afterwards as ordinary changes, so the server's undo history holds them: uploading the
+/// edited workbook instead left the first edit with nothing to undo it (2026-11-29). An undo or
+/// redo among the steps makes them one step (whole state). None: nothing was done to `doc`.
+pub fn new_file_plan(log: &[gridcraft_engine::SyncStep], doc: u64) -> Option<(Arc<Workbook>, Vec<gridcraft_engine::SyncStep>)> {
+    let mut steps: Vec<gridcraft_engine::SyncStep> = log.iter().filter(|s| s.doc == doc).cloned().collect();
+    let (first, last) = (steps.first()?.clone(), steps.last()?.clone());
+    if steps.iter().any(|s| s.id == "edit.undo" || s.id == "edit.redo") {
+        steps = if Arc::ptr_eq(&first.before, &last.after) {
+            Vec::new()
+        } else {
+            vec![gridcraft_engine::SyncStep { id: NEW_FILE_STATE.into(), params: Json::Null, after: last.after, ..first.clone() }]
+        };
+    }
+    Some((first.before, steps))
+}
+
+/// The id of the one step `new_file_plan` makes of steps it can't send singly ("file." is never replayable,
+/// so it travels as the finished state).
+pub const NEW_FILE_STATE: &str = "file.newFileState";
+
+// ---------------------------------------------------------------- IMPORTRANGE
+
+fn calls_importrange(cell: Option<&Cell>) -> bool {
+    const NAME: &[u8] = b"IMPORTRANGE";
+    cell.and_then(|c| c.formula.as_ref()).is_some_and(|f| f.text.as_bytes().windows(NAME.len()).any(|w| w.eq_ignore_ascii_case(NAME)))
+}
+
+/// Most cells [`importrange_written`] names.
+const WRITTEN_MAX: usize = 1_000;
+
+/// The cells (`Sheet1!B2`, as `imports.list` names them) where a change wrote a formula that
+/// calls IMPORTRANGE: a new or changed formula, not one whose result alone moved. The server
+/// fetches an import only for the person whose change wrote its formula.
+pub fn importrange_written(before: &Workbook, after: &Workbook) -> Vec<String> {
+    let mut out = Vec::new();
+    for sh in &after.sheets {
+        if before.sheets.iter().any(|b| Arc::ptr_eq(b, sh)) {
+            continue;
+        }
+        let mut note = |at: CellRef, cell: Option<&Cell>| {
+            if out.len() < WRITTEN_MAX && calls_importrange(cell) {
+                out.push(format!("{}!{}", sh.name, at.a1()));
+            }
+        };
+        match before.sheets.iter().find(|b| b.uid.get() == sh.uid.get()) {
+            Some(b) => {
+                for at in sh.cells.diff(&b.cells) {
+                    let (old, new) = (b.cells.get(at), sh.cells.get(at));
+                    let text = |c: Option<&Cell>| c.and_then(|c| c.formula.as_ref()).map(|f| f.text.clone());
+                    if old.is_none() || text(old) != text(new) {
+                        note(at, new);
+                    }
+                }
+            }
+            None => {
+                for (at, cell) in sh.cells.iter() {
+                    note(at, Some(cell));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// An import the workbook's formulas ask for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WantedImport {
+    pub source: String,
+    pub range: String,
+    /// The first cells asking for it (`Sheet1!B2`).
+    pub cells: Vec<String>,
+    /// Whether the workbook holds a snapshot for it (not waiting, not an error).
+    pub ready: bool,
+}
+
+/// The imports the open workbook's formulas ask for. Imports no formula asks for any more are
+/// forgotten on the way (the second answer says whether any were), so deleted formulas don't
+/// use up the workbook's 50.
+pub fn wanted_imports(s: &mut Session) -> (Vec<WantedImport>, bool) {
+    let Ok(list) = s.execute("imports.list", serde_json::json!({})) else { return (Vec::new(), false) };
+    let text = |v: &Json, k: &str| v[k].as_str().unwrap_or_default().to_string();
+    let wanted = list["imports"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|i| WantedImport {
+                    source: text(i, "source"),
+                    range: text(i, "range"),
+                    cells: i["cells"].as_array().map(|c| c.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+                    ready: i["state"] == "ready",
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut forgot = false;
+    for u in list["unused"].as_array().into_iter().flatten() {
+        let p = serde_json::json!({"source": u["source"], "range": u["range"], "clear": true});
+        forgot |= s.execute("imports.set", p).is_ok_and(|r| r["changed"] == true);
+    }
+    (wanted, forgot)
+}
+
+/// Gives the open workbook what the server read for IMPORTRANGE(source, range): `Ok` the rows of
+/// values (as `imports.set` takes them), `Err` the error's name (`notFound`, `badRange`, …).
+/// Says whether the workbook changed.
+pub fn set_import(s: &mut Session, source: &str, range: &str, got: &Result<Json, String>) -> Result<bool, String> {
+    let mut p = serde_json::json!({"source": source, "range": range});
+    match got {
+        Ok(values) => p["values"] = values.clone(),
+        Err(name) => p["error"] = Json::String(name.clone()),
+    }
+    s.execute("imports.set", p).map(|r| r["changed"] == true).map_err(|e| e.to_string())
+}
+
+/// Imports are the server's, not an edit: after a change put the open workbook in place of
+/// another (undo, redo, a tab's finished state made before a snapshot arrived), this gives it
+/// the imports `now` holds again and recalculates. Says whether it had to.
+pub fn keep_imports(s: &mut Session, now: &Workbook) -> bool {
+    let Some(d) = s.active() else { return false };
+    if (d.wb.imports.is_empty() && now.imports.is_empty()) || d.wb.imports == now.imports {
+        return false;
+    }
+    let mut wb = (*d.wb).clone();
+    wb.imports = now.imports.clone();
+    set_workbook_recalc(s, wb);
+    true
 }
 
 #[cfg(test)]
@@ -895,6 +1067,64 @@ pub fn clip_from_host(wb: &mut Workbook) {
     wb.host_data = if only_version { None } else { serde_json::to_string(&host).ok() };
 }
 
+// ---------------------------------------------------------------- imports in StarSheets' section
+
+/// The key of the workbook's IMPORTRANGE snapshots in StarSheets' section of a file: what the
+/// other files' ranges held when the server last read them, so a file opened again (the live
+/// room closed in between) shows them without anyone's opening fetching anything.
+const IMPORTS_KEY: &str = "imports";
+
+/// Before writing a file: StarSheets' section (Clip, imports) from the open workbook.
+pub fn into_host(wb: &mut Workbook) {
+    clip_into_host(wb);
+    let mut host: serde_json::Map<String, Json> = wb.host_data.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
+    let had = host.remove(IMPORTS_KEY).is_some();
+    if wb.imports.is_empty() && !had {
+        return;
+    }
+    if !wb.imports.is_empty()
+        && let Ok(list) = serde_json::to_value(&wb.imports)
+    {
+        host.insert(IMPORTS_KEY.into(), list);
+        host.entry("v").or_insert(Json::from(1));
+    }
+    let only_version = host.keys().all(|k| k == "v");
+    wb.host_data = if only_version { None } else { serde_json::to_string(&host).ok() };
+}
+
+/// After reading a file: StarSheets' section (Clip, imports) back into the workbook. Says
+/// whether imports came back (the formulas showing them then need recalculating:
+/// [`from_host_recalc`]). Each import goes through the workbook's own checks (key, size, count),
+/// since a section from an edited copy may hold anything.
+pub fn from_host(wb: &mut Workbook) -> bool {
+    clip_from_host(wb);
+    let Some(mut host) = wb.host_data.as_deref().and_then(|t| serde_json::from_str::<serde_json::Map<String, Json>>(t).ok()) else { return false };
+    let Some(list) = host.remove(IMPORTS_KEY) else { return false };
+    let mut imports = gridcraft_engine::model::Imports::default();
+    for item in list.as_array().into_iter().flatten().take(gridcraft_engine::model::IMPORT_MAX_COUNT) {
+        let Ok(i) = serde_json::from_value::<gridcraft_engine::model::Import>(item.clone()) else { continue };
+        let Some(key) = gridcraft_engine::model::ImportKey::new(&i.key.source, &i.key.range) else { continue };
+        let _ = imports.set(key, Some(i.state));
+    }
+    let only_version = host.keys().all(|k| k == "v");
+    wb.host_data = if only_version { None } else { serde_json::to_string(&host).ok() };
+    let back = !imports.is_empty();
+    wb.imports = imports;
+    back
+}
+
+/// [`from_host`] on the session's open workbook, recalculating when imports came back (a file
+/// just opened was calculated without them, so its IMPORTRANGE cells and their dependents say
+/// `#REF!`).
+pub fn from_host_recalc(s: &mut Session) {
+    if let Some(d) = s.active_mut()
+        && from_host(Arc::make_mut(&mut d.wb))
+    {
+        let (wb, calc) = (&mut d.wb, &mut d.calc);
+        calc.recalc_all(Arc::make_mut(wb));
+    }
+}
+
 /// Cells as few ranges as simply found: runs along each row, then runs of equal row runs.
 fn runs(cells: &[gridcraft_engine::core::CellRef]) -> String {
     use gridcraft_engine::core::{CellRef, RangeRef};
@@ -915,4 +1145,29 @@ fn runs(cells: &[gridcraft_engine::core::CellRef]) -> String {
         }
     }
     blocks.iter().map(|r| r.a1()).collect::<Vec<_>>().join(",")
+}
+
+/// File extensions the apps open as video (lower case). No `ts`: that is TypeScript source far more
+/// often than a video, and it must keep opening as text. The server's mime tables and the prepared
+/// copy (`/playable`) are made for exactly these; the apps use this one list to tell a video.
+pub const VIDEO_EXTS: &[&str] = &["mp4", "m4v", "webm", "ogv", "mov", "mkv", "avi", "wmv", "mpg", "mpeg", "m2ts", "mts", "3gp", "flv"];
+
+/// Whether a file name (any case) ends in one of [`VIDEO_EXTS`].
+pub fn is_video_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, e)| VIDEO_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+#[cfg(test)]
+mod video_list_tests {
+    use super::*;
+
+    #[test]
+    fn the_shared_video_list() {
+        for n in ["a.mp4", "a.MKV", "x.avi", "x.wmv", "x.mpg", "x.3gp", "x.flv", "x.m2ts"] {
+            assert!(is_video_name(n), "{n}");
+        }
+        for n in ["a.mp3", "a.png", "avi", "a.", "a.avi.txt", "mkv", "main.ts"] {
+            assert!(!is_video_name(n), "{n}");
+        }
+    }
 }

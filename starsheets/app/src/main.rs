@@ -5,10 +5,17 @@
 //! `cargo build -p starsheets` builds the desktop program instead (native.rs).
 // Windows release builds are windowed programs: no console window opens beside them.
 // `--version`/`--help` join the terminal that started them (starbase_connect::attach_terminal).
+#![recursion_limit = "256"] // the Photos test-state json! has grown past the default
 #![cfg_attr(all(windows, not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
 #[cfg(target_arch = "wasm32")]
 mod account;
+#[cfg(any(target_arch = "wasm32", test))]
+mod aitags;
+#[cfg(target_arch = "wasm32")]
+mod avatar;
+mod avatarcrop;
+// The leave-page guard: its rule is tested natively.
 mod altcolours;
 mod autolink;
 mod bottom;
@@ -16,6 +23,8 @@ mod calcpreview;
 mod cfpanel;
 mod chartpanel;
 mod colourpicker;
+#[cfg(any(target_arch = "wasm32", test))]
+mod unload_guard;
 // The web app's "continue to" after sign-in; its check is also tested natively.
 #[cfg(any(target_arch = "wasm32", test))]
 mod continueto;
@@ -27,12 +36,18 @@ mod customnumber;
 mod datepicker;
 mod dvpanel;
 mod editmenu;
+mod emacs_keys;
 mod errortip;
+mod external;
 #[cfg(target_arch = "wasm32")]
 mod filebrowser;
 #[cfg(target_arch = "wasm32")]
 mod files;
 mod findreplace;
+#[cfg(any(target_arch = "wasm32", test))]
+mod folderlist;
+mod folderpick;
+mod foldertree;
 mod fonts;
 mod formulaimages;
 mod home;
@@ -41,6 +56,7 @@ mod house;
 mod icons;
 #[cfg(target_arch = "wasm32")]
 mod images;
+mod importbar;
 mod input;
 mod linkcard;
 #[cfg(target_arch = "wasm32")]
@@ -55,7 +71,9 @@ mod namespanel;
 mod native;
 mod notes;
 mod panels;
+mod pasteprompt;
 mod pivotpanel;
+mod prefetch;
 #[cfg(target_arch = "wasm32")]
 mod prefs;
 mod protectpanel;
@@ -70,7 +88,9 @@ mod shell;
 mod shortcuts;
 mod smartfill;
 mod spelling;
+mod spellprefs;
 mod store;
+mod tabicon;
 #[cfg(target_arch = "wasm32")]
 mod testhook;
 #[cfg(target_arch = "wasm32")]

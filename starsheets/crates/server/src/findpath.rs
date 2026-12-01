@@ -117,7 +117,7 @@ mod tests {
     }
 
     fn share(s: &Store, item: sharing::Item, people: &[(&str, Role)], link: Role) {
-        let share = sharing::Share { people: people.iter().map(|(p, r)| (p.to_string(), *r)).collect(), link };
+        let share = sharing::Share { people: people.iter().map(|(p, r)| (p.to_string(), *r)).collect(), link, ..Default::default() };
         sharing::set(s, item, &share).unwrap();
     }
 
@@ -205,6 +205,7 @@ mod tests {
             auth: true,
             site: None,
             rooms: crate::live::Rooms::default(),
+            imports: Default::default(),
             oidc: None,
         });
         let ask = |method: &str, uri: &str, cookie: bool| {

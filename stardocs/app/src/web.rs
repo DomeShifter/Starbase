@@ -45,6 +45,9 @@ pub fn start() {
         {
             log::error!("no unsaved-changes guard: {e}");
         }
+        if let Err(e) = keep_app_shortcuts() {
+            log::error!("browser shortcuts not held back: {e}");
+        }
         // WebGL2 through glow: no WebGPU path, a smaller download (docs/research/wordcraft-trim.md).
         let options = eframe::WebOptions::default();
         let result = eframe::WebRunner::new()
@@ -91,11 +94,22 @@ pub fn start() {
                     });
                     // Pasted pictures wait apart from dropped files: the app inserts one only when the page is the edit target (#1349).
                     app.services.pasted = Some(pasted);
+                    // The Paste standard: Docs' own copy is forgotten once the tab loses the focus.
+                    starbase_clipboard::watch_focus();
+                    {
+                        let ctx = cc.egui_ctx.clone();
+                        starbase_clipboard::install_prompt_paste(move || ctx.request_repaint());
+                    }
+                    // Copying works on plain http too (#20): Ctrl+C/X and menu Copy fill the
+                    // clipboard through the shared bridge, with the formatting as HTML.
+                    starbase_clipboard::install_copy_bridge();
+                    app.services.set_clipboard_rich = Some(Box::new(|text, html, _rtf, _mathml| starbase_clipboard::copy(text, Some(html))));
                     app.autosave = false;
                     // Preferences from an earlier visit (#2132), as the desktop app reads `ui.json`.
                     let stored = stored_prefs();
                     crate::prefs::restore(&mut app, stored.as_deref());
-                    crate::theme::keep_light(&mut app);
+                    let dark = watch_appearance(&cc.egui_ctx);
+                    crate::theme::set_browser_dark(&mut app, dark.get());
                     // Google Docs' look for WordCraft's own dialogs and Comments pane.
                     crate::looks::apply(&mut app);
                     // A region chosen in File › Options replaces the browser's for the first blank
@@ -122,7 +136,42 @@ pub fn start() {
                     }
                     // `?test`: window.stardocs for agents and scripts (testhook.rs, TESTING.md).
                     let test = crate::testhook::TestHook::install(&cc.egui_ctx);
-                    Ok(Box::new(WebShell { app, inbox, messages, prefs, shell: crate::shell::Shell::default(), link, test }))
+                    // UK English unless the account chose US (the shared choice always wins, so Docs and Sheets agree).
+                    // One spelling choice for all of Starbase: the key Sheets' Spelling tab writes.
+                    let (spell_on, spell_lang) = spell_prefs();
+                    // Grammar follows the same choice: on with spelling (unless switched off), same English.
+                    let grammar = crate::grammar::Grammar::new(spell_on && grammar_pref(), &spell_lang);
+                    app.session.prefs.default_language = Some(spell_lang);
+                    // Either way: Off must not stay saved in Docs' own prefs once Sheets turns it back on.
+                    app.session.prefs.check_spelling = spell_on;
+                    app.session.view.proofing = spell_on;
+                    // English dictionaries are downloaded, not built in (dict.rs): nothing is marked
+                    // until they arrive. Fetched when spelling is first on (sync_words).
+                    crate::dict::start_loading();
+                    // The account's own words, from the server (words.rs).
+                    let words_inbox: WordsInbox = Rc::new(RefCell::new(None));
+                    crate::words::update_info(|i| i.load = "pending".into());
+                    {
+                        let (slot, ctx) = (words_inbox.clone(), cc.egui_ctx.clone());
+                        wasm_bindgen_futures::spawn_local(async move {
+                            *slot.borrow_mut() = Some(starbase_spell::web::list().await);
+                            ctx.request_repaint();
+                        });
+                    }
+                    Ok(Box::new(WebShell {
+                        app,
+                        inbox,
+                        messages,
+                        prefs,
+                        shell: crate::shell::Shell::default(),
+                        plain_who: (link.is_none() && app_bridge.is_none()).then(|| crate::server::Link::ask_who_plain(cc.egui_ctx.clone())),
+                        link,
+                        test,
+                        dark,
+                        words: crate::words::Sync::default(),
+                        words_inbox,
+                        grammar,
+                    }))
                 }),
             )
             .await;
@@ -160,17 +209,139 @@ struct WebShell {
     shell: crate::shell::Shell,
     /// The Starbase server keeping this document, when opened from the home screen.
     link: Option<crate::server::Link>,
+    /// The plain app on a Starbase server: the signed-in account, once known, signs comments.
+    plain_who: Option<Rc<RefCell<Option<String>>>>,
     /// `window.stardocs`, only when the URL has `test` (testhook.rs).
     test: Option<crate::testhook::TestHook>,
+    dark: Rc<Cell<bool>>,
+    /// The account's own spelling words (words.rs).
+    words: crate::words::Sync,
+    words_inbox: WordsInbox,
+    /// Grammar checking in the background (grammar.rs).
+    grammar: crate::grammar::Grammar,
+}
+
+/// The answer of the start-up `GET /api/words`, filled by the async load.
+type WordsInbox = Rc<RefCell<Option<Result<Vec<String>, starbase_spell::web::WordsError>>>>;
+
+/// Starbase's grammar switch: `"grammar": false` in the same `starsheets.spell` entry turns it off
+/// (the Spelling tab gets the switch in a later change); on when absent.
+fn grammar_pref() -> bool {
+    let stored = local_storage().and_then(|s| s.get_item("starsheets.spell").ok().flatten());
+    stored.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["grammar"].as_bool()).unwrap_or(true)
+}
+
+/// Starbase's one spelling choice (`{"on":bool,"lang":"en-GB"|"en-US"}` under `starsheets.spell`,
+/// written by the Spelling tab in Sheets; same format as starsheets/app/src/spellprefs.rs).
+/// Unreadable or missing: on, British English.
+fn spell_prefs() -> (bool, String) {
+    let stored = local_storage().and_then(|s| s.get_item("starsheets.spell").ok().flatten());
+    let v: serde_json::Value = stored.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or(serde_json::Value::Null);
+    let lang = v["lang"].as_str().and_then(starbase_spell::Language::from_code).unwrap_or(starbase_spell::Language::EnGb);
+    (v["on"].as_bool().unwrap_or(true), lang.code().to_string())
 }
 
 fn local_storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
 }
 
+/// Read the same browser setting as Drive. A storage event wakes an open Docs tab after a
+/// change in another tab, without reading local storage during each render.
+fn watch_appearance(ctx: &egui::Context) -> Rc<Cell<bool>> {
+    fn preference() -> bool {
+        local_storage().and_then(|store| store.get_item("starbase_drive_dark").ok().flatten()).as_deref() == Some("1")
+    }
+
+    let dark = Rc::new(Cell::new(preference()));
+    if let Some(window) = web_sys::window() {
+        let setting = dark.clone();
+        let ctx = ctx.clone();
+        let changed = wasm_bindgen::closure::Closure::<dyn Fn()>::new(move || {
+            let next = preference();
+            if setting.replace(next) != next {
+                ctx.request_repaint();
+            }
+        });
+        if window.add_event_listener_with_callback("storage", changed.as_ref().unchecked_ref()).is_ok() {
+            changed.forget();
+        }
+    }
+    dark
+}
+
 /// The preferences stored on an earlier visit, if the browser allows storage.
 fn stored_prefs() -> Option<String> {
     local_storage()?.get_item(crate::prefs::KEY).ok()?
+}
+
+/// Download the shared English dictionaries, once per page: the default language's first, then
+/// the other (a document may hold text in both). The browser's cache keeps them for later visits.
+fn fetch_dictionaries(ctx: &egui::Context, default_language: Option<&str>) {
+    use starbase_spell::Language;
+    thread_local! {
+        static STARTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if STARTED.replace(true) {
+        return;
+    }
+    let first = default_language.and_then(Language::from_code).unwrap_or(Language::EnGb);
+    let second = if first == Language::EnGb { Language::EnUs } else { Language::EnGb };
+    let ctx = ctx.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        for lang in [first, second] {
+            match starbase_spell::web::fetch_dictionary(lang).await {
+                Ok(speller) => crate::dict::install(speller),
+                Err(e) => crate::dict::failed(lang, &e),
+            }
+            ctx.request_repaint();
+        }
+    });
+}
+
+impl WebShell {
+    /// Own spelling words: apply the server's list once it arrives, then send each change of the
+    /// engine's list (right-click "Add to Dictionary", the Proofing tab) back to the account.
+    fn sync_words(&mut self, ctx: &egui::Context) {
+        use wordcraft_engine::proof;
+        if self.app.session.view.proofing {
+            fetch_dictionaries(ctx, self.app.session.prefs.default_language.as_deref());
+        }
+        let answer = self.words_inbox.borrow_mut().take();
+        if let Some(answer) = answer {
+            match answer {
+                Ok(list) => {
+                    for w in &list {
+                        proof::add_word(w);
+                    }
+                    self.words.loaded(list, proof::dictionary_generation());
+                    crate::words::update_info(|i| i.load = "ok".into());
+                }
+                Err(e) => {
+                    // Signed out or no server: this visit's words stay in memory. Sending starts
+                    // only after a successful load, so nothing is posted to a server that said no.
+                    log::info!("spelling words: not loaded ({e})");
+                    crate::words::update_info(|i| i.load = if e.signed_out() { "signed-out" } else { "offline" }.into());
+                }
+            }
+            ctx.request_repaint();
+        }
+        let plan = self.words.plan(proof::dictionary_generation(), proof::user_dictionary);
+        for (word, add) in plan.add.into_iter().map(|w| (w, true)).chain(plan.remove.into_iter().map(|w| (w, false))) {
+            let ctx = ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = if add { starbase_spell::web::add(&word).await } else { starbase_spell::web::remove(&word).await };
+                crate::words::update_info(|i| match (&result, add) {
+                    (Ok(_), true) => i.sent_add += 1,
+                    (Ok(_), false) => i.sent_remove += 1,
+                    (Err(_), _) => i.failed += 1,
+                });
+                if let Err(e) = result {
+                    log::warn!("spelling words: could not {} {word:?}: {e}", if add { "save" } else { "remove" });
+                }
+                ctx.request_repaint();
+            });
+        }
+    }
 }
 
 impl eframe::App for WebShell {
@@ -182,6 +353,11 @@ impl eframe::App for WebShell {
         for msg in msgs {
             self.app.status(msg);
         }
+        crate::theme::set_browser_dark(&mut self.app, self.dark.get());
+        self.sync_words(ctx);
+        // Grammar is asked only for a document this person can change (signed in, not view-only).
+        let editable = self.link.as_ref().is_some_and(|l| !l.view_only());
+        self.grammar.tick(ctx, editable);
         self.app.logic(ctx);
         if let Some(link) = &self.link {
             // Comments and tracked changes are signed with the server account's name; the name
@@ -192,6 +368,11 @@ impl eframe::App for WebShell {
                 self.prefs.keep_own_author(&self.app.session.author, &own);
             }
             link.tick(&mut self.app, ctx);
+        }
+        if let Some(author) = self.plain_who.as_ref().and_then(|w| w.borrow_mut().take()) {
+            let own = self.app.session.author.clone();
+            crate::host::Bridge::set_author(&mut self.app, &author);
+            self.prefs.keep_own_author(&self.app.session.author, &own);
         }
         // Store changed preferences straight away: a reload or closed tab runs no exit code (#2132).
         if let Some(json) = self.prefs.changed(&self.app) {
@@ -208,6 +389,7 @@ impl eframe::App for WebShell {
 
     /// Forwards this frame's raw browser input to the app before widgets run.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        crate::emacs_keys::strip(ctx, raw);
         self.app.raw_input_hook(ctx, raw);
     }
 
@@ -240,6 +422,33 @@ impl eframe::App for WebShell {
         }
         self.shell.ui(&mut self.app, ui, self.link.as_ref());
         self.app.ui(ui);
+        // The page's right-click menu entries as test targets ("context: Copy", …).
+        let items = ui.ctx().data_mut(|d| d.remove_temp::<Vec<(String, egui::Rect)>>(egui::Id::unique(wordcraft_ui_egui::CONTEXT_MENU_ITEMS)));
+        for (label, rect) in items.unwrap_or_default() {
+            crate::shell::target(ui.ctx(), &format!("context: {label}"), rect);
+        }
+        copy_without_https(ui.ctx());
+    }
+}
+
+/// On plain http eframe can't copy (it needs a secure context, #20): take this frame's copied
+/// text and give it to the shared copy bridge (`starbase_clipboard::copy`) instead.
+fn copy_without_https(ctx: &egui::Context) {
+    if web_sys::window().is_none_or(|w| w.is_secure_context()) {
+        return;
+    }
+    let mut texts = Vec::new();
+    ctx.output_mut(|o| {
+        o.commands.retain(|c| match c {
+            egui::OutputCommand::CopyText(t) => {
+                texts.push(t.clone());
+                false
+            }
+            _ => true,
+        });
+    });
+    if let Some(t) = texts.pop() {
+        starbase_clipboard::copy(&t, None);
     }
 }
 
@@ -463,7 +672,7 @@ fn guard_unload(dirty: Rc<Cell<bool>>, saves: AsyncSaves) -> Result<(), String> 
     let on_unload = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::BeforeUnloadEvent)>::new(move |e: web_sys::BeforeUnloadEvent| {
         // A save still in the browser's picker hasn't written anything yet, nor has one still on
         // its way to the Starbase server (or one that failed there).
-        if dirty.get() || saves.pending() > 0 || crate::server::unsaved() {
+        if crate::shell::should_guard_unload(dirty.get(), saves.pending() > 0, crate::server::unsaved()) {
             e.prevent_default();
             // Older browsers ask only when `returnValue` is set.
             e.set_return_value("unsaved changes");
@@ -473,6 +682,47 @@ fn guard_unload(dirty: Rc<Cell<bool>>, saves: AsyncSaves) -> Result<(), String> 
     // The listener lives as long as the page.
     on_unload.forget();
     Ok(())
+}
+
+/// The browser's own Ctrl/Cmd+letter shortcuts that are also WordCraft's (Word's): Ctrl+K
+/// (Insert Link) went to Chromium's search box and took the keyboard away from the page. The
+/// listener only stops the browser's action; eframe still receives the key.
+fn keep_app_shortcuts() -> Result<(), String> {
+    let window = web_sys::window().ok_or("no window")?;
+    let on_key = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
+        if is_app_shortcut(&e.key(), &e.code(), e.ctrl_key() || e.meta_key(), e.alt_key(), e.shift_key()) {
+            e.prevent_default();
+        }
+    });
+    // Capture phase on `window`: eframe stops the keydown from bubbling past its text input, so a
+    // `document` bubble listener never ran (measured in Firefox: Ctrl+B opened the bookmarks
+    // sidebar, which took the keyboard, and Ctrl+I/U then never reached the page).
+    window.add_event_listener_with_callback_and_bool("keydown", on_key.as_ref().unchecked_ref(), true).map_err(|e| format!("{e:?}"))?;
+    // The listener lives as long as the page.
+    on_key.forget();
+    Ok(())
+}
+
+/// Whether a key with these modifiers is one of the editor's shortcuts the browser would take
+/// (Ctrl+B bookmarks, Ctrl+I page info, Ctrl+U page source, Ctrl+L address bar, Ctrl+R reload,
+/// Ctrl+K search box, …). Ctrl+C/V/X stay the browser's: the clipboard events need them, and
+/// Ctrl+Shift+J (browser tools) and Ctrl+N/T/W (which a page can't keep) aren't listed. Letters
+/// are matched by the character typed, digits and brackets by the key's place (`code`), since
+/// Shift changes the character (Ctrl+Shift+7 types "&" on a US keyboard).
+fn is_app_shortcut(key: &str, code: &str, command: bool, alt: bool, shift: bool) -> bool {
+    if !command {
+        return false;
+    }
+    let key = key.to_ascii_lowercase();
+    match (alt, shift) {
+        (false, false) => {
+            matches!(key.as_str(), "b" | "i" | "u" | "k" | "h" | "d" | "e" | "l" | "r" | "j" | "g" | "f" | "y" | "m" | "s" | "p" | "o")
+                || matches!(code, "Backslash" | "BracketLeft" | "BracketRight")
+        }
+        (false, true) => matches!(key.as_str(), "x" | "z") || matches!(code, "Digit7" | "Digit8" | "Digit9" | "Period" | "Comma"),
+        (true, false) => matches!(code, "Digit0" | "Digit1" | "Digit2" | "Digit3" | "Digit4" | "Digit5" | "Digit6"),
+        (true, true) => false,
+    }
 }
 
 /// Trigger a browser save dialog or download of `bytes` named after the last component of `path`.

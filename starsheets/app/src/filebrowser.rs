@@ -225,7 +225,7 @@ impl Browser {
                 drop_target = Some(parent_of(&self.cwd).to_string());
             }
             ui.add_space(4.0);
-            let mut parts: Vec<(String, String)> = vec![("My files".into(), String::new())];
+            let mut parts: Vec<(String, String)> = vec![("Starbase Drive".into(), String::new())];
             let mut acc = String::new();
             for p in self.cwd.split('/').filter(|p| !p.is_empty()) {
                 acc = if acc.is_empty() { p.to_string() } else { format!("{acc}/{p}") };
@@ -644,27 +644,29 @@ impl Browser {
     }
 
     fn bin_ui(&mut self, ui: &mut Ui, out: &mut Vec<Action>) {
+        if let Some(which) = self.confirm_purge.clone() {
+            let line = if which.is_none() { "Everything in the bin will be gone. This can't be undone." } else { "This can't be undone." };
+            match crate::house::confirm(ui.ctx(), "files_purge", "Delete forever?", line, "Delete forever") {
+                starbase_design::ui::Confirm::Yes => {
+                    out.push(Action::Purge(which));
+                    self.confirm_purge = None;
+                }
+                starbase_design::ui::Confirm::Cancel => self.confirm_purge = None,
+                starbase_design::ui::Confirm::Open => {}
+            }
+        }
         ui.horizontal(|ui| {
-            if ui.add(egui::Button::new(RichText::new("‹  Back to my files").color(GREEN)).frame(false)).clicked() {
+            if ui.add(egui::Button::new(RichText::new("‹  Back to Starbase Drive").color(GREEN)).frame(false)).clicked() {
                 self.in_bin = false;
                 self.confirm_purge = None;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let sure = self.confirm_purge == Some(None);
-                let label = if sure { "Click again to empty the bin" } else { "Empty bin" };
-                if ui
-                    .add_enabled(
-                        !self.bin.is_empty(),
-                        egui::Button::new(RichText::new(label).color(Color32::from_rgb(0xC5, 0x39, 0x29))).frame(false),
-                    )
-                    .clicked()
-                {
-                    if sure {
-                        out.push(Action::Purge(None));
-                        self.confirm_purge = None;
-                    } else {
-                        self.confirm_purge = Some(None);
-                    }
+                let r = ui.add_enabled(
+                    !self.bin.is_empty(),
+                    egui::Button::new(RichText::new("Empty bin").color(crate::theme::rgb(starbase_design::current::house::DELETE))).frame(false),
+                );
+                if r.clicked() {
+                    self.confirm_purge = Some(None);
                 }
             });
         });
@@ -683,7 +685,7 @@ impl Browser {
                     img.paint_at(ui, egui::Rect::from_center_size(r.left_center() + vec2(20.0, 0.0), vec2(22.0, 22.0)));
                 }
                 p.text(r.left_center() + vec2(44.0, -7.0), Align2::LEFT_CENTER, name_of(&b.original), FontId::proportional(14.0), theme::TEXT);
-                let from = if parent_of(&b.original).is_empty() { "My files".to_string() } else { parent_of(&b.original).to_string() };
+                let from = if parent_of(&b.original).is_empty() { "Starbase Drive".to_string() } else { parent_of(&b.original).to_string() };
                 p.text(
                     r.left_center() + vec2(44.0, 9.0),
                     Align2::LEFT_CENTER,
@@ -696,22 +698,10 @@ impl Browser {
                 if ui.put(restore, egui::Button::new(RichText::new("Restore").color(GREEN))).clicked() {
                     out.push(Action::Restore(b.name.clone()));
                 }
-                let sure = self.confirm_purge.as_ref() == Some(&Some(b.name.clone()));
-                if ui
-                    .put(
-                        purge,
-                        egui::Button::new(
-                            RichText::new(if sure { "Sure? Click again" } else { "Delete forever" }).color(Color32::from_rgb(0xC5, 0x39, 0x29)),
-                        ),
-                    )
-                    .clicked()
-                {
-                    if sure {
-                        out.push(Action::Purge(Some(b.name.clone())));
-                        self.confirm_purge = None;
-                    } else {
-                        self.confirm_purge = Some(Some(b.name.clone()));
-                    }
+                let r = ui
+                    .put(purge, egui::Button::new(RichText::new("Delete forever").color(crate::theme::rgb(starbase_design::current::house::DELETE))));
+                if r.clicked() {
+                    self.confirm_purge = Some(Some(b.name.clone()));
                 }
             }
         });

@@ -15,7 +15,7 @@
 //!   is on its way waits, and only the newest waiting one is sent.
 //! - Changed elsewhere (409): the server's file is never overwritten. This version is kept as a
 //!   new file beside it, "<name> (conflicted copy).pptx", and the page carries on with that copy.
-//! - Not signed in (401): the page goes to the home screen, which asks to sign in.
+//! - Not signed in (401): the page goes to the home screen's sign-in, which comes back to this link.
 //! - Exports (PDF, pictures, outlines) still download in the browser.
 //!
 //! The page saves by itself ([`Link::tick`]) a couple of seconds after the last change, and the
@@ -39,6 +39,10 @@ const QUIET_MS: f64 = 2000.0;
 /// How long after a failed save it is tried again (milliseconds).
 const RETRY_MS: f64 = 15_000.0;
 /// The name a new presentation gets (the server makes it free: "… (2).pptx").
+/// The home screen's preview picture: the first slide, this wide (the server takes up to 1440 x 960).
+const THUMB_W: f64 = 720.0;
+/// At most one new picture this often while someone keeps editing (milliseconds).
+const THUMB_MS: f64 = 30_000.0;
 pub const NEW_NAME: &str = "Untitled presentation.pptx";
 
 thread_local! {
@@ -79,15 +83,24 @@ struct State {
     retry: Option<(Vec<u8>, f64)>,
     /// The signed-in person's name, until the page signs comments with it.
     author: Option<String>,
+    /// Who is signed in: name, username, avatar colour (for the account button).
+    me: Option<(String, String, String)>,
     view_only: bool,
+    /// The server says this person may only comment (or view): Share is greyed for them.
+    cannot_change: bool,
     /// Files read from the server, waiting to open in the app on the next frame.
     opened: Vec<(String, Vec<u8>)>,
+    /// When the first-slide preview picture is due (ms), and when the last one went.
+    thumb_due: Option<f64>,
+    thumb_last: f64,
 }
 
 #[derive(Clone)]
 pub struct Link {
     state: Rc<RefCell<State>>,
     ctx: egui::Context,
+    /// The Share and Version history dialogs.
+    dialogs: Rc<RefCell<(crate::dialogs::Share, crate::history_web::Panel, crate::dialogs::Pick)>>,
 }
 
 fn query_param(key: &str) -> Option<String> {
@@ -96,11 +109,11 @@ fn query_param(key: &str) -> Option<String> {
 }
 
 /// The server's address for `path` (`api/…`): Starbase Slides sits in `slides/` beside the home page.
-fn api(path: &str) -> String {
+pub(crate) fn api(path: &str) -> String {
     format!("../{path}")
 }
 
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     js_sys::encode_uri_component(s).as_string().unwrap_or_default()
 }
 
@@ -125,7 +138,7 @@ impl Link {
         let folder = query_param("folder").unwrap_or_default();
         let state = Rc::new(RefCell::new(State { id, make_new, folder, ..Default::default() }));
         CURRENT.with(|c| *c.borrow_mut() = Some(state.clone()));
-        let link = Self { state, ctx };
+        let link = Self { state, ctx, dialogs: Rc::default() };
         link.ask_who();
         Some(link)
     }
@@ -135,10 +148,11 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok((200, _, body)) = fetch("GET", &api("api/info"), None, None).await {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                let user = &v["user"];
-                let name = user["name"].as_str().filter(|n| !n.trim().is_empty()).or_else(|| user["username"].as_str());
-                if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
-                    link.state.borrow_mut().author = Some(name.to_string());
+                if let Some(me) = crate::who::from_info(&v) {
+                    let mut st = link.state.borrow_mut();
+                    st.author = Some(me.author);
+                    st.me = Some((me.name, me.username, me.colour));
+                    drop(st);
                     link.ctx.request_repaint();
                 }
             }
@@ -151,10 +165,67 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok((200, _, body)) = fetch("GET", &url, None, None).await {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                if v["you"].as_str() == Some("view") {
+                let you = v["you"].as_str().unwrap_or("view");
+                if !starbase_design::Role::or_viewer(Some(you)).can_edit() {
                     link.state.borrow_mut().view_only = true;
-                    link.ctx.request_repaint();
                 }
+                link.state.borrow_mut().cannot_change = !starbase_design::share_rule::can_share(you);
+                link.ctx.request_repaint();
+            }
+        });
+    }
+
+    /// A presentation without a preview picture (made elsewhere, or never pictured) gets one now.
+    fn ask_thumb(&self, id: &str) {
+        let link = self.clone();
+        let url = api(&format!("api/files/{id}/thumb"));
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok((404, ..)) = fetch("GET", &url, None, None).await {
+                link.state.borrow_mut().thumb_due = Some(now());
+                link.ctx.request_repaint();
+            }
+        });
+    }
+
+    /// Sends the preview picture (the first slide) once it is due and everything is saved, drawn
+    /// from what is open, which then matches the version the server has.
+    fn maybe_thumb(&self, app: &SlideApp, ctx: &egui::Context, t: f64) {
+        let (id, version) = {
+            let s = self.state.borrow();
+            let Some(due) = s.thumb_due else { return };
+            if s.view_only {
+                return;
+            }
+            if due > t || s.busy || s.waiting.is_some() || s.retry.is_some() || s.dirty {
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+                return;
+            }
+            match &s.id {
+                Some(id) if !s.version.is_empty() => (id.clone(), s.version.clone()),
+                _ => return,
+            }
+        };
+        {
+            let mut s = self.state.borrow_mut();
+            s.thumb_due = None;
+            s.thumb_last = t;
+        }
+        let Some(doc) = app.session.active().map(|d| d.doc.clone()) else { return };
+        if doc.slides.is_empty() {
+            return;
+        }
+        let scale = THUMB_W / doc.slide_size.width.max(1.0);
+        let png = deckcraft_render::render_slide(&doc, 0, &deckcraft_render::RenderOpts { scale, ..Default::default() }).to_png();
+        if png.is_empty() {
+            return;
+        }
+        let url = api(&format!("api/files/{id}/thumb?version={}", enc(&version)));
+        wasm_bindgen_futures::spawn_local(async move {
+            // 409: a newer save got there first; its own picture follows.
+            match fetch("PUT", &url, None, Some(&png)).await {
+                Ok((200 | 409, ..)) => {}
+                Ok((code, _, body)) => log::warn!("preview picture not kept: {}", reason(code, &body)),
+                Err(e) => log::warn!("preview picture not sent: {e}"),
             }
         });
     }
@@ -209,7 +280,7 @@ impl Link {
                 self.state.borrow_mut().opened.push((name, bytes));
                 self.state.borrow_mut().saved = Saved::Done;
             }
-            Ok((401, ..)) => go_home(""),
+            Ok((401, ..)) => sign_in_and_return(),
             Ok((code, _, body)) => self.fail(&format!("Couldn't make the presentation ({})", reason(code, &body))),
             Err(e) => self.fail(&format!("Couldn't reach the server: {e}")),
         }
@@ -232,8 +303,9 @@ impl Link {
                 }
                 set_title(&name);
                 self.ask_role(id);
+                self.ask_thumb(id);
             }
-            Ok((401, ..)) => go_home(""),
+            Ok((401, ..)) => sign_in_and_return(),
             Ok((code, _, body)) => {
                 self.state.borrow_mut().view_only = true;
                 self.fail(&format!("Couldn't open the presentation ({})", reason(code, &body)));
@@ -250,6 +322,22 @@ impl Link {
     /// Every frame, before DeckCraft's: open what the server sent, sign comments with the
     /// signed-in person's name, show news.
     pub fn before(&self, app: &mut SlideApp) {
+        // Version history: an older version shown read only, or back to the file as it is now.
+        let shows = self.dialogs.borrow_mut().1.take_show();
+        for show in shows {
+            match show {
+                crate::history_web::Show::Version(bytes) => {
+                    let name = self.name();
+                    app.open_from_host(Some(&name), &bytes);
+                }
+                crate::history_web::Show::Current => {
+                    if let Some(id) = self.id() {
+                        let link = self.clone();
+                        wasm_bindgen_futures::spawn_local(async move { link.read(&id).await });
+                    }
+                }
+            }
+        }
         let opened = std::mem::take(&mut self.state.borrow_mut().opened);
         for (name, bytes) in opened {
             app.open_from_host(Some(&name), &bytes);
@@ -289,9 +377,13 @@ impl Link {
             self.save(bytes);
         }
         let dirty = app.session.documents().iter().any(|d| d.is_dirty());
+        {
+            let mut s = self.state.borrow_mut();
+            s.dirty = dirty && !s.view_only;
+        }
+        self.maybe_thumb(app, ctx, t);
         let mut s = self.state.borrow_mut();
-        s.dirty = dirty && !s.view_only;
-        if !dirty || s.view_only || s.id.is_none() || app.show.is_some() {
+        if !dirty || s.view_only || s.id.is_none() || self.dialogs.borrow().1.previewing() || app.show.is_some() {
             s.dirty_since = None;
             return;
         }
@@ -353,7 +445,7 @@ impl Link {
     }
 
     fn view_only_now(&self) -> bool {
-        self.state.borrow().view_only
+        self.state.borrow().view_only || self.dialogs.borrow().1.previewing()
     }
 
     /// One save: the file itself, or (changed elsewhere) a kept copy. A failed save hands its
@@ -367,6 +459,12 @@ impl Link {
             self.fail("Not saved: the presentation isn't on the server yet");
             return Err(bytes);
         };
+        // Saving over a server file must name the version it was opened at (the server refuses
+        // otherwise, and a retry cannot help): say so instead of sending it without.
+        if version.is_empty() {
+            self.fail("Not saved: this presentation's version is unknown, so saving could overwrite someone else's changes. Open it again from the home screen.");
+            return Ok(());
+        }
         let why = match fetch("PUT", &api(&format!("api/files/{id}")), Some(&version), Some(&bytes)).await {
             Ok((200 | 201, _, body)) => {
                 self.took(&body);
@@ -422,6 +520,7 @@ impl Link {
                 let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&format!("?file={id}")));
             }
         }
+        s.thumb_due = Some((s.thumb_last + THUMB_MS).max(now()));
         if let Saved::Failed(_) = s.saved {
             s.saved = Saved::Saving;
         }
@@ -432,6 +531,57 @@ impl Link {
 }
 
 impl crate::shell::Drive for Link {
+    fn file_id(&self) -> Option<String> {
+        self.id()
+    }
+
+    fn share(&self) {
+        if let Some(id) = self.id() {
+            let name = self.name();
+            self.dialogs.borrow_mut().0.start(&id, &name, &self.ctx);
+        }
+    }
+
+    fn history(&self) {
+        if let Some(id) = self.id() {
+            self.dialogs.borrow_mut().1.start(&id, &self.ctx);
+        }
+    }
+
+    fn history_open(&self) -> bool {
+        self.dialogs.borrow().1.is_open()
+    }
+
+    fn history_panel(&self, ctx: &egui::Context, look: &starbase_design::ui::Look, area: egui::Rect) -> Vec<(String, egui::Rect)> {
+        self.dialogs.borrow_mut().1.ui(ctx, look, area)
+    }
+
+    fn history_room(&self, ui: &mut egui::Ui) -> egui::Rect {
+        self.dialogs.borrow().1.reserve(ui)
+    }
+
+    fn history_snapshot(&self) -> String {
+        self.dialogs.borrow().1.snapshot()
+    }
+
+    fn dialogs(&self, ctx: &egui::Context) {
+        let mut d = self.dialogs.borrow_mut();
+        d.0.ui(ctx);
+        d.2.ui(ctx);
+    }
+
+    fn pick_image(&self) {
+        self.dialogs.borrow_mut().2.start(&self.ctx);
+    }
+
+    fn take_picture(&self) -> Option<(String, Vec<u8>)> {
+        self.dialogs.borrow().2.take()
+    }
+
+    fn picking(&self) -> bool {
+        self.dialogs.borrow().2.is_open()
+    }
+
     fn name(&self) -> String {
         self.state.borrow().name.clone()
     }
@@ -446,12 +596,29 @@ impl crate::shell::Drive for Link {
     }
 
     fn view_only(&self) -> bool {
-        self.state.borrow().view_only
+        // An older version on screen is read only (card 151).
+        self.state.borrow().view_only || self.dialogs.borrow().1.previewing()
+    }
+
+    fn can_change(&self) -> bool {
+        let s = self.state.borrow();
+        !s.view_only && !s.cannot_change
+    }
+
+    fn me(&self) -> Option<(String, String, String)> {
+        self.state.borrow().me.clone()
     }
 
     fn home(&self) {
         let folder = self.state.borrow().folder.clone();
         go_home(&folder);
+    }
+
+    fn templates(&self) {
+        let folder = self.state.borrow().folder.clone();
+        if let Some(w) = web_sys::window() {
+            let _ = w.open_with_url_and_target(&format!("../?templates=1&dir={}", enc(&folder)), "_blank");
+        }
     }
 
     fn new_presentation(&self) {
@@ -493,6 +660,16 @@ fn set_title(name: &str) {
     if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
         let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
         doc.set_title(&format!("{stem} - Starbase Slides"));
+    }
+}
+
+/// Not signed in: the home screen's sign-in page, which brings the person back to this link
+/// (`?next=`, as Docs does) instead of leaving them on the file list.
+fn sign_in_and_return() {
+    if let Some(w) = web_sys::window() {
+        let loc = w.location();
+        let here = format!("{}{}", loc.pathname().unwrap_or_default(), loc.search().unwrap_or_default());
+        let _ = loc.replace(&format!("../?next={}", enc(&here)));
     }
 }
 
