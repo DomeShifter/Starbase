@@ -80,7 +80,7 @@ pub const MENU_LOOK: wordcraft_ui_egui::MenuLook = wordcraft_ui_egui::MenuLook {
 const CONTEXT_WIDTH: f32 = 320.0;
 
 fn menu_colours() -> starbase_design::ui::Look {
-    starbase_design::ui::Look::pick(crate::theme::is_dark())
+    *starbase_design::ui::Look::pick(crate::theme::is_dark())
 }
 
 /// A right-click row's icon, or the same space blank so every label lines up, as in Sheets.

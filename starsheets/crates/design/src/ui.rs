@@ -600,7 +600,13 @@ pub fn menu_row_button(icon: Option<egui::Image<'static>>, label: &str, keys: &s
 /// A menu row that opens a submenu: [`menu_row_button`] `width` wide with `arrow` (the icon set's
 /// `arrow_right`, a picture so the row is still named by its wording; egui's arrow without one)
 /// at the right edge.
-pub fn menu_sub_button(icon: Option<egui::Image<'static>>, label: &str, arrow: Option<egui::Image<'static>>, colour: Color32, width: f32) -> egui::Button<'static> {
+pub fn menu_sub_button(
+    icon: Option<egui::Image<'static>>,
+    label: &str,
+    arrow: Option<egui::Image<'static>>,
+    colour: Color32,
+    width: f32,
+) -> egui::Button<'static> {
     let b = menu_row_button(icon, label, "", colour).min_size(vec2(width, MENU_ROW_HEIGHT));
     match arrow {
         Some(arrow) => b.right_text(arrow),
