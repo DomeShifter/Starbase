@@ -92,7 +92,7 @@ pub fn ui(ctx: &egui::Context) {
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width(360.0);
-                let look = if ctx.style().visuals.dark_mode { &starbase_design::ui::Look::DARK } else { &starbase_design::ui::Look::LIGHT };
+                let look = if ctx.global_style().visuals.dark_mode { &starbase_design::ui::Look::DARK } else { &starbase_design::ui::Look::LIGHT };
                 starbase_design::ui::section_title(ui, look, clip::PROMPT_TITLE);
                 if clip::explain() {
                     ui.label(egui::RichText::new(clip::PROMPT_REASON).weak());
