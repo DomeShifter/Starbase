@@ -321,7 +321,7 @@ struct CardFlow<'a> {
 /// The shortest the description box gets (about six lines); a shorter window scrolls the fields above.
 const DESCRIPTION_MIN: f32 = 140.0;
 
-/// The card's fields, in one scroll area. The description takes the room the other fields leave
+/// The card fields (Title; Label + Due; Move; Checklist; Description last, so it fills down to the bottom row), in one scroll area. The description takes the room the other fields leave
 /// (their height is measured the frame before), at least [`DESCRIPTION_MIN`]; long text scrolls
 /// inside the box. Test targets: `kanban:card-description` and the field names.
 fn card_fields(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
@@ -335,17 +335,27 @@ fn card_fields(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
             ui.label("Title");
             let title = super::kanban_spell::edit(ui, "title", &mut f.card.title, super::kanban_spell::Kind::Line);
             house::target(ui.ctx(), "kanban:card-title", title.rect);
-            ui.label("Description");
-            // Its own wheel: the box scrolls while the pointer is over it and has text to scroll, the panel otherwise.
-            egui::ScrollArea::vertical().id_salt("kanban_description").min_scrolled_height(box_h).max_height(box_h).show(ui, |ui| {
-                let description = super::kanban_spell::edit(ui, "description", &mut f.card.description, super::kanban_spell::Kind::Fill(box_h));
-                let visible = description.rect.intersect(ui.clip_rect());
-                house::target(ui.ctx(), "kanban:card-description", visible);
+            ui.columns(2, |cols| {
+                cols[0].label("Label");
+                house::text_box(&mut cols[0], "kanban:card-label", &mut f.card.label, "");
+                cols[1].label("Due date");
+                house::text_box(&mut cols[1], "kanban:card-due", &mut f.card.due, "YYYY-MM-DD");
             });
-            ui.label("Label");
-            house::text_box(ui, "kanban:card-label", &mut f.card.label, "");
-            ui.label("Due date");
-            house::text_box(ui, "kanban:card-due", &mut f.card.due, "YYYY-MM-DD");
+            if f.index.is_some() && f.board.columns.len() > 1 {
+                ui.label("Move to column");
+                let valid = !f.card.title.trim().is_empty();
+                let menu = egui::ComboBox::from_id_salt("kanban_card_column").selected_text(&f.board.columns[*f.to].name).show_ui(ui, |ui| {
+                    for (i, column) in f.board.columns.iter().enumerate().filter(|(i, _)| *i != f.from) {
+                        let option = ui.add_enabled(valid, egui::Button::new(&column.name).frame(false));
+                        if target(ui, &format!("kanban:move-to:{i}"), option) {
+                            *f.to = i;
+                            f.save = true;
+                            ui.close();
+                        }
+                    }
+                });
+                house::target(ui.ctx(), "kanban:move", menu.response.rect);
+            }
             ui.label("Checklist");
             let mut remove = None;
             egui::ScrollArea::vertical().max_height(145.0).show(ui, |ui| {
@@ -369,21 +379,13 @@ fn card_fields(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
             if target(ui, "kanban:add-checklist", add_item) {
                 f.card.checklist.push((false, String::new()));
             }
-            if f.index.is_some() && f.board.columns.len() > 1 {
-                ui.label("Move to column");
-                let valid = !f.card.title.trim().is_empty();
-                let menu = egui::ComboBox::from_id_salt("kanban_card_column").selected_text(&f.board.columns[*f.to].name).show_ui(ui, |ui| {
-                    for (i, column) in f.board.columns.iter().enumerate().filter(|(i, _)| *i != f.from) {
-                        let option = ui.add_enabled(valid, egui::Button::new(&column.name).frame(false));
-                        if target(ui, &format!("kanban:move-to:{i}"), option) {
-                            *f.to = i;
-                            f.save = true;
-                            ui.close();
-                        }
-                    }
-                });
-                house::target(ui.ctx(), "kanban:move", menu.response.rect);
-            }
+            ui.label("Description");
+            // Its own wheel: the box scrolls while the pointer is over it and has text to scroll, the panel otherwise.
+            egui::ScrollArea::vertical().id_salt("kanban_description").min_scrolled_height(box_h).max_height(box_h).show(ui, |ui| {
+                let description = super::kanban_spell::edit(ui, "description", &mut f.card.description, super::kanban_spell::Kind::Fill(box_h));
+                let visible = description.rect.intersect(ui.clip_rect());
+                house::target(ui.ctx(), "kanban:card-description", visible);
+            });
         });
     });
     let now = (out.content_size.y - box_h).max(0.0);
@@ -1453,7 +1455,7 @@ mod panel_layout_tests {
     #[test]
     fn bottom_row_pinned_and_description_fills() {
         let mut heights = Vec::new();
-        for (w, h) in [(1280.0, 720.0), (960.0, 700.0), (640.0, 480.0), (1280.0, 1000.0)] {
+        for (w, h) in [(1280.0, 800.0), (1280.0, 720.0), (960.0, 700.0), (640.0, 480.0), (1280.0, 1000.0)] {
             let k = kanban();
             let [panel, archive, apply, description] = rects(&k, w, h);
             assert!(panel.width() > 0.0, "panel drawn at {w}x{h}");
@@ -1461,11 +1463,13 @@ mod panel_layout_tests {
                 assert!(r.width() > 0.0 && panel.contains_rect(r), "{name} outside the panel at {w}x{h}: {r:?} in {panel:?}");
                 assert!(r.bottom() <= h, "{name} below the window at {w}x{h}");
             }
+            let gap = archive.top() - description.bottom();
+            assert!(gap >= 0.0 && gap < 40.0 || description.height() <= 141.0, "box bottom not just above the bottom row at {w}x{h}: gap {gap}");
             assert!(description.height() >= 140.0 - 1.0, "box under six lines at {w}x{h}: {}", description.height());
             heights.push(description.height());
         }
-        assert!(heights[0] > 124.0, "box no taller than the old 124 px at 1280x720: {}", heights[0]);
-        assert!(heights[3] > heights[0] + 50.0, "box did not grow with the window: {heights:?}");
+        assert!(heights[1] > 124.0, "box no taller than the old 124 px at 1280x720: {}", heights[1]);
+        assert!(heights[4] > heights[1] + 50.0, "box did not grow with the window: {heights:?}");
     }
 
     /// Escape in a text box leaves the box only; with nothing focused it still closes the panel.
