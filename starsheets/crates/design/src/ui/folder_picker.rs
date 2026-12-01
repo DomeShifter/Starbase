@@ -78,7 +78,7 @@ pub fn folder_picker(
         .inner_margin(Margin::same(space::XL as i8))
         .corner_radius(CornerRadius::same(DIALOG_RADIUS))
         .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
-    let shown = egui::Modal::new(egui::Id::unique("starbase_folder_picker")).frame(frame).show(ctx, |ui| {
+    let shown = egui::Modal::new(egui::Id::unique("starbase_folder_picker")).frame(frame).backdrop_color(super::scrim()).show(ctx, |ui| {
         ui.set_width(width - 2.0 * space::XL);
         let top = ui.cursor().min;
         ui.horizontal(|ui| {

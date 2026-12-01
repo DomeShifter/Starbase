@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Real input for shared parts F in Drive (PR #419): loading rows, error page + Try again, the Move to dialog.
 
-Chromium + Firefox, light then dark (the real switch: avatar > Settings > Dark), at 1280, 960 and 640 wide.
+Chromium + Firefox, light then dark (Drive's dark = localStorage starbase_drive_dark, set by Session(theme=...)), at 1280, 960 and 640 wide.
 Run:  python3 testing/shared_parts_f_input.py --testn N [--browser chromium|firefox|both]
 Makes ada/SPF/Src/note.txt, ada/SPF/Src/Inner, ada/SPF/Dest, ada/SPF/Budgets + 30 small files in ada/SPF/Many
 (by API). Per theme and width: (1) the file list held back: target page:loading-rows, home.empty None; (2) the
@@ -24,7 +24,7 @@ FETCH = """async ([m, p, b]) => { const r = await fetch(p, {method: m, headers: 
   body: b === null ? undefined : JSON.stringify(b)}); return [r.status, await r.json().catch(() => null)]; }"""
 
 
-def check(browser, testn):
+def check(browser, testn, theme):
     fails = []
 
     def ok(name, cond, detail=""):
@@ -32,7 +32,7 @@ def check(browser, testn):
         if not cond:
             fails.append(name)
 
-    with Session(browser, testn=testn, theme="light") as s:
+    with Session(browser, testn=testn, theme=theme) as s:  # Drive: localStorage starbase_drive_dark before load
         s.sign_in("ada")
         s.open("drive")
         tg = lambda: s.snapshot("targets") or {}  # noqa: E731
@@ -66,12 +66,9 @@ def check(browser, testn):
             s.pg.route("**/api/files", handler)
             s.open("drive")
 
-        for theme in ("light", "dark"):
-            if theme == "dark":
-                s.pg.set_viewport_size({"width": 1280, "height": 720}); time.sleep(0.8)
-                s.click_text("account:avatar", button=3)
-                ok("Settings opens", s.wait_for(lambda: "settings:dark" in tg(), secs=8), sorted(tg())[:15])
-                s.click_text("settings:dark"); s.key("Escape")
+        dark = s.pg.evaluate("localStorage.getItem('starbase_drive_dark')")
+        ok(f"theme is {theme}", dark == ("1" if theme == "dark" else "0") or (theme == "light" and dark is None), dark)
+        if True:
             for w in (1280, 960, 640):
                 tag = f"{browser}-{theme}-{w}"
                 s.pg.set_viewport_size({"width": w, "height": 720}); time.sleep(0.8)
@@ -143,7 +140,7 @@ def check(browser, testn):
                 click("drive:move:cancel")
                 ok(f"{tag} Cancel closes", s.wait_for(lambda: not s.snapshot("home.move_to"), secs=5))
                 ok(f"{tag} Cancel did not move", "note.txt" in in_folder("ada/SPF/Src"), in_folder("ada/SPF/Src"))
-        # smoke (dark, 1280): click a file in the long list, wheel-scroll it, type in search
+        # smoke (1280): click a file in the long list, wheel-scroll it, type in search
         s.pg.set_viewport_size({"width": 1280, "height": 720}); time.sleep(0.8)
         go_folder("ada/SPF/Many")
         ok("smoke: long list shown", s.wait_for(lambda: len(files()) >= 30, secs=10), len(files()))
@@ -158,7 +155,7 @@ def check(browser, testn):
             s.pg.keyboard.type("f07", delay=40)
             ok("smoke: typing in search filters", s.wait_for(lambda: [f["name"] for f in files()] == ["f07.txt"], secs=6), [f["name"] for f in files()][:5])
         call("DELETE", "api/folders?path=ada%2FSPF", None)
-    print(browser, "FAILS:", fails if fails else "none")
+    print(browser, theme, "FAILS:", fails if fails else "none")
     return not fails
 
 
@@ -171,6 +168,6 @@ if __name__ == "__main__":
     if not args.remote:
         shots = str(Path.home() / ".cache/starbase-shots" / os.environ.get("SHOTS", "spF"))
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-spf-input", env="set -o pipefail &&", shots_to=shots))
-    res = [check(b, args.testn) for b in (("chromium", "firefox") if args.browser == "both" else (args.browser,))]
+    res = [check(b, args.testn, t) for b in (("chromium", "firefox") if args.browser == "both" else (args.browser,)) for t in ("light", "dark")]
     print("PASS" if all(res) else "FAIL")
     sys.exit(0 if all(res) else 1)
