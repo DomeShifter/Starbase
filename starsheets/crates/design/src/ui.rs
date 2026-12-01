@@ -152,6 +152,14 @@ impl Pill {
     pub fn label(&self) -> &str {
         &self.label
     }
+
+    /// The width this button will take in `ui` (to decide whether a row of buttons still fits).
+    pub fn width(&self, ui: &Ui) -> f32 {
+        let font = egui::FontId::proportional(text::BODY);
+        let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
+        let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
+        (galley.size().x + 2.0 * space::L).max(min.x)
+    }
 }
 
 impl egui::Widget for Pill {
@@ -159,7 +167,7 @@ impl egui::Widget for Pill {
         let font = egui::FontId::proportional(text::BODY);
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
-        let width = (galley.size().x + 2.0 * space::L).max(min.x);
+        let width = self.width(ui);
         let (rect, response) = ui.allocate_exact_size(vec2(width, size::BUTTON_HEIGHT.max(min.y)), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &self.label));
         if ui.is_rect_visible(rect) {
@@ -628,9 +636,46 @@ pub fn confirm_dialog_with(
     (answer, rects)
 }
 
+/// One line of text that never wraps: anything wider than `max_w` is cut with "…" (tree rows,
+/// list rows, any long name in a fixed-height row). Returns the galley and whether it was cut, so
+/// the caller can show the full text on hover.
+pub fn one_line(painter: &egui::Painter, text: &str, font: egui::FontId, color: Color32, max_w: f32) -> (std::sync::Arc<egui::Galley>, bool) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_w.max(0.0));
+    let g = painter.layout_job(job);
+    let cut = g.elided;
+    (g, cut)
+}
+
+/// The last character a galley actually draws (after any "…" cut), for tests and test hooks.
+pub fn last_char(g: &egui::Galley) -> Option<char> {
+    g.rows.last().and_then(|r| r.glyphs.last()).map(|x| x.chr)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_line_cuts_long_names_with_an_ellipsis() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = ui.painter().clone();
+            let font = egui::FontId::proportional(14.0);
+            let long = "x".repeat(150);
+            for w in [200.0, 600.0] {
+                let (short, cut) = one_line(&p, "Holidays", font.clone(), Color32::WHITE, w);
+                assert!(!cut);
+                let (g, cut) = one_line(&p, &long, font.clone(), Color32::WHITE, w);
+                assert!(cut, "150 characters are cut at {w}");
+                assert_eq!(g.rows.len(), 1, "one line at {w}");
+                assert!((g.size().y - short.size().y).abs() < 0.5, "same height as a short name");
+                assert!(g.size().x <= w + 0.5);
+                assert_eq!(last_char(&g), Some('…'), "ends in an ellipsis at {w}");
+            }
+        });
+        out.textures_delta.clear();
+    }
 
     fn lum(c: Color32) -> u32 {
         (u32::from(c.r()) * 3 + u32::from(c.g()) * 6 + u32::from(c.b())) / 10
