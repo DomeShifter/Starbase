@@ -19,6 +19,8 @@ pub use message_bar::{Message, MessageBarOut, message_bar};
 mod view_bar;
 pub use view_bar::*;
 pub mod people_picker;
+pub mod slider;
+pub use slider::{DARK_RAIL, Fill, Slider, slider_row};
 pub mod version_history;
 
 const fn rgb(hex: crate::Hex) -> Color32 {

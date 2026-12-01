@@ -1704,62 +1704,14 @@ fn shown(exposure: bool, v: f32) -> String {
     format!("{:+}", v.round() as i32)
 }
 
-/// A slider row: the label, its value at the right, the slider under them. A double click puts
-/// it back to `default`. True when the value changed.
+/// A slider row: the label, its value at the right, the shared slider under them (filled from
+/// the middle when the range crosses 0). A double click puts it back to `default`. True when the
+/// value changed.
 fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, min: f32, max: f32, (default, step): (f32, f64), fmt: impl Fn(f32) -> String) -> (bool, Rect) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(house::BODY).color(theme::text()));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(fmt(*v)).size(house::NOTE).color(theme::text_dim()));
-        });
-    });
-    let before = *v;
-    let w = ui.available_width();
-    let r = ui.scope(|ui| {
-        ui.spacing_mut().slider_width = w;
-        // The rail is dim; the fill (from the middle mark) and the handle are painted below.
-        let vis = &mut ui.visuals_mut().widgets;
-        for s in [&mut vis.inactive, &mut vis.hovered, &mut vis.active] {
-            s.bg_fill = Color32::from_white_alpha(46);
-            s.fg_stroke = Stroke::new(1.0, paint::accent());
-        }
-        // One arrow press moves one step; Shift adds nine more (below).
-        ui.add(egui::Slider::new(v, min..=max).step_by(step).show_value(false).trailing_fill(false).text(""))
-    });
-    let r = r.inner.on_hover_text("Double-click to reset");
-    r.widget_info(|| egui::WidgetInfo::slider(true, *v as f64, label));
-    if r.double_clicked() {
-        *v = default;
-    }
-    // A mouse press focuses the slider, so a click and then the arrow keys nudges it (a bare egui slider only takes focus from Tab).
-    if r.is_pointer_button_down_on() || r.clicked() {
-        r.request_focus();
-    }
-    if r.has_focus() {
-        let (dir, shift) = r.ctx.input(|i| {
-            let n = i.key_pressed(egui::Key::ArrowRight) as i32 + i.key_pressed(egui::Key::ArrowUp) as i32
-                - i.key_pressed(egui::Key::ArrowLeft) as i32
-                - i.key_pressed(egui::Key::ArrowDown) as i32;
-            (n, i.modifiers.shift)
-        });
-        if dir != 0 && shift {
-            *v = (*v + dir as f32 * 9.0 * step as f32).clamp(min, max);
-        }
-    }
-    // Fill from the middle mark to the handle, then the handle on top of it.
-    let radius = r.rect.height() / 2.5;
-    let (x0, x1) = (r.rect.left() + radius, r.rect.right() - radius);
-    let at = |val: f32| x0 + (x1 - x0) * ((val - min) / (max - min)).clamp(0.0, 1.0);
-    let centred = min < 0.0 && max > 0.0;
-    let (mid, now) = (at(if centred { 0.0 } else { min }), at(*v));
-    let y = r.rect.center().y;
-    let p = ui.painter_at(r.rect.expand(2.0));
-    p.rect_filled(Rect::from_min_max(pos2(mid.min(now), y - 2.0), pos2(mid.max(now), y + 2.0)), 0.0, paint::accent());
-    if centred {
-        p.line_segment([pos2(mid, y - 5.0), pos2(mid, y + 5.0)], Stroke::new(1.0, Color32::from_white_alpha(110)));
-    }
-    p.circle_filled(pos2(now, y), radius + if r.hovered() || r.dragged() { 1.0 } else { 0.0 }, paint::accent());
-    (*v != before, r.rect)
+    use starbase_design::ui as dui;
+    let slider = dui::Slider::new(label, min, max).step(step).reset(default).fill(dui::Fill::Centre).colours(dui::DARK_RAIL, paint::accent());
+    let r = dui::slider_row(ui, (theme::text(), theme::text_dim()), label, &fmt(*v), slider, v);
+    (r.changed(), r.rect)
 }
 
 /// A pill-shaped choice (aspect presets, Red eye): the shared quiet button, lit when `on`.
