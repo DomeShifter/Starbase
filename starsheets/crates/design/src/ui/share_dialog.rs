@@ -724,7 +724,10 @@ impl ShareDialog {
             let summary = self.summary();
             if !summary.is_empty() {
                 ui.add_space(space::S);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // One line high: a bare right-to-left layout here took half the height left in the window,
+                // so the window grew every frame and pushed Done off the screen (card 159 click tests).
+                let line = vec2(ui.available_width(), ui.spacing().interact_size.y);
+                ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new(&summary).size(text::BODY).color(look.text));
                 });
             }

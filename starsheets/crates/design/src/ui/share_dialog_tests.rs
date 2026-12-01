@@ -1,5 +1,6 @@
 use super::*;
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 
 fn p(u: &str, role: Option<Role>) -> SharePerson {
     let mut name = u.to_string();
@@ -196,6 +197,11 @@ fn click_tick_then_done_saves_only_that_person() {
     let sam = h.state().1.rows.iter().find(|r| r.0 == "sam").unwrap().1.center();
     click(&mut h, sam);
     assert!(h.state().0.ticked("sam"));
+    // The window must settle: it once grew by half its free height every frame after a change.
+    let (dlg, buttons) = (h.state().1.dialog, h.state().1.buttons.clone());
+    h.run();
+    assert_eq!((h.state().1.dialog, &h.state().1.buttons), (dlg, &buttons), "dialog grows after a tick");
+    assert!(dlg.unwrap().bottom() <= 800.0, "Done stays on the screen");
     let done = h.state().1.buttons[1].center();
     click(&mut h, done);
     assert_eq!(h.state().1.event, Some(ShareEvent::Save { people: vec![("sam".into(), "edit")], link: None }));
@@ -211,6 +217,8 @@ fn cancel_with_changes_asks_discard_and_keep_editing_keeps_the_picks() {
     let mut h = harness(five(Role::Owner), vec2(1280.0, 800.0), &Look::LIGHT);
     h.state_mut().0.toggle("alex");
     h.run();
+    // "Adding 1" now sits above the buttons: read Cancel again.
+    let cancel = h.state().1.buttons[0].center();
     click(&mut h, cancel);
     assert!(h.state().0.discard, "Discard changes? shown");
     assert_eq!(h.state().1.event, None);
