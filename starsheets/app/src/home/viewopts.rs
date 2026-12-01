@@ -310,3 +310,16 @@ mod tests {
         }
     }
 }
+
+/// A folder tree switch side remembered under `key` ("this" / "all"); `default` until set.
+pub(super) fn load_tree_scope(store: &Backend, key: &str, default: crate::foldertree::Scope) -> crate::foldertree::Scope {
+    match store.setting(key).as_deref() {
+        Some("this") => crate::foldertree::Scope::ThisFolder,
+        Some("all") => crate::foldertree::Scope::WithSubfolders,
+        _ => default,
+    }
+}
+
+pub(super) fn save_tree_scope(store: &Backend, key: &str, side: crate::foldertree::Scope) {
+    store.set_setting(key, if side == crate::foldertree::Scope::ThisFolder { "this" } else { "all" });
+}

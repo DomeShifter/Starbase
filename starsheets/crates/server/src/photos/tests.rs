@@ -294,6 +294,108 @@ fn scanner_reconciles_an_enabled_parent_with_the_selected_library() {
     svc.stop();
 }
 
+/// #146: a folder inside an assigned mount, listed as a second Photos folder next to one that
+/// was switched on before, is scanned too (it used to stay empty: only switched-on folders were
+/// walked, and listing a folder never switched it on).
+#[test]
+fn a_listed_photos_folder_inside_an_assigned_mount_is_scanned() {
+    use crate::mounts::{self, Kind};
+    let (store, svc) = with_pictures();
+    let ann = crate::auth::add_hashed(&store, "ann", "Ann", String::new()).unwrap();
+    let key = mounts::account_key(&store, &ann).unwrap();
+    std::fs::create_dir_all(store.meta()).unwrap();
+    std::fs::write(store.meta().join("mounts.json"), serde_json::json!({ (key.as_str()): { "media": "ann/starbase-mounts/Media" } }).to_string())
+        .unwrap();
+    for name in ["one.jpg", "two.jpg", "three.jpg"] {
+        let f = store.full(&format!("ann/starbase-mounts/Media/Images/Sub/{name}"));
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, jpeg(&halves(16, 12))).unwrap();
+    }
+    mounts::fake_mount(&store, "ann/starbase-mounts/Media");
+    // Like the account on the live server: Photos switched on for one folder, listed first ...
+    svc.enable("ann/Trip", "ann").unwrap();
+    mounts::update_path(&store, &ann, Kind::Photos, "main", Some("ann/Trip"), None).unwrap();
+    // ... then a folder inside the mount added as the second Photos folder.
+    mounts::add_path(&store, &ann, Kind::Photos, "ann/starbase-mounts/Media/Images/Sub", "").unwrap();
+    rescan(&svc);
+    assert_eq!(svc.rows("ann/starbase-mounts/Media/Images/Sub", true).len(), 3, "folders on: {:?}", svc.db().enabled());
+    assert!(!svc.rows("ann/Trip", true).is_empty());
+    // Not listed: the rest of the mount stays out.
+    std::fs::write(store.full("ann/starbase-mounts/Media/loose.jpg"), jpeg(&halves(8, 8))).unwrap();
+    rescan(&svc);
+    assert!(svc.rows("ann/starbase-mounts/Media", false).is_empty());
+    svc.stop();
+}
+
+/// #365 (real input 2026-11-30): a server folder in ann's space given to bob as "Can view",
+/// never listed by ann herself, is scanned once bob lists it in his Photos settings (the
+/// scanner used to read only the owner's library, so bob saw no pictures). Ann's own Photos
+/// settings stay as they were.
+#[test]
+fn a_can_view_server_folder_only_the_viewer_listed_is_scanned() {
+    use crate::mounts::{self, Kind};
+    let (store, svc) = with_pictures();
+    let ann = crate::auth::add_hashed(&store, "ann", "Ann", String::new()).unwrap();
+    let bob = crate::auth::add_hashed(&store, "bob", "Bob", String::new()).unwrap();
+    let root = "ann/starbase-mounts/Media";
+    for name in ["one.jpg", "two.jpg"] {
+        let f = store.full(&format!("{root}/Pics/{name}"));
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, jpeg(&halves(16, 12))).unwrap();
+    }
+    mounts::fake_mount(&store, root);
+    let ann_before = format!("{:?}", mounts::library_paths(&store, &ann, Kind::Photos).unwrap());
+    let given = mounts::give_folder(&store, root, "view", "ann", Some("bob")).unwrap();
+    assert_eq!(given.viewers, vec!["bob".to_string()]);
+    mounts::add_path(&store, &bob, Kind::Photos, &format!("{root}/Pics"), "").unwrap();
+    let t = svc.request_scan("bob", true, true);
+    assert!(svc.wait_scan(t, Duration::from_secs(30)), "scan didn't finish");
+    assert_eq!(svc.rows(&format!("{root}/Pics"), true).len(), 2, "folders on: {:?}", svc.db().enabled());
+    rescan(&svc);
+    assert_eq!(svc.rows(&format!("{root}/Pics"), true).len(), 2, "a full rescan keeps them");
+    assert_eq!(format!("{:?}", mounts::library_paths(&store, &ann, Kind::Photos).unwrap()), ann_before, "ann's Photos settings unchanged");
+    svc.stop();
+}
+
+/// #146 (verify run 2026-11-30): a Photos folder added in Settings is scanned by the scan the
+/// add asks for (`request_scan(<account>)`, as the library-paths route does), not only by the
+/// hourly full rescan an hour later.
+#[test]
+fn a_photos_folder_added_in_settings_is_scanned_by_the_scan_the_add_asks_for() {
+    // Photos listed as one folder first, and as the whole account (the default) first.
+    added_folder_is_scanned_at_once(true);
+    added_folder_is_scanned_at_once(false);
+}
+
+fn added_folder_is_scanned_at_once(trip_first: bool) {
+    use crate::mounts::{self, Kind};
+    let (store, svc) = with_pictures();
+    let ann = crate::auth::add_hashed(&store, "ann", "Ann", String::new()).unwrap();
+    let key = mounts::account_key(&store, &ann).unwrap();
+    std::fs::create_dir_all(store.meta()).unwrap();
+    std::fs::write(store.meta().join("mounts.json"), serde_json::json!({ (key.as_str()): { "media": "ann/starbase-mounts/Media" } }).to_string())
+        .unwrap();
+    for name in ["one.jpg", "two.jpg"] {
+        let f = store.full(&format!("ann/starbase-mounts/Media/Images/Sub/{name}"));
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, jpeg(&halves(16, 12))).unwrap();
+    }
+    mounts::fake_mount(&store, "ann/starbase-mounts/Media");
+    if trip_first {
+        mounts::update_path(&store, &ann, Kind::Photos, "main", Some("ann/Trip"), None).unwrap();
+    } else {
+        svc.enable("ann", "ann").unwrap();
+    }
+    rescan(&svc);
+    assert!(svc.rows("ann/starbase-mounts/Media/Images/Sub", true).is_empty(), "not listed yet ({trip_first})");
+    // Add, then exactly the scan the route asks for.
+    mounts::add_path(&store, &ann, Kind::Photos, "ann/starbase-mounts/Media/Images/Sub", "").unwrap();
+    let t = svc.request_scan("ann", true, true);
+    assert!(svc.wait_scan(t, Duration::from_secs(30)), "scan didn't finish");
+    assert_eq!(svc.rows("ann/starbase-mounts/Media/Images/Sub", true).len(), 2, "trip_first {trip_first}, folders on: {:?}", svc.db().enabled());
+    svc.stop();
+}
+
 #[test]
 fn nothing_is_indexed_until_photos_is_turned_on() {
     let (s, svc) = with_pictures();
@@ -422,6 +524,8 @@ fn clone_for_test(p: &Photos) -> Photos {
         scan_now: Mutex::default(),
         last_scan: Mutex::new(None),
         scanning: AtomicBool::new(false),
+        scans_finished: AtomicU64::new(1),
+        mount_ids_at: AtomicU64::new(0),
         made: AtomicU64::new(0),
         cache_bytes: AtomicU64::new(0),
         screen_jpeg_bytes: AtomicU64::new(0),
@@ -472,6 +576,8 @@ mod dups_tests;
 mod edits_tests;
 #[path = "export_tests.rs"]
 mod export_tests;
+#[path = "forget_tests.rs"]
+mod forget_tests;
 #[path = "info_tests.rs"]
 mod info_tests;
 #[path = "locked_tests.rs"]
@@ -556,6 +662,103 @@ mod http {
         let g = ask(&app, "POST", "/api/photos/faces/models", Some("boss"), &[]).await;
         assert_ne!(g.status, 200, "no models fetched in tests (no ml feature or no Photos here): {}", g.json);
         assert_eq!(get(&app, "/api/photos/faces/models", Some("boss"), &[]).await.status, 404);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn pictures_in_an_added_mount_folder_are_listed_without_opening_it_in_drive() {
+        use crate::mounts::{self, Kind};
+        let root = tmp("mountlist");
+        let s = Store { root: root.clone(), keep: 3, spaces: true };
+        let ann = auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+        let key = mounts::account_key(&s, &ann).unwrap();
+        std::fs::create_dir_all(s.meta()).unwrap();
+        std::fs::write(s.meta().join("mounts.json"), json!({ (key.as_str()): { "media": "ann/starbase-mounts/Media" } }).to_string()).unwrap();
+        for name in ["one.jpg", "two.jpg"] {
+            let f = s.full(&format!("ann/starbase-mounts/Media/Images/Sub/{name}"));
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, jpeg(&halves(16, 12))).unwrap();
+        }
+        mounts::fake_mount(&s, "ann/starbase-mounts/Media");
+        mounts::add_path(&s, &ann, Kind::Photos, "ann/starbase-mounts/Media/Images/Sub", "").unwrap();
+        let svc = service(&s).unwrap();
+        let t = svc.request_scan("ann", true, true);
+        assert!(svc.wait_scan(t, Duration::from_secs(30)), "scan didn't finish");
+        assert_eq!(svc.rows("ann/starbase-mounts/Media/Images/Sub", true).len(), 2, "indexed");
+        let app: Shared = Arc::new(crate::App {
+            store: s,
+            base: root.clone(),
+            lock: std::sync::Mutex::new(()),
+            location: "here".into(),
+            auth: true,
+            site: None,
+            rooms: crate::live::Rooms::default(),
+            imports: Default::default(),
+            oidc: None,
+        });
+        // No /api/files?folder=… first: Drive never opened the folder, so nothing gave ids yet.
+        let names = |g: &Got| -> Vec<String> {
+            let mut n: Vec<String> =
+                g.json["photos"].as_array().map(|a| a.iter().filter_map(|p| p["name"].as_str().map(String::from)).collect()).unwrap_or_default();
+            n.sort();
+            n
+        };
+        let g = get(&app, "/api/photos?all=1", Some("ann"), &[]).await;
+        assert_eq!(names(&g), ["one.jpg", "two.jpg"], "everything: {}", g.json);
+        let g = get(&app, "/api/photos?folder=ann/starbase-mounts/Media/Images/Sub", Some("ann"), &[]).await;
+        assert_eq!(names(&g), ["one.jpg", "two.jpg"], "the folder: {}", g.json);
+        svc.stop();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    /// #146 live bug shape (same-device mounts are covered in mounts.rs).
+    async fn mount_folder_listed_when_photos_is_on_for_the_whole_account_and_main_is_a_subfolder() {
+        use crate::mounts::{self, Kind};
+        let root = tmp("mountlist");
+        let s = Store { root: root.clone(), keep: 3, spaces: true };
+        let ann = auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+        let key = mounts::account_key(&s, &ann).unwrap();
+        std::fs::create_dir_all(s.meta()).unwrap();
+        std::fs::write(s.meta().join("mounts.json"), json!({ (key.as_str()): { "media": "ann/starbase-mounts/Media" } }).to_string()).unwrap();
+        for name in ["one.jpg", "two.jpg"] {
+            let f = s.full(&format!("ann/starbase-mounts/Media/Images/Sub/{name}"));
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, jpeg(&halves(16, 12))).unwrap();
+        }
+        mounts::fake_mount(&s, "ann/starbase-mounts/Media");
+        // Like James on the live server: Photos on for the whole account, "main" set to a folder inside it.
+        std::fs::create_dir_all(s.full("ann/Photos")).unwrap();
+        service(&s).unwrap().enable("ann", "ann").unwrap();
+        mounts::update_path(&s, &ann, Kind::Photos, "main", Some("ann/Photos"), None).unwrap();
+        mounts::add_path(&s, &ann, Kind::Photos, "ann/starbase-mounts/Media/Images/Sub", "").unwrap();
+        let svc = service(&s).unwrap();
+        let t = svc.request_scan("ann", true, true);
+        assert!(svc.wait_scan(t, Duration::from_secs(30)), "scan didn't finish");
+        assert_eq!(svc.rows("ann/starbase-mounts/Media/Images/Sub", true).len(), 2, "indexed");
+        let app: Shared = Arc::new(crate::App {
+            store: s,
+            base: root.clone(),
+            lock: std::sync::Mutex::new(()),
+            location: "here".into(),
+            auth: true,
+            site: None,
+            rooms: crate::live::Rooms::default(),
+            imports: Default::default(),
+            oidc: None,
+        });
+        // No /api/files?folder=… first: Drive never opened the folder, so nothing gave ids yet.
+        let names = |g: &Got| -> Vec<String> {
+            let mut n: Vec<String> =
+                g.json["photos"].as_array().map(|a| a.iter().filter_map(|p| p["name"].as_str().map(String::from)).collect()).unwrap_or_default();
+            n.sort();
+            n
+        };
+        let g = get(&app, "/api/photos?all=1", Some("ann"), &[]).await;
+        assert_eq!(names(&g), ["one.jpg", "two.jpg"], "everything: {}", g.json);
+        let g = get(&app, "/api/photos?folder=ann/starbase-mounts/Media/Images/Sub", Some("ann"), &[]).await;
+        assert_eq!(names(&g), ["one.jpg", "two.jpg"], "the folder: {}", g.json);
+        svc.stop();
         let _ = std::fs::remove_dir_all(root);
     }
 

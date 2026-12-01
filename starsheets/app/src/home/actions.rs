@@ -8,8 +8,8 @@ impl Home {
         house::menu(ui, 280.0);
         let targets = if self.selected.contains(item) { self.selected.clone() } else { vec![item.clone()] };
         let single = targets.len() == 1;
-        let role = self.role_of(item).to_string();
-        let can_edit = may_edit(&role);
+        // Every chosen item must allow changes, not just the one right-clicked.
+        let can_edit = all_editable(targets.iter().map(|t| self.role_of(t)));
         let is_space = matches!(item, Item::Folder(f) if !f.contains('/') && self.accounts);
         // Each row's rect, for the test hook: tests click the row the app drew, never a guess.
         let rects = std::cell::RefCell::new(Vec::new());
@@ -59,7 +59,19 @@ impl Home {
             }
         }
         house::menu_sep(ui);
-        if self.accounts && row(ui, "person_add", "Share…", "", single && !is_space) {
+        // One Share rule (starbase_design::share_rule, James 2026-11-30): editors and owners
+        // share; viewers and commenters see it greyed, with the note on hover and on click/tap.
+        let may_share = drive_share_allowed(self.role_of(item));
+        let share_row = self.accounts && row(ui, "person_add", "Share…", "", single && !is_space && may_share);
+        if self.accounts && single && !is_space && !may_share {
+            let r = rects.borrow().last().map(|(_, r)| *r);
+            if let Some(r) = r
+                && starbase_design::share_rule::note(ui, r, ui.scope_id().with("drive_share_note"))
+            {
+                house::target(ui.ctx(), "share:note", r);
+            }
+        }
+        if share_row {
             let (folder, key) = match item {
                 Item::Folder(p) => (true, p.clone()),
                 Item::File(id) => (false, id.clone()),
@@ -109,7 +121,7 @@ impl Home {
             ui.close();
         }
         if let Item::File(_) = item
-            && row(ui, "history", "Version history", "", single && can_edit)
+            && row(ui, "history", "Version history", "", single)
         {
             self.show_details(ui.ctx(), item.clone());
             self.details_tab = 2;
@@ -143,6 +155,15 @@ impl Home {
             self.delete(ui.ctx(), targets);
             ui.close();
         }
+        if !can_edit {
+            // Why Rename, Move and Move to bin are greyed out.
+            // Indented like the row labels, with a little air under the last row.
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(17.0);
+                house::note(ui, VIEW_ONLY);
+            });
+        }
         self.menu_rects = rects.into_inner();
     }
 
@@ -150,12 +171,12 @@ impl Home {
     /// Personal: only you see the colours you pick.
     pub(super) fn colour_menu(&mut self, ui: &mut Ui, path: &str, targets: &[Item]) {
         let current = self.folder(path).and_then(|f| f.colour);
-        let text = RichText::new("Folder colour").size(house::BODY).color(theme::TEXT);
+        let text = RichText::new("Folder colour").size(house::BODY).color(theme::text());
         let b = match crate::icons::icon("palette") {
             Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(20.0, 20.0)), text),
             None => egui::Button::new(text),
         };
-        let b = b.min_size(vec2(ui.available_width(), 32.0)).right_text(egui::containers::menu::SubMenuButton::arrow_atom(Some(theme::TEXT_DIM)));
+        let b = b.min_size(vec2(ui.available_width(), 32.0)).right_text(egui::containers::menu::SubMenuButton::arrow_atom(Some(theme::text_dim())));
         let mut pick: Option<Option<Color32>> = None;
         egui::containers::menu::SubMenuButton::from_button(b).ui(ui, |ui| {
             house::menu(ui, 7.0 * 32.0 + 2.0 * f32::from(house::MENU_INSET));
@@ -170,7 +191,7 @@ impl Home {
                             let p = ui.painter();
                             p.circle_filled(r.center(), 11.0, *c);
                             if current == Some(*c) {
-                                p.circle_stroke(r.center(), 14.0, Stroke::new(2.0, theme::TEXT));
+                                p.circle_stroke(r.center(), 14.0, Stroke::new(2.0, theme::text()));
                             } else if resp.hovered() {
                                 p.circle_stroke(r.center(), 14.0, Stroke::new(2.0, theme::DIVIDER));
                             }
@@ -401,8 +422,11 @@ impl Home {
     /// The top places of Move to… / Copy to…: (folder path, label). Your files, folders shared
     /// with you that you can edit, and for the server's owner everyone's.
     fn move_places(&self) -> Vec<(String, String)> {
-        let mut tops: Vec<(String, String)> =
-            self.mine_root().map(|root| (root.to_string(), if self.accounts { "My Files".into() } else { "All files".into() })).into_iter().collect();
+        let mut tops: Vec<(String, String)> = self
+            .mine_root()
+            .map(|root| (root.to_string(), if self.accounts { "Starbase Drive".into() } else { "All files".into() }))
+            .into_iter()
+            .collect();
         for t in &self.shared_folders {
             if self.folder(t).is_some_and(|f| may_edit(&f.role)) {
                 tops.push((t.clone(), format!("{} (shared by {})", name_of(t), self.person(space_of(t)))));
@@ -496,11 +520,10 @@ impl Home {
         self.details_tab = 0;
         self.activity = None;
         self.versions = None;
-        if let (Item::File(id), true) = (&item, matches!(self.role_of(&item), "owner" | "edit")) {
-            let id = id.clone();
-            call(&self.store, &self.inbox, ctx, Method::Get, format!("api/files/{id}/history"), None, move |b| {
-                Reply::Versions(id, serde_json::from_slice(&b).unwrap_or_default())
-            });
+        self.version_st = Some(history::new_state());
+        // Everyone who can see the file sees its versions (card 151); the server says who may restore.
+        if let Item::File(id) = &item {
+            reload_history(&self.store, &self.inbox, ctx, id, None);
         }
         if let (Item::File(id), true) = (&item, self.accounts) {
             let id = id.clone();
@@ -530,9 +553,22 @@ impl Home {
             history::Act::Restore(v) => {
                 let (store, inbox, ctx2, id2) = (self.store.clone(), self.inbox.clone(), ctx.clone(), id.to_string());
                 call(&self.store, &self.inbox, ctx, Method::Post, format!("api/files/{id}/versions/{}/restore", enc(&v)), None, move |_| {
-                    reload_history(&store, &inbox, &ctx2, &id2);
+                    reload_history(&store, &inbox, &ctx2, &id2, None);
                     refresh_after(Vec::new())
                 });
+            }
+            history::Act::Name(v, n) => {
+                let (store, inbox, ctx2, id2) = (self.store.clone(), self.inbox.clone(), ctx.clone(), id.to_string());
+                let url = format!("api/files/{id}/versions/{}/name?name={}", enc(&v), enc(&n));
+                call(&self.store, &self.inbox, ctx, Method::Post, url, None, move |_| {
+                    reload_history(&store, &inbox, &ctx2, &id2, None);
+                    refresh_after(Vec::new())
+                });
+            }
+            history::Act::LoadMore(last) => reload_history(&self.store, &self.inbox, ctx, id, Some(&last)),
+            history::Act::Retry => {
+                self.versions = None;
+                reload_history(&self.store, &self.inbox, ctx, id, None);
             }
             history::Act::Upload => {
                 let (store, inbox, ctx2, id2) = (self.store.clone(), self.inbox.clone(), ctx.clone(), id.to_string());
@@ -541,7 +577,7 @@ impl Home {
                     // Uploading a new version is a deliberate replace: `*` says so to the server.
                     call_any_if(&store, &inbox, &ctx2, Method::Put, format!("api/files/{id2}"), Some(bytes), Some("*".into()), move |r| match r {
                         Ok(_) => {
-                            reload_history(&s, &i, &c, &d);
+                            reload_history(&s, &i, &c, &d, None);
                             refresh_after(Vec::new())
                         }
                         Err((_, e)) => Reply::Error(e),
@@ -551,13 +587,13 @@ impl Home {
         }
     }
 
-    /// Where a path is, in words: "My files › Budgets", "Ada's files › Team".
+    /// Where a path is, in words: "Starbase Drive › Budgets", "Ada's files › Team".
     pub(super) fn place(&self, folder: &str) -> String {
         let top = space_of(folder);
         let mut parts = vec![if !self.accounts {
             "All files".to_string()
         } else if top == self.space {
-            "My files".into()
+            "Starbase Drive".into()
         } else {
             format!("{}'s files", self.person(top))
         }];
@@ -598,11 +634,11 @@ impl Home {
                 if self.accounts {
                     rows.push((
                         "Your access",
-                        match f.role.as_str() {
-                            "owner" => "Owner",
-                            "edit" => "Can edit",
-                            "comment" => "Can comment",
-                            _ => "Can view",
+                        match starbase_design::Role::of_item(&f.role) {
+                            starbase_design::Role::Owner => "Owner",
+                            starbase_design::Role::Editor => "Can edit",
+                            starbase_design::Role::Commenter => "Can comment",
+                            starbase_design::Role::Viewer => "Can view",
                         }
                         .into(),
                     ));
@@ -640,11 +676,11 @@ impl Home {
         let mut access_lines: Vec<String> = Vec::new();
         if let Some(a) = &access {
             for person in a["people"].as_array().into_iter().flatten() {
-                let role = match person["role"].as_str().unwrap_or("") {
-                    "owner" => "owner",
-                    "edit" => "can edit",
-                    "comment" => "can comment",
-                    _ => "can view",
+                let role = match starbase_design::Role::or_viewer(person["role"].as_str()) {
+                    starbase_design::Role::Owner => "owner",
+                    starbase_design::Role::Editor => "can edit",
+                    starbase_design::Role::Commenter => "can comment",
+                    starbase_design::Role::Viewer => "can view",
                 };
                 access_lines.push(format!("{} ({role})", person["name"].as_str().unwrap_or("")));
             }
@@ -670,39 +706,40 @@ impl Home {
                 }
             }
             if self.details_tab == 2 && is_file {
-                let can_edit = matches!(self.role_of(&item), "owner" | "edit");
                 let list = self.versions.as_ref().map(|(_, j)| j);
-                version_act = history::ui(ui, list, can_edit);
+                let st = self.version_st.get_or_insert_with(history::new_state);
+                version_act = history::ui(ui, list, st);
             } else if self.details_tab == 1 && is_file {
                 let list = self.activity.as_ref().map(|(_, j)| j);
                 activity::ui(ui, list);
             } else {
                 egui::Grid::new("home_details_grid").num_columns(2).spacing(vec2(house::L, house::S)).show(ui, |ui| {
                     for (k, v) in &rows {
-                        ui.label(RichText::new(*k).size(house::BODY).color(theme::TEXT_DIM));
-                        ui.label(RichText::new(v).size(house::BODY).color(theme::TEXT));
+                        ui.label(RichText::new(*k).size(house::BODY).color(theme::text_dim()));
+                        ui.label(RichText::new(v).size(house::BODY).color(theme::text()));
                         ui.end_row();
                     }
                     if self.accounts && !matches!(&item, Item::Folder(p) if !p.contains('/')) {
-                        ui.label(RichText::new("Who has access").size(house::BODY).color(theme::TEXT_DIM));
+                        ui.label(RichText::new("Who has access").size(house::BODY).color(theme::text_dim()));
                         ui.vertical(|ui| {
                             if access.is_none() {
-                                ui.label(RichText::new("Loading…").size(house::BODY).color(theme::TEXT_DIM));
+                                ui.label(RichText::new("Loading…").size(house::BODY).color(theme::text_dim()));
                             }
                             for l in &access_lines {
-                                ui.label(RichText::new(l).size(house::BODY).color(theme::TEXT));
+                                ui.label(RichText::new(l).size(house::BODY).color(theme::text()));
                             }
                         });
                         ui.end_row();
                     }
                 });
             }
-            let can_share = self.accounts && self.role_of(&item) == "owner" && !matches!(&item, Item::Folder(p) if !p.contains('/'));
-            let labels: &[&str] = if can_share { &["Share…", "Close"] } else { &["Close"] };
-            match house::actions_in(ui, labels, ACCENT) {
-                Some(0) if can_share => share = true,
-                Some(_) => done = true,
-                None => {}
+            // One Share rule: shown to everyone who can open the item, greyed with the note for
+            // viewers and commenters (share_rule, James 2026-11-30). Top-level spaces have none.
+            let shown = self.accounts && !matches!(&item, Item::Folder(p) if !p.contains('/'));
+            match details_footer(ui, shown, drive_share_allowed(self.role_of(&item))) {
+                Footer::Share => share = true,
+                Footer::Close => done = true,
+                Footer::None => {}
             }
         });
         if let (Some(act), Item::File(id)) = (version_act, &item) {
@@ -792,11 +829,24 @@ fn move_folders(
     (kids, why(full))
 }
 
-/// Asks again for a file's version list (after a restore or a new version).
-fn reload_history(store: &Backend, inbox: &Rc<RefCell<Vec<Reply>>>, ctx: &egui::Context, id: &str) {
+/// Asks again for a file's version list (after a restore or a new version), or with `before`
+/// for the next page of older ones (appended). A failed request answers `{"error": …}`.
+fn reload_history(store: &Backend, inbox: &Rc<RefCell<Vec<Reply>>>, ctx: &egui::Context, id: &str, before: Option<&str>) {
     let id = id.to_string();
-    call(store, inbox, ctx, Method::Get, format!("api/files/{id}/history"), None, move |b| {
-        Reply::Versions(id, serde_json::from_slice(&b).unwrap_or_default())
+    let more = before.is_some();
+    let url = match before {
+        Some(v) => format!("api/files/{id}/history?before={}&limit=100", enc(v)),
+        None => format!("api/files/{id}/history"),
+    };
+    call_any_if(store, inbox, ctx, Method::Get, url, None, None, move |r| {
+        let mut j: Json = match r {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| serde_json::json!({ "error": "bad answer" })),
+            Err((_, e)) => serde_json::json!({ "error": e }),
+        };
+        if more {
+            j["append"] = Json::Bool(true);
+        }
+        Reply::Versions(id, j)
     });
 }
 
@@ -806,6 +856,66 @@ pub(super) fn paste_message(status: &str) -> &'static str {
         "denied" => "The browser did not let Starbase read the clipboard. Allow clipboard access for this site, or press Ctrl+V.",
         "insecure" => "On this address the browser only hands pictures over with Ctrl+V. Press Ctrl+V to paste.",
         _ => "Nothing to paste. Copy a photo or a picture first.",
+    }
+}
+
+/// What was clicked in the details dialog's footer.
+#[derive(Debug, PartialEq, Eq)]
+enum Footer {
+    None,
+    Share,
+    Close,
+}
+
+/// The details dialog's footer: Share (when `shown`; greyed with the note unless `may`) and Close.
+fn details_footer(ui: &mut egui::Ui, shown: bool, may: bool) -> Footer {
+    let labels: &[&str] = if shown { &["Share…", "Close"] } else { &["Close"] };
+    let (hit, rects) = house::actions_each(ui, labels, ACCENT, &[!shown || may, true]);
+    if shown && !may && starbase_design::share_rule::note(ui, rects[0], ui.scope_id().with("details_share_note")) {
+        house::target(ui.ctx(), "share:note", rects[0]);
+    }
+    match hit {
+        Some(0) if shown && may => Footer::Share,
+        Some(i) if i + 1 == labels.len() => Footer::Close,
+        _ => Footer::None,
+    }
+}
+
+/// The one Share rule for Drive items (starbase_design::share_rule): editors and owners.
+fn drive_share_allowed(role: &str) -> bool {
+    starbase_design::share_rule::can_share(role)
+}
+
+#[cfg(test)]
+mod details_share_tests {
+    use super::{Footer, details_footer, drive_share_allowed};
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    /// Runs the details footer for `role` and clicks Share; (what the click did, note shows).
+    fn click_share(role: &str) -> (Footer, bool) {
+        let may = drive_share_allowed(role);
+        let got = std::rc::Rc::new(std::cell::RefCell::new(Footer::None));
+        let g = got.clone();
+        let mut h = Harness::builder().with_size(egui::vec2(500.0, 200.0)).build_ui(move |ui| {
+            let f = details_footer(ui, true, may);
+            if f != Footer::None {
+                *g.borrow_mut() = f;
+            }
+        });
+        h.run();
+        h.get_by_label("Share…").click();
+        h.run();
+        let note = h.query_by_label(starbase_design::share_rule::NOTE).is_some();
+        let f = std::mem::replace(&mut *got.borrow_mut(), Footer::None);
+        (f, note)
+    }
+
+    #[test]
+    fn viewer_and_commenter_greyed_with_note_editor_enabled() {
+        assert_eq!(click_share("view"), (Footer::None, true), "viewer");
+        assert_eq!(click_share("comment"), (Footer::None, true), "commenter");
+        assert_eq!(click_share("edit"), (Footer::Share, false), "editor");
+        assert_eq!(click_share("owner"), (Footer::Share, false), "owner");
     }
 }
 
@@ -831,6 +941,14 @@ mod move_folders_tests {
     }
 
     #[test]
+    fn share_rule_viewer_and_commenter_greyed_editor_enabled() {
+        assert!(!super::drive_share_allowed("view"), "viewer greyed");
+        assert!(!super::drive_share_allowed("comment"), "commenter greyed");
+        assert!(super::drive_share_allowed("edit"), "editor enabled");
+        assert!(super::drive_share_allowed("owner"), "owner enabled");
+    }
+
+    #[test]
     fn lists_children_sorted_with_reasons() {
         let rows = [row("me", "owner"), row("me/b", "owner"), row("me/A", "owner"), row("me/A/x", "owner"), row("me/v", "view")];
         let (kids, here) = move_folders(&rows, "me", &["me/b"], true, |_| true);
@@ -853,5 +971,27 @@ mod move_folders_tests {
         assert_eq!(join_path("me", ""), "me");
         assert_eq!(join_path("", "a/b"), "a/b");
         assert_eq!(join_path("me", "a/b"), "me/a/b");
+    }
+}
+
+/// The reason shown under a menu whose change rows are greyed out.
+pub(super) const VIEW_ONLY: &str = "You can view only: ask the owner to change this.";
+
+/// Whether every one of these roles may change things (rename, move, bin).
+pub(super) fn all_editable<'a>(mut roles: impl Iterator<Item = &'a str>) -> bool {
+    roles.all(may_edit)
+}
+
+#[cfg(test)]
+mod view_only_tests {
+    use super::*;
+
+    #[test]
+    fn a_viewer_gets_no_change_rows() {
+        assert!(all_editable(["owner", "edit"].into_iter()));
+        assert!(!all_editable(["view"].into_iter()));
+        assert!(!all_editable(["comment"].into_iter()));
+        // One view-only item among several greys out the rows for all of them.
+        assert!(!all_editable(["owner", "view"].into_iter()));
     }
 }

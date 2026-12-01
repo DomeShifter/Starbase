@@ -34,7 +34,15 @@ impl Home {
         let notes = self.notes.as_ref().map(|n| n.test_state());
         #[cfg(not(target_arch = "wasm32"))]
         let notes: Option<Json> = None;
+        let mut tree = self.ftree.snapshot();
+        tree["scope"] = json!(if self.scope_all { "all" } else { "this" });
+        tree["view_only"] = json!(self.view_only());
+        tree["menu_open"] = json!(self.menu_open);
+        let (access, load) = self.shown_state();
+        tree["share_blocked"] = json!(crate::foldertree::share_blocked(access, load));
         json!({
+            // The left-bar folder tree and the scope switch (card tree, PR 2).
+            "tree": tree,
             "kanban": kanban,
             "notes": notes,
             // The "+ New" button of the top bar (targets "New" in Drive, "photos:new" in Photos).
@@ -73,7 +81,11 @@ impl Home {
             "loading": self.loading,
             // Quiet prefetch of Docs and Slides (prefetch.rs): "skipped" / "started" / "done" / null.
             "prefetch": crate::prefetch::test_state(),
+            // Details › Versions rows ("16:40 · ann · Current version") and the panel state
+            // (selected, menu, naming, can_restore …); targets "history:row-<n>", "history:menu-<n>",
+            // "history:menu:restore", "versions download", "versions upload".
             "versions": self.versions.as_ref().map(|(_, v)| super::history::rows(v)),
+            "version_panel": self.version_st.as_ref().map(|s| serde_json::from_str::<serde_json::Value>(&s.snapshot()).unwrap_or_default()),
             "details_tab": self.details_tab,
             "activity": self.activity.as_ref().map(|(_, v)| super::activity::rows(v)),
             "search": self.search,

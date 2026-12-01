@@ -268,6 +268,7 @@ fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egu
         "me": link.and_then(Link::me).map(|(name, username, _)| json!({ "name": name, "username": username })),
         "status": app.session.status,
         "theme": crate::theme::state(ctx),
+        "avatars": starbase_design::ui::avatars_drawn().into_iter().collect::<std::collections::BTreeMap<_, _>>(),
     })
 }
 

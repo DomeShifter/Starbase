@@ -777,15 +777,16 @@ fn version_history_opens_from_the_menu_and_its_keys() {
     let s = h.state_mut().state();
     assert_eq!(s["dialogs"]["versionHistory"], true, "{s}");
     assert_eq!(s["versions"]["error"], crate::versions::NO_SERVER);
-    h.get_by_label_contains("needs a Starbase server");
-    click(&mut h, "Back");
+    h.get_by_label_contains("Couldn't load earlier versions");
+    keys(&mut h, Modifiers::NONE, Key::Escape);
     assert_eq!(h.state_mut().state()["dialogs"]["versionHistory"], false);
     keys(&mut h, Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, Key::H);
     assert_eq!(h.state_mut().state()["dialogs"]["versionHistory"], true, "Ctrl+Alt+Shift+H");
     // The history is a mode of its own, read-only, with its own bar in place of the menus.
     assert_eq!(h.state_mut().state()["mode"], "viewing", "the history shows the document read-only");
     assert!(h.query_by_label("File").is_none(), "no menus while the history shows");
-    click(&mut h, "Back");
+    assert!(h.query_by_label("Back").is_none(), "no Back arrow: the panel's × is the way out");
+    keys(&mut h, Modifiers::NONE, Key::Escape);
     assert_eq!(h.state_mut().state()["mode"], "editing", "back to editing once the history closes");
     keys(&mut h, Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, Key::H);
     keys(&mut h, Modifiers::NONE, Key::Escape);
@@ -1365,18 +1366,33 @@ fn compact_mode_starts_from_the_shared_key_then_the_old_word() {
     assert!(c(Some(true), None));
 }
 
+/// Card 52 (A5, the shared header): the name and save chip on line 1, the menus under them,
+/// the toolbar below; at 1280 px all menus fit; the test hook reports the header.
 #[test]
-fn title_and_menus_share_one_row_above_the_toolbar() {
+fn menus_sit_under_the_name_above_the_toolbar() {
     let mut h = window(1280.0);
     h.run();
     let t = crate::shell::targets(&h.ctx);
-    let row = t["chrome:title-menus"].clone();
-    let bar = t["chrome:toolbar"].clone();
-    let menu = t["menu:View"].clone();
-    assert!(row.is_array() && bar.is_array() && menu.is_array(), "{t}");
-    // Row 1 holds the menus (same height as the row), row 2 is the toolbar below it.
-    assert!((menu[1].as_f64().unwrap() - row[1].as_f64().unwrap()).abs() < 20.0, "menus in the title row: {t}");
-    assert!(bar[1].as_f64().unwrap() > row[1].as_f64().unwrap() + 20.0, "toolbar below: {t}");
+    let y = |k: &str| t[k][1].as_f64().unwrap_or_else(|| panic!("{k} in {t}"));
+    assert!(y("menu:View") > y("header:name") + 15.0, "menus under the name: {t}");
+    assert!(y("chrome:toolbar") > y("menu:View") + 15.0, "toolbar below: {t}");
+    assert!(y("bar:save") < y("menu:View"), "save chip on the name line: {t}");
+    assert!(t.get("menu:Menu").is_none_or(|v| v.is_null()), "no one-button fold any more: {t}");
+    let st = h.state_mut().state();
+    assert_eq!(st["header"]["menus_shown"], st["header"]["menus"], "all menus fit at 1280: {st}");
+}
+
+/// Card 52: a 150-character name is cut to fit and never pushes the menus or the right block.
+#[test]
+fn a_narrow_window_keeps_the_header_on_two_lines() {
+    let mut h = window(640.0);
+    h.run();
+    let t = crate::shell::targets(&h.ctx);
+    let y = |k: &str| t[k][1].as_f64().unwrap_or_else(|| panic!("{k} in {t}"));
+    assert!(y("menu:File") > y("header:name") + 15.0, "menus still under the name: {t}");
+    assert!(t.get("menu:Menu").is_none_or(|v| v.is_null()), "{t}");
+    let st = h.state_mut().state();
+    assert!(st["header"]["gap"].as_f64().unwrap() >= 24.0, "the reserved gap: {st}");
 }
 
 /// Card #109: the comments side panel's layer used to cover the whole page every frame (shut or
@@ -1419,5 +1435,56 @@ fn the_page_takes_clicks_and_the_wheel_with_the_comments_panel_shut_or_open() {
         });
         steps(&mut h, 4);
         assert!(page(&mut h).min.y < top - 1.0, "open={open}: the wheel over the page scrolls it ({top} -> {})", page(&mut h).min.y);
+    }
+}
+
+/// Chromium (James's verify run, PR #378): the older version arrived as a new session after the
+/// history had already switched to Viewing, so it came back editable and typing changed it. Any
+/// order of events: while the history is open, the page stays read-only.
+#[test]
+fn older_version_is_read_only_whatever_the_order() {
+    let mut h = window(1200.0);
+    type_text(&mut h, "first");
+    h.state_mut().shell.open_history();
+    steps(&mut h, 3);
+    assert_eq!(h.state_mut().state()["mode"], json!("viewing"), "{}", h.state_mut().state());
+    // The older version lands afterwards as a fresh session (not viewing), the editor still focused.
+    let mut doc = wordcraft_engine::blank_document(&Default::default());
+    crate::shell::docs_defaults(&mut doc);
+    h.state_mut().app.session = Session::new(doc);
+    steps(&mut h, 3);
+    let before = body_text(&mut h);
+    type_text(&mut h, "zzz");
+    assert_eq!(body_text(&mut h), before, "typing must not change an older version");
+    assert_eq!(h.state_mut().state()["mode"], json!("viewing"));
+}
+
+/// Card 107: every button of the Spelling and grammar pane works inside StarDocs.
+fn proofing(word: &str) -> Harness<'static, Win> {
+    let mut h = window(1400.0);
+    type_text(&mut h, &format!("The {word} cat."));
+    run(&mut h, "review.spelling", json!({}));
+    steps(&mut h, 4);
+    assert!(h.query_by_label("Not in Dictionary").is_some(), "the pane opens on the misspelling");
+    h
+}
+
+#[test]
+fn proofing_pane_change_replaces_the_word() {
+    let mut h = proofing("teh");
+    click(&mut h, "the");
+    steps(&mut h, 4);
+    assert_eq!(body_text(&mut h).trim(), "The the cat.");
+}
+
+#[test]
+fn proofing_pane_ignore_once_ignore_all_and_add_to_dictionary_finish_without_editing() {
+    for button in ["Ignore Once", "Ignore All", "Add to Dictionary"] {
+        let word = format!("zqcardproof{}", "abcdefghijklmnopqrstu".chars().nth(button.len()).unwrap());
+        let mut h = proofing(&word);
+        click(&mut h, button);
+        steps(&mut h, 4);
+        assert_eq!(body_text(&mut h).trim(), format!("The {word} cat."), "{button} keeps the text");
+        assert!(h.query_by_label("Not in Dictionary").is_none(), "{button} moves past the only issue");
     }
 }

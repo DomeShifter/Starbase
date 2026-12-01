@@ -47,6 +47,7 @@ mod findreplace;
 #[cfg(any(target_arch = "wasm32", test))]
 mod folderlist;
 mod folderpick;
+mod foldertree;
 mod fonts;
 mod formulaimages;
 mod home;
@@ -89,6 +90,7 @@ mod smartfill;
 mod spelling;
 mod spellprefs;
 mod store;
+mod tabicon;
 #[cfg(target_arch = "wasm32")]
 mod testhook;
 #[cfg(target_arch = "wasm32")]

@@ -7,7 +7,7 @@
 
 use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use serde_json::{Value, json};
-use starbase_design::deep_space::{self, Palette};
+use starbase_design::deep_space;
 use starbase_design::guide::{radius, space, text};
 
 use super::{house_look, palette, target};
@@ -30,11 +30,6 @@ fn c(h: starbase_design::Hex) -> Color32 {
 fn alpha(colour: Color32, percent: u8) -> Color32 {
     let [r, g, b, _] = colour.to_srgba_unmultiplied();
     rgba([r, g, b, (u16::from(percent) * 255 / 100) as u8])
-}
-
-fn shadow(level: deep_space::Shadow, p: &Palette) -> egui::epaint::Shadow {
-    let a = (u16::from(level.alpha) * u16::from(p.shadow_percent) / 100).min(255) as u8;
-    egui::epaint::Shadow { offset: [0, level.y], blur: level.blur, spread: 0, color: rgba([0, 0, 0, a]) }
 }
 
 fn small(ui: &mut Ui, s: &str, colour: Color32) -> egui::Response {
@@ -172,11 +167,15 @@ pub fn settings_section<R>(ui: &mut Ui, title: &str, help: &str, body: impl FnOn
 /// One outlined list card: 12 px corners, 1 px `line`, `chrome` fill; rows inside sit flush, split by lines.
 pub fn list<R>(ui: &mut Ui, target_name: &str, body: impl FnOnce(&mut Ui) -> R) -> R {
     let p = palette();
-    let out = Frame::new().fill(c(p.chrome)).stroke(Stroke::new(1.0, c(p.line))).corner_radius(CornerRadius::same(radius::LARGE)).show(ui, |ui| {
+    let corner = CornerRadius::same(radius::LARGE);
+    let out = Frame::new().fill(c(p.chrome)).corner_radius(corner).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.set_width(ui.available_width());
         body(ui)
     });
+    // The edge goes on top of the rows: the last row's split line and hover fill would otherwise
+    // paint over the bottom edge and rounded corners, so the card looked cut off under it.
+    ui.painter().rect_stroke(out.response.rect, corner, Stroke::new(1.0, c(p.line)), egui::StrokeKind::Inside);
     target(ui.ctx(), target_name, out.response.rect);
     out.inner
 }
@@ -201,17 +200,35 @@ pub struct Row<'a> {
     pub actions: &'a [(Action, &'a str)],
 }
 
+/// A top-down child for a row's words (name, optional second line 2 px under it), padded so the
+/// block sits vertically centred in a row of height `h`: equal space above and below, level with the
+/// icon and buttons. Main-axis centring does not reach a fixed-height child, so it is done by hand.
+fn words_ui(ui: &mut Ui, rect: Rect, h: f32, two_lines: bool) -> Ui {
+    let line = |size: f32| ui.fonts_mut(|f| f.row_height(&FontId::proportional(size)));
+    let used = line(text::BODY) + if two_lines { 2.0 + line(text::SMALL) } else { 0.0 };
+    let mut w = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
+    w.spacing_mut().item_spacing.y = 2.0;
+    w.add_space(((h - used) / 2.0).max(0.0));
+    w
+}
+
 /// Draws a list row (48 px, 56 with a second line; whole row `pill` on hover) and returns the
 /// action clicked. Targets: `<target_name>` for the row, `<target_name>:<action>` for each button.
 pub fn list_row(ui: &mut Ui, target_name: &str, row: &Row) -> Option<Action> {
     let p = palette();
     let h = if row.detail.is_empty() { ROW_ONE } else { ROW_TWO };
+    // Rows sit flush in the card, so only the first one starts at the card's top.
+    let first = ui.cursor().top() <= ui.max_rect().top() + 0.5;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     if ui.is_enabled() && ui.rect_contains_pointer(rect) {
         ui.painter().rect_filled(rect, 0.0, c(p.pill));
     }
-    // Split line under every row; the card's own edge covers the last one.
-    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c(p.line)));
+    // Split line ABOVE every row but the first: nothing is drawn under the last row, so no line
+    // crosses the card's rounded bottom corners (card 139, light theme).
+    if !first {
+        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c(p.line)));
+        target(ui.ctx(), &format!("{target_name}:divider"), Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 1.0)));
+    }
     target(ui.ctx(), target_name, rect);
     let mut x = rect.left() + space::L;
     if let Some(icon) = row.icon {
@@ -222,13 +239,14 @@ pub fn list_row(ui: &mut Ui, target_name: &str, row: &Row) -> Option<Action> {
     let n = row.actions.len() as f32;
     let actions_w = if n > 0.0 { n * HIT + (n - 1.0) * space::S + space::L } else { space::L };
     let words = Rect::from_min_max(pos2(x, rect.top()), pos2((rect.right() - actions_w).max(x), rect.bottom()));
-    let mut text_ui = ui.new_child(UiBuilder::new().max_rect(words).layout(Layout::top_down(Align::Min).with_main_align(Align::Center)));
-    text_ui.spacing_mut().item_spacing.y = 2.0;
-    text_ui.add(egui::Label::new(RichText::new(row.name).size(text::BODY).color(c(p.text))).truncate());
+    let mut text_ui = words_ui(ui, words, h, !row.detail.is_empty());
+    let mut block = text_ui.add(egui::Label::new(RichText::new(row.name).size(text::BODY).color(c(p.text))).truncate()).rect;
     if !row.detail.is_empty() {
         let (ink, prefix) = if row.problem { (c(p.error), "⚠ ") } else { (c(p.muted), "") };
-        text_ui.add(egui::Label::new(RichText::new(format!("{prefix}{}", row.detail)).size(text::SMALL).color(ink)).truncate());
+        block =
+            block.union(text_ui.add(egui::Label::new(RichText::new(format!("{prefix}{}", row.detail)).size(text::SMALL).color(ink)).truncate()).rect);
     }
+    target(ui.ctx(), &format!("{target_name}:words"), block);
     let mut clicked = None;
     if !row.actions.is_empty() {
         let buttons = Rect::from_min_max(pos2(rect.right() - actions_w, rect.top()), pos2(rect.right() - space::L, rect.bottom()));
@@ -243,14 +261,48 @@ pub fn list_row(ui: &mut Ui, target_name: &str, row: &Row) -> Option<Action> {
     clicked
 }
 
+/// A list row (icon, name, second line, like [`list_row`]) with one secondary button at the
+/// right instead of icon buttons, all centred on the row (design check F11). Target
+/// `<target_name>` for the button.
+pub fn list_button_row(ui: &mut Ui, target_name: &str, icon: Option<&str>, name: &str, detail: &str, button: &str, enabled: bool) -> egui::Response {
+    let p = palette();
+    let h = if detail.is_empty() { ROW_ONE } else { ROW_TWO };
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c(p.line)));
+    let mut x = rect.left() + space::L;
+    if let Some(icon) = icon {
+        paint_icon(ui, icon, "\u{25aa}", Rect::from_min_size(rect.min, vec2(LEAD, h)), c(p.muted));
+        x = rect.left() + LEAD;
+    }
+    let inner = Rect::from_min_max(pos2(x, rect.top()), pos2(rect.right() - space::L, rect.bottom()));
+    let mut right = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)));
+    let r = right.add_enabled(enabled, crate::house::secondary(button));
+    target(ui.ctx(), target_name, r.rect);
+    let words = Rect::from_min_max(inner.min, pos2((r.rect.left() - space::S).max(x), inner.bottom()));
+    let mut text_ui = ui.new_child(UiBuilder::new().max_rect(words).layout(Layout::top_down(Align::Min).with_main_align(Align::Center)));
+    text_ui.spacing_mut().item_spacing.y = 2.0;
+    if detail.is_empty() {
+        let line = text_ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(text::BODY)));
+        text_ui.add_space(((h - line) / 2.0).max(0.0));
+    }
+    text_ui.add(egui::Label::new(RichText::new(name).size(text::BODY).color(c(p.text))).truncate());
+    if !detail.is_empty() {
+        text_ui.add(egui::Label::new(RichText::new(detail).size(text::SMALL).color(c(p.muted))).truncate());
+    }
+    r
+}
+
 /// Confirm in the row (rare + large consequences, inside a settings list): the row turns into the
 /// question, a `muted` line on what stays safe, Cancel (text button) and `action` as a danger
 /// button. 56 px. `Some(true)` = confirmed, `Some(false)` = cancelled. Targets `<t>:confirm`, `<t>:cancel`.
 pub fn confirm_inline(ui: &mut Ui, target_name: &str, question: &str, safe: &str, action: &str) -> Option<bool> {
     let p = palette();
+    let first = ui.cursor().top() <= ui.max_rect().top() + 0.5;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_TWO), Sense::hover());
     ui.painter().rect_filled(rect, 0.0, c(p.sel));
-    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, c(p.line)));
+    if !first {
+        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c(p.line)));
+    }
     target(ui.ctx(), target_name, rect);
     let inner = rect.shrink2(vec2(space::L, 0.0));
     let mut out = None;
@@ -267,8 +319,7 @@ pub fn confirm_inline(ui: &mut Ui, target_name: &str, question: &str, safe: &str
         out = Some(false);
     }
     let left = Rect::from_min_max(inner.min, pos2((no.rect.left() - space::S).max(inner.left()), inner.bottom()));
-    let mut words = ui.new_child(UiBuilder::new().max_rect(left).layout(Layout::top_down(Align::Min).with_main_align(Align::Center)));
-    words.spacing_mut().item_spacing.y = 2.0;
+    let mut words = words_ui(ui, left, ROW_TWO, !safe.is_empty());
     words.add(egui::Label::new(RichText::new(question).size(text::BODY).color(c(p.sel_text))).truncate());
     if !safe.is_empty() {
         words.add(egui::Label::new(RichText::new(safe).size(text::SMALL).color(c(p.muted))).truncate());
@@ -382,93 +433,41 @@ pub fn field_error(ui: &mut Ui, text: &str) {
 
 // ---------------------------------------------------------------- snackbar
 
-struct Snack {
-    text: String,
-    action: Option<String>,
-    until: f64,
-}
-
-static SNACK: std::sync::Mutex<Option<Snack>> = std::sync::Mutex::new(None);
-
-/// Shows a snackbar for something that already happened ("Moved to Reports"), bottom-left: 4 s,
-/// 8 s with an action (Undo), and it stays while hovered. A new one replaces the old.
+/// Shows a message on the shared bar (`ui::message_bar`) for something that already happened
+/// ("Moved to Reports"): 4 s, 8 s with an action (Undo), and it stays while hovered.
 pub fn snackbar(ctx: &egui::Context, text: &str, action: Option<&str>) {
-    let ms = if action.is_some() { deep_space::motion::SNACKBAR_ACTION } else { deep_space::motion::SNACKBAR };
-    let until = ctx.input(|i| i.time) + f64::from(ms) / 1000.0;
-    *SNACK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Snack { text: text.to_string(), action: action.map(str::to_string), until });
-    ctx.request_repaint();
+    starbase_design::ui::message_bar::say(ctx, "snackbar", text, action);
+    *SNACK_SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((text.to_string(), action.map(str::to_string)));
 }
 
-/// The snackbar showing now, for the test hook: `{ "text", "action" }` or null.
+/// The message showing now, for the test hook: `{ "text", "action" }` or null.
 pub fn snackbar_state() -> Value {
-    match SNACK.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        Some(s) => json!({ "text": s.text, "action": s.action }),
+    match SNACK_SEEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        Some((text, action)) => json!({ "text": text, "action": action }),
         None => Value::Null,
     }
 }
 
-/// The snackbar's box: `toast_bg`, 8 px corners, elevation 1, 344–480 px wide, 48 high. Returns
-/// the action's response, if it has one.
-fn snack_body(ui: &mut Ui, p: &Palette, words: &str, action: Option<&str>) -> Option<egui::Response> {
-    let mut out = None;
-    Frame::new()
-        .fill(c(p.toast_bg))
-        .corner_radius(CornerRadius::same(radius::MEDIUM))
-        .shadow(shadow(deep_space::shadow::MENU, p))
-        .inner_margin(egui::Margin::symmetric(space::L as i8, 0))
-        .show(ui, |ui| {
-            ui.set_min_size(vec2(344.0 - 2.0 * space::L, ROW_ONE));
-            ui.set_max_width(480.0 - 2.0 * space::L);
-            ui.horizontal_centered(|ui| {
-                ui.label(RichText::new(words).size(text::BODY).color(c(p.toast_text)));
-                if let Some(a) = action {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let b = egui::Button::new(RichText::new(a).size(text::BODY).strong().color(c(p.toast_action))).frame(false);
-                        out = Some(ui.add(b));
-                    });
-                }
-            });
-        });
-    out
+static SNACK_SEEN: std::sync::Mutex<Option<(String, Option<String>)>> = std::sync::Mutex::new(None);
+
+/// Draws the shared message bar; true when a [`snackbar`]'s action (Undo) was clicked this frame.
+/// Call once a frame. Targets `snackbar`, `snackbar:action` (and the `message-bar` ones).
+pub fn show_snackbar(ctx: &egui::Context) -> bool {
+    show_snackbar_in(ctx, None)
 }
 
-/// Draws the current snackbar, if any; true when its action (Undo) was clicked this frame (the
-/// snackbar then closes). Call once a frame. Targets `snackbar`, `snackbar:action`.
-pub fn show_snackbar(ctx: &egui::Context) -> bool {
-    let now = ctx.input(|i| i.time);
-    let (words, action) = {
-        let mut snack = SNACK.lock().unwrap_or_else(|e| e.into_inner());
-        match snack.as_ref() {
-            Some(s) if now < s.until => (s.text.clone(), s.action.clone()),
-            Some(_) => {
-                *snack = None;
-                return false;
-            }
-            None => return false,
-        }
-    };
-    let p = palette();
-    let mut clicked = false;
-    let area = egui::Area::new(egui::Id::unique("house_snackbar"))
-        .order(egui::Order::Foreground)
-        .anchor(Align2::LEFT_BOTTOM, vec2(space::XL, -space::XL))
-        .show(ctx, |ui| {
-            if let Some(r) = snack_body(ui, &p, &words, action.as_deref()) {
-                target(ctx, "snackbar:action", r.rect);
-                clicked = r.clicked();
-            }
-        });
-    target(ctx, "snackbar", area.response.rect);
-    let mut snack = SNACK.lock().unwrap_or_else(|e| e.into_inner());
-    if clicked {
-        *snack = None;
-    } else if area.response.contains_pointer()
-        && let Some(s) = snack.as_mut()
-    {
-        s.until = s.until.max(now + 1.0);
+/// Like [`show_snackbar`], but on the bottom-left edge of `inside` (a dialog), so the Undo sits on
+/// the dialog's own edge instead of the window's (card 116).
+pub fn show_snackbar_in(ctx: &egui::Context, inside: Option<egui::Rect>) -> bool {
+    let out = super::show_message_in(ctx, inside);
+    *SNACK_SEEN.lock().unwrap_or_else(|e| e.into_inner()) = starbase_design::ui::message_bar::current(ctx).map(|m| (m.text, m.action));
+    if let Some(r) = out.bar {
+        target(ctx, "snackbar", r);
     }
-    ctx.request_repaint_after(std::time::Duration::from_millis(200));
-    clicked
+    if let Some(r) = out.action {
+        target(ctx, "snackbar:action", r);
+    }
+    starbase_design::ui::message_bar::take_action(ctx, "snackbar")
 }
 
 // ---------------------------------------------------------------- gallery
@@ -517,17 +516,9 @@ pub fn gallery_state() -> Value {
     })
 }
 
-/// WCAG contrast of two palette colours, for the swatches.
+/// WCAG contrast of two palette colours, for the swatches (the shared rule in the design crate).
 fn contrast(a: starbase_design::Hex, b: starbase_design::Hex) -> f32 {
-    let lum = |h| {
-        let ch = starbase_design::parts(h).map(|v| {
-            let x = f32::from(v) / 255.0;
-            if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
-        });
-        0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
-    };
-    let (x, y) = (lum(a), lum(b));
-    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    starbase_design::contrast(a, b)
 }
 
 /// The hidden component gallery (`?gallery` with the test hook on, no menu entry): every house piece
@@ -712,9 +703,16 @@ fn column(ui: &mut Ui, dark: bool) {
             with_gallery(|g| g.field = field);
         });
         divider(ui);
-        // The snackbar as it looks (the live one shows bottom-left after "Remove").
-        if let Some(r) = snack_body(ui, &p, "Moved to Reports", Some("Undo")) {
-            target(&ctx, &t("snackbar:action"), r.rect);
+        // The shared message bar as it looks (the live one shows bottom-left after "Remove").
+        let look = if dark { &starbase_design::ui::Look::DARK } else { &starbase_design::ui::Look::LIGHT };
+        let plain = starbase_design::ui::message_bar::message_bar_in(ui, look, 400.0, "Link copied", None);
+        if let Some(r) = plain.bar {
+            target(&ctx, &t("message-bar"), r);
+        }
+        ui.add_space(space::M);
+        let undo = starbase_design::ui::message_bar::message_bar_in(ui, look, 400.0, "Moved to Reports", Some("Undo"));
+        if let Some(r) = undo.action {
+            target(&ctx, &t("snackbar:action"), r);
         }
     });
 }
@@ -726,6 +724,37 @@ mod tests {
 
     fn targets(h: &Harness<'_>) -> Value {
         super::super::targets(&h.ctx)
+    }
+
+    /// Two-line rows: the words block is centred in the row (card 139: the name touched the top).
+    #[test]
+    fn two_line_row_words_are_centred() {
+        let mut h = Harness::builder().with_size(vec2(1280.0, 2400.0)).build_ui(gallery);
+        h.run();
+        let t = targets(&h);
+        let y = |k: &str| t[k][1].as_f64().unwrap_or_else(|| panic!("{k} missing"));
+        let mut seen = 0;
+        for key in t.as_object().unwrap().keys().filter(|k| k.ends_with("list_row:0") || k.ends_with("list_row:1")) {
+            let off = y(&format!("{key}:words")) - y(key);
+            assert!(off.abs() <= 1.0, "{key}: words sit {off} px off the row centre");
+            seen += 1;
+        }
+        assert!(seen >= 2, "no list rows in the gallery");
+    }
+
+    /// Dividers go between rows only: none above the first row and none under the last one, so
+    /// no line crosses the card's rounded corners (card 139), in light and dark.
+    #[test]
+    fn list_dividers_only_between_rows() {
+        let mut h = Harness::builder().with_size(vec2(1280.0, 2400.0)).build_ui(gallery);
+        h.run();
+        let t = targets(&h);
+        for mode in ["light", "dark"] {
+            let y = |k: &str| t[&format!("gallery:{mode}:{k}")][1].as_f64().unwrap_or_else(|| panic!("{mode} {k} missing"));
+            assert!(t.get(format!("gallery:{mode}:list_row:0:divider")).is_none(), "{mode}: line above the first row");
+            let (d, r0, r1) = (y("list_row:1:divider"), y("list_row:0"), y("list_row:1"));
+            assert!(d > r0 && d < r1, "{mode}: divider {d} not between rows {r0} and {r1}");
+        }
     }
 
     /// The gallery draws every step-1 piece in both columns, each with a test-hook target.
@@ -757,6 +786,7 @@ mod tests {
             "switch",
             "field",
             "snackbar:action",
+            "message-bar",
         ];
         let mut missing = Vec::new();
         for mode in ["light", "dark"] {
@@ -794,9 +824,10 @@ mod tests {
         assert_eq!(snackbar_state()["text"], "Link copied");
         snackbar(&ctx, "Moved to Reports", Some("Undo"));
         assert_eq!(snackbar_state(), json!({ "text": "Moved to Reports", "action": "Undo" }));
-        let until = SNACK.lock().unwrap().as_ref().map(|s| s.until).unwrap_or_default();
+        let until = starbase_design::ui::message_bar::current(&ctx).map(|s| s.until).unwrap_or_default();
         assert!((until - 8.0).abs() < 0.5, "Undo snackbar lasts 8 s, got {until}");
-        *SNACK.lock().unwrap() = None;
+        starbase_design::ui::message_bar::clear(&ctx, "snackbar");
+        *SNACK_SEEN.lock().unwrap() = None;
     }
 
     /// Clicking a radio row picks it; clicking a checkbox flips it.
@@ -819,5 +850,31 @@ mod tests {
         h.run();
         state = *h.state();
         assert_eq!(state, (1, true));
+    }
+
+    /// One colour per person: the shared avatar's initial is readable (4.5:1) on its colour in
+    /// light and dark, and the same person gets the same colour each time.
+    #[test]
+    fn avatar_initials_readable_light_and_dark() {
+        use egui_kittest::kittest::Queryable;
+        use starbase_design::people;
+        for dark in [false, true] {
+            let mut h = Harness::builder().with_size(vec2(400.0, 120.0)).build_ui(move |ui| {
+                ui.ctx().set_visuals(if dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+                ui.horizontal(|ui| {
+                    starbase_design::ui::avatar(ui, "Ada Lovelace", "", 32.0);
+                    starbase_design::ui::avatar(ui, "Old Orange", "#E37400", 32.0);
+                });
+            });
+            h.run();
+            h.get_by_label("Avatar Ada Lovelace");
+            let drawn = starbase_design::ui::avatars_drawn();
+            for (name, css) in &drawn {
+                let fill = people::parse(css).unwrap();
+                assert!(people::contrast(fill, people::INITIALS) >= 4.5, "{name} {css} (dark {dark})");
+            }
+            let ada = drawn.iter().find(|d| d.0 == "Ada Lovelace").unwrap();
+            assert_eq!(people::parse(&ada.1), Some(people::person_colour("Ada Lovelace")));
+        }
     }
 }

@@ -487,22 +487,33 @@ impl Notes {
         }
     }
 
-    /// After a delete: the note is in the notebook's bin, and one click brings it back.
+    /// After a delete: the note is in the notebook's bin, and Undo on the shared message bar
+    /// brings it back.
     fn undo_line(&mut self, ui: &mut Ui) {
-        let Some(id) = self.undo.clone() else { return };
-        ui.add_space(house::S);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Note moved to the bin.").size(house::NOTE).color(theme::text_dim()));
-            let undo = ui.add(house::link("Undo"));
-            house::target(ui.ctx(), "notes:undo", undo.rect);
-            if undo.clicked()
-                && let Some(book) = &mut self.book
+        use starbase_design::ui::message_bar as bar;
+        let ctx = ui.ctx().clone();
+        let Some(id) = self.undo.clone() else {
+            if self.undo_said.take().is_some() {
+                bar::clear(&ctx, "notes");
+            }
+            return;
+        };
+        if self.undo_said.as_deref() != Some(id.as_str()) {
+            bar::say(&ctx, "notes", "Note moved to the bin.", Some("Undo"));
+            self.undo_said = Some(id.clone());
+        }
+        if bar::take_action(&ctx, "notes") {
+            if let Some(book) = &mut self.book
                 && book.restore(&id, &now())
             {
                 self.dirty = true;
-                self.undo = None;
             }
-        });
+            self.undo = None;
+        } else if bar::current(&ctx).is_none_or(|m| m.owner != "notes") {
+            self.undo = None;
+            self.undo_said = None;
+        }
+        house::show_message(&ctx);
     }
 
     fn wall(&mut self, ui: &mut Ui, can_edit: bool) {

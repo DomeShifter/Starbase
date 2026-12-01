@@ -95,6 +95,10 @@ pub async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, Stri
     let r = match (p[1].as_str(), m, p.len()) {
         ("faces", "GET", 2) => blocking(app, move |a| Ok(state(a, owner))).await,
         ("faces", "POST", 2) => blocking(app, move |a| toggle(a, owner, &b)).await,
+        ("faces", "POST", 3) if p[2] == "delete" => {
+            let me = me.clone();
+            blocking(app, move |a| super::forget::faces_route(a, &me, owner, &b)).await
+        }
         ("faces", "POST", 3) if p[2] == "models" => blocking(app, move |a| fetch(a, owner)).await,
         ("faces", "GET", 3) => {
             let id = p[2].clone();

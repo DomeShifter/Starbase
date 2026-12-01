@@ -123,14 +123,22 @@ impl MusicBar {
         self.queue.extend(songs);
     }
 
-    /// Takes queue place `at` out; the song playing stays (its row has no remove button).
-    pub fn remove(&mut self, at: usize) {
-        if at == self.cur || at >= self.queue.len() {
+    /// Takes queue place `at` out. Taking out the song playing plays the one that moves into its
+    /// place (or the one before, when it was last); the only song left stays.
+    pub fn remove(&mut self, ctx: &egui::Context, at: usize) {
+        if at >= self.queue.len() || self.queue.len() <= 1 {
             return;
         }
         self.queue.remove(at);
         if at < self.cur {
             self.cur -= 1;
+        } else if at == self.cur {
+            let next = self.cur.min(self.queue.len() - 1);
+            let was_playing = self.playing;
+            self.jump(ctx, next);
+            if !was_playing {
+                self.toggle();
+            }
         }
     }
 
@@ -350,17 +358,32 @@ impl MusicBar {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for (i, (_, name)) in queue.iter().enumerate() {
                     let now = i == cur;
-                    let r = starbase_design::ui::list_row(ui, &look, &plain_name(name), now.then_some("Now playing"), now);
+                    let can_remove = queue.len() > 1;
+                    let (r, x) = ui
+                        .horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let w = ui.available_width() - if can_remove { REMOVE_W + 4.0 } else { 0.0 };
+                            let r = ui
+                                .allocate_ui(vec2(w.max(0.0), starbase_design::ui::LIST_ROW_HEIGHT), |ui| {
+                                    starbase_design::ui::list_row(ui, &look, &plain_name(name), now.then_some("Now playing"), now)
+                                })
+                                .inner;
+                            (r, can_remove.then(|| remove_button(ui)))
+                        })
+                        .inner;
                     let r = r.on_hover_text(if now { name.to_string() } else { format!("{name}\nClick to play, right-click to remove") });
                     house::target(&ctx, &format!("queue_row:{i}"), r.rect);
-                    if !now {
-                        house::target(&ctx, &format!("queue_remove:{i}"), r.rect);
-                        if r.clicked() {
-                            jump = Some(i);
-                        }
-                        if r.secondary_clicked() {
+                    if let Some(x) = &x {
+                        house::target(&ctx, &format!("queue_remove:{i}"), x.rect);
+                        if x.clicked() {
                             remove = Some(i);
                         }
+                    }
+                    if !now && r.clicked() {
+                        jump = Some(i);
+                    }
+                    if can_remove && r.secondary_clicked() {
+                        remove = Some(i);
                     }
                 }
             });
@@ -374,12 +397,24 @@ impl MusicBar {
             self.clear();
         }
         if let Some(i) = remove {
-            self.remove(i);
+            self.remove(&ctx, i);
         }
         if let Some(i) = jump {
             self.jump(&ctx, i);
         }
     }
+}
+
+/// Width of the x at the end of a queue row (the house icon button, at least a 32 px target).
+const REMOVE_W: f32 = house::BUTTON_HEIGHT;
+
+/// The x at the end of a queue row: the house icon button, tooltip and accessible name
+/// "Remove from queue".
+fn remove_button(ui: &mut Ui) -> egui::Response {
+    const TIP: &str = "Remove from queue";
+    let r = house::icon_button(ui, "close", TIP, false);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, TIP));
+    r
 }
 
 /// The panel's "Clear" button; true when pressed.
@@ -658,11 +693,11 @@ mod tests {
         assert_eq!(names(&m), ["a.mp3", "b.mp3", "x.mp3", "c.mp3", "y.mp3"]);
         m.step(&ctx, 1);
         assert_eq!(m.id, "x.mp3", "Next plays what was put next");
-        m.remove(m.cur);
-        assert_eq!(m.queue.len(), 5, "the song playing cannot be removed");
-        m.remove(0);
+        m.remove(&ctx, 0);
         assert_eq!((m.cur, m.id.as_str()), (1, "x.mp3"), "removing an earlier song keeps the place");
-        m.jump(&ctx, 3);
+        m.remove(&ctx, m.cur);
+        assert_eq!((m.cur, m.id.as_str(), m.queue.len()), (1, "c.mp3", 3), "removing the song playing plays the next");
+        m.jump(&ctx, 2);
         assert_eq!(m.id, "y.mp3");
         m.clear();
         assert_eq!((names(&m), m.cur), (vec!["y.mp3"], 0));
@@ -695,7 +730,7 @@ mod tests {
         h.run();
         assert!(h.state().queue_open);
         // The rows are painted (no accessibility label), so remove and jump go through the model.
-        h.state_mut().remove(1);
+        h.state_mut().remove(&egui::Context::default(), 1);
         assert_eq!(h.state().queue.len(), 2);
         let ctx = h.ctx.clone();
         h.state_mut().jump(&ctx, 1);
@@ -713,5 +748,31 @@ mod tests {
         let m = MusicBar::open(&ctx, "a.mp3", "a.mp3", queue());
         assert_eq!(m.test_state()["element"], true);
         assert_eq!(m.test_state()["file"], "a.mp3");
+    }
+
+    /// Card 104: every queue row has an x named "Remove from queue"; it removes a middle row and
+    /// the playing row (the next song then plays).
+    #[test]
+    fn kittest_queue_rows_have_a_remove_button() {
+        let bar = MusicBar::open(&egui::Context::default(), "a.mp3", "a.mp3", queue());
+        let mut h = Harness::builder().with_size(vec2(1000.0, 500.0)).build_ui_state(
+            |ui, st: &mut MusicBar| {
+                st.ui(ui);
+            },
+            bar,
+        );
+        h.run();
+        h.get_by_label("Queue").click();
+        h.run();
+        assert_eq!(h.query_all_by_label("Remove from queue").count(), 3);
+        let x = h.query_all_by_label("Remove from queue").nth(1).unwrap().rect();
+        assert!(x.width() >= 32.0 && x.height() >= 32.0, "32 px touch target, got {x:?}");
+        h.query_all_by_label("Remove from queue").nth(1).unwrap().click();
+        h.run();
+        assert_eq!(h.state().queue.iter().map(|q| q.0.as_str()).collect::<Vec<_>>(), ["a.mp3", "c.mp3"]);
+        h.query_all_by_label("Remove from queue").next().unwrap().click();
+        h.run();
+        assert_eq!((h.state().id.as_str(), h.state().queue.len()), ("c.mp3", 1), "the next song plays");
+        assert_eq!(h.query_all_by_label("Remove from queue").count(), 0, "the only song left has no x");
     }
 }

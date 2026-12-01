@@ -45,6 +45,8 @@ pub mod current {
         pub const HEADING: f32 = 16.0;
         /// The Drive / Photos search box.
         pub const SEARCH: f32 = 16.0;
+        /// Info panel section headings (card-info option A).
+        pub const INFO_HEAD: f32 = 15.0;
     }
 
     /// Corner radii in pixels.
@@ -63,6 +65,14 @@ pub mod current {
         pub const MENU_INSET: i8 = 16;
         pub const VIEW_BAR_HEIGHT: f32 = 56.0;
         pub const ICON: f32 = 24.0;
+        /// The viewer bar's round buttons and pills (card-info round 3).
+        pub const VIEW_BAR_BTN: f32 = 40.0;
+        /// The gap between the viewer bar's buttons, and between a pill's icon and word.
+        pub const VIEW_BAR_GAP: f32 = 8.0;
+        /// The icon in front of an Info panel section heading.
+        pub const INFO_HEAD_ICON: f32 = 18.0;
+        /// The Info panel's label column.
+        pub const INFO_LABEL_W: f32 = 88.0;
     }
 
     /// Sheets' chrome (the GridCraft tokens it overrides) and the Drive / Photos / Kanban shell.
@@ -134,6 +144,14 @@ pub mod current {
         pub const VIEW_BAR_HOVER_PREMULTIPLIED: [u8; 4] = [31, 31, 31, 31];
         pub const VIEW_BAR_DIM: Hex = 0xBDC1C6;
         pub const VIEW_BAR_LINK: Hex = 0x8AB4F8;
+        /// A viewer bar button under the pointer (card-info round 3).
+        pub const VIEW_BAR_BTN_HOVER: Hex = 0x3C4043;
+        /// A viewer bar toggle that is on (Info open): navy.
+        pub const VIEW_BAR_ON: Hex = 0x394457;
+        /// The 1 px outline of an outlined viewer bar pill (Edit).
+        pub const VIEW_BAR_OUTLINE: Hex = 0x80868B;
+        /// Info panel section headings on the dark viewer.
+        pub const VIEW_BAR_HEAD: Hex = 0xE8EAED;
         /// Folder colours a user can pick, in menu order.
         pub const FOLDER_COLOURS: [(&str, Hex); 14] = [
             ("Slate", 0x5B6B7F),
@@ -597,9 +615,58 @@ pub mod guide {
     }
 }
 
+/// Version history panel tints (card 151, contrast in the design notes: all pairs >= 4.5:1).
+pub mod history {
+    use super::Hex;
+
+    /// One theme's version history tints.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Tints {
+        /// The picked row.
+        pub selected: Hex,
+        /// The error box.
+        pub warn: Hex,
+        /// The "Read only" strip over an older version.
+        pub read_only: Hex,
+        /// A changed cell, paragraph or slide.
+        pub changed: Hex,
+        /// The "Restored … Undo" message: background, text and the Undo word.
+        pub toast: Hex,
+        pub toast_text: Hex,
+        pub toast_accent: Hex,
+    }
+
+    pub const LIGHT: Tints = Tints {
+        selected: 0xE3E6FA,
+        warn: 0xFCEEEE,
+        read_only: 0xEEF0FB,
+        changed: 0xFFF0B3,
+        toast: 0x303134,
+        toast_text: 0xE8EAED,
+        toast_accent: 0xAEB8FF,
+    };
+
+    pub const DARK: Tints = Tints {
+        selected: 0x2B3566,
+        warn: 0x3A2A20,
+        read_only: 0x26283A,
+        changed: 0x4A3F12,
+        toast: 0xE8EAED,
+        toast_text: 0x1F1F1F,
+        toast_accent: 0x25338F,
+    };
+}
+
+pub mod people;
+
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "egui")]
+pub mod header;
+pub mod headerfit;
+#[cfg(feature = "egui")]
+pub mod share_rule;
 #[cfg(feature = "egui")]
 pub mod topbar;
 #[cfg(feature = "egui")]
@@ -609,3 +676,18 @@ pub mod ui;
 mod blocks_check;
 
 pub mod browser;
+
+/// WCAG contrast ratio of two palette colours (1.0 ..= 21.0); text needs at least 4.5.
+pub fn contrast(a: Hex, b: Hex) -> f32 {
+    let lum = |h| {
+        let ch = parts(h).map(|v| {
+            let x = f32::from(v) / 255.0;
+            if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+        });
+        0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+pub mod role;
+pub use role::Role;

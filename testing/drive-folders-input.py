@@ -71,7 +71,7 @@ def check(browser, testn):
         s.pg.keyboard.press("Control+a"); s.pg.keyboard.press("Delete"); time.sleep(0.8)
         s.click_text("drive:extra:Other Files")  # back to the folder after search; also a click into the sidebar
         s.pg.set_viewport_size({"width": 1280, "height": 300}); time.sleep(1)
-        s.click_text("My files"); time.sleep(1.5)
+        s.click_text("Starbase Drive"); time.sleep(1.5)
         fl = lambda: (s.snapshot().get("home") or {}).get("files") or []  # noqa: E731
         if fl():
             y0 = fl()[0]["rect"][1]; s.pg.mouse.move(700, 200); s.pg.mouse.wheel(0, 300); time.sleep(0.8)
@@ -88,6 +88,8 @@ def check(browser, testn):
         s.click_text("tab:Folders")
         assert s.wait_for(lambda: tg().get(f"{P}:remove:{OTHER}"), secs=8), [k for k in tg() if "settings:folders" in k]
         s.click_text(f"{P}:remove:{OTHER}")
+        assert s.wait_for(lambda: tg().get(f"{P}:remove-ok:{OTHER}"), secs=6), "no in-row Remove confirm"
+        s.click_text(f"{P}:remove-ok:{OTHER}")
         ok("Remove took it out of the Drive list", s.wait_for(lambda: OTHER not in [e["path"] for e in lst("drive")], secs=8))
         s.key("Escape"); time.sleep(0.6)
         ok("gone from Drive at once (no reload)", s.wait_for(lambda: extra() == [] and not tg().get("drive:extra:Other Files"), secs=8), extra())
@@ -100,6 +102,7 @@ def check(browser, testn):
                 s.click_text("settings:dark"); time.sleep(0.8)
         s.click_text("tab:Folders")
         assert s.wait_for(lambda: tg().get("settings:folders:photos:add"), secs=8)
+        s.pg.mouse.move(640, 400); s.pg.mouse.wheel(0, 3000); time.sleep(0.8)  # the dialog scrolls: Photos' Add is below the fold
         s.click_text("settings:folders:photos:add")
         ok("Photos Add folder opens the picker", s.wait_for(lambda: tg().get("settings:folders:photos:use"), secs=10), [k for k in tg() if "photos" in k])
         s.shot(f"{browser}-5-photos-add")

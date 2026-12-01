@@ -1,0 +1,25 @@
+# Photos downloads its AI model files from a GitHub release. Fails if any address in the server code
+# does not answer 200 (2026-11-30: the SigLIP text model was missing from the release, so search by
+# description failed on a live server). Runs when the model code changes, and every Monday.
+name: Model downloads
+on:
+  pull_request:
+    paths: ["starsheets/crates/server/src/photos/**", "scripts/check-model-urls.sh", ".github/workflows/model-urls.yml"]
+  push:
+    branches: [main]
+    paths: ["starsheets/crates/server/src/photos/**", "scripts/check-model-urls.sh", ".github/workflows/model-urls.yml"]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  urls:
+    name: Model addresses answer 200
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/check-model-urls.sh

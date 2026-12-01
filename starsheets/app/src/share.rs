@@ -246,7 +246,7 @@ impl Share {
         let mut close = false;
         let mut cancel = false;
         let mut save = false;
-        let owner = self.you == "owner";
+        let owner = starbase_design::Role::or_viewer(Some(&self.you)).can_share();
         let title = format!("Share \"{}\"", self.name);
         // Google's (and Starbase Docs') share dialog: blue buttons, no ✕ (Cancel and Done close it).
         house::dialog(ctx, "starsheets_share", 520.0, &title, None, |ui| {
@@ -298,11 +298,11 @@ impl Share {
                     ui.vertical(|ui| {
                         // Name and user name close together, as in Docs.
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(RichText::new(&p.name).size(house::BODY).color(theme::TEXT));
+                        ui.label(RichText::new(&p.name).size(house::BODY).color(theme::text()));
                         house::note(ui, &p.username);
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if p.role == "owner" {
+                        if starbase_design::Role::or_viewer(Some(&p.role)).is_owner() {
                             house::note(ui, "Owner");
                         } else if owner {
                             house::select(ui, &format!("starsheets_share_role_{i}"), 150.0, &mut self.picks[i], &ROLES, &[2]);
@@ -330,6 +330,9 @@ impl Share {
                 house::label(ui, "Public link", "Anyone with this address can open the file, signed in or not.");
                 let r = ui.add_enabled(owner, egui::Checkbox::new(&mut self.public.on, "Anyone on the internet with the link can open it"));
                 house::target(ctx, "public:on", r.rect);
+                if let Some(n) = crate::home::public_note(self.public.on) {
+                    house::note(ui, n);
+                }
                 if self.public.on {
                     ui.horizontal(|ui| {
                         house::text(ui, "Expires on");
@@ -370,6 +373,8 @@ impl Share {
                 }
             }
             house::gap(ui);
+            // The sign-in link is not a public address: say so, so it never looks like one.
+            house::note(ui, crate::home::SIGN_IN_LINK);
             ui.horizontal(|ui| {
                 let mut url = self.link_url();
                 // The link box fills the row beside Copy link and is as tall as the buttons.
@@ -403,7 +408,7 @@ impl Share {
             self.busy = true;
             let mut people = serde_json::Map::new();
             for (p, pick) in self.people.iter().zip(&self.picks) {
-                if p.role != "owner" {
+                if !starbase_design::Role::or_viewer(Some(&p.role)).is_owner() {
                     people.insert(p.username.clone(), json!(ROLE_NAMES[(*pick).min(3)]));
                 }
             }

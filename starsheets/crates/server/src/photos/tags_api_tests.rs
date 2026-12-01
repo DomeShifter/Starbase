@@ -67,6 +67,22 @@ async fn ai_tags_are_the_owners_switch_and_stay_apart_from_labels() {
     assert_eq!(post(&app, "/api/photos/tags", "boss", json!({})).await.status, 400);
     assert_eq!(post(&app, "/api/photos/tags", "boss", json!({"model": "standard"})).await.json["model"], "standard");
 
+    // Descriptive search (card 144): off by default, only the owner switches it, and off (or
+    // with AI tags off) a search is refused and nothing is ranked or downloaded.
+    assert_eq!(st.json["describe"]["on"], false, "{}", st.json);
+    assert_eq!(st.json["describe"]["can_toggle"], false);
+    assert!(st.json["describe"]["note"].is_null(), "only the owner sees the note");
+    let ask = json!({"q": "red car at night", "v": ["0123456789abcdef"]});
+    assert_eq!(post(&app, "/api/photos/tags/describe", "ada", ask.clone()).await.status, 409);
+    assert_eq!(post(&app, "/api/photos/tags", "ada", json!({"describe": true})).await.status, 403);
+    let d = post(&app, "/api/photos/tags", "boss", json!({"describe": true})).await;
+    assert_eq!((d.status, &d.json["describe"]["on"], &d.json["describe"]["usable"]), (200, &json!(true), &json!(false)), "{}", d.json);
+    assert_eq!(d.json["download"]["busy"], false, "AI tags off: no download yet");
+    assert_eq!(post(&app, "/api/photos/tags/describe", "ada", ask).await.status, 409, "AI tags still off");
+    assert_eq!(post(&app, "/api/photos/tags/describe", "ada", json!({"q": "x"})).await.status, 400);
+    assert_eq!(post(&app, "/api/photos/tags", "boss", json!({"describe": "yes"})).await.status, 400);
+    assert_eq!(post(&app, "/api/photos/tags", "boss", json!({"describe": false})).await.json["describe"]["on"], false);
+
     // Tags made for Ada's picture (as the worker keeps them), AI tags on.
     let (thumb, _) = ph.with_db(faces::thumb_paths).unwrap().into_iter().find(|(_, p)| p.starts_with("ada/")).unwrap();
     let model = ph.tags_model();

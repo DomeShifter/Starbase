@@ -1,0 +1,702 @@
+//! Card 52, design A5 (James approved 2026-11-30): the editors' two-line header, shared by Sheets,
+//! Docs and Slides.
+//!
+//! ```text
+//! [logo] File name (middle-truncated)  [(clock) Saved 2 min ago]      gap      [Search menus] [💬] [Share] (you)
+//!        File  Edit  View  Insert  Format  …  More
+//! ```
+//!
+//! - The right block (search, comments, Share, account) is placed first, one row, vertically
+//!   centred; then a space-only gap (32 px at 960 px and wider, 24 below, `headerfit::gap`); the
+//!   left block gets the rest. The name truncates and the menus go into "More" before the gap
+//!   shrinks, so Share and the account are always visible whatever the name's length.
+//! - The save chip is the way into version history (the separate History button is gone).
+//! - F10 puts the keyboard on the first menu; Left/Right move along the row; Enter opens; Esc
+//!   leaves. The "Search menus" box opens the app's Alt+/ command search.
+//!
+//! Test-hook names: `bar:logo`, `header:name`, `bar:save` (= `bar:history`, the chip),
+//! `bar:retry`, `menu:<title>`, `menu:More`, `bar:search`, `bar:comments`, `bar:share`,
+//! `bar:account`, `header:left`, `header:right`.
+
+use egui::{Align, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, vec2};
+use starbase_savestate::{SaveInfo, SaveKind};
+
+use crate::headerfit;
+use crate::topbar::{self, ICON_BOX};
+use crate::ui::Look;
+
+/// The Search menus box height (same as Share and the account picture).
+pub const SEARCH_H: f32 = topbar::CONTROL_H;
+/// The header's Share button height (same line, same height).
+pub const SHARE_H: f32 = topbar::CONTROL_H;
+/// The header's height: two 28 px lines and a little air (design A5).
+pub const HEIGHT: f32 = 64.0;
+/// One line of the left block.
+pub const LINE: f32 = 28.0;
+/// Menu titles' text size and side padding.
+pub const MENU_TEXT: f32 = 14.0;
+pub const MENU_PAD: f32 = 7.0;
+/// The name's text size.
+pub const NAME_TEXT: f32 = 18.0;
+
+/// What the header shows.
+pub struct Bar<'a> {
+    pub save: &'a SaveInfo,
+    pub dark: bool,
+    pub page: Color32,
+    /// `Some(open)` shows the comments button (Docs, Slides); `None` hides it (Sheets).
+    pub comments: Option<bool>,
+    /// `None`: no Share (desktop files only). Viewers and commenters get it greyed (share_rule).
+    pub share: Option<Share>,
+    /// Shows the "Search menus" box.
+    pub search: bool,
+}
+
+/// The Share button's state.
+#[derive(Clone, Copy, Default)]
+pub struct Share {
+    pub enabled: bool,
+    /// How many people it is shared with, when the app knows: `Some(0)` = only you (lock badge),
+    /// `Some(n)` = faces badge; `None` = no badge.
+    pub shared_with: Option<usize>,
+}
+
+/// The parts the app draws itself (they differ per app).
+pub enum Part {
+    /// The logo / app switcher.
+    Logo,
+    /// The name, at most this wide; the app makes it clickable to rename when it may.
+    Name(f32),
+    /// The top-level menu button of menu `i` (and its popup); return its response.
+    Menu(usize),
+    /// Menu `i`'s items inside "More" (the heading is drawn already).
+    MoreGroup(usize),
+    /// The account picture, rightmost.
+    Account,
+}
+
+/// What happened, and where everything is (for the test hook).
+#[derive(Default)]
+pub struct Out {
+    pub history: bool,
+    pub retry: bool,
+    pub share: bool,
+    /// The greyed Share's note is showing (hover, or a recent click or tap).
+    pub share_note: bool,
+    pub comments: bool,
+    pub search: bool,
+    /// The chip's words ("Saved 2 min ago").
+    pub chip: String,
+    pub menus_shown: usize,
+    pub gap: f32,
+    pub name_room: f32,
+    pub targets: Vec<(String, Rect)>,
+}
+
+impl Out {
+    fn at(&mut self, name: impl Into<String>, r: Rect) {
+        self.targets.push((name.into(), r));
+    }
+}
+
+/// The chip's icon, words and colour for a save state.
+pub fn chip_words(info: &SaveInfo, since_saved: f64) -> (&'static str, String) {
+    match info.kind {
+        SaveKind::Saved => {
+            let when = info.when.clone().unwrap_or_else(|| starbase_savestate::ago_text(since_saved));
+            ("clock", if info.local { "Saved on this computer".into() } else { format!("Saved {when}") })
+        }
+        SaveKind::Unsaved | SaveKind::Saving => ("clock", "Saving…".into()),
+        SaveKind::Offline => ("plug", "Offline".into()),
+        SaveKind::Problem => ("warning", "Can't save".into()),
+        SaveKind::ViewOnly => ("eye", "View only".into()),
+    }
+}
+
+/// The whole header. Call it inside the header panel; `titles` are the menu titles in order.
+pub fn two_line(ui: &mut Ui, look: &Look, bar: &Bar, titles: &[&str], draw: &mut dyn FnMut(&mut Ui, Part) -> Option<egui::Response>) -> Out {
+    let mut out = Out::default();
+    let full = ui.max_rect();
+    let window = ui.ctx().content_rect().width();
+    out.gap = headerfit::gap(window);
+
+    // 1. The right block first, at its own width.
+    let right = ui
+        .scope_builder(UiBuilder::new().max_rect(full).layout(Layout::right_to_left(Align::Center)), |ui| {
+            right_block(ui, look, bar, window, draw, &mut out)
+        })
+        .response
+        .rect;
+    out.at("header:right", right);
+
+    // 2. The logo, spanning both lines.
+    let logo = ui
+        .scope_builder(UiBuilder::new().max_rect(full).layout(Layout::left_to_right(Align::Center)), |ui| {
+            if let Some(r) = draw(ui, Part::Logo) {
+                out.at("bar:logo", r.rect);
+            }
+        })
+        .response
+        .rect;
+
+    // 3. The left block: the rest, minus the gap.
+    let left_x = logo.max.x + 8.0;
+    let right_x = if right.width() > 0.0 { right.min.x } else { full.max.x };
+    let width = (right_x - out.gap - left_x).max(headerfit::NAME_MIN);
+    let lines_top = full.center().y - LINE;
+    let left = Rect::from_min_size(Pos2::new(left_x, lines_top), vec2(width, LINE * 2.0));
+    out.at("header:left", left);
+
+    // Line 1: name, then the chip (fixed width, never truncated).
+    let since = saved_for(ui, bar.save.kind);
+    let (icon, words) = chip_words(bar.save, since);
+    let chip_w = chip_width(ui, &words, bar.save.kind == SaveKind::Problem);
+    out.name_room = (width - chip_w - 8.0).max(headerfit::NAME_MIN.min(width));
+    let line1 = Rect::from_min_size(left.min, vec2(width, LINE));
+    ui.scope_builder(UiBuilder::new().max_rect(line1).layout(Layout::left_to_right(Align::Center)), |ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let name = ui.scope(|ui| {
+            ui.set_max_width(out.name_room);
+            draw(ui, Part::Name(out.name_room));
+        });
+        out.at("header:name", name.response.rect);
+        ui.add_space(8.0);
+        save_chip(ui, look, bar, icon, &words, &mut out);
+    });
+    out.chip = words;
+
+    // Line 2: the menus at a fixed start; overflow into More from the right.
+    let line2 = Rect::from_min_size(left.min + vec2(-MENU_PAD, LINE), vec2(width + MENU_PAD, LINE));
+    ui.scope_builder(UiBuilder::new().max_rect(line2).layout(Layout::left_to_right(Align::Center)), |ui| {
+        menu_row(ui, look, titles, line2.width(), draw, &mut out)
+    });
+    out
+}
+
+/// How long the save state has been what it is (for "Saved 2 min ago").
+fn saved_for(ui: &Ui, kind: SaveKind) -> f64 {
+    let now = ui.input(|i| i.time);
+    let id = egui::Id::unique("starbase_header_saved_at");
+    let since = ui.ctx().data_mut(|d| {
+        let at = d.get_temp_mut_or_insert_with(id, || (kind, now));
+        if at.0 != kind {
+            *at = (kind, now);
+        }
+        now - at.1
+    });
+    if kind == SaveKind::Saved {
+        // Keep "just now" / "1 min ago" moving.
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(15));
+    }
+    since
+}
+
+fn text_width(ui: &Ui, text: &str, size: f32) -> f32 {
+    ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(size), Color32::WHITE).size().x
+}
+
+/// The chip's width: icon + words + padding (+ "Retry" for a save problem).
+fn chip_width(ui: &Ui, words: &str, retry: bool) -> f32 {
+    let base = 10.0 + 16.0 + 6.0 + text_width(ui, words, 13.0) + 12.0;
+    if retry { base + 8.0 + text_width(ui, "Retry", 13.0) + 16.0 } else { base }
+}
+
+/// The save chip: soft rounded background at rest, underline + darker on hover; a click opens
+/// version history (Can't save: Retry beside it).
+fn save_chip(ui: &mut Ui, look: &Look, bar: &Bar, icon: &str, words: &str, out: &mut Out) {
+    let pal = topbar::save_palette(bar.dark, look, bar.page);
+    let colour = match bar.save.kind {
+        SaveKind::Offline => pal.ochre,
+        SaveKind::Problem => pal.red,
+        _ => look.dim,
+    };
+    let w = 10.0 + 16.0 + 6.0 + text_width(ui, words, 13.0) + 12.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+    let clickable = bar.save.history;
+    let r = ui.interact(rect, ui.scope_id().with("header_chip"), if clickable { Sense::click() } else { Sense::hover() });
+    let said = match bar.save.kind {
+        SaveKind::Saved | SaveKind::Unsaved | SaveKind::Saving => format!("Version history, {}", words.to_lowercase()),
+        _ => words.to_string(),
+    };
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, clickable, &said));
+    let hot = clickable && (r.hovered() || r.has_focus());
+    let fill = if hot { look.selected } else { look.hover };
+    ui.painter().rect_filled(rect, 12.0, fill);
+    let icon_rect = Rect::from_center_size(Pos2::new(rect.min.x + 10.0 + 8.0, rect.center().y), vec2(16.0, 16.0));
+    match icon {
+        "plug" => plug(ui.painter(), icon_rect, colour),
+        "warning" => warning(ui.painter(), icon_rect, colour),
+        "eye" => eye(ui.painter(), icon_rect, colour),
+        _ => history_clock(ui.painter(), icon_rect, colour),
+    }
+    let text_pos = Pos2::new(icon_rect.max.x + 6.0, rect.center().y);
+    let g = ui.painter().layout_no_wrap(words.to_string(), FontId::proportional(13.0), colour);
+    let tw = g.size().x;
+    ui.painter().galley(text_pos - vec2(0.0, g.size().y / 2.0), g, colour);
+    if hot {
+        let y = rect.center().y + 8.0;
+        ui.painter().line_segment([Pos2::new(text_pos.x, y), Pos2::new(text_pos.x + tw, y)], Stroke::new(1.0, colour));
+    }
+    let r = r.on_hover_text(said.clone());
+    if clickable && r.clicked() {
+        out.history = true;
+    }
+    out.at("bar:save", rect);
+    out.at("bar:history", rect);
+    if bar.save.kind == SaveKind::Problem {
+        ui.add_space(8.0);
+        let retry = ui.add(egui::Button::new(RichText::new("Retry").size(13.0).color(pal.red)).min_size(vec2(32.0, 24.0)));
+        out.retry = retry.clicked();
+        out.at("bar:retry", retry.rect);
+    }
+}
+
+/// The menus, in order, then "More" holding the ones that don't fit (headed groups).
+fn menu_row(ui: &mut Ui, look: &Look, titles: &[&str], room: f32, draw: &mut dyn FnMut(&mut Ui, Part) -> Option<egui::Response>, out: &mut Out) {
+    ui.spacing_mut().item_spacing.x = 0.0;
+    let widths: Vec<f32> = titles.iter().map(|t| text_width(ui, t, MENU_TEXT) + 2.0 * MENU_PAD).collect();
+    let more_w = text_width(ui, "More", MENU_TEXT) + 2.0 * MENU_PAD;
+    let shown = headerfit::menus_fit(&widths, room, more_w);
+    out.menus_shown = shown;
+    let mut buttons = Vec::new();
+    for (i, t) in titles.iter().enumerate().take(shown) {
+        if let Some(r) = draw(ui, Part::Menu(i)) {
+            out.at(format!("menu:{t}"), r.rect);
+            buttons.push(r);
+        }
+    }
+    if shown < titles.len() {
+        let r = ui
+            .menu_button(RichText::new("More").size(MENU_TEXT).color(look.text), |ui| {
+                ui.set_min_width(220.0);
+                for (i, t) in titles.iter().enumerate().skip(shown) {
+                    ui.label(RichText::new(*t).size(12.0).strong().color(look.dim));
+                    draw(ui, Part::MoreGroup(i));
+                    ui.add_space(4.0);
+                }
+            })
+            .response;
+        out.at("menu:More", r.rect);
+        buttons.push(r);
+    }
+    keyboard(ui, &buttons);
+}
+
+/// F10 = the keyboard on the menu row; Left/Right move; Esc (or a click elsewhere) leaves.
+fn keyboard(ui: &Ui, buttons: &[egui::Response]) {
+    let id = egui::Id::unique("starbase_header_menu_focus");
+    let mut at: Option<usize> = ui.ctx().data(|d| d.get_temp(id)).flatten();
+    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F10)) {
+        at = Some(0);
+    }
+    if let Some(i) = at {
+        let n = buttons.len().max(1);
+        let (left, right, esc, click) = ui.input_mut(|inp| {
+            (
+                inp.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft),
+                inp.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight),
+                inp.key_pressed(egui::Key::Escape),
+                inp.pointer.any_pressed(),
+            )
+        });
+        let mut i = i.min(n - 1);
+        if right {
+            i = (i + 1) % n;
+        }
+        if left {
+            i = (i + n - 1) % n;
+        }
+        if esc || click {
+            if let Some(b) = buttons.get(i) {
+                b.surrender_focus();
+            }
+            at = None;
+        } else {
+            if let Some(b) = buttons.get(i)
+                && !b.has_focus()
+            {
+                b.request_focus();
+            }
+            at = Some(i);
+        }
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(id, at));
+}
+
+/// Account, Share (+ badge), comments, search: right to left.
+fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn FnMut(&mut Ui, Part) -> Option<egui::Response>, out: &mut Out) {
+    ui.spacing_mut().item_spacing.x = 0.0;
+    let acc = ui.scope(|ui| draw(ui, Part::Account)).response.rect;
+    out.at("bar:account", acc);
+    if let Some(share) = bar.share {
+        ui.add_space(topbar::GAP);
+        let wide = headerfit::share_wide(window);
+        let size = if wide { vec2(104.0, SHARE_H) } else { vec2(40.0, SHARE_H) };
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        // Greyed Share still senses clicks: a click or tap shows the note (crate::share_rule).
+        let id = ui.scope_id().with("header_share");
+        let r = ui.interact(rect, id, Sense::click());
+        let r = if share.enabled { r.on_hover_text("Share with people or by link") } else { r };
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, share.enabled, "Share"));
+        let fill = if !share.enabled {
+            look.dim
+        } else if r.hovered() {
+            look.accent.gamma_multiply(0.85)
+        } else {
+            look.accent
+        };
+        ui.painter().rect_filled(rect, 18.0, fill);
+        let icon = if wide {
+            Rect::from_center_size(Pos2::new(rect.min.x + 26.0, rect.center().y), vec2(18.0, 18.0))
+        } else {
+            Rect::from_center_size(rect.center(), vec2(18.0, 18.0))
+        };
+        nodes(ui.painter(), icon, look.on_accent);
+        if wide {
+            ui.painter().text(
+                Pos2::new(icon.max.x + 8.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                "Share",
+                FontId::proportional(14.0),
+                look.on_accent,
+            );
+        }
+        match share.shared_with {
+            Some(0) => lock_badge(ui.painter(), Pos2::new(rect.max.x - 4.0, rect.min.y + 4.0), look),
+            Some(n) if !wide => count_badge(ui.painter(), Pos2::new(rect.max.x - 4.0, rect.min.y + 4.0), n, look),
+            _ => {}
+        }
+        out.share = share.enabled && r.clicked();
+        out.at("bar:share", rect);
+        if !share.enabled && crate::share_rule::note_on(ui, &r, id) {
+            out.share_note = true;
+            out.at("share:note", rect);
+        }
+        if let Some(n) = share.shared_with.filter(|n| *n > 0 && wide) {
+            ui.add_space(6.0);
+            faces(ui, n, look);
+        }
+    }
+    if let Some(open) = bar.comments {
+        ui.add_space(topbar::GAP);
+        let r = topbar::icon_button(ui, look, "bar_comments", open, true, "Comments (Ctrl+Alt+M)", topbar::speech_bubble);
+        out.comments = r.clicked();
+        out.at("bar:comments", r.rect);
+    }
+    if bar.search {
+        ui.add_space(topbar::GAP);
+        let wide = headerfit::search_wide(window);
+        let w = if wide { if window >= 1100.0 { 200.0 } else { 160.0 } } else { 32.0 };
+        let (rect, _) = ui.allocate_exact_size(vec2(w, SEARCH_H), Sense::hover());
+        let r = ui.interact(rect, ui.scope_id().with("header_search"), Sense::click()).on_hover_text("Search menus (Alt+/)");
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Search menus (Alt+/)"));
+        ui.painter().rect(rect, 16.0, if r.hovered() { look.hover } else { look.card }, Stroke::new(1.0, look.edge), egui::StrokeKind::Inside);
+        let glass = Rect::from_center_size(Pos2::new(rect.min.x + 16.0, rect.center().y), vec2(14.0, 14.0));
+        magnifier(ui.painter(), glass, look.dim);
+        if wide {
+            ui.painter().text(
+                Pos2::new(glass.max.x + 8.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                "Search menus",
+                FontId::proportional(13.0),
+                look.dim,
+            );
+        }
+        out.search = r.clicked();
+        out.at("bar:search", rect);
+    }
+    let _ = ICON_BOX;
+}
+
+/// Up to three small faces of people it is shared with, "+N" for the rest.
+fn faces(ui: &mut Ui, n: usize, look: &Look) {
+    let shown = n.min(3);
+    let extra = n - shown;
+    let w = 14.0 + shown as f32 * 14.0 + if extra > 0 { 22.0 } else { 0.0 };
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+    for k in 0..shown {
+        let c = Pos2::new(rect.min.x + 14.0 + k as f32 * 14.0, rect.center().y);
+        ui.painter().circle(c, 12.0, look.selected, Stroke::new(2.0, look.card));
+        person(ui.painter(), Rect::from_center_size(c, vec2(14.0, 14.0)), look.dim);
+    }
+    if extra > 0 {
+        ui.painter().text(
+            Pos2::new(rect.max.x, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            format!("+{extra}"),
+            FontId::proportional(12.0),
+            look.dim,
+        );
+    }
+}
+
+fn lock_badge(p: &egui::Painter, c: Pos2, look: &Look) {
+    p.circle(c, 8.0, look.card, Stroke::new(1.0, look.edge));
+    let body = Rect::from_center_size(c + vec2(0.0, 1.5), vec2(8.0, 6.0));
+    p.rect_filled(body, 1.0, look.text);
+    p.circle_stroke(c + vec2(0.0, -1.5), 2.5, Stroke::new(1.3, look.text));
+}
+
+fn count_badge(p: &egui::Painter, c: Pos2, n: usize, look: &Look) {
+    p.circle(c, 9.0, look.card, Stroke::new(1.0, look.edge));
+    p.text(c, egui::Align2::CENTER_CENTER, format!("+{n}"), FontId::proportional(9.0), look.text);
+}
+
+/// The share icon: three connected nodes.
+pub fn nodes(p: &egui::Painter, r: Rect, c: Color32) {
+    let a = Pos2::new(r.max.x - r.width() * 0.2, r.min.y + r.height() * 0.2);
+    let b = Pos2::new(r.min.x + r.width() * 0.2, r.center().y);
+    let d = Pos2::new(r.max.x - r.width() * 0.2, r.max.y - r.height() * 0.2);
+    let s = Stroke::new(1.6, c);
+    p.line_segment([a, b], s);
+    p.line_segment([b, d], s);
+    for q in [a, b, d] {
+        p.circle_filled(q, r.width() * 0.16, c);
+    }
+}
+
+/// Version history: a clock with a circular back-arrow.
+pub fn history_clock(p: &egui::Painter, r: Rect, c: Color32) {
+    let s = Stroke::new(1.5, c);
+    let centre = r.center();
+    let rad = r.width() * 0.42;
+    // An open ring (a gap at the top left) and the arrow head at the gap.
+    let pts: Vec<Pos2> = (0..=28)
+        .map(|k| {
+            let t = std::f32::consts::PI * (-0.75 + 1.75 * k as f32 / 28.0);
+            centre + vec2(t.cos(), t.sin()) * rad
+        })
+        .collect();
+    let start = pts[0];
+    p.add(egui::Shape::line(pts, s));
+    p.line_segment([start, start + vec2(-3.0, 0.5)], s);
+    p.line_segment([start, start + vec2(0.0, 3.0)], s);
+    p.line_segment([centre, centre + vec2(0.0, -rad * 0.6)], s);
+    p.line_segment([centre, centre + vec2(rad * 0.45, rad * 0.3)], s);
+}
+
+/// Offline: a plug.
+pub fn plug(p: &egui::Painter, r: Rect, c: Color32) {
+    let s = Stroke::new(1.5, c);
+    let body = Rect::from_min_max(
+        Pos2::new(r.min.x + r.width() * 0.25, r.min.y + r.height() * 0.3),
+        Pos2::new(r.max.x - r.width() * 0.25, r.min.y + r.height() * 0.65),
+    );
+    p.rect_stroke(body, 2.0, s, egui::StrokeKind::Middle);
+    for x in [body.min.x + body.width() * 0.3, body.max.x - body.width() * 0.3] {
+        p.line_segment([Pos2::new(x, r.min.y + 1.0), Pos2::new(x, body.min.y)], s);
+    }
+    p.line_segment([Pos2::new(body.center().x, body.max.y), Pos2::new(body.center().x, r.max.y - 1.0)], s);
+}
+
+/// Can't save: a warning triangle.
+pub fn warning(p: &egui::Painter, r: Rect, c: Color32) {
+    let s = Stroke::new(1.5, c);
+    let top = Pos2::new(r.center().x, r.min.y + 1.0);
+    let bl = Pos2::new(r.min.x + 1.0, r.max.y - 1.0);
+    let br = Pos2::new(r.max.x - 1.0, r.max.y - 1.0);
+    p.add(egui::Shape::closed_line(vec![top, br, bl], s));
+    p.line_segment([r.center() + vec2(0.0, -2.0), r.center() + vec2(0.0, 2.5)], s);
+    p.circle_filled(Pos2::new(r.center().x, r.max.y - 3.5), 0.9, c);
+}
+
+/// View only: an eye.
+pub fn eye(p: &egui::Painter, r: Rect, c: Color32) {
+    let s = Stroke::new(1.5, c);
+    let n = 16;
+    let lid = |sign: f32| -> Vec<Pos2> {
+        (0..=n)
+            .map(|k| {
+                let t = k as f32 / n as f32;
+                let x = r.min.x + t * r.width();
+                let y = r.center().y + sign * (std::f32::consts::PI * t).sin() * r.height() * 0.32;
+                Pos2::new(x, y)
+            })
+            .collect()
+    };
+    p.add(egui::Shape::line(lid(-1.0), s));
+    p.add(egui::Shape::line(lid(1.0), s));
+    p.circle_filled(r.center(), r.width() * 0.16, c);
+}
+
+fn magnifier(p: &egui::Painter, r: Rect, c: Color32) {
+    let s = Stroke::new(1.6, c);
+    let centre = r.min + vec2(r.width() * 0.42, r.height() * 0.42);
+    p.circle_stroke(centre, r.width() * 0.32, s);
+    p.line_segment([centre + vec2(r.width() * 0.23, r.height() * 0.23), r.max], s);
+}
+
+fn person(p: &egui::Painter, r: Rect, c: Color32) {
+    p.circle_filled(r.center() + vec2(0.0, -r.height() * 0.18), r.width() * 0.2, c);
+    p.circle_filled(r.center() + vec2(0.0, r.height() * 0.42), r.width() * 0.36, c);
+}
+
+/// The truncated name for `room` px at the header's name size (middle truncation).
+pub fn fit_name(ui: &Ui, name: &str, room: f32) -> String {
+    headerfit::middle_truncate(name, |s| text_width(ui, s, NAME_TEXT) + 16.0 <= room)
+}
+
+/// What a person sees of Share in a header, after hovering away and clicking it (for each app's
+/// tests of the one Share rule, `share_rule`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShareProbe {
+    /// The Share button is on the bar at all.
+    pub shown: bool,
+    /// A click opened the Share dialog.
+    pub opened: bool,
+    /// The note shows after the click with the pointer gone (touch has no hover).
+    pub note: bool,
+}
+
+/// Draws a header with `share` in headless egui frames, clicks Share, then moves the pointer away.
+/// The apps' tests feed in their own Share state (from the signed-in person's role).
+#[doc(hidden)]
+pub fn probe_share(share: Option<Share>) -> ShareProbe {
+    let ctx = egui::Context::default();
+    let frame = |events: Vec<egui::Event>| {
+        let mut got = Out::default();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() };
+        let mut f = ctx.run_ui(input, |ui| {
+            egui::Panel::top("probe").exact_size(HEIGHT).show(ui, |ui| {
+                let info = SaveInfo { kind: SaveKind::Saved, ..Default::default() };
+                let bar = Bar { save: &info, dark: false, page: Color32::WHITE, comments: None, share, search: false };
+                got = two_line(ui, &Look::LIGHT, &bar, &["File"], &mut |ui, part| match part {
+                    Part::Menu(_) => Some(ui.label("File")),
+                    _ => None,
+                });
+            });
+        });
+        f.textures_delta.clear();
+        got
+    };
+    let first = frame(Vec::new());
+    let Some(at) = first.targets.iter().find(|t| t.0 == "bar:share").map(|t| t.1.center()) else {
+        return ShareProbe { shown: false, opened: false, note: false };
+    };
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    frame(vec![egui::Event::PointerMoved(at), button(true)]);
+    let click = frame(vec![button(false)]);
+    let gone = frame(vec![egui::Event::PointerGone]);
+    ShareProbe { shown: true, opened: click.share, note: gone.share_note }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_save_state_has_its_chip() {
+        let cases = [
+            (SaveKind::Saved, "clock", "Saved just now"),
+            (SaveKind::Saving, "clock", "Saving…"),
+            (SaveKind::Unsaved, "clock", "Saving…"),
+            (SaveKind::Offline, "plug", "Offline"),
+            (SaveKind::Problem, "warning", "Can't save"),
+            (SaveKind::ViewOnly, "eye", "View only"),
+        ];
+        for (kind, icon, words) in cases {
+            let info = SaveInfo { kind, ..Default::default() };
+            assert_eq!(chip_words(&info, 3.0), (icon, words.to_string()), "{kind:?}");
+        }
+        let info = SaveInfo { kind: SaveKind::Saved, when: Some("2 min ago".into()), ..Default::default() };
+        assert_eq!(chip_words(&info, 0.0).1, "Saved 2 min ago");
+    }
+
+    /// Runs the header in a headless egui frame `w` wide with a long name and 8 menus.
+    fn run(w: f32, share: Option<Share>) -> Out {
+        run_in(&egui::Context::default(), w, share, Vec::new())
+    }
+
+    /// [`run`] on a given context with input events (for clicks).
+    fn run_in(ctx: &egui::Context, w: f32, share: Option<Share>, events: Vec<egui::Event>) -> Out {
+        let mut got = Out::default();
+        let titles = ["File", "Edit", "View", "Insert", "Format", "Data", "Tools", "Help"];
+        let name = "A".repeat(150);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, 800.0))), events, ..Default::default() };
+        let mut frame = ctx.run_ui(input, |ui| {
+            egui::Panel::top("h").exact_size(HEIGHT).show(ui, |ui| {
+                let info = SaveInfo { kind: SaveKind::Saved, ..Default::default() };
+                let bar = Bar { save: &info, dark: false, page: Color32::WHITE, comments: Some(false), share, search: true };
+                got = two_line(ui, &Look::LIGHT, &bar, &titles, &mut |ui, part| match part {
+                    Part::Logo => Some(ui.add_sized([36.0, 36.0], egui::Label::new("L"))),
+                    Part::Name(room) => {
+                        let shown = fit_name(ui, &name, room);
+                        ui.label(RichText::new(shown).size(NAME_TEXT));
+                        None
+                    }
+                    Part::Menu(i) => Some(ui.menu_button(RichText::new(titles[i]).size(MENU_TEXT), |ui| ui.label("x")).response),
+                    Part::MoreGroup(_) => None,
+                    Part::Account => Some(ui.add_sized([32.0, 32.0], egui::Label::new("me"))),
+                });
+            });
+        });
+        frame.textures_delta.clear();
+        got
+    }
+
+    fn rect(out: &Out, name: &str) -> Rect {
+        out.targets.iter().find(|t| t.0 == name).unwrap_or_else(|| panic!("no {name}")).1
+    }
+
+    #[test]
+    fn long_names_never_push_share_or_the_account_off_screen() {
+        for w in [1280.0, 960.0, 640.0] {
+            let out = run(w, Some(Share { enabled: true, shared_with: None }));
+            for name in ["bar:share", "bar:account", "bar:save", "bar:search"] {
+                let r = rect(&out, name);
+                assert!(r.max.x <= w + 0.5 && r.min.x >= 0.0, "{w}: {name} {r:?}");
+            }
+            // The name, chip and menus all end before the gap.
+            let right = rect(&out, "header:right");
+            for name in ["header:name", "bar:save"] {
+                assert!(rect(&out, name).max.x <= right.min.x - out.gap + 0.5, "{w}: {name}");
+            }
+            // The menus sit under the name, left-aligned with it.
+            let file = rect(&out, "menu:File");
+            assert!(file.min.y > rect(&out, "header:name").min.y, "{w}: menus under the name");
+            assert!(out.menus_shown >= 1, "{w}");
+        }
+    }
+
+    /// James 2026-11-30: a greyed Share (viewer, commenter, failed item) shows the note on hover
+    /// and stays showing after a click or tap (touch has no hover); it never opens the dialog.
+    #[test]
+    fn greyed_share_shows_the_note_on_click_and_never_opens() {
+        let ctx = egui::Context::default();
+        let greyed = Some(Share { enabled: false, shared_with: None });
+        let first = run_in(&ctx, 1280.0, greyed, Vec::new());
+        assert!(!first.share_note, "no note before any pointer");
+        let at = rect(&first, "bar:share").center();
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let hover = run_in(&ctx, 1280.0, greyed, vec![egui::Event::PointerMoved(at)]);
+        assert!(hover.share_note, "note on hover");
+        run_in(&ctx, 1280.0, greyed, vec![button(true)]);
+        let click = run_in(&ctx, 1280.0, greyed, vec![button(false)]);
+        assert!(!click.share, "a greyed Share never opens the dialog");
+        let gone = run_in(&ctx, 1280.0, greyed, vec![egui::Event::PointerGone]);
+        assert!(gone.share_note, "the note stays after a tap, with no hover");
+        assert!(gone.targets.iter().any(|t| t.0 == "share:note"));
+        // Enabled (editor, owner): opens, no note.
+        let ctx = egui::Context::default();
+        let on = Some(Share { enabled: true, shared_with: None });
+        run_in(&ctx, 1280.0, on, Vec::new());
+        run_in(&ctx, 1280.0, on, vec![egui::Event::PointerMoved(at), button(true)]);
+        let click = run_in(&ctx, 1280.0, on, vec![button(false)]);
+        assert!(click.share && !click.share_note);
+    }
+
+    #[test]
+    fn probe_sees_greyed_and_enabled_share() {
+        let p = probe_share(Some(Share { enabled: false, shared_with: None }));
+        assert_eq!(p, ShareProbe { shown: true, opened: false, note: true });
+        let p = probe_share(Some(Share { enabled: true, shared_with: None }));
+        assert_eq!(p, ShareProbe { shown: true, opened: true, note: false });
+        assert!(!probe_share(None).shown);
+    }
+
+    #[test]
+    fn desktop_files_get_no_share() {
+        let out = run(1280.0, None);
+        assert!(out.targets.iter().all(|t| t.0 != "bar:share"));
+    }
+}

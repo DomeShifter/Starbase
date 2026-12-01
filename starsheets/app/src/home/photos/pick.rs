@@ -16,7 +16,6 @@ use crate::store::{Backend, Method};
 use crate::theme;
 
 /// How long the note at the bottom stays (s).
-const NOTE_SECS: f64 = 6.0;
 /// A square in the "Add photos" picker.
 const PICK_TILE: f32 = 104.0;
 
@@ -287,7 +286,8 @@ impl PhotoMode {
     }
 
     pub(in crate::home) fn say(&mut self, ctx: &egui::Context, text: String, album: Option<Card>) {
-        self.pick.note = Some(Note { text, album, undo: false, until: ctx.input(|i| i.time) + NOTE_SECS });
+        let until = starbase_design::ui::Message::new(ctx.input(|i| i.time), "photos", "", album.as_ref().map(|_| "Open album")).until;
+        self.pick.note = Some(Note { text, album, undo: false, until });
         ctx.request_repaint();
     }
 
@@ -296,6 +296,7 @@ impl PhotoMode {
         self.say(ctx, text, None);
         if let Some(n) = &mut self.pick.note {
             n.undo = true;
+            n.until = starbase_design::ui::Message::new(ctx.input(|i| i.time), "photos", "", Some("Undo")).until;
         }
     }
 
@@ -501,10 +502,6 @@ impl PhotoMode {
 
     /// The dialog, the picker and the note: over everything (the viewer too).
     pub(in crate::home) fn overlays(&mut self, ctx: &egui::Context, store: &Backend) {
-        // The album's Share dialog asked for from the open photo: over the viewer, not under it.
-        if self.viewer.is_some() {
-            self.alb.share.ui(ctx, store, &self.library_inbox);
-        }
         self.dialog_ui(ctx, store);
         self.locked_dialog(ctx, store);
         self.picker_ui(ctx, store);
@@ -699,43 +696,26 @@ impl PhotoMode {
     }
 
     fn note_ui(&mut self, ctx: &egui::Context, store: &Backend) {
-        let now = ctx.input(|i| i.time);
         let Some(note) = self.pick.note.clone() else { return };
-        if now > note.until {
+        let action = if note.undo { Some("Undo") } else { note.album.as_ref().map(|_| "Open album") };
+        let mut msg = Some(starbase_design::ui::Message {
+            text: note.text.clone(),
+            action: action.map(str::to_string),
+            owner: "photos".into(),
+            until: note.until,
+        });
+        let out = starbase_design::ui::message_bar(ctx, crate::theme::look(), &mut msg);
+        house::name_message_targets(ctx, &out);
+        let open = out.action_clicked && !note.undo;
+        let closed = out.closed || msg.is_none();
+        if out.action_clicked && note.undo {
             self.pick.note = None;
+            self.out.push(Out::Undo);
             return;
         }
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64((note.until - now).max(0.05)));
-        let screen = ctx.content_rect();
-        let (mut open, mut closed) = (false, false);
-        egui::Area::new(egui::Id::unique("photos_note"))
-            .order(egui::Order::Tooltip)
-            .fixed_pos(egui::pos2(screen.left() + house::XL, screen.bottom() - house::XL - 48.0))
-            .show(ctx, |ui| {
-                egui::Frame::NONE
-                    .fill(house::TIP_BG)
-                    .corner_radius(house::PANEL_RADIUS)
-                    .inner_margin(egui::Margin { left: 16, right: 8, top: 6, bottom: 6 })
-                    .show(ui, |ui| {
-                        ui.set_min_height(36.0);
-                        house::view_bar_style(ui);
-                        ui.horizontal_centered(|ui| {
-                            ui.label(RichText::new(&note.text).size(house::BODY).color(Color32::WHITE));
-                            ui.add_space(house::L);
-                            if note.undo && ui.add(house::quiet_in("Undo", theme::share())).clicked() {
-                                self.pick.note = None;
-                                self.out.push(Out::Undo);
-                            }
-                            if note.album.is_some() && ui.add(house::quiet_in("Open album", theme::share())).clicked() {
-                                open = true;
-                            }
-                            let x = house::quiet_in("\u{2715}", Color32::WHITE);
-                            if ui.add(x).on_hover_text("Close").clicked() {
-                                closed = true;
-                            }
-                        });
-                    });
-            });
+        if let (Some(n), Some(m)) = (self.pick.note.as_mut(), msg) {
+            n.until = m.until;
+        }
         if open && let Some(c) = note.album {
             self.pick.note = None;
             self.open_album_card(ctx, store, c);
@@ -757,13 +737,7 @@ impl PhotoMode {
 impl PhotoMode {
     /// A dialog of Photos' has the keys (the Drive's own keys wait).
     pub(in crate::home) fn pick_busy(&self) -> bool {
-        self.pick.dialog.is_some() || self.pick.picker.is_some() || (self.viewer.is_some() && self.alb.share.is_open())
-    }
-
-    /// The open photo's Share button: the album's Share dialog (card 127 step 3; one photo on its
-    /// own comes with step 10).
-    pub(in crate::home) fn share_album(&mut self, ctx: &egui::Context, store: &Backend, c: &Card) {
-        self.alb.share.open(ctx, store, &self.library_inbox, c);
+        self.pick.dialog.is_some() || self.pick.picker.is_some()
     }
 }
 
@@ -907,7 +881,7 @@ pub(super) fn box_rect(rect: Rect) -> Rect {
 
 /// Downloads the pictures: one picture as the plain original, several as ONE .zip (the server's
 /// `api/zip`, as in Drive).
-fn download_all(ids: &[String]) {
+pub(super) fn download_all(ids: &[String]) {
     download(&download_url(ids));
 }
 

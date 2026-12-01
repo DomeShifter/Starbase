@@ -61,7 +61,8 @@ pub fn start() {
                     }
                     let inbox: Inbox = Inbox::default();
                     let mode = if drive_dark() { crate::theme::Mode::Dark } else { crate::theme::Mode::Light };
-                    let shell = Shell::new(mode);
+                    let mut shell = Shell::new(mode);
+                    shell.appearance = Some(watch_appearance(&cc.egui_ctx));
                     let mut services = services(inbox.clone(), cc.egui_ctx.clone(), shell.presenter_flag());
                     if let Some(bridge) = &app_bridge {
                         bridge.connect(&mut services, cc.egui_ctx.clone());
@@ -136,6 +137,26 @@ fn drive_dark() -> bool {
         == Some("1")
 }
 
+/// The account's dark setting, kept current when Settings (another tab or the Drive frame) changes
+/// it, as Docs does.
+fn watch_appearance(ctx: &egui::Context) -> Rc<Cell<bool>> {
+    let dark = Rc::new(Cell::new(drive_dark()));
+    if let Some(window) = web_sys::window() {
+        let setting = dark.clone();
+        let ctx = ctx.clone();
+        let changed = wasm_bindgen::closure::Closure::<dyn Fn()>::new(move || {
+            let next = drive_dark();
+            if setting.replace(next) != next {
+                ctx.request_repaint();
+            }
+        });
+        if window.add_event_listener_with_callback("storage", changed.as_ref().unchecked_ref()).is_ok() {
+            changed.forget();
+        }
+    }
+    dark
+}
+
 fn query() -> String {
     web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default()
 }
@@ -196,6 +217,10 @@ impl eframe::App for WebShell {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         crate::emacs_keys::strip(ctx, raw);
+        if crate::shell::take_alt_slash(&mut raw.events) {
+            self.shell.search_key = true;
+            ctx.request_repaint();
+        }
         // Browsers cannot read dropped files synchronously: consume this pass's drops here and
         // deliver them through the inbox once read.
         for f in std::mem::take(&mut raw.dropped_files) {

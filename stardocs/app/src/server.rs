@@ -134,7 +134,7 @@ struct State {
     preview: Preview,
     preview_applied: bool,
     /// The server's version history reply, for the panel ([`Link::take_history`]).
-    history: Option<Result<Vec<crate::versions::Version>, String>>,
+    history: Option<Result<crate::versions::Listing, String>>,
 }
 
 #[derive(Default, Clone, PartialEq)]
@@ -205,14 +205,10 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok((200, _, body)) = fetch("GET", &api("api/info"), None, None).await {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                let user = &v["user"];
-                let name = user["name"].as_str().filter(|n| !n.trim().is_empty()).or_else(|| user["username"].as_str());
-                if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
-                    let colour = user["colour"].as_str().unwrap_or("#5F6368").to_string();
-                    let username = user["username"].as_str().unwrap_or("").to_string();
+                if let Some(me) = crate::who::from_info(&v) {
                     let mut s = link.state.borrow_mut();
-                    s.author = Some(name.to_string());
-                    s.me = Some((name.to_string(), username, colour));
+                    s.author = Some(me.author);
+                    s.me = Some((me.name, me.username, me.colour));
                     drop(s);
                     link.ctx.request_repaint();
                 }
@@ -228,12 +224,14 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok((200, _, body)) = fetch("GET", &url, None, None).await {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                match v["you"].as_str() {
-                    Some("view") => link.state.borrow_mut().view_only = true,
-                    Some("comment") => link.state.borrow_mut().comment_only = true,
+                // A missing role word keeps the document editable (the server checks saves).
+                let role = v["you"].as_str().map_or(starbase_design::Role::Owner, starbase_design::Role::of_item);
+                match role {
+                    starbase_design::Role::Viewer => link.state.borrow_mut().view_only = true,
+                    starbase_design::Role::Commenter => link.state.borrow_mut().comment_only = true,
                     _ => {}
                 }
-                if matches!(v["you"].as_str(), Some("view" | "comment")) {
+                if !role.can_edit() {
                     link.ctx.request_repaint();
                     return;
                 }
@@ -310,6 +308,23 @@ impl Link {
     /// The signed-in person (name, username, colour), once the server has said.
     pub fn me(&self) -> Option<(String, String, String)> {
         self.state.borrow().me.clone()
+    }
+
+    /// The plain app (no `?file=`/`?new=`) on a Starbase server: who is signed in, so a comment is
+    /// still signed with the account, not "WordCraft User". `None` in the cell until known.
+    pub fn ask_who_plain(ctx: egui::Context) -> Rc<RefCell<Option<String>>> {
+        let cell = Rc::new(RefCell::new(None));
+        let out = cell.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok((200, _, body)) = fetch("GET", &api("api/info"), None, None).await {
+                let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                if let Some(me) = crate::who::from_info(&v) {
+                    *out.borrow_mut() = Some(me.author);
+                    ctx.request_repaint();
+                }
+            }
+        });
+        cell
     }
 
     /// The signed-in person's name, once, when the server has said it (see [`Self::ask_who`]).
@@ -520,7 +535,9 @@ impl Link {
             (s.preview_applied, was)
         };
         if previewing {
-            if !was_applied {
+            // Every frame, not only the first: the earlier version arrives as a new session (not
+            // viewing), after this first ran in Chromium.
+            if !app.session.view.viewing {
                 crate::shell::set_mode(app, crate::shell::Mode::Viewing);
             }
             app.session.dirty = false;
@@ -637,14 +654,15 @@ impl Link {
     }
 
     /// Asks the server for the version history; the answer comes through [`Self::take_history`].
-    pub fn load_history(&self) {
+    /// `all`: after "Load more", up to 500 versions instead of the first 100.
+    pub fn load_history(&self, all: bool) {
         let Some(id) = self.id() else {
-            self.state.borrow_mut().history = Some(Ok(Vec::new()));
+            self.state.borrow_mut().history = Some(Ok(crate::versions::Listing::default()));
             return;
         };
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let r = match fetch("GET", &api(&format!("api/files/{id}/history")), None, None).await {
+            let r = match fetch("GET", &api(&format!("api/files/{id}/history{}", if all { "?limit=500" } else { "" })), None, None).await {
                 Ok((200, _, body)) => Ok(crate::versions::parse(&serde_json::from_slice(&body).unwrap_or_default())),
                 Ok((403, ..)) => Err("Only people who can edit this document can see its version history.".to_string()),
                 Ok((code, _, body)) => Err(format!("Couldn't load the version history ({}).", reason(code, &body))),
@@ -655,7 +673,7 @@ impl Link {
         });
     }
 
-    pub fn take_history(&self) -> Option<Result<Vec<crate::versions::Version>, String>> {
+    pub fn take_history(&self) -> Option<Result<crate::versions::Listing, String>> {
         self.state.borrow_mut().history.take()
     }
 
@@ -704,7 +722,8 @@ impl Link {
     pub fn restore_version(&self, v: &str, label: &str) {
         let Some(id) = self.id() else { return };
         let link = self.clone();
-        let (v, label) = (v.to_string(), label.to_string());
+        let v = v.to_string();
+        let _ = label;
         wasm_bindgen_futures::spawn_local(async move {
             match fetch("POST", &api(&format!("api/files/{id}/versions/{}/restore", enc(&v))), None, None).await {
                 Ok((200, ..)) => {
@@ -713,8 +732,7 @@ impl Link {
                     if let Some(inbox) = inbox {
                         link.open(inbox);
                     }
-                    link.news(format!("Restored the version from {label}"));
-                    link.load_history();
+                    link.load_history(false);
                 }
                 // The history is already closed: the document comes back as it is now.
                 Ok((code, _, body)) => {
@@ -772,7 +790,7 @@ impl Link {
         let url = api(&format!("api/files/{id}/versions/{}/name?name={}", enc(v), enc(name)));
         wasm_bindgen_futures::spawn_local(async move {
             match fetch("POST", &url, None, None).await {
-                Ok((200, ..)) => link.load_history(),
+                Ok((200, ..)) => link.load_history(false),
                 Ok((code, _, body)) => link.news(format!("Couldn't name the version ({})", reason(code, &body))),
                 Err(e) => link.news(format!("Couldn't reach the server: {e}")),
             }

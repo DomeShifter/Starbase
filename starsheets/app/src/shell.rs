@@ -398,8 +398,6 @@ pub const TOOLBAR: &[Tool] = &[
 pub const COMPACT_APP: &str = "sheets";
 /// Room kept at the toolbar's right end for the "Hide the menus" arrow.
 const COMPACT_ARROW_ROOM: f32 = 40.0;
-/// Below this width the menus fold into one "Menu" button so the title row stays one row.
-pub const NARROW_MENUS: f32 = 900.0;
 /// Asks the shell to flip "Hide the menus" (View › Show the menus).
 pub const COMPACT_REQUEST: &str = "starsheets_compact_request";
 /// Whether the menus are hidden, for the View menu's tick (the shell sets it each frame).
@@ -662,9 +660,10 @@ fn params(text: &str) -> serde_json::Value {
 /// rounded grey on hover (#DDE3EA), darker while pressed or while its menu is open (#C9D3DF),
 /// the same as Starbase Docs. (A button drawn with `.frame(false)` would get no fill at all.)
 fn flat(ui: &mut Ui) {
-    use theme::{HOVER, PRESSED};
+    // In dark the light HOVER/PRESSED fills would sit under light text and hide an open menu's name.
+    let (hover, pressed) = if theme::photo_dark() { (theme::hover(), theme::drive_selection()) } else { (theme::HOVER, theme::PRESSED) };
     let w = &mut ui.style_mut().visuals.widgets;
-    for (state, fill) in [(&mut w.inactive, egui::Color32::TRANSPARENT), (&mut w.hovered, HOVER), (&mut w.active, PRESSED), (&mut w.open, PRESSED)] {
+    for (state, fill) in [(&mut w.inactive, egui::Color32::TRANSPARENT), (&mut w.hovered, hover), (&mut w.active, pressed), (&mut w.open, pressed)] {
         state.bg_stroke = Stroke::NONE;
         state.weak_bg_fill = fill;
         state.corner_radius = egui::CornerRadius::same(4);
@@ -716,8 +715,8 @@ impl Shell {
             // Card 52: the name and the menus share one row.
             egui::Panel::top("starsheets_title")
                 .show_separator_line(false)
-                .exact_size(48.0)
-                .frame(Frame::NONE.fill(theme::page()).inner_margin(Margin { left: 12, right: 16, top: 4, bottom: 0 }))
+                .exact_size(starbase_design::header::HEIGHT)
+                .frame(Frame::NONE.fill(theme::page()).inner_margin(Margin { left: 12, right: 16, top: 2, bottom: 2 }))
                 .show(ui, |ui| self.menus_folded = title_and_menus(app, ui, &mut self.title_draft));
         } else {
             self.menus_folded = false;
@@ -782,7 +781,12 @@ impl Shell {
                         } else {
                             ("keyboard_arrow_up", "Hide the menus (Ctrl+Shift+F)")
                         };
-                        let arrow = icon_or_text(ui, icon, tip);
+                        // Card 52: in compact mode the way back is labelled ("Show menus").
+                        let arrow = if self.compact {
+                            ui.add(house::quiet_with(None, "Show menus", false).min_size(vec2(32.0, 28.0))).on_hover_text(tip)
+                        } else {
+                            icon_or_text(ui, icon, tip)
+                        };
                         house::target(ui.ctx(), "toolbar:compact", arrow.rect);
                         if arrow.clicked() {
                             self.set_compact(!self.compact);
@@ -1135,103 +1139,92 @@ pub(crate) fn header_name(app: &SheetApp) -> String {
     std::path::Path::new(&shown).file_stem().map_or(shown.clone(), |s| s.to_string_lossy().into_owned())
 }
 
-/// The first row: logo, name, menus and the right-hand cluster. Returns whether the menus were
-/// folded into one "Menu" button (narrow window).
+/// Card 52 (design A5): the two-line header. Logo spanning both lines; line 1 = name (middle
+/// truncated, full name on hover, click to rename) + save chip (= version history); line 2 = the
+/// menus, overflowing into "More"; right block = Search menus, Share, account, always visible.
+/// Returns false (the menus are never folded into one button any more).
 fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<String>) -> bool {
     let name = header_name(app);
     let dirty = app.session.active().is_some_and(|d| d.is_dirty());
-    let narrow = ui.available_width() < NARROW_MENUS;
-    let row = ui.horizontal_centered(|ui| {
-        // The app logo: a click opens the app switcher (card #51, the same seven apps as Drive's).
-        let look = theme::look();
-        let sw = starbase_design::topbar::app_switcher(ui, look, icons::logo(starbase_design::topbar::LOGO), "sheets");
-        for (name, rect) in &sw.targets {
-            house::target(ui.ctx(), name, *rect);
-        }
-        if let Some(slug) = sw.chosen {
-            ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starsheets_files_request"), format!("app:{slug}")));
-        }
-        // Card 52: the name and the menus on one row; the name gives way first.
-        let name_room = (ui.available_width() - 820.0).clamp(90.0, 300.0);
-        ui.scope(|ui| {
-            ui.set_max_width(name_room);
-            rename_box(app, ui, &name, title_draft);
-        });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            flat(ui);
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.spacing_mut().button_padding = vec2(7.0, 2.0);
-            if narrow {
-                let r = ui
-                    .menu_button(RichText::new("Menu").size(crate::house::BODY).color(theme::text()), |ui| {
-                        menu_style(ui, false);
-                        for (title, items) in MENUS {
-                            let r = ui
-                                .menu_button(RichText::new(*title).size(crate::house::BODY).color(theme::text()), |ui| menu_items(app, ui, items))
-                                .response;
-                            house::target(ui.ctx(), &format!("menu:{title}"), r.rect);
-                        }
-                    })
-                    .response;
-                house::target(ui.ctx(), "menu:Menu", r.rect);
-            } else {
-                for (title, items) in MENUS {
-                    let r =
-                        ui.menu_button(RichText::new(*title).size(crate::house::BODY).color(theme::text()), |ui| menu_items(app, ui, items)).response;
-                    house::target(ui.ctx(), &format!("menu:{title}"), r.rect);
-                }
-            }
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            // The shared right-hand cluster (card #51), in the guide's one order: save state,
-            // version history, Share, account. Sheets has no comments panel yet, so no bubble.
-            let look = theme::look();
-            let info = save_info(ui.ctx(), dirty);
-            #[cfg(target_arch = "wasm32")]
-            let share = Some(crate::share::can_share());
-            #[cfg(not(target_arch = "wasm32"))]
-            let share = None;
-            let bar = starbase_design::topbar::Right {
-                save: &info,
-                dark: theme::photo_dark(),
-                page: theme::page(),
-                history: info.history,
-                comments: None,
-                share,
-            };
-            let out = starbase_design::topbar::right_cluster(ui, look, &bar, |ui| {
-                #[cfg(target_arch = "wasm32")]
-                {
-                    crate::account::me_ui(ui);
-                    if !crate::live::others().is_empty() {
-                        ui.add_space(8.0);
-                        crate::account::others_ui(ui);
-                    }
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                let _ = ui;
-            });
-            for (name, rect) in &out.targets {
+    let look = theme::look();
+    let info = save_info(ui.ctx(), dirty);
+    let viewer = info.kind == starbase_savestate::SaveKind::ViewOnly;
+    #[cfg(target_arch = "wasm32")]
+    // Greyed, never hidden, for viewers and commenters (share_rule, James 2026-11-30).
+    let share = Some(share_state(viewer, crate::share::can_share()));
+    #[cfg(not(target_arch = "wasm32"))]
+    let share = None;
+    let bar = starbase_design::header::Bar { save: &info, dark: theme::photo_dark(), page: theme::page(), comments: None, share, search: true };
+    let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
+    let mut switch = None;
+    let out = starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
+        starbase_design::header::Part::Logo => {
+            // The app logo: a click opens the app switcher (card #51, the same seven apps as Drive's).
+            let sw = starbase_design::topbar::app_switcher(ui, look, icons::logo(starbase_design::topbar::LOGO), "sheets");
+            for (name, rect) in &sw.targets {
                 house::target(ui.ctx(), name, *rect);
             }
-            // The old name the tests and scripts know.
-            if let Some((_, r)) = out.targets.iter().find(|t| t.0 == "bar:save") {
-                house::target(ui.ctx(), "save-icon", *r);
-            }
-            ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starbase_bar_state"), (info.kind.word(), out.word.unwrap_or(""))));
-            if out.history {
-                ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starsheets_files_request"), "versions".to_string()));
-            }
+            switch = sw.chosen;
+            None
+        }
+        starbase_design::header::Part::Name(room) => {
+            rename_box(app, ui, &name, title_draft, room, !viewer);
+            None
+        }
+        starbase_design::header::Part::Menu(i) => {
+            flat(ui);
+            ui.spacing_mut().button_padding = vec2(starbase_design::header::MENU_PAD, 2.0);
+            let (title, items) = MENUS[i];
+            Some(ui.menu_button(RichText::new(title).size(crate::house::BODY).color(theme::text()), |ui| menu_items(app, ui, items)).response)
+        }
+        starbase_design::header::Part::MoreGroup(i) => {
+            menu_items(app, ui, MENUS[i].1);
+            None
+        }
+        starbase_design::header::Part::Account => {
             #[cfg(target_arch = "wasm32")]
-            if out.share {
-                ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::share::REQUEST), ()));
+            {
+                if !crate::live::others().is_empty() {
+                    crate::account::others_ui(ui);
+                    ui.add_space(8.0);
+                }
+                crate::account::me_ui(ui);
             }
-        });
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = ui;
+            None
+        }
     });
-    house::target(ui.ctx(), "chrome:title-menus", row.response.rect);
-    narrow
+    if let Some(slug) = switch {
+        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starsheets_files_request"), format!("app:{slug}")));
+    }
+    for (name, rect) in &out.targets {
+        house::target(ui.ctx(), name, *rect);
+    }
+    // The old name the tests and scripts know.
+    if let Some((_, r)) = out.targets.iter().find(|t| t.0 == "bar:save") {
+        house::target(ui.ctx(), "save-icon", *r);
+    }
+    house::target(ui.ctx(), "chrome:title-menus", ui.min_rect());
+    ui.ctx().data_mut(|m| {
+        m.insert_temp(egui::Id::unique("starbase_bar_state"), (info.kind.word(), ""));
+        m.insert_temp(egui::Id::unique(HEADER_STATE), (out.chip.clone(), out.menus_shown, MENUS.len(), out.gap));
+    });
+    if out.history && info.history {
+        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("starsheets_files_request"), "versions".to_string()));
+    }
+    if out.search {
+        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::shortcuts::SEARCH_REQUEST), true));
+    }
+    #[cfg(target_arch = "wasm32")]
+    if out.share {
+        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(crate::share::REQUEST), ()));
+    }
+    false
 }
+
+/// Card 52: the header's state for the test hook: (chip words, menus shown, menus in all, gap).
+pub const HEADER_STATE: &str = "starbase_header_state";
 
 /// Where the open file's saving stands, for the save symbol and the test hook. The words differ
 /// by place ("Saved", "Saved to this computer") but the state doesn't, so nothing matches on the
@@ -1572,15 +1565,18 @@ fn list_item(ui: &mut Ui, it: &gridcraft_ui_egui::ListItem<'_>) -> egui::Respons
 }
 
 /// The spreadsheet's name: click it to rename, like Sheets (Enter keeps, Esc cancels).
-fn rename_box(app: &mut SheetApp, ui: &mut Ui, name: &str, draft: &mut Option<String>) {
+fn rename_box(app: &mut SheetApp, ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, may_rename: bool) {
     let Some(text) = draft.as_mut() else {
-        let r = ui.add(Button::new(RichText::new(name).size(18.0).color(theme::text())).frame_when_inactive(false)).on_hover_text("Rename");
+        // Card 52: cut in the middle to fit; the full name on hover and in the rename box.
+        let shown = starbase_design::header::fit_name(ui, name, room);
+        let button = Button::new(RichText::new(shown).size(starbase_design::header::NAME_TEXT).color(theme::text())).frame_when_inactive(false);
+        let r = ui.add_enabled(may_rename, button).on_hover_text(name).on_disabled_hover_text(name);
         if r.clicked() {
             *draft = Some(name.to_string());
         }
         return;
     };
-    let r = ui.add(egui::TextEdit::singleline(text).font(egui::FontId::proportional(18.0)).desired_width(260.0));
+    let r = ui.add(egui::TextEdit::singleline(text).font(egui::FontId::proportional(18.0)).desired_width(room.max(120.0)));
     if !r.has_focus() && !r.lost_focus() {
         r.request_focus();
     }
@@ -2190,25 +2186,38 @@ mod tests {
         (t, shell.toolbar_hidden, shell.menus_folded)
     }
 
-    /// Card 52: row 1 = name + menus, row 2 = toolbar; nothing in "..." on a wide screen.
+    /// Card 52 (A5): a two-line header (name + save chip over the menus) above the toolbar;
+    /// nothing in "..." on a wide screen.
     #[test]
-    fn title_and_menus_share_one_row_above_the_toolbar() {
+    fn menus_sit_under_the_name_above_the_toolbar() {
         let (t, hidden, folded) = shell_at(2000.0, false);
         let y = |k: &str| t[k][1].as_f64().unwrap_or_else(|| panic!("{k} in {t}"));
-        assert!((y("menu:View") - y("chrome:title-menus")).abs() < 20.0, "menus in the title row: {t}");
-        assert!(y("chrome:toolbar") > y("chrome:title-menus") + 20.0, "toolbar below: {t}");
+        assert!(y("menu:View") > y("header:name") + 15.0, "menus under the name: {t}");
+        assert!(y("chrome:toolbar") > y("menu:View") + 15.0, "toolbar below: {t}");
+        assert!(y("bar:save") < y("menu:View"), "save chip on the name line: {t}");
         assert_eq!(hidden, 0, "all tools fit at 2000 px");
         assert!(!folded);
         assert!(t.get("toolbar:more").is_none_or(|v| v.is_null()));
+        assert!(t.get("menu:More").is_none_or(|v| v.is_null()), "all 8 menus fit: {t}");
     }
 
-    /// Card 52: at 700 px the extra tools go into "..." and the menus fold into "Menu".
+    /// Card 52 (A5): at every width the chip, the search box and the menus stay on screen, the
+    /// right block is never covered, and menus that don't fit go into "More" (never one "Menu").
     #[test]
-    fn narrow_window_overflows_tools_and_folds_menus() {
-        let (t, hidden, folded) = shell_at(700.0, false);
-        assert!(hidden > 0 && hidden < toolbar_units().len(), "{hidden}");
-        assert!(folded && t.get("menu:Menu").is_some(), "{t}");
-        assert!(t.get("toolbar:more").is_some(), "{t}");
+    fn header_holds_at_every_width() {
+        for w in [1280.0, 960.0, 640.0, 500.0] {
+            let (t, _, folded) = shell_at(w, false);
+            let x = |k: &str| t[k][0].as_f64().unwrap_or_else(|| panic!("{w}: {k} in {t}"));
+            assert!(!folded && t.get("menu:Menu").is_none_or(|v| v.is_null()), "{w}: {t}");
+            for k in ["bar:save", "bar:search", "menu:File"] {
+                assert!(x(k) > 0.0 && x(k) < w as f64, "{w}: {k} off screen {t}");
+            }
+            // The left block (chip) ends before the right block (search) starts.
+            assert!(x("bar:save") < x("bar:search"), "{w}: {t}");
+            if w < 600.0 {
+                assert!(t.get("menu:More").is_some_and(|v| !v.is_null()), "{w}: More {t}");
+            }
+        }
     }
 
     /// Card 52: compact mode hides the title row; the toolbar (and its arrow) stays.
@@ -2217,5 +2226,25 @@ mod tests {
         let (t, _, _) = shell_at(1280.0, true);
         assert!(t.get("chrome:title-menus").is_none_or(|v| v.is_null()), "{t}");
         assert!(t.get("toolbar:compact").is_some() && t.get("chrome:toolbar").is_some(), "{t}");
+    }
+}
+
+/// The one Share rule (starbase_design::share_rule): greyed, never hidden, for viewers and
+/// commenters (their save state is View only) and files that can't be shared; enabled otherwise.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn share_state(viewer: bool, shareable: bool) -> starbase_design::header::Share {
+    starbase_design::header::Share { enabled: !viewer && shareable, shared_with: None }
+}
+
+#[cfg(test)]
+mod share_rule_tests {
+    use super::share_state;
+    use starbase_design::header::{ShareProbe, probe_share};
+
+    /// Sheets' header: a viewer or commenter sees Share greyed and the note on click; an editor opens it.
+    #[test]
+    fn viewer_greyed_with_note_editor_enabled() {
+        assert_eq!(probe_share(Some(share_state(true, true))), ShareProbe { shown: true, opened: false, note: true });
+        assert_eq!(probe_share(Some(share_state(false, true))), ShareProbe { shown: true, opened: true, note: false });
     }
 }
