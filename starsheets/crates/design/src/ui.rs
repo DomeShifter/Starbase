@@ -666,6 +666,45 @@ pub fn menu_row_reason(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, 
     r
 }
 
+/// A small status chip, as under a folder's title (card tree, mockup A): an icon and a word in a
+/// filled pill with a thin edge: "Only you", "Shared with 3", "Can view", "Empty".
+pub fn status_chip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, label: &str) -> Response {
+    Frame::NONE
+        .fill(look.hover)
+        .stroke(Stroke::new(1.0, look.edge))
+        .corner_radius(radius::BUTTON)
+        .inner_margin(Margin::symmetric(12, 6))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = space::XS;
+            if let Some(img) = icon {
+                ui.add(img.fit_to_exact_size(vec2(14.0, 14.0)));
+            }
+            ui.label(RichText::new(label).size(text::CHIP).color(look.text));
+        })
+        .response
+}
+
+/// A full-width notice strip (card 170, the view-only folder's note): a filled band in the hover
+/// colour with an icon and one line of text, e.g. "You can view this folder. To add or change
+/// files, ask Sam, who owns it."
+pub fn notice_strip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, words: &str) -> Response {
+    Frame::NONE
+        .fill(look.hover)
+        .corner_radius(radius::BUTTON)
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::S;
+                if let Some(img) = icon {
+                    ui.add(img.fit_to_exact_size(vec2(16.0, 16.0)));
+                }
+                ui.add(egui::Label::new(RichText::new(words).size(text::CHIP).color(look.text)).wrap());
+            });
+        })
+        .response
+}
+
 #[cfg(test)]
 mod reason_tests {
     use super::*;

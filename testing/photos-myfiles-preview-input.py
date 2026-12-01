@@ -42,7 +42,7 @@ def check(browser, testn):
         assert s.wait_text("photo-exit")
         s.hook("home:photos:tab", tab="albums")
         time.sleep(2)
-        s.click_text("Starbase Drive")
+        s.click_text("My files")
         time.sleep(2)
         print("folders:", [k for k in s.snapshot("targets") if k.startswith("photos:folder")], flush=True)
         s.click_text("photos:folder:ada/seed-shapes")

@@ -30,7 +30,7 @@ def run(br, theme):
             for _ in range(12): subprocess.run(["xdotool", "mousemove", str(WIDTH // 2), "500", "click", "4"], check=True); time.sleep(0.2)
             s.click_text("settings:folders:drive:add"); time.sleep(1.5)
             pl = (s.snapshot("account.folders") or {}).get("editor", {}).get("places")  # card 116 fix: straight after the owner's Add
-            assert pl == ["Media", "Starbase Drive"], ("Look in places", pl); print(br, "Look in places", pl)
+            assert pl == ["Media", "My files"], ("Look in places", pl); print(br, "Look in places", pl)
             s.click_text("select:settings:folders:drive:place"); time.sleep(1)
             s.click_text("select:settings:folders:drive:place:Media"); time.sleep(1)
             s.click_text("settings:folders:drive:use"); time.sleep(2)

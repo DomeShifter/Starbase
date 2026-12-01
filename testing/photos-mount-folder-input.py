@@ -7,11 +7,11 @@ holding Images/<Sub> with a few seeded pictures (testing/seed.py; never invent f
 
 Steps (real clicks, rects from the test hook targets):
  1. Settings > Folders > Photos folders > Add: the picker title reads "Choose a folder for Photos to show";
-    the "Look in" drop-down lists Media (assigned folders) BEFORE "Starbase Drive" (snapshot account.folders.editor.places).
+    the "Look in" drop-down lists Media (assigned folders) BEFORE "My files" (snapshot account.folders.editor.places).
  2. Look in = Media, open Images, select <Sub>, press "Add <Sub>".
  3. The new row reads "Media › Images › <Sub>" and no row text contains "starbase-mounts"; no row shows "Can't use this folder".
  4. Open Photos; after the scan (poll up to 300 s) the pictures from <Sub> appear: count AFTER - BEFORE > 0.
- 5. Drive sidebar/breadcrumb say "Starbase Drive" (never "My files"); Settings > Storage shows the grey line
+ 5. Drive sidebar/breadcrumb say "My files" (card 170: the folder root, the product name stays in the brand only); Settings > Storage shows the grey line
     "Stored on the server in <data folder>/ada" (snapshot account.storageStored, target settings:storage:stored).
  6. Restore the Photos list at the end."""
 
@@ -54,7 +54,7 @@ def check(browser, testn):
         s.click_text(f"{P}:add")
         assert s.wait_for(lambda: tg(f"{P}:use") and not ed().get("loading"), secs=10), ed()
         places = ed().get("places") or []
-        ok("1 Look in lists Media before Starbase Drive, Drive last", "Media" in places and places[-1] == "Starbase Drive" and "My files" not in places, places)
+        ok("1 Look in lists Media before My files, My files last", "Media" in places and places[-1] == "My files" and "Starbase Drive" not in places, places)
         ok("1 title", "Photos" in str(ed().get("title", "Photos")), ed())
         ok("1 no starbase-mounts on screen", "starbase-mounts" not in s.pg.inner_text("body") and "starbase-mounts" not in json.dumps(ed()))
         s.shot(f"{browser}-1-open")
@@ -98,7 +98,7 @@ def check(browser, testn):
         # smoke + step 5 (Drive wording): reload leaves Photo Mode and lands on the Drive file list
         s.open("drive"); s.hook("home:photos", on=False); time.sleep(2); s.wait_for(lambda: "drive:search" in (s.snapshot("targets") or {}), secs=20)
         body = s.pg.inner_text("body") + json.dumps(s.snapshot())
-        ok("5 Drive says Starbase Drive, never My files", "Starbase Drive" in body and "My files" not in body, body[:200])
+        ok("5 Drive says My files", "My files" in body, body[:200])
         s.shot(f"{browser}-5-drive")
         files = lambda: (s.snapshot().get("home") or {}).get("files") or []  # noqa: E731
         s.click_text("drive:search"); s.pg.keyboard.type("Budg", delay=30); time.sleep(1.2)
