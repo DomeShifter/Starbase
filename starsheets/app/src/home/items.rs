@@ -967,10 +967,16 @@ pub(super) fn photos_image(name: &str) -> bool {
     matches!(ext.as_deref(), Some("jpe" | "heic" | "heif" | "dng" | "cr2" | "cr3" | "nef" | "arw" | "orf" | "rw2" | "raf" | "pef" | "srw"))
 }
 
-/// Pictures supported by the server's unindexed 1024-pixel viewer endpoint.
+/// Pictures Drive opens in the Photos viewer: the one picture list ([`file_kind`] "image"), the
+/// same one the Drive preview draws, so no picture opens in the older Drive preview (card 126).
 pub(super) fn photo_preview(name: &str) -> bool {
-    let ext = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
-    matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg" | "jfif" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff"))
+    file_kind(name) == "image"
+}
+
+/// Pictures the server can't draw a 1024-pixel copy of yet (AVIF needs the native dav1d library):
+/// the Photos viewer opened from Drive asks for the file itself and the browser decodes it.
+pub(super) fn browser_drawn(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("avif"))
 }
 
 /// The icon of a file's type.
@@ -1039,7 +1045,16 @@ pub(super) fn one_line(p: &egui::Painter, text: String, size: f32, colour: Color
 /// something; for a folder you can only view, just that it is empty.
 #[cfg(test)]
 mod tests {
-    use super::{Opens, kind_icon, opens_as, shown_name};
+    use super::{Opens, browser_drawn, kind_icon, opens_as, photo_preview, shown_name};
+
+    /// AVIF opens in Photos' viewer (card 126), which asks for the file itself since the server
+    /// can't draw it; pictures the server draws keep its copy.
+    #[test]
+    fn avif_opens_in_the_photos_viewer() {
+        assert!(photo_preview("Holiday.AVIF") && photo_preview("a.avif") && photo_preview("b.tiff"));
+        assert!(browser_drawn("Holiday.AVIF") && !browser_drawn("a.jpg") && !browser_drawn("a.tiff") && !browser_drawn("avif"));
+        assert!(!photo_preview("a.heic") && !photo_preview("a.pdf") && !photo_preview("avif") && !photo_preview("a.svg"));
+    }
 
     #[test]
     fn every_file_type_has_an_icon_and_a_way_to_open() {

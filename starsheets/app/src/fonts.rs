@@ -1,11 +1,8 @@
-//! Roboto (OFL 1.1, app/fonts/OFL.txt) for the interface and for sans-serif cells. A web build has
-//! no system fonts, so these lead GridCraft's font roles (patch 0005, `set_host_faces`).
+//! Roboto (OFL 1.1, `crates/design/roboto/OFL.txt`; the one shared copy, `starbase_design::fonts`) for
+//! the interface and for sans-serif cells. A web build has no system fonts, so these lead GridCraft's
+//! font roles (patch 0005, `set_host_faces`).
 
-static REGULAR: &[u8] = include_bytes!("../fonts/Roboto-Regular.ttf");
-static MEDIUM: &[u8] = include_bytes!("../fonts/Roboto-Medium.ttf");
-static BOLD: &[u8] = include_bytes!("../fonts/Roboto-Bold.ttf");
-static ITALIC: &[u8] = include_bytes!("../fonts/Roboto-Italic.ttf");
-static BOLD_ITALIC: &[u8] = include_bytes!("../fonts/Roboto-BoldItalic.ttf");
+use starbase_design::fonts::roboto::{BOLD, BOLD_ITALIC, ITALIC, MEDIUM, REGULAR};
 
 /// Call before the app builds its fonts.
 pub fn install() {
@@ -162,5 +159,11 @@ mod tests {
     #[test]
     fn a_font_without_metrics_keeps_its_size() {
         assert_eq!(super::cap_scale(b"not a font"), 1.0);
+    }
+
+    /// Card 143: a new blank sheet starts in GridCraft's Normal font, which must be the shared default.
+    #[test]
+    fn a_new_sheet_starts_in_the_shared_default_font() {
+        assert_eq!(gridcraft_engine::model::DEFAULT_FONT, starbase_design::DEFAULT_FONT);
     }
 }
