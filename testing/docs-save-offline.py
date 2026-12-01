@@ -2,7 +2,7 @@
 """Card 174 step 2a: Docs keep typing while offline, send it by themselves when back, and ask
 about changes left unsent when the tab was closed. Real input (verify helper runs it).
 
-Args: BASE_URL --browser chromium|firefox [--shots DIR]
+Args: BASE_URL --browser chromium|firefox [--width 1280|960|640] [--shots DIR]
 Uses starbase_ui and the StarDocs test hook: text, shell.saved ("saved"/"offline"/...),
 shell.offlineBar, shell.unsent (the question's words or null). House targets: save:offline-bar,
 save:unsent, save:unsent-discard (left), save:unsent-send (right).
@@ -23,6 +23,8 @@ args = sys.argv[1:]
 if "--remote" not in args:
     sys.exit(U.ship_and_run(__file__, args, rd="/tmp/n174s-in", pyname="p.py", shots_to=(args[args.index("--shots") + 1] if "--shots" in args else None)))
 base = next(a for a in args if a.startswith("http")); br = args[args.index("--browser") + 1] if "--browser" in args else "chromium"
+W = int(args[args.index("--width") + 1]) if "--width" in args else 1280
+H = 800
 fails = []
 OFFLINE_WORDS = "Offline: kept here, sent when you're back"
 
@@ -56,16 +58,29 @@ with U.Session(br, base=base, outdir="shots") as s:
         s.pg.keyboard.type(words, delay=20)
 
     def reopen(url):
+        url = url[len(s.base):] if url.startswith(s.base) else url  # Session.open wants a path
         s.pg.close()
         s.pg = s.ctx.new_page()
+        s.pg.set_viewport_size({"width": W, "height": H})
         s.open("docs", path=url if "test" in url else url + ("&" if "?" in url else "?") + "test")
         time.sleep(2)
 
     s.sign_in("ada")
+    s.pg.set_viewport_size({"width": W, "height": H})
     s.open("docs", path="/docs/?new=1&test")
     time.sleep(3)
-    # 1
+    # 1 (+ smoke: click into the page, type, wheel-scroll, each asserted)
     type_at_end("hello")
+    check("smoke typed", s.wait_for(lambda: "hello" in (st().get("text") or ""), secs=10), (st().get("text") or "")[-80:])
+    r0 = (st().get("pageRects") or [None])[0]
+    check("smoke page rect", bool(r0), st().get("pageRects"))
+    if r0:
+        s.pg.mouse.move(r0[0] + r0[2] / 2, min(r0[1] + 200, H - 100))
+        s.pg.mouse.wheel(0, 400)
+        moved = s.wait_for(lambda: ((st().get("pageRects") or [r0])[0][1]) < r0[1] - 20, secs=5)
+        check("smoke wheel-scroll moves the page", moved, ((st().get("pageRects") or [None])[0], r0))
+        s.pg.mouse.wheel(0, -2000)
+        time.sleep(1)
     check("1 first save", s.wait_for(lambda: st().get("saved") == "saved", secs=20), st().get("saved"))
     url = s.pg.url.split("#")[0]
     # 2
@@ -75,9 +90,10 @@ with U.Session(br, base=base, outdir="shots") as s:
     check("2 offline bar", s.wait_for(lambda: st().get("offlineBar") and "save:offline-bar" in targets(), secs=5), st().get("offlineBar"))
     check("2 bar words", s.wait_text(OFFLINE_WORDS, secs=3) or OFFLINE_WORDS in str(st()), "")
     bar = targets().get("save:offline-bar")
-    if bar:  # targets are centres [x, y]; the window is 1280 x 800
-        check("2 bar bottom-centre", abs(bar[0] - 640) < 8 and bar[1] > 700, bar)
-    s.shot(f"offline-{br}")
+    check("2 bar target present", bool(bar), list(targets())[:20])
+    if bar:  # targets are centres [x, y]
+        check("2 bar bottom-centre", abs(bar[0] - W / 2) < 8 and bar[1] > H - 100, (bar, W))
+    s.shot(f"offline-{br}-{W}")
     # 3
     unblock(s.pg)
     check("3 sent by itself", s.wait_for(lambda: st().get("saved") == "saved", secs=35), st().get("saved"))
@@ -92,7 +108,8 @@ with U.Session(br, base=base, outdir="shots") as s:
     t = targets()
     d, snd = t.get("save:unsent-discard"), t.get("save:unsent-send")
     check("4 Discard left of Send", bool(d and snd and d[0] < snd[0]), (d, snd))
-    s.shot(f"unsent-{br}")
+    check("4 unsent bar bottom-centre", bool(t.get("save:unsent")) and abs(t["save:unsent"][0] - W / 2) < 8 and t["save:unsent"][1] > H - 100, (t.get("save:unsent"), W))
+    s.shot(f"unsent-{br}-{W}")
     s.click_text("save:unsent-send")
     check("4 sent text kept", s.wait_for(lambda: "kept" in (st().get("text") or "") and st().get("saved") == "saved", secs=20), (st().get("text") or "")[-120:])
     check("4 bar gone", not st().get("unsent"), st().get("unsent"))
