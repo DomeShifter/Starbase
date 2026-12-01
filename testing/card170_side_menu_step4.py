@@ -36,9 +36,18 @@ def main():
         rec("2 first row is My files", labels[:1] == ["My files"], labels[:4])
         rec("2 snapshot has the side-menu fields", notes is not None and "gap" in t and "unreachable" in t and "menu" in t, json.dumps(t)[:200])
         if app == "drive":
-            shared = [n for n in (notes or []) if n.startswith("From ")]
-            rec("3 shared-with-me row says From bob · Can view", any(n.endswith("· Can view") for n in shared), shared)
+            # The shared list carries no roles: the row learns "Can view" once the folder is read (opened).
+            srow = next((k for k in tg() if k.startswith("drive:tree:row:s:")), None)
+            if srow:
+                s.click_text(srow); time.sleep(3)
+            shared = [n for n in (tree().get("notes") or []) if n.startswith("From ")]
+            chip = (tree().get("head") or {}).get("chip")
+            # ada is the server owner: her rights beat a view-only share, so "Can view" shows only when the head says so too.
+            ok = any(n.startswith("From Bob") and (n.endswith("· Can view") == (chip == "Can view")) for n in shared)
+            rec("3 shared-with-me row says From Bob (+ Can view exactly when the folder is view-only)", ok, [shared, chip])
         pre = f"{app}:tree:row:"
+        if w < 760 and not any(k.startswith(pre) for k in tg()):  # opening a folder closed the drawer
+            s.click_text(f"{app}:menu"); time.sleep(2)
         first = next((k[len(pre):] for k in tg() if k.startswith(pre) and k[len(pre):] in (t.get("rows") or [])[:1]), None)
         if first and f"{app}:tree:toggle:{first}" in tg() and first not in (tree().get("expanded") or []):
             s.click_text(f"{app}:tree:toggle:{first}"); time.sleep(2)
@@ -48,6 +57,8 @@ def main():
             rec("4 clicking Holidays in the tree opens it", tree().get("selected") == hol[len(pre):], tree().get("selected"))
         else:
             rec("4 Holidays row after opening My files", False, [k for k in tg() if k.startswith(pre)])
+        if w < 760 and f"{app}:menu:close" in tg():
+            s.pg.keyboard.press("Escape"); time.sleep(1)
         s.shot(f"card170-step4-{br}-{app}-{w}")
         items = sorted(k for k in tg() if k.startswith("item:") or k.startswith("photos:tile:"))
         if items:
