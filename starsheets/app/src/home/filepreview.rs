@@ -506,7 +506,7 @@ impl FilePreview {
             Content::Text(bytes) => {
                 let bytes = bytes.clone();
                 let mut t = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
-                egui::Frame::NONE.fill(Color32::WHITE).corner_radius(8).inner_margin(16).show(&mut t, |ui| {
+                egui::Frame::NONE.fill(crate::theme::card()).corner_radius(8).inner_margin(16).show(&mut t, |ui| {
                     ui.set_min_size(area.size() - vec2(32.0, 32.0));
                     textpreview::show(ui, &self.name, &bytes);
                 });

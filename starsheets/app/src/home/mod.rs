@@ -511,6 +511,23 @@ fn refresh_after(_: Vec<u8>) -> Reply {
     Reply::Refresh
 }
 
+/// A white page picture recoloured for the dark look: light becomes the dark card colour and dark ink
+/// becomes the dark text colour (lightness flipped, hue kept), both from the shared design crate.
+fn dark_page_picture(mut img: egui::ColorImage) -> egui::ColorImage {
+    let (bg, ink) = (theme::card(), theme::text());
+    for px in img.pixels.iter_mut() {
+        let [r, g, b, a] = px.to_srgba_unmultiplied();
+        // Flip lightness and keep hue: invert, then turn the hue half a circle.
+        let (ir, ig, ib) = (255 - r, 255 - g, 255 - b);
+        let sum = ir.max(ig).max(ib) as u16 + ir.min(ig).min(ib) as u16;
+        let flip = |c: u8| (sum - c as u16).min(255) as f32 / 255.0;
+        let mix = |t: f32, lo: u8, hi: u8| (lo as f32 + t * (hi as f32 - lo as f32)).round() as u8;
+        let (fr, fg, fb) = (flip(ir), flip(ig), flip(ib));
+        *px = Color32::from_rgba_unmultiplied(mix(fr, bg.r(), ink.r()), mix(fg, bg.g(), ink.g()), mix(fb, bg.b(), ink.b()), a);
+    }
+    img
+}
+
 fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::normalize_to_color8());
@@ -1631,17 +1648,21 @@ impl Home {
         if items::opens_as(&f.name) != items::Opens::Editor && !matches!(items::file_kind(&f.name), "image" | "video" | "pdf") {
             return;
         }
-        if self.thumbs.get(&f.id).is_some_and(|(v, _)| *v == f.version) || self.fetching >= THUMBS_AT_ONCE {
+        // A page picture (sheet, doc, slides, notes, board) is drawn on white: in dark it is recoloured,
+        // so the light and dark pictures are kept apart and a theme switch fetches again.
+        let dark_page = theme::photo_dark() && !matches!(items::file_kind(&f.name), "image" | "video" | "pdf");
+        let key = if dark_page { format!("{}#dark", f.version) } else { f.version.clone() };
+        if self.thumbs.get(&f.id).is_some_and(|(v, _)| *v == key) || self.fetching >= THUMBS_AT_ONCE {
             return;
         }
         // Keep showing the old picture while the new one comes.
         if let Some((v, _)) = self.thumbs.get_mut(&f.id) {
-            *v = f.version.clone();
+            *v = key.clone();
         } else {
-            self.thumbs.insert(f.id.clone(), (f.version.clone(), Thumb::Loading));
+            self.thumbs.insert(f.id.clone(), (key.clone(), Thumb::Loading));
         }
         self.fetching += 1;
-        let (id, version) = (f.id.clone(), f.version.clone());
+        let (id, version) = (f.id.clone(), key);
         let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
         let url = format!("api/files/{id}/thumb");
         self.store.call(
@@ -1651,7 +1672,7 @@ impl Home {
             None,
             Box::new(move |answer| {
                 let img = match answer {
-                    Ok((200, bytes)) => decode_png(&bytes),
+                    Ok((200, bytes)) => decode_png(&bytes).map(|img| if dark_page { dark_page_picture(img) } else { img }),
                     _ => None,
                 };
                 inbox.borrow_mut().push(Reply::Thumb(id, version, img));

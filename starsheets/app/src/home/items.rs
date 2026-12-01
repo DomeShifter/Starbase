@@ -444,7 +444,7 @@ impl Home {
             },
         );
         let pic = Rect::from_min_size(r.min + vec2(8.0, 8.0), vec2(cw - 16.0, ph - 8.0));
-        p.rect_filled(pic, 6, Color32::WHITE);
+        p.rect_filled(pic, 6, theme::card());
         folder_icon(ui, f, Rect::from_center_size(pic.center(), vec2(64.0, 64.0)));
         let line = Rect::from_min_max(egui::pos2(r.left() + 8.0, r.top() + ph), r.max - vec2(8.0, 4.0));
         folder_icon(ui, f, Rect::from_center_size(egui::pos2(line.left() + 10.0, line.top() + 16.0), vec2(18.0, 18.0)));
@@ -457,7 +457,7 @@ impl Home {
             let sub = if newest > 0 { format!("Folder · {}", ago(newest)) } else { "Folder".into() };
             p.text(egui::pos2(line.left() + 28.0, line.top() + 36.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.0), theme::text_dim());
         }
-        let resp = resp.on_hover_text(self.folder_label(&f.path));
+        let resp = if pointer_on(ui, r) { resp.on_hover_text(self.folder_label(&f.path)) } else { resp };
         self.interact(ui, &item, &resp, clicked_item);
     }
 
@@ -482,9 +482,9 @@ impl Home {
                 theme::drive_surface()
             },
         );
-        // The picture, on white, in the top part.
+        // The picture, on the card colour (white in light), in the top part.
         let pic = Rect::from_min_size(r.min + vec2(8.0, 8.0), vec2(cw - 16.0, ph - 8.0));
-        p.rect_filled(pic, 6, Color32::WHITE);
+        p.rect_filled(pic, 6, theme::card());
         match self.thumbs.get(&f.id).map(|(_, t)| t) {
             Some(Thumb::Ready(tex)) if self.vo.previews && file_kind(&f.name) == "video" => {
                 let size = tex.size_vec2();
@@ -537,7 +537,7 @@ impl Home {
             let (x, y) = if has_sub { (line.right() - 10.0, line.top() + 36.0) } else { (line.right() - 30.0, line.top() + 16.0) };
             img.paint_at(ui, Rect::from_center_size(egui::pos2(x, y), vec2(14.0, 14.0)));
         }
-        let resp = resp.on_hover_text(&f.name);
+        let resp = if pointer_on(ui, r) { resp.on_hover_text(&f.name) } else { resp };
         self.interact(ui, &item, &resp, clicked_item);
     }
 
@@ -1143,4 +1143,10 @@ pub(super) fn sub_folder_line(top: &str, folder: &str) -> Option<String> {
     }
     let rest = if top.is_empty() { folder } else { folder.strip_prefix(top)?.strip_prefix('/')? };
     Some(format!("In {}", rest.split('/').collect::<Vec<_>>().join(" \u{203a} ")))
+}
+
+/// The pointer is really over `r` now: the name tooltip must go once the pointer leaves the card
+/// (or the page), not stay behind on screen.
+fn pointer_on(ui: &Ui, r: Rect) -> bool {
+    ui.input(|i| i.pointer.has_pointer() && i.pointer.hover_pos().is_some_and(|p| r.contains(p)))
 }
