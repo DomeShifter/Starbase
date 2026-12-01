@@ -235,6 +235,7 @@ impl Drive for FakeDrive {
 fn harness_on_server(view_only: bool) -> Harness<'static, (State, FakeDrive)> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
         |ui, (s, d): &mut (State, FakeDrive)| {
+            starbase_design::header::note_root(ui);
             s.app.logic(ui.ctx());
             s.shell.ui(&mut s.app, ui, Some(&*d));
             s.app.ui(ui);
@@ -453,6 +454,20 @@ fn hidden_menus_forget_slideshow_rect() {
     ctx.data_mut(|d| d.insert_temp(id, egui::Rect::from_min_size(egui::pos2(1150.0, 4.0), egui::vec2(118.0, 36.0))));
     crate::shell::forget_slideshow_rect(&ctx);
     assert!(ctx.data(|d| d.get_temp::<egui::Rect>(id)).is_none());
+}
+
+/// Card "One shared app header": the real Slides frame (signed in, on the server: Share and the
+/// picture shown) puts every shared header piece where the shared header does, at 1280 and 640.
+#[test]
+fn every_app_gets_the_same_header() {
+    for w in [1280.0, 640.0] {
+        let mut h = harness_on_server(false);
+        h.set_size(egui::vec2(w, 900.0));
+        h.run_steps(4);
+        let bad = starbase_design::header::check_app(&h.ctx, w);
+        assert!(bad.is_empty(), "Slides {w}: {bad:?}");
+        assert!(starbase_design::header::last_targets(&h.ctx).iter().any(|t| t.0 == "bar:share"), "Slides {w}: Share shown");
+    }
 }
 
 /// A drive whose Version history panel is open and showing an older version (strip 40 px).

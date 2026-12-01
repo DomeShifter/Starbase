@@ -13,7 +13,6 @@ use starbase_design::current::{radius, space, text};
 
 use crate::dialog_kit::{self as kit, look};
 use crate::server::{api, fetch};
-use crate::shell::avatar;
 
 const TEXT: Color32 = Color32::from_rgb(0x20, 0x21, 0x24);
 const TEXT_DIM: Color32 = Color32::from_rgb(0x5F, 0x63, 0x68);
@@ -260,7 +259,7 @@ impl Share {
             heading(ui, "People with access");
             for (i, p) in self.people.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    avatar(ui, &p.name, &p.colour, 30.0);
+                    starbase_design::account::avatar(ui, &p.name, &p.colour, None, 30.0);
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
