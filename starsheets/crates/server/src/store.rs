@@ -1808,15 +1808,13 @@ impl Store {
                 let mut folder = parent_of(&original);
                 let private = crate::mounts::private_path(&original);
                 if private {
-                    let grant = self.spaces
-                        && space_of(&original) == space
-                        && test_grant()
+                    let grant = self.spaces && space_of(&original) == space && test_grant()
                         || self.spaces
-                        && space_of(&original) == space
-                        && crate::auth::users(self)
-                            .iter()
-                            .find(|u| u.username == space)
-                            .is_some_and(|u| crate::mounts::choices(self, u).values().any(|root| crate::mounts::within(&folder, root)));
+                            && space_of(&original) == space
+                            && crate::auth::users(self)
+                                .iter()
+                                .find(|u| u.username == space)
+                                .is_some_and(|u| crate::mounts::choices(self, u).values().any(|root| crate::mounts::within(&folder, root)));
                     if !grant {
                         return Err(Bad::new(409, "The original account mount is unavailable."));
                     }
@@ -2313,7 +2311,10 @@ mod tests {
         assert_eq!(ino(&library.join(SHARE_BIN).join(&name)), before);
         assert!(!dir.join("ann/.bin").join(&name).exists() && !library.join("Big").exists());
         let (code, v) = call(&store, "GET", "bin?space=ann");
-        assert_eq!((code, v[0]["name"].as_str(), v[0]["original"].as_str(), v[0]["folder"].as_bool()), (200, Some("Big"), Some(big.as_str()), Some(true)));
+        assert_eq!(
+            (code, v[0]["name"].as_str(), v[0]["original"].as_str(), v[0]["folder"].as_bool()),
+            (200, Some("Big"), Some(big.as_str()), Some(true))
+        );
         // Names are unique across ann's bins: another "Big" in her own bin is "Big (2)".
         fs::create_dir_all(dir.join("ann/Big")).unwrap();
         assert_eq!(store.to_bin("ann/Big", &mut store.synced_index().unwrap()).unwrap(), "Big (2)");
@@ -2374,7 +2375,14 @@ mod tests {
         assert_eq!((names.len(), names.contains(&"Big"), names.contains(&"stray.txt")), (2, true, true), "{v}");
         assert!(!library.join(SHARE_BIN).join("Old").exists(), "30 days: gone from the share");
         assert_eq!(call(&store, "DELETE", "bin?space=ann").0, 200);
-        assert_eq!(fs::read_dir(library.join(SHARE_BIN)).unwrap().filter_map(Result::ok).filter(|e| !e.file_name().to_string_lossy().starts_with('.')).count(), 0);
+        assert_eq!(
+            fs::read_dir(library.join(SHARE_BIN))
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+                .count(),
+            0
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
