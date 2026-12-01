@@ -325,9 +325,8 @@ enum Reply {
     ServerFolders(Json, Option<String>, bool),
     /// Card 170: the server refused a Settings folder (400 with `inside`) or would take others
     /// off the list to save it (409 with `would_remove`).
-    PathRefused(Json),
-    /// Card 170: the dry-run check found nothing in the way of the picked folder.
-    PathOk,
+    /// Card 170: the dry-run answer (check number, HTTP status, body) for the inline card.
+    PathChecked(u64, u16, Json),
     /// A settings save was refused (409): another device changed them first. The answer holds what is there now (`current` = backups, `user` = account).
     Conflict(Json),
     /// The account details as the server has them now (read when the window regains focus).
@@ -579,13 +578,46 @@ enum Dialog {
 /// The folder picker under Settings > Folders: which list, which entry (none = adding), and the
 /// shared picker (card #71) whose places are "" = your own Starbase Drive, otherwise the id of an
 /// assigned folder.
+/// Card 170: a folder chosen in the picker, waiting on the inline card for Save (frames S1, S2).
+#[derive(Clone)]
+struct PendingAdd {
+    kind: &'static str,
+    id: Option<String>,
+    /// Server path, e.g. "ada/Pictures".
+    path: String,
+    /// What the card shows: "My files › Pictures".
+    shown: String,
+    /// Which check the answer must belong to.
+    seq: u64,
+    answer: Option<PathAnswer>,
+}
+
+/// The server's dry-run answer for a pending folder.
+#[derive(Clone, Debug, PartialEq)]
+enum PathAnswer {
+    Fine,
+    Refused(String),
+    /// The warning text and how many folders come off.
+    Warn(String, usize),
+}
+
+impl PathAnswer {
+    /// Reads a dry-run reply: 2xx fine, 409 `would_remove` a warning, anything else refused.
+    fn from_reply(status: u16, v: &Json, into: &str) -> PathAnswer {
+        match v["would_remove"].as_array() {
+            Some(list) if status == 409 => {
+                let names: Vec<String> = list.iter().map(entry_name).collect();
+                PathAnswer::Warn(removal_warning(&names, into), names.len())
+            }
+            _ if (200..300).contains(&status) => PathAnswer::Fine,
+            _ => PathAnswer::Refused(v["error"].as_str().unwrap_or("This folder can't be added.").to_string()),
+        }
+    }
+}
+
 struct PathEditor {
     kind: &'static str,
     id: Option<String>,
-    /// Card 170: the picked folder last sent for a dry-run check (place id, "a/b"), and whether
-    /// its answer is still out (one at a time, so each answer belongs to `checked`).
-    checked: Option<(String, String)>,
-    waiting: bool,
     pick: crate::folderpick::FolderPick,
 }
 
@@ -738,6 +770,9 @@ pub struct Account {
     undo_next: Option<PathUndo>,
     /// Card 170: further folder calls of one Undo, sent one after another.
     path_queue: std::collections::VecDeque<(Method, String, Option<Json>)>,
+    /// Card 170: the inline "Add folder" card's folder, and the number of the latest check.
+    pending: Option<PendingAdd>,
+    check_seq: u64,
     path_undo: Option<PathUndo>,
     /// Card 116: `GET api/server-folders` (owner), the folder to give again on Undo, notes for me.
     server_folders: Option<Json>,
@@ -822,8 +857,7 @@ fn call_if(
                 let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
                 if s == 409 && (v["current"].is_object() || v["user"].is_object()) {
                     Reply::Conflict(v)
-                } else if (s == 400 && v["inside"].is_string()) || (s == 409 && v["would_remove"].is_array()) {
-                    Reply::PathRefused(v)
+
                 } else if s < 400 {
                     then(v)
                 } else {
@@ -1136,23 +1170,10 @@ impl Account {
                         editor.pick.set_places(places);
                     }
                 }
-                Reply::PathOk => {
-                    if let Some(editor) = &mut self.path_editor {
-                        editor.waiting = false;
-                    }
-                }
-                Reply::PathRefused(v) => {
-                    if let Some(editor) = &mut self.path_editor {
-                        editor.waiting = false;
-                        let (place, at) = editor.checked.clone().unwrap_or_default();
-                        match v["would_remove"].as_array() {
-                            Some(list) => {
-                                let names: Vec<String> = list.iter().map(entry_name).collect();
-                                let into = crate::folderpick::short_name(&at).to_string();
-                                editor.pick.warn(&place, &at, &removal_warning(&names, &into), &format!("Save and remove {}", names.len()));
-                            }
-                            None => editor.pick.refuse(&place, &at, v["error"].as_str().unwrap_or("This is already in Folders.")),
-                        }
+                Reply::PathChecked(seq, status, v) => {
+                    if let Some(p) = self.pending.as_mut().filter(|p| p.seq == seq) {
+                        let into = crate::folderpick::short_name(&p.path).to_string();
+                        p.answer = Some(PathAnswer::from_reply(status, &v, &into));
                     }
                 }
                 Reply::Paths(value, said) if !self.path_queue.is_empty() => {
@@ -1167,6 +1188,7 @@ impl Account {
                     self.paths = Some(value);
                     if let Some(said) = said {
                         self.path_editor = None;
+                        self.pending = None;
                         self.remove_ask = None;
                         self.path_undo = self.undo_next.take().map(|mut u| {
                             u.removed = removed;
@@ -2045,6 +2067,20 @@ impl Account {
             }
         });
         ui.add_space(house::S);
+        if self.pending.as_ref().is_some_and(|p| p.kind == kind) {
+            self.pending_card_ui(ui, ctx, kind);
+            if let Some(p) = &self.pending {
+                let (tone, text, n) = match &p.answer {
+                    Some(PathAnswer::Refused(t)) => ("refused", t.clone(), 0),
+                    Some(PathAnswer::Warn(t, n)) => ("warning", t.clone(), *n),
+                    Some(PathAnswer::Fine) => ("fine", String::new(), 0),
+                    None => ("checking", String::new(), 0),
+                };
+                state["card"] = json!({"list": kind, "shown": p.shown, "tone": tone, "text": text, "removes": n});
+            }
+            state[list_key(kind)] = json!(shown);
+            return;
+        }
         let add = ui.add_enabled(!self.busy && self.path_editor.is_none(), house::add_button("Add folder"));
         house::target(ctx, &format!("settings:folders:{kind}:add"), add.rect);
         if add.clicked() {
@@ -2197,62 +2233,127 @@ impl Account {
         if let Ask::Browse { place, at } = pick.browse() {
             Self::browse_path(&self.inbox, ctx, &place, &at);
         }
-        self.path_editor = Some(PathEditor { kind, id, pick, checked: None, waiting: false });
+        self.pending = None;
+        self.path_editor = Some(PathEditor { kind, id, pick });
     }
 
     /// The open folder picker: browse, cancel, or save the chosen folder to the list.
     fn picker_ui(&mut self, ctx: &egui::Context, username: &str) {
         use crate::folderpick::Ask;
         let Some(editor) = self.path_editor.as_mut() else { return };
-        // Card 170: ask the server about each picked folder at once (dry run, same rules as Save),
-        // so a refusal or a removal warning shows before Save.
-        if let Some(choice) = editor.pick.choice().filter(|c| !editor.waiting && editor.checked.as_ref() != Some(c))
-            && let Some(path) = crate::folderlist::join_root(username, &self.mounts, &choice.0, &choice.1)
-        {
-            let url = match &editor.id {
-                Some(id) => format!("api/library-paths/{}/{id}", editor.kind),
-                None => format!("api/library-paths/{}", editor.kind),
-            };
-            (editor.checked, editor.waiting) = (Some(choice), true);
-            call(&self.inbox, ctx, Method::Post, &url, Some(json!({"path": path, "check": true})), |_| Reply::PathOk);
-        }
         match editor.pick.show(ctx) {
             None => {}
             Some(Ask::Browse { place, at }) => Self::browse_path(&self.inbox, ctx, &place, &at),
             Some(Ask::Cancel) => self.path_editor = None,
             Some(Ask::Use { place, at }) => {
-                let (kind, id, warned) = (editor.kind, editor.id.clone(), editor.pick.warned());
-                if self.busy {
-                    return;
-                }
-                // A refusal of the real save belongs to this folder too.
-                (editor.checked, editor.waiting) = (Some((place.clone(), at.clone())), true);
+                // Card 170 (frames S1, S2): the picker only chooses; back in Settings an inline
+                // card shows the folder, the server's answer, and Cancel / Save.
+                let (kind, id) = (editor.kind, editor.id.clone());
+                let place_label = editor.pick.crumbs().first().cloned().unwrap_or_default();
                 let Some(path) = crate::folderlist::join_root(username, &self.mounts, &place, &at) else { return };
-                match id {
-                    Some(id) => {
-                        let old = self
-                            .paths
-                            .as_ref()
-                            .and_then(|p| p[list_key(kind)].as_array())
-                            .and_then(|l| l.iter().find(|e| e["id"].as_str() == Some(id.as_str())))
-                            .and_then(|e| e["path"].as_str())
-                            .map(str::to_string);
-                        let undo = old.filter(|o| *o != path).map(|old| PathUndo { kind, id: Some(id.clone()), path: old, removed: Vec::new() });
-                        self.path_call(
-                            ctx,
-                            Method::Post,
-                            format!("api/library-paths/{kind}/{id}"),
-                            Some(json!({"path": path, "remove_inside": warned})),
-                            "Folder changed.",
-                            undo,
-                        )
+                let shown = std::iter::once(place_label).chain(at.split('/').filter(|p| !p.is_empty()).map(str::to_string)).collect::<Vec<_>>().join(" \u{203a} ");
+                self.path_editor = None;
+                self.check_seq += 1;
+                self.pending = Some(PendingAdd { kind, id, path, shown, seq: self.check_seq, answer: None });
+                self.send_check(ctx);
+            }
+        }
+    }
+
+    /// Card 170: asks the server whether the pending folder can be saved (dry run, the same rules
+    /// as Save), so the card shows a refusal or a removal warning before Save.
+    fn send_check(&self, ctx: &egui::Context) {
+        let Some(p) = &self.pending else { return };
+        let url = match &p.id {
+            Some(id) => format!("api/library-paths/{}/{id}", p.kind),
+            None => format!("api/library-paths/{}", p.kind),
+        };
+        let (inbox, ctx, seq) = (self.inbox.clone(), ctx.clone(), p.seq);
+        let body = serde_json::to_vec(&json!({"path": p.path, "check": true})).unwrap_or_default();
+        wasm_bindgen_futures::spawn_local(async move {
+            let reply = match fetch(Method::Post, &url, Some(body), None).await {
+                Ok((s, _, bytes)) => Reply::PathChecked(seq, s, serde_json::from_slice(&bytes).unwrap_or_default()),
+                Err(e) => Reply::PathChecked(seq, 0, json!({"error": e})),
+            };
+            inbox.borrow_mut().push(reply);
+            ctx.request_repaint();
+        });
+    }
+
+    /// The inline "Add folder" card under list `kind` (frames S1, S2): the chosen folder, the
+    /// server's answer, Cancel and Save ("Save and remove N" when smaller folders come off).
+    fn pending_card_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, kind: &'static str) {
+        let Some(p) = self.pending.as_ref().filter(|p| p.kind == kind) else { return };
+        let t = format!("settings:folders:{kind}:card");
+        let (title, shown) = (if p.id.is_some() { "Change folder" } else { "Add folder" }, p.shown.clone());
+        let answer = p.answer.clone();
+        let mut act = None;
+        let r = house::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            house::caps(ui, title);
+            let path = ui.label(RichText::new(&shown).strong());
+            house::target(ctx, &format!("{t}:path"), path.rect);
+            let save = match &answer {
+                Some(PathAnswer::Refused(why)) => {
+                    ui.add_space(house::S);
+                    if let Some(r) = starbase_design::ui::inline_message(ui, crate::theme::look(), starbase_design::ui::MessageTone::Problem, why) {
+                        house::target(ctx, &format!("{t}:message"), r.rect);
                     }
-                    None => {
-                        let undo = Some(PathUndo { kind, id: None, path: path.clone(), removed: Vec::new() });
-                        let body = json!({"path": path, "remove_inside": warned});
-                        self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}"), Some(body), "Folder added.", undo)
-                    }
+                    None
                 }
+                Some(PathAnswer::Warn(text, n)) => {
+                    ui.add_space(house::S);
+                    if let Some(r) = starbase_design::ui::inline_message(ui, crate::theme::look(), starbase_design::ui::MessageTone::Warning, text) {
+                        house::target(ctx, &format!("{t}:message"), r.rect);
+                    }
+                    Some(format!("Save and remove {n}"))
+                }
+                Some(PathAnswer::Fine) => Some("Save".to_string()),
+                None => None,
+            };
+            ui.add_space(house::S);
+            let label = save.clone().unwrap_or_else(|| "Save".into());
+            act = house::actions_gated(ui, &["Cancel", &label], save.is_some() && !self.busy);
+            for (name, l) in [("cancel", "Cancel"), ("save", label.as_str())] {
+                if let Some(r) = house::target_rect(ctx, l) {
+                    house::target(ctx, &format!("{t}:{name}"), r);
+                }
+            }
+        });
+        house::target(ctx, &t, r.response.rect);
+        if matches!(answer, Some(PathAnswer::Refused(_))) {
+            // The mockup's tip under a refusal (frame S1).
+            house::note(ui, "Other refusals use the same sentence: \u{201c}\u{2026}inside My files.\u{201d} for any folder in your own space, and \u{201c}\u{2026}inside Everyone's files.\u{201d} (owner) for another person's space.");
+        }
+        match act {
+            Some(0) => self.pending = None,
+            Some(1) => self.save_pending(ctx),
+            _ => {}
+        }
+    }
+
+    /// Save on the inline card: adds (or changes) the folder, taking smaller ones off when warned.
+    fn save_pending(&mut self, ctx: &egui::Context) {
+        let Some(p) = self.pending.clone() else { return };
+        let remove_inside = matches!(p.answer, Some(PathAnswer::Warn(..)));
+        let kind = p.kind;
+        match p.id {
+            Some(id) => {
+                let old = self
+                    .paths
+                    .as_ref()
+                    .and_then(|v| v[list_key(kind)].as_array())
+                    .and_then(|l| l.iter().find(|e| e["id"].as_str() == Some(id.as_str())))
+                    .and_then(|e| e["path"].as_str())
+                    .map(str::to_string);
+                let undo = old.filter(|o| *o != p.path).map(|old| PathUndo { kind, id: Some(id.clone()), path: old, removed: Vec::new() });
+                let body = json!({"path": p.path, "remove_inside": remove_inside});
+                self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}/{id}"), Some(body), "Folder changed.", undo)
+            }
+            None => {
+                let undo = Some(PathUndo { kind, id: None, path: p.path.clone(), removed: Vec::new() });
+                let body = json!({"path": p.path, "remove_inside": remove_inside});
+                self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}"), Some(body), "Folder added.", undo)
             }
         }
     }
@@ -3635,47 +3736,75 @@ mod card170_settings_tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
 
-    /// The Folders tab with the picker open on `at`, after the server answered with `said`
-    /// (frames S1 and S2). Returns the Folders snapshot.
-    fn folders_with_answer(at: &str, said: impl Fn(&mut crate::folderpick::FolderPick)) -> (Json, Vec<String>) {
+    /// The Folders tab with the inline "Add folder" card for `shown`, after the server's dry run
+    /// answered `status` / `reply` (frames S1 and S2). Returns the Folders snapshot.
+    fn folders_with_answer(shown: &str, status: u16, reply: Json) -> (Json, Vec<String>, bool) {
         ME.with(|m| *m.borrow_mut() = Some(Me { username: "ada".into(), owner: false, ..Me::default() }));
         let mut acc = Account::default();
         acc.paths =
             Some(json!({"drive": [{"id": "m1", "path": "srv/media/Music", "label": ""}], "photos": [], "photos_mode": "all", "photos_only": []}));
-        let mut pick =
-            crate::folderpick::FolderPick::new("Choose a folder for Drive to show", "Add", "settings:folders:drive", acc.mount_places(), "", at);
-        pick.set_folders("", at, Vec::new());
-        said(&mut pick);
-        acc.path_editor = Some(PathEditor { kind: "drive", id: None, pick, checked: Some((String::new(), at.into())), waiting: true });
+        let answer = Some(PathAnswer::from_reply(status, &reply, "2019"));
+        acc.pending = Some(PendingAdd { kind: "drive", id: None, path: "srv/family/2019".into(), shown: shown.into(), seq: 1, answer });
         let mut h = Harness::builder()
-            .with_size(egui::vec2(1000.0, 720.0))
+            .with_size(egui::vec2(1000.0, 900.0))
             .build_ui_state(|ui, acc: &mut Account| acc.folders_ui(ui, &ui.ctx().clone()), acc);
         h.run();
         h.run();
-        let words = ["This is already in Folders, inside Family archive.", "Save and remove 1"]
+        let words = [shown, "This is already in Folders, inside Family archive.", "Save and remove 1", "Cancel", "Other refusals use the same sentence"]
             .iter()
             .filter(|w| h.query_by_label_contains(w).is_some())
             .map(|w| w.to_string())
             .collect();
-        (FOLDERS_STATE.with(|s| s.borrow().clone()), words)
+        let card = house::target_rect(&h.ctx, "settings:folders:drive:card").is_some();
+        (FOLDERS_STATE.with(|s| s.borrow().clone()), words, card)
     }
 
     #[test]
-    fn s1_a_folder_inside_a_listed_one_is_refused_before_save() {
-        let (state, words) =
-            folders_with_answer("Family archive/2019", |p| p.refuse("", "Family archive/2019", "This is already in Folders, inside Family archive."));
-        assert_eq!(state["editor"]["message"]["tone"], "refused", "{state}");
-        assert_eq!(state["editor"]["main_on"], false, "Save stays greyed");
-        assert!(words.contains(&"This is already in Folders, inside Family archive.".to_string()), "{words:?}");
+    fn s1_a_folder_inside_a_listed_one_is_refused_on_the_inline_card() {
+        let why = "This is already in Folders, inside Family archive.";
+        let (state, words, card) = folders_with_answer("Family archive \u{203a} 2019", 400, json!({"error": why, "inside": "x"}));
+        assert!(card, "the card sits inside Settings");
+        assert_eq!((state["card"]["tone"].as_str(), state["card"]["text"].as_str()), (Some("refused"), Some(why)), "{state}");
+        for w in ["Family archive \u{203a} 2019", why, "Cancel", "Other refusals use the same sentence"] {
+            assert!(words.contains(&w.to_string()), "missing {w}: {words:?}");
+        }
     }
 
     #[test]
     fn s2_a_bigger_folder_warns_and_save_says_so() {
-        let text = removal_warning(&["Music".to_string()], "media");
-        let (state, words) = folders_with_answer("media", |p| p.warn("", "media", &text, "Save and remove 1"));
-        assert_eq!(state["editor"]["message"]["text"], text.as_str());
-        assert_eq!((state["editor"]["main"].as_str(), state["editor"]["main_on"].as_bool()), (Some("Save and remove 1"), Some(true)));
+        let reply = json!({"error": "x", "would_remove": [{"id": "m1", "path": "srv/media/Music", "label": ""}]});
+        let (state, words, card) = folders_with_answer("Family archive \u{203a} 2019", 409, reply);
+        assert!(card);
+        assert_eq!((state["card"]["tone"].as_str(), state["card"]["removes"].as_u64()), (Some("warning"), Some(1)), "{state}");
+        assert_eq!(state["card"]["text"], removal_warning(&["Music".to_string()], "2019").as_str());
         assert!(words.contains(&"Save and remove 1".to_string()), "{words:?}");
+        assert!(!words.iter().any(|w| w.starts_with("Other refusals")), "the tip is for refusals only");
+    }
+
+    #[test]
+    fn dry_run_answers_read_as_fine_refused_or_warning() {
+        assert_eq!(PathAnswer::from_reply(200, &json!({"ok": true}), "a"), PathAnswer::Fine);
+        assert_eq!(PathAnswer::from_reply(400, &json!({"error": "No."}), "a"), PathAnswer::Refused("No.".into()));
+        let w = PathAnswer::from_reply(409, &json!({"would_remove": [{"path": "u/a/b"}, {"path": "u/a/c"}]}), "a");
+        assert!(matches!(w, PathAnswer::Warn(_, 2)), "{w:?}");
+    }
+
+    #[test]
+    fn photos_only_list_shows_its_own_card() {
+        ME.with(|m| *m.borrow_mut() = Some(Me { username: "ada".into(), owner: false, ..Me::default() }));
+        let mut acc = Account::default();
+        acc.paths = Some(json!({"drive": [], "photos": [], "photos_mode": "only", "photos_only": [{"id": "p1", "path": "ada/t/Trip", "label": ""}]}));
+        let answer = Some(PathAnswer::from_reply(400, &json!({"error": "This is already in Photos, inside Trip."}), "Day1"));
+        acc.pending = Some(PendingAdd { kind: "photos-only", id: None, path: "ada/t/Trip/Day1".into(), shown: "My files \u{203a} t \u{203a} Trip \u{203a} Day1".into(), seq: 1, answer });
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(960.0, 1400.0))
+            .build_ui_state(|ui, acc: &mut Account| acc.photos_look_ui(ui, &ui.ctx().clone()), acc);
+        h.run();
+        h.run();
+        assert!(house::target_rect(&h.ctx, "settings:folders:photos-only:card").is_some());
+        assert!(house::target_rect(&h.ctx, "settings:folders:photos:card").is_none(), "only under its own list");
+        assert!(h.query_by_label_contains("This is already in Photos, inside Trip.").is_some());
+        assert_eq!(PHOTOS_LOOK_STATE.with(|s| s.borrow()["card"]["tone"].clone()), "refused");
     }
 
     #[test]

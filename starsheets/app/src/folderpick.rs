@@ -18,7 +18,6 @@ use egui::{Align, Align2, FontId, Key, Layout, RichText, Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
 use starbase_design::current::{space, text};
 use starbase_design::ui as blocks;
-use starbase_design::ui::MessageTone;
 
 use crate::{house, theme};
 
@@ -105,15 +104,6 @@ fn short_places(mut places: Vec<Place>) -> Vec<Place> {
     places
 }
 
-/// See [`FolderPick::refuse`] and [`FolderPick::warn`].
-struct Said {
-    place: String,
-    at: String,
-    tone: MessageTone,
-    text: String,
-    main: Option<String>,
-}
-
 pub struct FolderPick {
     title: String,
     /// First word of the main button: "Use", "Add", "Move to".
@@ -128,9 +118,6 @@ pub struct FolderPick {
     selected: Option<usize>,
     /// Why the folder you are in can't be used itself (see [`Self::block_here`]).
     here_blocked: Option<String>,
-    /// The server's answer about one folder (card 170): refused (main button off) or a warning
-    /// (main button says what else happens). Only shown while that folder is still the choice.
-    said: Option<Said>,
     typed: String,
     typed_at: f64,
 }
@@ -152,7 +139,6 @@ impl FolderPick {
             loading: true,
             selected: None,
             here_blocked: None,
-            said: None,
             typed: String::new(),
             typed_at: f64::NEG_INFINITY,
         }
@@ -209,37 +195,6 @@ impl FolderPick {
         }
     }
 
-    /// The server refused the folder the main button would use now: `why` shows under the
-    /// picker in red and the main button stays off until another folder is chosen.
-    /// `place`/`at` are the folder the answer is about (see [`Self::choice`]); a late answer
-    /// for a folder no longer chosen shows nothing.
-    pub fn refuse(&mut self, place: &str, at: &str, why: &str) {
-        self.said = Some(Said { place: place.into(), at: at.into(), tone: MessageTone::Problem, text: why.into(), main: None });
-    }
-
-    /// Saving the folder the main button would use now also changes something else: `text`
-    /// shows in amber and the main button reads `main` (e.g. "Save and remove 1").
-    pub fn warn(&mut self, place: &str, at: &str, text: &str, main: &str) {
-        self.said = Some(Said { place: place.into(), at: at.into(), tone: MessageTone::Warning, text: text.into(), main: Some(main.into()) });
-    }
-
-    /// The folder the main button would use now (place id, "a/b"), once the list has loaded:
-    /// the caller asks the server about it as soon as it changes (card 170).
-    pub fn choice(&self) -> Option<(String, String)> {
-        (!self.loading).then(|| (self.place_id().to_string(), self.target().join("/")))
-    }
-
-    /// The server's answer, if it is about the folder chosen now.
-    fn said_now(&self) -> Option<&Said> {
-        let (place, at) = (self.place_id(), self.target().join("/"));
-        self.said.as_ref().filter(|s| s.place == place && s.at == at)
-    }
-
-    /// Whether the main button now confirms a warning (send it again with the extra change allowed).
-    pub fn warned(&self) -> bool {
-        self.said_now().is_some_and(|s| s.tone == MessageTone::Warning)
-    }
-
     fn go(&mut self, place: usize, at: Vec<String>) -> Ask {
         (self.place, self.at) = (place, at);
         (self.folders, self.loading, self.selected, self.here_blocked) = (Vec::new(), true, None, None);
@@ -277,9 +232,6 @@ impl FolderPick {
 
     /// The main button's words: "Use 2026", "Use Starbase Drive".
     pub fn main_label(&self) -> String {
-        if let Some(main) = self.said_now().and_then(|s| s.main.clone()) {
-            return main;
-        }
         let target = self.target();
         format!("{} {}", self.verb, target.last().map_or(self.place_label(), String::as_str))
     }
@@ -287,7 +239,6 @@ impl FolderPick {
     /// Whether the main button works: not while loading, not on a greyed-out row.
     pub fn main_on(&self) -> bool {
         !self.loading
-            && !self.said_now().is_some_and(|s| s.tone == MessageTone::Problem)
             && match self.selected.and_then(|i| self.folders.get(i)) {
                 Some(f) => f.blocked.is_none(),
                 None => self.here_blocked.is_none(),
@@ -364,7 +315,6 @@ impl FolderPick {
             "selected": self.selected.and_then(|i| self.folders.get(i)).map(|f| f.name.clone()),
             "main": self.main_label(),
             "main_on": self.main_on(),
-            "message": self.said_now().map(|s| json!({"tone": if s.tone == MessageTone::Problem { "refused" } else { "warning" }, "text": s.text})),
             "here_blocked": self.here_blocked,
             "notes": self.folders.iter().filter(|f| !f.note.is_empty()).map(|f| json!([f.name, f.note])).collect::<Vec<_>>(),
             "will_use": self.will_use(),
@@ -442,12 +392,6 @@ impl FolderPick {
             self.list_ui(ui, look, &p, list_h, &mut ask);
             ui.add_space(space::S);
             house::note(ui, &self.will_use());
-            if let Some(said) = self.said_now() {
-                ui.add_space(space::S);
-                if let Some(r) = starbase_design::ui::inline_message(ui, look, said.tone, &said.text) {
-                    house::target(ctx, &format!("{p}:message"), r.rect);
-                }
-            }
             ui.add_space(space::L);
             ui.allocate_ui_with_layout(vec2(ui.available_width(), house::BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = space::S;
@@ -619,36 +563,6 @@ mod tests {
         p.press(Press::Up);
         assert_eq!(p.selected, Some(0), "stays on the first row");
         assert_eq!(p.snapshot()["blocked"], json!(["Locked"]));
-    }
-
-    #[test]
-    fn a_refusal_turns_the_button_off_until_another_folder_is_chosen() {
-        let mut p = pick();
-        p.select(0);
-        let before = p.main_label();
-        p.refuse("", "Pictures/2024", "This is already in Folders, inside Family archive.");
-        assert!(!p.main_on());
-        assert_eq!(p.snapshot()["message"], json!({"tone": "refused", "text": "This is already in Folders, inside Family archive."}));
-        p.select(2);
-        assert!(p.main_on(), "another folder: the refusal no longer applies");
-        assert_eq!(p.snapshot()["message"], json!(null));
-        p.select(0);
-        assert!(!p.main_on(), "back on the refused folder: still refused");
-        assert_eq!(p.main_label(), before);
-    }
-
-    #[test]
-    fn a_warning_renames_the_button_and_is_only_for_that_folder() {
-        let mut p = pick();
-        p.select(0);
-        assert!(!p.warned());
-        p.warn("", "Pictures/2024", "Saving will remove \u{201c}Music\u{201d} from the list.", "Save and remove 1");
-        assert!(p.main_on() && p.warned());
-        assert_eq!(p.main_label(), "Save and remove 1");
-        assert_eq!(p.snapshot()["message"]["tone"], "warning");
-        p.select(2);
-        assert!(!p.warned());
-        assert_ne!(p.main_label(), "Save and remove 1");
     }
 
     #[test]
