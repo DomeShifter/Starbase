@@ -610,6 +610,11 @@ impl Kanban {
         let mut destination = None;
         let mut rename = None;
         let width = ((ui.available_width() - 72.0) / 3.0).clamp(286.0, 380.0);
+        // Drive's "+ New" pill (card 115), worded for the board; above the columns so it never
+        // scrolls out of sight on a wide board.
+        if writable && super::header::pill_button(ui, "kanban:new-column", "add", "New column").clicked() {
+            self.column = Some(ColumnEditor { index: None, name: String::new(), limit: 0, colour: None });
+        }
         egui::ScrollArea::horizontal().id_salt("kanban_columns").show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 for (index, column) in board.columns.iter().enumerate() {
@@ -777,9 +782,6 @@ impl Kanban {
                             }
                         }
                     });
-                }
-                if writable && ui.button("Add column").clicked() {
-                    self.column = Some(ColumnEditor { index: None, name: String::new(), limit: 0, colour: None });
                 }
             });
         });
@@ -1381,6 +1383,27 @@ mod notice_tests {
         let (after, reload) = *seen.borrow();
         assert_eq!(Some(before), after, "Apply card moved when the newer board arrived");
         assert!(reload.is_some(), "Reload offered");
+    }
+
+    /// The board's New column button is Drive's "+ New" pill (card 115) and opens the column dialog.
+    #[test]
+    fn new_column_button_is_drives_pill() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut k = Kanban::default();
+        k.board = Some(Board::default());
+        k.writable = true;
+        let k = std::cell::RefCell::new(k);
+        let seen = std::cell::RefCell::new(None);
+        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui(|ui| {
+            k.borrow_mut().draw_board(ui);
+            *seen.borrow_mut() = house::target_rect(ui.ctx(), "kanban:new-column");
+        });
+        h.run();
+        let rect = seen.borrow().expect("New column drawn");
+        assert_eq!(rect.height(), super::header::NEW_HEIGHT, "same height as Drive's + New");
+        h.get_by_label("New column").click();
+        h.run();
+        assert!(k.borrow().column.is_some(), "New column opens the column dialog");
     }
 
     /// A save that never gets an answer times out: the change stays unsaved (not lost, no error),
