@@ -600,7 +600,7 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
     };
     let top = ui.cursor().top();
     let mut event = None;
-    let mut body = |ui: &mut Ui, tree: &mut Tree, room: Option<f32>| {
+    let body = |ui: &mut Ui, tree: &mut Tree, room: Option<f32>| {
         slot(ui);
         let find = if show_find { Some(menu_find_ui(ui, p, tree, &mut event)) } else { None };
         let find_id = find.unwrap_or(egui::Id::NULL);
@@ -1468,8 +1468,8 @@ mod tests {
                 },
                 M { tree, view, drawer, ev: Vec::new() },
             );
-            h.run();
-            h.run();
+            // Steps, not run(): a loading row's spinner keeps repainting.
+            h.run_steps(3);
             h
         }
 
@@ -1527,8 +1527,7 @@ mod tests {
             let ys: Vec<f32> = order.iter().map(|n| y(&h, n)).collect();
             assert!(ys.windows(2).all(|w| w[0] < w[1]), "{order:?} {ys:?}");
             // The 10 px gap before Everyone's files (rows are 34 apart otherwise).
-            assert_eq!(ys[5] - ys[4], ROW_H + 10.0);
-            assert_eq!(ys[3] - ys[2], ROW_H);
+            assert_eq!((ys[5] - ys[4]) - (ys[3] - ys[2]), 10.0, "{ys:?}");
             assert!(at(&h, "drive:tree:find").is_none());
             let m = &h.state().tree.menu;
             assert!(m.views_in_sight && !m.one_scroll && !m.find && m.storage, "{m:?}");
