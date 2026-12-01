@@ -87,15 +87,15 @@ def check(browser, testn, width):
         # Missing folder: Remove takes it off everyone, Undo gives each back. Needs a folder whose directory is gone.
         missing = [f for f in server() if f.get("mounted") is False and f.get("accounts")]
         if not missing:
-            print(f"SKIP [{browser} {width}] Remove + Undo: no missing folder on this server (rename one folder's directory)", flush=True)
+            ok("Remove + Undo has a missing server folder to test (rename one folder's directory)", False, server())
         else:
             m = missing[0]
             before = sorted(m["accounts"])
             s.click_text(f"settings:folders:server:row:{m['path']}:remove")
-            gone = s.wait_for(lambda: next((f for f in server() if f["path"] == m["path"] and not f.get("accounts")), None), secs=10)
+            gone = s.wait_for(lambda: next((True for fl in [server()] if not any(f["path"] == m["path"] and f.get("accounts") for f in fl)), None), secs=10)
             ok("Remove takes it off everyone", gone, server())
             ok("Undo is offered", sorted(st().get("server_undo_from") or []) == before, st().get("server_undo_from"))
-            s.click_text("snackbar:action")
+            s.click_text("message-bar:action")
             back = s.wait_for(lambda: next((f for f in server() if f["path"] == m["path"] and sorted(f.get("accounts", [])) == before), None), secs=10)
             ok("Undo gives everyone back", back and back.get("viewers", []) == m.get("viewers", []), (back, m))
         # Smoke: click, type, wheel in the list still work after the dialog.
