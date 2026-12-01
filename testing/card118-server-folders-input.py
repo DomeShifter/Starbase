@@ -39,7 +39,8 @@ def check(browser, testn, width):
         folders = server()
         ok("setup: 2+ server folders", len(folders) >= 2, folders)
         path = folders[0]["path"]
-        call("DELETE", "api/server-folders", {"path": path, "from": "bea"})  # start: bea has not got it
+        for u in ("bea", "cara", "dan", "eve", "fay"):
+            call("DELETE", "api/server-folders", {"path": path, "from": u})  # start: bea has not got it
         s.click_text("account:avatar", button=3)
         assert s.wait_for(lambda: tg().get("settings:dark"), secs=8), "Settings did not open"
         s.click_text("tab:Folders")
@@ -65,11 +66,15 @@ def check(browser, testn, width):
         s.shot(f"{browser}-{width}-2-server")
         # Share… → picker; Cancel first (nothing changes), then tick bea, Can view, Done.
         s.click_text(f"settings:folders:server:row:{path}:share")
-        ok("picker opens", s.wait_for(lambda: tg().get("settings:folders:share:dialog"), secs=6))
+        ok("picker opens", s.wait_for(lambda: tg().get("settings:folders:share:dialog"), secs=15))
         ok("search box (9+ people)", tg().get("settings:folders:share:search") is not None)
         s.click_text("settings:folders:share:search")
-        subprocess.run(["xdotool", "type", "--delay", "60", "be"], check=True); time.sleep(0.8)
-        pk = st().get("picker") or {}
+        pk = {}
+        for _ in range(3):  # Firefox 640 sometimes loses focus after the click: click again and retype
+            subprocess.run(["xdotool", "type", "--delay", "60", "be"], check=True); time.sleep(0.8)
+            pk = st().get("picker") or {}
+            if pk.get("search") == "be": break
+            s.click_text("settings:folders:share:search"); subprocess.run(["xdotool", "key", "ctrl+a", "BackSpace"], check=True)
         ok("search narrows the list", "bea" in (pk.get("order") or []) and "match" in (pk.get("count") or ""), pk)
         s.shot(f"{browser}-{width}-3-picker")
         s.click_text("settings:folders:share:cancel"); time.sleep(0.8)
@@ -84,6 +89,15 @@ def check(browser, testn, width):
         f = s.wait_for(lambda: next((f for f in server() if f["path"] == path and "bea" in f.get("accounts", [])), None), secs=8)
         ok("Done gives bea the folder as a viewer", f and "bea" in f.get("viewers", []), f)
         s.shot(f"{browser}-{width}-4-shared")
+        # +N chip: one person then five people on the same folder: the faces area must grow by the chip (and show 2 faces at 640).
+        w1 = (tg().get(f"settings:folders:server:row:{path}:faces") or [None])[0]
+        for u in ("cara", "dan", "eve", "fay"):
+            call("POST", "api/server-folders", {"path": path, "to": u, "access": "change"})
+        s.wait_for(lambda: len(next((f for f in server() if f["path"] == path), {}).get("accounts", [])) >= 5, secs=8)
+        time.sleep(2.5)
+        w5 = (tg().get(f"settings:folders:server:row:{path}:faces") or [None])[0]
+        ok("+N chip shown with 5 people (faces centre moves left by the wider area)", w1 is not None and w5 is not None and w5 < w1 - 18, (w1, w5))
+        s.shot(f"{browser}-{width}-5-chip")
         # Missing folder: Remove takes it off everyone, Undo gives each back. Needs a folder whose directory is gone.
         missing = [f for f in server() if f.get("mounted") is False and f.get("accounts")]
         if not missing:

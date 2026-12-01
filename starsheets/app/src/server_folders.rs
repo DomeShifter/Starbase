@@ -43,7 +43,7 @@ impl ServerRow {
 /// The rows from `GET api/server-folders` (`folders`): one per folder, never one per person.
 pub fn rows(v: &Json) -> Vec<ServerRow> {
     let strs = |x: &Json| x.as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect::<Vec<_>>();
-    v["folders"]
+    let mut out: Vec<ServerRow> = v["folders"]
         .as_array()
         .into_iter()
         .flatten()
@@ -68,7 +68,10 @@ pub fn rows(v: &Json) -> Vec<ServerRow> {
                     .collect(),
             }
         })
-        .collect()
+        .collect();
+    // Missing folders last (stable: the server's order is kept inside each group).
+    out.sort_by_key(|r| !r.mounted);
+    out
 }
 
 /// One request to `api/server-folders`: give (POST "to", with access) or take off (DELETE "from").
@@ -289,8 +292,8 @@ mod tests {
         assert_eq!(r.len(), 5);
         assert_eq!(r[0].people, vec![("james".into(), Access::Change), ("aurelie".into(), Access::Change), ("claude".into(), Access::View)]);
         assert_eq!(r[1].detail(), "Network drive, not in backups");
-        assert_eq!(r[3].detail(), "Missing. Put it back, or remove it.");
-        assert_eq!(r[4].detail(), "In backups \u{b7} not given to anyone yet");
+        assert_eq!(r[3].detail(), "In backups \u{b7} not given to anyone yet");
+        assert_eq!(r[4].detail(), "Missing. Put it back, or remove it.");
         // Drawn: one row per folder, one button each (Share… or Remove), no "Add to" rows.
         let r2 = r.clone();
         let mut h = Harness::builder().with_size(vec2(1280.0, 720.0)).build_ui(move |ui| {
@@ -312,7 +315,7 @@ mod tests {
     #[test]
     fn remove_all_then_undo_gives_each_person_back_their_access() {
         let r = rows(&server());
-        let (off, back) = remove_all(&r[3]);
+        let (off, back) = remove_all(&r[4]);
         assert_eq!(off.len(), 2);
         assert!(off.iter().all(|c| !c.give && c.path == "old"));
         assert_eq!(off[0].body()["from"], "james");
