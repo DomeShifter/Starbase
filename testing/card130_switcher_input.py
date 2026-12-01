@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-01T20:54:20Z
+# Last updated: 2026-12-01T21:49:22Z
 """Card 130 step E: ONE app switcher everywhere (written, not yet run: the verify helper runs it).
 Run:  card130_switcher_input.py http://<host>:<port> --browser chromium|firefox [--user NAME]
 Expects, in EVERY app (drive, photos, sheets, docs, slides, kanban, notes): clicking the app's own logo (target
@@ -58,6 +58,9 @@ def main():
                 # seed.py's folders are inside My Files: Library shows only the top folder unless "Include subfolders"
                 rec("photos smoke: Photos on for My Files", S.ctx.request.post(S.base + "/api/photos/enable?folder=").status == 200)
                 go("photos"); S.click_text("photos:scope:all"); time.sleep(3)
+                if not S.wait_for(lambda: "photos:tile:0" in targets(), secs=8) and "empty:Show all photos" in targets():
+                    print("NOTE photos: 0 pictures until 'Show all photos' (known main bug, compare127 item 11)", flush=True)
+                    S.click_text("empty:Show all photos"); time.sleep(3)
             rec("photos smoke: photo tiles shown", bool(S.wait_text("photos:tile:0", secs=30)))
             r = targets().get("photos:tile:0")
             if r: wx, wy = (int(r[0]) + 20, int(r[1]) + 20) if isinstance(r, (list, tuple)) else (int(r["x"]) + 20, int(r["y"]) + 20)
