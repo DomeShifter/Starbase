@@ -37,6 +37,18 @@ impl Role {
             Role::Owner => "owner",
         }
     }
+    /// The same access in the apps' words, for the shared sharing rules
+    /// (`starbase_design::share_rule`); `None` for no access.
+    pub fn shared(self) -> Option<starbase_design::Role> {
+        use starbase_design::Role as R;
+        Some(match self {
+            Role::None => return None,
+            Role::View => R::Viewer,
+            Role::Comment => R::Commenter,
+            Role::Edit => R::Editor,
+            Role::Owner => R::Owner,
+        })
+    }
     fn parse(s: &str) -> Role {
         match s {
             "view" => Role::View,
@@ -440,44 +452,112 @@ pub fn describe(store: &Store, item: Item, relpath: &str, you: Role) -> Value {
     json!({ "people": people, "link": share.link.name(), "keep_location": share.keep_location, "you": you.name(), "folder": matches!(item, Item::Folder(_)), "public": public })
 }
 
-/// Applies the Share dialog's changes: `people` maps username → "view", "comment", "edit" or
-/// "remove"; `link` is "none", "view", "comment" or "edit".
-pub fn update(store: &Store, item: Item, relpath: &str, body: &Value) -> Result<(), String> {
+/// Applies a sharing request from someone with access `you`, as a PER-PERSON DIFF (card 159):
+/// `people` maps username → "view", "comment", "edit" or "remove", and only the people named
+/// change (everyone else keeps their place and role); `link` (General access: "none", "view",
+/// "comment" or "edit"), `keep_location` and `public` change only when sent. The rules are the
+/// apps' own (`starbase_design::share_rule`): anyone who can change the item may share it, up to
+/// their own role; only the owner changes the owner, the public link and `keep_location`.
+///
+/// The old whole-record request (every person, `link`, `keep_location` and `public`, what the
+/// apps' Share dialogs send until card 159 step C) keeps working: a person sent back unchanged,
+/// and an owner-only field sent back with the value it already has, change nothing and are never
+/// refused. A deleted account still on the list never blocks a save: it is left out and named in
+/// the returned list (the reply's `skipped`). The route runs this inside `gate`'s `blocking()` closure, which holds `app.lock`, so requests run
+/// one at a time and
+/// two people saving at once both land, person by person; the last write for one person wins.
+/// Errors are (HTTP status, message): 403 for a rule, 400 for a bad request.
+pub fn update(store: &Store, item: Item, relpath: &str, body: &Value, you: Role) -> Result<Vec<String>, (u16, String)> {
+    use starbase_design::share_rule::{self, OwnerOnly};
     if crate::mounts::private_path(relpath) {
-        return Err("Files and folders on account mounts are private.".into());
+        return Err((400, "Files and folders on account mounts are private.".into()));
+    }
+    let me = you.shared().unwrap_or_default();
+    let owner_side = you == Role::Owner;
+    let refuse = |m: &str| (403u16, m.to_string());
+    if !share_rule::may_share(me) {
+        return Err(refuse(share_rule::NOT_YOURS));
     }
     let mut share = get(store, item);
     let owner = owner_of(store, relpath);
-    let known: Vec<String> = auth::users(store).into_iter().map(|u| u.username).collect();
+    let known: std::collections::HashSet<String> = auth::users(store).into_iter().map(|u| u.username).collect();
+    let mut skipped = Vec::new();
     if let Some(people) = body.get("people").and_then(Value::as_object) {
         for (username, role) in people {
             let role = role.as_str().unwrap_or("");
             if *username == owner {
-                continue;
+                if owner_side {
+                    continue;
+                }
+                return Err(refuse(OwnerOnly::Owner.refusal()));
             }
-            share.people.retain(|(u, _)| u != username);
-            if role != "remove" {
-                if !known.contains(username) {
-                    return Err(format!("There's no account called {username}."));
+            let from = share.people.iter().find(|(u, _)| u == username).map(|(_, r)| *r);
+            let to = match role {
+                "remove" => None,
+                _ => match Role::parse(role) {
+                    Role::None => return Err((400, "A person can view, comment or edit.".into())),
+                    r => Some(r),
+                },
+            };
+            if to.is_some() && !known.contains(username) {
+                if from.is_some() {
+                    skipped.push(username.clone());
+                    continue;
                 }
-                let r = Role::parse(role);
-                if r == Role::None {
-                    return Err("A person can view, comment or edit.".into());
-                }
-                share.people.push((username.clone(), r));
+                return Err((400, format!("There's no account called {username}.")));
+            }
+            share_rule::may_set_person(me, from.and_then(Role::shared), to.and_then(Role::shared)).map_err(refuse)?;
+            match (from, to) {
+                (Some(a), Some(b)) if a == b => {}
+                (Some(_), Some(r)) => share.people.iter_mut().filter(|(u, _)| u == username).for_each(|p| p.1 = r),
+                (None, Some(r)) => share.people.push((username.clone(), r)),
+                (_, None) => share.people.retain(|(u, _)| u != username),
             }
         }
     }
     if let Some(link) = body.get("link").and_then(Value::as_str) {
-        share.link = Role::parse(link);
+        let to = Role::parse(link);
+        share_rule::may_set_general(me, share.link.shared(), to.shared()).map_err(refuse)?;
+        share.link = to;
     }
-    if let Some(k) = body.get("keep_location").and_then(Value::as_bool) {
+    if let Some(k) = body.get("keep_location").and_then(Value::as_bool)
+        && k != share.keep_location
+    {
+        if !owner_side {
+            return Err(refuse(OwnerOnly::KeepLocation.refusal()));
+        }
         share.keep_location = k;
     }
     if let Item::File(id) = item {
-        crate::publiclink::update(store, id, body)?;
+        if owner_side {
+            crate::publiclink::update(store, id, body).map_err(|e| (400, e))?;
+        } else if crate::publiclink::would_change(store, id, body) {
+            return Err(refuse(OwnerOnly::PublicLink.refusal()));
+        }
+    } else if !owner_side && body.get("public").and_then(|p| p.get("on")).and_then(Value::as_bool) == Some(true) {
+        return Err(refuse(OwnerOnly::PublicLink.refusal()));
     }
-    set(store, item, &share).map_err(|e| e.to_string())
+    set(store, item, &share).map_err(|e| (500, e.to_string()))?;
+    Ok(skipped)
+}
+
+/// The reply to a sharing save: the fresh settings ([`describe`]) plus `skipped`, the deleted
+/// accounts left out, and a `note` about them for the message bar.
+pub fn saved(store: &Store, item: Item, relpath: &str, you: Role, skipped: Vec<String>) -> Value {
+    let mut v = describe(store, item, relpath, you);
+    if !skipped.is_empty() {
+        v["note"] = json!(format!(
+            "{} no longer {} an account here, so nothing changed for them.",
+            skipped.join(", "),
+            if skipped.len() == 1 { "has" } else { "have" }
+        ));
+    }
+    v["skipped"] = json!(skipped);
+    v
 }
 
 // Tests: spaces.rs (folder sharing, migration) and parity.py (the HTTP side).
+
+#[cfg(test)]
+#[path = "sharing_tests.rs"]
+mod tests;
