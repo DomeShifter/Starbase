@@ -121,7 +121,7 @@ pub fn message_bar_in(ui: &mut Ui, look: &Look, width: f32, words: &str, action:
 
 fn bar_body(ui: &mut Ui, look: &Look, width: f32, words: &str, action: Option<&str>, second: Option<&str>, close: bool) -> MessageBarOut {
     let (bg, fg, act) = colours(look);
-    let pad = space::L;
+    let pad = space::L + space::XS; // 20 px, the mockup (card 174)
     // With actions and no ×, the last action's words end `pad + ACTION_PAD` from the edge (mockup 174: 20 px).
     let right = if close || action.is_none() { space::S } else { pad - ACTION_PAD };
     Frame::new()
