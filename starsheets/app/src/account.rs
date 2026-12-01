@@ -326,6 +326,8 @@ enum Reply {
     /// Card 170: the server refused a Settings folder (400 with `inside`) or would take others
     /// off the list to save it (409 with `would_remove`).
     PathRefused(Json),
+    /// Card 170: the dry-run check found nothing in the way of the picked folder.
+    PathOk,
     /// A settings save was refused (409): another device changed them first. The answer holds what is there now (`current` = backups, `user` = account).
     Conflict(Json),
     /// The account details as the server has them now (read when the window regains focus).
@@ -580,6 +582,10 @@ enum Dialog {
 struct PathEditor {
     kind: &'static str,
     id: Option<String>,
+    /// Card 170: the picked folder last sent for a dry-run check (place id, "a/b"), and whether
+    /// its answer is still out (one at a time, so each answer belongs to `checked`).
+    checked: Option<(String, String)>,
+    waiting: bool,
     pick: crate::folderpick::FolderPick,
 }
 
@@ -1127,16 +1133,22 @@ impl Account {
                         editor.pick.set_places(places);
                     }
                 }
+                Reply::PathOk => {
+                    if let Some(editor) = &mut self.path_editor {
+                        editor.waiting = false;
+                    }
+                }
                 Reply::PathRefused(v) => {
                     if let Some(editor) = &mut self.path_editor {
+                        editor.waiting = false;
+                        let (place, at) = editor.checked.clone().unwrap_or_default();
                         match v["would_remove"].as_array() {
                             Some(list) => {
                                 let names: Vec<String> = list.iter().map(entry_name).collect();
-                                let into = editor.pick.main_label();
-                                let into = into.split_once(' ').map_or(into.as_str(), |(_, n)| n).to_string();
-                                editor.pick.warn(&removal_warning(&names, &into), &format!("Save and remove {}", names.len()));
+                                let into = crate::folderpick::short_name(&at).to_string();
+                                editor.pick.warn(&place, &at, &removal_warning(&names, &into), &format!("Save and remove {}", names.len()));
                             }
-                            None => editor.pick.refuse(v["error"].as_str().unwrap_or("This is already in Folders.")),
+                            None => editor.pick.refuse(&place, &at, v["error"].as_str().unwrap_or("This is already in Folders.")),
                         }
                     }
                 }
@@ -2182,13 +2194,25 @@ impl Account {
         if let Ask::Browse { place, at } = pick.browse() {
             Self::browse_path(&self.inbox, ctx, &place, &at);
         }
-        self.path_editor = Some(PathEditor { kind, id, pick });
+        self.path_editor = Some(PathEditor { kind, id, pick, checked: None, waiting: false });
     }
 
     /// The open folder picker: browse, cancel, or save the chosen folder to the list.
     fn picker_ui(&mut self, ctx: &egui::Context, username: &str) {
         use crate::folderpick::Ask;
         let Some(editor) = self.path_editor.as_mut() else { return };
+        // Card 170: ask the server about each picked folder at once (dry run, same rules as Save),
+        // so a refusal or a removal warning shows before Save.
+        if let Some(choice) = editor.pick.choice().filter(|c| !editor.waiting && editor.checked.as_ref() != Some(c))
+            && let Some(path) = crate::folderlist::join_root(username, &self.mounts, &choice.0, &choice.1)
+        {
+            let url = match &editor.id {
+                Some(id) => format!("api/library-paths/{}/{id}", editor.kind),
+                None => format!("api/library-paths/{}", editor.kind),
+            };
+            (editor.checked, editor.waiting) = (Some(choice), true);
+            call(&self.inbox, ctx, Method::Post, &url, Some(json!({"path": path, "check": true})), |_| Reply::PathOk);
+        }
         match editor.pick.show(ctx) {
             None => {}
             Some(Ask::Browse { place, at }) => Self::browse_path(&self.inbox, ctx, &place, &at),
@@ -2198,6 +2222,8 @@ impl Account {
                 if self.busy {
                     return;
                 }
+                // A refusal of the real save belongs to this folder too.
+                (editor.checked, editor.waiting) = (Some((place.clone(), at.clone())), true);
                 let Some(path) = crate::folderlist::join_root(username, &self.mounts, &place, &at) else { return };
                 match id {
                     Some(id) => {
@@ -3598,5 +3624,69 @@ mod folders_strip_tests {
             assert!(strip.is_none(), "member at {width} has a strip");
             assert_eq!(user.iter().map(|x| x.1).collect::<Vec<_>>(), [0, 0, 0], "member at {width}: {user:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod card170_settings_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    /// The Folders tab with the picker open on `at`, after the server answered with `said`
+    /// (frames S1 and S2). Returns the Folders snapshot.
+    fn folders_with_answer(at: &str, said: impl Fn(&mut crate::folderpick::FolderPick)) -> (Json, Vec<String>) {
+        ME.with(|m| *m.borrow_mut() = Some(Me { username: "ada".into(), owner: false, ..Me::default() }));
+        let mut acc = Account::default();
+        acc.paths = Some(json!({"drive": [{"id": "m1", "path": "srv/media/Music", "label": ""}], "photos": [], "photos_mode": "all", "photos_only": []}));
+        let mut pick = crate::folderpick::FolderPick::new("Choose a folder for Drive to show", "Add", "settings:folders:drive", acc.mount_places(), "", at);
+        said(&mut pick);
+        acc.path_editor = Some(PathEditor { kind: "drive", id: None, pick, checked: Some((String::new(), at.into())), waiting: true });
+        let mut h = Harness::builder().with_size(egui::vec2(1000.0, 720.0)).build_ui_state(|ui, acc: &mut Account| acc.folders_ui(ui, &ui.ctx().clone()), acc);
+        h.run();
+        h.run();
+        let words = ["This is already in Folders, inside Family archive.", "Save and remove 1"]
+            .iter()
+            .filter(|w| h.query_by_label_contains(w).is_some())
+            .map(|w| w.to_string())
+            .collect();
+        (FOLDERS_STATE.with(|s| s.borrow().clone()), words)
+    }
+
+    #[test]
+    fn s1_a_folder_inside_a_listed_one_is_refused_before_save() {
+        let (state, words) = folders_with_answer("Family archive/2019", |p| p.refuse("", "Family archive/2019", "This is already in Folders, inside Family archive."));
+        assert_eq!(state["editor"]["message"]["tone"], "refused", "{state}");
+        assert_eq!(state["editor"]["main_on"], false, "Save stays greyed");
+        assert!(words.contains(&"This is already in Folders, inside Family archive.".to_string()), "{words:?}");
+    }
+
+    #[test]
+    fn s2_a_bigger_folder_warns_and_save_says_so() {
+        let text = removal_warning(&["Music".to_string()], "media");
+        let (state, words) = folders_with_answer("media", |p| p.warn("", "media", &text, "Save and remove 1"));
+        assert_eq!(state["editor"]["message"]["text"], text.as_str());
+        assert_eq!((state["editor"]["main"].as_str(), state["editor"]["main_on"].as_bool()), (Some("Save and remove 1"), Some(true)));
+        assert!(words.contains(&"Save and remove 1".to_string()), "{words:?}");
+    }
+
+    #[test]
+    fn s3_photos_look_for_pictures_in_only_these_folders() {
+        ME.with(|m| *m.borrow_mut() = Some(Me { username: "ada".into(), owner: false, ..Me::default() }));
+        let mut acc = Account::default();
+        acc.paths = Some(json!({
+            "drive": [], "photos_mode": "only",
+            "photos_only": [{"id": "p1", "path": "ada/Pictures", "label": ""}, {"id": "p2", "path": "ada/Phone/Camera uploads", "label": ""}],
+            "photos": [{"id": "o1", "path": "srv/family", "label": "Family archive"}],
+        }));
+        let mut h = Harness::builder().with_size(egui::vec2(960.0, 1400.0)).build_ui_state(|ui, acc: &mut Account| acc.photos_look_ui(ui, &ui.ctx().clone()), acc);
+        h.run();
+        h.run();
+        for w in ["Look for pictures in", "All of My files", "Only these folders inside it", "Other folders", "Pictures", "Camera uploads", "Family archive"] {
+            assert!(h.query_by_label_contains(w).is_some(), "missing {w}");
+        }
+        let state = PHOTOS_LOOK_STATE.with(|s| s.borrow().clone());
+        assert_eq!(state["mode"], "only");
+        assert_eq!(state["photos_only"].as_array().map(Vec::len), Some(2), "{state}");
+        assert!(house::target_rect(h.ctx(), "settings:photos:look:all").is_some());
     }
 }

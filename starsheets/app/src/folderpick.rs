@@ -107,8 +107,8 @@ fn short_places(mut places: Vec<Place>) -> Vec<Place> {
 
 /// See [`FolderPick::refuse`] and [`FolderPick::warn`].
 struct Said {
-    place: usize,
-    target: Vec<String>,
+    place: String,
+    at: String,
     tone: MessageTone,
     text: String,
     main: Option<String>,
@@ -211,19 +211,28 @@ impl FolderPick {
 
     /// The server refused the folder the main button would use now: `why` shows under the
     /// picker in red and the main button stays off until another folder is chosen.
-    pub fn refuse(&mut self, why: &str) {
-        self.said = Some(Said { place: self.place, target: self.target(), tone: MessageTone::Problem, text: why.into(), main: None });
+    /// `place`/`at` are the folder the answer is about (see [`Self::choice`]); a late answer
+    /// for a folder no longer chosen shows nothing.
+    pub fn refuse(&mut self, place: &str, at: &str, why: &str) {
+        self.said = Some(Said { place: place.into(), at: at.into(), tone: MessageTone::Problem, text: why.into(), main: None });
     }
 
     /// Saving the folder the main button would use now also changes something else: `text`
     /// shows in amber and the main button reads `main` (e.g. "Save and remove 1").
-    pub fn warn(&mut self, text: &str, main: &str) {
-        self.said = Some(Said { place: self.place, target: self.target(), tone: MessageTone::Warning, text: text.into(), main: Some(main.into()) });
+    pub fn warn(&mut self, place: &str, at: &str, text: &str, main: &str) {
+        self.said = Some(Said { place: place.into(), at: at.into(), tone: MessageTone::Warning, text: text.into(), main: Some(main.into()) });
+    }
+
+    /// The folder the main button would use now (place id, "a/b"), once the list has loaded:
+    /// the caller asks the server about it as soon as it changes (card 170).
+    pub fn choice(&self) -> Option<(String, String)> {
+        (!self.loading).then(|| (self.place_id().to_string(), self.target().join("/")))
     }
 
     /// The server's answer, if it is about the folder chosen now.
     fn said_now(&self) -> Option<&Said> {
-        self.said.as_ref().filter(|s| s.place == self.place && s.target == self.target())
+        let (place, at) = (self.place_id(), self.target().join("/"));
+        self.said.as_ref().filter(|s| s.place == place && s.at == at)
     }
 
     /// Whether the main button now confirms a warning (send it again with the extra change allowed).
@@ -617,7 +626,7 @@ mod tests {
         let mut p = pick();
         p.select(0);
         let before = p.main_label();
-        p.refuse("This is already in Folders, inside Family archive.");
+        p.refuse("", "Pictures/2024", "This is already in Folders, inside Family archive.");
         assert!(!p.main_on());
         assert_eq!(p.snapshot()["message"], json!({"tone": "refused", "text": "This is already in Folders, inside Family archive."}));
         p.select(2);
@@ -633,7 +642,7 @@ mod tests {
         let mut p = pick();
         p.select(0);
         assert!(!p.warned());
-        p.warn("Saving will remove \u{201c}Music\u{201d} from the list.", "Save and remove 1");
+        p.warn("", "Pictures/2024", "Saving will remove \u{201c}Music\u{201d} from the list.", "Save and remove 1");
         assert!(p.main_on() && p.warned());
         assert_eq!(p.main_label(), "Save and remove 1");
         assert_eq!(p.snapshot()["message"]["tone"], "warning");
