@@ -21,6 +21,7 @@ use super::photos::{LARGE, ORIGINAL, PhotoMode, SCREEN, SMALL, date_label};
 use crate::house;
 use crate::store::Backend;
 use serde_json::{Value as Json, json};
+use starbase_design::ui as sui;
 
 /// Slideshow intervals offered (seconds).
 pub(super) const EVERY: [f64; 3] = [3.0, 5.0, 10.0];
@@ -293,6 +294,14 @@ fn row_rect(ui: &egui::Ui, top: f32) -> Rect {
 /// The Info panel's id in the shared side panel's memory (card #54).
 const INFO_PANEL: &str = "photos-info";
 
+/// True while the viewer's keys belong to a text box (an album picker, an Info field).
+/// `editing`: an Info field had the keys last frame. egui lets go of focus on Escape (and
+/// moves it on Tab) before any widget runs, so `focused()` alone is already empty in the
+/// very frame that Escape/Tab arrives: the viewer then took Escape and closed Info.
+pub(super) fn typing(ctx: &egui::Context, busy: bool, editing: bool) -> bool {
+    busy || editing || ctx.memory(|m| m.focused().is_some())
+}
+
 pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bool {
     if pm.viewer.is_none() || pm.pics.is_empty() {
         pm.viewer = None;
@@ -326,7 +335,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
     let mut place: Option<(f64, f64)> = None;
     let mut toggle_raw = false;
     // Not while an album picker or a text box has the keys (typing "l" in its search box).
-    let typing = pm.pick_busy() || ctx.memory(|m| m.focused().is_some());
+    let typing = typing(ctx, pm.pick_busy(), v.info && pm.info_edit.is_some());
     // Keys first, so nothing behind the viewer gets them.
     if !typing {
         ctx.input_mut(|i| {
@@ -586,7 +595,9 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         // the ⋮ menu, and the slideshow's speed and shuffle live on its own strip at the bottom.
         let guest = pm.guest();
         let rows = more_rows(guest, pm.in_library(), pm.open_album().is_some());
+        let words = bar_ui.max_rect().width() >= BAR_WORDS_MIN;
         bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = starbase_design::current::size::VIEW_BAR_GAP;
             if guest.is_none() && button(ui, "white_delete", "Move to bin (Delete)") {
                 acts.push(super::photos::Act::Delete);
             }
@@ -610,10 +621,16 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                 download(&id);
                 crate::house::toast(ctx, "Downloading the original");
             }
-            if toggle(ui, "white_info", "Info (I)", v.info) {
+            // The Share dialog lives in the web app only (the desktop app has no server sharing).
+            #[cfg(target_arch = "wasm32")]
+            if guest.is_none() && bar_pill(ui, "share", "Share", 100.0, "Share", false, words, "viewer:share") {
+                let name = pm.pics.get(v.index()).map(|p| p.name.clone()).unwrap_or_default();
+                crate::share::share_item(ctx, false, &id, &name);
+            }
+            if bar_round(ui, "info", "Info (I)", v.info) {
                 v.info = !v.info;
             }
-            if guest.is_none() && bar_text(ui, Some("edit"), "Edit", "Edit (E)", true, "viewer:edit").clicked() {
+            if guest.is_none() && bar_pill(ui, "edit", "Edit", 88.0, "Edit (E)", true, words, "viewer:edit") {
                 edit = true;
             }
             if raw_file.is_some() {
@@ -785,6 +802,13 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             }
             if let Some((f, t)) = o.save {
                 pm.save_info(ctx, store, &p.id, info_with(&d, &f, &t));
+                // This frame drew the old value; draw again now so the saved text shows at once
+                // (on the web nothing else would repaint until the next mouse move).
+                ctx.request_repaint();
+            }
+            if let Some(f) = o.folder {
+                pm.out.push(super::photos::Out::Folder(f, false));
+                open = false;
             }
             if let Some((word, keep)) = o.ai {
                 pm.ai_tag(ctx, store, &p.id, &word, keep);
@@ -911,13 +935,21 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
     let default_title = match (people.is_empty(), &year) {
         (false, Some(y)) => format!("{} / {y}", people.join(", ")),
         (false, None) => people.join(", "),
-        (true, Some(y)) => format!("Add a title ({y})"),
         _ => "Add a title".into(),
     };
-    let mut out = vec![
-        Sec::Edit("title", "Title", "edit", text(&i["title"]), default_title),
-        Sec::Edit("caption", "Caption", "description", text(&i["caption"]), x["description"].as_str().map_or("Add a caption".into(), str::to_string)),
+    // Facts first (when, where, who, camera, file), then what people type (card-info, option A).
+    // "Description" is the word Google Photos and Immich use; the stored field stays `caption`.
+    let words = [
+        Sec::Edit("title", "Title", "format_size", text(&i["title"]), default_title),
+        Sec::Edit(
+            "caption",
+            "Description",
+            "description",
+            text(&i["caption"]),
+            x["description"].as_str().map_or("Add a description".into(), str::to_string),
+        ),
     ];
+    let mut out = vec![];
     let format = p.name.rsplit_once('.').map(|(_, e)| e.to_uppercase()).unwrap_or_default();
     let mut file = vec![("Name", p.name.clone())];
     if let Some(f) = d["folder"].as_str().filter(|f| !f.is_empty()) {
@@ -931,7 +963,7 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
         files.extend(p.stack.iter().map(|f| format!("{}, {}", f.name, human(f.size))));
         file.push(("Files", files.join("\n")));
     }
-    out.push(Sec::Facts("File", "image", file));
+    let file_sec = Sec::Facts("File", "image", file);
     let mut date = vec![];
     if let Some(t) = p.taken.as_deref().filter(|t| t.len() >= 10)
         && let (Ok(y), Ok(m), Ok(dd)) = (t[..4].parse::<i32>(), t[5..7].parse::<u32>(), t[8..10].parse::<u32>())
@@ -943,6 +975,19 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
         date.push(("Time zone", format!("UTC{z}")));
     }
     out.push(Sec::Facts("Date", "event", date));
+    if let Some((lat, lon)) = p.gps {
+        let mut place = vec![];
+        if let Some(pl) = &p.place {
+            place.push(("Place", pl.clone()));
+        }
+        place.push(("Position", format!("{lat:.4}, {lon:.4}")));
+        if let Some(a) = num(&x["alt"]) {
+            place.push(("Altitude", format!("{a:.0} m")));
+        }
+        out.push(Sec::Facts("Place", "location_on", place));
+        out.push(Sec::Map(lat, lon));
+    }
+    out.push(Sec::People);
     let mut cam = vec![];
     let camera = [x["make"].as_str(), x["model"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(" ");
     if !camera.is_empty() {
@@ -971,19 +1016,7 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
         lens.push(("Optics", optics.join(", ")));
     }
     out.push(Sec::Facts("Lens", "zoom_in", lens));
-    if let Some((lat, lon)) = p.gps {
-        let mut place = vec![];
-        if let Some(pl) = &p.place {
-            place.push(("Place", pl.clone()));
-        }
-        place.push(("Position", format!("{lat:.4}, {lon:.4}")));
-        if let Some(a) = num(&x["alt"]) {
-            place.push(("Altitude", format!("{a:.0} m")));
-        }
-        out.push(Sec::Facts("Place", "location_on", place));
-        out.push(Sec::Map(lat, lon));
-    }
-    out.push(Sec::People);
+    out.push(file_sec);
     if !albums.is_empty() {
         out.push(Sec::Albums);
     }
@@ -993,10 +1026,11 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
     if !ai.is_empty() {
         out.push(Sec::AiTags(ai));
     }
+    out.extend(words);
     for (k, label, icon, exif) in [
         ("subject", "Subject", "sticky_note_2", None),
-        ("copyright", "Copyright", "description", x["copyright"].as_str()),
-        ("artist", "Artist", "group", x["artist"].as_str()),
+        ("copyright", "Copyright", "copyright", x["copyright"].as_str()),
+        ("artist", "Artist", "palette", x["artist"].as_str()),
         ("licence", "Licence", "language", None),
     ] {
         out.push(Sec::Edit(k, label, icon, text(&i[k]), exif.map_or_else(|| format!("Add {}", label.to_lowercase()), str::to_string)));
@@ -1147,8 +1181,8 @@ fn unnamed_label(n: u64) -> String {
 /// The faces' size in the Info panel's People section.
 const FACE_D: f32 = 28.0;
 
-/// How wide the labels' column is in the Info panel.
-const INFO_LABEL_W: f32 = 88.0;
+/// Below this bar width the Edit and Share pills show their icon only.
+const BAR_WORDS_MIN: f32 = 960.0;
 
 /// One fact row in the Info panel: dim label, then the value (album names as links).
 fn info_row(
@@ -1158,36 +1192,39 @@ fn info_row(
     v: &str,
     albums: &[&super::photos::albums::Card],
     go: &mut Option<super::photos::albums::Card>,
+    folder: &mut Option<String>,
 ) {
-    c.horizontal_top(|row| {
-        row.spacing_mut().item_spacing.x = 0.0;
-        let (lab, _) = row.allocate_exact_size(vec2(INFO_LABEL_W, house::BODY + house::XS), Sense::hover());
-        row.painter().text(
-            pos2(lab.left(), lab.center().y),
-            egui::Align2::LEFT_CENTER,
-            k,
-            egui::FontId::proportional(house::NOTE),
-            house::VIEW_BAR_DIM,
-        );
-        row.vertical(|val| {
-            val.set_width(val.available_width());
-            val.spacing_mut().item_spacing.y = house::XS;
-            if k == "Albums" {
-                for (n, a) in albums.iter().enumerate() {
-                    let r = val.add(egui::Label::new(RichText::new(&a.name).size(house::BODY).color(house::VIEW_BAR_LINK)).sense(Sense::click()));
-                    house::target(ctx, &format!("viewer:info:album:{n}"), r.rect);
-                    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if r.hovered() {
-                        val.painter().hline(r.rect.x_range(), r.rect.bottom(), egui::Stroke::new(1.0, house::VIEW_BAR_LINK));
-                    }
-                    if r.clicked() {
-                        *go = Some((*a).clone());
-                    }
+    sui::info_row(c, k, |val| {
+        if k == "Albums" {
+            for (n, a) in albums.iter().enumerate() {
+                let r = sui::info_link(val, &a.name);
+                house::target(ctx, &format!("viewer:info:album:{n}"), r.rect);
+                if r.clicked() {
+                    *go = Some((*a).clone());
                 }
-            } else {
-                val.add(egui::Label::new(RichText::new(v).size(house::BODY).color(house::VIEW_BAR_TEXT)).wrap());
             }
-        });
+        } else if k == "Folder" {
+            // The folder's own name as a link (opens it in Photos' folder view), the server
+            // folders above it on a grey line so two folders of the same name differ.
+            let (name, above) = folder_label(v);
+            let r = val.horizontal(|h| {
+                h.spacing_mut().item_spacing.x = house::XS;
+                if let Some(img) = crate::icons::icon_in("folder", house::VIEW_BAR_LINK) {
+                    h.add(img.fit_to_exact_size(vec2(house::BODY + 2.0, house::BODY + 2.0)));
+                }
+                h.add(egui::Label::new(RichText::new(name).size(house::BODY).color(house::VIEW_BAR_LINK)).sense(Sense::click()))
+            });
+            let r = sui::link_hover(val, r.inner.on_hover_text("Open this folder in Photos"));
+            house::target(ctx, "viewer:info:folder", r.rect);
+            if r.clicked() {
+                *folder = Some(v.to_string());
+            }
+            if !above.is_empty() {
+                sui::info_note(val, &above);
+            }
+        } else {
+            sui::info_text(val, v);
+        }
     });
 }
 
@@ -1205,6 +1242,18 @@ struct InfoOut {
     map: Option<(Rect, f64, f64)>,
     /// An AI tag's button pressed: (word, true = Keep, false = Remove).
     ai: Option<(String, bool)>,
+    /// The folder link clicked: its server path (opens in Photos' folder view).
+    folder: Option<String>,
+}
+
+/// A folder path as the Info panel shows it: (the folder's own name, the folders above it joined
+/// with " › "). `ann/Trip/Day 1` → ("Day 1", "ann › Trip").
+pub(super) fn folder_label(path: &str) -> (String, String) {
+    let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    match parts.split_last() {
+        Some((last, above)) => (last.to_string(), above.join(" › ")),
+        None => (String::new(), String::new()),
+    }
 }
 
 /// A section heading in the Info panel: its icon, then the name in capitals.
@@ -1213,7 +1262,7 @@ struct InfoOut {
 /// tags) and Remove (wrong: gone for everyone). Targets: `viewer:info:ai-tags` (the row),
 /// `viewer:info:ai-tag:N`, `viewer:info:ai-keep:N`, `viewer:info:ai-remove:N`.
 fn ai_tags_row(c: &mut egui::Ui, ctx: &egui::Context, tags: &[(String, f64)], writable: bool, out: &mut Option<(String, bool)>) {
-    info_heading(c, "AI tags", "label");
+    info_heading(c, "AI tags", "photo_filter");
     let top = c.cursor().top();
     let chip = |ui: &mut egui::Ui, n: usize, word: &str, score: f64| {
         let r = egui::Frame::new()
@@ -1259,15 +1308,7 @@ fn ai_tags_row(c: &mut egui::Ui, ctx: &egui::Context, tags: &[(String, f64)], wr
 }
 
 fn info_heading(c: &mut egui::Ui, heading: &str, icon: &str) {
-    c.add_space(house::L);
-    c.horizontal(|h| {
-        h.spacing_mut().item_spacing.x = house::S;
-        if let Some(img) = crate::icons::icon_in(icon, house::VIEW_BAR_DIM) {
-            h.add(img.fit_to_exact_size(vec2(house::BODY + 2.0, house::BODY + 2.0)));
-        }
-        h.label(RichText::new(heading.to_uppercase()).size(house::CAPS).strong().color(house::VIEW_BAR_DIM));
-    });
-    c.add_space(house::M);
+    sui::info_heading(c, heading, &painter_for(icon));
 }
 
 /// After the shared side panel ran: test-hook state, test targets, and saving its state when it changed.
@@ -1310,9 +1351,20 @@ fn info_panel(
     let mut go = None;
     let mut who = None;
     let mut ai = None;
+    let mut folder = None;
     let mut lock = false;
+    let secs = info_sections(p, albums, d, names);
+    // Each Info field's saved value: a click on another field can take the edit before the field
+    // being left sees its lost focus (the browser order), so it is saved from here.
+    let saved: Vec<(&str, String)> = secs
+        .iter()
+        .filter_map(|s| match s {
+            Sec::Edit(f, _, _, v, _) => Some((*f, v.clone())),
+            _ => None,
+        })
+        .collect();
     egui::ScrollArea::vertical().auto_shrink([false, true]).show(c, |c| {
-        for sec in info_sections(p, albums, d, names) {
+        for sec in secs {
             let (heading, icon, rows) = match sec {
                 Sec::Facts(h, i, rows) => (h, i, rows),
                 Sec::Albums => ("Albums", "photo_library", vec![("Albums", String::new())]),
@@ -1324,34 +1376,41 @@ fn info_panel(
                 }
                 Sec::Edit(field, label, icon, value, ph) => {
                     info_heading(c, label, icon);
-                    let id = egui::Id::unique(("info_field", field));
-                    if let Some(e) = edit.as_mut().filter(|e| e.0 == field) {
-                        let te = if field == "caption" {
-                            egui::TextEdit::multiline(&mut e.1).desired_rows(2)
-                        } else {
-                            egui::TextEdit::singleline(&mut e.1)
+                    if writable {
+                        // Always the shared boxed field (dark colours), so leaving it does not
+                        // change the panel's height: the click that ends typing lands where it
+                        // was aimed (a shorter panel used to slide the folder link under it).
+                        let look = sui::Look::DARK;
+                        let editing = edit.as_ref().is_some_and(|e| e.0 == field);
+                        let mut shown = value.clone();
+                        let buf = match edit.as_mut().filter(|e| e.0 == field) {
+                            Some(e) => &mut e.1,
+                            None => &mut shown,
                         };
-                        let r = c.add(te.id(id).desired_width(f32::INFINITY).font(egui::FontId::proportional(house::BODY)).hint_text(ph.as_str()));
+                        let salt = format!("info_field:{field}");
+                        let r =
+                            if field == "caption" { sui::text_area(c, &look, &salt, buf, &ph) } else { sui::text_field(c, &look, &salt, buf, &ph) };
                         house::target(&ctx, &format!("viewer:info:field:{field}"), r.rect);
-                        if r.lost_focus() {
-                            if !ctx.input(|i| i.key_pressed(egui::Key::Escape)) && e.1.trim() != value.trim() {
-                                save = Some((field.to_string(), e.1.clone()));
+                        house::target(&ctx, &format!("viewer:info:edit:{field}"), r.rect);
+                        if editing && r.lost_focus() {
+                            let typed = edit.take().map(|e| e.1).unwrap_or_default();
+                            if !ctx.input(|i| i.key_pressed(egui::Key::Escape)) && typed.trim() != value.trim() {
+                                save = Some((field.to_string(), typed));
                             }
-                            *edit = None;
-                        } else if !r.has_focus() {
-                            r.request_focus();
+                        } else if !editing && (r.has_focus() || r.changed()) {
+                            // Another field still holds typed text: keep it (clicking away saves, like Tab).
+                            if let Some((f, typed)) = edit.take()
+                                && let Some((_, was)) = saved.iter().find(|s| s.0 == f)
+                                && typed.trim() != was.trim()
+                            {
+                                save = Some((f, typed));
+                            }
+                            *edit = Some((field.to_string(), shown));
                         }
                     } else {
                         let (shown, colour) = if value.is_empty() { (ph, house::VIEW_BAR_DIM) } else { (value.clone(), house::VIEW_BAR_TEXT) };
-                        let sense = if writable { Sense::click() } else { Sense::hover() };
-                        let r = c.add(egui::Label::new(RichText::new(shown).size(house::BODY).color(colour)).wrap().sense(sense));
+                        let r = c.add(egui::Label::new(RichText::new(shown).size(house::BODY).color(colour)).wrap());
                         house::target(&ctx, &format!("viewer:info:edit:{field}"), r.rect);
-                        if writable {
-                            let r = r.on_hover_cursor(egui::CursorIcon::Text).on_hover_text(format!("Edit {}", label.to_lowercase()));
-                            if r.clicked() {
-                                *edit = Some((field.to_string(), value));
-                            }
-                        }
                     }
                     continue;
                 }
@@ -1425,7 +1484,7 @@ fn info_panel(
                 if i > 0 {
                     c.add_space(house::S);
                 }
-                info_row(c, &ctx, k, v, albums, &mut go);
+                info_row(c, &ctx, k, v, albums, &mut go, &mut folder);
             }
         }
         if crate::home::LOCKED_PHOTOS_VISIBLE {
@@ -1438,7 +1497,7 @@ fn info_panel(
             lock = r.clicked();
         }
     });
-    InfoOut { go, lock, who, save, map, ai }
+    InfoOut { go, lock, who, save, map, ai, folder }
 }
 
 /// A white icon button on the dark bar (its hook target is `viewer:<icon>`).
@@ -1448,8 +1507,32 @@ fn button(ui: &mut egui::Ui, icon: &str, tip: &str) -> bool {
 
 /// A white icon button on the dark bar, lit when `on`.
 fn toggle(ui: &mut egui::Ui, icon: &str, tip: &str, on: bool) -> bool {
-    let r = house::icon_button(ui, icon, tip, on);
+    bar_round(ui, icon, tip, on)
+}
+
+/// Paints one of the app's icons (or the shared Share nodes) for the shared viewer bar pieces.
+fn painter_for(icon: &str) -> impl Fn(&egui::Ui, Rect, Color32) + '_ {
+    move |ui: &egui::Ui, r: Rect, c: Color32| {
+        if icon == "share" {
+            sui::share_icon(ui, r, c);
+        } else if let Some(img) = crate::icons::icon_in(icon, c) {
+            img.paint_at(ui, r);
+        }
+    }
+}
+
+/// A 40 px round toggle on the viewer bar (Info), from the shared block. Target `viewer:<icon>`.
+fn bar_round(ui: &mut egui::Ui, icon: &str, tip: &str, on: bool) -> bool {
+    let r = sui::view_bar_round(ui, &painter_for(icon), tip, on);
     house::target(ui.ctx(), &format!("viewer:{}", icon.trim_start_matches("white_")), r.rect);
+    r.clicked()
+}
+
+/// A 40 px pill on the viewer bar (Share, Edit), from the shared block.
+#[allow(clippy::too_many_arguments)] // mirrors the shared block's options plus the test target
+fn bar_pill(ui: &mut egui::Ui, icon: &str, label: &str, width: f32, tip: &str, outline: bool, words: bool, target: &str) -> bool {
+    let r = sui::view_bar_pill(ui, &painter_for(icon), label, width, tip, outline, words);
+    house::target(ui.ctx(), target, r.rect);
     r.clicked()
 }
 
@@ -1498,7 +1581,7 @@ mod tests {
         };
         assert_eq!(
             heads(&info_sections(&p, &[], &json!({}), &[])),
-            ["Title", "Caption", "File", "Date", "People", "Tags", "Subject", "Copyright", "Artist", "Licence"]
+            ["Date", "People", "File", "Tags", "Title", "Description", "Subject", "Copyright", "Artist", "Licence"]
         );
         p.width = 4032;
         p.height = 3024;
@@ -1511,16 +1594,16 @@ mod tests {
         assert_eq!(
             heads(&s),
             [
-                "Title",
-                "Caption",
-                "File",
                 "Date",
-                "Camera",
-                "Lens",
                 "Place",
                 "map",
                 "People",
+                "Camera",
+                "Lens",
+                "File",
                 "Tags",
+                "Title",
+                "Description",
                 "Subject",
                 "Copyright",
                 "Artist",
@@ -1535,8 +1618,40 @@ mod tests {
         assert_eq!((get("Exposure"), get("Optics")), ("ISO 640, 1/12 s".into(), "6.9 mm, ƒ/1.8, 26 mm (35 mm equiv.)".into()));
         assert_eq!((get("Position"), get("Altitude"), get("Size")), ("38.7200, -9.1400".into(), "12 m".into(), "JPG, 4032 × 3024 px, 3.1 MB".into()));
         assert_eq!(get("Keywords"), "Lisbon · Portugal · Trip · sea");
-        assert!(matches!(&s[0], Sec::Edit("title", _, _, v, _) if v == "Bay"));
+        assert!(s.iter().any(|x| matches!(x, Sec::Edit("title", _, _, v, _) if v == "Bay")));
+        // No year in the empty title's hint (it read like part of the instruction).
+        assert!(info_sections(&p, &[], &json!({}), &[]).iter().any(|x| matches!(x, Sec::Edit("title", _, _, _, h) if h == "Add a title")));
+        assert!(
+            info_sections(&p, &[], &json!({}), &[])
+                .iter()
+                .any(|x| matches!(x, Sec::Edit("caption", "Description", _, _, h) if h == "Add a description"))
+        );
         assert_eq!(info_with(&d, "labels", "sea, , boats ")["labels"], json!(["sea", "boats"]));
+    }
+
+    #[test]
+    fn the_folder_shows_its_own_name_and_the_folders_above() {
+        for (path, name, above) in [("ann/Trip/Day 1", "Day 1", "ann › Trip"), ("Trip", "Trip", ""), ("/a//b/", "b", "a"), ("", "", "")] {
+            assert_eq!(folder_label(path), (name.to_string(), above.to_string()), "{path}");
+        }
+    }
+
+    #[test]
+    fn every_info_heading_has_its_own_icon() {
+        let mut p = super::super::photos::Pic { width: 10, height: 10, ..Default::default() };
+        p.gps = Some((1.0, 2.0));
+        let d = json!({"exif": {"model": "X", "lens": "L"}, "ai_tags": [{"word": "sky", "score": 0.9}]});
+        let mut seen: Vec<&str> = vec![];
+        for x in info_sections(&p, &[], &d, &[]) {
+            let icon = match x {
+                Sec::Facts(_, i, _) | Sec::Edit(_, _, i, ..) => i,
+                Sec::AiTags(..) => "photo_filter",
+                _ => continue,
+            };
+            assert!(!seen.contains(&icon), "{icon} used twice");
+            assert!(crate::icons::icon(icon).is_some(), "{icon} missing");
+            seen.push(icon);
+        }
     }
 
     #[test]
@@ -1692,5 +1807,119 @@ mod tests {
         let mut v = Viewer::new(9, 10);
         v.fit_list(4);
         assert_eq!((v.index(), v.order.len()), (3, 4));
+    }
+
+    /// The Info panel alone in a dark kittest: what it asked for, and where its fields were.
+    struct InfoSt {
+        edit: Option<(String, String)>,
+        saves: Vec<(String, String)>,
+        folders: Vec<String>,
+        closed: bool,
+        title: String,
+        rects: std::collections::HashMap<String, Rect>,
+    }
+
+    fn info_harness(width: f32) -> egui_kittest::Harness<'static, InfoSt> {
+        let st = InfoSt { edit: None, saves: vec![], folders: vec![], rects: Default::default(), closed: false, title: String::new() };
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(width, 420.0)).build_ui_state(
+            |ui, st: &mut InfoSt| {
+                ui.ctx().set_visuals(egui::Visuals::dark());
+                // The viewer's own key handling runs before the panel, as in `ui`.
+                if !typing(ui.ctx(), false, st.edit.is_some()) && ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, egui::Key::Escape)) {
+                    st.closed = true;
+                }
+                let p = super::super::photos::Pic { id: "p1".into(), name: "IMG_1.jpg".into(), ..Default::default() };
+                let d = json!({"writable": true, "folder": "ann/Trip", "info": {"title": st.title.clone(), "caption": ""}});
+                let col = Rect::from_min_size(ui.max_rect().min, vec2(360.0_f32.min(ui.available_width()), ui.available_height()));
+                let o = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(col), |c| {
+                        house::view_bar_style(c);
+                        c.spacing_mut().item_spacing = vec2(house::S, 0.0);
+                        info_panel(c, &p, &[], false, &InfoPeople::OutsideLibrary, &d, &[], &mut st.edit)
+                    })
+                    .inner;
+                for f in ["title", "caption"] {
+                    if let Some(r) = house::target_rect(ui.ctx(), &format!("viewer:info:field:{f}")) {
+                        st.rects.insert(f.into(), r);
+                    }
+                }
+                if let Some((f, t)) = &o.save {
+                    if f == "title" {
+                        st.title = t.clone(); // what save_info does to the shown details
+                        ui.ctx().request_repaint();
+                    }
+                }
+                st.saves.extend(o.save);
+                st.folders.extend(o.folder);
+            },
+            st,
+        );
+        h.run();
+        h
+    }
+
+    fn click_at(h: &mut egui_kittest::Harness<'static, InfoSt>, at: egui::Pos2) {
+        h.event(egui::Event::PointerMoved(at));
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run();
+        }
+    }
+
+    fn type_title(h: &mut egui_kittest::Harness<'static, InfoSt>) {
+        let r = h.state().rects["title"];
+        click_at(h, r.center());
+        h.event(egui::Event::Text("Bay".into()));
+        h.run();
+        assert_eq!(h.state().edit, Some(("title".into(), "Bay".into())), "typing goes into the Title box");
+    }
+
+    #[test]
+    fn info_fields_leave_by_click_tab_and_escape_without_closing() {
+        for width in [1280.0, 640.0] {
+            // A click on the Description heading (between the two boxes) ends typing: saved,
+            // and nothing else under the pointer (the folder link) fires.
+            let mut h = info_harness(width);
+            let before = h.state().rects["caption"];
+            type_title(&mut h);
+            let (t, d) = (h.state().rects["title"], h.state().rects["caption"]);
+            assert_eq!(d, before, "{width}: the boxes keep their place while typing");
+            click_at(&mut h, egui::pos2(d.center().x, (t.bottom() + d.top()) / 2.0));
+            assert_eq!(h.state().saves, vec![("title".to_string(), "Bay".to_string())], "{width}");
+            assert!(h.state().folders.is_empty(), "{width}: the click must not open the folder (closing the viewer)");
+            assert_eq!(h.state().edit, None, "{width}");
+            assert_eq!(h.state().rects["caption"], d, "{width}: leaving the box does not move the panel");
+            // A click straight into the Description box (what a person does): the box takes the
+            // keys in the same frame the Title lets go, and the typed Title is still saved.
+            let mut h = info_harness(width);
+            type_title(&mut h);
+            let d = h.state().rects["caption"];
+            click_at(&mut h, d.center());
+            h.run();
+            assert_eq!(h.state().saves, vec![("title".to_string(), "Bay".to_string())], "{width}: clicking Description saves the Title");
+            assert!(!h.state().closed && h.state().folders.is_empty(), "{width}");
+            // Tab: saved, and the Description box takes over.
+            let mut h = info_harness(width);
+            type_title(&mut h);
+            h.key_press(egui::Key::Tab);
+            h.run();
+            assert_eq!(h.state().saves, vec![("title".to_string(), "Bay".to_string())], "{width}: Tab saves");
+            assert_eq!(h.state().edit.as_ref().map(|e| e.0.as_str()), Some("caption"), "{width}: Tab moves on");
+            assert!(!h.state().closed, "{width}: Tab does not close anything");
+            assert!(h.state().title == "Bay", "{width}: the saved Title is what the panel now shows");
+            assert!(h.state().folders.is_empty());
+            // Escape: nothing saved, the box let go.
+            let mut h = info_harness(width);
+            type_title(&mut h);
+            h.key_press(egui::Key::Escape);
+            h.run();
+            assert!(h.state().saves.is_empty(), "{width}: Escape keeps the old text");
+            assert_eq!(h.state().edit, None, "{width}");
+            assert!(!h.state().closed, "{width}: the first Escape only cancels the edit, Info stays open");
+            h.key_press(egui::Key::Escape);
+            h.run();
+            assert!(h.state().closed, "{width}: the second Escape closes Info");
+        }
     }
 }

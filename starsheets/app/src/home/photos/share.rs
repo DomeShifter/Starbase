@@ -77,6 +77,11 @@ impl AlbumShare {
         self.open = false;
     }
 
+    /// Whether the dialog shows (it has the keys then, not the page under it).
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
     pub fn take_members(&mut self, key: &str, v: &Json) {
         if self.open && key == self.key {
             self.people = members(v);
@@ -189,6 +194,10 @@ impl AlbumShare {
                 None => {}
             }
         });
+        // Esc closes this dialog only: the key is used up, so the album or viewer under it stays.
+        if !save && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            close = true;
+        }
         if save {
             post(ctx, store, inbox, &format!("api/photos/albums/{}/members", album_path(&self.key)), to_send(&self.people, &self.picks));
             house::toast(ctx, "Sharing saved");
@@ -214,6 +223,41 @@ mod tests {
         let people = [m("ann", "manager"), m("bob", "viewer"), m("cat", "editor"), m("dan", "viewer")];
         let picks = [2, 0, 3, 2];
         assert_eq!(to_send(&people, &picks), json!({"members": [["bob", "viewer"], ["dan", "manager"]]}));
+    }
+
+    /// Esc closes the Share dialog (always a way back) and uses the key up, so the album page
+    /// or viewer drawn after it does not close too.
+    #[test]
+    fn escape_closes_only_the_share_dialog() {
+        use egui_kittest::Harness;
+        use std::{cell::Cell, rc::Rc};
+        let store = Backend::default();
+        let inbox = Inbox::default();
+        let mut share = AlbumShare {
+            open: true,
+            loaded: true,
+            name: "Summer".into(),
+            people: vec![m("ann", "manager")],
+            picks: vec![0],
+            ..AlbumShare::default()
+        };
+        let under = Rc::new(Cell::new(false));
+        let (seen, shown) = (under.clone(), Rc::new(Cell::new(true)));
+        let open = shown.clone();
+        let mut h = Harness::builder().with_size(egui::vec2(800.0, 600.0)).build_ui(move |ui| {
+            share.ui(ui.ctx(), &store, &inbox);
+            open.set(share.is_open());
+            // The page under the dialog: it would close on an Esc left unused.
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                seen.set(true);
+            }
+        });
+        h.run();
+        assert!(shown.get(), "dialog should show before Esc");
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!shown.get(), "Esc should close the Share dialog");
+        assert!(!under.get(), "Esc reached the page under the Share dialog");
     }
 
     #[test]

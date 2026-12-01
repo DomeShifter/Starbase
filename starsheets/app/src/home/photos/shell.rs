@@ -223,6 +223,11 @@ pub(in crate::home) fn search_rank(p: &Pic, query: &str) -> Option<u8> {
 impl PhotoMode {
     /// `pics` again from the full list, after the filter or the search changed.
     pub(in crate::home) fn refilter(&mut self) {
+        // The viewer over Drive has Drive's pictures in `pics`, not a listing: rebuilding them from
+        // the (empty) listing emptied the viewer and closed it after an Info save (#380).
+        if self.drive_viewer {
+            return;
+        }
         self.pics = self.shell.filtered();
         let ids: std::collections::HashSet<&str> = self.pics.iter().map(|p| p.id.as_str()).collect();
         self.alb.selected.retain(|id| ids.contains(id.as_str()));

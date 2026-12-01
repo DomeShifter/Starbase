@@ -16,6 +16,8 @@ mod side_panel;
 pub use side_panel::*;
 pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};
+mod view_bar;
+pub use view_bar::*;
 pub mod version_history;
 
 const fn rgb(hex: crate::Hex) -> Color32 {
@@ -202,11 +204,14 @@ impl egui::Widget for Pill {
 /// padded [`space::M`] at the sides.
 fn field_frame(look: &Look, focused: bool, corner: u8) -> Frame {
     let stroke = if focused { Stroke::new(2.0, look.accent) } else { Stroke::new(1.0, look.edge) };
+    // The thicker focus ring takes its extra pixel from the padding, so focusing a field never
+    // moves what is below it (a click that ends typing lands where it was aimed).
+    let less = if focused { 1 } else { 0 };
     Frame::new()
         .fill(look.card)
         .stroke(stroke)
         .corner_radius(CornerRadius::same(corner))
-        .inner_margin(Margin::symmetric(space::M as i8, space::XS as i8))
+        .inner_margin(Margin::symmetric(space::M as i8 - less, space::XS as i8 - less))
 }
 
 fn framed_field(ui: &mut Ui, look: &Look, edit: egui::TextEdit<'_>, id: egui::Id, font: f32, hint: &str, corner: u8) -> Response {
