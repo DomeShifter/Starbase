@@ -17,12 +17,13 @@ fn window(w: f32, h: f32) -> Rect {
 }
 
 fn click(h: &mut Harness<'_, impl Sized>, at: Pos2) {
+    // One frame per event, so the state kept is the frame the click landed in.
     h.event(egui::Event::PointerMoved(at));
-    h.run();
+    h.step();
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        h.step();
     }
-    h.run();
 }
 
 fn inside(w: Rect, targets: &[(String, Rect)], what: &str) {
@@ -87,7 +88,7 @@ fn loading_page_and_rows_fit_and_drop_the_short_bars_when_narrow() {
                 },
                 Vec::new(),
             );
-            h.run();
+            h.step(); // the spinner keeps repainting, so no run()
             inside(window(w, hgt), h.state(), "loading");
             let rows = h.state().iter().find(|t| t.0 == "page:loading-rows").unwrap().1;
             assert!(rows.height() > 8.0 * 48.0, "eight rows plus the line: {rows:?}");
