@@ -3376,12 +3376,20 @@ mod tests {
         assert_eq!(send(&app, &ip, "GET", "/api/library-paths", "", &[], vec![]).await.status, 401);
         // Version 2: My files is never listed; Photos looks in all of it.
         let first = call("GET", "/api/library-paths".into(), ada.clone(), json!({})).await;
-        assert_eq!((first.json["drive"].as_array().map(Vec::len), first.json["photos"].as_array().map(Vec::len)), (Some(0), Some(0)), "{}", first.json);
+        assert_eq!(
+            (first.json["drive"].as_array().map(Vec::len), first.json["photos"].as_array().map(Vec::len)),
+            (Some(0), Some(0)),
+            "{}",
+            first.json
+        );
         assert_eq!(first.json["photos_mode"], "all");
         // Inside My files: refused with the exact sentence, for Drive and Photos' added list.
         for list in ["drive", "photos"] {
             let r = call("POST", format!("/api/library-paths/{list}"), ada.clone(), json!({"path": "ada/Pics"})).await;
-            assert_eq!((r.status, r.json["error"].as_str(), r.json["inside"].as_str()), (400, Some("This is already in Folders, inside My files."), Some("me")));
+            assert_eq!(
+                (r.status, r.json["error"].as_str(), r.json["inside"].as_str()),
+                (400, Some("This is already in Folders, inside My files."), Some("me"))
+            );
         }
         assert_eq!(call("POST", "/api/library-paths/photos-mode".into(), ada.clone(), json!({"mode": "sometimes"})).await.status, 400);
         let only = call("POST", "/api/library-paths/photos-mode".into(), ada.clone(), json!({"mode": "only"})).await;
@@ -3392,14 +3400,25 @@ mod tests {
         // A containing folder: 409 listing what it would remove, then confirmed with remove_inside.
         let r = call("POST", "/api/library-paths/photos-only".into(), ada.clone(), json!({"path": "ada/Pics"})).await;
         assert_eq!((r.status, r.json["would_remove"][0]["id"].as_str()), (409, Some(trip_id.as_str())), "{}", r.json);
-        let added = call("POST", "/api/library-paths/photos-only".into(), ada.clone(), json!({"path": "ada/Pics", "label": "Pictures", "remove_inside": true})).await;
+        let added = call(
+            "POST",
+            "/api/library-paths/photos-only".into(),
+            ada.clone(),
+            json!({"path": "ada/Pics", "label": "Pictures", "remove_inside": true}),
+        )
+        .await;
         assert_eq!(added.status, 200, "{:?}", added.json);
         assert_eq!((added.json["removed"][0]["id"].as_str(), added.json["removed"][0]["at"].as_u64()), (Some(trip_id.as_str()), Some(0)));
         let id = added.json["entry"]["id"].as_str().unwrap().to_string();
         let r = call("POST", "/api/library-paths/photos-only".into(), ada.clone(), json!({"path": "ada/Pics/Trip"})).await;
-        assert_eq!((r.status, r.json["error"].as_str(), r.json["inside"].as_str()), (400, Some("This is already in Folders, inside Pictures."), Some(id.as_str())));
+        assert_eq!(
+            (r.status, r.json["error"].as_str(), r.json["inside"].as_str()),
+            (400, Some("This is already in Folders, inside Pictures."), Some(id.as_str()))
+        );
         // Someone else's folder, a path with .., My files itself and an unknown list are refused.
-        for (list, path) in [("photos-only", "bob/Pics"), ("photos-only", "ada/../bob/Pics"), ("photos-only", "ada"), ("drive", "bob/Pics"), ("drive", "../bob")] {
+        for (list, path) in
+            [("photos-only", "bob/Pics"), ("photos-only", "ada/../bob/Pics"), ("photos-only", "ada"), ("drive", "bob/Pics"), ("drive", "../bob")]
+        {
             let r = call("POST", format!("/api/library-paths/{list}"), ada.clone(), json!({"path": path})).await;
             assert!(r.status == 400, "{path}: {} {:?}", r.status, r.json);
         }

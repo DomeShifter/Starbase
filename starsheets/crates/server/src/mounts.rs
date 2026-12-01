@@ -768,6 +768,7 @@ fn add_path_full(store: &Store, user: &User, kind: Kind, add: Add, table: &Mount
 }
 
 /// Change the name and/or the folder of one entry.
+#[cfg(test)]
 pub fn update_path(store: &Store, user: &User, kind: Kind, id: &str, path: Option<&str>, label: Option<&str>) -> io::Result<LibraryPath> {
     update_path_with_options(store, user, kind, id, path, label, false).map(|c| c.entry)
 }
