@@ -27,7 +27,11 @@ def main():
             pgx.wait_for_selector("#ss_username", state="visible", timeout=90000); time.sleep(1)
             lum = pgx.evaluate("(()=>{const m=getComputedStyle(document.getElementById('ss_signin_back') || document.body).backgroundColor.match(/\\d+/g).map(Number);return (m[0]+m[1]+m[2])/3})()")
             rec(f"sign-in page follows browser ({cs})", (lum < 128) == want_dark, lum); pgx.screenshot(path=f"shots/{br}-signin-{cs}.png"); pgx.close()
-        s.sign_in("ada"); s.open("drive", path="/?test"); time.sleep(2)
+        s.sign_in("ada")
+        # earlier runs (and the E20 script) leave a choice saved to ada's account: start from Match system.
+        # The never-set default is covered by bob below (nothing saved: his browser decides).
+        rec("reset ada to Match system", s.pg.request.post(f"{s.base}/api/me/appearance", data={"scheme": "system"}).status == 200)
+        s.open("drive", path="/?test"); time.sleep(2)
         ck("account:avatar", button=3)
         rec("Settings opens on Appearance", s.wait_for(lambda: tg().get("appearance:now"), secs=8))
         t = tg(); xs = [t.get(f"appearance:scheme:{k}", [0])[0] for k in ("system", "light", "dark")]

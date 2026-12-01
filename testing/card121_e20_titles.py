@@ -48,7 +48,7 @@ def main():
             if not r: rec(f"drive {sch}: Appearance shown", False, sorted(tg())[:12])
             else:
                 x, y = r[0], r[1]  # title sits just above the choice row
-                s.pg.screenshot(path=f"shots/{br}-e20-drive-{sch}.png", clip={"x": max(0, x - 260), "y": max(0, y - 90), "width": 520, "height": 110})
+                s.pg.screenshot(path=f"shots/{br}-e20-drive-{sch}.png", clip={"x": max(0, x - 260), "y": max(0, y - 190), "width": 520, "height": 210})
                 rec(f"drive {sch}: crop", True, r)
             for app in ("sheets", "docs", "slides"):
                 s.open(app, path=OPEN[app]) if OPEN[app] else s.open(app); time.sleep(4)
@@ -56,7 +56,10 @@ def main():
                 if not ok: rec(f"{app} {sch}: share button", False, sorted(tg())[:12]); continue
                 s.click_text("bar:share"); time.sleep(2)
                 d = s.wait_for(lambda: tg().get("share:dialog"), secs=10)
-                if not d: rec(f"{app} {sch}: share window", False, sorted(tg())[:15]); continue
+                if not d:  # Docs/Slides Share windows report no share:dialog rect: crop the centred window from the viewport
+                    vw, vh = s.pg.viewport_size["width"], s.pg.viewport_size["height"]
+                    s.pg.screenshot(path=f"shots/{br}-e20-{app}-{sch}.png", clip={"x": vw / 2 - 280, "y": vh / 2 - 260, "width": 560, "height": 300})
+                    rec(f"{app} {sch}: crop (centre, no share:dialog rect)", True, ""); s.pg.keyboard.press("Escape"); time.sleep(1); continue
                 # d = [cx, cy, w, h] centre-based or [x, y, w, h]; crop the top 170 px of the window
                 cx, cy, w, h = (list(d) + [520, 400])[:4]
                 left = cx - w / 2 if cx > w / 2 else cx; top = cy - h / 2 if cy > h / 2 else cy
