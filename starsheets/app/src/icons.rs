@@ -125,13 +125,6 @@ const ICONS: &[(&str, &[u8])] = &[
     ("sort", include_bytes!("../icons/sort.svg")),
     ("sort_by_alpha", include_bytes!("../icons/sort_by_alpha.svg")),
     ("spellcheck", include_bytes!("../icons/spellcheck.svg")),
-    ("stardocs", include_bytes!("../icons/stardocs.svg")),
-    ("stardrive", include_bytes!("../icons/stardrive.svg")),
-    ("starphotos", include_bytes!("../icons/starphotos.svg")),
-    ("starkanban", include_bytes!("../icons/starkanban.svg")),
-    ("starnotes", include_bytes!("../icons/starnotes.svg")),
-    ("starsheets", include_bytes!("../icons/starsheets.svg")),
-    ("starslides", include_bytes!("../icons/starslides.svg")),
     ("sticky_note_2", include_bytes!("../icons/sticky_note_2.svg")),
     ("strikethrough_s", include_bytes!("../icons/strikethrough_s.svg")),
     ("tab", include_bytes!("../icons/tab.svg")),
@@ -195,6 +188,10 @@ const ICONS: &[(&str, &[u8])] = &[
 /// The icon called `name`, 18 px, or None if it isn't embedded (the test below checks the names
 /// the toolbar uses).
 pub fn icon(name: &str) -> Option<Image<'static>> {
+    // An app's own logo (file-type icons: starsheets, stardocs, ...): the shared one, small drawing at 18 px.
+    if let Some(slug) = logo_slug(name) {
+        return app_logo(slug, 18.0);
+    }
     // Photo Mode's dark look: the grey outline icons turn light.
     if crate::theme::photo_dark() {
         return icon_in(name, crate::theme::text_dim());
@@ -228,55 +225,51 @@ pub fn icon_in(name: &str, colour: egui::Color32) -> Option<Image<'static>> {
 
 #[cfg(test)]
 pub fn has(name: &str) -> bool {
-    ICONS.iter().any(|(n, _)| *n == name)
+    logo_slug(name).is_some() || ICONS.iter().any(|(n, _)| *n == name)
 }
 
-/// An app's logo by its icon name (starsheets, stardocs, starslides, …) at `size` px, in colour.
-#[cfg(target_arch = "wasm32")]
-pub fn app_logo(name: &str, size: f32) -> Option<Image<'static>> {
-    let (n, bytes) = ICONS.iter().find(|(n, _)| *n == name)?;
-    Some(
-        Image::new(ImageSource::Bytes { uri: format!("bytes://starsheets/{n}_app_logo.svg").into(), bytes: (*bytes).into() })
-            .fit_to_exact_size(vec2(size, size)),
-    )
+/// The design crate's app slug for an icon name like "starkanban".
+fn logo_slug(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "stardrive" => "drive",
+        "starphotos" => "photos",
+        "starsheets" => "sheets",
+        "stardocs" => "docs",
+        "starslides" => "slides",
+        "starkanban" => "kanban",
+        "starnotes" => "notes",
+        _ => return None,
+    })
 }
 
-/// The StarDrive logo (app/icons/stardrive.svg; app/stardrive.svg is the same, as the home screen's tab icon) at `size` px, in colour.
+/// An app's logo by its slug (drive, photos, sheets, docs, slides, kanban, notes) at `size` px, in
+/// colour. One drawing per app for every editor, in the shared design crate (the simplified drawing
+/// at 24 px and below); app/favicon.svg, app/stardrive.svg and the other tab icons are the same
+/// simplified drawings.
+pub fn app_logo(slug: &str, size: f32) -> Option<Image<'static>> {
+    starbase_design::topbar::app_logo(slug, size)
+}
+
+/// The StarDrive logo at `size` px.
 pub fn drive_logo(size: f32) -> Option<Image<'static>> {
-    let (_, bytes) = ICONS.iter().find(|(n, _)| *n == "stardrive")?;
-    Some(
-        Image::new(ImageSource::Bytes { uri: "bytes://starsheets/stardrive_logo.svg".into(), bytes: (*bytes).into() })
-            .fit_to_exact_size(vec2(size, size)),
-    )
+    app_logo("drive", size)
 }
 
-/// The Starbase Notes logo (app/icons/starnotes.svg; app/starnotes.svg is the same, as a notebook's tab icon) at `size` px, in colour.
+/// The Starbase Photos logo at `size` px.
+pub fn photos_logo(size: f32) -> Option<Image<'static>> {
+    app_logo("photos", size)
+}
+
+/// The Starbase Notes logo at `size` px.
 #[cfg(target_arch = "wasm32")]
 pub fn notes_logo(size: f32) -> Option<Image<'static>> {
-    let (_, bytes) = ICONS.iter().find(|(n, _)| *n == "starnotes")?;
-    Some(
-        Image::new(ImageSource::Bytes { uri: "bytes://starsheets/starnotes_logo.svg".into(), bytes: (*bytes).into() })
-            .fit_to_exact_size(vec2(size, size)),
-    )
+    app_logo("notes", size)
 }
 
-/// The Starbase Kanban logo (app/icons/starkanban.svg; app/starkanban.svg is the same, as a board's tab icon) at `size` px, in colour.
+/// The Starbase Kanban logo at `size` px.
 #[cfg(target_arch = "wasm32")]
 pub fn kanban_logo(size: f32) -> Option<Image<'static>> {
-    let (_, bytes) = ICONS.iter().find(|(n, _)| *n == "starkanban")?;
-    Some(
-        Image::new(ImageSource::Bytes { uri: "bytes://starsheets/starkanban_logo.svg".into(), bytes: (*bytes).into() })
-            .fit_to_exact_size(vec2(size, size)),
-    )
-}
-
-/// The Starbase Photos logo (app/icons/starphotos.svg; app/starphotos.svg is the same, as Photo Mode's tab icon) at `size` px, in colour.
-pub fn photos_logo(size: f32) -> Option<Image<'static>> {
-    let (_, bytes) = ICONS.iter().find(|(n, _)| *n == "starphotos")?;
-    Some(
-        Image::new(ImageSource::Bytes { uri: "bytes://starsheets/starphotos_logo.svg".into(), bytes: (*bytes).into() })
-            .fit_to_exact_size(vec2(size, size)),
-    )
+    app_logo("kanban", size)
 }
 
 #[cfg(test)]
