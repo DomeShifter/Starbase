@@ -50,6 +50,9 @@ def make_board(s):
 
 
 def open_board(s, file_id):
+    # Creating the board leaves the Kanban workspace open, where apps:kanban is a no-op (it only
+    # shows the board list when switching IN): reload into Drive, then switch to Kanban like a user.
+    s.open("drive")
     s.click_text("workspace:switch")
     s.click_text("apps:kanban")
     row = s.wait_for(lambda: next((k for k in s.snapshot("targets") or {} if k == f"kanban:open:{file_id}"), None), secs=15)
