@@ -675,7 +675,8 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             _ => name.clone(),
         };
         bar_ui.add(egui::Label::new(RichText::new(&shown).size(house::BODY).color(house::VIEW_BAR_TEXT)).truncate());
-        bar_ui.add(egui::Label::new(RichText::new(format!("{date} · {} of {}", v.pos + 1, n)).size(house::NOTE).color(house::VIEW_BAR_DIM)).truncate());
+        bar_ui
+            .add(egui::Label::new(RichText::new(format!("{date} · {} of {}", v.pos + 1, n)).size(house::NOTE).color(house::VIEW_BAR_DIM)).truncate());
         // Zoom at the bottom right, as round buttons: − / how big / + (Google Photos). The
         // percentage is one picture pixel per screen pixel; a click on it fits the picture again.
         if !v.show && !is_video {
@@ -1049,9 +1050,12 @@ fn typed_fields(p: &super::photos::Pic, d: &Json, people: &[String]) -> Vec<(&'s
         ("title", "Title", text(&i["title"]), default_title),
         ("caption", "Description", text(&i["caption"]), x["description"].as_str().map_or("Add a description".into(), str::to_string)),
     ];
-    for (k, label, exif) in
-        [("subject", "Subject", None), ("copyright", "Copyright", x["copyright"].as_str()), ("artist", "Artist", x["artist"].as_str()), ("licence", "Licence", None)]
-    {
+    for (k, label, exif) in [
+        ("subject", "Subject", None),
+        ("copyright", "Copyright", x["copyright"].as_str()),
+        ("artist", "Artist", x["artist"].as_str()),
+        ("licence", "Licence", None),
+    ] {
         v.push((k, label, text(&i[k]), exif.map_or_else(|| format!("Add {}", label.to_lowercase()), str::to_string)));
     }
     v
@@ -1158,6 +1162,7 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
 }
 
 /// The Info panel's section headings in order (the test hook's `info_sections`).
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
 pub(super) fn info_heads(secs: &[Sec]) -> Vec<&'static str> {
     secs.iter()
         .filter_map(|s| match s {
@@ -1432,7 +1437,10 @@ fn ai_tags_row(c: &mut egui::Ui, ctx: &egui::Context, tags: &[(String, f64)], wr
                     }
                     ui.label(RichText::new(word).size(house::NOTE).color(house::VIEW_BAR_TEXT));
                     if writable {
-                        for (icon, keep, tip) in [("check", true, format!("Keep \"{word}\": add it to this picture's tags")), ("close", false, format!("\"{word}\" is wrong: remove it (for everyone)"))] {
+                        for (icon, keep, tip) in [
+                            ("check", true, format!("Keep \"{word}\": add it to this picture's tags")),
+                            ("close", false, format!("\"{word}\" is wrong: remove it (for everyone)")),
+                        ] {
                             let (b, r) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
                             let r = r.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
                             if r.hovered() {
@@ -1660,7 +1668,13 @@ fn info_panel(
                                 let face = Rect::from_center_size(pos2(cell.center().x, cell.top() + FACE_D / 2.0), vec2(FACE_D, FACE_D));
                                 let p = row.painter();
                                 p.circle_stroke(face.center(), FACE_D / 2.0 - 0.5, egui::Stroke::new(1.0, house::VIEW_BAR_DIM));
-                                p.text(face.center(), egui::Align2::CENTER_CENTER, format!("+{unnamed}"), egui::FontId::proportional(house::NOTE), house::VIEW_BAR_TEXT);
+                                p.text(
+                                    face.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    format!("+{unnamed}"),
+                                    egui::FontId::proportional(house::NOTE),
+                                    house::VIEW_BAR_TEXT,
+                                );
                                 p.text(
                                     pos2(cell.center().x, face.bottom() + 2.0),
                                     egui::Align2::CENTER_TOP,
@@ -1826,10 +1840,7 @@ mod tests {
         p.place = Some("Lisbon, Portugal".into());
         let d = json!({"writable": true, "folder": "ann/Trip", "exif": {"make": "Google", "model": "Pixel 8", "iso": 640, "exposure": 0.0833, "lens": "Main", "focal": 6.9, "aperture": 1.8, "focal35": 26, "zone": "+01:00", "alt": 12.4, "unique_id": "U1"}, "info": {"title": "Bay", "labels": ["sea"]}, "keywords": ["Trip", "sea"], "ai_tags": [{"word": "boat", "score": 0.8}]});
         let s = info_sections(&p, &[], &d, &["Ann".into()]);
-        assert_eq!(
-            info_heads(&s),
-            ["When", "Where", "People", "Camera", "File", "Tags", "Title and description", "Rights", "Keywords", "Photo ID"]
-        );
+        assert_eq!(info_heads(&s), ["When", "Where", "People", "Camera", "File", "Tags", "Title and description", "Rights", "Keywords", "Photo ID"]);
         let text = |s: &[Sec]| s.iter().filter_map(|x| if let Sec::Text(t, _) = x { Some(t.clone()) } else { None }).collect::<Vec<_>>();
         let t = text(&s);
         for want in [
@@ -2050,10 +2061,7 @@ mod tests {
     #[test]
     fn the_more_menu_keeps_every_action_the_bar_lost() {
         let keys = |rows: Vec<(More, &str, &str, &str)>| rows.iter().map(|r| r.0.key()).collect::<Vec<_>>().join(" ");
-        assert_eq!(
-            keys(more_rows(None, true, true)),
-            "slideshow rotate-left rotate-right add-to-album show-in-folder remove-from-album open-with"
-        );
+        assert_eq!(keys(more_rows(None, true, true)), "slideshow rotate-left rotate-right add-to-album show-in-folder remove-from-album open-with");
         assert_eq!(keys(more_rows(None, false, false)), "slideshow rotate-left rotate-right open-with", "Drive: no albums");
         assert_eq!(keys(more_rows(None, true, false)), "slideshow rotate-left rotate-right add-to-album show-in-folder open-with");
         // A shared album: looking only, and Remove for Editors; never the bin.
@@ -2064,8 +2072,8 @@ mod tests {
             assert!(matches!(m, More::OpenWith | More::ShowInFolder) || !keys.is_empty(), "{label} has no shortcut");
         }
         // Move to bin has its own button on the bar (card-info option A), never in ⋮.
-        assert!(bar_keys(None, true, false).ends_with(&["more", "bin"]));
-        assert!(!bar_keys(Some(true), true, false).contains(&"bin"));
+        assert!(bar_keys(None, true, false, true).ends_with(&["more", "bin"]));
+        assert!(!bar_keys(Some(true), true, false, true).contains(&"bin"));
     }
 
     #[test]
@@ -2164,7 +2172,13 @@ mod tests {
                 assert!(r.right() <= width + 0.5, "{width}: {sec} clipped");
                 last = r.top();
             }
-            for t in ["photos:info-people-unnamed", "viewer:info:ai-keep:0", "viewer:info:ai-remove:0", "viewer:info:folder", "viewer:info:field:copyright"] {
+            for t in [
+                "photos:info-people-unnamed",
+                "viewer:info:ai-keep:0",
+                "viewer:info:ai-remove:0",
+                "viewer:info:folder",
+                "viewer:info:field:copyright",
+            ] {
                 let r = house::target_rect(&ctx, t).unwrap_or_else(|| panic!("{width}: {t} not drawn"));
                 assert!(r.right() <= width + 0.5, "{width}: {t} clipped");
             }
