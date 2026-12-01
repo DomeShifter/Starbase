@@ -2151,6 +2151,7 @@ mod info_save_keeps_viewer_tests {
     /// puts Drive's light look back.
     #[test]
     fn the_editor_opened_from_a_light_drive_is_dark_and_drive_is_light_again_after() {
+        use egui_kittest::kittest::Queryable as _;
         crate::theme::set_photo_dark(false);
         let fake = Rc::new(Fake::default());
         let mut home = Home::with_store(Backend(fake.clone()));
