@@ -857,7 +857,6 @@ fn call_if(
                 let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
                 if s == 409 && (v["current"].is_object() || v["user"].is_object()) {
                     Reply::Conflict(v)
-
                 } else if s < 400 {
                     then(v)
                 } else {
@@ -2215,7 +2214,7 @@ impl Account {
     fn mount_places(&self) -> Vec<crate::folderpick::Place> {
         use crate::folderpick::Place;
         let mut places: Vec<Place> = self.mounts.iter().map(|(id, path)| Place { id: id.clone(), label: path.clone() }).collect();
-        places.push(Place { id: String::new(), label: "Starbase Drive".into() });
+        places.push(Place { id: String::new(), label: crate::folderlist::MY_SPACE.into() });
         places
     }
 
@@ -2228,7 +2227,7 @@ impl Account {
         }
         let list = if kind == "drive" { "Drive" } else { "Photos" };
         let (title, verb) =
-            if id.is_some() { (format!("Change the folder for {list}"), "Use") } else { (format!("Choose a folder for {list} to show"), "Add") };
+            if id.is_some() { (format!("Change the folder for {list}"), "Use") } else { (format!("Choose a folder for {list} to show"), "Choose") };
         let pick = FolderPick::new(&title, verb, &format!("settings:folders:{kind}"), places, root, at);
         if let Ask::Browse { place, at } = pick.browse() {
             Self::browse_path(&self.inbox, ctx, &place, &at);
@@ -2251,7 +2250,10 @@ impl Account {
                 let (kind, id) = (editor.kind, editor.id.clone());
                 let place_label = editor.pick.crumbs().first().cloned().unwrap_or_default();
                 let Some(path) = crate::folderlist::join_root(username, &self.mounts, &place, &at) else { return };
-                let shown = std::iter::once(place_label).chain(at.split('/').filter(|p| !p.is_empty()).map(str::to_string)).collect::<Vec<_>>().join(" \u{203a} ");
+                let shown = std::iter::once(place_label)
+                    .chain(at.split('/').filter(|p| !p.is_empty()).map(str::to_string))
+                    .collect::<Vec<_>>()
+                    .join(" \u{203a} ");
                 self.path_editor = None;
                 self.check_seq += 1;
                 self.pending = Some(PendingAdd { kind, id, path, shown, seq: self.check_seq, answer: None });
@@ -2323,7 +2325,10 @@ impl Account {
         house::target(ctx, &t, r.response.rect);
         if matches!(answer, Some(PathAnswer::Refused(_))) {
             // The mockup's tip under a refusal (frame S1).
-            house::note(ui, "Other refusals use the same sentence: \u{201c}\u{2026}inside My files.\u{201d} for any folder in your own space, and \u{201c}\u{2026}inside Everyone's files.\u{201d} (owner) for another person's space.");
+            house::note(
+                ui,
+                "Other refusals use the same sentence: \u{201c}\u{2026}inside My files.\u{201d} for any folder in your own space, and \u{201c}\u{2026}inside Everyone's files.\u{201d} (owner) for another person's space.",
+            );
         }
         match act {
             Some(0) => self.pending = None,
@@ -3750,11 +3755,12 @@ mod card170_settings_tests {
             .build_ui_state(|ui, acc: &mut Account| acc.folders_ui(ui, &ui.ctx().clone()), acc);
         h.run();
         h.run();
-        let words = [shown, "This is already in Folders, inside Family archive.", "Save and remove 1", "Cancel", "Other refusals use the same sentence"]
-            .iter()
-            .filter(|w| h.query_by_label_contains(w).is_some())
-            .map(|w| w.to_string())
-            .collect();
+        let words =
+            [shown, "This is already in Folders, inside Family archive.", "Save and remove 1", "Cancel", "Other refusals use the same sentence"]
+                .iter()
+                .filter(|w| h.query_by_label_contains(w).is_some())
+                .map(|w| w.to_string())
+                .collect();
         let card = house::target_rect(&h.ctx, "settings:folders:drive:card").is_some();
         (FOLDERS_STATE.with(|s| s.borrow().clone()), words, card)
     }
@@ -3795,7 +3801,14 @@ mod card170_settings_tests {
         let mut acc = Account::default();
         acc.paths = Some(json!({"drive": [], "photos": [], "photos_mode": "only", "photos_only": [{"id": "p1", "path": "ada/t/Trip", "label": ""}]}));
         let answer = Some(PathAnswer::from_reply(400, &json!({"error": "This is already in Photos, inside Trip."}), "Day1"));
-        acc.pending = Some(PendingAdd { kind: "photos-only", id: None, path: "ada/t/Trip/Day1".into(), shown: "My files \u{203a} t \u{203a} Trip \u{203a} Day1".into(), seq: 1, answer });
+        acc.pending = Some(PendingAdd {
+            kind: "photos-only",
+            id: None,
+            path: "ada/t/Trip/Day1".into(),
+            shown: "My files \u{203a} t \u{203a} Trip \u{203a} Day1".into(),
+            seq: 1,
+            answer,
+        });
         let mut h = Harness::builder()
             .with_size(egui::vec2(960.0, 1400.0))
             .build_ui_state(|ui, acc: &mut Account| acc.photos_look_ui(ui, &ui.ctx().clone()), acc);

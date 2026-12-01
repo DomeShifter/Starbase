@@ -1,6 +1,6 @@
 """Card 170 step 3 (frames S1, S2, S3), real input, Chromium + Firefox.
 Settings > Photos: "Look for pictures in" (All of My files / Only these folders inside it);
-picking a folder inside a listed one is refused at once (red line, main button off: S1);
+picking a folder inside a listed one is refused at once (red line on the inline card in Settings, Save off: S1);
 picking a folder that holds a listed one warns at once (amber line, "Save and remove 1": S2);
 saving it removes the smaller one, and the snackbar's Undo puts both lists back.
 Also: Drive Settings > Folders refuses a folder inside My files; the Photos mode survives a reload; an
@@ -35,8 +35,8 @@ def check(browser, testn, mock):
             call = lambda *a: s.pg.evaluate(FETCH, list(a))  # noqa: E731
             tg = lambda: s.snapshot("targets") or {}  # noqa: E731
             look = lambda: s.snapshot("account.photosLook") or {}  # noqa: E731
-            editor = lambda: look().get("editor") or {}  # noqa: E731
-            dedit = lambda: (s.snapshot("account.folders") or {}).get("editor") or {}  # noqa: E731
+            card = lambda: look().get("card") or {}  # noqa: E731
+            dcard = lambda: (s.snapshot("account.folders") or {}).get("card") or {}  # noqa: E731
             lists = lambda: call("GET", "api/library-paths", None)[1]  # noqa: E731
             if theme == "light":
                 for p in (tag, f"{tag}/Trip", f"{tag}/Trip/Day1", f"{tag}/Pictures"):
@@ -67,37 +67,39 @@ def check(browser, testn, mock):
                     nxt = path[path.index(name) + 1]
                     assert s.wait_for(lambda: tg().get(f"{prefix}:browse:{nxt}"), secs=8), (f"{prefix}:browse:{nxt} missing", [k for k in tg() if prefix in k][:20])
                 assert s.wait_for(lambda: tg().get(f"{prefix}:browse:{path[-1]}"), secs=8), (f"{prefix}:browse:{path[-1]} missing", [k for k in tg() if prefix in k][:20])
-                s.click_text(f"{prefix}:browse:{path[-1]}")
+                s.click_text(f"{prefix}:browse:{path[-1]}"); time.sleep(0.4)
+                s.click_text(f"{prefix}:use")  # the picker only chooses; Settings shows the card
+                assert s.wait_for(lambda: tg().get(f"{prefix}:card") and not tg().get(f"{prefix}:use"), secs=8), "no inline card in Settings"
 
             for width in (1280, 960, 640):
                 s.pg.set_viewport_size({"width": width, "height": 720})
                 # S1 (Drive list): a folder in your own space is refused "inside My files".
                 settings("Folders")
-                pick("settings:folders:drive", [tag], dedit)
-                ok(f"S1 {width}: Drive list refuses a folder inside My files", s.wait_for(lambda: (dedit().get("message") or {}).get("text") == "This is already in Folders, inside My files." and dedit().get("main_on") is False, secs=8), dedit())
+                pick("settings:folders:drive", [tag], lambda: {})
+                ok(f"S1 {width}: Drive list refuses a folder inside My files", s.wait_for(lambda: dcard().get("text") == "This is already in Folders, inside My files.", secs=8), dcard())
                 mk = s.shot(f"{browser}-{theme}-{width}-s1-drive")
-                s.click_text("settings:folders:drive:cancel"); time.sleep(0.5)
+                s.click_text("settings:folders:drive:card:cancel"); time.sleep(0.5)
                 # S1 (Photos list): Day1 is inside the listed Trip: refused, Save off.
                 s.click_text("tab:Photos"); time.sleep(0.8)
-                pick(P, [tag, "Trip", "Day1"], editor)
-                ok(f"S1 {width}: refused inside an added folder, Save off", s.wait_for(lambda: (editor().get("message") or {}).get("tone") == "refused" and editor().get("main_on") is False, secs=8), editor())
-                ok(f"S1 {width}: the sentence", (editor().get("message") or {}).get("text") == "This is already in Folders, inside Trip.", editor())
+                pick(P, [tag, "Trip", "Day1"], lambda: {})
+                ok(f"S1 {width}: refused inside an added folder, Save off", s.wait_for(lambda: card().get("tone") == "refused", secs=8), card())
+                ok(f"S1 {width}: the sentence", card().get("text") == "This is already in Folders, inside Trip.", card())
                 a = s.shot(f"{browser}-{theme}-{width}-s1-photos")
-                s.click_text(f"{P}:cancel"); time.sleep(0.5)
+                s.click_text(f"{P}:card:cancel"); time.sleep(0.5)
                 # S2: tag holds Trip: amber warning, "Save and remove 1".
-                pick(P, [tag], editor)
-                ok(f"S2 {width}: warning at once", s.wait_for(lambda: (editor().get("message") or {}).get("tone") == "warning", secs=8), editor())
-                ok(f"S2 {width}: Save and remove 1", editor().get("main") == "Save and remove 1", editor())
+                pick(P, [tag], lambda: {})
+                ok(f"S2 {width}: warning at once", s.wait_for(lambda: card().get("tone") == "warning", secs=8), card())
+                ok(f"S2 {width}: Save and remove 1", card().get("removes") == 1 and bool(tg().get(f"{P}:card:save")), card())
                 b = s.shot(f"{browser}-{theme}-{width}-s2")
                 for n, live in ((0, mk), (1, b)):
                     side(s, mock, n, live, f"{browser}-{theme}-{width}-S{n + 1}-side")
                 if width != 1280:
-                    s.click_text(f"{P}:cancel"); time.sleep(0.5)
+                    s.click_text(f"{P}:card:cancel"); time.sleep(0.5)
                     continue
                 if theme == "dark":
-                    s.click_text(f"{P}:cancel"); time.sleep(0.5)
+                    s.click_text(f"{P}:card:cancel"); time.sleep(0.5)
                     continue
-                s.click_text(f"{P}:use")
+                s.click_text(f"{P}:card:save")
                 ok("saved: tag listed, Trip gone", s.wait_for(lambda: [e["path"] for e in lists()["photos_only"]] == [f"ada/{tag}"], secs=8), lists())
                 s.wait_for(lambda: tg().get("snackbar:action"), secs=6)
                 s.click_text("snackbar:action")  # the snackbar's Undo
