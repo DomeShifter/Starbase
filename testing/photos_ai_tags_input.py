@@ -105,7 +105,7 @@ def main():
     S.click_text("viewer:info:ai-keep:0"); time.sleep(2)
     S.pg.reload(); time.sleep(6); open_pic(S); r = rows(S)
     rec("keep: boat moved to Tags after reload", r.get("Tags") == "boat" and r.get("AI tags") == "beach", r)
-    S.click_text("viewer:info:edit:labels"); time.sleep(1); S.pg.keyboard.type("boat, harbour"); time.sleep(0.5); S.key("Return"); time.sleep(2)
+    S.click_text("viewer:info:add-tag"); time.sleep(1); S.pg.keyboard.type("boat, harbour"); time.sleep(0.5); S.key("Return"); time.sleep(2)
     S.pg.reload(); time.sleep(6); open_pic(S); r = rows(S)
     rec("Tags row (renamed from Labels) still edits and saves", r.get("Tags") == "boat, harbour" and r.get("AI tags") == "beach", r)
     S.close()

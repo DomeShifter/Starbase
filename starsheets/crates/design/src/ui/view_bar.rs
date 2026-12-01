@@ -182,3 +182,48 @@ mod tests {
         assert!(got.left() >= size::INFO_LABEL_W, "value starts after the 88 px label column: {got:?}");
     }
 }
+
+/// A tag chip on the dark Info panel (card-info option A): the word in a round outline and, when
+/// `removable`, a small × inside it. Returns the chip and the × (None when not removable).
+pub fn info_chip(ui: &mut Ui, label: &str, removable: bool) -> (Response, Option<Response>) {
+    let mut x = None;
+    let r = egui::Frame::new()
+        .stroke(Stroke::new(1.0, OUTLINE))
+        .corner_radius(CornerRadius::same(CHIP_H as u8 / 2))
+        .inner_margin(egui::Margin { left: space::M as i8, right: if removable { space::XS as i8 } else { space::M as i8 }, top: 0, bottom: 0 })
+        .show(ui, |ui| {
+            ui.set_min_height(CHIP_H);
+            ui.spacing_mut().item_spacing.x = space::XS;
+            ui.label(RichText::new(label).size(text::NOTE).color(VIEW_TEXT));
+            if removable {
+                let (b, r) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+                let r = r.on_hover_text(format!("Remove \"{label}\"")).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if r.hovered() {
+                    ui.painter().circle_filled(b.center(), 10.0, HOVER);
+                }
+                let (c, s) = (b.center(), 4.0);
+                let st = Stroke::new(1.5, VIEW_TEXT);
+                ui.painter().line_segment([c + vec2(-s, -s), c + vec2(s, s)], st);
+                ui.painter().line_segment([c + vec2(-s, s), c + vec2(s, -s)], st);
+                x = Some(r);
+            }
+        })
+        .response;
+    (r, x)
+}
+
+/// The "+ Add tag" pill on the dark Info panel: an outlined round button with an icon and a word.
+pub fn info_add_pill(ui: &mut Ui, paint: PaintIcon<'_>, label: &str) -> Response {
+    let font = egui::FontId::proportional(text::NOTE);
+    let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), VIEW_TEXT).size().x;
+    let (rect, r) = ui.allocate_exact_size(vec2(space::M + 16.0 + space::XS + w + space::M, CHIP_H), Sense::click());
+    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    back(ui, &r, None);
+    ui.painter().rect_stroke(rect.shrink(0.5), CornerRadius::same(CHIP_H as u8 / 2), Stroke::new(1.0, OUTLINE), StrokeKind::Inside);
+    paint(ui, Rect::from_center_size(pos2(rect.left() + space::M + 8.0, rect.center().y), vec2(16.0, 16.0)), VIEW_TEXT);
+    ui.painter().text(pos2(rect.left() + space::M + 16.0 + space::XS, rect.center().y), egui::Align2::LEFT_CENTER, label, font, VIEW_TEXT);
+    r
+}
+
+/// The height of a tag chip and the Add tag pill.
+pub const CHIP_H: f32 = 28.0;
