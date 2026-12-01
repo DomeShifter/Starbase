@@ -545,7 +545,11 @@ pub fn update(store: &Store, item: Item, relpath: &str, body: &Value, you: Role)
 pub fn saved(store: &Store, item: Item, relpath: &str, you: Role, skipped: Vec<String>) -> Value {
     let mut v = describe(store, item, relpath, you);
     if !skipped.is_empty() {
-        v["note"] = json!(format!("{} no longer {} an account here, so nothing changed for them.", skipped.join(", "), if skipped.len() == 1 { "has" } else { "have" }));
+        v["note"] = json!(format!(
+            "{} no longer {} an account here, so nothing changed for them.",
+            skipped.join(", "),
+            if skipped.len() == 1 { "has" } else { "have" }
+        ));
     }
     v["skipped"] = json!(skipped);
     v

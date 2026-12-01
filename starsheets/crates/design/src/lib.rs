@@ -673,7 +673,7 @@ pub mod account;
 #[cfg(feature = "egui")]
 pub mod header;
 pub mod headerfit;
-#[cfg(feature = "egui")]
+/// No egui in its rules: the server uses them too (card 159); the egui note is gated inside.
 pub mod share_rule;
 #[cfg(feature = "egui")]
 pub mod topbar;

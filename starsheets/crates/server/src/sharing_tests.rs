@@ -29,8 +29,13 @@ async fn world() -> World {
     }
     let file = send(&app, &ip, "POST", "/api/files?name=Sums.xlsx", &boss, &[], b"sheet".to_vec()).await.json["id"].as_str().unwrap().to_string();
     let w = World { app, ip, boss, ann: c[0].clone(), cat: c[1].clone(), vic: c[2].clone(), eve: c[3].clone(), file };
-    let g = w.save(&w.boss.clone(), json!({"people": {"ann": "edit", "cat": "comment", "vic": "view"}, "keep_location": true,
-        "public": {"on": true, "expires": "2099-01-31", "password": "secret"}})).await;
+    let g = w
+        .save(
+            &w.boss.clone(),
+            json!({"people": {"ann": "edit", "cat": "comment", "vic": "view"}, "keep_location": true,
+        "public": {"on": true, "expires": "2099-01-31", "password": "secretpassword"}}),
+        )
+        .await;
     assert_eq!(g.status, 200, "{:?}", g.json);
     w
 }

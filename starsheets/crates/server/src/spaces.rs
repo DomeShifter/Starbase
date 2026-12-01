@@ -424,7 +424,8 @@ mod tests {
         let (plan, linked, public, private, q1) =
             (id("ann/Team/Plan.xlsx"), id("ann/Linked.xlsx"), id("ann/Public.xlsx"), id("ann/Private.xlsx"), id("boss/Q1.xlsx"));
         let team = s.synced_folders().unwrap().iter().find(|(_, p)| *p == "ann/Team").unwrap().0.clone();
-        sharing::update(&s, Item::File(&plan), "ann/Team/Plan.xlsx", &json!({"people": {"bob": "edit", "boss": "view"}}), sharing::Role::Owner).unwrap();
+        sharing::update(&s, Item::File(&plan), "ann/Team/Plan.xlsx", &json!({"people": {"bob": "edit", "boss": "view"}}), sharing::Role::Owner)
+            .unwrap();
         sharing::update(&s, Item::File(&linked), "ann/Linked.xlsx", &json!({"link": "comment"}), sharing::Role::Owner).unwrap();
         sharing::update(&s, Item::File(&public), "ann/Public.xlsx", &json!({"public": {"on": true}}), sharing::Role::Owner).unwrap();
         sharing::update(&s, Item::Folder(&team), "ann/Team", &json!({"people": {"bob": "view"}}), sharing::Role::Owner).unwrap();
@@ -456,7 +457,8 @@ mod tests {
         assert!(of(&boss, &q1).is_some(), "the owner's own share shows for them");
 
         // A link that has run out isn't an active share.
-        sharing::update(&s, Item::File(&public), "ann/Public.xlsx", &json!({"public": {"on": true, "expires": "2001-01-31"}}), sharing::Role::Owner).unwrap();
+        sharing::update(&s, Item::File(&public), "ann/Public.xlsx", &json!({"public": {"on": true, "expires": "2001-01-31"}}), sharing::Role::Owner)
+            .unwrap();
         assert!(crate::publiclink::live_files(&s).is_empty());
 
         // Stop sharing (what the view's "Stop sharing" sends): everything off, the file stays.
@@ -485,7 +487,8 @@ mod tests {
         let (plan, q1) = (id("ann/Team/Plan.xlsx"), id("boss/Shared/Q1.xlsx"));
         let folders = s.synced_folders().unwrap();
         let shared = folders.iter().find(|(_, p)| *p == "boss/Shared").unwrap().0.clone();
-        sharing::update(&s, Item::File(&q1), "boss/Shared/Q1.xlsx", &json!({"people": {"bob": "edit", "ann": "view"}}), sharing::Role::Owner).unwrap();
+        sharing::update(&s, Item::File(&q1), "boss/Shared/Q1.xlsx", &json!({"people": {"bob": "edit", "ann": "view"}}), sharing::Role::Owner)
+            .unwrap();
         sharing::update(&s, Item::Folder(&shared), "boss/Shared", &json!({"people": {"bob": "view"}}), sharing::Role::Owner).unwrap();
         set_star(&s, &bob, "f:x", true).unwrap();
 

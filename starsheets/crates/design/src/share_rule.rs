@@ -14,6 +14,7 @@
 //! TODO(#384): make the apps' `Role::can_share` call [`may_share`] (card 159 step A2 greys Share
 //! by the item's kind).
 
+#[cfg(feature = "egui")]
 use egui::{Id, Rect, Response, Sense, Ui};
 
 use crate::Role;
@@ -22,6 +23,7 @@ use crate::Role;
 pub const NOTE: &str = "Only people who can change this folder can share it";
 
 /// How long the note stays after a click or tap, in seconds.
+#[cfg(feature = "egui")]
 pub const TAP_SECS: f64 = crate::ui::TAP_SECS;
 
 /// Who may share, from a role word as the server sends it ("view", "comment", "edit", "owner"
@@ -97,6 +99,7 @@ pub fn may_set_general(you: Role, from: Option<Role>, to: Option<Role>) -> Resul
 /// Shows the note on a greyed Share control drawn at `rect`: on hover, and for [`TAP_SECS`]
 /// after a click or tap. Returns whether the note is showing (the apps put it in their test
 /// hook as the `share:note` target).
+#[cfg(feature = "egui")]
 pub fn note(ui: &Ui, rect: Rect, id: Id) -> bool {
     let r = ui.interact(rect, id, Sense::click());
     note_on(ui, &r, id)
@@ -104,6 +107,7 @@ pub fn note(ui: &Ui, rect: Rect, id: Id) -> bool {
 
 /// [`note`] for a control the app already interacted with (its response must sense clicks).
 /// Inside a menu, a click keeps the menu open so the note can be read ([`crate::ui::reason_note`]).
+#[cfg(feature = "egui")]
 pub fn note_on(ui: &Ui, r: &Response, id: Id) -> bool {
     crate::ui::reason_note(ui, r, id, NOTE)
 }
