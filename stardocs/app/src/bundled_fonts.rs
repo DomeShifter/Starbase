@@ -62,6 +62,7 @@ fn add_files(files: Vec<(Vec<u8>, String)>, what: &str) {
 /// not in the program (3.0 MB, 0.83 MB brotli: a tenth more to download): [`fetch_office`] fetches them.
 pub fn add() {
     use starbase_design::fonts::roboto;
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut, reason = "the desktop adds the italics"))]
     let mut faces = vec![roboto::REGULAR, roboto::BOLD];
     // The browser fetches the italics after start ([`fetch_office`]); a desktop carries them.
     #[cfg(not(target_arch = "wasm32"))]
