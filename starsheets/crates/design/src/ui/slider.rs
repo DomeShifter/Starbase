@@ -122,7 +122,12 @@ impl<'a> Slider<'a> {
         // Last, so the press that set the value under the pointer is undone.
         if let Some(reset) = self.reset
             && r.contains_pointer()
-            && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary))
+            && ui.input(|i| {
+                // A quick click just before the double click makes egui count a triple click:
+                // still a reset.
+                let b = egui::PointerButton::Primary;
+                i.pointer.button_double_clicked(b) || i.pointer.button_triple_clicked(b)
+            })
         {
             *v = reset;
         }
@@ -182,6 +187,7 @@ pub fn slider_row(ui: &mut Ui, (text, dim): (Color32, Color32), label: &str, val
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::kittest::Queryable;
 
     #[test]
     fn centre_fill_starts_at_zero_only_when_zero_is_inside() {
@@ -212,7 +218,9 @@ mod tests {
     fn press(h: &mut egui_kittest::Harness<'static, f32>, at: egui::Pos2, down: bool) {
         h.event(egui::Event::PointerMoved(at));
         h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: egui::Modifiers::NONE });
-        h.run();
+        // One frame, not `run()`: run() keeps stepping while the hover tip repaints (~2 s of
+        // test time), and egui does not count a press held that long as a click.
+        h.step();
     }
 
     #[test]

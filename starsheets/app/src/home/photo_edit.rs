@@ -2209,11 +2209,21 @@ mod tests {
         }
         assert_ne!(h.state().ed.edits.contrast, 0);
         let off = at + egui::vec2(40.0, 0.0);
+        // One frame per event (see `click_step`): a press held over many frames is not a click.
         for _ in 0..2 {
-            press(&mut h, off, true);
-            press(&mut h, off, false);
+            click_step(&mut h, off, true);
+            click_step(&mut h, off, false);
         }
+        h.run();
         assert_eq!(h.state().ed.edits.contrast, 0, "double click resets");
+    }
+
+    /// Like `press` but one frame only: `run()` keeps stepping while the hover tip repaints (~2 s
+    /// of test time), and egui does not count a press held that long as a click.
+    fn click_step(h: &mut Harness<'static, St>, at: egui::Pos2, down: bool) {
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE });
+        h.step();
     }
 
     fn press(h: &mut Harness<'static, St>, at: egui::Pos2, down: bool) {
