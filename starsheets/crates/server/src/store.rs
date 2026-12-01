@@ -114,6 +114,10 @@ const VERSIONS_META: &str = "versions.json";
 
 /// The longest version name.
 const MAX_VERSION_NAME: usize = 100;
+/// Biggest file (bytes) whose versions get a change summary.
+const SUMMARY_MAX_FILE: u64 = 16 * 1024 * 1024;
+/// Versions per page of `history` (`limit` changes it).
+const HISTORY_PAGE: usize = 100;
 
 const DAY: i64 = 86_400;
 
@@ -134,6 +138,11 @@ fn version_stem(name: &str) -> &str {
     name.split_once('.').map_or(name, |(s, _)| s)
 }
 
+/// A version file's lower-case extension with its dot ("" if none).
+fn version_ext(p: &Path) -> String {
+    p.extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default()
+}
+
 /// Thins a file's versions the way Google Docs does: every version from the last day, the newest
 /// of each hour for a week, and the newest of each day before that. Named versions are always
 /// kept. At most `keep` unnamed ones stay: past that, the one closest in time to the next newer
@@ -147,7 +156,8 @@ fn thin(folder: &Path, meta: &mut Map<String, Value>, keep: usize, now: i64) -> 
     for n in version_names(folder).into_iter().rev() {
         let e = meta.get(&n);
         let saved = e.and_then(|e| e["saved"].as_i64()).or_else(|| fs::metadata(folder.join(&n)).ok().map(|m| mtime(&m).0)).unwrap_or(0);
-        let named = e.and_then(|e| e["name"].as_str()).is_some_and(|s| !s.is_empty());
+        // Named versions and the automatic "Before restore" copies are never thinned out.
+        let named = e.is_some_and(|e| ["name", "auto"].iter().any(|k| e[*k].as_str().is_some_and(|s| !s.is_empty())));
         let age = now - saved;
         let bucket = if age < DAY {
             None
@@ -499,6 +509,18 @@ pub fn space_of(relpath: &str) -> &str {
 
 type Index = BTreeMap<String, String>;
 
+/// Most entries one extra-folder listing or search reads.
+pub const LAZY_VISIT: usize = 10_000;
+/// A search below an extra folder reads names only (no stat), so it may look further.
+pub const LAZY_SEARCH_VISIT: usize = 100_000;
+/// Most matches one search inside an extra folder returns.
+pub const LAZY_HITS: usize = 200;
+
+/// `<account>/starbase-mounts`: where an account's extra folders are mounted.
+fn is_mounts_dir(here: &str, name: &str) -> bool {
+    name == crate::mounts::DIRECTORY && !here.is_empty() && !here.contains('/')
+}
+
 impl Store {
     pub fn meta(&self) -> PathBuf {
         self.root.join(".starsheets")
@@ -569,7 +591,8 @@ impl Store {
         let (_, folders) = self.walk();
         let present: BTreeSet<String> = folders.into_iter().collect();
         let before = ids.len();
-        ids.retain(|_, path| present.contains(path));
+        // Ids inside extra folders were given when the folder was opened (never walked here).
+        ids.retain(|_, path| present.contains(path) || crate::mounts::private_path(path));
         let mut changed = ids.len() != before;
         let known: BTreeSet<String> = ids.values().cloned().collect();
         for path in present.difference(&known) {
@@ -619,7 +642,12 @@ impl Store {
             // someone else's folder, past the sharing checks of the folder it sits in.
             let Ok(meta) = fs::symlink_metadata(e.path()) else { continue };
             if meta.is_dir() {
-                dirs.push(name);
+                // An account's extra folders (bind mounts, often a NAS share with tens of
+                // thousands of files) are never walked: they're listed one folder at a time
+                // when someone opens one ([`Self::lazy_listing`]).
+                if !is_mounts_dir(here, &name) {
+                    dirs.push(name);
+                }
             } else if meta.is_file() {
                 // Every kind of file (not sockets or pipes, which can't be read like one).
                 files.push(join(here, &name));
@@ -632,9 +660,142 @@ impl Store {
         }
     }
 
+    /// GET /api/files?folder=F[&q=words]: one folder inside an extra folder, read only now (an
+    /// extra folder is never walked with the rest of the store). Files and subfolders get ids
+    /// as they're listed. With `q`: names holding the words anywhere below F. Both stop after
+    /// [`LAZY_VISIT`] entries (`"capped": true`), search also after [`LAZY_HITS`] matches.
+    fn lazy_listing(&self, folder: &str, q: &str, index: &mut Index) -> R<Reply> {
+        if !self.spaces || !crate::mounts::private_path(folder) || folder.split('/').count() < 3 {
+            return Err(Bad::new(404, "no such folder"));
+        }
+        self.need_folder(folder)?;
+        let q = q.trim().to_lowercase();
+        let (files, folders, capped) = self.lazy_scan(folder, &q);
+        let mut changed = false;
+        if q.is_empty() {
+            // Files that went from this folder lose their ids (a search sees only part of it).
+            let here: BTreeSet<&String> = files.iter().collect();
+            let before = index.len();
+            index.retain(|_, p| parent_of(p) != folder || here.contains(p));
+            changed |= index.len() != before;
+        }
+        let mut by_path: HashMap<String, String> = index.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
+        let mut out = Vec::new();
+        for path in &files {
+            let Ok(m) = fs::symlink_metadata(self.full(path)) else { continue };
+            let id = by_path.entry(path.clone()).or_insert_with(|| {
+                let id = random_hex(8);
+                index.insert(id.clone(), path.clone());
+                changed = true;
+                id
+            });
+            let (secs, ns) = mtime(&m);
+            out.push(json!({
+                "id": id, "name": base_of(path), "folder": parent_of(path), "modified": secs,
+                "size": m.len(), "version": format!("{ns:x}-{:x}", m.len()),
+            }));
+        }
+        if changed {
+            self.save_index(index)?;
+        }
+        let mut ids = self.load_folders();
+        let mut folder_ids: HashMap<String, String> = ids.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
+        let mut new_folder = false;
+        for path in folders.iter().chain(std::iter::once(&folder.to_string())) {
+            folder_ids.entry(path.clone()).or_insert_with(|| {
+                let id = random_hex(8);
+                ids.insert(id.clone(), path.clone());
+                new_folder = true;
+                id
+            });
+        }
+        if new_folder {
+            self.save_folders(&ids)?;
+        }
+        let mut listed = folders.clone();
+        listed.push(folder.to_string());
+        let folder_ids: Map<String, Value> = listed.iter().filter_map(|p| Some((p.clone(), json!(folder_ids.get(p)?)))).collect();
+        ok(json!({"files": out, "folders": listed, "folder_ids": folder_ids, "lazy": folder, "q": q, "capped": capped}))
+    }
+
+    /// Every file and folder below `folder` (an extra folder, which `walk` never enters), for a
+    /// zip download. `None` when there are more than `cap` entries: the caller says so rather
+    /// than reading a huge folder in full. Never through a symbolic link; hidden names skipped.
+    pub fn walk_below(&self, folder: &str, cap: usize) -> Option<(Vec<String>, Vec<String>)> {
+        if !self.no_links(folder) {
+            return None;
+        }
+        let (mut files, mut folders) = (Vec::new(), Vec::new());
+        let mut todo = std::collections::VecDeque::from([folder.to_string()]);
+        while let Some(here) = todo.pop_front() {
+            let Ok(rd) = fs::read_dir(self.full(&here)) else { continue };
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                }
+                let Ok(meta) = fs::symlink_metadata(e.path()) else { continue };
+                let path = join(&here, &name);
+                if meta.is_dir() {
+                    todo.push_back(path.clone());
+                    folders.push(path);
+                } else if meta.is_file() {
+                    files.push(path);
+                }
+                if files.len() + folders.len() > cap {
+                    return None;
+                }
+            }
+        }
+        files.sort();
+        folders.sort();
+        Some((files, folders))
+    }
+
+    /// The paths in `folder` (or, searching, below it whose names hold `q`), at most
+    /// [`LAZY_VISIT`] entries read; true when it stopped early.
+    fn lazy_scan(&self, folder: &str, q: &str) -> (Vec<String>, Vec<String>, bool) {
+        let (mut files, mut folders, mut seen) = (Vec::new(), Vec::new(), 0usize);
+        let mut todo = std::collections::VecDeque::from([folder.to_string()]);
+        while let Some(here) = todo.pop_front() {
+            let Ok(rd) = fs::read_dir(self.full(&here)) else { continue };
+            for e in rd.flatten() {
+                seen += 1;
+                let limit = if q.is_empty() { LAZY_VISIT } else { LAZY_SEARCH_VISIT };
+                if seen > limit || (!q.is_empty() && files.len() + folders.len() >= LAZY_HITS) {
+                    return (files, folders, true);
+                }
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                }
+                // Never through a symbolic link (walk_dir says why). The entry's own type: no stat.
+                let Ok(meta) = e.file_type() else { continue };
+                let path = join(&here, &name);
+                let hit = q.is_empty() || name.to_lowercase().contains(q);
+                if meta.is_dir() {
+                    if !q.is_empty() {
+                        todo.push_back(path.clone());
+                    }
+                    if hit {
+                        folders.push(path);
+                    }
+                } else if meta.is_file() && hit {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        folders.sort();
+        (files, folders, false)
+    }
+
     /// Whether no part of `relpath` (below the store's own folder) is a symbolic link or hidden.
     /// Missing parts are fine (checked by whoever needs them to exist).
     pub fn no_links(&self, relpath: &str) -> bool {
+        if !self.spaces && crate::mounts::private_path(relpath) {
+            return false;
+        }
         let mut p = self.root.clone();
         for part in relpath.split('/').filter(|x| !x.is_empty()) {
             if part.starts_with('.') {
@@ -723,7 +884,7 @@ impl Store {
         let (files, _) = self.walk();
         let present: BTreeSet<String> = files.into_iter().collect();
         let before = index.len();
-        index.retain(|_, path| present.contains(path));
+        index.retain(|_, path| present.contains(path) || crate::mounts::private_path(path));
         let mut changed = index.len() != before;
         let known: BTreeSet<String> = index.values().cloned().collect();
         for path in present.difference(&known) {
@@ -736,9 +897,47 @@ impl Store {
         Ok(index)
     }
 
+    /// Ids for files in extra folders (`<account>/starbase-mounts/...`) that Photos indexed:
+    /// `walk` never goes there, and a Drive listing of the folder (`lazy_listing`) is what
+    /// normally hands them out, so without this no Photos list would show them until someone
+    /// opened the folder in Drive. Files already with an id keep it. Call under the store lock.
+    pub fn give_extra_ids(&self, paths: &[String]) -> io::Result<()> {
+        if !self.spaces {
+            return Ok(());
+        }
+        let mut index = self.load_index();
+        let mut known: BTreeSet<String> = index.values().cloned().collect();
+        let mut changed = false;
+        for path in paths {
+            if crate::mounts::private_path(path) && !known.contains(path) && self.safe_file(path).is_some() {
+                index.insert(random_hex(8), path.clone());
+                known.insert(path.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_index(&index)?;
+        }
+        Ok(())
+    }
+
+    /// Tests: an id for a file `walk` never visits (one inside an extra folder, as a lazy listing
+    /// would hand out).
+    #[cfg(test)]
+    pub fn give_id(&self, path: &str) -> String {
+        let mut index = self.load_index();
+        let id = random_hex(8);
+        index.insert(id.clone(), path.to_string());
+        self.save_index(&index).unwrap();
+        id
+    }
+
     pub fn version_of(&self, path: &Path) -> io::Result<String> {
-        let m = fs::metadata(path)?;
-        Ok(format!("{:x}-{:x}", mtime(&m).1, m.len()))
+        Ok(Self::file_version(&fs::metadata(path)?))
+    }
+
+    pub fn file_version(m: &fs::Metadata) -> String {
+        format!("{:x}-{:x}", mtime(m).1, m.len())
     }
 
     /// The name of the newest kept version of a file ("" when none): changes whenever someone's
@@ -748,12 +947,19 @@ impl Store {
         version_names(&self.versions().join(fid)).pop().unwrap_or_default()
     }
 
-    /// Writes a file atomically (temp file in .starsheets, then rename).
+    /// Stages the write beside its destination so replacing it also works on bind mounts.
     pub fn write_file(&self, path: &Path, data: &[u8]) -> io::Result<()> {
-        fs::create_dir_all(self.meta())?;
-        let tmp = self.meta().join(format!(".{}.tmp", random_hex(6)));
-        fs::write(&tmp, data)?;
-        fs::rename(&tmp, path)
+        use std::io::Write as _;
+
+        let tmp = path.with_file_name(format!(".{}.tmp", random_hex(6)));
+        let mut out = fs::File::options().write(true).create_new(true).open(&tmp)?;
+        let written = out.write_all(data);
+        drop(out);
+        let result = written.and_then(|()| fs::rename(&tmp, path));
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result
     }
 
     /// Copies the file as it is now into its versions folder ([`thin`] says which are kept). The
@@ -782,6 +988,16 @@ impl Store {
         let mut meta = self.load_json(&folder.join(VERSIONS_META));
         // Numbered before the new copy exists, so older unnumbered versions come first.
         let number = take_number(&folder, &mut meta);
+        // What this save changed since the version before it ("Edited 14 cells"); none for other
+        // formats, a first version or anything too big (summary.rs).
+        let summary = existing.last().and_then(|prev| {
+            let small = |p: &Path| fs::metadata(p).is_ok_and(|m| m.len() <= SUMMARY_MAX_FILE);
+            let prev = folder.join(prev);
+            if version_ext(&prev) != ext || !small(&prev) || !small(path) {
+                return None;
+            }
+            crate::summary::summarize(&fs::read(&prev).ok()?, &fs::read(path).ok()?, &ext)
+        });
         fs::copy(path, folder.join(&file))?;
         let current = match meta.remove("current") {
             Some(Value::Object(m)) => m,
@@ -790,8 +1006,11 @@ impl Store {
         let mut entry = Map::new();
         entry.insert("n".into(), json!(number));
         entry.insert("saved".into(), json!(saved));
+        if let Some(s) = summary {
+            entry.insert("summary".into(), json!(s));
+        }
         entry.insert("author".into(), json!(crate::spaces::last_change(self, fid).map(|c| c.0).unwrap_or_default()));
-        for key in ["name", "restored_from"] {
+        for key in ["name", "restored_from", "auto"] {
             if let Some(v) = current.get(key).filter(|v| !v.is_null()) {
                 entry.insert(key.into(), v.clone());
             }
@@ -815,8 +1034,11 @@ impl Store {
             out.push(json!({
                 "v": v, "number": e.and_then(|e| e["n"].as_u64()), "modified": saved, "saved": saved, "size": m.len(),
                 "author": e.and_then(|e| e["author"].as_str()).unwrap_or(""),
+                "colour": crate::auth::colour_of(self, e.and_then(|e| e["author"].as_str()).unwrap_or("")),
                 "name": e.and_then(|e| e["name"].as_str()).unwrap_or(""),
                 "restored_from": e.and_then(|e| e.get("restored_from")).cloned().unwrap_or(Value::Null),
+                "auto": e.and_then(|e| e["auto"].as_str()).unwrap_or(""),
+                "summary": e.and_then(|e| e["summary"].as_str()).unwrap_or(""),
             }));
         }
         Ok(out)
@@ -887,6 +1109,17 @@ impl Store {
         json!({"ok": true, "bin": name, "original": relpath, "space": if self.spaces { space_of(relpath) } else { "" }})
     }
 
+    /// A file in `folder` (not below it) whose bytes are exactly `body`: sizes first, then the bytes.
+    fn same_bytes_in(&self, folder: &str, body: &[u8]) -> Option<String> {
+        for e in fs::read_dir(self.full(folder)).ok()?.flatten() {
+            let Ok(m) = e.metadata() else { continue };
+            if m.is_file() && m.len() == body.len() as u64 && fs::read(e.path()).is_ok_and(|b| b == body) {
+                return Some(join(folder, &e.file_name().to_string_lossy()));
+            }
+        }
+        None
+    }
+
     /// Reserves a free file name in `folder` (stem.ext, stem (2).ext, …) by creating it exclusively.
     pub fn claim_name(&self, folder: &str, stem: &str, ext: &str, own: Option<&str>) -> R<String> {
         use std::os::unix::fs::OpenOptionsExt;
@@ -912,6 +1145,9 @@ impl Store {
     /// Creates a free folder name in `parent` ("Name", "Name (2)", …).
     fn claim_folder(&self, parent: &str, name: Option<&str>) -> R<String> {
         let name = if name.unwrap_or("").is_empty() { "New folder".to_string() } else { clean_name(name) };
+        if self.spaces && join(parent, &name) == crate::mounts::account_mount_dir(parent) && !parent.contains('/') {
+            return Err(Bad::new(403, "The deployment manages this mount folder."));
+        }
         for n in 1..10000 {
             let candidate = numbered(&name, n, "");
             match fs::create_dir(self.full(parent).join(&candidate)) {
@@ -924,6 +1160,9 @@ impl Store {
     }
 
     fn free_folder_name(&self, parent: &str, name: &str) -> R<String> {
+        if self.spaces && join(parent, name) == crate::mounts::account_mount_dir(parent) && !parent.contains('/') {
+            return Err(Bad::new(403, "The deployment manages this mount folder."));
+        }
         (1..10000).map(|n| numbered(name, n, "")).find(|c| !self.full(parent).join(c).exists()).ok_or_else(|| Bad::new(409, "no free name"))
     }
 
@@ -943,6 +1182,9 @@ impl Store {
 
     /// `name` in `parent` if nothing there has it, else 409.
     fn exact_folder_name(&self, parent: &str, name: &str) -> R<String> {
+        if self.spaces && join(parent, name) == crate::mounts::account_mount_dir(parent) && !parent.contains('/') {
+            return Err(Bad::new(403, "The deployment manages this mount folder."));
+        }
         if fs::symlink_metadata(self.full(parent).join(name)).is_ok() { Err(taken(name)) } else { Ok(name.to_string()) }
     }
 
@@ -990,8 +1232,18 @@ impl Store {
         body: &[u8],
         index: &mut Index,
     ) -> R<Reply> {
+        if p.len() == 1
+            && method == "GET"
+            && let Some(folder) = qs(q, "folder")
+        {
+            return self.lazy_listing(&rel(Some(folder))?, qs(q, "q").unwrap_or(""), index);
+        }
         if p.len() == 1 && method == "GET" {
-            let (files, folders) = self.walk();
+            let (mut files, mut folders) = self.walk();
+            if !self.spaces {
+                files.retain(|path| !crate::mounts::private_path(path));
+                folders.retain(|path| !crate::mounts::private_path(path));
+            }
             let by_path: HashMap<&String, &String> = index.iter().map(|(k, v)| (v, k)).collect();
             let mut out = Vec::new();
             for path in &files {
@@ -1012,6 +1264,14 @@ impl Store {
         if p.len() == 1 && method == "POST" {
             let folder = rel(qs(q, "folder"))?;
             self.need_folder(&folder)?;
+            // ?skip_dup=1 (phone uploads): a file already in this folder with exactly these bytes
+            // is not saved again; the reply says which one it is ("duplicate", no new "id").
+            if qs(q, "skip_dup") == Some("1")
+                && let Some(same) = self.same_bytes_in(&folder, body)
+            {
+                let id = index.iter().find(|(_, p)| **p == same).map(|(i, _)| i.clone()).unwrap_or_default();
+                return Ok(Reply::Json(json!({"duplicate": true, "existing": id, "name": base_of(&same), "folder": folder}), 200));
+            }
             // ?as_is=1: a file uploaded to the Drive keeps its name and type, whatever it is
             // (photo.jpg stays photo.jpg); otherwise a name that isn't a spreadsheet or document
             // gets .xlsx, as before.
@@ -1041,17 +1301,29 @@ impl Store {
                 Ok(Reply::File { data, name: base_of(&path), version: self.version_of(&fpath)?, folder: parent_of(&path), modified })
             }
             ([], "PUT") => {
-                if let Some(want) = if_match.filter(|w| !w.is_empty())
-                    && want != self.version_of(&fpath)?
-                {
-                    return Ok(Reply::Json(json!({"error": "changed elsewhere", "name": base_of(&path)}), 409));
+                // Saving over an existing file must name the version it was made from (`If-Match`).
+                // `If-Match: *` is the explicit "replace whatever is there"; no header or an empty one
+                // is refused, so a client that lost track of the version cannot silently overwrite.
+                match if_match.map(str::trim) {
+                    None | Some("") => {
+                        return Ok(Reply::Json(
+                            json!({"error": "If-Match required: send the version you opened (or * to replace it on purpose)", "name": base_of(&path)}),
+                            428,
+                        ));
+                    }
+                    Some("*") => {}
+                    Some(want) if want != self.version_of(&fpath)? => {
+                        return Ok(Reply::Json(json!({"error": "changed elsewhere", "name": base_of(&path)}), 409));
+                    }
+                    Some(_) => {}
                 }
-                // Every file keeps its earlier versions (Drive's "Manage versions"); only a big file the
-                // apps don't edit goes to the bin instead, so versions can't fill the disk.
-                if is_editable(&path) || fs::metadata(&fpath).map_or(0, |m| m.len()) <= MAX_VERSIONED_OTHER {
-                    self.keep_version(fid, &fpath)?;
-                } else {
-                    self.copy_to_bin(&path)?;
+                // Kanban and Notes autosaves retain the current file. Other writes keep their existing history policy.
+                if !path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("kanban") || ext.eq_ignore_ascii_case("notes")) {
+                    if is_editable(&path) || fs::metadata(&fpath).map_or(0, |m| m.len()) <= MAX_VERSIONED_OTHER {
+                        self.keep_version(fid, &fpath)?;
+                    } else {
+                        self.copy_to_bin(&path)?;
+                    }
                 }
                 self.write_file(&fpath, body)?;
                 ok(json!({"version": self.version_of(&fpath)?, "name": base_of(&path), "folder": parent_of(&path)}))
@@ -1059,6 +1331,24 @@ impl Store {
             ([], "DELETE") => {
                 let name = self.to_bin(&path, index)?;
                 ok(self.binned(&path, name))
+            }
+            // A file made from a template (or blank) that its tab closed without a single change:
+            // gone for good, not in the bin. Only when it is still exactly what was created
+            // (?version=<the one it was created with>, ?name=<its name then>, no saved version
+            // since); anything else, a rename or a save, keeps it.
+            (["discard"], "POST") => {
+                let untouched = qs(q, "version") == Some(self.version_of(&fpath)?.as_str())
+                    && qs(q, "name") == Some(base_of(&path).as_str())
+                    && self.newest_kept(fid).is_empty();
+                if !untouched {
+                    return ok(json!({"discarded": false}));
+                }
+                let name = self.to_bin(&path, index)?;
+                let space = if self.spaces { space_of(&path) } else { "" };
+                let mut bins = self.load_json(&self.bin_index_path());
+                self.forget(&self.bin(space), space, &name, &mut bins)?;
+                self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
+                ok(json!({"discarded": true}))
             }
             // ?from=<path it should be at> (an Undo: refused when it was moved or renamed since);
             // ?exact=1: that name or nothing, never "name (2)".
@@ -1129,18 +1419,32 @@ impl Store {
                 Ok(Reply::File { data, name: base_of(&path), version: String::new(), folder: String::new(), modified: 0 })
             }
             // Version history in one reply: the file as it is now, and its earlier versions.
+            // Paged with `before=<v>` (versions older than v) and `limit` (default 100, at most
+            // 500); `more` says whether older ones are left. `can_restore` comes from the caller's
+            // role (main.rs sets it), so the app never guesses.
             (["history"], "GET") => {
+                let limit = qs(q, "limit").and_then(|l| l.parse::<usize>().ok()).unwrap_or(HISTORY_PAGE).clamp(1, 500);
+                let mut all = self.version_list(fid)?;
+                if let Some(b) = qs(q, "before") {
+                    let at = all.iter().position(|e| e["v"] == b).ok_or_else(|| Bad::new(404, "no such version"))?;
+                    all.drain(..=at);
+                }
+                let more = all.len() > limit;
+                all.truncate(limit);
                 let m = fs::metadata(&fpath)?;
                 let meta = self.load_json(&self.versions().join(fid).join(VERSIONS_META));
                 let cur = meta.get("current");
                 ok(json!({
                     "current": {
                         "saved": mtime(&m).0, "size": m.len(), "version": self.version_of(&fpath)?,
+                        "colour": crate::auth::colour_of(self, &crate::spaces::last_change(self, fid).map(|c| c.0).unwrap_or_default()),
                         "author": crate::spaces::last_change(self, fid).map(|c| c.0).unwrap_or_default(),
                         "name": cur.and_then(|c| c["name"].as_str()).unwrap_or(""),
                         "restored_from": cur.and_then(|c| c.get("restored_from")).cloned().unwrap_or(Value::Null),
                     },
-                    "versions": self.version_list(fid)?,
+                    "versions": all,
+                    "more": more,
+                    "can_restore": qs(q, "can_restore") != Some("0"),
                 }))
             }
             (["versions", v, "name"], "POST") => {
@@ -1155,7 +1459,15 @@ impl Store {
                     return Err(Bad::new(404, "no such version"));
                 }
                 let data = fs::read(vdir.join(v))?;
-                let from = self.load_json(&vdir.join(VERSIONS_META)).get(*v).and_then(|e| e["saved"].as_i64());
+                let mut meta = self.load_json(&vdir.join(VERSIONS_META));
+                let from = meta.get(*v).and_then(|e| e["saved"].as_i64());
+                // The file as it was just before the restore is kept as a "Before restore"
+                // version (never thinned), so the app's Undo restores that one.
+                if let Value::Object(c) = meta.entry("current").or_insert_with(|| json!({})) {
+                    c.insert("auto".into(), json!("before-restore"));
+                }
+                fs::create_dir_all(&vdir)?;
+                self.save_json(&vdir.join(VERSIONS_META), &Value::Object(meta))?;
                 self.keep_version(fid, &fpath)?;
                 self.write_file(&fpath, &data)?;
                 let mut meta = self.load_json(&vdir.join(VERSIONS_META));
@@ -1184,6 +1496,11 @@ impl Store {
         self.need_folder(&path)?;
         if self.spaces && !path.contains('/') {
             return Err(Bad::new(400, "A person's own folder can't be changed."));
+        }
+        if (crate::mounts::private_path(&path) && path.split('/').count() <= 3)
+            || (!path.contains('/') && self.full(&crate::mounts::account_mount_dir(&path)).symlink_metadata().is_ok())
+        {
+            return Err(Bad::new(403, "The deployment manages this mount folder."));
         }
         let folder_ids = self.synced_folders()?;
         let fid = folder_ids.iter().find(|(_, p)| **p == path).map(|(k, _)| k.clone()).unwrap_or_default();
@@ -1304,8 +1621,20 @@ impl Store {
                     return Err(Bad::new(409, "That isn't in the bin any more."));
                 }
                 let mut folder = parent_of(&original);
+                let private = crate::mounts::private_path(&original);
+                if private {
+                    let grant = self.spaces
+                        && space_of(&original) == space
+                        && crate::auth::users(self)
+                            .iter()
+                            .find(|u| u.username == space)
+                            .is_some_and(|u| crate::mounts::choices(self, u).values().any(|root| crate::mounts::within(&folder, root)));
+                    if !grant {
+                        return Err(Bad::new(409, "The original account mount is unavailable."));
+                    }
+                }
                 if !self.full(&folder).is_dir() || !self.no_links(&folder) || (self.spaces && space_of(&folder) != space) {
-                    if exact {
+                    if exact || private {
                         return Err(Bad::new(409, format!("The folder \u{201c}{}\u{201d} was in isn't there any more.", base_of(&original))));
                     }
                     folder = space.clone();
@@ -1505,6 +1834,31 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Card 151: a kept version says what that save changed since the version before it; the
+    /// first one, and formats without a summary, say nothing.
+    #[test]
+    fn keep_version_notes_what_changed() {
+        use std::io::Write;
+        let doc = |ps: &str| {
+            let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            w.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+            w.write_all(format!("<document><body>{ps}</body></document>").as_bytes()).unwrap();
+            w.finish().unwrap().into_inner()
+        };
+        let dir = std::env::temp_dir().join(format!("starsheets-sum-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("Letter.docx");
+        fs::write(&f, doc("<p><t>One</t></p>")).unwrap();
+        let store = Store { root: dir.clone(), keep: 5, spaces: false };
+        let id = store.synced_index().unwrap().keys().next().unwrap().clone();
+        store.keep_version(&id, &f).unwrap();
+        fs::write(&f, doc("<p><t>One</t></p><p><t>Two</t></p>")).unwrap();
+        store.keep_version(&id, &f).unwrap();
+        let list = store.version_list(&id).unwrap();
+        assert_eq!((list[0]["summary"].as_str(), list[1]["summary"].as_str()), (Some("Changed 1 paragraph"), Some("")), "{list:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     fn numbers(store: &Store, id: &str) -> Vec<u64> {
         store.version_list(id).unwrap().iter().filter_map(|v| v["number"].as_u64()).collect()
     }
@@ -1615,6 +1969,48 @@ mod tests {
         assert_eq!((code, v["used"].as_u64(), v["bin"].as_u64(), v["files"].as_u64()), (200, Some(150), Some(7), Some(2)), "{v}");
         assert!(v["free"].as_u64().is_some());
         assert_eq!(call(&store, "GET", "usage").0, 400, "no space named");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_file_write_uses_the_destination_filesystem() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let root = std::env::temp_dir();
+        let other = Path::new("/dev/shm");
+        let base = match (fs::metadata(&root), fs::metadata(other)) {
+            (Ok(root_meta), Ok(other_meta)) if root_meta.dev() != other_meta.dev() => other,
+            _ => root.as_path(),
+        };
+        let dir = base.join(format!("starsheets-write-{}", random_hex(6)));
+        fs::create_dir(&dir).unwrap();
+        let store = Store { root, keep: 3, spaces: true };
+        let path = dir.join("Photo.jpg");
+        fs::write(&path, b"original").unwrap();
+        store.write_file(&path, b"replacement").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"replacement");
+
+        let occupied = dir.join("folder");
+        fs::create_dir(&occupied).unwrap();
+        assert!(store.write_file(&occupied, b"fails to replace a directory").is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn private_bin_restore_waits_for_the_original_mount() {
+        let dir = std::env::temp_dir().join(format!("starsheets-private-bin-{}", random_hex(6)));
+        let store = Store { root: dir.clone(), keep: 3, spaces: true };
+        let library = dir.join("ann").join(crate::mounts::DIRECTORY).join("Library");
+        fs::create_dir_all(&library).unwrap();
+        fs::write(library.join("Photo.jpg"), b"fixture").unwrap();
+        let file = format!("ann/{}/Library/Photo.jpg", crate::mounts::DIRECTORY);
+        let name = store.to_bin(&file, &mut store.synced_index().unwrap()).unwrap();
+        fs::remove_dir(&library).unwrap();
+
+        assert_eq!(call(&store, "POST", &format!("bin/restore?space=ann&name={name}")).0, 409);
+        assert!(store.bin("ann").join(&name).is_file());
+        assert!(!dir.join("ann/Photo.jpg").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

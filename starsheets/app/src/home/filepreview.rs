@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use egui::{Color32, Key, Modifiers, Order, Rect, RichText, Sense, Vec2, pos2, vec2};
 
 use super::textpreview;
+use crate::house;
 use crate::store::{Backend, Method};
 #[cfg(target_arch = "wasm32")]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,7 +30,7 @@ pub(super) const TEXT_MAX: u64 = 16 * 1024 * 1024;
 /// Pictures read whole into memory, at most.
 pub(super) const IMAGE_MAX: u64 = 64 * 1024 * 1024;
 const MAX_ZOOM: f32 = 8.0;
-const BAR: f32 = 64.0;
+const BAR: f32 = house::VIEW_BAR_HEIGHT;
 const INFO_W: f32 = 320.0;
 
 /// How a file is shown in the preview.
@@ -73,6 +74,13 @@ pub(super) fn shown_as(name: &str) -> Shown {
         _ if textpreview::handles(name) => Shown::Text,
         _ => Shown::None,
     }
+}
+
+/// Pictures the viewer shows as the server draws them (`api/files/ID/picture`), not decoded here:
+/// no browser reads TIFF.
+pub(super) fn server_drawn(name: &str) -> bool {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    matches!(ext.as_str(), "tif" | "tiff")
 }
 
 /// Whether a key pressed on the page (`KeyboardEvent.key` and its modifiers) closes the preview:
@@ -144,6 +152,8 @@ pub(super) struct FilePreview {
     pub shown: Shown,
     pub info: bool,
     pub zoom: f32,
+    /// Shown size over the picture's own size (1.0 = 100%); for the test hook.
+    pub scale: f32,
     pub pan: Vec2,
     /// Where we are in the files the arrows go through, and how many there are.
     pub at: (usize, usize),
@@ -151,6 +161,17 @@ pub(super) struct FilePreview {
     got: Arc<Mutex<Vec<(String, Got)>>>,
     /// Where the × was drawn, for the test hook's real clicks.
     close_rect: Rect,
+    /// Test hook: lines wrapped in the text preview, and the "..." menu is drawn (as of the last frame).
+    wrap: bool,
+    more_menu: bool,
+    /// The browser's player reported an error: a message with Download is shown instead.
+    cant_play: bool,
+    /// A video the browser can't play: the server's playable copy being got (`video::Preparer`).
+    prep: Option<super::video::Preparer>,
+    /// Download was clicked on that message; [`FilePreview::ui`] turns it into the action.
+    want_download: bool,
+    /// A sound is playing (not paused or ended): the sound bars above its controls move.
+    audio_playing: bool,
     #[cfg(target_arch = "wasm32")]
     element: Option<Element>,
 }
@@ -177,11 +198,18 @@ impl FilePreview {
             shown,
             info: false,
             zoom: 1.0,
+            scale: 1.0,
             pan: Vec2::ZERO,
             at,
             content: Content::Loading,
             got: Arc::default(),
             close_rect: Rect::NOTHING,
+            wrap: false,
+            more_menu: false,
+            cant_play: false,
+            prep: None,
+            want_download: false,
+            audio_playing: false,
             #[cfg(target_arch = "wasm32")]
             element: None,
         };
@@ -201,10 +229,12 @@ impl FilePreview {
     fn fetch(&self, ctx: &egui::Context, store: &Backend) {
         let (got, ctx2, id, image) = (self.got.clone(), ctx.clone(), self.id.clone(), self.shown == Shown::Image);
         let max = (ctx.input(|i| i.max_texture_side) as u32).min(4096);
+        // Pictures browsers can't read (TIFF): the server's 1024-pixel JPEG of it.
+        let url = if image && server_drawn(&self.name) { format!("api/files/{id}/picture") } else { format!("api/files/{id}") };
         store.call(
             ctx,
             Method::Get,
-            &format!("api/files/{id}"),
+            &url,
             None,
             Box::new(move |answer| match answer {
                 Ok((s, bytes)) if s < 400 => {
@@ -248,10 +278,15 @@ impl FilePreview {
         let element = self.element.as_ref().map(|e| e.tag.clone());
         #[cfg(not(target_arch = "wasm32"))]
         let element: Option<String> = None;
+        let audio = (self.shown == Shown::Audio && matches!(self.content, Content::Element) && !self.cant_play)
+            .then(|| serde_json::json!({ "face": super::audioface::face(false).label(), "playing": self.audio_playing }));
         serde_json::json!({
-            "id": self.id, "name": self.name, "shown": self.shown.label(), "content": content, "element": element,
-            "zoom": self.zoom, "info": self.info, "index": self.at.0, "count": self.at.1,
+            "id": self.id, "name": self.name, "shown": self.shown.label(), "content": content, "element": element, "cant_play": self.cant_play,
+            "playable": self.prep.as_ref().map(|p| p.snapshot()),
+            "zoom": self.zoom, "scale": self.scale, "info": self.info, "index": self.at.0, "count": self.at.1,
+            "wrap": self.wrap, "more_menu": self.more_menu,
             "close": [self.close_rect.min.x, self.close_rect.min.y, self.close_rect.max.x, self.close_rect.max.y],
+            "audio": audio,
         })
     }
 
@@ -265,9 +300,13 @@ impl FilePreview {
     /// One frame. Takes every key while open.
     pub(super) fn ui(&mut self, ctx: &egui::Context) -> Option<Act> {
         self.take_got(ctx);
+        self.wrap = textpreview::wrap_on(ctx);
+        self.more_menu = matches!(&self.content, Content::Text(b) if textpreview::has_menu_rows(ctx, &self.name, b));
         let mut act = None;
+        let menu_open = egui::Popup::is_any_open(ctx);
         ctx.input_mut(|i| {
-            if i.consume_key(Modifiers::NONE, Key::Escape) {
+            // Esc with a menu open ("..." or Open with) closes the menu only, not the preview too.
+            if !menu_open && i.consume_key(Modifiers::NONE, Key::Escape) {
                 act = Some(Act::Close);
             }
             // Esc heard by the page while a PDF frame or a film had the focus.
@@ -312,46 +351,62 @@ impl FilePreview {
             let right = if self.info { INFO_W } else { 0.0 };
             area = Rect::from_min_max(pos2(rect.left() + 80.0, rect.top() + BAR + 8.0), pos2(rect.right() - 80.0 - right, rect.bottom() - 24.0));
             self.content_ui(ui, &resp, area, ctx);
+            if std::mem::take(&mut self.want_download) {
+                act = Some(Act::Download(self.id.clone(), self.name.clone()));
+            }
             // The bar at the top.
             let bar = Rect::from_min_size(rect.min, vec2(rect.width(), BAR));
-            let mut b =
-                ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(16.0, 10.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            let mut b = ui.new_child(
+                egui::UiBuilder::new().max_rect(bar.shrink2(vec2(house::L, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            house::view_bar_style(&mut b);
+            b.spacing_mut().item_spacing.x = house::XS;
             if let Some(img) = crate::icons::icon_in(super::items::kind_icon(&self.name), Color32::WHITE) {
-                b.add(img.fit_to_exact_size(vec2(24.0, 24.0)));
+                b.add(img.fit_to_exact_size(vec2(house::ICON, house::ICON)));
             }
-            b.add_space(8.0);
-            b.add(egui::Label::new(RichText::new(&self.name).size(16.0).color(Color32::WHITE)).truncate());
+            b.add_space(house::S);
+            b.add(egui::Label::new(RichText::new(&self.name).size(house::BODY).color(house::VIEW_BAR_TEXT)).truncate());
             b.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Always works, wherever the keyboard is (a PDF frame may hold it): a filled circle
                 // so it is easy to see on any file.
-                let close = match crate::icons::icon("white_close") {
-                    Some(img) => egui::Button::image(img.fit_to_exact_size(vec2(24.0, 24.0))),
-                    None => egui::Button::new(RichText::new("×").size(22.0).color(Color32::WHITE)),
-                };
-                let close =
-                    ui.add(close.fill(Color32::from_white_alpha(48)).corner_radius(20).min_size(vec2(40.0, 40.0))).on_hover_text("Close (Esc)");
+                let close = house::icon_button(ui, "white_close", "Close (Esc)", true);
                 self.close_rect = close.rect;
                 if close.clicked() {
                     act = Some(Act::Close);
                 }
-                if icon_toggle(ui, "white_info", "Details", self.info) {
+                let det = house::icon_button(ui, "white_info", "Details", self.info);
+                house::target(ui.ctx(), "preview:details", det.rect);
+                if det.clicked() {
                     self.info = !self.info;
                 }
                 if icon_button(ui, "white_download", "Download") {
                     act = Some(Act::Download(self.id.clone(), self.name.clone()));
                 }
-                ui.menu_button(RichText::new("Open with  ▾").size(14.0).color(Color32::WHITE), |ui| {
-                    if cfg!(target_arch = "wasm32") && ui.button("A new tab (the browser's own viewer)").clicked() {
+                let open_with = ui.menu_button(RichText::new("Open with  ▾").size(house::BODY).color(house::VIEW_BAR_TEXT), |ui| {
+                    house::menu(ui, 320.0);
+                    if cfg!(target_arch = "wasm32") && house::menu_row(ui, None, "A new tab (the browser's own viewer)", "", true) {
                         act = Some(Act::NewTab(self.id.clone()));
                         ui.close();
                     }
-                    if ui.button("Download, then open on this computer").clicked() {
+                    if house::menu_row(ui, None, "Download, then open on this computer", "", true) {
                         act = Some(Act::Download(self.id.clone(), self.name.clone()));
                         ui.close();
                     }
                 });
+                house::target(ui.ctx(), "preview:open_with", open_with.response.rect);
+                // The "..." menu: the view switches of a text file (Wrap lines), not drawn in the content.
+                if let Content::Text(bytes) = &self.content
+                    && textpreview::has_menu_rows(ui.ctx(), &self.name, bytes)
+                {
+                    let more = house::icon_button(ui, "white_more_vert", "More options", false);
+                    house::target(ui.ctx(), "preview:more", more.rect);
+                    egui::Popup::menu(&more).id(egui::Id::unique("file_preview_more")).show(|ui| {
+                        house::menu(ui, 220.0);
+                        textpreview::menu_rows(ui, &self.name, bytes);
+                    });
+                }
                 if self.at.1 > 1 {
-                    ui.label(RichText::new(format!("{} of {}", self.at.0 + 1, self.at.1)).size(13.0).color(Color32::from_gray(200)));
+                    ui.label(RichText::new(format!("{} of {}", self.at.0 + 1, self.at.1)).size(house::NOTE).color(house::VIEW_BAR_DIM));
                 }
             });
             if self.info {
@@ -392,6 +447,30 @@ impl FilePreview {
             Content::Loading => {
                 painter.text(area.center(), egui::Align2::CENTER_CENTER, "Loading…", egui::FontId::proportional(16.0), grey);
             }
+            Content::Element if self.cant_play && self.shown == Shown::Video => {
+                // Ask the server for a copy the browser can play; when ready the element plays it.
+                let prep = self.prep.get_or_insert_with(|| super::video::Preparer::new(&self.id));
+                prep.tick(ctx);
+                match prep.state {
+                    super::video::Prep::Working(p) => super::video::preparing_card(ui, area, p),
+                    super::video::Prep::TooBig => self.want_download = super::video::too_big_card(ui, area),
+                    super::video::Prep::Failed => self.want_download = super::video::cant_play_card(ui, area, false),
+                    super::video::Prep::Ready => {
+                        self.cant_play = false;
+                        ctx.request_repaint();
+                    }
+                }
+            }
+            Content::Element if self.cant_play => {
+                self.want_download = super::video::cant_play_card(ui, area, self.shown == Shown::Audio);
+            }
+            Content::Element if self.shown == Shown::Audio => {
+                // No album art is read yet: the Starbase panel fills the room above the controls.
+                let (pic, _) = super::audioface::layout(area);
+                if super::audioface::face(false) == super::audioface::Face::Graphic {
+                    super::audioface::draw(ui, pic, self.audio_playing);
+                }
+            }
             Content::Element => {}
             Content::Image(t) => {
                 let t = t.clone();
@@ -405,7 +484,8 @@ impl FilePreview {
                     self.pan += resp.drag_delta();
                 }
                 let [w, h] = t.size().map(|v| v as f32);
-                let fit = (area.width() / w).min(area.height() / h).min(1.0);
+                let fit = fit_scale(area.size(), vec2(w, h));
+                self.scale = fit * self.zoom;
                 let size = vec2(w, h) * fit * self.zoom;
                 let room = ((size - area.size()) / 2.0).max(Vec2::ZERO);
                 self.pan = self.pan.clamp(-room, room);
@@ -418,7 +498,7 @@ impl FilePreview {
                 if icon_button(&mut z, "white_zoom_out", "Zoom out (−)") {
                     self.zoom_by(1.0 / 1.5);
                 }
-                z.label(RichText::new(format!("{:.0}%", self.zoom * 100.0)).size(13.0).color(Color32::WHITE));
+                z.label(RichText::new(format!("{:.0}%", fit * self.zoom * 100.0)).size(13.0).color(Color32::WHITE));
                 if icon_button(&mut z, "white_zoom_in", "Zoom in (+)") {
                     self.zoom_by(1.5);
                 }
@@ -426,7 +506,7 @@ impl FilePreview {
             Content::Text(bytes) => {
                 let bytes = bytes.clone();
                 let mut t = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
-                egui::Frame::NONE.fill(Color32::WHITE).corner_radius(8).inner_margin(16).show(&mut t, |ui| {
+                egui::Frame::NONE.fill(crate::theme::card()).corner_radius(8).inner_margin(16).show(&mut t, |ui| {
                     ui.set_min_size(area.size() - vec2(32.0, 32.0));
                     textpreview::show(ui, &self.name, &bytes);
                 });
@@ -466,6 +546,12 @@ impl FilePreview {
 }
 
 /// A modification time (Unix seconds) as a UTC date.
+/// Scale that shows a picture whole: 1.0 (one image pixel per CSS pixel) unless it is too big for
+/// the window, then scaled down to fit. Small pictures are never scaled up.
+pub(super) fn fit_scale(area: Vec2, img: Vec2) -> f32 {
+    (area.x / img.x).min(area.y / img.y).min(1.0)
+}
+
 fn chrono_like(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
     // Civil from days (Howard Hinnant).
@@ -505,12 +591,7 @@ fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> bool {
 }
 
 fn icon_toggle(ui: &mut egui::Ui, icon: &str, tip: &str, on: bool) -> bool {
-    let b = match crate::icons::icon(icon) {
-        Some(img) => egui::Button::image(img.fit_to_exact_size(vec2(24.0, 24.0))),
-        None => egui::Button::new(RichText::new(tip).color(Color32::WHITE)),
-    };
-    let b = if on { b.fill(Color32::from_white_alpha(60)).corner_radius(20) } else { b.frame(false) };
-    ui.add(b.min_size(vec2(40.0, 40.0))).on_hover_text(tip).clicked()
+    house::icon_button(ui, icon, tip, on).clicked()
 }
 
 // ------------------------------------------------------------ the page element (web)
@@ -539,7 +620,8 @@ impl Drop for Element {
         for (target, ev, f) in self.listeners.drain(..) {
             let _ = target.remove_event_listener_with_callback_and_bool(ev, f.as_ref().unchecked_ref(), true);
         }
-        self.el.remove();
+        // A film or sound must be let go of, not only removed (see `video::release`).
+        super::video::release(&self.el);
     }
 }
 
@@ -582,8 +664,21 @@ fn refocus_canvas(el: &web_sys::HtmlElement) {
 impl FilePreview {
     fn place_element(&mut self, ctx: &egui::Context, area: Rect) {
         use wasm_bindgen::JsCast;
-        if !matches!(self.content, Content::Element) {
+        if !matches!(self.content, Content::Element) || self.cant_play {
             self.element = None;
+            return;
+        }
+        // The browser's player gave up (format or codec it can't play): drop it and show the card.
+        if self.element.as_ref().is_some_and(|e| e.tag != "iframe" && super::video::poll(&e.el, ctx)) {
+            self.cant_play = true;
+            // The prepared copy wouldn't play either: the plain can't-play card. A copy only
+            // remembered from earlier (the file may have changed since): ask the server again.
+            match self.prep.as_mut() {
+                Some(p) => p.give_up(),
+                None => super::video::forget_ready(&self.id),
+            }
+            self.element = None;
+            ctx.request_repaint();
             return;
         }
         if self.element.is_none() {
@@ -594,7 +689,7 @@ impl FilePreview {
                 _ => "audio",
             };
             let Ok(el) = doc.create_element(tag) else { return };
-            let src = format!("api/files/{}/raw", self.id);
+            let src = if self.shown == Shown::Video { super::video::src_for(&self.id) } else { super::video::raw_url(&self.id) };
             let _ = el.set_attribute("src", &src);
             let _ = el.set_attribute("data-starbase-preview", &self.id);
             if tag != "iframe" {
@@ -664,7 +759,12 @@ impl FilePreview {
         let z = ctx.zoom_factor();
         let mut r = area;
         if self.shown == Shown::Audio {
-            r = Rect::from_center_size(area.center(), vec2(area.width().min(480.0), 54.0));
+            r = super::audioface::layout(area).1;
+            let playing = self.element.as_ref().and_then(|e| e.el.dyn_ref::<web_sys::HtmlMediaElement>()).is_some_and(|m| !m.paused() && !m.ended());
+            if playing != self.audio_playing {
+                self.audio_playing = playing;
+                ctx.request_repaint();
+            }
         }
         let [x, y, w, h] = [r.left(), r.top(), r.width(), r.height()].map(|v| (v * z).round() as i32);
         // The page element sits above the canvas: while a menu is open (Open with drops into the
@@ -675,7 +775,12 @@ impl FilePreview {
             && e.at != at
         {
             e.at = at;
-            let bg = if self.shown == Shown::Pdf { "background:#fff;" } else { "background:#000;" };
+            // A sound's controls draw their own bar: no black box around them (card #74).
+            let bg = match self.shown {
+                Shown::Pdf => "background:#fff;",
+                Shown::Audio => "background:transparent;",
+                _ => "background:#000;",
+            };
             let _ = e.el.set_attribute(
                 "style",
                 &format!(
@@ -693,11 +798,17 @@ mod tests {
 
     /// Every extension Drive knows, and how its preview shows it.
     #[test]
+    fn tiff_is_drawn_by_the_server() {
+        assert!(server_drawn("Scan.TIF") && server_drawn("a.tiff"));
+        assert!(!server_drawn("a.bmp") && !server_drawn("a.ico") && !server_drawn("a.png") && !server_drawn("tif"));
+    }
+
+    #[test]
     fn every_type_has_its_viewer() {
         let table: &[(&[&str], Shown)] = &[
-            (&["png", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "bmp", "ico"], Shown::Image),
+            (&["png", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "bmp", "ico", "tif", "tiff"], Shown::Image),
             (&["pdf"], Shown::Pdf),
-            (&["mp4", "m4v", "webm", "ogv", "mov"], Shown::Video),
+            (starsheets_sync::VIDEO_EXTS, Shown::Video),
             (&["mp3", "wav", "ogg", "oga", "opus", "flac", "m4a", "aac"], Shown::Audio),
             (
                 &[
@@ -759,6 +870,12 @@ mod tests {
         let big = keep_head(vec![b'x'; textpreview::MAX_BYTES + 500]);
         assert_eq!(big.len(), textpreview::MAX_BYTES + 1);
         assert!(TEXT_MAX as usize > textpreview::MAX_BYTES);
+    }
+
+    #[test]
+    fn small_pictures_stay_at_100_and_big_ones_shrink() {
+        assert_eq!(fit_scale(vec2(1000.0, 800.0), vec2(200.0, 100.0)), 1.0);
+        assert_eq!(fit_scale(vec2(1000.0, 800.0), vec2(2000.0, 400.0)), 0.5);
     }
 
     #[test]

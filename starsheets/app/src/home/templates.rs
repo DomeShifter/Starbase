@@ -41,7 +41,7 @@ impl Home {
         let mut chosen = None;
         house::dialog(ctx, "templates_dialog", 620.0, "New from a template", Some(&mut keep), |ui| {
             for (heading, list) in groups() {
-                ui.label(RichText::new(heading).strong().color(theme::TEXT));
+                ui.label(RichText::new(heading).strong().color(theme::text()));
                 ui.horizontal_wrapped(|ui| {
                     for t in list {
                         if card(ui, t).clicked() {
@@ -64,7 +64,7 @@ impl Home {
                 call(&self.store, &self.inbox, ctx, Method::Post, copy_url(&t, &folder), None, move |b| {
                     let v: Json = serde_json::from_slice(&b).unwrap_or_default();
                     let (id, name) = (v["id"].as_str().unwrap_or(""), v["name"].as_str().unwrap_or(""));
-                    match store.open(id, name) {
+                    match store.open_new(id, name, v["version"].as_str().unwrap_or("")) {
                         Ok(()) => Reply::Refresh,
                         Err(e) => Reply::Error(e),
                     }
@@ -87,8 +87,8 @@ fn card(ui: &mut Ui, t: &Template) -> egui::Response {
                 if let Some(img) = crate::icons::icon(t.icon) {
                     ui.add(img.fit_to_exact_size(vec2(32.0, 32.0)));
                 }
-                ui.label(RichText::new(t.name).size(15.0).color(theme::TEXT));
-                ui.label(RichText::new(t.blurb).small().color(theme::TEXT_DIM));
+                ui.label(RichText::new(t.name).size(15.0).color(theme::text()));
+                ui.label(RichText::new(t.blurb).small().color(theme::text_dim()));
             });
         })
         .response;

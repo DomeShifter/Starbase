@@ -1,0 +1,1691 @@
+//! Resolve My Files and Photos settings against administrator-provisioned bind mounts.
+//!
+//! The deployment administrator mounts a directory under `Store::root`, inside the
+//! target user's space in a dedicated subdirectory without nested mounts, and records it in `.starsheets/mounts.json`. For example:
+//! `{"<account key>": {"library": "ann/starbase-mounts/Photo Library"}}`. The account key is stored in
+//! the user's preferences and changes if the account is removed and recreated.
+//!
+//! The client selects an assigned ID or a folder inside My Files. These functions
+//! resolve settings. File, folder and background-worker access must enforce the
+//! resulting boundaries before a route exposes the settings.
+
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStringExt as _;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::auth::{self, User};
+use crate::spaces;
+use crate::store::{self, Store};
+
+/// This namespace stays private even if an assignment is removed or its mount disappears.
+pub(crate) const DIRECTORY: &str = "starbase-mounts";
+
+pub fn private_path(path: &str) -> bool {
+    path.split('/').nth(1) == Some(DIRECTORY)
+}
+
+pub fn account_mount_dir(username: &str) -> String {
+    store::join(username, DIRECTORY)
+}
+
+pub fn within(path: &str, root: &str) -> bool {
+    path == root || path.strip_prefix(root).is_some_and(|tail| tail.starts_with('/'))
+}
+
+const KEY: &str = "mount_account";
+const SELECTION: &str = "library_roots";
+const PATHS: &str = "library_paths";
+const MAX_PATHS: usize = 32;
+
+/// A Photos source can be an assigned bind mount or an existing folder relative to My Files.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhotosChoice {
+    Mount(String),
+    Folder(String),
+}
+
+/// A missing or revoked selected root stays unavailable until the account changes its selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Root {
+    Available(String),
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Roots {
+    pub my_files: Root,
+    pub photos: Root,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Assignment {
+    id: String,
+    path: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SavedPhotos {
+    Mount(Assignment),
+    Folder(String),
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SavedRoots {
+    my_files: Option<Assignment>,
+    photos: Option<SavedPhotos>,
+}
+
+#[derive(Debug, Clone)]
+struct Mount {
+    // Read before card 116 step 3 (overlap refusal); kept in the parsed table.
+    #[allow(dead_code)]
+    device: Vec<u8>,
+    #[allow(dead_code)]
+    source: PathBuf,
+    /// The filesystem type (after the ` - ` in mountinfo), e.g. `ext4` or `cifs`.
+    fstype: Vec<u8>,
+}
+
+/// The same container path may have stacked mounts. Refuse ambiguous locations.
+type MountTable = HashMap<PathBuf, Option<Mount>>;
+
+/// Generate and persist a provisioning key for the test fixture.
+#[cfg(test)]
+pub fn account_key(store: &Store, user: &User) -> io::Result<String> {
+    check_account(store, user)?;
+    let mut prefs = spaces::prefs(store, &user.username);
+    if let Some(key) = prefs.get(KEY).and_then(Value::as_str).filter(|key| valid_key(key)) {
+        return Ok(key.to_string());
+    }
+    let key = store::random_hex(16);
+    prefs.insert(KEY.to_string(), json!(key));
+    spaces::save_prefs(store, &user.username, &prefs)?;
+    Ok(key)
+}
+
+/// The verified IDs and container-relative targets assigned to this account.
+pub fn choices(store: &Store, user: &User) -> BTreeMap<String, String> {
+    if !valid_account_name(store, user) {
+        return BTreeMap::new();
+    }
+    let prefs = spaces::prefs(store, &user.username);
+    prefs.get(KEY).map_or_else(BTreeMap::new, |key| choices_with(store, user, Some(key), &mount_table()))
+}
+
+/// Report the caller's choices and effective paths, including an unavailable saved selection.
+pub fn settings(store: &Store, user: &User) -> Value {
+    let prefs = spaces::prefs(store, &user.username);
+    let selected = prefs.get(SELECTION).and_then(|v| serde_json::from_value::<SavedRoots>(v.clone()).ok()).unwrap_or_default();
+    let photos = selected.photos.map(|choice| match choice {
+        SavedPhotos::Folder(path) => PhotosChoice::Folder(path),
+        SavedPhotos::Mount(assignment) => PhotosChoice::Mount(assignment.id),
+    });
+    let path = |root| match root {
+        Root::Available(path) => Some(path),
+        Root::Unavailable => None,
+    };
+    let current = roots(store, user);
+    json!({
+        "mounts": choices(store, user),
+        "selected": {"my_files": selected.my_files.map(|a| a.id), "photos": photos},
+        "roots": {"my_files": path(current.my_files), "photos": path(current.photos)},
+    })
+}
+
+/// Read current roots. With no preference, keep the legacy My Files space and use it for Photos.
+pub fn roots(store: &Store, user: &User) -> Roots {
+    if !store.spaces {
+        return Roots { my_files: Root::Available(String::new()), photos: Root::Available(String::new()) };
+    }
+    if !valid_account_name(store, user) {
+        return Roots { my_files: Root::Unavailable, photos: Root::Unavailable };
+    }
+    configured_roots(store, user).unwrap_or_else(|| resolve(store, user, &SavedRoots::default(), &BTreeMap::new()))
+}
+
+/// Existing accounts retain their default views until a library is explicitly selected.
+pub fn configured_roots(store: &Store, user: &User) -> Option<Roots> {
+    if !store.spaces || !valid_account_name(store, user) {
+        return None;
+    }
+    if let Some(saved) = saved_paths(store, user) {
+        // The single-root view of the lists: the first folder of each, for older clients.
+        let table = mount_table();
+        let first = |kind| paths_with(store, user, kind, &saved, &table).into_iter().next().map_or(Root::Unavailable, |(_, root)| root);
+        return Some(Roots { my_files: first(Kind::Drive), photos: first(Kind::Photos) });
+    }
+    let prefs = spaces::prefs(store, &user.username);
+    let selection = prefs.get(SELECTION)?;
+    let choices = prefs.get(KEY).map_or_else(BTreeMap::new, |key| choices_with(store, user, Some(key), &mount_table()));
+    Some(resolve_saved(store, user, selection, &choices))
+}
+
+/// The folders Photos covers for this account. None means nothing was chosen: everything
+/// outside the private mount space. An empty list covers nothing.
+pub fn photo_scope(store: &Store, user: &User) -> Option<Vec<Root>> {
+    if !store.spaces || !valid_account_name(store, user) {
+        return None;
+    }
+    match saved_paths(store, user) {
+        Some(saved) => {
+            // Photos listed as just the account's own space is the same as never choosing: shared-with-me pictures stay visible.
+            if let [only] = saved.photos.as_slice()
+                && only.path == user.username
+            {
+                return None;
+            }
+            Some(paths_with(store, user, Kind::Photos, &saved, &mount_table()).into_iter().map(|(_, root)| root).collect())
+        }
+        None => configured_roots(store, user).map(|roots| vec![roots.photos]),
+    }
+}
+
+/// The Photos folders the account listed itself (Settings > Folders) that can be reached now.
+/// Empty when it never listed any, or listed only its whole space: Photos then stays as the
+/// per-folder switches set it.
+pub fn listed_photo_folders(store: &Store, user: &User) -> Vec<String> {
+    if !store.spaces || !valid_account_name(store, user) {
+        return Vec::new();
+    }
+    let Some(saved) = saved_paths(store, user) else { return Vec::new() };
+    if let [only] = saved.photos.as_slice()
+        && only.path == user.username
+    {
+        return Vec::new();
+    }
+    paths_with(store, user, Kind::Photos, &saved, &mount_table())
+        .into_iter()
+        .filter_map(|(_, root)| match root {
+            Root::Available(path) => Some(path),
+            Root::Unavailable => None,
+        })
+        .collect()
+}
+
+/// Whether Photos covers `path`. A folder in the account's own space reaches into the private
+/// mount space only when that folder is itself inside it.
+pub fn photo_allows(scope: Option<&[Root]>, path: &str) -> bool {
+    match scope {
+        None => !private_path(path),
+        Some(roots) => roots.iter().any(|root| match root {
+            Root::Available(root) => within(path, root) && (!private_path(path) || private_path(root)),
+            Root::Unavailable => false,
+        }),
+    }
+}
+
+/// List only immediate, selectable folders inside the proposed My Files root.
+pub fn browse(store: &Store, user: &User, mount: Option<&str>, folder: &str) -> io::Result<Vec<String>> {
+    check_account(store, user)?;
+    let unavailable = || io::Error::new(io::ErrorKind::InvalidInput, "Choose an existing folder inside Starbase Drive.");
+    let root = match mount {
+        None => user.username.clone(),
+        Some(id) => choices(store, user).remove(id).ok_or_else(unavailable)?,
+    };
+    if !folder.is_empty() && !is_relative(folder) {
+        return Err(unavailable());
+    }
+    let path = if folder.is_empty() { root.clone() } else { store::join(&root, folder) };
+    let mine = choices(store, user);
+    let allowed = |path: &str| (!private_path(path) || private_path(&root) || in_own_mount(path, &mine)) && safe_folder(store, path);
+    if !allowed(&path) {
+        return Err(unavailable());
+    }
+    let mut folders: Vec<_> = fs::read_dir(store.full(&path))?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| is_relative(name) && allowed(&store::join(&path, name)))
+        .collect();
+    folders.sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
+    Ok(folders)
+}
+
+/// Face metadata has its own identity even when rendered thumbnail bytes are shared. The scope
+/// depends on the account only, never on which folders the account lists, so adding or removing
+/// a path keeps every face and name. An account that never chose a library keeps the plain model.
+pub fn face_model(store: &Store, user: Option<&User>, model: &str) -> String {
+    let Some(user) = user else { return model.to_string() };
+    let scope = match saved_paths(store, user) {
+        Some(saved) => saved.face_scope,
+        None => legacy_face_scope(store, user),
+    };
+    match scope {
+        Some(scope) => format!("{model}:{scope}"),
+        None => model.to_string(),
+    }
+}
+
+/// What `face_model` used before accounts listed several folders: unchanged, so faces already
+/// stored under it stay findable (it is saved as the account's scope on the first list change).
+fn legacy_face_scope(store: &Store, user: &User) -> Option<String> {
+    use sha2::{Digest as _, Sha256};
+
+    // From the stored selection, whether or not its mount is up right now: the scope must not change when a mount is down.
+    let (_, root) = stored_roots(store, user)?;
+    let prefs = spaces::prefs(store, &user.username);
+    let Some(key) = prefs.get(KEY).and_then(Value::as_str).filter(|key| valid_key(key)) else { return Some("unavailable".into()) };
+    Some(hex::encode(Sha256::digest(format!("{key}\0{}\0{root}", user.username))))
+}
+
+/// The My Files and Photos paths of the saved single-root selection, available or not.
+fn stored_roots(store: &Store, user: &User) -> Option<(String, String)> {
+    if !store.spaces || !valid_account_name(store, user) {
+        return None;
+    }
+    let prefs = spaces::prefs(store, &user.username);
+    let saved = serde_json::from_value::<SavedRoots>(prefs.get(SELECTION)?.clone()).ok()?;
+    let files = saved.my_files.as_ref().map_or_else(|| user.username.clone(), |a| a.path.clone());
+    let photos = match &saved.photos {
+        None => files.clone(),
+        Some(SavedPhotos::Mount(a)) => a.path.clone(),
+        Some(SavedPhotos::Folder(f)) => store::join(&files, f),
+    };
+    Some((files, photos))
+}
+
+fn resolve_saved(store: &Store, user: &User, selection: &Value, choices: &BTreeMap<String, String>) -> Roots {
+    let Ok(saved) = serde_json::from_value::<SavedRoots>(selection.clone()) else {
+        return Roots { my_files: Root::Unavailable, photos: Root::Unavailable };
+    };
+    resolve(store, user, &saved, choices)
+}
+
+/// Replace both settings atomically under the server's store lock. None means the legacy
+/// space for My Files and the effective My Files root for Photos.
+pub fn set_roots(store: &Store, user: &User, my_files: Option<&str>, photos: Option<PhotosChoice>) -> io::Result<Roots> {
+    check_account(store, user)?;
+    set_with(store, user, my_files, photos, &mount_table())
+}
+
+fn set_with(store: &Store, user: &User, my_files: Option<&str>, photos: Option<PhotosChoice>, table: &MountTable) -> io::Result<Roots> {
+    let mut prefs = spaces::prefs(store, &user.username);
+    let first_scope = saved_paths(store, user).is_none().then(|| legacy_face_scope(store, user));
+    let choices = choices_with(store, user, prefs.get(KEY), table);
+    let assigned = |id: &str| -> io::Result<Assignment> {
+        choices
+            .get(id)
+            .map(|path| Assignment { id: id.to_string(), path: path.clone() })
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "That mount is not assigned or is unavailable."))
+    };
+    let my_files = my_files.map(assigned).transpose()?;
+    let photos = match photos {
+        Some(PhotosChoice::Mount(id)) => Some(SavedPhotos::Mount(assigned(&id)?)),
+        Some(PhotosChoice::Folder(path)) => Some(SavedPhotos::Folder(path.strip_prefix('/').unwrap_or(&path).to_string())),
+        None => None,
+    };
+    let saved = SavedRoots { my_files, photos };
+    let resolved = resolve(store, user, &saved, &choices);
+    if resolved.my_files == Root::Unavailable || resolved.photos == Root::Unavailable {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Choose an existing Photos folder inside Starbase Drive or an assigned mount."));
+    }
+    if saved.my_files.is_none() && saved.photos.is_none() {
+        prefs.remove(SELECTION);
+    } else {
+        if !prefs.get(KEY).and_then(Value::as_str).is_some_and(valid_key) {
+            prefs.insert(KEY.to_string(), json!(store::random_hex(16)));
+        }
+        prefs.insert(SELECTION.to_string(), json!(saved));
+    }
+    if let Some(mut list) = saved_paths(store, user) {
+        // The older single-folder form replaces the lists with one folder each.
+        let one = |root: &Root, old: &[LibraryPath]| match root {
+            Root::Available(path) => {
+                vec![LibraryPath { id: store::random_hex(4), path: path.clone(), label: old.first().map(|p| p.label.clone()).unwrap_or_default() }]
+            }
+            Root::Unavailable => Vec::new(),
+        };
+        list.drive = one(&resolved.my_files, &list.drive);
+        list.photos = one(&resolved.photos, &list.photos);
+        prefs.insert(PATHS.to_string(), json!(list));
+    } else if let Some(face_scope) = first_scope {
+        // First change through the old form: write the lists now, keeping the face scope it had before this change.
+        let one = |root: &Root| match root {
+            Root::Available(path) => vec![LibraryPath { id: store::random_hex(4), path: path.clone(), label: String::new() }],
+            Root::Unavailable => Vec::new(),
+        };
+        prefs.insert(PATHS.to_string(), json!(SavedPaths { drive: one(&resolved.my_files), photos: one(&resolved.photos), face_scope }));
+    }
+    spaces::save_prefs(store, &user.username, &prefs)?;
+    Ok(resolved)
+}
+
+fn resolve(store: &Store, user: &User, saved: &SavedRoots, choices: &BTreeMap<String, String>) -> Roots {
+    let mounted = |a: &Assignment| {
+        if choices.get(&a.id) == Some(&a.path) { Root::Available(a.path.clone()) } else { Root::Unavailable }
+    };
+    let my_files = saved.my_files.as_ref().map_or_else(|| Root::Available(user.username.clone()), mounted);
+    let photos = match &saved.photos {
+        None => my_files.clone(),
+        Some(SavedPhotos::Mount(assignment)) => mounted(assignment),
+        Some(SavedPhotos::Folder(folder)) => {
+            if let Root::Available(base) = &my_files
+                && is_relative(folder)
+            {
+                let path = store::join(base, folder);
+                let allowed = !private_path(&path) || private_path(base) || in_own_mount(&path, choices);
+                if allowed && safe_folder(store, &path) { Root::Available(path) } else { Root::Unavailable }
+            } else {
+                Root::Unavailable
+            }
+        }
+    };
+    Roots { my_files, photos }
+}
+
+/// One folder an account lists for Drive or Photos: a logical path inside the store.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct LibraryPath {
+    pub id: String,
+    pub path: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Drive,
+    Photos,
+}
+
+impl Kind {
+    pub fn parse(name: &str) -> Option<Kind> {
+        match name {
+            "drive" => Some(Kind::Drive),
+            "photos" => Some(Kind::Photos),
+            _ => None,
+        }
+    }
+}
+
+/// The account's own lists. Each account keeps its own, in its preferences. Removing a folder
+/// only edits this list: files, index rows, faces and names stay, so adding it again restores them.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+struct SavedPaths {
+    drive: Vec<LibraryPath>,
+    photos: Vec<LibraryPath>,
+    /// The suffix of `face_model`, fixed when the lists are first written.
+    face_scope: Option<String>,
+}
+
+impl SavedPaths {
+    fn list(&mut self, kind: Kind) -> &mut Vec<LibraryPath> {
+        match kind {
+            Kind::Drive => &mut self.drive,
+            Kind::Photos => &mut self.photos,
+        }
+    }
+}
+
+fn saved_paths(store: &Store, user: &User) -> Option<SavedPaths> {
+    let prefs = spaces::prefs(store, &user.username);
+    // A damaged list fails closed (nothing listed), never back to everything.
+    prefs.get(PATHS).map(|v| serde_json::from_value(v.clone()).unwrap_or_default())
+}
+
+/// A folder the account can already reach: its own part of the store, or a mount the
+/// administrator assigned to it. Never another account's files or mounts.
+fn reachable(store: &Store, user: &User, path: &str, choices: &BTreeMap<String, String>) -> bool {
+    // A server folder given to this account counts even when it sits in another account's space
+    // (one folder can be given to several accounts, card 116 step 3).
+    is_relative(path) && safe_folder(store, path) && (in_own_mount(path, choices) || (store::space_of(path) == user.username && !private_path(path)))
+}
+
+fn paths_with(store: &Store, user: &User, kind: Kind, saved: &SavedPaths, table: &MountTable) -> Vec<(LibraryPath, Root)> {
+    let prefs = spaces::prefs(store, &user.username);
+    let choices = choices_with(store, user, prefs.get(KEY), table);
+    let list = match kind {
+        Kind::Drive => &saved.drive,
+        Kind::Photos => &saved.photos,
+    };
+    list.iter()
+        .map(|entry| {
+            let root = if reachable(store, user, &entry.path, &choices) { Root::Available(entry.path.clone()) } else { Root::Unavailable };
+            (entry.clone(), root)
+        })
+        .collect()
+}
+
+/// The account's folders for Drive or Photos, with whether each can be reached now. An account
+/// that never listed any keeps showing the one folder it had before.
+pub fn library_paths(store: &Store, user: &User, kind: Kind) -> io::Result<Vec<(LibraryPath, Root)>> {
+    check_account(store, user)?;
+    Ok(library_paths_with(store, user, kind, &mount_table()))
+}
+
+fn library_paths_with(store: &Store, user: &User, kind: Kind, table: &MountTable) -> Vec<(LibraryPath, Root)> {
+    if let Some(saved) = saved_paths(store, user) {
+        return paths_with(store, user, kind, &saved, table);
+    }
+    let legacy = configured_roots(store, user)
+        .unwrap_or(Roots { my_files: Root::Available(user.username.clone()), photos: Root::Available(user.username.clone()) });
+    let root = match kind {
+        Kind::Drive => legacy.my_files,
+        Kind::Photos => legacy.photos,
+    };
+    let path = match (&root, stored_roots(store, user)) {
+        (Root::Available(path), _) => path.clone(),
+        (_, Some((files, photos))) => {
+            if kind == Kind::Drive {
+                files
+            } else {
+                photos
+            }
+        }
+        _ => String::new(),
+    };
+    vec![(LibraryPath { id: "main".into(), path, label: String::new() }, root)]
+}
+
+/// Write the lists for the first time, from what the account has today.
+fn materialise(store: &Store, user: &User, table: &MountTable) -> SavedPaths {
+    if let Some(saved) = saved_paths(store, user) {
+        return saved;
+    }
+    let keep = |kind| -> Vec<LibraryPath> {
+        // An unavailable old library stays in the list (as unavailable) so it comes back with its mount.
+        library_paths_with(store, user, kind, table).into_iter().map(|(entry, _)| entry).collect()
+    };
+    SavedPaths { drive: keep(Kind::Drive), photos: keep(Kind::Photos), face_scope: legacy_face_scope(store, user) }
+}
+
+fn overlaps(a: &str, b: &str) -> bool {
+    (within(a, b) || within(b, a)) && private_path(a) == private_path(b)
+}
+
+fn clean_label(label: &str) -> io::Result<String> {
+    let label = label.trim();
+    if label.chars().count() > 80 || label.chars().any(char::is_control) {
+        return Err(invalid("Use a name of at most 80 characters."));
+    }
+    Ok(label.to_string())
+}
+
+fn invalid(why: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, why.to_string())
+}
+
+fn not_found() -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, "That folder is not in your list.")
+}
+
+fn check_path(store: &Store, user: &User, list: &[LibraryPath], skip: Option<&str>, path: &str, table: &MountTable) -> io::Result<String> {
+    let path = path.strip_prefix('/').unwrap_or(path).trim_end_matches('/').to_string();
+    let prefs = spaces::prefs(store, &user.username);
+    let choices = choices_with(store, user, prefs.get(KEY), table);
+    if !reachable(store, user, &path, &choices) {
+        return Err(invalid("Choose an existing folder in your own space or in a mount assigned to you."));
+    }
+    if list.iter().any(|other| Some(other.id.as_str()) != skip && overlaps(&path, &other.path)) {
+        return Err(invalid("That folder overlaps one already in the list."));
+    }
+    Ok(path)
+}
+
+fn change(
+    store: &Store,
+    user: &User,
+    kind: Kind,
+    table: &MountTable,
+    edit: impl FnOnce(&mut Vec<LibraryPath>) -> io::Result<LibraryPath>,
+) -> io::Result<LibraryPath> {
+    check_account(store, user)?;
+    let mut saved = materialise(store, user, table);
+    let done = edit(saved.list(kind))?;
+    let mut prefs = spaces::prefs(store, &user.username);
+    if !prefs.get(KEY).and_then(Value::as_str).is_some_and(valid_key) {
+        prefs.insert(KEY.to_string(), json!(store::random_hex(16)));
+    }
+    prefs.insert(PATHS.to_string(), json!(saved));
+    spaces::save_prefs(store, &user.username, &prefs)?;
+    Ok(done)
+}
+
+pub fn add_path(store: &Store, user: &User, kind: Kind, path: &str, label: &str) -> io::Result<LibraryPath> {
+    add_path_with(store, user, kind, path, label, &mount_table())
+}
+
+fn add_path_with(store: &Store, user: &User, kind: Kind, path: &str, label: &str, table: &MountTable) -> io::Result<LibraryPath> {
+    let label = clean_label(label)?;
+    change(store, user, kind, table, |list| {
+        if list.len() >= MAX_PATHS {
+            return Err(invalid("That is too many folders."));
+        }
+        let path = check_path(store, user, list, None, path, table)?;
+        let entry = LibraryPath { id: store::random_hex(4), path, label };
+        list.push(entry.clone());
+        Ok(entry)
+    })
+}
+
+/// Change the name and/or the folder of one entry.
+pub fn update_path(store: &Store, user: &User, kind: Kind, id: &str, path: Option<&str>, label: Option<&str>) -> io::Result<LibraryPath> {
+    let table = mount_table();
+    let label = label.map(clean_label).transpose()?;
+    change(store, user, kind, &table, |list| {
+        let at = list.iter().position(|entry| entry.id == id).ok_or_else(not_found)?;
+        if let Some(path) = path {
+            list[at].path = check_path(store, user, list, Some(id), path, &table)?;
+        }
+        if let Some(label) = label {
+            list[at].label = label;
+        }
+        Ok(list[at].clone())
+    })
+}
+
+/// Take a folder out of the list. Nothing on disk or in the index changes.
+pub fn remove_path(store: &Store, user: &User, kind: Kind, id: &str) -> io::Result<LibraryPath> {
+    change(store, user, kind, &mount_table(), |list| {
+        let at = list.iter().position(|entry| entry.id == id).ok_or_else(not_found)?;
+        Ok(list.remove(at))
+    })
+}
+
+fn valid_account_name(store: &Store, user: &User) -> bool {
+    store.spaces && auth::clean_username(&user.username).is_ok_and(|name| name == user.username)
+}
+
+fn check_account(store: &Store, user: &User) -> io::Result<()> {
+    if valid_account_name(store, user) && auth::users(store).iter().any(|active| active.username == user.username) {
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "This account cannot configure mounts."))
+    }
+}
+
+fn valid_key(key: &str) -> bool {
+    key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Whether `path` lies inside one of the mounts assigned to this account (`choices`). Other
+/// accounts' mounts and unassigned folders under `starbase-mounts` never count.
+fn in_own_mount(path: &str, choices: &BTreeMap<String, String>) -> bool {
+    choices.values().any(|mount| within(path, mount))
+}
+
+fn is_relative(path: &str) -> bool {
+    !path.is_empty() && !path.chars().any(char::is_control) && store::rel(Some(path)).is_ok_and(|rel| rel == path)
+}
+
+fn safe_folder(store: &Store, path: &str) -> bool {
+    store.no_links(path) && fs::symlink_metadata(store.full(path)).is_ok_and(|m| m.is_dir())
+}
+
+fn choices_with(store: &Store, _user: &User, key: Option<&Value>, table: &MountTable) -> BTreeMap<String, String> {
+    let Some(key) = key.and_then(Value::as_str).filter(|key| valid_key(key)) else { return BTreeMap::new() };
+    let grants = store.load_json(&store.meta().join("mounts.json"));
+    let Some(mine) = grants.get(key).and_then(Value::as_object) else { return BTreeMap::new() };
+    let Ok(root) = fs::canonicalize(&store.root) else { return BTreeMap::new() };
+    mine.iter()
+        .filter_map(|(id, path)| {
+            let path = path.as_str()?;
+            if !valid_id(id)
+                || !is_relative(path)
+                || !private_path(path)
+                || path.split('/').count() != 3
+                || !auth::users(store).iter().any(|u| u.username == store::space_of(path))
+                || !safe_folder(store, path)
+            {
+                return None;
+            }
+            let target = root.join(path);
+            table.get(&target)?.as_ref()?;
+            if table.keys().any(|other| other != &target && other.starts_with(&target)) {
+                return None;
+            }
+            Some((id.clone(), path.to_string()))
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------- extra folders in backups
+
+/// Per extra folder: is it in Starbase's own backup? `.starsheets/mount-backup.json`, `{"<path>": bool}`
+/// (path as in mounts.json). A folder without an entry follows `default_included`. Kept apart from
+/// mounts.json, whose entries stay plain strings.
+const BACKUP_CHOICES: &str = "mount-backup.json";
+/// Filesystems that live on another machine (a NAS keeps its own snapshots of these).
+const NETWORK_FS: &[&[u8]] = &[b"cifs", b"smb3", b"smbfs", b"nfs", b"nfs4"];
+
+/// An extra folder (a bind mount from mounts.json) and whether Starbase's backup includes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ExtraFolder {
+    /// `<account>/starbase-mounts/<name>`, relative to the files folder.
+    pub path: String,
+    pub account: String,
+    pub name: String,
+    /// The folder is a network share (cifs/smb3/nfs).
+    pub network: bool,
+    pub included: bool,
+    /// "owner" when the owner chose; "network" / "local" when it follows the default.
+    pub why: &'static str,
+}
+
+/// Every extra folder given out in mounts.json (any account), with its backup setting.
+pub fn extra_folders(store: &Store) -> Vec<ExtraFolder> {
+    extra_folders_with(store, &mount_table())
+}
+
+fn extra_folders_with(store: &Store, table: &MountTable) -> Vec<ExtraFolder> {
+    let grants = store.load_json(&store.meta().join("mounts.json"));
+    let chosen = store.load_json(&store.meta().join(BACKUP_CHOICES));
+    let root = fs::canonicalize(&store.root).unwrap_or_else(|_| store.root.clone());
+    let mut paths: Vec<&str> = grants
+        .values()
+        .filter_map(Value::as_object)
+        .flat_map(|entries| entries.values().filter_map(Value::as_str))
+        .filter(|path| is_relative(path) && private_path(path) && path.split('/').count() == 3)
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+        .into_iter()
+        .map(|path| {
+            let mut parts = path.split('/');
+            let (account, name) = (parts.next().unwrap_or("").to_string(), parts.nth(1).unwrap_or("").to_string());
+            let network = table.get(&root.join(path)).and_then(Option::as_ref).is_some_and(|m| NETWORK_FS.contains(&m.fstype.as_slice()));
+            let (included, why) = match chosen.get(path).and_then(Value::as_bool) {
+                Some(on) => (on, "owner"),
+                None if network => (false, "network"),
+                None => (true, "local"),
+            };
+            ExtraFolder { path: path.to_string(), account, name, network, included, why }
+        })
+        .collect()
+}
+
+/// The owner includes an extra folder in Starbase's backup, or leaves it out.
+pub fn set_backup(store: &Store, path: &str, included: bool) -> io::Result<ExtraFolder> {
+    set_backup_with(store, path, included, &mount_table())
+}
+
+fn set_backup_with(store: &Store, path: &str, included: bool, table: &MountTable) -> io::Result<ExtraFolder> {
+    if !extra_folders_with(store, table).iter().any(|f| f.path == path) {
+        return Err(not_found());
+    }
+    let file = store.meta().join(BACKUP_CHOICES);
+    let mut chosen = store.load_json(&file);
+    chosen.insert(path.to_string(), json!(included));
+    store.save_json(&file, &Value::Object(chosen))?;
+    extra_folders_with(store, table).into_iter().find(|f| f.path == path).ok_or_else(not_found)
+}
+
+/// Exclude globs (rustic, gitignore syntax) for the extra folders left out of the backup. `**/`
+/// because rustic matches globs against the full path on disk, wherever the files folder is.
+pub fn backup_excludes(folders: &[ExtraFolder]) -> Vec<String> {
+    folders
+        .iter()
+        .filter(|f| !f.included)
+        .map(|f| {
+            let mut glob = String::from("!**/");
+            for c in f.path.chars() {
+                if matches!(c, '*' | '?' | '[' | ']' | '{' | '}' | '\\' | '!') {
+                    glob.push('\\');
+                }
+                glob.push(c);
+            }
+            glob
+        })
+        .collect()
+}
+
+fn mount_table() -> MountTable {
+    #[allow(unused_mut)]
+    let mut table = fs::read("/proc/self/mountinfo").map_or_else(|_| HashMap::new(), |info| parse_mount_table(&info));
+    #[cfg(test)]
+    table.extend(FAKE_MOUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().map(|(k, v)| (k.clone(), v.clone())));
+    table
+}
+
+/// Mounts that tests in other modules pretend exist. Keyed by full path, so parallel tests
+/// with their own temporary stores never see each other's entries.
+#[cfg(test)]
+static FAKE_MOUNTS: std::sync::LazyLock<std::sync::Mutex<MountTable>> = std::sync::LazyLock::new(Default::default);
+
+/// Pretend a real mount sits at `path` (store-relative), the way `choices` checks a grant.
+#[cfg(test)]
+pub fn fake_mount(store: &Store, path: &str) {
+    let full = fs::canonicalize(&store.root).unwrap().join(path);
+    let mount = Mount { device: b"8:1".to_vec(), source: PathBuf::from("/sources/fixture"), fstype: b"ext4".to_vec() };
+    FAKE_MOUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(full, Some(mount));
+}
+
+fn parse_mount_table(info: &[u8]) -> MountTable {
+    let mut mounts = HashMap::new();
+    for line in info.split(|b| *b == b'\n') {
+        let mut fields = line.split(|b| *b == b' ').skip(2);
+        let (Some(device), Some(source), Some(target)) = (fields.next(), fields.next(), fields.next()) else { continue };
+        let (Some(source), Some(target)) = (mount_path(source), mount_path(target)) else { continue };
+        let fstype = fields.skip_while(|f| *f != b"-").nth(1).unwrap_or_default().to_vec();
+        mounts.entry(target).and_modify(|stack| *stack = None).or_insert_with(|| Some(Mount { device: device.to_vec(), source, fstype }));
+    }
+    mounts
+}
+
+fn mount_path(path: &[u8]) -> Option<PathBuf> {
+    let mut rest = path;
+    let mut bytes = Vec::with_capacity(path.len());
+    while let Some((&first, tail)) = rest.split_first() {
+        if first == b'\\' {
+            let [a @ b'0'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7', tail @ ..] = tail else { return None };
+            bytes.push((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0'));
+            rest = tail;
+        } else {
+            bytes.push(first);
+            rest = tail;
+        }
+    }
+    let path = PathBuf::from(OsString::from_vec(bytes));
+    path.is_absolute().then_some(path)
+}
+
+// ---------------------------------------------------------------- server folders (Settings > Folders)
+
+/// Per server folder and account: "view" or "change" (card 116). `.starsheets/mount-access.json`,
+/// `{"<account>/starbase-mounts/<name>": {"bob": "view"}}`; no entry is "change". An older
+/// plain `"view"` string means every account it is given to.
+/// Kept apart from mounts.json, whose entries stay plain strings.
+const ACCESS_CHOICES: &str = "mount-access.json";
+/// Per account: names of server folders given to it that it hasn't seen the note for yet.
+const NOTICE: &str = "shared_notice";
+
+/// A folder the server was given (a bind mount at `<account>/starbase-mounts/<name>`) and
+/// whether that account can use it yet (listed in mounts.json).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ServerFolder {
+    pub path: String,
+    pub account: String,
+    pub name: String,
+    /// The folder is a network share (cifs/smb3/nfs).
+    pub network: bool,
+    /// The mount is there now (a given folder whose mount went away is `false`: "Missing").
+    pub mounted: bool,
+    /// Listed in mounts.json for at least one account.
+    pub given: bool,
+    /// The accounts it is given to (one folder can go to several, each "Can change").
+    pub accounts: Vec<String>,
+    /// "change" (default) or "view": "view" only when every account it is given to has "Can view".
+    pub access: &'static str,
+    /// The accounts that may only look ("Can view"): no upload, rename, move, delete or edit.
+    pub viewers: Vec<String>,
+}
+
+/// Whether `account` has the server folder at `path` as "Can view" only.
+fn view_in(access: &serde_json::Map<String, Value>, path: &str, account: &str) -> bool {
+    match access.get(path) {
+        Some(Value::String(s)) => s == "view",
+        Some(Value::Object(m)) => m.get(account).and_then(Value::as_str) == Some("view"),
+        _ => false,
+    }
+}
+
+/// The server folders (paths) `account` may only look at: every write route refuses them.
+pub fn view_only_roots(store: &Store, account: &str) -> Vec<String> {
+    let access = store.load_json(&store.meta().join(ACCESS_CHOICES));
+    access.keys().filter(|p| view_in(&access, p, account)).cloned().collect()
+}
+
+fn server_path(path: &str) -> bool {
+    is_relative(path) && private_path(path) && path.split('/').count() == 3
+}
+
+/// Mount key -> account name, for every account that has a key.
+fn key_owners(store: &Store) -> BTreeMap<String, String> {
+    auth::users(store).into_iter().filter_map(|u| Some((spaces::prefs(store, &u.username).get(KEY)?.as_str()?.to_string(), u.username))).collect()
+}
+
+fn given_paths(store: &Store) -> BTreeMap<String, Vec<String>> {
+    // path -> accounts it is given to (a key without an account still counts as given)
+    let grants = store.load_json(&store.meta().join("mounts.json"));
+    let owners = key_owners(store);
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (key, entries) in &grants {
+        for path in entries.as_object().into_iter().flat_map(|e| e.values().filter_map(Value::as_str)) {
+            if server_path(path) {
+                let list = out.entry(path.to_string()).or_default();
+                if let Some(name) = owners.get(key)
+                    && !list.contains(name)
+                {
+                    list.push(name.clone());
+                }
+            }
+        }
+    }
+    out.values_mut().for_each(|list| list.sort_unstable());
+    out
+}
+
+/// Every server folder: mounts found under `<account>/starbase-mounts/`, plus given ones now missing.
+pub fn server_folders(store: &Store) -> Vec<ServerFolder> {
+    server_folders_with(store, &mount_table())
+}
+
+fn server_folders_with(store: &Store, table: &MountTable) -> Vec<ServerFolder> {
+    let root = fs::canonicalize(&store.root).unwrap_or_else(|_| store.root.clone());
+    let given = given_paths(store);
+    let access = store.load_json(&store.meta().join(ACCESS_CHOICES));
+    let mut paths: Vec<String> = table
+        .iter()
+        .filter(|(_, m)| m.is_some())
+        .filter_map(|(full, _)| full.strip_prefix(&root).ok()?.to_str().map(str::to_string))
+        .filter(|p| server_path(p))
+        .chain(given.keys().cloned())
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+        .into_iter()
+        .map(|path| {
+            let mut parts = path.split('/');
+            let (account, name) = (parts.next().unwrap_or("").to_string(), parts.nth(1).unwrap_or("").to_string());
+            let mount = table.get(&root.join(&path)).and_then(Option::as_ref);
+            let accounts = given.get(&path).cloned().unwrap_or_default();
+            let viewers: Vec<String> = accounts.iter().filter(|a| view_in(&access, &path, a)).cloned().collect();
+            ServerFolder {
+                network: mount.is_some_and(|m| NETWORK_FS.contains(&m.fstype.as_slice())),
+                mounted: mount.is_some(),
+                given: given.contains_key(&path),
+                access: if !accounts.is_empty() && viewers.len() == accounts.len() { "view" } else { "change" },
+                accounts,
+                viewers,
+                account,
+                name,
+                path,
+            }
+        })
+        .collect()
+}
+
+fn free_id(name: &str, taken: &serde_json::Map<String, Value>) -> String {
+    let base: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).take(48).collect();
+    let base = if base.is_empty() { "folder".to_string() } else { base };
+    (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") }).find(|id| !taken.contains_key(id)).unwrap_or(base)
+}
+
+/// The owner gives a mounted server folder to the account it sits in (`access`: "view" or
+/// "change"). Makes the account's mount key if it has none, and leaves a one-time note for it
+/// unless `by` is that account.
+pub fn give_folder(store: &Store, path: &str, access: &str, by: &str, to: Option<&str>) -> io::Result<ServerFolder> {
+    give_with(store, path, access, by, to, &mount_table())
+}
+
+fn give_with(store: &Store, path: &str, access: &str, by: &str, to: Option<&str>, table: &MountTable) -> io::Result<ServerFolder> {
+    if !matches!(access, "view" | "change") {
+        return Err(invalid("Access is \"view\" or \"change\"."));
+    }
+    let folder = server_folders_with(store, table).into_iter().find(|f| f.path == path && f.mounted).ok_or_else(not_found)?;
+    let to = to.unwrap_or(&folder.account).to_string();
+    if !auth::users(store).iter().any(|u| u.username == to) || !safe_folder(store, path) {
+        return Err(not_found());
+    }
+    let mut prefs = spaces::prefs(store, &to);
+    let key = match prefs.get(KEY).and_then(Value::as_str).filter(|k| valid_key(k)) {
+        Some(key) => key.to_string(),
+        None => store::random_hex(16),
+    };
+    prefs.insert(KEY.to_string(), json!(key));
+    if !folder.accounts.contains(&to) && to != by {
+        let mut notes: Vec<Value> = prefs.get(NOTICE).and_then(Value::as_array).cloned().unwrap_or_default();
+        if !notes.iter().any(|n| n.as_str() == Some(&folder.name)) {
+            notes.push(json!(folder.name));
+        }
+        prefs.insert(NOTICE.to_string(), Value::Array(notes));
+    }
+    spaces::save_prefs(store, &to, &prefs)?;
+    let file = store.meta().join("mounts.json");
+    let mut grants = store.load_json(&file);
+    let mine = grants.entry(key).or_insert_with(|| json!({}));
+    if !mine.is_object() {
+        *mine = json!({});
+    }
+    if let Some(mine) = mine.as_object_mut()
+        && !mine.values().any(|v| v.as_str() == Some(path))
+    {
+        let id = free_id(&folder.name, mine);
+        mine.insert(id, json!(path));
+    }
+    store.save_json(&file, &Value::Object(grants))?;
+    set_access(store, path, &to, access == "view")?;
+    server_folders_with(store, table).into_iter().find(|f| f.path == path).ok_or_else(not_found)
+}
+
+/// The owner takes a server folder back (Undo = give it again). Files are never touched.
+/// `from`: only that account's copy (the folder stays with everyone else); `None`: from everyone.
+pub fn take_folder(store: &Store, path: &str, from: Option<&str>) -> io::Result<()> {
+    let file = store.meta().join("mounts.json");
+    let mut grants = store.load_json(&file);
+    let key = from.map(|name| spaces::prefs(store, name).get(KEY).and_then(Value::as_str).unwrap_or("").to_string());
+    let mut found = false;
+    for (_, entries) in grants.iter_mut().filter(|(k, _)| key.as_ref().is_none_or(|key| key == *k)) {
+        let Some(entries) = entries.as_object_mut() else { continue };
+        let before = entries.len();
+        entries.retain(|_, v| v.as_str() != Some(path));
+        found |= entries.len() != before;
+    }
+    if !found {
+        return Err(not_found());
+    }
+    store.save_json(&file, &Value::Object(grants))?;
+    // Taken back: a later "Add" starts as "Can change" again.
+    match from {
+        Some(name) => set_access(store, path, name, false),
+        None => {
+            let file = store.meta().join(ACCESS_CHOICES);
+            let mut chosen = store.load_json(&file);
+            chosen.remove(path);
+            store.save_json(&file, &Value::Object(chosen))
+        }
+    }
+}
+
+/// Records whether `account` has `path` as "Can view" (true) or "Can change" (false).
+fn set_access(store: &Store, path: &str, account: &str, view: bool) -> io::Result<()> {
+    let file = store.meta().join(ACCESS_CHOICES);
+    let mut chosen = store.load_json(&file);
+    let given = given_paths(store).get(path).cloned().unwrap_or_default();
+    // An older folder-wide "view" becomes one entry per account it was given to.
+    let mut per: serde_json::Map<String, Value> = match chosen.remove(path) {
+        Some(Value::Object(m)) => m,
+        Some(Value::String(s)) if s == "view" => given.iter().map(|a| (a.clone(), json!("view"))).collect(),
+        _ => serde_json::Map::new(),
+    };
+    if view {
+        per.insert(account.to_string(), json!("view"));
+    } else {
+        per.remove(account);
+    }
+    if !per.is_empty() {
+        chosen.insert(path.to_string(), Value::Object(per));
+    }
+    store.save_json(&file, &Value::Object(chosen))
+}
+
+/// The one-time notes for this account ("<name>" folders given to it), and clearing them.
+pub fn notices(store: &Store, username: &str) -> Vec<String> {
+    spaces::prefs(store, username)
+        .get(NOTICE)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect()
+}
+
+pub fn clear_notices(store: &Store, username: &str) -> io::Result<()> {
+    let mut prefs = spaces::prefs(store, username);
+    if prefs.remove(NOTICE).is_some() {
+        spaces::save_prefs(store, username, &prefs)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    struct Fixture {
+        store: Store,
+        ann: User,
+        bob: User,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("starbase-mounts-{}", store::random_hex(6)));
+            fs::create_dir_all(&root).unwrap();
+            let store = Store { root, keep: 2, spaces: true };
+            let ann = auth::add_hashed(&store, "ann", "Ann", String::new()).unwrap();
+            let bob = auth::add_hashed(&store, "bob", "Bob", String::new()).unwrap();
+            Self { store, ann, bob }
+        }
+
+        fn directory(&self, path: &str) {
+            fs::create_dir_all(self.store.full(path)).unwrap();
+        }
+
+        fn provision(&self, grants: Value) {
+            self.store.save_json(&self.store.meta().join("mounts.json"), &grants).unwrap();
+        }
+
+        fn table(&self, targets: &[(&str, &str)]) -> MountTable {
+            let root = fs::canonicalize(&self.store.root).unwrap();
+            targets
+                .iter()
+                .map(|(target, source)| {
+                    (root.join(target), Some(Mount { device: b"8:1".to_vec(), source: PathBuf::from(source), fstype: b"ext4".to_vec() }))
+                })
+                .collect()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.store.root);
+        }
+    }
+
+    #[test]
+    fn private_paths_without_live_grants_stay_hidden_even_from_admin_and_public_links() {
+        use crate::sharing::{Access, Role};
+
+        let f = Fixture::new();
+        let folder = "bob/starbase-mounts/Library";
+        f.directory(folder);
+        let path = store::join(folder, "Photo.png");
+        fs::write(f.store.full(&path), b"fixture").unwrap();
+        // `walk` never enters an extra folder; an id comes from a lazy listing.
+        let id = f.store.give_id(&path);
+        assert_eq!(f.store.synced_index().unwrap().get(&id), Some(&path), "a private id survives a sync");
+
+        for (auth, user) in [(true, Some(&f.ann)), (true, Some(&f.bob)), (false, None)] {
+            let access = Access::new(&f.store, auth, user);
+            assert_eq!(access.file_role(&id), Role::None);
+            assert_eq!(access.folder_role(folder), Role::None);
+            assert!(!access.file_listed(&id));
+            assert!(!access.folder_listed(folder));
+            assert!(!access.folder_ids.contains_key(folder));
+        }
+
+        crate::publiclink::update(&f.store, &id, &json!({"public": {"on": true, "password": "test fixture"}})).unwrap();
+        let link = crate::publiclink::describe(&f.store, &id);
+        let token = link["token"].as_str().unwrap();
+        assert_eq!(crate::publiclink::serve(&f.store, token, "download", "").code, 404);
+        assert_eq!(crate::publiclink::unlock(&f.store, token, "test fixture").code, 404);
+
+        let no_auth = Store { root: f.store.root.clone(), keep: 2, spaces: false };
+        assert_eq!(no_auth.synced_index().unwrap().get(&id), Some(&path));
+        assert!(no_auth.path_of(&id).unwrap().is_none());
+        assert!(!no_auth.no_links(folder));
+        assert_eq!(crate::publiclink::serve(&no_auth, token, "download", "").code, 404);
+    }
+
+    #[test]
+    fn explicit_photo_scope_does_not_restrict_drive_and_fails_closed_when_lost() {
+        use crate::sharing::{Access, Role};
+
+        let f = Fixture::new();
+        f.directory("ann/Library");
+        fs::write(f.store.full("ann/Outside.png"), b"fixture").unwrap();
+        let id = f.store.synced_index().unwrap().into_iter().find(|(_, p)| p == "ann/Outside.png").unwrap().0;
+        let default = Access::new(&f.store, true, Some(&f.ann));
+        assert!(default.photo_allowed(&f.store, "ann/Outside.png"));
+        assert!(!default.photo_allowed(&f.store, "ann/starbase-mounts/Old Library/Photo.png"));
+
+        set_with(&f.store, &f.ann, None, Some(PhotosChoice::Folder("Library".into())), &MountTable::new()).unwrap();
+        let scoped = Access::new(&f.store, true, Some(&f.ann));
+        assert!(scoped.photo_allowed(&f.store, "ann/Library/Inside.png"));
+        assert!(!scoped.photo_allowed(&f.store, "ann/Library Other/Outside.png"));
+        assert!(!scoped.photo_allowed(&f.store, "ann/Outside.png"));
+        assert_eq!(scoped.file_role(&id), Role::Owner);
+
+        fs::remove_dir(f.store.full("ann/Library")).unwrap();
+        let lost = Access::new(&f.store, true, Some(&f.ann));
+        assert!(!lost.photo_allowed(&f.store, "ann/Outside.png"));
+        assert_eq!(lost.file_role(&id), Role::Owner);
+    }
+
+    #[test]
+    fn no_settings_means_legacy_roots_without_provisioning() {
+        let f = Fixture::new();
+        assert_eq!(roots(&f.store, &f.ann), Roots { my_files: Root::Available("ann".into()), photos: Root::Available("ann".into()) });
+        assert!(choices(&f.store, &f.ann).is_empty());
+        assert!(spaces::prefs(&f.store, "ann").get(KEY).is_none());
+    }
+
+    #[test]
+    fn only_assigned_live_mounts_in_the_account_space_are_offered() {
+        let f = Fixture::new();
+        let ann = account_key(&f.store, &f.ann).unwrap();
+        let bob = account_key(&f.store, &f.bob).unwrap();
+        assert_ne!(ann, bob);
+        f.provision(json!({
+            (ann): {
+                "valid": "ann/starbase-mounts/Media", "wrong-account": "bob/starbase-mounts/BobFiles", "missing": "ann/starbase-mounts/Unplugged",
+                "traversal": "ann/../bob", "absolute": "/ann/starbase-mounts/Media", "symbolic": "ann/starbase-mounts/Alias",
+                "duplicate": "ann/starbase-mounts/Overlap", "prefix": "ann-other/Files",
+                "account-root": "ann", "ordinary": "ann/Ordinary", "nested": "ann/starbase-mounts/Nested"
+            },
+            (bob): {"files": "bob/starbase-mounts/BobFiles"}
+        }));
+        for path in [
+            "ann/starbase-mounts/Media",
+            "ann/starbase-mounts/Unplugged",
+            "ann/starbase-mounts/Overlap",
+            "bob/starbase-mounts/BobFiles",
+            "ann-other/Files",
+            "ann/starbase-mounts/Nested",
+            "ann/Ordinary",
+        ] {
+            f.directory(path);
+        }
+        symlink(f.store.full("ann/starbase-mounts/Media"), f.store.full("ann/starbase-mounts/Alias")).unwrap();
+        let table = f.table(&[
+            ("ann/starbase-mounts/Media", "/sources/media"),
+            ("ann/starbase-mounts/Alias", "/sources/alias"),
+            ("ann/starbase-mounts/Overlap", "/sources/bob/sub"),
+            ("bob/starbase-mounts/BobFiles", "/sources/bob"),
+            ("ann-other/Files", "/sources/other"),
+            ("ann", "/sources/account"),
+            ("ann/Ordinary", "/sources/ordinary"),
+            ("ann/starbase-mounts/Nested", "/sources/nested"),
+            ("ann/starbase-mounts/Nested/Child", "/sources/bob"),
+        ]);
+        let prefs = spaces::prefs(&f.store, "ann");
+        // Card 116 step 3: a folder in another account's space, or one also given to someone else,
+        // is fine once it is given to this account (one folder can go to several accounts).
+        assert_eq!(
+            choices_with(&f.store, &f.ann, prefs.get(KEY), &table),
+            BTreeMap::from([
+                ("duplicate".into(), "ann/starbase-mounts/Overlap".into()),
+                ("valid".into(), "ann/starbase-mounts/Media".into()),
+                ("wrong-account".into(), "bob/starbase-mounts/BobFiles".into()),
+            ])
+        );
+        assert!(spaces::prefs(&f.store, "ann").get(SELECTION).is_none());
+    }
+
+    #[test]
+    fn a_folder_inside_an_assigned_mount_is_usable_but_not_unassigned_or_other_accounts() {
+        let f = Fixture::new();
+        let key = account_key(&f.store, &f.ann).unwrap();
+        f.provision(json!({(key.as_str()): {"media": "ann/starbase-mounts/Media"}}));
+        for path in ["ann/starbase-mounts/Media/Images/Avatars", "ann/starbase-mounts/Loose/Pics", "bob/starbase-mounts/BobFiles/Pics"] {
+            f.directory(path);
+        }
+        let table = f.table(&[("ann/starbase-mounts/Media", "/media"), ("bob/starbase-mounts/BobFiles", "/bob")]);
+        // Inside an own mount: Available, for the single-folder form and the lists alike.
+        let inside = Some(PhotosChoice::Folder("starbase-mounts/Media/Images/Avatars".into()));
+        let roots = set_with(&f.store, &f.ann, None, inside, &table).unwrap();
+        assert_eq!(roots.photos, Root::Available("ann/starbase-mounts/Media/Images/Avatars".into()));
+        let choices = choices_with(&f.store, &f.ann, spaces::prefs(&f.store, "ann").get(KEY), &table);
+        assert!(reachable(&f.store, &f.ann, "ann/starbase-mounts/Media/Images/Avatars", &choices));
+        assert!(photo_allows(Some(std::slice::from_ref(&roots.photos)), "ann/starbase-mounts/Media/Images/Avatars/me.jpg"));
+        // An unassigned folder under starbase-mounts, or another account's: refused.
+        for folder in ["starbase-mounts/Loose/Pics", "starbase-mounts/Loose", "../bob/starbase-mounts/BobFiles/Pics"] {
+            assert!(set_with(&f.store, &f.ann, None, Some(PhotosChoice::Folder(folder.into())), &table).is_err(), "{folder}");
+        }
+        assert!(!reachable(&f.store, &f.ann, "ann/starbase-mounts/Loose/Pics", &choices));
+        assert!(!reachable(&f.store, &f.ann, "bob/starbase-mounts/BobFiles/Pics", &choices));
+        // Browsing the own space walks into the assigned mount only.
+        fake_mount(&f.store, "ann/starbase-mounts/Media");
+        assert_eq!(browse(&f.store, &f.ann, None, "starbase-mounts/Media/Images").unwrap(), ["Avatars"]);
+        assert!(browse(&f.store, &f.ann, None, "starbase-mounts/Loose").is_err());
+        assert!(browse(&f.store, &f.ann, None, "../bob/starbase-mounts/BobFiles").is_err());
+    }
+
+    #[test]
+    fn roots_are_saved_together_and_a_revoked_choice_never_falls_back() {
+        let f = Fixture::new();
+        let key = account_key(&f.store, &f.ann).unwrap();
+        f.provision(json!({(key.as_str()): {"files": "ann/starbase-mounts/Files", "photos": "ann/starbase-mounts/Separate Photos"}}));
+        for path in ["ann/starbase-mounts/Files/Family", "ann/starbase-mounts/Separate Photos", "bob/Family", "ann/starbase-mounts/Different Files"] {
+            f.directory(path);
+        }
+        symlink(f.store.full("bob/Family"), f.store.full("ann/starbase-mounts/Files/Link")).unwrap();
+        let table = f.table(&[
+            ("ann/starbase-mounts/Files", "/files"),
+            ("ann/starbase-mounts/Separate Photos", "/photos"),
+            ("ann/starbase-mounts/Different Files", "/different"),
+        ]);
+        let my_files = Root::Available("ann/starbase-mounts/Files".into());
+        assert_eq!(
+            set_with(&f.store, &f.ann, Some("files"), Some(PhotosChoice::Folder("Family".into())), &table).unwrap(),
+            Roots { my_files: my_files.clone(), photos: Root::Available("ann/starbase-mounts/Files/Family".into()) }
+        );
+        let before = spaces::prefs(&f.store, "ann");
+        for path in ["../Separate Photos", "/bob/Family", "Link", "Missing"] {
+            assert!(set_with(&f.store, &f.ann, Some("files"), Some(PhotosChoice::Folder(path.into())), &table).is_err(), "{path}");
+            assert_eq!(spaces::prefs(&f.store, "ann"), before);
+        }
+        let separate = Some(PhotosChoice::Mount("photos".into()));
+        let expected = Roots { my_files, photos: Root::Available("ann/starbase-mounts/Separate Photos".into()) };
+        assert_eq!(set_with(&f.store, &f.ann, Some("files"), separate, &table).unwrap(), expected);
+
+        let prefs = spaces::prefs(&f.store, "ann");
+        let selected = &prefs[SELECTION];
+        let available = choices_with(&f.store, &f.ann, prefs.get(KEY), &table);
+        assert_eq!(resolve_saved(&f.store, &f.ann, selected, &available), expected);
+        assert_eq!(roots(&f.store, &f.ann), Roots { my_files: Root::Unavailable, photos: Root::Unavailable }, "directories alone are insufficient");
+        f.provision(json!({(key): {"files": "ann/starbase-mounts/Different Files", "photos": "ann/starbase-mounts/Separate Photos"}}));
+        let changed = choices_with(&f.store, &f.ann, prefs.get(KEY), &table);
+        assert_eq!(
+            resolve_saved(&f.store, &f.ann, selected, &changed),
+            Roots { my_files: Root::Unavailable, photos: Root::Available("ann/starbase-mounts/Separate Photos".into()) }
+        );
+    }
+
+    #[test]
+    fn a_recreated_account_cannot_inherit_an_old_mount_grant() {
+        let f = Fixture::new();
+        let key = account_key(&f.store, &f.bob).unwrap();
+        f.provision(json!({(key): {"files": "bob/starbase-mounts/Files"}}));
+        auth::remove(&f.store, "bob").unwrap();
+        spaces::retire(&f.store, "bob").unwrap();
+        let bob = auth::add_hashed(&f.store, "bob", "New Bob", String::new()).unwrap();
+        let key = spaces::prefs(&f.store, "bob").remove(KEY);
+        assert!(key.is_none());
+        assert!(choices_with(&f.store, &bob, key.as_ref(), &f.table(&[("bob/starbase-mounts/Files", "/private")])).is_empty());
+    }
+
+    #[test]
+    fn mountinfo_decodes_names_and_rejects_ambiguous_mountpoints() {
+        let table = parse_mount_table(
+            b"42 1 8:1 /from\\040here /data/ann/My\\040Files rw - ext4 /dev/root rw\n\
+              43 1 8:2 /one /data/bob/Mount rw - ext4 /dev/one rw\n\
+              44 1 8:3 /two /data/bob/Mount rw - ext4 /dev/two rw\n",
+        );
+        assert_eq!(table[Path::new("/data/ann/My Files")].as_ref().unwrap().source, Path::new("/from here"));
+        assert!(table[Path::new("/data/bob/Mount")].is_none());
+        assert_eq!(table[Path::new("/data/ann/My Files")].as_ref().unwrap().fstype, b"ext4");
+        let nas = parse_mount_table(b"45 1 0:60 / /data/ann/starbase-mounts/Docs rw shared:7 - cifs //nas/documents rw\n");
+        assert_eq!(nas[Path::new("/data/ann/starbase-mounts/Docs")].as_ref().unwrap().fstype, b"cifs");
+    }
+
+    #[test]
+    fn extra_folders_on_network_shares_default_out_of_backups_and_the_owner_can_switch() {
+        let f = Fixture::new();
+        let ann = account_key(&f.store, &f.ann).unwrap();
+        let bob = account_key(&f.store, &f.bob).unwrap();
+        f.provision(json!({
+            (ann.clone()): {"docs": "ann/starbase-mounts/Docs", "media": "ann/starbase-mounts/Media", "plain": "ann/Ordinary"},
+            (bob): {"nfs": "bob/starbase-mounts/Archive"}
+        }));
+        let root = fs::canonicalize(&f.store.root).unwrap();
+        let mut table =
+            f.table(&[("ann/starbase-mounts/Docs", "/docs"), ("ann/starbase-mounts/Media", "/media"), ("bob/starbase-mounts/Archive", "/a")]);
+        table.get_mut(&root.join("ann/starbase-mounts/Docs")).unwrap().as_mut().unwrap().fstype = b"cifs".to_vec();
+        table.get_mut(&root.join("bob/starbase-mounts/Archive")).unwrap().as_mut().unwrap().fstype = b"nfs4".to_vec();
+        let seen = |table: &MountTable| -> Vec<(String, bool, &'static str)> {
+            extra_folders_with(&f.store, table).into_iter().map(|x| (x.path, x.included, x.why)).collect()
+        };
+        assert_eq!(
+            seen(&table),
+            vec![
+                ("ann/starbase-mounts/Docs".into(), false, "network"),
+                ("ann/starbase-mounts/Media".into(), true, "local"),
+                ("bob/starbase-mounts/Archive".into(), false, "network"),
+            ],
+            "ordinary folders are not extra folders"
+        );
+        let docs = set_backup_with(&f.store, "ann/starbase-mounts/Docs", true, &table).unwrap();
+        assert_eq!((docs.account.as_str(), docs.name.as_str(), docs.included, docs.why, docs.network), ("ann", "Docs", true, "owner", true));
+        let media = set_backup_with(&f.store, "ann/starbase-mounts/Media", false, &table).unwrap();
+        assert_eq!((media.included, media.why), (false, "owner"));
+        assert_eq!(set_backup_with(&f.store, "ann/Ordinary", false, &table).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            seen(&table),
+            vec![
+                ("ann/starbase-mounts/Docs".into(), true, "owner"),
+                ("ann/starbase-mounts/Media".into(), false, "owner"),
+                ("bob/starbase-mounts/Archive".into(), false, "network"),
+            ]
+        );
+        // mounts.json keeps its plain string entries.
+        assert_eq!(f.store.load_json(&f.store.meta().join("mounts.json"))[&ann]["docs"], "ann/starbase-mounts/Docs");
+        assert_eq!(
+            backup_excludes(&extra_folders_with(&f.store, &table)),
+            vec!["!**/ann/starbase-mounts/Media".to_string(), "!**/bob/starbase-mounts/Archive".to_string()]
+        );
+        let odd = ExtraFolder {
+            path: "ann/starbase-mounts/a*[b]".into(),
+            account: "ann".into(),
+            name: "a*[b]".into(),
+            network: true,
+            included: false,
+            why: "network",
+        };
+        assert_eq!(backup_excludes(&[odd]), vec![r"!**/ann/starbase-mounts/a\*\[b\]".to_string()]);
+    }
+
+    /// Adds a folder; the default whole-space entry is dropped first when the new folder lies inside it.
+    fn add(f: &Fixture, user: &User, kind: Kind, path: &str) -> io::Result<LibraryPath> {
+        let main = library_paths_with(&f.store, user, kind, &MountTable::new());
+        if let Some((entry, _)) = main.iter().find(|(e, _)| e.id == "main" && overlaps(path, &e.path)) {
+            remove_path(&f.store, user, kind, &entry.id).unwrap();
+        }
+        add_path_with(&f.store, user, kind, path, "", &MountTable::new())
+    }
+
+    #[test]
+    fn existing_single_root_accounts_keep_working_and_migrate_on_first_change() {
+        let f = Fixture::new();
+        f.directory("ann/Library");
+        f.directory("ann/Other");
+        // Nothing saved: one folder per list, as before; no lists are written by reading.
+        let before = library_paths(&f.store, &f.ann, Kind::Photos).unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].1, Root::Available("ann".into()));
+        assert!(spaces::prefs(&f.store, "ann").get(PATHS).is_none());
+        assert_eq!(photo_scope(&f.store, &f.ann), None);
+        // A saved single Photos folder becomes the first entry, the Drive root stays.
+        set_with(&f.store, &f.ann, None, Some(PhotosChoice::Folder("Library".into())), &MountTable::new()).unwrap();
+        let scope_before = face_model(&f.store, Some(&f.ann), "m");
+        // The old PUT form no longer changes the face scope (it was the plain model before).
+        assert_eq!(scope_before, "m");
+        add(&f, &f.ann, Kind::Photos, "ann/Other").unwrap();
+        let photos: Vec<_> = library_paths(&f.store, &f.ann, Kind::Photos).unwrap().into_iter().map(|(e, _)| e.path).collect();
+        assert_eq!(photos, ["ann/Library", "ann/Other"]);
+        let drive: Vec<_> = library_paths(&f.store, &f.ann, Kind::Drive).unwrap().into_iter().map(|(e, _)| e.path).collect();
+        assert_eq!(drive, ["ann"]);
+        // The face scope is the one used before the lists existed, and did not change.
+        assert_eq!(face_model(&f.store, Some(&f.ann), "m"), scope_before);
+        assert!(photo_allows(photo_scope(&f.store, &f.ann).as_deref(), "ann/Other/x.jpg"));
+        assert!(!photo_allows(photo_scope(&f.store, &f.ann).as_deref(), "ann/Else/x.jpg"));
+        // An account that never chose anything keeps the plain model, before and after adding.
+        assert_eq!(face_model(&f.store, Some(&f.bob), "m"), "m");
+        f.directory("bob/Pics");
+        add(&f, &f.bob, Kind::Photos, "bob/Pics").unwrap();
+        assert_eq!(face_model(&f.store, Some(&f.bob), "m"), "m");
+    }
+
+    #[test]
+    fn face_scope_ignores_which_paths_are_listed() {
+        let f = Fixture::new();
+        f.directory("ann/A");
+        f.directory("ann/B");
+        set_with(&f.store, &f.ann, None, Some(PhotosChoice::Folder("A".into())), &MountTable::new()).unwrap();
+        // An account saved before lists existed: a selection and no list.
+        let mut prefs = spaces::prefs(&f.store, "ann");
+        prefs.remove(PATHS);
+        spaces::save_prefs(&f.store, "ann", &prefs).unwrap();
+        let first = face_model(&f.store, Some(&f.ann), "m");
+        let b = add(&f, &f.ann, Kind::Photos, "ann/B").unwrap();
+        assert_eq!(face_model(&f.store, Some(&f.ann), "m"), first);
+        remove_path(&f.store, &f.ann, Kind::Photos, &b.id).unwrap();
+        assert_eq!(face_model(&f.store, Some(&f.ann), "m"), first);
+        add(&f, &f.ann, Kind::Photos, "ann/B").unwrap();
+        assert_eq!(face_model(&f.store, Some(&f.ann), "m"), first);
+        assert_ne!(face_model(&f.store, Some(&f.bob), "m"), first);
+    }
+
+    #[test]
+    fn overlapping_traversing_linked_and_foreign_paths_are_refused() {
+        let f = Fixture::new();
+        for d in ["ann/Pics/Holiday", "ann/Docs", "bob/Secret", "ann/starbase-mounts/Lib"] {
+            f.directory(d);
+        }
+        symlink(f.store.full("bob/Secret"), f.store.full("ann/Link")).unwrap();
+        fs::write(f.store.full("ann/file.txt"), b"x").unwrap();
+        add(&f, &f.ann, Kind::Photos, "ann/Pics").unwrap();
+        for bad in [
+            "ann/Pics",
+            "ann/Pics/Holiday",
+            "ann",
+            "ann/../bob/Secret",
+            "../bob",
+            "bob/Secret",
+            "ann/Link",
+            "ann/file.txt",
+            "ann/Missing",
+            "",
+            "/",
+            "ann/Docs\n",
+            "ann/starbase-mounts",
+            "ann/starbase-mounts/Lib",
+        ] {
+            assert!(add(&f, &f.ann, Kind::Photos, bad).is_err(), "{bad:?} should be refused");
+        }
+        // Other list is independent; the same folder may be in Drive and Photos.
+        add(&f, &f.ann, Kind::Drive, "ann/Pics").unwrap();
+        // Same folder twice in one list.
+        assert!(add(&f, &f.ann, Kind::Drive, "ann/Pics/").is_err());
+        assert_eq!(library_paths(&f.store, &f.ann, Kind::Photos).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_user_cannot_add_another_accounts_folder_or_mount() {
+        let f = Fixture::new();
+        let mount = "bob/starbase-mounts/Photos";
+        f.directory(mount);
+        f.directory("ann/starbase-mounts/Own");
+        f.provision(json!({}));
+        let (ann_key, bob_key) = (account_key(&f.store, &f.ann).unwrap(), account_key(&f.store, &f.bob).unwrap());
+        f.provision(json!({ann_key: {"own": "ann/starbase-mounts/Own"}, bob_key: {"photos": mount}}));
+        let table = f.table(&[("ann/starbase-mounts/Own", "/srv/a"), (mount, "/srv/b")]);
+        let try_add = |user: &User, path: &str| add_path_with(&f.store, user, Kind::Photos, path, "", &table);
+        assert!(try_add(&f.ann, mount).is_err(), "A must not add B's mount");
+        assert!(try_add(&f.ann, "bob").is_err(), "A must not add B's space");
+        assert!(try_add(&f.ann, &format!("{mount}/..")).is_err());
+        // Her own assigned mount works; a private folder that is not assigned does not.
+        f.directory("ann/starbase-mounts/Unassigned");
+        assert!(try_add(&f.ann, "ann/starbase-mounts/Unassigned").is_err());
+        let own = try_add(&f.ann, "ann/starbase-mounts/Own").unwrap();
+        let bobs = try_add(&f.bob, mount).unwrap();
+        assert_eq!(bobs.path, mount);
+        // Ann cannot edit or remove Bob's entry: lists are per account, ids do not cross.
+        assert!(remove_path(&f.store, &f.ann, Kind::Photos, &bobs.id).is_err());
+        assert!(update_path(&f.store, &f.ann, Kind::Photos, &bobs.id, None, Some("mine")).is_err());
+        assert_eq!(library_paths_with(&f.store, &f.bob, Kind::Photos, &table).len(), 2);
+        // Private mount content is allowed only through the mount root, not through the space root.
+        let scope: Vec<Root> =
+            paths_with(&f.store, &f.ann, Kind::Photos, &saved_paths(&f.store, &f.ann).unwrap(), &table).into_iter().map(|(_, root)| root).collect();
+        assert!(photo_allows(Some(&scope), "ann/Pics/x.jpg"));
+        assert!(photo_allows(Some(&scope), "ann/starbase-mounts/Own/x.jpg"));
+        assert!(!photo_allows(Some(&scope), "ann/starbase-mounts/Unassigned/x.jpg"));
+        let _ = own;
+    }
+
+    #[test]
+    fn removing_a_path_only_edits_the_list() {
+        let f = Fixture::new();
+        f.directory("ann/Pics");
+        let file = f.store.full("ann/Pics/a.jpg");
+        fs::write(&file, b"x").unwrap();
+        let entry = add(&f, &f.ann, Kind::Photos, "ann/Pics").unwrap();
+        let scope = photo_scope(&f.store, &f.ann).unwrap_or_default();
+        assert!(photo_allows(Some(&scope), "ann/Pics/a.jpg"));
+        remove_path(&f.store, &f.ann, Kind::Photos, &entry.id).unwrap();
+        assert!(file.exists());
+        assert!(!photo_allows(photo_scope(&f.store, &f.ann).as_deref(), "ann/Pics/a.jpg"), "an empty list covers nothing");
+        assert!(remove_path(&f.store, &f.ann, Kind::Photos, &entry.id).is_err());
+        add(&f, &f.ann, Kind::Photos, "ann/Pics").unwrap();
+        assert!(photo_allows(photo_scope(&f.store, &f.ann).as_deref(), "ann/Pics/a.jpg"));
+        // A rename of a folder and a label edit.
+        f.directory("ann/Pics2");
+        let id = library_paths(&f.store, &f.ann, Kind::Photos).unwrap()[0].0.id.clone();
+        let e = update_path(&f.store, &f.ann, Kind::Photos, &id, Some("ann/Pics2"), Some("  Holiday ")).unwrap();
+        assert_eq!((e.path.as_str(), e.label.as_str()), ("ann/Pics2", "Holiday"));
+        assert!(update_path(&f.store, &f.ann, Kind::Photos, &id, None, Some(&"x".repeat(81))).is_err());
+    }
+
+    #[test]
+    fn a_vanished_folder_is_listed_as_unavailable_and_covers_nothing() {
+        let f = Fixture::new();
+        f.directory("ann/Pics");
+        add(&f, &f.ann, Kind::Photos, "ann/Pics").unwrap();
+        fs::remove_dir(f.store.full("ann/Pics")).unwrap();
+        assert_eq!(library_paths(&f.store, &f.ann, Kind::Photos).unwrap()[0].1, Root::Unavailable);
+        assert!(!photo_allows(photo_scope(&f.store, &f.ann).as_deref(), "ann/Pics/a.jpg"));
+    }
+
+    #[test]
+    fn first_change_while_the_old_library_is_unavailable_keeps_its_faces() {
+        let f = Fixture::new();
+        f.directory("ann/Lib");
+        f.directory("ann/Other");
+        let ann_key = account_key(&f.store, &f.ann).unwrap();
+        set_with(&f.store, &f.ann, None, Some(PhotosChoice::Folder("Lib".into())), &MountTable::new()).unwrap();
+        // Undo the list the PUT wrote, to model an account saved before lists existed.
+        let mut prefs = spaces::prefs(&f.store, "ann");
+        prefs.remove(PATHS);
+        spaces::save_prefs(&f.store, "ann", &prefs).unwrap();
+        let before = face_model(&f.store, Some(&f.ann), "m");
+        assert!(before.starts_with("m:"), "{before} {ann_key}");
+        fs::remove_dir(f.store.full("ann/Lib")).unwrap();
+        let main = library_paths_with(&f.store, &f.ann, Kind::Drive, &MountTable::new())[0].0.id.clone();
+        remove_path(&f.store, &f.ann, Kind::Drive, &main).unwrap();
+        add_path_with(&f.store, &f.ann, Kind::Drive, "ann/Other", "", &MountTable::new()).unwrap();
+        assert_eq!(face_model(&f.store, Some(&f.ann), "m"), before);
+        let photos = library_paths(&f.store, &f.ann, Kind::Photos).unwrap();
+        assert_eq!((photos[0].0.path.as_str(), &photos[0].1), ("ann/Lib", &Root::Unavailable));
+        f.directory("ann/Lib");
+        assert_eq!(library_paths(&f.store, &f.ann, Kind::Photos).unwrap()[0].1, Root::Available("ann/Lib".into()));
+    }
+
+    #[test]
+    fn the_old_put_form_keeps_the_face_scope_of_an_account_without_lists() {
+        let f = Fixture::new();
+        f.directory("ann/Lib");
+        assert_eq!(face_model(&f.store, Some(&f.ann), "m"), "m");
+        set_with(&f.store, &f.ann, None, Some(PhotosChoice::Folder("Lib".into())), &MountTable::new()).unwrap();
+        assert_eq!(face_model(&f.store, Some(&f.ann), "m"), "m");
+        set_with(&f.store, &f.ann, None, None, &MountTable::new()).unwrap();
+        assert_eq!(face_model(&f.store, Some(&f.ann), "m"), "m");
+    }
+
+    #[test]
+    fn a_drive_only_change_leaves_photos_scope_unset() {
+        let f = Fixture::new();
+        f.directory("ann/Docs");
+        assert_eq!(photo_scope(&f.store, &f.ann), None);
+        // Drive: replace the whole space by a folder; Photos was never chosen.
+        let main = library_paths(&f.store, &f.ann, Kind::Drive).unwrap()[0].0.id.clone();
+        remove_path(&f.store, &f.ann, Kind::Drive, &main).unwrap();
+        add_path_with(&f.store, &f.ann, Kind::Drive, "ann/Docs", "", &MountTable::new()).unwrap();
+        // None: pictures other people shared with ann (outside ann/) are still covered.
+        assert_eq!(photo_scope(&f.store, &f.ann), None);
+        assert!(photo_allows(photo_scope(&f.store, &f.ann).as_deref(), "bob/Shared/x.jpg"));
+    }
+    /// #146 live bug check: on the server every extra folder AND the files folder itself are
+    /// bind mounts of one network share, so they all report the same device. A folder picked
+    /// inside one of them must still count as the account's own, and be listed and in scope.
+    #[test]
+    fn same_device_bind_mounts_still_count_as_the_accounts_folders() {
+        let f = Fixture::new();
+        let picked = "ann/starbase-mounts/Media/Images/Avatars & Profile Pics";
+        f.directory("ann/Photos");
+        f.directory(picked);
+        f.directory("ann/starbase-mounts/Other Files");
+        let key = account_key(&f.store, &f.ann).unwrap();
+        f.provision(json!({ (key.as_str()): { "Media": "ann/starbase-mounts/Media", "Other-Files": "ann/starbase-mounts/Other Files" } }));
+        let root = fs::canonicalize(&f.store.root).unwrap();
+        let line = |id: u32, parent: u32, source: &str, target: &Path| {
+            format!(
+                "{id} {parent} 0:112 {} {} rw,relatime - cifs //nas/documents rw\n",
+                source.replace(' ', "\\040"),
+                target.display().to_string().replace(' ', "\\040")
+            )
+        };
+        let info = [
+            line(10, 1, "/James/Starbase", &root),
+            line(11, 10, "/James/Media", &root.join("ann/starbase-mounts/Media")),
+            line(12, 10, "/James/Other Files", &root.join("ann/starbase-mounts/Other Files")),
+        ]
+        .concat();
+        let table = parse_mount_table(info.as_bytes());
+        let mine = choices_with(&f.store, &f.ann, spaces::prefs(&f.store, "ann").get(KEY), &table);
+        assert_eq!(mine.len(), 2, "both extra folders found: {mine:?}");
+        update_path(&f.store, &f.ann, Kind::Photos, "main", Some("ann/Photos"), None).unwrap();
+        add_path_with(&f.store, &f.ann, Kind::Photos, picked, "", &table).unwrap();
+        let listed = library_paths_with(&f.store, &f.ann, Kind::Photos, &table);
+        assert!(listed.iter().any(|(p, r)| p.path == picked && *r == Root::Available(picked.to_string())), "picked folder listed: {listed:?}");
+        let scope: Vec<Root> = listed.into_iter().map(|(_, r)| r).collect();
+        assert!(photo_allows(Some(&scope), &format!("{picked}/me.jpg")), "library shows its pictures");
+    }
+
+    #[test]
+    fn a_server_folder_given_to_a_second_account_can_be_browsed_and_used_for_photos() {
+        use crate::sharing::{Access, Role};
+
+        let f = Fixture::new();
+        let root = "ann/starbase-mounts/Shared";
+        f.directory(&store::join(root, "Pics"));
+        fake_mount(&f.store, root);
+        let picture = store::join(root, "Pics/Photo.png");
+        fs::write(f.store.full(&picture), b"fixture").unwrap();
+        let id = f.store.give_id(&picture);
+        give_folder(&f.store, root, "change", "owner", Some("ann")).unwrap();
+        give_folder(&f.store, root, "change", "owner", Some("bob")).unwrap();
+
+        // Drive: bob can open the folder, see inside it and the picture in it.
+        let (mount, path) = choices(&f.store, &f.bob).into_iter().find(|(_, p)| p == root).expect("bob's choices list ann's folder");
+        assert_eq!(path, root);
+        assert_eq!(browse(&f.store, &f.bob, Some(&mount), "").unwrap(), vec!["Pics".to_string()]);
+        let access = Access::new(&f.store, true, Some(&f.bob));
+        assert_eq!(access.folder_role(root), Role::Owner);
+        assert_eq!(access.file_role(&id), Role::Owner);
+        assert!(access.file_listed(&id));
+
+        // Settings > Photos: bob picks a folder from it and Photos covers its pictures.
+        add_path(&f.store, &f.bob, Kind::Photos, &store::join(root, "Pics"), "").unwrap();
+        assert!(photo_allows(photo_scope(&f.store, &f.bob).as_deref(), &picture));
+
+        // Someone it was not given to still sees nothing.
+        let carl = auth::add_hashed(&f.store, "carl", "Carl", String::new()).unwrap();
+        let access = Access::new(&f.store, true, Some(&carl));
+        assert_eq!(access.file_role(&id), Role::None);
+        assert!(!access.file_listed(&id));
+    }
+
+    #[test]
+    fn server_folders_give_and_take() {
+        let f = Fixture::new();
+        f.directory("ann/starbase-mounts/Media");
+        fake_mount(&f.store, "ann/starbase-mounts/Media");
+        let list = server_folders(&f.store);
+        let media = list.iter().find(|x| x.path == "ann/starbase-mounts/Media").unwrap();
+        assert!(media.mounted && !media.given && media.access == "change" && media.account == "ann");
+        assert_eq!(give_folder(&f.store, "ann/starbase-mounts/Media", "edit", "owner", None).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(give_folder(&f.store, "ann/starbase-mounts/Nope", "change", "owner", None).unwrap_err().kind(), io::ErrorKind::NotFound);
+        let given = give_folder(&f.store, "ann/starbase-mounts/Media", "change", "owner", None).unwrap();
+        assert!(given.given);
+        assert_eq!(choices(&f.store, &f.ann).get("Media").map(String::as_str), Some("ann/starbase-mounts/Media"));
+        assert!(choices(&f.store, &f.bob).is_empty());
+        assert_eq!(notices(&f.store, "ann"), vec!["Media".to_string()]);
+        // Giving again changes nothing and adds no second note.
+        give_folder(&f.store, "ann/starbase-mounts/Media", "change", "owner", None).unwrap();
+        assert_eq!(choices(&f.store, &f.ann).len(), 1);
+        assert_eq!(notices(&f.store, "ann").len(), 1);
+        clear_notices(&f.store, "ann").unwrap();
+        assert!(notices(&f.store, "ann").is_empty());
+        take_folder(&f.store, "ann/starbase-mounts/Media", None).unwrap();
+        assert!(choices(&f.store, &f.ann).is_empty());
+        assert_eq!(take_folder(&f.store, "ann/starbase-mounts/Media", None).unwrap_err().kind(), io::ErrorKind::NotFound);
+        // Undo = give again, same name; the giver's own folder gets no note.
+        give_folder(&f.store, "ann/starbase-mounts/Media", "change", "ann", None).unwrap();
+        assert!(choices(&f.store, &f.ann).contains_key("Media"));
+        assert!(notices(&f.store, "ann").is_empty());
+    }
+
+    #[test]
+    fn one_server_folder_can_go_to_two_accounts() {
+        let f = Fixture::new();
+        f.directory("ann/starbase-mounts/Media");
+        fake_mount(&f.store, "ann/starbase-mounts/Media");
+        let path = "ann/starbase-mounts/Media";
+        give_folder(&f.store, path, "change", "owner", None).unwrap();
+        let both = give_folder(&f.store, path, "change", "owner", Some("bob")).unwrap();
+        assert_eq!(both.accounts, ["ann", "bob"]);
+        assert_eq!(both.access, "change");
+        assert_eq!(notices(&f.store, "bob"), vec!["Media".to_string()]);
+        // Each sees it and can use a folder inside it.
+        for user in [&f.ann, &f.bob] {
+            let mine = choices(&f.store, user);
+            assert_eq!(mine.get("Media").map(String::as_str), Some(path), "{}", user.username);
+            assert!(reachable(&f.store, user, path, &mine), "{}", user.username);
+        }
+        // Removing it from bob leaves ann unchanged.
+        take_folder(&f.store, path, Some("bob")).unwrap();
+        assert!(choices(&f.store, &f.bob).is_empty());
+        assert_eq!(choices(&f.store, &f.ann).get("Media").map(String::as_str), Some(path));
+        let left = server_folders(&f.store).into_iter().find(|x| x.path == path).unwrap();
+        assert!(left.given && left.accounts == ["ann"]);
+        // An unknown account is refused.
+        assert_eq!(give_folder(&f.store, path, "change", "owner", Some("nobody")).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+}

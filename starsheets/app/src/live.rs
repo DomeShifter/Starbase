@@ -35,6 +35,15 @@ thread_local! {
     static STATUS: RefCell<Option<LiveStatus>> = const { RefCell::new(None) };
     /// The document live editing looks after (the tab's own autosave leaves it alone).
     static HANDLED: RefCell<Option<u64>> = const { RefCell::new(None) };
+    /// A new spreadsheet whose first edits are not with the server yet (see `new_file_unsent`).
+    static NEW_UNSENT: RefCell<Option<u64>> = const { RefCell::new(None) };
+}
+
+/// Whether `doc` is a new spreadsheet that is on the server as it was before its first edits,
+/// with those edits still waiting for live editing to connect. A tab that closes now must save
+/// them itself (files.rs), or they are lost.
+pub fn new_file_unsent(doc: u64) -> bool {
+    NEW_UNSENT.with(|n| *n.borrow() == Some(doc))
 }
 
 /// The live status of `doc`, if live editing looks after it.
@@ -45,6 +54,20 @@ pub fn status_for(doc: u64) -> Option<LiveStatus> {
 /// The other people with the open file, one per person (a person's other tabs count once).
 pub fn others() -> Vec<sync::Person> {
     OTHERS.with(|o| o.borrow().clone())
+}
+
+/// The most steps kept for a spreadsheet that isn't on the server yet; past that it is uploaded
+/// as it is (as before), and saved the usual way.
+const NEW_FILE_STEPS: usize = 200;
+
+/// For the first upload of new spreadsheet `doc`: the workbook as it was before anything was done
+/// to it, when what was done since is kept to be sent as changes (`sync::new_file_plan`). The
+/// tab uploads that, and the changes follow once the file is open for live editing, so each one
+/// (the first edit too) can be undone. None: upload the workbook as it is.
+pub fn new_file_base(app: &mut SheetApp, doc: u64) -> Option<Arc<gridcraft_engine::model::Workbook>> {
+    let (base, steps) = sync::new_file_plan(app.session.sync_log.as_ref()?, doc)?;
+    app.session.sync_log = Some(steps);
+    Some(base)
 }
 
 /// Whether live editing saves `doc` (so the tab must not).
@@ -66,6 +89,11 @@ struct Pending {
 }
 
 pub struct Live {
+    /// The open file is a new spreadsheet whose first edits were kept to be sent as changes, and
+    /// live editing has not connected since.
+    new_file: bool,
+    /// Too much was done to a spreadsheet that isn't on the server yet to keep it as steps.
+    new_file_full: bool,
     /// The file is in the bin (saving waits until it is restored).
     binned: bool,
     /// The open file: (document uid, file id on the server).
@@ -117,6 +145,8 @@ pub struct Live {
 impl Default for Live {
     fn default() -> Self {
         Live {
+            new_file: false,
+            new_file_full: false,
             binned: false,
             file: None,
             have: None,
@@ -195,9 +225,25 @@ impl Live {
             *self = Live { client: self.client.clone(), unsupported: self.unsupported, ..Live::default() };
             self.file = target.clone();
             self.have = files.linked_version();
+            // Steps from before the file was on the server: an undo among them (pressed while
+            // the upload was on its way) makes them one change.
+            if let Some((doc, _)) = &target
+                && let Some((_, steps)) = app.session.sync_log.as_ref().and_then(|l| sync::new_file_plan(l, *doc))
+            {
+                self.new_file = !steps.is_empty();
+                app.session.sync_log = Some(steps);
+            }
         }
+        NEW_UNSENT.with(|n| *n.borrow_mut() = None);
         let Some((doc, _)) = self.file.clone() else {
-            app.session.sync_log = None;
+            // Not on the server yet (a new spreadsheet): what is done meanwhile is kept, and sent
+            // as changes once the file is there (`new_file_base`), so the server can undo it.
+            self.new_file_full |= app.session.sync_log.as_ref().is_some_and(|l| l.len() > NEW_FILE_STEPS);
+            if self.unsupported || self.new_file_full {
+                app.session.sync_log = None;
+            } else {
+                app.session.sync_log.get_or_insert_with(Vec::new);
+            }
             STATUS.with(|s| *s.borrow_mut() = None);
             HANDLED.with(|h| *h.borrow_mut() = None);
             return;
@@ -294,23 +340,21 @@ impl Live {
             .cloned()
             .collect();
         OTHERS.with(|o| *o.borrow_mut() = others);
+        let unsaved = !self.pending.is_empty() || self.held.is_some();
         let (state, text) = if self.joined && !self.can_edit {
             (SaveState::ViewOnly, "View only")
         } else if !self.open || !self.joined {
-            if self.pending.is_empty() { (SaveState::Connecting, "Connecting…") } else { (SaveState::Offline, "Offline: changes will sync") }
-        } else if !self.pending.is_empty() || self.server_dirty {
+            if !unsaved { (SaveState::Connecting, "Connecting…") } else { (SaveState::Offline, "Offline: changes will sync") }
+        } else if unsaved || self.server_dirty {
             (SaveState::Saving, "Saving…")
         } else {
             (SaveState::Saved, "Saved")
         };
-        let status = LiveStatus {
-            doc,
-            status: SaveStatus::new(state, text),
-            unsaved: !self.pending.is_empty(),
-            saved_at: self.saved_at,
-            last_edit: self.last_edit.clone(),
-        };
+        let status = LiveStatus { doc, status: SaveStatus::new(state, text), unsaved, saved_at: self.saved_at, last_edit: self.last_edit.clone() };
         STATUS.with(|s| *s.borrow_mut() = Some(status));
+        // Once connected the edits have been sent (Welcome sends everything pending).
+        self.new_file &= !self.joined && !self.pending.is_empty();
+        NEW_UNSENT.with(|n| *n.borrow_mut() = self.new_file.then_some(doc));
         if !self.open {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
@@ -485,6 +529,9 @@ impl Live {
                 self.saved_at = Some(at);
                 false
             }
+            // Nothing to undo or redo: nothing happens, as in Google Sheets (it was a dialog
+            // that had to be closed before the keyboard worked again).
+            ToClient::Message { text } if text == sync::NOTHING_TO_UNDO || text == sync::NOTHING_TO_REDO => false,
             ToClient::Message { text } => {
                 app.message = Some(("Starbase Sheets".into(), text));
                 false
@@ -621,7 +668,8 @@ impl Live {
             if *s != sheet {
                 continue;
             }
-            let colour = crate::account::parse_colour(&p.colour);
+            starbase_design::ui::know_person(&p.username, &p.colour);
+            let colour = starbase_design::ui::person_colour(&p.colour, if p.username.is_empty() { &p.name } else { &p.username });
             for r in &sel.ranges {
                 if let (Some(a), Some(b)) = (crate::linkcard::cell_rect(app, r.start), crate::linkcard::cell_rect(app, r.end)) {
                     let rect = a.union(b);

@@ -1,7 +1,9 @@
 //! Photos over HTTP (docs/photos-api.md):
 //!
+//! - `GET /api/photos?all=1` (instead of folder): every picture I may see, anywhere (everything.rs).
 //! - `GET /api/photos?folder=PATH` (or `folder_id=ID`; `sub=1` with every folder inside;
 //!   `sort=taken|name|modified`, `desc=1`): the pictures in a folder, with their EXIF date.
+//! - `GET /api/photos?browse=1&folder=PATH`: media under My Files without indexing.
 //! - `GET /api/photos/thumb/ID/SIZE` (SIZE 256 or 1024, `?v=` the picture's `v`): a thumbnail.
 //! - `POST /api/photos/enable?folder=PATH` (or `folder_id`): turns Photos on for a folder and
 //!   everything in it (anyone who may edit the folder). Until then nothing in it is indexed.
@@ -12,6 +14,7 @@
 //!   the listing; only groups of two or more, biggest waste first. No near-duplicate matching yet:
 //!   the index keeps no perceptual hash.
 //! - `GET /api/photos/status`: the index's state (the server's owner only).
+//! - `POST /api/photos/scan` / `GET /api/photos/scan`: "Scan now" and how it is getting on (scan_now.rs).
 //!
 //! Who may: a folder's pictures, anyone who may view the folder; a thumbnail, anyone who may
 //! view the file (the same checks as a download, sharing.rs). Where a picture was taken (GPS)
@@ -54,14 +57,42 @@ pub async fn route(
     if p.first().map(String::as_str) != Some("photos") {
         return None;
     }
-    if p.len() >= 2 && (p[1] == "albums" || p[1] == "places" || p[1] == "events") {
+    if p.len() >= 2 && (p[1] == "albums" || p[1] == "places" || p[1] == "events" || p[1] == "tiles") {
         return Some(super::albums::route(app, m, p, q, me, body).await);
+    }
+    if m == "GET" && p.len() == 5 && p[1] == "people" && p[2] == "face" {
+        return Some(super::people::face_image(app, me, &p[3], p[4].clone(), q.get("v").map(String::as_str)).await);
+    }
+    // A picture shared with me in an album (`?album=OWNER/ID`): the album pass, only for people
+    // with no Drive access of their own (shared_albums.rs).
+    if m == "GET"
+        && p.len() == 3
+        && (p[1] == "faces" || p[1] == "info")
+        && let Some(album) = q.get("album")
+        && let Some(r) = super::shared_albums::details(app, me.clone(), album.clone(), p[2].clone(), p[1] == "faces").await
+    {
+        return Some(r);
+    }
+    if p.len() >= 2 && (p[1] == "people" || p[1] == "faces") {
+        return Some(super::people::route(app, m, p, q, me, body).await);
+    }
+    if p.len() >= 2 && p[1] == "tags" {
+        return Some(super::tags_api::route(app, m, p, me, body).await);
     }
     if p.len() == 3 && p[1] == "edits" {
         return Some(super::edits::route(app, m, p[2].clone(), me, headers, body).await);
     }
+    if p.len() == 3 && p[1] == "info" {
+        return Some(super::info::route(app, m, p[2].clone(), me, headers, body).await);
+    }
+    if p.len() == 3 && p[1] == "rotate" {
+        return Some(super::edits::rotate(app, m, p[2].clone(), me, body).await);
+    }
     if p.len() == 3 && p[1] == "export" {
         return Some(super::export::route(app, m, p[2].clone(), me, body).await);
+    }
+    if p.len() == 2 && p[1] == "scan" {
+        return Some(super::scan_now::route(app, m, me).await);
     }
     let post = p.len() == 2 && (p[1] == "enable" || p[1] == "disable");
     if (m != "GET" && !post) || (m != "POST" && post) {
@@ -72,7 +103,7 @@ pub async fn route(
         2 if post => switch(app, q, me, p[1] == "enable").await,
         2 if p[1] == "status" => status(app, me).await,
         2 if p[1] == "duplicates" => duplicates(app, q, me).await,
-        4 if p[1] == "thumb" => thumb(app, me, p[2].clone(), &p[3], q.get("v").map(String::as_str), headers).await,
+        4 if p[1] == "thumb" => thumb(app, me, p[2].clone(), &p[3], q, headers).await,
         _ => error(404, "not found"),
     })
 }
@@ -82,10 +113,14 @@ pub async fn route(
 fn folder_of(a: &crate::App, acc: &sharing::Access, q: &HashMap<String, String>) -> Result<(String, sharing::Role, bool), Response<Body>> {
     let folder = match (q.get("folder_id"), q.get("folder")) {
         (Some(id), _) => acc.folder_ids.iter().find(|(_, v)| *v == id).map(|(p, _)| p.clone()).ok_or_else(|| error(404, "no such folder"))?,
-        (None, f) => store::rel(f.map(String::as_str)).map_err(|b| error(b.code, &b.msg))?,
+        (None, None) => acc
+            .photo_root(&a.store)
+            .and_then(|roots| roots.iter().find_map(|r| if let crate::mounts::Root::Available(root) = r { Some(root.clone()) } else { None }))
+            .unwrap_or_default(),
+        (None, Some(f)) => store::rel(Some(f)).map_err(|b| error(b.code, &b.msg))?,
     };
     let role = acc.folder_role(&folder);
-    if role < sharing::Role::View {
+    if role < sharing::Role::View || !acc.photo_allowed(&a.store, &folder) {
         return Err(error(403, "You don't have access to that."));
     }
     if !a.store.no_links(&folder) || !std::fs::symlink_metadata(a.store.full(&folder)).is_ok_and(|m| m.is_dir()) {
@@ -152,7 +187,81 @@ async fn status(app: &Shared, me: Option<auth::User>) -> Response<Body> {
 
 /// A folder checked for a listing: its path, the store's ids of the files in it (path → id), my
 /// role there, and whether that role is mine by name (not through a link).
-type Checked = (String, HashMap<String, String>, sharing::Role, bool);
+type Checked = (String, HashMap<String, String>, sharing::Role, bool, bool);
+
+/// Lists media from Drive without registering a Photos folder or queuing index work.
+async fn browse_my_files(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>, deep: bool, sort: String, desc: bool) -> Response<Body> {
+    let Some(me) = me else { return error(403, "You don't have access to that.") };
+    let requested = q.get("folder").cloned();
+    blocking(app, move |a| {
+        use crate::mounts::{Root, private_path, roots, within};
+
+        let Root::Available(root) = roots(&a.store, &me).my_files else {
+            return error(403, "Starbase Drive location is unavailable.");
+        };
+        let folder = match requested {
+            Some(path) => match store::rel(Some(&path)) {
+                Ok(path) => path,
+                Err(b) => return error(b.code, &b.msg),
+            },
+            None => root.clone(),
+        };
+        let in_my_files = |path: &str| within(path, &root) && (!private_path(path) || private_path(&root));
+        super::give_mount_ids(&a.store);
+        let acc = sharing::Access::new(&a.store, a.auth, Some(&me));
+        let role = acc.folder_role(&folder);
+        if !in_my_files(&folder) || role < sharing::Role::View || !acc.folder_listed(&folder) {
+            return error(403, "You don't have access to that.");
+        }
+        if !a.store.no_links(&folder) || !std::fs::symlink_metadata(a.store.full(&folder)).is_ok_and(|m| m.is_dir()) {
+            return error(404, "no such folder");
+        }
+        let stars: HashSet<_> = crate::spaces::starred(&a.store, &me).into_iter().collect();
+        let mut items: Vec<_> = acc
+            .file_paths
+            .iter()
+            .filter_map(|(id, path)| {
+                let parent = store::parent_of(path);
+                if !in_my_files(path)
+                    || !(parent == folder || deep && within(&parent, &folder))
+                    || !acc.file_listed(id)
+                    || acc.file_role(id) < sharing::Role::View
+                {
+                    return None;
+                }
+                let (media, _) = media_of(path)?;
+                let full = a.store.safe_file(path)?;
+                let metadata = std::fs::metadata(full).ok()?;
+                let modified = metadata.modified().ok()?.duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs());
+                let name = store::base_of(path);
+                let key = if sort == "name" { name.to_lowercase() } else { format!("{modified:020}") };
+                Some((
+                    key,
+                    path,
+                    json!({
+                        "id": id, "name": name, "folder": parent, "media": media, "state": "ready",
+                        "size": metadata.len(), "modified": modified, "v": store::Store::file_version(&metadata),
+                    }),
+                ))
+            })
+            .collect();
+        items.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(b.1)));
+        if desc {
+            items.reverse();
+        }
+        let mut photos: Vec<_> = items.into_iter().map(|(_, _, item)| item).collect();
+        mark_stars(&mut photos, &stars);
+        send_json(
+            &json!({
+                "folder": folder, "sub": deep, "role": role.name(), "enabled": true,
+                "can_enable": false, "can_disable": false, "photos": stack_raw_pairs(photos), "waiting": 0,
+            }),
+            200,
+        )
+    })
+    .await
+    .unwrap_or_else(|| error(500, "server error"))
+}
 
 async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>) -> Response<Body> {
     let deep = q.get("sub").is_some_and(|v| v == "1" || v == "true");
@@ -161,10 +270,17 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     if !["taken", "name", "modified"].contains(&sort.as_str()) {
         return error(400, "sort is taken, name or modified");
     }
+    if q.get("browse").is_some_and(|v| v == "1" || v == "true") {
+        return browse_my_files(app, q, me, deep, sort, desc).await;
+    }
+    if q.get("all").is_some_and(|v| v == "1" || v == "true") {
+        return super::everything::list_all(app, &sort, desc, me).await;
+    }
     let stars = stars_of(app, me.as_ref()).await;
     let q2 = q.clone();
     // Who may see the folder, and the store's ids of the files in it (under the store lock).
     let checked = blocking(app, move |a| -> Result<Checked, Response<Body>> {
+        super::give_mount_ids(&a.store);
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
         let (folder, role, named) = folder_of(a, &acc, &q2)?;
         let inside = |p: &str| {
@@ -172,11 +288,13 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
             parent == folder || (deep && (folder.is_empty() || parent.starts_with(&format!("{folder}/"))))
         };
         let ids = acc.file_paths.iter().filter(|(_, p)| inside(p)).map(|(id, p)| (p.clone(), id.clone())).collect();
-        Ok((folder, ids, role, named))
+        // A server folder given to me as "Can view" shows its pictures without asking (card 116).
+        let given_view = acc.view_only(&folder);
+        Ok((folder, ids, role, named, given_view))
     })
     .await
     .unwrap_or_else(|| Err(error(500, "server error")));
-    let (folder, ids, role, named) = match checked {
+    let (folder, ids, role, named, given_view) = match checked {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -184,6 +302,10 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     let f2 = folder.clone();
     let got = off(move || {
         let svc = service(&a.store)?;
+        if !svc.covers(&f2) && given_view {
+            // Previews only: the pictures themselves don't change, so a viewer needn't ask.
+            svc.enable(&f2, "server").ok()?;
+        }
         if !svc.covers(&f2) {
             return Some((false, Vec::new(), HashMap::new(), 0));
         }
@@ -237,6 +359,7 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     }
     let mut photos: Vec<Value> = items.into_iter().map(|(_, v)| v).collect();
     mark_stars(&mut photos, &stars);
+    let photos = super::tags_api::attach(app, photos).await;
     let photos = stack_raw_pairs(photos);
     send_json(
         &json!({
@@ -292,6 +415,7 @@ pub(super) fn stack_raw_pairs(photos: Vec<Value>) -> Vec<Value> {
 async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>) -> Response<Body> {
     let q2 = q.clone();
     let checked = blocking(app, move |a| -> Result<Checked, Response<Body>> {
+        super::give_mount_ids(&a.store);
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
         let (folder, role, named) = folder_of(a, &acc, &q2)?;
         let inside = |p: &str| {
@@ -299,11 +423,11 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             parent == folder || folder.is_empty() || parent.starts_with(&format!("{folder}/"))
         };
         let ids = acc.file_paths.iter().filter(|(_, p)| inside(p)).map(|(id, p)| (p.clone(), id.clone())).collect();
-        Ok((folder, ids, role, named))
+        Ok((folder, ids, role, named, false))
     })
     .await
     .unwrap_or_else(|| Err(error(500, "server error")));
-    let (folder, ids, role, named) = match checked {
+    let (folder, ids, role, named, _) = match checked {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -379,12 +503,13 @@ pub(super) fn photo_json(r: &super::index::Row, id: &str, places: bool) -> Value
         "height": if ready { Some(r.meta.height) } else { None },
         "orientation": if ready { Some(r.meta.orientation) } else { None },
         "camera": (!camera.is_empty()).then_some(camera),
+        "labels": r.labels.as_deref().map(|l| l.lines().collect::<Vec<_>>()).unwrap_or_default(),
         "gps": r.meta.lat.zip(r.meta.lon).filter(|_| places).map(|(lat, lon)| json!({"lat": lat, "lon": lon, "alt": r.meta.alt, "place": super::albums::place_name(lat, lon)})),
     })
 }
 
 /// Seconds since 1970 as `YYYY-MM-DDTHH:MM:SS` (UTC), to sort pictures without an EXIF date.
-fn iso(secs: i64) -> String {
+pub(super) fn iso(secs: i64) -> String {
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // Civil date from days since 1970 (Howard Hinnant's algorithm).
     let z = days + 719_468;
@@ -402,16 +527,31 @@ fn iso(secs: i64) -> String {
 /// A thumbnail found: its bytes, "jpg"/"png", the picture's `v` and its file name.
 type Found = (Vec<u8>, &'static str, String, String);
 
-async fn thumb(app: &Shared, me: Option<auth::User>, id: String, size: &str, v: Option<&str>, headers: &HeaderMap) -> Response<Body> {
-    let Some(size) = size.parse::<u32>().ok().filter(|s| decode::SIZES.contains(s)) else {
-        return error(400, "size is 256 or 1024");
+/// `GET thumb/ID/SIZE[?v=TAG][&fmt=best|jpeg]`: a thumbnail (256, 1024) or the viewer's screen
+/// copy (2560). The screen copy comes in the best format the browser said it can show
+/// (`fmt=best`; JPEG otherwise); while it is being made the answer is 202 (the viewer shows the
+/// 1024 one meanwhile). The original is never needed just to look at a picture.
+async fn thumb(app: &Shared, me: Option<auth::User>, id: String, size: &str, q: &HashMap<String, String>, headers: &HeaderMap) -> Response<Body> {
+    let (v, fmt) = (q.get("v").map(String::as_str), q.get("fmt").map(String::as_str));
+    // `album=OWNER/ID`: a picture shared with me in that album (shared_albums.rs, the album pass).
+    let album = q.get("album").cloned();
+    let Some(size) = size.parse::<u32>().ok().filter(|s| decode::SIZES.contains(s) || *s == decode::SCREEN) else {
+        return error(400, "size is 256, 1024 or 2560");
     };
+    let screen = (size == decode::SCREEN).then(|| super::jxl::best(fmt == Some("best")));
+    let file_id = id.clone();
     let path = blocking(app, move |a| -> Result<String, Response<Body>> {
-        let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
+        let acc = sharing::Access::with_locked(&a.store, a.auth, me.as_ref());
         if acc.file_role(&id) < sharing::Role::View {
-            return Err(error(403, "You don't have access to that."));
+            return match album.as_deref() {
+                Some(al) => super::shared_albums::pass(a, &me, al, &id).map(|(path, _)| path).ok_or_else(|| error(404, "no such album")),
+                None => Err(error(403, "You don't have access to that.")),
+            };
         }
         let path = acc.file_paths.get(&id).cloned().ok_or_else(|| error(404, "no such file"))?;
+        if !acc.photo_allowed(&a.store, &path) {
+            return Err(error(404, "no such picture"));
+        }
         a.store.safe_file(&path).ok_or_else(|| error(404, "no such file"))?;
         Ok(path)
     })
@@ -421,14 +561,19 @@ async fn thumb(app: &Shared, me: Option<auth::User>, id: String, size: &str, v: 
         Ok(p) => p,
         Err(r) => return r,
     };
-    if media_of(&path).is_none() {
+    let Some((media, _)) = media_of(&path) else {
         return error(404, "not a picture");
-    }
+    };
     let a = app.clone();
     let got = off(move || -> Result<Found, (u16, Value)> {
         let svc = service(&a.store).ok_or((503, json!({"error": super::NOT_SET_UP})))?;
         if !svc.covers(&path) {
             return Err((404, json!({"error": "Photos isn't turned on for this folder.", "state": "off"})));
+        }
+        if super::video::is_video(media) && size == 256 {
+            let version = a.store.safe_file(&path).and_then(|p| a.store.version_of(&p).ok()).ok_or((404, json!({"error": "no such video"})))?;
+            let png = crate::thumbs::video_poster(&a.store, &file_id, &path, &version).map_err(|_| (404, json!({"error": "no poster"})))?;
+            return Ok((png, "png", version, store::base_of(&path)));
         }
         for tries in 0..2 {
             if let Some(r) = svc.row(&path).filter(|r| svc.fresh(r)) {
@@ -437,6 +582,18 @@ async fn thumb(app: &Shared, me: Option<auth::User>, id: String, size: &str, v: 
                         return Err((404, json!({"error": "No thumbnails of this kind of picture yet.", "state": "unsupported"})));
                     }
                     State::Failed => return Err((404, json!({"error": r.error, "state": "failed"}))),
+                    State::Ready if screen.is_some() => {
+                        let f = screen.unwrap_or(super::jxl::Format::Jpeg);
+                        let Some(hash) = r.thumb_key() else { break };
+                        if let Some((file, ext)) = svc.screen_file(hash, f)
+                            && let Ok(bytes) = std::fs::read(&file)
+                        {
+                            svc.used(&file);
+                            return Ok((bytes, ext, tag(hash).to_string(), r.name));
+                        }
+                        svc.want_screen(&path, f);
+                        break;
+                    }
                     State::Ready => {
                         if let Some(hash) = r.thumb_key()
                             && let Some((file, ext)) = svc.thumb_file(hash, size)
@@ -473,7 +630,7 @@ async fn thumb(app: &Shared, me: Option<auth::User>, id: String, size: &str, v: 
         }
         Err((code, body)) => return send_json(&body, code),
     };
-    let etag = format!("\"{vtag}-{size}\"");
+    let etag = if size == decode::SCREEN { format!("\"{vtag}-{size}-{ext}\"") } else { format!("\"{vtag}-{size}\"") };
     let cache = if v == Some(vtag.as_str()) { "private, max-age=31536000, immutable" } else { "private, no-cache" };
     let b = Response::builder()
         .header(header::ETAG, &etag)
@@ -485,7 +642,14 @@ async fn thumb(app: &Shared, me: Option<auth::User>, id: String, size: &str, v: 
     }
     let stem = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s);
     b.status(200)
-        .header(header::CONTENT_TYPE, if ext == "png" { "image/png" } else { "image/jpeg" })
+        .header(
+            header::CONTENT_TYPE,
+            match ext {
+                "png" => "image/png",
+                "jxl" => "image/jxl",
+                _ => "image/jpeg",
+            },
+        )
         .header(header::CONTENT_DISPOSITION, crate::preview::disposition("inline", &format!("{stem}-{size}.{ext}")))
         .body(Body::from(bytes))
         .unwrap()

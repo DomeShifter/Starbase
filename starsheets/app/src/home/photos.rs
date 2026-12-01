@@ -19,7 +19,20 @@ use serde_json::Value as Json;
 
 pub(super) mod albums;
 mod dups;
+mod empty;
+mod justify;
+mod locked;
+mod map;
+mod people;
 mod pick;
+pub(crate) mod scan;
+mod scrub;
+pub(super) mod search;
+mod share;
+pub(super) mod shell;
+mod timeline;
+pub(in crate::home) use timeline::FolderChip;
+mod upload;
 
 pub(super) use pick::{Act, Out};
 
@@ -31,16 +44,38 @@ use crate::theme;
 /// Thumbnail sizes the server makes; 0 = the original file.
 pub(super) const SMALL: u32 = 256;
 pub(super) const LARGE: u32 = 1024;
+/// The viewer's screen copy (the server's 2560 px one): what a big picture is shown from; the
+/// original is only downloaded, never fetched just to look at it.
+pub(super) const SCREEN: u32 = 2560;
 pub(super) const ORIGINAL: u32 = 0;
 /// Pictures asked for at once.
 const AT_ONCE: usize = 6;
-/// Target size of a grid square, and the gap between squares.
-const TILE: f32 = 180.0;
+/// The gap between pictures (the rows' target height: justify.rs).
 const GAP: f32 = 4.0;
 /// How long to wait before asking again for a thumbnail the server is still making (s).
 const RETRY: f64 = 2.0;
 /// How often the listing is asked for again while pictures are still being read (s).
 const RELIST: f64 = 3.0;
+/// How long after a paste or an upload the open folder keeps being listed again (see `relist_until`).
+pub(super) const PASTE_RELIST_FOR: f64 = 12.0;
+
+/// Whether the open folder should be listed again: pictures still being prepared, a paste just
+/// landed (its copy reaches the index a moment later), or a listed picture is still pending.
+fn wants_relist(waiting: u64, now: f64, relist_until: f64, pending: bool) -> bool {
+    waiting > 0 || now < relist_until || pending
+}
+
+#[cfg(test)]
+mod relist_tests {
+    #[test]
+    fn a_paste_keeps_the_folder_listing_fresh_for_a_while() {
+        use super::{PASTE_RELIST_FOR, wants_relist};
+        // Ctrl+V at t=100: the server said 0 waiting and nothing pending, yet the copy is coming.
+        assert!(wants_relist(0, 101.0, 100.0 + PASTE_RELIST_FOR, false));
+        assert!(!wants_relist(0, 100.0 + PASTE_RELIST_FOR + 0.1, 100.0 + PASTE_RELIST_FOR, false));
+        assert!(wants_relist(2, 500.0, 0.0, false) && wants_relist(0, 500.0, 0.0, true));
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 const BUDGET: usize = 96 * 1024 * 1024;
@@ -75,6 +110,15 @@ pub(super) struct Pic {
     pub duration: Option<f64>,
     /// Camera RAW files stacked under this JPEG (same base name, same folder).
     pub stack: Vec<StackFile>,
+    /// The labels people typed (Info panel), as the listing carries them.
+    pub labels: Vec<String>,
+    /// Its AI tags, best first: only while AI tags are on, never a removed one (the listing's `ai`).
+    pub ai: Vec<String>,
+}
+
+/// A JSON list of words (`labels`, `ai`), blanks dropped.
+fn words(v: &Json) -> Vec<String> {
+    v.as_array().into_iter().flatten().filter_map(|w| w.as_str()).map(str::trim).filter(|w| !w.is_empty()).map(str::to_string).collect()
 }
 
 /// A file stacked under a picture: its RAW twin.
@@ -94,6 +138,43 @@ impl Pic {
 
     pub fn is_video(&self) -> bool {
         self.media.starts_with("video/")
+    }
+}
+
+/// What to show for a failed request: the server's own words, except "no such file" (a picture
+/// moved or deleted since the list was drawn), which read like a leaked internal message at the
+/// top of Photos (To-do 3 row 43).
+pub(crate) fn said(v: &Json, status: u16) -> String {
+    said_in(v, status, "")
+}
+
+/// Like [`said`], with a prefix for the fallback ("Not saved: the server said 500.").
+pub(crate) fn said_in(v: &Json, status: u16, what: &str) -> String {
+    match v["error"].as_str() {
+        Some(e) if e.trim().eq_ignore_ascii_case("no such file") => "That picture isn't there any more. It was moved or deleted.".to_string(),
+        Some(e) => e.to_string(),
+        None if what.is_empty() => format!("The server said {status}."),
+        None => format!("{what}: the server said {status}."),
+    }
+}
+
+#[cfg(test)]
+mod said_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn no_such_file_is_never_shown_raw() {
+        let t = said(&json!({"error": "no such file"}), 404);
+        assert!(!t.contains("no such file") && t.contains("isn't there"), "{t}");
+        assert_eq!(said_in(&json!({"error": "no such file"}), 404, "Not saved"), t);
+    }
+
+    #[test]
+    fn other_messages_pass_through() {
+        assert_eq!(said(&json!({"error": "You don't have access to that."}), 403), "You don't have access to that.");
+        assert_eq!(said(&json!({}), 500), "The server said 500.");
+        assert_eq!(said_in(&json!({}), 500, "No copy made"), "No copy made: the server said 500.");
     }
 }
 
@@ -138,8 +219,11 @@ pub(super) fn stars_on(ids: &[String], photos: &[Pic], drive: impl Fn(&str) -> O
 }
 
 /// Answers, from the network or a decoder (possibly another thread on the desktop).
+#[allow(clippy::large_enum_variant)] // a Card grew by the people count (card 111); answers are few
 pub(super) enum Got {
-    Listed(String, bool, Json),
+    Listed(u64, Result<Json, String>),
+    /// How many pictures the subfolders of an empty folder hold.
+    Below(String, usize),
     Switched,
     Image(Key, Option<egui::ColorImage>),
     /// The server is still making it: ask again later.
@@ -147,15 +231,50 @@ pub(super) enum Got {
     Error(String),
     /// The album or place list (albums.rs), and one opened.
     Cards(albums::Tab, Json),
+    /// Every picture with a position, for the Places map (map.rs).
+    Map(Json),
+    /// A person's pictures, for their search chip (search.rs).
+    PersonPics(String, Json),
+    /// The AI tags settings, for whether descriptive search is offered (card 144).
+    DescribeState(Json),
+    /// A descriptive search's matches: the phrase and `{"found": [{"v", "score"}]}`.
+    Described(String, Json),
     /// The Duplicates list for a folder (dups.rs).
     Dups(String, Json),
     Opened(albums::Tab, String, Json),
+    /// An album's Share dialog (share.rs): its members (album OWNER/ID, the album), and the
+    /// accounts on this server.
+    AlbumMembers(String, Json),
+    AlbumUsers(Json),
     /// An album changed: ask again.
     Changed,
+    /// A person changed (people.rs): what the opened one is called now.
+    PersonIs(Option<String>),
     /// Pictures went into an album (pick.rs): the album, how many were new, how many were asked.
     Added(albums::Card, u64, u64, Vec<String>),
     /// The "Add photos" picker's list (pick.rs).
     Picker(Json),
+    /// Locked (locked.rs): its state, a password accepted or refused, pictures moved in (true) or out.
+    LockedState(Json),
+    Unlocked,
+    Wrong(String),
+    Moved(Vec<String>, bool),
+    /// A picture was turned (id, left, the new thumbnail version) or couldn't be.
+    Rotated(String, bool, Result<Option<String>, String>),
+    /// The faces in a picture (the viewer's Info panel): its id and the answer (Null: none).
+    InPhoto(String, Json),
+    /// The Info panel's details of a picture (GET /api/photos/info), Null when they couldn't be read.
+    InfoDetail(String, Json),
+    /// A save of the Info panel's fields: the picture, then the new etag and fields, or what went wrong.
+    InfoSaved(String, Result<(String, Json), String>),
+    /// An AI tag kept or removed in the Info panel: the picture, then nothing or what went wrong.
+    AiTagDone(String, Result<(), String>),
+    Nothing,
+    /// A file picked for upload (name, bytes), and the answer for upload number n (true: a duplicate).
+    Picked(String, Vec<u8>),
+    /// What a Paste found on the computer's clipboard (pictures, or why none).
+    OsPaste(crate::store::Pasted),
+    Uploaded(usize, Result<bool, String>),
 }
 
 /// Textures within a budget of bytes, least recently drawn going first.
@@ -196,7 +315,7 @@ impl Textures {
         self.total += bytes;
     }
     /// Frees textures, least recently drawn first, until within the budget; never one drawn in
-    /// `frame` (it is on screen).
+    /// `frame` or later (it is on screen).
     pub fn evict(&mut self, frame: u64) {
         while self.total > self.budget {
             let Some(k) = self.map.iter().filter(|(_, v)| v.2 < frame).min_by_key(|(_, v)| v.2).map(|(k, _)| k.clone()) else { return };
@@ -205,13 +324,6 @@ impl Textures {
             }
         }
     }
-}
-
-/// Columns and square size for a grid `width` wide (at least two columns).
-pub(super) fn layout(width: f32) -> (usize, f32) {
-    let cols = (((width + GAP) / (TILE + GAP)).floor() as usize).max(2);
-    let tile = ((width - GAP * (cols as f32 - 1.0)) / cols as f32).max(40.0);
-    (cols, tile)
 }
 
 /// The part of a picture `w` × `h` that fills a square (the middle of it), as texture coordinates.
@@ -243,88 +355,251 @@ pub(super) fn date_label(taken: Option<&str>, modified: i64) -> String {
     super::ago(modified)
 }
 
+/// The setting that remembers the Locked folder note was dismissed ("1").
+pub const LOCKED_HINT_KEY: &str = "starsheets_home_photos_hint_locked";
+/// The one-time note shown above the pictures in Photo Mode.
+pub const LOCKED_HINT: &str = "Hide private pictures: right-click a picture and choose Move to Locked folder. Find them under Locked on the left.";
+
 pub(super) struct PhotoMode {
     /// The switch: show folders as photos.
     pub on: bool,
+    /// The view the search text was typed in: leaving it clears the search (review #11).
+    pub search_tab: albums::Tab,
+    /// The shared viewer opened from Drive, independently of the photo library.
+    pub drive_viewer: bool,
     booted: bool,
+    /// The one-time "how to hide pictures" note: Got it was pressed (a setting, kept).
+    hint_dismissed: bool,
+    /// The note was drawn this frame (for the test hook).
+    hint_shown: bool,
     /// The folder listed, and whether with its subfolders.
     pub folder: Option<String>,
+    /// What the subfolders of the (empty) folder hold, for the empty state's offers.
+    below: empty::Below,
     pub sub: bool,
     pub newest_first: bool,
     pub pics: Vec<Pic>,
+    /// A copy just made in the editor: the viewer opens it as soon as the listing has it.
+    pub open_when_listed: Option<String>,
     pub enabled: Option<bool>,
     pub can_enable: bool,
     pub can_disable: bool,
     pub loading: bool,
     pub error: Option<String>,
     pub waiting: u64,
+    /// Until this time the open folder is listed again every RELIST seconds: a copy pasted in
+    /// reaches the server's Photos index a moment after the copy itself (Ctrl+V showed nothing).
+    pub relist_until: f64,
     listed_at: f64,
+    list_request: u64,
     inbox: Arc<Mutex<Vec<Got>>>,
+    /// Responses for the current Photos library; replaced when its root changes.
+    library_inbox: Arc<Mutex<Vec<Got>>>,
     pub tex: Textures,
     asking: HashSet<Key>,
     retry_at: HashMap<Key, f64>,
+    /// The real width / height of pictures whose thumbnail has loaded and differs from the
+    /// listing's (turned by EXIF or by an edit): the grid lays out with it.
+    ratios: HashMap<String, f32>,
+    /// Rotations asked for and not yet answered, and the ones that worked (one Undo for all).
+    turning: (usize, Vec<super::undo::Step>),
     failed: HashSet<Key>,
     pub frame: u64,
     pub viewer: Option<Viewer>,
+    /// The viewer's Info panel "People": the picture asked about, and the server's answer
+    /// (`GET api/photos/faces/ID`; Null while asking or when it failed).
+    pub info_faces: Option<(String, Json)>,
+    /// The viewer's Info panel details (EXIF, typed fields, keywords): the picture and the answer
+    /// (Null while asking).
+    pub info_detail: Option<(String, Json)>,
+    /// The Info panel field being typed in: (field, text).
+    pub info_edit: Option<(String, String)>,
+    /// How many pictures were asked of the server (the test hook: one open = one request).
+    pub image_requests: u64,
     /// The photo editor, over the viewer (photo_edit.rs).
     pub editor: Option<super::photo_edit::Editor>,
     /// Albums and Places beside the grid (albums.rs).
     pub alb: albums::Albums,
+    /// Places as a world map (map.rs).
+    pub(super) map: map::PlacesMap,
     /// The Duplicates tab (dups.rs).
     pub dups: dups::Dups,
     /// Selecting, the right-click menu, Add to album (pick.rs).
     pub pick: pick::Pick,
+    /// The Locked tab (locked.rs).
+    pub lk: locked::Locked,
+    /// The library's day headings and date slider (timeline.rs).
+    pub dated: timeline::Dated,
+    /// The folder filter in the library's title row, filled by the shell each frame (None: not shown).
+    pub folder_chip: Option<FolderChip>,
+    /// The folder tree (shared tree, card tree PR 3): rows, open folders, Find, focus.
+    pub ftree: crate::foldertree::Tree,
+    /// Pictures directly in each folder, from the last whole-library listing (None: not yet).
+    pub counts: Option<std::collections::BTreeMap<String, u64>>,
+    /// The count line the folder header drew this frame (the grid bar then leaves its own out).
+    pub header_count: Option<String>,
+    /// The count the grid bar drew this frame (test hook: the count must show once).
+    bar_count: Option<String>,
+    /// The tree's switch side, remembered (None: not read from the settings yet).
+    pub tree_side: Option<crate::foldertree::Scope>,
+    /// Upload from this device (upload.rs).
+    pub up: upload::Uploads,
+    /// Photo Mode's room: dark look, set of pictures, type filter, search (shell.rs).
+    pub shell: shell::Shell,
     /// What the Drive around Photos is asked to do (stars, the bin, Details).
     pub out: Vec<Out>,
+    /// The folder's empty-space right-click menu is open (test hook).
+    bg_open: bool,
+    /// Last frame the grid took keys (nothing focused, no viewer or dialog): test hook.
+    keys_free: bool,
+    /// The grid's ⋮ menu (View options, Slideshow) is open (card 127).
+    pub(super) more_open: bool,
+    /// The search suggestions under "Search photos" are showing (card 127 step 5).
+    pub(super) suggest_open: bool,
+    /// Ctrl/⌘-V presses the grid acted on (test hook: tells a lost key from a lost paste).
+    paste_keys: u32,
+    /// The folder menu's Paste has something to take (Starbase's own Copy, or an https page that may
+    /// read the computer's clipboard); set by the Drive around Photos every frame. Greyed otherwise.
+    pub can_paste: bool,
 }
 
 impl Default for PhotoMode {
     fn default() -> PhotoMode {
         PhotoMode {
+            search_tab: albums::Tab::default(),
             on: false,
+            drive_viewer: false,
             booted: false,
+            hint_dismissed: false,
+            hint_shown: false,
             folder: None,
             sub: false,
             newest_first: true,
             pics: Vec::new(),
+            open_when_listed: None,
             enabled: None,
             can_enable: false,
             can_disable: false,
             loading: false,
             error: None,
             waiting: 0,
+            relist_until: 0.0,
             listed_at: -1e9,
+            list_request: 0,
+            up: Default::default(),
+            shell: Default::default(),
             inbox: Arc::default(),
+            below: empty::Below::default(),
+            library_inbox: Arc::default(),
             tex: Textures { budget: BUDGET, ..Default::default() },
             asking: HashSet::new(),
             retry_at: HashMap::new(),
+            ratios: HashMap::new(),
+            turning: (0, Vec::new()),
             failed: HashSet::new(),
             frame: 0,
             viewer: None,
+            info_faces: None,
+            info_detail: None,
+            info_edit: None,
+            image_requests: 0,
             editor: None,
             alb: albums::Albums::default(),
+            map: map::PlacesMap::default(),
             dups: dups::Dups::default(),
             pick: pick::Pick::default(),
+            lk: locked::Locked::default(),
+            dated: timeline::Dated::default(),
+            folder_chip: None,
+            ftree: crate::foldertree::Tree::default(),
+            counts: None,
+            header_count: None,
+            bar_count: None,
+            tree_side: None,
             out: Vec::new(),
+            bg_open: false,
+            keys_free: false,
+            more_open: false,
+            suggest_open: false,
+            paste_keys: 0,
+            can_paste: false,
         }
     }
 }
 
+/// True when the search text should be cleared: the user moved to another view (Places,
+/// People, ...) since typing it, so it must not silently filter that view (review #11, #12).
+pub(super) fn search_left(typed_in: albums::Tab, now: albums::Tab, query: &str) -> bool {
+    typed_in != now && !query.trim().is_empty()
+}
+
 impl PhotoMode {
+    pub fn open_from_drive(&mut self, pictures: Vec<Pic>, index: usize) {
+        self.drive_viewer = true;
+        self.viewer = Some(Viewer::new(index, pictures.len()));
+        self.pics = pictures;
+        self.info_detail = None;
+        self.info_edit = None;
+        self.info_faces = None;
+    }
+
+    pub fn finish_drive_viewer(&mut self) {
+        self.drive_viewer = false;
+        self.pics.clear();
+        self.failed.clear();
+        self.retry_at.clear();
+    }
+
     pub fn boot(&mut self, store: &Backend) {
         if !self.booted {
             self.booted = true;
             self.on = store.setting("starsheets_home_photos") == Some("1".into());
             self.newest_first = store.setting("starsheets_home_photos_order") != Some("old".into());
+            self.hint_dismissed = store.setting(LOCKED_HINT_KEY).as_deref() == Some("1");
         }
+    }
+
+    /// "Got it" on the Locked folder note: never shown again for this person.
+    pub fn dismiss_locked_hint(&mut self, store: &Backend) {
+        self.hint_dismissed = true;
+        store.set_setting(LOCKED_HINT_KEY, "1");
+    }
+
+    /// Drive's "Locked" entry: Photo Mode on, at the Locked tab (which asks for the password).
+    pub(in crate::home) fn open_locked(&mut self, store: &Backend) {
+        self.boot(store);
+        self.set_on(store, true);
+        self.go(albums::Tab::Locked);
+    }
+
+    /// The one-time note above the grid on how to hide pictures and where to find them.
+    fn locked_hint_ui(&mut self, ui: &mut Ui, store: &Backend) {
+        if self.hint_dismissed {
+            return;
+        }
+        self.hint_shown = true;
+        ui.add_space(house::S);
+        let card = house::card_frame().show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(img) = crate::icons::icon("lock") {
+                    ui.add(img.fit_to_exact_size(vec2(18.0, 18.0)));
+                }
+                ui.label(RichText::new(LOCKED_HINT).size(house::BODY).color(theme::text()));
+                let ok = ui.add(house::link("Got it"));
+                crate::house::target(ui.ctx(), "photos:hint-locked:ok", ok.rect);
+                if ok.clicked() {
+                    self.dismiss_locked_hint(store);
+                }
+            });
+        });
+        crate::house::target(ui.ctx(), "photos:hint-locked", card.response.rect);
     }
 
     pub fn set_on(&mut self, store: &Backend, on: bool) {
         self.on = on;
         store.set_setting("starsheets_home_photos", if on { "1" } else { "0" });
         if !on {
-            self.viewer = None;
-            self.editor = None;
+            self.reset_folder();
         }
     }
 
@@ -333,29 +608,86 @@ impl PhotoMode {
         ctx.request_repaint();
     }
 
+    pub(super) fn reset_folder(&mut self) {
+        self.folder = None;
+        self.below = empty::Below::default();
+        self.list_request += 1;
+        self.pics.clear();
+        self.shell.full.clear();
+        self.clear_selection();
+        self.enabled = None;
+        self.loading = false;
+        self.waiting = 0;
+        self.error = None;
+        self.viewer = None;
+        self.editor = None;
+        self.retry_at.clear();
+        self.failed.clear();
+    }
+
+    pub(super) fn reset_library(&mut self) {
+        self.library_inbox = Arc::default();
+        let tab = self.alb.tab;
+        self.alb = Default::default();
+        self.alb.tab = tab;
+        self.map = Default::default();
+        self.dups.reset();
+        self.pick = Default::default();
+        self.info_faces = None;
+        self.reset_folder();
+        self.asking.retain(|(id, _)| !id.starts_with("face/"));
+        let total = &mut self.tex.total;
+        self.tex.map.retain(|(id, _), (_, bytes, _)| {
+            if id.starts_with("face/") {
+                *total -= *bytes;
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    pub(super) fn browse_my_files(&self) -> bool {
+        self.alb.tab == albums::Tab::MyFiles
+    }
+
+    pub(super) fn in_library(&self) -> bool {
+        !self.drive_viewer && !self.browse_my_files()
+    }
+
     /// Asks for the listing of `folder`.
     pub fn list(&mut self, ctx: &egui::Context, store: &Backend, folder: &str) {
-        let now = ctx.input(|i| i.time);
-        self.listed_at = now;
+        self.listed_at = ctx.input(|i| i.time);
         self.loading = true;
+        self.list_request += 1;
         let order = if self.newest_first { "&desc=1" } else { "" };
-        let url = format!("api/photos?folder={}&sort=taken{order}{}", enc(folder), if self.sub { "&sub=1" } else { "" });
-        let (inbox, ctx2, f, sub) = (self.inbox.clone(), ctx.clone(), folder.to_string(), self.sub);
+        let extra = if self.browse_my_files() { "&browse=1" } else { "" };
+        let url = if self.shell.scope == shell::Scope::All || self.alb.tab == albums::Tab::Favourites {
+            if self.browse_my_files() {
+                let root = self.shell.scope_root.as_deref().unwrap_or(folder);
+                format!("api/photos?folder={}&sub=1&sort=taken{order}{extra}", enc(root))
+            } else {
+                format!("api/photos?all=1&sort=taken{order}")
+            }
+        } else {
+            format!("api/photos?folder={}&sort=taken{order}{extra}{}", enc(folder), if self.sub { "&sub=1" } else { "" })
+        };
+        let (inbox, ctx2, request) = (self.inbox.clone(), ctx.clone(), self.list_request);
         store.call(
             ctx,
             Method::Get,
             &url,
             None,
             Box::new(move |a| {
-                let g = match a {
-                    Ok((200, b)) => Got::Listed(f, sub, serde_json::from_slice(&b).unwrap_or_default()),
+                let result = match a {
+                    Ok((200, b)) => Ok(serde_json::from_slice(&b).unwrap_or_default()),
                     Ok((s, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                        Got::Error(v["error"].as_str().map_or(format!("The server said {s}."), str::to_string))
+                        Err(crate::home::photos::said(&v, s))
                     }
-                    Err(e) => Got::Error(e),
+                    Err(e) => Err(e),
                 };
-                Self::push(&inbox, &ctx2, g);
+                Self::push(&inbox, &ctx2, Got::Listed(request, result));
             }),
         );
     }
@@ -374,7 +706,7 @@ impl PhotoMode {
                     Ok((200, _)) => Got::Switched,
                     Ok((s, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                        Got::Error(v["error"].as_str().map_or(format!("The server said {s}."), str::to_string))
+                        Got::Error(crate::home::photos::said(&v, s))
                     }
                     Err(e) => Got::Error(e),
                 };
@@ -389,8 +721,21 @@ impl PhotoMode {
         self.can_enable = v["can_enable"].as_bool().unwrap_or(false);
         self.can_disable = v["can_disable"].as_bool().unwrap_or(false);
         self.waiting = v["waiting"].as_u64().unwrap_or(0);
+        if self.shell.scope == shell::Scope::All && self.alb.tab == albums::Tab::Photos {
+            self.counts = Some(folder_counts(v));
+        }
         let pics = Self::parse_pics(v);
         self.set_pics(pics);
+    }
+
+    /// The tree switch's side (Include subfolders until changed; remembered per app).
+    pub(super) fn tree_scope(&mut self, store: &Backend) -> crate::foldertree::Scope {
+        *self.tree_side.get_or_insert_with(|| super::viewopts::load_tree_scope(store, "tree_scope_photos", crate::foldertree::Scope::WithSubfolders))
+    }
+
+    pub(super) fn set_tree_scope(&mut self, store: &Backend, side: crate::foldertree::Scope) {
+        self.tree_side = Some(side);
+        super::viewopts::save_tree_scope(store, "tree_scope_photos", side);
     }
 
     fn parse_pics(v: &Json) -> Vec<Pic> {
@@ -426,15 +771,27 @@ impl PhotoMode {
                         size: f["size"].as_u64().unwrap_or(0),
                     })
                     .collect(),
+                labels: words(&p["labels"]),
+                ai: words(&p["ai"]),
             })
             .collect()
     }
 
+    /// The picture with id `id` in the full list and the shown one (search hits change with its
+    /// labels or AI tags), changed by `f`; the search runs again.
+    pub(super) fn edit_pic(&mut self, id: &str, f: impl Fn(&mut Pic)) {
+        for p in self.shell.full.iter_mut().chain(self.pics.iter_mut()).filter(|p| p.id == id) {
+            f(p);
+        }
+        self.refilter();
+    }
+
     /// Shows the new star state at once (the listing isn't fetched again for it).
     pub(super) fn set_starred(&mut self, ids: &[String], on: bool) {
-        for p in self.pics.iter_mut().filter(|p| ids.contains(&p.id)) {
+        for p in self.pics.iter_mut().chain(self.shell.full.iter_mut()).filter(|p| ids.contains(&p.id)) {
             p.starred = on;
         }
+        self.alb.starred(ids, on);
     }
 
     fn set_pics(&mut self, pics: Vec<Pic>) {
@@ -444,30 +801,133 @@ impl PhotoMode {
                 self.retry_at.remove(&(p.id.clone(), SMALL));
             }
         }
-        self.pics = pics;
-        if let Some(vw) = &mut self.viewer {
-            vw.fit_list(self.pics.len());
+        self.shell.full = pics;
+        self.refilter();
+        self.show_listed_copy();
+    }
+
+    /// Moves the viewer to the copy made in the editor, once the listing has it.
+    pub(super) fn show_listed_copy(&mut self) {
+        let Some(id) = self.open_when_listed.as_deref() else { return };
+        if let Some(i) = self.pics.iter().position(|p| p.id == id) {
+            self.open_when_listed = None;
+            self.viewer = Some(Viewer::new(i, self.pics.len()));
         }
     }
 
     /// Each frame: answers, and the listing again while pictures are still being read.
     pub fn logic(&mut self, ctx: &egui::Context, store: &Backend, folder: Option<String>) {
         self.frame += 1;
+        self.upload_pump(ctx, store, folder.as_deref(), ctx.input(|i| i.time));
         let now = ctx.input(|i| i.time);
-        let got: Vec<Got> = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
+        // Settings runs "Scan for new photos now" (scan.rs) and flags it here when it finishes.
+        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(scan::SCAN_DONE))).unwrap_or(false) {
+            // "Scan now" finished: new pictures and faces show without a reload.
+            self.alb.ppl.asked = false;
+            if let Some(f) = self.folder.clone() {
+                self.list(ctx, store, &f);
+            }
+        }
+        let mut got = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
+        got.append(&mut self.library_inbox.lock().unwrap_or_else(|e| e.into_inner()));
         for g in got {
             match g {
                 Got::Cards(t, v) => self.alb.take_cards(t, &v),
+                Got::Map(v) => self.map.take(&v),
+                Got::PersonPics(id, v) => {
+                    let ids = Self::parse_pics(&v).into_iter().map(|p| p.id).collect();
+                    self.shell.people_files.insert(id, ids);
+                    self.refilter();
+                }
+                Got::DescribeState(v) => self.shell.describe_on = v["describe"]["usable"].as_bool() == Some(true),
+                Got::Described(q, v) => {
+                    self.shell.take_described(&q, &v);
+                    self.refilter();
+                }
                 Got::Opened(t, key, v) => self.take_opened(t, &key, &v),
+                Got::AlbumMembers(key, v) => self.alb.share.take_members(&key, &v),
+                Got::AlbumUsers(v) => self.alb.share.take_users(&v),
                 Got::Dups(f, v) => self.dups.take(&f, &v),
-                Got::Changed => self.alb.changed(ctx, store, &self.inbox),
+                Got::Changed => self.alb.changed(ctx, store, &self.library_inbox),
+                Got::PersonIs(id) => self.people_changed(ctx, store, id),
                 Got::Added(c, n, asked, ids) => self.added(ctx, store, c, n, asked, ids),
                 Got::Picker(v) => self.take_picker(&v),
-                Got::Listed(f, sub, v) => {
-                    if Some(&f) == self.folder.as_ref() && sub == self.sub && self.alb.tab == albums::Tab::Photos {
-                        self.take_list(&v);
+                Got::LockedState(v) => self.take_locked(ctx, &v),
+                Got::Unlocked => self.unlocked(ctx, store),
+                Got::Wrong(e) => {
+                    self.lk.busy = false;
+                    self.lk.error = Some(e);
+                }
+                Got::Moved(ids, into) => self.moved(ctx, store, &ids, into),
+                Got::Rotated(id, left, r) => self.rotated(ctx, id, left, r),
+                Got::InfoDetail(id, v) => {
+                    if self.info_detail.as_ref().is_some_and(|f| f.0 == id) {
+                        self.info_detail = Some((id, v));
                     }
                 }
+                Got::InfoSaved(id, r) => match r {
+                    Ok((etag, info)) => {
+                        let labels = words(&info["labels"]);
+                        self.edit_pic(&id, |p| p.labels = labels.clone());
+                        if let Some((_, d)) = self.info_detail.as_mut().filter(|f| f.0 == id) {
+                            d["etag"] = serde_json::json!(etag);
+                            d["info"] = info;
+                        }
+                    }
+                    Err(e) => {
+                        crate::house::toast(ctx, &e);
+                        // Read again: someone else may have saved first.
+                        if self.info_detail.as_ref().is_some_and(|f| f.0 == id) {
+                            self.info_detail = None;
+                        }
+                    }
+                },
+                Got::AiTagDone(id, r) => {
+                    if let Err(e) = r {
+                        crate::house::toast(ctx, &e);
+                    }
+                    // Read again: a kept tag changed the picture's tags (and so the details' etag);
+                    // after a failure this puts the row right.
+                    self.refresh_info(ctx, store, &id);
+                }
+                Got::InPhoto(id, v) => {
+                    if self.info_faces.as_ref().is_some_and(|f| f.0 == id) {
+                        self.info_faces = Some((id, v));
+                    }
+                }
+                Got::Nothing => {}
+                Got::Picked(name, bytes) => {
+                    let f = folder.clone().or_else(|| self.folder.clone()).unwrap_or_default();
+                    self.upload_add(&f, name, bytes);
+                }
+                Got::OsPaste(got) => {
+                    let f = folder.clone().or_else(|| self.folder.clone()).unwrap_or_default();
+                    if got.files.is_empty() {
+                        self.out.push(Out::PasteOwn(got.status));
+                    } else {
+                        let n = got.files.len();
+                        for (name, bytes) in got.files {
+                            self.upload_add(&f, name, bytes);
+                        }
+                        self.say(ctx, if n == 1 { "Pasting 1 picture".into() } else { format!("Pasting {n} pictures") }, None);
+                    }
+                }
+                Got::Uploaded(i, r) => self.upload_answer(i, r, now),
+                Got::Listed(request, result) => {
+                    if request == self.list_request && self.alb.tab.folder_grid() {
+                        match result {
+                            Ok(v) => {
+                                self.take_list(&v);
+                                self.look_below(ctx, store);
+                            }
+                            Err(e) => {
+                                self.loading = false;
+                                self.error = Some(e);
+                            }
+                        }
+                    }
+                }
+                Got::Below(f, n) => self.take_below(&f, n),
                 Got::Switched => {
                     if let Some(f) = self.folder.clone() {
                         self.list(ctx, store, &f);
@@ -491,6 +951,7 @@ impl PhotoMode {
                     ctx.request_repaint_after(std::time::Duration::from_secs_f64(RETRY));
                 }
                 Got::Error(e) => {
+                    self.alb.share.failed(&e);
                     self.loading = false;
                     self.error = Some(e);
                 }
@@ -501,38 +962,41 @@ impl PhotoMode {
         }
         // Another folder (or none): start again.
         if folder != self.folder {
+            self.reset_folder();
             self.folder = folder.clone();
-            self.pics.clear();
-            self.enabled = None;
-            self.error = None;
-            self.viewer = None;
-            self.editor = None;
-            self.retry_at.clear();
-            self.failed.clear();
-            if let Some(f) = &folder {
+            if let Some(f) = &folder
+                && self.alb.tab.folder_grid()
+            {
                 self.list(ctx, store, f);
             }
         }
         if let Some(f) = &folder
             && !self.loading
             && self.enabled == Some(true)
-            && self.alb.tab == albums::Tab::Photos
-            && (self.waiting > 0 || self.pics.iter().any(|p| p.state == "pending"))
+            && self.alb.tab.folder_grid()
+            && wants_relist(self.waiting, now, self.relist_until, self.pics.iter().any(|p| p.state == "pending"))
             && now - self.listed_at > RELIST
         {
             self.list(ctx, store, f);
         }
-        if self.waiting > 0 {
+        // Favourites: a picture un-starred (and no picture open) leaves the grid.
+        if self.shell.starred_only && self.viewer.is_none() && self.pics.iter().any(|p| !p.starred) {
+            self.refilter();
+        }
+        if self.waiting > 0 || now < self.relist_until {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(RELIST));
         }
-        self.tex.evict(self.frame);
+        self.locked_logic(ctx, store);
+        // Drawing comes after this, so what was drawn last frame is still on screen: keep it
+        // (else a picture bigger than the budget is freed and asked for again every frame).
+        self.tex.evict(self.frame.saturating_sub(1));
     }
 
     /// Asks for picture `i` at `size` if it isn't here or on its way (in the order called: the
     /// first calls of a frame are the ones on screen).
     pub fn want(&mut self, ctx: &egui::Context, store: &Backend, i: usize, size: u32) {
         let Some(p) = self.pics.get(i) else { return };
-        if matches!(p.state.as_str(), "failed" | "unsupported") && size != ORIGINAL {
+        if matches!(p.state.as_str(), "failed" | "unsupported") && size != ORIGINAL && !(p.is_video() && size == SMALL) {
             return;
         }
         let (id, v) = (p.id.clone(), p.v.clone());
@@ -549,17 +1013,50 @@ impl PhotoMode {
         if self.asking.len() >= AT_ONCE {
             return;
         }
-        let url = if size == ORIGINAL {
+        let url = if let Some(t) = id.strip_prefix("tile/") {
+            format!("api/photos/tiles/{t}.png")
+        } else if id.starts_with("face/") {
+            // People's sharp face pictures: "face/FACE/FILE".
+            format!("api/photos/people/{id}?v={}", v.unwrap_or(""))
+        } else if size == ORIGINAL && self.alb.pass.contains_key(id) {
+            // Shared with me through an album: the album pass gives the screen size, not the file.
+            format!("api/photos/thumb/{id}/{SCREEN}?v={}", v.unwrap_or(""))
+        } else if size == ORIGINAL {
             format!("api/files/{id}/raw")
+        } else if self.browse_my_files() && size == SMALL {
+            // Pictures show whole (the Photos timeline's look), not as the Drive's cropped card tile;
+            // a video's poster has no uncropped twin.
+            if self.pics.iter().any(|p| p.id == id && p.media.starts_with("image/")) {
+                format!("api/files/{id}/picture?size=256&v={}", v.unwrap_or(""))
+            } else {
+                format!("api/files/{id}/thumb?v={}", v.unwrap_or(""))
+            }
+        } else if !self.in_library() {
+            format!("api/files/{id}/picture?v={}", v.unwrap_or(""))
+        } else if size == SCREEN {
+            // The best format this browser shows (JPEG XL), else JPEG; asked once it is known.
+            let fmt = match best_format() {
+                None => return ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+                Some(true) => "best",
+                Some(false) => "jpeg",
+            };
+            format!("api/photos/thumb/{id}/{size}?v={}&fmt={fmt}", v.unwrap_or(""))
         } else {
             match v {
                 Some(v) => format!("api/photos/thumb/{id}/{size}?v={v}"),
                 None => format!("api/photos/thumb/{id}/{size}"),
             }
         };
+        let url = if url.starts_with("api/photos/thumb/") {
+            format!("{url}{}", self.album_pass(id, if url.contains('?') { '&' } else { '?' }))
+        } else {
+            url
+        };
         self.asking.insert(k.clone());
+        self.image_requests += 1;
         let max = ctx.input(|inp| inp.max_texture_side).min(8192) as u32;
-        let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
+        let inbox = if id.starts_with("face/") { self.library_inbox.clone() } else { self.inbox.clone() };
+        let ctx2 = ctx.clone();
         store.call(
             ctx,
             Method::Get,
@@ -573,10 +1070,185 @@ impl PhotoMode {
         );
     }
 
+    /// Asks which faces are in picture `id` (the viewer's Info panel), once per picture.
+    pub(super) fn ask_faces_in(&mut self, ctx: &egui::Context, store: &Backend, id: &str) {
+        if self.info_faces.as_ref().is_some_and(|f| f.0 == id) {
+            return;
+        }
+        self.info_faces = Some((id.to_string(), Json::Null));
+        let (inbox, ctx2, id2) = (self.library_inbox.clone(), ctx.clone(), id.to_string());
+        store.call(
+            ctx,
+            Method::Get,
+            &format!("api/photos/faces/{}{}", enc(id), self.album_pass(id, '?')),
+            None,
+            Box::new(move |a| {
+                let v = match a {
+                    Ok((200, b)) => serde_json::from_slice(&b).unwrap_or_else(|_| serde_json::json!({"people": [], "unnamed": 0})),
+                    _ => serde_json::json!({"people": [], "unnamed": 0}),
+                };
+                Self::push(&inbox, &ctx2, Got::InPhoto(id2, v));
+            }),
+        );
+    }
+
+    /// `?album=OWNER/ID` (after `sep`) for a picture I see only through an album shared with me
+    /// (the server's album pass); nothing for my own pictures.
+    pub(super) fn album_pass(&self, id: &str, sep: char) -> String {
+        self.alb.pass.get(id).map_or_else(String::new, |a| format!("{sep}album={}", enc(a)))
+    }
+
+    /// Asks for picture `id`'s details for the Info panel, once per picture.
+    pub(super) fn ask_info(&mut self, ctx: &egui::Context, store: &Backend, id: &str) {
+        if self.info_detail.as_ref().is_some_and(|f| f.0 == id) {
+            return;
+        }
+        self.info_detail = Some((id.to_string(), Json::Null));
+        self.info_edit = None;
+        self.refresh_info(ctx, store, id);
+    }
+
+    /// Reads picture `id`'s details again, keeping the ones shown until the answer comes.
+    fn refresh_info(&mut self, ctx: &egui::Context, store: &Backend, id: &str) {
+        if !self.info_detail.as_ref().is_some_and(|f| f.0 == id) {
+            return;
+        }
+        let (inbox, ctx2, id2) = (self.inbox.clone(), ctx.clone(), id.to_string());
+        store.call(
+            ctx,
+            Method::Get,
+            &format!("api/photos/info/{}{}", enc(id), self.album_pass(id, '?')),
+            None,
+            Box::new(move |a| {
+                let v = match a {
+                    Ok((200, b)) => serde_json::from_slice(&b).unwrap_or_else(|_| serde_json::json!({})),
+                    _ => serde_json::json!({}),
+                };
+                Self::push(&inbox, &ctx2, Got::InfoDetail(id2, v));
+            }),
+        );
+    }
+
+    /// Keeps (`keep`: it becomes one of the picture's tags) or removes (wrong, for everyone) the AI
+    /// tag `word` of picture `id`. Shown at once; read again when the server answers.
+    pub(super) fn ai_tag(&mut self, ctx: &egui::Context, store: &Backend, id: &str, word: &str, keep: bool) {
+        let Some((_, d)) = self.info_detail.as_mut().filter(|f| f.0 == id) else { return };
+        *d = super::viewer::ai_tag_applied(d, word, keep);
+        // Search sees it at once: a removed tag no longer finds the picture, a kept one is a label.
+        self.edit_pic(id, |p| {
+            p.ai.retain(|w| !w.eq_ignore_ascii_case(word));
+            if keep && !p.labels.iter().any(|l| l.eq_ignore_ascii_case(word)) {
+                p.labels.push(word.to_string());
+            }
+        });
+        let (inbox, ctx2, id2) = (self.inbox.clone(), ctx.clone(), id.to_string());
+        let body = serde_json::to_vec(&serde_json::json!({ "word": word })).unwrap_or_default();
+        let what = if keep { "keep" } else { "remove" };
+        store.call(
+            ctx,
+            Method::Post,
+            &format!("api/photos/tags/{}/{what}", enc(id)),
+            Some(body),
+            Box::new(move |a| {
+                let r = match a {
+                    Ok((200, _)) => Ok(()),
+                    Ok((_, b)) => Err(serde_json::from_slice::<Json>(&b)
+                        .ok()
+                        .and_then(|v| v["error"].as_str().map(str::to_string))
+                        .unwrap_or_else(|| "The AI tag couldn't be changed.".into())),
+                    Err(e) => Err(format!("The AI tag couldn't be changed: {e}")),
+                };
+                Self::push(&inbox, &ctx2, Got::AiTagDone(id2, r));
+            }),
+        );
+    }
+
+    /// Saves the Info panel's typed fields of picture `id` (all of them, as the server keeps them).
+    pub(super) fn save_info(&mut self, ctx: &egui::Context, store: &Backend, id: &str, info: Json) {
+        let Some((_, d)) = self.info_detail.as_mut().filter(|f| f.0 == id) else { return };
+        let etag = d["etag"].as_str().unwrap_or("none").to_string();
+        d["info"] = info.clone(); // shown at once; put right if the save fails
+        let (inbox, ctx2, id2) = (self.inbox.clone(), ctx.clone(), id.to_string());
+        let body = serde_json::to_vec(&info).unwrap_or_default();
+        store.call_if(
+            ctx,
+            Method::Put,
+            &format!("api/photos/info/{}", enc(id)),
+            Some(body),
+            Some(etag),
+            Box::new(move |a| {
+                let r = match a {
+                    Ok((200, b)) => {
+                        let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+                        Ok((v["etag"].as_str().unwrap_or("none").to_string(), info))
+                    }
+                    Ok((_, b)) => Err(serde_json::from_slice::<Json>(&b)
+                        .ok()
+                        .and_then(|v| v["error"].as_str().map(str::to_string))
+                        .unwrap_or_else(|| "The details couldn't be saved.".into())),
+                    Err(e) => Err(format!("The details couldn't be saved: {e}")),
+                };
+                Self::push(&inbox, &ctx2, Got::InfoSaved(id2, r));
+            }),
+        );
+    }
+
+    /// Turns pictures a quarter (not videos or ones that can't be shown), as a saved edit.
+    pub(super) fn rotate(&mut self, ctx: &egui::Context, store: &Backend, ids: Vec<String>, left: bool) {
+        let ok = |p: &Pic| !p.is_video() && !matches!(p.state.as_str(), "failed" | "unsupported");
+        let ids: Vec<String> = ids.into_iter().filter(|id| self.pics.iter().any(|p| &p.id == id && ok(p))).collect();
+        if ids.is_empty() || self.turning.0 > 0 {
+            return;
+        }
+        self.turning = (ids.len(), Vec::new());
+        for id in ids {
+            let (inbox, ctx2, id2) = (self.inbox.clone(), ctx.clone(), id.clone());
+            store.call(
+                ctx,
+                Method::Post,
+                &format!("api/photos/rotate/{}", enc(&id)),
+                Some(super::undo::rotate_body(left)),
+                Box::new(move |a| {
+                    let r = match a {
+                        Ok((200, b)) => Ok(serde_json::from_slice::<Json>(&b).ok().and_then(|v| v["thumb_v"].as_str().map(str::to_string))),
+                        Ok((s, b)) => {
+                            let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+                            Err(crate::home::photos::said(&v, s))
+                        }
+                        Err(e) => Err(e),
+                    };
+                    Self::push(&inbox, &ctx2, Got::Rotated(id2, left, r));
+                }),
+            );
+        }
+    }
+
+    /// One picture's turn answered: its thumbnail is asked for again, and when all are, Undo is offered.
+    fn rotated(&mut self, ctx: &egui::Context, id: String, left: bool, r: Result<Option<String>, String>) {
+        self.turning.0 = self.turning.0.saturating_sub(1);
+        match r {
+            Ok(v) => {
+                // The grid already lays it out turned; the new thumbnail confirms it.
+                let was = self.pics.iter().find(|p| p.id == id).map_or(4.0 / 3.0, |p| self.ratio_of(p));
+                self.edited(&id, v);
+                self.ratios.insert(id.clone(), 1.0 / was);
+                self.turning.1.push(super::undo::Step::Rotate { id, left });
+            }
+            Err(e) => self.error = Some(format!("Couldn't turn the picture: {e}")),
+        }
+        if self.turning.0 == 0 && !self.turning.1.is_empty() {
+            let steps = std::mem::take(&mut self.turning.1);
+            let label = format!("Rotated {}", if left { "left" } else { "right" });
+            self.say_undo(ctx, label.clone());
+            self.out.push(Out::Did(label, steps));
+        }
+    }
+
     /// Picture `id`'s edits were saved: its thumbnails are asked for again at version `v`
     /// (the server's thumbnails show the edited picture).
     pub fn edited(&mut self, id: &str, v: Option<String>) {
         self.tex.forget(id);
+        self.ratios.remove(id);
         for p in self.pics.iter_mut().filter(|p| p.id == id) {
             if v.is_some() {
                 p.v = v.clone();
@@ -596,9 +1268,10 @@ impl PhotoMode {
     pub fn best_id(&mut self, id: &str, prefer: u32) -> Option<(egui::TextureHandle, u32)> {
         let id = id.to_string();
         let order: &[u32] = match prefer {
-            ORIGINAL => &[ORIGINAL, LARGE, SMALL],
-            LARGE => &[LARGE, ORIGINAL, SMALL],
-            _ => &[SMALL, LARGE, ORIGINAL],
+            ORIGINAL => &[ORIGINAL, SCREEN, LARGE, SMALL],
+            SCREEN => &[SCREEN, ORIGINAL, LARGE, SMALL],
+            LARGE => &[LARGE, SCREEN, ORIGINAL, SMALL],
+            _ => &[SMALL, LARGE, SCREEN, ORIGINAL],
         };
         let frame = self.frame;
         order.iter().find_map(|&s| self.tex.get(&(id.clone(), s), frame).map(|t| (t, s)))
@@ -606,38 +1279,34 @@ impl PhotoMode {
 
     // ------------------------------------------------------------ drawing
 
-    /// Left nav (Photos, Albums, Places) and what it shows.
-    pub fn ui(&mut self, ui: &mut Ui, store: &Backend, folder: &str) {
-        let ctx = ui.ctx().clone();
-        self.alb.boot_cards(&ctx, store, &self.inbox);
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(130.0);
-                self.nav_ui(ui, store);
-            });
-            ui.separator();
-            ui.vertical(|ui| match self.alb.tab {
-                albums::Tab::Photos => self.folder_ui(ui, store, folder),
-                albums::Tab::Duplicates => self.dups_ui(ui, store, folder),
-                _ => self.cards_ui(ui, store),
-            });
-        });
+    pub(super) fn tab_ui(&mut self, ui: &mut Ui, store: &Backend, folder: &str) {
+        let _ = best_format();
+        self.hint_shown = false;
+        if self.in_library() {
+            self.alb.boot_cards(ui.ctx(), store, &self.library_inbox);
+        }
+        match self.alb.tab {
+            albums::Tab::Photos | albums::Tab::MyFiles | albums::Tab::Favourites => self.folder_ui(ui, store, folder),
+            albums::Tab::People => self.people_ui(ui, store),
+            albums::Tab::Duplicates => self.dups_ui(ui, store, folder),
+            albums::Tab::Locked => self.locked_ui(ui, store),
+            _ => self.cards_ui(ui, store),
+        }
     }
 
     /// The grid (or the question whether to turn Photos on) for `folder`.
     fn folder_ui(&mut self, ui: &mut Ui, store: &Backend, folder: &str) {
-        if let Some(e) = self.error.clone() {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
-                if ui.add(house::link("OK")).clicked() {
-                    self.error = None;
-                }
-            });
+        if let Some(e) = self.error.clone()
+            && house::status_line(ui, house::Status::Error, &e)
+        {
+            self.error = None;
         }
         match self.enabled {
             None => {
-                ui.add_space(house::XL);
-                ui.label(RichText::new(if self.loading { "Loading…" } else { "" }).size(house::BODY).color(theme::TEXT_DIM));
+                if self.loading {
+                    ui.add_space(house::XL);
+                    house::status_line(ui, house::Status::Loading, "Loading…");
+                }
                 return;
             }
             Some(false) => {
@@ -647,51 +1316,147 @@ impl PhotoMode {
             Some(true) => {}
         }
         if self.alb.selected.is_empty() {
-            self.bar_ui(ui, store, folder);
+            self.bar_ui(ui);
+            if super::LOCKED_PHOTOS_VISIBLE && self.in_library() {
+                self.locked_hint_ui(ui, store);
+            }
         } else {
             self.sel_bar_ui(ui, store);
         }
         self.pick_ui(ui, store);
+        self.upload_ui(ui);
         ui.add_space(house::S);
+        self.search_chips_ui(ui, store);
         if self.pics.is_empty() {
-            ui.add_space(house::XL);
-            let text = if self.loading { "Loading…" } else { "No pictures in this folder." };
-            ui.label(RichText::new(text).size(house::BODY).color(theme::TEXT_DIM));
+            if self.loading {
+                ui.add_space(house::XL);
+                house::status_line(ui, house::Status::Loading, "Loading…");
+            } else if self.shell.starred_only && !self.shell.filtering() {
+                house::empty_state(
+                    ui,
+                    Some("star"),
+                    "No favourites yet",
+                    "Click the star on a picture, or in the open picture, to find it here.",
+                    None,
+                );
+            } else if self.shell.filtering() && !self.shell.full.is_empty() {
+                house::empty_view(ui, "no-matches", "search", "No matches", "No pictures match the search or the type.", None, None);
+            } else if self.shell.scope == shell::Scope::All {
+                house::empty_state(ui, Some("photo_library"), "No photos yet", "Turn on Photos in a folder to see its pictures here.", None);
+            } else {
+                let empty_rect = ui.available_rect_before_wrap();
+                self.bg_menu(ui, empty_rect);
+                if house::empty_state(ui, Some("photo_library"), "No photos yet", "Upload some to this folder.", Some("Upload")) {
+                    self.upload_pick(&ui.ctx().clone(), store);
+                }
+                self.empty_offers_ui(ui, store);
+            }
             return;
         }
         self.grid(ui, store);
     }
 
-    /// The scrolling grid of `pics`.
-    pub(super) fn grid(&mut self, ui: &mut Ui, store: &Backend) {
-        let ctx = ui.ctx().clone();
-        let (cols, tile) = layout(ui.available_width() - house::SCROLL_ROOM);
-        let rows = self.pics.len().div_ceil(cols);
-        ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-        let mut hit = None;
-        let shown = egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, tile, rows, |ui, range| {
-            for row in range.clone() {
+    /// The right-click menu on the folder's empty space: New folder, Paste. The area is laid under
+    /// everything else, so a picture's own menu still wins on a picture.
+    fn bg_menu(&mut self, ui: &mut Ui, rect: Rect) {
+        house::target(ui.ctx(), "photos:bg", rect);
+        let resp = ui.interact(rect, ui.auto_id_with("photos_bg"), Sense::click());
+        if resp.clicked() {
+            self.clear_selection();
+        }
+        let mut chosen = None;
+        resp.context_menu(|ui| {
+            house::menu(ui, 240.0);
+            if house::menu_row(ui, Some("create_new_folder"), "New folder", "", true) {
+                chosen = Some(Out::NewFolder);
+                ui.close();
+            }
+            house::menu_sep(ui);
+            if house::menu_row(ui, Some("content_paste"), "Paste", "Ctrl+V", self.can_paste) {
+                chosen = Some(Out::Paste(false));
+                ui.close();
+            }
+            if !self.can_paste {
+                // Greyed on plain http: the browser lets only Ctrl+V hand over other apps' pictures.
                 ui.horizontal(|ui| {
-                    for c in 0..cols {
-                        let i = row * cols + c;
-                        if i >= self.pics.len() {
-                            break;
-                        }
-                        if let Some(h) = self.tile_ui(ui, &ctx, store, i, tile) {
-                            hit = Some((i, h));
-                        }
-                    }
+                    ui.add_space(f32::from(house::MENU_INSET) + 20.0 + ui.spacing().icon_spacing);
+                    let hint = "Use Ctrl+V to paste from other apps";
+                    let r = ui.label(RichText::new(hint).size(house::NOTE).color(theme::text_dim()));
+                    house::target(ui.ctx(), hint, r.rect);
                 });
             }
-            range
         });
-        // One screen ahead, after everything on screen was asked for.
-        let range = shown.inner;
-        let ahead = range.end..(range.end + range.len()).min(rows);
+        self.bg_open = resp.context_menu_opened();
+        self.out.extend(chosen);
+    }
+
+    /// The ratio (width / height) picture `i` is laid out with.
+    fn ratio_of(&self, p: &Pic) -> f32 {
+        self.ratios.get(&p.id).copied().unwrap_or_else(|| justify::ratio(p.width, p.height))
+    }
+
+    /// The scrolling grid of `pics`: justified rows, every picture in its own aspect ratio.
+    pub(super) fn grid(&mut self, ui: &mut Ui, store: &Backend) {
+        let ctx = ui.ctx().clone();
+        let hit = if self.dated_view() { self.dated_ui(ui, &ctx, store) } else { self.flat_ui(ui, &ctx, store) };
+        self.grid_hit(&ctx, store, hit);
+    }
+
+    /// The library groups its pictures by day; albums, people, search results and My Files don't.
+    fn dated_view(&self) -> bool {
+        self.alb.tab == albums::Tab::Photos
+            && self.in_library()
+            && self.shell.query.trim().is_empty()
+            && self.open_album().is_none()
+            && !self.locked_tab()
+    }
+
+    /// The plain justified grid (no headings).
+    fn flat_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend) -> Option<(usize, Hit)> {
+        let width = (ui.available_width() - house::SCROLL_ROOM).max(80.0);
+        let ratios: Vec<f32> = self.pics.iter().map(|p| self.ratio_of(p)).collect();
+        let rows = justify::rows(&ratios, width, justify::target_for(width), GAP);
+        let (tops, total) = justify::offsets(&rows, GAP);
+        let mut hit = None;
+        let mut seen = 0..0;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show_viewport(ui, |ui, view| {
+            let (_, area) = ui.allocate_space(vec2(width, total));
+            // Behind the pictures: a right-click on the gaps (or below the last row) offers New folder and Paste.
+            let seen_rect = view.translate(area.min.to_vec2()).intersect(ui.clip_rect());
+            self.bg_menu(ui, seen_rect);
+            // One screen above and below what is shown.
+            let (lo, hi) = (view.min.y - view.height(), view.max.y + view.height());
+            let first = tops.partition_point(|t| *t < lo).saturating_sub(1);
+            let last = tops.partition_point(|t| *t < hi).min(rows.len());
+            seen = first..last;
+            for (row, top) in rows[first..last].iter().zip(&tops[first..last]) {
+                let mut x = 0.0;
+                for (i, r) in ratios.iter().enumerate().take(row.end).skip(row.start) {
+                    let w = r * row.height;
+                    let rect = Rect::from_min_size(area.min + vec2(x, *top), vec2(w, row.height));
+                    x += w + GAP;
+                    // Only what is on screen is asked for first; the rest below.
+                    if rect.max.y < area.min.y + view.min.y || rect.min.y > area.min.y + view.max.y {
+                        continue;
+                    }
+                    if let Some(h) = self.tile_ui(ui, ctx, store, i, rect) {
+                        hit = Some((i, h));
+                    }
+                }
+            }
+        });
+        // A screen ahead, after everything on screen was asked for.
         let n = self.pics.len();
-        for i in ahead.flat_map(|r| r * cols..((r + 1) * cols).min(n)) {
-            self.want(&ctx, store, i, SMALL);
+        let ahead = rows.get(seen.end..).unwrap_or(&[]).iter().take(seen.len().max(1));
+        for i in ahead.flat_map(|r| r.start..r.end.min(n)) {
+            self.want(ctx, store, i, SMALL);
         }
+        hit
+    }
+
+    /// What a click, double-click or menu on a tile does, then the grid's keys.
+    fn grid_hit(&mut self, ctx: &egui::Context, store: &Backend, hit: Option<(usize, Hit)>) {
+        let ctx = ctx.clone();
         match hit {
             Some((i, Hit::Click(on_box))) => {
                 let m = ctx.input(|i| i.modifiers);
@@ -704,7 +1469,12 @@ impl PhotoMode {
         }
         // Esc clears the selection, Ctrl/⌘-A selects every picture listed (when no viewer, dialog
         // or text box has the keys).
-        let free = self.viewer.is_none() && self.pick.dialog.is_none() && self.pick.picker.is_none() && ctx.memory(|m| m.focused().is_none());
+        let free = self.viewer.is_none()
+            && !self.alb.share.is_open()
+            && self.pick.dialog.is_none()
+            && self.pick.picker.is_none()
+            && ctx.memory(|m| m.focused().is_none());
+        self.keys_free = free;
         if free && !self.alb.selected.is_empty() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.clear_selection();
         }
@@ -722,24 +1492,43 @@ impl PhotoMode {
                 self.act(&ctx, store, Act::Delete, ids, None);
             }
         }
+        // Ctrl/⌘-C copies the selection onto Starbase's clipboard; Ctrl/⌘-V pastes into this folder.
+        if free {
+            let (copy, _, paste) = ctx.input_mut(super::input::clip_keys);
+            if copy && !self.alb.selected.is_empty() {
+                let ids = self.selection();
+                self.act(&ctx, store, Act::Copy, ids, None);
+            }
+            if paste {
+                self.paste_keys += 1;
+                self.out.push(Out::Paste(true));
+            }
+        }
         if free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
             self.out.push(Out::Undo);
         }
     }
 
     /// One square of the grid: a click (on its checkbox or not), or a right-click menu command.
-    fn tile_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, i: usize, tile: f32) -> Option<Hit> {
-        let (rect, resp) = ui.allocate_exact_size(vec2(tile, tile), Sense::click());
+    fn tile_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, i: usize, rect: Rect) -> Option<Hit> {
+        let resp = ui.interact(rect, ui.auto_id_with(("photo_tile", i)), Sense::click());
         self.want(ctx, store, i, SMALL);
         let p = &self.pics[i];
         let (name, date, state) = (p.name.clone(), date_label(p.taken.as_deref(), p.modified), p.state.clone());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0, Color32::from_rgb(0xE8, 0xEA, 0xED));
+        painter.rect_filled(rect, 0, crate::theme::rgb(starbase_design::current::photos::LOADING));
         if let Some((t, _)) = self.best(i, SMALL) {
             let [w, h] = t.size();
-            painter.image(t.id(), rect, cover_uv(w as f32, h as f32), Color32::WHITE);
+            painter.image(t.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            // The picture's real shape (turned by EXIF or an edit) replaces the listing's.
+            let real = justify::ratio(w as u32, h as u32);
+            let id = self.pics[i].id.clone();
+            let listed = justify::ratio(self.pics[i].width, self.pics[i].height);
+            if self.ratios.get(&id).map_or((real / listed - 1.0).abs() > 0.02, |r| (real / r - 1.0).abs() > 0.02) {
+                self.ratios.insert(id, real);
+            }
         } else if self.pics[i].is_video() {
-            painter.rect_filled(rect, 0, Color32::from_rgb(0x3C, 0x40, 0x43));
+            painter.rect_filled(rect, 0, crate::theme::rgb(starbase_design::current::photos::VIDEO_BOX));
         } else if state == "failed" || state == "unsupported" {
             if let Some(img) = crate::icons::icon("image") {
                 img.paint_at(ui, Rect::from_center_size(rect.center() - vec2(0.0, 10.0), vec2(40.0, 40.0)));
@@ -750,7 +1539,7 @@ impl PhotoMode {
                 egui::Align2::CENTER_TOP,
                 short,
                 egui::FontId::proportional(house::NOTE),
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
         }
         if self.pics[i].is_video() {
@@ -762,6 +1551,13 @@ impl PhotoMode {
         if resp.hovered() {
             painter.rect_filled(rect, 0, Color32::from_black_alpha(40));
         }
+        let starred = self.pics[i].starred;
+        let star = star_rect(rect);
+        let over_star = resp.hovered() && ui.input(|inp| inp.pointer.hover_pos()).is_some_and(|p| star.expand(2.0).contains(p));
+        if resp.hovered() || starred {
+            star_paint(ui, &painter, star, starred, over_star);
+        }
+        house::target(ui.ctx(), &format!("photos:tile-star:{i}"), star);
         let on = self.alb.selected.contains(&self.pics[i].id);
         pick::check(&painter, rect, on, resp.hovered() || !self.alb.selected.is_empty());
         // Right-click: the picture joins (or becomes) the selection, and the menu acts on it all.
@@ -770,10 +1566,17 @@ impl PhotoMode {
             pick::targets(&mut self.alb.selected, &mut self.pick.anchor, &ids, i);
         }
         let in_album = self.open_album().is_some();
+        house::target(ui.ctx(), &format!("photos:tile:{i}"), rect);
         let mut chosen = None;
         resp.context_menu(|ui| {
             house::menu(ui, 240.0);
-            for (act, icon, label) in pick::menu_rows(in_album) {
+            for (act, icon, label) in pick::menu_rows(in_album, self.locked_tab()) {
+                if !self.in_library() && matches!(act, Act::AddTo | Act::Lock) {
+                    continue;
+                }
+                if self.guest().is_some_and(|edit| !pick::guest_may(act, edit)) {
+                    continue;
+                }
                 if house::menu_row(ui, Some(icon), label, "", true) {
                     chosen = Some(act);
                     ui.close();
@@ -787,6 +1590,9 @@ impl PhotoMode {
         if resp.double_clicked() && !self.alb.selected.is_empty() {
             return Some(Hit::Double);
         }
+        if resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| star.expand(2.0).contains(p)) {
+            return Some(Hit::Menu(Act::Favourite, vec![self.pics[i].id.clone()]));
+        }
         if resp.clicked() {
             let on_box = resp.interact_pointer_pos().is_some_and(|p| pick::box_rect(rect).contains(p));
             return Some(Hit::Click(on_box));
@@ -795,80 +1601,61 @@ impl PhotoMode {
     }
 
     /// Above the grid: how many, subfolders, order, slideshow, turning off.
-    fn bar_ui(&mut self, ui: &mut Ui, store: &Backend, folder: &str) {
-        let ctx = ui.ctx().clone();
+    /// Lists `folder` again newest first (or oldest first), and remembers the choice.
+    pub(super) fn set_newest(&mut self, ctx: &egui::Context, store: &Backend, folder: &str, newest: bool) {
+        self.newest_first = newest;
+        store.set_setting("starsheets_home_photos_order", if newest { "new" } else { "old" });
+        self.list(ctx, store, folder);
+    }
+
+    /// Plays the listed pictures from the first.
+    pub(super) fn slideshow(&mut self, ctx: &egui::Context) {
+        if self.pics.is_empty() {
+            return;
+        }
+        let mut v = Viewer::new(0, self.pics.len());
+        v.play(ctx.input(|i| i.time));
+        self.viewer = Some(v);
+    }
+
+    /// The grid bar: how many pictures (the toolbar above holds Upload, View and Slideshow).
+    fn bar_ui(&mut self, ui: &mut Ui) {
+        // `horizontal` centres each widget on the row height known when it is placed, so the row
+        // takes the folder filter's height first: the count then sits on the chip's centre line.
         ui.horizontal(|ui| {
+            if self.folder_chip.is_some() {
+                ui.set_min_height(house::BUTTON_HEIGHT);
+            }
             let n = self.pics.len();
-            let mut text = format!("{n} {}", if n == 1 { "picture" } else { "pictures" });
+            // In a folder the header's count line is the one count; the grid bar only adds "preparing".
+            let mut text = if self.header_count.is_some() { String::new() } else { format!("{n} {}", if n == 1 { "picture" } else { "pictures" }) };
             if self.waiting > 0 {
-                text.push_str(&format!(" · preparing {}", self.waiting));
+                text.push_str(&format!("{}preparing {}", if text.is_empty() { "" } else { " · " }, self.waiting));
             }
-            ui.label(RichText::new(text).size(house::BODY).color(theme::TEXT_DIM));
-            ui.add_space(house::M);
-            let pill = |ui: &mut Ui, label: &str, on: bool| {
-                ui.add(
-                    egui::Button::new(RichText::new(label).size(house::BODY).color(theme::TEXT))
-                        .fill(if on { theme::SHARE } else { Color32::WHITE })
-                        .stroke(egui::Stroke::new(1.0, theme::BOX))
-                        .corner_radius(16)
-                        .min_size(vec2(0.0, 32.0)),
-                )
-                .clicked()
-            };
-            if pill(ui, "Include subfolders", self.sub) {
-                self.sub = !self.sub;
-                self.pics.clear();
-                self.list(&ctx, store, folder);
+            self.bar_count = Some(text.clone()).filter(|t| !t.is_empty());
+            if !text.is_empty() {
+                ui.add(egui::Label::new(RichText::new(text).size(house::NOTE).color(theme::text_dim())).wrap_mode(egui::TextWrapMode::Extend));
             }
-            if pill(ui, if self.newest_first { "Newest first" } else { "Oldest first" }, false) {
-                self.newest_first = !self.newest_first;
-                store.set_setting("starsheets_home_photos_order", if self.newest_first { "new" } else { "old" });
-                self.list(&ctx, store, folder);
-            }
-            if !self.pics.is_empty() && pill(ui, "Slideshow", false) {
-                let mut v = Viewer::new(0, self.pics.len());
-                v.play(ui.ctx().input(|i| i.time));
-                self.viewer = Some(v);
-            }
-            if self.can_disable {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(link("Turn off Photos here")).on_hover_text("Forget this folder's thumbnails; the pictures stay as they are").clicked()
-                    {
-                        self.switch(&ctx, store, folder, false);
-                        self.set_on(store, false);
-                    }
-                });
-            }
+            self.folder_chip_ui(ui);
         });
     }
 
     /// A folder where Photos isn't on yet: what it does, and the button (for people who may).
     fn ask_ui(&mut self, ui: &mut Ui, store: &Backend, folder: &str) {
-        ui.add_space(house::XL);
-        house::card_frame().show(ui, |ui| {
-            ui.set_max_width(520.0);
-            ui.label(RichText::new("Show this folder as photos?").size(house::TITLE).color(theme::TEXT));
-            ui.add_space(house::S);
-            house::text(
-                ui,
-                "Starbase makes small previews of the pictures in this folder and in the folders inside it, so they show as a grid. \
-                 The pictures themselves don't change. Only people who can open this folder see the previews.",
-            );
-            ui.add_space(house::L);
-            ui.horizontal(|ui| {
-                if self.can_enable {
-                    if ui.add(house::primary_in("Turn on", super::ACCENT)).clicked() {
-                        let ctx = ui.ctx().clone();
-                        self.switch(&ctx, store, folder, true);
-                    }
-                } else {
-                    house::note(ui, "Ask the folder's owner to turn on Photos here.");
-                }
-                if ui.add(link("Show as files")).clicked() {
-                    self.set_on(store, false);
-                }
-            });
-        });
+        let line = if self.can_enable {
+            "Starbase makes small previews of the pictures in this folder and the folders inside it. The pictures themselves don't change."
+        } else {
+            "Only someone who can change this folder can turn on Photos here. Ask them to."
+        };
+        let main = self.can_enable.then_some("Turn on");
+        match house::empty_view(ui, "ask", "photo_library", "Show this folder as photos?", line, main, Some("Show as files")) {
+            Some(house::EmptyClick::Main) => {
+                let ctx = ui.ctx().clone();
+                self.switch(&ctx, store, folder, true);
+            }
+            Some(house::EmptyClick::Second) => self.set_on(store, false),
+            None => {}
+        }
     }
 }
 
@@ -878,33 +1665,79 @@ impl PhotoMode {
     pub(super) fn test_state(&self, shown: bool) -> Json {
         use serde_json::json;
         let has = |id: &str, s: u32| self.tex.has(&(id.to_string(), s));
+        let count_lines: Vec<String> = [self.header_count.clone(), self.bar_count.clone()].into_iter().flatten().collect();
         json!({
             "on": self.on,
+            "bgMenuOpen": self.bg_open,
+            "keysFree": self.keys_free,
+            "moreOpen": self.more_open,
+            // The page title row's title (card 127; None on the picture grids and inside an album).
+            "pageTitle": match self.alb.tab {
+                albums::Tab::Albums if self.alb.open.is_none() => Some("Albums"),
+                albums::Tab::Places if self.alb.open.is_none() => Some("Places"),
+                albums::Tab::Events if self.alb.open.is_none() => Some("Moments"),
+                albums::Tab::People => Some("People"),
+                albums::Tab::Duplicates => Some("Duplicates"),
+                _ => None,
+            },
+            "pasteKeys": self.paste_keys,
+            "canPaste": self.can_paste,
             "shown": shown,
             "folder": self.folder,
             "enabled": self.enabled,
             "canEnable": self.can_enable,
             "canDisable": self.can_disable,
             "sub": self.sub,
+            "scope": self.shell.scope.label(),
+            "types": self.shell.types.iter().enumerate().filter(|(_, t)| **t).map(|(i, _)| shell::KINDS[i]).collect::<Vec<_>>(),
+            "dark": crate::theme::photo_dark(),
+            "query": self.shell.query,
+            // The search results' names in order (own-word hits first), at most 50.
+            // Card 127 step 5: the suggestions under the search box (group + label + key, in order)
+            // and the filter chips on the results.
+            "suggestOpen": self.suggest_open,
+            "suggestions": self.suggestions().iter().map(|c| json!({ "group": c.group(), "label": c.label(), "key": c.key() })).collect::<Vec<_>>(),
+            "describeOn": self.shell.describe_on,
+            "described": self.shell.described.iter().map(|(q, s)| (q.clone(), json!(s.len()))).collect::<serde_json::Map<_, _>>(),
+            "chips": self.shell.chips.iter().map(|c| json!({ "label": c.label(), "key": c.key() })).collect::<Vec<_>>(),
+            "searching": self.shell.searching(),
+            "searchHits": self.pics.iter().take(50).map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            "total": self.shell.full.len(),
             "newestFirst": self.newest_first,
             "loading": self.loading,
             "waiting": self.waiting,
             "error": self.error,
             "count": self.pics.len(),
+            "countLines": count_lines,
+            "library": self.dated_state(),
+            "tree": {
+                "tree": self.ftree.snapshot(),
+                "side": self.tree_side.map(|s| s.word()),
+                "libraryView": self.shell.scope == shell::Scope::All,
+                "counted": self.counts.as_ref().map(|c| c.len()),
+            },
+            "favourites": { "count": self.shell.full.iter().filter(|p| p.starred).count(), "view": if self.shell.starred_only { "favourites" } else { "library" }, "shown": self.pics.iter().filter(|p| p.starred).count() },
+            "empty": self.empty_test_state(),
             "albums": self.alb.test_state(),
+            "people": self.alb.ppl.test_state(),
+            "map": self.map.test_state(),
             "dups": self.dups.test_state(),
             "pick": self.pick.test_state(),
-            "textures": { "count": self.tex.len(), "bytes": self.tex.total, "budget": self.tex.budget, "asking": self.asking.len() },
+            "locked": self.locked_state(),
+            "lockedHint": { "shown": self.hint_shown, "dismissed": self.hint_dismissed },
+            "upload": self.up.test_state(),
+            "bestFormat": match best_format() { Some(true) => "jxl", Some(false) => "jpeg", None => "unknown" },
+            "textures": { "count": self.tex.len(), "bytes": self.tex.total, "budget": self.tex.budget, "asking": self.asking.len(), "requests": self.image_requests },
             "items": self.pics.iter().take(60).map(|p| json!({
-                "id": p.id, "name": p.name, "taken": p.taken, "state": p.state, "v": p.v, "media": p.media, "duration": p.duration, "stack": p.stack.iter().map(|f| &f.name).collect::<Vec<_>>(),
-                "thumb": has(&p.id, SMALL), "large": has(&p.id, LARGE), "original": has(&p.id, ORIGINAL),
+                "id": p.id, "name": p.name, "starred": p.starred, "taken": p.taken, "place": p.place, "state": p.state, "v": p.v, "media": p.media, "width": p.width, "height": p.height, "duration": p.duration, "stack": p.stack.iter().map(|f| &f.name).collect::<Vec<_>>(),
+                "thumb": has(&p.id, SMALL), "large": has(&p.id, LARGE), "screen": has(&p.id, SCREEN), "original": has(&p.id, ORIGINAL),
             })).collect::<Vec<_>>(),
             "photo_edit": self.editor.as_ref().map_or_else(|| json!({ "open": false }), |e| e.test_state()),
             "viewer": self.viewer.as_ref().map(|v| {
                 let p = self.pics.get(v.index());
                 json!({
                     "index": v.index(), "pos": v.pos, "id": p.map(|p| &p.id), "name": p.map(|p| &p.name),
-                    "info": v.info, "menu": v.menu, "toast": crate::house::toast_text(), "info_rows": p.map(|p| super::viewer::info_lines(p, &self.alb.albums_of(&p.id)).iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>()), "zoom": v.zoom, "playing": v.playing, "shuffle": v.shuffle, "every": v.every, "showing": v.showing, "raw": v.raw,
+                    "info": v.info, "info_width": v.info_width, "info_pushed": v.info_pushed, "menu": v.menu, "with": v.with, "slideshow": v.show, "toast": crate::house::toast_text(), "people": self.info_faces.as_ref().filter(|f| p.is_some_and(|p| p.id == f.0)).map(|f| f.1.clone()), "info_edit": self.info_edit, "info_detail": self.info_detail.as_ref().map(|f| f.1.clone()), "info_rows": p.map(|p| super::viewer::info_lines(p, &self.alb.albums_of(&p.id), &self.info_detail.as_ref().filter(|f| f.0 == p.id && !f.1.is_null()).map_or(json!({}), |f| f.1.clone())).iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>()), "zoom": v.zoom, "scale": v.scale, "playing": v.playing, "shuffle": v.shuffle, "every": v.every, "showing": v.showing, "cant_play": v.cant_play.is_some(), "playable": v.prep.as_ref().filter(|p| v.cant_play.as_deref() == Some(p.id.as_str())).map(|p| p.snapshot()), "raw": v.raw,
                 })
             }),
         })
@@ -920,9 +1753,19 @@ enum Hit {
     Menu(pick::Act, Vec<String>),
 }
 
-/// A text link in the Drive's blue (house::link is Sheets' green).
-fn link(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).size(house::BODY).color(super::ACCENT)).frame(false)
+/// The hover star at a square's bottom left (the checkbox is at the top left).
+fn star_rect(rect: Rect) -> Rect {
+    Rect::from_center_size(rect.left_bottom() + vec2(18.0, -18.0), vec2(28.0, 28.0))
+}
+
+/// The star: outline on a dark dot while hovering, filled when the picture is a favourite.
+fn star_paint(ui: &Ui, painter: &egui::Painter, rect: Rect, on: bool, hot: bool) {
+    if hot {
+        painter.circle_filled(rect.center(), 14.0, Color32::from_black_alpha(90));
+    }
+    if let Some(img) = crate::icons::icon(if on { "white_star_fill" } else { "white_star" }) {
+        img.paint_at(ui, Rect::from_center_size(rect.center(), vec2(20.0, 20.0)));
+    }
 }
 
 /// Decodes a picture and hands the result to the inbox (the browser on the web, a thread on
@@ -954,10 +1797,40 @@ pub(super) fn decode_native(bytes: &[u8], max: u32) -> Option<egui::ColorImage> 
     Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
 }
 
+/// A 1 × 1 JPEG XL picture (made with libjxl's cjxl): whether the browser decodes it says
+/// whether it can show the best screen-copy format.
+#[cfg(target_arch = "wasm32")]
+const JXL_SAMPLE: [u8; 40] = [
+    0xff, 0x0a, 0x00, 0x10, 0x90, 0x50, 0x5c, 0x08, 0x00, 0x13, 0x88, 0x02, 0x00, 0x64, 0x00, 0xb5, 0x9f, 0xe0, 0x25, 0x8c, 0xcd, 0xf6, 0xc2, 0x20,
+    0x21, 0xe1, 0x08, 0x36, 0x2e, 0xda, 0x76, 0x73, 0x9a, 0x43, 0xf6, 0x0d, 0x48, 0x48, 0x25, 0x09,
+];
+
+/// Whether this browser shows the best screen-copy format (JPEG XL): None until known. Found
+/// once, at the first call, by decoding [`JXL_SAMPLE`]; native builds decode JPEG only.
+pub(super) fn best_format() -> Option<bool> {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    // 0 = not asked, 1 = finding out, 2 = no, 3 = yes.
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    #[cfg(target_arch = "wasm32")]
+    if STATE.compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        wasm_bindgen_futures::spawn_local(async {
+            let ok = decode_web(JXL_SAMPLE.to_vec(), 8).await.is_some_and(|i| i.size == [1, 1]);
+            STATE.store(if ok { 3 } else { 2 }, Ordering::Relaxed);
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = STATE.compare_exchange(0, 2, Ordering::Relaxed, Ordering::Relaxed);
+    match STATE.load(Ordering::Relaxed) {
+        2 => Some(false),
+        3 => Some(true),
+        _ => None,
+    }
+}
+
 /// The browser decodes (createImageBitmap: off the main thread, EXIF orientation applied), then
 /// the pixels come back through a canvas.
 #[cfg(target_arch = "wasm32")]
-pub(super) async fn decode_web(bytes: Vec<u8>, max: u32) -> Option<egui::ColorImage> {
+pub(crate) async fn decode_web(bytes: Vec<u8>, max: u32) -> Option<egui::ColorImage> {
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
     let w = web_sys::window()?;
@@ -989,11 +1862,117 @@ pub(super) async fn decode_web(bytes: Vec<u8>, max: u32) -> Option<egui::ColorIm
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn leaving_search_clears_it() {
+        use super::albums::Tab;
+        assert!(super::search_left(Tab::Photos, Tab::Places, "gpszzzzq"));
+        assert!(super::search_left(Tab::Photos, Tab::Favourites, "x"));
+        assert!(!super::search_left(Tab::Photos, Tab::Photos, "x"));
+        assert!(!super::search_left(Tab::Photos, Tab::Places, "  "));
+    }
+
     use super::*;
+
+    /// Remembers settings like a browser's local storage; nothing else.
+    #[derive(Default)]
+    struct Settings(std::cell::RefCell<HashMap<String, String>>);
+
+    impl crate::store::Store for Settings {
+        fn call(&self, _: &egui::Context, _: crate::store::Method, _: &str, _: Option<Vec<u8>>, _: crate::store::Done) {}
+        fn open(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        fn setting(&self, key: &str) -> Option<String> {
+            self.0.borrow().get(key).cloned()
+        }
+        fn set_setting(&self, key: &str, value: &str) {
+            self.0.borrow_mut().insert(key.into(), value.into());
+        }
+        fn has_photos(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn switching_libraries_discards_old_people_responses() {
+        let ctx = egui::Context::default();
+        let store = Backend(std::rc::Rc::new(Settings::default()));
+        let mut pm = PhotoMode::default();
+        let old = pm.library_inbox.clone();
+        let reply = |id| Got::Cards(albums::Tab::People, serde_json::json!({"people": [{"id": id, "name": id}]}));
+        PhotoMode::push(&old, &ctx, reply("first"));
+        pm.logic(&ctx, &store, None);
+        assert_eq!(pm.alb.ppl.named[0].id, "first");
+
+        pm.reset_library();
+        assert!(pm.alb.ppl.named.is_empty());
+        PhotoMode::push(&old, &ctx, reply("first"));
+        pm.logic(&ctx, &store, None);
+        assert!(pm.alb.ppl.named.is_empty());
+
+        PhotoMode::push(&pm.library_inbox, &ctx, reply("second"));
+        pm.logic(&ctx, &store, None);
+        assert_eq!(pm.alb.ppl.named[0].id, "second");
+    }
+
+    #[test]
+    fn locked_hint_shows_until_got_it_then_never_again() {
+        let store = Backend(std::rc::Rc::new(Settings::default()));
+        let mut p = PhotoMode::default();
+        p.boot(&store);
+        assert!(!p.hint_dismissed, "new person: the note shows");
+        p.dismiss_locked_hint(&store);
+        assert!(p.hint_dismissed);
+        assert_eq!(store.setting(LOCKED_HINT_KEY).as_deref(), Some("1"), "kept as a setting");
+        let mut again = PhotoMode::default();
+        again.boot(&store);
+        assert!(again.hint_dismissed, "next visit: not shown again");
+    }
+
+    #[test]
+    fn drive_locked_entry_turns_photo_mode_on_at_locked() {
+        let store = Backend(std::rc::Rc::new(Settings::default()));
+        let mut p = PhotoMode::default();
+        assert!(!p.on);
+        p.open_locked(&store);
+        assert!(p.on, "Photo Mode on");
+        assert_eq!(store.setting("starsheets_home_photos").as_deref(), Some("1"), "and remembered");
+        assert!(p.alb.tab == albums::Tab::Locked, "at the Locked tab (asks for the password)");
+    }
 
     #[test]
     fn video_lengths_read_like_a_player() {
         assert_eq!([duration_label(7.4), duration_label(750.0), duration_label(3723.0)], ["0:07", "12:30", "1:02:03"]);
+    }
+
+    #[test]
+    fn favourites_view_shows_only_starred_and_the_card_counts_them() {
+        let pic = |id: &str, starred| Pic { id: id.into(), starred, v: Some(format!("v-{id}")), ..Pic::default() };
+        let mut sh = shell::Shell { full: vec![pic("new", false), pic("a", true), pic("old", true)], ..Default::default() };
+        assert_eq!(sh.filtered().len(), 3);
+        sh.starred_only = true;
+        assert_eq!(sh.filtered().iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a", "old"]);
+        // The Albums card: count, and the newest favourite (the listing is newest first) as the cover.
+        let card = albums::favourites_card(&sh.full);
+        assert_eq!((card.count, card.cover), (2, Some(("a".to_string(), "v-a".to_string()))));
+        let none = albums::favourites_card(&[pic("x", false)]);
+        assert_eq!((none.count, none.cover), (0, None));
+    }
+
+    #[test]
+    fn the_hover_star_sits_bottom_left_clear_of_the_checkbox() {
+        let tile = Rect::from_min_size(pos2(100.0, 100.0), vec2(200.0, 150.0));
+        let (star, tick) = (star_rect(tile), pick::box_rect(tile));
+        assert!(!star.intersects(tick));
+        assert!(tile.contains_rect(star));
+        assert!(star.center().y > tile.center().y && star.center().x < tile.center().x);
     }
 
     #[test]
@@ -1013,14 +1992,6 @@ mod tests {
             assert_eq!(stars_on(&sel, &pics, drive), on, "{why}");
         }
         assert!(!stars_on(&ids(&["d"]), &[], |_| Some(true)), "the Drive answers for pictures Photos hasn't listed");
-    }
-
-    #[test]
-    fn the_grid_fills_the_width() {
-        assert_eq!(layout(1000.0).0, 5);
-        let (cols, tile) = layout(1000.0);
-        assert!((cols as f32 * tile + GAP * (cols - 1) as f32 - 1000.0).abs() < 0.01);
-        assert_eq!(layout(200.0).0, 2, "a phone still gets two columns");
     }
 
     #[test]
@@ -1061,6 +2032,33 @@ mod tests {
         assert_eq!(t.len(), 3);
     }
 
+    /// The flicker on big pictures (James 2026-11-27): `logic` frees textures before the frame is
+    /// drawn, so the picture on screen was last drawn the frame before. One bigger than the whole
+    /// budget (a 50 MP phone photo at full size) was freed every frame and asked for again.
+    #[test]
+    fn a_picture_bigger_than_the_budget_stays_while_shown() {
+        let ctx = egui::Context::default();
+        let mut pm = PhotoMode::default();
+        pm.tex.budget = 16 * 16 * 4;
+        let big = ctx.load_texture("big", egui::ColorImage::new([32, 32], vec![Color32::RED; 1024]), egui::TextureOptions::LINEAR);
+        let k: Key = ("p".into(), ORIGINAL);
+        let small = ctx.load_texture("s", egui::ColorImage::new([8, 8], vec![Color32::RED; 64]), egui::TextureOptions::LINEAR);
+        pm.tex.insert(("q".into(), SMALL), small, 0);
+        // Arrives during frame 1's logic, then each frame: logic (frees), then the viewer draws.
+        pm.frame = 1;
+        pm.tex.insert(k.clone(), big, pm.frame);
+        for _ in 0..5 {
+            pm.frame += 1;
+            pm.tex.evict(pm.frame.saturating_sub(1));
+            assert!(pm.best_id("p", ORIGINAL).is_some(), "freed while on screen: it would be asked for again");
+        }
+        assert!(!pm.tex.has(&("q".into(), SMALL)), "what isn't shown still goes");
+        // Closed: not drawn any more, so it goes too.
+        pm.frame += 2;
+        pm.tex.evict(pm.frame.saturating_sub(1));
+        assert_eq!(pm.tex.len(), 0);
+    }
+
     #[test]
     fn desktop_decoding_turns_and_shrinks() {
         let img = image::RgbImage::from_fn(40, 20, |x, _| if x < 20 { image::Rgb([255, 0, 0]) } else { image::Rgb([0, 0, 255]) });
@@ -1070,4 +2068,15 @@ mod tests {
         assert_eq!(c.size, [10, 5]);
         assert!(decode_native(b"not a picture", 100).is_none());
     }
+}
+
+/// Pictures directly in each folder, from a listing's `folder` fields.
+fn folder_counts(v: &Json) -> std::collections::BTreeMap<String, u64> {
+    let mut c = std::collections::BTreeMap::new();
+    for p in v["photos"].as_array().into_iter().flatten() {
+        if let Some(f) = p["folder"].as_str() {
+            *c.entry(f.to_string()).or_insert(0) += 1;
+        }
+    }
+    c
 }

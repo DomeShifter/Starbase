@@ -81,19 +81,66 @@ enum RoomMsg {
         by: String,
         reply: std::sync::mpsc::Sender<Result<Vec<String>, String>>,
     },
+    /// Another file's IMPORTRANGE wants to read this one: the workbook as it is now.
+    Workbook {
+        reply: std::sync::mpsc::Sender<Option<Arc<Workbook>>>,
+    },
+    /// What the server read for this file's IMPORTRANGE formulas: (source, range, the rows of
+    /// values or the error's name).
+    Imports {
+        results: Vec<ImportResult>,
+        /// The room's read number when the read started (see `Room::import_asked`).
+        asked: u64,
+        /// The chain of the announcement that started the read (empty: not started by one).
+        chain: Vec<String>,
+    },
+    /// Someone allowed this file to import from `source` (a file id): read its imports again.
+    RefreshImports {
+        source: String,
+    },
+    /// `source` (a file id) changed: read again this file's imports from it whose range touches
+    /// `change`. `chain`: the files the change has passed through so far, the source last.
+    SourceChanged {
+        source: String,
+        change: crate::imports::SourceChange,
+        chain: Vec<String>,
+    },
+    /// Who may read what may have changed (sharing, an account removed, something moved): read
+    /// all this file's imports again, so one the allower can no longer read shows needsAccess.
+    RereadImports,
 }
+
+/// A source announces its changes once nothing changed for this long ...
+const ANNOUNCE_QUIET: Duration = Duration::from_secs(1);
+/// ... or at the latest this long after the first change, while someone types non-stop.
+const ANNOUNCE_MAX: Duration = Duration::from_secs(3);
+/// An announcement passes through at most this many files (imports of imports).
+const MAX_HOPS: usize = 10;
+
+/// One import as read for a room: the formula's source and range texts, then the rows of values
+/// or the name of the error.
+type ImportResult = (String, String, Result<serde_json::Value, String>);
 
 #[derive(Default)]
 pub struct Rooms {
     map: Mutex<HashMap<String, Sender<RoomMsg>>>,
     /// Commenter saves being rebuilt right now (see commenting.rs): per server, not per process.
     pub building: std::sync::atomic::AtomicUsize,
+    /// How many IMPORTRANGE reads rooms have started (for tests and the log).
+    pub import_reads: std::sync::atomic::AtomicUsize,
+    /// How many "a source changed" messages were sent to rooms (tests count them: a loop of
+    /// imports must not send them for ever).
+    pub announcements: std::sync::atomic::AtomicUsize,
 }
 
 impl Rooms {
     /// Sends to the room for `file`, starting it if needed.
     fn send(&self, app: &Shared, file: &str, msg: RoomMsg) {
         let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        Self::send_locked(&mut map, app, file, msg);
+    }
+
+    fn send_locked(map: &mut HashMap<String, Sender<RoomMsg>>, app: &Shared, file: &str, msg: RoomMsg) {
         let msg = match map.get(file) {
             Some(tx) => match tx.send(msg) {
                 Ok(()) => return,
@@ -116,7 +163,72 @@ impl Rooms {
         rx.recv_timeout(Duration::from_secs(30)).map_err(|_| "The spreadsheet didn't answer.".to_string())?
     }
 
-    /// The files API replaced this file: an open room reads it again.
+    /// The workbook of `file` as its open room has it (changes not saved yet included); `None`
+    /// when nobody has it open (never starts a room) or it doesn't answer within 5 s. Not to be
+    /// called from a room's own thread: two files importing from each other would wait on
+    /// each other.
+    pub fn live_workbook(&self, file: &str) -> Option<Arc<Workbook>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.map.lock().unwrap_or_else(|e| e.into_inner()).get(file)?.send(RoomMsg::Workbook { reply: tx }).ok()?;
+        rx.recv_timeout(Duration::from_secs(5)).ok().flatten()
+    }
+
+    /// Someone allowed `file` to import from `source`: its open room reads those imports again
+    /// (a file nobody has open reads them when it is next opened).
+    pub fn refresh_imports(&self, file: &str, source: &str) {
+        if let Some(tx) = self.map.lock().unwrap_or_else(|e| e.into_inner()).get(file) {
+            let _ = tx.send(RoomMsg::RefreshImports { source: source.to_string() });
+        }
+    }
+
+    /// `source` changed (`change`; `chain`: the files the change passed through, `source`
+    /// last): every open file allowed to import from it reads again the imports that touch the
+    /// change. A file nobody has open is left alone (it reads all its imports when opened),
+    /// unless it is the middle of a chain: then someone downstream has a file open that imports
+    /// from it (directly or through other closed files), and it is opened without tabs, reads,
+    /// passes the change on and closes again after EMPTY_FOR. A chain of MAX_HOPS files stops.
+    /// Fire and forget: never waits on a room.
+    pub fn source_changed(&self, app: &Shared, source: &str, change: &crate::imports::SourceChange, chain: &[String]) {
+        if chain.len() >= MAX_HOPS {
+            return;
+        }
+        let importers = app.imports.importers(source);
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        for dest in &importers {
+            let open = map.contains_key(dest);
+            if !open && !open_downstream(&map, &app.imports, dest, MAX_HOPS - 1 - chain.len()) {
+                continue;
+            }
+            self.announcements.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let msg = RoomMsg::SourceChanged { source: source.to_string(), change: change.clone(), chain: chain.to_vec() };
+            Self::send_locked(&mut map, app, dest, msg);
+        }
+    }
+
+    /// `source` was replaced as a whole (a save or upload through the files API, a version
+    /// restored) or binned: the open files importing from it read all their imports from it
+    /// again (card #73). A binned source then shows notFound.
+    pub fn source_replaced(&self, app: &Shared, source: &str) {
+        self.source_changed(app, source, &crate::imports::SourceChange::Everything, &[source.to_string()]);
+    }
+
+    /// Access may have changed (sharing, an account removed, a file or folder moved or binned):
+    /// every open file reads all its imports again with the allower's rights now, so an import
+    /// whose allower lost the source shows needsAccess at once, not at the next open (card #73).
+    /// Files without imports read nothing.
+    pub fn reread_imports(&self) {
+        for tx in self.map.lock().unwrap_or_else(|e| e.into_inner()).values() {
+            let _ = tx.send(RoomMsg::RereadImports);
+        }
+    }
+
+    /// Gives `file`'s open room what was read for its IMPORTRANGE formulas.
+    fn deliver_imports(&self, file: &str, results: Vec<ImportResult>, asked: u64, chain: Vec<String>) {
+        if let Some(tx) = self.map.lock().unwrap_or_else(|e| e.into_inner()).get(file) {
+            let _ = tx.send(RoomMsg::Imports { results, asked, chain });
+        }
+    }
+
     /// How many files are open in rooms right now.
     pub fn open_count(&self) -> usize {
         self.map.lock().unwrap_or_else(|e| e.into_inner()).len()
@@ -155,6 +267,31 @@ pub async fn ws(State(app): State<Shared>, headers: HeaderMap, upgrade: WebSocke
     // A tab's biggest message is a change sent whole; packed it stays well under MAX_FRAME (and
     // a frame may unpack to at most sync::MAX_UNPACKED).
     upgrade.max_message_size(sync::MAX_FRAME).max_frame_size(sync::MAX_FRAME).on_upgrade(move |socket| connection(app, socket, user, device, revoked))
+}
+
+/// Whether a file open in a room imports from `file`, directly or through at most `hops` more
+/// files (card #73: a closed file in the middle of a chain is woken only for someone).
+fn open_downstream(map: &HashMap<String, Sender<RoomMsg>>, index: &crate::imports::ImportIndex, file: &str, hops: usize) -> bool {
+    let mut seen = std::collections::HashSet::from([file.to_string()]);
+    let mut level = vec![file.to_string()];
+    for _ in 0..hops {
+        let mut next = Vec::new();
+        for f in &level {
+            for dest in index.importers(f) {
+                if map.contains_key(&dest) {
+                    return true;
+                }
+                if seen.insert(dest.clone()) {
+                    next.push(dest);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        level = next;
+    }
+    false
 }
 
 fn text(m: &ToClient) -> String {
@@ -207,6 +344,7 @@ async fn connection(
         let (app, user, file) = (app.clone(), user.clone(), file.clone());
         tokio::task::spawn_blocking(move || {
             let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
+            crate::listcache::changed();
             let role = crate::sharing::file_role(&app.store, app.auth, user.as_ref(), &file);
             if role == crate::sharing::Role::None {
                 crate::log::note(&app.store, &format!("{} was refused file {file:?} (no access)", who(&user)));
@@ -379,6 +517,21 @@ struct Room {
     /// sheet, so a download or another device opens where the work was (each tab itself reopens
     /// where its person last was, remembered in the browser).
     last_sheet: Option<(String, usize)>,
+    /// The workbook as this file last told the files importing from it (None while nobody
+    /// imports from it), and changes not announced yet: (first seen, last seen, at `seq`).
+    announced: Option<Arc<Workbook>>,
+    pending: Option<(Instant, Instant, u64)>,
+    /// The files the announcements behind the changes not announced yet passed through (passed
+    /// on when this file announces in turn). Each read carries its own announcement's chain,
+    /// added here only when its result changed something: one slot overwritten by the next
+    /// announcement, or cleared by another read, lost a loop on a busy machine (card #73).
+    chain_in: Vec<String>,
+    /// Counts the reads started and the circular marks made. Per import (source, range): the
+    /// number of the latest one. A read that comes back after a later read or mark of the same
+    /// import is out of date and dropped: an old read finishing late must not overwrite
+    /// circular (card #73, a loop of imports flaked on a busy CI runner).
+    import_seq: u64,
+    import_asked: HashMap<(String, String), u64>,
 }
 
 /// What a background save reports.
@@ -422,8 +575,16 @@ impl Room {
             saving: None,
             access_checked: Instant::now(),
             last_sheet: None,
+            announced: None,
+            pending: None,
+            chain_in: Vec::new(),
+            import_seq: 0,
+            import_asked: HashMap::new(),
         };
         let opened = room.open();
+        if opened.is_ok() {
+            room.refresh_imports(None);
+        }
         loop {
             match rx.recv_timeout(Duration::from_millis(250)) {
                 Ok(msg) => {
@@ -449,6 +610,7 @@ impl Room {
                 room.recheck();
             }
             room.serve_resyncs();
+            room.announce_if_due();
             room.save_if_due(false);
             if room.clients.is_empty()
                 && room.dirty_since.is_none()
@@ -476,6 +638,7 @@ impl Room {
     fn open(&mut self) -> Result<(), String> {
         let (name, bytes) = {
             let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
+            crate::listcache::changed();
             let path = self
                 .app
                 .store
@@ -492,10 +655,9 @@ impl Room {
         let mut s = Session::new();
         let b64 = gridcraft_engine::io::base64_encode(&bytes);
         s.execute("file.open", json!({ "name": name, "base64": b64 })).map_err(|e| format!("Can't open the file: {e}"))?;
-        // Google Sheets' Clip lives in StarSheets' section of the file: back onto the cells.
-        if let Some(d) = s.active_mut() {
-            sync::clip_from_host(Arc::make_mut(&mut d.wb));
-        }
+        // StarSheets' section of the file: Google Sheets' Clip back onto the cells, and the
+        // imports the file last showed (the room may have closed since; nothing is fetched).
+        sync::from_host_recalc(&mut s);
         self.session = s;
         self.pristine_seq = Some(self.seq);
         Ok(())
@@ -579,8 +741,9 @@ impl Room {
                     Some(u) => sync::Person { client: client.clone(), username: u.username, name: u.name, colour: u.colour },
                     None => {
                         self.guests += 1;
-                        let colour = crate::auth::COLOURS[(self.guests as usize - 1) % crate::auth::COLOURS.len()].to_string();
-                        sync::Person { client: client.clone(), username: String::new(), name: format!("Guest {}", self.guests), colour }
+                        let name = format!("Guest {}", self.guests);
+                        let colour = starbase_design::people::css(starbase_design::people::person_colour(&name));
+                        sync::Person { client: client.clone(), username: String::new(), name, colour }
                     }
                 };
                 for (other, c) in &self.clients {
@@ -623,6 +786,13 @@ impl Room {
             RoomMsg::AddSheets { name, bytes, by, reply } => {
                 let _ = reply.send(self.add_sheets(&name, &bytes, &by));
             }
+            RoomMsg::Workbook { reply } => {
+                let _ = reply.send(self.wb());
+            }
+            RoomMsg::Imports { results, asked, chain } => self.imports_arrived(&results, asked, &chain),
+            RoomMsg::RefreshImports { source } => self.refresh_imports(Some(&source)),
+            RoomMsg::SourceChanged { source, change, chain } => self.source_changed(&source, &change, chain),
+            RoomMsg::RereadImports => self.refresh_imports(None),
             // From a connection that isn't (or is no longer) in the room: nothing it says counts.
             RoomMsg::From { client, .. } if !self.clients.contains_key(&client) => {}
             RoomMsg::From { client, msg }
@@ -727,8 +897,14 @@ impl Room {
                 self.last_edit = Some((c.person.username.clone(), crate::store::now() as i64));
             }
         }
-        self.record(client, before, after);
+        self.record(client, before.clone(), after.clone());
         self.all(&ToClient::Applied { seq: self.seq, client: client.to_string(), cseq, change });
+        // Imports are the server's: a tab's finished state made before a snapshot arrived must
+        // not take it away again.
+        if sync::keep_imports(&mut self.session, &before) {
+            self.server_change(after);
+        }
+        self.look_for_imports(&before);
         if self.seq.is_multiple_of(CHECK_EVERY) {
             self.check();
         }
@@ -762,7 +938,7 @@ impl Room {
     fn undo(&mut self, client: &str) {
         let Some(me) = self.clients.get(client).map(|c| c.undo_as.clone()) else { return };
         let Some(k) = self.history.iter().rposition(|s| s.by == me) else {
-            self.to(client, &ToClient::Message { text: "Nothing to undo.".into() });
+            self.to(client, &ToClient::Message { text: sync::NOTHING_TO_UNDO.into() });
             return;
         };
         let Some(current) = self.wb() else { return };
@@ -782,13 +958,15 @@ impl Room {
         if let Some(c) = self.clients.get_mut(client) {
             c.redo.push(step);
         }
-        self.server_change(current);
+        sync::keep_imports(&mut self.session, &current);
+        self.server_change(current.clone());
+        self.look_for_imports(&current);
     }
 
     /// Redo of what you undid, the same way round.
     fn redo(&mut self, client: &str) {
         let Some(step) = self.clients.get(client).and_then(|c| c.redo.last()).cloned() else {
-            self.to(client, &ToClient::Message { text: "Nothing to redo.".into() });
+            self.to(client, &ToClient::Message { text: sync::NOTHING_TO_REDO.into() });
             return;
         };
         let Some(current) = self.wb() else { return };
@@ -807,7 +985,9 @@ impl Room {
             c.redo.pop();
         }
         self.history.push_back(step);
-        self.server_change(current);
+        sync::keep_imports(&mut self.session, &current);
+        self.server_change(current.clone());
+        self.look_for_imports(&current);
     }
 
     /// A change the server made (undo, redo): everyone applies it, as the finished state of what
@@ -820,6 +1000,164 @@ impl Room {
         self.last_change = Instant::now();
         let patch = sync::make_patch(&before, &after);
         self.all(&ToClient::Applied { seq: self.seq, client: String::new(), cseq: 0, change: Change::State { patch } });
+    }
+
+    /// After a change (the workbook was `before`): reads the ranges that IMPORTRANGE formulas
+    /// written by this change ask for, on another thread; the room gets them as
+    /// `RoomMsg::Imports`. A source is read only with the permissions of whoever pressed Allow
+    /// access for this pair of files (`imports::fetch_allowed`): never the editor's or a
+    /// reader's own, so a file shared with you can't pull your data in. An import that already
+    /// has its values is left alone (it refreshes on open and when someone allows its source).
+    /// Imports whose formula is gone are forgotten.
+    fn look_for_imports(&mut self, before: &Workbook) {
+        let Some(after) = self.wb() else { return };
+        let written = sync::importrange_written(before, &after);
+        if written.is_empty() && after.imports.is_empty() {
+            return;
+        }
+        let (wanted, forgot) = sync::wanted_imports(&mut self.session);
+        if forgot {
+            self.server_change(after);
+        }
+        let fetch: Vec<(String, String)> =
+            wanted.into_iter().filter(|w| !w.ready && w.cells.iter().any(|c| written.contains(c))).map(|w| (w.source, w.range)).collect();
+        self.read_imports(fetch, Vec::new());
+    }
+
+    /// Reads every import again (`source`: only those from that file id): when the file is
+    /// opened, and when someone presses Allow access. Values that didn't change send nothing.
+    fn refresh_imports(&mut self, source: Option<&str>) {
+        let Some(before) = self.wb() else { return };
+        let (wanted, forgot) = sync::wanted_imports(&mut self.session);
+        if forgot {
+            self.server_change(before);
+        }
+        let fetch: Vec<(String, String)> = wanted
+            .into_iter()
+            .filter(|w| source.is_none_or(|id| crate::imports::file_id(&w.source).as_deref() == Some(id)))
+            .map(|w| (w.source, w.range))
+            .collect();
+        self.read_imports(fetch, Vec::new());
+    }
+
+    /// A file this one imports from changed: reads again only the imports from it whose range
+    /// touches the change. An announcement that already passed through this file is a loop of
+    /// imports: those imports show circular (#REF!) instead of being read, and the change goes on
+    /// once more so the other files of the loop mark theirs; marking again changes nothing, so it
+    /// ends there. An announcement that passed through MAX_HOPS files stops here.
+    fn source_changed(&mut self, source: &str, change: &crate::imports::SourceChange, chain: Vec<String>) {
+        let looped = chain.contains(&self.file);
+        if chain.len() >= MAX_HOPS && !looped {
+            return;
+        }
+        let Some(before) = self.wb() else { return };
+        let (wanted, forgot) = sync::wanted_imports(&mut self.session);
+        if forgot {
+            self.server_change(before);
+        }
+        let fetch: Vec<(String, String)> = wanted
+            .into_iter()
+            .filter(|w| crate::imports::file_id(&w.source).as_deref() == Some(source) && crate::imports::overlaps(&w.range, change))
+            .map(|w| (w.source, w.range))
+            .collect();
+        if fetch.is_empty() {
+            return;
+        }
+        if looped {
+            let circular = crate::imports::Fail::Circular.name().to_string();
+            let asked = self.ask_imports(&fetch);
+            let marks: Vec<ImportResult> = fetch.into_iter().map(|(s, r)| (s, r, Err(circular.clone()))).collect();
+            self.imports_arrived(&marks, asked, &chain);
+            return;
+        }
+        self.read_imports(fetch, chain);
+    }
+
+    /// Tells the files importing from this one what changed, once nothing changed for
+    /// ANNOUNCE_QUIET (at the latest ANNOUNCE_MAX after the first change), so typing a word
+    /// causes one read, not ten. Only while some file imports from this one.
+    fn announce_if_due(&mut self) {
+        let importers = self.app.imports.importers(&self.file);
+        if importers.is_empty() {
+            (self.announced, self.pending) = (None, None);
+            return;
+        }
+        let Some(now) = self.wb() else { return };
+        let Some(base) = self.announced.clone() else {
+            self.announced = Some(now);
+            return;
+        };
+        if Arc::ptr_eq(&base, &now) {
+            self.pending = None;
+            return;
+        }
+        let t = Instant::now();
+        let (first, last, seq) = self.pending.get_or_insert((t, t, self.seq));
+        if *seq != self.seq {
+            (*last, *seq) = (t, self.seq);
+        }
+        if last.elapsed() < ANNOUNCE_QUIET && first.elapsed() < ANNOUNCE_MAX {
+            return;
+        }
+        let change = crate::imports::source_change(&base, &now);
+        (self.announced, self.pending) = (Some(now), None);
+        if change == (crate::imports::SourceChange::Cells { cells: Vec::new(), names: Vec::new() }) {
+            self.chain_in.clear();
+            return;
+        }
+        let mut chain = std::mem::take(&mut self.chain_in);
+        chain.push(self.file.clone());
+        self.app.rooms.source_changed(&self.app, &self.file, &change, &chain);
+    }
+
+    /// Numbers a read (or circular mark) of these imports: the latest asked for each.
+    fn ask_imports(&mut self, fetch: &[(String, String)]) -> u64 {
+        self.import_seq += 1;
+        for key in fetch {
+            self.import_asked.insert(key.clone(), self.import_seq);
+        }
+        self.import_seq
+    }
+
+    fn read_imports(&mut self, fetch: Vec<(String, String)>, chain: Vec<String>) {
+        if fetch.is_empty() {
+            return;
+        }
+        let asked = self.ask_imports(&fetch);
+        self.app.rooms.import_reads.fetch_add(fetch.len(), std::sync::atomic::Ordering::Relaxed);
+        let (app, file) = (self.app.clone(), self.file.clone());
+        let _ = std::thread::Builder::new().name(format!("imports-{file}")).spawn(move || {
+            let results = fetch
+                .into_iter()
+                .map(|(source, range)| {
+                    let got = crate::imports::fetch_allowed(&app, &file, &source, &range).map_err(|e| e.name().to_string());
+                    (source, range, got)
+                })
+                .collect();
+            app.rooms.deliver_imports(&file, results, asked, chain);
+        });
+    }
+
+    /// What was read for this file's IMPORTRANGE formulas: into the workbook, and to every tab
+    /// as one change by the server.
+    fn imports_arrived(&mut self, results: &[ImportResult], asked: u64, chain: &[String]) {
+        let Some(before) = self.wb() else { return };
+        let mut changed = false;
+        for (source, range, got) in results {
+            // A later read or mark of this import was asked for: this result is out of date.
+            if self.import_asked.get(&(source.clone(), range.clone())).is_some_and(|&latest| latest > asked) {
+                continue;
+            }
+            changed |= sync::set_import(&mut self.session, source, range, got).unwrap_or(false);
+        }
+        if changed {
+            for file in chain {
+                if !self.chain_in.contains(file) {
+                    self.chain_in.push(file.clone());
+                }
+            }
+            self.server_change(before);
+        }
     }
 
     /// Sends the whole file to tabs that asked (Resync), each at most once per RESYNC_GAP: a tab
@@ -855,6 +1193,7 @@ impl Room {
         }
         let roles: Vec<(String, crate::sharing::Role)> = {
             let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
+            crate::listcache::changed();
             // Accounts as they are now: removed ones are gone, owners may have changed.
             let users = crate::auth::users(&self.app.store);
             let mut seen: HashMap<Option<String>, crate::sharing::Role> = HashMap::new();
@@ -984,6 +1323,7 @@ impl Room {
     /// The file's version on disk now (None: gone, moved to the bin, or unreadable).
     fn disk_now(&self) -> Option<String> {
         let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
+        crate::listcache::changed();
         let path = self.app.store.path_of(&self.file).ok()??;
         self.app.store.version_of(&self.app.store.full(&path)).ok()
     }
@@ -1033,6 +1373,7 @@ impl Room {
     fn check_place(&mut self) {
         let now = {
             let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
+            crate::listcache::changed();
             self.app.store.path_of(&self.file).ok().flatten()
         };
         if now == self.path {
@@ -1079,6 +1420,7 @@ impl Room {
     /// Saves the room's workbook as a new file next to this one; returns its name.
     fn keep_copy(&self, wb: &Workbook) -> Result<String, String> {
         let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
+        crate::listcache::changed();
         let store = &self.app.store;
         let path = store.path_of(&self.file).map_err(|e| e.to_string())?.ok_or("the file is gone")?;
         let folder = crate::store::parent_of(&path);
@@ -1126,10 +1468,11 @@ fn save_file(
     if let Some(at) = sheet.filter(|at| wb.sheet(*at).is_some_and(|sh| sh.visibility == gridcraft_engine::model::Visibility::Visible)) {
         wb.set_active_sheet(at);
     }
-    sync::clip_into_host(&mut wb);
+    sync::into_host(&mut wb);
     let name = app.store.path_of(id).ok().flatten().map(|p| crate::store::base_of(&p)).unwrap_or_else(|| "file.xlsx".into());
     let bytes = gridcraft_engine::io::save_bytes(&wb, &name).map_err(|e| failed(e.to_string()))?;
     let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
+    crate::listcache::changed();
     let path = app.store.path_of(id).map_err(|e| failed(e.to_string()))?.ok_or_else(|| failed("the file was moved to the bin".into()))?;
     let full = app.store.full(&path);
     if app.store.version_of(&full).ok().as_deref() != expected {
@@ -1146,17 +1489,17 @@ fn save_file(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::App;
     use crate::store::Store;
     use std::collections::HashMap;
     use tokio::sync::mpsc::UnboundedReceiver;
 
-    struct Tab {
+    pub(crate) struct Tab {
         name: String,
-        rx: UnboundedReceiver<String>,
-        session: Session,
+        pub(crate) rx: UnboundedReceiver<String>,
+        pub(crate) session: Session,
         seq: u64,
         cseq: u64,
         /// Who-is-here messages, kept aside.
@@ -1191,12 +1534,13 @@ mod tests {
             auth,
             site: None,
             rooms: Rooms::default(),
+            imports: Default::default(),
             oidc: None,
         });
         (app, id, dir)
     }
 
-    fn next(t: &mut Tab) -> ToClient {
+    pub(crate) fn next(t: &mut Tab) -> ToClient {
         for _ in 0..400 {
             if let Ok(m) = t.rx.try_recv() {
                 let m: ToClient = serde_json::from_str(&m).unwrap();
@@ -1216,7 +1560,7 @@ mod tests {
     }
 
     /// Joins as connection `name` (the server's name for it), from a tab with id `tab`.
-    fn join_as(app: &Shared, file: &str, name: &str, tab: &str, user: Option<crate::auth::User>, can_edit: bool) -> Tab {
+    pub(crate) fn join_as(app: &Shared, file: &str, name: &str, tab: &str, user: Option<crate::auth::User>, can_edit: bool) -> Tab {
         let (out, rx) = unbounded_channel();
         app.rooms.send(app, file, RoomMsg::Join { client: name.into(), tab: tab.into(), user, can_edit, out, have: None });
         let mut t = Tab { name: name.into(), rx, session: Session::new(), seq: 0, cseq: 0, seen: Vec::new() };
@@ -1233,7 +1577,7 @@ mod tests {
     }
 
     /// Runs a command in the tab and sends what it logged, as the web app does.
-    fn edit(app: &Shared, file: &str, t: &mut Tab, id: &str, p: serde_json::Value) {
+    pub(crate) fn edit(app: &Shared, file: &str, t: &mut Tab, id: &str, p: serde_json::Value) {
         t.session.execute(id, p).unwrap();
         for st in t.session.sync_log.replace(Vec::new()).unwrap() {
             let change = if sync::replayable(&st.id) && sync::server_allows(&st.id) {
@@ -1247,9 +1591,15 @@ mod tests {
         }
     }
 
-    /// Takes one Applied: the sender just notes the revision, others apply the change.
-    fn take_applied(t: &mut Tab) -> (String, u64) {
-        match next(t) {
+    /// Takes one Applied: the sender just notes the revision, others apply the change. A "saved"
+    /// notice on the way is skipped: the room saves on its own clock (SAVE_IDLE), so a test that
+    /// waits a few seconds gets one in between (card #73).
+    pub(crate) fn take_applied(t: &mut Tab) -> (String, u64) {
+        let mut m = next(t);
+        while matches!(m, ToClient::Saved { .. }) {
+            m = next(t);
+        }
+        match m {
             ToClient::Applied { seq, client, cseq, change } => {
                 if client != t.name {
                     sync::apply(&mut t.session, &change).unwrap();
@@ -1259,6 +1609,25 @@ mod tests {
             }
             m => panic!("{}: expected applied, got {m:?}", t.name),
         }
+    }
+
+    /// Applies what reaches tab `t` until `cond` holds (at most `secs` seconds); whether it does.
+    /// For results that depend on the server's timing (a busy CI machine), instead of a fixed wait.
+    fn applied_until(t: &mut Tab, secs: u64, cond: impl Fn(&Tab) -> bool) -> bool {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while !cond(t) && Instant::now() < end {
+            let Ok(m) = t.rx.try_recv() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            if let ToClient::Applied { seq, client, change, .. } = serde_json::from_str(&m).unwrap() {
+                if client != t.name {
+                    sync::apply(&mut t.session, &change).unwrap();
+                }
+                t.seq = seq;
+            }
+        }
+        cond(t)
     }
 
     fn print(t: &Tab) -> String {
@@ -1348,7 +1717,7 @@ mod tests {
         let mut s = Session::new();
         let b64 = gridcraft_engine::io::base64_encode(&std::fs::read(dir.join("t.csv")).unwrap());
         s.execute("file.open", json!({ "name": "t.csv", "base64": b64 })).unwrap();
-        sync::clip_from_host(Arc::make_mut(&mut s.active_mut().unwrap().wb));
+        sync::from_host_recalc(&mut s);
         assert_eq!(hash, sync::fingerprint(&s.active().unwrap().wb));
         assert!(matches!(welcome(Some("other".into()), "old"), ToClient::Welcome { workbook: Some(_), .. }));
         assert!(matches!(welcome(None, "none"), ToClient::Welcome { workbook: Some(_), .. }));
@@ -1377,6 +1746,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("Work")).unwrap();
         {
             let _g = app.lock.lock().unwrap();
+            crate::listcache::changed();
             let q: HashMap<String, String> = [("folder".to_string(), "Work".to_string())].into();
             app.store.route("POST", &["files".into(), file.clone(), "move".into()], &q, None, b"").unwrap();
         }
@@ -1471,6 +1841,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A new spreadsheet: the tab uploads it as it was before the first edit and sends the edit as
+    /// a change, so the very first edit can be undone (it used to answer "Nothing to undo.").
+    #[test]
+    fn the_first_edit_of_a_new_file_can_be_undone() {
+        let (app, file, dir) = app();
+        let mut a = join(&app, &file, "a");
+        let start = print(&a);
+        // What the tab did before the file was on the server, as it sends it once it has joined.
+        let doc = a.session.active().unwrap().uid;
+        a.session.execute("cell.set", json!({"cell": "A5", "input": "=SUM(1,2)"})).unwrap();
+        let (base, steps) = sync::new_file_plan(a.session.sync_log.as_ref().unwrap(), doc).unwrap();
+        assert_eq!(sync::fingerprint(&base), start, "the upload is the file before the edit");
+        assert_eq!(steps.len(), 1);
+        a.session.execute("edit.undo", json!({})).unwrap();
+        a.session.sync_log = Some(Vec::new());
+        edit(&app, &file, &mut a, "cell.set", json!({"cell": "A5", "input": "=SUM(1,2)"}));
+        take_applied(&mut a);
+        assert_ne!(print(&a), start);
+        app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Undo });
+        assert_eq!(take_applied(&mut a).0, "", "the undo is done by the server, not answered with a message");
+        assert_eq!(print(&a), start);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn undo_only_your_own_latest_change() {
         let (app, file, dir) = app();
@@ -1518,16 +1912,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    fn person(username: &str) -> Option<crate::auth::User> {
-        Some(crate::auth::User { username: username.into(), name: username.into(), colour: "#000000".into(), owner: false })
-    }
-
     /// Security review #3: a tab that reuses another tab's id (it is sent to everyone) gets its
     /// own connection name from the server, so it can't push that tab out, edit as it (when it
     /// may only view) or undo its changes.
     #[test]
     fn a_tab_cannot_pass_itself_off_as_another() {
-        let (app, file, dir) = app();
+        use crate::sharing::{Item, Role, Share};
+        // Real accounts with real shares: the periodic access check (every RECHECK, 300 ms in
+        // tests) would otherwise disconnect people who don't exist, or re-send a viewer the file
+        // as an editor, on a slow machine (the test failed at random, 2026-11-26).
+        let (app, file, dir) = app_with(true);
+        crate::auth::add(&app.store, "boss", "Boss", "a long password").unwrap();
+        let users: Vec<_> = [("ed", Role::Edit), ("vi", Role::View), ("mal", Role::Edit)]
+            .into_iter()
+            .map(|(n, r)| (crate::auth::add(&app.store, n, n, "a long password").unwrap(), r))
+            .collect();
+        let people = users.iter().map(|(u, r)| (u.username.clone(), *r)).collect();
+        crate::sharing::set(&app.store, Item::File(&file), &Share { people, link: Role::None, ..Default::default() }).unwrap();
+        let person = |n: &str| users.iter().find(|(u, _)| u.username == n).map(|(u, _)| u.clone());
         let mut ed = join_as(&app, &file, "c1", "tab1", person("ed"), true);
         let mut viewer = join_as(&app, &file, "c2", "tab1", person("vi"), false);
         // A second Join under a name already in the room is refused; the editor stays.
@@ -1639,6 +2041,7 @@ mod tests {
             auth: false,
             site: None,
             rooms: Rooms::default(),
+            imports: Default::default(),
             oidc: None,
         });
         let opened = |dir: &std::path::Path| {
@@ -1656,6 +2059,449 @@ mod tests {
         app.rooms.send(&app, &file, RoomMsg::Leave { client: "a".into() });
         wait_until(|| opened(&dir) == 0);
         assert_eq!(opened(&dir), 0, "saved open on Sheet1, where the change was");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// IMPORTRANGE values outlive the room (E2): saved in StarSheets' section of the .xlsx, they
+    /// are back when the file is opened again (a fresh server here, so a new room reads the
+    /// disk), dependents included, without anything being fetched again.
+    #[test]
+    fn imports_are_back_when_the_file_is_opened_again() {
+        use gridcraft_engine::core::{CellRef, Value};
+        let dir = std::env::temp_dir().join(format!("starsheets-live-{}", crate::store::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Session::new();
+        s.execute("file.new", json!({})).unwrap();
+        std::fs::write(dir.join("t.xlsx"), gridcraft_engine::io::save_bytes(&s.active().unwrap().wb, "t.xlsx").unwrap()).unwrap();
+        std::fs::write(dir.join("src.csv"), "pay\n4100\n").unwrap();
+        let store = || Store { root: dir.clone(), keep: 3, spaces: false };
+        let index = store().synced_index().unwrap();
+        let find = |name: &str| index.iter().find(|(_, p)| p.ends_with(name)).map(|(id, _)| id.clone()).unwrap();
+        let (file, source) = (find("t.xlsx"), find("src.csv"));
+        let server = || {
+            Arc::new(App {
+                store: store(),
+                base: dir.clone(),
+                lock: Mutex::new(()),
+                location: String::new(),
+                auth: false,
+                site: None,
+                rooms: Rooms::default(),
+                imports: Default::default(),
+                oidc: None,
+            })
+        };
+        let at = |t: &Tab, cell: &str| t.session.active().unwrap().wb.sheets[0].value(CellRef::parse(cell).unwrap());
+        let app = server();
+        // Allowed for this pair of files (H2): without it the import stays needsAccess.
+        crate::imports::set_allowed(&app.imports, &app.store, &file, &source, "a").unwrap();
+        let mut a = join(&app, &file, "a");
+        a.session.sync_log = Some(Vec::new());
+        edit(&app, &file, &mut a, "cell.set", json!({"cell": "A1", "input": format!("=IMPORTRANGE(\"{source}\",\"A1:A2\")")}));
+        edit(&app, &file, &mut a, "cell.set", json!({"cell": "B1", "input": "=A2+1"}));
+        // Both edits are acknowledged and the import has arrived. The import is read on its own thread,
+        // so it can land before or after the second edit: counting a fixed three messages sometimes
+        // stopped before it had, so keep taking until the tab holds the value.
+        let mut mine = 0;
+        while mine < 2 || at(&a, "A2") != Value::number(4100.0) {
+            mine += usize::from(take_applied(&mut a).0 == "a");
+        }
+        // Not asserted on this tab's B1: when the import wins the race against the second edit, the
+        // test tab (which, unlike the web app, never recalculates) can hold a stale B1. What matters
+        // is what the server saved, checked after reopening below.
+        app.rooms.send(&app, &file, RoomMsg::Leave { client: "a".into() });
+        let saved = || {
+            let bytes = std::fs::read(dir.join("t.xlsx")).unwrap();
+            gridcraft_engine::io::open_bytes("t.xlsx", &bytes).unwrap().0.host_data.unwrap_or_default().contains("imports")
+        };
+        wait_until(saved);
+        let again = server();
+        let mut b = join(&again, &file, "b");
+        // The test tab skips the spills a real tab takes from Welcome: recalculating its copy
+        // shows what the new room's workbook (imports included) gives.
+        let w = (*b.session.active().unwrap().wb).clone();
+        sync::set_workbook_recalc(&mut b.session, w);
+        assert_eq!(at(&b, "A2"), Value::number(4100.0), "the import is back");
+        assert_eq!(at(&b, "B1"), Value::number(4101.0), "and so are its dependents");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// IMPORTRANGE: the server reads the other file for the person who wrote the formula, and
+    /// only if that person may read it. Bob edits the destination but can't open the source: his
+    /// formula gets an error and none of the data; the owner's formula gets the values, and
+    /// every tab holds the same workbook afterwards. The source file is left as it was.
+    #[test]
+    fn importrange_reads_the_source_only_once_someone_who_may_read_it_allows_it() {
+        use crate::sharing::{Item, Role, Share};
+        use gridcraft_engine::core::{CellError, CellRef, Value};
+        let (app, dest, dir) = app_with(true);
+        std::fs::write(dir.join("secret.csv"), "pay,rise\n4100,7\n").unwrap();
+        let index = app.store.synced_index().unwrap();
+        let source = index.keys().find(|id| **id != dest).expect("two files").clone();
+        let source_bytes = std::fs::read(dir.join("secret.csv")).unwrap();
+        let boss = crate::auth::add(&app.store, "boss", "Boss", "a long password").unwrap();
+        let bob = crate::auth::add(&app.store, "bob", "Bob", "a long password").unwrap();
+        crate::sharing::set(
+            &app.store,
+            Item::File(&dest),
+            &Share { people: vec![("bob".to_string(), Role::Edit)], link: Role::None, ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(crate::sharing::file_role(&app.store, true, Some(&bob), &source), Role::None, "bob can't open the source");
+        assert!(crate::sharing::file_role(&app.store, true, Some(&boss), &source) >= Role::View);
+
+        let mut a = join_as(&app, &dest, "c1", "tab-a", Some(boss), true);
+        let mut b = join_as(&app, &dest, "c2", "tab-b", Some(bob), true);
+        let at = |t: &Tab, cell: &str| t.session.active().unwrap().wb.sheets[0].value(CellRef::parse(cell).unwrap());
+        let state = |t: &mut Tab, range: &str| {
+            let list = t.session.execute("imports.list", json!({})).unwrap();
+            let found = list["imports"].as_array().unwrap().iter().find(|i| i["range"] == range).cloned().unwrap_or_default();
+            (found["state"].as_str().unwrap_or_default().to_string(), found["error"].as_str().unwrap_or_default().to_string())
+        };
+        // Both tabs take the typed formula, then the server's change with what it read.
+        let both = |a: &mut Tab, b: &mut Tab| {
+            for _ in 0..2 {
+                take_applied(a);
+                take_applied(b);
+            }
+        };
+
+        // Bob writes the formula, with the file's link: nobody allowed it, so an error and no
+        // value from the source.
+        let link = format!("https://sheets.example/?file={source}");
+        edit(&app, &dest, &mut b, "cell.set", json!({"cell": "D1", "input": format!("=IMPORTRANGE(\"{link}\",\"A1:A2\")")}));
+        both(&mut a, &mut b);
+        for t in [&mut a, &mut b] {
+            assert_eq!(state(t, "A1:A2"), ("error".to_string(), "needsAccess".to_string()), "{}", t.name);
+            assert_eq!(at(t, "D1"), Value::Error(CellError::Ref));
+            assert_eq!(at(t, "D2"), Value::Empty, "nothing of the source reached {}", t.name);
+        }
+
+        // A file that doesn't exist answers the same, so the error never says a file is there.
+        edit(&app, &dest, &mut b, "cell.set", json!({"cell": "D4", "input": "=IMPORTRANGE(\"nosuchfile\",\"A1:A2\")"}));
+        both(&mut a, &mut b);
+        let missing = b.session.execute("imports.list", json!({})).unwrap();
+        let errors: Vec<&str> = missing["imports"].as_array().unwrap().iter().map(|i| i["error"].as_str().unwrap_or_default()).collect();
+        assert_eq!(errors, ["needsAccess", "needsAccess"]);
+
+        // Only someone who can view the source may allow it, and never the file itself; Bob's
+        // refusal reads the same as for a file that isn't there.
+        let (boss_u, bob_u) = {
+            let all = crate::auth::users(&app.store);
+            let find = |n: &str| all.iter().find(|u| u.username == n).unwrap().clone();
+            (find("boss"), find("bob"))
+        };
+        assert_eq!(crate::imports::may_allow(&app.store, &bob_u, &dest, &link), None);
+        assert_eq!(crate::imports::may_allow(&app.store, &bob_u, &dest, "nosuchfile"), None);
+        assert_eq!(crate::imports::may_allow(&app.store, &boss_u, &dest, &dest), None);
+        assert_eq!(crate::imports::may_allow(&app.store, &boss_u, &dest, &link).as_deref(), Some(source.as_str()));
+
+        // The owner writes one: still nothing until someone allows the pair of files.
+        edit(&app, &dest, &mut a, "cell.set", json!({"cell": "F1", "input": format!("=IMPORTRANGE(\"{source}\",\"A1:B2\")")}));
+        both(&mut a, &mut b);
+        assert_eq!(state(&mut b, "A1:B2"), ("error".to_string(), "needsAccess".to_string()));
+        assert_eq!(at(&b, "F2"), Value::Empty);
+
+        // The owner allows it (as POST /api/files/<dest>/imports does): every import from that
+        // source arrives in every tab as one change, Bob's formula included (allowed per pair of
+        // files, as in Google).
+        crate::imports::set_allowed(&app.imports, &app.store, &dest, &source, "boss").unwrap();
+        assert_eq!(crate::imports::allowed_by(&app.store, &dest, &source).as_deref(), Some("boss"));
+        app.rooms.refresh_imports(&dest, &source);
+        take_applied(&mut a);
+        take_applied(&mut b);
+        for t in [&mut a, &mut b] {
+            assert_eq!(state(t, "A1:B2").0, "ready", "{}", t.name);
+            assert_eq!(at(t, "F1"), Value::text("pay"));
+            assert_eq!(at(t, "F2"), Value::number(4100.0));
+            assert_eq!(at(t, "G2"), Value::number(7.0));
+            assert_eq!(state(t, "A1:A2").0, "ready");
+            assert_eq!(at(t, "D2"), Value::number(4100.0));
+        }
+        assert_eq!(print(&a), print(&b), "both tabs hold the same workbook, imports included");
+
+        // Bob edits something else: nothing is fetched (no further change comes from the server).
+        edit(&app, &dest, &mut b, "cell.set", json!({"cell": "A9", "input": "hello"}));
+        take_applied(&mut a);
+        take_applied(&mut b);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(a.rx.try_recv().is_err() && b.rx.try_recv().is_err());
+
+        // The formula naming its own file is a circular import.
+        edit(&app, &dest, &mut a, "cell.set", json!({"cell": "J1", "input": format!("=IMPORTRANGE(\"{dest}\",\"A1\")")}));
+        both(&mut a, &mut b);
+        assert_eq!(state(&mut b, "A1"), ("error".to_string(), "circular".to_string()));
+
+        // Deleting a formula forgets its import (one more change by the server).
+        edit(&app, &dest, &mut a, "cell.set", json!({"cell": "J1", "input": ""}));
+        both(&mut a, &mut b);
+        assert_eq!(b.session.active().unwrap().wb.imports.len(), 3);
+        assert_eq!(print(&a), print(&b));
+
+        // The one who allowed can't read the source any more (here: Bob's name on the record):
+        // the next read turns the cells to #REF! until someone who can read it allows again.
+        crate::imports::set_allowed(&app.imports, &app.store, &dest, &source, "bob").unwrap();
+        app.rooms.refresh_imports(&dest, &source);
+        take_applied(&mut a);
+        take_applied(&mut b);
+        for t in [&mut a, &mut b] {
+            assert_eq!(state(t, "A1:B2"), ("error".to_string(), "needsAccess".to_string()), "{}", t.name);
+            assert_eq!(at(t, "G2"), Value::Empty);
+        }
+        assert_eq!(print(&a), print(&b));
+
+        assert_eq!(std::fs::read(dir.join("secret.csv")).unwrap(), source_bytes, "the source is unchanged");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Card #73: an edit in the source reaches the files importing it within seconds, once per
+    /// burst of typing, and only when it touches the imported range.
+    #[test]
+    fn a_source_edit_reaches_the_files_importing_it() {
+        use gridcraft_engine::core::{CellRef, Value};
+        use std::sync::atomic::Ordering::Relaxed;
+        let (app, dest, dir) = app_with(true);
+        std::fs::write(dir.join("src.csv"), "1,2\n3,4\n").unwrap();
+        let source = app.store.synced_index().unwrap().keys().find(|id| **id != dest).expect("two files").clone();
+        let boss = crate::auth::add(&app.store, "boss", "Boss", "a long password").unwrap();
+        crate::imports::set_allowed(&app.imports, &app.store, &dest, &source, "boss").unwrap();
+        let mut s = join_as(&app, &source, "c1", "tab-s", Some(boss.clone()), true);
+        let mut d = join_as(&app, &dest, "c2", "tab-d", Some(boss), true);
+        let at = |t: &Tab, cell: &str| t.session.active().unwrap().wb.sheets[0].value(CellRef::parse(cell).unwrap());
+        let reads = || app.rooms.import_reads.load(Relaxed);
+        // Long enough for the 1 s quiet wait, the read and the change to arrive.
+        let settle = || std::thread::sleep(Duration::from_millis(2500));
+
+        edit(&app, &dest, &mut d, "cell.set", json!({"cell": "D1", "input": format!("=IMPORTRANGE(\"{source}\",\"A1:B2\")")}));
+        take_applied(&mut d);
+        take_applied(&mut d);
+        assert_eq!(at(&d, "D1"), Value::number(1.0));
+        let n = reads();
+
+        // An edit inside the range: one read, and the new value reaches the importing tab.
+        edit(&app, &source, &mut s, "cell.set", json!({"cell": "A1", "input": "7"}));
+        take_applied(&mut s);
+        assert!(applied_until(&mut d, 15, |t| at(t, "D1") == Value::number(7.0)), "the new value reaches the importing tab");
+        assert_eq!(reads(), n + 1);
+
+        // An edit outside the range: no read, nothing sent.
+        edit(&app, &source, &mut s, "cell.set", json!({"cell": "C9", "input": "far away"}));
+        take_applied(&mut s);
+        settle();
+        assert_eq!(reads(), n + 1, "an edit outside the range reads nothing");
+        // Nothing but "saved" notices reached the importing tab.
+        while let Ok(m) = d.rx.try_recv() {
+            let m: ToClient = serde_json::from_str(&m).unwrap();
+            assert!(matches!(m, ToClient::Saved { .. } | ToClient::People { .. } | ToClient::Presence { .. }), "unexpected {m:?}");
+        }
+
+        // Twenty quick edits: one read, with the last value. (A machine so busy that the edits
+        // take longer than ANNOUNCE_MAX legitimately reads in between: then only "few".)
+        let burst = Instant::now();
+        for i in 0..20 {
+            edit(&app, &source, &mut s, "cell.set", json!({"cell": "B2", "input": i.to_string()}));
+            take_applied(&mut s);
+        }
+        let quick = burst.elapsed() < ANNOUNCE_MAX - ANNOUNCE_QUIET;
+        assert!(applied_until(&mut d, 15, |t| at(t, "E2") == Value::number(19.0)), "the last value arrives");
+        settle();
+        if quick {
+            assert_eq!(reads(), n + 2, "a burst of typing is read once");
+        } else {
+            assert!(reads() <= n + 4, "a slow burst of typing is read a few times: {}", reads() - n);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Card #73 PR 5: makes `names`.xlsx in the test server, each with 1 in A1; their file ids.
+    fn xlsx_files(app: &Shared, dir: &std::path::Path, names: &[&str]) -> Vec<String> {
+        for n in names {
+            let mut s = Session::new();
+            s.execute("file.new", json!({})).unwrap();
+            s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+            let bytes = gridcraft_engine::io::save_bytes(&s.active().unwrap().wb, "x.xlsx").unwrap();
+            std::fs::write(dir.join(format!("{n}.xlsx")), bytes).unwrap();
+        }
+        let index = app.store.synced_index().unwrap();
+        names
+            .iter()
+            .map(|n| {
+                let f = format!("{n}.xlsx");
+                index.iter().find(|(_, p)| p.ends_with(f.as_str())).map(|(id, _)| id.clone()).unwrap()
+            })
+            .collect()
+    }
+
+    fn is_open(app: &Shared, file: &str) -> bool {
+        app.rooms.map.lock().unwrap().contains_key(file)
+    }
+
+    /// A cell of the first sheet as `file`'s room holds it now (Empty when it isn't open).
+    fn live_at(app: &Shared, file: &str, cell: &str) -> gridcraft_engine::core::Value {
+        use gridcraft_engine::core::{CellRef, Value};
+        app.rooms.live_workbook(file).map(|wb| wb.sheets[0].value(CellRef::parse(cell).unwrap())).unwrap_or(Value::Empty)
+    }
+
+    /// Why the import of `range` in `file`'s room shows #REF! ("" when it doesn't).
+    fn import_error(app: &Shared, file: &str, range: &str) -> String {
+        let Some(wb) = app.rooms.live_workbook(file) else { return String::new() };
+        let mut s = Session::new();
+        s.execute("file.new", json!({})).unwrap();
+        sync::set_workbook(&mut s, (*wb).clone());
+        let list = s.execute("imports.list", json!({})).unwrap();
+        let found = list["imports"].as_array().unwrap().iter().find(|i| i["range"] == range).cloned().unwrap_or_default();
+        found["error"].as_str().unwrap_or_default().to_string()
+    }
+
+    /// Polls for at most `secs` seconds; whether the condition held.
+    fn wait_secs(secs: u64, mut cond: impl FnMut() -> bool) -> bool {
+        let end = std::time::Instant::now() + Duration::from_secs(secs);
+        while !cond() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        cond()
+    }
+
+    fn formula(source: &str, range: &str) -> serde_json::Value {
+        json!({"cell": "C1", "input": format!("=IMPORTRANGE(\"{source}\",\"{range}\")")})
+    }
+
+    fn announced(app: &Shared) -> usize {
+        app.rooms.announcements.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Card #73: A <- B <- C with B closed and C open: an edit in A wakes B without tabs, B
+    /// passes the change on, C shows it, and B closes again. D imports from A too but nobody
+    /// imports from D: it stays closed.
+    #[test]
+    fn a_change_passes_through_a_closed_file_in_the_middle() {
+        use gridcraft_engine::core::Value;
+        let (app, _, dir) = app_with(true);
+        let ids = xlsx_files(&app, &dir, &["ca", "cb", "cc", "cd"]);
+        let (a, b, c, d) = (&ids[0], &ids[1], &ids[2], &ids[3]);
+        let boss = crate::auth::add(&app.store, "boss", "Boss", "a long password").unwrap();
+        for (dest, source) in [(b, a), (c, b), (d, a)] {
+            crate::imports::set_allowed(&app.imports, &app.store, dest, source, "boss").unwrap();
+        }
+        let me = |file: &str, name: &str| join_as(&app, file, name, &format!("tab-{name}"), Some(boss.clone()), true);
+        for (file, name) in [(b, "tb"), (d, "td")] {
+            let mut t = me(file, name);
+            edit(&app, file, &mut t, "cell.set", formula(a, "A1"));
+            assert!(wait_secs(10, || live_at(&app, file, "C1") == Value::number(1.0)), "{name} reads A");
+            app.rooms.send(&app, file, RoomMsg::Leave { client: name.into() });
+        }
+        assert!(wait_secs(40, || !is_open(&app, b) && !is_open(&app, d)), "B and D close");
+        let mut ta = me(a, "ta");
+        let mut tc = me(c, "tc");
+        edit(&app, c, &mut tc, "cell.set", formula(b, "C1"));
+        assert!(wait_secs(10, || live_at(&app, c, "C1") == Value::number(1.0)), "C reads B's imported value from disk");
+        assert!(!is_open(&app, b));
+
+        edit(&app, a, &mut ta, "cell.set", json!({"cell": "A1", "input": "42"}));
+        assert!(wait_secs(20, || live_at(&app, c, "C1") == Value::number(42.0)), "the edit in A reaches C through the closed B");
+        assert!(!is_open(&app, d), "D (nobody downstream) was not woken");
+        assert!(wait_secs(40, || !is_open(&app, b)), "the woken B closes again");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Card #73: A imports from B and B from A, over the same cells: both imports stop and show
+    /// circular, and the messages between the two rooms end (counted).
+    #[test]
+    fn a_loop_of_imports_stops_and_shows_circular() {
+        let (app, _, dir) = app_with(true);
+        let ids = xlsx_files(&app, &dir, &["la", "lb"]);
+        let (a, b) = (&ids[0], &ids[1]);
+        let boss = crate::auth::add(&app.store, "boss", "Boss", "a long password").unwrap();
+        crate::imports::set_allowed(&app.imports, &app.store, a, b, "boss").unwrap();
+        crate::imports::set_allowed(&app.imports, &app.store, b, a, "boss").unwrap();
+        let mut ta = join_as(&app, a, "ta", "tab-a", Some(boss.clone()), true);
+        let mut tb = join_as(&app, b, "tb", "tab-b", Some(boss), true);
+        // B!C1:E1 = A!A1:C1, and A!C1:E1 = B!C1:E1: A!E1 = B!E1 = A!C1, A's own import comes
+        // back to itself. (Was A!C1 = B!C1 = A!A1: no loop of cells, and it showed circular only
+        // when B's own first announcement happened to reach A while A's edit was waiting to go
+        // out; GitHub CI hit the other order.)
+        edit(&app, b, &mut tb, "cell.set", formula(a, "A1:C1"));
+        assert!(wait_secs(10, || live_at(&app, b, "C1") == gridcraft_engine::core::Value::number(1.0)));
+        edit(&app, a, &mut ta, "cell.set", formula(b, "C1:E1"));
+        let stable = |secs: u64| {
+            let mut last = announced(&app);
+            wait_secs(secs, || {
+                std::thread::sleep(Duration::from_millis(3000));
+                let now = announced(&app);
+                std::mem::replace(&mut last, now) == now
+            })
+        };
+        // The loop is read from the formulas, whatever order the rooms ran in.
+        assert!(crate::imports::loops_back(&app, a, b, "C1:E1"), "A's import is a loop");
+        assert!(crate::imports::loops_back(&app, b, a, "A1:C1"), "B's import is a loop");
+        assert!(wait_secs(20, || import_error(&app, a, "C1:E1") == "circular"), "A's import shows circular");
+        assert!(wait_secs(20, || import_error(&app, b, "A1:C1") == "circular"), "B's import shows circular");
+        // A read of A's import that started before the mark and finishes after it (a busy
+        // machine) is out of date: it must not overwrite circular.
+        app.rooms.deliver_imports(a, vec![(b.to_string(), "C1:E1".to_string(), Ok(json!([[1.0, null, 1.0]])))], 0, Vec::new());
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(import_error(&app, a, "C1:E1"), "circular", "a late, older read leaves circular");
+        assert!(stable(30), "the messages end");
+        let n = announced(&app);
+        assert!(n <= 8, "a handful of messages, not endless: {n}");
+
+        // A new edit in the loop: again a few messages, then quiet; still circular.
+        edit(&app, a, &mut ta, "cell.set", json!({"cell": "A1", "input": "5"}));
+        assert!(stable(30), "the messages end after an edit too");
+        let more = announced(&app) - n;
+        assert!(more <= 4, "an edit in a loop sends a few messages: {more}");
+        assert_eq!(import_error(&app, a, "C1:E1"), "circular");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Card #73: A and B import from each other, but not each other's imported cells
+    /// (B!C1 = A!A1, A!C1 = B!C1, A!A1 is a plain value): not a loop, both show the value.
+    #[test]
+    fn importing_each_others_other_cells_is_not_a_loop() {
+        let (app, _, dir) = app_with(true);
+        let ids = xlsx_files(&app, &dir, &["na", "nb"]);
+        let (a, b) = (&ids[0], &ids[1]);
+        let boss = crate::auth::add(&app.store, "boss", "Boss", "a long password").unwrap();
+        crate::imports::set_allowed(&app.imports, &app.store, a, b, "boss").unwrap();
+        crate::imports::set_allowed(&app.imports, &app.store, b, a, "boss").unwrap();
+        let mut ta = join_as(&app, a, "ta", "tab-a", Some(boss.clone()), true);
+        let mut tb = join_as(&app, b, "tb", "tab-b", Some(boss), true);
+        edit(&app, b, &mut tb, "cell.set", formula(a, "A1"));
+        assert!(wait_secs(10, || live_at(&app, b, "C1") == gridcraft_engine::core::Value::number(1.0)));
+        edit(&app, a, &mut ta, "cell.set", formula(b, "C1"));
+        assert!(wait_secs(10, || live_at(&app, a, "C1") == gridcraft_engine::core::Value::number(1.0)), "A shows B's value");
+        assert!(!crate::imports::loops_back(&app, a, b, "C1"));
+        assert!(!crate::imports::loops_back(&app, b, a, "A1"));
+        assert_eq!(import_error(&app, a, "C1"), "");
+        assert_eq!(import_error(&app, b, "A1"), "");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Card #73: a chain of 12 files, each importing from the one before: an edit in the first
+    /// passes through 10 files (MAX_HOPS) and stops; 9 messages.
+    #[test]
+    fn a_chain_of_twelve_stops_after_ten() {
+        use gridcraft_engine::core::Value;
+        let (app, _, dir) = app_with(true);
+        let names: Vec<String> = (0..12).map(|i| format!("k{i:02}")).collect();
+        let ids = xlsx_files(&app, &dir, &names.iter().map(String::as_str).collect::<Vec<_>>());
+        let boss = crate::auth::add(&app.store, "boss", "Boss", "a long password").unwrap();
+        let mut tabs: Vec<Tab> = ids.iter().zip(&names).map(|(id, n)| join_as(&app, id, n, &format!("tab-{n}"), Some(boss.clone()), true)).collect();
+        for i in 1..12 {
+            crate::imports::set_allowed(&app.imports, &app.store, &ids[i], &ids[i - 1], "boss").unwrap();
+            let range = if i == 1 { "A1" } else { "C1" };
+            edit(&app, &ids[i], &mut tabs[i], "cell.set", formula(&ids[i - 1], range));
+            assert!(wait_secs(10, || live_at(&app, &ids[i], "C1") == Value::number(1.0)), "{} reads", names[i]);
+        }
+        std::thread::sleep(Duration::from_millis(3500));
+        let n = announced(&app);
+
+        edit(&app, &ids[0], &mut tabs[0], "cell.set", json!({"cell": "A1", "input": "42"}));
+        assert!(wait_secs(60, || live_at(&app, &ids[9], "C1") == Value::number(42.0)), "the 10th file shows the edit");
+        std::thread::sleep(Duration::from_millis(4000));
+        assert_eq!(live_at(&app, &ids[10], "C1"), Value::number(1.0), "the 11th does not");
+        assert_eq!(live_at(&app, &ids[11], "C1"), Value::number(1.0));
+        assert_eq!(announced(&app) - n, 9, "one message per hop, none past the limit");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

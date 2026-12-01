@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use egui::{Align2, Color32, RichText, Sense, Ui, vec2};
+use egui::{Color32, RichText, Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
 use wasm_bindgen::JsCast;
 
@@ -16,7 +16,7 @@ use crate::house;
 use crate::theme;
 
 /// Colours people can pick (the same ones the server hands out).
-const COLOURS: [&str; 8] = ["#D93025", "#188038", "#E37400", "#9334E6", "#007B83", "#E52592", "#B06000", "#5F6368"];
+const COLOURS: [starbase_design::Hex; 8] = starbase_design::people::PALETTE;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Me {
@@ -24,11 +24,15 @@ pub struct Me {
     pub name: String,
     pub colour: String,
     pub owner: bool,
+    /// The server's version of the name/colour; sent back as `If-Match` when they are saved.
+    pub version: String,
 }
 
 thread_local! {
     static ME: RefCell<Option<Me>> = const { RefCell::new(None) };
     /// Set when a request came back "please sign in".
+    /// The People dialog's link-preview checkbox as last drawn, for the test hook (None until drawn).
+    static LINK_PREVIEW_SHOWN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static SIGN_IN: RefCell<bool> = const { RefCell::new(false) };
     /// Set when a request came back "please sign in" for a single sign-on session that can be
     /// renewed at the provider without asking (files.rs `fetch`).
@@ -65,7 +69,18 @@ pub fn ask_sign_in() {
 /// Opens one of the avatar menu's dialogs, as the menu does (the test hook: `account:profile`,
 /// `account:password`, `account:people`).
 pub fn request(ctx: &egui::Context, what: &str) -> Result<(), String> {
-    if !matches!(what, "profile" | "password" | "people" | "storage" | "backups" | "devices" | "twostep") {
+    if what == "avatar" {
+        if me().is_none() {
+            return Err("not signed in: no picture to change".into());
+        }
+        crate::avatar::open();
+        ctx.request_repaint();
+        return Ok(());
+    }
+    if !matches!(
+        what,
+        "profile" | "password" | "people" | "storage" | "backups" | "devices" | "refocus" | "settings" | "photos-settings" | "server-settings" | "twostep"
+    ) {
         return Err(format!("no account dialog `{what}`"));
     }
     ctx.data_mut(|m| m.insert_temp(egui::Id::unique(REQUEST), what.to_string()));
@@ -107,19 +122,26 @@ fn renewing_since() -> Option<f64> {
 }
 
 pub fn parse_colour(hex: &str) -> Color32 {
-    let h = hex.trim_start_matches('#');
-    let p = |i: usize| u8::from_str_radix(h.get(i..i + 2).unwrap_or("80"), 16).unwrap_or(0x80);
-    Color32::from_rgb(p(0), p(2), p(4))
+    starbase_design::ui::person_colour(hex, "")
 }
 
 /// A round avatar with the first letter of `name`. Returns its response (hover, click).
 pub fn avatar(ui: &mut Ui, name: &str, colour: &str, size: f32) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-    let p = ui.painter();
-    p.circle_filled(rect.center(), size / 2.0, parse_colour(colour));
-    let letter: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
-    p.text(rect.center(), Align2::CENTER_CENTER, letter, egui::FontId::proportional(size * 0.5), Color32::WHITE);
-    r
+    starbase_design::ui::avatar(ui, name, colour, size)
+}
+
+/// Shown when a save was refused or a re-read found newer values (another device changed them).
+const CHANGED_ELSEWHERE: &str = "Changed on another device";
+
+/// For the test hook: how often the open tab was re-read on regaining focus, and saves refused (409).
+#[derive(Clone, Default)]
+struct SyncState {
+    refreshes: u32,
+    conflicts: u32,
+}
+
+thread_local! {
+    static SYNC_STATE: RefCell<SyncState> = RefCell::new(SyncState::default());
 }
 
 /// The account menu's id (egui popup memory), so the test hook can open it and say if it's open.
@@ -141,6 +163,24 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         "user": me().map(|m| json!({ "username": m.username, "name": m.name })),
         "signInPage": page,
         "menuOpen": egui::Popup::is_id_open(ctx, menu_id()),
+        "avatar": crate::avatar::test_state(),
+        "linkPreviewChecked": LINK_PREVIEW_SHOWN.with(std::cell::Cell::get),
+        "folders": FOLDERS_STATE.with(|s| s.borrow().clone()),
+        "storageStored": storage_stored(),
+        "storage": STORAGE_STATE.with(|s| s.borrow().clone()),
+        "backupFolders": BACKUP_FOLDERS_STATE.with(|s| s.borrow().clone()),
+        "backupNote": BACKUP_NOTE_STATE.with(|s| s.borrow().clone()),
+        "settingsSync": SYNC_STATE.with(|s| {
+            let s = s.borrow();
+            json!({ "refreshes": s.refreshes, "conflicts": s.conflicts, "meVersion": me().map(|m| m.version), "toast": house::toast_text() })
+        }),
+        "aiTags": crate::aitags::test_state(),
+        // Settings > Photos "Scan for new photos now": `{said, running}` (card 127).
+        "photosScan": ctx
+            .data(|d| d.get_temp::<(String, bool, Option<f32>)>(egui::Id::unique(PHOTOS_SCAN_SAID)))
+            .map(|(said, running, _)| json!({"said": said, "running": running})),
+        "photosForget": PHOTOS_FORGET_STATE.with(|s| s.borrow().clone()),
+        "settingsDialog": SETTINGS_DIALOG.with(|s| s.borrow().clone()),
         "next": crate::continueto::from_address(),
     })
 }
@@ -156,17 +196,50 @@ pub fn open_menu(ctx: &egui::Context) -> Result<(), String> {
 }
 
 /// What the avatar menu asked for (in egui memory, picked up by `Account::logic`).
+pub(crate) const FACES_SETTINGS_CHANGED: &str = "starbase_faces_settings_changed";
+pub(crate) const LIBRARY_SETTINGS_CHANGED: &str = "starbase_library_settings_changed";
+thread_local! {
+    /// The Storage tab's "Stored on the server in …" line, for the test hook.
+    static STORAGE_STORED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// The test hook's copy of the Storage tab's "Stored on the server in …" line.
+pub(crate) fn storage_stored() -> String {
+    STORAGE_STORED.with(|s| s.borrow().clone())
+}
+
+/// "Stored on the server in <data folder name>/<user>": only the last part of the data folder.
+fn stored_line(location: &str, username: &str) -> String {
+    let folder = location.trim_end_matches('/').rsplit('/').next().filter(|f| !f.is_empty()).unwrap_or("the data folder");
+    if username.is_empty() { format!("Stored on the server in {folder}") } else { format!("Stored on the server in {folder}/{username}") }
+}
+
+const PHOTOS_AVAILABLE: &str = "starbase_photos_available";
+use crate::house::PHOTOS_SCAN_SAID;
+
+fn browser_settings() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok()?
+}
+
+pub(crate) fn photos_available() -> bool {
+    browser_settings().and_then(|storage| storage.get_item(PHOTOS_AVAILABLE).ok().flatten()).as_deref() != Some("0")
+}
+
 const REQUEST: &str = "starsheets_account_request";
 
 /// The avatars at the right of the title row: the other people in this file (left of Share),
 /// drawn by `others_ui`, and yours with its menu (`me_ui`, at the far right).
 pub fn me_ui(ui: &mut Ui) {
     let Some(me) = me() else { return };
-    let r = avatar(ui, &me.name, &me.colour, 32.0).on_hover_text(format!("{} ({})", me.name, me.username));
+    let r = crate::avatar::show(ui, &me.username, &me.name, &me.colour, starbase_design::topbar::ACCOUNT)
+        .on_hover_text(format!("{} ({})", me.name, me.username));
     let ask = |ui: &Ui, what: &str| ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(REQUEST), what.to_string()));
+    house::target(ui.ctx(), "account:avatar", r.rect);
+    if r.secondary_clicked() {
+        ask(ui, "settings");
+    }
     // Google's account menu: who you are at the top (username, a big avatar, "Hi, name!") with
-    // the main account button under it, then the rest, then Sign out. Always the light house
-    // colours, whatever the computer's theme.
+    // the main account button under it, then the rest, then Sign out.
     egui::Popup::menu(&r).id(menu_id()).show(|ui| {
         house::menu(ui, 300.0);
         house::menu_inset(ui, |ui| {
@@ -174,11 +247,18 @@ pub fn me_ui(ui: &mut Ui) {
                 ui.add_space(house::S);
                 house::note(ui, &me.username);
                 ui.add_space(house::M);
-                avatar(ui, &me.name, &me.colour, 64.0);
+                // Your picture (or letter), with the pencil that opens the picture editor.
+                let big = crate::avatar::show(ui, &me.username, &me.name, &me.colour, 64.0);
+                if crate::avatar::edit_button(ui, big.rect) {
+                    crate::avatar::open();
+                    ui.close();
+                }
                 ui.add_space(house::S);
-                ui.label(RichText::new(format!("Hi, {}!", me.name)).size(22.0).color(theme::TEXT));
+                ui.label(RichText::new(format!("Hi, {}!", me.name)).size(22.0).color(theme::text()));
                 ui.add_space(house::M);
-                if ui.add(house::secondary("Your name and colour")).clicked() {
+                let profile = ui.add(house::secondary("Your name and colour"));
+                house::target(ui.ctx(), "account:profile", profile.rect);
+                if profile.clicked() {
                     ask(ui, "profile");
                     ui.close();
                 }
@@ -201,11 +281,8 @@ pub fn me_ui(ui: &mut Ui) {
         if house::menu_row(ui, Some(""), "Your devices…", "", true) {
             ask(ui, "devices");
         }
-        if me.owner && house::menu_row(ui, Some("folder"), "Where files are kept…", "", true) {
-            ask(ui, "storage");
-        }
-        if me.owner && house::menu_row(ui, Some("history"), "Backups…", "", true) {
-            ask(ui, "backups");
+        if house::menu_row(ui, Some("settings"), "Settings…", "", true) {
+            ask(ui, "settings");
         }
         if me.owner && house::menu_row(ui, Some("group"), "People…", "", true) {
             ask(ui, "people");
@@ -221,16 +298,22 @@ pub fn me_ui(ui: &mut Ui) {
 pub fn others_ui(ui: &mut Ui) {
     let others = crate::live::others();
     for p in others.iter().rev().take(5) {
-        avatar(ui, &p.name, &p.colour, 30.0).on_hover_text(format!("{} is here", p.name));
+        crate::avatar::show(ui, &p.username, &p.name, &p.colour, 30.0).on_hover_text(format!("{} is here", p.name));
         ui.add_space(2.0);
     }
     if others.len() > 5 {
-        ui.label(RichText::new(format!("+{}", others.len() - 5)).size(house::NOTE).color(theme::TEXT_DIM))
+        ui.label(RichText::new(format!("+{}", others.len() - 5)).size(house::NOTE).color(theme::text_dim()))
             .on_hover_text(others[5..].iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("\n"));
     }
 }
 
 enum Reply {
+    /// Server folders (card 116, owner) and what to say; or this account's one-time notes (`true`).
+    ServerFolders(Json, Option<String>, bool),
+    /// A settings save was refused (409): another device changed them first. The answer holds what is there now (`current` = backups, `user` = account).
+    Conflict(Json),
+    /// The account details as the server has them now (read when the window regains focus).
+    MeFresh(Option<Me>),
     Info {
         auth: bool,
         setup: bool,
@@ -246,6 +329,7 @@ enum Reply {
         signed_in: bool,
         sso: Option<Sso>,
     },
+    LinkPreview(bool),
     Signup {
         on: bool,
         code: String,
@@ -272,6 +356,18 @@ enum Reply {
     Restarting,
     /// Backup settings and how the last one went (GET /api/backup).
     Backup(Json),
+    FaceSettings(Json),
+    /// AI tag settings, download and progress (GET/POST /api/photos/tags).
+    TagSettings(Json),
+    LibraryRoots(Json),
+    Paths(Json, Option<String>),
+    PathFolders(String, String, Vec<String>),
+    FaceSettingsChanged(Json),
+    FaceModels,
+    /// A Settings > Photos delete finished (card 147): "faces" or "tags".
+    Forgot(&'static str),
+    BackupEnabled(bool),
+    SettingsSaved(String),
     /// The backups kept (GET /api/backup/list).
     BackupList(Vec<Json>),
     /// Whose folders the backups hold (GET /api/backup/people).
@@ -457,10 +553,42 @@ enum Dialog {
     Profile,
     Password,
     People,
-    Storage,
-    Backups,
+    Settings,
     Devices,
     TwoStep,
+}
+
+/// The folder picker under Settings > Folders: which list, which entry (none = adding), and the
+/// shared picker (card #71) whose places are "" = your own Starbase Drive, otherwise the id of an
+/// assigned folder.
+struct PathEditor {
+    kind: &'static str,
+    id: Option<String>,
+    pick: crate::folderpick::FolderPick,
+}
+
+/// What the snackbar's Undo puts back after a Settings > Folders change: an added folder comes off
+/// the list again (`id` None: found by `path`), a changed one gets its old `path` back.
+#[derive(Clone, Debug, PartialEq)]
+struct PathUndo {
+    kind: &'static str,
+    id: Option<String>,
+    path: String,
+}
+
+thread_local! {
+    /// What the Folders tab shows, for the test hook.
+    static FOLDERS_STATE: RefCell<Json> = const { RefCell::new(Json::Null) };
+    /// Settings > Photos delete dialogs (card 147): `{"ask": null|{"kind", "everyone"}, "said"}`.
+    static PHOTOS_FORGET_STATE: RefCell<Json> = const { RefCell::new(Json::Null) };
+    /// The test hook's view of Where files are kept / first-time setup: the folder chosen,
+    /// "use" or "move", and the open picker's snapshot (null when closed).
+    static STORAGE_STATE: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
+    /// The test hook's view of Settings > Backups > Extra folders as last drawn: each folder's
+    /// account, name, path, included and why (null until the tab has been shown).
+    static BACKUP_NOTE_STATE: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
+    /// (see above) the done message and error shown on the Backups tab, for the test hook.
+    static BACKUP_FOLDERS_STATE: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
 }
 
 #[derive(Default)]
@@ -474,7 +602,10 @@ pub struct Account {
     sso: Option<Sso>,
     /// The owner's sign-up setting, as shown in People.
     signup_on: bool,
+    server_signup_loaded: bool,
+    server_preview_loaded: bool,
     signup_secret: String,
+    link_preview_on: bool,
     dialog: Dialog,
     busy: bool,
     error: Option<String>,
@@ -511,6 +642,8 @@ pub struct Account {
     storage: Option<Json>,
     storage_pick: Option<String>,
     storage_use: bool,
+    /// The shared folder picker (card #71) over Where files are kept / first-time setup.
+    storage_picker: Option<crate::folderpick::FolderPick>,
     /// First-time setup: the setup code the folder list was last asked for with (the server
     /// lists folders only to someone with the code).
     storage_code: String,
@@ -519,6 +652,36 @@ pub struct Account {
     /// Backups (owner): what the server said, the backups kept (None = loading, or not set up),
     /// the form (folder, daily on/off, hour), the recovery key when shown, a key typed to use
     /// backups made before, and the backup a "Restore" was clicked on once.
+    settings_tab: usize,
+    face_settings: Option<Json>,
+    /// "Scan for new photos now" (card 127): runs here, so it works without Photos open.
+    photos_scan: crate::home::PhotosScan,
+    tag_settings: Option<Json>,
+    /// The open "Delete all face data / AI tags?" dialog: kind ("faces"/"tags") and "for everyone".
+    forget_ask: Option<(&'static str, bool)>,
+    forget_said: Option<String>,
+    /// Settings > Folders: the lists, the assigned folders you may pick from, the open picker.
+    paths: Option<Json>,
+    /// The Folders lists were asked for since Settings opened (so "Loading folders…" can ask again if nothing was sent).
+    paths_asked: std::cell::Cell<bool>,
+    mounts: std::collections::BTreeMap<String, String>,
+    path_editor: Option<PathEditor>,
+    /// The row of Settings > Folders asking "Take … off this list?": (list, folder id).
+    remove_ask: Option<(&'static str, String)>,
+    /// Settings > Folders scrolling (card 116): where a jump link asked to go, each section's top
+    /// (inside the scroll area, last frame), how far it is scrolled, and "scroll the open editor in".
+    folders_jump: Option<f32>,
+    folder_tops: [f32; 3],
+    folders_offset: f32,
+    folders_reveal: bool,
+    /// Undo for the folder change on its way to the server, then for the snackbar showing it.
+    undo_next: Option<PathUndo>,
+    path_undo: Option<PathUndo>,
+    /// Card 116: `GET api/server-folders` (owner), the folder to give again on Undo, notes for me.
+    server_folders: Option<Json>,
+    server_undo: Option<(String, String)>,
+    server_undo_next: Option<(String, String)>,
+    shared_notes: Vec<String>,
     backup: Option<Json>,
     backup_list: Option<Vec<Json>>,
     backup_to: String,
@@ -529,6 +692,11 @@ pub struct Account {
     backup_has_old: bool,
     backup_armed: Option<String>,
     backup_polled: f64,
+    /// The next Reply::Backup is the answer to our own save: no "Changed on another device".
+    backup_mine: bool,
+    /// Whether the page had focus last frame (a change from false to true re-reads the open Settings tab).
+    was_focused: bool,
+    tags_polled: f64,
     /// Whose files a restore brings back (owner, sign-in on): the people the backups hold
     /// ({name, account}), and the choice (0 = your own, then each other person, then everyone).
     backup_people: Vec<Json>,
@@ -547,7 +715,14 @@ pub struct Account {
 fn me_from(v: &Json) -> Option<Me> {
     let u = v.as_object()?;
     let s = |k: &str| u.get(k).and_then(Json::as_str).unwrap_or("").to_string();
-    Some(Me { username: s("username"), name: s("name"), colour: s("colour"), owner: u.get("owner").and_then(Json::as_bool).unwrap_or(false) })
+    starbase_design::ui::know_person(&s("username"), &s("colour"));
+    Some(Me {
+        username: s("username"),
+        name: s("name"),
+        colour: s("colour"),
+        owner: u.get("owner").and_then(Json::as_bool).unwrap_or(false),
+        version: s("version"),
+    })
 }
 
 /// Sends a JSON request; `then` turns a good answer into a Reply, errors become Reply::Error.
@@ -559,13 +734,33 @@ fn call(
     body: Option<Json>,
     then: impl FnOnce(Json) -> Reply + 'static,
 ) {
+    call_if(inbox, ctx, method, url, body, None, then);
+}
+
+/// `call` for a settings save: `if_match` is the version the values were read at. When the server
+/// says 409 (changed on another device) the reply is `Reply::Conflict` with what is there now.
+fn call_if(
+    inbox: &Rc<RefCell<Vec<Reply>>>,
+    ctx: &egui::Context,
+    method: Method,
+    url: &str,
+    body: Option<Json>,
+    if_match: Option<String>,
+    then: impl FnOnce(Json) -> Reply + 'static,
+) {
     let (inbox, ctx, url) = (inbox.clone(), ctx.clone(), url.to_string());
     wasm_bindgen_futures::spawn_local(async move {
         let body = body.map(|b| serde_json::to_vec(&b).unwrap_or_default());
-        let reply = match fetch(method, &url, body, None).await {
+        let reply = match fetch(method, &url, body, if_match).await {
             Ok((s, _, bytes)) => {
                 let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
-                if s < 400 { then(v) } else { Reply::Error(v["error"].as_str().map_or(format!("The server said {s}."), str::to_string)) }
+                if s == 409 && (v["current"].is_object() || v["user"].is_object()) {
+                    Reply::Conflict(v)
+                } else if s < 400 {
+                    then(v)
+                } else {
+                    Reply::Error(crate::home::said(&v, s))
+                }
             }
             Err(e) => Reply::Error(e),
         };
@@ -589,6 +784,10 @@ fn ago(secs: f64) -> String {
     format!("{n} {unit}s ago")
 }
 
+fn link_preview_reply(v: Json) -> Reply {
+    Reply::LinkPreview(v["on"].as_bool().unwrap_or(false))
+}
+
 fn signup_reply(v: Json) -> Reply {
     Reply::Signup { on: v["on"].as_bool().unwrap_or(false), code: v["code"].as_str().unwrap_or("").to_string() }
 }
@@ -598,6 +797,49 @@ fn reload() {
     if let Some(w) = web_sys::window() {
         let _ = w.location().reload();
     }
+}
+
+/// The Settings dialog on every tab: centred (the modal does that), 560 px wide and the same
+/// height on every tab, so switching tabs does not make it jump (card 127 step 8). The height is
+/// what the tallest tab (Photos) needs, kept below the window's height.
+const SETTINGS_WIDTH: f32 = 560.0;
+const SETTINGS_HEIGHT: f32 = 640.0;
+
+thread_local! {
+    /// Size and place of the Settings dialog, for the test hook (`account.settingsDialog`).
+    static SETTINGS_DIALOG: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
+    /// The Settings dialog's box last frame: the Undo snackbar sits on its bottom edge (card 116).
+    static SETTINGS_RECT: std::cell::Cell<Option<egui::Rect>> = const { std::cell::Cell::new(None) };
+}
+
+/// Settings tabs (card 116 A3: Server and Storage are sections of Folders now).
+fn settings_labels(owner: bool) -> &'static [&'static str] {
+    if owner { &["Appearance", "Photos", "Folders", "Backups"] } else { &["Appearance", "Photos", "Folders"] }
+}
+
+fn settings_dialog<R>(ctx: &egui::Context, close: &mut bool, body: impl FnOnce(&mut Ui) -> R) -> R {
+    let screen = ctx.content_rect();
+    let height = SETTINGS_HEIGHT.min((screen.height() - 160.0).max(240.0));
+    house::dialog(ctx, "starsheets_settings", SETTINGS_WIDTH, "Settings", Some(close), |ui| {
+        let top = ui.min_rect().top();
+        // A tab taller than the dialog scrolls inside it, so the dialog always fits the window.
+        let out = egui::ScrollArea::vertical().max_height(height - 56.0).auto_shrink([false, true]).show(ui, body).inner;
+        // Pad the body so the dialog is `height` tall in all (title row + tabs + content).
+        let used = ui.min_rect().bottom() - top;
+        if used < height {
+            ui.add_space(height - used);
+        }
+        let r = ui.min_rect();
+        SETTINGS_RECT.with(|c| c.set(Some(r)));
+        SETTINGS_DIALOG.with(|s| {
+            *s.borrow_mut() = json!({
+                "width": r.width(),
+                "height": r.height(),
+                "centreOffset": [r.center().x - screen.center().x, (r.center().y + 20.0) - screen.center().y],
+            })
+        });
+        out
+    })
 }
 
 impl Account {
@@ -621,10 +863,54 @@ impl Account {
                 sso: sso_from(&v["sso"]),
             });
         }
+        self.photos_scan.tick(ctx, &crate::store::Backend::default());
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        // A tab switched back to counts as focus coming back (the window keeps its focus when only the tab changes).
+        let shown = web_sys::window()
+            .map(|w| {
+                let k = wasm_bindgen::JsValue::from_str("__ssShown");
+                let on = js_sys::Reflect::get(&w, &k).map(|v| v.is_truthy()).unwrap_or(false);
+                if on {
+                    let _ = js_sys::Reflect::set(&w, &k, &wasm_bindgen::JsValue::FALSE);
+                }
+                on
+            })
+            .unwrap_or(false);
+        if (focused && !self.was_focused) || shown {
+            self.refocus(ctx);
+        }
+        self.was_focused = focused;
         let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
         for r in replies {
             self.busy = false;
             match r {
+                Reply::Conflict(v) => {
+                    SYNC_STATE.with(|s| s.borrow_mut().conflicts += 1);
+                    if v["current"].is_object() {
+                        self.backup_mine = false;
+                        self.fill_backup_form(&v["current"]);
+                        self.backup = Some(v["current"].clone());
+                    } else if let Some(me) = me_from(&v["user"]) {
+                        self.name = me.name.clone();
+                        self.colour = me.colour.clone();
+                        ME.with(|m| *m.borrow_mut() = Some(me));
+                    }
+                    self.error = None;
+                    self.done = None;
+                    house::toast(ctx, CHANGED_ELSEWHERE);
+                }
+                Reply::MeFresh(fresh) => {
+                    if let (Some(fresh), Some(old)) = (fresh, me())
+                        && fresh.version != old.version
+                    {
+                        if self.dialog == Dialog::Profile {
+                            self.name = fresh.name.clone();
+                            self.colour = fresh.colour.clone();
+                            house::toast(ctx, CHANGED_ELSEWHERE);
+                        }
+                        ME.with(|m| *m.borrow_mut() = Some(fresh));
+                    }
+                }
                 Reply::Info { auth, setup, signup, signup_code, signed_in, user, sso } => {
                     self.auth = auth;
                     self.signup = signup;
@@ -736,10 +1022,13 @@ impl Account {
                 Reply::Backup(v) => {
                     let was_running = self.backup.as_ref().is_some_and(|b| b["running"].as_bool().unwrap_or(false));
                     let first = self.backup.is_none();
-                    if first {
-                        self.backup_to = v["to"].as_str().filter(|t| !t.is_empty()).or(v["suggest"].as_str()).unwrap_or("").to_string();
-                        self.backup_on = v["on"].as_bool().unwrap_or(true) || !v["set_up"].as_bool().unwrap_or(false);
-                        self.backup_hour = v["hour"].as_u64().unwrap_or(3).min(23) as usize;
+                    let mine = std::mem::take(&mut self.backup_mine);
+                    let changed = !first && v["version"] != self.backup.as_ref().map_or(Json::Null, |b| b["version"].clone());
+                    if changed && !mine {
+                        house::toast(ctx, CHANGED_ELSEWHERE);
+                    }
+                    if first || changed {
+                        self.fill_backup_form(&v);
                     }
                     let set_up = v["set_up"].as_bool().unwrap_or(false);
                     let finished = was_running && !v["running"].as_bool().unwrap_or(false);
@@ -759,10 +1048,74 @@ impl Account {
                         }
                     }
                 }
+                Reply::FaceSettings(v) => self.face_settings = Some(v),
+                Reply::TagSettings(v) => self.tag_settings = Some(v),
+                Reply::Forgot(kind) => {
+                    self.busy = false;
+                    let said = if kind == "faces" { "Face data deleted" } else { "AI tags deleted" };
+                    house::snackbar(ctx, said, None);
+                    self.forget_said = Some(said.to_string());
+                    call(&self.inbox, ctx, Method::Get, "api/photos/faces", None, Reply::FaceSettings);
+                    call(&self.inbox, ctx, Method::Get, "api/photos/tags", None, Reply::TagSettings);
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FACES_SETTINGS_CHANGED), true));
+                }
+                Reply::LibraryRoots(value) => {
+                    self.mounts = serde_json::from_value(value["mounts"].clone()).unwrap_or_default();
+                    // Card 116: a picker opened before the list arrived (e.g. just after the owner's
+                    // Add) offers the new folders too, not only Starbase Drive.
+                    let places = self.mount_places();
+                    if let Some(editor) = &mut self.path_editor {
+                        editor.pick.set_places(places);
+                    }
+                }
+                Reply::Paths(value, said) => {
+                    self.paths = Some(value);
+                    if let Some(said) = said {
+                        self.path_editor = None;
+                        self.remove_ask = None;
+                        self.path_undo = self.undo_next.take();
+                        house::snackbar(ctx, &said, self.path_undo.is_some().then_some("Undo"));
+                        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(LIBRARY_SETTINGS_CHANGED), true));
+                    }
+                }
+                Reply::ServerFolders(value, said, notes) => {
+                    if notes {
+                        self.shared_notes = serde_json::from_value(value["folders"].clone()).unwrap_or_default();
+                    } else {
+                        self.server_folders = Some(value);
+                        self.busy = false;
+                        if let Some(said) = said {
+                            self.server_undo = self.server_undo_next.take();
+                            house::snackbar(ctx, &said, self.server_undo.is_some().then_some("Undo"));
+                            // The account's own lists see the new folder at once.
+                            self.load_paths(ctx);
+                        }
+                    }
+                }
+                Reply::PathFolders(root, at, children) => {
+                    if let Some(editor) = self.path_editor.as_mut() {
+                        let folders = children.into_iter().map(crate::folderpick::Folder::named).collect();
+                        editor.pick.set_folders(&root, &at, folders);
+                    }
+                }
+                Reply::FaceSettingsChanged(v) => {
+                    self.face_settings = Some(v);
+                    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(FACES_SETTINGS_CHANGED), true));
+                }
+                Reply::FaceModels => call(&self.inbox, ctx, Method::Get, "api/photos/faces", None, Reply::FaceSettings),
+                Reply::BackupEnabled(enabled) => {
+                    if let Some(v) = &mut self.backup {
+                        v["enabled"] = json!(enabled);
+                    }
+                    self.backup_mine = true;
+                    call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
+                    self.done = Some(if enabled { "Backups enabled." } else { "Backups turned off." }.into());
+                }
                 Reply::BackupList(l) => self.backup_list = Some(l),
                 Reply::BackupPeople(p) => self.backup_people = p,
                 Reply::BackupKey(k) => self.backup_key = Some(k),
                 Reply::BackupDone(msg) => {
+                    self.backup_mine = true;
                     self.done = Some(msg);
                     self.error = None;
                     self.backup_old_key.clear();
@@ -774,8 +1127,14 @@ impl Account {
                     self.dialog = Dialog::None;
                     self.restarting = Some(ctx.input(|i| i.time));
                 }
+                Reply::LinkPreview(on) => {
+                    self.link_preview_on = on;
+                    self.server_preview_loaded = true;
+                }
+                Reply::SettingsSaved(message) => self.done = Some(message),
                 Reply::Signup { on, code } => {
                     self.signup_on = on;
+                    self.server_signup_loaded = true;
                     self.signup_secret = code;
                 }
                 Reply::Devices(list) => self.devices = Some(list),
@@ -796,7 +1155,13 @@ impl Account {
                     self.error = None;
                     self.load_devices(ctx);
                 }
-                Reply::Error(e) => self.error = Some(e),
+                Reply::Error(e) => {
+                    self.error = Some(e);
+                    // A failed save must not leave a switch (Backups > Extra folders) in the new position.
+                    if self.backup.is_some() {
+                        call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
+                    }
+                }
                 Reply::Done(msg) => {
                     self.done = Some(msg);
                     self.error = None;
@@ -809,6 +1174,7 @@ impl Account {
         }
         if let Some(req) = ctx.data_mut(|m| m.remove_temp::<String>(egui::Id::unique(REQUEST))) {
             match req.as_str() {
+                "refocus" => self.refocus(ctx),
                 "profile" => self.open(Dialog::Profile),
                 "password" => self.open(Dialog::Password),
                 "twostep" => {
@@ -819,19 +1185,37 @@ impl Account {
                     self.code.clear();
                     call(&self.inbox, ctx, Method::Get, "api/info", None, |v| Reply::TwoStepState(v["two_step"].as_bool().unwrap_or(false)));
                 }
-                "storage" => {
-                    self.open(Dialog::Storage);
-                    self.load_storage(ctx);
-                }
-                "backups" => {
-                    self.open(Dialog::Backups);
+                "settings" | "photos-settings" | "folders" | "backups" | "server-settings" | "storage" => {
+                    self.open(Dialog::Settings);
+                    let owner = me().is_some_and(|m| m.owner);
+                    self.settings_tab = match req.as_str() {
+                        "photos-settings" => 1,
+                        "folders" => 2,
+                        "backups" if owner => 3,
+                        // The Server and Storage tabs became sections of Folders (card 116).
+                        "server-settings" | "storage" if owner => 2,
+                        _ => 0,
+                    };
+                    self.face_settings = None;
+                    call(&self.inbox, ctx, Method::Get, "api/photos/faces", None, Reply::FaceSettings);
+                    self.tag_settings = None;
+                    call(&self.inbox, ctx, Method::Get, "api/photos/tags", None, Reply::TagSettings);
+                    self.paths = None;
+                    self.paths_asked.set(false);
+                    self.path_editor = None;
+                    if self.settings_tab == 2 {
+                        self.load_paths(ctx);
+                    }
                     self.backup = None;
                     self.backup_list = None;
                     self.backup_key = None;
                     self.backup_armed = None;
                     self.backup_people.clear();
                     self.backup_whose = 0;
-                    call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
+                    if owner {
+                        call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
+                        self.load_owner_tab(ctx);
+                    }
                 }
                 "devices" => {
                     self.open(Dialog::Devices);
@@ -841,7 +1225,6 @@ impl Account {
                 "people" => {
                     self.open(Dialog::People);
                     call(&self.inbox, ctx, Method::Get, "api/users", None, people_from);
-                    call(&self.inbox, ctx, Method::Get, "api/signup/settings", None, signup_reply);
                 }
                 "signout" => call(&self.inbox, ctx, Method::Post, "api/logout", None, |v| {
                     Reply::SignedOut(v["logout_url"].as_str().filter(|u| u.starts_with("https://") || u.starts_with("http://")).map(str::to_string))
@@ -931,6 +1314,27 @@ impl Account {
         ctx.request_repaint_after(std::time::Duration::from_millis(1000));
     }
 
+    /// Puts what the server holds (GET api/backup) into the Backups form.
+    fn fill_backup_form(&mut self, v: &Json) {
+        self.backup_to = v["to"].as_str().filter(|t| !t.is_empty()).or(v["suggest"].as_str()).unwrap_or("").to_string();
+        self.backup_on = v["on"].as_bool().unwrap_or(true) || !v["set_up"].as_bool().unwrap_or(false);
+        self.backup_hour = v["hour"].as_u64().unwrap_or(3).min(23) as usize;
+    }
+
+    /// The page has focus again (or was shown again): read the open Settings tab afresh, so a
+    /// window left open on this laptop shows what another laptop changed. Backups and "Your name
+    /// and colour" are the tabs with values that live on the server.
+    fn refocus(&mut self, ctx: &egui::Context) {
+        SYNC_STATE.with(|s| s.borrow_mut().refreshes += 1);
+        match self.dialog {
+            Dialog::Settings if self.settings_tab == 3 && self.backup.is_some() => {
+                call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
+            }
+            Dialog::Profile => call(&self.inbox, ctx, Method::Get, "api/info", None, |v| Reply::MeFresh(me_from(&v["user"]))),
+            _ => {}
+        }
+    }
+
     fn open(&mut self, d: Dialog) {
         if self.dialog == d {
             return;
@@ -959,9 +1363,7 @@ impl Account {
     }
 
     fn field(ui: &mut Ui, text: &mut String, hint: &str, password: bool) -> egui::Response {
-        ui.add(
-            egui::TextEdit::singleline(text).password(password).hint_text(hint).desired_width(f32::INFINITY).margin(vec2(house::M, house::S + 1.0)),
-        )
+        if password { house::password_box(ui, hint, text, hint) } else { house::text_box(ui, hint, text, hint) }
     }
 
     fn messages(&self, ui: &mut Ui) {
@@ -995,124 +1397,959 @@ impl Account {
             Dialog::Profile => self.profile(ctx),
             Dialog::Password => self.change_password(ctx),
             Dialog::People => self.people(ctx),
-            Dialog::Storage => self.storage_ui(ctx),
-            Dialog::Backups => self.backups_ui(ctx),
+            Dialog::Settings => self.settings_ui(ctx),
             Dialog::Devices => self.devices_ui(ctx),
             Dialog::TwoStep => self.two_step_ui(ctx),
         }
         self.restarting_ui(ctx);
+        house::show_toast(ctx);
+        crate::avatar::editor_ui(ctx);
     }
 
     fn load_storage(&mut self, ctx: &egui::Context) {
         self.storage = None;
         self.storage_pick = None;
         self.storage_use = false;
+        self.storage_picker = None;
         call(&self.inbox, ctx, Method::Get, "api/storage", None, Reply::Storage);
+    }
+
+    /// Opens the folder picker over the folders the server can reach (`prefix`: test targets).
+    fn open_storage_picker(&mut self, prefix: &str) {
+        use crate::folderpick::{FolderPick, Place};
+        let Some(v) = &self.storage else { return };
+        let location = v["location"].as_str().unwrap_or("the server").to_string();
+        let at = self.storage_pick.clone().unwrap_or_default();
+        let at = if storage_folders(v, "folders").contains(&at) { at } else { String::new() };
+        let mut pick = FolderPick::new("Choose where files are kept", "Use", prefix, vec![Place { id: String::new(), label: location }], "", &at);
+        let (folders, here) = storage_children(v, &at);
+        pick.set_folders("", &at, folders);
+        pick.block_here("", &at, here);
+        self.storage_picker = Some(pick);
+    }
+
+    /// The open storage picker: browse (from the list the server already sent), cancel, or take
+    /// the chosen folder (the confirm button underneath still has to be pressed).
+    fn storage_picker_ui(&mut self, ctx: &egui::Context) {
+        use crate::folderpick::Ask;
+        STORAGE_STATE.with(|s| {
+            *s.borrow_mut() =
+                json!({ "pick": self.storage_pick, "use": self.storage_use, "picker": self.storage_picker.as_ref().map(|p| p.snapshot()) })
+        });
+        let (Some(pick), Some(v)) = (self.storage_picker.as_mut(), self.storage.as_ref()) else { return };
+        match pick.show(ctx) {
+            None => {}
+            Some(Ask::Browse { place, at }) => {
+                let (folders, here) = storage_children(v, &at);
+                pick.set_folders(&place, &at, folders);
+                pick.block_here(&place, &at, here);
+                ctx.request_repaint();
+            }
+            Some(Ask::Cancel) => self.storage_picker = None,
+            Some(Ask::Use { at, .. }) => {
+                self.storage_use = storage_has_files(v, &at);
+                self.storage_pick = Some(at);
+                self.folders_reveal = true;
+                self.storage_picker = None;
+            }
+        }
     }
 
     /// Where files are kept (owner): the folder in use, and a list of the folders the server can
     /// reach to choose another. Files move there (or, if StarSheets files are already there,
     /// StarSheets can switch to those); the server then restarts.
-    fn storage_ui(&mut self, ctx: &egui::Context) {
-        let mut close = false;
-        let mut cancel = false;
-        let mut go = false;
-        let v = self.storage.clone();
-        house::dialog(ctx, "starsheets_storage", 540.0, "Where files are kept", Some(&mut close), |ui| {
-            let Some(v) = &v else {
-                ui.label(RichText::new("Loading…").color(theme::TEXT_DIM));
-                return;
-            };
-            let location = v["location"].as_str().unwrap_or("the server");
-            let current = v["current"].as_str().unwrap_or("");
-            let here = |p: &str| if p.is_empty() { location.to_string() } else { format!("{location} › {}", p.replace('/', " › ")) };
-            house::text(ui, &format!("Now: {}", here(current)));
+    /// A storage choice is waiting for Cancel / Use this folder.
+    fn storage_pending(&self) -> bool {
+        let Some(v) = &self.storage else { return false };
+        self.storage_pick.as_ref().is_some_and(|p| p != v["current"].as_str().unwrap_or(""))
+    }
+
+    /// Storage used (owner, in Settings > Folders): where files are kept and choosing another
+    /// folder. Returns the rect of its own Cancel / Use bar when one is showing.
+    fn storage_body(&mut self, ui: &mut Ui, ctx: &egui::Context) -> Option<egui::Rect> {
+        let v = self.storage.clone()?;
+        let location = v["location"].as_str().unwrap_or("the server");
+        let current = v["current"].as_str().unwrap_or("");
+        let here = |p: &str| if p.is_empty() { location.to_string() } else { format!("{location} › {}", p.replace('/', " › ")) };
+        let heading = house::section(ui, "Where files are kept");
+        house::target(ctx, "settings:storage", heading.rect);
+        // Card #145: where this account's Starbase Drive really is, by the data folder's own name (never a host path).
+        let username = me().map(|m| m.username).unwrap_or_default();
+        let stored = stored_line(location, &username);
+        let line = ui.label(RichText::new(&stored).small().color(theme::text_dim()));
+        house::target(ctx, "settings:storage:stored", line.rect);
+        STORAGE_STORED.with(|s| *s.borrow_mut() = stored);
+        house::gap(ui);
+        let pick = self.storage_pick.clone().unwrap_or_else(|| current.to_string());
+        let hint = if pick == current {
+            "These are the folders the server can reach; to offer others, give the server a bigger folder when it's installed.".to_string()
+        } else {
+            format!("Chosen: {}", here(&pick))
+        };
+        let r = house::button_row(ui, "settings:storage:choose", &format!("Now: {}", here(current)), &hint, "Choose folder…", !self.busy);
+        if r.clicked() {
+            self.open_storage_picker("settings:storage");
+        }
+        if pick == current {
+            return None;
+        }
+        let top = ui.cursor().top();
+        house::gap(ui);
+        if storage_has_files(&v, &pick) {
+            ui.radio_value(
+                &mut self.storage_use,
+                true,
+                "Use the Starbase files already in that folder (accounts there too: you may need to sign in again)",
+            );
+            ui.radio_value(&mut self.storage_use, false, "Move my files there");
+        } else {
             house::note(
                 ui,
-                "Choose another folder below. These are the folders the server can reach; to offer others, give the server a bigger folder when it's installed.",
+                "Your spreadsheets, folders, versions, bin and accounts move there. Nobody can have a spreadsheet open while it happens; Starbase restarts afterwards (a few seconds).",
             );
-            house::gap(ui);
-            let folders: Vec<String> = v["folders"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
-            let with_files: Vec<String> = v["has_files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
-            let pick = self.storage_pick.clone().unwrap_or_default();
-            egui::Frame::NONE.stroke(egui::Stroke::new(1.0, theme::DIVIDER)).corner_radius(8).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
-                egui::ScrollArea::vertical().max_height(280.0).min_scrolled_height(280.0).auto_shrink([false, false]).show(ui, |ui| {
-                    for f in std::iter::once(String::new()).chain(folders.iter().cloned()) {
-                        let depth = if f.is_empty() { 0 } else { f.matches('/').count() + 1 };
-                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
-                        let p = ui.painter().clone();
-                        if pick == f {
-                            p.rect_filled(r, 6, theme::SHARE);
-                        } else if resp.hovered() {
-                            p.rect_filled(r, 6, theme::MENU_HOVER);
-                        }
-                        let x = r.left() + 8.0 + depth as f32 * 18.0;
-                        if let Some(img) = crate::icons::icon("folder") {
-                            img.paint_at(ui, egui::Rect::from_center_size(egui::pos2(x + 10.0, r.center().y), vec2(18.0, 18.0)));
-                        }
-                        let mut label = if f.is_empty() { format!("{location} (the top)") } else { f.rsplit('/').next().unwrap_or(&f).to_string() };
-                        if f == current {
-                            label.push_str("  · in use");
-                        } else if with_files.contains(&f) || (f.is_empty() && v["top_has_files"].as_bool().unwrap_or(false)) {
-                            label.push_str("  · has Starbase files");
-                        }
-                        p.text(egui::pos2(x + 28.0, r.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.0), theme::TEXT);
-                        if resp.clicked() {
-                            self.storage_pick = Some(f.clone());
-                            self.storage_use = with_files.contains(&f) || (f.is_empty() && v["top_has_files"].as_bool().unwrap_or(false));
-                        }
-                    }
+        }
+        let act = house::actions(ui, &["Cancel", "Use this folder"]);
+        let bar = egui::Rect::from_min_max(egui::pos2(ui.min_rect().left(), top), egui::pos2(ui.min_rect().right(), ui.cursor().top()));
+        if self.folders_reveal {
+            // Opened editors scroll to the top of the area (card 116 A3).
+            ui.scroll_to_rect(bar, Some(egui::Align::TOP));
+            self.folders_reveal = false;
+        }
+        self.storage_act(ctx, act);
+        Some(bar)
+    }
+
+    fn storage_act(&mut self, ctx: &egui::Context, act: Option<usize>) {
+        match act {
+            Some(0) => self.storage_pick = None,
+            Some(_) if !self.busy => {
+                self.busy = true;
+                self.error = None;
+                let body = json!({ "folder": self.storage_pick.clone().unwrap_or_default(), "mode": if self.storage_use { "use" } else { "move" } });
+                call(&self.inbox, ctx, Method::Post, "api/storage", Some(body), |v| {
+                    if v["restarting"].as_bool().unwrap_or(false) { Reply::Restarting } else { Reply::Reload }
                 });
-            });
-            let target_has = with_files.contains(&pick) || (pick.is_empty() && v["top_has_files"].as_bool().unwrap_or(false));
-            if pick != current {
-                house::gap(ui);
-                if target_has {
-                    ui.radio_value(
-                        &mut self.storage_use,
-                        true,
-                        "Use the Starbase files already in that folder (accounts there too: you may need to sign in again)",
-                    );
-                    ui.radio_value(&mut self.storage_use, false, "Move my files there");
-                } else {
-                    house::note(
-                        ui,
-                        "Your spreadsheets, folders, versions, bin and accounts move there. Nobody can have a spreadsheet open while it happens; Starbase restarts afterwards (a few seconds).",
-                    );
-                }
             }
-            self.messages(ui);
-            match house::actions(ui, &["Cancel", "Use this folder"]) {
-                Some(0) => cancel = true,
-                Some(_) => go = pick != current,
-                None => {}
-            }
-        });
-        if close || cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.dialog = Dialog::None;
-        } else if go && !self.busy {
-            self.busy = true;
-            self.error = None;
-            let body = json!({ "folder": self.storage_pick.clone().unwrap_or_default(), "mode": if self.storage_use { "use" } else { "move" } });
-            call(&self.inbox, ctx, Method::Post, "api/storage", Some(body), |v| {
-                if v["restarting"].as_bool().unwrap_or(false) { Reply::Restarting } else { Reply::Reload }
-            });
+            _ => {}
         }
     }
 
     /// Backups (owner): where they go, once a day at what hour, the recovery key, how the last
     /// one went, "Back up now", and the backups kept, each with "Restore" (copies your files from
     /// then into a new folder; nothing is overwritten). See the server's backup.rs.
+    fn load_owner_tab(&mut self, ctx: &egui::Context) {
+        if self.settings_tab == 2 {
+            self.server_signup_loaded = false;
+            self.server_preview_loaded = false;
+            call(&self.inbox, ctx, Method::Get, "api/signup/settings", None, signup_reply);
+            call(&self.inbox, ctx, Method::Get, "api/link-preview/settings", None, link_preview_reply);
+            self.load_storage(ctx);
+        }
+    }
+
+    /// "Joining and links" (owner, card 116 A3, pending James): the Sign-up and Link previews
+    /// switches that had their own Server tab, now at the end of Server folders.
+    fn joining_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let mut save_signup = false;
+        let mut save_preview = false;
+        {
+            let heading = house::section(ui, "Joining and links");
+            house::target(ctx, "settings:folders:joining", heading.rect);
+            if !self.server_signup_loaded || !self.server_preview_loaded {
+                house::note(ui, "Loading server settings…");
+                return;
+            }
+            house::gap(ui);
+            let signup = house::switch_row(
+                ui,
+                "settings:signup",
+                "Let people make their own account",
+                "Adds a sign-up choice to the sign-in box. Only turn this on if strangers can't reach your server, or set a code.",
+                &mut self.signup_on,
+                true,
+            );
+            let mut changed = signup.changed();
+            if self.signup_on {
+                ui.add_space(house::L);
+                let r = Self::field(ui, &mut self.signup_secret, "Sign-up code (optional, you give it out)", false);
+                changed |= r.lost_focus();
+            }
+            if changed {
+                save_signup = true;
+            }
+            house::gap(ui);
+            let r = house::switch_row(
+                ui,
+                "settings:link-preview",
+                "Show a page preview when hovering a link",
+                "The server fetches that page's title and picture to show on a card. Off by default; web addresses on your own network are never fetched.",
+                &mut self.link_preview_on,
+                true,
+            );
+            LINK_PREVIEW_SHOWN.with(|c| c.set(Some(self.link_preview_on)));
+            if r.changed() {
+                save_preview = true;
+            }
+        }
+        if save_signup {
+            let body = json!({ "on": self.signup_on, "code": self.signup_secret.trim() });
+            let on = self.signup_on;
+            call(&self.inbox, ctx, Method::Post, "api/signup/settings", Some(body), move |_| {
+                Reply::SettingsSaved(if on { "Sign-up is on.".into() } else { "Sign-up is off.".into() })
+            });
+        } else if save_preview {
+            let on = self.link_preview_on;
+            call(&self.inbox, ctx, Method::Post, "api/link-preview/settings", Some(json!({ "on": on })), move |_| {
+                Reply::SettingsSaved(if on { "Link previews are on.".into() } else { "Link previews are off.".into() })
+            });
+        }
+    }
+
+    fn settings_tabs(&mut self, ui: &mut Ui) -> bool {
+        let labels = settings_labels(me().is_some_and(|m| m.owner));
+        if self.settings_tab >= labels.len() {
+            self.settings_tab = 0;
+        }
+        let changed = house::tabs(ui, &mut self.settings_tab, labels);
+        if changed {
+            self.load_owner_tab(ui.ctx());
+        }
+        house::gap(ui);
+        changed
+    }
+
+    fn settings_ui(&mut self, ctx: &egui::Context) {
+        if me().is_some_and(|m| m.owner) && self.settings_tab == 3 {
+            return self.backups_ui(ctx);
+        }
+        let mut close = false;
+        settings_dialog(ctx, &mut close, |ui| {
+            if self.settings_tabs(ui) {
+                if self.settings_tab == 1 {
+                    call(&self.inbox, ctx, Method::Get, "api/photos/faces", None, Reply::FaceSettings);
+                    call(&self.inbox, ctx, Method::Get, "api/photos/tags", None, Reply::TagSettings);
+                }
+                if self.settings_tab == 2 {
+                    self.load_paths(ctx);
+                }
+                return;
+            }
+            if self.settings_tab == 0 {
+                let mut dark = crate::theme::drive_dark();
+                house::section(ui, "Appearance");
+                house::gap(ui);
+                let r = house::switch_row(
+                    ui,
+                    "settings:dark",
+                    "Dark appearance",
+                    "Saved in this browser. Photos always uses the dark appearance.",
+                    &mut dark,
+                    true,
+                );
+                if r.changed() {
+                    crate::theme::set_drive_dark(dark);
+                }
+            } else if self.settings_tab == 2 {
+                self.folders_ui(ui, ctx);
+            } else {
+                // Scrolls inside the fixed-height dialog when the window is short.
+                let room = SETTINGS_HEIGHT.min((ctx.content_rect().height() - 160.0).max(240.0)) - 150.0;
+                egui::ScrollArea::vertical().max_height(room).auto_shrink([false, true]).show(ui, |ui| self.photos_settings_ui(ui, ctx));
+            }
+            self.messages(ui);
+        });
+        // Escape first closes an open storage choice on the Folders tab, then the dialog.
+        let pending = self.settings_tab == 2 && self.storage_pending();
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && pending && self.storage_picker.is_none() {
+            self.storage_pick = None;
+        } else if self.storage_picker.is_none() && (close || ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+            self.dialog = Dialog::None;
+        }
+    }
+
+    fn load_paths(&self, ctx: &egui::Context) {
+        if me().is_some_and(|m| m.owner) {
+            call(&self.inbox, ctx, Method::Get, "api/server-folders", None, |v| Reply::ServerFolders(v, None, false));
+            // The people list feeds "Add to <person>" (card 116 step 3).
+            call(&self.inbox, ctx, Method::Get, "api/users", None, people_from);
+        }
+        if me().is_some() {
+            call(&self.inbox, ctx, Method::Get, "api/server-folders/notice", None, |v| Reply::ServerFolders(v, None, true));
+            self.paths_asked.set(true);
+            call(&self.inbox, ctx, Method::Get, "api/library-roots", None, Reply::LibraryRoots);
+            call(&self.inbox, ctx, Method::Get, "api/library-paths", None, |value| Reply::Paths(value, None));
+        }
+    }
+
+    /// Asks which folders are inside `at` in one place (own My Files or an assigned folder).
+    fn browse_path(inbox: &Rc<RefCell<Vec<Reply>>>, ctx: &egui::Context, root: &str, at: &str) {
+        let (root, at) = (root.to_string(), at.to_string());
+        let payload = json!({"my_files": (!root.is_empty()).then_some(&root), "folder": at});
+        call(inbox, ctx, Method::Post, "api/library-folders", Some(payload), move |value| {
+            Reply::PathFolders(root, at, serde_json::from_value(value).unwrap_or_default())
+        });
+    }
+
+    fn path_call(&mut self, ctx: &egui::Context, method: Method, url: String, body: Option<Json>, said: &'static str, undo: Option<PathUndo>) {
+        self.busy = true;
+        self.error = None;
+        self.done = None;
+        self.undo_next = undo;
+        call(&self.inbox, ctx, method, &url, body, move |value| Reply::Paths(value, Some(said.to_string())));
+    }
+
+    /// The snackbar's Undo for the last folder change: takes an added folder off again, or gives a
+    /// changed one its old path back.
+    fn undo_path(&mut self, ctx: &egui::Context) {
+        let Some(undo) = self.path_undo.take() else { return };
+        let kind = undo.kind;
+        match undo.id {
+            Some(id) => {
+                self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}/{id}"), Some(json!({"path": undo.path})), "Change undone.", None)
+            }
+            None => {
+                let lists = self.paths.clone().unwrap_or_default();
+                let found = lists[kind].as_array().and_then(|l| l.iter().find(|e| e["path"].as_str() == Some(undo.path.as_str())).cloned());
+                if let Some(id) = found.as_ref().and_then(|e| e["id"].as_str()) {
+                    self.path_call(ctx, Method::Delete, format!("api/library-paths/{kind}/{id}"), None, "Folder removed.", None);
+                }
+            }
+        }
+    }
+
+    /// Settings > Folders (card 139): one settings section per list, each a list card of folder
+    /// rows (pencil = change folder, ✕ = take off the list after an in-row "Are you sure?"), with
+    /// "+ Add folder" under it. Done messages are a bottom-left snackbar with Undo.
+    fn folders_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let Some(paths) = self.paths.clone() else {
+            // Never wait forever: if no request went out (sign-in details not there yet when the tab opened), ask now.
+            if !self.paths_asked.get() {
+                self.load_paths(ctx);
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+            house::note(ui, "Loading folders…");
+            return;
+        };
+        let username = me().map(|m| m.username).unwrap_or_default();
+        let lists = [
+            ("drive", "Drive folders", "Drive shows these folders as Starbase Drive. Remove only takes a folder off this list; it never deletes it."),
+            ("photos", "Photos folders", "Photos looks for pictures in these folders. Names you gave to faces are kept if you take one off."),
+        ];
+        let mut state = json!({"editor": null, "confirm": null});
+        let owner = me().is_some_and(|m| m.owner);
+        let sections: &[&str] = if owner { &["Your folders", "Server folders", "Storage used"] } else { &["Your folders"] };
+        // The sticky strip (card 116 A3): once scrolled, the current section, jump links and Back to top.
+        // Only when there is something to jump to (the owner has three sections); it is as wide as the list
+        // (not the scroll bar) and has its own opaque background so nothing scrolls into view behind it.
+        let strip_h = if owner { 30.0 } else { 0.0 };
+        let current = (0..sections.len()).rev().find(|&i| self.folder_tops[i] <= self.folders_offset + 4.0).unwrap_or(0);
+        let strip_w = (ui.available_width() - ui.spacing().scroll.allocated_width()).max(0.0);
+        // Room for the strip; it is drawn after the list (below), so its background covers whatever scrolls under it.
+        let strip_rect = ui.allocate_space(egui::vec2(strip_w, strip_h)).1;
+        state["strip"] = json!({"shown": owner && self.folders_offset > 1.0, "section": sections[current]});
+        let pending = owner && self.storage_pending();
+        let bar_h = if pending { 44.0 } else { 0.0 };
+        // One scroll area under the fixed title and tabs; it leaves room for the sticky Save bar.
+        let room = SETTINGS_HEIGHT.min((ctx.content_rect().height() - 160.0).max(240.0)) - 150.0 - strip_h - bar_h;
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt("settings-folders")
+            .max_height(room)
+            .auto_shrink([false, true])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
+        if let Some(y) = self.folders_jump.take() {
+            area = area.vertical_scroll_offset(y);
+        }
+        let mut tops = [0.0f32; 3];
+        let mut own_bar = None;
+        let out = area.show(ui, |ui| {
+            let origin = ui.min_rect().top();
+            self.shared_notes_ui(ui, ctx);
+            tops[0] = ui.cursor().top() - origin;
+            let heading = house::section(ui, sections[0]);
+            house::target(ctx, "settings:folders:section:0", heading.rect);
+            house::gap(ui);
+            for (n, (kind, title, help)) in lists.into_iter().enumerate() {
+                if n > 0 {
+                    house::divider(ui);
+                }
+                let top = ui.cursor().top();
+                house::settings_section(ui, title, help, |ui| {
+                    let entries: Vec<Json> = paths[kind].as_array().cloned().unwrap_or_default();
+                    let mut shown = Vec::new();
+                    house::list(ui, &format!("settings:folders:{kind}:list"), |ui| {
+                        for entry in &entries {
+                            let id = entry["id"].as_str().unwrap_or_default().to_string();
+                            let path = entry["path"].as_str().unwrap_or_default().to_string();
+                            let label = entry["label"].as_str().unwrap_or_default();
+                            let available = entry["available"].as_bool() != Some(false);
+                            let row = FolderRow::new(&username, &path, label, available);
+                            shown
+                                .push(json!({"path": path, "label": label, "available": entry["available"], "name": row.name, "detail": row.detail}));
+                            let t = format!("settings:folders:{kind}:row:{path}");
+                            if self.remove_ask.as_ref().is_some_and(|(k, i)| *k == kind && *i == id) {
+                                state["confirm"] = json!({"kind": kind, "path": path, "name": row.name});
+                                let question = format!("Take \u{201c}{}\u{201d} off this list?", row.name);
+                                let answer = ui
+                                    .add_enabled_ui(!self.busy, |ui| {
+                                        house::confirm_inline(ui, &t, &question, "Your files stay where they are.", "Remove")
+                                    })
+                                    .inner;
+                                // The old names stay for scripts: `…:remove-ok`, `…:remove-cancel`.
+                                for (from, to) in [("confirm", "remove-ok"), ("cancel", "remove-cancel")] {
+                                    if let Some(r) = house::target_rect(ctx, &format!("{t}:{from}")) {
+                                        house::target(ctx, &format!("settings:folders:{kind}:{to}:{path}"), r);
+                                    }
+                                }
+                                match answer {
+                                    Some(true) => {
+                                        self.path_call(ctx, Method::Delete, format!("api/library-paths/{kind}/{id}"), None, "Folder removed.", None)
+                                    }
+                                    Some(false) => self.remove_ask = None,
+                                    None => {}
+                                }
+                                continue;
+                            }
+                            let actions = [(house::Action::Edit, "Change folder"), (house::Action::Remove, "Remove from list")];
+                            let clicked = ui
+                                .add_enabled_ui(!self.busy, |ui| {
+                                    house::list_row(
+                                        ui,
+                                        &t,
+                                        &house::Row {
+                                            icon: Some("folder"),
+                                            name: &row.name,
+                                            detail: &row.detail,
+                                            problem: !available,
+                                            actions: &actions,
+                                        },
+                                    )
+                                })
+                                .inner;
+                            // Same names as before card 139, so older scripts keep working.
+                            for (action, name) in [("edit", "edit"), ("remove", "remove")] {
+                                if let Some(r) = house::target_rect(ctx, &format!("{t}:{action}")) {
+                                    house::target(ctx, &format!("settings:folders:{kind}:{name}:{path}"), r);
+                                }
+                            }
+                            match clicked {
+                                Some(house::Action::Edit) => {
+                                    let (root, at) = crate::folderlist::split_root(&username, &self.mounts, &path);
+                                    self.open_picker(ctx, kind, Some(id.clone()), &root, &at);
+                                }
+                                Some(house::Action::Remove) => self.remove_ask = Some((kind, id.clone())),
+                                _ => {}
+                            }
+                        }
+                        if entries.is_empty() {
+                            house::list_empty(ui, "No folders yet");
+                        }
+                    });
+                    ui.add_space(house::S);
+                    let add = ui.add_enabled(!self.busy && self.path_editor.is_none(), house::add_button("Add folder"));
+                    house::target(ctx, &format!("settings:folders:{kind}:add"), add.rect);
+                    if add.clicked() {
+                        self.remove_ask = None;
+                        self.open_picker(ctx, kind, None, "", "");
+                    }
+                    state[kind] = json!(shown);
+                });
+                let heading = egui::Rect::from_min_max(egui::pos2(ui.min_rect().left(), top), egui::pos2(ui.min_rect().right(), top + 20.0));
+                house::target(ctx, &format!("settings:folders:{kind}"), heading);
+            }
+            if owner {
+                house::divider(ui);
+                tops[1] = ui.cursor().top() - origin;
+                self.server_folders_ui(ui, ctx);
+                house::gap(ui);
+                self.joining_ui(ui, ctx);
+                house::divider(ui);
+                tops[2] = ui.cursor().top() - origin;
+                let heading = house::section(ui, sections[2]);
+                house::target(ctx, "settings:folders:section:2", heading.rect);
+                house::gap(ui);
+                if self.storage.is_none() {
+                    house::note(ui, "Loading…");
+                }
+                own_bar = self.storage_body(ui, ctx);
+            }
+            ui.add_space(24.0);
+        });
+        self.folder_tops = tops;
+        house::target(ctx, "settings:folders:list", out.inner_rect);
+        if owner {
+            // Opaque from the strip down to the list edge: a heading scrolling up never peeks out above the list.
+            let fill = ui.visuals().window_fill();
+            let cover = egui::Rect::from_min_max(strip_rect.min, egui::pos2(strip_rect.max.x, out.inner_rect.top().max(strip_rect.bottom())));
+            ui.painter().rect_filled(cover, 0.0, fill);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(strip_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                if self.folders_offset <= 1.0 {
+                    return;
+                }
+                // Each section name once: the jump links with the current one bold.
+                for (i, name) in sections.iter().enumerate() {
+                    ui.add_space(house::S);
+                    if i == current {
+                        let r = ui.label(RichText::new(*name).strong());
+                        house::target(ctx, &format!("settings:folders:jump:{i}"), r.rect);
+                    } else {
+                        let r = ui.add(house::link(name));
+                        house::target(ctx, &format!("settings:folders:jump:{i}"), r.rect);
+                        if r.clicked() {
+                            self.folders_jump = Some(self.folder_tops[i]);
+                        }
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r = ui.add(house::link("Back to top"));
+                    house::target(ctx, "settings:folders:top", r.rect);
+                    if r.clicked() {
+                        self.folders_jump = Some(0.0);
+                    }
+                });
+            });
+            house::target(ctx, "settings:folders:strip", strip_rect);
+        }
+        self.folders_offset = out.state.clamped_offset().y;
+        // Sticky Save bar: while the storage choice is open and its own bar is out of view.
+        let bar_seen = own_bar.is_some_and(|r| out.inner_rect.contains_rect(r));
+        let mut sticky = false;
+        if pending && !bar_seen {
+            sticky = true;
+            let r = ui.horizontal(|ui| house::actions(ui, &["Cancel", "Use this folder"]));
+            house::target(ctx, "settings:folders:sticky-save", r.response.rect);
+            self.storage_act(ctx, r.inner);
+        } else if pending {
+            ui.add_space(bar_h);
+        }
+        state["sticky_save"] = json!(sticky);
+        state["storage_pending"] = json!(pending);
+        state["scroll"] = json!(self.folders_offset);
+        if owner {
+            self.storage_picker_ui(ctx);
+        }
+        if house::show_snackbar_in(ctx, SETTINGS_RECT.with(|c| c.get())) {
+            if let Some((path, who)) = self.server_undo.take() {
+                self.server_call(ctx, Method::Post, &path, &who, "Folder given back.", None);
+            } else {
+                self.undo_path(ctx);
+            }
+        }
+        state["server"] = self.server_folders.as_ref().map_or(Json::Null, |v| v["folders"].clone());
+        state["notes"] = json!(self.shared_notes);
+        state["server_undo"] = json!(self.server_undo.as_ref().map(|(path, _)| path));
+        state["server_undo_from"] = json!(self.server_undo.as_ref().map(|(_, who)| who));
+        self.picker_ui(ctx, &username);
+        if let Some(e) = &self.path_editor {
+            let mut editor = e.pick.snapshot();
+            editor["kind"] = json!(e.kind);
+            editor["editing"] = json!(e.id.is_some());
+            editor["root"] = editor["place"].clone();
+            state["editor"] = editor;
+        }
+        state["undo"] = json!(self.path_undo.as_ref().map(|u| json!({"kind": u.kind, "path": u.path, "change": u.id.is_some()})));
+        FOLDERS_STATE.with(|s| *s.borrow_mut() = state);
+    }
+
+    /// One-time notes: "The owner shared “Media” with you." with "Got it" (card 116, James answer b).
+    fn shared_notes_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        if self.shared_notes.is_empty() {
+            return;
+        }
+        let names = self.shared_notes.iter().map(|n| format!("\u{201c}{n}\u{201d}")).collect::<Vec<_>>().join(", ");
+        let text = format!("The owner shared {names} with you.");
+        let r = house::button_row(ui, "settings:folders:notice:ok", &text, "Choose it with Add folder below, under Drive or Photos.", "Got it", true);
+        if r.clicked() {
+            self.shared_notes.clear();
+            call(&self.inbox, ctx, Method::Delete, "api/server-folders/notice", None, |v| Reply::ServerFolders(v, None, true));
+        }
+        house::divider(ui);
+    }
+
+    /// Card 116 step 3: `who` is the account the folder is added to (POST "to") or removed from
+    /// (DELETE "from"); one folder can be given to several accounts.
+    fn server_call(&mut self, ctx: &egui::Context, method: Method, path: &str, who: &str, said: &'static str, undo: Option<(String, String)>) {
+        self.server_call_as(ctx, method, path, who, "change", said, undo);
+    }
+
+    /// Like `server_call`, with the access: "change" or "view" (card 116: Can view).
+    #[allow(clippy::too_many_arguments)]
+    fn server_call_as(
+        &mut self,
+        ctx: &egui::Context,
+        method: Method,
+        path: &str,
+        who: &str,
+        access: &str,
+        said: &'static str,
+        undo: Option<(String, String)>,
+    ) {
+        self.busy = true;
+        self.error = None;
+        self.server_undo_next = undo;
+        let mut body = json!({"path": path, "access": access});
+        body[if matches!(method, Method::Delete) { "from" } else { "to" }] = json!(who);
+        call(&self.inbox, ctx, method, "api/server-folders", Some(body), move |v| Reply::ServerFolders(v, Some(said.to_string()), false));
+    }
+
+    /// Server folders (owner, card 116 step 1): each folder the server was given, whose it is,
+    /// and Add (that account can then pick it under Drive or Photos) or Remove (Undo for 10 s).
+    fn server_folders_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let help = "Folders the server was given to share (set up in the server's setup file). Remove only takes a folder off that person's list; it never deletes it.";
+        let folders: Vec<Json> = self.server_folders.as_ref().and_then(|v| v["folders"].as_array().cloned()).unwrap_or_default();
+        let mut act: Option<(bool, String, String)> = None;
+        let mut switch: Option<(String, String, &'static str)> = None;
+        house::settings_section(ui, "Server folders", help, |ui| {
+            house::list(ui, "settings:folders:server:list", |ui| {
+                for f in &folders {
+                    let path = f["path"].as_str().unwrap_or_default().to_string();
+                    let name = f["name"].as_str().unwrap_or_default();
+                    let account = f["account"].as_str().unwrap_or_default();
+                    let given: Vec<String> = f["accounts"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect();
+                    let mounted = f["mounted"].as_bool() != Some(false);
+                    let network = if f["network"].as_bool() == Some(true) { " · network drive, not in backups" } else { "" };
+                    let t = format!("settings:folders:server:row:{path}");
+                    // One row per person it is given to (Remove takes it off that person only).
+                    let missing = if f["given"].as_bool() == Some(true) && given.is_empty() { vec![account.to_string()] } else { vec![] };
+                    let viewers: Vec<String> = f["viewers"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect();
+                    for who in given.iter().chain(&missing) {
+                        let view = viewers.contains(who);
+                        let can = if view { "Can view: can look and download, not add, rename, move or delete" } else { "Can change" };
+                        let detail =
+                            if mounted { format!("In {who}'s folders · {can}{network}") } else { "Missing. Put it back, or remove it.".into() };
+                        let other = if view { "Switch to Can change" } else { "Switch to Can view" };
+                        let actions = [(house::Action::Edit, other), (house::Action::Remove, "Remove")];
+                        let row = house::Row { icon: Some("folder"), name, detail: &detail, problem: !mounted, actions: &actions };
+                        let id = if *who == account { t.clone() } else { format!("{t}:{who}") };
+                        let clicked = ui.add_enabled_ui(!self.busy, |ui| house::list_row(ui, &id, &row)).inner;
+                        if clicked == Some(house::Action::Remove) {
+                            act = Some((false, path.clone(), who.clone()));
+                        }
+                        if clicked == Some(house::Action::Edit) && mounted {
+                            switch = Some((path.clone(), who.clone(), if view { "change" } else { "view" }));
+                        }
+                    }
+                    if !mounted {
+                        continue;
+                    }
+                    // "Add to <person>" for everyone who hasn't got it yet (its own account first).
+                    let mut people: Vec<String> = vec![account.to_string()];
+                    people.extend(self.people.iter().map(|p| p.me.username.clone()).filter(|u| u != account));
+                    for who in people.into_iter().filter(|u| !given.contains(u) && !missing.contains(u)) {
+                        let detail =
+                            if who == account { format!("For {who}, not added yet{network}") } else { format!("Also give it to {who} (Can change)") };
+                        let id = if who == account { format!("{t}:add") } else { format!("{t}:add:{who}") };
+                        let r = house::list_button_row(ui, &id, Some("folder"), name, &detail, &format!("Add to {who}"), !self.busy);
+                        if r.clicked() {
+                            act = Some((true, path.clone(), who));
+                        }
+                    }
+                }
+                if folders.is_empty() {
+                    house::list_empty(ui, "The server wasn't given any folders");
+                }
+            });
+        });
+        if let Some((path, who, access)) = switch {
+            let said = if access == "view" { "Now Can view." } else { "Now Can change." };
+            self.server_call_as(ctx, Method::Post, &path, &who, access, said, None);
+        }
+        match act {
+            Some((true, path, who)) => self.server_call(ctx, Method::Post, &path, &who, "Folder added.", None),
+            Some((false, path, who)) => self.server_call(ctx, Method::Delete, &path.clone(), &who.clone(), "Folder removed.", Some((path, who))),
+            None => {}
+        }
+    }
+
+    /// The picker's places: the folders the owner assigned (Media, Study, ...) first (card #145),
+    /// Starbase Drive after them.
+    fn mount_places(&self) -> Vec<crate::folderpick::Place> {
+        use crate::folderpick::Place;
+        let mut places: Vec<Place> = self.mounts.iter().map(|(id, path)| Place { id: id.clone(), label: path.clone() }).collect();
+        places.push(Place { id: String::new(), label: "Starbase Drive".into() });
+        places
+    }
+
+    /// Opens the folder picker (card #71) for list `kind`, looking at `at` in place `root`.
+    fn open_picker(&mut self, ctx: &egui::Context, kind: &'static str, id: Option<String>, root: &str, at: &str) {
+        use crate::folderpick::{Ask, FolderPick};
+        let places = self.mount_places();
+        let list = if kind == "photos" { "Photos" } else { "Drive" };
+        let (title, verb) =
+            if id.is_some() { (format!("Change the folder for {list}"), "Use") } else { (format!("Choose a folder for {list} to show"), "Add") };
+        let pick = FolderPick::new(&title, verb, &format!("settings:folders:{kind}"), places, root, at);
+        if let Ask::Browse { place, at } = pick.browse() {
+            Self::browse_path(&self.inbox, ctx, &place, &at);
+        }
+        self.path_editor = Some(PathEditor { kind, id, pick });
+    }
+
+    /// The open folder picker: browse, cancel, or save the chosen folder to the list.
+    fn picker_ui(&mut self, ctx: &egui::Context, username: &str) {
+        use crate::folderpick::Ask;
+        let Some(editor) = self.path_editor.as_mut() else { return };
+        match editor.pick.show(ctx) {
+            None => {}
+            Some(Ask::Browse { place, at }) => Self::browse_path(&self.inbox, ctx, &place, &at),
+            Some(Ask::Cancel) => self.path_editor = None,
+            Some(Ask::Use { place, at }) => {
+                let (kind, id) = (editor.kind, editor.id.clone());
+                if self.busy {
+                    return;
+                }
+                let Some(path) = crate::folderlist::join_root(username, &self.mounts, &place, &at) else { return };
+                match id {
+                    Some(id) => {
+                        let old = self
+                            .paths
+                            .as_ref()
+                            .and_then(|p| p[kind].as_array())
+                            .and_then(|l| l.iter().find(|e| e["id"].as_str() == Some(id.as_str())))
+                            .and_then(|e| e["path"].as_str())
+                            .map(str::to_string);
+                        let undo = old.filter(|o| *o != path).map(|old| PathUndo { kind, id: Some(id.clone()), path: old });
+                        self.path_call(
+                            ctx,
+                            Method::Post,
+                            format!("api/library-paths/{kind}/{id}"),
+                            Some(json!({"path": path})),
+                            "Folder changed.",
+                            undo,
+                        )
+                    }
+                    None => {
+                        let undo = Some(PathUndo { kind, id: None, path: path.clone() });
+                        self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}"), Some(json!({"path": path})), "Folder added.", undo)
+                    }
+                }
+            }
+        }
+    }
+
+    fn photos_settings_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let mut enabled = photos_available();
+        house::caps(ui, "Photos in Drive");
+        house::gap(ui);
+        let r = house::switch_row(
+            ui,
+            "settings:photos-enabled",
+            "Show Photos in Drive on this browser",
+            "Saved in this browser only.",
+            &mut enabled,
+            true,
+        );
+        if r.changed()
+            && let Some(storage) = browser_settings()
+        {
+            let _ = storage.set_item(PHOTOS_AVAILABLE, if enabled { "1" } else { "0" });
+        }
+        house::gap(ui);
+        self.scan_now_ui(ui, ctx);
+        house::section_gap(ui);
+        house::caps(ui, "AI");
+        house::note(ui, "Both run on this server and are off until you turn them on.");
+        house::gap(ui);
+        self.faces_settings_ui(ui, ctx);
+        house::gap(ui);
+        self.forget_row(ui, ctx, "faces");
+        house::gap(ui);
+        self.tags_settings_ui(ui, ctx);
+        house::gap(ui);
+        self.forget_row(ui, ctx, "tags");
+        self.forget_dialog(ctx);
+        PHOTOS_FORGET_STATE.with(|s| {
+            *s.borrow_mut() = json!({
+                "ask": self.forget_ask.map(|(kind, everyone)| json!({"kind": kind, "everyone": everyone})),
+                "said": self.forget_said,
+            })
+        });
+    }
+
+    /// "Delete all face data…" / "Delete all AI tags…" (card 147): a row with a red-outlined
+    /// button that opens the confirm.
+    fn forget_row(&mut self, ui: &mut Ui, ctx: &egui::Context, kind: &'static str) {
+        let (label, hint, button, name) = if kind == "faces" {
+            ("Face data", "Faces found and the names you gave people. Your photos stay.", "Delete all face data…", "settings:photos:delete-faces")
+        } else {
+            ("Suggested tags", "Tags suggested by AI. Tags you typed yourself stay.", "Delete all AI tags…", "settings:photos:delete-tags")
+        };
+        let busy = self.busy;
+        let clicked = house::setting_row(ui, label, hint, |ui| {
+            let r = ui.add_enabled(!busy, house::secondary_in(button, house::ERROR));
+            house::target(ctx, name, r.rect);
+            r.clicked()
+        });
+        if clicked {
+            self.forget_ask = Some((kind, false));
+            self.forget_said = None;
+        }
+    }
+
+    fn forget_dialog(&mut self, ctx: &egui::Context) {
+        let Some((kind, mut everyone)) = self.forget_ask else { return };
+        let owner = me().is_some_and(|m| m.owner);
+        let whose = if everyone { "everyone's photos on this server" } else { "your photos" };
+        let (title, line, action, name) = if kind == "faces" {
+            (
+                "Delete all face data?",
+                format!(
+                    "Every face found in {whose}, the names you gave people, merges and 'not this person' choices are deleted. Your photos are never touched. Face recognition is turned off for {whose} so it doesn't rebuild straight away (turn it on again to start over)."
+                ),
+                "Delete face data",
+                "settings:photos:delete-faces-confirm",
+            )
+        } else {
+            (
+                "Delete all AI tags?",
+                format!(
+                    "Every suggested tag on {whose} is deleted. Tags you typed yourself stay, and your photos are never touched. AI tags are turned off for {whose} so they don't come straight back (turn them on again to start over)."
+                ),
+                "Delete AI tags",
+                "settings:photos:delete-tags-confirm",
+            )
+        };
+        let answer = house::confirm_with(ctx, name, title, &line, action, |ui| {
+            if owner {
+                ui.add_space(house::M);
+                let r = house::checkbox(ui, &mut everyone, "For everyone on this server");
+                house::target(ctx, &format!("{name}:everyone"), r.rect);
+            }
+        });
+        match answer {
+            starbase_design::ui::Confirm::Open => self.forget_ask = Some((kind, everyone)),
+            starbase_design::ui::Confirm::Cancel => self.forget_ask = None,
+            starbase_design::ui::Confirm::Yes => {
+                self.forget_ask = None;
+                self.busy = true;
+                self.error = None;
+                let url = if kind == "faces" { "api/photos/faces/delete" } else { "api/photos/tags/delete" };
+                call(&self.inbox, ctx, Method::Post, url, Some(json!({"everyone": everyone})), move |_| Reply::Forgot(kind));
+            }
+        }
+    }
+
+    /// "Scan for new photos now" (card 127, was "Scan now" in the Photos toolbar): calls the
+    /// server's scan route itself (`photos_scan`, ticked in `logic`), so it works whether or not
+    /// Photos is open, and shows the words the scan leaves in egui memory.
+    fn scan_now_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let said: Option<(String, bool, Option<f32>)> = ctx.data(|d| d.get_temp(egui::Id::unique(PHOTOS_SCAN_SAID)));
+        let running = said.as_ref().is_some_and(|s| s.1);
+        ui.horizontal(|ui| {
+            let b = ui.add_enabled(!running, house::secondary_in("Scan for new photos now", house::BLUE));
+            house::target(ctx, "settings:photos-scan-now", b.rect);
+            if b.clicked() {
+                self.photos_scan.start(ctx, &crate::store::Backend::default());
+                ctx.data_mut(|d| d.insert_temp(egui::Id::unique(PHOTOS_SCAN_SAID), ("Looking for new photos…".to_string(), true, None::<f32>)));
+            }
+            if let Some((words, _, _)) = said.filter(|s| !s.0.is_empty()) {
+                let l = ui.label(RichText::new(words).size(house::NOTE).color(theme::text_dim()));
+                house::target(ctx, "photos:scan-status", l.rect);
+            }
+        });
+        if running {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+    }
+
+    /// AI tags (card 31): the switch, model table, download and progress, from `aitags`.
+    fn tags_settings_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let face_busy = self.face_settings.as_ref().is_some_and(|s| s["download"]["busy"].as_bool() == Some(true));
+        let ask = crate::aitags::ui(ui, ctx, self.tag_settings.as_ref(), self.busy, face_busy);
+        let downloading = self.tag_settings.as_ref().is_some_and(|s| s["download"]["busy"].as_bool() == Some(true));
+        match ask {
+            Some(crate::aitags::Ask::On(on)) => {
+                self.busy = true;
+                self.error = None;
+                call(&self.inbox, ctx, Method::Post, "api/photos/tags", Some(json!({"on": on})), Reply::TagSettings);
+            }
+            Some(crate::aitags::Ask::Model(key)) => {
+                self.busy = true;
+                self.error = None;
+                call(&self.inbox, ctx, Method::Post, "api/photos/tags", Some(json!({"model": key})), Reply::TagSettings);
+            }
+            Some(crate::aitags::Ask::Describe(on)) => {
+                self.busy = true;
+                self.error = None;
+                call(&self.inbox, ctx, Method::Post, "api/photos/tags", Some(json!({"describe": on})), Reply::TagSettings);
+            }
+            Some(crate::aitags::Ask::Download) => {
+                self.busy = true;
+                self.error = None;
+                call(&self.inbox, ctx, Method::Post, "api/photos/tags/models", Some(json!({})), Reply::TagSettings);
+            }
+            None => {}
+        }
+        let tagging = self
+            .tag_settings
+            .as_ref()
+            .is_some_and(|s| s["on"].as_bool() == Some(true) && s["progress"]["done"].as_u64() < s["progress"]["all"].as_u64());
+        if downloading || tagging {
+            let every = if downloading { 1.0 } else { 5.0 };
+            if ctx.input(|i| i.time) - self.tags_polled > every {
+                self.tags_polled = ctx.input(|i| i.time);
+                call(&self.inbox, ctx, Method::Get, "api/photos/tags", None, Reply::TagSettings);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(every));
+        }
+    }
+
+    fn faces_settings_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let Some(state) = &self.face_settings else {
+            house::note(ui, "Loading face recognition settings…");
+            return;
+        };
+        let mut on = state["on"].as_bool().unwrap_or(false);
+        let busy = state["download"]["busy"].as_bool() == Some(true);
+        let note = state["note"].as_str().filter(|n| *n != "Off.").unwrap_or("Turning off face recognition keeps names and groups.").to_string();
+        let can = state["can_toggle"].as_bool() == Some(true) && !self.busy && !busy;
+        let r = house::switch_row(ui, "settings:faces", "Face recognition", &note, &mut on, can);
+        if r.changed() {
+            self.busy = true;
+            self.error = None;
+            call(&self.inbox, ctx, Method::Post, "api/photos/faces", Some(json!({"on": on})), Reply::FaceSettingsChanged);
+        }
+        let can_download = state["can_download"].as_bool() == Some(true);
+        if can_download {
+            house::gap(ui);
+        }
+        if can_download
+            && house::button_row(
+                ui,
+                "settings:faces-download",
+                "Face models",
+                "Needed once before face recognition can run.",
+                "Download face models",
+                !self.busy && !busy,
+            )
+            .clicked()
+        {
+            self.busy = true;
+            call(&self.inbox, ctx, Method::Post, "api/photos/faces/models", Some(json!({})), |_| Reply::FaceModels);
+        }
+        if busy {
+            house::note(ui, "Downloading face models…");
+            if ctx.input(|i| i.time) - self.backup_polled > 2.0 {
+                self.backup_polled = ctx.input(|i| i.time);
+                call(&self.inbox, ctx, Method::Get, "api/photos/faces", None, Reply::FaceSettings);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        }
+    }
+
     fn backups_ui(&mut self, ctx: &egui::Context) {
         let mut close = false;
         let mut cancel = false;
         let mut save = false;
         let mut now = false;
         let mut restore = None;
+        let mut master = None;
         let mut show_key = false;
+        let mut folder_switch: Option<(String, bool)> = None;
         let Some(v) = self.backup.clone() else {
-            house::dialog(ctx, "starsheets_backups", 560.0, "Backups", Some(&mut close), |ui| {
-                ui.label(RichText::new("Loading…").color(theme::TEXT_DIM));
+            settings_dialog(ctx, &mut close, |ui| {
+                if self.settings_tabs(ui) {
+                    return;
+                }
+                ui.label(RichText::new("Loading…").color(theme::text_dim()));
                 self.messages(ui);
             });
             if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1149,10 +2386,35 @@ impl Account {
             self.backup_whose = 0;
         }
         let when = |iso: &str| format!("{} UTC", iso.replace('T', " ").chars().take(16).collect::<String>());
-        house::dialog(ctx, "starsheets_backups", 560.0, "Backups", Some(&mut close), |ui| {
+        settings_dialog(ctx, &mut close, |ui| {
+            if self.settings_tabs(ui) {
+                return;
+            }
+            let enabled = v["enabled"].as_bool().unwrap_or(true);
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!self.busy, |ui| {
+                    let (track, response) = ui.allocate_exact_size(vec2(42.0, 24.0), Sense::click());
+                    let fill = if enabled { house::house_look().accent } else { theme::text_dim() };
+                    ui.painter().rect_filled(track, 12.0, fill);
+                    let x = if enabled { track.right() - 12.0 } else { track.left() + 12.0 };
+                    ui.painter().circle_filled(egui::pos2(x, track.center().y), 8.0, Color32::WHITE);
+                    if response.has_focus() || response.hovered() {
+                        ui.painter().rect_stroke(track.expand(2.0), 14.0, egui::Stroke::new(1.0, fill), egui::StrokeKind::Outside);
+                    }
+                    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), enabled, "Enable backups"));
+                    house::target(ctx, "settings:backups-enabled", track);
+                    if response.clicked() {
+                        master = Some(!enabled);
+                    }
+                });
+                house::text(ui, if enabled { "Backups on" } else { "Backups off" });
+            });
+            if !enabled {
+                house::note(ui, "Scheduled and manual backups are off. Existing backups can still be restored.");
+            }
             house::note(
                 ui,
-                "A copy of every file, version, bin and account, made once a day into a folder you choose: best a disk or NAS share that isn't the one your files are on. Backups are locked with a recovery key.",
+                "Starbase can back up files, versions, the bin and accounts daily to a folder you choose: best a disk or NAS share that isn't the one your files are on. Backups are locked with a recovery key.",
             );
             house::gap(ui);
             if set_up {
@@ -1169,39 +2431,78 @@ impl Account {
                 }
                 house::gap(ui);
             }
-            house::label(
+            house::section(ui, "Backup folder");
+            house::note(
                 ui,
-                "Backup folder",
                 "The whole path, as the server sees it (with Docker: a disk or share mounted into the container, such as /backups). Empty the first time.",
             );
+            ui.add_space(house::S);
             Self::field(ui, &mut self.backup_to, "/backups", false);
             ui.add_space(house::S);
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.backup_on, "Back up every day at");
-                let hours: Vec<String> = (0..24).map(|h| format!("{h:02}:00")).collect();
-                let labels: Vec<&str> = hours.iter().map(String::as_str).collect();
-                house::select(ui, "backup_hour", 96.0, &mut self.backup_hour, &labels, &[]);
-                house::note(ui, &format!("server time ({})", v["timezone"].as_str().unwrap_or("UTC")));
-            });
+            house::gap(ui);
+            house::switch_row(ui, "settings:backup-daily", "Back up every day", "Runs once a day at the time below.", &mut self.backup_on, true);
+            house::gap(ui);
+            let hours: Vec<String> = (0..24).map(|h| format!("{h:02}:00")).collect();
+            let labels: Vec<&str> = hours.iter().map(String::as_str).collect();
+            let zone = format!("Server time ({}).", v["timezone"].as_str().unwrap_or("UTC"));
+            let hour = &mut self.backup_hour;
+            house::setting_row(ui, "Time of day", &zone, |ui| house::select(ui, "backup_hour", 96.0, hour, &labels, &[]));
             if !set_up || self.backup_has_old {
-                ui.add_space(house::S);
-                ui.checkbox(&mut self.backup_has_old, "That folder has backups from before: use my recovery key");
+                house::gap(ui);
+                house::switch_row(
+                    ui,
+                    "settings:backup-old",
+                    "That folder has backups from before",
+                    "Use my recovery key to open them.",
+                    &mut self.backup_has_old,
+                    true,
+                );
                 if self.backup_has_old {
                     ui.add_space(house::S);
                     Self::field(ui, &mut self.backup_old_key, "Recovery key (xxxx-xxxx-…)", false);
                 }
             }
+            if let Some(folders) = v["folders"].as_array().filter(|f| !f.is_empty()) {
+                BACKUP_FOLDERS_STATE.with(|s| *s.borrow_mut() = json!(folders));
+                BACKUP_NOTE_STATE.with(|s| *s.borrow_mut() = json!({ "done": self.done, "error": self.error }));
+                house::gap(ui);
+                house::section(ui, "Extra folders");
+                house::note(
+                    ui,
+                    "Folders the server's administrator connected to an account. Big folders on a NAS are usually better left to the NAS's own snapshots.",
+                );
+                ui.add_space(house::S);
+                for (i, f) in folders.iter().enumerate() {
+                    let path = f["path"].as_str().unwrap_or("");
+                    let mut on = f["included"].as_bool().unwrap_or(true);
+                    let hint = match (on, f["network"].as_bool().unwrap_or(false)) {
+                        (true, _) => "Included in Starbase's backup",
+                        (false, true) => "Not included: on a network share, which keeps its own snapshots",
+                        (false, false) => "Not included in Starbase's backup",
+                    };
+                    let label = format!("{} › {}", f["account"].as_str().unwrap_or(""), f["name"].as_str().unwrap_or(""));
+                    if house::switch_row(ui, &format!("backups:folder:{path}"), &label, hint, &mut on, !self.busy).changed() {
+                        folder_switch = Some((path.to_string(), on));
+                        if let Some(b) = &mut self.backup {
+                            b["folders"][i]["included"] = json!(on);
+                        }
+                    }
+                }
+            } else {
+                BACKUP_FOLDERS_STATE.with(|s| *s.borrow_mut() = json!([]));
+            }
             if set_up {
                 house::gap(ui);
-                house::label(
+                house::section(ui, "Recovery key");
+                house::note(
                     ui,
-                    "Recovery key",
                     "Backups can't be opened without it, and it is kept on this server: if the server is lost, so is the key. Keep a copy somewhere else (a password manager, or printed).",
                 );
+                ui.add_space(house::S);
                 match &key {
                     Some(k) => {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(k).monospace().size(house::BODY).color(theme::TEXT));
+                            ui.label(RichText::new(k).monospace().size(house::BODY).color(theme::text()));
                             if ui.add(house::link("Copy")).clicked() {
                                 ui.ctx().copy_text(k.clone());
                                 self.done = Some("Recovery key copied.".into());
@@ -1224,11 +2525,9 @@ impl Account {
                     }
                 }
                 house::gap(ui);
-                house::label(
-                    ui,
-                    "Backups kept",
-                    "The last 7 days, 4 weeks and 12 months. Restore copies files from then into a new folder; nothing is overwritten.",
-                );
+                house::section(ui, "Backups kept");
+                house::note(ui, "The last 7 days, 4 weeks and 12 months. Restore copies files from then into a new folder; nothing is overwritten.");
+                ui.add_space(house::S);
                 if whose.len() > 1 {
                     ui.horizontal(|ui| {
                         house::text(ui, "Whose files");
@@ -1264,10 +2563,17 @@ impl Account {
                 }
             }
             self.messages(ui);
-            let labels: &[&str] = if set_up { &["Close", "Back up now", "Save"] } else { &["Cancel", "Set up backups"] };
+            let can_run = set_up && enabled;
+            let labels: &[&str] = if can_run {
+                &["Close", "Back up now", "Save"]
+            } else if set_up {
+                &["Close", "Save"]
+            } else {
+                &["Cancel", "Set up backups"]
+            };
             match house::actions(ui, labels) {
                 Some(0) => cancel = true,
-                Some(1) if set_up => now = true,
+                Some(1) if can_run => now = true,
                 Some(_) => save = true,
                 None => {}
             }
@@ -1277,6 +2583,13 @@ impl Account {
             self.backup_key = None;
         } else if self.busy {
             // One request at a time.
+        } else if let Some(enabled) = master {
+            self.busy = true;
+            self.error = None;
+            let version = self.backup.as_ref().and_then(|b| b["version"].as_str()).map(str::to_string);
+            call_if(&self.inbox, ctx, Method::Post, "api/backup", Some(json!({"enabled": enabled})), version, |v| {
+                Reply::BackupEnabled(v["enabled"].as_bool() == Some(true))
+            });
         } else if save {
             self.busy = true;
             self.error = None;
@@ -1284,7 +2597,8 @@ impl Account {
             if self.backup_has_old && !self.backup_old_key.trim().is_empty() {
                 body["key"] = json!(self.backup_old_key.trim());
             }
-            call(&self.inbox, ctx, Method::Post, "api/backup", Some(body), |v| {
+            let version = self.backup.as_ref().and_then(|b| b["version"].as_str()).map(str::to_string);
+            call_if(&self.inbox, ctx, Method::Post, "api/backup", Some(body), version, |v| {
                 Reply::BackupDone(match v["result"].as_str() {
                     Some("made") => "Backups are set up. Now keep a copy of the recovery key (below) somewhere else.".into(),
                     Some("found") => "Found the backups in that folder; they'll carry on there.".into(),
@@ -1311,6 +2625,16 @@ impl Account {
                     v["files"].as_u64().unwrap_or(0),
                     v["folder"].as_str().unwrap_or("")
                 ))
+            });
+        } else if let Some((path, included)) = folder_switch {
+            self.busy = true;
+            self.error = None;
+            call(&self.inbox, ctx, Method::Post, "api/backup/folder", Some(json!({ "path": path, "included": included })), move |_| {
+                Reply::BackupDone(if included {
+                    "That folder is now in the backups.".into()
+                } else {
+                    "That folder is now left out of the backups.".into()
+                })
             });
         } else if show_key {
             call(&self.inbox, ctx, Method::Get, "api/backup/key", None, |v| Reply::BackupKey(v["key"].as_str().unwrap_or("").to_string()));
@@ -1400,6 +2724,7 @@ impl Account {
 
     fn setup(&mut self, ctx: &egui::Context) {
         let mut go = false;
+        let mut choose = false;
         house::dialog(ctx, "starsheets_setup", 400.0, "Welcome to Starbase", None, |ui| {
             house::note(ui, "This server has no accounts yet. Make yours: you'll be its owner and can add other people afterwards.");
             house::note(
@@ -1434,30 +2759,35 @@ impl Account {
             ui.add_space(house::S);
             let r = Self::field(ui, &mut self.password2, "Password again", true);
             go |= Self::enter(ui, &r);
-            // Where files go: the server's own folder, or a folder inside it.
-            let folders: Vec<String> = self
-                .storage
-                .as_ref()
-                .map(|v| v["folders"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect())
-                .unwrap_or_default();
-            if !folders.is_empty() {
+            // Where files go: the server's own folder, or a folder inside it (the shared picker).
+            if self.storage.as_ref().is_some_and(|v| !storage_folders(v, "folders").is_empty()) {
                 house::gap(ui);
                 house::label(
                     ui,
                     "Where to keep files",
                     "Your spreadsheets are saved here. You can change it later (your avatar › Where files are kept).",
                 );
-                let mut labels = vec!["The top folder".to_string()];
-                labels.extend(folders.iter().map(|f| f.replace('/', " › ")));
-                let mut i = self.storage_pick.as_ref().and_then(|p| folders.iter().position(|f| f == p)).map_or(0, |i| i + 1);
-                let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-                if house::select(ui, "starsheets_setup_folder", ui.available_width(), &mut i, &refs, &[0]) {
-                    self.storage_pick = Some(if i == 0 { String::new() } else { folders[i - 1].clone() });
-                }
+                let pick = self.storage_pick.clone().unwrap_or_default();
+                ui.horizontal(|ui| {
+                    house::text(ui, &if pick.is_empty() { "The top folder".to_string() } else { pick.replace('/', " › ") });
+                    let r = ui.add(house::secondary("Choose folder…"));
+                    house::target(ctx, "setup:storage:choose", r.rect);
+                    if r.clicked() {
+                        choose = true;
+                    }
+                });
             }
             self.messages(ui);
             go |= house::actions(ui, &["Create account"]).is_some();
         });
+        if choose {
+            self.open_storage_picker("setup:storage");
+        }
+        let open = self.storage_picker.is_some();
+        self.storage_picker_ui(ctx);
+        if open {
+            return;
+        }
         if go && !self.busy {
             if self.password != self.password2 {
                 self.error = Some("The two passwords are different.".into());
@@ -1482,12 +2812,12 @@ impl Account {
             house::gap(ui);
             house::label(ui, "Colour", "");
             ui.horizontal_wrapped(|ui| {
-                for c in COLOURS {
+                for c in &COLOURS.map(starbase_design::people::css) {
                     let picked = self.colour.eq_ignore_ascii_case(c);
                     let (rect, r) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
                     ui.painter().circle_filled(rect.center(), 12.0, parse_colour(c));
                     if picked {
-                        ui.painter().circle_stroke(rect.center(), 13.5, egui::Stroke::new(2.0, theme::TEXT));
+                        ui.painter().circle_stroke(rect.center(), 13.5, egui::Stroke::new(2.0, theme::text()));
                     }
                     if r.clicked() {
                         self.colour = c.to_string();
@@ -1567,11 +2897,12 @@ impl Account {
             self.dialog = Dialog::None;
         } else if go && !self.busy {
             self.busy = true;
-            call(&self.inbox, ctx, Method::Post, "api/me", Some(json!({ "name": self.name, "colour": self.colour })), |v| {
-                match me_from(&v["user"]) {
-                    Some(me) => Reply::Saved(me),
-                    None => Reply::Error("Couldn't save.".into()),
-                }
+            let version = me().map(|m| m.version).filter(|v| !v.is_empty());
+            call_if(&self.inbox, ctx, Method::Post, "api/me", Some(json!({ "name": self.name, "colour": self.colour })), version, |v| match me_from(
+                &v["user"],
+            ) {
+                Some(me) => Reply::Saved(me),
+                None => Reply::Error("Couldn't save.".into()),
             });
         }
     }
@@ -1588,7 +2919,7 @@ impl Account {
                 );
                 ui.add_space(house::S);
                 for c in &codes {
-                    ui.label(RichText::new(c).monospace().size(house::BODY).color(theme::TEXT));
+                    ui.label(RichText::new(c).monospace().size(house::BODY).color(theme::text()));
                 }
                 ui.add_space(house::S);
                 let done = ui.add(house::secondary("Done"));
@@ -1629,7 +2960,7 @@ impl Account {
                         }
                     }
                     ui.add_space(house::XS);
-                    ui.label(RichText::new(setup["secret"].as_str().unwrap_or("")).monospace().size(house::NOTE).color(theme::TEXT));
+                    ui.label(RichText::new(setup["secret"].as_str().unwrap_or("")).monospace().size(house::NOTE).color(theme::text()));
                     ui.add_space(house::S);
                     house::note(ui, "2. Type the 6-digit code it shows.");
                     let r = Self::field(ui, &mut self.code, "6-digit code", false);
@@ -1765,7 +3096,7 @@ impl Account {
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 let name = d["name"].as_str().unwrap_or("A desktop app");
-                                ui.label(RichText::new(name).size(house::BODY).color(theme::TEXT));
+                                ui.label(RichText::new(name).size(house::BODY).color(theme::text()));
                                 let used = d["used"].as_f64().map_or_else(String::new, |t| ago(now - t));
                                 let this = if d["current"].as_bool() == Some(true) { " · this app" } else { "" };
                                 house::note(ui, &format!("Last used {used}{this}"));
@@ -1809,7 +3140,6 @@ impl Account {
         let mut remove = None;
         let mut unlink: Option<String> = None;
         let mut two_off: Option<String> = None;
-        let mut save_signup = false;
         let mut devices_of = None;
         let me = me().unwrap_or_default();
         house::dialog(ctx, "starsheets_people", 460.0, "People", Some(&mut close), |ui| {
@@ -1817,10 +3147,10 @@ impl Account {
             house::gap(ui);
             for Person { me: p, link: linked, password, two_step } in self.people.clone() {
                 ui.horizontal(|ui| {
-                    avatar(ui, &p.name, &p.colour, 28.0);
+                    crate::avatar::show(ui, &p.username, &p.name, &p.colour, 28.0);
                     ui.add_space(house::S);
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(&p.name).size(house::BODY).color(theme::TEXT));
+                        ui.label(RichText::new(&p.name).size(house::BODY).color(theme::text()));
                         ui.horizontal(|ui| {
                             house::note(ui, &if p.owner { format!("{} · owner", p.username) } else { p.username.clone() });
                             if ui.add(house::link("Devices")).on_hover_text("The desktop apps connected to this account").clicked() {
@@ -1872,19 +3202,8 @@ impl Account {
                 ui.add_space(house::XS);
             }
             house::gap(ui);
-            house::label(
-                ui,
-                "Sign-up",
-                "Let people make their own account from the sign-in box. Only turn this on if strangers can't reach your server, or set a code.",
-            );
-            let mut changed = ui.checkbox(&mut self.signup_on, "Let people make their own account").changed();
-            if self.signup_on {
-                ui.add_space(house::S);
-                let r = Self::field(ui, &mut self.signup_secret, "Sign-up code (optional, you give it out)", false);
-                changed |= r.lost_focus();
-            }
-            if changed {
-                save_signup = true;
+            if ui.add(house::link("Server settings…")).clicked() {
+                let _ = request(ctx, "server-settings");
             }
             house::gap(ui);
             house::label(ui, "Add someone", "Give them their username and this password; they can change the password after signing in.");
@@ -1917,12 +3236,6 @@ impl Account {
                 Some(json!({ "name": self.name, "username": self.username, "password": self.password })),
                 move |_| Reply::Done(format!("Added {who}.")),
             );
-        } else if save_signup {
-            let body = json!({ "on": self.signup_on, "code": self.signup_secret.trim() });
-            let on = self.signup_on;
-            call(&self.inbox, ctx, Method::Post, "api/signup/settings", Some(body), move |_| {
-                Reply::Done(if on { "Sign-up is on.".into() } else { "Sign-up is off.".into() })
-            });
         } else if let Some(who) = remove {
             self.remove_armed = None;
             let url = format!("api/users?username={}", crate::files::enc(&who));
@@ -1933,6 +3246,180 @@ impl Account {
         } else if let Some(who) = unlink {
             let url = format!("api/users/sso?username={}", crate::files::enc(&who));
             call(&self.inbox, ctx, Method::Delete, &url, None, move |_| Reply::Done(format!("Removed {who}'s single sign-on link.")));
+        }
+    }
+}
+
+/// A list of folder paths from the server's api/storage reply (`key`: "folders" or "has_files").
+/// What a Settings > Folders row shows (card 139): the name (its label, else the folder's own
+/// name) and the grey second line (where it is, or why it can't be reached).
+#[derive(Debug, PartialEq)]
+struct FolderRow {
+    name: String,
+    detail: String,
+}
+
+impl FolderRow {
+    fn new(username: &str, path: &str, label: &str, available: bool) -> Self {
+        let place = crate::folderlist::show_path(username, path);
+        let name = if !label.is_empty() { label.to_string() } else { place.rsplit(" \u{203a} ").next().unwrap_or(&place).to_string() };
+        let detail = if !available {
+            "Can't use this folder: it was moved, its drive is not connected, or it is not one of your folders".to_string()
+        } else if place == name {
+            String::new()
+        } else {
+            place
+        };
+        FolderRow { name, detail }
+    }
+}
+
+fn storage_folders(v: &Json, key: &str) -> Vec<String> {
+    v[key].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect()
+}
+
+/// Whether folder `f` ("" = the top) already holds Starbase files.
+fn storage_has_files(v: &Json, f: &str) -> bool {
+    if f.is_empty() { v["top_has_files"].as_bool().unwrap_or(false) } else { storage_folders(v, "has_files").iter().any(|h| h == f) }
+}
+
+/// The folders inside `at` for the storage picker, with "in use" / "has Starbase files" as dim
+/// notes. The server's list is flat (every folder it can reach), so it is answered here.
+fn storage_children(v: &Json, at: &str) -> (Vec<crate::folderpick::Folder>, Option<String>) {
+    let all = storage_folders(v, "folders");
+    let current = v["current"].as_str().unwrap_or("");
+    let parent = |f: &str| f.rsplit_once('/').map_or("", |(p, _)| p).to_string();
+    let note = |f: &str| {
+        if f == current {
+            "in use".to_string()
+        } else if storage_has_files(v, f) {
+            "has Starbase files".to_string()
+        } else {
+            String::new()
+        }
+    };
+    let mut kids: Vec<crate::folderpick::Folder> = all
+        .iter()
+        .filter(|f| parent(f) == at)
+        .map(|f| crate::folderpick::Folder {
+            name: f.rsplit('/').next().unwrap_or(f).to_string(),
+            note: note(f),
+            inside: all.iter().any(|g| parent(g) == *f),
+            blocked: None,
+        })
+        .collect();
+    kids.sort_by_key(|f| f.name.to_lowercase());
+    (kids, None)
+}
+
+#[cfg(test)]
+mod storage_picker_tests {
+    use super::{storage_children, storage_has_files};
+    use serde_json::json;
+
+    #[test]
+    fn children_carry_the_dim_notes() {
+        let v = json!({ "current": "data", "folders": ["data", "old", "old/x", "b"], "has_files": ["old"], "top_has_files": true });
+        let (kids, here) = storage_children(&v, "");
+        let rows: Vec<(&str, &str, bool)> = kids.iter().map(|f| (f.name.as_str(), f.note.as_str(), f.inside)).collect();
+        assert_eq!(rows, [("b", "", false), ("data", "in use", false), ("old", "has Starbase files", true)]);
+        assert_eq!(here, None);
+        assert_eq!(storage_children(&v, "old").0.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["x"]);
+        assert!(storage_has_files(&v, "") && storage_has_files(&v, "old") && !storage_has_files(&v, "b"));
+    }
+}
+
+#[cfg(test)]
+mod settings_tab_tests {
+    #[test]
+    fn one_folders_tab_and_no_server_or_storage_tab() {
+        assert_eq!(super::settings_labels(true), ["Appearance", "Photos", "Folders", "Backups"]);
+        assert_eq!(super::settings_labels(false), ["Appearance", "Photos", "Folders"]);
+    }
+}
+
+#[cfg(test)]
+mod folder_row_tests {
+    use super::FolderRow;
+
+    #[test]
+    fn name_is_the_label_or_the_last_folder() {
+        let r = FolderRow::new("ann", "ann/Documents", "", true);
+        assert_eq!(r, FolderRow { name: "Documents".into(), detail: "Starbase Drive \u{203a} Documents".into() });
+        let top = FolderRow::new("ann", "ann", "", true);
+        assert_ne!(top.name, top.detail, "a root must not show its name twice");
+        let r = FolderRow::new("ann", "shared/Family/Photos", "Family photos", true);
+        assert_eq!(r.name, "Family photos");
+        assert_eq!(r.detail, "shared \u{203a} Family \u{203a} Photos");
+        assert_eq!(FolderRow::new("ann", "ann", "", true).name, "Starbase Drive");
+    }
+
+    #[test]
+    fn a_missing_folder_says_why() {
+        let r = FolderRow::new("ann", "ann/Old phone", "", false);
+        assert_eq!(r.name, "Old phone");
+        assert!(r.detail.starts_with("Can't use this folder"));
+        assert_eq!(stored_line("/srv/data", "ann"), "Stored on the server in data/ann");
+        assert_eq!(stored_line("", "ann"), "Stored on the server in the data folder/ann");
+    }
+}
+
+#[cfg(test)]
+mod removed_word_tests {
+    /// Card 116 (James): one word for taking a folder off a list, "Removed", in every list.
+    #[test]
+    fn every_folder_list_says_removed() {
+        let src = include_str!("account.rs");
+        assert!(!src.contains(concat!("taken off", " the list.")));
+        assert!(src.matches("\"Folder removed.\"").count() >= 3);
+    }
+}
+
+#[cfg(test)]
+mod folders_strip_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    /// (strip rect, list rect, section-name counts above the list) for a scrolled Folders tab.
+    fn strip_names(owner: bool, width: f32) -> (Option<egui::Rect>, egui::Rect, Vec<(String, usize)>) {
+        ME.with(|m| *m.borrow_mut() = Some(Me { username: "ada".into(), owner, ..Me::default() }));
+        let mut acc = Account::default();
+        acc.paths = Some(json!({"drive": [], "photos": []}));
+        let mut h = Harness::builder().with_size(egui::vec2(width, 600.0)).build_ui_state(
+            |ui, (acc, strip, list): &mut (Account, Option<egui::Rect>, Option<egui::Rect>)| {
+                acc.folders_offset = 50.0;
+                acc.folders_ui(ui, &ui.ctx().clone());
+                *strip = house::target_rect(ui.ctx(), "settings:folders:strip");
+                *list = house::target_rect(ui.ctx(), "settings:folders:list");
+            },
+            (acc, None, None),
+        );
+        h.run();
+        h.run();
+        let (strip, list) = (h.state().1, h.state().2.expect("list rect"));
+        let counts = ["Your folders", "Server folders", "Storage used"]
+            .iter()
+            .map(|n| {
+                let c = h.query_all_by_label(*n).filter(|node| node.rect().center().y < list.top()).count();
+                (n.to_string(), c)
+            })
+            .collect();
+        (strip, list, counts)
+    }
+
+    #[test]
+    fn each_section_name_shows_once_in_the_strip() {
+        for width in [1280.0, 640.0] {
+            let (strip, list, owner) = strip_names(true, width);
+            assert_eq!(owner.iter().map(|x| x.1).collect::<Vec<_>>(), [1, 1, 1], "owner at {width}: {owner:?}");
+            let strip = strip.expect("owner strip");
+            // Inside the list column (not past it, over the scroll bar) and clear of the list itself.
+            assert!(strip.left() >= list.left() - 0.5 && strip.right() <= list.right() + 0.5, "{width}: strip {strip:?} vs list {list:?}");
+            assert!(strip.bottom() <= list.top() + 0.5, "{width}: strip {strip:?} overlaps list {list:?}");
+            // A member has nothing to jump to: no strip at all, and no heading shows above the list.
+            let (strip, _, user) = strip_names(false, width);
+            assert!(strip.is_none(), "member at {width} has a strip");
+            assert_eq!(user.iter().map(|x| x.1).collect::<Vec<_>>(), [0, 0, 0], "member at {width}: {user:?}");
         }
     }
 }

@@ -6,14 +6,30 @@
   <title>Starbase</title>
   <link id="tab_icon_ico" rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
   <link id="tab_icon_svg" rel="icon" type="image/svg+xml" href="favicon.svg">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="apple-touch-icon" href="stardrive-touch-icon.png">
   <link data-trunk rel="copy-file" href="favicon.svg" />
   <link data-trunk rel="copy-file" href="favicon.ico" />
   <link data-trunk rel="copy-file" href="apple-touch-icon.png" />
+  <link data-trunk rel="copy-file" href="stardrive-touch-icon.png" />
   <link data-trunk rel="copy-file" href="stardrive.svg" />
   <link data-trunk rel="copy-file" href="stardrive.ico" />
+  <link data-trunk rel="copy-file" href="starphotos.svg" />
+  <link data-trunk rel="copy-file" href="starphotos.ico" />
+  <link data-trunk rel="copy-file" href="starkanban.svg" />
+  <link data-trunk rel="copy-file" href="starkanban.ico" />
+  <link data-trunk rel="copy-file" href="starnotes.svg" />
+  <link data-trunk rel="copy-file" href="starnotes.ico" />
   <link data-trunk rel="copy-dir" href="webfonts" />
   <link data-trunk rel="copy-dir" href="dictionary" />
+  <!-- The spell checker's Hunspell files, one copy for all three apps: served at /spell/<lang>/ (Docs and
+       Slides fetch the absolute path). Loaded lazily by starbase-spell (crates/spell/src/web.rs). -->
+  <link data-trunk rel="copy-dir" href="../crates/spell/data/en-gb" data-target-path="spell/en-gb" />
+  <link data-trunk rel="copy-dir" href="../crates/spell/data/en-us" data-target-path="spell/en-us" />
+  <!-- The grammar checker (Harper), one separate wasm file for all apps: served at /spell/grammar/ and
+       started in a background worker by starbase-grammar the first time an app checks grammar. Never
+       loaded by this page itself. The hook in Trunk.toml gives the two built files fixed names. -->
+  <link data-trunk rel="rust" href="../crates/grammar-worker/Cargo.toml" data-bin="grammar" data-type="worker" data-target-path="spell/grammar" />
+  <link data-trunk rel="copy-file" href="../crates/grammar-worker/worker.js" data-target-path="spell/grammar" />
   <link data-trunk rel="rust" data-bin="starsheets" data-wasm-opt="z" data-weak-refs />
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #f9fbfd; }
@@ -177,11 +193,6 @@
           .catch(function () { go.disabled = false; err.textContent = 'Could not reach the server.'; });
       });
     })();
-    // Copying on plain http: the browser hides navigator.clipboard outside HTTPS, so eframe and
-    // GridCraft can't copy. A page may still fill the clipboard during the browser's own copy/cut
-    // event (Ctrl+C / Ctrl+X), and eframe runs the app inside that event, so the app hands its
-    // text to window.__ssCopy, which puts it in the event. Outside a copy event (a menu click) it
-    // tries document.execCommand('copy'), which browsers allow only shortly after a click or key.
     // Leaving while a change isn't saved yet: the browser asks first (files.rs sets the flag).
     window.__ssUnsaved = false;
     // Closing the tab with a change not yet saved: ask the app to save now (and keep the browser's
@@ -189,6 +200,7 @@
     window.__ssFlushNow = false;
     window.addEventListener('beforeunload', (e) => { if (window.__ssUnsaved) { window.__ssFlushNow = true; e.preventDefault(); e.returnValue = ''; } });
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && window.__ssUnsaved) window.__ssFlushNow = true; });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') window.__ssShown = true; });
     // Pasting: the clipboard's HTML flavour, for the app to read with the paste (eframe passes on
     // only the plain text). Another Starbase Sheets tab's copy carries its cells there, so they
     // paste with formulas, formatting and data validation. Set on every paste, so it is never an
@@ -222,28 +234,68 @@
         catch (_) { return null; }
       }
     };
-    window.__ssCopyEvent = null;
-    for (const t of ['copy', 'cut']) {
-      window.addEventListener(t, (e) => {
-        window.__ssCopyEvent = e;
-        setTimeout(() => { window.__ssCopyEvent = null; }, 0);
-      }, true);
-    }
-    window.__ssCopy = function (text, html) {
-      const fill = (e) => {
-        e.clipboardData.setData('text/plain', text);
-        if (html) e.clipboardData.setData('text/html', html);
-        e.preventDefault();
-      };
-      const now = window.__ssCopyEvent;
-      if (now && now.clipboardData) { fill(now); return true; }
-      // Our own copy event must not reach eframe (it would run the app again).
-      const once = (e) => { fill(e); e.stopImmediatePropagation(); };
-      window.addEventListener('copy', once, true);
-      let ok = false;
-      try { ok = document.execCommand('copy'); } catch (_) {}
-      window.removeEventListener('copy', once, true);
-      return ok;
+    // Photos' Paste: pictures on the computer's clipboard (a screenshot, "Copy image" in a browser
+    // tab). Ctrl+V: the browser's paste event carries them as files (works on plain http too); it
+    // is kept here because eframe passes on only text. Each paste event replaces the last one.
+    window.__sbPasteEv = null;
+    window.addEventListener('paste', (e) => {
+      const files = [];
+      try {
+        for (const it of (e.clipboardData && e.clipboardData.items) || []) {
+          if (it.kind === 'file' && it.type.startsWith('image/')) { const f = it.getAsFile(); if (f) files.push(f); }
+        }
+      } catch (_) {}
+      let text = '';
+      try { text = (e.clipboardData && e.clipboardData.getData('text/plain')) || ''; } catch (_) {}
+      window.__sbPasteEv = { at: performance.now(), files, mine: text === window.__sbMark };
+    }, true);
+    // "Pasted image 2026-11-29 21.40.png" (local time); a second picture in the same paste gets " (2)".
+    const sbPasteName = (type, n) => {
+      const d = new Date(), p = (x) => String(x).padStart(2, '0');
+      const ext = (type.split('/')[1] || 'png').split('+')[0].replace('jpeg', 'jpg');
+      return 'Pasted image ' + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + '.' + p(d.getMinutes()) + (n > 1 ? ' (' + n + ')' : '') + '.' + ext;
+    };
+    // Resolves {status, files: [{name, bytes}]}. status: 'ok' (files has pictures), 'none' (no
+    // picture there), 'mine' (the clipboard holds Starbase's own Copy: paste that), 'denied' (the
+    // browser refused), 'insecure' (plain http: browsers let a page read the clipboard only on
+    // https, or from a Ctrl+V). fromKey: Ctrl+V was pressed; its paste event normally arrives
+    // first, else (no event fired) the page asks the clipboard itself, like the menu.
+    window.__sbPasteImages = async function (fromKey) {
+      const asked = performance.now();
+      const fresh = () => window.__sbPasteEv && window.__sbPasteEv.at > asked - 1500;
+      if (fromKey) {
+        for (let i = 0; i < 6 && !fresh(); i++) await new Promise((r) => setTimeout(r, 50));
+        if (fresh()) {
+          const ev = window.__sbPasteEv; window.__sbPasteEv = null;
+          if (ev.mine) return { status: 'mine', files: [] };
+          const files = [];
+          for (const f of ev.files) files.push({ name: sbPasteName(f.type, files.length + 1), bytes: new Uint8Array(await f.arrayBuffer()) });
+          return { status: files.length ? 'ok' : 'none', files };
+        }
+      }
+      const c = navigator.clipboard;
+      if (!window.isSecureContext || !c || !c.read) return { status: 'insecure', files: [] };
+      const files = [];
+      try {
+        for (const item of await c.read()) {
+          if (item.types.includes('text/plain') && window.__sbMark && (await (await item.getType('text/plain')).text()) === window.__sbMark) return { status: 'mine', files: [] };
+          const type = item.types.find((t) => t.startsWith('image/'));
+          if (type) files.push({ name: sbPasteName(type, files.length + 1), bytes: new Uint8Array(await (await item.getType(type)).arrayBuffer()) });
+        }
+      } catch (_) { return { status: 'denied', files: [] }; }
+      return { status: files.length ? 'ok' : 'none', files };
+    };
+    // Starbase's own Copy (files, photos) also puts a short text on the computer's clipboard, so an
+    // older picture there is not pasted instead; a paste carrying this text means "paste Starbase's".
+    window.__sbMark = null;
+    window.__sbClipMark = function (text) {
+      window.__sbMark = text;
+      const c = navigator.clipboard;
+      if (window.isSecureContext && c && c.writeText) { c.writeText(text).catch(() => {}); return; }
+      const put = (e) => { e.clipboardData.setData('text/plain', text); e.preventDefault(); };
+      document.addEventListener('copy', put, true);
+      try { document.execCommand('copy'); } catch (_) {}
+      document.removeEventListener('copy', put, true);
     };
     // Sheets shortcuts that Firefox/Chrome also use (Ctrl+D bookmark, Ctrl+B sidebar, Ctrl+U
     // source…): stop the browser's action; StarSheets still gets the key.
@@ -305,5 +357,18 @@
       setInterval(function () { if (window.__ssHomeActive && !window.__ssAtTop) guard(); }, 300);
     })();
   </script>
+<script>
+  // A file made from a template and closed without a change is removed again (the server only
+  // does it while the file is still exactly what was created, and nobody else has opened it).
+  (function () {
+    var q = new URLSearchParams(location.search), id = q.get('file'), fresh = q.get('fresh'), was = q.get('was');
+    if (!id || !fresh || !was) return;
+    window.addEventListener('pagehide', function () {
+      try {
+        navigator.sendBeacon('' + 'api/files/' + encodeURIComponent(id) + '/discard?version=' + encodeURIComponent(fresh) + '&name=' + encodeURIComponent(was));
+      } catch (e) {}
+    });
+  })();
+</script>
 </body>
 </html>

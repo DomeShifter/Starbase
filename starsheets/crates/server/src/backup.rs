@@ -41,6 +41,8 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 /// Settings file reads and writes, one at a time.
 static FILE: Mutex<()> = Mutex::new(());
 
+pub const DISABLED: &str = "Backups are turned off.";
+
 pub fn settings_path(base: &Path) -> PathBuf {
     base.join(".starsheets-backup.json")
 }
@@ -51,6 +53,15 @@ pub fn running() -> bool {
 
 pub fn load(base: &Path) -> Map<String, Value> {
     let _g = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    read_settings(base)
+}
+
+pub fn enabled(settings: &Map<String, Value>) -> bool {
+    settings.get("enabled").and_then(Value::as_bool).unwrap_or(true)
+}
+
+/// Caller holds FILE.
+fn read_settings(base: &Path) -> Map<String, Value> {
     std::fs::read(settings_path(base))
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
@@ -63,8 +74,7 @@ pub fn load(base: &Path) -> Map<String, Value> {
 pub fn update(base: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> std::io::Result<()> {
     let _g = FILE.lock().unwrap_or_else(|e| e.into_inner());
     let path = settings_path(base);
-    let mut s =
-        std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    let mut s = read_settings(base);
     change(&mut s);
     let tmp = base.join(".starsheets-backup.json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(&Value::Object(s)).unwrap_or_default())?;
@@ -151,23 +161,53 @@ pub fn prepare(to: &str, key: &str) -> Result<&'static str, String> {
     Ok("made")
 }
 
-/// Makes one backup of `root` now, then thins out old ones. Returns a short summary for the log.
-/// Only one runs at a time; a second call while one runs returns an error at once.
-pub fn run(base: &Path, root: &Path, why: &str) -> Result<String, String> {
+/// Reserves the one backup slot before starting work, including work handed to a thread.
+pub struct Run {
+    _reserved: (),
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
+pub fn start(base: &Path) -> Result<Run, String> {
+    // Changing the master switch and admitting new work cannot race. Turning backups off
+    // leaves already admitted work to finish.
+    let _g = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    if !enabled(&read_settings(base)) {
+        return Err(DISABLED.into());
+    }
     if RUNNING.swap(true, Ordering::SeqCst) {
         return Err("A backup is running already.".into());
     }
+    Ok(Run { _reserved: () })
+}
+
+impl Run {
+    /// Makes one backup of `root`, then thins out old ones.
+    pub fn run(self, base: &Path, root: &Path, why: &str) -> Result<String, String> {
+        run_reserved(base, root, why)
+    }
+}
+
+fn run_reserved(base: &Path, root: &Path, why: &str) -> Result<String, String> {
     let started = jiff::Timestamp::now();
     update(base, |s| {
         s.insert("started".into(), json!(started.to_string()));
     })
     .ok();
-    let r = run_inner(base, root, why);
+    // Extra folders (bind mounts) the owner left out, or on a network share by default: skipped.
+    let store = crate::store::Store { root: root.to_path_buf(), keep: 0, spaces: true };
+    let folders = crate::mounts::extra_folders(&store);
+    let r = run_inner(base, root, why, &crate::mounts::backup_excludes(&folders));
     let finished = jiff::Timestamp::now();
     update(base, |s| {
         s.remove("started");
         let mut last =
             json!({ "when": finished.to_string(), "ok": r.is_ok(), "message": r.as_ref().map_or_else(|e| e.clone(), Clone::clone), "why": why });
+        last["folders"] = json!(folders.iter().map(|f| json!({ "account": f.account, "name": f.name, "included": f.included })).collect::<Vec<_>>());
         if r.is_ok() {
             s.insert("last_ok".into(), json!(finished.to_string()));
         } else {
@@ -176,11 +216,10 @@ pub fn run(base: &Path, root: &Path, why: &str) -> Result<String, String> {
         s.insert("last".into(), last);
     })
     .ok();
-    RUNNING.store(false, Ordering::SeqCst);
     r
 }
 
-fn run_inner(base: &Path, root: &Path, why: &str) -> Result<String, String> {
+fn run_inner(base: &Path, root: &Path, why: &str, left_out: &[String]) -> Result<String, String> {
     let s = load(base);
     let to = s.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or("Backups aren't set up yet.")?.to_string();
     let key = s.get("key").and_then(Value::as_str).ok_or("There is no recovery key.")?.to_string();
@@ -190,7 +229,7 @@ fn run_inner(base: &Path, root: &Path, why: &str) -> Result<String, String> {
     let repo = open(&to, &key)?;
     let repo = repo.to_indexed_ids().map_err(|e| e.to_string())?;
     let mut opts = BackupOptions::default().as_path(PathBuf::from(AS_PATH));
-    opts.excludes.globs = SKIP.iter().map(|g| (*g).to_string()).collect();
+    opts.excludes.globs = SKIP.iter().map(|g| (*g).to_string()).chain(left_out.iter().cloned()).collect();
     let source = PathList::from_iter([root.to_path_buf()]).sanitize().map_err(|e| e.to_string())?;
     let snap = SnapshotOptions::default()
         .label("starbase".to_string())
@@ -350,7 +389,8 @@ pub fn restore_into(label: &str, whose: &str, asker: Option<&str>, exists: impl 
 /// Copies a folder out of backup `id` into `dest` (a new folder), without touching anything else.
 /// `inside` is the folder within the files folder ("" = all of it, e.g. "james" = James's own).
 /// All of it leaves out the server's own folders at the top (`.starsheets`: accounts, versions);
-/// restic itself brings those back. Returns how many files came back.
+/// Private mounts are also left in the repository: restoring them under a new parent would
+/// lose their account access boundary. Restic can recover both directly. Returns the file count.
 pub fn restore(base: &Path, id: &str, inside: &str, dest: &Path) -> Result<u64, String> {
     let s = load(base);
     let to = s.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or("Backups aren't set up yet.")?;
@@ -373,11 +413,14 @@ pub fn restore(base: &Path, id: &str, inside: &str, dest: &Path) -> Result<u64, 
         repo.node_from_path(tree, Path::new(inside)).map_err(|e| unreadable(inside, e))?
     };
     let all = inside.is_empty();
-    let hidden = |p: &Path| p.components().next().is_some_and(|c| c.as_os_str().to_string_lossy().starts_with('.'));
-    let ls = repo
-        .ls(&node, &LsOptions::default())
-        .map_err(|e| unreadable("list", e))?
-        .filter(move |r| !all || r.as_ref().map_or(true, |(p, _)| !hidden(p)));
+    let visible = move |p: &Path| {
+        let mut parts = p.components();
+        if all && parts.next().is_some_and(|c| c.as_os_str().to_string_lossy().starts_with('.')) {
+            return false;
+        }
+        !parts.next().is_some_and(|c| c.as_os_str() == crate::mounts::DIRECTORY)
+    };
+    let ls = repo.ls(&node, &LsOptions::default()).map_err(|e| unreadable("list", e))?.filter(move |r| r.as_ref().map_or(true, |(p, _)| visible(p)));
     let dest_s = dest.to_string_lossy().into_owned();
     let target = LocalDestination::new(&dest_s, true, !node.is_dir()).map_err(|e| format!("Can't make the folder for the restored files: {e}"))?;
     let opts = RestoreOptions::default();
@@ -390,7 +433,7 @@ pub fn restore(base: &Path, id: &str, inside: &str, dest: &Path) -> Result<u64, 
 /// Is a backup due? Once a day at the hour chosen (server time), and straight away if the last
 /// good one is more than a day and a bit old (the server was off at that hour).
 pub fn due(s: &Map<String, Value>, now: &jiff::Zoned) -> bool {
-    if !s.get("on").and_then(Value::as_bool).unwrap_or(false) || s.get("to").and_then(Value::as_str).unwrap_or("").is_empty() {
+    if !enabled(s) || !s.get("on").and_then(Value::as_bool).unwrap_or(false) || s.get("to").and_then(Value::as_str).unwrap_or("").is_empty() {
         return false;
     }
     let hour = num(s, "hour", 3);
@@ -419,7 +462,7 @@ mod tests {
     fn run_one(base: &Path, root: &Path) -> Result<String, String> {
         static TURN: Mutex<()> = Mutex::new(());
         let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
-        run(base, root, "test")
+        start(base)?.run(base, root, "test")
     }
 
     #[test]
@@ -435,6 +478,9 @@ mod tests {
         let base = tmp("base");
         let root = base.join("files");
         std::fs::create_dir_all(root.join("james/Budget")).unwrap();
+        let private = root.join("james").join(crate::mounts::DIRECTORY).join("Photos");
+        std::fs::create_dir_all(&private).unwrap();
+        std::fs::write(private.join("original.jpg"), b"private fixture").unwrap();
         std::fs::create_dir_all(root.join(".starsheets")).unwrap();
         std::fs::write(root.join("james/Budget/2026.xlsx"), b"spreadsheet bytes").unwrap();
         std::fs::write(root.join("james/half.tmp"), b"half a save").unwrap();
@@ -453,9 +499,15 @@ mod tests {
         })
         .unwrap();
         let said = run_one(&base, &root).unwrap();
-        assert!(said.starts_with("Backed up 2 files"), "{said}");
+        assert!(said.starts_with("Backed up 3 files"), "{said}");
         // The file changes after the backup; the backup still has the old one.
         std::fs::write(root.join("james/Budget/2026.xlsx"), b"changed").unwrap();
+        update(&base, |s| {
+            s.insert("enabled".into(), json!(false));
+        })
+        .unwrap();
+        assert_eq!(start(&base).err().as_deref(), Some(DISABLED));
+        assert!(load(&base).get("last").is_some_and(|v| v["ok"] == true));
         let snaps = list(&base).unwrap();
         assert_eq!(snaps.len(), 1);
         let id = snaps[0]["id"].as_str().unwrap();
@@ -464,12 +516,52 @@ mod tests {
         assert_eq!(n, 1);
         assert_eq!(std::fs::read(dest.join("Budget/2026.xlsx")).unwrap(), b"spreadsheet bytes");
         assert!(!dest.join("half.tmp").exists(), "half-written saves are skipped");
+        assert!(!dest.join(crate::mounts::DIRECTORY).exists());
         let all = base.join("everything");
         restore(&base, id, "", &all).unwrap();
         assert!(all.join("james/Budget/2026.xlsx").is_file());
+        assert!(!all.join("james").join(crate::mounts::DIRECTORY).exists());
         assert!(!all.join(".starsheets").exists(), "accounts stay out of a folder people can open");
         assert!(!all.join(".starsheets-backup.json").exists(), "the key never goes into a backup");
         assert!(load(&base)["last"]["ok"].as_bool().unwrap());
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn extra_folders_left_out_are_not_in_the_backup_and_the_status_says_so() {
+        let base = tmp("extra");
+        let root = base.join("files");
+        let mounts = root.join("james").join(crate::mounts::DIRECTORY);
+        for (dir, file) in [("In", "kept.txt"), ("Out", "skipped.txt")] {
+            std::fs::create_dir_all(mounts.join(dir)).unwrap();
+            std::fs::write(mounts.join(dir).join(file), b"fixture").unwrap();
+        }
+        std::fs::create_dir_all(root.join(".starsheets")).unwrap();
+        let grants = json!({ "k1": { "in": "james/starbase-mounts/In", "out": "james/starbase-mounts/Out" } });
+        std::fs::write(root.join(".starsheets/mounts.json"), grants.to_string()).unwrap();
+        // Not real mounts here (local by default: included); the owner left one out.
+        std::fs::write(root.join(".starsheets/mount-backup.json"), br#"{"james/starbase-mounts/Out": false}"#).unwrap();
+        let to = base.join("backups");
+        let key = new_key();
+        prepare(to.to_str().unwrap(), &key).unwrap();
+        update(&base, |s| {
+            s.insert("to".into(), json!(to.to_str().unwrap()));
+            s.insert("key".into(), json!(key));
+        })
+        .unwrap();
+        run_one(&base, &root).unwrap();
+        let id = list(&base).unwrap()[0]["id"].as_str().unwrap().to_string();
+        let repo = open(to.to_str().unwrap(), &key).unwrap().to_indexed().unwrap();
+        let (node, _) = top(&repo, &id).unwrap();
+        let paths: Vec<String> =
+            repo.ls(&node, &LsOptions::default()).unwrap().filter_map(Result::ok).map(|(p, _)| p.to_string_lossy().into_owned()).collect();
+        assert!(paths.iter().any(|p| p.ends_with("starbase-mounts/In/kept.txt")), "{paths:?}");
+        assert!(!paths.iter().any(|p| p.contains("starbase-mounts/Out")), "{paths:?}");
+        let folders = &load(&base)["last"]["folders"];
+        assert_eq!(
+            folders,
+            &json!([{ "account": "james", "name": "In", "included": true }, { "account": "james", "name": "Out", "included": false }])
+        );
         std::fs::remove_dir_all(&base).ok();
     }
 
@@ -586,7 +678,10 @@ mod tests {
         s.insert("on".into(), json!(true));
         s.insert("to".into(), json!("/backups"));
         s.insert("hour".into(), json!(3));
-        assert!(due(&s, &at("2026-11-24T10:00:00+00:00[UTC]")), "never backed up: now");
+        assert!(due(&s, &at("2026-11-24T10:00:00+00:00[UTC]")), "legacy settings still run when due");
+        s.insert("enabled".into(), json!(false));
+        assert!(!due(&s, &at("2026-11-24T10:00:00+00:00[UTC]")), "the master switch stops scheduled runs");
+        s.insert("enabled".into(), json!(true));
         s.insert("last_ok".into(), json!("2026-11-24T03:01:00Z"));
         assert!(!due(&s, &at("2026-11-24T10:00:00+00:00[UTC]")));
         assert!(!due(&s, &at("2026-11-24T03:30:00+00:00[UTC]")), "already done this hour");

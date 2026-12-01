@@ -26,6 +26,11 @@ log = { workspace = true }
 serde_json = { workspace = true }
 # SVG loader for the toolbar icons (resvg).
 egui_extras = { workspace = true, features = ["svg"] }
+# The save-state icon on the title row (shared with Sheets and Docs).
+starbase-savestate = { path = "../../starsheets/crates/savestate" }
+starbase-design = { path = "../../starsheets/crates/design", features = ["egui"] }
+# The one spell checker's languages, dictionary files and the account's words API (web.rs).
+starbase-spell = { path = "../../starsheets/crates/spell" }
 
 # The desktop program (native.rs): the same window in a native eframe window, drawn with OpenGL
 # through glow as the web build draws with WebGL2; the system's file dialogs (rfd, waited for on
@@ -45,6 +50,7 @@ egui_kittest = { workspace = true }
 egui = { workspace = true, features = ["default_fonts"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+starbase-spell = { path = "../../starsheets/crates/spell", features = ["web"] }
 # The page command API (storytold/craft-libs#413): window.deckcraft over the control channel.
 craft-web-api = { git = "https://github.com/storytold/craft-libs", rev = "fd5e2feff6ea25bed371a99cc732b3968d621505", version = "0.1.0" }
 # The host messages (storytold/craft-libs): one contract and one bridge for the web builds.

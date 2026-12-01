@@ -5,11 +5,14 @@
 //! album shows a picture only to someone who may see that picture right now (so a picture in a
 //! folder that stopped being shared simply doesn't show up for them).
 //!
-//! - `GET /api/photos/albums`: `{"albums": [{"id", "name", "count", "cover"}]}` (count = what I can see).
+//! - `GET /api/photos/albums`: `{"albums": [{"id", "name", "count", "cover", "files", "shared", "people"}]}` (people = how many others it is shared with) (count = what I
+//!   can see; shared = I gave it members).
 //! - `POST /api/photos/albums` `{"name", "files"?: [ids]}`: a new album, `{"id", "name", "count"}`.
 //! - `GET /api/photos/albums/ID`: `{"id", "name", "photos", "waiting"}`, newest first.
 //! - `POST /api/photos/albums/ID/rename` `{"name"}`, `/add` `{"files": [ids]}`, `/remove`
 //!   `{"files": [ids]}`, `/delete` (the pictures stay where they are).
+//! - Shared albums (members, roles, the album pass): shared_albums.rs. `GET albums` also has
+//!   `"shared"`: the albums other people shared with me.
 //! - `GET /api/photos/places`: `{"places": [{"name", "count", "cover"}]}`: the pictures I can see
 //!   with a GPS position (only for people who may edit the picture's folder through their own
 //!   account, as in the listing), grouped by the nearest town of a small list bundled in the
@@ -65,23 +68,40 @@ pub fn place_name(lat: f64, lon: f64) -> String {
     }
 }
 
-fn file_of(a: &App, me: &Option<auth::User>) -> std::path::PathBuf {
-    let who = me.as_ref().map_or("local", |u| u.username.as_str());
+/// The file holding `who`'s albums.
+pub(super) fn path_for(store: &crate::store::Store, who: &str) -> std::path::PathBuf {
     let hex: String = who.bytes().map(|b| format!("{b:02x}")).collect();
-    a.store.meta().join(format!("albums-{hex}.json"))
+    store.meta().join(format!("albums-{hex}.json"))
+}
+
+fn who(me: &Option<auth::User>) -> &str {
+    me.as_ref().map_or("local", |u| u.username.as_str())
+}
+
+/// `who`'s albums (their own, with any member lists inside).
+pub(super) fn load_for(a: &App, who: &str) -> Vec<Value> {
+    a.store
+        .load_json(&path_for(&a.store, who))
+        .remove("albums")
+        .and_then(|v| if let Value::Array(v) = v { Some(v) } else { None })
+        .unwrap_or_default()
+}
+
+pub(super) fn save_for(a: &App, who: &str, albums: Vec<Value>) -> Result<(), Response<Body>> {
+    let mut m = Map::new();
+    m.insert("albums".into(), Value::Array(albums));
+    a.store.save_json(&path_for(&a.store, who), &Value::Object(m)).map_err(|_| error(500, "couldn't save the album"))
 }
 
 fn load(a: &App, me: &Option<auth::User>) -> Vec<Value> {
-    a.store.load_json(&file_of(a, me)).remove("albums").and_then(|v| if let Value::Array(v) = v { Some(v) } else { None }).unwrap_or_default()
+    load_for(a, who(me))
 }
 
 fn save(a: &App, me: &Option<auth::User>, albums: Vec<Value>) -> Result<(), Response<Body>> {
-    let mut m = Map::new();
-    m.insert("albums".into(), Value::Array(albums));
-    a.store.save_json(&file_of(a, me), &Value::Object(m)).map_err(|_| error(500, "couldn't save the album"))
+    save_for(a, who(me), albums)
 }
 
-fn files_of(album: &Value) -> Vec<String> {
+pub(super) fn files_of(album: &Value) -> Vec<String> {
     album["files"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect()
 }
 
@@ -105,7 +125,8 @@ pub(super) type Pic = (String, Row, bool);
 
 pub(super) fn seen(a: &App, acc: &sharing::Access, id: &str) -> Option<Seen> {
     let path = acc.file_paths.get(id)?;
-    if media_of(path).is_none() || acc.file_role(id) < sharing::Role::View || a.store.safe_file(path).is_none() {
+    if !acc.photo_allowed(&a.store, path) || media_of(path).is_none() || acc.file_role(id) < sharing::Role::View || a.store.safe_file(path).is_none()
+    {
         return None;
     }
     let gps = acc.file_role(id) >= sharing::Role::Edit && acc.folder_listed(&crate::store::parent_of(path));
@@ -148,7 +169,12 @@ pub async fn route(
         (Some("albums"), "POST", None, _, 2) => create(app, me, b).await,
         (Some("albums"), "GET", Some(id), None, 3) => open_album(app, me, id).await,
         (Some("albums"), "POST", Some(id), Some(act @ ("rename" | "add" | "remove" | "delete")), 4) => change(app, me, id, act.to_string(), b).await,
-        (Some("places"), "GET", None, _, 2) => places(app, me, q.get("place").cloned()).await,
+        // A shared album, addressed by its owner and id (shared_albums.rs).
+        (Some("albums"), "GET", Some(owner), Some(id), 4) => super::shared_albums::open(app, me, owner, id.to_string()).await,
+        (Some("albums"), "POST", Some(owner), Some(id), 5) => super::shared_albums::change(app, me, owner, id.to_string(), p[4].clone(), b).await,
+        (Some("places"), "GET", None, _, 2) if q.contains_key("all") => places(app, me, None, true).await,
+        (Some("places"), "GET", None, _, 2) => places(app, me, q.get("place").cloned(), false).await,
+        (Some("tiles"), "GET", Some(z), Some(x), 5) => super::tiles::tile(&z, x, &p[4]).await,
         (Some("events"), "GET", None, _, 2) => super::events::events(app, me, q.get("event").cloned()).await,
         _ => error(404, "not found"),
     }
@@ -157,30 +183,48 @@ pub async fn route(
 async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     let got = blocking(app, move |a| {
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
-        load(a, &me)
+        let shared = super::shared_albums::shared_with_me(a, &me);
+        let mine = load(a, &me)
             .into_iter()
             .map(|al| {
                 let vis: Vec<Seen> = files_of(&al).iter().filter_map(|f| seen(a, &acc, f)).collect();
                 // The ids of the pictures I may see in it: the viewer's Info panel lists a picture's albums from these.
                 let files: Vec<String> = vis.iter().map(|s| s.0.clone()).collect();
-                (al["id"].clone(), al["name"].clone(), vis, files)
+                // Shared with anyone: the Albums page says "· shared" under the card.
+                // How many other people it is shared with (card 111): the card's badge shows it.
+                let people = al["members"].as_array().map_or(0, Vec::len);
+                (al["id"].clone(), al["name"].clone(), vis, files, people)
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        (mine, shared)
     })
     .await
     .unwrap_or_default();
     let app = app.clone();
-    let out = tokio::task::spawn_blocking(move || {
-        got.into_iter()
-            .map(|(id, name, vis, files)| {
+    let (out, shared) = tokio::task::spawn_blocking(move || {
+        let (mine, shared) = got;
+        let mine = mine
+            .into_iter()
+            .map(|(id, name, vis, files, people)| {
                 let (rows, _) = rows_of(&app, vis);
-                json!({"id": id, "name": name, "count": rows.len(), "cover": cover(&rows), "files": files})
+                json!({"id": id, "name": name, "count": rows.len(), "cover": cover(&rows), "files": files, "shared": people > 0, "people": people})
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        // Albums other people shared with me: no file ids (the Info panel lists only my own albums).
+        let shared = shared
+            .into_iter()
+            .map(|(mut card, vis)| {
+                let (rows, _) = rows_of(&app, vis);
+                card["count"] = json!(rows.len());
+                card["cover"] = cover(&rows);
+                card
+            })
+            .collect::<Vec<_>>();
+        (mine, shared)
     })
     .await
     .unwrap_or_default();
-    send_json(&json!({"albums": out}), 200)
+    send_json(&json!({"albums": out, "shared": shared}), 200)
 }
 
 async fn create(app: &Shared, me: Option<auth::User>, b: Value) -> Response<Body> {
@@ -219,6 +263,11 @@ async fn open_album(app: &Shared, me: Option<auth::User>, id: String) -> Respons
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
         let al = load(a, &me).into_iter().find(|al| al["id"] == id.as_str()).ok_or_else(|| error(404, "no such album"))?;
         let vis = files_of(&al).iter().filter_map(|f| seen(a, &acc, f)).collect();
+        // The owner's own view also lists who the album is shared with (the Share dialog and the album header).
+        let mut al = al;
+        if let Some(u) = &me {
+            al["members"] = super::shared_albums::people(a, &u.username, &al);
+        }
         Ok((al, vis))
     })
     .await;
@@ -231,7 +280,7 @@ async fn open_album(app: &Shared, me: Option<auth::User>, id: String) -> Respons
     let (rows, waiting) = tokio::task::spawn_blocking(move || rows_of(&app, vis)).await.unwrap_or_default();
     let mut photos: Vec<Value> = rows.iter().map(|(id, r, g)| photo_json(r, id, *g)).collect();
     mark_stars(&mut photos, &stars);
-    send_json(&json!({"id": al["id"], "name": al["name"], "photos": photos, "waiting": waiting}), 200)
+    send_json(&json!({"id": al["id"], "name": al["name"], "members": al["members"], "photos": photos, "waiting": waiting}), 200)
 }
 
 async fn change(app: &Shared, me: Option<auth::User>, id: String, act: String, b: Value) -> Response<Body> {
@@ -267,6 +316,9 @@ async fn change(app: &Shared, me: Option<auth::User>, id: String, act: String, b
                 changed = have.iter().filter(|f| gone.contains(f)).cloned().collect();
                 let files: Vec<String> = files_of(&all[at]).into_iter().filter(|f| !gone.contains(f)).collect();
                 all[at]["files"] = json!(files);
+                if let Some(m) = all[at]["added"].as_object_mut() {
+                    m.retain(|f, _| !gone.contains(f));
+                }
             }
         }
         let out = if act == "delete" {
@@ -286,7 +338,9 @@ async fn change(app: &Shared, me: Option<auth::User>, id: String, act: String, b
     }
 }
 
-async fn places(app: &Shared, me: Option<auth::User>, place: Option<String>) -> Response<Body> {
+/// The place cards, one place's pictures (`place`), or (`all`, for the map) every picture with a
+/// position plus the optional detailed tile source.
+async fn places(app: &Shared, me: Option<auth::User>, place: Option<String>, all: bool) -> Response<Body> {
     let stars = stars_of(app, me.as_ref()).await;
     // Pictures whose position I may know: ids by path, under the store lock.
     let mine = blocking(app, move |a| {
@@ -313,6 +367,11 @@ async fn places(app: &Shared, me: Option<auth::User>, place: Option<String>) -> 
     })
     .await
     .unwrap_or_default();
+    if all {
+        let mut photos: Vec<Value> = groups.iter().flat_map(|g| g.1.iter()).map(|(id, r, gps)| photo_json(r, id, *gps)).collect();
+        mark_stars(&mut photos, &stars);
+        return send_json(&json!({"photos": photos, "tiles": super::tiles::info(), "waiting": waiting}), 200);
+    }
     if let Some(name) = place {
         let Some(g) = groups.iter().find(|g| g.0 == name) else { return error(404, "no such place") };
         let mut photos: Vec<Value> = g.1.iter().map(|(id, r, gps)| photo_json(r, id, *gps)).collect();

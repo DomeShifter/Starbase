@@ -31,6 +31,14 @@ use super::export;
 
 /// The thumbnail sizes made for every picture (longest side, pixels): the grid and the viewer.
 pub const SIZES: [u32; 2] = [256, 1024];
+/// The viewer's screen copy (longest side, never enlarged): big enough for a 1440p screen, about
+/// 1/10 of a 50 MP original's decoded size. Made after the thumbnails (mod.rs), kept in the
+/// best format the server can make (jxl.rs), a JPEG one only when a browser asks for it.
+pub const SCREEN: u32 = 2560;
+/// JPEG quality of the screen copy (looked at full screen, so a little higher than thumbnails).
+const SCREEN_QUALITY: u8 = 85;
+/// The most a screen copy's uncompressed hand-over (PPM/PNG) may be.
+pub const MAX_SCREEN_OUTPUT: u64 = 64 * 1024 * 1024;
 /// Goes up whenever thumbnails would come out differently (sizes, quality, orientation rules),
 /// so the ones already made are made again.
 pub const RENDER: &str = "r1";
@@ -127,6 +135,20 @@ pub fn sniff(bytes: &[u8]) -> Option<ImageFormat> {
     }
 }
 
+/// The other formats thumbnails are made of (BMP, ICO, TIFF): checked after the RAW previews,
+/// since RAW files are TIFFs too. Not used by edits or export (those stay JPEG/PNG/WebP/GIF).
+pub fn sniff_other(bytes: &[u8]) -> Option<ImageFormat> {
+    if bytes.starts_with(b"BM") {
+        Some(ImageFormat::Bmp)
+    } else if bytes.starts_with(&[0, 0, 1, 0]) {
+        Some(ImageFormat::Ico)
+    } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        Some(ImageFormat::Tiff)
+    } else {
+        None
+    }
+}
+
 /// What a child is asked to do besides reading the picture (`photo-worker MEMORY JOB`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -137,6 +159,32 @@ pub struct Job {
     /// Export the picture (one new file) instead of making thumbnails.
     #[serde(default)]
     pub export: Option<export::Options>,
+    /// Make the screen copy ([`SCREEN`]) in this form instead of thumbnails.
+    #[serde(default)]
+    pub screen: Option<ScreenForm>,
+}
+
+/// A screen copy: (bytes, "ppm"/"png"/"jpg", the decoded source's width × height).
+pub type Screen = (Vec<u8>, &'static str, (u32, u32));
+
+/// How the child hands over the screen copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScreenForm {
+    /// Uncompressed (PPM, or PNG when it has transparency): the server encodes it (jxl.rs).
+    Raw,
+    /// A JPEG (PNG when it has transparency), served as it is.
+    Jpeg,
+}
+
+/// A picture decoded (scaled down while decoding when it is a JPEG), its edits applied, ready
+/// to be fitted: the shared first half of [`make_with`] and [`make_screen`].
+pub struct Source {
+    pub meta: Meta,
+    pub img: fr::images::Image<'static>,
+    pub kind: fr::PixelType,
+    pub alpha: bool,
+    /// EXIF orientation still to apply.
+    pub o: u16,
 }
 
 /// The largest JPEG decoded for edited thumbnails (longest side), however small the crop.
@@ -149,8 +197,8 @@ pub fn make(bytes: &[u8], limits: &Limits) -> Result<Made, String> {
     make_with(bytes, limits, None)
 }
 
-/// [`make`], the thumbnails showing `edits`.
-pub fn make_with(bytes: &[u8], limits: &Limits, edits: Option<&Edits>) -> Result<Made, String> {
+/// Decodes `bytes` for copies at most `largest` px on the longest side (see [`Source`]).
+pub fn source(bytes: &[u8], limits: &Limits, edits: Option<&Edits>, largest: u32) -> Result<Source, String> {
     let edits = edits.filter(|e| !e.is_identity());
     // A camera RAW file: the JPEG preview inside it is shown; date, camera and orientation
     // come from the RAW's own EXIF.
@@ -158,13 +206,14 @@ pub fn make_with(bytes: &[u8], limits: &Limits, edits: Option<&Edits>) -> Result
         Some(_) => (bytes, None),
         None => match super::raw::preview(bytes) {
             Some(jpeg) => (jpeg, Some(exif_meta(bytes))),
-            None => return Err("not a JPEG, PNG, WebP or GIF picture, or a RAW file with a preview".into()),
+            None if sniff_other(bytes).is_some() => (bytes, None),
+            None => return Err("not a JPEG, PNG, WebP, GIF, BMP, ICO or TIFF picture, or a RAW file with a preview".into()),
         },
     };
-    let format = sniff(bytes).ok_or("not a JPEG, PNG, WebP or GIF picture")?;
+    let format = sniff(bytes).or_else(|| sniff_other(bytes)).ok_or("not a JPEG, PNG, WebP, GIF, BMP, ICO or TIFF picture")?;
     let mut meta = match raw_meta {
         Some(m) => m,
-        None if format == ImageFormat::Gif => Meta::default(),
+        None if matches!(format, ImageFormat::Gif | ImageFormat::Bmp | ImageFormat::Ico) => Meta::default(),
         None => exif_meta(bytes),
     };
     let (w, h) = image::ImageReader::with_format(Cursor::new(bytes), format).into_dimensions().map_err(|e| format!("unreadable: {e}"))?;
@@ -177,7 +226,6 @@ pub fn make_with(bytes: &[u8], limits: &Limits, edits: Option<&Edits>) -> Result
     }
     let mut o = meta.orientation;
     (meta.width, meta.height) = if (5..=8).contains(&o) { (h, w) } else { (w, h) };
-    let largest = SIZES.iter().copied().max().unwrap_or(1024);
     // A crop keeps part of the picture: decode it bigger, so the crop still fills the thumbnail.
     let want = edits.map_or(largest, |e| {
         let part = (e.crop.r - e.crop.l).min(e.crop.b - e.crop.t).clamp(0.01, 1.0);
@@ -205,7 +253,7 @@ pub fn make_with(bytes: &[u8], limits: &Limits, edits: Option<&Edits>) -> Result
             if alpha { DynamicImage::ImageRgba8(out) } else { DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(out).into_rgb8()) }
         }
     };
-    let (mut src, kind) = if alpha {
+    let (src, kind) = if alpha {
         let i = img.into_rgba8();
         let (w, h) = i.dimensions();
         (fr::images::Image::from_vec_u8(w, h, i.into_raw(), fr::PixelType::U8x4).map_err(|e| e.to_string())?, fr::PixelType::U8x4)
@@ -214,6 +262,13 @@ pub fn make_with(bytes: &[u8], limits: &Limits, edits: Option<&Edits>) -> Result
         let (w, h) = i.dimensions();
         (fr::images::Image::from_vec_u8(w, h, i.into_raw(), fr::PixelType::U8x3).map_err(|e| e.to_string())?, fr::PixelType::U8x3)
     };
+    Ok(Source { meta, img: src, kind, alpha, o })
+}
+
+/// [`make`], the thumbnails showing `edits`.
+pub fn make_with(bytes: &[u8], limits: &Limits, edits: Option<&Edits>) -> Result<Made, String> {
+    let largest = SIZES.iter().copied().max().unwrap_or(1024);
+    let Source { meta, img: mut src, kind, alpha, o } = source(bytes, limits, edits, largest)?;
     // Largest first, each smaller one from the one before (less work, same look).
     let mut sizes = SIZES.to_vec();
     sizes.sort_unstable_by(|a, b| b.cmp(a));
@@ -232,6 +287,26 @@ pub fn make_with(bytes: &[u8], limits: &Limits, edits: Option<&Edits>) -> Result
 pub fn make_guarded(bytes: &[u8], limits: &Limits, edits: Option<&Edits>) -> Result<Made, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make_with(bytes, limits, edits)))
         .unwrap_or_else(|_| Err("the decoder failed (panic)".into()))
+}
+
+/// The screen copy of `bytes`: [`SCREEN`] px on the longest side at most (never enlarged),
+/// upright, `edits` applied, as `form` says. Returns (bytes, "ppm"/"png"/"jpg") and the size of
+/// the decoded source (tests: a big JPEG is decoded scaled down).
+pub fn make_screen(bytes: &[u8], limits: &Limits, edits: Option<&Edits>, form: ScreenForm) -> Result<Screen, String> {
+    let Source { img, kind, alpha, o, .. } = source(bytes, limits, edits, SCREEN)?;
+    let decoded = (img.width(), img.height());
+    let img = fit(img, SCREEN, kind)?;
+    let (buf, w, h) = orient(img.buffer(), img.width(), img.height(), if alpha { 4 } else { 3 }, o);
+    let out = match (alpha, form) {
+        (true, _) => (encode_png(&buf, w, h)?, "png"),
+        (false, ScreenForm::Raw) => {
+            let mut v = format!("P6\n{w} {h}\n255\n").into_bytes();
+            v.extend_from_slice(&buf);
+            (v, "ppm")
+        }
+        (false, ScreenForm::Jpeg) => (encode_jpeg_q(&buf, w, h, SCREEN_QUALITY)?, "jpg"),
+    };
+    Ok((out.0, out.1, decoded))
 }
 
 /// The picture as it is shown (EXIF orientation `o` applied), four bytes a pixel.
@@ -329,8 +404,12 @@ pub fn orient(buf: &[u8], w: u32, h: u32, c: usize, o: u16) -> (Vec<u8>, u32, u3
 }
 
 fn encode_jpeg(rgb: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
+    encode_jpeg_q(rgb, w, h, QUALITY)
+}
+
+fn encode_jpeg_q(rgb: &[u8], w: u32, h: u32, quality: u8) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, QUALITY)
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
         .encode(rgb, w, h, image::ExtendedColorType::Rgb8)
         .map_err(|e| e.to_string())?;
     Ok(out)
@@ -407,6 +486,73 @@ pub fn exif_meta(bytes: &[u8]) -> Meta {
     m
 }
 
+/// The camera facts the Info panel shows, read on demand from a picture's EXIF (never stored in
+/// the index). Every field is optional; texts are trimmed and at most 120 characters.
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
+pub struct Details {
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub lens: Option<String>,
+    pub iso: Option<u32>,
+    /// Exposure time in seconds (shown as "1/12 s").
+    pub exposure: Option<f64>,
+    /// The f-number (ƒ/1.8).
+    pub aperture: Option<f64>,
+    /// Focal length in mm, and its 35 mm equivalent.
+    pub focal: Option<f64>,
+    pub focal35: Option<u32>,
+    /// `YYYY-MM-DDTHH:MM:SS[+HH:MM]`, as in [`Meta::taken`].
+    pub taken: Option<String>,
+    /// The camera's time zone (`+01:00`) when it wrote one.
+    pub zone: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub alt: Option<f64>,
+    pub unique_id: Option<String>,
+    pub artist: Option<String>,
+    pub copyright: Option<String>,
+    pub description: Option<String>,
+}
+
+/// [`Details`] from a picture's first bytes (the EXIF block is near the start).
+pub fn exif_details(bytes: &[u8]) -> Details {
+    use exif::{In, Tag, Value};
+    let meta = exif_meta(bytes);
+    let mut d = Details { make: meta.make, model: meta.model, taken: meta.taken, lat: meta.lat, lon: meta.lon, alt: meta.alt, ..Details::default() };
+    d.zone = d.taken.as_deref().filter(|t| t.len() == 25).map(|t| t[19..].to_string());
+    let Ok(e) = exif::Reader::new().read_from_container(&mut Cursor::new(bytes)) else { return d };
+    let field = |t: Tag| e.get_field(t, In::PRIMARY);
+    let text = |t: Tag| -> Option<String> {
+        match &field(t)?.value {
+            Value::Ascii(v) => {
+                let s = String::from_utf8_lossy(v.first()?).trim().trim_end_matches('\0').trim().to_string();
+                (!s.is_empty()).then(|| s.chars().take(120).collect())
+            }
+            _ => None,
+        }
+    };
+    let ratio = |t: Tag| -> Option<f64> {
+        let v = match &field(t)?.value {
+            Value::Rational(v) if !v.is_empty() && v[0].denom != 0 => v[0].to_f64(),
+            Value::SRational(v) if !v.is_empty() && v[0].denom != 0 => v[0].to_f64(),
+            _ => return None,
+        };
+        (v.is_finite() && v > 0.0).then_some(v)
+    };
+    let uint = |t: Tag| field(t).and_then(|f| f.value.get_uint(0)).filter(|&n| n > 0);
+    d.lens = text(Tag::LensModel);
+    d.iso = uint(Tag::PhotographicSensitivity);
+    d.exposure = ratio(Tag::ExposureTime);
+    d.aperture = ratio(Tag::FNumber);
+    d.focal = ratio(Tag::FocalLength);
+    d.focal35 = uint(Tag::FocalLengthIn35mmFilm);
+    d.unique_id = text(Tag::ImageUniqueID);
+    d.artist = text(Tag::Artist);
+    d.copyright = text(Tag::Copyright);
+    d.description = text(Tag::ImageDescription);
+    d
+}
+
 // ---------------------------------------------------------------- the child process
 
 /// Header of a child's answer (one JSON line, then the thumbnails' bytes one after another).
@@ -453,6 +599,20 @@ pub fn child_main() -> ! {
                 Answer { ok: true, error: String::new(), meta: Meta::default(), thumbs: vec![(0, opts.format.ext().into(), file.len() as u64)] },
                 file,
             ),
+            Err(e) => (Answer { ok: false, error: e, meta: Meta::default(), thumbs: vec![] }, vec![]),
+        };
+        let mut line = serde_json::to_vec(&answer).unwrap_or_default();
+        line.push(b'\n');
+        let ok = out.write_all(&line).is_ok() && out.write_all(&data).is_ok() && out.flush().is_ok();
+        std::process::exit(if ok { 0 } else { 3 })
+    }
+    if let Some(form) = job.screen {
+        let r = make_screen(&bytes, &limits, job.edits.as_ref(), form);
+        drop(bytes);
+        let (answer, data) = match r {
+            Ok((file, ext, _)) => {
+                (Answer { ok: true, error: String::new(), meta: Meta::default(), thumbs: vec![(SCREEN, ext.into(), file.len() as u64)] }, file)
+            }
             Err(e) => (Answer { ok: false, error: e, meta: Meta::default(), thumbs: vec![] }, vec![]),
         };
         let mut line = serde_json::to_vec(&answer).unwrap_or_default();
@@ -521,7 +681,7 @@ pub fn run_isolated(exe: &Path, file: std::fs::File, memory: u64, edits: Option<
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("photo-worker").arg(memory.to_string());
     if let Some(e) = edits.filter(|e| !e.is_identity()) {
-        let job = Job { edits: Some(e.clone()), export: None };
+        let job = Job { edits: Some(e.clone()), export: None, screen: None };
         cmd.arg(serde_json::to_string(&job).map_err(|e| e.to_string())?);
     }
     run_child(cmd, Input::File(file), CHILD_TIMEOUT)
@@ -538,6 +698,20 @@ pub fn run_export(exe: &Path, file: std::fs::File, memory: u64, job: &Job) -> Re
     }
     rest.shrink_to_fit();
     Ok(rest)
+}
+
+/// Makes the screen copy of the picture in `file` in a child process: (bytes, extension).
+pub fn run_screen(exe: &Path, file: std::fs::File, memory: u64, edits: Option<&Edits>, form: ScreenForm) -> Result<(Vec<u8>, String), String> {
+    let job = Job { edits: edits.filter(|e| !e.is_identity()).cloned(), export: None, screen: Some(form) };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("photo-worker").arg(memory.to_string()).arg(serde_json::to_string(&job).map_err(|e| e.to_string())?);
+    let (head, mut rest) = run_raw(cmd, Input::File(file), CHILD_TIMEOUT, MAX_SCREEN_OUTPUT)?;
+    let Some((SCREEN, ext, len)) = head.thumbs.first().cloned() else { return Err("the picture reader gave no screen copy".into()) };
+    if head.thumbs.len() != 1 || rest.len() as u64 != len || !matches!(ext.as_str(), "ppm" | "png" | "jpg") {
+        return Err("the picture reader's answer was cut short".into());
+    }
+    rest.shrink_to_fit();
+    Ok((rest, ext))
 }
 
 /// Gives the child `cmd` its input and reads its answer, killing it after `timeout`.

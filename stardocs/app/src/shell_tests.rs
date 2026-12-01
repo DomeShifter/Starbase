@@ -33,6 +33,7 @@ fn window(width: f32) -> Harness<'static, Win> {
     crate::shell::docs_defaults(&mut doc);
     let mut app = WordApp::new(Session::new(doc), Services::default()).with_chrome(HostChrome { title_bar: false, ribbon: false, status_bar: false });
     app.ui.language = "en".into();
+    crate::looks::apply(&mut app);
     app.autosave = false;
     let win = Win { app, shell: Shell::default(), toolbar: Vec::new() };
     let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
@@ -207,6 +208,21 @@ fn bold_button_makes_typed_text_bold() {
     type_text(&mut h, "strong");
     let f = h.state_mut().app.run("format.state", json!({})).unwrap();
     assert_eq!(f["bold"], true, "{f}");
+}
+
+#[test]
+fn ctrl_b_i_u_format_the_selection() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "plain words");
+    run(&mut h, "select.all", json!({}));
+    for key in [Key::B, Key::I, Key::U] {
+        keys(&mut h, Modifiers::COMMAND, key);
+    }
+    let f = h.state_mut().app.run("format.state", json!({})).unwrap();
+    assert_eq!((f["bold"].clone(), f["italic"].clone(), f["underline"].as_bool().is_some_and(|u| u)), (json!(true), json!(true), true), "{f}");
+    keys(&mut h, Modifiers::COMMAND, Key::Z);
+    let f = h.state_mut().app.run("format.state", json!({})).unwrap();
+    assert_ne!(f["underline"], json!(true), "Ctrl+Z undoes the underline: {f}");
 }
 
 #[test]
@@ -616,7 +632,7 @@ fn comment_cards_reply_resolve_and_delete_are_reachable() {
     run(&mut h, "review.newComment", json!({"text": "Look here"}));
     run(&mut h, "view.commentsPane", json!({"value": true}));
     steps(&mut h, 3);
-    for label in ["Reply", "Resolve", "Delete"] {
+    for label in ["Resolve", "More options"] {
         assert!(h.query_all(By::new().label(label)).next().is_some(), "the comments panel shows {label}");
     }
 }
@@ -761,16 +777,21 @@ fn version_history_opens_from_the_menu_and_its_keys() {
     let s = h.state_mut().state();
     assert_eq!(s["dialogs"]["versionHistory"], true, "{s}");
     assert_eq!(s["versions"]["error"], crate::versions::NO_SERVER);
-    h.get_by_label_contains("needs a Starbase server");
-    click(&mut h, "Back");
+    h.get_by_label_contains("Couldn't load earlier versions");
+    keys(&mut h, Modifiers::NONE, Key::Escape);
     assert_eq!(h.state_mut().state()["dialogs"]["versionHistory"], false);
     keys(&mut h, Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, Key::H);
     assert_eq!(h.state_mut().state()["dialogs"]["versionHistory"], true, "Ctrl+Alt+Shift+H");
     // The history is a mode of its own, read-only, with its own bar in place of the menus.
     assert_eq!(h.state_mut().state()["mode"], "viewing", "the history shows the document read-only");
     assert!(h.query_by_label("File").is_none(), "no menus while the history shows");
-    click(&mut h, "Back");
+    assert!(h.query_by_label("Back").is_none(), "no Back arrow: the panel's × is the way out");
+    keys(&mut h, Modifiers::NONE, Key::Escape);
     assert_eq!(h.state_mut().state()["mode"], "editing", "back to editing once the history closes");
+    keys(&mut h, Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, Key::H);
+    keys(&mut h, Modifiers::NONE, Key::Escape);
+    assert_eq!(h.state_mut().state()["dialogs"]["versionHistory"], false, "Escape leaves the history");
+    assert_eq!(h.state_mut().state()["mode"], "editing");
     menu(&mut h, &["File", "Version history", "Name current version"]);
     assert_eq!(h.state_mut().state()["dialogs"]["nameVersion"], true);
 }
@@ -1136,5 +1157,334 @@ fn leave_page_guard_only_while_something_is_unsaved() {
     // (editor dirty, save pending in the picker, not yet on the server)
     for (d, p, s, want) in [(false, false, false, false), (true, false, false, true), (false, true, false, true), (false, false, true, true)] {
         assert_eq!(g(d, p, s), want, "dirty={d} pending={p} server={s}");
+    }
+}
+
+/// The Paste standard (pasting.rs): menu Paste pastes our own current copy once; without one it
+/// asks for Ctrl+V (no stale copy pasted), which then pastes exactly once and closes the prompt (#114).
+#[test]
+fn menu_paste_follows_the_paste_standard() {
+    use starbase_clipboard as clip;
+    let mut h = window(1400.0);
+    type_text(&mut h, "hello");
+    keys(&mut h, Modifiers::COMMAND, Key::A);
+    run(&mut h, "edit.copy", json!({}));
+    steps(&mut h, 2);
+    assert!(clip::own_copy_current(), "the copy is remembered");
+    keys(&mut h, Modifiers::NONE, Key::End);
+    let route = clip::decide(clip::own_copy().as_deref(), false, false);
+    assert_eq!(route, clip::PasteRoute::Own("hello".into()));
+    crate::pasting::paste_by(&mut h.state_mut().app, route).unwrap();
+    steps(&mut h, 2);
+    assert_eq!(body_text(&mut h).trim_end(), "hellohello");
+    clip::forget();
+    let route = clip::decide(clip::own_copy().as_deref(), false, false);
+    crate::pasting::paste_by(&mut h.state_mut().app, route).unwrap();
+    steps(&mut h, 2);
+    assert!(clip::prompt_shown());
+    assert_eq!(body_text(&mut h).trim_end(), "hellohello", "no stale copy pasted");
+    h.input_mut().events.push(Event::Paste("xyz".into()));
+    steps(&mut h, 3);
+    assert_eq!(body_text(&mut h).trim_end(), "hellohelloxyz", "Ctrl+V pastes once");
+    assert!(!clip::prompt_shown(), "the paste closes the prompt");
+}
+
+/// An idle window must not keep repainting: after it settles, every frame may only ask for the next
+/// one at least 200 ms later (at most 5 repaints a second), e.g. a caret blink or a clock.
+#[test]
+fn idle_window_does_not_repaint() {
+    let mut h = window(1400.0);
+    steps(&mut h, 20);
+    let mut fast = Vec::new();
+    for _ in 0..20 {
+        steps(&mut h, 1);
+        let delay = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        if delay < std::time::Duration::from_millis(200) {
+            let causes: Vec<String> = h.ctx.repaint_causes().iter().map(|c| format!("{}:{} {}", c.file, c.line, c.reason)).collect();
+            fast.push(format!("{delay:?} {causes:?}"));
+        }
+    }
+    assert!(fast.is_empty(), "idle frames asked to repaint again within 200 ms: {fast:#?}");
+}
+
+/// "Some words" with a comment on "Some", the caret at the end (outside the commented text) and
+/// no comment selected; the comment's id.
+fn one_comment(h: &mut Harness<'static, Win>) -> u32 {
+    // The web app's look: it is what puts the comment cards beside the page.
+    crate::looks::apply(&mut h.state_mut().app);
+    steps(h, 2);
+    type_text(h, "Some words");
+    run(h, "select.text", json!({"text": "Some"}));
+    let app = &mut h.state_mut().app;
+    let id = app.run("review.newComment", json!({"text": "Look here"})).unwrap()["id"].as_u64().unwrap() as u32;
+    // The new comment's card takes the keyboard for a few frames; then leave it.
+    steps(h, 6);
+    let app = &mut h.state_mut().app;
+    wordcraft_ui_egui::canvas::deselect_balloon(app);
+    app.run("caret.docEnd", json!({})).unwrap();
+    steps(h, 3);
+    id
+}
+
+const COMMENT_CHOICES: [(&str, &str, wordcraft_ui_egui::CommentsBeside, bool); 4] = [
+    ("Hide comments", "commentsHide", wordcraft_ui_egui::CommentsBeside::Hidden, false),
+    ("Minimise comments", "commentsMinimise", wordcraft_ui_egui::CommentsBeside::Icons, false),
+    ("Expand comments", "commentsExpand", wordcraft_ui_egui::CommentsBeside::Cards, false),
+    ("Show comment side-bar", "commentsSideBar", wordcraft_ui_egui::CommentsBeside::Cards, true),
+];
+
+#[test]
+fn view_comments_options_has_four_choices_one_at_a_time() {
+    let mut h = window(1400.0);
+    one_comment(&mut h);
+    assert_eq!(h.state_mut().state()["commentsMode"], "commentsExpand", "cards beside the page, as before, until chosen otherwise");
+    // Every choice, then the first again (leaving the side-bar through the menu).
+    for (label, word, beside, pane) in COMMENT_CHOICES.iter().chain(&COMMENT_CHOICES[..1]) {
+        menu(&mut h, &["View", "Comments options", *label]);
+        close_menus(&mut h);
+        steps(&mut h, 3);
+        let st = h.state_mut().state();
+        assert_eq!(st["commentsMode"], *word, "{label}");
+        assert_eq!(st["commentsPaneOpen"], *pane, "{label}: the side-bar");
+        let app = &h.state().app;
+        assert_eq!(app.comments_beside(), *beside, "{label}");
+        let widths: Vec<f32> = app.canvas.balloon_rects.iter().map(|(_, r)| r.width()).collect();
+        match *word {
+            "commentsHide" | "commentsSideBar" => assert!(widths.is_empty(), "{label}: nothing right of the page, {widths:?}"),
+            "commentsMinimise" => assert!(!widths.is_empty() && widths.iter().all(|w| *w < 40.0), "{label}: only icons, {widths:?}"),
+            _ => assert!(!widths.is_empty(), "{label}: the comment shows beside the page"),
+        }
+        // (WordCraft keeps the last drawn cards once the side-bar is shut, so only the open one counts.)
+        assert!(!*pane || !app.canvas.pane_card_rects.is_empty(), "{label}: the side-bar's cards");
+        // The menu ticks exactly this choice.
+        let stored = crate::shell::store::get("stardocs.flags").unwrap_or_default();
+        for (_, other, ..) in COMMENT_CHOICES {
+            let kept = other != "commentsExpand" && other == *word;
+            assert_eq!(stored.split(',').any(|w| w == other), kept, "{label}: stored {stored:?}");
+        }
+    }
+}
+
+#[test]
+fn comments_choice_is_remembered_and_follows_the_side_bar_buttons() {
+    let mut h = window(1400.0);
+    one_comment(&mut h);
+    menu(&mut h, &["View", "Comments options", "Minimise comments"]);
+    close_menus(&mut h);
+    // The comments button and the side-bar's own close button (both run view.commentsPane).
+    run(&mut h, "view.commentsPane", json!({"value": true}));
+    steps(&mut h, 2);
+    assert_eq!(h.state_mut().state()["commentsMode"], "commentsSideBar");
+    run(&mut h, "view.commentsPane", json!({"value": false}));
+    steps(&mut h, 2);
+    assert_eq!(h.state_mut().state()["commentsMode"], "commentsMinimise", "closing the side-bar goes back to the choice before it");
+    // The next visit (another window of this browser) starts with the same choice.
+    let mut again = window(1400.0);
+    steps(&mut again, 2);
+    assert_eq!(again.state_mut().state()["commentsMode"], "commentsMinimise");
+    assert_eq!(again.state().app.comments_beside(), wordcraft_ui_egui::CommentsBeside::Icons);
+}
+
+#[test]
+fn adding_a_comment_while_comments_are_hidden_shows_them_again() {
+    let mut h = window(1400.0);
+    one_comment(&mut h);
+    menu(&mut h, &["View", "Comments options", "Hide comments"]);
+    close_menus(&mut h);
+    run(&mut h, "select.text", json!({"text": "words"}));
+    run(&mut h, "review.newComment", json!({"text": ""}));
+    steps(&mut h, 3);
+    assert_eq!(h.state_mut().state()["commentsMode"], "commentsExpand");
+    assert!(!h.state().app.canvas.balloon_rects.is_empty(), "the new comment's card is there to type in");
+}
+
+#[test]
+fn a_click_anywhere_on_a_side_bar_comment_goes_to_its_text() {
+    let mut h = window(1400.0);
+    let id = one_comment(&mut h);
+    menu(&mut h, &["View", "Comments options", "Show comment side-bar"]);
+    close_menus(&mut h);
+    steps(&mut h, 3);
+    let at_caret = |h: &Harness<'static, Win>| wordcraft_engine::cmd::review::comment_range_at_caret(&h.state().app.session);
+    assert_eq!(at_caret(&h), None, "the caret starts outside the commented text");
+    let rect = h.state().app.canvas.pane_card_rects.iter().find(|(i, _)| *i == id).map(|(_, r)| *r).expect("the side-bar lists the comment");
+    // The middle of the card (its text), then its bottom (the reply box): neither is the bare card.
+    for pos in [rect.center(), egui::pos2(rect.center().x, rect.max.y - 24.0)] {
+        h.state_mut().app.run("caret.docEnd", json!({})).unwrap();
+        steps(&mut h, 2);
+        assert_eq!(at_caret(&h), None);
+        h.input_mut().events.push(Event::PointerMoved(pos));
+        steps(&mut h, 1);
+        for pressed in [true, false] {
+            h.input_mut().events.push(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            steps(&mut h, 1);
+        }
+        steps(&mut h, 2);
+        assert_eq!(at_caret(&h), Some(id), "a click at {pos:?} of {rect:?} puts the caret in the commented text, which highlights it");
+        assert_eq!(h.state_mut().state()["commentsMode"], "commentsSideBar");
+    }
+}
+
+#[test]
+fn comments_open_in_the_shared_side_panel() {
+    // Wide window: the panel pushes the page aside; the empty state is the shared one.
+    let mut h = window(1400.0);
+    run(&mut h, "view.commentsPane", json!({"value": true}));
+    steps(&mut h, 4);
+    let st = h.state_mut().state();
+    assert_eq!(st["commentsPanel"]["open"], true);
+    assert_eq!(st["commentsPanel"]["pushed"], true, "a wide window pushes the page aside");
+    assert!(st["commentsPanel"]["width"].as_f64().unwrap() >= 280.0);
+    h.get_by_label("No comments yet");
+    h.get_by_label("Add a comment");
+    // A comment replaces the empty state and keeps its actions.
+    type_text(&mut h, "Some words");
+    run(&mut h, "select.all", json!({}));
+    run(&mut h, "review.newComment", json!({"text": "Look here"}));
+    steps(&mut h, 4);
+    assert!(h.query_by_label("No comments yet").is_none());
+    for label in ["Resolve", "More options"] {
+        assert!(h.query_all(By::new().label(label)).next().is_some(), "the panel shows {label}");
+    }
+    // Closed through the command, the panel goes.
+    run(&mut h, "view.commentsPane", json!({"value": false}));
+    steps(&mut h, 3);
+    assert_eq!(h.state_mut().state()["commentsPanel"]["open"], false);
+    // Narrow window: it lies over the page instead.
+    let mut n = window(900.0);
+    run(&mut n, "view.commentsPane", json!({"value": true}));
+    steps(&mut n, 4);
+    assert_eq!(n.state_mut().state()["commentsPanel"]["pushed"], false);
+}
+
+#[test]
+fn compact_mode_starts_from_the_shared_key_then_the_old_word() {
+    use crate::shell::initial_compact as c;
+    assert!(!c(None, None));
+    assert!(c(None, Some("words,compact")), "the old stored word is migrated");
+    assert!(!c(Some(false), Some("compact")), "the shared key wins once it exists");
+    assert!(c(Some(true), None));
+}
+
+/// Card 52 (A5, the shared header): the name and save chip on line 1, the menus under them,
+/// the toolbar below; at 1280 px all menus fit; the test hook reports the header.
+#[test]
+fn menus_sit_under_the_name_above_the_toolbar() {
+    let mut h = window(1280.0);
+    h.run();
+    let t = crate::shell::targets(&h.ctx);
+    let y = |k: &str| t[k][1].as_f64().unwrap_or_else(|| panic!("{k} in {t}"));
+    assert!(y("menu:View") > y("header:name") + 15.0, "menus under the name: {t}");
+    assert!(y("chrome:toolbar") > y("menu:View") + 15.0, "toolbar below: {t}");
+    assert!(y("bar:save") < y("menu:View"), "save chip on the name line: {t}");
+    assert!(t.get("menu:Menu").is_none_or(|v| v.is_null()), "no one-button fold any more: {t}");
+    let st = h.state_mut().state();
+    assert_eq!(st["header"]["menus_shown"], st["header"]["menus"], "all menus fit at 1280: {st}");
+}
+
+/// Card 52: a 150-character name is cut to fit and never pushes the menus or the right block.
+#[test]
+fn a_narrow_window_keeps_the_header_on_two_lines() {
+    let mut h = window(640.0);
+    h.run();
+    let t = crate::shell::targets(&h.ctx);
+    let y = |k: &str| t[k][1].as_f64().unwrap_or_else(|| panic!("{k} in {t}"));
+    assert!(y("menu:File") > y("header:name") + 15.0, "menus still under the name: {t}");
+    assert!(t.get("menu:Menu").is_none_or(|v| v.is_null()), "{t}");
+    let st = h.state_mut().state();
+    assert!(st["header"]["gap"].as_f64().unwrap() >= 24.0, "the reserved gap: {st}");
+}
+
+/// Card #109: the comments side panel's layer used to cover the whole page every frame (shut or
+/// open), so a click into the page or the mouse wheel over it reached the panel's layer instead:
+/// in the browser nothing could be typed or scrolled. Real pointer input over the page must reach
+/// the page, with the panel shut and with it open (wide window: it pushes the page aside).
+#[test]
+fn the_page_takes_clicks_and_the_wheel_with_the_comments_panel_shut_or_open() {
+    for open in [false, true] {
+        let mut h = window(1400.0);
+        run(&mut h, "view.commentsPane", json!({"value": open}));
+        steps(&mut h, 4);
+        let page = |h: &mut Harness<'static, Win>| {
+            let r = h.state_mut().state()["pageRects"][0].clone();
+            egui::Rect::from_min_size(
+                egui::pos2(r[0].as_f64().unwrap() as f32, r[1].as_f64().unwrap() as f32),
+                egui::vec2(r[2].as_f64().unwrap() as f32, r[3].as_f64().unwrap() as f32),
+            )
+        };
+        let before = page(&mut h);
+        let pos = egui::pos2(before.center().x, 400.0);
+        assert_eq!(h.ctx.layer_id_at(pos).map(|l| l.order), Some(egui::Order::Background), "open={open}: nothing lies over the page at {pos:?}");
+        // A click into the page, then typing, edits the document.
+        h.input_mut().events.push(Event::PointerMoved(pos));
+        steps(&mut h, 1);
+        for pressed in [true, false] {
+            h.input_mut().events.push(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            steps(&mut h, 1);
+        }
+        type_text(&mut h, "Typed after a click");
+        assert!(body_text(&mut h).contains("Typed after a click"), "open={open}: a click into the page lets the user type");
+        // The wheel over the page scrolls it.
+        let top = page(&mut h).min.y;
+        h.input_mut().events.push(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -240.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        steps(&mut h, 4);
+        assert!(page(&mut h).min.y < top - 1.0, "open={open}: the wheel over the page scrolls it ({top} -> {})", page(&mut h).min.y);
+    }
+}
+
+/// Chromium (James's verify run, PR #378): the older version arrived as a new session after the
+/// history had already switched to Viewing, so it came back editable and typing changed it. Any
+/// order of events: while the history is open, the page stays read-only.
+#[test]
+fn older_version_is_read_only_whatever_the_order() {
+    let mut h = window(1200.0);
+    type_text(&mut h, "first");
+    h.state_mut().shell.open_history();
+    steps(&mut h, 3);
+    assert_eq!(h.state_mut().state()["mode"], json!("viewing"), "{}", h.state_mut().state());
+    // The older version lands afterwards as a fresh session (not viewing), the editor still focused.
+    let mut doc = wordcraft_engine::blank_document(&Default::default());
+    crate::shell::docs_defaults(&mut doc);
+    h.state_mut().app.session = Session::new(doc);
+    steps(&mut h, 3);
+    let before = body_text(&mut h);
+    type_text(&mut h, "zzz");
+    assert_eq!(body_text(&mut h), before, "typing must not change an older version");
+    assert_eq!(h.state_mut().state()["mode"], json!("viewing"));
+}
+
+/// Card 107: every button of the Spelling and grammar pane works inside StarDocs.
+fn proofing(word: &str) -> Harness<'static, Win> {
+    let mut h = window(1400.0);
+    type_text(&mut h, &format!("The {word} cat."));
+    run(&mut h, "review.spelling", json!({}));
+    steps(&mut h, 4);
+    assert!(h.query_by_label("Not in Dictionary").is_some(), "the pane opens on the misspelling");
+    h
+}
+
+#[test]
+fn proofing_pane_change_replaces_the_word() {
+    let mut h = proofing("teh");
+    click(&mut h, "the");
+    steps(&mut h, 4);
+    assert_eq!(body_text(&mut h).trim(), "The the cat.");
+}
+
+#[test]
+fn proofing_pane_ignore_once_ignore_all_and_add_to_dictionary_finish_without_editing() {
+    for button in ["Ignore Once", "Ignore All", "Add to Dictionary"] {
+        let word = format!("zqcardproof{}", "abcdefghijklmnopqrstu".chars().nth(button.len()).unwrap());
+        let mut h = proofing(&word);
+        click(&mut h, button);
+        steps(&mut h, 4);
+        assert_eq!(body_text(&mut h).trim(), format!("The {word} cat."), "{button} keeps the text");
+        assert!(h.query_by_label("Not in Dictionary").is_none(), "{button} moves past the only issue");
     }
 }

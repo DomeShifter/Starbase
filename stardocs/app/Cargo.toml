@@ -19,6 +19,11 @@ path = "src/main.rs"
 wordcraft-engine = { workspace = true }
 wordcraft-ui-egui = { workspace = true }
 egui = { workspace = true }
+# The save-state icon on the title row (shared with Sheets and Slides).
+starbase-savestate = { path = "../../starsheets/crates/savestate" }
+starbase-design = { path = "../../starsheets/crates/design", features = ["egui"] }
+starbase-cmdsearch = { path = "../../starsheets/crates/cmdsearch" }
+starbase-clipboard = { path = "../../starsheets/crates/clipboard" }
 log = { workspace = true }
 serde_json = { workspace = true }
 wordcraft-doc = { workspace = true }
@@ -33,6 +38,9 @@ egui_extras = { workspace = true, features = ["svg"] }
 # through glow as the web build draws with WebGL2; the system's file dialogs (rfd, waited for on
 # a thread with pollster, as WordCraft's desktop app does); local time for copy names.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# English spelling (dict.rs): the desktop app has no server to download the dictionaries from, so it
+# carries them; the web build fetches them (the `web` feature below).
+starbase-spell = { path = "../../starsheets/crates/spell", features = ["embed"] }
 # `persistence`: the window's size and place are kept for the next start. `wgpu`: the second try
 # when OpenGL 2.0+ is missing (native.rs; software rendering through WARP on Windows).
 eframe = { workspace = true, features = ["default_fonts", "glow", "wgpu", "accesskit", "clipboard", "wayland", "x11", "persistence"] }
@@ -51,6 +59,11 @@ zip = { workspace = true }
 egui = { workspace = true, features = ["default_fonts"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+# The account's own spelling words: /api/words client shared with Sheets (words.rs).
+starbase-spell = { path = "../../starsheets/crates/spell", features = ["web"] }
+# Grammar checking (grammar.rs): the messages to the shared background checker. Harper itself is
+# NOT in this app: it is the separate /spell/grammar/ wasm file (starsheets/crates/grammar-worker).
+starbase-grammar = { path = "../../starsheets/crates/grammar", features = ["web"] }
 # The host messages (storytold/craft-libs): one contract and one bridge for the web builds.
 # The page command API (storytold/craft-libs#413): window.wordcraft over the control channel.
 craft-web-api = { git = "https://github.com/storytold/craft-libs", rev = "fd5e2feff6ea25bed371a99cc732b3968d621505", version = "0.1.0" }

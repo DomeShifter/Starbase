@@ -6,9 +6,9 @@ on:
   push:
     branches: [main]
     tags: ["starsheets-v*"]
-    paths: ["starsheets/**", ".github/workflows/starsheets.yml"]
+    paths: ["starsheets/**", "stardocs/app/src/**", "slides/app/src/**", ".github/workflows/starsheets.yml"] # blocks_check scans Docs/Slides too (2026-11-30)
   pull_request:
-    paths: ["starsheets/**", ".github/workflows/starsheets.yml"]
+    paths: ["starsheets/**", "stardocs/app/src/**", "slides/app/src/**", ".github/workflows/starsheets.yml"] # blocks_check scans Docs/Slides too (2026-11-30)
   workflow_dispatch:
   workflow_call: # from release.yml (the Starbase image)
 
@@ -98,10 +98,13 @@ jobs:
           mkdir -p ~/cargo-home
           docker run --rm -v "$PWD":/src -v ~/cargo-home:/cargo-home -e CARGO_HOME=/cargo-home -e STARSHEETS_BUILD -w /src rust:1.100.0-trixie bash -c '
             set -e
-            apt-get update -qq && apt-get install -y -qq gcc-aarch64-linux-gnu libc6-dev-arm64-cross >/dev/null
+            apt-get update -qq && apt-get install -y -qq gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross >/dev/null
             rustup target add aarch64-unknown-linux-gnu
             export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
-            cargo build --release -p starsheets-server --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu
+            # --features ml: face recognition (Photos > People). ort links ONNX Runtime statically from
+            # the pyke prebuilt archive (fetched at build time, SHA-256 checked by ort-sys); the binary then
+            # needs only glibc and libstdc++6 (both in debian slim). Desktop/Flatpak builds never enable it.
+            cargo build --release -p starsheets-server --features ml --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu
             mkdir -p server-bin/amd64 server-bin/arm64
             cp target/x86_64-unknown-linux-gnu/release/starsheets-server server-bin/amd64/
             cp target/aarch64-unknown-linux-gnu/release/starsheets-server server-bin/arm64/
@@ -134,7 +137,7 @@ jobs:
       - name: Fetch GridCraft at the pinned commit of our fork
         run: scripts/fetch-upstream.sh
       - name: System libraries for egui's native backends
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config libxkbcommon-x11-0
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*; sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config libxkbcommon-x11-0
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -143,10 +146,12 @@ jobs:
           shared-key: starsheets-native-dev
           workspaces: starsheets
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: exiftool (the GPS-stripping test needs the reference reader)
-        run: sudo apt-get install -y -qq libimage-exiftool-perl
+      - name: exiftool (the GPS-stripping test needs the reference reader) and ffmpeg (sound-file tag tests)
+        run: sudo apt-get install -y -qq libimage-exiftool-perl ffmpeg
+      - name: Design words (guide section 6 "Not this" list)
+        run: python3 ../testing/design_words.py
       - name: Test
-        run: cargo test -p starsheets -p starsheets-server -p starsheets-sync -p starbase-connect -p starbase-open -p starbase-photo-edit
+        run: cargo test -p starsheets -p starsheets-server -p starsheets-sync -p starbase-connect -p starbase-savestate -p starbase-open -p starbase-photo-edit -p starbase-spell -p starbase-grammar -p starbase-grammar-worker -p starbase-design
       # Web-only helpers (accounts, sharing, web fonts, the spelling list download) are behind
       # cfg(target_arch = "wasm32"), so the desktop build has no unused code either.
       - name: Clippy (desktop app)
@@ -175,7 +180,7 @@ jobs:
       - name: Fetch GridCraft at the pinned commit of our fork
         run: scripts/fetch-upstream.sh
       - name: System libraries for egui's native backends
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config libxkbcommon-x11-0
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*; sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config libxkbcommon-x11-0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -203,11 +208,13 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+      - name: Flatpak manifest commits equal the upstream.pin files
+        run: ../packaging/linux/flatpak/pin-engines.sh --check
       - name: Fetch GridCraft at the pinned commit of our fork
         run: scripts/fetch-upstream.sh
       # starbase-open asks its one question with the system's dialogs (rfd: Wayland/GTK).
       - name: System libraries for the desktop dialogs
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*; sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -219,11 +226,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Formatting
         # Our packages only: GridCraft (upstream/) keeps its own formatting.
-        run: cargo fmt -p starsheets -p starsheets-server -p starsheets-sync -p starbase-connect -p starbase-open -p starbase-photo-edit --check
+        run: cargo fmt -p starsheets -p starsheets-server -p starsheets-sync -p starbase-connect -p starbase-savestate -p starbase-open -p starbase-photo-edit -p starbase-spell -p starbase-grammar -p starbase-grammar-worker -p starbase-design --check
       - name: Clippy (web app)
-        run: cargo clippy -p starsheets -p starbase-photo-edit --target wasm32-unknown-unknown -- -D warnings
+        run: cargo clippy -p starsheets -p starbase-photo-edit -p starbase-spell -p starbase-grammar -p starbase-grammar-worker --features starbase-grammar/web -p starbase-design --target wasm32-unknown-unknown -- -D warnings
       - name: Clippy (server and sync, with tests)
-        run: cargo clippy -p starsheets-server -p starsheets-sync -p starbase-connect -p starbase-open -p starbase-photo-edit --all-targets -- -D warnings
+        run: cargo clippy -p starsheets-server -p starsheets-sync -p starbase-connect -p starbase-savestate -p starbase-open -p starbase-photo-edit -p starbase-spell -p starbase-grammar -p starbase-grammar-worker -p starbase-design --all-targets -- -D warnings
 
   speed:
     # Speed and memory check on a big many-tab workbook (crates/sync/examples/bench.rs): the
@@ -256,7 +263,7 @@ jobs:
       - name: Fetch GridCraft at the pinned commit of our fork
         run: scripts/fetch-upstream.sh
       - name: System libraries for egui's native backends
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config libxkbcommon-x11-0
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*; sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libxkbcommon-dev libwayland-dev pkg-config libxkbcommon-x11-0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -269,7 +276,7 @@ jobs:
   release:
     name: Release (Docker image + draft release)
     if: startsWith(github.ref, 'refs/tags/starsheets-v')
-    needs: [web, test, server, gridcraft, lint]
+    needs: [web, test, server, gridcraft]   # lint left out on purpose (James 2026-11-26): a tidiness check must not hold up a deploy
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -293,7 +300,7 @@ jobs:
       - name: Compress the site (served pre-compressed) and zip it for the release
         run: |
           (cd site && zip -qr "../starsheets-web-$VERSION.zip" .)
-          find site -type f \( -name '*.wasm' -o -name '*.js' -o -name '*.css' -o -name '*.html' -o -name '*.svg' -o -name '*.json' -o -name '*.txt' \) -exec gzip -k -9 {} \;
+          ../scripts/precompress.sh site
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4

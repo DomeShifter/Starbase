@@ -1,0 +1,167 @@
+//! Settings > Photos "Delete all face data…" and "Delete all AI tags…" (card 147).
+//!
+//! - `POST /api/photos/faces/delete` `{"everyone": bool}`: every face found, the names given to
+//!   people, merges and "not this person" answers go; the photos themselves are never touched.
+//! - `POST /api/photos/tags/delete` `{"everyone": bool}`: every tag a model suggested and the
+//!   pictures' fingerprints go; labels people typed themselves are kept elsewhere and stay.
+//!
+//! Scope: without `everyone` it is the caller's own library: the pictures under their own folder
+//! (`<user>/…`) that no other account's folder also holds (faces and tags are kept by picture
+//! content, so a picture two accounts hold keeps its data for the other one). Those pictures are
+//! then marked as looked at, so the workers don't rebuild them straight away (face recognition
+//! and AI tags are one switch for the whole server). `everyone` is the server's owner only: it
+//! empties the lot and turns the feature off, so turning it on again starts over.
+//! Reply: `{"deleted": n}` (faces or tags removed).
+
+use std::collections::HashSet;
+
+use axum::body::Body;
+use axum::http::Response;
+use rusqlite::params;
+use serde_json::{Value, json};
+
+use super::index::Index;
+use super::{Photos, faces, service, tags};
+use crate::{App, auth, error};
+
+type Answer = Result<Value, Response<Body>>;
+
+/// What a delete covers: everything, or these picture keys.
+pub enum Scope {
+    Everyone,
+    Mine(HashSet<String>),
+}
+
+fn scope(a: &App, s: &Photos, me: &Option<auth::User>, owner: bool, b: &Value) -> Result<Scope, Response<Body>> {
+    if b["everyone"].as_bool() == Some(true) {
+        return if owner { Ok(Scope::Everyone) } else { Err(error(403, "Only the server's owner can delete this for everyone.")) };
+    }
+    match me {
+        Some(u) => Ok(Scope::Mine(s.with_db(|ix| own_thumbs(ix, &u.username)).map_err(|_| error(500, "couldn't read the index"))?)),
+        // No accounts on this server: the one library is everyone's.
+        None if !a.auth => Ok(Scope::Everyone),
+        None => Err(error(401, "Sign in first.")),
+    }
+}
+
+/// The picture keys under `user/` that no other folder also holds.
+pub fn own_thumbs(ix: &Index, user: &str) -> rusqlite::Result<HashSet<String>> {
+    let prefix = format!("{user}/");
+    let mut st = ix.conn().prepare(
+        "SELECT DISTINCT COALESCE(thumb, hash) AS k FROM photos
+         WHERE COALESCE(thumb, hash) IS NOT NULL AND substr(path, 1, length(?1)) = ?1
+           AND COALESCE(thumb, hash) NOT IN (
+             SELECT COALESCE(thumb, hash) FROM photos
+             WHERE COALESCE(thumb, hash) IS NOT NULL AND substr(path, 1, length(?1)) != ?1)",
+    )?;
+    st.query_map([prefix], |r| r.get(0))?.collect()
+}
+
+fn keys(ix: &Index, thumbs: &HashSet<String>) -> rusqlite::Result<()> {
+    let c = ix.conn();
+    c.execute_batch("CREATE TEMP TABLE IF NOT EXISTS forget_keys(thumb TEXT PRIMARY KEY); DELETE FROM forget_keys;")?;
+    let mut ins = c.prepare_cached("INSERT OR IGNORE INTO forget_keys(thumb) VALUES(?1)")?;
+    for t in thumbs {
+        ins.execute([t])?;
+    }
+    Ok(())
+}
+
+/// Deletes face data in `scope` (`user` loses all their names). Returns (faces deleted, the
+/// picture keys whose face crops should go; `None` = all of them).
+pub fn delete_faces(ix: &Index, scope: &Scope, user: &str, model: &str) -> rusqlite::Result<(usize, Option<Vec<String>>)> {
+    let c = ix.conn();
+    c.execute_batch("BEGIN")?;
+    let out = (|| match scope {
+        Scope::Everyone => {
+            let n = c.execute("DELETE FROM faces", [])?;
+            c.execute_batch("DELETE FROM face_not; DELETE FROM faces_done; DELETE FROM person_names; DELETE FROM people;")?;
+            faces::set_setting(ix, "faces", "off")?;
+            Ok((n, None))
+        }
+        Scope::Mine(thumbs) => {
+            keys(ix, thumbs)?;
+            let gone: Vec<String> = c
+                .prepare("SELECT DISTINCT thumb FROM faces WHERE thumb IN (SELECT thumb FROM forget_keys)")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            c.execute("DELETE FROM face_not WHERE face IN (SELECT id FROM faces WHERE thumb IN (SELECT thumb FROM forget_keys))", [])?;
+            let n = c.execute("DELETE FROM faces WHERE thumb IN (SELECT thumb FROM forget_keys)", [])?;
+            // Looked at already: the worker leaves these pictures alone.
+            c.execute(
+                "INSERT OR REPLACE INTO faces_done(thumb, model, detect) SELECT thumb, ?1, ?2 FROM forget_keys",
+                params![model, faces::DETECT_VERSION],
+            )?;
+            c.execute("DELETE FROM person_names WHERE user = ?1", [user])?;
+            c.execute("DELETE FROM people WHERE id NOT IN (SELECT person FROM faces WHERE person IS NOT NULL)", [])?;
+            Ok((n, Some(gone)))
+        }
+    })();
+    c.execute_batch(if out.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
+    out
+}
+
+/// Deletes the model-made tags and fingerprints in `scope`. Labels people typed are not in these
+/// tables, and "taken off" answers (`ai_tags_removed`) stay too. Returns the tags deleted.
+pub fn delete_tags(ix: &Index, scope: &Scope, model: &str) -> rusqlite::Result<usize> {
+    let c = ix.conn();
+    c.execute_batch("BEGIN")?;
+    let out = (|| match scope {
+        Scope::Everyone => {
+            let n = c.execute("DELETE FROM ai_tags", [])?;
+            c.execute_batch("DELETE FROM ai_tags_done; DELETE FROM ai_fingerprints;")?;
+            tags::set_on(ix, false)?;
+            Ok(n)
+        }
+        Scope::Mine(thumbs) => {
+            keys(ix, thumbs)?;
+            let n = c.execute("DELETE FROM ai_tags WHERE thumb IN (SELECT thumb FROM forget_keys)", [])?;
+            c.execute("DELETE FROM ai_fingerprints WHERE thumb IN (SELECT thumb FROM forget_keys)", [])?;
+            c.execute("DELETE FROM ai_tags_done WHERE thumb IN (SELECT thumb FROM forget_keys)", [])?;
+            c.execute("INSERT INTO ai_tags_done(thumb, model, version) SELECT thumb, ?1, ?2 FROM forget_keys", params![model, tags::TAGS_VERSION])?;
+            Ok(n)
+        }
+    })();
+    c.execute_batch(if out.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
+    out
+}
+
+/// Removes cached face crops (`thumbs/xx/<key>-…-face<id>-….jpg`) for `thumbs`, or all of them.
+fn drop_crops(s: &Photos, thumbs: Option<&[String]>) {
+    let base = s.cache.join("thumbs");
+    let dirs: Vec<std::path::PathBuf> = match thumbs {
+        Some(t) => {
+            t.iter().filter(|k| k.len() > 2 && k.is_char_boundary(2)).map(|k| base.join(&k[..2])).collect::<HashSet<_>>().into_iter().collect()
+        }
+        None => std::fs::read_dir(&base).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default(),
+    };
+    for dir in dirs {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let ours = thumbs.is_none_or(|t| t.iter().any(|k| name.starts_with(&format!("{k}-"))));
+            if ours && name.contains("-face") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+pub fn faces_route(a: &App, me: &Option<auth::User>, owner: bool, b: &Value) -> Answer {
+    let s = service(&a.store).ok_or_else(|| error(503, "Photos aren't available on this server."))?;
+    let scope = scope(a, &s, me, owner, b)?;
+    let user = me.as_ref().map_or("", |u| u.username.as_str());
+    let model = s.face_model().to_string();
+    let (n, crops) = s.with_db(|ix| delete_faces(ix, &scope, user, &model)).map_err(|_| error(500, "couldn't delete the face data"))?;
+    drop_crops(&s, crops.as_deref());
+    s.ml.poke();
+    Ok(json!({"deleted": n}))
+}
+
+pub fn tags_route(a: &App, me: &Option<auth::User>, owner: bool, b: &Value) -> Answer {
+    let s = service(&a.store).ok_or_else(|| error(503, "Photos aren't available on this server."))?;
+    let scope = scope(a, &s, me, owner, b)?;
+    let model = s.tags_model();
+    let n = s.with_db(|ix| delete_tags(ix, &scope, model)).map_err(|_| error(500, "couldn't delete the AI tags"))?;
+    s.ml.poke();
+    Ok(json!({"deleted": n}))
+}

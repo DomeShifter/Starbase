@@ -1,0 +1,31 @@
+[package]
+name = "starbase-design"
+description = "The one source of every Starbase look value: colours (light and dark), the 4 px spacing scale, corner radii, text sizes, icon boxes and layout edges"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+# No egui and no app code: colours are plain 0xRRGGBB numbers, so Sheets (this workspace), Docs and
+# Slides (by path) can all use it whatever egui build they link. Each app turns them into Color32.
+[dependencies]
+egui = { workspace = true, optional = true }
+starbase-savestate = { path = "../savestate", optional = true }
+
+[features]
+# The ready-made egui pieces in `ui` (card #70). Off by default so the colour/size tables stay egui-free.
+egui = ["dep:egui", "dep:starbase-savestate"]
+
+# Full screen + localStorage helpers (`browser`): the browser build only.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Storage", "EventTarget", "KeyboardEvent"] }
+log = { workspace = true }
+
+# Native click tests of the menu pieces in `ui` (accessibility tree, no GPU).
+[dev-dependencies]
+egui_kittest = "0.37"
+egui = { workspace = true, features = ["default_fonts"] }

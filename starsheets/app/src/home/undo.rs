@@ -12,8 +12,6 @@ use super::*;
 
 /// The most actions kept for Ctrl+Z.
 const KEEP: usize = 30;
-/// How long the note after a move or a delete stays (seconds).
-const NOTE_SECS: f64 = 8.0;
 
 /// Works out an action's step from the server's answer (None: it did nothing).
 pub(super) type Then = Box<dyn FnOnce(&Json) -> Option<Step>>;
@@ -36,6 +34,8 @@ pub(super) enum Step {
     AlbumAdd { album: String, ids: Vec<String> },
     /// Photos: these pictures were taken out of an album (undo: put them back).
     AlbumRemove { album: String, ids: Vec<String> },
+    /// Photos: a picture was turned a quarter to the left (or right); undo: the other way.
+    Rotate { id: String, left: bool },
 }
 
 impl Step {
@@ -44,8 +44,13 @@ impl Step {
         let files = |ids: &[String]| Some(serde_json::json!({ "files": ids }).to_string().into_bytes());
         match self {
             Step::Star { id, on } => (Method::Post, format!("api/files/{id}/star"), Some(format!("{{\"on\":{}}}", !on).into_bytes())),
-            Step::AlbumAdd { album, ids } => (Method::Post, format!("api/photos/albums/{}/remove", enc(album)), files(ids)),
-            Step::AlbumRemove { album, ids } => (Method::Post, format!("api/photos/albums/{}/add", enc(album)), files(ids)),
+            Step::Rotate { id, left } => (Method::Post, format!("api/photos/rotate/{id}"), Some(rotate_body(!left))),
+            Step::AlbumAdd { album, ids } => {
+                (Method::Post, format!("api/photos/albums/{}/remove", crate::home::photos::albums::album_path(album)), files(ids))
+            }
+            Step::AlbumRemove { album, ids } => {
+                (Method::Post, format!("api/photos/albums/{}/add", crate::home::photos::albums::album_path(album)), files(ids))
+            }
             _ => {
                 let (m, u) = self.drive_request();
                 (m, u, None)
@@ -71,7 +76,9 @@ impl Step {
             }
             Step::Made { path } => (Method::Delete, format!("api/folders?path={}&if_empty=1", enc(path))),
             Step::Binned { bin, original } => (Method::Post, format!("api/bin/restore?name={}&expect={}&exact=1", enc(bin), enc(original))),
-            Step::Star { .. } | Step::AlbumAdd { .. } | Step::AlbumRemove { .. } => unreachable!("they have a body: see undo_request"),
+            Step::Star { .. } | Step::AlbumAdd { .. } | Step::AlbumRemove { .. } | Step::Rotate { .. } => {
+                unreachable!("they have a body: see undo_request")
+            }
         }
     }
 
@@ -83,8 +90,14 @@ impl Step {
             Step::Binned { original, .. } => name_of(original).to_string(),
             Step::Star { .. } => "the star".into(),
             Step::AlbumAdd { .. } | Step::AlbumRemove { .. } => "the album".into(),
+            Step::Rotate { .. } => "the picture".into(),
         }
     }
+}
+
+/// The body of a rotate request.
+pub(super) fn rotate_body(left: bool) -> Vec<u8> {
+    format!("{{\"dir\":\"{}\"}}", if left { "left" } else { "right" }).into_bytes()
 }
 
 /// `&id=…` for a folder's undo, when the server gave its id.
@@ -110,6 +123,11 @@ pub(super) struct Waiting {
     note: bool,
     /// The naming of a folder just made: it becomes part of that New folder's undo.
     naming: bool,
+}
+
+/// When a note said at `now` hides: the shared message bar's own timer (4 s, 8 s with a button).
+fn bar_until(now: f64, button: bool) -> f64 {
+    starbase_design::ui::Message::new(now, "drive", "", button.then_some("Undo")).until
 }
 
 /// The note at the bottom: what was done, and Undo for the action `serial` while it's the last.
@@ -174,7 +192,7 @@ impl Undo {
             self.done.remove(0);
         }
         if w.note {
-            self.note = Some(Note { text: w.label, serial: Some(serial), until: now + NOTE_SECS });
+            self.note = Some(Note { text: w.label, serial: Some(serial), until: bar_until(now, true) });
         }
     }
 
@@ -197,7 +215,7 @@ impl Undo {
     }
 
     fn say(&mut self, text: String, now: f64) {
-        self.note = Some(Note { text, serial: None, until: now + NOTE_SECS });
+        self.note = Some(Note { text, serial: None, until: bar_until(now, false) });
     }
 }
 
@@ -218,18 +236,32 @@ impl Home {
         for step in action.steps.into_iter().rev() {
             let (method, url, body) = step.undo_request();
             let label = step.label();
+            let turned = if let Step::Rotate { id, .. } = &step { Some(id.clone()) } else { None };
             call_any(&self.store, &self.inbox, ctx, method, url, body, move |r| {
-                Reply::Undone(r.map(|_| ()).map_err(|(status, msg)| match status {
-                    404 => format!("\u{201c}{label}\u{201d} isn't where it was left any more, so it was left as it is."),
-                    _ => msg,
-                }))
+                // A turned picture's new thumbnail version, so the grid and viewer redraw it.
+                Reply::Undone(
+                    r.map(|b| {
+                        turned.map(|id| {
+                            (id, serde_json::from_slice::<serde_json::Value>(&b).ok().and_then(|v| v["thumb_v"].as_str().map(str::to_string)))
+                        })
+                    })
+                    .map_err(|(status, msg)| match status {
+                        404 => format!("\u{201c}{label}\u{201d} isn't where it was left any more, so it was left as it is."),
+                        _ => msg,
+                    }),
+                )
             });
         }
     }
 
     /// One undo request answered.
-    pub(super) fn undone(&mut self, ctx: &egui::Context, r: Result<(), String>) {
+    pub(super) fn undone(&mut self, ctx: &egui::Context, r: Result<Option<(String, Option<String>)>, String>) {
         let now = ctx.input(|i| i.time);
+        let r = r.map(|turned| {
+            if let Some((id, v)) = turned {
+                self.photos.edited(&id, v);
+            }
+        });
         let Some((left, errors, _)) = self.undo.undoing.as_mut() else { return };
         *left -= 1;
         if let Err(e) = r {
@@ -249,51 +281,22 @@ impl Home {
 
     /// The note at the bottom left, as Google Drive's: "Moved to X   Undo".
     pub(super) fn note_ui(&mut self, ctx: &egui::Context) {
-        let now = ctx.input(|i| i.time);
         let Some(note) = &self.undo.note else { return };
-        if now > note.until {
-            self.undo.note = None;
-            return;
-        }
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64((note.until - now).max(0.05)));
         let can_undo = note.serial.is_some() && self.undo.done.last().map(|a| a.serial) == note.serial;
-        let text = note.text.clone();
-        let screen = ctx.content_rect();
-        let mut clicked = false;
-        let mut closed = false;
-        egui::Area::new(egui::Id::unique("home_note"))
-            .order(egui::Order::Tooltip)
-            .fixed_pos(egui::pos2(screen.left() + house::XL, screen.bottom() - house::XL - 48.0))
-            .show(ctx, |ui| {
-                egui::Frame::NONE
-                    .fill(house::TIP_BG)
-                    .corner_radius(house::PANEL_RADIUS)
-                    .inner_margin(egui::Margin { left: 16, right: 8, top: 6, bottom: 6 })
-                    .shadow(egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(60) })
-                    .show(ui, |ui| {
-                        ui.set_min_height(36.0);
-                        ui.horizontal_centered(|ui| {
-                            ui.label(RichText::new(&text).size(house::BODY).color(Color32::WHITE));
-                            ui.add_space(house::L);
-                            let light_blue = theme::SHARE;
-                            if can_undo
-                                && ui
-                                    .add(egui::Button::new(RichText::new("Undo").size(house::BODY).strong().color(light_blue)).frame(false))
-                                    .clicked()
-                            {
-                                clicked = true;
-                            }
-                            let x = egui::Button::new(RichText::new("\u{2715}").size(house::BODY).color(Color32::WHITE)).frame(false);
-                            if ui.add(x).on_hover_text("Close").clicked() {
-                                closed = true;
-                            }
-                        });
-                    });
-            });
-        if clicked {
+        let mut msg = Some(starbase_design::ui::Message {
+            text: note.text.clone(),
+            action: can_undo.then(|| "Undo".to_string()),
+            owner: "drive".into(),
+            until: note.until,
+        });
+        let out = starbase_design::ui::message_bar(ctx, crate::theme::look(), &mut msg);
+        house::name_message_targets(ctx, &out);
+        if out.action_clicked {
             self.undo(ctx);
-        } else if closed {
+        } else if out.closed || msg.is_none() {
             self.undo.note = None;
+        } else if let (Some(n), Some(m)) = (self.undo.note.as_mut(), msg) {
+            n.until = m.until;
         }
     }
 
@@ -310,6 +313,8 @@ mod tests {
     #[test]
     fn each_step_is_undone_by_a_checked_request() {
         let req = |s: Step| s.undo_request().1;
+        let (_, u, b) = (Step::Rotate { id: "p1".into(), left: true }).undo_request();
+        assert_eq!((u.as_str(), b.as_deref()), ("api/photos/rotate/p1", Some(&b"{\"dir\":\"right\"}"[..])));
         let (_, u, b) = (Step::Star { id: "f1".into(), on: true }).undo_request();
         assert_eq!((u.as_str(), b), ("api/files/f1/star", Some(b"{\"on\":false}".to_vec())));
         let (_, u, b) = (Step::AlbumAdd { album: "a1".into(), ids: vec!["x".into()] }).undo_request();

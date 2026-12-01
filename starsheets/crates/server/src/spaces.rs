@@ -119,7 +119,9 @@ pub fn migrate(store: &Store) -> io::Result<usize> {
 pub fn retire(store: &Store, username: &str) -> io::Result<Option<String>> {
     sharing::forget_person(store, username)?;
     crate::commenting::forget_person(store, username);
+    crate::photos::shared_albums::forget_person(store, username);
     let _ = fs::remove_file(prefs_path(store, username));
+    crate::words::forget(store, username);
     let owner = sharing::server_owner(store);
     if !store.spaces || username.is_empty() || owner.is_empty() || owner == username || !store.full(username).is_dir() {
         return Ok(None);
@@ -209,11 +211,11 @@ fn prefs_path(store: &Store, username: &str) -> std::path::PathBuf {
     store.meta().join("people").join(format!("{username}.json"))
 }
 
-fn prefs(store: &Store, username: &str) -> Map<String, Value> {
+pub(crate) fn prefs(store: &Store, username: &str) -> Map<String, Value> {
     store.load_json(&prefs_path(store, username))
 }
 
-fn save_prefs(store: &Store, username: &str, p: &Map<String, Value>) -> io::Result<()> {
+pub(crate) fn save_prefs(store: &Store, username: &str, p: &Map<String, Value>) -> io::Result<()> {
     fs::create_dir_all(store.meta().join("people"))?;
     store.save_json(&prefs_path(store, username), &Value::Object(p.clone()))
 }
@@ -263,7 +265,24 @@ pub fn opened(store: &Store, user: &User) -> Map<String, Value> {
     prefs(store, &user.username).get("opened").and_then(Value::as_object).cloned().unwrap_or_default()
 }
 
+/// Who has opened each file since the server started (see [`opened_by_others`]).
+static OPENERS: std::sync::Mutex<Option<std::collections::HashMap<String, std::collections::HashSet<String>>>> = std::sync::Mutex::new(None);
+
+/// Whether anyone but `me` has opened the file since the server started: a new file somebody
+/// else has seen is kept even if its creator closes it untouched.
+pub fn opened_by_others(file: &str, me: &str) -> bool {
+    let g = OPENERS.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref().and_then(|m| m.get(file)).is_some_and(|s| s.iter().any(|u| u != me))
+}
+
 pub fn note_opened(store: &Store, user: &User, file: &str) -> io::Result<()> {
+    OPENERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(Default::default)
+        .entry(file.to_string())
+        .or_default()
+        .insert(user.username.clone());
     let mut p = prefs(store, &user.username);
     // Opening a file clears its "mentioned you" marker.
     if let Some(m) = p.get_mut("mentions").and_then(Value::as_object_mut)
@@ -384,6 +403,68 @@ mod tests {
         assert_eq!(sharing::file_role(&s, true, Some(&ann), &plan), Role::Edit);
         assert_eq!(sharing::file_role(&s, true, Some(&ann), &anns), Role::Owner);
         assert_eq!(sharing::file_role(&s, true, Some(&ann), &budget), Role::None);
+        let _ = fs::remove_dir_all(&s.root);
+    }
+
+    /// The Drive's "Sharing" view: each person gets only their own active shares, with who has
+    /// them; the server's owner (who sees every file) gets no one else's.
+    #[test]
+    fn my_shares_are_only_mine_and_only_while_shared() {
+        let s = store();
+        let boss = auth::add(&s, "boss", "Boss", "bosspassword").unwrap();
+        let ann = auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+        let bob = auth::add(&s, "bob", "Bob", "bobpassword").unwrap();
+        migrate(&s).unwrap();
+        fs::create_dir_all(s.root.join("ann/Team")).unwrap();
+        for f in ["ann/Team/Plan.xlsx", "ann/Linked.xlsx", "ann/Public.xlsx", "ann/Private.xlsx", "boss/Q1.xlsx"] {
+            fs::write(s.root.join(f), "x").unwrap();
+        }
+        let index = s.synced_index().unwrap();
+        let id = |p: &str| index.iter().find(|(_, v)| *v == p).unwrap().0.clone();
+        let (plan, linked, public, private, q1) =
+            (id("ann/Team/Plan.xlsx"), id("ann/Linked.xlsx"), id("ann/Public.xlsx"), id("ann/Private.xlsx"), id("boss/Q1.xlsx"));
+        let team = s.synced_folders().unwrap().iter().find(|(_, p)| *p == "ann/Team").unwrap().0.clone();
+        sharing::update(&s, Item::File(&plan), "ann/Team/Plan.xlsx", &json!({"people": {"bob": "edit", "boss": "view"}})).unwrap();
+        sharing::update(&s, Item::File(&linked), "ann/Linked.xlsx", &json!({"link": "comment"})).unwrap();
+        sharing::update(&s, Item::File(&public), "ann/Public.xlsx", &json!({"public": {"on": true}})).unwrap();
+        sharing::update(&s, Item::Folder(&team), "ann/Team", &json!({"people": {"bob": "view"}})).unwrap();
+        sharing::update(&s, Item::File(&q1), "boss/Q1.xlsx", &json!({"people": {"ann": "edit"}})).unwrap();
+        let live = crate::publiclink::live_files(&s);
+        assert_eq!(live.len(), 1, "one public link");
+        let of = |u: &auth::User, f: &str| sharing::Access::new(&s, true, Some(u)).my_file_share(f, live.contains(f));
+
+        // Every kind of share, as its owner sees it.
+        assert_eq!(
+            of(&ann, &plan),
+            Some(json!({"people": [{"username": "bob", "role": "edit"}, {"username": "boss", "role": "view"}], "link": "none", "public": false}))
+        );
+        assert_eq!(of(&ann, &linked), Some(json!({"people": [], "link": "comment", "public": false})));
+        assert_eq!(of(&ann, &public), Some(json!({"people": [], "link": "none", "public": true})));
+        assert_eq!(of(&ann, &private), None, "not shared");
+        assert_eq!(of(&ann, &q1), None, "shared WITH me is not my share");
+        let folder = |u: &auth::User, p: &str| sharing::Access::new(&s, true, Some(u)).my_folder_share(p);
+        assert_eq!(folder(&ann, "ann/Team"), Some(json!({"people": [{"username": "bob", "role": "view"}], "link": "none", "public": false})));
+        assert_eq!(folder(&ann, "ann"), None);
+
+        // Nobody else gets them: not the person it's shared with, not the server's owner.
+        for other in [&bob, &boss] {
+            for f in [&plan, &linked, &public, &private] {
+                assert_eq!(of(other, f), None, "{} must not see ann's share", other.username);
+            }
+            assert_eq!(folder(other, "ann/Team"), None);
+        }
+        assert!(of(&boss, &q1).is_some(), "the owner's own share shows for them");
+
+        // A link that has run out isn't an active share.
+        sharing::update(&s, Item::File(&public), "ann/Public.xlsx", &json!({"public": {"on": true, "expires": "2001-01-31"}})).unwrap();
+        assert!(crate::publiclink::live_files(&s).is_empty());
+
+        // Stop sharing (what the view's "Stop sharing" sends): everything off, the file stays.
+        let stop = json!({"people": {"bob": "remove", "boss": "remove"}, "link": "none", "public": {"on": false}});
+        sharing::update(&s, Item::File(&plan), "ann/Team/Plan.xlsx", &stop).unwrap();
+        assert_eq!(of(&ann, &plan), None);
+        assert!(s.root.join("ann/Team/Plan.xlsx").is_file());
+        assert_eq!(sharing::file_role(&s, true, Some(&bob), &plan), Role::View, "the folder's own share still applies");
         let _ = fs::remove_dir_all(&s.root);
     }
 

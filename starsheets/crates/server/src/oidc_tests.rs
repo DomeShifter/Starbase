@@ -205,6 +205,7 @@ fn server(cfg: Config) -> Shared {
         auth: true,
         site: None,
         rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
         oidc: Some(Arc::new(Oidc::new(cfg))),
     })
 }

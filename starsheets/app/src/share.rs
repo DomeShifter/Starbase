@@ -8,13 +8,16 @@ use std::rc::Rc;
 use egui::{RichText, vec2};
 use serde_json::{Value as Json, json};
 
-use crate::account::{Me, avatar};
+use crate::account::Me;
 use crate::files::{Method, fetch};
 use crate::house;
 use crate::theme;
 
 /// Asks for the Share dialog (the Share button sets it in egui memory).
 pub const REQUEST: &str = "starsheets_share_request";
+/// Set when the Share dialog saved a change: the home screen lists again (its "Sharing" view and
+/// the shared marks then show the change at once).
+pub const SAVED: &str = "starsheets_share_saved";
 /// Asks for the Share dialog for something on the home screen: (sharing url, page link, name).
 const ITEM_REQUEST: &str = "starsheets_share_item";
 
@@ -122,7 +125,7 @@ fn call(
         let reply = match fetch(method, &url, body.map(|b| serde_json::to_vec(&b).unwrap_or_default()), None).await {
             Ok((s, _, bytes)) => {
                 let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
-                if s < 400 { then(v) } else { Reply::Error(v["error"].as_str().map_or(format!("The server said {s}."), str::to_string)) }
+                if s < 400 { then(v) } else { Reply::Error(crate::home::said(&v, s)) }
             }
             Err(e) => Reply::Error(e),
         };
@@ -197,6 +200,7 @@ impl Share {
                             name: u["name"].as_str().unwrap_or("").into(),
                             colour: u["colour"].as_str().unwrap_or("").into(),
                             owner: false,
+                            version: String::new(),
                         })
                         .collect(),
                 )
@@ -220,6 +224,7 @@ impl Share {
                 Reply::Users(u) => self.users = u,
                 Reply::Saved => {
                     self.open = false;
+                    ctx.data_mut(|m| m.insert_temp(egui::Id::unique(SAVED), true));
                     house::toast(ctx, "Sharing saved");
                 }
                 Reply::Error(e) => self.error = Some(e),
@@ -241,10 +246,12 @@ impl Share {
         let mut close = false;
         let mut cancel = false;
         let mut save = false;
-        let owner = self.you == "owner";
+        let owner = starbase_design::Role::or_viewer(Some(&self.you)).can_share();
         let title = format!("Share \"{}\"", self.name);
         // Google's (and Starbase Docs') share dialog: blue buttons, no ✕ (Cancel and Done close it).
         house::dialog(ctx, "starsheets_share", 520.0, &title, None, |ui| {
+            // For tests: the dialog is open (its top-left corner area), whatever it has loaded.
+            house::target(ctx, "share:dialog", egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(ui.max_rect().width(), 24.0)));
             if !self.loaded {
                 house::note(ui, "Loading…");
                 if let Some(e) = &self.error {
@@ -286,16 +293,16 @@ impl Share {
             house::label(ui, "People with access", "");
             for (i, p) in self.people.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    avatar(ui, &p.name, &p.colour, 30.0);
+                    crate::avatar::show(ui, &p.username, &p.name, &p.colour, 30.0);
                     ui.add_space(house::S);
                     ui.vertical(|ui| {
                         // Name and user name close together, as in Docs.
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(RichText::new(&p.name).size(house::BODY).color(theme::TEXT));
+                        ui.label(RichText::new(&p.name).size(house::BODY).color(theme::text()));
                         house::note(ui, &p.username);
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if p.role == "owner" {
+                        if starbase_design::Role::or_viewer(Some(&p.role)).is_owner() {
                             house::note(ui, "Owner");
                         } else if owner {
                             house::select(ui, &format!("starsheets_share_role_{i}"), 150.0, &mut self.picks[i], &ROLES, &[2]);
@@ -323,6 +330,9 @@ impl Share {
                 house::label(ui, "Public link", "Anyone with this address can open the file, signed in or not.");
                 let r = ui.add_enabled(owner, egui::Checkbox::new(&mut self.public.on, "Anyone on the internet with the link can open it"));
                 house::target(ctx, "public:on", r.rect);
+                if let Some(n) = crate::home::public_note(self.public.on) {
+                    house::note(ui, n);
+                }
                 if self.public.on {
                     ui.horizontal(|ui| {
                         house::text(ui, "Expires on");
@@ -363,6 +373,8 @@ impl Share {
                 }
             }
             house::gap(ui);
+            // The sign-in link is not a public address: say so, so it never looks like one.
+            house::note(ui, crate::home::SIGN_IN_LINK);
             ui.horizontal(|ui| {
                 let mut url = self.link_url();
                 // The link box fills the row beside Copy link and is as tall as the buttons.
@@ -396,7 +408,7 @@ impl Share {
             self.busy = true;
             let mut people = serde_json::Map::new();
             for (p, pick) in self.people.iter().zip(&self.picks) {
-                if p.role != "owner" {
+                if !starbase_design::Role::or_viewer(Some(&p.role)).is_owner() {
                     people.insert(p.username.clone(), json!(ROLE_NAMES[(*pick).min(3)]));
                 }
             }
