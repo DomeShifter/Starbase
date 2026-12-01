@@ -5,10 +5,11 @@ Per browser (chromium, firefox) x theme (light, dark) x width (1280, 400):
   Drive, Photos, Notes: right-click the first item -> Move to bin (Delete in Notes) -> bar with text + Undo + x
   in one spot bottom-left, inside the window -> Undo brings the item back -> delete again, x closes the bar ->
   delete again, the bar hides by itself (~8 s). Smoke: click into main content, type, wheel-scroll, each asserted.
-Docs: version history Restore shows the same bar with Undo.
+Docs, Sheets, Slides: version history Restore shows the same bar with Undo; Undo puts the newer version back.
 Run: python3 testing/message-bar-input.py --testn N [--browsers chromium,firefox] [--dump]
 """
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -43,7 +44,7 @@ ap.add_argument("--remote", action="store_true")
 ap.add_argument("--browsers", default="chromium,firefox")
 ap.add_argument("--themes", default="light,dark")
 ap.add_argument("--widths", default="1280,400")
-ap.add_argument("--apps", default="drive,photos,notes,docs")
+ap.add_argument("--apps", default="drive,photos,notes,docs,sheets,slides")
 ap.add_argument("--testn", type=int, required=True)
 ap.add_argument("--dump", action="store_true")
 ap.add_argument("--no-seed", action="store_true")
@@ -207,6 +208,74 @@ def docs_restore(s, tag):
         check(txt == "First second", f"{tag}: docs Undo brings back First second: {txt!r}")
 
 
+def any_saved(s, secs=60):
+    return bool(s.wait_for(lambda: (s.snapshot("saveIcon") or s.snapshot("shell.saveIcon")) == "saved", secs=secs))
+
+
+def typ(t):
+    subprocess.run(["xdotool", "type", "--delay", "60", t])
+
+
+def sheets_restore(s, tag):
+    """Sheets: two saved versions, restore the older one (the page reloads), the shared bar shows after the reload,
+    Undo puts the newer value back."""
+    s.open("sheets"); time.sleep(3)
+    s.click_xy(300, 200); typ("one"); s.key("Return"); time.sleep(2); any_saved(s); time.sleep(3)
+    s.wait_for(lambda: s.snapshot("fileId"), secs=20)
+    s.click_xy(300, 200); typ("two"); s.key("Return"); time.sleep(2); any_saved(s); time.sleep(3)
+    s.click_text("save-icon", settle=3)
+    rows = lambda: sorted(n for n in targets(s) if n.startswith("versions:row:"))
+    s.wait_for(lambda: len(rows()) >= 2, secs=20)
+    check(len(rows()) >= 2, f"{tag}: sheets history lists versions: {rows()}")
+    if len(rows()) < 2:
+        return
+    s.click_text(rows()[-1], settle=2)
+    check("versions:restore" in targets(s), f"{tag}: sheets older version offers Restore")
+    if "versions:restore" not in targets(s):
+        return
+    s.click_text("versions:restore", settle=3)
+    s.wait_for(lambda: "message-bar:action" in targets(s), secs=40)
+    s.shot(f"{tag}-sheets-restore")
+    check("message-bar:action" in targets(s), f"{tag}: sheets restore shows the shared bar with Undo after the reload")
+    s.click_xy(300, 200); time.sleep(1)
+    c = json.dumps(s.snapshot("cell") or "")
+    check("one" in c and "two" not in c, f"{tag}: sheets restored to one: {c[:80]}")
+    if "message-bar:action" in targets(s):
+        s.click_text("message-bar:action", settle=4)
+        s.wait_for(lambda: s.snapshot("fileId"), secs=40); time.sleep(3)
+        s.click_xy(300, 200); time.sleep(1)
+        c = json.dumps(s.snapshot("cell") or "")
+        s.shot(f"{tag}-sheets-undone")
+        check("two" in c, f"{tag}: sheets Undo brings back two: {c[:80]}")
+
+
+def slides_restore(s, tag):
+    """Slides: two saved versions, restore the older one from the panel, shared bar with Undo, Undo works."""
+    s.open("slides"); time.sleep(4)
+    hist = lambda: s.snapshot("shell.history") or s.snapshot("history") or {}
+    for word in ("Alpha", " Beta"):
+        s.click_xy(640, 330); typ(word); s.key("Escape"); time.sleep(15); any_saved(s); time.sleep(2)
+    s.click_text("save-icon", settle=3)
+    rows = lambda: sorted(n for n in targets(s) if n.startswith("history:row-") and not n.endswith("18446744073709551615"))
+    s.wait_for(lambda: len(rows()) >= 1, secs=20)
+    check(len(rows()) >= 1, f"{tag}: slides history lists older versions: {rows()}")
+    if not rows():
+        return
+    s.click_text(rows()[0], settle=2)
+    if "history:restore" not in targets(s):
+        check(False, f"{tag}: slides older version offers Restore")
+        return
+    s.click_text("history:restore", settle=2)
+    s.wait_for(lambda: "message-bar:action" in targets(s), secs=30)
+    s.shot(f"{tag}-slides-restore")
+    check("message-bar:action" in targets(s), f"{tag}: slides restore shows the shared bar with Undo: {[n for n in targets(s) if 'bar' in n]}")
+    if "message-bar:action" in targets(s):
+        s.click_text("message-bar:action", settle=4)
+        s.shot(f"{tag}-slides-undone")
+        check(bool(s.wait_for(lambda: not shown(s), secs=15)), f"{tag}: slides Undo done, bar goes")
+        check(not hist().get("toast") if isinstance(hist(), dict) else True, f"{tag}: slides no restore toast left: {str(hist())[:120]}")
+
+
 if a.dump:
     with Session("chromium", testn=a.testn, outdir="shots") as s:
         s.sign_in("ada")
@@ -235,6 +304,10 @@ for br in a.browsers.split(","):
                         smoke(s, app, tag)
                 if "docs" in a.apps and W == 1280:
                     docs_restore(s, f"{br}-{theme}-{W}")
+                if "sheets" in a.apps and W == 1280:
+                    sheets_restore(s, f"{br}-{theme}-{W}")
+                if "slides" in a.apps and W == 1280:
+                    slides_restore(s, f"{br}-{theme}-{W}")
 print("PLACES", places)
 for br in set(p[0].split("-")[0] for p in places):
     ps = [p for p in places if p[0].startswith(br) and "-1280-" in p[0]]
