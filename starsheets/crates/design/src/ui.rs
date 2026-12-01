@@ -14,11 +14,20 @@ use egui::{Color32, CornerRadius, Frame, Margin, Response, RichText, Sense, Stro
 
 mod side_panel;
 pub use side_panel::*;
+pub mod message_bar;
+pub use message_bar::{Message, MessageBarOut, message_bar};
+mod view_bar;
+pub use view_bar::*;
 pub mod version_history;
 
 const fn rgb(hex: crate::Hex) -> Color32 {
     let [r, g, b] = crate::parts(hex);
     Color32::from_rgb(r, g, b)
+}
+
+/// A `deep_space::shadow` token as an egui shadow (black at the token's alpha).
+fn shadow_of(s: crate::deep_space::Shadow) -> egui::epaint::Shadow {
+    egui::epaint::Shadow { offset: [0, s.y], blur: s.blur, spread: 0, color: Color32::from_black_alpha(s.alpha) }
 }
 
 /// The colours the pieces use, light or dark.
@@ -152,6 +161,14 @@ impl Pill {
     pub fn label(&self) -> &str {
         &self.label
     }
+
+    /// The width this button will take in `ui` (to decide whether a row of buttons still fits).
+    pub fn width(&self, ui: &Ui) -> f32 {
+        let font = egui::FontId::proportional(text::BODY);
+        let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
+        let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
+        (galley.size().x + 2.0 * space::L).max(min.x)
+    }
 }
 
 impl egui::Widget for Pill {
@@ -159,7 +176,7 @@ impl egui::Widget for Pill {
         let font = egui::FontId::proportional(text::BODY);
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
-        let width = (galley.size().x + 2.0 * space::L).max(min.x);
+        let width = self.width(ui);
         let (rect, response) = ui.allocate_exact_size(vec2(width, size::BUTTON_HEIGHT.max(min.y)), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &self.label));
         if ui.is_rect_visible(rect) {
@@ -187,11 +204,14 @@ impl egui::Widget for Pill {
 /// padded [`space::M`] at the sides.
 fn field_frame(look: &Look, focused: bool, corner: u8) -> Frame {
     let stroke = if focused { Stroke::new(2.0, look.accent) } else { Stroke::new(1.0, look.edge) };
+    // The thicker focus ring takes its extra pixel from the padding, so focusing a field never
+    // moves what is below it (a click that ends typing lands where it was aimed).
+    let less = if focused { 1 } else { 0 };
     Frame::new()
         .fill(look.card)
         .stroke(stroke)
         .corner_radius(CornerRadius::same(corner))
-        .inner_margin(Margin::symmetric(space::M as i8, space::XS as i8))
+        .inner_margin(Margin::symmetric(space::M as i8 - less, space::XS as i8 - less))
 }
 
 fn framed_field(ui: &mut Ui, look: &Look, edit: egui::TextEdit<'_>, id: egui::Id, font: f32, hint: &str, corner: u8) -> Response {
@@ -436,6 +456,93 @@ pub fn menu_row_danger(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, 
     row(ui, look, icon, label, keys, enabled, look.danger)
 }
 
+/// How long a greyed control's reason note stays after a click or tap, in seconds.
+pub const TAP_SECS: f64 = 3.0;
+
+/// Keeps the menu (or other popup) that `ui` is drawn in open after this frame's click. egui
+/// closes a menu on any click inside it, which hid the reason note of a greyed row the moment it
+/// was tapped (touch screens have no hover). Does nothing outside a popup.
+pub fn keep_menu_open(ui: &Ui) {
+    if egui::containers::menu::is_in_menu(ui) {
+        // egui's Popup closes only when the click's press started while it was open; it keeps that
+        // flag under `<popup id>.with("press_started_while_open")`, and the popup's id is its layer's.
+        let key = ui.layer_id().id.with("press_started_while_open");
+        ui.ctx().data_mut(|d| d.insert_temp(key, false));
+    }
+}
+
+/// The reason a greyed control can't be used (`text`), shown under it on hover and for
+/// [`TAP_SECS`] after a click or tap. A click inside a menu keeps the menu open
+/// ([`keep_menu_open`]). `r` must sense clicks (e.g. `ui.interact(rect, id, Sense::click())`).
+/// Returns whether the note is showing.
+pub fn reason_note(ui: &Ui, r: &Response, id: egui::Id, text: &str) -> bool {
+    let ctx = ui.ctx();
+    let now = ctx.input(|i| i.time);
+    let key = id.with("reason_note_tap");
+    if r.clicked() {
+        ctx.data_mut(|d| d.insert_temp(key, now));
+        keep_menu_open(ui);
+    }
+    let tapped = ctx.data(|d| d.get_temp::<f64>(key)).is_some_and(|t| now - t < TAP_SECS);
+    if tapped {
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+    let on = tapped || r.hovered();
+    if on {
+        egui::Area::new(id.with("reason_note"))
+            .order(egui::Order::Tooltip)
+            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(egui::pos2(r.rect.max.x, r.rect.max.y + 6.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.label(text);
+                });
+            });
+    }
+    on
+}
+
+/// A [`menu_row`] that, when greyed, explains why: `reason` shows on hover and after a click or
+/// tap, and the click keeps the menu open ([`reason_note`]).
+pub fn menu_row_reason(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, label: &str, keys: &str, enabled: bool, reason: &str) -> Response {
+    let r = menu_row(ui, look, icon, label, keys, enabled);
+    if !enabled {
+        let id = ui.scope_id().with(("menu_row_reason", label));
+        let hit = ui.interact(r.rect, id, Sense::click());
+        reason_note(ui, &hit, id, reason);
+    }
+    r
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    /// A greyed menu row with a reason: clicking it keeps the context menu open and shows the
+    /// reason (touch has no hover). Before the fix the click closed the menu, note and all.
+    #[test]
+    fn click_on_greyed_row_keeps_menu_open_and_shows_reason() {
+        let mut h = Harness::new_ui(|ui| {
+            let r = ui.add(egui::Button::new("Item"));
+            r.context_menu(|ui| {
+                let look = Look::pick(false);
+                menu_row_reason(ui, look, None, "Share…", "", false, "Why not");
+                menu_row(ui, look, None, "Open", "", true);
+            });
+        });
+        h.run();
+        h.get_by_label("Item").click_secondary();
+        h.run();
+        assert!(h.query_by_label("Open").is_some(), "menu opened");
+        h.get_by_label("Share…").click();
+        h.run();
+        assert!(h.query_by_label("Open").is_some(), "menu still open after clicking the greyed row");
+        assert!(h.query_by_label("Why not").is_some(), "reason shown after the click");
+    }
+}
+
 // ---------------------------------------------------------------- overflow toolbar (card 52)
 
 /// Room kept for the "..." (More) button at the right end of an [`overflow_toolbar`]: Docs' `MORE`.
@@ -556,6 +663,15 @@ pub fn dialog_footer(ui: &mut Ui, look: &Look, labels: &[&str], main_enabled: bo
     footer(ui, labels, |i, l| if i + 1 == labels.len() { (primary_button(look, l), main_enabled) } else { (secondary_button(look, l), true) })
 }
 
+/// [`dialog_footer`] with each button's own enabled state (`enabled[i]`, missing = on), e.g. a
+/// greyed Share left of Close for a viewer (share_rule).
+pub fn dialog_footer_each(ui: &mut Ui, look: &Look, labels: &[&str], enabled: &[bool]) -> Vec<Response> {
+    footer(ui, labels, |i, l| {
+        let on = enabled.get(i).copied().unwrap_or(true);
+        (if i + 1 == labels.len() { primary_button(look, l) } else { secondary_button(look, l) }, on)
+    })
+}
+
 fn footer(ui: &mut Ui, labels: &[&str], pick: impl Fn(usize, &str) -> (Pill, bool)) -> Vec<Response> {
     ui.add_space(space::XL - space::S);
     let mut out = Vec::with_capacity(labels.len());
@@ -628,9 +744,61 @@ pub fn confirm_dialog_with(
     (answer, rects)
 }
 
+/// One line of text that never wraps: anything wider than `max_w` is cut with "…" (tree rows,
+/// list rows, any long name in a fixed-height row). Returns the galley and whether it was cut, so
+/// the caller can show the full text on hover.
+pub fn one_line(painter: &egui::Painter, text: &str, font: egui::FontId, color: Color32, max_w: f32) -> (std::sync::Arc<egui::Galley>, bool) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_w.max(0.0));
+    let g = painter.layout_job(job);
+    let cut = g.elided;
+    (g, cut)
+}
+
+/// The last character a galley actually draws (after any "…" cut), for tests and test hooks.
+pub fn last_char(g: &egui::Galley) -> Option<char> {
+    g.rows.last().and_then(|r| r.glyphs.last()).map(|x| x.chr)
+}
+
 #[cfg(test)]
 mod tests {
+    /// One source: a saved colour reaches comments ("Name (user)") and history dots (username),
+    /// a rename (new display name) keeps it, and an account without one is hashed by username.
+    #[test]
+    fn account_colour_is_one_per_account() {
+        let saved = crate::people::css(crate::people::PALETTE[3]);
+        super::know_person("ann", &saved);
+        let want = super::rgb(crate::people::PALETTE[3]);
+        assert_eq!(super::person_colour(&saved, "Ann"), want, "avatar");
+        assert_eq!(super::account_colour("Ann Lee (ann)"), want, "comment");
+        assert_eq!(super::account_colour("ann"), want, "history dot");
+        assert_eq!(super::account_colour("Annie Renamed (ann)"), want, "after a rename");
+        assert_eq!(super::account_colour("Bob (bob)"), super::rgb(crate::people::person_colour("bob")), "no saved colour: username");
+        assert_eq!(super::account_colour("Guest Gail"), super::rgb(crate::people::person_colour("Guest Gail")), "guest: name");
+    }
+
     use super::*;
+
+    #[test]
+    fn one_line_cuts_long_names_with_an_ellipsis() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = ui.painter().clone();
+            let font = egui::FontId::proportional(14.0);
+            let long = "x".repeat(150);
+            for w in [200.0, 600.0] {
+                let (short, cut) = one_line(&p, "Holidays", font.clone(), Color32::WHITE, w);
+                assert!(!cut);
+                let (g, cut) = one_line(&p, &long, font.clone(), Color32::WHITE, w);
+                assert!(cut, "150 characters are cut at {w}");
+                assert_eq!(g.rows.len(), 1, "one line at {w}");
+                assert!((g.size().y - short.size().y).abs() < 0.5, "same height as a short name");
+                assert!(g.size().x <= w + 0.5);
+                assert_eq!(last_char(&g), Some('…'), "ends in an ellipsis at {w}");
+            }
+        });
+        out.textures_delta.clear();
+    }
 
     fn lum(c: Color32) -> u32 {
         (u32::from(c.r()) * 3 + u32::from(c.g()) * 6 + u32::from(c.b())) / 10
@@ -831,4 +999,79 @@ mod tests {
 /// A picture with the small rounded corners of a thumbnail tile (the map's place markers).
 pub fn small_round(img: egui::Image<'_>) -> egui::Image<'_> {
     img.corner_radius(4)
+}
+
+thread_local! {
+    /// Avatars drawn in the last frames, `(name, #RRGGBB)`: for the apps' test hooks (one colour per person).
+    static AVATARS: std::cell::RefCell<std::collections::BTreeMap<String, String>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// The colour of a person (see [`crate::people`]): their saved `#RRGGBB` when valid, else hashed from `key`.
+pub fn person_colour(saved: &str, key: &str) -> Color32 {
+    rgb(crate::people::fill(saved, key))
+}
+
+thread_local! {
+    /// Saved colours of the accounts this app has seen (`username -> #RRGGBB`): the signed-in
+    /// account, live people, share lists and version history. See [`account_colour`].
+    static PEOPLE: std::cell::RefCell<std::collections::BTreeMap<String, String>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Notes an account's saved colour (empty `saved` is ignored), so its comments and history dots
+/// use it too.
+pub fn know_person(username: &str, saved: &str) {
+    if !username.trim().is_empty() && crate::people::parse(saved).is_some() {
+        PEOPLE.with(|p| p.borrow_mut().insert(username.trim().to_string(), saved.to_string()));
+    }
+}
+
+/// The saved colour of a known account ("" when unknown).
+pub fn known_colour(username: &str) -> String {
+    PEOPLE.with(|p| p.borrow().get(username.trim()).cloned().unwrap_or_default())
+}
+
+/// The ONE colour of a recorded author (a comment's "Name (username)" or history's username):
+/// the account's saved colour when known, else `person_colour(username)`. A bare name that is no
+/// known account (a guest, an old comment) is hashed by that name.
+pub fn account_colour(author: &str) -> Color32 {
+    let hex = account_hex(author);
+    // For the test hooks: history dots show up as "dot:<author>" beside the avatars.
+    AVATARS.with(|a| a.borrow_mut().insert(format!("dot:{}", author.trim()), crate::people::css(hex)));
+    rgb(hex)
+}
+
+/// [`account_colour`] as `#RRGGBB`, for [`avatar`]'s `saved`.
+pub fn account_css(author: &str) -> String {
+    crate::people::css(account_hex(author))
+}
+
+fn account_hex(author: &str) -> crate::Hex {
+    let (_, user) = crate::people::author_parts(author);
+    let key = user.unwrap_or(author.trim());
+    crate::people::fill(&known_colour(key), key)
+}
+
+/// A person's round letter icon: the first letter of `name` in white on their colour (`saved`,
+/// else hashed from `name`). The one avatar every app draws; its colour passes 4.5:1 for the letter.
+pub fn avatar(ui: &mut Ui, name: &str, saved: &str, size: f32) -> Response {
+    let fill = crate::people::fill(saved, name);
+    let (rect, r) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let p = ui.painter();
+    p.circle_filled(rect.center(), size / 2.0, rgb(fill));
+    p.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        crate::people::initial(name),
+        egui::FontId::proportional(size * 0.5),
+        rgb(crate::people::INITIALS),
+    );
+    let label = format!("Avatar {name}");
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    AVATARS.with(|a| a.borrow_mut().insert(name.to_string(), crate::people::css(fill)));
+    r
+}
+
+/// The avatars drawn so far, name -> `#RRGGBB` (test hooks: the same person has the same colour in every app).
+pub fn avatars_drawn() -> Vec<(String, String)> {
+    AVATARS.with(|a| a.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect())
 }

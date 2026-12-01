@@ -41,6 +41,8 @@ pub struct Version {
 
 impl Version {
     fn from_json(id: &str, v: &Value) -> Self {
+        // The server sends the author's saved account colour: the dot then matches their avatar.
+        starbase_design::ui::know_person(v["author"].as_str().unwrap_or(""), v["colour"].as_str().unwrap_or(""));
         let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
         Version {
             id: id.to_string(),
@@ -313,6 +315,8 @@ impl History {
                 Action::Undo => self.asks.push(Ask::Undo),
                 Action::ShowChanges(on) => self.panel.show_changes = on,
                 Action::Restore(_) | Action::Name(..) => {}
+                // Upload/Download of a picked version are Drive-only (the editors never offer them).
+                Action::Upload | Action::Download(_) => {}
             }
         }
     }
@@ -617,6 +621,11 @@ mod input_tests {
 
     /// Card 151: a restore closes history and puts "Restored … Undo" on the page, its Undo named
     /// `history:undo` for tests.
+    #[test]
+    fn a_person_keeps_one_colour() {
+        assert_eq!(starbase_design::ui::account_colour("ada"), starbase_design::ui::account_colour("ada"));
+    }
+
     #[test]
     fn a_restore_closes_history_and_offers_undo() {
         let mut hist = showing_older();

@@ -1363,6 +1363,8 @@ impl Shell {
     fn comments_panel(&mut self, app: &mut WordApp, ui: &mut Ui) {
         const ID: &str = "docs-comments";
         app.set_comments_hosted(true);
+        // One colour per account: comment avatars match the account avatar and history dots.
+        app.set_person_colour(starbase_design::ui::account_colour);
         let ctx = ui.ctx().clone();
         let mut open = app.session.view.comments_pane;
         let area = ui.available_rect_before_wrap();
@@ -2081,8 +2083,10 @@ impl Shell {
             // Opening failed (or hasn't finished), or a share is being saved: greyed.
             Some(l) if l.id().is_some() && l.name().is_empty() => Some(false),
             Some(_) if self.share.waiting() => Some(false),
-            // A document on this computer (the desktop program's local mode), or a viewer: no Share.
-            Some(l) if !l.can_share() || l.view_only() => None,
+            // A document on this computer (the desktop program's local mode): no Share.
+            Some(l) if !l.can_share() => None,
+            // Viewers and commenters: greyed with the note, never hidden (share_rule, James 2026-11-30).
+            Some(l) if !share_allowed(l.view_only(), l.comment_only()) => Some(false),
             Some(_) => Some(true),
             None => Some(false),
         }
@@ -2845,5 +2849,33 @@ impl Shell {
         }
         self.flags.comments = pick;
         self.comments_given.at = Some((doc, pick));
+    }
+}
+
+/// The one Share rule (starbase_design::share_rule): only editors and owners may share.
+fn share_allowed(view_only: bool, comment_only: bool) -> bool {
+    !view_only && !comment_only
+}
+
+#[cfg(test)]
+mod share_rule_tests {
+    use super::share_allowed;
+
+    #[test]
+    fn viewer_and_commenter_greyed_editor_enabled() {
+        assert!(!share_allowed(true, false), "viewer greyed");
+        assert!(!share_allowed(false, true), "commenter greyed");
+        assert!(share_allowed(false, false), "editor/owner enabled");
+    }
+
+    /// Docs' header: viewer and commenter see Share greyed and the note on click; an editor opens it.
+    #[test]
+    fn header_viewer_greyed_with_note_editor_enabled() {
+        use starbase_design::header::{Share, ShareProbe, probe_share};
+        let state = |v, c| Some(Share { enabled: share_allowed(v, c), shared_with: None });
+        let greyed = ShareProbe { shown: true, opened: false, note: true };
+        assert_eq!(probe_share(state(true, false)), greyed, "viewer");
+        assert_eq!(probe_share(state(false, true)), greyed, "commenter");
+        assert_eq!(probe_share(state(false, false)), ShareProbe { shown: true, opened: true, note: false }, "editor");
     }
 }

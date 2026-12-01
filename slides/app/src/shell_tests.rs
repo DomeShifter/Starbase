@@ -146,6 +146,41 @@ fn light_is_the_default_and_dark_still_switches_both_halves() {
     assert!(!h.ctx.global_style().visuals.dark_mode);
 }
 
+/// Card 117: with the account's dark setting on, the title row, menus and toolbar go dark, and they
+/// follow the setting when it changes while the presentation is open (as Sheets and Docs do).
+#[test]
+fn the_bars_follow_the_accounts_dark_setting() {
+    let dark = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut h = harness();
+    h.state_mut().shell.appearance = Some(dark.clone());
+    h.run_steps(2);
+    assert_eq!(h.state().shell.mode, Mode::Light);
+    dark.set(true);
+    h.run_steps(3);
+    assert_eq!(h.state().shell.mode, Mode::Dark, "the bars follow the setting");
+    assert_eq!(h.state().shell.palette(), crate::theme::Palette::dark());
+    assert!(h.ctx.global_style().visuals.dark_mode, "menus and popups draw with dark visuals");
+    assert_eq!(h.state().app.ui.brightness, deckcraft_ui_egui::theme::Brightness::Dark);
+    dark.set(false);
+    h.run_steps(3);
+    assert_eq!(h.state().shell.mode, Mode::Light);
+    assert!(!h.ctx.global_style().visuals.dark_mode);
+}
+
+/// Text on every bar and menu reads at 4.5:1 or more, light and dark (shared design colours).
+#[test]
+fn bar_text_contrast_is_at_least_4_5() {
+    use starbase_design::current::slides::{DARK, LIGHT};
+    for p in [LIGHT, DARK] {
+        for bg in [p.head, p.toolbar, p.menu, p.menu_hover, p.hover] {
+            for fg in [p.text, p.text_dim] {
+                let c = starbase_design::contrast(fg, bg);
+                assert!(c >= 4.5, "{fg:06x} on {bg:06x} is {c:.2}:1");
+            }
+        }
+    }
+}
+
 #[test]
 fn download_hands_over_a_pptx() {
     let got: Rc<RefCell<Vec<(String, Vec<u8>)>>> = Rc::default();

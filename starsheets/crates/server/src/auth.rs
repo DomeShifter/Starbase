@@ -17,10 +17,6 @@ use crate::store::{Store, now, random_hex};
 
 pub const SESSION_DAYS: u64 = 30;
 
-/// Colours given to people in turn (cursors and avatars), readable on white. No blues: blue is
-/// how your own selection looks.
-pub const COLOURS: [&str; 8] = ["#D93025", "#188038", "#E37400", "#9334E6", "#007B83", "#E52592", "#B06000", "#5F6368"];
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct User {
     pub username: String,
@@ -143,6 +139,17 @@ fn to_user(u: &Map<String, Value>) -> User {
     User { username: s("username"), name: s("name"), colour: s("colour"), owner: u.get("owner").and_then(Value::as_bool).unwrap_or(false) }
 }
 
+/// An account's saved colour (`#RRGGBB`), "" when there is no such account: version history
+/// sends it with the author so every app shows the account's one colour.
+pub fn colour_of(store: &Store, username: &str) -> String {
+    load(store)
+        .iter()
+        .find(|u| u.get("username").and_then(Value::as_str) == Some(username))
+        .and_then(|u| u.get("colour").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_string()
+}
+
 pub fn users(store: &Store) -> Vec<User> {
     load(store).iter().map(to_user).collect()
 }
@@ -260,7 +267,7 @@ pub fn add_hashed(store: &Store, username: &str, name: &str, hash: String) -> Re
         return Err("That username is taken.".into());
     }
     let owner = users.is_empty();
-    let colour = COLOURS[users.len() % COLOURS.len()].to_string();
+    let colour = starbase_design::people::css(starbase_design::people::person_colour(&username));
     let mut u = Map::new();
     u.insert("username".into(), json!(username));
     u.insert("name".into(), json!(name));
@@ -485,9 +492,10 @@ pub fn add_linked(store: &Store, wanted: &str, name: &str, iss: &str, sub: &str,
     if users.iter().any(|u| has_link(u, iss, sub)) {
         return Err("That sign-in is already linked to another account.".into());
     }
-    let colour = COLOURS[users.len() % COLOURS.len()].to_string();
+    let username = clean_username(&username)?;
+    let colour = starbase_design::people::css(starbase_design::people::person_colour(&username));
     let mut u = Map::new();
-    u.insert("username".into(), json!(clean_username(&username)?));
+    u.insert("username".into(), json!(username));
     u.insert("name".into(), json!(name));
     u.insert("colour".into(), json!(colour));
     u.insert("owner".into(), json!(owner));
@@ -695,7 +703,15 @@ mod tests {
         let owner = add(&s, " James ", "James", "correct horse").unwrap();
         assert!(owner.owner && owner.username == "james");
         let other = add(&s, "aurelie", "Aurélie", "another one").unwrap();
-        assert!(!other.owner && other.colour != owner.colour);
+        assert!(
+            !other.owner && other.colour == starbase_design::people::css(starbase_design::people::person_colour("aurelie")),
+            "a new account's colour comes from its username"
+        );
+        let renamed = update(&s, "aurelie", Some("Aurélie R"), None, None).unwrap();
+        assert_eq!(renamed.colour, other.colour, "a rename keeps the colour");
+        assert_eq!(colour_of(&s, "aurelie"), other.colour);
+        assert_eq!(colour_of(&s, "nobody"), "");
+        update(&s, "aurelie", Some("Aurélie"), None, None).unwrap();
         assert!(add(&s, "JAMES", "Again", "whatever12").is_err(), "taken");
         assert!(check(&s, "james", "wrong password").is_none());
         assert_eq!(check(&s, "James", "correct horse").unwrap().username, "james");

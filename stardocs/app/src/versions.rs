@@ -44,6 +44,8 @@ pub struct Version {
 impl Version {
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code, reason = "the server link's and tests only"))]
     fn from_json(id: &str, v: &Value) -> Self {
+        // The server sends the author's saved account colour: the dot then matches their avatar.
+        starbase_design::ui::know_person(v["author"].as_str().unwrap_or(""), v["colour"].as_str().unwrap_or(""));
         Version {
             id: id.to_string(),
             saved: v["saved"].as_i64().unwrap_or(0),
@@ -284,6 +286,8 @@ impl History {
                     }
                 }
                 vh::Action::ShowChanges(on) => self.state().show_changes = on,
+                // Upload/Download of a picked version are Drive-only (the editors never offer them).
+                vh::Action::Upload | vh::Action::Download(_) => {}
             }
         }
     }

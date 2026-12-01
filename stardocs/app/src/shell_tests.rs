@@ -1470,3 +1470,33 @@ fn older_version_is_read_only_whatever_the_order() {
     assert_eq!(body_text(&mut h), before, "typing must not change an older version");
     assert_eq!(h.state_mut().state()["mode"], json!("viewing"));
 }
+
+/// Card 107: every button of the Spelling and grammar pane works inside StarDocs.
+fn proofing(word: &str) -> Harness<'static, Win> {
+    let mut h = window(1400.0);
+    type_text(&mut h, &format!("The {word} cat."));
+    run(&mut h, "review.spelling", json!({}));
+    steps(&mut h, 4);
+    assert!(h.query_by_label("Not in Dictionary").is_some(), "the pane opens on the misspelling");
+    h
+}
+
+#[test]
+fn proofing_pane_change_replaces_the_word() {
+    let mut h = proofing("teh");
+    click(&mut h, "the");
+    steps(&mut h, 4);
+    assert_eq!(body_text(&mut h).trim(), "The the cat.");
+}
+
+#[test]
+fn proofing_pane_ignore_once_ignore_all_and_add_to_dictionary_finish_without_editing() {
+    for button in ["Ignore Once", "Ignore All", "Add to Dictionary"] {
+        let word = format!("zqcardproof{}", "abcdefghijklmnopqrstu".chars().nth(button.len()).unwrap());
+        let mut h = proofing(&word);
+        click(&mut h, button);
+        steps(&mut h, 4);
+        assert_eq!(body_text(&mut h).trim(), format!("The {word} cat."), "{button} keeps the text");
+        assert!(h.query_by_label("Not in Dictionary").is_none(), "{button} moves past the only issue");
+    }
+}

@@ -205,14 +205,10 @@ impl Link {
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok((200, _, body)) = fetch("GET", &api("api/info"), None, None).await {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                let user = &v["user"];
-                let name = user["name"].as_str().filter(|n| !n.trim().is_empty()).or_else(|| user["username"].as_str());
-                if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
-                    let colour = user["colour"].as_str().unwrap_or("#5F6368").to_string();
-                    let username = user["username"].as_str().unwrap_or("").to_string();
+                if let Some(me) = crate::who::from_info(&v) {
                     let mut s = link.state.borrow_mut();
-                    s.author = Some(name.to_string());
-                    s.me = Some((name.to_string(), username, colour));
+                    s.author = Some(me.author);
+                    s.me = Some((me.name, me.username, me.colour));
                     drop(s);
                     link.ctx.request_repaint();
                 }
@@ -312,6 +308,23 @@ impl Link {
     /// The signed-in person (name, username, colour), once the server has said.
     pub fn me(&self) -> Option<(String, String, String)> {
         self.state.borrow().me.clone()
+    }
+
+    /// The plain app (no `?file=`/`?new=`) on a Starbase server: who is signed in, so a comment is
+    /// still signed with the account, not "WordCraft User". `None` in the cell until known.
+    pub fn ask_who_plain(ctx: egui::Context) -> Rc<RefCell<Option<String>>> {
+        let cell = Rc::new(RefCell::new(None));
+        let out = cell.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok((200, _, body)) = fetch("GET", &api("api/info"), None, None).await {
+                let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                if let Some(me) = crate::who::from_info(&v) {
+                    *out.borrow_mut() = Some(me.author);
+                    ctx.request_repaint();
+                }
+            }
+        });
+        cell
     }
 
     /// The signed-in person's name, once, when the server has said it (see [`Self::ask_who`]).

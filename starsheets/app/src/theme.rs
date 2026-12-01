@@ -212,3 +212,25 @@ pub fn drive_selection() -> Color32 {
 pub fn look() -> &'static starbase_design::ui::Look {
     starbase_design::ui::Look::pick(photo_dark())
 }
+
+#[cfg(test)]
+mod dialog_text_tests {
+    use super::*;
+
+    /// Dialog values (Drive Details: Type, Owner, Size, Your access) use `text()` and labels
+    /// `text_dim()` on `card()`: both must pass 4.5:1 in the dark look and the light one.
+    #[test]
+    fn dialog_text_passes_contrast_in_dark_and_light() {
+        for dark in [true, false] {
+            set_photo_dark(dark);
+            let hex = |c: Color32| [c.r(), c.g(), c.b()];
+            let ratio = |a: Color32, b: Color32| {
+                let (a, b) = (hex(a), hex(b));
+                starbase_design::contrast(u32::from_be_bytes([0, a[0], a[1], a[2]]), u32::from_be_bytes([0, b[0], b[1], b[2]]))
+            };
+            assert!(ratio(text(), card()) >= 4.5, "values, dark={dark}");
+            assert!(ratio(text_dim(), card()) >= 4.5, "labels, dark={dark}");
+        }
+        set_photo_dark(false);
+    }
+}

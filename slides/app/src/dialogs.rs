@@ -95,6 +95,7 @@ fn call(
 }
 
 fn person(p: &Json) -> Person {
+    starbase_design::ui::know_person(p["username"].as_str().unwrap_or(""), p["colour"].as_str().unwrap_or(""));
     Person {
         username: p["username"].as_str().unwrap_or("").into(),
         name: p["name"].as_str().unwrap_or("").into(),

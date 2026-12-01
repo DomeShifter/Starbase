@@ -164,6 +164,7 @@ pub fn start() {
                         messages,
                         prefs,
                         shell: crate::shell::Shell::default(),
+                        plain_who: (link.is_none() && app_bridge.is_none()).then(|| crate::server::Link::ask_who_plain(cc.egui_ctx.clone())),
                         link,
                         test,
                         dark,
@@ -208,6 +209,8 @@ struct WebShell {
     shell: crate::shell::Shell,
     /// The Starbase server keeping this document, when opened from the home screen.
     link: Option<crate::server::Link>,
+    /// The plain app on a Starbase server: the signed-in account, once known, signs comments.
+    plain_who: Option<Rc<RefCell<Option<String>>>>,
     /// `window.stardocs`, only when the URL has `test` (testhook.rs).
     test: Option<crate::testhook::TestHook>,
     dark: Rc<Cell<bool>>,
@@ -365,6 +368,11 @@ impl eframe::App for WebShell {
                 self.prefs.keep_own_author(&self.app.session.author, &own);
             }
             link.tick(&mut self.app, ctx);
+        }
+        if let Some(author) = self.plain_who.as_ref().and_then(|w| w.borrow_mut().take()) {
+            let own = self.app.session.author.clone();
+            crate::host::Bridge::set_author(&mut self.app, &author);
+            self.prefs.keep_own_author(&self.app.session.author, &own);
         }
         // Store changed preferences straight away: a reload or closed tab runs no exit code (#2132).
         if let Some(json) = self.prefs.changed(&self.app) {

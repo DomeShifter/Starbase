@@ -13,6 +13,7 @@ name = "starsheets-server"
 path = "src/main.rs"
 
 [dependencies]
+starbase-design = { path = "../design" }
 axum = { version = "0.8", features = ["ws"] }
 gridcraft-engine = { workspace = true }
 starsheets-sync = { path = "../sync", features = ["thumbs"] }

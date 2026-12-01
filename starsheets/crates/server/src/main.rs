@@ -3994,6 +3994,7 @@ mod tests {
         let h = send(&app, &ip, "GET", &format!("/api/files/{id}/history"), &ann, &[], vec![]).await;
         assert_eq!(h.status, 200);
         assert_eq!(h.json["current"]["author"], "ann", "who saved the file as it is now");
+        assert!(h.json["current"]["colour"].as_str().is_some_and(|c| c.starts_with('#')), "the author's account colour comes with it");
         assert_eq!((h.json["can_restore"].as_bool(), h.json["more"].as_bool()), (Some(true), Some(false)));
         let vs = h.json["versions"].as_array().unwrap().clone();
         assert_eq!(vs.len(), 1, "a .docx save keeps the earlier version: {vs:?}");

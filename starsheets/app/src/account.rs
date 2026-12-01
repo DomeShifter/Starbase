@@ -16,7 +16,7 @@ use crate::house;
 use crate::theme;
 
 /// Colours people can pick (the same ones the server hands out).
-const COLOURS: [&str; 8] = ["#D93025", "#188038", "#E37400", "#9334E6", "#007B83", "#E52592", "#B06000", "#5F6368"];
+const COLOURS: [starbase_design::Hex; 8] = starbase_design::people::PALETTE;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Me {
@@ -121,8 +121,14 @@ fn renewing_since() -> Option<f64> {
     session_storage().and_then(|s| s.get_item(RENEWING).ok().flatten()).and_then(|v| v.parse().ok())
 }
 
-/// `#rrggbb` → colour (the shared one, card "One shared app header").
-pub use starbase_design::account::parse_colour;
+pub fn parse_colour(hex: &str) -> Color32 {
+    starbase_design::ui::person_colour(hex, "")
+}
+
+/// A round avatar with the first letter of `name`. Returns its response (hover, click).
+pub fn avatar(ui: &mut Ui, name: &str, colour: &str, size: f32) -> egui::Response {
+    starbase_design::ui::avatar(ui, name, colour, size)
+}
 
 /// Shown when a save was refused or a re-read found newer values (another device changed them).
 const CHANGED_ELSEWHERE: &str = "Changed on another device";
@@ -701,6 +707,7 @@ pub struct Account {
 fn me_from(v: &Json) -> Option<Me> {
     let u = v.as_object()?;
     let s = |k: &str| u.get(k).and_then(Json::as_str).unwrap_or("").to_string();
+    starbase_design::ui::know_person(&s("username"), &s("colour"));
     Some(Me {
         username: s("username"),
         name: s("name"),
@@ -2776,7 +2783,7 @@ impl Account {
             house::gap(ui);
             house::label(ui, "Colour", "");
             ui.horizontal_wrapped(|ui| {
-                for c in COLOURS {
+                for c in &COLOURS.map(starbase_design::people::css) {
                     let picked = self.colour.eq_ignore_ascii_case(c);
                     let (rect, r) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
                     ui.painter().circle_filled(rect.center(), 12.0, parse_colour(c));

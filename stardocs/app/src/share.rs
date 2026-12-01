@@ -98,12 +98,17 @@ fn call(
 }
 
 fn person(p: &Json) -> Person {
+    starbase_design::ui::know_person(p["username"].as_str().unwrap_or(""), p["colour"].as_str().unwrap_or(""));
     Person {
         username: p["username"].as_str().unwrap_or("").into(),
         name: p["name"].as_str().unwrap_or("").into(),
         colour: p["colour"].as_str().unwrap_or("#5F6368").into(),
         role: p["role"].as_str().unwrap_or("view").into(),
     }
+}
+
+pub(crate) fn avatar(ui: &mut Ui, name: &str, colour: &str, size: f32) -> egui::Response {
+    starbase_design::ui::avatar(ui, name, colour, size)
 }
 
 fn pick(ui: &mut Ui, id: &str, width: f32, current: &mut usize, labels: &[&str]) {

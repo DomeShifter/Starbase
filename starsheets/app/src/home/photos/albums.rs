@@ -73,6 +73,8 @@ pub(in crate::home) struct Card {
     pub role: String,
     /// My album has members (the server's `shared`): the card says "· shared".
     pub shared: bool,
+    /// How many other people the album is shared with (card 111): the cover's people badge.
+    pub people: u64,
 }
 
 impl Card {
@@ -187,17 +189,30 @@ pub(in crate::home) struct Albums {
 const CARD_W: f32 = 200.0;
 const COVER_H: f32 = CARD_W * 3.0 / 4.0;
 
-/// The line under an album card: "4 pictures", "4 pictures · shared" (mine, with members), or
-/// "4 pictures · shared by Ann" (someone else's).
+/// The line under an album card: "4 pictures", "4 pictures · shared with 2 people" (mine, with
+/// members), or "4 pictures · shared by Ann" (someone else's).
 pub(super) fn card_line(c: &Card) -> String {
     let n = format!("{} {}", c.count, if c.count == 1 { "picture" } else { "pictures" });
     if !c.owner.is_empty() {
         format!("{n} · shared by {}", c.owner_name)
+    } else if c.people > 0 {
+        format!("{n} · shared with {}", people_words(c.people))
     } else if c.shared {
         format!("{n} · shared")
     } else {
         n
     }
+}
+
+/// "1 person", "3 people".
+fn people_words(n: u64) -> String {
+    format!("{n} {}", if n == 1 { "person" } else { "people" })
+}
+
+/// The people badge on a shared album's cover (card 111): the number of other people in it, and
+/// its hover note ("Shared with 2 people"). None for an album nobody else is in.
+pub(super) fn people_badge(c: &Card) -> Option<(String, String)> {
+    (c.people > 0).then(|| (c.people.to_string(), format!("Shared with {}", people_words(c.people))))
 }
 
 /// The part of a `w` × `h` picture that fills a box of `aspect` (width / height), its middle, as
@@ -225,6 +240,25 @@ pub(super) enum Head {
     AddPhotos,
 }
 
+/// The width left in the row that is actually on screen (a parent area can run past the window).
+fn visible_room(ui: &egui::Ui) -> f32 {
+    ui.available_width().min(ui.clip_rect().right() - ui.cursor().min.x).max(0.0)
+}
+
+/// Where the drawn width of one set of title-row buttons is remembered.
+fn buttons_key(head: &[Head], more: &[More]) -> egui::Id {
+    egui::Id::NULL.with(("album_buttons_w", format!("{head:?}{more:?}")))
+}
+
+/// The house button for one of an album's title-row buttons.
+fn head_pill(h: Head) -> starbase_design::ui::Pill {
+    match h {
+        Head::Share => house::primary("Share"),
+        Head::Slideshow => house::secondary("Slideshow"),
+        Head::AddPhotos => house::secondary("Add photos"),
+    }
+}
+
 /// A row of an opened album's ⋮ menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum More {
@@ -236,9 +270,27 @@ pub(super) enum More {
 /// What an opened album offers (card 127 step 7): Share (the main button) for a manager,
 /// Slideshow when it has pictures, Add photos for an editor; the ⋮ menu holds Rename (manager),
 /// Download all (my own album, with pictures) and Delete album (only the owner).
+/// Who may share an album: its managers (the album's owners); the server refuses everyone else,
+/// who see Share greyed with the note.
+pub(super) fn album_share_allowed(role: &str) -> bool {
+    may(role).1
+}
+
+/// The album's Share pill: enabled for its Managers; greyed for everyone else, with the note on
+/// hover and after a click or tap (starbase_design::share_rule). A greyed pill never reports a click.
+pub(super) fn share_pill(ui: &mut egui::Ui, role: &str) -> egui::Response {
+    let may = album_share_allowed(role);
+    let r = ui.add_enabled(may, house::primary("Share"));
+    if !may && starbase_design::share_rule::note(ui, r.rect, ui.scope_id().with("album_share_note")) {
+        house::target(ui.ctx(), "share:note", r.rect);
+    }
+    r
+}
+
 pub(super) fn album_head(role: &str, mine: bool, has_pics: bool) -> (Vec<Head>, Vec<More>) {
     let (edit, manage) = may(role);
-    let head = [(Head::Share, manage), (Head::Slideshow, has_pics), (Head::AddPhotos, edit)];
+    // Share is always shown, greyed for non-managers (starbase_design::share_rule, James 2026-11-30).
+    let head = [(Head::Share, true), (Head::Slideshow, has_pics), (Head::AddPhotos, edit)];
     let more = [(More::Rename, manage), (More::DownloadAll, mine && has_pics), (More::Delete, mine)];
     (head.into_iter().filter(|x| x.1).map(|x| x.0).collect(), more.into_iter().filter(|x| x.1).map(|x| x.0).collect())
 }
@@ -254,10 +306,30 @@ pub(super) enum NavRow {
 /// Photos, Albums, People, Places, Events); below it are TOOLS AND SETTINGS (things
 /// that manage the library: Duplicates, Locked). A new item goes in the half that fits it; there
 /// is no "More" menu. Every row is a plain row with an icon.
+/// The nav list's divider. In the narrow window the list is a wrapped row: there the line gets a
+/// row of its own, exactly as wide as the room, so nothing pushes the page past its right margin.
+/// (house::menu_sep's add_space ran sideways in the wrapped row: 8 px past the line's right end,
+/// which widened the whole page, so a viewer's album buttons reached the window's edge.)
+pub(in crate::home) fn nav_divider(ui: &mut egui::Ui) {
+    if !ui.layout().is_horizontal() {
+        ui.add_space(house::XS);
+        house::menu_sep(ui);
+        ui.add_space(house::XS);
+        return;
+    }
+    ui.end_row();
+    let h = 2.0 * (house::XS + house::S) + 1.0;
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), h), egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_width(ui.available_width());
+        nav_divider(ui);
+    });
+    ui.end_row();
+}
+
 pub(super) fn nav_rows(my_files: bool) -> Vec<NavRow> {
     use NavRow::*;
     let mut rows = vec![
-        Go(Tab::Photos, "Photos", "photo_library"),
+        Go(Tab::Photos, "Library", "photo_library"),
         Go(Tab::Favourites, "Favourites", "star"),
         Go(Tab::Albums, "Albums", "folder"),
         Go(Tab::People, "People", "group"),
@@ -295,6 +367,7 @@ pub(super) fn cards(v: &Json, key: &str) -> Vec<Card> {
             owner_name: c["owner_name"].as_str().or(c["owner"].as_str()).unwrap_or("").to_string(),
             role: c["role"].as_str().unwrap_or("").to_string(),
             shared: c["shared"].as_bool().unwrap_or(false),
+            people: c["people"].as_u64().unwrap_or(0),
         })
         .collect()
 }
@@ -438,7 +511,7 @@ impl Albums {
     pub fn test_state(&self) -> Json {
         let c = |v: &Vec<Card>| {
             v.iter()
-                .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "cover": c.cover.as_ref().map(|c| &c.0), "line": card_line(c)}))
+                .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "cover": c.cover.as_ref().map(|c| &c.0), "line": card_line(c), "people": c.people}))
                 .collect::<Vec<_>>()
         };
         let mut sel: Vec<&String> = self.selected.iter().collect();
@@ -448,13 +521,13 @@ impl Albums {
             "open": self.open.as_ref().map(|c| json!({"id": c.id, "name": c.name, "owner": c.owner, "role": self.role,
                 "members": self.members.iter().map(|m| json!([m.username, m.role])).collect::<Vec<_>>()})),
             "shared": self.shared.iter().map(|c| json!({"id": c.id, "name": c.name, "owner": c.owner, "owner_name": c.owner_name,
-                "role": c.role, "count": c.count})).collect::<Vec<_>>(),
+                "role": c.role, "count": c.count, "people": c.people})).collect::<Vec<_>>(),
             "share": self.share.test_state(),
             "selecting": !self.selected.is_empty(), "selected": sel,
             "ask": format!("{:?}", self.ask), "more": self.more,
             "head": self.open.as_ref().map(|c| {
                 let (h, m) = album_head(&self.role, c.owner.is_empty(), c.count > 0);
-                json!({"buttons": h.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>(), "menu": m.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>()})
+                json!({"buttons": h.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>(), "menu": m.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>(), "share_enabled": album_share_allowed(&self.role)})
             }),
         })
     }
@@ -698,6 +771,23 @@ impl PhotoMode {
         if resp.hovered() {
             p.rect_filled(img, RADIUS, Color32::from_black_alpha(40));
         }
+        // Shared albums (card 111): a dark badge at the cover's bottom left, the people icon and
+        // how many others are in it. Photos is dark only, so it is always light on dark.
+        if let Some((n, note)) = people_badge(c) {
+            let font = egui::FontId::proportional(house::NOTE);
+            let galley = p.layout_no_wrap(n, font, theme::text());
+            let icon = 14.0;
+            let size = vec2(6.0 + icon + 4.0 + galley.size().x + 8.0, 22.0);
+            let badge = egui::Rect::from_min_size(egui::pos2(img.min.x + 8.0, img.max.y - 8.0 - size.y), size);
+            p.rect_filled(badge, size.y / 2.0, theme::page().gamma_multiply(0.85));
+            let at = egui::Rect::from_center_size(egui::pos2(badge.min.x + 6.0 + icon / 2.0, badge.center().y), vec2(icon, icon));
+            if let Some(i) = crate::icons::icon_in("group", theme::text()) {
+                i.paint_at(ui, at);
+            }
+            p.galley(egui::pos2(at.max.x + 4.0, badge.center().y - galley.size().y / 2.0), galley, theme::text());
+            house::target(ctx, &format!("album-shared:{}", c.name), badge);
+            ui.interact(badge, ui.scope_id().with(("album-shared", &c.name)), Sense::hover()).on_hover_text(note);
+        }
         let name: String = if c.name.chars().count() > 26 { c.name.chars().take(24).chain("…".chars()).collect() } else { c.name.clone() };
         p.text(rect.min + vec2(2.0, COVER_H + 8.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(house::BODY), theme::text());
         house::target(ctx, &format!("album-card:{}", c.name), rect);
@@ -720,6 +810,7 @@ impl PhotoMode {
         let albums = t == Tab::Albums;
         let manage = albums && may(&self.alb.role).1;
         let (head, more) = if albums { album_head(&self.alb.role, c.owner.is_empty(), !self.pics.is_empty()) } else { (Vec::new(), Vec::new()) };
+        let mut wrap = false;
         ui.horizontal(|ui| {
             let title = egui::Label::new(RichText::new(&c.name).size(house::TITLE).color(theme::text()))
                 .sense(if manage { Sense::click() } else { Sense::hover() })
@@ -738,55 +829,18 @@ impl PhotoMode {
                 self.create(&ctx, store, &c.name, true);
             }
             // Right to left: the first added is the rightmost (⋮), Share ends up leftmost.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !more.is_empty() {
-                    let b = house::icon_button(ui, "more_vert", "More", self.alb.more);
-                    house::target(&ctx, "album:more", b.rect);
-                    let open = egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                        house::menu(ui, 220.0);
-                        for m in &more {
-                            match m {
-                                More::Rename => {
-                                    if house::menu_row(ui, Some("edit"), "Rename", "", true) {
-                                        self.alb.text = c.name.clone();
-                                        self.alb.ask = Ask::Rename;
-                                    }
-                                }
-                                More::DownloadAll => {
-                                    if house::menu_row(ui, Some("download"), "Download all", "", true) {
-                                        self.download_album(&ctx);
-                                    }
-                                }
-                                More::Delete => {
-                                    house::menu_sep(ui);
-                                    if house::menu_row_danger(ui, Some("delete"), "Delete album", "", true) {
-                                        self.alb.ask = Ask::Delete;
-                                    }
-                                }
-                            }
-                        }
-                    });
-                    self.alb.more = open.is_some();
-                }
-                for h in head.iter().rev() {
-                    let (r, names): (egui::Response, &[&str]) = match h {
-                        Head::AddPhotos => (ui.add(house::secondary("Add photos")), &["album:add", "pill-Add photos"]),
-                        Head::Slideshow => (ui.add(house::secondary("Slideshow")), &["album:slideshow"]),
-                        Head::Share => (ui.add(house::primary("Share")), &["album:share", "pill-Share"]),
-                    };
-                    for n in names {
-                        house::target(&ctx, n, r.rect);
-                    }
-                    if r.clicked() {
-                        match h {
-                            Head::AddPhotos => self.open_picker(&ctx, store),
-                            Head::Slideshow => self.slideshow(&ctx),
-                            Head::Share => self.alb.share.open(&ctx, store, &self.library_inbox, c),
-                        }
-                    }
-                }
-            });
+            // At narrow widths (e.g. 640) the buttons don't fit beside the title: they get their own row
+            // below it instead of being pushed off the window's right edge.
+            // The room is what is visible: the page's area can run past the window's right edge
+            // (a viewer's album at 640 did), and the buttons are laid out against that edge.
+            wrap = self.album_buttons_width(ui, &head, &more) > visible_room(ui);
+            if !wrap {
+                self.album_buttons_row(ui, store, c, &head, &more);
+            }
         });
+        if wrap {
+            ui.horizontal(|ui| self.album_buttons_row(ui, store, c, &head, &more));
+        }
         if albums && !c.owner.is_empty() {
             let r = ui.label(
                 RichText::new(format!("Shared by {} · {}", c.owner_name, role_words(&self.alb.role))).size(house::NOTE).color(theme::text_dim()),
@@ -798,6 +852,79 @@ impl PhotoMode {
                 RichText::new(format!("Shared with {n} {}", if n == 1 { "person" } else { "people" })).size(house::NOTE).color(theme::text_dim()),
             );
             house::target(&ctx, "album:shared_with", r.rect);
+        }
+    }
+
+    /// How wide the title row's buttons (Share, Slideshow, Add photos, ⋮) are, with their gaps: the
+    /// larger of the estimate and what the buttons really took when last drawn (any role's set).
+    fn album_buttons_width(&self, ui: &Ui, head: &[Head], more: &[More]) -> f32 {
+        let gap = ui.spacing().item_spacing.x;
+        let pills: f32 = head.iter().map(|h| head_pill(*h).width(ui) + gap).sum();
+        let guess = pills + if more.is_empty() { 0.0 } else { house::BUTTON_HEIGHT + gap };
+        let drawn: f32 = ui.ctx().data(|d| d.get_temp(buttons_key(head, more))).unwrap_or(0.0);
+        guess.max(drawn)
+    }
+
+    /// The buttons, right-aligned inside the visible part of the row, and remembers their real width.
+    fn album_buttons_row(&mut self, ui: &mut Ui, store: &Backend, c: &Card, head: &[Head], more: &[More]) {
+        let size = egui::vec2(visible_room(ui), ui.spacing().interact_size.y.max(house::BUTTON_HEIGHT));
+        let r = ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let right = ui.cursor().min.x;
+            self.album_buttons(ui, store, c, head, more);
+            right - ui.cursor().min.x
+        });
+        let w = r.inner;
+        ui.ctx().data_mut(|d| d.insert_temp(buttons_key(head, more), w));
+    }
+
+    /// The title row's buttons, laid out right to left.
+    fn album_buttons(&mut self, ui: &mut Ui, store: &Backend, c: &Card, head: &[Head], more: &[More]) {
+        let ctx = ui.ctx().clone();
+        if !more.is_empty() {
+            let b = house::icon_button(ui, "more_vert", "More", self.alb.more);
+            house::target(&ctx, "album:more", b.rect);
+            let open = egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                house::menu(ui, 220.0);
+                for m in more {
+                    match m {
+                        More::Rename => {
+                            if house::menu_row(ui, Some("edit"), "Rename", "", true) {
+                                self.alb.text = c.name.clone();
+                                self.alb.ask = Ask::Rename;
+                            }
+                        }
+                        More::DownloadAll => {
+                            if house::menu_row(ui, Some("download"), "Download all", "", true) {
+                                self.download_album(&ctx);
+                            }
+                        }
+                        More::Delete => {
+                            house::menu_sep(ui);
+                            if house::menu_row_danger(ui, Some("delete"), "Delete album", "", true) {
+                                self.alb.ask = Ask::Delete;
+                            }
+                        }
+                    }
+                }
+            });
+            self.alb.more = open.is_some();
+        }
+        for h in head.iter().rev() {
+            let (r, names): (egui::Response, &[&str]) = match h {
+                Head::AddPhotos => (ui.add(head_pill(*h)), &["album:add", "pill-Add photos"]),
+                Head::Slideshow => (ui.add(head_pill(*h)), &["album:slideshow"]),
+                Head::Share => (share_pill(ui, &self.alb.role), &["album:share", "pill-Share"]),
+            };
+            for n in names {
+                house::target(&ctx, n, r.rect);
+            }
+            if r.clicked() {
+                match h {
+                    Head::AddPhotos => self.open_picker(&ctx, store),
+                    Head::Slideshow => self.slideshow(&ctx),
+                    Head::Share => self.alb.share.open(&ctx, store, &self.library_inbox, c),
+                }
+            }
         }
     }
 
@@ -980,6 +1107,64 @@ impl PhotoMode {
 mod tests {
     use super::*;
 
+    /// At a 640-wide window an album's title row can't hold its buttons next to a long title: the
+    /// buttons move to their own row and stay inside the window, for every role (a viewer's row is
+    /// the greyed Share + Slideshow, a manager's has Add photos and the more menu too).
+    #[test]
+    fn album_buttons_stay_inside_a_640_window() {
+        use egui_kittest::Harness;
+        for (role, owner, names) in [
+            ("manager", "", &["album:slideshow", "album:share", "album:add", "album:more"][..]),
+            ("viewer", "bob", &["album:slideshow", "album:share"][..]),
+            ("editor", "bob", &["album:slideshow", "album:share", "album:add"][..]),
+        ] {
+            let store = Backend::default();
+            let mut pm = PhotoMode::default();
+            pm.alb.tab = Tab::Albums;
+            pm.alb.role = role.into();
+            pm.pics.push(super::super::Pic::default());
+            let card =
+                Card { name: "Summer holiday in the Lake District, 2026".into(), owner: owner.into(), owner_name: owner.into(), ..Card::default() };
+            let names: Vec<&'static str> = names.to_vec();
+            let ns = names.clone();
+            // target_rect only answers for the pass that is drawing, so read the spots inside the frame.
+            let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let out = seen.clone();
+            // The real page's area can run wider than the window (seen for a viewer at 640: the
+            // buttons were laid out against a right edge past the window); give the row such a parent.
+            let page_right = std::rc::Rc::new(std::cell::Cell::new(0.0f32));
+            let pr = page_right.clone();
+            let mut h = Harness::builder().with_size(egui::vec2(640.0, 400.0)).build_ui(move |ui| {
+                ui.allocate_ui(egui::vec2(720.0, 400.0), |ui| pm.album_head_ui(ui, &store, &card));
+                *out.borrow_mut() = ns.iter().map(|t| house::target_rect(ui.ctx(), t)).collect();
+                // The real narrow page (24 px left, 16 px right margin): the wrapped nav list with its
+                // divider, the rule below it, then the album head. Nothing may widen it past 624.
+                let page = egui::Rect::from_min_max(egui::pos2(24.0, 0.0), egui::pos2(624.0, 400.0));
+                let mut p = ui.new_child(egui::UiBuilder::new().max_rect(page).layout(egui::Layout::top_down(egui::Align::Min)));
+                p.horizontal_wrapped(|ui| {
+                    for row in nav_rows(false) {
+                        match row {
+                            NavRow::Divider => nav_divider(ui),
+                            NavRow::Go(_, label, icon) => {
+                                ui.add(house::quiet_with(Some(icon), label, false).min_size(egui::vec2(120.0, house::BUTTON_HEIGHT)));
+                            }
+                        }
+                    }
+                });
+                p.separator();
+                pm.album_head_ui(&mut p, &store, &card);
+                pr.set(p.min_rect().right().max(p.max_rect().right()));
+            });
+            h.run();
+            let win = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0));
+            for (t, r) in names.iter().zip(seen.borrow().iter()) {
+                let r = r.unwrap_or_else(|| panic!("{role}: {t} not drawn"));
+                assert!(win.contains_rect(r), "{role}: {t} at {r:?} is outside the 640 window");
+            }
+            assert!(page_right.get() <= 624.0, "{role}: the page reaches {} (past its 16 px right margin)", page_right.get());
+        }
+    }
+
     /// Card 127 step 7: every role × mine × pictures gives the right buttons and ⋮ rows.
     #[test]
     fn an_opened_album_offers_what_the_role_allows() {
@@ -988,12 +1173,31 @@ mod tests {
             ("manager", true, true, &[Share, Slideshow, AddPhotos], &[Rename, DownloadAll, Delete]),
             ("manager", true, false, &[Share, AddPhotos], &[Rename, Delete]),
             ("manager", false, true, &[Share, Slideshow, AddPhotos], &[Rename]),
-            ("editor", false, true, &[Slideshow, AddPhotos], &[]),
-            ("editor", false, false, &[AddPhotos], &[]),
-            ("viewer", false, true, &[Slideshow], &[]),
-            ("viewer", false, false, &[], &[]),
-            ("", false, true, &[Slideshow], &[]),
+            ("editor", false, true, &[Share, Slideshow, AddPhotos], &[]),
+            ("editor", false, false, &[Share, AddPhotos], &[]),
+            ("viewer", false, true, &[Share, Slideshow], &[]),
+            ("viewer", false, false, &[Share], &[]),
+            ("", false, true, &[Share, Slideshow], &[]),
         ];
+        assert!(album_share_allowed("manager"), "manager enabled");
+        for (role, opens, note) in [("viewer", false, true), ("editor", false, true), ("manager", true, false)] {
+            let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+            let o = opened.clone();
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(300.0, 120.0)).build_ui(move |ui| {
+                if share_pill(ui, role).clicked() {
+                    o.set(true);
+                }
+            });
+            h.run();
+            {
+                use egui_kittest::kittest::Queryable;
+                h.get_by_label("Share").click();
+                h.run();
+                assert_eq!(opened.get(), opens, "{role}: click opens");
+                assert_eq!(h.query_by_label(starbase_design::share_rule::NOTE).is_some(), note, "{role}: note");
+            }
+        }
+        assert!(!album_share_allowed("editor") && !album_share_allowed("viewer"), "others greyed");
         for (role, mine, pics, h, m) in cases {
             assert_eq!(album_head(role, mine, pics), (h.to_vec(), m.to_vec()), "{role} mine={mine} pics={pics}");
         }
@@ -1014,6 +1218,8 @@ mod tests {
             (card(1, false, ""), "1 picture"),
             (card(0, false, ""), "0 pictures"),
             (card(4, true, ""), "4 pictures · shared"),
+            (Card { people: 2, ..card(4, true, "") }, "4 pictures · shared with 2 people"),
+            (Card { people: 1, ..card(1, true, "") }, "1 picture · shared with 1 person"),
             (card(2, false, "ann"), "2 pictures · shared by Ann"),
         ] {
             assert_eq!(card_line(&c), want);
@@ -1021,6 +1227,10 @@ mod tests {
         let v = json!({"albums": [{"id": "a", "name": "A", "count": 4, "shared": true}, {"id": "b", "name": "B", "count": 1}]});
         let got: Vec<bool> = cards(&v, "albums").iter().map(|c| c.shared).collect();
         assert_eq!(got, [true, false]);
+        // Card 111: the server's count of other people becomes the cover badge.
+        let v = json!({"albums": [{"id": "a", "name": "A", "people": 3}, {"id": "b", "name": "B"}]});
+        let badges: Vec<_> = cards(&v, "albums").iter().map(people_badge).collect();
+        assert_eq!(badges, [Some(("3".to_string(), "Shared with 3 people".to_string())), None]);
     }
 
     /// Album covers are 4:3 and crop the middle of wide, tall and square pictures.
@@ -1046,7 +1256,7 @@ mod tests {
         let rows = nav_rows(false);
         let split = rows.iter().position(|r| *r == NavRow::Divider).unwrap();
         let names = |s: &[NavRow]| s.iter().filter_map(|r| if let NavRow::Go(_, l, _) = r { Some(*l) } else { None }).collect::<Vec<_>>();
-        assert_eq!(names(&rows[..split]), ["Photos", "Favourites", "Albums", "People", "Places", "Moments"]);
+        assert_eq!(names(&rows[..split]), ["Library", "Favourites", "Albums", "People", "Places", "Moments"]);
         assert_eq!(names(&rows[split..]), ["Duplicates", "Locked"]);
         assert_eq!(rows.iter().filter(|r| **r == NavRow::Divider).count(), 1);
     }

@@ -1034,6 +1034,7 @@ impl Store {
             out.push(json!({
                 "v": v, "number": e.and_then(|e| e["n"].as_u64()), "modified": saved, "saved": saved, "size": m.len(),
                 "author": e.and_then(|e| e["author"].as_str()).unwrap_or(""),
+                "colour": crate::auth::colour_of(self, e.and_then(|e| e["author"].as_str()).unwrap_or("")),
                 "name": e.and_then(|e| e["name"].as_str()).unwrap_or(""),
                 "restored_from": e.and_then(|e| e.get("restored_from")).cloned().unwrap_or(Value::Null),
                 "auto": e.and_then(|e| e["auto"].as_str()).unwrap_or(""),
@@ -1436,6 +1437,7 @@ impl Store {
                 ok(json!({
                     "current": {
                         "saved": mtime(&m).0, "size": m.len(), "version": self.version_of(&fpath)?,
+                        "colour": crate::auth::colour_of(self, &crate::spaces::last_change(self, fid).map(|c| c.0).unwrap_or_default()),
                         "author": crate::spaces::last_change(self, fid).map(|c| c.0).unwrap_or_default(),
                         "name": cur.and_then(|c| c["name"].as_str()).unwrap_or(""),
                         "restored_from": cur.and_then(|c| c.get("restored_from")).cloned().unwrap_or(Value::Null),

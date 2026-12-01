@@ -42,6 +42,8 @@ mod shell;
 mod shortcuts;
 mod theme;
 mod versions;
+#[cfg(any(target_arch = "wasm32", test))]
+mod who;
 mod wordcount;
 
 #[cfg(any(target_arch = "wasm32", test))]
