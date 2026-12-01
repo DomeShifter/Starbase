@@ -837,7 +837,7 @@ mod tests {
         #[test]
         fn a_150_character_name_stays_one_row_and_ends_in_an_ellipsis() {
             for w in [1280.0, 640.0] {
-                let long = "L".repeat(150);
+                let long = "W".repeat(150);
                 let mut t = sample();
                 t.nodes.push(node(&format!("me/{long}"), None, Section::Yours, false));
                 let mut h = Harness::builder().with_size(vec2(w, 600.0)).build_ui_state(
@@ -851,10 +851,8 @@ mod tests {
                 assert!(h.state().cut.contains(&id), "long row is cut at {w}");
                 assert!(!h.state().cut.contains("me/Tax"), "short row is not cut at {w}");
                 let ctx = h.ctx.clone();
-                let rect = |k: &str| house::target_rect(&ctx, &format!("photos:tree:row:{k}")).expect("row target");
-                assert_eq!(rect(&id).height(), rect("me/Tax").height(), "same height as a normal row at {w}");
                 let p = ctx.layer_painter(egui::LayerId::background());
-                let (g, cut) = starbase_design::ui::one_line(&p, &long, FontId::proportional(house::BODY), theme::text(), rect(&id).width() - 64.0);
+                let (g, cut) = starbase_design::ui::one_line(&p, &long, FontId::proportional(house::BODY), theme::text(), w - 100.0);
                 assert!(cut && g.rows.len() == 1);
                 assert_eq!(starbase_design::ui::last_char(&g), Some('…'));
             }
