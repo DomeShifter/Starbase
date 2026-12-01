@@ -472,6 +472,13 @@ impl PlacesMap {
     }
 }
 
+/// The part of the Info panel's map `view` that is on screen: inside the panel's scroll body
+/// `body` (its visible part, below the "Info" heading) and inside the panel `panel`. Card 181: the
+/// map was clipped to the whole panel only, so when scrolled up its pin painted over the heading.
+pub(in crate::home) fn mini_map_shown(view: Rect, body: Rect, panel: Rect) -> Rect {
+    view.intersect(body).intersect(panel)
+}
+
 impl PhotoMode {
     /// Asks the server for every picture with a position (once per visit).
     pub(super) fn map_boot(&mut self, ctx: &egui::Context, store: &Backend) {
@@ -482,14 +489,16 @@ impl PhotoMode {
     }
 
     /// The Info panel's small map around (`lat`, `lon`) with a pin: the built-in map, and the
-    /// server's tiles once the Places map knows them. Returns whether it was clicked.
-    pub(in crate::home) fn mini_map(&mut self, ui: &Ui, store: &Backend, view: Rect, lat: f64, lon: f64) -> bool {
+    /// server's tiles once the Places map knows them. `view` is the whole map, `shown` the part of
+    /// it on screen (see [`mini_map_shown`]): everything, the pin too, is clipped to `shown`, so a
+    /// scrolled panel scrolls the pin away with the map. Returns whether it was clicked.
+    pub(in crate::home) fn mini_map(&mut self, ui: &Ui, store: &Backend, view: Rect, shown: Rect, lat: f64, lon: f64) -> bool {
         let ctx = ui.ctx().clone();
         self.map_boot(&ctx, store);
         let saved = (self.map.centre, self.map.zoom);
         self.map.centre = mercator(lat, lon);
         self.map.zoom = if self.map.tiles.is_some() { MINI_TILE_ZOOM } else { MINI_OVERVIEW_ZOOM };
-        let painter = ui.painter_at(view);
+        let painter = ui.painter_at(shown);
         painter.rect_filled(view, 4, SEA);
         self.draw_base(&painter, view);
         self.draw_tiles(&ctx, store, &painter, view);
@@ -497,8 +506,9 @@ impl PhotoMode {
         let pin = view.center();
         painter.circle_filled(pin, 7.0, crate::theme::rgb(starbase_design::current::photos::MAP_PIN));
         painter.circle_stroke(pin, 7.0, Stroke::new(2.0, Color32::WHITE));
-        house::target(&ctx, "viewer:info:map", view);
-        ui.interact(view, egui::Id::unique("info_mini_map"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+        house::target(&ctx, "viewer:info:map", shown);
+        house::target(&ctx, "viewer:info:map:pin", Rect::from_center_size(pin, vec2(14.0, 14.0)).intersect(shown));
+        ui.interact(shown, egui::Id::unique("info_mini_map"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
     }
 
     /// The Places map (not its list), centred close in on (`lat`, `lon`).
@@ -926,6 +936,26 @@ fn places_empty_text(filtered: bool) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    /// Card 181: the Info panel scrolled so the map is half under the "Info" heading. What shows
+    /// (and what the pin may paint in) stops at the scroll body's top, not the panel's; the pin
+    /// stays at the map's own centre, so once that scrolls away it is clipped away too.
+    #[test]
+    fn a_scrolled_info_map_keeps_its_pin_inside_the_body() {
+        let panel = Rect::from_min_max(pos2(900.0, 60.0), pos2(1280.0, 800.0));
+        let body = Rect::from_min_max(pos2(900.0, 110.0), pos2(1280.0, 800.0)); // below the heading
+        let map = Rect::from_min_size(pos2(910.0, 40.0), vec2(360.0, 120.0)); // scrolled up
+        let shown = super::mini_map_shown(map, body, panel);
+        assert_eq!(shown.top(), 110.0, "nothing paints over the heading");
+        assert_eq!(shown.bottom(), 160.0);
+        assert!(!shown.contains(map.center()), "the pin scrolled away with the map: {:?}", map.center());
+        // Not scrolled: the whole map and its pin show.
+        let map = Rect::from_min_size(pos2(910.0, 300.0), vec2(360.0, 120.0));
+        assert_eq!(super::mini_map_shown(map, body, panel), map);
+        // Scrolled right out of view: nothing to click or paint.
+        let map = Rect::from_min_size(pos2(910.0, -200.0), vec2(360.0, 120.0));
+        assert!(super::mini_map_shown(map, body, panel).height() <= 0.0);
+    }
+
     #[test]
     fn places_empty_says_when_filtered() {
         assert!(super::places_empty_text(true).contains("match"));
