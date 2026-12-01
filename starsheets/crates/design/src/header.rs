@@ -338,7 +338,7 @@ fn named_font(ctx: &egui::Context, size: f32, name: &'static str, face: &'static
     if ctx.fonts(|f| f.definitions().families.contains_key(&family)) {
         return FontId::new(size, family);
     }
-    let asked = egui::Id::new(("sb-font-asked", name));
+    let asked = egui::Id::unique(("sb-font-asked", name));
     let pass = ctx.cumulative_pass_nr();
     let again = ctx.data_mut(|d| d.get_temp::<u64>(asked)) != Some(pass);
     if again {
