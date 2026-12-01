@@ -192,7 +192,7 @@ pub fn side_panel<R>(ui: &mut Ui, look: &Look, id: &str, title: &str, area: Rect
         c.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.add_space(space::S); // centres the title on the 36 px close button
-                ui.label(RichText::new(title).size(text::BODY).strong().color(look.text));
+                ui.label(RichText::new(title).size(text::PANEL_TITLE).color(look.text));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (r, resp) = ui.allocate_exact_size(vec2(CLOSE, CLOSE), Sense::click());

@@ -28,10 +28,12 @@ def run(browser, testn):  # Photos is always dark
             buf = io.BytesIO()
             Image.new("RGB", (300 + n, 180), colour).save(buf, "PNG")
             ids.append(rq.post(f"{base}/api/files?folder={quote(folder)}&name=Pic{n}.png&as_is=1", data=buf.getvalue()).json()["id"])
-        s.open("drive", path=f"/?test&dir={quote(folder)}")
-        s.click_text("item:Pic0.png")
-        s.key("Return")
-        assert s.wait_for(lambda: s.snapshot("home.photos.viewer.id") == ids[0], secs=20)
+        # open through the Photos library (the viewer pages through the library's pictures)
+        s.open("drive"); s.hook("home:folder", path=folder); time.sleep(2); s.hook("home:photos", on=True); time.sleep(2)
+        s.hook("home:photos:enable"); time.sleep(10); s.hook("home:photos:tab", tab="photos")
+        s.hook("home:photos:open", index=0)
+        assert s.wait_for(lambda: s.snapshot("home.photos.viewer.id") in ids, secs=20)
+        first = s.snapshot("home.photos.viewer.id")
         for width in (1280, 640):
             s.pg.set_viewport_size({"width": width, "height": 800}); time.sleep(1.5)
             t = s.snapshot("targets")
@@ -49,6 +51,7 @@ def run(browser, testn):  # Photos is always dark
             heads = v.get("info_sections") or []
             assert heads == [h for h in ORDER if h in heads], heads
             s.shot(f"optA-info-{browser}-{width}")
+        s.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(1)
         # Tags: "+ Add tag" opens a box; Enter adds a chip; its x takes it off again.
         s.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(1)
         tags = lambda: dict(s.snapshot("home.photos.viewer.info_rows") or []).get("Tags", "")
@@ -58,20 +61,27 @@ def run(browser, testn):  # Photos is always dark
         s.shot(f"optA-tag-added-{browser}")
         s.click_text("viewer:info:tag-remove:0")
         assert s.wait_for(lambda: tags() == "", secs=10), tags()
-        # Keep working: arrow paging, zoom, bin with undo, close.
-        s.key("ArrowRight")
-        assert s.wait_for(lambda: s.snapshot("home.photos.viewer.id") == ids[1], secs=10), "arrow paging"
-        s.key("ArrowLeft")
-        assert s.wait_for(lambda: s.snapshot("home.photos.viewer.id") == ids[0], secs=10)
+        # Keep working: arrow paging, zoom, bin with undo, close. Closing Info first drops keyboard focus
+        # from the tag box (arrow keys belong to a text box while it has focus).
+        s.click_text("viewer:info")
+        assert s.wait_for(lambda: not s.snapshot("home.photos.viewer.info"), secs=10)
+        fwd, back = ("Right", "Left")
+        s.key(fwd); time.sleep(1.5)
+        if s.snapshot("home.photos.viewer.id") == first:
+            fwd, back = back, fwd
+            s.key(fwd)
+        assert s.wait_for(lambda: s.snapshot("home.photos.viewer.id") not in (first, None), secs=10), "arrow paging"
+        s.key(back)
+        assert s.wait_for(lambda: s.snapshot("home.photos.viewer.id") == first, secs=10), "arrow paging back"
         z = s.snapshot("home.photos.viewer.zoom")
         s.click_text("viewer:zoom-in")
         assert s.wait_for(lambda: s.snapshot("home.photos.viewer.zoom") > z, secs=5), "zoom"
         s.click_text("viewer:bin")
-        assert s.wait_for(lambda: s.snapshot("home.photos.viewer.id") == ids[1], secs=10), "bin button"
+        assert s.wait_for(lambda: s.snapshot("home.photos.viewer.id") != first, secs=10), "bin button"
         s.key("Control+z")
-        time.sleep(2)
-        listed = rq.get(f"{base}/api/files?folder={quote(folder)}").text
-        assert "Pic0.png" in listed, "undo brought the binned picture back"
+        # undo restores it at once: the library is back to both pictures
+        count = lambda: len(s.snapshot("home.photos.items") or [])
+        assert s.wait_for(lambda: count() == 2, secs=10), f"undo brought the binned picture back ({count()} pictures)"
         s.click_text("viewer:back")
         assert s.wait_for(lambda: not s.snapshot("home.photos.viewer"), secs=10), "back arrow closes"
         print(f"PASS {browser}", flush=True)

@@ -1075,7 +1075,8 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
     let get = |k: &str| facts.iter().find(|r| r.0 == k).map(|r| r.1.clone());
     let mut out = vec![Sec::Head("When", "event")];
     let taken = get("Taken").unwrap_or_default();
-    out.push(Sec::Text(get("Day").map_or(taken.clone(), |day| format!("{day} {taken}")), false));
+    let clock = p.taken.as_deref().and_then(|t| t.get(11..16)).filter(|c| c.as_bytes().get(2) == Some(&b':')).map_or(String::new(), |c| format!(", {c}"));
+    out.push(Sec::Text(get("Day").map_or(taken.clone(), |day| format!("{day} {taken}")) + &clock, false));
     let source = if p.taken.is_some() { "From the photo" } else { "From the file's date" };
     out.push(Sec::Text(get("Time zone").map_or(source.to_string(), |z| format!("{source} · time zone {z}")), true));
     if let Some((lat, lon)) = p.gps {
@@ -1888,7 +1889,7 @@ mod tests {
         let text = |s: &[Sec]| s.iter().filter_map(|x| if let Sec::Text(t, _) = x { Some(t.clone()) } else { None }).collect::<Vec<_>>();
         let t = text(&s);
         for want in [
-            "Sunday 14 July 2024",
+            "Sunday 14 July 2024, 19:05",
             "From the photo · time zone UTC+01:00",
             "Lisbon, Portugal",
             "38.7200, -9.1400 · 12 m",
