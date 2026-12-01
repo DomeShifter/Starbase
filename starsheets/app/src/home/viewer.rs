@@ -1888,7 +1888,7 @@ mod tests {
         let text = |s: &[Sec]| s.iter().filter_map(|x| if let Sec::Text(t, _) = x { Some(t.clone()) } else { None }).collect::<Vec<_>>();
         let t = text(&s);
         for want in [
-            "Sunday 14 Jul 2024, 19:05",
+            "Sunday 14 July 2024",
             "From the photo · time zone UTC+01:00",
             "Lisbon, Portugal",
             "38.7200, -9.1400 · 12 m",
@@ -2195,7 +2195,8 @@ mod tests {
     #[test]
     fn the_drawn_info_panel_follows_option_a() {
         for width in [320.0, 640.0] {
-            let mut h = egui_kittest::Harness::builder().with_size(vec2(width, 2400.0)).build_ui(move |ui| {
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(width, 2400.0)).build_ui_state(
+                move |ui, st: &mut std::collections::HashMap<String, Rect>| {
                 ui.ctx().set_visuals(egui::Visuals::dark());
                 let mut p = super::super::photos::Pic { id: "p1".into(), name: "IMG_1.jpg".into(), width: 40, height: 30, size: 5000, ..Default::default() };
                 p.taken = Some("2024-12-20T14:32:00".into());
@@ -2206,12 +2207,20 @@ mod tests {
                 house::view_bar_style(ui);
                 ui.spacing_mut().item_spacing = vec2(house::S, 0.0);
                 info_panel(ui, &p, &[], false, &people, &d, &[], &mut edit);
-            });
+                // Rects are only readable in the pass that drew them: keep them for after the run.
+                for (k, _) in ui.ctx().data(|d| d.get_temp::<house::Targets>(egui::Id::NULL)).map(|t| t.0).unwrap_or_default() {
+                    if let Some(r) = house::target_rect(ui.ctx(), &k) {
+                        st.insert(k, r);
+                    }
+                }
+            },
+                std::collections::HashMap::new(),
+            );
             h.run();
-            let ctx = h.ctx.clone();
+            let rects = h.state().clone();
             let mut last = f32::MIN;
             for sec in ["When", "Where", "People", "Camera", "File", "Tags", "Title and description", "Rights"] {
-                let r = house::target_rect(&ctx, &format!("viewer:info:section:{sec}")).unwrap_or_else(|| panic!("{width}: {sec} not drawn"));
+                let r = rects.get(&format!("viewer:info:section:{sec}")).copied().unwrap_or_else(|| panic!("{width}: {sec} not drawn"));
                 assert!(r.top() > last, "{width}: {sec} out of order");
                 assert!(r.right() <= width + 0.5, "{width}: {sec} clipped");
                 last = r.top();
@@ -2224,7 +2233,7 @@ mod tests {
                 "viewer:info:folder",
                 "viewer:info:field:copyright",
             ] {
-                let r = house::target_rect(&ctx, t).unwrap_or_else(|| panic!("{width}: {t} not drawn"));
+                let r = rects.get(t).copied().unwrap_or_else(|| panic!("{width}: {t} not drawn"));
                 assert!(r.right() <= width + 0.5, "{width}: {t} clipped");
             }
         }
