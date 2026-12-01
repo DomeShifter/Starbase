@@ -480,11 +480,7 @@ impl Home {
         ui.spacing_mut().item_spacing.y = house::XS;
         for row in nav_rows(self.photos_my_files_root().is_some()) {
             match row {
-                NavRow::Divider => {
-                    ui.add_space(house::XS);
-                    house::menu_sep(ui);
-                    ui.add_space(house::XS);
-                }
+                NavRow::Divider => super::albums::nav_divider(ui),
                 NavRow::Go(tab, label, icon) => {
                     let r = ui.add(house::quiet_with(Some(icon), label, self.photos.alb.tab == tab).min_size(vec2(120.0, house::BUTTON_HEIGHT)));
                     house::target(ui.ctx(), label, r.rect);

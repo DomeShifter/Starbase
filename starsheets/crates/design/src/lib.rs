@@ -666,6 +666,8 @@ mod tests;
 pub mod header;
 pub mod headerfit;
 #[cfg(feature = "egui")]
+pub mod share_rule;
+#[cfg(feature = "egui")]
 pub mod topbar;
 #[cfg(feature = "egui")]
 pub mod ui;

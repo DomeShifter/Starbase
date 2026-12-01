@@ -225,6 +225,16 @@ pub(super) enum Head {
     AddPhotos,
 }
 
+/// The width left in the row that is actually on screen (a parent area can run past the window).
+fn visible_room(ui: &egui::Ui) -> f32 {
+    ui.available_width().min(ui.clip_rect().right() - ui.cursor().min.x).max(0.0)
+}
+
+/// Where the drawn width of one set of title-row buttons is remembered.
+fn buttons_key(head: &[Head], more: &[More]) -> egui::Id {
+    egui::Id::NULL.with(("album_buttons_w", format!("{head:?}{more:?}")))
+}
+
 /// The house button for one of an album's title-row buttons.
 fn head_pill(h: Head) -> starbase_design::ui::Pill {
     match h {
@@ -245,9 +255,27 @@ pub(super) enum More {
 /// What an opened album offers (card 127 step 7): Share (the main button) for a manager,
 /// Slideshow when it has pictures, Add photos for an editor; the ⋮ menu holds Rename (manager),
 /// Download all (my own album, with pictures) and Delete album (only the owner).
+/// Who may share an album: its managers (the album's owners); the server refuses everyone else,
+/// who see Share greyed with the note.
+pub(super) fn album_share_allowed(role: &str) -> bool {
+    may(role).1
+}
+
+/// The album's Share pill: enabled for its Managers; greyed for everyone else, with the note on
+/// hover and after a click or tap (starbase_design::share_rule). A greyed pill never reports a click.
+pub(super) fn share_pill(ui: &mut egui::Ui, role: &str) -> egui::Response {
+    let may = album_share_allowed(role);
+    let r = ui.add_enabled(may, house::primary("Share"));
+    if !may && starbase_design::share_rule::note(ui, r.rect, ui.scope_id().with("album_share_note")) {
+        house::target(ui.ctx(), "share:note", r.rect);
+    }
+    r
+}
+
 pub(super) fn album_head(role: &str, mine: bool, has_pics: bool) -> (Vec<Head>, Vec<More>) {
     let (edit, manage) = may(role);
-    let head = [(Head::Share, manage), (Head::Slideshow, has_pics), (Head::AddPhotos, edit)];
+    // Share is always shown, greyed for non-managers (starbase_design::share_rule, James 2026-11-30).
+    let head = [(Head::Share, true), (Head::Slideshow, has_pics), (Head::AddPhotos, edit)];
     let more = [(More::Rename, manage), (More::DownloadAll, mine && has_pics), (More::Delete, mine)];
     (head.into_iter().filter(|x| x.1).map(|x| x.0).collect(), more.into_iter().filter(|x| x.1).map(|x| x.0).collect())
 }
@@ -263,6 +291,26 @@ pub(super) enum NavRow {
 /// Photos, Albums, People, Places, Events); below it are TOOLS AND SETTINGS (things
 /// that manage the library: Duplicates, Locked). A new item goes in the half that fits it; there
 /// is no "More" menu. Every row is a plain row with an icon.
+/// The nav list's divider. In the narrow window the list is a wrapped row: there the line gets a
+/// row of its own, exactly as wide as the room, so nothing pushes the page past its right margin.
+/// (house::menu_sep's add_space ran sideways in the wrapped row: 8 px past the line's right end,
+/// which widened the whole page, so a viewer's album buttons reached the window's edge.)
+pub(in crate::home) fn nav_divider(ui: &mut egui::Ui) {
+    if !ui.layout().is_horizontal() {
+        ui.add_space(house::XS);
+        house::menu_sep(ui);
+        ui.add_space(house::XS);
+        return;
+    }
+    ui.end_row();
+    let h = 2.0 * (house::XS + house::S) + 1.0;
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), h), egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_width(ui.available_width());
+        nav_divider(ui);
+    });
+    ui.end_row();
+}
+
 pub(super) fn nav_rows(my_files: bool) -> Vec<NavRow> {
     use NavRow::*;
     let mut rows = vec![
@@ -463,7 +511,7 @@ impl Albums {
             "ask": format!("{:?}", self.ask), "more": self.more,
             "head": self.open.as_ref().map(|c| {
                 let (h, m) = album_head(&self.role, c.owner.is_empty(), c.count > 0);
-                json!({"buttons": h.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>(), "menu": m.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>()})
+                json!({"buttons": h.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>(), "menu": m.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>(), "share_enabled": album_share_allowed(&self.role)})
             }),
         })
     }
@@ -750,15 +798,15 @@ impl PhotoMode {
             // Right to left: the first added is the rightmost (⋮), Share ends up leftmost.
             // At narrow widths (e.g. 640) the buttons don't fit beside the title: they get their own row
             // below it instead of being pushed off the window's right edge.
-            wrap = self.album_buttons_width(ui, &head, &more) > ui.available_width();
+            // The room is what is visible: the page's area can run past the window's right edge
+            // (a viewer's album at 640 did), and the buttons are laid out against that edge.
+            wrap = self.album_buttons_width(ui, &head, &more) > visible_room(ui);
             if !wrap {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.album_buttons(ui, store, c, &head, &more));
+                self.album_buttons_row(ui, store, c, &head, &more);
             }
         });
         if wrap {
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.album_buttons(ui, store, c, &head, &more));
-            });
+            ui.horizontal(|ui| self.album_buttons_row(ui, store, c, &head, &more));
         }
         if albums && !c.owner.is_empty() {
             let r = ui.label(
@@ -774,11 +822,26 @@ impl PhotoMode {
         }
     }
 
-    /// How wide the title row's buttons (Share, Slideshow, Add photos, ⋮) are, with their gaps.
+    /// How wide the title row's buttons (Share, Slideshow, Add photos, ⋮) are, with their gaps: the
+    /// larger of the estimate and what the buttons really took when last drawn (any role's set).
     fn album_buttons_width(&self, ui: &Ui, head: &[Head], more: &[More]) -> f32 {
         let gap = ui.spacing().item_spacing.x;
         let pills: f32 = head.iter().map(|h| head_pill(*h).width(ui) + gap).sum();
-        pills + if more.is_empty() { 0.0 } else { house::BUTTON_HEIGHT + gap }
+        let guess = pills + if more.is_empty() { 0.0 } else { house::BUTTON_HEIGHT + gap };
+        let drawn: f32 = ui.ctx().data(|d| d.get_temp(buttons_key(head, more))).unwrap_or(0.0);
+        guess.max(drawn)
+    }
+
+    /// The buttons, right-aligned inside the visible part of the row, and remembers their real width.
+    fn album_buttons_row(&mut self, ui: &mut Ui, store: &Backend, c: &Card, head: &[Head], more: &[More]) {
+        let size = egui::vec2(visible_room(ui), ui.spacing().interact_size.y.max(house::BUTTON_HEIGHT));
+        let r = ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let right = ui.cursor().min.x;
+            self.album_buttons(ui, store, c, head, more);
+            right - ui.cursor().min.x
+        });
+        let w = r.inner;
+        ui.ctx().data_mut(|d| d.insert_temp(buttons_key(head, more), w));
     }
 
     /// The title row's buttons, laid out right to left.
@@ -817,7 +880,7 @@ impl PhotoMode {
             let (r, names): (egui::Response, &[&str]) = match h {
                 Head::AddPhotos => (ui.add(head_pill(*h)), &["album:add", "pill-Add photos"]),
                 Head::Slideshow => (ui.add(head_pill(*h)), &["album:slideshow"]),
-                Head::Share => (ui.add(head_pill(*h)), &["album:share", "pill-Share"]),
+                Head::Share => (share_pill(ui, &self.alb.role), &["album:share", "pill-Share"]),
             };
             for n in names {
                 house::target(&ctx, n, r.rect);
@@ -1011,30 +1074,61 @@ impl PhotoMode {
 mod tests {
     use super::*;
 
-    /// At a 640-wide window an album's title row can't hold Share, Slideshow, Add photos and ⋮
-    /// next to a long title: the buttons move to their own row and stay inside the window.
+    /// At a 640-wide window an album's title row can't hold its buttons next to a long title: the
+    /// buttons move to their own row and stay inside the window, for every role (a viewer's row is
+    /// the greyed Share + Slideshow, a manager's has Add photos and the more menu too).
     #[test]
     fn album_buttons_stay_inside_a_640_window() {
         use egui_kittest::Harness;
-        let store = Backend::default();
-        let mut pm = PhotoMode::default();
-        pm.alb.tab = Tab::Albums;
-        pm.alb.role = "manager".into();
-        pm.pics.push(super::super::Pic::default());
-        let card = Card { name: "Summer holiday in the Lake District, 2026".into(), ..Card::default() };
-        const NAMES: [&str; 4] = ["album:slideshow", "album:share", "album:add", "album:more"];
-        // target_rect only answers for the pass that is drawing, so read the spots inside the frame.
-        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let out = seen.clone();
-        let mut h = Harness::builder().with_size(egui::vec2(640.0, 400.0)).build_ui(move |ui| {
-            pm.album_head_ui(ui, &store, &card);
-            *out.borrow_mut() = NAMES.iter().map(|t| house::target_rect(ui.ctx(), t)).collect();
-        });
-        h.run();
-        let win = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0));
-        for (t, r) in NAMES.iter().zip(seen.borrow().iter()) {
-            let r = r.unwrap_or_else(|| panic!("{t} not drawn"));
-            assert!(win.contains_rect(r), "{t} at {r:?} is outside the 640 window");
+        for (role, owner, names) in [
+            ("manager", "", &["album:slideshow", "album:share", "album:add", "album:more"][..]),
+            ("viewer", "bob", &["album:slideshow", "album:share"][..]),
+            ("editor", "bob", &["album:slideshow", "album:share", "album:add"][..]),
+        ] {
+            let store = Backend::default();
+            let mut pm = PhotoMode::default();
+            pm.alb.tab = Tab::Albums;
+            pm.alb.role = role.into();
+            pm.pics.push(super::super::Pic::default());
+            let card =
+                Card { name: "Summer holiday in the Lake District, 2026".into(), owner: owner.into(), owner_name: owner.into(), ..Card::default() };
+            let names: Vec<&'static str> = names.to_vec();
+            let ns = names.clone();
+            // target_rect only answers for the pass that is drawing, so read the spots inside the frame.
+            let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let out = seen.clone();
+            // The real page's area can run wider than the window (seen for a viewer at 640: the
+            // buttons were laid out against a right edge past the window); give the row such a parent.
+            let page_right = std::rc::Rc::new(std::cell::Cell::new(0.0f32));
+            let pr = page_right.clone();
+            let mut h = Harness::builder().with_size(egui::vec2(640.0, 400.0)).build_ui(move |ui| {
+                ui.allocate_ui(egui::vec2(720.0, 400.0), |ui| pm.album_head_ui(ui, &store, &card));
+                *out.borrow_mut() = ns.iter().map(|t| house::target_rect(ui.ctx(), t)).collect();
+                // The real narrow page (24 px left, 16 px right margin): the wrapped nav list with its
+                // divider, the rule below it, then the album head. Nothing may widen it past 624.
+                let page = egui::Rect::from_min_max(egui::pos2(24.0, 0.0), egui::pos2(624.0, 400.0));
+                let mut p = ui.new_child(egui::UiBuilder::new().max_rect(page).layout(egui::Layout::top_down(egui::Align::Min)));
+                p.horizontal_wrapped(|ui| {
+                    for row in nav_rows(false) {
+                        match row {
+                            NavRow::Divider => nav_divider(ui),
+                            NavRow::Go(_, label, icon) => {
+                                ui.add(house::quiet_with(Some(icon), label, false).min_size(egui::vec2(120.0, house::BUTTON_HEIGHT)));
+                            }
+                        }
+                    }
+                });
+                p.separator();
+                pm.album_head_ui(&mut p, &store, &card);
+                pr.set(p.min_rect().right().max(p.max_rect().right()));
+            });
+            h.run();
+            let win = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0));
+            for (t, r) in names.iter().zip(seen.borrow().iter()) {
+                let r = r.unwrap_or_else(|| panic!("{role}: {t} not drawn"));
+                assert!(win.contains_rect(r), "{role}: {t} at {r:?} is outside the 640 window");
+            }
+            assert!(page_right.get() <= 624.0, "{role}: the page reaches {} (past its 16 px right margin)", page_right.get());
         }
     }
 
@@ -1046,12 +1140,31 @@ mod tests {
             ("manager", true, true, &[Share, Slideshow, AddPhotos], &[Rename, DownloadAll, Delete]),
             ("manager", true, false, &[Share, AddPhotos], &[Rename, Delete]),
             ("manager", false, true, &[Share, Slideshow, AddPhotos], &[Rename]),
-            ("editor", false, true, &[Slideshow, AddPhotos], &[]),
-            ("editor", false, false, &[AddPhotos], &[]),
-            ("viewer", false, true, &[Slideshow], &[]),
-            ("viewer", false, false, &[], &[]),
-            ("", false, true, &[Slideshow], &[]),
+            ("editor", false, true, &[Share, Slideshow, AddPhotos], &[]),
+            ("editor", false, false, &[Share, AddPhotos], &[]),
+            ("viewer", false, true, &[Share, Slideshow], &[]),
+            ("viewer", false, false, &[Share], &[]),
+            ("", false, true, &[Share, Slideshow], &[]),
         ];
+        assert!(album_share_allowed("manager"), "manager enabled");
+        for (role, opens, note) in [("viewer", false, true), ("editor", false, true), ("manager", true, false)] {
+            let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+            let o = opened.clone();
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(300.0, 120.0)).build_ui(move |ui| {
+                if share_pill(ui, role).clicked() {
+                    o.set(true);
+                }
+            });
+            h.run();
+            {
+                use egui_kittest::kittest::Queryable;
+                h.get_by_label("Share").click();
+                h.run();
+                assert_eq!(opened.get(), opens, "{role}: click opens");
+                assert_eq!(h.query_by_label(starbase_design::share_rule::NOTE).is_some(), note, "{role}: note");
+            }
+        }
+        assert!(!album_share_allowed("editor") && !album_share_allowed("viewer"), "others greyed");
         for (role, mine, pics, h, m) in cases {
             assert_eq!(album_head(role, mine, pics), (h.to_vec(), m.to_vec()), "{role} mine={mine} pics={pics}");
         }

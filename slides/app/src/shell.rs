@@ -37,6 +37,10 @@ pub trait Drive {
     fn notice(&self) -> Option<String>;
     /// The signed-in person may only look at this presentation.
     fn view_only(&self) -> bool;
+    /// The signed-in person may change this presentation (editor or owner): only they may share.
+    fn can_change(&self) -> bool {
+        !self.view_only()
+    }
     /// The Starbase home screen (Drive), at this presentation's folder.
     fn home(&self);
     /// File › New presentation: a new, named .pptx in this presentation's folder, in a new tab.
@@ -519,8 +523,7 @@ impl Shell {
             |d| save_info(app, d),
         );
         let viewer = info.kind == starbase_savestate::SaveKind::ViewOnly;
-        let share =
-            drive.filter(|d| !d.desktop() && !viewer).map(|d| starbase_design::header::Share { enabled: d.file_id().is_some(), shared_with: None });
+        let share = drive.filter(|d| !d.desktop()).map(|d| share_state(viewer, d.can_change(), d.file_id().is_some()));
         let bar = starbase_design::header::Bar {
             save: &info,
             dark: pal.dark,
@@ -1543,5 +1546,34 @@ mod alt_slash_tests {
         let mut ev = vec![Event::Text("/".into()), key(true, Modifiers::NONE)];
         assert!(!super::take_alt_slash(&mut ev));
         assert_eq!(ev.len(), 2);
+    }
+}
+
+/// The one Share rule (starbase_design::share_rule): greyed, never hidden, for viewers,
+/// commenters and presentations that failed to open; enabled for editors and owners.
+fn share_state(viewer: bool, can_change: bool, opened: bool) -> starbase_design::header::Share {
+    starbase_design::header::Share { enabled: !viewer && can_change && opened, shared_with: None }
+}
+
+#[cfg(test)]
+mod share_rule_tests {
+    use super::share_state;
+
+    #[test]
+    fn viewer_and_commenter_greyed_editor_enabled() {
+        assert!(!share_state(true, false, true).enabled, "viewer greyed");
+        assert!(!share_state(false, false, true).enabled, "commenter greyed");
+        assert!(!share_state(false, true, false).enabled, "failed to open: greyed");
+        assert!(share_state(false, true, true).enabled, "editor/owner enabled");
+    }
+
+    /// Slides' header: viewer and commenter see Share greyed and the note on click; an editor opens it.
+    #[test]
+    fn header_viewer_greyed_with_note_editor_enabled() {
+        use starbase_design::header::{ShareProbe, probe_share};
+        let greyed = ShareProbe { shown: true, opened: false, note: true };
+        assert_eq!(probe_share(Some(share_state(true, false, true))), greyed, "viewer");
+        assert_eq!(probe_share(Some(share_state(false, false, true))), greyed, "commenter");
+        assert_eq!(probe_share(Some(share_state(false, true, true))), ShareProbe { shown: true, opened: true, note: false }, "editor");
     }
 }
