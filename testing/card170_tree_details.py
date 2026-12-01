@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-01T18:31:40Z
+# Last updated: 2026-12-01T19:00:13Z
 """Real-input check, card 170 (folder tree: last details from the mockup ~/.cache/mockups/card170-tree/).
 Seed first: ~/.cache/starbase-venv/bin/python -I testing/seed.py --url <URL> --password adapassword --set dates --folder Holidays
  (plus a subfolder Holidays/Lake with pictures, an empty Drive folder "Scotland 2025", and a folder of another
  user shared with ada as VIEWER, owner name known).
 Run: card170_tree_details.py http://<host>:<port> --browser chromium|firefox --app photos|drive [--width 1280|960|640]
-     [--theme dark|light] [--viewer <folder path>] [--empty <folder path>]
+     [--theme dark|light] [--viewer <folder path>] [--nosub <path>] [--scroll <path>] [--empty <folder path>]
 Every check reads the test hook (tree / photos.head / tree.head); a missing field is a FAIL:
   1/2 the first tree row is "My files" (Drive, accounts on) / "My files" (Photos) with a count;
   5   Drive/Photos folder with subfolders: "N <noun> in this folder · M with subfolders", flipped by the switch;
@@ -20,7 +20,7 @@ from starbase_ui import Session
 
 
 def main():
-    a = sys.argv[1:]
+    a = [x for x in sys.argv[1:] if x != "--remote"]  # ship_and_run puts --remote first
     opt = lambda k, d: a[a.index(k) + 1] if k in a else d
     base, br, app = a[0], opt("--browser", "chromium"), opt("--app", "photos")
     w, theme = int(opt("--width", "1280")), opt("--theme", "dark")
@@ -46,7 +46,9 @@ def main():
         rec("first row is My files", '"My files"' in json.dumps(t), "")
         # Open the first folder row under My files (Holidays) by its target.
         rows = [k for k in tg() if k.startswith(f"{p}:tree:row:")]
-        hol = [k for k in rows if k.endswith("Holidays")]
+        name = opt("--holidays", "ada/Holidays").rsplit("/", 1)[-1]
+        hol = [k for k in rows if k.endswith("/" + name) or k.endswith(":" + name)]
+        rec("tree row for the seeded folder", bool(hol), f"{name} not in {rows[:12]}")
         if hol:
             s.click_text(hol[0]); time.sleep(3)
         h = head()
@@ -56,6 +58,10 @@ def main():
         s.click_text(f"{p}:scope:all"); time.sleep(3)
         c = head().get("count") or ""
         rec("switch flips the order", "with subfolders ·" in c and c.endswith("in this folder"), c)
+        if opt("--nosub", None):
+            s.hook("home:open", path=opt("--nosub", "")); time.sleep(3)
+            c = head().get("count") or ""
+            rec("no subfolders: one number", bool(c) and "subfolders" not in c and "·" not in c, c)
         if opt("--empty", None):
             s.hook("home:open", path=opt("--empty", "")); time.sleep(3)
             h = head(); rec("empty: chip Empty, no count", h.get("chip") == "Empty" and not h.get("count"), json.dumps(h))
@@ -75,8 +81,24 @@ def main():
             band = (115, 127) if w >= 1100 else (135, 145) if w >= 900 else (0, 999)
             m = statistics.median(hs) if hs else 0
             rec(f"median row height in {band}", band[0] <= m <= band[1], f"median {m:.0f}, per row {per}")
-        s.pg.mouse.wheel(0, 400); time.sleep(1)
-        s.shot(f"card170-{app}-{w}-{theme}")
+        # Smoke: type into Find a folder, wheel-scroll the main content (both must take effect).
+        if w >= 760:
+            s.click_text(f"{p}:tree:find"); s.pg.keyboard.type("Lak", delay=30); time.sleep(1)
+            rec("smoke: typing reached Find a folder", tree().get("find") == "Lak", tree().get("find"))
+            s.pg.keyboard.press("Control+a"); s.pg.keyboard.press("Backspace"); time.sleep(1)
+        if opt("--scroll", None):
+            s.hook("home:open", path=opt("--scroll", "")); time.sleep(3)
+        key = "photos:tile:0" if app == "photos" else "item:stack-01.jpg"
+        r0 = tg().get(key)
+        if not r0:
+            rec("smoke: content item present", False, key)
+        else:
+            s.click_text(key) if app == "drive" else None
+            s.pg.keyboard.press("Escape") if app == "drive" else None
+            s.shot(f"card170-{br}-{app}-{w}-{theme}")
+            s.pg.mouse.move(r0[0] + 10, r0[1] + 10); s.pg.mouse.wheel(0, 600); time.sleep(1.5)
+            r1 = tg().get(key)
+            rec("smoke: wheel scrolled the content", r1 is None or r1[1] != r0[1], f"{r0[1]} -> {r1 and r1[1]}")
     print("ALL PASS" if res and all(res) else "FAILED")
     sys.exit(0 if res and all(res) else 1)
 
