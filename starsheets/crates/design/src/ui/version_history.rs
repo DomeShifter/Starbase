@@ -901,34 +901,42 @@ pub fn read_only_strip(ui: &mut Ui, look: &Look, changes: Option<usize>, st: &mu
     out
 }
 
-/// "Restored the 06:40 version. Your newer work is kept in history. Undo" at the bottom of `area`.
+/// "Restored the 06:40 version. Your newer work is kept in history. Undo" on the shared message bar
+/// (`message_bar`: same place, look and timer as every other app message). `area` is kept for callers.
 pub fn restore_toast(ctx: &egui::Context, look: &Look, area: Rect, st: &mut HistoryState) -> HistoryOut {
+    let _ = area;
     let mut out = HistoryOut::default();
     let Some(time) = st.toast.clone() else { return out };
-    let t = tints(look);
-    let shown = egui::Area::new(egui::Id::unique(PANEL_ID).with("toast"))
-        .order(egui::Order::Foreground)
-        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -space::L))
-        .constrain_to(area)
-        .show(ctx, |ui| {
-            egui::Frame::new().fill(c(t.toast)).corner_radius(CornerRadius::same(8)).inner_margin(space::M).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!("Restored the {time} version. Your newer work is kept in history."))
-                            .size(text::BODY)
-                            .color(c(t.toast_text)),
-                    );
-                    let undo = ui
-                        .add(egui::Label::new(egui::RichText::new("Undo").size(text::BODY).strong().color(c(t.toast_accent))).sense(Sense::click()));
-                    out.target("history:undo", undo.rect);
-                    if undo.clicked() {
-                        st.toast = None;
-                        out.actions.push(Action::Undo);
-                    }
-                });
-            });
-        });
-    out.rect = shown.response.rect;
+    let text = format!("Restored the {time} version. Your newer work is kept in history.");
+    let id = egui::Id::unique(PANEL_ID).with("restore_message");
+    let mut msg = ctx
+        .data(|d| d.get_temp::<Option<super::Message>>(id).flatten())
+        .filter(|m| m.text == text)
+        .or_else(|| Some(super::Message::new(ctx.input(|i| i.time), "history", &text, Some("Undo"))));
+    let bar = super::message_bar(ctx, look, &mut msg);
+    if let Some(r) = bar.action {
+        out.target("history:undo", r);
+    }
+    if let Some(r) = bar.close {
+        out.target("history:undo-close", r);
+    }
+    // The shared bar's own names, as every other app message publishes them (house.rs): real-input
+    // checks look for "message-bar" / "message-bar:action", and without them the restore message
+    // looked missing in Docs and Slides.
+    for (name, r) in [("message-bar", bar.bar), ("message-bar:action", bar.action), ("message-bar:close", bar.close)] {
+        if let Some(r) = r {
+            out.target(name, r);
+        }
+    }
+    if bar.action_clicked {
+        out.actions.push(Action::Undo);
+    }
+    if bar.action_clicked || bar.closed || msg.is_none() {
+        st.toast = None;
+        msg = None;
+    }
+    ctx.data_mut(|d| d.insert_temp(id, msg));
+    out.rect = bar.bar.unwrap_or(Rect::NOTHING);
     out
 }
 

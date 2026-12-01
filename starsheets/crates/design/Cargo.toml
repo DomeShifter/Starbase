@@ -14,6 +14,9 @@ publish = false
 egui = { workspace = true, optional = true }
 starbase-savestate = { path = "../savestate", optional = true }
 
+[dev-dependencies]
+egui_kittest = "0.37"
+
 [features]
 # The ready-made egui pieces in `ui` (card #70). Off by default so the colour/size tables stay egui-free.
 egui = ["dep:egui", "dep:starbase-savestate"]

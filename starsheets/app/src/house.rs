@@ -1167,39 +1167,45 @@ mod tests {
     }
 }
 
-static TOAST: std::sync::Mutex<Option<(String, f64)>> = std::sync::Mutex::new(None);
-
-/// A short confirmation at the bottom of the screen ("Sharing saved"). Shown for 2.5 s by `show_toast`.
-/// New code uses [`snackbar`] (house style); this stays until the callers move over.
+/// A short confirmation on the shared message bar ("Sharing saved"; `ui::message_bar`).
 pub fn toast(ctx: &egui::Context, text: &str) {
-    let until = ctx.input(|i| i.time) + 2.5;
-    *TOAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((text.to_string(), until));
-    ctx.request_repaint();
+    starbase_design::ui::message_bar::say(ctx, "app", text, None);
 }
 
-/// The toast showing now, if any (for the test hook; `show_toast` clears it once it has run out).
+/// The app-wide message showing now, if any (for the test hook).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn toast_text() -> Option<String> {
-    TOAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(t, _)| t.clone())
+    TOAST_SEEN.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+static TOAST_SEEN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Draws the shared message bar (once a frame, however many screens call it) and names its
+/// targets: `message-bar`, `message-bar:action`, `message-bar:close`.
+pub fn show_message(ctx: &egui::Context) -> starbase_design::ui::MessageBarOut {
+    show_message_in(ctx, None)
+}
+
+/// Like [`show_message`], on the bottom-left edge of `inside` (a dialog) when given.
+pub fn show_message_in(ctx: &egui::Context, inside: Option<egui::Rect>) -> starbase_design::ui::MessageBarOut {
+    let out = starbase_design::ui::message_bar::show_in(ctx, crate::theme::look(), inside);
+    *TOAST_SEEN.lock().unwrap_or_else(|e| e.into_inner()) = starbase_design::ui::message_bar::current(ctx).map(|m| m.text);
+    name_message_targets(ctx, &out);
+    out
+}
+
+/// Names a drawn message bar's parts for the test hook.
+pub fn name_message_targets(ctx: &egui::Context, out: &starbase_design::ui::MessageBarOut) {
+    for (name, rect) in [("message-bar", out.bar), ("message-bar:action", out.action), ("message-bar:close", out.close)] {
+        if let Some(r) = rect {
+            target(ctx, name, r);
+        }
+    }
 }
 
 /// Draws the current toast, if any. Call once a frame from a screen that can raise one.
 pub fn show_toast(ctx: &egui::Context) {
-    let Some((text, until)) = TOAST.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
-    if ctx.input(|i| i.time) >= until {
-        *TOAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        return;
-    }
-    egui::Area::new(egui::Id::unique("house_toast_area"))
-        .order(egui::Order::Tooltip)
-        .anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -32.0))
-        .interactable(false)
-        .show(ctx, |ui| {
-            Frame::new().fill(Color32::from_rgb(40, 40, 40)).corner_radius(8).inner_margin(vec2(16.0, 10.0)).show(ui, |ui| {
-                ui.label(RichText::new(text).size(BODY).color(Color32::WHITE));
-            });
-        });
-    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    show_message(ctx);
 }
 
 /// A shared side panel's remembered state (`starbase_design::ui::side_panel`, card #54). On the web
