@@ -48,8 +48,7 @@ def run(a, name):
         typ("Colour check")
         s.key("Escape")
         # Insert › Comment (Ctrl+Alt+M) is how Sheets adds one; File › Version history draws the dots.
-        s.click_text("File")
-        s.click_text("Version history")
+        s.click_text("save-icon")  # opens the Version history panel
         time.sleep(1.5)
         s.shot(f"{a.browser}-sheets")
         return colours(s, name, a.user)
@@ -85,7 +84,7 @@ def main() -> int:
     ap.add_argument("--testn", required=True)
     ap.add_argument("--user", default="ada")
     ap.add_argument("--password")
-    ap.add_argument("--name", default="Ada Lovelace", help="display name before the rename")
+    ap.add_argument("--name", default="Ada", help="display name before the rename")
     ap.add_argument("--file", default=None)
     ap.add_argument("--doc", default=None)
     ap.add_argument("--browser", default="chromium")
