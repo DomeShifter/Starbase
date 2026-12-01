@@ -36,7 +36,7 @@ const fn c(name: &'static str, light: (crate::Hex, crate::Hex), dark: (crate::He
 pub const LABEL_COLOURS: [LabelColour; 12] = [
     c("Red", (0xC5221F, 0xFCE8E6), (0xF6AEA9, 0x4A2422)),
     c("Orange", (0xA94D06, 0xFDEBD9), (0xFDBA74, 0x4A3018)),
-    c("Yellow", (0x7A5F00, 0xFBF1C7), (0xFDD663, 0x433A12)),
+    c("Yellow", (0x7A5F00, 0xFBF1C7), (0xFDE047, 0x433A12)),
     c("Olive", (0x556300, 0xEEF2D3), (0xC6D77A, 0x363D17)),
     c("Green", (0x137333, 0xE2F3E6), (0x81C995, 0x1E3A26)),
     c("Teal", (0x00695C, 0xDDF2EF), (0x7FD3C6, 0x173A36)),

@@ -145,6 +145,7 @@ fn month_menu(ui: &mut Ui, month: &mut i64, target: &mut dyn FnMut(&str, Rect)) 
             }
         })
         .response;
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Month"));
     target("date-picker:month", response.rect);
 }
 
