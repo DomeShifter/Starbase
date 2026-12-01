@@ -82,7 +82,6 @@ def run(browser, testn):  # Photos has no light theme: dark only
         s.click_text("viewer:info:edit:caption")  # leaving the field saves it
         ok = s.wait_for(lambda: server_title(requests, base, file_id) == "Smoke title", secs=10)
         print(f"SMOKE {browser}: typed title reached the saved info = {bool(ok)}", flush=True)
-        print("DBG server title after click-away:", repr(server_title(requests, base, file_id)), flush=True)
         s.shot("photos-info-saved-" + browser)
         # the hook reports viewer=None while a save is in flight; the saved Title is checked in the shot below
         # #380 follow-up: leaving the Title box must NOT close the viewer (it used to land on the folder link).
@@ -92,30 +91,24 @@ def run(browser, testn):  # Photos has no light theme: dark only
         s.click_text("viewer:info:field:caption")
         subprocess.run(["xdotool", "type", "--delay", "40", "draft"]); time.sleep(0.3)
         s.shot("photos-info-caption-typing-" + browser)
-        print("DBG before Escape: info=", s.snapshot("home.photos.viewer.info"), "edit=", s.snapshot("home.photos.viewer.info_edit"), flush=True)
         s.key("Escape")  # Escape drops the typing (nothing saved) and keeps the viewer open
         time.sleep(1)
-        print("DBG after Escape: info_edit=", s.snapshot("home.photos.viewer.info_edit"), "viewer=", str(s.snapshot("home.photos.viewer"))[:80], flush=True)
         s.shot("photos-info-after-escape-" + browser)
         esc_ok = s.snapshot("home.photos.viewer.info_edit") is None and s.snapshot("home.photos.viewer.info") is True
         print(f"{'OK' if esc_ok else 'FAIL'} {browser}: Escape in the Description box cancels it and keeps Info open", flush=True)
-        print("DBG title rows:", [r for r in (s.snapshot("home.photos.viewer.info_rows") or []) if "itle" in str(r)], "detail:", str(s.snapshot("home.photos.viewer.info_detail"))[:160], flush=True)
         if not esc_ok:
             s.click_text("viewer:info")  # Info was closed by the Escape: open it again for the next steps
         # Tab saves the typed Title and moves on to the next box; Escape on that box cancels without closing.
         s.click_text("viewer:info:edit:title")
         subprocess.run(["xdotool", "key", "ctrl+a"]); subprocess.run(["xdotool", "type", "--delay", "40", "Tabbed"]); time.sleep(0.3)
         s.shot("photos-info-before-tab-" + browser)
-        print("DBG before Tab: viewer=", s.snapshot("home.photos.viewer") is not None, "edit=", s.snapshot("home.photos.viewer.info_edit"), flush=True)
         s.key("Tab")
         time.sleep(0.3)
-        print("DBG just after Tab: viewer=", s.snapshot("home.photos.viewer") is not None, "edit=", s.snapshot("home.photos.viewer.info_edit"), flush=True)
         s.shot("photos-info-just-after-tab-" + browser)
         ok = s.wait_for(lambda: server_title(requests, base, file_id) == "Tabbed", secs=10)
         time.sleep(1)
         s.shot("photos-info-tab-saved-" + browser)  # LOOK: the Title box shows "Tabbed"
         ed = s.snapshot("home.photos.viewer.info_edit")
-        print("DBG after Tab: detail title=", str(s.snapshot("home.photos.viewer.info_detail"))[:400], flush=True)
         print(f"SMOKE {browser}: Tab saved title={bool(ok)} next edit={ed}", flush=True)
         assert ok and s.snapshot("home.photos.viewer") is not None, "Tab did not save / closed the viewer"
         subprocess.run(["xdotool", "type", "--delay", "40", "nope"]); time.sleep(0.3)
