@@ -1321,14 +1321,15 @@ impl Editor {
         house::caps(ui, "Quick fixes");
         ui.horizontal_wrapped(|ui| {
             let auto =
-                ui.add(house::quiet_with(None, "Auto fix", false)).on_hover_text("Set brightness, contrast and colour balance from the picture");
+                ui.add(quick_fix("Auto fix", false)).on_hover_text("Set brightness, contrast and colour balance from the picture");
             self.hits[0] = Some(auto.rect);
             house::target(ui.ctx(), "photo_edit:auto", auto.rect);
             if auto.clicked() {
                 self.auto();
             }
             let possible = self.red_eye_possible();
-            let (clicked, rect) = chip_rect(ui, "Red eye", self.red_eye_on && possible);
+            let red = ui.add(quick_fix("Red eye", self.red_eye_on && possible));
+            let (clicked, rect) = (red.clicked(), red.rect);
             self.hits[1] = Some(rect);
             house::target(ui.ctx(), "photo_edit:red_eye", rect);
             if clicked && possible {
@@ -1701,7 +1702,10 @@ fn drag_crop(c: Crop, g: Grab, dx: f32, dy: f32, aspect: Option<f32>, frame: f32
 /// stops (-5..+5), so it is shown times 20.
 fn shown(exposure: bool, v: f32) -> String {
     let v = if exposure { v * 20.0 } else { v };
-    format!("{:+}", v.round() as i32)
+    match v.round() as i32 {
+        0 => "0".to_string(),
+        n => format!("{n:+}"),
+    }
 }
 
 /// A slider row: the label, its value at the right, the shared slider under them (filled from
@@ -1715,6 +1719,12 @@ fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, min: f32, max: f32, (defaul
 }
 
 /// A pill-shaped choice (aspect presets, Red eye): the shared quiet button, lit when `on`.
+/// A Quick fixes button: the house outlined pill in the editor's accent, filled while it is on.
+fn quick_fix(label: &str, on: bool) -> starbase_design::ui::Pill {
+    let pill = house::secondary_in(label, paint::accent());
+    if on { pill.fill(paint::accent().gamma_multiply(0.25)) } else { pill }
+}
+
 fn chip_rect(ui: &mut Ui, label: &str, on: bool) -> (bool, Rect) {
     let r = ui.add(house::quiet_with(None, label, on));
     (r.clicked(), r.rect)

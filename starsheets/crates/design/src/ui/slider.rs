@@ -87,12 +87,15 @@ impl<'a> Slider<'a> {
         let mut r = ui
             .scope(|ui| {
                 ui.spacing_mut().slider_width = w;
-                // egui paints only the rail; the fill and the handle are painted below.
+                // egui paints nothing (its rail is thick and its handle a big ringed disc): the thin
+                // rail, the fill and the small round handle are all painted below.
                 let vis = &mut ui.visuals_mut().widgets;
-                for s in [&mut vis.inactive, &mut vis.hovered, &mut vis.active] {
-                    s.bg_fill = self.rail;
-                    s.weak_bg_fill = self.rail;
-                    s.fg_stroke = Stroke::new(1.0, self.ink);
+                for s in [&mut vis.inactive, &mut vis.hovered, &mut vis.active, &mut vis.noninteractive, &mut vis.open] {
+                    s.bg_fill = Color32::TRANSPARENT;
+                    s.weak_bg_fill = Color32::TRANSPARENT;
+                    s.fg_stroke = Stroke::NONE;
+                    s.bg_stroke = Stroke::NONE;
+                    s.expansion = 0.0;
                 }
                 let mut s = egui::Slider::new(v, min..=max).show_value(false).trailing_fill(false).text("");
                 if let Some(step) = self.step {
@@ -136,17 +139,23 @@ impl<'a> Slider<'a> {
         let (from, now) = (geo.x(self.fill_from()), geo.x(*v));
         let y = r.rect.center().y;
         let p = ui.painter_at(r.rect.expand(2.0));
-        p.rect_filled(Rect::from_min_max(pos2(from.min(now), y - 2.0), pos2(from.max(now), y + 2.0)), 0.0, self.ink);
+        p.rect_filled(Rect::from_min_max(pos2(geo.x0, y - RAIL / 2.0), pos2(geo.x1, y + RAIL / 2.0)), RAIL / 2.0, self.rail);
+        p.rect_filled(Rect::from_min_max(pos2(from.min(now), y - RAIL / 2.0), pos2(from.max(now), y + RAIL / 2.0)), 0.0, self.ink);
         if self.fill == Fill::Centre && min < 0.0 && max > 0.0 {
             p.line_segment([pos2(from, y - 5.0), pos2(from, y + 5.0)], Stroke::new(1.0, Color32::from_white_alpha(110)));
         }
-        p.circle_filled(pos2(now, y), radius + if r.hovered() || r.dragged() { 1.0 } else { 0.0 }, self.ink);
+        p.circle_filled(pos2(now, y), HANDLE + if r.hovered() || r.dragged() { 1.0 } else { 0.0 }, self.ink);
         if *v != before {
             r.mark_changed();
         }
         r
     }
 }
+
+/// Height of the painted rail and its fill, in points.
+const RAIL: f32 = 4.0;
+/// Radius of the painted round handle (one point more while hovered or dragged).
+const HANDLE: f32 = 6.5;
 
 /// Arrow presses this frame (right/up = +1, left/down = -1) and whether Shift came with them.
 /// Shift is read from each key event's own modifiers, not `i.modifiers`: in a browser a quick

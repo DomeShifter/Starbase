@@ -105,6 +105,16 @@ def main():
     S.click_text("Reset all edits"); time.sleep(1)
     e = ed().get("edits") or {}
     rec("Reset all edits clears every slider", all((e.get(k) or 0) == 0 for k in ("contrast", "tint", "saturation", "shadows")))
+    # Smoke (card 109): the wheel scrolls the panel under the pointer (a short window so it overflows).
+    S.pg.set_viewport_size({"width": 1280, "height": 560}); time.sleep(2)
+    y0 = (tgt("photo_edit:slider:contrast") or [0, None])[1]; pc = tgt("photo_edit:panel")
+    if y0 is None or not pc:
+        rec("wheel scrolls the panel", False, "contrast slider or panel target missing")
+    else:
+        S._at(pc[0], pc[1])
+        for _ in range(3): subprocess.run(["xdotool", "click", "5"], check=True); time.sleep(0.3)
+        time.sleep(1); y1 = (tgt("photo_edit:slider:contrast") or [0, -1e9])[1]
+        rec("wheel scrolls the panel", y1 < y0 - 20, f"contrast y {y0:.0f} -> {y1:.0f}")
     S.hook("home:photos:edit", open=False); time.sleep(1)
     print("RESULT", "PASS" if all(res) else "FAIL"); sys.exit(0 if all(res) else 1)
 
