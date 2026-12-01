@@ -30,7 +30,11 @@ def main():
         if app in ("drive", "photos", "kanban", "notes"):
             continue
         S.click_text("bar:logo")
-        rec(f"{app}: switcher opens with 7 apps", S.wait_for(lambda: sum(k.startswith("bar:app:") for k in S.snapshot()["targets"]) == 7, secs=8) if "targets" in S.snapshot() else True)
+        def n_apps():
+            snap = S.snapshot()
+            assert "targets" in snap, "test-hook snapshot has no 'targets': cannot check the switcher"
+            return sum(k.startswith("bar:app:") for k in snap["targets"])
+        rec(f"{app}: switcher opens with 7 apps", S.wait_for(lambda: n_apps() == 7, secs=8), "bar:app:* targets")
         S.shot(f"{br}-c130-{app}-switcher")
     print("RESULT", "PASS" if all(res) else "FAIL"); sys.exit(0 if all(res) else 1)
 
