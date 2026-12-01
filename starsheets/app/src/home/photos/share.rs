@@ -67,6 +67,7 @@ pub(super) fn my_username() -> String {
     String::new()
 }
 
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 /// The album's link, `…?app=photos&album=OWNER/ID` (my own album's key is just its id).
 fn album_link(key: &str) -> String {
     let key = if key.contains('/') { key.to_string() } else { format!("{}/{key}", my_username()) };
@@ -210,13 +211,12 @@ impl AlbumShare {
             house::target(ctx, "albumshare:link", r.rect);
             if self.link {
                 // The album's address (as Drive's Copy link): Photos opens it by OWNER/ID.
-                let url = album_link(&self.key);
                 let r = ui.add(house::secondary_in("Copy link", house::BLUE));
                 house::target(ctx, "albumshare:copy", r.rect);
                 if r.clicked() {
                     #[cfg(target_arch = "wasm32")]
                     if let Some(w) = web_sys::window() {
-                        let _ = w.navigator().clipboard().write_text(&url);
+                        let _ = w.navigator().clipboard().write_text(&album_link(&self.key));
                     }
                     house::toast(ctx, "Link copied");
                 }

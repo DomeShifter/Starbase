@@ -329,7 +329,7 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
         }
         let al = &all[at];
         let out = json!({"id": al["id"], "name": al["name"], "count": files_of(al).len(), "added": if act == "add" { changed.len() } else { 0 }, "ids": changed,
-            "members": al["members"], "show_places": shows(al, "show_places"), "show_names": shows(al, "show_names")});
+            "members": al["members"], "show_places": shows(al, "show_places"), "show_names": shows(al, "show_names"), "link": al["link"].as_bool() == Some(true)});
         albums::save_for(a, &owner, all)?;
         Ok(out)
     })

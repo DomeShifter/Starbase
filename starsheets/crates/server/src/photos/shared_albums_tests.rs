@@ -222,10 +222,11 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
     let h = post(&app, "/api/photos/albums", "ann", json!({"name": "2 pictures", "files": [a], "hidden": true})).await;
     let hid = h.json["id"].as_str().unwrap().to_string();
     let list = get(&app, "/api/photos/albums", Some("ann"), &[]).await;
-    let ids_in = |k: &str| -> Vec<String> { list.json[k].as_array().into_iter().flatten().filter_map(|c| c["id"].as_str().map(str::to_string)).collect() };
+    let ids_in =
+        |k: &str| -> Vec<String> { list.json[k].as_array().into_iter().flatten().filter_map(|c| c["id"].as_str().map(str::to_string)).collect() };
     assert!(!ids_in("albums").contains(&hid), "{}", list.json);
     assert!(ids_in("albums").contains(&al), "{}", list.json);
-    assert_eq!(ids_in("shared_by_me"), [hid.clone()], "{}", list.json);
+    assert_eq!(ids_in("shared_by_me"), vec![hid.clone()], "{}", list.json);
     assert_eq!(post(&app, &format!("/api/photos/albums/{hid}/delete"), "ann", json!({})).await.status, 200);
 
     // Account removal: off every member list. The owner deleting the album keeps the files.

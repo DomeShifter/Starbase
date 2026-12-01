@@ -175,6 +175,7 @@ pub(in crate::home) struct Albums {
     pub(super) by_me: Vec<Card>,
     /// An album to open once the Albums page loads, from the link `?album=OWNER/ID`.
     pub(super) link_album: Option<String>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     link_read: bool,
     /// Pictures I see only through a shared album: picture id → the album (OWNER/ID), sent as
     /// `?album=` with its thumbnail, info and faces (the server's album pass).
@@ -527,6 +528,7 @@ impl Albums {
 impl PhotoMode {
     /// Once per page load: the link `?album=OWNER/ID` (Share › Copy link) opens the Albums page,
     /// and the album when its list arrives.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(in crate::home) fn take_album_link(&mut self) {
         if std::mem::replace(&mut self.alb.link_read, true) {
             return;
@@ -546,6 +548,7 @@ impl PhotoMode {
     }
 
     /// The linked album, opened when the Albums list arrives: mine by its id, someone else's by OWNER/ID.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(in crate::home) fn open_linked(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some(k) = self.alb.link_album.take() else { return };
         let Some((owner, id)) = k.split_once('/') else { return };
@@ -1069,7 +1072,10 @@ impl PhotoMode {
                 self.create(ctx, store, &n, false);
             }
             "home:photos:album:open" => {
-                let c = find(&self.alb.albums, &s("album")).or_else(|| find(&self.alb.by_me, &s("album"))).or_else(|| find(&self.alb.shared, &s("album"))).ok_or("no such album")?;
+                let c = find(&self.alb.albums, &s("album"))
+                    .or_else(|| find(&self.alb.by_me, &s("album")))
+                    .or_else(|| find(&self.alb.shared, &s("album")))
+                    .ok_or("no such album")?;
                 self.alb.tab = Tab::Albums;
                 self.open_card(ctx, store, c);
             }
