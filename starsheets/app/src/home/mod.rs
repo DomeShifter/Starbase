@@ -1145,12 +1145,7 @@ impl Home {
     pub(super) fn scope_counts(&self, p: &str) -> (u64, u64) {
         let here = self.files.iter().filter(|f| f.folder == p && self.drive_path(&f.folder)).count() as u64;
         let kids = self.folders.iter().filter(|f| f.path != p && parent_of(&f.path) == p && self.drive_path(&f.path)).count() as u64;
-        let all = if p.is_empty() {
-            let files = self.files.iter().filter(|f| self.drive_path(&f.folder)).count();
-            (files + self.folders.iter().filter(|f| !f.path.is_empty() && self.drive_path(&f.path)).count()) as u64
-        } else {
-            self.subtree_counts().get(p).copied().unwrap_or(0)
-        };
+        let all = self.subtree_counts().get(p).copied().unwrap_or(0);
         (here + kids, all)
     }
 
@@ -1172,6 +1167,10 @@ impl Home {
                     Some(i) => at = &at[..i],
                     None => break,
                 }
+            }
+            // The whole drive ("" = everything, as in_scope reads it).
+            if !path.is_empty() {
+                *counts.entry(String::new()).or_default() += 1;
             }
         };
         for f in self.files.iter().filter(|f| self.drive_path(&f.folder)) {
