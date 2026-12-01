@@ -178,11 +178,11 @@ def check(browser, testn, theme, width, base_mode, full):
             return
         assert ok, "S2 failed, full state: " + str(kb())
         c0 = board_titles()[0][0]
-        i = c0.index("Shared by bob")
-        assert c0[i + 1] == "Shared by ada (your copy)", c0[:6]
+        # Card 172: one card, no "(your copy)" twin; ada's title kept, bob's in a [Clash] note.
+        assert "Shared by ada" in c0 and "Shared by bob" not in c0 and not any("(your copy)" in t for t in c0), c0[:6]
         assert s.wait_text("kanban:merge-notice")
         s.shot(f"S2-notice-{browser}-{theme}-{width}")
-        print(f"{tag} S2 PASS: bob's kept, ada's '(your copy)' right after; note: {kb().get('notice')!r}", flush=True)
+        print(f"{tag} S2 PASS: one card, bob's title in the clash note; note: {kb().get('notice')!r}", flush=True)
         s.click_text("kanban:merge-notice-ok")
         assert s.wait_for(lambda: not kb().get("notice"))
         if not full:
@@ -259,7 +259,9 @@ def check(browser, testn, theme, width, base_mode, full):
         for ch in slow:
             s.pg.keyboard.type(ch)
             time.sleep(0.35)
-        wait_remote()
+        # Card 172: while the new-card panel is still untouched bob's card is taken in silently (no note, no merge);
+        # once typing has begun it is merged or noted. Either way bob's card must be on my board by now.
+        assert s.wait_for(lambda: "Bob added" in cols() or kb().get("changedElsewhere") or (kb().get("merges") or 0) > seen["merges"], secs=12), "S5: bob's card never arrived " + str(kb())[:400]
         s.click_text("kanban:apply-card")
         assert s.wait_for(lambda: not kb().get("dirty") and slow in cols() and "Bob added" in cols(), secs=SAVE_WAIT), "S5 failed, full state: " + str(kb())
         print(f"{tag} S5 PASS: every slowly typed letter kept, bob's card too", flush=True)
