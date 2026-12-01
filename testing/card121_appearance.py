@@ -56,6 +56,25 @@ def main():
         s.click_text("appearance:scheme:light"); time.sleep(1)
         s.pg.keyboard.press("Escape"); s.open("drive", tab="photos"); time.sleep(3)
         rec("Photos under Light: choice light", sc().get("choice") == "light", sc()); s.shot(f"{br}-6-photos-under-light")
+        # the choice reaches Docs and Slides (one shared reader): Dark, Light, Match system
+        def pick(k):
+            s.open("drive", path="/?test"); time.sleep(2)
+            s.click_text("account:avatar", button=3); s.wait_for(lambda: tg().get("appearance:now"), secs=8)
+            s.click_text(f"appearance:scheme:{k}"); time.sleep(1)
+        def app_dark(app):
+            s.open(app); time.sleep(3)
+            if app == "docs": v = s.snapshot("theme.interface"); return None if v is None else v == "dark"
+            return s.snapshot("theme.dark")
+        for k, want in (("dark", True), ("light", False)):
+            pick(k)
+            for app in ("docs", "slides"):
+                got = app_dark(app); rec(f"{k} chosen in Drive: {app} is {k}", got is not None and got == want, got); s.shot(f"{br}-9-{app}-{k}")
+        pick("system")
+        for cs, want in (("dark", True), ("light", False)):
+            s.pg.emulate_media(color_scheme=cs)
+            for app in ("docs", "slides"):
+                got = app_dark(app); rec(f"Match system, browser {cs}: {app}", got is not None and got == want, got)
+        s.pg.emulate_media(color_scheme="light")
         # smoke: click into content, type, wheel
         s.pg.evaluate("localStorage.removeItem('starbase_drive_dark'); localStorage.setItem('starbase.scheme','light')")
         s.open("drive", path="/?test"); time.sleep(2)
