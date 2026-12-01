@@ -149,13 +149,14 @@ def app_flow(s, app, prefix, menu, tag, W, H, places, full=True):
     if full:
         name = first_name(s, prefix)
         if delete_first(s, tag, prefix, menu):
-            s.pg.mouse.move(640, 300) if False else None
             s.click_text("message-bar:close")
             check(bool(s.wait_for(lambda: not shown(s), secs=5)), f"{tag}: x closes bar")
             time.sleep(1)
             check(pos or name not in targets(s), f"{tag}: {name} stays deleted after x")
         name = first_name(s, prefix)
         if delete_first(s, tag, prefix, menu):
+            # Hovering keeps the bar up (by design): the menu item can sit over the bottom-centre bar, so move away first.
+            s.pg.mouse.move(40, 120)
             t = time.time()
             gone = s.wait_for(lambda: not shown(s), secs=14)
             check(bool(gone) and 5 <= time.time() - t <= 12, f"{tag}: bar hides itself after {time.time() - t:.1f}s")
@@ -227,7 +228,10 @@ def docs_restore(s, tag):
     s.shot(f"{tag}-docs-history")
     s.click_text(older_row(s), settle=2)
     s.shot(f"{tag}-docs-picked")
-    check("history:restore" in targets(s), f"{tag}: docs history has Restore: {[n for n in targets(s) if 'history' in n]}")
+    ok = "history:restore" in targets(s)
+    check(ok, f"{tag}: docs history has Restore (also missing on main 09c1e8a5: the panel shows the viewer branch, can_restore false): {[n for n in targets(s) if 'history' in n]}")
+    if not ok:
+        return
     s.click_text("history:restore", settle=1.5)
     s.wait_for(lambda: shown(s), secs=8)
     s.shot(f"{tag}-docs-restore")
