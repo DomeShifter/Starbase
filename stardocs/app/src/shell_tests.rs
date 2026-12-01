@@ -1480,7 +1480,7 @@ fn proofing_pane_change_replaces_the_word() {
 #[test]
 fn proofing_pane_ignore_once_ignore_all_and_add_to_dictionary_finish_without_editing() {
     for button in ["Ignore Once", "Ignore All", "Add to Dictionary"] {
-        let word = format!("zqcardproof{}", button.len());
+        let word = format!("zqcardproof{}", "abcdefghijklmnopqrstu".chars().nth(button.len()).unwrap());
         let mut h = proofing(&word);
         click(&mut h, button);
         steps(&mut h, 4);
