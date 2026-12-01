@@ -654,6 +654,21 @@ pub fn last_char(g: &egui::Galley) -> Option<char> {
 
 #[cfg(test)]
 mod tests {
+    /// One source: a saved colour reaches comments ("Name (user)") and history dots (username),
+    /// a rename (new display name) keeps it, and an account without one is hashed by username.
+    #[test]
+    fn account_colour_is_one_per_account() {
+        let saved = crate::people::css(crate::people::PALETTE[3]);
+        super::know_person("ann", &saved);
+        let want = super::rgb(crate::people::PALETTE[3]);
+        assert_eq!(super::person_colour(&saved, "Ann"), want, "avatar");
+        assert_eq!(super::account_colour("Ann Lee (ann)"), want, "comment");
+        assert_eq!(super::account_colour("ann"), want, "history dot");
+        assert_eq!(super::account_colour("Annie Renamed (ann)"), want, "after a rename");
+        assert_eq!(super::account_colour("Bob (bob)"), super::rgb(crate::people::person_colour("bob")), "no saved colour: username");
+        assert_eq!(super::account_colour("Guest Gail"), super::rgb(crate::people::person_colour("Guest Gail")), "guest: name");
+    }
+
     use super::*;
 
     #[test]
@@ -876,4 +891,79 @@ mod tests {
 /// A picture with the small rounded corners of a thumbnail tile (the map's place markers).
 pub fn small_round(img: egui::Image<'_>) -> egui::Image<'_> {
     img.corner_radius(4)
+}
+
+thread_local! {
+    /// Avatars drawn in the last frames, `(name, #RRGGBB)`: for the apps' test hooks (one colour per person).
+    static AVATARS: std::cell::RefCell<std::collections::BTreeMap<String, String>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// The colour of a person (see [`crate::people`]): their saved `#RRGGBB` when valid, else hashed from `key`.
+pub fn person_colour(saved: &str, key: &str) -> Color32 {
+    rgb(crate::people::fill(saved, key))
+}
+
+thread_local! {
+    /// Saved colours of the accounts this app has seen (`username -> #RRGGBB`): the signed-in
+    /// account, live people, share lists and version history. See [`account_colour`].
+    static PEOPLE: std::cell::RefCell<std::collections::BTreeMap<String, String>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Notes an account's saved colour (empty `saved` is ignored), so its comments and history dots
+/// use it too.
+pub fn know_person(username: &str, saved: &str) {
+    if !username.trim().is_empty() && crate::people::parse(saved).is_some() {
+        PEOPLE.with(|p| p.borrow_mut().insert(username.trim().to_string(), saved.to_string()));
+    }
+}
+
+/// The saved colour of a known account ("" when unknown).
+pub fn known_colour(username: &str) -> String {
+    PEOPLE.with(|p| p.borrow().get(username.trim()).cloned().unwrap_or_default())
+}
+
+/// The ONE colour of a recorded author (a comment's "Name (username)" or history's username):
+/// the account's saved colour when known, else `person_colour(username)`. A bare name that is no
+/// known account (a guest, an old comment) is hashed by that name.
+pub fn account_colour(author: &str) -> Color32 {
+    let hex = account_hex(author);
+    // For the test hooks: history dots show up as "dot:<author>" beside the avatars.
+    AVATARS.with(|a| a.borrow_mut().insert(format!("dot:{}", author.trim()), crate::people::css(hex)));
+    rgb(hex)
+}
+
+/// [`account_colour`] as `#RRGGBB`, for [`avatar`]'s `saved`.
+pub fn account_css(author: &str) -> String {
+    crate::people::css(account_hex(author))
+}
+
+fn account_hex(author: &str) -> crate::Hex {
+    let (_, user) = crate::people::author_parts(author);
+    let key = user.unwrap_or(author.trim());
+    crate::people::fill(&known_colour(key), key)
+}
+
+/// A person's round letter icon: the first letter of `name` in white on their colour (`saved`,
+/// else hashed from `name`). The one avatar every app draws; its colour passes 4.5:1 for the letter.
+pub fn avatar(ui: &mut Ui, name: &str, saved: &str, size: f32) -> Response {
+    let fill = crate::people::fill(saved, name);
+    let (rect, r) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let p = ui.painter();
+    p.circle_filled(rect.center(), size / 2.0, rgb(fill));
+    p.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        crate::people::initial(name),
+        egui::FontId::proportional(size * 0.5),
+        rgb(crate::people::INITIALS),
+    );
+    let label = format!("Avatar {name}");
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    AVATARS.with(|a| a.borrow_mut().insert(name.to_string(), crate::people::css(fill)));
+    r
+}
+
+/// The avatars drawn so far, name -> `#RRGGBB` (test hooks: the same person has the same colour in every app).
+pub fn avatars_drawn() -> Vec<(String, String)> {
+    AVATARS.with(|a| a.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect())
 }

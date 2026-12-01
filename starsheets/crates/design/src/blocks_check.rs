@@ -22,11 +22,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const APP_DIRS: [&str; 3] = ["starsheets/app/src", "stardocs/app/src", "slides/app/src"];
+/// Where only the person-palette kind is checked (the server hands out colours too).
+const SERVER_DIR: &str = "starsheets/crates/server/src";
 
 /// Kinds that count only when a number follows the needle (`.size(14.0)`, not `.size(BODY)`).
 const NUMBER_ONLY: [&str; 2] = ["text-size", "raw-radius"];
 
-const KINDS: [(&str, &[&str]); 8] = [
+const KINDS: [(&str, &[&str]); 9] = [
     ("text-size", &[".size(", "FontId::proportional("]),
     ("raw-button", &["Button::new(", ".button(", ".small_button("]),
     ("raw-textbox", &["TextEdit::singleline(", "TextEdit::multiline(", "text_edit_singleline(", "text_edit_multiline("]),
@@ -46,6 +48,8 @@ const KINDS: [(&str, &[&str]); 8] = [
     ("raw-shadow", &["Shadow {"]),
     ("raw-loading", &["Spinner::new(", ".spinner(", "\"Loading"]),
     ("ok-button", &["\"OK\""]),
+    // a hand-made list of person colours: use starbase_design::people (one colour per person)
+    ("person-palette", &["[Color32; ", "] = [\"#"]),
 ];
 
 /// How often `kind` appears in one line of code.
@@ -115,6 +119,8 @@ fn line_counting() {
     assert_eq!(n(r#"ui.spinner(); ui.label("Loading…")"#), "raw-loading=2");
     assert_eq!(n(r#"house::primary("OK")"#), "ok-button=1");
     assert_eq!(n(r#"house::primary("Okay")"#), "");
+    assert_eq!(n("const DOTS: [Color32; 6] = ["), "person-palette=1");
+    assert_eq!(n(r##"const C: [&str; 2] = ["#D93025", "#188038"];"##), "person-palette=1");
 }
 
 #[test]
@@ -131,6 +137,13 @@ fn no_new_hand_made_ui() {
     let mut files = Vec::new();
     for dir in APP_DIRS {
         rust_files(&root.join(dir), &mut files);
+    }
+    let mut server = Vec::new();
+    rust_files(&root.join(SERVER_DIR), &mut server);
+    for file in &server {
+        let Ok(source) = std::fs::read_to_string(file) else { continue };
+        let n = count_source(&source).get("person-palette").copied().unwrap_or(0);
+        assert_eq!(n, 0, "{}: a hand-made person palette; use starbase_design::people", file.display());
     }
     let mut checked = 0;
     let mut over = Vec::new();

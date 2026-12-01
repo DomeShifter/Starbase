@@ -49,6 +49,9 @@ mod spelling;
 mod testhook;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(any(target_arch = "wasm32", test))]
+#[path = "../../../stardocs/app/src/who.rs"]
+mod who;
 
 // The desktop: the presentation is a local file (`localfile`), or one on a Starbase server this
 // computer is connected to (`connect`, `serverfile`).

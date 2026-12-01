@@ -116,6 +116,13 @@ impl VersionRow {
         format!("{} · {}", self.time, self.who)
     }
 
+    /// The colour dot beside the person who saved it: their account colour (the one the server
+    /// sent, else a steady colour for the name). None when nobody is known ("Someone").
+    pub fn who_dot(&self) -> Option<egui::Color32> {
+        let who = self.who.trim();
+        (!who.is_empty() && !who.eq_ignore_ascii_case("someone")).then(|| super::account_colour(who))
+    }
+
     fn plain(&self) -> bool {
         self.mark == Mark::Saved && self.name.is_none()
     }
@@ -599,8 +606,15 @@ fn row(ui: &mut Ui, look: &Look, r: &VersionRow, st: &mut HistoryState, out: &mu
     let mk = if r.name.is_some() && r.mark == Mark::Saved { Mark::Named } else { r.mark };
     mark(&p, look, pos2(rect.left() + RAIL, rect.center().y), Some(mk));
     let width = rect.width() - TEXT_X - MENU_COLUMN;
-    let line1 = clipped(ui, &r.first_line(), text::NOTE, if picked { look.text } else { look.dim }, width, 1);
-    p.galley(pos2(rect.left() + TEXT_X, rect.center().y - 4.0 - line1.size().y), line1, look.text);
+    let line1 = clipped(ui, &r.first_line(), text::NOTE, if picked { look.text } else { look.dim }, width - 16.0, 1);
+    let line1_at = pos2(rect.left() + TEXT_X, rect.center().y - 4.0 - line1.size().y);
+    let line1_end = line1_at + vec2(line1.size().x, line1.size().y / 2.0);
+    p.galley(line1_at, line1, look.text);
+    if let Some(c) = r.who_dot() {
+        let at = line1_end + vec2(8.0, 0.0);
+        p.circle_filled(at, 4.0, c);
+        out.target(format!("history:dot-{}", r.v), Rect::from_center_size(at, vec2(8.0, 8.0)));
+    }
     let y2 = rect.center().y + 2.0;
     if let Some((v, name)) = st.naming.as_mut().filter(|n| n.0 == r.v) {
         let field = Rect::from_min_size(pos2(rect.left() + TEXT_X, y2 - 2.0), vec2(width, 24.0));

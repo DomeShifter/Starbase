@@ -267,3 +267,16 @@ fn content_rect_leaves_room_for_panel_and_strip() {
         assert!(r.width() > 0.0 && r.height() > 0.0);
     }
 }
+
+#[test]
+fn each_version_shows_its_person_colour_dot() {
+    super::super::know_person("James", "#e8710a");
+    let rows = sample();
+    let ctx = egui::Context::default();
+    let mut st = state();
+    let out = frame(&ctx, vec![], |c| version_history(c, &Look::DARK, area(), &rows, &mut st));
+    assert!(out.targets.iter().any(|t| t.0.starts_with("history:dot-")), "no person dot drawn");
+    assert_eq!(rows[0].who_dot(), Some(super::super::account_colour("James")));
+    let nobody = VersionRow { who: "Someone".into(), ..rows[0].clone() };
+    assert_eq!(nobody.who_dot(), None);
+}

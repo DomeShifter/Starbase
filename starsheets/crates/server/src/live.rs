@@ -741,8 +741,9 @@ impl Room {
                     Some(u) => sync::Person { client: client.clone(), username: u.username, name: u.name, colour: u.colour },
                     None => {
                         self.guests += 1;
-                        let colour = crate::auth::COLOURS[(self.guests as usize - 1) % crate::auth::COLOURS.len()].to_string();
-                        sync::Person { client: client.clone(), username: String::new(), name: format!("Guest {}", self.guests), colour }
+                        let name = format!("Guest {}", self.guests);
+                        let colour = starbase_design::people::css(starbase_design::people::person_colour(&name));
+                        sync::Person { client: client.clone(), username: String::new(), name, colour }
                     }
                 };
                 for (other, c) in &self.clients {

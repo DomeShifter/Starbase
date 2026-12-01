@@ -12,7 +12,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use egui::{Align, Color32, Layout, RichText, Ui, vec2};
+use egui::{Align, Layout, RichText, Ui, vec2};
 use serde_json::{Value as Json, json};
 use wordcraft_ui_egui::WordApp;
 
@@ -98,6 +98,7 @@ fn call(
 }
 
 fn person(p: &Json) -> Person {
+    starbase_design::ui::know_person(p["username"].as_str().unwrap_or(""), p["colour"].as_str().unwrap_or(""));
     Person {
         username: p["username"].as_str().unwrap_or("").into(),
         name: p["name"].as_str().unwrap_or("").into(),
@@ -106,17 +107,8 @@ fn person(p: &Json) -> Person {
     }
 }
 
-fn parse_colour(c: &str) -> Color32 {
-    Color32::from_hex(c).unwrap_or(Color32::from_rgb(0x5F, 0x63, 0x68))
-}
-
 pub(crate) fn avatar(ui: &mut Ui, name: &str, colour: &str, size: f32) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(vec2(size, size), egui::Sense::click());
-    let p = ui.painter();
-    p.circle_filled(rect.center(), size / 2.0, parse_colour(colour));
-    let letter: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
-    p.text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(size * 0.5), Color32::WHITE);
-    r
+    starbase_design::ui::avatar(ui, name, colour, size)
 }
 
 fn pick(ui: &mut Ui, id: &str, width: f32, current: &mut usize, labels: &[&str]) {

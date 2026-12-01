@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use egui::{Align2, Color32, RichText, Sense, Ui, vec2};
+use egui::{Color32, RichText, Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
 use wasm_bindgen::JsCast;
 
@@ -16,7 +16,7 @@ use crate::house;
 use crate::theme;
 
 /// Colours people can pick (the same ones the server hands out).
-const COLOURS: [&str; 8] = ["#D93025", "#188038", "#E37400", "#9334E6", "#007B83", "#E52592", "#B06000", "#5F6368"];
+const COLOURS: [starbase_design::Hex; 8] = starbase_design::people::PALETTE;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Me {
@@ -122,19 +122,12 @@ fn renewing_since() -> Option<f64> {
 }
 
 pub fn parse_colour(hex: &str) -> Color32 {
-    let h = hex.trim_start_matches('#');
-    let p = |i: usize| u8::from_str_radix(h.get(i..i + 2).unwrap_or("80"), 16).unwrap_or(0x80);
-    Color32::from_rgb(p(0), p(2), p(4))
+    starbase_design::ui::person_colour(hex, "")
 }
 
 /// A round avatar with the first letter of `name`. Returns its response (hover, click).
 pub fn avatar(ui: &mut Ui, name: &str, colour: &str, size: f32) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-    let p = ui.painter();
-    p.circle_filled(rect.center(), size / 2.0, parse_colour(colour));
-    let letter: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
-    p.text(rect.center(), Align2::CENTER_CENTER, letter, egui::FontId::proportional(size * 0.5), Color32::WHITE);
-    r
+    starbase_design::ui::avatar(ui, name, colour, size)
 }
 
 /// Shown when a save was refused or a re-read found newer values (another device changed them).
@@ -263,7 +256,9 @@ pub fn me_ui(ui: &mut Ui) {
                 ui.add_space(house::S);
                 ui.label(RichText::new(format!("Hi, {}!", me.name)).size(22.0).color(theme::text()));
                 ui.add_space(house::M);
-                if ui.add(house::secondary("Your name and colour")).clicked() {
+                let profile = ui.add(house::secondary("Your name and colour"));
+                house::target(ui.ctx(), "account:profile", profile.rect);
+                if profile.clicked() {
                     ask(ui, "profile");
                     ui.close();
                 }
@@ -704,6 +699,7 @@ pub struct Account {
 fn me_from(v: &Json) -> Option<Me> {
     let u = v.as_object()?;
     let s = |k: &str| u.get(k).and_then(Json::as_str).unwrap_or("").to_string();
+    starbase_design::ui::know_person(&s("username"), &s("colour"));
     Some(Me {
         username: s("username"),
         name: s("name"),
@@ -2779,7 +2775,7 @@ impl Account {
             house::gap(ui);
             house::label(ui, "Colour", "");
             ui.horizontal_wrapped(|ui| {
-                for c in COLOURS {
+                for c in &COLOURS.map(starbase_design::people::css) {
                     let picked = self.colour.eq_ignore_ascii_case(c);
                     let (rect, r) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
                     ui.painter().circle_filled(rect.center(), 12.0, parse_colour(c));

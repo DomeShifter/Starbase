@@ -1365,6 +1365,8 @@ impl Shell {
     fn comments_panel(&mut self, app: &mut WordApp, ui: &mut Ui) {
         const ID: &str = "docs-comments";
         app.set_comments_hosted(true);
+        // One colour per account: comment avatars match the account avatar and history dots.
+        app.set_person_colour(starbase_design::ui::account_colour);
         let ctx = ui.ctx().clone();
         let mut open = app.session.view.comments_pane;
         let area = ui.available_rect_before_wrap();
