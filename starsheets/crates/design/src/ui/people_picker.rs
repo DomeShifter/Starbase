@@ -225,7 +225,7 @@ impl PeoplePicker {
                         ui.spacing_mut().item_spacing.x = space::M;
                         let tick = ui.checkbox(&mut on, "");
                         let named = format!("Give {}", p.shown());
-                        tick.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, &named));
+                        tick.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &named));
                         if tick.changed() {
                             toggle = Some(p.username.clone());
                         }
@@ -255,7 +255,7 @@ impl PeoplePicker {
                                     })
                                     .response;
                                 let what = format!("Access for {}", p.shown());
-                                menu.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, &what));
+                                menu.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &what));
                                 menu.rect
                             })
                             .inner;
