@@ -168,6 +168,7 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
         .is_some_and(|e| e.style().get_property_value("display").is_ok_and(|v| v != "none" && !v.is_empty()));
     json!({
+        "scheme": crate::appearance::test_state(),
         "shown": app_shown(),
         "signedIn": me().is_some(),
         "user": me().map(|m| json!({ "username": m.username, "name": m.name })),
@@ -1645,20 +1646,7 @@ impl Account {
                 return;
             }
             if self.settings_tab == 0 {
-                let mut dark = crate::theme::drive_dark();
-                house::section(ui, "Appearance");
-                house::gap(ui);
-                let r = house::switch_row(
-                    ui,
-                    "settings:dark",
-                    "Dark appearance",
-                    "Saved in this browser. Photos always uses the dark appearance.",
-                    &mut dark,
-                    true,
-                );
-                if r.changed() {
-                    crate::theme::set_drive_dark(dark);
-                }
+                crate::appearance::ui(ui);
             } else if self.settings_tab == 2 {
                 self.folders_ui(ui, ctx);
             } else {

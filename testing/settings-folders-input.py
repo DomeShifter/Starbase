@@ -56,7 +56,7 @@ def check_scroll(browser, testn):
             added.append(name)
         s.pg.reload(); s.open("drive")
         s.click_text("account:avatar", button=3)
-        assert s.wait_for(lambda: tg().get("settings:dark"), secs=6), "Settings did not open"
+        assert s.wait_for(lambda: tg().get("appearance:now"), secs=6), "Settings did not open"
         s.click_text("tab:Folders")
         assert s.wait_for(lambda: tg().get("settings:folders:drive:list"), secs=8)
         rows = lambda: [k for k in tg() if k.startswith("settings:folders:drive:row:") and k.count(":") == 4]  # noqa: E731
@@ -94,7 +94,7 @@ def check(browser, testn, folder):
                     call("DELETE", f"api/library-paths/{kind}/{e['id']}", None)
                 call("POST", f"api/library-paths/{kind}", {"path": "ada"})
         s.click_text("account:avatar", button=3)
-        assert s.wait_for(lambda: tg("settings:dark"), secs=6), "Settings did not open"
+        assert s.wait_for(lambda: tg("appearance:now"), secs=6), "Settings did not open"
         s.click_text("tab:Folders")
         assert s.wait_for(lambda: tg("settings:folders:drive") and tg("settings:folders:photos"), secs=8), "two lists missing"
         s.shot(f"{browser}-folders-start")
@@ -218,7 +218,7 @@ def check_bob(browser, testn, folder):
             r = call(method, f"api/library-paths/photos/{ada_id}", body)
             assert r[0] in (403, 404), (method, r)
         s.click_text("account:avatar", button=3)
-        assert s.wait_for(lambda: tg("settings:dark"), secs=6), "Settings did not open"
+        assert s.wait_for(lambda: tg("appearance:now"), secs=6), "Settings did not open"
         s.click_text("tab:Folders")
         assert s.wait_for(lambda: tg("settings:folders:drive"), secs=8), "bob: lists missing"
         assert not any(f"ada/{folder}" in k for k in (s.snapshot("targets") or {})), "bob sees ada's row"

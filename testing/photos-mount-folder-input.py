@@ -48,7 +48,7 @@ def check(browser, testn):
             s.pg.evaluate("p => fetch(p, {method: 'DELETE', credentials: 'same-origin'})", f"/api/library-paths/photos/{e['id']}")
         before = len(json.loads(api0("/api/photos?all=1")) if api0("/api/photos?all=1").startswith("[") else [])
         s.click_text("account:avatar", button=3)
-        assert s.wait_for(lambda: tg("settings:dark"), secs=8), "Settings did not open"
+        assert s.wait_for(lambda: tg("appearance:now"), secs=8), "Settings did not open"
         s.click_text("tab:Folders")
         assert s.wait_for(lambda: tg(f"{P}:add"), secs=8), "no Add"
         s.click_text(f"{P}:add")

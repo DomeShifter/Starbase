@@ -17,8 +17,8 @@ def check(browser, testn):
         tg = lambda n: (s.snapshot("targets") or {}).get(n)  # noqa: E731
         s.pg.set_viewport_size({"width": 640, "height": 700}); time.sleep(1)
         s.click_text("account:avatar", button=3)
-        assert s.wait_for(lambda: tg("settings:dark"), secs=8)
-        s.click_text("settings:dark"); time.sleep(1)
+        assert s.wait_for(lambda: tg("appearance:now"), secs=8)
+        s.click_text("appearance:now"); time.sleep(1)
         s.click_text("tab:Folders"); s.pg.mouse.move(320, 400); s.pg.mouse.wheel(0, 600); time.sleep(1); s.click_text(f"{P}:add")
         assert s.wait_for(lambda: tg(f"{P}:use"), secs=10)
         s.shot(f"{browser}-n-open")

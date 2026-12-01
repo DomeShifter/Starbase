@@ -41,8 +41,8 @@ def main():
     S = ui.Session(br, base=base); S.sign_in("ada"); S.open("drive"); time.sleep(2)
     if theme == "dark":
         S.click_text("account:avatar", button=3)
-        S.wait_for(lambda: (S.snapshot().get("targets") or {}).get("settings:dark"), secs=8)
-        S.click_text("settings:dark"); S.key("Escape"); time.sleep(1)
+        S.wait_for(lambda: (S.snapshot().get("targets") or {}).get("appearance:now"), secs=8)
+        S.click_text("appearance:now"); S.key("Escape"); time.sleep(1)
     made = S.pg.evaluate("""b => fetch('api/files?name=kns-'+Date.now()+'.kanban&folder=&as_is=1', {method:'POST', body: b}).then(r => r.json())""", json.dumps(BOARD))
     S.open(path=f"/?test&board={made['id']}"); S.wait_for(lambda: len(visible(S)) == 4, secs=30)
     print("all cards:", visible(S), flush=True)

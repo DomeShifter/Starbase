@@ -9,7 +9,7 @@ def bob_view(br, theme, tag, narrow=False):
         if narrow: s.click_text("workspace:switch") if "drive:extra:Media" not in s.snapshot()["targets"] and "workspace:switch" in s.snapshot()["targets"] else None
         s.click_text("drive:extra:Media"); time.sleep(2)
         t = s.snapshot()["targets"]; assert "item:Holiday" in t and "item:dates-01.jpg" in t, sorted(t)
-        if theme == "dark": s.click_text("account:avatar"); s.click_text("Settings\u2026"); s.click_text("tab:Appearance"); s.click_text("settings:dark"); time.sleep(1); s.key("Escape"); time.sleep(1)
+        if theme == "dark": s.click_text("account:avatar"); s.click_text("Settings\u2026"); s.click_text("tab:Appearance"); s.click_text("appearance:now"); time.sleep(1); s.key("Escape"); time.sleep(1)
         s.right_click_xy(*s._locate("item:dates-01.jpg")); time.sleep(1)
         m = {x["label"]: x for x in s.snapshot()["home"]["menu"]}; print(tag, "menu labels", list(m))
         s.shot(tag + "-ctx"); s.key("Escape"); time.sleep(0.5)

@@ -18,7 +18,9 @@ pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};
 mod view_bar;
 pub use view_bar::*;
+mod info_card;
 pub mod version_history;
+pub use info_card::info_card;
 
 const fn rgb(hex: crate::Hex) -> Color32 {
     let [r, g, b] = crate::parts(hex);

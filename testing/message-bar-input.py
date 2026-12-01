@@ -290,7 +290,7 @@ def settings_undo(s, tag):
     tg = lambda: s.snapshot("targets") or {}
     s.open("drive"); time.sleep(2)
     s.click_text("account:avatar", button=3)
-    check(bool(s.wait_for(lambda: tg().get("settings:dark"), secs=8)), f"{tag}: Settings opens")
+    check(bool(s.wait_for(lambda: tg().get("appearance:now"), secs=8)), f"{tag}: Settings opens")
     s.click_text("tab:Folders")
     s.wait_for(lambda: tg().get(f"{P}:remove:ada"), secs=4)
     if tg().get(f"{P}:remove:ada"):
@@ -309,8 +309,8 @@ def settings_undo(s, tag):
     s.shot(f"{tag}-settings-bar")
     check(bool(ok), f"{tag}: Settings shows the shared bar with Undo")
     if ok:
-        dlg = tg().get("settings:dark"); bar = tg().get("message-bar")
-        print("  settings:dark", dlg, "bar", bar, flush=True)
+        dlg = tg().get("appearance:now"); bar = tg().get("message-bar")
+        print("  appearance:now", dlg, "bar", bar, flush=True)
         s.click_text("message-bar:action", settle=3)
         s.shot(f"{tag}-settings-undone")
         check(bool(s.wait_for(lambda: "message-bar:action" not in tg(), secs=15)), f"{tag}: Settings Undo done, the Undo bar is replaced by 'Folder removed'")

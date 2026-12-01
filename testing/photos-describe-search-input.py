@@ -24,7 +24,7 @@ def launcher():
 def settings_photos(S):
     tg = lambda: S.snapshot("targets") or {}
     S.click_text("account:avatar", button=3)
-    assert S.wait_for(lambda: tg().get("settings:dark"), secs=8), "Settings did not open"
+    assert S.wait_for(lambda: tg().get("appearance:now"), secs=8), "Settings did not open"
     S.click_text("tab:Photos")
     assert S.wait_for(lambda: (S.snapshot("account.aiTags") or {}).get("loaded"), secs=10), "AI part missing"
     time.sleep(1)
@@ -59,7 +59,7 @@ def run(br, base, rec):
             rec(f"{br}: explanation mentions {w!r}", w in (d.get("help") or ""))
         S.shot(f"{p}-1-owner-settings")
         reach_switch(S, br, rec, "light")
-        S.click_text("tab:Appearance"); time.sleep(0.5); S.click_text("settings:dark"); time.sleep(1)
+        S.click_text("tab:Appearance"); time.sleep(0.5); S.click_text("appearance:now"); time.sleep(1)
         S.click_text("tab:Photos"); time.sleep(1)
         reach_switch(S, br, rec, "dark")
         S.pg.set_viewport_size({"width": 640, "height": 700}); time.sleep(1.5)
