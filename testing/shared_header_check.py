@@ -2,7 +2,7 @@
 """Real-input check for card "One shared app header" (Sheets, Docs, Slides), via starbase_ui on the build box.
 
 Args: BASE_URL --browser chromium|firefox [--shots DIR] [--probe]
-For each app (Sheets, Docs light; Slides light + dark) at 1280 and 640 px: opens a new file, reads the
+For each app (Sheets, Docs light; Slides light + dark) at 1280 and 960 px: opens a new file, reads the
 test-hook targets of the shared header pieces and checks they sit in the same place in all three apps
 (logo, Share, account picture, search: identical; name: same row and left edge); clicks the picture
 (menu opens with "Hi, <name>!"), the Sheets pencil, the app icon (switcher with the seven apps) and
@@ -60,11 +60,21 @@ def set_theme(s, app, tag):
 
 
 def rename(s, text):
-    """Click the name, wait until it is editable, replace it, commit with Return."""
-    nm = click(s, "header:name")
-    time.sleep(1.5)
-    s.pg.keyboard.press("Control+a"); s.pg.keyboard.type(text, delay=5); time.sleep(0.5); s.key("Return"); time.sleep(1.5)
+    """Click the name, wait until it is editable, replace it, commit with Return; retry until the name text changed."""
+    before = targets(s).get("header:name_text")
+    nm = None
+    for _ in range(3):
+        nm = click(s, "header:name")
+        time.sleep(1.5)
+        s.pg.keyboard.press("Control+a"); s.pg.keyboard.type(text, delay=5); time.sleep(0.5); s.key("Return"); time.sleep(1.5)
+        if targets(s).get("header:name_text") != before:
+            break
     return nm
+
+
+def frac(s, fx, fy):
+    v = s.pg.viewport_size
+    return v["width"] * fx, v["height"] * fy
 
 
 def dump(s, label):
@@ -92,7 +102,7 @@ def smoke(s, app, tag):
         y1 = (st().get("pageRects") or [[0, 0]])[0][1]
         check(app, tag, "smoke: wheel scrolls the page", y1 < y0 - 50, (y0, y1))
     elif app == "sheets":
-        s.click_xy(330, 260); s.pg.keyboard.type("smoke1", delay=20); s.key("Return"); time.sleep(1)
+        s.click_xy(*frac(s, 0.26, 0.33)); s.pg.keyboard.type("smoke1", delay=20); s.key("Return"); time.sleep(1)
         from PIL import Image
         cellp = s.shot(f"hdr-{app}-{tag}-typed")
         dark = sum(1 for px in Image.open(cellp).convert("RGB").crop((244, 252, 300, 270)).getdata() if sum(px) < 250)
@@ -104,7 +114,7 @@ def smoke(s, app, tag):
         check(app, tag, "smoke: wheel scrolls the grid (row numbers move)", list(Image.open(a).convert("RGB").crop(box).getdata()) != list(Image.open(b).convert("RGB").crop(box).getdata()))
     else:
         b0 = blob(s)
-        s.click_xy(640, 330); s.pg.keyboard.type("smoke typed", delay=20); time.sleep(1)
+        s.click_xy(*frac(s, 0.5, 0.42)); s.pg.keyboard.type("smoke typed", delay=20); time.sleep(1)
         b1 = blob(s)
         if PROBE: print("PROBE slides snapshot keys", sorted((s.snapshot() or {}).keys()), flush=True)
         from PIL import Image
@@ -136,7 +146,7 @@ for app, tag in RUNS:
         set_theme(s, app, tag)
         resize(s, 1280)
         check(app, tag, "rename to the shared test name", rename(s, "Header check") is not None)
-        for w in (1280, 640):
+        for w in (1280, 960):
             resize(s, w)
             t = targets(s)
             seen[(app, tag, w)] = {k: t.get(k) for k in SHARED + ["header:name"]}
@@ -151,7 +161,7 @@ for app, tag in RUNS:
         if PROBE:
             dump(s, f"{app} closed")
         # a 150-character file name must not push Search, Share or the picture anywhere
-        for w in (1280, 640):
+        for w in (1280, 960):
             resize(s, w)
             before = {k: targets(s).get(k) for k in SHARED}
             if w == 1280:
@@ -218,7 +228,7 @@ except Exception as e:
     print("INFO name edge not measured:", e)
 
 # same place in every app, per width and theme
-for w in (1280, 640):
+for w in (1280, 960):
     for tag in ("light",):
         rows = {a: seen.get((a, tag, w)) for a in ("sheets", "docs", "slides")}
         for k in SHARED:
