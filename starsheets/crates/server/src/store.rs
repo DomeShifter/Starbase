@@ -1872,13 +1872,17 @@ impl Store {
                 for name in &present {
                     let Ok(m) = fs::symlink_metadata(bin_of(name).join(name)) else { continue };
                     let info = bins.get(&self.bin_key(&space, name)).cloned().unwrap_or(json!({}));
-                    out.push(json!({
+                    let mut item = json!({
                         "name": name,
                         "original": info.get("original").cloned().unwrap_or(json!(name)),
                         "deleted": deleted_at(&bins, name),
                         "folder": m.is_dir(),
-                        "restoring": busy(&bins, name),
-                    }));
+                    });
+                    // Only while it is being put back (the listing stays as before otherwise).
+                    if busy(&bins, name) {
+                        item["restoring"] = json!(true);
+                    }
+                    out.push(item);
                 }
                 out.sort_by(|a, b| b["deleted"].as_f64().unwrap_or(0.0).total_cmp(&a["deleted"].as_f64().unwrap_or(0.0)));
                 ok(Value::Array(out))
@@ -2574,7 +2578,7 @@ mod tests {
         );
         store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
         let (_, v) = call(&store, "GET", "bin?space=ann");
-        assert_eq!((v[0]["name"].as_str(), v[0]["restoring"].as_bool()), (Some("Old"), Some(false)), "{v}");
+        assert_eq!((v[0]["name"].as_str(), v[0]["restoring"].as_bool()), (Some("Old"), None), "{v}");
         assert!(!store.full(&target).exists(), "the empty claim goes");
         assert!(store.load_json(&store.bin_index_path())["ann/Old"].get("restoring").is_none());
         let t0 = std::time::Instant::now();
