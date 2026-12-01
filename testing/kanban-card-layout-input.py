@@ -80,6 +80,9 @@ def check(br, testn, theme="light"):
             d, side = tg().get("kanban:card-description") or [0, 0, 0, 0], tg().get("kanban:card-side") or [0, 0, 0, 0]
             rec(f"{w}x{h} notes >= 140 tall", d[3] >= 139, str(d))
             rec(f"{w}x{h} right column placed", side[0] > d[0] + d[2] if w >= 700 else side[1] > d[1], f"{side} vs {d}")
+            lab, col = tg().get("kanban:card-label"), tg().get("kanban:move")
+            rec(f"{w}x{h} Column drop-down is the house 36 px field, as wide as Label",
+                bool(lab and col) and abs(col[3] - 36) < 2 and abs(col[0] - lab[0]) < 2 and abs(col[2] - lab[2]) < 2, f"col {col} label {lab}")
             if (w, h) == (1280, 800):
                 rec("1280x800 notes about 650x470", abs(d[2] - 650) < 30 and abs(d[3] - 470) < 40, str(d))
             s.pg.mouse.move(side[0] + side[2] / 2, side[1] + 20); s.pg.mouse.wheel(0, 600); time.sleep(0.5)

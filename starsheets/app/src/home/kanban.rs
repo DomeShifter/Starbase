@@ -357,20 +357,22 @@ fn card_side(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
         if f.board.columns.len() > 1 {
             ui.add_space(house::S);
             ui.label("Column");
+            // The shared 36 px drop-down field, full width like Label and Due date (mockup E5/E6).
             let valid = !f.card.title.trim().is_empty();
-            let menu = egui::ComboBox::from_id_salt("kanban_card_column")
-                .width(ui.available_width() - 8.0)
-                .selected_text(&f.board.columns[*f.to].name)
-                .show_ui(ui, |ui| {
-                    for (i, column) in f.board.columns.iter().enumerate() {
-                        let option = ui.add_enabled(valid, egui::Button::selectable(i == *f.to, &column.name));
-                        if target(ui, &format!("kanban:move-to:{i}"), option) {
-                            *f.to = i;
-                            ui.close();
-                        }
-                    }
-                });
-            house::target(ui.ctx(), "kanban:move", menu.response.rect);
+            let names: Vec<&str> = f.board.columns.iter().map(|c| c.name.as_str()).collect();
+            let mut to = *f.to;
+            if house::select(ui, "kanban_card_column", ui.available_width(), &mut to, &names, &[]) && valid {
+                *f.to = to;
+            }
+            // The older test names: the field and each choice by its column number.
+            if let Some(r) = house::target_rect(ui.ctx(), "select:kanban_card_column") {
+                house::target(ui.ctx(), "kanban:move", r);
+            }
+            for (i, name) in names.iter().enumerate() {
+                if let Some(r) = house::target_rect(ui.ctx(), &format!("select:kanban_card_column:{name}")) {
+                    house::target(ui.ctx(), &format!("kanban:move-to:{i}"), r);
+                }
+            }
         }
         ui.add_space(house::S);
         let done = f.card.checklist.iter().filter(|(d, _)| *d).count();
