@@ -384,7 +384,7 @@ fn added_folder_is_scanned_at_once(trip_first: bool) {
     mounts::fake_mount(&store, "ann/starbase-mounts/Media");
     if trip_first {
         mounts::set_photos_mode(&store, &ann, mounts::PhotosMode::Only).unwrap();
-    mounts::add_path(&store, &ann, Kind::PhotosOnly, "ann/Trip", "").unwrap();
+        mounts::add_path(&store, &ann, Kind::PhotosOnly, "ann/Trip", "").unwrap();
     } else {
         svc.enable("ann", "ann").unwrap();
     }
@@ -733,7 +733,7 @@ mod http {
         std::fs::create_dir_all(s.full("ann/Photos")).unwrap();
         service(&s).unwrap().enable("ann", "ann").unwrap();
         mounts::set_photos_mode(&s, &ann, mounts::PhotosMode::Only).unwrap();
-    mounts::add_path(&s, &ann, Kind::PhotosOnly, "ann/Photos", "").unwrap();
+        mounts::add_path(&s, &ann, Kind::PhotosOnly, "ann/Photos", "").unwrap();
         mounts::add_path(&s, &ann, Kind::Photos, "ann/starbase-mounts/Media/Images/Sub", "").unwrap();
         let svc = service(&s).unwrap();
         let t = svc.request_scan("ann", true, true);

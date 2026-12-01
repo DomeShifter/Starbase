@@ -162,7 +162,8 @@ pub fn configured_roots(store: &Store, user: &User) -> Option<Roots> {
         // The single-root view of the lists, for older clients: the first Drive folder (the old
         // form's mount) or else the account's own space; Photos the first folder it covers.
         let table = mount_table();
-        let my_files = paths_with(store, user, Kind::Drive, &saved, &table).into_iter().next().map_or(Root::Available(user.username.clone()), |(_, root)| root);
+        let my_files =
+            paths_with(store, user, Kind::Drive, &saved, &table).into_iter().next().map_or(Root::Available(user.username.clone()), |(_, root)| root);
         let photos = photo_scope(store, user).and_then(|roots| roots.into_iter().next()).unwrap_or(Root::Available(user.username.clone()));
         return Some(Roots { my_files, photos });
     }
@@ -349,7 +350,10 @@ fn set_with(store: &Store, user: &User, my_files: Option<&str>, photos: Option<P
             Root::Available(path) => vec![LibraryPath { id: store::random_hex(4), path: path.clone(), label: String::new() }],
             Root::Unavailable => Vec::new(),
         };
-        prefs.insert(PATHS.to_string(), json!(SavedPaths { drive: one(&resolved.my_files), photos: one(&resolved.photos), face_scope, ..SavedPaths::default() }));
+        prefs.insert(
+            PATHS.to_string(),
+            json!(SavedPaths { drive: one(&resolved.my_files), photos: one(&resolved.photos), face_scope, ..SavedPaths::default() }),
+        );
     }
     spaces::save_prefs(store, &user.username, &prefs)?;
     Ok(resolved)
@@ -676,8 +680,11 @@ fn check_path(
     }
     let others = || list.iter().filter(|other| Some(other.id.as_str()) != skip && private_path(&other.path) == private_path(&path));
     if let Some(other) = others().find(|other| within(&path, &other.path)) {
-        let message =
-            if other.path == path { "This folder is already in Folders.".to_string() } else { format!("This is already in Folders, inside {}.", entry_name(other)) };
+        let message = if other.path == path {
+            "This folder is already in Folders.".to_string()
+        } else {
+            format!("This is already in Folders, inside {}.", entry_name(other))
+        };
         return Err(refuse(message, &other.id));
     }
     let contained: Vec<LibraryPath> = others().filter(|other| within(&other.path, &path)).cloned().collect();
@@ -717,10 +724,12 @@ fn take_inside(list: &mut Vec<LibraryPath>, ids: &[String]) -> Vec<(usize, Libra
     removed
 }
 
+#[cfg(test)]
 pub fn add_path(store: &Store, user: &User, kind: Kind, path: &str, label: &str) -> io::Result<LibraryPath> {
     add_path_with(store, user, kind, path, label, &mount_table())
 }
 
+#[cfg(test)]
 fn add_path_with(store: &Store, user: &User, kind: Kind, path: &str, label: &str, table: &MountTable) -> io::Result<LibraryPath> {
     add_path_full(store, user, kind, Add { path, label, ..Add::default() }, table).map(|c| c.entry)
 }
@@ -1670,21 +1679,31 @@ mod tests {
         let bob_lists = json!({"drive": [entry("b1", "bob", "")], "photos": [entry("b2", "bob/Pics", "Mine")], "face_scope": "x"});
         save("bob", bob_lists.clone());
         // Drive [own space, mount, a folder inside My files]; Photos [own space, mount].
-        save("ann", json!({
-            "drive": [entry("d0", "ann", ""), entry("d1", mount, "Media"), entry("d2", "ann/Docs", "")],
-            "photos": [entry("p0", "ann", ""), entry("p1", mount, "")],
-            "face_scope": "keep",
-        }));
-        assert_eq!(paths(&f, &f.ann, Kind::Drive, &table), [("d1".into(), "Media".into(), true)], "own space and folders inside it dropped, mount kept");
+        save(
+            "ann",
+            json!({
+                "drive": [entry("d0", "ann", ""), entry("d1", mount, "Media"), entry("d2", "ann/Docs", "")],
+                "photos": [entry("p0", "ann", ""), entry("p1", mount, "")],
+                "face_scope": "keep",
+            }),
+        );
+        assert_eq!(
+            paths(&f, &f.ann, Kind::Drive, &table),
+            [("d1".into(), "Media".into(), true)],
+            "own space and folders inside it dropped, mount kept"
+        );
         assert_eq!(paths(&f, &f.ann, Kind::Photos, &table), [("p1".into(), String::new(), true)]);
         assert_eq!(photos_mode(&f.store, &f.ann), PhotosMode::All);
         assert!(library_paths_with(&f.store, &f.ann, Kind::PhotosOnly, &table).is_empty());
         // Pictures-only (folders inside My files): "only", same folders and labels, a vanished one kept as unavailable.
-        save("ann", json!({
-            "drive": [entry("d0", "ann", "")],
-            "photos": [entry("p1", mount, ""), entry("p2", "ann/Pics", "Holiday"), entry("p3", "ann/Gone", ""), entry("p4", "ann/More", "")],
-            "face_scope": "keep",
-        }));
+        save(
+            "ann",
+            json!({
+                "drive": [entry("d0", "ann", "")],
+                "photos": [entry("p1", mount, ""), entry("p2", "ann/Pics", "Holiday"), entry("p3", "ann/Gone", ""), entry("p4", "ann/More", "")],
+                "face_scope": "keep",
+            }),
+        );
         assert_eq!(photos_mode(&f.store, &f.ann), PhotosMode::Only);
         assert_eq!(
             paths(&f, &f.ann, Kind::PhotosOnly, &table),
@@ -1739,8 +1758,14 @@ mod tests {
         // Undo: delete the new one, add each removed one back with its id and place.
         remove_path(&f.store, &f.ann, Kind::Drive, &done.entry.id).unwrap();
         for (at, e) in &done.removed {
-            add_path_full(&f.store, &f.ann, Kind::Drive, Add { path: &e.path, label: &e.label, id: Some(&e.id), at: Some(*at), ..Add::default() }, &table)
-                .unwrap();
+            add_path_full(
+                &f.store,
+                &f.ann,
+                Kind::Drive,
+                Add { path: &e.path, label: &e.label, id: Some(&e.id), at: Some(*at), ..Add::default() },
+                &table,
+            )
+            .unwrap();
         }
         assert_eq!(paths(&f, &f.ann, Kind::Drive, &table), before, "Undo restores ids, labels and order");
         // Photos "only these folders": the same rules inside My files.

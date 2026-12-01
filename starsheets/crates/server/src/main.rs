@@ -3374,34 +3374,48 @@ mod tests {
             async move { send(&app, &ip, m, &uri, &who, &h, v.to_string().into_bytes()).await }
         };
         assert_eq!(send(&app, &ip, "GET", "/api/library-paths", "", &[], vec![]).await.status, 401);
+        // Version 2: My files is never listed; Photos looks in all of it.
         let first = call("GET", "/api/library-paths".into(), ada.clone(), json!({})).await;
-        assert_eq!(first.json["photos"][0]["path"], "ada");
-        // The default is the whole space: drop it before adding a folder inside it.
-        let main = first.json["photos"][0]["id"].as_str().unwrap().to_string();
-        assert_eq!(call("POST", "/api/library-paths/photos".into(), ada.clone(), json!({"path": "ada/Pics"})).await.status, 400);
-        assert_eq!(call("DELETE", format!("/api/library-paths/photos/{main}"), ada.clone(), json!({})).await.status, 200);
-        let added = call("POST", "/api/library-paths/photos".into(), ada.clone(), json!({"path": "ada/Pics", "label": "Pictures"})).await;
+        assert_eq!((first.json["drive"].as_array().map(Vec::len), first.json["photos"].as_array().map(Vec::len)), (Some(0), Some(0)), "{}", first.json);
+        assert_eq!(first.json["photos_mode"], "all");
+        // Inside My files: refused with the exact sentence, for Drive and Photos' added list.
+        for list in ["drive", "photos"] {
+            let r = call("POST", format!("/api/library-paths/{list}"), ada.clone(), json!({"path": "ada/Pics"})).await;
+            assert_eq!((r.status, r.json["error"].as_str(), r.json["inside"].as_str()), (400, Some("This is already in Folders, inside My files."), Some("me")));
+        }
+        assert_eq!(call("POST", "/api/library-paths/photos-mode".into(), ada.clone(), json!({"mode": "sometimes"})).await.status, 400);
+        let only = call("POST", "/api/library-paths/photos-mode".into(), ada.clone(), json!({"mode": "only"})).await;
+        assert_eq!((only.status, only.json["photos_mode"].as_str()), (200, Some("only")));
+        std::fs::create_dir_all(app.store.full("ada/Pics/Trip")).unwrap();
+        let trip = call("POST", "/api/library-paths/photos-only".into(), ada.clone(), json!({"path": "ada/Pics/Trip"})).await;
+        let trip_id = trip.json["entry"]["id"].as_str().unwrap().to_string();
+        // A containing folder: 409 listing what it would remove, then confirmed with remove_inside.
+        let r = call("POST", "/api/library-paths/photos-only".into(), ada.clone(), json!({"path": "ada/Pics"})).await;
+        assert_eq!((r.status, r.json["would_remove"][0]["id"].as_str()), (409, Some(trip_id.as_str())), "{}", r.json);
+        let added = call("POST", "/api/library-paths/photos-only".into(), ada.clone(), json!({"path": "ada/Pics", "label": "Pictures", "remove_inside": true})).await;
         assert_eq!(added.status, 200, "{:?}", added.json);
-        assert_eq!(call("POST", "/api/library-paths/drive".into(), ada.clone(), json!({"path": "ada/Docs"})).await.status, 400);
-        // Overlap, someone else's folder, a path with .. and an unknown list are refused.
-        for (list, path) in [("photos", "ada/Pics/x"), ("photos", "bob/Pics"), ("photos", "ada/../bob/Pics"), ("photos", "ada")] {
+        assert_eq!((added.json["removed"][0]["id"].as_str(), added.json["removed"][0]["at"].as_u64()), (Some(trip_id.as_str()), Some(0)));
+        let id = added.json["entry"]["id"].as_str().unwrap().to_string();
+        let r = call("POST", "/api/library-paths/photos-only".into(), ada.clone(), json!({"path": "ada/Pics/Trip"})).await;
+        assert_eq!((r.status, r.json["error"].as_str(), r.json["inside"].as_str()), (400, Some("This is already in Folders, inside Pictures."), Some(id.as_str())));
+        // Someone else's folder, a path with .., My files itself and an unknown list are refused.
+        for (list, path) in [("photos-only", "bob/Pics"), ("photos-only", "ada/../bob/Pics"), ("photos-only", "ada"), ("drive", "bob/Pics"), ("drive", "../bob")] {
             let r = call("POST", format!("/api/library-paths/{list}"), ada.clone(), json!({"path": path})).await;
             assert!(r.status == 400, "{path}: {} {:?}", r.status, r.json);
         }
         assert_eq!(call("POST", "/api/library-paths/nothing".into(), ada.clone(), json!({"path": "ada/Pics"})).await.status, 404);
-        // Bob's list is his own and unchanged.
+        // Bob's lists are his own and unchanged.
         let theirs = call("GET", "/api/library-paths".into(), bob.clone(), json!({})).await;
-        assert_eq!(theirs.json["photos"].as_array().unwrap().len(), 1);
-        assert_eq!(theirs.json["photos"][0]["path"], "bob");
-        assert_eq!(theirs.json["drive"][0]["path"], "bob");
-        let id = added.json["photos"].as_array().unwrap().iter().find(|e| e["path"] == "ada/Pics").unwrap()["id"].as_str().unwrap().to_string();
-        assert_eq!(call("DELETE", format!("/api/library-paths/photos/{id}"), bob.clone(), json!({})).await.status, 404);
-        let renamed = call("PATCH", format!("/api/library-paths/photos/{id}"), ada.clone(), json!({"label": "Holiday"})).await;
-        assert_eq!(renamed.json["photos"][0]["label"], "Holiday");
-        let removed = call("DELETE", format!("/api/library-paths/photos/{id}"), ada.clone(), json!({})).await;
+        assert_eq!((theirs.json["photos_mode"].as_str(), theirs.json["photos_only"].as_array().map(Vec::len)), (Some("all"), Some(0)));
+        assert_eq!(call("DELETE", format!("/api/library-paths/photos-only/{id}"), bob.clone(), json!({})).await.status, 404);
+        let renamed = call("PATCH", format!("/api/library-paths/photos-only/{id}"), ada.clone(), json!({"label": "Holiday"})).await;
+        assert_eq!(renamed.json["photos_only"][0]["label"], "Holiday");
+        // Undo of the containing add: delete it, put Trip back with its id and place.
+        let removed = call("DELETE", format!("/api/library-paths/photos-only/{id}"), ada.clone(), json!({})).await;
         assert_eq!(removed.status, 200);
         assert!(app.store.full("ada/Pics").is_dir());
-        assert!(removed.json["photos"].as_array().unwrap().iter().all(|e| e["path"] != "ada/Pics"));
+        let back = call("POST", "/api/library-paths/photos-only".into(), ada.clone(), json!({"path": "ada/Pics/Trip", "id": trip_id, "at": 0})).await;
+        assert_eq!(back.json["photos_only"][0]["id"].as_str(), Some(trip_id.as_str()), "{}", back.json);
     }
 
     #[tokio::test]
