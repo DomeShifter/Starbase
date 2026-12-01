@@ -28,7 +28,7 @@ async fn albums_are_virtual_and_show_only_what_the_viewer_may_see() {
     let app: Shared = Arc::new(crate::App {
         store: s,
         base: root.clone(),
-        lock: std::sync::Mutex::new(()),
+        lock: &crate::store::LOCK,
         location: "here".into(),
         auth: true,
         site: None,
