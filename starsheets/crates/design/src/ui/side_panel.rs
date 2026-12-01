@@ -254,7 +254,7 @@ pub fn side_panel_on_top<R>(
 /// the next frame is asked for when it changed. `middle` gets a `Ui` whose height is the room left.
 pub fn with_pinned_footer<S>(ui: &mut Ui, state: &mut S, middle: impl FnOnce(&mut Ui, &mut S), footer: impl FnOnce(&mut Ui, &mut S)) {
     let rect = ui.available_rect_before_wrap();
-    let id = ui.scope_id("pinned_footer_height");
+    let id = ui.scope_id().with("pinned_footer_height");
     let guess = ui.ctx().data_mut(|d| d.get_temp::<f32>(id)).unwrap_or(FOOTER_GUESS);
     let h = guess.clamp(0.0, rect.height().max(0.0));
     let split = rect.bottom() - h;
