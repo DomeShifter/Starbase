@@ -484,7 +484,7 @@ mod tests {
             .with_size(size)
             .with_accessibility_check(false)
             .build_ui_state(move |ui, h: &mut Home| h.left_ui(ui, size.y - 80.0), home);
-        h.run();
+        h.run_steps(3);
         h
     }
 
@@ -511,7 +511,7 @@ mod tests {
         assert!(t.menu.storage);
         assert!(t.menu.views_in_sight, "views and Storage fit at 1280x800");
         for target in ["drive:menu:view:recent", "drive:menu:view:bin", "drive:menu:storage", "drive:menu:line", "drive:tree:row:m:me", "Recent", "drive:sharing", "Storage"] {
-            assert!(house::target_rect(&h.ctx, target).is_some(), "missing target {target}");
+            assert!(house::targets(&h.ctx).get(target).is_some(), "missing target {target}");
         }
         // Inside Everyone's files the owner's own space is "My files" too (A5).
         let own = h.state().tree_nodes().into_iter().find(|n| n.id == "e:me").expect("own space");
@@ -558,12 +558,14 @@ mod tests {
         let mut h = menu_ui(home, vec2(1280.0, 800.0));
         assert_eq!(h.state().ftree.selected, None);
         assert_eq!(h.state().ftree.menu.view.as_deref(), Some("bin"));
-        let r = house::target_rect(&h.ctx, "drive:menu:view:starred").expect("starred row");
+        let c = house::targets(&h.ctx)["drive:menu:view:starred"].clone();
+        let at = egui::pos2(c[0].as_f64().expect("starred row x") as f32, c[1].as_f64().expect("starred row y") as f32);
+        let r = egui::Rect::from_center_size(at, vec2(2.0, 2.0));
         h.event(egui::Event::PointerMoved(r.center()));
-        h.run();
+        h.run_steps(3);
         for pressed in [true, false] {
             h.event(egui::Event::PointerButton { pos: r.center(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-            h.run();
+            h.run_steps(3);
         }
         assert_eq!(h.state().view, Some(View::Starred));
         assert_eq!(h.state().ftree.menu.view.as_deref(), Some("starred"));
