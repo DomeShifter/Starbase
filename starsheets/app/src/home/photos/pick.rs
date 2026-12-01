@@ -403,9 +403,13 @@ impl PhotoMode {
         if ids.is_empty() {
             return;
         }
+        // The Drive Share dialog lives in the web app only (the desktop build is for tests).
         if ids.len() == 1 {
-            let name = self.pics.iter().find(|p| p.id == ids[0]).map(|p| p.name.clone()).unwrap_or_default();
-            crate::share::share_item(ctx, false, &ids[0], &name);
+            #[cfg(target_arch = "wasm32")]
+            {
+                let name = self.pics.iter().find(|p| p.id == ids[0]).map(|p| p.name.clone()).unwrap_or_default();
+                crate::share::share_item(ctx, false, &ids[0], &name);
+            }
         } else {
             let name = share_album_name(ids.len());
             super::albums::post_get(ctx, store, &self.library_inbox, "api/photos/albums", json!({ "name": name, "files": ids }), Got::ShareNew);
