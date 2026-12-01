@@ -669,6 +669,7 @@ pub mod history {
     };
 }
 
+pub mod days;
 pub mod people;
 
 #[cfg(test)]
