@@ -424,7 +424,7 @@ impl Home {
     fn move_places(&self) -> Vec<(String, String)> {
         let mut tops: Vec<(String, String)> = self
             .mine_root()
-            .map(|root| (root.to_string(), if self.accounts { "Starbase Drive".into() } else { "All files".into() }))
+            .map(|root| (root.to_string(), "My files".into()))
             .into_iter()
             .collect();
         for t in &self.shared_folders {
@@ -587,13 +587,11 @@ impl Home {
         }
     }
 
-    /// Where a path is, in words: "Starbase Drive › Budgets", "Ada's files › Team".
+    /// Where a path is, in words: "My files › Budgets", "Ada's files › Team".
     pub(super) fn place(&self, folder: &str) -> String {
         let top = space_of(folder);
-        let mut parts = vec![if !self.accounts {
-            "All files".to_string()
-        } else if top == self.space {
-            "Starbase Drive".into()
+        let mut parts = vec![if !self.accounts || top == self.space {
+            "My files".into()
         } else {
             format!("{}'s files", self.person(top))
         }];

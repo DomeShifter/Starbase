@@ -227,7 +227,7 @@ pub fn photo_allows(scope: Option<&[Root]>, path: &str) -> bool {
 /// List only immediate, selectable folders inside the proposed My Files root.
 pub fn browse(store: &Store, user: &User, mount: Option<&str>, folder: &str) -> io::Result<Vec<String>> {
     check_account(store, user)?;
-    let unavailable = || io::Error::new(io::ErrorKind::InvalidInput, "Choose an existing folder inside Starbase Drive.");
+    let unavailable = || io::Error::new(io::ErrorKind::InvalidInput, "Choose an existing folder inside My files.");
     let root = match mount {
         None => user.username.clone(),
         Some(id) => choices(store, user).remove(id).ok_or_else(unavailable)?,
@@ -325,7 +325,7 @@ fn set_with(store: &Store, user: &User, my_files: Option<&str>, photos: Option<P
     let saved = SavedRoots { my_files, photos };
     let resolved = resolve(store, user, &saved, &choices);
     if resolved.my_files == Root::Unavailable || resolved.photos == Root::Unavailable {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Choose an existing Photos folder inside Starbase Drive or an assigned mount."));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Choose an existing Photos folder inside My files or an assigned mount."));
     }
     if saved.my_files.is_none() && saved.photos.is_none() {
         prefs.remove(SELECTION);
