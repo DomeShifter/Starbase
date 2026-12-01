@@ -122,18 +122,18 @@ pub fn section_title(ui: &mut Ui, look: &Look, title: &str) -> Response {
 /// The main button of a page or dialog: an accent pill with light text, the label exactly in the
 /// middle (painted at the pill's centre, not laid out from the left). One per place.
 pub fn primary_button(look: &Look, label: &str) -> Pill {
-    Pill { label: label.to_string(), fill: look.accent, text: look.on_accent, stroke: Stroke::NONE, off: look.dim, min: None, icon: None }
+    Pill { label: label.to_string(), fill: look.accent, text: look.on_accent, stroke: Stroke::NONE, off: look.dim, min: None, icon: None, font: None }
 }
 
 /// The red button of a confirm dialog ("Delete forever"): like [`primary_button`] in
 /// [`Look::danger`].
 pub fn danger_button(look: &Look, label: &str) -> Pill {
-    Pill { label: label.to_string(), fill: look.danger, text: look.on_accent, stroke: Stroke::NONE, off: look.dim, min: None, icon: None }
+    Pill { label: label.to_string(), fill: look.danger, text: look.on_accent, stroke: Stroke::NONE, off: look.dim, min: None, icon: None, font: None }
 }
 
 /// Any other button: a card-coloured pill with an outline and accent text, label centred.
 pub fn secondary_button(look: &Look, label: &str) -> Pill {
-    Pill { label: label.to_string(), fill: look.card, text: look.accent, stroke: Stroke::new(1.0, look.edge), off: look.dim, min: None, icon: None }
+    Pill { label: label.to_string(), fill: look.card, text: look.accent, stroke: Stroke::new(1.0, look.edge), off: look.dim, min: None, icon: None, font: None }
 }
 
 /// A pill button from [`primary_button`] / [`secondary_button`]; add it with `ui.add` or
@@ -147,9 +147,17 @@ pub struct Pill {
     off: Color32,
     min: Option<egui::Vec2>,
     icon: Option<egui::Image<'static>>,
+    /// The text font; `None` = the proportional font at BODY.
+    font: Option<egui::FontId>,
 }
 
 impl Pill {
+    /// Draw the label in this font (the account menu pins the header font, so Docs and Slides match Drive).
+    pub fn font(mut self, font: egui::FontId) -> Self {
+        self.font = Some(font);
+        self
+    }
+
     /// At least this size instead of [`BUTTON_MIN_WIDTH`] x the button height (a row of
     /// equal-width buttons, a button that may be narrower than the usual minimum).
     pub fn min_size(mut self, min: egui::Vec2) -> Self {
@@ -176,7 +184,7 @@ impl Pill {
 
     /// The width this button will take in `ui` (to decide whether a row of buttons still fits).
     pub fn width(&self, ui: &Ui) -> f32 {
-        let font = egui::FontId::proportional(text::BODY);
+        let font = self.font.clone().unwrap_or_else(|| egui::FontId::proportional(text::BODY));
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
         let icon = if self.icon.is_some() { ICON_SIZE + space::XS } else { 0.0 };
@@ -186,7 +194,7 @@ impl Pill {
 
 impl egui::Widget for Pill {
     fn ui(self, ui: &mut Ui) -> Response {
-        let font = egui::FontId::proportional(text::BODY);
+        let font = self.font.clone().unwrap_or_else(|| egui::FontId::proportional(text::BODY));
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
         let width = self.width(ui);

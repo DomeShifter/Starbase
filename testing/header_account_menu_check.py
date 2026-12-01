@@ -80,6 +80,7 @@ def smoke(s, app, theme):
     U.subprocess.run(["xdotool", "type", "--delay", "60", "smoke155"], check=True); time.sleep(0.8)
     if app == "sheets":
         s.key("Return", settle=1.5)
+        s.key("Up", settle=1)  # back onto the typed cell: "cells" holds the selection's non-empty cells
     after = s.snapshot()
     s.shot(f"smoke-{app}-{theme}")
     if app == "sheets":
@@ -102,6 +103,7 @@ def smoke(s, app, theme):
 crops, file_y = {}, {}
 for theme in ("light", "dark"):
     s = U.Session(browser=br, base=base, theme=theme)
+    s.pg.set_default_timeout(90000)  # Firefox screenshots on CT105 can take > 30 s
     s.sign_in()
     for app in APPS:
         s.open(app)
@@ -146,6 +148,10 @@ try:
             for i in ims:
                 out.paste(i, (0, y)); y += i.height + 6
             out.save(f"{SHOTS}/{name}-stack-{theme}-{W}.png")
+        for a, m in menus:  # NO SILENT PASS: a crop of one flat colour, or rows band with no ink, fails
+            band = m.crop((10, m.height - 260, m.width // 2, m.height - 10)).convert("L")
+            lo, hi = band.getextrema()
+            check(f"acct {theme}: {a} crop shows the row labels (ink {lo}..{hi})", hi - lo > 80, (lo, hi))
         if menus and menus[0][0] == "drive":
             ref = menus[0][1]
             for a, m in menus[1:]:
@@ -159,6 +165,7 @@ except Exception as e:
 
 if W == 1280:
     s = U.Session(browser=br, base=base, theme="light")
+    s.pg.set_default_timeout(90000)
     s.sign_in()
     s.open("docs")
     p = targets(s).get("bar:account")

@@ -125,7 +125,7 @@ fn row_icon(look: &Look, name: &str) -> egui::Image<'static> {
     let hex = format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
     let svg = String::from_utf8_lossy(bytes).replace("#444746", &hex);
     let img =
-        egui::Image::new(egui::ImageSource::Bytes { uri: format!("bytes://starbase-account/{n}-{hex}.svg").into(), bytes: svg.into_bytes().into() });
+        egui::Image::new(egui::ImageSource::Bytes { uri: format!("bytes://starbase-account/{n}-{}.svg", &hex[1..]).into(), bytes: svg.into_bytes().into() });
     if name.is_empty() { img.tint(Color32::TRANSPARENT) } else { img }
 }
 
@@ -133,7 +133,7 @@ fn row_icon(look: &Look, name: &str) -> egui::Image<'static> {
 pub fn rows(ui: &mut Ui, look: &Look, me: &Me, targets: &mut Vec<(String, Rect)>) -> Option<Action> {
     let mut hit = None;
     ui.vertical_centered(|ui| {
-        let r = ui.add(crate::ui::secondary_button(look, "Your name and colour"));
+        let r = ui.add(crate::ui::secondary_button(look, "Your name and colour").font(crate::header::font(ui.ctx(), crate::current::text::BODY)));
         targets.push((format!("account:row:{}", Action::Profile.key()), r.rect));
         if r.clicked() {
             hit = Some(Action::Profile);
@@ -239,7 +239,7 @@ pub fn button(ui: &mut Ui, look: &Look, me: &Me, targets: &mut Vec<(String, Rect
     targets.push(("bar:account".into(), r.rect));
     targets.push(("account:avatar".into(), r.rect));
     egui::Popup::menu(&r).id(menu_id()).show(|ui| {
-        ui.set_min_width(280.0);
+        ui.set_width(280.0);
         ui.style_mut().override_font_id = Some(crate::header::font(ui.ctx(), crate::current::text::BODY));
         ui.vertical_centered(|ui| {
             ui.add_space(8.0);
