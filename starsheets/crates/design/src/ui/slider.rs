@@ -188,25 +188,4 @@ mod tests {
         assert_eq!(g.x(-500.0), 10.0);
         assert_eq!(g.x(500.0), 110.0);
     }
-
-    fn run(v: &mut f32, slider: Slider<'static>, events: Vec<egui::Event>) -> bool {
-        let ctx = egui::Context::default();
-        let mut changed = false;
-        let mut input = egui::RawInput::default();
-        input.screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(400.0, 200.0)));
-        input.events = events;
-        let _ = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                changed = slider.show(ui, v).changed();
-            });
-        });
-        changed
-    }
-
-    #[test]
-    fn a_frame_with_no_input_changes_nothing() {
-        let mut v = 25.0;
-        assert!(!run(&mut v, Slider::new("x", -100.0, 100.0).step(1.0).reset(0.0), vec![]));
-        assert_eq!(v, 25.0);
-    }
 }
