@@ -1169,6 +1169,7 @@ pub(super) fn info_heads(secs: &[Sec]) -> Vec<&'static str> {
     secs.iter()
         .filter_map(|s| match s {
             Sec::Head(h, _) => Some(*h),
+            Sec::People => Some("People"),
             _ => None,
         })
         .collect()
@@ -1422,7 +1423,7 @@ pub(super) fn folder_label(path: &str) -> (String, String) {
 fn ai_tags_row(c: &mut egui::Ui, ctx: &egui::Context, tags: &[(String, f64)], writable: bool, out: &mut Option<(String, bool)>) {
     let top = c.cursor().top();
     c.add_space(house::S);
-    let note = if writable { "Suggested by AI: \u{2713} keep it, \u{2715} wrong" } else { "Suggested by AI" };
+    let note = if writable { "Suggested by AI: tick to keep, cross if wrong" } else { "Suggested by AI" };
     sui::info_note(c, note);
     c.add_space(house::XS);
     c.horizontal_wrapped(|row| {
