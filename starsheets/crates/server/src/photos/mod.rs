@@ -909,14 +909,22 @@ impl Photos {
         crate::mounts::photo_allows(scope, path)
     }
 
+    /// Whether the scanner reads `path`: the owner's library allows it, or someone else's does
+    /// (a viewer who listed a server folder given to them: the owner never listed it, #365).
+    fn library_ok(libraries: &HashMap<String, Vec<crate::mounts::Root>>, path: &str) -> bool {
+        Self::library_allows(path, libraries.get(crate::store::space_of(path)).map(Vec::as_slice))
+            || libraries.values().any(|roots| crate::mounts::photo_allows(Some(roots), path))
+    }
+
     fn in_current_library(&self, path: &str) -> bool {
-        let scope = self
-            .store
-            .spaces
-            .then(|| crate::auth::users(&self.store))
-            .and_then(|users| users.into_iter().find(|user| user.username == crate::store::space_of(path)))
-            .and_then(|user| crate::mounts::photo_scope(&self.store, &user));
-        Self::library_allows(path, scope.as_deref())
+        if !self.store.spaces {
+            return Self::library_allows(path, None);
+        }
+        let libraries: HashMap<String, Vec<crate::mounts::Root>> = crate::auth::users(&self.store)
+            .into_iter()
+            .filter_map(|user| crate::mounts::photo_scope(&self.store, &user).map(|roots| (user.username, roots)))
+            .collect();
+        Self::library_ok(&libraries, path)
     }
 
     /// Picture files at and below `folder` (only that folder unless `deep`): path → (size,
@@ -939,10 +947,9 @@ impl Photos {
                 // Never through a symbolic link (store.rs walk_dir says why).
                 let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
                 let rel = crate::store::join(&here, &name);
-                let scope = libraries.get(crate::store::space_of(&rel)).map(Vec::as_slice);
-                if !Self::library_allows(&rel, scope)
+                if !Self::library_ok(libraries, &rel)
                     && !(m.is_dir()
-                        && scope.is_some_and(|roots| {
+                        && libraries.values().any(|roots| {
                             roots.iter().any(|r| matches!(r, crate::mounts::Root::Available(root) if crate::mounts::within(root, &rel)))
                         }))
                 {
@@ -1031,7 +1038,7 @@ impl Photos {
         }
         // A picture outside every folder Photos covers is not "gone": its row, faces and names
         // stay (hidden), so a folder added back finds them again.
-        let covered = |path: &str| Self::library_allows(path, libraries.get(crate::store::space_of(path)).map(Vec::as_slice));
+        let covered = |path: &str| Self::library_ok(&libraries, path);
         let gone: Vec<&index::Row> = rows.values().filter(|r| !present.contains_key(&r.path) && covered(&r.path)).collect();
         let mut new: Vec<&String> = present.keys().filter(|p| !rows.contains_key(*p)).collect();
         new.sort();

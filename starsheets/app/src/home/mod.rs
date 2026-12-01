@@ -251,6 +251,15 @@ pub struct Home {
     back: Vec<View>,
     forward: Vec<View>,
     expanded: HashSet<String>,
+    /// The left-bar folder tree (card tree, PR 2): expanded rows, "Find a folder", focus.
+    ftree: crate::foldertree::Tree,
+    /// Drive's "how much to show" switch: true = Include subfolders (remembered, `tree_scope_drive`).
+    scope_all: bool,
+    /// Extra folders whose first listing came back, or failed (the tree's Loading / Failed rows).
+    lazy_done: HashSet<String>,
+    lazy_failed: HashSet<String>,
+    /// The narrow-window "Menu" drawer (folders; Drive's pages join it later) is open.
+    menu_open: bool,
     list: bool,
     /// List columns and grid cards (viewopts.rs).
     vo: viewopts::ViewOpts,
@@ -398,6 +407,11 @@ fn join(folder: &str, name: &str) -> String {
 
 fn space_of(path: &str) -> &str {
     path.split('/').next().unwrap_or("")
+}
+
+/// `path` is `top` or inside it; the empty top ("" = everything) holds every path.
+pub(super) fn in_scope(path: &str, top: &str) -> bool {
+    top.is_empty() || under(path, top)
 }
 
 fn under(path: &str, top: &str) -> bool {
@@ -576,7 +590,11 @@ impl Home {
         }
         let search = if q.is_empty() { String::new() } else { format!("&q={}", enc(q)) };
         let url = format!("api/files?folder={}{search}", enc(folder));
-        call(&self.store, &self.inbox, ctx, Method::Get, url, None, |b| Reply::Lazy(serde_json::from_slice(&b).unwrap_or_default()));
+        let failed = serde_json::json!({ "lazy_failed": folder });
+        call_any(&self.store, &self.inbox, ctx, Method::Get, url, None, move |r| match r {
+            Ok(b) => Reply::Lazy(serde_json::from_slice(&b).unwrap_or(failed)),
+            Err(_) => Reply::Lazy(failed),
+        });
     }
 
     /// The folder shown, when it is inside an extra folder, is read when it is opened; a search
@@ -594,7 +612,13 @@ impl Home {
     }
 
     fn take_lazy(&mut self, v: Json) {
+        if let Some(f) = v["lazy_failed"].as_str() {
+            self.lazy_failed.insert(f.to_string());
+            return;
+        }
         let Some(folder) = v["lazy"].as_str().map(str::to_string) else { return };
+        self.lazy_failed.remove(&folder);
+        self.lazy_done.insert(folder.clone());
         let searched = !v["q"].as_str().unwrap_or("").is_empty();
         if v["capped"].as_bool().unwrap_or(false) {
             self.lazy_capped.insert(v["q"].as_str().unwrap_or("").to_string());
@@ -1076,12 +1100,53 @@ impl Home {
             && (!self.accounts || path.split('/').nth(1) != Some("starbase-mounts") || root.split('/').nth(1) == Some("starbase-mounts"))
     }
 
+    /// Inside a folder I can only view (a server folder given as "Can view", card 116).
+    /// Covers every way in (my Drive, Shared with me, a server folder added to my Drive), and a
+    /// folder missing from the list takes the role of the nearest listed folder above it.
+    pub(super) fn view_only_here(&self) -> bool {
+        let path = match self.view.as_ref() {
+            Some(View::Mine(p)) | Some(View::Shared(Some(p))) | Some(View::Everyone(p)) => p,
+            _ => return false,
+        };
+        let folders: Vec<(&str, &str)> = self.folders.iter().map(|f| (f.path.as_str(), f.role.as_str())).collect();
+        let files: Vec<(&str, &str)> = self.files.iter().map(|f| (f.folder.as_str(), f.role.as_str())).collect();
+        view_only_at(&folders, &files, path)
+    }
+
+    /// The scope switch as the shared tree's word.
+    pub(super) fn scope(&self) -> crate::foldertree::Scope {
+        if self.scope_all { crate::foldertree::Scope::WithSubfolders } else { crate::foldertree::Scope::ThisFolder }
+    }
+
+    /// Files in the shown folder, and in it with its subfolders (the count line).
+    pub(super) fn scope_counts(&self, p: &str) -> (u64, u64) {
+        let files = self.files.iter().filter(|f| self.drive_path(&f.folder));
+        let (mut here, mut all) = (0, 0);
+        for f in files {
+            if f.folder == p {
+                here += 1;
+            }
+            if in_scope(&f.folder, p) {
+                all += 1;
+            }
+        }
+        let subs = self.folders.iter().filter(|f| f.path != p && !f.path.is_empty() && in_scope(&f.path, p)).count() as u64;
+        let kids = self.folders.iter().filter(|f| f.path != p && parent_of(&f.path) == p).count() as u64;
+        (here + kids, all + subs)
+    }
+
+    /// The shown folder is one I can only look at (shared with me as a viewer).
+    pub(super) fn view_only(&self) -> bool {
+        matches!(self.view.as_ref(), Some(View::Shared(Some(p))) if self.folder(p).is_some_and(|f| !may_edit(&f.role)))
+    }
+
     /// The folder new things go into from here (None: nowhere here, e.g. Recent).
     fn here(&self) -> Option<String> {
         match self.view.as_ref()? {
-            View::Mine(p) => Some(p.clone()),
+            // Card 116: a server folder given as "Can view" takes nothing new.
+            View::Mine(p) => (!self.view_only_here()).then(|| p.clone()),
             View::Shared(Some(p)) => self.folder(p).filter(|f| may_edit(&f.role)).map(|_| p.clone()),
-            View::Everyone(p) if !p.is_empty() => Some(p.clone()),
+            View::Everyone(p) if !p.is_empty() && !self.view_only_here() => Some(p.clone()),
             _ => None,
         }
     }
@@ -1116,6 +1181,9 @@ impl Home {
             return self.sorted(folders, files);
         }
         let (folders, files): (Vec<FolderRow>, Vec<FileRow>) = match self.view.clone() {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) if self.scope_all => {
+                (Vec::new(), drive_files().filter(|f| in_scope(&f.folder, &p)).cloned().collect())
+            }
             Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => (
                 drive_folders().filter(|f| parent_of(&f.path) == p && !f.path.is_empty() && f.path != p).cloned().collect(),
                 drive_files().filter(|f| f.folder == p).cloned().collect(),
@@ -1325,6 +1393,7 @@ impl Home {
             #[cfg(target_arch = "wasm32")]
             self.boot_notes(ctx);
             self.list = self.store.setting("starsheets_home_list") == Some("1".into());
+            self.scope_all = self.store.setting("tree_scope_drive") == Some("all".into());
             self.vo = viewopts::ViewOpts::load(&self.store);
             if let Some(s) = self.store.setting("starsheets_home_sort").filter(|s| s.len() == 3) {
                 let b = s.as_bytes();
@@ -1524,6 +1593,11 @@ impl Home {
             ctx.request_repaint();
             return;
         }
+        if self.view_only_here() {
+            self.error = Some(VIEW_ONLY.into());
+            ctx.request_repaint();
+            return;
+        }
         let Some(folder) = self.here().or_else(|| self.mine_root().map(str::to_string)) else {
             self.error = Some("Starbase Drive is unavailable.".into());
             return;
@@ -1599,7 +1673,9 @@ impl Home {
             .frame(egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin::symmetric(16, 0)))
             .show(ui, |ui| if photo_mode { self.photo_top_ui(ui) } else { self.top_ui(ui) });
         let separate_sidebar = ui.available_width() >= 760.0;
-        if !photo_mode || separate_sidebar {
+        if !photo_mode && !separate_sidebar {
+            self.menu_drawer_ui(ui.ctx());
+        } else if separate_sidebar {
             egui::Panel::left("home_left")
                 .show_separator_line(false)
                 .exact_size(LEFT)
@@ -1777,8 +1853,62 @@ fn size_text(n: u64) -> String {
 
 /// Whether a role from the server may change a file or add to a folder: "comment" (documents
 /// only) and "view" may not.
+/// Why nothing can be added, renamed, moved or deleted in a "Can view" folder (card 116).
+/// The greyed menus' reason line (card 116): left-aligned, muted 14 px, with the menu rows' inset.
+pub(crate) fn view_only_note(ui: &mut egui::Ui) {
+    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(crate::house::MENU_INSET, 8)).show(ui, |ui| {
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.add(
+                egui::Label::new(egui::RichText::new(VIEW_ONLY).size(crate::house::BODY).color(crate::theme::text_dim()))
+                    .wrap()
+                    .halign(egui::Align::Min),
+            );
+        });
+    });
+}
+
+pub(crate) const VIEW_ONLY: &str = "You can only view this folder. Ask the owner for \"Can change\" to add or change things here.";
+
+/// Whether the folder at `path` is "Can view" for me, from (path, role) of the listed folders
+/// and (folder, role) of the listed files. Card 116: a server folder bob added to his Drive is
+/// not always in the folder list itself, so the nearest listed folder above decides; with none
+/// listed, a file inside that only allows viewing does.
+pub(crate) fn view_only_at(folders: &[(&str, &str)], files: &[(&str, &str)], path: &str) -> bool {
+    let mut at = path.trim_end_matches('/');
+    loop {
+        if let Some((_, role)) = folders.iter().find(|(p, _)| p.trim_end_matches('/') == at) {
+            return !may_edit(role);
+        }
+        match at.rfind('/') {
+            Some(i) if i > 0 => at = &at[..i],
+            _ => break,
+        }
+    }
+    files.iter().any(|(folder, role)| folder.trim_end_matches('/') == path.trim_end_matches('/') && !may_edit(role))
+}
+
 pub(crate) fn may_edit(role: &str) -> bool {
-    !matches!(role, "view" | "comment")
+    starbase_design::Role::of_item(role).can_edit()
+}
+
+#[cfg(test)]
+mod view_only_tests {
+    use super::view_only_at;
+
+    /// Card 116: bob opened a "Can view" server folder he added to his Drive. The folder he is in
+    /// is not itself in his folder list (only the server folder above it is), and he may reach it
+    /// from Shared too: New, right-click and paste must still see it as view-only.
+    #[test]
+    fn a_can_view_server_folder_is_view_only_however_it_was_reached() {
+        let folders = [("bob", "owner"), ("ada/starbase-mounts/NAS", "view")];
+        assert!(view_only_at(&folders, &[], "ada/starbase-mounts/NAS"));
+        assert!(view_only_at(&folders, &[], "ada/starbase-mounts/NAS/Holiday"));
+        // Not listed at all: a view-only file inside decides.
+        assert!(view_only_at(&[], &[("x/starbase-mounts/S", "view")], "x/starbase-mounts/S"));
+        // My own folders stay writable.
+        assert!(!view_only_at(&folders, &[], "bob/Work"));
+        assert!(!view_only_at(&[("ada/starbase-mounts/NAS", "edit")], &[], "ada/starbase-mounts/NAS/a"));
+    }
 }
 
 /// The heading over the ordinary (sign-in) link, so it is never taken for the public one.

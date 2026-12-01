@@ -1,6 +1,7 @@
 //! The home screen's left side: My files, Shared with me, Sharing, Recent, Starred, Bin and the folder tree.
 
 use super::*;
+use crate::foldertree;
 
 /// A row of Photos' "+ New" menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,9 +54,22 @@ impl Home {
     /// from this computer, made in the folder shown (or in My files).
     pub(super) fn new_ui(&mut self, ui: &mut Ui) {
         let here = self.here();
+        if self.view_only() {
+            // A folder I can only view: New is greyed; the reason is the line under the title.
+            ui.add_enabled_ui(false, |ui| header::new_button(ui, "New"));
+            return;
+        }
         let new = header::new_button(ui, "New");
         let open = egui::Popup::menu(&new).show(|ui| {
             house::menu(ui, 260.0);
+            if self.view_only_here() {
+                // Card 116: shown, but greyed, with the reason.
+                house::menu_row(ui, Some("upload"), "Upload file", "", false);
+                house::menu_row(ui, Some("drive_folder_upload"), "Upload folder", "", false);
+                house::menu_row(ui, Some("create_new_folder"), "New folder", "", false);
+                super::view_only_note(ui);
+                return;
+            }
             let Some(folder) = here.clone().or_else(|| self.mine_root().map(str::to_string)) else {
                 ui.label("Starbase Drive is unavailable.");
                 return;
@@ -137,20 +151,10 @@ impl Home {
 
     pub(super) fn left_ui(&mut self, ui: &mut Ui) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            if let Some(root) = self.mine_root().map(str::to_string) {
-                let mine_label = if self.accounts { "Starbase Drive" } else { "All files" };
-                self.node(ui, mine_label, "home_storage", Some(View::Mine(root.clone())), Some(&root), "mine");
-            }
-            self.extra_folders_ui(ui);
+            self.folder_tree_ui(ui);
+            ui.add_space(house::S);
             if self.accounts {
-                self.node(ui, "Shared with me", "folder_shared", Some(View::Shared(None)), None, "shared");
-                if self.expanded.contains("shared:") {
-                    for top in self.shared_folders.clone() {
-                        self.tree(ui, &top, 1, "shared", &|p| View::Shared(Some(p)));
-                    }
-                }
-            }
-            if self.accounts {
+                self.node(ui, "Shared with me", "folder_shared", Some(View::Shared(None)), None, "sharedlist");
                 let top = ui.cursor().min;
                 self.node(ui, "Sharing", "group", Some(View::Sharing), None, "sharing");
                 house::target(ui.ctx(), "drive:sharing", Rect::from_min_size(top, vec2(ui.available_width(), 34.0)));
@@ -179,31 +183,186 @@ impl Home {
                     ui.label(RichText::new(text).size(12.0).color(theme::text_dim()));
                 });
             }
-            if self.accounts && self.admin {
-                ui.add_space(house::S);
-                ui.separator();
-                self.node(ui, "Everyone's files", "groups", Some(View::Everyone(String::new())), Some(""), "every");
-            }
         });
     }
 
-    /// The other Drive folders of Settings > Folders (card 140): each one a top-level entry under
-    /// its own name, right after My files, read only when opened. Mounted folders that were not
-    /// added there are not shown. Target: `drive:extra:<name>` (each folder).
-    fn extra_folders_ui(&mut self, ui: &mut Ui) {
-        // An extra folder chosen as My files is already the top of the tree.
-        let tops: Vec<String> = self.extra_folders.iter().filter(|p| self.mine_root() != Some(p.as_str())).cloned().collect();
-        if !self.accounts || tops.is_empty() {
+    /// The shared folder tree (card tree, PR 2): "Your folders" (My files and what is in it),
+    /// then "Server folders" (the extra folders of Settings > Folders, folders shared with me,
+    /// and Everyone's files for admins). Targets: `drive:tree:*` (foldertree.rs).
+    pub(super) fn folder_tree_ui(&mut self, ui: &mut Ui) {
+        self.ftree.nodes = self.tree_nodes();
+        let extra = self.extra_tops();
+        self.ftree.selected = self.view.as_ref().and_then(view_id).map(|id| match id.strip_prefix("m:") {
+            Some(p) if extra.iter().any(|t| under(p, t)) => format!("x:{p}"),
+            _ => id,
+        });
+        if let Some(e) = foldertree::tree_ui(ui, "drive", &mut self.ftree) {
+            match e {
+                foldertree::Event::Open(id) => {
+                    // A server folder that could not be read: opening it tries again.
+                    if let Some(p) = id.strip_prefix("x:")
+                        && self.lazy_failed.remove(p)
+                    {
+                        self.lazy_asked.remove(&format!("{p}\n"));
+                    }
+                    if let Some(v) = id_view(&id) {
+                        self.navigate(v);
+                    }
+                }
+                foldertree::Event::Expand(id) => {
+                    if let Some(p) = id.strip_prefix("x:") {
+                        self.ask_lazy(ui.ctx(), p, "");
+                    }
+                }
+            }
+        }
+        // Extra folders read their first level straight away, so their arrow shows.
+        for top in extra {
+            self.ask_lazy(ui.ctx(), &top, "");
+        }
+    }
+
+    /// Loading / Failed for server (extra) folders, read one level at a time; others are Ready.
+    pub(super) fn load_of(&self, pre: &str, path: &str) -> foldertree::Load {
+        if pre != "x" {
+            foldertree::Load::Ready
+        } else if self.lazy_failed.contains(path) {
+            foldertree::Load::Failed
+        } else if self.lazy_asked.contains(&format!("{path}\n")) && !self.lazy_done.contains(path) {
+            foldertree::Load::Loading
+        } else {
+            foldertree::Load::Ready
+        }
+    }
+
+    /// The shown folder's access and load, for Share and the switch.
+    pub(super) fn shown_state(&self) -> (foldertree::Access, foldertree::Load) {
+        let p = match self.view.as_ref() {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => p.as_str(),
+            _ => return (foldertree::Access::OnlyYou, foldertree::Load::Ready),
+        };
+        let access = if self.view_only() { foldertree::Access::CanView } else { foldertree::Access::OnlyYou };
+        let extra = self.extra_tops().iter().any(|t| under(p, t));
+        (access, if extra { self.load_of("x", p) } else { foldertree::Load::Ready })
+    }
+
+    /// The "Menu" drawer of a narrow window (below 760 px): a close button, then the folder
+    /// tree. Opening a folder closes it. Targets: `drive:menu:close`, the tree's `drive:tree:*`.
+    pub(super) fn menu_drawer_ui(&mut self, ctx: &egui::Context) {
+        if !self.menu_open {
             return;
         }
-        for top in tops {
-            // Its first level is read straight away, so its arrow shows when it has folders.
-            self.ask_lazy(ui.ctx(), &top, "");
-            let start = ui.cursor().min;
-            self.tree(ui, &top, 0, "extra", &View::Mine);
-            let name = top.rsplit('/').next().unwrap_or(&top).to_string();
-            house::target(ui.ctx(), &format!("drive:extra:{name}"), Rect::from_min_size(start, vec2(ui.available_width(), 34.0)));
+        let before = self.view.clone();
+        let h = ctx.content_rect().height();
+        egui::Area::new(egui::Id::unique("drive_menu_drawer")).fixed_pos(egui::pos2(0.0, TOP)).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin::same(12)).stroke(Stroke::new(1.0, theme::divider())).show(ui, |ui| {
+                ui.set_width(LEFT);
+                ui.set_height((h - TOP - 24.0).max(100.0));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Menu").size(house::BODY).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let r = ui.add(house::quiet("Close"));
+                        house::target(ui.ctx(), "drive:menu:close", r.rect);
+                        if r.clicked() {
+                            self.menu_open = false;
+                        }
+                    });
+                });
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.folder_tree_ui(ui));
+            });
+        });
+        if self.view != before || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.menu_open = false;
         }
+    }
+
+    fn extra_tops(&self) -> Vec<String> {
+        if !self.accounts {
+            return Vec::new();
+        }
+        self.extra_folders.iter().filter(|p| self.mine_root() != Some(p.as_str())).cloned().collect()
+    }
+
+    /// Every row the tree may show (it only lists the expanded ones).
+    pub(super) fn tree_nodes(&self) -> Vec<foldertree::Node> {
+        let mut counts: HashMap<&str, u64> = HashMap::new();
+        for f in &self.files {
+            let mut at = f.folder.as_str();
+            loop {
+                *counts.entry(at).or_default() += 1;
+                match at.rfind('/') {
+                    Some(i) => at = &at[..i],
+                    None => break,
+                }
+            }
+        }
+        let count = |p: &str| Some(counts.get(p).copied().unwrap_or(0));
+        let access = |p: &str| match self.folder(p) {
+            Some(f) if !may_edit(&f.role) => foldertree::Access::CanView,
+            Some(f) => match &f.sharing {
+                Some(s) if !s.people.is_empty() => foldertree::Access::Shared(s.people.len() as u32),
+                _ if f.shared => foldertree::Access::Shared(1),
+                _ => foldertree::Access::OnlyYou,
+            },
+            None => foldertree::Access::OnlyYou,
+        };
+        let mut out = Vec::new();
+        let walk = |out: &mut Vec<foldertree::Node>, pre: &str, top: &str, name: String, section: foldertree::Section, parent: Option<String>| {
+            let mut stack = vec![(top.to_string(), name, parent)];
+            while let Some((path, name, parent)) = stack.pop() {
+                let id = format!("{pre}:{path}");
+                let kids = self.folder_children(&path);
+                let load = self.load_of(pre, &path);
+                out.push(foldertree::Node {
+                    id: id.clone(),
+                    parent,
+                    name,
+                    section,
+                    access: access(&path),
+                    count: count(&path),
+                    load,
+                    has_children: !kids.is_empty(),
+                });
+                for k in kids {
+                    stack.push((k.clone(), name_of(&k).to_string(), Some(id.clone())));
+                }
+            }
+        };
+        use foldertree::Section::{Server, Yours};
+        if let Some(root) = self.mine_root() {
+            let name = if self.accounts { "Starbase Drive" } else { "All files" };
+            walk(&mut out, "m", root, name.to_string(), Yours, None);
+        }
+        for top in self.extra_tops() {
+            walk(&mut out, "x", &top, name_of(&top).to_string(), Server, None);
+        }
+        if self.accounts {
+            for top in &self.shared_folders {
+                walk(&mut out, "s", top, name_of(top).to_string(), Server, None);
+            }
+            if self.admin {
+                out.push(foldertree::Node {
+                    id: "e:".into(),
+                    parent: None,
+                    name: "Everyone's files".into(),
+                    section: Server,
+                    access: foldertree::Access::Shared(self.people.len() as u32),
+                    count: None,
+                    load: foldertree::Load::Ready,
+                    has_children: self.folders.iter().any(|f| !f.path.is_empty() && !f.path.contains('/')),
+                });
+                let mut tops: Vec<&str> = self.folders.iter().map(|f| f.path.as_str()).filter(|p| !p.is_empty() && !p.contains('/')).collect();
+                tops.sort();
+                for t in tops {
+                    let name = match self.person(t) {
+                        p if p == "me" => "Starbase Drive".to_string(),
+                        p => p,
+                    };
+                    walk(&mut out, "e", t, name, Server, Some("e:".into()));
+                }
+            }
+        }
+        out
     }
 
     /// Drive's "Locked" entry: into Photo Mode at its Locked tab, from a folder (Starbase Drive when
@@ -350,6 +509,29 @@ impl Home {
     }
 }
 
+/// The tree row id of a view (`m:`/`x:` My files and extra folders, `s:` shared, `e:` everyone).
+pub(super) fn view_id(v: &View) -> Option<String> {
+    match v {
+        View::Mine(p) => Some(format!("m:{p}")),
+        View::Shared(Some(p)) => Some(format!("s:{p}")),
+        View::Everyone(p) if p.is_empty() => Some("e:".into()),
+        View::Everyone(p) => Some(format!("e:{p}")),
+        _ => None,
+    }
+}
+
+/// The view a tree row opens.
+pub(super) fn id_view(id: &str) -> Option<View> {
+    let (pre, p) = id.split_once(':')?;
+    let p = p.to_string();
+    match pre {
+        "m" | "x" => Some(View::Mine(p)),
+        "s" => Some(View::Shared(Some(p))),
+        "e" => Some(View::Everyone(p)),
+        _ => None,
+    }
+}
+
 /// Where Drive's "Locked" entry goes first: nowhere when a folder is shown (Photo Mode opens
 /// over it), else My files.
 fn locked_view(view: Option<&View>, space: &str) -> Option<View> {
@@ -363,6 +545,201 @@ fn locked_view(view: Option<&View>, space: &str) -> Option<View> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn seeded() -> Home {
+        let mut h = Home::default();
+        for p in ["a", "a/b", "a/b/c"] {
+            h.folders.push(FolderRow { path: p.into(), role: "owner".into(), ..Default::default() });
+        }
+        for (id, folder) in [("1", "a"), ("2", "a/b"), ("3", "a/b/c")] {
+            h.files.push(FileRow { id: id.into(), name: format!("f{id}.txt"), folder: folder.into(), ..Default::default() });
+        }
+        h
+    }
+
+    /// The tree lists My files' folders with counts that include subfolders.
+    #[test]
+    fn tree_rows_for_a_folder_set() {
+        let h = seeded();
+        let nodes = h.tree_nodes();
+        let a = nodes.iter().find(|n| n.id == "m:a").expect("row a");
+        assert_eq!(a.count, Some(3));
+        assert!(a.has_children);
+        assert_eq!(a.section, foldertree::Section::Yours);
+        let c = nodes.iter().find(|n| n.id == "m:a/b/c").expect("row c");
+        assert!(!c.has_children);
+        assert_eq!(c.parent.as_deref(), Some("m:a/b"));
+    }
+
+    /// The switch flips the count line and what the list holds.
+    #[test]
+    fn switch_flips_count_line() {
+        let mut h = seeded();
+        h.view = Some(View::Mine("a".into()));
+        let (here, all) = h.scope_counts("a");
+        assert_eq!((here, all), (2, 5));
+        assert_eq!(foldertree::count_line(h.scope(), here, all, ("item", "items")), "2 items");
+        assert_eq!(h.contents().1.len(), 1);
+        h.scope_all = true;
+        assert!(foldertree::count_line(h.scope(), here, all, ("item", "items")) == "5 items");
+        assert_eq!(h.contents().1.len(), 3);
+        let f3 = h.files[2].clone();
+        assert_eq!(h.in_folder_line(&f3).as_deref(), Some("In b \u{203a} c"));
+    }
+
+    use egui_kittest::kittest::Queryable;
+
+    fn row_ui(home: Home) -> egui_kittest::Harness<'static, Home> {
+        let mut h = egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(|ui, h: &mut Home| h.scope_row(ui), home);
+        h.run();
+        h
+    }
+
+    /// kittest: the switch flips the count line on screen.
+    #[test]
+    fn kittest_switch_flips_count_line() {
+        let mut home = seeded();
+        home.view = Some(View::Mine("a".into()));
+        let mut h = row_ui(home);
+        assert!(h.query_by_label("2 items").is_some());
+        h.get_by_label("Include subfolders").click();
+        h.run();
+        assert!(h.state().scope_all);
+        assert!(h.query_by_label("5 items").is_some());
+    }
+
+    /// kittest: a view-only folder greys Share and says why.
+    #[test]
+    fn kittest_viewer_reason_shown() {
+        let mut home = seeded();
+        home.accounts = true;
+        home.folders.push(FolderRow { path: "bob/x".into(), role: "view".into(), ..Default::default() });
+        home.view = Some(View::Shared(Some("bob/x".into())));
+        let h = row_ui(home);
+        assert!(h.query_by_label("Only people who can change this folder can share it").is_some());
+        assert!(h.query_by_label("Share").is_some());
+    }
+
+    /// A server folder that can't be read: Failed row, greyed switch and Share with the reason;
+    /// while it is being read: Loading.
+    #[test]
+    fn failed_and_loading_server_folder() {
+        let mut home = seeded();
+        home.accounts = true;
+        home.extra_folders = vec!["nas".into()];
+        home.lazy_asked.insert("nas\n".into());
+        let row = |h: &Home| h.tree_nodes().into_iter().find(|n| n.id == "x:nas").expect("nas row").load;
+        assert_eq!(row(&home), foldertree::Load::Loading);
+        home.lazy_failed.insert("nas".into());
+        assert_eq!(row(&home), foldertree::Load::Failed);
+        home.view = Some(View::Mine("nas".into()));
+        let mut h = row_ui(home);
+        assert!(h.query_by_label("Can't share while the folder can't be reached").is_some());
+        // The switch is greyed: clicking it changes nothing.
+        h.get_by_label("Include subfolders").click();
+        h.run();
+        assert!(!h.state().scope_all);
+    }
+
+    /// kittest: at 640 px a deep path's crumbs (and the "… ▾" fold) stop before Sort / Grid / List.
+    #[test]
+    fn kittest_crumbs_clear_of_view_buttons_640() {
+        let mut home = seeded();
+        for p in ["a/b/c/d", "a/b/c/d/A folder with a really very long name indeed"] {
+            home.folders.push(FolderRow { path: p.into(), role: "owner".into(), ..Default::default() });
+        }
+        home.view = Some(View::Mine("a/b/c/d/A folder with a really very long name indeed".into()));
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(640.0, 480.0)).with_accessibility_check(false).build_ui_state(
+            |ui, h: &mut Home| {
+                // "▾" is in the app's fonts but not the harness's defaults.
+                ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                h.main_ui(ui)
+            },
+            home,
+        );
+        h.run();
+        h.run();
+        let (c, s) = (house::targets(&h.ctx), house::target_sizes(&h.ctx));
+        let span = |k: &str| {
+            let (x, w) = (c[k][0].as_f64().unwrap(), s[k][0].as_f64().unwrap());
+            (x - w / 2.0, x + w / 2.0)
+        };
+        let more = span("drive:crumb:more");
+        let crumbs = span("drive:crumbs");
+        let sort = span("Sort");
+        assert!(more.1 <= sort.0, "fold {more:?} under Sort {sort:?}");
+        assert!(crumbs.1 <= sort.0 + 0.5, "crumb area {crumbs:?} reaches Sort {sort:?}");
+    }
+
+    /// kittest: in the "… ▾" crumb menu a 150-character folder name is ONE line high (cut with "...").
+    fn crumb_menu_row_height(width: f32) {
+        let long = "L".repeat(150);
+        let mut home = seeded();
+        let deep = format!("a/{long}/b/c/d/e/f/g");
+        for p in [
+            "a",
+            &format!("a/{long}"),
+            &format!("a/{long}/b"),
+            &format!("a/{long}/b/c"),
+            &format!("a/{long}/b/c/d"),
+            &format!("a/{long}/b/c/d/e"),
+            &format!("a/{long}/b/c/d/e/f"),
+            deep.as_str(),
+        ] {
+            home.folders.push(FolderRow { path: p.into(), role: "owner".into(), ..Default::default() });
+        }
+        home.view = Some(View::Mine(deep));
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(width, 600.0)).with_accessibility_check(false).build_ui_state(
+            |ui, h: &mut Home| {
+                ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                h.main_ui(ui)
+            },
+            home,
+        );
+        h.run();
+        h.run();
+        let c = house::targets(&h.ctx);
+        let pos = egui::pos2(c["drive:crumb:more"][0].as_f64().unwrap() as f32, c["drive:crumb:more"][1].as_f64().unwrap() as f32);
+        h.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        }
+        h.run();
+        h.run();
+        let s = house::target_sizes(&h.ctx);
+        let (k, size) = s.as_object().unwrap().iter().find(|(k, _)| k.starts_with("LLLL")).expect("the long folder's menu row");
+        let high = size[1].as_f64().unwrap();
+        assert!(high <= 40.0, "menu row {:.10} is {high} px high (width {width})", k);
+    }
+
+    #[test]
+    fn kittest_crumb_menu_row_one_line_1280() {
+        crumb_menu_row_height(1280.0);
+    }
+
+    #[test]
+    fn kittest_crumb_menu_row_one_line_640() {
+        crumb_menu_row_height(640.0);
+    }
+
+    /// A deep path folds its middle into "… ▾".
+    #[test]
+    fn deep_crumbs_fold() {
+        assert_eq!(foldertree::crumbs(7, 5)[1], foldertree::Crumb::More(vec![1, 2, 3]));
+    }
+
+    /// A folder shared with me to view only: New and Share are blocked, with the reason.
+    #[test]
+    fn viewer_reason_shown() {
+        let mut h = seeded();
+        h.folders.push(FolderRow { path: "bob/x".into(), role: "view".into(), ..Default::default() });
+        h.view = Some(View::Shared(Some("bob/x".into())));
+        assert!(h.view_only());
+        h.view = Some(View::Mine("a".into()));
+        assert!(!h.view_only());
+        assert_eq!(id_view("s:bob/x"), Some(View::Shared(Some("bob/x".into()))));
+        assert_eq!(view_id(&View::Everyone(String::new())).as_deref(), Some("e:"));
+    }
 
     /// Photos' "+ New" menu: New folder, then Upload photos (spelt right), each with an icon.
     #[test]

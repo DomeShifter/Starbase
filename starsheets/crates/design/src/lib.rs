@@ -667,3 +667,5 @@ pub fn contrast(a: Hex, b: Hex) -> f32 {
     let (x, y) = (lum(a), lum(b));
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
+pub mod role;
+pub use role::Role;
