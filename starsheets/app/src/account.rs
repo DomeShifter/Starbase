@@ -3170,10 +3170,12 @@ impl Account {
                         if two_step {
                             ui.horizontal(|ui| {
                                 house::note(ui, "Two-step sign-in is on");
-                                if p.username != me.username
-                                    && ui.add(house::link("Turn off")).on_hover_text("For someone who lost their phone").clicked()
-                                {
-                                    two_off = Some(p.username.clone());
+                                if p.username != me.username {
+                                    let off = ui.add(house::link("Turn off")).on_hover_text("For someone who lost their phone");
+                                    house::target(ctx, &format!("people:2fa-off:{}", p.username), off.rect);
+                                    if off.clicked() {
+                                        two_off = Some(p.username.clone());
+                                    }
                                 }
                             });
                         }
