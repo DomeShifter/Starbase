@@ -521,18 +521,24 @@ mod tests {
             h.get_by_label("Starbase apps").click();
             h.run_steps(3);
             assert!(h.state().2);
-            let fills: Vec<Color32> = h
+            // The panel's own shapes: rects inside the token-filled panel rect (the host background and the
+            // logo's hover tooltip keep the host's colours, as they should).
+            let rects: Vec<egui::epaint::RectShape> = h
                 .output()
                 .shapes
                 .iter()
-                // The host's own 1280x800 background is grey on purpose: only shapes smaller than the window count.
                 .filter_map(|c| match &c.shape {
-                    egui::Shape::Rect(r) if r.rect.width() < 1000.0 => Some(r.fill),
+                    egui::Shape::Rect(r) => Some(r.clone()),
                     _ => None,
                 })
                 .collect();
-            assert!(fills.contains(&want), "panel painted with the token (dark={dark})");
-            assert!(!fills.contains(&Color32::from_gray(44)), "host grey not used (dark={dark})");
+            let panel = rects.iter().find(|r| r.fill == want).map(|r| r.rect);
+            assert!(panel.is_some(), "panel painted with the token (dark={dark})");
+            let panel = panel.unwrap_or(egui::Rect::NOTHING);
+            assert!(
+                !rects.iter().any(|r| panel.contains_rect(r.rect) && r.fill == Color32::from_gray(44)),
+                "host grey not used (dark={dark})"
+            );
         }
         assert_eq!(crate::deep_space::dialog_bg(true), 0x1A1F3A);
     }
