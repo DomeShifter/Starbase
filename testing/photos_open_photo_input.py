@@ -12,7 +12,7 @@ Expects (desktop window, Photos is dark only):
  6. No grid hover label ("name\\ndate" tooltip) on top of the open photo.
  7. Info (viewer:info) opens the right side panel (viewer:info-panel).
  8. Share (viewer:share) on the bar opens the photo's own Share dialog (share:dialog) over the photo.
- 9. Next / previous arrows (viewer:chevron_right / viewer:chevron_left) change the open photo.
+ 9. Next / previous arrows (round buttons 36 px in from the edges, no target) change the open photo.
 10. More > Add to album (viewer:more:add-to-album) opens the album dialog (a new dialog target).
 11. More > Show in folder (viewer:more:show-in-folder) closes the viewer, the photo is selected.
 12. ✕ (viewer:close) closes the viewer.
@@ -79,13 +79,18 @@ def main():
     S.click_text("viewer:share"); time.sleep(2)
     rec("8 Share dialog over the photo", "share:dialog" in tg() and bool(vw().get("id")))
     S.shot(f"{tag}-4-share")
-    S.key("Escape"); time.sleep(1)
+    # Escape does not close the Share dialog (no Cancel target either): click Cancel at its offset from the dialog target point (640,102 at 1280x800; shot 4-share).
+    cx, cy = tg()["share:dialog"][:2]; S.click_xy(cx + 120, cy + 590); time.sleep(1)
+    S.shot(f"{tag}-4c-cancel"); rec("8 Share dialog closes with Cancel", "share:dialog" not in tg() and bool(vw().get("id")))
     ids = lambda: [i.get("id") for i in (S.snapshot("home.photos.items") or [])]
     first = vw().get("id")
-    S.click_text("viewer:chevron_right"); time.sleep(1)
+    # The arrows have no test target: they sit 36 px in from the viewer's left/right edge at mid height (right one beside the Info panel, so close Info first).
+    if "viewer:info-panel" in tg(): S.click_text("viewer:info"); time.sleep(1)
+    x0, y0, x1, y1 = S._visible_box(); ym = (y0 + y1) / 2
+    S.click_xy(x1 - 36, ym); time.sleep(1)
     second = vw().get("id")
     rec("9 next arrow", second and second != first, (first, second))
-    S.click_text("viewer:chevron_left"); time.sleep(1)
+    S.click_xy(x0 + 36, ym); time.sleep(1)
     rec("9 previous arrow", vw().get("id") == first, vw().get("id"))
     before = set(tg())
     S.click_text("viewer:more"); time.sleep(1); S.click_text("viewer:more:add-to-album"); time.sleep(1.5)
@@ -93,8 +98,8 @@ def main():
     rec("10 Add to album dialog opens", bool(new), new[:8])
     S.shot(f"{tag}-5-album"); S.key("Escape"); time.sleep(1)
     S.click_text("viewer:more"); time.sleep(1); S.click_text("viewer:more:show-in-folder"); time.sleep(4)
-    sel = (S.snapshot("home.photos.timeline") or {}).get("selected")
-    rec("11 Show in folder: viewer closed, photo selected", not vw().get("id") and sel == 1, sel)
+    sel = (S.snapshot("home.photos.albums") or {}).get("selected")  # the list of selected photo ids
+    rec("11 Show in folder: viewer closed, photo selected", not vw().get("id") and sel == [first], sel)
     S.shot(f"{tag}-6-folder"); S.key("Escape"); time.sleep(0.5)
     S.double_click_text("photos:tile:0"); time.sleep(2); S.click_text("viewer:zoom-level"); time.sleep(0.5)
     S.click_text("viewer:close"); time.sleep(1)
@@ -102,9 +107,11 @@ def main():
     n0 = ids(); S.double_click_text("photos:tile:0"); time.sleep(2); gone = vw().get("id")
     S.click_text("viewer:more"); time.sleep(1); S.click_text("viewer:more:bin"); time.sleep(3)
     rec("13 Move to bin: photo leaves the grid", gone not in ids() and len(ids()) == len(n0) - 1, (gone, len(n0), len(ids())))
+    S.shot(f"{tag}-7-binned")
     if vw().get("id"): S.key("Escape"); time.sleep(0.5)
-    S.key("Control+z"); time.sleep(3)
-    rec("13 Undo brings it back", gone in ids(), len(ids()))
+    S.shot(f"{tag}-8-closed")
+    S.key("Control+z"); S.wait_for(lambda: gone in ids(), secs=20, every=1)
+    S.shot(f"{tag}-9-undone"); rec("13 Undo brings it back", gone in ids(), len(ids()))
     print(f"{sum(res)}/{len(res)} passed", flush=True)
     return 0 if all(res) else 1
 
