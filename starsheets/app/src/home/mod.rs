@@ -1968,3 +1968,137 @@ mod photo_folder_tests {
         assert_eq!(home.photos.shell.scope, photos::shell::Scope::All);
     }
 }
+
+#[cfg(test)]
+mod info_save_keeps_viewer_tests {
+    //! #380: typing a Title in the Photos viewer's Info panel (opened from Drive) and leaving the
+    //! box must save it and keep the viewer open, with the whole home screen running (no browser).
+    use super::*;
+    use crate::store::{Done, Store};
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct Fake {
+        calls: RefCell<Vec<(Method, String)>>,
+    }
+
+    impl Store for Fake {
+        fn call(&self, ctx: &egui::Context, method: Method, url: &str, body: Option<Vec<u8>>, done: Done) {
+            self.call_if(ctx, method, url, body, None, done);
+        }
+        fn call_if(&self, _: &egui::Context, method: Method, url: &str, _: Option<Vec<u8>>, _: Option<String>, done: Done) {
+            self.calls.borrow_mut().push((method, url.to_string()));
+            let a = match method {
+                Method::Get if url.starts_with("api/photos/info/") => {
+                    br#"{"writable":true,"folder":"ann/Trip","etag":"e1","info":{"title":"","caption":""}}"#.to_vec()
+                }
+                Method::Put if url.starts_with("api/photos/info/") => br#"{"etag":"e2"}"#.to_vec(),
+                _ => b"{}".to_vec(),
+            };
+            done(Ok((200, a)));
+        }
+        fn open(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        fn setting(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn set_setting(&self, _: &str, _: &str) {}
+        fn has_photos(&self) -> bool {
+            true
+        }
+    }
+
+    /// The home screen, and where the Info panel's parts were drawn in the latest frame.
+    struct St(Home, HashMap<String, Rect>);
+
+    fn click_at(h: &mut egui_kittest::Harness<'static, St>, at: egui::Pos2) {
+        h.event(egui::Event::PointerMoved(at));
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run();
+        }
+    }
+
+    /// Drive open on a folder, the picture open in the viewer, Info open, "Bay" typed in Title.
+    fn typed_title(fake: &Rc<Fake>) -> egui_kittest::Harness<'static, St> {
+        let mut home = Home::with_store(Backend(fake.clone()));
+        home.photos.open_from_drive(vec![photos::Pic { id: "p1".into(), name: "IMG_1.jpg".into(), ..Default::default() }], 0);
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
+            |ui, st: &mut St| {
+                // As web.rs runs it: the answers (here the save's) are applied in logic, before the frame.
+                st.0.logic(ui.ctx());
+                st.0.ui(ui);
+                for t in [
+                    "viewer:info:field:title",
+                    "viewer:info-panel",
+                    "viewer:info:edit:title",
+                    "viewer:bar",
+                    "viewer:info:folder",
+                    "viewer:info:field:caption",
+                ] {
+                    if let Some(r) = house::target_rect(ui.ctx(), t) {
+                        st.1.insert(t.into(), r);
+                    }
+                }
+            },
+            St(home, HashMap::new()),
+        );
+        h.run();
+        if !h.state().0.photos.viewer.as_ref().is_some_and(|v| v.info) {
+            h.key_press(egui::Key::I);
+            h.run();
+        }
+        for _ in 0..5 {
+            h.run();
+        }
+        // The details as the server sends them for a picture the user may change.
+        h.state_mut().0.photos.info_detail =
+            Some(("p1".into(), serde_json::json!({"writable": true, "folder": "ann/Trip", "etag": "e1", "info": {"title": "", "caption": ""}})));
+        h.run();
+        h.run();
+        let r = *h.state().1.get("viewer:info:edit:title").expect("the Title's edit button is shown");
+        click_at(&mut h, r.center());
+        h.run();
+        h.event(egui::Event::Text("Bay".into()));
+        h.run();
+        assert_eq!(h.state().0.photos.info_edit, Some(("title".into(), "Bay".into())), "typing goes into the Title box");
+        h
+    }
+
+    fn still_open(h: &mut egui_kittest::Harness<'static, St>, fake: &Fake, how: &str) {
+        // A few frames: the save's answer lands and is applied (it once emptied the viewer's pictures).
+        for _ in 0..4 {
+            h.run();
+        }
+        assert_eq!(h.state().0.photos.pics.len(), 1, "{how}: the viewer's picture is still there after the save");
+        assert!(h.state().0.photos.viewer.is_some(), "{how}: the viewer is still open");
+        assert!(h.state().0.photos.drive_viewer, "{how}: still the viewer over Drive");
+        assert!(fake.calls.borrow().iter().any(|(m, u)| *m == Method::Put && u.starts_with("api/photos/info/")), "{how}: the Title was saved");
+    }
+
+    #[test]
+    fn leaving_the_title_box_saves_and_keeps_the_viewer_open() {
+        let fake = Rc::new(Fake::default());
+        let mut h = typed_title(&fake);
+        h.key_press(egui::Key::Tab);
+        h.run();
+        h.run();
+        still_open(&mut h, &fake, "Tab");
+
+        let fake = Rc::new(Fake::default());
+        let mut h = typed_title(&fake);
+        let r = *h.state().1.get("viewer:info-panel").expect("the Info panel");
+        click_at(&mut h, egui::pos2(r.center().x, r.bottom() - 10.0));
+        h.run();
+        still_open(&mut h, &fake, "click elsewhere in the panel");
+    }
+}

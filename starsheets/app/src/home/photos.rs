@@ -779,7 +779,7 @@ impl PhotoMode {
     /// The picture with id `id` in the full list and the shown one (search hits change with its
     /// labels or AI tags), changed by `f`; the search runs again.
     pub(super) fn edit_pic(&mut self, id: &str, f: impl Fn(&mut Pic)) {
-        for p in self.shell.full.iter_mut().filter(|p| p.id == id) {
+        for p in self.shell.full.iter_mut().chain(self.pics.iter_mut()).filter(|p| p.id == id) {
             f(p);
         }
         self.refilter();
