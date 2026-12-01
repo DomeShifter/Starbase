@@ -1,6 +1,6 @@
 //! Details › Versions: Drive's "Manage versions" for any file, drawn with the same rows as the
 //! editors' Version history panel (`starbase_design::ui::version_history`, card 151): rail marks,
-//! day headings, grouped saves, "◆ Named versions", ⋮ with Name this version / Restore. The
+//! day headings, grouped saves, "Named versions", ⋮ with Name this version / Restore. The
 //! server keeps the earlier versions of every file (`api/files/<id>/history`); people who can view
 //! the file see the list too, only people who can change it restore or name (`can_restore` comes
 //! from the server, never guessed). Drive extras: "Upload new version…" and "Download" for the

@@ -530,11 +530,11 @@ fn select(st: &mut HistoryState, v: u64, narrow: bool, out: &mut HistoryOut) {
 /// `list`: drawn inside another surface (Drive), so the viewer note sits under the action row
 /// (the full panel shows it in the bottom bar instead).
 fn body(ui: &mut Ui, look: &Look, rows: &[VersionRow], st: &mut HistoryState, list: bool, out: &mut HistoryOut) {
-    // One action row: the chip (the diamond is the key to the rail), then only the actions this
+    // One action row: the chip, then only the actions this
     // person can use right now (James 2026-11-30: no disabled buttons stacked above the list).
     let older_picked = st.selected.filter(|v| rows.iter().any(|r| r.v == *v && r.mark != Mark::Current));
     ui.horizontal_wrapped(|ui| {
-        let label = "◆ Named versions";
+        let label = "Named versions";
         let pill = if st.named_only { primary_button(look, label) } else { secondary_button(look, label) };
         let chip = ui.add(pill.min_size(vec2(0.0, 32.0)));
         out.target("history:named-chip", chip.rect);
