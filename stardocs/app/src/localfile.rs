@@ -470,8 +470,8 @@ impl Link {
     pub fn has_history(&self) -> bool {
         false
     }
-    pub fn load_history(&self) {}
-    pub fn take_history(&self) -> Option<Result<Vec<crate::versions::Version>, String>> {
+    pub fn load_history(&self, _all: bool) {}
+    pub fn take_history(&self) -> Option<Result<crate::versions::Listing, String>> {
         None
     }
     pub fn previewing(&self) -> bool {

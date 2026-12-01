@@ -37,7 +37,7 @@ impl Home {
         ui.add_space(house::S);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if self.loading && self.bin.is_empty() {
-                ui.label(RichText::new("Loading…").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Loading…").color(theme::text_dim()));
             } else if self.bin.is_empty() {
                 self.empty_kind = Some("bin");
                 house::empty_state(ui, Some("delete"), "The bin is empty", "Things you delete wait here for 30 days.", None);
@@ -49,7 +49,7 @@ impl Home {
                 if let Some(img) = crate::icons::icon(if b.folder { "folder" } else { super::items::kind_icon(&b.original) }) {
                     img.paint_at(ui, Rect::from_center_size(r.left_center() + vec2(20.0, 0.0), vec2(20.0, 20.0)));
                 }
-                p.text(r.left_center() + vec2(44.0, -8.0), Align2::LEFT_CENTER, name_of(&b.original), FontId::proportional(14.0), theme::TEXT);
+                p.text(r.left_center() + vec2(44.0, -8.0), Align2::LEFT_CENTER, name_of(&b.original), FontId::proportional(14.0), theme::text());
                 let from = parent_of(&b.original);
                 let from = if from.is_empty() || from == self.space {
                     "Starbase Drive".to_string()
@@ -61,7 +61,7 @@ impl Home {
                     Align2::LEFT_CENTER,
                     format!("from {from} · deleted {}", ago(b.deleted)),
                     FontId::proportional(12.0),
-                    theme::TEXT_DIM,
+                    theme::text_dim(),
                 );
                 let restore = Rect::from_min_size(r.right_top() + vec2(-260.0, 6.0), vec2(96.0, ROW - 6.0));
                 let purge = Rect::from_min_size(r.right_top() + vec2(-156.0, 6.0), vec2(150.0, ROW - 6.0));

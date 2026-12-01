@@ -211,7 +211,7 @@ impl Share {
         if !self.open {
             return;
         }
-        let owner = self.you == "owner";
+        let owner = starbase_design::Role::or_viewer(Some(&self.you)).can_share();
         let mut close = false;
         let mut save = false;
         // Anchored by its top edge, not its centre: adding a person makes the dialog taller, and
@@ -268,7 +268,7 @@ impl Share {
                         note(ui, &p.username);
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if p.role == "owner" {
+                        if starbase_design::Role::or_viewer(Some(&p.role)).is_owner() {
                             note(ui, "Owner");
                         } else if owner {
                             pick(ui, &format!("starslides_share_role_{i}"), 130.0, &mut self.picks[i], &ROLES);
@@ -324,7 +324,7 @@ impl Share {
             self.error = None;
             let mut people = serde_json::Map::new();
             for (p, pick) in self.people.iter().zip(&self.picks) {
-                if p.role != "owner" {
+                if !starbase_design::Role::or_viewer(Some(&p.role)).is_owner() {
                     people.insert(p.username.clone(), json!(ROLE_NAMES[(*pick).min(3)]));
                 }
             }
@@ -333,150 +333,6 @@ impl Share {
             call(&self.inbox, ctx, "POST", api(&format!("api/files/{}/sharing", self.id)), Some(body), |_| Reply::Saved);
         }
     }
-}
-
-/// One saved version: its server id, when (Unix seconds), who saved it, its name.
-struct Version {
-    id: String,
-    saved: i64,
-    author: String,
-    name: String,
-}
-
-/// File › Version history: the server's list of earlier versions, newest first, each with Restore
-/// (the server keeps today's file as a version first, so nothing is lost). Editors only.
-#[derive(Default)]
-pub struct History {
-    inbox: Rc<RefCell<Vec<Result<Vec<Version>, String>>>>,
-    open: bool,
-    id: String,
-    versions: Option<Vec<Version>>,
-    error: Option<String>,
-    /// Set once a restore went through: the page reloads to show it.
-    restored: Rc<RefCell<Option<Result<(), String>>>>,
-}
-
-impl History {
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
-    pub fn start(&mut self, id: &str, ctx: &egui::Context) {
-        *self = History { inbox: self.inbox.clone(), restored: self.restored.clone(), open: true, id: id.to_string(), ..History::default() };
-        let (inbox, ctx, id) = (self.inbox.clone(), ctx.clone(), id.to_string());
-        wasm_bindgen_futures::spawn_local(async move {
-            let r = match fetch("GET", &api(&format!("api/files/{id}/history")), None, None).await {
-                Ok((200, _, body)) => {
-                    let v: Json = serde_json::from_slice(&body).unwrap_or_default();
-                    let mut all = vec![("current".to_string(), v["current"].clone())];
-                    all.extend(v["versions"].as_array().into_iter().flatten().filter_map(|e| Some((e["v"].as_str()?.to_string(), e.clone()))));
-                    Ok(all
-                        .into_iter()
-                        .map(|(id, e)| Version {
-                            id,
-                            saved: e["saved"].as_i64().unwrap_or(0),
-                            author: e["author"].as_str().unwrap_or("").into(),
-                            name: e["name"].as_str().unwrap_or("").into(),
-                        })
-                        .collect())
-                }
-                Ok((403, ..)) => Err("Only people who can edit this presentation can see its version history.".to_string()),
-                Ok((code, ..)) => Err(format!("Couldn't load the version history ({code}).")),
-                Err(e) => Err(format!("Couldn't reach the server: {e}")),
-            };
-            inbox.borrow_mut().push(r);
-            ctx.request_repaint();
-        });
-    }
-
-    pub fn ui(&mut self, ctx: &egui::Context) {
-        for r in std::mem::take(&mut *self.inbox.borrow_mut()) {
-            match r {
-                Ok(v) => self.versions = Some(v),
-                Err(e) => self.error = Some(e),
-            }
-        }
-        match self.restored.borrow_mut().take() {
-            Some(Ok(())) => {
-                if let Some(w) = web_sys::window() {
-                    let _ = w.location().reload();
-                }
-            }
-            Some(Err(e)) => self.error = Some(e),
-            None => {}
-        }
-        if !self.open {
-            return;
-        }
-        let mut close = false;
-        let mut restore: Option<String> = None;
-        let id = egui::Id::unique("starslides_history");
-        let top = (ctx.content_rect().height() * 0.12).clamp(24.0, 120.0);
-        let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, vec2(0.0, top))).frame(card(ctx));
-        let shown = modal.show(ctx, |ui| {
-            ui.set_width(440.0);
-            title(ui, "Version history");
-            ui.add_space(8.0);
-            match &self.versions {
-                None if self.error.is_none() => note(ui, "Loading…"),
-                None => {}
-                Some(list) => {
-                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                        for (i, v) in list.iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 0.0;
-                                    let label = if i == 0 { "Current version".to_string() } else { when(v.saved) };
-                                    ui.label(RichText::new(label).size(text::BODY).color(TEXT));
-                                    let who = if v.name.is_empty() { v.author.clone() } else { format!("{} ({})", v.name, v.author) };
-                                    note(ui, &format!("{}{}", if i == 0 { format!("{}  ", when(v.saved)) } else { String::new() }, who));
-                                });
-                                if i > 0 {
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if kit::button(ui, "Restore").clicked() {
-                                            restore = Some(v.id.clone());
-                                        }
-                                    });
-                                }
-                            });
-                            ui.add_space(6.0);
-                        }
-                    });
-                }
-            }
-            if let Some(e) = &self.error {
-                error(ui, e);
-            }
-            if kit::close_only(ui, "Close") {
-                close = true;
-            }
-        });
-        if close || shown.should_close() {
-            self.open = false;
-        }
-        if let Some(v) = restore {
-            self.error = None;
-            let (id, done, ctx) = (self.id.clone(), self.restored.clone(), ctx.clone());
-            wasm_bindgen_futures::spawn_local(async move {
-                let url = api(&format!("api/files/{id}/versions/{}/restore", crate::server::enc(&v)));
-                let r = match fetch("POST", &url, None, None).await {
-                    Ok((200, ..)) => Ok(()),
-                    Ok((code, ..)) => Err(format!("Couldn't restore that version ({code}).")),
-                    Err(e) => Err(format!("Couldn't reach the server: {e}")),
-                };
-                *done.borrow_mut() = Some(r);
-                ctx.request_repaint();
-            });
-        }
-    }
-}
-
-/// "25 Nov 2026, 14:05" in the browser's time zone.
-fn when(secs: i64) -> String {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let t = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(secs as f64 * 1000.0));
-    let month = MONTHS.get(t.get_month() as usize).copied().unwrap_or("");
-    format!("{} {month} {}, {:02}:{:02}", t.get_date(), t.get_full_year(), t.get_hours(), t.get_minutes())
 }
 
 /// Image types the picker lists (what Insert › Image › Upload from computer accepts).

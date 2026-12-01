@@ -40,7 +40,7 @@ pub(super) fn rows(list: &Json) -> Vec<String> {
 pub(super) fn ui(ui: &mut egui::Ui, list: Option<&Json>, can_edit: bool) -> Option<Act> {
     let mut act = None;
     if !can_edit {
-        ui.label(RichText::new("Only people who can edit this file see its versions.").size(house::BODY).color(theme::TEXT_DIM));
+        ui.label(RichText::new("Only people who can edit this file see its versions.").size(house::BODY).color(theme::text_dim()));
         return None;
     }
     let up = ui.add(house::secondary("Upload new version…"));
@@ -50,7 +50,7 @@ pub(super) fn ui(ui: &mut egui::Ui, list: Option<&Json>, can_edit: bool) -> Opti
     }
     ui.add_space(house::S);
     let Some(list) = list else {
-        ui.label(RichText::new("Loading…").size(house::BODY).color(theme::TEXT_DIM));
+        ui.label(RichText::new("Loading…").size(house::BODY).color(theme::text_dim()));
         return act;
     };
     let shown = rows(list);
@@ -58,7 +58,7 @@ pub(super) fn ui(ui: &mut egui::Ui, list: Option<&Json>, can_edit: bool) -> Opti
     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
         for (i, text) in shown.iter().enumerate() {
             ui.horizontal(|ui| {
-                let r = ui.label(RichText::new(text).size(house::BODY).color(theme::TEXT));
+                let r = ui.label(RichText::new(text).size(house::BODY).color(theme::text()));
                 house::target(ui.ctx(), &format!("version row {i}"), r.rect);
                 // Row 0 is the file as it is now; the others are earlier versions.
                 if let Some(e) = i.checked_sub(1).and_then(|k| earlier.get(k)) {
