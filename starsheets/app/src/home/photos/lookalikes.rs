@@ -172,7 +172,11 @@ const TILE_W: f32 = 180.0;
 const PIC_H: f32 = 120.0;
 const LINE: f32 = 16.0;
 const ROW_H: f32 = 22.0;
-const TILE_H: f32 = PIC_H + house::XS + 2.0 + 2.0 * LINE + house::XS + 2.0 * ROW_H;
+/// The "Make best copy" link's real height: house::link is a frameless button with the shared
+/// BUTTON_HEIGHT minimum, so a ROW_H row let it hang 14 px out of the tile and a wrapped row started
+/// 2 px under it (measured 2026-12-02: link rect 36 px tall).
+const LINK_H: f32 = house::BUTTON_HEIGHT;
+const TILE_H: f32 = PIC_H + house::XS + 2.0 + 2.0 * LINE + house::XS + ROW_H + LINK_H;
 
 enum Act {
     Open(usize, usize),
@@ -390,7 +394,7 @@ impl PhotoMode {
             return act;
         }
         let tick_row = egui::Rect::from_min_size(egui::pos2(tile.left(), y0 + 2.0 * LINE + house::XS), vec2(TILE_W, ROW_H));
-        let link_row = tick_row.translate(vec2(0.0, ROW_H));
+        let link_row = egui::Rect::from_min_size(tick_row.left_bottom(), vec2(TILE_W, LINK_H));
         // Rows are child Uis (new_child), never scope_builder/put: those allocate in the tile row and
         // move its cursor back, so the next tile was drawn over this one (verify 2026-12-02).
         let left = |r| egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center));
