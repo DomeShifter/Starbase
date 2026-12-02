@@ -103,6 +103,12 @@ def main():
             """640: bring a folder row of the drawer's one scroll area into view (wheel from the top down), then click it.
             A row that never shows = FAIL (no silent skip: the old `if row in tg()` skipped off-screen rows)."""
             if not narrow:
+                # Wide: the folders part scrolls by itself; wheel it (pixels, not xdotool notches, which move little in
+                # Firefox) until the row is inside, so many folders (the tree gate adds 24) still reach every row.
+                for _ in range(40):
+                    x0, y0, x1, y1 = fclip(); r = tg().get(name)
+                    if r and y0 + 4 <= r[1] <= y1 - 4: break
+                    s.pg.mouse.move((x0 + x1) / 2, (y0 + y1) / 2); s.pg.mouse.wheel(0, 150 if not r or r[1] > y1 else -150); time.sleep(0.5)
                 s.click_text(name, clip=fclip()); return
             s.pg.mouse.move(tg()[P + ":menu:drawer"][0], 430); s.pg.mouse.wheel(0, -20000); time.sleep(1)
             for _ in range(40):
@@ -205,7 +211,7 @@ def main():
             if "drive:tree:row:" + deep not in tg() and "drive:tree:toggle:" + row in tg() and row not in (tree().get("expanded") or []):
                 s.click_text("drive:tree:toggle:" + row, clip=fclip()); time.sleep(1.5)
         if "drive:tree:row:" + deep in tg():
-            s.click_text("drive:tree:row:" + deep, clip=fclip()); time.sleep(3)
+            drawer_row("drive:tree:row:" + deep); time.sleep(3)
         if narrow and "drive:menu:close" in tg():
             s.pg.keyboard.press("Escape"); time.sleep(1)
         items = sorted(k for k in tg() if k.startswith("item:"))

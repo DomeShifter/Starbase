@@ -35,17 +35,27 @@ def main():
         def open_row(want):
             for _ in range(3):
                 row = next((k for k in tg() if k.startswith("drive:tree:row:") and k.endswith(want)), None)
+                if row and "drive:tree:find" not in tg():  # few top rows (bob): no Find box, wheel the tree to the row
+                    for _ in range(40):
+                        c, z = tg().get("drive:menu:folders"), (s.snapshot("target_sizes") or {}).get("drive:menu:folders")
+                        assert c and z, "no drive:menu:folders target"
+                        y0, y1 = c[1] - z[1] / 2 + 6, c[1] + z[1] / 2 - 6; r = tg().get(row)
+                        if r and y0 <= r[1] <= y1: break
+                        s.pg.mouse.move(c[0], c[1]); s.pg.mouse.wheel(0, 150 if not r or r[1] > y1 else -150); time.sleep(0.5)
+                    s.click_text(row, clip=(c[0] - z[0] / 2, y0, c[0] + z[0] / 2, y1)); time.sleep(3); return row
                 if row:
                     s.click_text("drive:tree:find"); s.pg.keyboard.type(want.split("/")[-1], delay=40); time.sleep(1.5)
                     row = next((k for k in tg() if k.startswith("drive:tree:row:") and k.endswith(want)), row)
                     s.click_text(row); time.sleep(3); return row
                 time.sleep(2)
             return None
-        s.sign_in("ada")
-        # B1 New greyed in a view-only folder
+        # B1 New greyed in a view-only folder: ada owns the server (may edit every folder), so this signs in as bob
+        # and opens "Ada trip", which ada shares with him as Can view (the 'From ada · Can view' row, not Everyone's).
+        s.sign_in("bob")
         go(1280, 800)
-        row = open_row("Bob trip")
-        rec("B1 Bob trip opened", row and (tree().get("selected") or "").endswith("Bob trip"), (row, tree().get("selected")))
+        row = open_row("Ada trip")
+        rec("B1 Ada trip (shared with bob, Can view) opened", row and ":e:" not in row
+            and (tree().get("selected") or "").endswith("Ada trip"), (row, tree().get("selected")))
         rec("B1 view_only true", tree().get("view_only") is True, tree().get("view_only"))
         n = tg().get("drive:menu:new")
         rec("B1 New target present", n is not None, n)
@@ -58,6 +68,7 @@ def main():
             opened = [k for k in tg() if "New folder" in k or k.startswith("new:")]
             rec("B1 clicking greyed New opens nothing", not opened, opened[:4])
             s.key("Escape")
+        s.sign_in("ada")
         # B2 Share word at 960, icon at 640
         for w, h in ((960, 720), (640, 480)):
             go(w, h); open_row("Holidays")

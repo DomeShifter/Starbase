@@ -44,6 +44,8 @@ impl Home {
         tree["head"] = self.head_shown.clone();
         let mut photos = self.photos.test_state(self.photo_folder().is_some());
         photos["head"] = self.head_shown.clone();
+        // Side-menu counts by row key (null = not loaded yet, shown as no number).
+        photos["menu_counts"] = self.photo_menu_counts_json();
         json!({
             // The left-bar folder tree and the scope switch (card tree, PR 2).
             "tree": tree,
