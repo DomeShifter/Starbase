@@ -153,20 +153,25 @@ pub fn roots(store: &Store, user: &User) -> Roots {
     configured_roots(store, user).unwrap_or_else(|| resolve(store, user, &SavedRoots::default(), &BTreeMap::new()))
 }
 
-/// Existing accounts retain their default views until a library is explicitly selected.
+/// The single-root view for clients: My files is ALWAYS the account's own space (card 170: it is
+/// never listed; added Drive folders, including a mount the old form chose for My files, are
+/// extra folders and never replace it). Photos: the first folder it covers. None until anything
+/// was saved, so existing accounts keep their default views.
 pub fn configured_roots(store: &Store, user: &User) -> Option<Roots> {
     if !store.spaces || !valid_account_name(store, user) {
         return None;
     }
-    if let Some(saved) = saved_paths(store, user) {
-        // The single-root view of the lists, for older clients: the first Drive folder (the old
-        // form's mount) or else the account's own space; Photos the first folder it covers.
-        let table = mount_table();
-        let my_files =
-            paths_with(store, user, Kind::Drive, &saved, &table).into_iter().next().map_or(Root::Available(user.username.clone()), |(_, root)| root);
+    let my_files = Root::Available(user.username.clone());
+    if saved_paths(store, user).is_some() {
         let photos = photo_scope(store, user).and_then(|roots| roots.into_iter().next()).unwrap_or(Root::Available(user.username.clone()));
         return Some(Roots { my_files, photos });
     }
+    legacy_roots(store, user).map(|legacy| Roots { my_files, photos: legacy.photos })
+}
+
+/// The roots the old single-root form saved (before the lists existed), as it resolved them:
+/// My files may be a mount here. Only the upgrade to lists reads this.
+fn legacy_roots(store: &Store, user: &User) -> Option<Roots> {
     let prefs = spaces::prefs(store, &user.username);
     let selection = prefs.get(SELECTION)?;
     let choices = prefs.get(KEY).map_or_else(BTreeMap::new, |key| choices_with(store, user, Some(key), &mount_table()));
@@ -574,7 +579,7 @@ pub fn photos_mode(store: &Store, user: &User) -> PhotosMode {
 /// The version-1 lists an account that never saved any had: one folder per list, from the old
 /// single-root settings.
 fn legacy_paths(store: &Store, user: &User, _table: &MountTable) -> SavedPaths {
-    let legacy = configured_roots(store, user)
+    let legacy = legacy_roots(store, user)
         .unwrap_or(Roots { my_files: Root::Available(user.username.clone()), photos: Root::Available(user.username.clone()) });
     let one = |kind: Kind| {
         let root = if kind == Kind::Drive { &legacy.my_files } else { &legacy.photos };
@@ -1677,6 +1682,46 @@ mod tests {
 
     fn paths(f: &Fixture, user: &User, kind: Kind, table: &MountTable) -> Vec<(String, String, bool)> {
         library_paths_with(&f.store, user, kind, table).into_iter().map(|(e, r)| (e.id, e.label, r != Root::Unavailable)).collect()
+    }
+
+    /// Card 170 prod bug: upgrading a version-1 Drive list drops the account's own space (My files
+    /// holds it); My files must stay the account's own space, never the first added folder.
+    #[test]
+    fn upgraded_lists_keep_my_files_as_the_own_space_and_keep_added_mounts() {
+        let f = Fixture::new();
+        let mount = "ann/starbase-mounts/Other Files";
+        f.directory(mount);
+        let key = account_key(&f.store, &f.ann).unwrap();
+        f.provision(json!({ (key.as_str()): {"other": mount} }));
+        let table = f.table(&[(mount, "/srv/other")]);
+        let mut prefs = spaces::prefs(&f.store, "ann");
+        prefs.insert(
+            PATHS.into(),
+            json!({"drive": [entry("main", "ann", ""), entry("d1", mount, "Other Files")], "photos": [entry("main", "ann", "")], "face_scope": "k"}),
+        );
+        spaces::save_prefs(&f.store, "ann", &prefs).unwrap();
+        let current = configured_roots(&f.store, &f.ann).unwrap();
+        assert_eq!(current.my_files, Root::Available("ann".into()), "My files is the own space after the upgrade");
+        assert_eq!(current.photos, Root::Available("ann".into()));
+        assert_eq!(roots(&f.store, &f.ann).my_files, Root::Available("ann".into()));
+        assert_eq!(paths(&f, &f.ann, Kind::Drive, &table), [("d1".into(), "Other Files".into(), true)], "the added mount stays");
+        // Writing the upgrade (any change) keeps both.
+        let _ = materialise(&f.store, &f.ann, &table);
+        assert_eq!(configured_roots(&f.store, &f.ann).unwrap().my_files, Root::Available("ann".into()));
+
+        // A legacy single-root account whose My files was a mount: the mount becomes an added
+        // Drive folder (not lost) and My files is the own space.
+        let mut prefs = spaces::prefs(&f.store, "bob");
+        let bob_mount = "bob/starbase-mounts/Media";
+        f.directory(bob_mount);
+        let bob_key = account_key(&f.store, &f.bob).unwrap();
+        f.provision(json!({ (key.as_str()): {"other": mount}, (bob_key.as_str()): {"media": bob_mount} }));
+        prefs.insert(SELECTION.into(), json!({"my_files": {"id": "media", "path": bob_mount}}));
+        spaces::save_prefs(&f.store, "bob", &prefs).unwrap();
+        let bob_table = f.table(&[(bob_mount, "/srv/media")]);
+        assert_eq!(configured_roots(&f.store, &f.bob).unwrap().my_files, Root::Available("bob".into()));
+        let drive: Vec<_> = library_paths_with(&f.store, &f.bob, Kind::Drive, &bob_table).into_iter().map(|(e, _)| e.path).collect();
+        assert_eq!(drive, [bob_mount], "the old My files mount is kept as an added folder");
     }
 
     /// Card 170 "Migration": every row of the table, on lists saved before version 2.
