@@ -52,13 +52,37 @@ def main():
         tree = lambda: ((s.snapshot("home.photos") or {}).get("tree") or {}).get("tree") or {}
         menu = lambda: tree().get("menu") or {}
         s.sign_in("ada")
-        api(s, "POST", "api/users", {"username": "cara", "name": "Cara", "password": "carapassword"})
+        cara = f"cara{int(time.time())}"  # a new account per run: the old-setup migration only applies before any save
+        api(s, "POST", "api/users", {"username": cara, "name": "Cara", "password": "carapassword"})
         s.open("drive", tab="photos"); s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(4)
         narrow = w < 760
+        P = "photos"
+        def vclick(name):
+            """Click a view/Storage row. In the 640 drawer the folders part is its own scroll box: wheel the drawer at a
+            spot OUTSIDE it (reach() wheels the clip centre, which sits over the folders, so the views never came into
+            view, and a click could land on a folder row instead). A view row under the folders part = FAIL."""
+            if not narrow:
+                s.click_text(name, clip=dclip()); return
+            for _ in range(15):
+                t, z = tg(), s.snapshot("target_sizes") or {}
+                assert name in t and P + ":menu:drawer" in t, f"no {name} / drawer target"
+                x, y = t[name]; c, fz = t.get(P + ":menu:folders"), z.get(P + ":menu:folders")
+                fy0, fy1 = (c[1] - fz[1] / 2, c[1] + fz[1] / 2) if c and fz else (0, 0)
+                if 70 <= y <= 790 and not (fy0 <= y <= fy1):
+                    s.click_xy(x, y); return
+                wy = fy1 + 15 if fy1 + 15 < 790 else max(70, fy0 - 15)
+                s.pg.mouse.move(t[P + ":menu:drawer"][0], wy); s.pg.mouse.wheel(0, 200 if y > 790 or fy0 <= y <= fy1 else -200); time.sleep(0.6)
+            raise AssertionError(f"{name} at y={y:.0f} never came into view outside the folders part ({fy0:.0f}-{fy1:.0f}) of the drawer")
         if narrow:
             s.click_text("photos:menu"); time.sleep(2)
             rec("drawer scrolls as one", menu().get("one_scroll") is True, str(menu()))
             s.shot(f"{br}-{w}-drawer")
+        def pitch(prefix):
+            """Row pitch of the folder rows (mockup gate: 34 px). Fewer than 3 rows = FAIL (no silent pass)."""
+            ys = sorted({round(v[1]) for k, v in tg().items() if k.startswith(prefix)})
+            d = [b - a for a, b in zip(ys, ys[1:]) if b - a < 60]
+            return max(set(d), key=d.count) if len(d) >= 2 else None
+        rec("gate: folder rows 34 px apart", pitch("photos:tree:row:") in (34, 35), str(pitch("photos:tree:row:")))
         views = menu().get("views")
         want = ["all", "favourites", "albums", "people", "places", "moments", "duplicates"]
         rec("1 views in mockup order", views is not None and views[:7] == want, str(views))
@@ -85,14 +109,18 @@ def main():
         deep = f"{path}/Cornwall"
         s.click_text(f"photos:tree:row:{deep}", clip=fclip()); time.sleep(3)
         rec("2 deep folder highlighted", tree().get("selected") == deep, str(tree().get("selected")))
+        hs = ((s.snapshot("home.photos") or {}).get("head") or {}).get("switch")
+        rec("gate: no subfolders -> switch greyed on This folder", isinstance(hs, dict) and hs.get("enabled") is False and hs.get("side") == "This folder", str(hs))
         rec("2 no view highlighted", menu().get("view") is None, str(menu().get("view")))
         s.shot(f"{br}-{w}-deep")
         if narrow:
             s.click_text("photos:menu"); time.sleep(2)
-        s.click_text("photos:menu:view:all", clip=dclip()); time.sleep(2)
+        vclick("photos:menu:view:all"); time.sleep(2)
         rec("3 All photos highlighted", menu().get("view") == "all" and tree().get("selected") is None, str(menu()))
         s.shot(f"{br}-{w}-all")
-        s.click_text("photos:menu:view:albums", clip=dclip()); time.sleep(2)
+        vclick("photos:menu:view:albums"); time.sleep(2)
+        ha = (s.snapshot("home.photos") or {}).get("head") or {}
+        rec("gate: All photos has no folder switch", ha.get("title") == "All photos" and ha.get("switch") is None, str(ha))
         rec("3 Albums highlighted", menu().get("view") == "albums")
         head = lambda: (s.snapshot("home.photos") or {}).get("head") or {}
         def open_row(rid):
@@ -141,10 +169,10 @@ def main():
         lb = (((s.snapshot("home.photos") or {}).get("tree") or {}).get("tree") or {}).get("labels")
         rec("1 family member: My files first, no Everyone's files", bool(lb) and lb[0] == "My files" and "Everyone's files" not in lb, str(lb))
     with Session(br, base=base, theme="dark") as s:
-        s.sign_in("cara", "carapassword")
-        api(s, "POST", "api/folders?path=cara&name=Pictures")
-        api(s, "PUT", "api/library-roots", {"my_files": None, "photos": {"folder": "cara/Pictures"}})
-        mode = (api(s, "GET", "api/library-roots") or {}).get("photos_mode")
+        s.sign_in(cara, "carapassword")
+        api(s, "POST", f"api/folders?path={cara}&name=Pictures")
+        api(s, "PUT", "api/library-roots", {"my_files": None, "photos": {"folder": "Pictures"}})  # relative to My files
+        mode = (api(s, "GET", "api/library-paths") or {}).get("photos_mode")
         rec("11 Pictures-only account becomes only these folders", mode == "only", str(mode))
         s.open("drive", tab="photos"); s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(4)
         if w < 760: s.click_text("photos:menu"); time.sleep(2)
@@ -160,4 +188,4 @@ if __name__ == "__main__":
     else:  # run on CT105 under xvfb; shots come back to ~/.cache/starbase-shots/c170p
         import starbase_ui as ui
         d = os.path.expanduser("~/.cache/starbase-shots/c170p")
-        sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/c170p-menu", pyname="p.py", shots_to=d))
+        sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], f"/tmp/c170p-menu-{os.getpid()}", pyname="p.py", shots_to=d))

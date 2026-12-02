@@ -70,6 +70,23 @@ def main():
                 {method: 'POST', headers: {'Content-Type': 'application/octet-stream'}, body: 'x'}); } }""")
         s.pg.reload(); time.sleep(4)
         narrow = w < 760
+        P = "drive"
+        def vclick(name):
+            """Click a view/Storage row. In the 640 drawer the folders part is its own scroll box: wheel the drawer at a
+            spot OUTSIDE it (reach() wheels the clip centre, which sits over the folders, so the views never came into
+            view, and a click could land on a folder row instead). A view row under the folders part = FAIL."""
+            if not narrow:
+                s.click_text(name, clip=dclip()); return
+            for _ in range(15):
+                t, z = tg(), s.snapshot("target_sizes") or {}
+                assert name in t and P + ":menu:drawer" in t, f"no {name} / drawer target"
+                x, y = t[name]; c, fz = t.get(P + ":menu:folders"), z.get(P + ":menu:folders")
+                fy0, fy1 = (c[1] - fz[1] / 2, c[1] + fz[1] / 2) if c and fz else (0, 0)
+                if 70 <= y <= 790 and not (fy0 <= y <= fy1):
+                    s.click_xy(x, y); return
+                wy = fy1 + 15 if fy1 + 15 < 790 else max(70, fy0 - 15)
+                s.pg.mouse.move(t[P + ":menu:drawer"][0], wy); s.pg.mouse.wheel(0, 200 if y > 790 or fy0 <= y <= fy1 else -200); time.sleep(0.6)
+            raise AssertionError(f"{name} at y={y:.0f} never came into view outside the folders part ({fy0:.0f}-{fy1:.0f}) of the drawer")
         def open_menu():
             if narrow and "drive:tree:row:m:ada" not in tg():
                 s.click_text("drive:menu"); time.sleep(2)
@@ -77,6 +94,9 @@ def main():
         t = tree()
         labels, rows, notes = t.get("labels") or [], t.get("rows") or [], t.get("notes") or []
         tops = [l for l, r in zip(labels, rows) if not r.startswith("e:") or r == "e:"]
+        ys = sorted({round(v[1]) for k, v in tg().items() if k.startswith("drive:tree:row:")}); d = [b - a for a, b in zip(ys, ys[1:]) if b - a < 60]
+        pt = max(set(d), key=d.count) if len(d) >= 2 else None
+        rec("gate: folder rows 34 px apart", pt in (34, 35), str(pt))
         rec("1 first row is My files", labels[:1] == ["My files"], labels[:6])
         rec("1 Everyone's files last top row, note All accounts, gap before it",
             "Everyone's files" in labels and t.get("gap") is True and "All accounts" in notes, [labels, notes])
@@ -112,7 +132,7 @@ def main():
         if "drive:tree:toggle:m:ada" in tg():
             s.click_text("drive:tree:toggle:m:ada", clip=fclip()); time.sleep(1.5)  # close My files
         open_menu()
-        s.click_text("drive:menu:view:recent", clip=dclip()); time.sleep(2)
+        vclick("drive:menu:view:recent"); time.sleep(2)
         rec("4 Recent highlighted, no folder highlighted", menu().get("view") == "recent" and tree().get("selected") is None, [menu().get("view"), tree().get("selected")])
         back = "drive:nav:arrow_back" if "drive:nav:arrow_back" in tg() else None  # the toolbar's Back
         if back:
@@ -121,10 +141,10 @@ def main():
         ex = tree().get("expanded") or []
         rec("4 Back reopens 2026: highlighted, parents expanded", tree().get("selected") == deep and all(p in ex for p in ["m:ada", "m:ada/Deep", "m:ada/Deep/Tax"]), [back, tree().get("selected"), ex])
         open_menu()
-        s.click_text("drive:menu:view:bin", clip=dclip()); time.sleep(2)
+        vclick("drive:menu:view:bin"); time.sleep(2)
         rec("5 Bin highlighted, no folder", menu().get("view") == "bin" and tree().get("selected") is None, menu().get("view"))
         open_menu()
-        s.click_text("drive:menu:storage"); time.sleep(2)
+        vclick("drive:menu:storage"); time.sleep(2)
         rec("5 Storage highlighted", menu().get("view") == "storage", menu().get("view"))
         open_menu()
         if narrow:
@@ -146,6 +166,8 @@ def main():
                 s.shot(f"card170-drive-viewonly-{br}-{w}-{theme}")
             else:
                 rec("10 empty folder: chip Empty", hd.get("chip") == "Empty", [row, hd])
+                sw = hd.get("switch")
+                rec("gate: no subfolders -> switch greyed on This folder", isinstance(sw, dict) and sw.get("enabled") is False and sw.get("side") == "This folder", str(sw))
         if narrow and "drive:menu:close" in tg():
             s.pg.keyboard.press("Escape"); time.sleep(1)
         open_menu()
@@ -185,4 +207,4 @@ if __name__ == "__main__":
     else:  # run on CT105 under xvfb; shots come back to ~/.cache/starbase-shots/c170d
         import starbase_ui as ui
         d = os.path.expanduser("~/.cache/starbase-shots/v170d")
-        sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/c170d-menu", pyname="p.py", shots_to=d))
+        sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], f"/tmp/c170d-menu-{os.getpid()}", pyname="p.py", shots_to=d))
