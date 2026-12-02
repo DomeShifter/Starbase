@@ -188,7 +188,7 @@ async fn undo_is_only_for_the_latest_survives_a_regroup_and_refuses_after_a_hand
     let refused = post(&app, &format!("/api/photos/people/merges/{m1}/undo"), "ada", json!({})).await;
     assert_eq!(refused.status, 409, "not the latest: {}", refused.json);
     // A regroup never moves faces put with a person by hand: the undo still works.
-    faces::regroup(ph.db_lock(), &ph.face_model().to_string()).unwrap();
+    faces::regroup(ph.db_lock(), &ph.face_model()).unwrap();
     assert_eq!(post(&app, &format!("/api/photos/people/merges/{m2}/undo"), "ada", json!({})).await.status, 200);
     let l = list(&app, "ada").await;
     assert!(l.contains(&(gy.clone(), String::new(), 2)) && l.contains(&(fz.clone(), String::new(), 1)), "{l:?}");
