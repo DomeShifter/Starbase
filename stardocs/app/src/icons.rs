@@ -253,6 +253,7 @@ pub fn context_entry(label: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// Every right-click entry: WordCraft's wording, StarDocs' wording, the icon (for tests).
+#[cfg(test)]
 pub fn context_entries() -> &'static [(&'static str, &'static str, &'static str)] {
     CONTEXT_MENU
 }

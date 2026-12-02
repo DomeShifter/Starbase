@@ -72,7 +72,15 @@ pub fn picture_menu(app: &mut WordApp, ui: &mut Ui) {
 pub const MENU_LOOK: wordcraft_ui_egui::MenuLook = wordcraft_ui_egui::MenuLook {
     style: |ui| starbase_design::ui::menu_style(ui, &menu_colours(), CONTEXT_WIDTH),
     row: context_row,
-    sub: |label| starbase_design::ui::menu_sub_button(context_icon(label), context_wording(label), icons::icon("arrow_right"), menu_colours().text, CONTEXT_WIDTH),
+    sub: |label| {
+        starbase_design::ui::menu_sub_button(
+            context_icon(label),
+            context_wording(label),
+            icons::icon("arrow_right"),
+            menu_colours().text,
+            CONTEXT_WIDTH,
+        )
+    },
     sep: |ui| starbase_design::ui::menu_divider(ui, starbase_design::ui::menu_line(crate::theme::is_dark()), ui.min_rect().width().max(1.0)),
 };
 
@@ -85,7 +93,11 @@ fn menu_colours() -> starbase_design::ui::Look {
 
 /// A right-click row's icon, or the same space blank so every label lines up, as in Sheets.
 fn context_icon(label: &str) -> Option<egui::Image<'static>> {
-    icons::context_entry(label).map(|(_, n)| n).or_else(|| icons::menu_icon_name(label)).and_then(icons::icon).or_else(|| icons::icon("check").map(|b| b.tint(Color32::TRANSPARENT)))
+    icons::context_entry(label)
+        .map(|(_, n)| n)
+        .or_else(|| icons::menu_icon_name(label))
+        .and_then(icons::icon)
+        .or_else(|| icons::icon("check").map(|b| b.tint(Color32::TRANSPARENT)))
 }
 
 /// A right-click entry's wording in Sheets' sentence case ("Paste special…" for WordCraft's

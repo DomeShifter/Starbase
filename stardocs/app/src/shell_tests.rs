@@ -769,10 +769,11 @@ fn the_text_right_click_menu_uses_sheets_wording() {
     let labels: Vec<String> =
         h.query_all(By::new().role(Role::Button)).map(|n| n.accesskit_node().label().unwrap_or_default().trim().to_string()).collect();
     for label in ["Cut", "Copy", "Paste", "Keep text only", "Merge formatting", "Paste special…", "New comment"] {
-        assert!(labels.iter().any(|l| l == label), "{label} is in the menu: {labels:?}");
+        // A row's name is its wording, then its shortcut if it has one ("Cut Ctrl+X").
+        assert!(labels.iter().any(|l| l == label || l.starts_with(&format!("{label} Ctrl"))), "{label} is in the menu: {labels:?}");
     }
     for label in ["Keep Text Only", "Merge Formatting", "Paste Special…", "New Comment"] {
-        assert!(!labels.iter().any(|l| l == label), "Word's Title Case {label} is gone: {labels:?}");
+        assert!(!labels.iter().any(|l| l.starts_with(label)), "Word's Title Case {label} is gone: {labels:?}");
     }
 }
 
