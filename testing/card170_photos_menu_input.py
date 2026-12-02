@@ -106,12 +106,13 @@ def main():
         rec("8 open bob's folder", shared is not None and open_row(shared), str(shared))
         h = head(); s.shot(f"{br}-{w}-viewonly")
         rec("8 view-only: Can view chip, note names bob, Share greyed with reason", h.get("chip") == "Can view" and "bob" in (h.get("note") or "").lower() and bool(h.get("reason")), str(h))
-        rec("empty folder says Empty", open_row("ada/Scotland 2025") and head().get("chip") == "Empty", str(head()))
-        s.shot(f"{br}-{w}-empty")
+        # Photos lists only folders holding pictures (A6): the seed's empty "Scotland 2025" is a Drive-only check.
+        # (Before 2026-12-02 this clicked a row that is never there and read the previous row's header: false FAIL.)
+        rec("empty folder not listed in Photos (A6)", "photos:tree:row:ada/Scotland 2025" not in tg() and "ada/Scotland 2025" not in (tree().get("rows") or []), "")
         rec("count line has both counts", open_row("ada/Holidays") and "with subfolders" in (head().get("count") or "") and "in this folder" in (head().get("count") or ""), str(head()))
         rec("links: My files row opens My files with its count line", open_row("ada") and tree().get("selected") == "ada" and head().get("title") == "My files" and "with subfolders" in (head().get("count") or ""), str([tree().get("selected"), head()]))
         s.shot(f"{br}-{w}-myfiles")
-        # Smoke runs in Holidays: the seed turns photos on there (My files itself asks "Show this folder as photos?").
+        # Smoke runs in Holidays: the seed turns photos on there (under "all of My files" My files shows its pictures too, card 170).
         rec("smoke: Holidays opened for the smoke checks", open_row("ada/Holidays") and tree().get("selected") == "ada/Holidays", str(tree().get("selected")))
         if narrow and "photos:menu:drawer" in tg():
             s.pg.keyboard.press("Escape"); time.sleep(1)
