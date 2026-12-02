@@ -602,6 +602,10 @@ impl PhotoMode {
             if let (Some(o), Some(n)) = (self.alb.open.as_mut(), v["name"].as_str()) {
                 o.name = n.to_string();
             }
+            // After a merge the page is the kept person: its "N pictures" follows the new list.
+            if let (Some(o), Some(ph)) = (self.alb.open.as_mut(), v["photos"].as_array()) {
+                o.count = ph.len() as u64;
+            }
         }
         let pics = Self::parse_pics(v);
         if t == Tab::Albums && key.contains('/') {

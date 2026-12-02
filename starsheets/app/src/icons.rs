@@ -28,6 +28,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("border_top", include_bytes!("../icons/border_top.svg")),
     ("border_vertical", include_bytes!("../icons/border_vertical.svg")),
     ("calculate", include_bytes!("../icons/calculate.svg")),
+    ("call_merge", include_bytes!("../icons/call_merge.svg")),
     ("call_split", include_bytes!("../icons/call_split.svg")),
     ("cell_merge", include_bytes!("../icons/cell_merge.svg")),
     ("check", include_bytes!("../icons/check.svg")),
