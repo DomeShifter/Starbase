@@ -586,6 +586,8 @@ mod info_tests;
 mod locked_tests;
 #[path = "people_tests.rs"]
 mod people_tests;
+#[path = "people_merge_tests.rs"]
+mod people_merge_tests;
 #[path = "scan_now_tests.rs"]
 mod scan_now_tests;
 #[path = "shared_albums_tests.rs"]

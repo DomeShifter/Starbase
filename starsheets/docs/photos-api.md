@@ -315,6 +315,15 @@ Off by default. The server owner turns it on in Photos › People (`POST /api/ph
 - `GET /api/photos/people`: named `people` and unnamed `groups` (the first 300; `?groups=N` asks for more, `groups_total` is how many there are; a face with no person and no group is a one-face entry `f<face id>` that opens, names, merges and assigns like a group), each `{"id", "name", "count", "cover": {"id", "v", "box"}}`; only faces in pictures I may see.
 - `GET /api/photos/people/ID`: its `faces` and `photos`.
 - `POST /api/photos/people/ID/name {"name"}`, `/merge {"into"}`, `/remove {"face"}`.
+- `POST /api/photos/people/merge {"ids": [ID, ..], "into": ID}`: several people, groups and
+  one-face entries into one, as ONE merge (all or nothing; a person among `ids` is kept when
+  `into` is a group). Answers `{"person", "merge", "pictures"}`. `/ID/merge` and a "Same
+  person?" yes also answer `"merge"`. Every merge is recorded (`merges` table, never deleted).
+- `POST /api/photos/people/merges/ID/undo`: undoes the caller's latest merge (404 for someone
+  else's; 409 "Can't undo: …" when a newer one exists, it was undone, or its faces were all
+  moved by hand since). Faces moved since stay where they are.
+- `GET /api/photos/people/ID/alike`: every other entry the caller may see, most alike first:
+  `[{"id", "name", "count", "cover", "sim"}]` (cosine of mean face embeddings, at most 2000).
 
 ## Descriptive search (card 144)
 

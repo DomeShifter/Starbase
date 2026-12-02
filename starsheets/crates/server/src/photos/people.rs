@@ -15,7 +15,10 @@
 //!   [`FACE_PX`] JPEG, cut from the big thumbnail so it is sharp (`v` = the cover's content tag).
 //! - `POST /api/photos/people/ID/name` `{"name"}`; `/merge` `{"into": ID}`; `/remove` `{"face"}`
 //!   or `{"faces": [..]}` (out of a person: back to the unnamed groups, never that person again);
-//!   `/same` `{"face", "yes": bool}` (the answer to a question about person ID).
+//!   `/same` `{"face", "yes": bool}` (the answer to a question about person ID). A merge and a
+//!   yes answer also return `"merge"`: the merge record, for undo (people_merge.rs).
+//! - `POST /api/photos/people/merge` `{"ids": [..], "into": ID}`, `POST
+//!   /api/photos/people/merges/ID/undo`, `GET /api/photos/people/ID/alike`: people_merge.rs.
 //! - `POST /api/photos/people/ID/ignore` or `/notface` `{"faces": [..]}` (none: the whole
 //!   group): out of People into the "Ignored" or "Not faces" lists (`GET /api/photos/people`
 //!   `"ignored"`, `"notfaces"`: faces as in a group, newest first, at most [`MAX_MARKED`]; the
@@ -79,12 +82,12 @@ fn fetch(a: &App, owner: bool) -> Answer {
 }
 
 /// Whose names: the account name, or "" without sign-in.
-fn user(me: &Option<auth::User>) -> &str {
+pub(super) fn user(me: &Option<auth::User>) -> &str {
     me.as_ref().map_or("", |u| u.username.as_str())
 }
 
 /// The pictures I may see, by thumbnail key.
-type Vis = HashMap<String, Vec<Seen>>;
+pub(super) type Vis = HashMap<String, Vec<Seen>>;
 
 pub async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, String>, me: Option<auth::User>, body: &[u8]) -> Response<Body> {
     if app.auth && me.is_none() {
@@ -112,6 +115,15 @@ pub async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, Stri
             let id = p[2].clone();
             blocking(app, move |a| open(a, me, &id)).await
         }
+        ("people", "POST", 3) if p[2] == "merge" => blocking(app, move |a| super::people_merge::merge(a, me, &b)).await,
+        ("people", "POST", 5) if p[2] == "merges" && p[4] == "undo" => {
+            let id = p[3].clone();
+            blocking(app, move |a| super::people_merge::undo(a, me, &id)).await
+        }
+        ("people", "GET", 4) if p[3] == "alike" => {
+            let id = p[2].clone();
+            blocking(app, move |a| super::people_merge::alike(a, me, &id)).await
+        }
         ("people", "POST", 4) if p[2] == "faces" => {
             let act = p[3].clone();
             blocking(app, move |a| mark_faces(a, me, &act, &b)).await
@@ -133,9 +145,9 @@ pub async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, Stri
     }
 }
 
-type Answer = Result<Value, Response<Body>>;
+pub(super) type Answer = Result<Value, Response<Body>>;
 
-fn svc(a: &App) -> Result<std::sync::Arc<super::Photos>, Response<Body>> {
+pub(super) fn svc(a: &App) -> Result<std::sync::Arc<super::Photos>, Response<Body>> {
     service(&a.store).ok_or_else(|| error(503, "Photos aren't available on this server."))
 }
 
@@ -183,7 +195,7 @@ fn toggle(a: &App, owner: bool, b: &Value) -> Answer {
 }
 
 /// The pictures I may see, by thumbnail key.
-fn visible(a: &App, s: &super::Photos, me: &Option<auth::User>) -> Vis {
+pub(super) fn visible(a: &App, s: &super::Photos, me: &Option<auth::User>) -> Vis {
     let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
     let by_path: HashMap<&str, &str> = acc.file_paths.iter().map(|(id, p)| (p.as_str(), id.as_str())).collect();
     let mut out: Vis = HashMap::new();
@@ -202,6 +214,31 @@ fn face_json(f: &Face, vis: &Vis) -> Option<Value> {
     Some(json!({"face": f.id, "id": id, "v": tag(&f.thumb), "box": f.bx, "suggest": f.suggest.map(|p| Who::Person(p).key()), "grp": f.grp}))
 }
 
+/// Each person, group and loose face I may see: its pictures (file ids) and cover face.
+pub(super) type Entries = HashMap<Who, (BTreeSet<String>, Option<Value>)>;
+
+pub(super) fn entries(all: &[Face], vis: &Vis) -> Entries {
+    let mut groups: Entries = HashMap::new();
+    for f in all {
+        let (Some(who), Some(pics)) = (Who::of(f), vis.get(&f.thumb)) else { continue };
+        let g = groups.entry(who).or_default();
+        g.0.extend(pics.iter().map(|p| p.0.clone()));
+        if g.1.is_none() {
+            g.1 = face_json(f, vis);
+        }
+    }
+    groups
+}
+
+/// A card of the list: `{"id", "name", "count", "cover"}` (`name` the caller's, or "").
+pub(super) fn card(who: Who, pics: &BTreeSet<String>, cover: Option<Value>, names: &HashMap<i64, String>) -> Value {
+    let name = match who {
+        Who::Person(p) => names.get(&p).cloned().unwrap_or_default(),
+        Who::Group(_) | Who::Loose(_) => String::new(),
+    };
+    json!({"id": who.key(), "name": name, "count": pics.len(), "cover": cover})
+}
+
 fn list(a: &App, me: Option<auth::User>, owner: bool, want: usize) -> Answer {
     let s = svc(a)?;
     let vis = visible(a, &s, &me);
@@ -209,15 +246,7 @@ fn list(a: &App, me: Option<auth::User>, owner: bool, want: usize) -> Answer {
     let (all, names) = s
         .with_db(|ix| Ok::<_, rusqlite::Error>((faces::faces(ix, &model)?, faces::people(ix, user(&me))?)))
         .map_err(|_| error(500, "couldn't read the faces"))?;
-    let mut groups: HashMap<Who, (BTreeSet<String>, Option<Value>)> = HashMap::new();
-    for f in &all {
-        let (Some(who), Some(pics)) = (Who::of(f), vis.get(&f.thumb)) else { continue };
-        let g = groups.entry(who).or_default();
-        g.0.extend(pics.iter().map(|p| p.0.clone()));
-        if g.1.is_none() {
-            g.1 = face_json(f, &vis);
-        }
-    }
+    let groups = entries(&all, &vis);
     // "Same person?": one per group (or loose face) and person, while the person shows.
     let mut questions = Vec::new();
     let mut asked = std::collections::HashSet::new();
@@ -232,12 +261,8 @@ fn list(a: &App, me: Option<auth::User>, owner: bool, want: usize) -> Answer {
     let mut named = Vec::new();
     let mut unnamed = Vec::new();
     for (who, (pics, cover)) in groups {
-        let name = match who {
-            Who::Person(p) => names.get(&p).cloned().unwrap_or_default(),
-            Who::Group(_) | Who::Loose(_) => String::new(),
-        };
-        let card = json!({"id": who.key(), "name": name, "count": pics.len(), "cover": cover});
-        if name.is_empty() { unnamed.push(card) } else { named.push(card) }
+        let c = card(who, &pics, cover, &names);
+        if c["name"] == "" { unnamed.push(c) } else { named.push(c) }
     }
     named.sort_by_key(|c| c["name"].as_str().unwrap_or("").to_lowercase());
     // Biggest first; ties by id so the order (and so the pages) stay the same between asks.
@@ -303,7 +328,7 @@ pub(super) fn in_photo(a: &App, me: Option<auth::User>, id: &str) -> Answer {
 }
 
 /// The faces of `who` I may see (and all of them), or 404.
-fn faces_of(a: &App, s: &super::Photos, me: &Option<auth::User>, who: Who) -> Result<(Vec<Face>, Vis), Response<Body>> {
+pub(super) fn faces_of(a: &App, s: &super::Photos, me: &Option<auth::User>, who: Who) -> Result<(Vec<Face>, Vis), Response<Body>> {
     let vis = visible(a, s, me);
     let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
     let all = s.with_db(|ix| faces::faces(ix, &model)).map_err(|_| error(500, "couldn't read the faces"))?;
@@ -314,7 +339,7 @@ fn faces_of(a: &App, s: &super::Photos, me: &Option<auth::User>, who: Who) -> Re
     Ok((mine, vis))
 }
 
-fn who_of(id: &str) -> Result<Who, Response<Body>> {
+pub(super) fn who_of(id: &str) -> Result<Who, Response<Body>> {
     Who::parse(id).ok_or_else(|| error(404, "No such person or group."))
 }
 
@@ -445,8 +470,8 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
                 return Err(error(400, "That's the same group."));
             }
             faces_of(a, &s, &me, into)?;
-            let p = s.with_db(|ix| faces::merge(ix, who, into)).map_err(db_err)?;
-            json!({"id": Who::Person(p).key()})
+            let (p, m) = s.with_db(|ix| faces::merge_many(ix, user(&me), &[who], into)).map_err(db_err)?;
+            json!({"id": Who::Person(p).key(), "merge": m})
         }
         "ignore" | "notface" => {
             // No faces named: the whole group (only the faces I may see).
@@ -479,10 +504,13 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
             let vis = visible(a, &s, &me);
             let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
             let f = s.with_db(|ix| faces::face_in_model(ix, face, &model)).map_err(db_err)?;
-            if !f.is_some_and(|f| vis.contains_key(&f.thumb)) || !s.with_db(|ix| faces::answer(ix, face, p, yes)).map_err(db_err)? {
-                return Err(error(404, "That question was already answered."));
-            }
-            json!({"id": Value::Null})
+            let m = if f.is_some_and(|f| vis.contains_key(&f.thumb)) {
+                s.with_db(|ix| faces::answer_by(ix, user(&me), face, p, yes)).map_err(db_err)?
+            } else {
+                None
+            };
+            let Some(m) = m else { return Err(error(404, "That question was already answered.")) };
+            json!({"id": Value::Null, "merge": if yes { json!(m) } else { Value::Null }})
         }
         _ => return Err(error(404, "not found")),
     };

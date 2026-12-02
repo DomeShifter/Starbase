@@ -226,6 +226,10 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             COMMIT;",
         )?;
     }
+    if v < 10 {
+        // People's merge records, for undo (faces.rs `SCHEMA_V10`).
+        conn.execute_batch(super::faces::SCHEMA_V10)?;
+    }
     Ok(())
 }
 
