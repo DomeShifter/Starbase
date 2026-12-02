@@ -6,9 +6,10 @@
 /// A phone-width window (at 390 px the rows are shorter so more fit).
 pub(in crate::home) const PHONE_WIDTH: f32 = 520.0;
 /// From this grid width the rows are the mockup's laptop height. Card 181 mockup F7: the 960
-/// window (grid about 680 px) follows the same rule as 1280, only narrower; a 640 window's grid is
-/// always under 640 px (scroll room), so it keeps the middle size.
-pub(in crate::home) const WIDE_WIDTH: f32 = 640.0;
+/// window follows the same rule as 1280, only narrower. Measured grids (real input, 2026-12-02):
+/// 1280 window about 890 px, 960 about 610 (left menu + year strip), 640 about 550 (no left menu),
+/// which keeps the middle size; 580 sits halfway between the 960 and 640 grids.
+pub(in crate::home) const WIDE_WIDTH: f32 = 580.0;
 /// Target row heights, px: a wide grid (1280 window), a middle one (960 and 640 windows), and a
 /// phone. Card 170 mockup: its tiles are 118 px (1280) and 100 px (960) tall but cropped wider
 /// than the pictures, about 158 / 110 px per unit of width/height ratio. Whole pictures of that
@@ -149,8 +150,8 @@ mod tests {
     fn rows_show_about_180_px_at_1280_and_960_and_the_phone_is_unchanged() {
         // Mixed shapes like the seed library: landscape, portrait, square.
         let rs: Vec<f32> = [1.5, 0.75, 1.0, 1.33, 1.5, 0.67, 1.78, 1.0, 1.33, 0.75, 1.5, 1.0].repeat(4);
-        // A 1280 window leaves a grid about 1000 px wide, a 960 one about 680 (left menu + scroll strip).
-        for (width, across) in [(1000.0, 3.0..=5.0), (680.0, 2.0..=3.5)] {
+        // Measured grids: a 1280 window about 890 px wide, a 960 one about 610 (left menu + year strip).
+        for (width, across) in [(890.0, 3.0..=5.0), (610.0, 2.0..=3.5)] {
             assert_eq!(target_for(width), 196.0);
             let all = rows(&rs, width, target_for(width), GAP);
             let full = &all[..all.len() - 1];
@@ -161,6 +162,6 @@ mod tests {
             assert!(across.contains(&per_row), "{width}: pictures per row {per_row}");
         }
         // A 640 window's grid and the phone keep their sizes.
-        assert_eq!((target_for(600.0), target_for(390.0)), (118.0, 110.0));
+        assert_eq!((target_for(550.0), target_for(390.0)), (118.0, 110.0));
     }
 }
