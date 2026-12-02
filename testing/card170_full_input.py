@@ -39,7 +39,10 @@ def main():
     for w in ("1280", "960", "640"):
         runs.append(["card170_drive_menu_input.py", base, "--browser", br, "--width", w, "--theme", theme])
         runs.append(["card170_photos_menu_input.py", base, "--browser", br, "--width", w])
-    for r in ([] if remote else runs):
+    skip_a = os.environ.get("CARD170_ONLY_B") == "1"  # re-run only part B (part A already passed on this build)
+    if skip_a and not remote:
+        print("NOTE part A skipped (CARD170_ONLY_B=1): not a full run", flush=True)
+    for r in ([] if remote or skip_a else runs):
         out = subprocess.run([sys.executable, "-I", os.path.join(HERE, r[0]), *r[1:]], capture_output=True, text=True)
         fails = [l for l in out.stdout.splitlines() if l.startswith("FAIL")]
         rec(f"A {' '.join(r[0:1] + r[2:])}", out.returncode == 0 and not fails and "PASS" in out.stdout, fails[:5] or out.stderr[-300:])
@@ -76,37 +79,62 @@ def main():
             'A very long folder name that will never fit in the side menu column'), {method: 'POST'}); }""")
         s.pg.reload(); time.sleep(4)
         long_row = next((k for k in tg() if k.startswith("drive:tree:row:") and "A very long" in k), None)
-        cut = (home().get("tree") or {}).get("cut") or []
-        rec("5 long name cut with … and count inside the 260 px column", long_row and any("A very long" in c for c in cut), [long_row, cut])
+        cut = (home().get("tree") or {}).get("cut_rows")  # row ids drawn shortened with "…" (snapshot key cut_rows)
+        lr = rect(long_row) if long_row else None
+        rec("5 long name cut with … and its row inside the 260 px column",
+            long_row and cut is not None and long_row[len("drive:tree:row:"):] in cut and lr and lr[0] + lr[2] / 2 <= 262,
+            [long_row, cut, lr])
         # 7: unreachable rows exist only if the server has a missing added folder.
         bad = (home().get("tree") or {}).get("unreachable") or []
         print("SKIP 7 no unreachable folder on this server" if not bad else "", flush=True)
         if bad:
             rec("7 unreachable row words", "Can't reach this folder" in str(home().get("tree")), bad)
-        # 8: the view-only folder from bob.
+        # 8: the view-only folder. ada owns the server, so every folder is editable to her ("Bob trip" too):
+        # sign in as bob and open "Ada trip", shared with him as Can view by the seed.
+        s.sign_in("bob")
         s.open("drive", path="/?test"); s.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(3)
-        shared = next((k for k in tg() if k.startswith("drive:tree:row:") and "Bob trip" in k), None)
-        if shared:
+        shared = next((k for k in tg() if k.startswith("drive:tree:row:") and "Ada trip" in k), None)
+        rec("8 bob's tree has the Ada trip row (seeded view-only share)", shared, sorted(k for k in tg() if k.startswith("drive:tree:row:")))
+        # The row sits below the tree's visible part (bob's My files has 15+ folders; too few top rows for
+        # Find a folder): its target is reported but clipped, so a click there hits the view rows under the
+        # tree (opened "Shared with me"). Close bob's My files with its arrow first, as a user would.
+        tog = "drive:tree:toggle:m:bob"
+        rec("8 bob's My files has its open/close arrow", tog in tg(), sorted(k for k in tg() if ":toggle:" in k)[:5])
+        if shared and tog in tg():
+            s.click_text(tog); time.sleep(1.5)
             s.click_text(shared); time.sleep(3)
         h = home()
-        rec("8 view-only: Can view chip, banner, Share greyed", "Can view" in str(h) and "ask bob" in str(h).lower(), shared)
+        rec("8 Ada trip is the open folder", "Ada trip" in str(h.get("crumbs")), h.get("crumbs"))
+        rec("8 view-only: Can view chip, ask-the-owner note", "Can view" in str(h) and "ask ada" in str(h).lower(), [shared, str((h.get("tree") or {}).get("head"))[:200]])
         s.click_text("drive:menu:new"); time.sleep(1.5)
         rec("8 view-only: New greyed, click opens nothing", (home().get("new") or {}).get("menu_open") is False, home().get("new"))
         s.shot("card170-full-viewonly")
-        # 7b Photos.
-        s.open("photos", path="/?test"); time.sleep(4)
+        # 7b Photos (as ada again).
+        s.sign_in("ada")
+        s.open("drive", tab="photos"); s.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(4)
+        for _ in range(20):  # wait for the side menu (not a fixed sleep): Upload's target is drawn with it
+            if "photos:menu:upload" in tg(): break
+            time.sleep(1)
+        print("NOTE photos targets:", sorted(tg())[:12], flush=True)
         u = rect("photos:menu:upload")
         top = next((rect(k) for k in tg() if k.startswith("photos:tree:row:")), None)
         rec("7b Upload in the column, under the top bar, above the first folder",
             u and top and u[1] - u[3] / 2 >= 64 and u[1] < top[1] and u[0] - u[2] / 2 < 40, [u, top])
-        rec("7b old names photos:new / photos:upload are the same button", rect("photos:new") == u == rect("photos:upload"), u)
+        rec("7b old names photos:new / photos:upload are the same button", u is not None and rect("photos:new") == u == rect("photos:upload"), u)
         s.click_text("photos:menu:upload"); time.sleep(1.5)
         rec("7b click opens Upload's menu", (home().get("new") or {}).get("menu_open") is True, home().get("new"))
         s.pg.keyboard.press("Escape"); time.sleep(1)
         s.shot("card170-full-photos-1280")
         # 7c 640: New at the top of the drawer.
-        s.open("drive", path="/?test"); s.pg.set_viewport_size({"width": 640, "height": 480}); time.sleep(3)
-        s.click_text("drive:menu"); time.sleep(2)
+        # Drive reopens in the mode last used (Photos, from 7b): switch Photo Mode off first.
+        s.open("drive", path="/?test"); s.hook("home:photos", on=False); time.sleep(2)
+        s.pg.set_viewport_size({"width": 640, "height": 480}); time.sleep(3)
+        for _ in range(15):  # the drawer button appears once the narrow layout is drawn
+            if "drive:menu" in tg(): break
+            time.sleep(1)
+        rec("7c 640 drawer button drive:menu is there", "drive:menu" in tg(), sorted(tg())[:15])
+        if "drive:menu" in tg():
+            s.click_text("drive:menu"); time.sleep(2)
         n, row = rect("drive:menu:new"), rect("drive:tree:row:m:ada")
         rec("7c 640 New at the top of the drawer", n and row and n[1] < row[1], [n, row])
         s.shot("card170-full-drawer-640")
