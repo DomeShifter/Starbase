@@ -1355,9 +1355,7 @@ fn scan_count(st: &Json) -> Option<(&'static str, u64, u64)> {
 /// "Finding faces · 7,120 of 18,730 pictures" (null when no scan runs).
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
 fn scan_words(st: &Json) -> Json {
-    scan_count(st).map_or(Json::Null, |(what, done, all)| {
-        json!(format!("{what} · {} of {}", starbase_design::ui::thousands(done), pictures(all)))
-    })
+    scan_count(st).map_or(Json::Null, |(what, done, all)| json!(format!("{what} · {} of {}", starbase_design::ui::thousands(done), pictures(all))))
 }
 
 /// The scan meta line and the progress line under it; false (nothing drawn) when no scan runs.
@@ -1368,7 +1366,12 @@ fn scan_line(ui: &mut Ui, st: &Json, wide: bool) -> bool {
     let l = ui.label(RichText::new(words).size(house::NOTE).color(theme::text_dim()));
     house::target(ui.ctx(), "people:scan", l.rect);
     ui.add_space(house::XS);
-    let r = starbase_design::ui::progress_line(ui, crate::theme::look(), if wide { SCAN_LINE_W } else { SCAN_LINE_NARROW }, done as f32 / all.max(1) as f32);
+    let r = starbase_design::ui::progress_line(
+        ui,
+        crate::theme::look(),
+        if wide { SCAN_LINE_W } else { SCAN_LINE_NARROW },
+        done as f32 / all.max(1) as f32,
+    );
     house::target(ui.ctx(), "people:progress", r);
     ui.add_space(house::M);
     true
