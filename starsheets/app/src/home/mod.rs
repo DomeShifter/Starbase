@@ -1147,19 +1147,43 @@ impl Home {
 
     /// Files in the shown folder, and in it with its subfolders (the count line).
     pub(super) fn scope_counts(&self, p: &str) -> (u64, u64) {
-        let files = self.files.iter().filter(|f| self.drive_path(&f.folder));
-        let (mut here, mut all) = (0, 0);
-        for f in files {
-            if f.folder == p {
-                here += 1;
+        let here = self.files.iter().filter(|f| f.folder == p && self.drive_path(&f.folder)).count() as u64;
+        let kids = self.folders.iter().filter(|f| f.path != p && parent_of(&f.path) == p && self.drive_path(&f.path)).count() as u64;
+        let all = self.subtree_counts().get(p).copied().unwrap_or(0);
+        (here + kids, all)
+    }
+
+    /// Card 170 (one counter, E5): what a folder holds with its subfolders, for every folder at
+    /// once: each file and each subfolder below it, once. The tree's numbers and the header's
+    /// "N with subfolders" both read this, so they can never disagree (they did: 64 against 65,
+    /// the tree counted files only).
+    pub(super) fn subtree_counts(&self) -> HashMap<String, u64> {
+        let mut counts: HashMap<String, u64> = HashMap::new();
+        let mut bump = |path: &str, include_self: bool| {
+            let mut at = path;
+            let mut first = true;
+            loop {
+                if include_self || !first {
+                    *counts.entry(at.to_string()).or_default() += 1;
+                }
+                first = false;
+                match at.rfind('/') {
+                    Some(i) => at = &at[..i],
+                    None => break,
+                }
             }
-            if in_scope(&f.folder, p) {
-                all += 1;
+            // The whole drive ("" = everything, as in_scope reads it).
+            if !path.is_empty() {
+                *counts.entry(String::new()).or_default() += 1;
             }
+        };
+        for f in self.files.iter().filter(|f| self.drive_path(&f.folder)) {
+            bump(&f.folder, true);
         }
-        let subs = self.folders.iter().filter(|f| f.path != p && !f.path.is_empty() && in_scope(&f.path, p)).count() as u64;
-        let kids = self.folders.iter().filter(|f| f.path != p && parent_of(&f.path) == p).count() as u64;
-        (here + kids, all + subs)
+        for f in self.folders.iter().filter(|f| !f.path.is_empty() && self.drive_path(&f.path)) {
+            bump(&f.path, false);
+        }
+        counts
     }
 
     /// Who owns a folder, by name, for the view-only count line and note; none when the account

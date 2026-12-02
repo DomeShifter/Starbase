@@ -3,7 +3,7 @@
 """Seed for card170_tree_details.py (run with the Pillow venv: ~/.cache/starbase-venv/bin/python -I testing/card170_seed.py URL).
 ada: Holidays (stack set: 40 mixed landscape/portrait/square/panorama pictures) > Lake (dates set, 24),
      "Scotland 2025" (empty); Photos enabled on Holidays (with subfolders).
-bob: "Bob trip" (2 files), shared with ada as VIEWER -> ada sees it view-only, owner bob.
+bob: "Bob trip" shared with ada (ada owns the server, so to her it is editable); ada: "Ada trip" shared with bob as VIEWER -> bob sees it view-only, owner ada.
 Prints the paths: holidays=, lake=, empty=, viewer=."""
 import os
 import sys
@@ -33,6 +33,8 @@ def main():
     if len(have) < 64:  # a re-run does not upload twice
         upload(a, hol, "stack")
         upload(a, lake, "dates")
+    day = a.call("POST", "api/folders?" + q(path=hol, name="Same day")).get("path") or hol + "/Same day"
+    upload(a, day, "oneday")  # 30 pictures of one day: full justified rows to measure
     a.call("POST", "api/photos/enable?" + q(folder=hol))
     t0 = time.time()
     while time.time() - t0 < 120:
@@ -48,7 +50,15 @@ def main():
     for n in ("plan.txt", "list.txt"):
         b.call("POST", "api/files?" + q(folder=v, name=n, as_is=1), b"x", "application/octet-stream")
     b.call("POST", "api/folders/sharing?" + q(path=v), {"people": {"ada": "view"}})
-    print(f"holidays={hol}\nlake={lake}\nempty={empty}\nviewer={v}")
+    # ada owns the server, so she may change every folder: the VIEW-ONLY case needs a plain user.
+    # ada shares "Ada trip" with bob as viewer; the check signs in as bob for that part.
+    a = Client(url)
+    a.call("POST", "api/login", {"username": "ada", "password": "adapassword"})
+    av = a.call("POST", "api/folders?" + q(path="ada", name="Ada trip")).get("path") or "ada/Ada trip"
+    for n in ("plan.txt", "list.txt"):
+        a.call("POST", "api/files?" + q(folder=av, name=n, as_is=1), b"x", "application/octet-stream")
+    a.call("POST", "api/folders/sharing?" + q(path=av), {"people": {"bob": "view"}})
+    print(f"sameday={day}\nholidays={hol}\nlake={lake}\nempty={empty}\nviewer={av}")
 
 
 if __name__ == "__main__":
