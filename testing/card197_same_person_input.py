@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T20:12:20Z
+# Last updated: 2026-12-02T20:41:37Z
 """Real-input check of card 197 (+186): Photos > People "Same person?" boxes. NOT run by the build helper.
 Usage: card197_same_person_input.py URL [--browser chromium|firefox] [--user U --password P]
 Needs 3+ "Same person?" questions for the account (seed as for card182_people_merge_input.py; fewer = FAIL, say so).
@@ -18,7 +18,7 @@ import sys, time
 
 def main():
     from starbase_ui import Session
-    a = sys.argv[1:]
+    a = [x for x in sys.argv[1:] if x != "--remote"]  # ship_and_run puts --remote first
     base, br = a[0].rstrip("/"), (a[a.index("--browser") + 1] if "--browser" in a else "chromium")
     user = a[a.index("--user") + 1] if "--user" in a else "bob"
     pw = a[a.index("--password") + 1] if "--password" in a else None
@@ -73,10 +73,10 @@ def main():
                 rec(f"{w} Yes: box gone at once", wait(lambda: (pp().get("questions") or 0) == q0 - 1 or len(pp().get("answered") or []) >= 1, 0.5), pp().get("answered"))
                 no_red(w, "Yes twice")
                 s.shot(f"{br}-{w}-after-yes")
-                q1 = pp().get("questions") or 0
+                a1 = len(pp().get("answered") or [])  # count-based was racy: a refresh can bring a new question in
                 if "people:same-no:0" in tg():
                     click("people:same-no:0")
-                    rec(f"{w} No: box gone at once", wait(lambda: (pp().get("questions") or 0) < q1, 0.5), pp().get("questions"))
+                    rec(f"{w} No: box gone at once", wait(lambda: len(pp().get("answered") or []) > a1, 0.5), pp().get("answered"))
                     no_red(w, "No")
                     s.shot(f"{br}-{w}-after-no")
                 gone = list(pp().get("answered") or [])
@@ -95,8 +95,8 @@ def main():
                 if nt not in tg():
                     rec(f"{w} smoke: a name box to type into", False, f"{nt} not on screen")
                 else:
-                    click(nt); s.pg.keyboard.type("Zq"); time.sleep(0.8)
-                    rec(f"{w} smoke: typing reaches the name box", (pp().get("naming") or {}).get("text") == "Zq", pp().get("naming"))
+                    click(nt); time.sleep(0.4); ed = pp().get("editing"); s.pg.keyboard.type("Zq"); time.sleep(0.8)
+                    rec(f"{w} smoke: typing reaches the name box", (pp().get("naming") or {}).get("text") == "Zq", (nt, tg().get(nt), ed, pp().get("editing"), pp().get("naming")))
                     s.pg.keyboard.press("Escape"); time.sleep(0.8)
                 s.pg.mouse.move(w / 2, 400); s.pg.mouse.wheel(0, -3000); time.sleep(0.8)
             except AssertionError as e:
