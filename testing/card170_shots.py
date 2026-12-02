@@ -25,6 +25,7 @@ FRAMES = [
 
 
 MUSIC = "ada/starbase-mounts/Music"
+BOB = ("home-bob", "viewer")
 
 
 def shoot(base, theme, frames, user="ada"):
@@ -68,9 +69,9 @@ def shoot(base, theme, frames, user="ada"):
                     s.click_text(tog); time.sleep(1.5)
             elif what in ("lake", "cornwall", "viewer", "dissertation", "music"):
                 want = {"lake": "Lake", "cornwall": "Cornwall", "dissertation": "Uni/Year 2/Dissertation",
-                        "music": MUSIC}.get(what, "Bob trip")
+                        "music": MUSIC}.get(what, "Ada trip")
                 row = None
-                for part in ("ada", "ada/Holidays", "ada/Holidays/2019", "ada/Uni", "ada/Uni/Year 2", "bob", "bob/Bob trip"):
+                for part in ("ada", "ada/Holidays", "ada/Holidays/2019", "ada/Uni", "ada/Uni/Year 2", "bob", "bob/Bob trip", "ada/Ada trip"):
                     row = next((k for k in tg() if k.startswith(f"{p}:tree:row:") and k.endswith(want)), None)
                     if row:
                         break
@@ -120,9 +121,9 @@ def main():
     only = os.environ.get("FRAMES", "").split(",") if os.environ.get("FRAMES") else None
     pick = [x for x in FRAMES if not only or x[0] in only]
     for theme in ("light", "dark"):
-        shoot(base, theme, [x for x in pick if x[2] == theme and x[5] != "home-bob"])
-    if any(x[5] == "home-bob" for x in pick):
-        shoot(base, "light", [x for x in pick if x[5] == "home-bob"], user="bob")
+        shoot(base, theme, [x for x in pick if x[2] == theme and x[5] not in BOB])
+    if any(x[5] in BOB for x in pick):  # frame 11: ada owns the server, so the view-only folder is bob's view of "Ada trip"
+        shoot(base, "light", [x for x in pick if x[5] in BOB], user="bob")
 
 
 if __name__ == "__main__":

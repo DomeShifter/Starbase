@@ -41,11 +41,13 @@ def main():
                     s.click_text(row); time.sleep(3); return row
                 time.sleep(2)
             return None
-        s.sign_in("ada")
-        # B1 New greyed in a view-only folder
+        # B1 New greyed in a view-only folder: ada owns the server (may edit every folder), so this signs in as bob
+        # and opens "Ada trip", which ada shares with him as Can view (the 'From ada · Can view' row, not Everyone's).
+        s.sign_in("bob")
         go(1280, 800)
-        row = open_row("Bob trip")
-        rec("B1 Bob trip opened", row and (tree().get("selected") or "").endswith("Bob trip"), (row, tree().get("selected")))
+        row = open_row("Ada trip")
+        rec("B1 Ada trip (shared with bob, Can view) opened", row and ":e:" not in row
+            and (tree().get("selected") or "").endswith("Ada trip"), (row, tree().get("selected")))
         rec("B1 view_only true", tree().get("view_only") is True, tree().get("view_only"))
         n = tg().get("drive:menu:new")
         rec("B1 New target present", n is not None, n)
@@ -58,6 +60,7 @@ def main():
             opened = [k for k in tg() if "New folder" in k or k.startswith("new:")]
             rec("B1 clicking greyed New opens nothing", not opened, opened[:4])
             s.key("Escape")
+        s.sign_in("ada")
         # B2 Share word at 960, icon at 640
         for w, h in ((960, 720), (640, 480)):
             go(w, h); open_row("Holidays")
