@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T08:29:12Z
+# Last updated: 2026-12-02T08:41:02Z
 """Card 170 (c170x2): James (owner/admin) could not see "My files" in Drive on production.
 Reproduces his setup on a seeded test server (card170_seed.py: ada = owner/admin, bob shares 12 folders with her)
-plus one ADDED folder ("Other Files", a server mount on prod: simulated in the browser, the test container cannot
-mount) and the prod reply shape (my_files_library set, as for an account with saved Drive paths).
+plus one ADDED folder ("Other Files", a server mount on prod: shown in the browser via extra_folders, the test
+container cannot mount). #441 verify: NO my_files_library injection; the server's own reply decides. Before running,
+write ada's OLD version-1 lists into the test store (.starsheets/people/ada.json "library_paths":
+{"drive":[{"id":"main","path":"ada"},{"id":"d1","path":"ada/starbase-mounts/Other Files","label":"Other Files"}],
+"photos":[{"id":"main","path":"ada"}]}) and a board file ada/Plan.kanban. Also checks: Kanban home lists the board
+(a kanban:open:* row), Photos count printed (compare before/after).
 Checks, Chromium + Firefox, 1280x720 and the 640x480 drawer: the My files row exists, is FIRST among the folder rows,
 and is inside the visible window without scrolling; a click on it opens My files. Smoke: types into Find a folder,
 wheel-scrolls the side menu. Missing data = FAIL.
@@ -29,7 +33,6 @@ def inject(route):
     r = route.fetch(); body = r.json()
     if "space" in body:
         body["extra_folders"] = (body.get("extra_folders") or []) + [ADDED]
-        body["my_files_library"] = body["space"]
     route.fulfill(response=r, json=body)
 
 
@@ -37,7 +40,7 @@ def run(base, br):
     with Session(br, base=base, theme="light") as s:
         s.sign_in("ada")
         s.pg.route("**/api/files*", inject)
-        for w, h in ((1280, 720), (640, 480)):
+        for w, h in ((1280, 720), (960, 720), (640, 480)):
             s.pg.set_viewport_size({"width": w, "height": h})
             s.open("drive"); time.sleep(5)
             for _ in range(10):  # first frames may not have drawn the tree yet
@@ -79,6 +82,27 @@ def run(base, br):
                     s.pg.mouse.move(120, 400); s.pg.mouse.wheel(0, 600); time.sleep(1.5)
                     y1 = (s.snapshot("targets") or {}).get(key, [0, y0])[1]
                     check(y1 != y0, f"{br} {w}: wheel scrolls the side menu (My files row y {y0:.0f} -> {y1:.0f})")
+        s.pg.set_viewport_size({"width": 1280, "height": 720})
+        s.open("drive"); time.sleep(4)
+        tg = s.snapshot("targets") or {}
+        if "workspace:apps" not in tg:
+            check(False, f"{br}: no workspace:apps target")
+        else:
+            s.click_xy(*tg["workspace:apps"][:2]); time.sleep(1.5)
+            tg = s.snapshot("targets") or {}
+            if "apps:kanban" not in tg:
+                check(False, f"{br}: no apps:kanban target")
+            else:
+                s.click_xy(*tg["apps:kanban"][:2]); time.sleep(4)
+                rows = [k for k in (s.snapshot("targets") or {}) if k.startswith("kanban:open:")]
+                print(f"{br} kanban rows {rows}")
+                check(len(rows) >= 1, f"{br}: Kanban home lists the board ({len(rows)} rows)")
+                s.shot(f"{br}-1280-kanban")
+        s.open("drive", tab="photos"); time.sleep(6)
+        n = s.snapshot("home.photos.count")
+        print(f"{br} photos count {n}")
+        check(isinstance(n, int) and n > 0, f"{br}: Photos shows pictures (count {n})")
+        s.shot(f"{br}-1280-photos")
         s.pg.unroute("**/api/files*")
 
 
