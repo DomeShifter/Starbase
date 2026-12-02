@@ -325,6 +325,7 @@ impl Home {
                     });
                 }
             }
+            self.search_cut_note(ui);
         });
         // Empty space: a click clears the selection; a right-click offers New and Paste (into the
         // folder shown, or your own folder where nothing can be made, e.g. Recent).
@@ -415,8 +416,12 @@ impl Home {
         if let Item::File(id) = item {
             self.tile_rects.insert(id.clone(), resp.rect);
         }
-        let order = self.order();
-        self.select_click(ui, item, resp, &order);
+        // Only on a click: worked out for every item drawn, this was the whole listing's search
+        // and sort once per item per frame (card 184).
+        if resp.clicked() || resp.secondary_clicked() {
+            let order = self.order();
+            self.select_click(ui, item, resp, &order);
+        }
         if resp.double_clicked() {
             self.activate(ui.ctx(), item);
         }
@@ -633,6 +638,7 @@ impl Home {
                     scope: None,
                     subfolders: false,
                     share: None,
+                    slideshow: None,
                     empty: false,
                     reason: None,
                     note: None,
@@ -651,6 +657,7 @@ impl Home {
                 scope: None,
                 subfolders: false,
                 share: None,
+                slideshow: None,
                 empty: false,
                 reason: None,
                 note: None,
@@ -666,14 +673,16 @@ impl Home {
         // A folder I can only view names its owner (count line and note); a removed account is said so.
         let owner = (access == crate::foldertree::Access::CanView).then(|| self.folder_owner(&top));
         let who = owner.as_ref().map_or(crate::foldertree::Who::Me, |o| crate::foldertree::Who::Owner(o.as_deref()));
+        let subfolders = self.has_subfolders(&top);
         let head = crate::foldertree::Head {
             crumbs: &[],
             title,
             access: Some(access),
-            count: Some(crate::foldertree::count_line(scope, here, Some(all), ("item", "items"), who)),
+            count: Some(crate::foldertree::count_line(scope, here, Some(all), subfolders, ("item", "items"), who)),
             scope: Some((scope, !failed)),
-            subfolders: self.has_subfolders(&top),
+            subfolders,
             share: self.accounts.then_some(why.is_none()),
+            slideshow: None,
             empty: !failed && crate::foldertree::is_empty(here, Some(all)),
             reason: why,
             note: owner.as_ref().map(|o| crate::foldertree::view_note(o.as_deref())),
@@ -700,6 +709,24 @@ impl Home {
             _ => return None,
         };
         sub_folder_line(top, &f.folder)
+    }
+
+    /// Under search results cut short at `SEARCH_SHOWN`: how many matched, and to type more
+    /// (card 184). Target `home:search_more`.
+    fn search_cut_note(&self, ui: &mut Ui) {
+        let (fo, fi) = self.search_matches.get();
+        if self.search.trim().is_empty() || (fo <= super::SEARCH_SHOWN && fi <= super::SEARCH_SHOWN) {
+            return;
+        }
+        ui.add_space(house::L);
+        let r = ui
+            .label(
+                RichText::new(format!("Showing the first {} of {} matches. Type more to narrow it down.", super::SEARCH_SHOWN, fo.max(fi)))
+                    .size(house::NOTE)
+                    .color(theme::text_dim()),
+            )
+            .rect;
+        house::target(ui.ctx(), "home:search_more", r);
     }
 
     /// The words around the match inside this file, while a search that found text in it is shown.

@@ -374,7 +374,8 @@ impl Home {
             return;
         }
         let ctx = ui.ctx().clone();
-        let items = view_items(true, !pm.pics.is_empty());
+        // The Photos tab's folder header has "▶ Slideshow" (mockup frame 00): not twice.
+        let items = view_items(true, !pm.pics.is_empty() && (pm.alb.tab != Tab::Photos || pm.slideshow_in_menu));
         let lit = pm.shell.filtering();
         let top = ui.max_rect().right_top();
         let rect = egui::Rect::from_min_max(top - vec2(house::BUTTON_HEIGHT, 0.0), top + vec2(0.0, house::BUTTON_HEIGHT));
@@ -706,6 +707,8 @@ impl Home {
     /// the count line. Library (everything) has no folder, so the switch is off there.
     fn photo_place_ui(&mut self, ui: &mut Ui) {
         self.photos.header_count = None;
+        // No header row drawn: Slideshow stays reachable from the ⋮ menu.
+        self.photos.slideshow_in_menu = true;
         self.head_shown = serde_json::Value::Null;
         if self.photos.alb.tab != Tab::Photos {
             return;
@@ -756,12 +759,13 @@ impl Home {
         // A folder I can only view names its owner (count line and note), as in Drive.
         let owner = (!library && self.access_of(&current) == foldertree::Access::CanView).then(|| self.folder_owner(&current));
         let who = owner.as_ref().map_or(foldertree::Who::Me, |o| foldertree::Who::Owner(o.as_deref()));
+        let subfolders = counts.is_none_or(|c| c.keys().any(|k| k != &current && under(k, &current)));
         let count = if library {
             // The whole library, every added folder too (not only My files): the same number as
             // the All photos row in the side menu (card 170 frame 15).
             Some(library_count(library_total(counts).unwrap_or(self.photos.pics.len() as u64)))
         } else {
-            counted.then(|| foldertree::count_line(side, here, all, ("picture", "pictures"), who))
+            counted.then(|| foldertree::count_line(side, here, all, subfolders, ("picture", "pictures"), who))
         };
         let empty = !library && counted && foldertree::is_empty(here, all);
         let access = (!library).then(|| self.access_of(&current));
@@ -774,14 +778,20 @@ impl Home {
             count: count.clone(),
             // All photos is a view, not a folder: no switch (mockup frame 15).
             scope: (!library).then_some((side, true)),
-            subfolders: counts.is_none_or(|c| c.keys().any(|k| k != &current && under(k, &current))),
+            subfolders,
             share: access.map(|_| why.is_none()),
+            // "▶ Slideshow" after Share, also on All photos (mockup frames 00 and 10); it left the
+            // ⋮ menu here (one place for it, as in an album's header).
+            slideshow: Some(!self.photos.pics.is_empty()),
             empty,
             reason: why,
             note: owner.as_ref().map(|o| foldertree::view_note(o.as_deref())),
         };
         self.head_shown = head.snapshot();
         let out = foldertree::head_ui(ui, "photos", head);
+        // No room on the row: Slideshow is the ⋮ menu's last row (mockup frame 06, 640).
+        self.photos.slideshow_in_menu = !out.slideshow_shown;
+        self.head_shown["slideshow_in_menu"] = serde_json::json!(!out.slideshow_shown);
         self.photos.header_count = count;
         if let Some(i) = out.crumb {
             if i == 0 {
@@ -797,6 +807,9 @@ impl Home {
         if out.share {
             #[cfg(target_arch = "wasm32")]
             crate::share::share_item(&ctx, true, &current, name_of(&current));
+        }
+        if out.slideshow {
+            self.photos.slideshow(&ctx);
         }
     }
 

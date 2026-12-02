@@ -454,6 +454,9 @@ pub(super) struct PhotoMode {
     counts_asked: bool,
     /// The count line the folder header drew this frame (the grid bar then leaves its own out).
     pub header_count: Option<String>,
+    /// The header had no room for Slideshow last frame: it is the ⋮ menu's last row instead
+    /// (card 170 mockup frame 06).
+    pub slideshow_in_menu: bool,
     /// The count the grid bar drew this frame (test hook: the count must show once).
     bar_count: Option<String>,
     /// The tree's switch side, remembered (None: not read from the settings yet).
@@ -533,6 +536,7 @@ impl Default for PhotoMode {
             counts: None,
             counts_asked: false,
             header_count: None,
+            slideshow_in_menu: false,
             bar_count: None,
             tree_side: None,
             out: Vec::new(),
@@ -1337,6 +1341,9 @@ impl PhotoMode {
         self.hint_shown = false;
         if self.in_library() {
             self.alb.boot_cards(ui.ctx(), store, &self.library_inbox);
+            // The side menu's People count, as Albums': known from the start, "0" when there are
+            // none (mockup frame 15), not only once People was opened.
+            self.people_boot(ui.ctx(), store);
         }
         match self.alb.tab {
             albums::Tab::Photos | albums::Tab::Favourites => self.folder_ui(ui, store, folder),
@@ -1683,7 +1690,9 @@ impl PhotoMode {
             return;
         }
         let mut v = Viewer::new(0, self.pics.len());
-        v.play(ctx.input(|i| i.time));
+        // `play` alone left the strip hidden (`show` false): the header's Slideshow opened the
+        // viewer with no slideshow showing (card 170 verify, fault A).
+        v.start_show(ctx.input(|i| i.time));
         self.viewer = Some(v);
     }
 

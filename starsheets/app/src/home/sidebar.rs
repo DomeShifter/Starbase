@@ -709,7 +709,7 @@ mod tests {
         h.view = Some(View::Mine("a".into()));
         let (here, all) = h.scope_counts("a");
         assert_eq!((here, all), (2, 5));
-        let line = |h: &Home| foldertree::count_line(h.scope(), here, Some(all), ("item", "items"), foldertree::Who::Me);
+        let line = |h: &Home| foldertree::count_line(h.scope(), here, Some(all), true, ("item", "items"), foldertree::Who::Me);
         assert_eq!(line(&h), "2 items in this folder · 5 with subfolders");
         assert_eq!(h.contents().1.len(), 1);
         h.scope_all = true;

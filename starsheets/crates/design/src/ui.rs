@@ -203,6 +203,12 @@ pub fn secondary_button(look: &Look, label: &str) -> Pill {
     }
 }
 
+/// An outlined pill in the plain text colour, no fill ("▶ Slideshow" beside Share, card 170
+/// mockup `.act`): for an action that should not shout in the accent colour.
+pub fn plain_button(look: &Look, label: &str) -> Pill {
+    Pill { fill: Color32::TRANSPARENT, text: look.text, ..secondary_button(look, label) }
+}
+
 /// A pill button from [`primary_button`] / [`secondary_button`]; add it with `ui.add` or
 /// `ui.add_enabled` (disabled = greyed fill and text).
 #[must_use = "add it with ui.add(…)"]

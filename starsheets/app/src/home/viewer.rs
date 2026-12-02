@@ -187,9 +187,15 @@ impl Viewer {
         if self.playing {
             self.playing = false;
         } else {
-            self.show = true;
-            self.play(now);
+            self.start_show(now);
         }
+    }
+
+    /// Starts the slideshow: its strip shows and it plays (the header's Slideshow button, the
+    /// ⋮ menu's row and Space all start it this one way).
+    pub fn start_show(&mut self, now: f64) {
+        self.show = true;
+        self.play(now);
     }
 
     /// Escape peels one layer, like Google Photos: the ⋮ menu, then the slideshow,
@@ -739,10 +745,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                 use super::photos::Act;
                 match m {
                     More::Slideshow if v.show => v.stop_show(),
-                    More::Slideshow => {
-                        v.show = true;
-                        v.play(now);
-                    }
+                    More::Slideshow => v.start_show(now),
                     More::RotateLeft => acts.push(Act::RotateLeft),
                     More::RotateRight => acts.push(Act::RotateRight),
                     More::AddTo => acts.push(Act::AddTo),
@@ -1870,6 +1873,15 @@ fn download(id: &str) {
 
 #[cfg(test)]
 mod tests {
+    /// The header's Slideshow starts the slideshow with its strip showing, as the viewer's ⋮
+    /// row does (card 170 verify fault A: it opened the viewer with `show` false).
+    #[test]
+    fn start_show_shows_the_strip_and_plays() {
+        let mut v = super::Viewer::new(0, 3);
+        v.start_show(1.0);
+        assert!(v.show && v.playing);
+    }
+
     use super::*;
 
     #[test]
