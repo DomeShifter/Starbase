@@ -1400,7 +1400,12 @@ fn states_ui(ui: &mut Ui, view: PeopleView, st: &Json, web: bool) -> Option<Stat
     match view {
         PeopleView::Off => {
             let (title, line, button) = off_view(st, web);
-            let click = house::empty_view_face(ui, "people-off", title, line, None, button)?;
+            let click = house::empty_view_face(ui, "people-off", title, line, None, button);
+            // The way to turn faces on, whatever its words (card 181: the test clicks it).
+            if let Some(r) = button.and_then(|b| house::target_rect(ui.ctx(), &format!("empty:{b}"))) {
+                house::target(ui.ctx(), "people:enable", r);
+            }
+            let click = click?;
             (click == house::EmptyClick::Second).then_some(if web { StateClick::Settings } else { StateClick::TurnOn })
         }
         PeopleView::Empty => {

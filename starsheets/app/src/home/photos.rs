@@ -1540,12 +1540,13 @@ impl PhotoMode {
             None => {}
         }
         // Esc clears the selection, Ctrl/⌘-A selects every picture listed (when no viewer, dialog
-        // or text box has the keys).
+        // or text box has the keys). A focused button or tick box (the day's tick just clicked)
+        // does not hold the keys: Ctrl+Z after "Move to the Bin" was lost to it (card 181 row 12).
         let free = self.viewer.is_none()
             && !self.alb.share.is_open()
             && self.pick.dialog.is_none()
             && self.pick.picker.is_none()
-            && ctx.memory(|m| m.focused().is_none());
+            && !typing(ctx);
         self.keys_free = free;
         if free && !self.alb.selected.is_empty() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.clear_selection();
@@ -2182,6 +2183,12 @@ mod tests {
 }
 
 /// Pictures directly in each folder, from a listing's `folder` fields.
+/// A text box has the keyboard (its own Ctrl+Z, Ctrl+A and Esc win). A focused button or tick
+/// box does not count: it keeps focus after a click, and Photos' keys must still work then.
+fn typing(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.focused()).is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some())
+}
+
 fn folder_counts(v: &Json) -> std::collections::BTreeMap<String, u64> {
     let mut c = std::collections::BTreeMap::new();
     for p in v["photos"].as_array().into_iter().flatten() {
@@ -2190,4 +2197,35 @@ fn folder_counts(v: &Json) -> std::collections::BTreeMap<String, u64> {
         }
     }
     c
+}
+
+#[cfg(test)]
+mod keys_tests {
+    /// Card 181 row 12: a focused tick box (the day's, just clicked) leaves Photos' keys free
+    /// (Ctrl+Z after Move to the Bin); a focused text box keeps them.
+    #[test]
+    fn only_a_text_box_holds_the_keys() {
+        let ctx = egui::Context::default();
+        let text = egui::Id::new("search");
+        // Draws a tick box and a text box, then focuses the tick box (`tick`) or the text box.
+        let frame = |tick: bool| {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut on = false;
+                    let day = ui.checkbox(&mut on, "day");
+                    let mut s = String::new();
+                    let field = ui.add(egui::TextEdit::singleline(&mut s).id(text));
+                    if tick { day.request_focus() } else { field.request_focus() }
+                });
+            });
+        };
+        assert!(!super::typing(&ctx), "nothing focused: the keys are free");
+        frame(false);
+        frame(false);
+        assert!(super::typing(&ctx), "a focused text box holds the keys");
+        frame(true);
+        frame(true);
+        assert!(ctx.memory(|m| m.focused()).is_some_and(|id| id != text), "the tick box has the focus");
+        assert!(!super::typing(&ctx), "a focused tick box leaves the keys free");
+    }
 }

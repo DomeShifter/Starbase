@@ -840,6 +840,9 @@ impl PhotoMode {
         let name: String = if c.name.chars().count() > 26 { c.name.chars().take(24).chain("…".chars()).collect() } else { c.name.clone() };
         p.text(rect.min + vec2(2.0, COVER_H + 8.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(house::BODY), theme::text());
         house::target(ctx, &format!("album-card:{}", c.name), rect);
+        if self.tab == Tab::Places {
+            house::target(ctx, &format!("places:card:{}", c.name), rect);
+        }
         p.text(
             rect.min + vec2(2.0, COVER_H + 26.0),
             egui::Align2::LEFT_TOP,
