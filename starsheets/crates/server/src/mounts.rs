@@ -1539,7 +1539,9 @@ mod tests {
         let selected = &prefs[SELECTION];
         let available = choices_with(&f.store, &f.ann, prefs.get(KEY), &table);
         assert_eq!(resolve_saved(&f.store, &f.ann, selected, &available), expected);
-        assert_eq!(roots(&f.store, &f.ann), Roots { my_files: Root::Unavailable, photos: Root::Unavailable }, "directories alone are insufficient");
+        // Directories alone are insufficient: the chosen mounts are not real mounts, so Photos
+        // fails closed. My files is always the account's own space (the mount is an added folder).
+        assert_eq!(roots(&f.store, &f.ann), Roots { my_files: Root::Available("ann".into()), photos: Root::Unavailable }, "directories alone are insufficient");
         f.provision(json!({(key): {"files": "ann/starbase-mounts/Different Files", "photos": "ann/starbase-mounts/Separate Photos"}}));
         let changed = choices_with(&f.store, &f.ann, prefs.get(KEY), &table);
         assert_eq!(
