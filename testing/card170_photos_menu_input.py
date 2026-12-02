@@ -43,6 +43,7 @@ def main():
         if narrow:
             s.click_text("photos:menu"); time.sleep(2)
             rec("drawer scrolls as one", menu().get("one_scroll") is True, str(menu()))
+            s.shot(f"{br}-{w}-drawer")
         views = menu().get("views")
         want = ["all", "favourites", "albums", "people", "places", "moments", "duplicates"]
         rec("1 views in mockup order", views is not None and views[:7] == want, str(views))
@@ -70,10 +71,12 @@ def main():
         s.click_text(f"photos:tree:row:{deep}"); time.sleep(3)
         rec("2 deep folder highlighted", tree().get("selected") == deep, str(tree().get("selected")))
         rec("2 no view highlighted", menu().get("view") is None, str(menu().get("view")))
+        s.shot(f"{br}-{w}-deep")
         if narrow:
             s.click_text("photos:menu"); time.sleep(2)
         s.click_text("photos:menu:view:all"); time.sleep(2)
         rec("3 All photos highlighted", menu().get("view") == "all" and tree().get("selected") is None, str(menu()))
+        s.shot(f"{br}-{w}-all")
         s.click_text("photos:menu:view:albums"); time.sleep(2)
         rec("3 Albums highlighted", menu().get("view") == "albums")
         head = lambda: (s.snapshot("home.photos") or {}).get("head") or {}
@@ -85,11 +88,13 @@ def main():
             s.click_text(f"photos:tree:row:{rid}"); time.sleep(3); return True
         shared = next((r for r, n in zip(tree().get("rows") or [], tree().get("notes") or []) if "bob" in n.lower()), None)
         rec("8 open bob's folder", shared is not None and open_row(shared), str(shared))
-        h = head()
+        h = head(); s.shot(f"{br}-{w}-viewonly")
         rec("8 view-only: Can view chip, note names bob, Share greyed with reason", h.get("chip") == "Can view" and "bob" in (h.get("note") or "").lower() and bool(h.get("reason")), str(h))
         rec("empty folder says Empty", open_row("ada/Scotland 2025") and head().get("chip") == "Empty", str(head()))
+        s.shot(f"{br}-{w}-empty")
         rec("count line has both counts", open_row("ada/Holidays") and "with subfolders" in (head().get("count") or "") and "in this folder" in (head().get("count") or ""), str(head()))
         rec("links: My files row opens the picture folders", open_row("ada") and tree().get("selected") == "ada" and (s.snapshot("home.photos") or {}).get("total", 0) > 0, str(tree().get("selected")))
+        s.shot(f"{br}-{w}-myfiles")
         # smoke: click the content, type in the search box, wheel-scroll.
         r0 = s.snapshot("home.photos") or {}
         s.click_text("workspace:search"); s.pg.keyboard.type("zz"); time.sleep(2)

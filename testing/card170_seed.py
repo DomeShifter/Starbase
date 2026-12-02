@@ -3,7 +3,7 @@
 """Seed for card170_tree_details.py (run with the Pillow venv: ~/.cache/starbase-venv/bin/python -I testing/card170_seed.py URL).
 ada: Holidays (stack set: 40 mixed landscape/portrait/square/panorama pictures) > Lake (dates set, 24),
      "Scotland 2025" (empty); Photos enabled on Holidays (with subfolders).
-bob: "Bob trip" (2 files), shared with ada as VIEWER -> ada sees it view-only, owner bob.
+bob: "Bob trip" (2 text files + harbour.jpg), shared with ada as VIEWER -> ada sees it view-only, owner bob.
 Prints the paths: holidays=, lake=, empty=, viewer=."""
 import os
 import sys
@@ -47,6 +47,10 @@ def main():
     v = b.call("POST", "api/folders?" + q(path="bob", name="Bob trip")).get("path") or "bob/Bob trip"
     for n in ("plan.txt", "list.txt"):
         b.call("POST", "api/files?" + q(folder=v, name=n, as_is=1), b"x", "application/octet-stream")
+    import io
+    from PIL import Image  # one picture of bob's own, so his shared folder is not "Empty" in Photos
+    buf = io.BytesIO(); Image.new("RGB", (1200, 800), (40, 120, 170)).save(buf, "JPEG")
+    b.call("POST", "api/files?" + q(folder=v, name="harbour.jpg", as_is=1), buf.getvalue(), "application/octet-stream")
     b.call("POST", "api/folders/sharing?" + q(path=v), {"people": {"ada": "view"}})
     print(f"holidays={hol}\nlake={lake}\nempty={empty}\nviewer={v}")
 
