@@ -64,7 +64,44 @@ pub fn fold_row(ui: &mut Ui, look: &Look, title: &str, note: &str, open: &mut bo
 
 /// The tinted, rounded card that holds one question in a list ("Is this Sam?" with Yes / No).
 pub fn question_card(look: &Look) -> Frame {
-    Frame::new().fill(look.hover).corner_radius(CornerRadius::same(14)).inner_margin(Margin::symmetric(14, space::M as i8))
+    Frame::new().fill(look.hover).corner_radius(CornerRadius::same(14)).inner_margin(Margin::symmetric(QUESTION_PAD_X as i8, space::M as i8))
+}
+
+/// A question card's side padding (each side), so a caller can size the inside.
+const QUESTION_PAD_X: f32 = 14.0;
+
+/// How `n` equal cards fit `avail` wide with `gap` between them: how many go on one row (at least
+/// one, at most `n`) and how wide each card is. The width depends only on how many fit, so one
+/// card is as wide as three; never under `min` unless the row itself is narrower. The rest wrap
+/// onto the next rows, same width.
+pub fn card_row(avail: f32, gap: f32, min: f32, n: usize) -> (usize, f32) {
+    let fit = ((avail + gap) / (min + gap)).floor().max(1.0);
+    let w = ((avail - gap * (fit - 1.0)) / fit).min(avail);
+    ((fit as usize).min(n.max(1)), w)
+}
+
+/// `n` question cards in tidy rows (People "Same person?"): every card the same width, at least
+/// `min` wide so its words never wrap a letter at a time, as many on a row as fit, the rest on
+/// the next rows, tops aligned. `body` fills card `k`; the cards' responses come back in order.
+pub fn question_cards(ui: &mut Ui, look: &Look, n: usize, min: f32, mut body: impl FnMut(&mut Ui, usize)) -> Vec<Response> {
+    let (per, w) = card_row(ui.available_width(), space::M, min, n);
+    let mut out = Vec::with_capacity(n);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = space::M;
+        for start in (0..n).step_by(per) {
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.x = space::M;
+                for k in start..(start + per).min(n) {
+                    let r = question_card(look).show(ui, |ui| {
+                        ui.set_width(w - 2.0 * QUESTION_PAD_X);
+                        body(ui, k);
+                    });
+                    out.push(r.response);
+                }
+            });
+        }
+    });
+    out
 }
 
 /// A question card's title and muted line under it ("Is this Sam?", "14 pictures").
@@ -76,6 +113,22 @@ pub fn question_words(ui: &mut Ui, look: &Look, title: &str, line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn question_cards_fit_the_width_and_wrap_the_rest() {
+        // Wide: all three on one row, equal and wider than the minimum.
+        let (per, w) = card_row(1000.0, 12.0, 300.0, 3);
+        assert_eq!(per, 3);
+        assert!(w >= 300.0 && (3.0 * w + 24.0 - 1000.0).abs() < 0.01);
+        // Narrower: two fit, the third wraps; never under the minimum (no letter-per-line text).
+        assert_eq!(card_row(700.0, 12.0, 300.0, 3).0, 2);
+        assert!(card_row(700.0, 12.0, 300.0, 3).1 >= 300.0);
+        // Narrower than one card: one per row, the row's width.
+        assert_eq!(card_row(250.0, 12.0, 300.0, 3), (1, 250.0));
+        // Fewer cards than fit: same width as when the row is full (no stretched lone card).
+        assert_eq!(card_row(1000.0, 12.0, 300.0, 1).0, 1);
+        assert_eq!(card_row(1000.0, 12.0, 300.0, 1).1, card_row(1000.0, 12.0, 300.0, 3).1);
+    }
 
     #[test]
     fn plural_groups_thousands() {
