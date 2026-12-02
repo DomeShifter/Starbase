@@ -772,6 +772,7 @@ mod http {
         for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
             auth::add(&s, u, n, &format!("{u}password")).unwrap();
         }
+        std::fs::create_dir_all(s.full("bob/Empty")).unwrap();
         let put = |p: &str, b: Vec<u8>| {
             std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
             std::fs::write(s.full(p), b).unwrap();
@@ -795,16 +796,15 @@ mod http {
         });
         let a = &ids["ann/Trip/a.jpg"];
 
-        // Off until turned on: listed as off, nothing read, no thumbnails.
+        // Ann keeps "all of My files" (the default): her own folders show pictures without asking (card 170).
         let g = get(&app, "/api/photos?folder=ann/Trip", Some("ann"), &[]).await;
-        assert_eq!((g.status, g.json["enabled"].as_bool(), g.json["can_enable"].as_bool()), (200, Some(false), Some(true)), "{}", g.json);
+        assert_eq!((g.status, g.json["enabled"].as_bool()), (200, Some(true)), "{}", g.json);
+        // Even an empty folder of Bob's is on at once.
+        let g = get(&app, "/api/photos?folder=bob/Empty&sub=1", Some("bob"), &[]).await;
+        assert_eq!((g.status, g.json["enabled"].as_bool()), (200, Some(true)), "{}", g.json);
         assert_eq!(g.json["photos"], json!([]));
-        let g = get(&app, &format!("/api/photos/thumb/{a}/256"), Some("ann"), &[]).await;
-        assert_eq!((g.status, g.json["state"].as_str()), (404, Some("off")));
         assert_eq!(get(&app, "/api/photos/enable?folder=ann/Trip", Some("ann"), &[]).await.status, 405, "a GET changes nothing");
         assert_eq!(ask(&app, "POST", "/api/photos/enable?folder=ann/Trip", Some("bob"), &[]).await.status, 403, "not Bob's");
-        let g = ask(&app, "POST", "/api/photos/enable?folder=ann/Trip", Some("ann"), &[]).await;
-        assert_eq!((g.status, g.json["enabled"].as_bool()), (200, Some(true)), "{}", g.json);
 
         let g = get(&app, "/api/photos?folder=ann/Trip", Some("ann"), &[]).await;
         assert_eq!(g.status, 200, "{}", g.json);

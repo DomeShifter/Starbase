@@ -19,7 +19,6 @@ const RADIUS: u8 = starbase_design::guide::radius::LARGE;
 pub(in crate::home) enum Tab {
     #[default]
     Photos,
-    MyFiles,
     /// Every picture I starred, in the normal grid (the left list's "Favourites").
     Favourites,
     Albums,
@@ -32,14 +31,13 @@ pub(in crate::home) enum Tab {
 
 impl Tab {
     pub fn folder_grid(self) -> bool {
-        matches!(self, Self::MyFiles | Self::Photos | Self::Favourites)
+        matches!(self, Self::Photos | Self::Favourites)
     }
 
     #[cfg(target_arch = "wasm32")]
     fn name(self) -> &'static str {
         match self {
             Tab::Photos => "photos",
-            Tab::MyFiles => "my-files",
             Tab::Favourites => "favourites",
             Tab::Albums => "albums",
             Tab::Places => "places",
@@ -301,56 +299,36 @@ pub(super) fn album_head(role: &str, mine: bool, has_pics: bool) -> (Vec<Head>, 
     (head.into_iter().filter(|x| x.1).map(|x| x.0).collect(), more.into_iter().filter(|x| x.1).map(|x| x.0).collect())
 }
 
-/// One row of the left list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum NavRow {
-    Go(Tab, &'static str, &'static str),
-    Divider,
-}
-
-/// The left list. THE RULE: above the divider are VIEWS (ways of looking at the pictures:
-/// Photos, Albums, People, Places, Events); below it are TOOLS AND SETTINGS (things
-/// that manage the library: Duplicates, Locked). A new item goes in the half that fits it; there
-/// is no "More" menu. Every row is a plain row with an icon.
-/// The nav list's divider. In the narrow window the list is a wrapped row: there the line gets a
-/// row of its own, exactly as wide as the room, so nothing pushes the page past its right margin.
-/// (house::menu_sep's add_space ran sideways in the wrapped row: 8 px past the line's right end,
-/// which widened the whole page, so a viewer's album buttons reached the window's edge.)
-pub(in crate::home) fn nav_divider(ui: &mut egui::Ui) {
-    if !ui.layout().is_horizontal() {
-        ui.add_space(house::XS);
-        house::menu_sep(ui);
-        ui.add_space(house::XS);
-        return;
+impl Albums {
+    /// The count beside a view row once its list has arrived (card 170 D2): Favourites, Albums,
+    /// People; the others show none.
+    pub(super) fn view_count(&self, tab: Tab) -> Option<u64> {
+        match tab {
+            Tab::Favourites => self.asked_favs.then_some(self.fav.count),
+            Tab::Albums => self.asked.then_some(self.albums.len() as u64),
+            Tab::People => self.ppl.asked.then_some(self.ppl.named.len() as u64),
+            _ => None,
+        }
     }
-    ui.end_row();
-    let h = 2.0 * (house::XS + house::S) + 1.0;
-    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), h), egui::Layout::top_down(egui::Align::Min), |ui| {
-        ui.set_width(ui.available_width());
-        nav_divider(ui);
-    });
-    ui.end_row();
 }
 
-pub(super) fn nav_rows(my_files: bool) -> Vec<NavRow> {
-    use NavRow::*;
-    let mut rows = vec![
-        Go(Tab::Photos, "Library", "photo_library"),
-        Go(Tab::Favourites, "Favourites", "star"),
-        Go(Tab::Albums, "Albums", "folder"),
-        Go(Tab::People, "People", "group"),
-        Go(Tab::Places, "Places", "location_on"),
-        Go(Tab::Events, "Moments", "event"),
+/// Photos' view rows in side-menu order (card 170 D2, A1): tab, key, label, icon. "All photos"
+/// is the whole library (was "Library"); Duplicates is back as a row (its ⋮ entry went);
+/// Locked stays last and keeps its flag.
+pub(super) fn view_rows() -> Vec<(Tab, &'static str, &'static str, &'static str)> {
+    let mut v = vec![
+        (Tab::Photos, "all", "All photos", "photo_library"),
+        (Tab::Favourites, "favourites", "Favourites", "star"),
+        (Tab::Albums, "albums", "Albums", "photo_album"),
+        (Tab::People, "people", "People", "group"),
+        (Tab::Places, "places", "Places", "location_on"),
+        (Tab::Events, "moments", "Moments", "event"),
+        (Tab::Duplicates, "duplicates", "Duplicates", "content_copy"),
     ];
-    if my_files {
-        rows.insert(0, Go(Tab::MyFiles, "My files", "home_storage"));
-    }
-    // Duplicates is in the grid's ⋮ menu (card tree: the left list is pages, then folders).
     if crate::home::LOCKED_PHOTOS_VISIBLE {
-        rows.push(Divider);
-        rows.push(Go(Tab::Locked, "Locked", "lock"));
+        v.push((Tab::Locked, "locked", "Locked", "lock"));
     }
-    rows
+    v
 }
 
 pub(super) fn cards(v: &Json, key: &str) -> Vec<Card> {
@@ -499,7 +477,7 @@ impl Albums {
                 self.fav_lib = PhotoMode::parse_pics(v);
                 self.fav = favourites_card(&self.fav_lib);
             }
-            Tab::Photos | Tab::MyFiles | Tab::Duplicates | Tab::Locked => {}
+            Tab::Photos | Tab::Duplicates | Tab::Locked => {}
         }
     }
 
@@ -1193,16 +1171,6 @@ mod tests {
                 // divider, the rule below it, then the album head. Nothing may widen it past 624.
                 let page = egui::Rect::from_min_max(egui::pos2(24.0, 0.0), egui::pos2(624.0, 400.0));
                 let mut p = ui.new_child(egui::UiBuilder::new().max_rect(page).layout(egui::Layout::top_down(egui::Align::Min)));
-                p.horizontal_wrapped(|ui| {
-                    for row in nav_rows(false) {
-                        match row {
-                            NavRow::Divider => nav_divider(ui),
-                            NavRow::Go(_, label, icon) => {
-                                ui.add(house::quiet_with(Some(icon), label, false).min_size(egui::vec2(120.0, house::BUTTON_HEIGHT)));
-                            }
-                        }
-                    }
-                });
                 p.separator();
                 pm.album_head_ui(&mut p, &store, &card);
                 pr.set(p.min_rect().right().max(p.max_rect().right()));
@@ -1302,17 +1270,14 @@ mod tests {
         }
     }
 
-    /// The left list: the pages (Locked after a divider when shown); Duplicates moved to the ⋮ menu.
+    /// The side menu's Photos views, in the mockup's order (card 170 D2, A1).
     #[test]
-    fn the_left_list_has_views_then_tools() {
-        let rows = nav_rows(false);
-        let names = rows.iter().filter_map(|r| if let NavRow::Go(_, l, _) = r { Some(*l) } else { None }).collect::<Vec<_>>();
-        let locked = crate::home::LOCKED_PHOTOS_VISIBLE;
-        let mut want = vec!["Library", "Favourites", "Albums", "People", "Places", "Moments"];
-        if locked {
+    fn the_side_menu_views_are_in_order() {
+        let names: Vec<&str> = view_rows().iter().map(|v| v.2).collect();
+        let mut want = vec!["All photos", "Favourites", "Albums", "People", "Places", "Moments", "Duplicates"];
+        if crate::home::LOCKED_PHOTOS_VISIBLE {
             want.push("Locked");
         }
         assert_eq!(names, want);
-        assert_eq!(rows.iter().filter(|r| **r == NavRow::Divider).count(), usize::from(locked));
     }
 }

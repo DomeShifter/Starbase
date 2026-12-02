@@ -557,6 +557,15 @@ fn library_paths_with(store: &Store, user: &User, kind: Kind, table: &MountTable
     paths_with(store, user, kind, &current_paths(store, user, table), table)
 }
 
+/// Whether `folder` is inside My files while the account's Photos setting is "all of My files"
+/// (card 170): Photos then shows its pictures straight away, never "Show this folder as photos?".
+pub fn photos_whole_space(store: &Store, user: &User, folder: &str) -> bool {
+    store.spaces
+        && valid_account_name(store, user)
+        && photos_mode(store, user) == PhotosMode::All
+        && (folder == user.username || folder.starts_with(&format!("{}/", user.username)))
+}
+
 /// Where Photos looks inside My files ("all" or "only"), for Settings.
 pub fn photos_mode(store: &Store, user: &User) -> PhotosMode {
     current_paths(store, user, &mount_table()).photos_mode

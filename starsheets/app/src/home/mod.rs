@@ -1081,11 +1081,6 @@ impl Home {
         self.photo_library.as_ref().map_or_else(|| self.mine_root(), |root| root.as_deref())
     }
 
-    fn photos_my_files_root(&self) -> Option<&str> {
-        let mine = self.mine_root()?;
-        (mine != self.photos_root()?).then_some(mine)
-    }
-
     /// Whether the window wears Photo Mode's dark look: inside Photo Mode, with Drive set to dark, or
     /// while the photo editor is open, whichever app opened it (card 178: the editor is always dark,
     /// so from a light Drive its labels were dark-on-dark). Closing it puts the host's look back.
@@ -1099,11 +1094,6 @@ impl Home {
         }
         let tab = self.photos.alb.tab;
         let root = self.photos_root()?;
-        if tab == photos::albums::Tab::MyFiles
-            && let Some(mine) = self.photos_my_files_root()
-        {
-            return Some(self.photo_nav.my_files_folder.as_deref().filter(|p| self.photo_folder_listed(mine, p)).unwrap_or(mine).to_string());
-        }
         if tab == photos::albums::Tab::Photos {
             if let Some(path) = &self.photo_nav.photos_folder {
                 return Some(if self.photo_folder_listed(root, path) { path.clone() } else { root.to_string() });
@@ -1127,6 +1117,30 @@ impl Home {
         let known = |r: &str| r == path || self.folder(path).is_some();
         (self.photo_nav_path(root, path) && known(root))
             || (root == self.photos_root().unwrap_or_default() && self.photo_extras.iter().any(|e| under(path, e) && known(e)))
+            || self.photo_tree_row(path)
+    }
+
+    /// `path` is (inside) a row the Photos side menu shows besides My files: a folder shared
+    /// with me ("From Bob · Can view") or an account under Everyone's files (`e:<path>`).
+    /// Without this, a click on such a row fell back to My files (card 170 verify, 2026-12-02).
+    fn photo_tree_row(&self, path: &str) -> bool {
+        self.photos.ftree.nodes.iter().any(|n| {
+            let id = n.id.strip_prefix("e:").unwrap_or(&n.id);
+            !id.is_empty() && n.kind != crate::foldertree::Kind::MyFiles && (path == id || under(path, id))
+        })
+    }
+
+    /// The side-menu row (path, shown name) holding `path` outside My files, deepest first.
+    pub(in crate::home) fn photo_row_of(&self, path: &str) -> Option<(String, String)> {
+        self.photos
+            .ftree
+            .nodes
+            .iter()
+            .filter(|n| n.kind != crate::foldertree::Kind::MyFiles)
+            .map(|n| (n.id.strip_prefix("e:").unwrap_or(&n.id), n))
+            .filter(|(id, _)| !id.is_empty() && (path == *id || under(path, id)))
+            .max_by_key(|(id, _)| id.len())
+            .map(|(id, n)| (id.to_string(), n.name.clone()))
     }
 
     /// Only folders from the selected tree. The account's mount registry is a
@@ -1539,17 +1553,11 @@ impl Home {
                     if self.photos.on {
                         // Show it: open Photos' folder list with the new folder's parent expanded.
                         let tab = self.photos.alb.tab;
-                        let root = match tab {
-                            photos::albums::Tab::MyFiles => self.photos_my_files_root(),
-                            photos::albums::Tab::Photos => self.photos_root(),
-                            _ => None,
-                        };
-                        if let Some(root) = root.map(str::to_string) {
-                            let key = if tab == photos::albums::Tab::MyFiles { "photos:my-files:" } else { "photos:library:" };
-                            let parent = path.rsplit_once('/').map_or(root.as_str(), |(p, _)| p).to_string();
+                        if tab == photos::albums::Tab::Photos {
+                            let parent = path.rsplit_once('/').map_or("", |(p, _)| p).to_string();
                             self.photo_nav.tree_open = true;
-                            self.expanded.insert(format!("{key}{root}"));
-                            self.expanded.insert(format!("{key}{parent}"));
+                            self.photos.ftree.reveal(&parent);
+                            self.photos.ftree.expanded.insert(parent);
                         }
                         continue;
                     }
@@ -1641,15 +1649,8 @@ impl Home {
                 }
             }
         }
-        if self.photos.alb.tab == photos::albums::Tab::MyFiles && self.photos_my_files_root().is_none() {
-            self.photos.go(photos::albums::Tab::Photos);
-        }
         let folder = self.photo_folder();
-        let scope_root = if self.photos.alb.tab == photos::albums::Tab::MyFiles {
-            self.photos_my_files_root()
-        } else {
-            self.photo_library.as_ref().and_then(|root| root.as_deref())
-        };
+        let scope_root = self.photo_library.as_ref().and_then(|root| root.as_deref());
         if self.photos.shell.scope_root.as_deref() != scope_root {
             self.photos.shell.scope_root = scope_root.map(str::to_string);
             self.photos.reset_folder();
@@ -2052,6 +2053,29 @@ mod photo_folder_tests {
         assert_eq!(home.photo_extras, [extra]);
         assert!(home.photo_folder_listed("ada/Photos", extra));
         assert_eq!(home.photos.shell.scope, photos::shell::Scope::All);
+    }
+
+    /// Card 170 verify: a folder shared with me, shown in Photos' side menu, opens (it fell back
+    /// to My files), and so do its subfolders and Everyone's account rows; others still don't.
+    #[test]
+    fn a_shared_row_in_the_photos_menu_opens() {
+        use crate::foldertree::{Kind, Node};
+        let mut home = Home { accounts: true, photo_library: Some(Some("ada".into())), ..Default::default() };
+        assert!(!home.photo_folder_listed("ada", "bob/Bob trip"));
+        home.photos.ftree.nodes = vec![
+            Node { id: "ada".into(), name: "My files".into(), kind: Kind::MyFiles, ..Default::default() },
+            Node { id: "bob/Bob trip".into(), name: "Bob trip".into(), kind: Kind::Shared, ..Default::default() },
+            Node { id: "e:".into(), name: "Everyone's files".into(), kind: Kind::Everyone, ..Default::default() },
+            Node { id: "e:cara".into(), name: "Cara".into(), parent: Some("e:".into()), kind: Kind::Everyone, ..Default::default() },
+        ];
+        assert!(home.photo_folder_listed("ada", "bob/Bob trip"));
+        assert!(home.photo_folder_listed("ada", "bob/Bob trip/Day 1"));
+        assert!(home.photo_folder_listed("ada", "cara/Holidays"));
+        assert!(!home.photo_folder_listed("ada", "bob/Other"));
+        // The header names the row, not "My files" (card 170 verify c170h, 2026-12-02).
+        assert_eq!(home.photo_row_of("bob/Bob trip/Day 1"), Some(("bob/Bob trip".into(), "Bob trip".into())));
+        assert_eq!(home.photo_row_of("cara/Holidays"), Some(("cara".into(), "Cara".into())));
+        assert_eq!(home.photo_row_of("bob/Other"), None);
     }
 }
 

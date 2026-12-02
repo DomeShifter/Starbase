@@ -668,12 +668,8 @@ impl PhotoMode {
         });
     }
 
-    pub(super) fn browse_my_files(&self) -> bool {
-        self.alb.tab == albums::Tab::MyFiles
-    }
-
     pub(super) fn in_library(&self) -> bool {
-        !self.drive_viewer && !self.browse_my_files()
+        !self.drive_viewer
     }
 
     /// Asks for the listing of `folder`.
@@ -682,16 +678,10 @@ impl PhotoMode {
         self.loading = true;
         self.list_request += 1;
         let order = if self.newest_first { "&desc=1" } else { "" };
-        let extra = if self.browse_my_files() { "&browse=1" } else { "" };
         let url = if self.shell.scope == shell::Scope::All || self.alb.tab == albums::Tab::Favourites {
-            if self.browse_my_files() {
-                let root = self.shell.scope_root.as_deref().unwrap_or(folder);
-                format!("api/photos?folder={}&sub=1&sort=taken{order}{extra}", enc(root))
-            } else {
-                format!("api/photos?all=1&sort=taken{order}")
-            }
+            format!("api/photos?all=1&sort=taken{order}")
         } else {
-            format!("api/photos?folder={}&sort=taken{order}{extra}{}", enc(folder), if self.sub { "&sub=1" } else { "" })
+            format!("api/photos?folder={}&sort=taken{order}{}", enc(folder), if self.sub { "&sub=1" } else { "" })
         };
         // The tree shows counts on every row: when this listing is not the whole library, ask for it once.
         if self.counts.is_none() && !self.counts_asked && url != format!("api/photos?all=1&sort=taken{order}") {
@@ -1077,14 +1067,6 @@ impl PhotoMode {
         } else if size == ORIGINAL || self.browser_drawn(id) {
             // AVIF from Drive: the server has no copy of it, the browser decodes the file (at `size`).
             format!("api/files/{id}/raw")
-        } else if self.browse_my_files() && size == SMALL {
-            // Pictures show whole (the Photos timeline's look), not as the Drive's cropped card tile;
-            // a video's poster has no uncropped twin.
-            if self.pics.iter().any(|p| p.id == id && p.media.starts_with("image/")) {
-                format!("api/files/{id}/picture?size=256&v={}", v.unwrap_or(""))
-            } else {
-                format!("api/files/{id}/thumb?v={}", v.unwrap_or(""))
-            }
         } else if !self.in_library() {
             format!("api/files/{id}/picture?v={}", v.unwrap_or(""))
         } else if size == SCREEN {
@@ -1341,7 +1323,7 @@ impl PhotoMode {
             self.alb.boot_cards(ui.ctx(), store, &self.library_inbox);
         }
         match self.alb.tab {
-            albums::Tab::Photos | albums::Tab::MyFiles | albums::Tab::Favourites => self.folder_ui(ui, store, folder),
+            albums::Tab::Photos | albums::Tab::Favourites => self.folder_ui(ui, store, folder),
             albums::Tab::People => self.people_ui(ui, store),
             albums::Tab::Duplicates => self.dups_ui(ui, store, folder),
             albums::Tab::Locked => self.locked_ui(ui, store),

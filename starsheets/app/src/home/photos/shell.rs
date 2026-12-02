@@ -6,7 +6,7 @@
 use egui::{RichText, Ui, vec2};
 
 use super::super::{Home, header, name_of, under};
-use super::albums::{NavRow, Tab, nav_rows};
+use super::albums::{Tab, view_rows};
 use super::search::{Chip, parse_date, text_part, year_month};
 use super::{PhotoMode, Pic};
 use crate::foldertree::{self, Access, Kind, Node};
@@ -66,7 +66,6 @@ pub(in crate::home) fn kind_of(p: &Pic) -> Option<usize> {
 #[derive(Default)]
 pub(in crate::home) struct Navigation {
     pub photos_folder: Option<String>,
-    pub my_files_folder: Option<String>,
     pub tree_open: bool,
     /// The narrow-window "Menu" drawer (pages, then folders) is open.
     pub drawer_open: bool,
@@ -310,7 +309,9 @@ pub(in crate::home) fn grid_scope(library: bool, side: foldertree::Scope) -> Sco
 /// without a count.
 pub(in crate::home) fn picture_nodes(folders: &[(String, Kind, Access)], counts: Option<&BTreeMap<String, u64>>) -> Vec<Node> {
     let total = |p: &str| counts.map(|c| c.iter().filter(|(k, _)| under(k, p)).map(|(_, n)| *n).sum::<u64>());
-    let kept: Vec<&(String, Kind, Access)> = folders.iter().filter(|(p, ..)| total(p).is_none_or(|n| n > 0)).collect();
+    // The first row (My files) always shows (D3); the others only once they hold pictures (A6).
+    let kept: Vec<&(String, Kind, Access)> =
+        folders.iter().enumerate().filter(|(i, (p, ..))| *i == 0 || total(p).is_none_or(|n| n > 0)).map(|(_, f)| f).collect();
     kept.iter()
         .map(|(p, section, access)| {
             let parent = kept.iter().map(|(q, ..)| q).filter(|q| q.as_str() != p && under(p, q)).max_by_key(|q| q.len()).cloned();
@@ -380,12 +381,6 @@ impl Home {
         let open = egui::Popup::menu(&b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             house::menu(ui, 280.0);
             self.view_menu_ui(ui, &ctx, &items, folder.as_deref());
-            // Duplicates left the left list (card tree): it lives here now.
-            ui.separator();
-            if house::menu_row(ui, Some("content_copy"), "Duplicates", "", true) {
-                self.photos.go(Tab::Duplicates);
-                ui.close();
-            }
         });
         self.photos.more_open = open.is_some();
     }
@@ -459,94 +454,130 @@ impl Home {
         self.photo_outs(ui.ctx());
     }
 
-    /// The left list (and the narrow window's drawer): the pages, a rule, then the folder tree
-    /// filling the `height` left (mockup A). Duplicates moved to the grid's ⋮ menu.
+    /// Photos' left column (and the narrow window's drawer), drawn only through the shared side
+    /// menu, the same one as Drive (card 170 D1, D2, E5): My files and the added folders, a
+    /// line, the views (All photos … Locked), Storage. A folder open highlights its row; a view
+    /// open (All photos too) highlights the view and no folder. Targets: `photos:tree:*`,
+    /// `photos:menu:*`, plus the old row names ("Favourites", "Albums", …).
     pub(in crate::home) fn photo_left_ui(&mut self, ui: &mut Ui, height: f32) {
-        let top = ui.cursor().top();
-        ui.vertical(|ui| self.photo_nav_ui(ui));
-        if self.shown_photo_tree().is_some() {
-            foldertree::list_divider(ui);
-            let used = ui.cursor().top() - top;
-            self.photo_tree_ui(ui, (height - used).max(foldertree::ROW_H * 3.0));
+        let ctx = ui.ctx().clone();
+        let tree = self.photo_tree_root();
+        if let Some(root) = tree.clone() {
+            self.fill_photo_tree(&root);
+            if self.accounts {
+                // Server folders' insides are read when shown (once each): the added folders and the open rows.
+                let open: Vec<String> =
+                    self.photo_extras.iter().chain(self.photos.ftree.expanded.iter()).filter(|p| crate::home::in_extra(p)).cloned().collect();
+                for p in open {
+                    self.ask_lazy(&ctx, &p, "");
+                }
+            }
+        } else {
+            self.photos.ftree.nodes.clear();
         }
-    }
-
-    pub(in crate::home) fn photo_nav_ui(&mut self, ui: &mut Ui) {
-        ui.add_space(house::S);
-        ui.spacing_mut().item_spacing.y = house::XS;
-        for row in nav_rows(self.photos_my_files_root().is_some()) {
-            match row {
-                NavRow::Divider => super::albums::nav_divider(ui),
-                NavRow::Go(tab, label, icon) => {
-                    let r = ui.add(house::quiet_with(Some(icon), label, self.photos.alb.tab == tab).min_size(vec2(120.0, house::BUTTON_HEIGHT)));
-                    house::target(ui.ctx(), label, r.rect);
-                    if label == "Library" {
-                        // Older click scripts still name this row "Photos".
-                        house::target(ui.ctx(), "Photos", r.rect);
-                    }
-                    if r.clicked() {
-                        let from = self.photos.alb.tab;
-                        self.photos.go(tab);
-                        let open = !self.photo_nav.tree_open || from != tab;
-                        self.photo_nav.tree_open = matches!(tab, Tab::MyFiles | Tab::Photos);
-                        if open && let Some(root) = self.shown_photo_tree().map(str::to_string) {
-                            let key = if tab == Tab::MyFiles { "photos:my-files:" } else { "photos:library:" };
-                            self.expanded.insert(format!("{key}{root}"));
-                            if tab == Tab::Photos && self.photo_nav.photos_folder.is_none() {
-                                self.photo_nav.photos_folder = Some(self.photo_folder().unwrap_or(root));
-                            }
-                        }
-                        // "Photos" in the list is the Library: everything, no folder.
-                        if tab == Tab::Photos
-                            && let Some(root) = self.photos_root().map(str::to_string)
-                        {
-                            self.photo_filter_folder(ui.ctx(), &root, true);
-                        }
-                        if matches!(tab, Tab::MyFiles) != matches!(from, Tab::MyFiles) {
-                            self.search.clear();
-                        }
-                        ui.ctx().request_repaint();
-                    }
+        let views = view_rows();
+        let counts = self.photo_view_counts();
+        let rows: Vec<foldertree::ViewRow<'_>> =
+            views.iter().zip(&counts).map(|((_, key, label, icon), count)| foldertree::ViewRow { key, label, icon, count: *count }).collect();
+        let open = self.photo_open_view();
+        let storage = self.storage_words();
+        let drawer = ctx.content_rect().width() < foldertree::DRAWER_BELOW;
+        let menu = foldertree::Menu { views: &rows, view: open, storage: Some(storage.as_deref()), height, drawer };
+        let event = foldertree::side_menu(ui, "photos", &mut self.photos.ftree, menu, |_| {});
+        // The old target names, so older scripts still find the rows.
+        for (_, key, label, _) in &views {
+            if let Some(r) = house::target_rect(&ctx, &format!("photos:menu:view:{key}")) {
+                house::target(&ctx, label, r);
+                if *key == "all" {
+                    house::target(&ctx, "Library", r);
+                    house::target(&ctx, "Photos", r);
                 }
             }
         }
-    }
-
-    /// The library the tree lists: My files on that page, else the photo library (every page).
-    fn shown_photo_tree(&self) -> Option<&str> {
-        match self.photos.alb.tab {
-            Tab::MyFiles => self.photos_my_files_root(),
-            _ => self.photos_root(),
-        }
-    }
-
-    fn photo_tree_ui(&mut self, ui: &mut Ui, height: f32) {
-        let Some(root) = self.shown_photo_tree().map(str::to_string) else { return };
-        let tab = self.photos.alb.tab;
-        self.fill_photo_tree(&root);
-        let ctx = ui.ctx().clone();
-        if self.accounts && tab != Tab::MyFiles {
-            // Server folders' insides are read when shown (once each): the added folders and the open rows.
-            let open: Vec<String> =
-                self.photo_extras.iter().chain(self.photos.ftree.expanded.iter()).filter(|p| crate::home::in_extra(p)).cloned().collect();
-            for p in open {
-                self.ask_lazy(&ctx, &p, "");
+        match event {
+            Some(foldertree::MenuEvent::Folder(foldertree::Event::Open(path))) => {
+                // Pictures only in some folders (D3): My files itself opens the picture folders.
+                let path = match (tree.as_deref(), self.photos_root()) {
+                    (Some(mine), Some(lib)) if path == mine && lib != mine => lib.to_string(),
+                    _ => path,
+                };
+                // Everyone's files itself only opens and closes; its rows are `e:<path>`.
+                if path != "e:" {
+                    let path = path.strip_prefix("e:").map_or(path.clone(), str::to_string);
+                    self.photo_nav.tree_open = true;
+                    self.photo_open_tree_folder(&ctx, &path);
+                }
+                ctx.request_repaint();
+            }
+            Some(foldertree::MenuEvent::Folder(foldertree::Event::Expand(_))) | None => {}
+            Some(foldertree::MenuEvent::View(key)) => {
+                if let Some((tab, ..)) = views.iter().find(|v| v.1 == key) {
+                    self.photo_go_view(&ctx, *tab);
+                }
+            }
+            Some(foldertree::MenuEvent::Storage) => {
+                // Photos has no Storage page of its own: Drive's opens (A3).
+                self.photos.set_on(&self.store, false);
+                self.search.clear();
+                self.navigate(super::super::View::Storage);
             }
         }
-        match foldertree::tree_list_ui(ui, "photos", &mut self.photos.ftree, height) {
-            Some(foldertree::Event::Open(path)) => self.photo_open_tree_folder(&ctx, &path),
-            Some(foldertree::Event::Expand(_)) | None => {}
+    }
+
+    /// The view row that is open, by its key: every view but a folder of the library. "All
+    /// photos" is the library with no folder (scope All).
+    pub(in crate::home) fn photo_open_view(&self) -> Option<&'static str> {
+        let tab = self.photos.alb.tab;
+        if tab == Tab::Photos && self.photos.shell.scope != Scope::All {
+            return None;
         }
+        view_rows().into_iter().find(|v| v.0 == tab).map(|v| v.1)
+    }
+
+    /// Counts beside the views when known (card 170 D2): All photos, Favourites, Albums, People.
+    fn photo_view_counts(&self) -> Vec<Option<u64>> {
+        let total = self.photos.counts.as_ref().map(|c| c.values().sum::<u64>());
+        let alb = &self.photos.alb;
+        view_rows()
+            .iter()
+            .map(|(tab, ..)| match tab {
+                Tab::Photos => total,
+                _ => alb.view_count(*tab),
+            })
+            .collect()
+    }
+
+    /// A view row was clicked: All photos is the whole library, the others their own page.
+    fn photo_go_view(&mut self, ctx: &egui::Context, tab: Tab) {
+        self.photos.go(tab);
+        if tab == Tab::Photos
+            && let Some(root) = self.photos_root().map(str::to_string)
+        {
+            self.photo_filter_folder(ctx, &root, true);
+        }
+        ctx.request_repaint();
+    }
+
+    /// The tree's top: always My files (D3), also when pictures are looked for only in some
+    /// folders inside it; without My files (accounts off with no root) the library's own root.
+    pub(in crate::home) fn photo_tree_root(&self) -> Option<String> {
+        self.mine_root().or_else(|| self.photos_root()).map(str::to_string)
     }
 
     /// The tree's rows for this frame: the folders under the library (My files) and the server
     /// folders added to Photos, only those holding pictures once the library's
     /// counts are known.
     fn fill_photo_tree(&mut self, root: &str) {
-        let mine = self.photos.alb.tab == Tab::MyFiles;
-        let extras = if mine { Vec::new() } else { self.photo_extras.clone() };
-        // "My files" first, its folders one level under it (card 170, mockup A).
+        let extras = self.photo_extras.clone();
+        // "My files" first, its folders under it (card 170 D1, D3); pictures only in some
+        // folders: those folders under My files.
         let mut folders: Vec<(String, Kind, Access)> = vec![(root.to_string(), Kind::MyFiles, Access::OnlyYou)];
+        let lib = self.photos_root().map(str::to_string);
+        if let Some(lib) = lib.as_deref().filter(|l| *l != root && under(l, root)) {
+            folders.push((lib.to_string(), Kind::MyFiles, Access::OnlyYou));
+        }
+        let root_owned = root.to_string();
+        let root = lib.as_deref().filter(|l| under(l, &root_owned)).unwrap_or(&root_owned);
         for e in &extras {
             if !under(e, root) && self.folder(e).is_none() {
                 folders.push((e.clone(), Kind::Added, Access::OnlyYou));
@@ -565,17 +596,84 @@ impl Home {
         // Counts on every row, My files too (mockup A); the note "Counts include subfolders" follows.
         let counts = self.photos.counts.as_ref();
         self.photos.ftree.nodes = picture_nodes(&folders, counts);
-        if let Some(top) = self.photos.ftree.nodes.iter_mut().find(|n| n.id == root) {
+        let others = self.photo_other_nodes();
+        self.photos.ftree.nodes.extend(others);
+        if let Some(top) = self.photos.ftree.nodes.iter_mut().find(|n| n.id == root_owned) {
             top.name = "My files".to_string();
         }
-        let library = self.photos.shell.scope == Scope::All;
-        self.photos.ftree.selected = if library { None } else { self.photo_folder() };
+        let selected = if self.photo_open_view().is_some() { None } else { self.photo_folder() };
+        // A folder opened from anywhere (crumbs, a link) opens the tree down to it (D5).
+        if let Some(id) = selected.as_deref()
+            && self.photos.ftree.selected.as_deref() != Some(id)
+        {
+            self.photos.ftree.reveal(id);
+        }
+        self.photos.ftree.selected = selected;
+    }
+
+    /// The rows after My files and the added folders, the same as Drive's (card 170 D1, E5):
+    /// folders shared with me ("From Sam · Can view"), then for the owner Everyone's files
+    /// ("All accounts") with each account's space under it (the owner's own is "My files").
+    /// Shared rows use the folder's path as id; Everyone's rows are `e:<path>` (my own space
+    /// is also the My files row), and `e:` itself only opens and closes.
+    fn photo_other_nodes(&self) -> Vec<Node> {
+        let mut out = Vec::new();
+        if !self.accounts {
+            return out;
+        }
+        let counts = self.photos.counts.as_ref();
+        let total = |p: &str| counts.map(|c| c.iter().filter(|(k, _)| under(k, p)).map(|(_, n)| *n).sum::<u64>());
+        let walk = |out: &mut Vec<Node>, pre: &str, top: &str, name: String, kind: Kind, parent: Option<String>| {
+            let mut stack = vec![(top.to_string(), name, parent)];
+            while let Some((path, name, parent)) = stack.pop() {
+                let id = format!("{pre}{path}");
+                let kids = self.folder_children(&path);
+                let owner = (kind == Kind::Shared && parent.is_none()).then(|| self.person(path.split('/').next().unwrap_or("")));
+                out.push(Node {
+                    id: id.clone(),
+                    parent,
+                    name,
+                    kind,
+                    owner,
+                    access: self.access_of(&path),
+                    count: total(&path),
+                    load: foldertree::Load::Ready,
+                    has_children: !kids.is_empty(),
+                });
+                for k in kids {
+                    stack.push((k.clone(), name_of(&k).to_string(), Some(id.clone())));
+                }
+            }
+        };
+        // A shared folder that is also an added folder shows once, as the added one (A7).
+        for top in self.shared_folders.iter().filter(|t| !self.photo_extras.contains(t)) {
+            walk(&mut out, "", top, name_of(top).to_string(), Kind::Shared, None);
+        }
+        if self.admin {
+            let spaces: Vec<String> = self.folders.iter().filter(|f| !f.path.is_empty() && !f.path.contains('/')).map(|f| f.path.clone()).collect();
+            out.push(Node {
+                id: "e:".into(),
+                parent: None,
+                name: "Everyone's files".into(),
+                kind: Kind::Everyone,
+                owner: None,
+                access: Access::Shared(self.people.len() as u32),
+                count: None,
+                load: foldertree::Load::Ready,
+                has_children: !spaces.is_empty(),
+            });
+            for sp in spaces {
+                let name = if sp == self.space { "My files".to_string() } else { self.person(&sp) };
+                walk(&mut out, "e:", &sp, name, Kind::Everyone, Some("e:".into()));
+            }
+        }
+        out
     }
 
     /// Opens a folder from the tree or the crumbs, with the remembered switch side.
     fn photo_open_tree_folder(&mut self, ctx: &egui::Context, path: &str) {
         // From Albums, People, …: the tree's folders open in the Library.
-        if !matches!(self.photos.alb.tab, Tab::Photos | Tab::MyFiles) {
+        if self.photos.alb.tab != Tab::Photos {
             self.photos.go(Tab::Photos);
         }
         self.photo_pick_folder(ctx, path);
@@ -599,11 +697,25 @@ impl Home {
         let library = self.photos.shell.scope == Scope::All;
         let mut parts = vec!["Library".to_string()];
         let mut paths = vec![root.clone()];
+        let mut row = None;
         if !library {
-            let base = self.photo_extras.iter().find(|e| under(&current, e) && !under(e, &root)).cloned().unwrap_or_else(|| root.clone());
+            // A folder outside My files: its added server folder, or the menu row holding it (a
+            // folder shared with me, an Everyone's account), else the crumbs said "My files".
+            row = (!under(&current, &root)).then(|| self.photo_row_of(&current)).flatten();
+            let base = self
+                .photo_extras
+                .iter()
+                .find(|e| under(&current, e) && !under(e, &root))
+                .cloned()
+                .or_else(|| row.as_ref().map(|r| r.0.clone()))
+                .unwrap_or_else(|| root.clone());
             let mut at = base.clone();
             // Library › My files › … (mockup A); a server folder: Library › its name › ….
-            parts.push(if base == root { "My files".to_string() } else { name_of(&base).to_string() });
+            parts.push(match &row {
+                _ if base == root => "My files".to_string(),
+                Some((id, name)) if *id == base => name.clone(),
+                _ => name_of(&base).to_string(),
+            });
             paths.push(base.clone());
             for seg in current.strip_prefix(&base).unwrap_or("").split('/').filter(|s| !s.is_empty()) {
                 at = format!("{at}/{seg}");
@@ -618,8 +730,14 @@ impl Home {
         let counts = self.photos.counts.as_ref();
         let here = counts.map_or(self.photos.pics.len() as u64, |c| c.get(&current).copied().unwrap_or(0));
         let all = counts.map(|c| c.iter().filter(|(k, _)| under(k, &current)).map(|(_, n)| *n).sum::<u64>());
-        let count = (!library).then(|| foldertree::count_line(side, here, all, ("picture", "pictures"), foldertree::Who::Me));
-        let empty = !library && foldertree::is_empty(here, all);
+        // A shared/Everyone's row's folder is not in my library's counts: no number rather than a
+        // wrong "Empty" (its pictures are there, just not counted for me).
+        let counted = row.is_none() || counts.is_some_and(|c| c.keys().any(|k| under(k, &current)));
+        // A folder I can only view names its owner (count line and note), as in Drive.
+        let owner = (!library && self.access_of(&current) == foldertree::Access::CanView).then(|| self.folder_owner(&current));
+        let who = owner.as_ref().map_or(foldertree::Who::Me, |o| foldertree::Who::Owner(o.as_deref()));
+        let count = (!library && counted).then(|| foldertree::count_line(side, here, all, ("picture", "pictures"), who));
+        let empty = !library && counted && foldertree::is_empty(here, all);
         let access = (!library).then(|| self.access_of(&current));
         let title = parts.pop().unwrap_or_default();
         let why = access.and_then(|a| foldertree::share_blocked(a, foldertree::Load::Ready));
@@ -634,7 +752,7 @@ impl Home {
             share: access.map(|_| why.is_none()),
             empty,
             reason: why,
-            note: None,
+            note: owner.as_ref().map(|o| foldertree::view_note(o.as_deref())),
         };
         self.head_shown = head.snapshot();
         let out = foldertree::head_ui(ui, "photos", head);
@@ -662,8 +780,7 @@ impl Home {
             self.photos.shell.scope = Scope::Folder;
             self.photos.sub = false;
         }
-        let chosen = if self.photos.browse_my_files() { &mut self.photo_nav.my_files_folder } else { &mut self.photo_nav.photos_folder };
-        *chosen = Some(path.to_string());
+        self.photo_nav.photos_folder = Some(path.to_string());
         self.photos.reset_folder();
         ctx.request_repaint();
     }
@@ -796,5 +913,153 @@ mod tests {
         assert_eq!(ids(&sh), ["b", "e"]);
         sh.query.clear();
         assert_eq!(ids(&sh).len(), 5);
+    }
+
+    // ---- card 170 step 6: Photos drawn through the shared side menu ----
+
+    use crate::home::FolderRow;
+
+    /// A Photos account: My files "me" with Holidays/2019/Cornwall and an added server folder.
+    fn photos_home() -> Home {
+        let mut h = Home { accounts: true, space: "me".into(), ..Default::default() };
+        for p in ["me", "me/Holidays", "me/Holidays/2019", "me/Holidays/2019/Cornwall", "me/Pictures", "me/Pictures/Rome"] {
+            h.folders.push(FolderRow { path: p.into(), role: "owner".into(), ..Default::default() });
+        }
+        h.photo_extras = vec!["nas".into()];
+        h.photos.on = true;
+        h
+    }
+
+    /// The owner, with Sam's "Holiday 2024" shared with me and Sam's space under Everyone's files.
+    fn photos_family(admin: bool) -> Home {
+        let mut h = photos_home();
+        h.admin = admin;
+        for (p, role) in [("sam", "viewer"), ("sam/Holiday 2024", "viewer")] {
+            h.folders.push(FolderRow { path: p.into(), role: role.into(), ..Default::default() });
+        }
+        h.shared_folders = vec!["sam/Holiday 2024".into()];
+        h
+    }
+
+    /// kittest, D1 in Photos (E5, the same menu as Drive): shared with me with its note, then
+    /// for the owner the gap and Everyone's files; a family member sees neither.
+    #[test]
+    fn kittest_photos_menu_order_shared_and_everyone() {
+        let h = photos_menu(photos_family(true));
+        assert_eq!(top_names(&h), ["My files", "nas", "Holiday 2024", "Everyone's files"]);
+        let t = &h.state().photos.ftree;
+        let notes = t.snapshot()["notes"].clone();
+        assert!(notes.as_array().is_some_and(|n| n.iter().any(|w| w == "From sam · Can view")), "{notes}");
+        assert!(notes.as_array().is_some_and(|n| n.iter().any(|w| w == "All accounts")), "{notes}");
+        assert!(t.lines().contains(&foldertree::Line::Gap));
+        assert_eq!(t.node("e:me").map(|n| n.name.as_str()), Some("My files"));
+        let h = photos_menu(photos_family(false));
+        assert_eq!(top_names(&h), ["My files", "nas", "Holiday 2024"]);
+        assert!(!h.state().photos.ftree.lines().contains(&foldertree::Line::Gap));
+    }
+
+    fn photos_menu(home: Home) -> egui_kittest::Harness<'static, Home> {
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(1280.0, 800.0))
+            .with_accessibility_check(false)
+            .build_ui_state(|ui, h: &mut Home| h.photo_left_ui(ui, 720.0), home);
+        h.run_steps(3);
+        h
+    }
+
+    fn top_names(h: &egui_kittest::Harness<'_, Home>) -> Vec<String> {
+        let t = &h.state().photos.ftree;
+        t.nodes.iter().filter(|n| n.parent.is_none()).map(|n| n.name.clone()).collect()
+    }
+
+    fn click(h: &mut egui_kittest::Harness<'_, Home>, target: &str) {
+        let c = house::targets(&h.ctx)[target].clone();
+        let at = egui::pos2(c[0].as_f64().expect("x") as f32, c[1].as_f64().expect("y") as f32);
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(3);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(3);
+        }
+    }
+
+    /// kittest, card 170 D1/D2: My files first, the added folder, then the line, the views in the
+    /// mockup's order and Storage; the old row names still find the rows.
+    #[test]
+    fn kittest_photos_menu_order() {
+        let h = photos_menu(photos_home());
+        assert_eq!(top_names(&h), ["My files", "nas"]);
+        let t = &h.state().photos.ftree;
+        let mut want = vec!["all", "favourites", "albums", "people", "places", "moments", "duplicates"];
+        if crate::home::LOCKED_PHOTOS_VISIBLE {
+            want.push("locked");
+        }
+        assert_eq!(t.menu.views, want);
+        assert!(t.menu.storage && t.menu.views_in_sight);
+        for target in [
+            "photos:menu:view:all",
+            "photos:menu:view:duplicates",
+            "photos:menu:storage",
+            "photos:menu:line",
+            "photos:tree:row:me",
+            "Library",
+            "Albums",
+        ] {
+            assert!(house::targets(&h.ctx).get(target).is_some(), "missing target {target}");
+        }
+        // "Starbase Drive" is gone from Photos' list: My files is the tree's first row.
+        assert!(house::targets(&h.ctx).get("Starbase Drive").is_none());
+    }
+
+    /// kittest, Acceptance 4: a view open (Albums, or All photos = the library with no folder)
+    /// highlights that view and no folder; a click on a view row opens that view.
+    #[test]
+    fn kittest_photos_view_selected() {
+        let mut home = photos_home();
+        home.photos.alb.tab = Tab::Albums;
+        let mut h = photos_menu(home);
+        assert_eq!(h.state().photos.ftree.menu.view.as_deref(), Some("albums"));
+        assert_eq!(h.state().photos.ftree.selected, None);
+        click(&mut h, "photos:menu:view:people");
+        assert_eq!(h.state().photos.alb.tab, Tab::People);
+        assert_eq!(h.state().photos.ftree.menu.view.as_deref(), Some("people"));
+        click(&mut h, "photos:menu:view:all");
+        assert_eq!(h.state().photos.alb.tab, Tab::Photos);
+        assert_eq!(h.state().photos.shell.scope, Scope::All);
+        assert_eq!(h.state().photos.ftree.menu.view.as_deref(), Some("all"));
+    }
+
+    /// kittest, Acceptance 3: a folder row clicked opens it: no view highlighted, the folder is
+    /// Photos' open folder and its row is highlighted with its parents open.
+    #[test]
+    fn kittest_photos_highlight_follows_folder() {
+        let mut home = photos_home();
+        home.photos.ftree.expanded.extend(["me".to_string(), "me/Holidays".to_string(), "me/Holidays/2019".to_string()]);
+        let mut h = photos_menu(home);
+        click(&mut h, "photos:tree:row:me/Holidays/2019/Cornwall");
+        let s = h.state();
+        assert_eq!(s.photo_nav.photos_folder.as_deref(), Some("me/Holidays/2019/Cornwall"));
+        assert_ne!(s.photos.shell.scope, Scope::All);
+        assert_eq!(s.photo_open_view(), None);
+        assert_eq!(s.photos.ftree.menu.view, None);
+        let mut t = s.photos.ftree.clone();
+        t.reveal("me/Holidays/2019/Cornwall");
+        assert!(t.expanded.contains("me/Holidays/2019"));
+    }
+
+    /// kittest, D3 / Acceptance 11: pictures looked for only in My files › Pictures: the menu
+    /// still starts with My files, Pictures under it; My files opens the picture folders.
+    #[test]
+    fn kittest_photos_pictures_only() {
+        let mut home = photos_home();
+        home.photo_library = Some(Some("me/Pictures".into()));
+        home.photos.ftree.expanded.insert("me".into());
+        let mut h = photos_menu(home);
+        assert_eq!(top_names(&h), ["My files", "nas"]);
+        let pics = h.state().photos.ftree.node("me/Pictures").expect("Pictures row").clone();
+        assert_eq!(pics.parent.as_deref(), Some("me"));
+        assert!(h.state().photos.ftree.node("me/Holidays").is_none(), "only the picture folders show");
+        click(&mut h, "photos:tree:row:me");
+        assert_eq!(h.state().photo_nav.photos_folder.as_deref(), Some("me/Pictures"));
     }
 }

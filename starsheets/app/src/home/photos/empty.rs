@@ -70,8 +70,7 @@ impl PhotoMode {
         // A repeated listing keeps the count it had until the new one arrives (no flicker).
         let count = self.below.count_for(Some(&folder));
         self.below = Below { folder: Some(folder.clone()), count };
-        let extra = if self.browse_my_files() { "&browse=1" } else { "" };
-        let url = format!("api/photos?folder={}&sub=1{extra}", enc(&folder));
+        let url = format!("api/photos?folder={}&sub=1", enc(&folder));
         let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
         store.call(
             ctx,
