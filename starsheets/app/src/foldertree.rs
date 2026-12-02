@@ -1045,6 +1045,10 @@ pub struct Head<'a> {
     /// The folders above this one ("Library", "My files", …), drawn as links; may be empty.
     pub crumbs: &'a [String],
     pub title: &'a str,
+    /// The title is a page's title (a view, not a folder: Photos' All photos), drawn by
+    /// [`house::page_title_row`] so it sits and reads like every other page's title (card 201);
+    /// false: a folder's 20 px title under its crumbs.
+    pub page: bool,
     /// The chip under the title ("Only you", "Shared with 3", "Can view"); none outside folders.
     pub access: Option<Access>,
     /// "11,686 pictures with subfolders · 224 in this folder".
@@ -1082,6 +1086,7 @@ impl Head<'_> {
         serde_json::json!({
             "switch": self.switch().map(|(s, on)| serde_json::json!({"side": s.word(), "enabled": on, "subfolders": self.subfolders})),
             "title": self.title,
+            "page": self.page,
             "chip": if self.empty { Some("Empty".to_string()) } else { self.access.map(Access::chip_word) },
             "count": if self.empty { None } else { self.count.clone() },
             "reason": self.reason,
@@ -1117,7 +1122,11 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     if !head.crumbs.is_empty() {
         out.crumb = crumbs_ui(ui, p, head.crumbs, if w < DRAWER_BELOW { 3 } else { 5 });
     }
-    let t = ui.add(egui::Label::new(RichText::new(head.title).size(starbase_design::current::text::FOLDER_TITLE).color(theme::text())).truncate());
+    let t = if head.page {
+        house::page_title_row(ui, p, head.title, |_| {})
+    } else {
+        ui.add(egui::Label::new(RichText::new(head.title).size(starbase_design::current::text::FOLDER_TITLE).color(theme::text())).truncate())
+    };
     house::target(ui.ctx(), &format!("{p}:head:title"), t.rect);
     // One row in the mockup's order (card 170 full mockup): the switch, the count line, the
     // access chip, Share with its word (mockup frames 3, 4 and 9: 1280, 960 and 640 alike). The
@@ -1263,6 +1272,7 @@ mod tests {
                     super::Head {
                         crumbs: &[],
                         title: "My files",
+                        page: false,
                         access: Some(super::Access::OnlyYou),
                         count: Some("10 items in this folder · 156 with subfolders".into()),
                         scope: Some((super::Scope::ThisFolder, true)),
@@ -1297,6 +1307,7 @@ mod tests {
                         super::Head {
                             crumbs: &[],
                             title: "All photos",
+                            page: false,
                             access: None,
                             count: Some("3 pictures".into()),
                             scope: None,
@@ -1316,6 +1327,60 @@ mod tests {
             let c = crate::house::targets(&h.ctx);
             let y = |k: &str| c[k][1].as_f64().unwrap_or_else(|| panic!("no {k}: {c}"));
             assert!((y("photos:scope:count") - y("photos:slideshow")).abs() <= 1.0, "at {window}: count not level with Slideshow: {c}");
+        }
+    }
+
+    /// Card 201: All photos' title is a page title, drawn by the same `house::page_title_row` as
+    /// People, Places and Duplicates: same left edge, same top, same text height (it was 20 px
+    /// and sat 7 px higher), at 1280 and 960. A folder's title keeps its 20 px.
+    #[test]
+    fn kittest_card201_all_photos_title_is_the_page_title() {
+        let head = |page: bool, title: &'static str| Head {
+            crumbs: &[],
+            title,
+            page,
+            access: None,
+            count: Some("3 pictures".into()),
+            scope: None,
+            subfolders: false,
+            share: None,
+            slideshow: Some(true),
+            empty: false,
+            reason: None,
+            note: None,
+        };
+        for (window, content) in [(1280.0, 960.0), (960.0, 640.0)] {
+            let draw = |which: u8| {
+                let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(window, 300.0)).with_accessibility_check(false).build_ui(move |ui| {
+                    ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                    let rect = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(content, 280.0));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| match which {
+                        0 => {
+                            super::head_ui(ui, "photos", head(true, "All photos"));
+                        }
+                        1 => {
+                            crate::house::page_title_row(ui, "people", "People", |_| {});
+                        }
+                        _ => {
+                            super::head_ui(ui, "photos", head(false, "Cornwall"));
+                        }
+                    });
+                });
+                h.run();
+                h.run();
+                (crate::house::targets(&h.ctx), crate::house::target_sizes(&h.ctx))
+            };
+            let (lc, ls) = draw(0);
+            let (pc, ps) = draw(1);
+            let (fc, fs) = draw(2);
+            let edge = |c: &serde_json::Value, s: &serde_json::Value, k: &str, i: usize| c[k][i].as_f64().unwrap_or_else(|| panic!("no {k}: {c}")) - s[k][i].as_f64().unwrap() / 2.0;
+            let (lib, ppl) = ("photos:head:title", "people:title");
+            assert!(lc["photos:page-title"].is_array(), "All photos has no photos:page-title at {window}: {lc}");
+            assert!((edge(&lc, &ls, lib, 0) - edge(&pc, &ps, ppl, 0)).abs() < 0.5, "left edge differs at {window}: {lc} {pc}");
+            assert!((edge(&lc, &ls, lib, 1) - edge(&pc, &ps, ppl, 1)).abs() < 0.5, "top differs at {window}: {lc} {pc}");
+            assert!((ls[lib][1].as_f64().unwrap() - ps[ppl][1].as_f64().unwrap()).abs() < 0.5, "text height differs at {window}: {ls} {ps}");
+            // A folder's title stays the smaller folder title.
+            assert!(fs[lib][1].as_f64().unwrap() < ps[ppl][1].as_f64().unwrap(), "folder title grew at {window}: {fs}");
         }
     }
 
@@ -1377,6 +1442,7 @@ mod tests {
         let h = |slideshow| Head {
             crumbs: &[],
             title: "Cornwall",
+            page: false,
             access: Some(Access::OnlyYou),
             count: Some("96 pictures · no subfolders".into()),
             scope: Some((Scope::ThisFolder, true)),
@@ -1799,6 +1865,7 @@ mod tests {
                     let head = Head {
                         crumbs: &[],
                         title: "Cornwall",
+                        page: false,
                         access: Some(Access::CanView),
                         count: Some("96 pictures".into()),
                         scope: Some((Scope::WithSubfolders, true)),
@@ -1840,6 +1907,7 @@ mod tests {
                             Head {
                                 crumbs: &crumbs,
                                 title: "Holidays",
+                                page: false,
                                 access: Some(Access::OnlyYou),
                                 count: Some("11,686 pictures with subfolders · 224 in this folder".into()),
                                 scope: Some((Scope::WithSubfolders, true)),

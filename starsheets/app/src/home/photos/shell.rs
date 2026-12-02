@@ -781,6 +781,7 @@ impl Home {
         let head = foldertree::Head {
             crumbs: &parts,
             title: &title,
+            page: library,
             access,
             count: count.clone(),
             // All photos is a view, not a folder: no switch (mockup frame 15).
