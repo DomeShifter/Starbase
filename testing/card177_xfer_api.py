@@ -191,15 +191,28 @@ def main():
     host(f"cd '{D}' && rm -rf J0 J1 J2 D40 D41 D42")
 
     # 5. A file changed during the copy is copied again.
+    # A watcher on the host changes two files that are ALREADY copied (b0.bin and s0/) as soon as both
+    # are fully in the staging folder (copy order is the disk order, not sorted),
+    # so only the final pass can pick the change up. (Polling the API first raced: on a fast
+    # disk the whole 0.9 GB copy finished between two polls and the change landed after the job.)
     api.call("POST", "api/folders?" + q(path=root, name="D5"))
+    watch = (f"cd '{D}'; want=$(stat -c %s Big/b0.bin); for i in $(seq 1 30000); do"
+             f" for st in D5/.starbase-moving-*; do"
+             f" if [ -s \"$st/s0/f0.txt\" ] && [ \"$(stat -c %s \"$st/b0.bin\" 2>/dev/null)\" = \"$want\" ]; then"
+             f" echo changed-during-copy >> Big/s0/f0.txt; head -c 1M /dev/urandom >> Big/b0.bin; echo HIT; exit 0; fi; done;"
+             f" sleep 0.01; done; echo MISSED")
+    w = subprocess.Popen(shlex.split(shell), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    w.stdin.write(watch)
+    w.stdin.close()
+    time.sleep(1.0)  # the watcher is running before the copy starts
     code, v = copy(f"{root}/Big", f"{root}/D5")
     job = v.get("job", "x")
-    # As soon as copying has started (a 0.9 GB copy can pass its half way between two polls).
-    mid = wait(job, until=lambda s: s.get("state") == "copying" and s.get("done", 0) > 0)
-    host(f"cd '{D}/Big' && echo changed-during-copy >> s0/f0.txt && head -c 1M /dev/urandom >> b0.bin")
     end = wait(job)
+    hit = (w.stdout.read() or "").strip()
+    w.wait(timeout=600)
     same = host(f"cd '{D}' && cmp Big/s0/f0.txt D5/Big/s0/f0.txt && cmp Big/b0.bin D5/Big/b0.bin && echo SAME").strip()
-    rec("5 files changed mid-copy are copied again (copy == changed source)", mid.get("state") == "copying" and end.get("state") == "done" and same == "SAME")
+    print(f"  watcher {hit}; job {end.get('state')}", flush=True)
+    rec("5 files changed mid-copy are copied again (copy == changed source)", hit == "HIT" and end.get("state") == "done" and same == "SAME")
 
     # 6. Free space refusal (Tiny = a 64 MB disk).
     tiny = f"{user}/starbase-mounts/Tiny"
