@@ -162,7 +162,10 @@ async fn names_stay_per_account_through_a_merge_and_its_undo() {
     // Ada keeps her name; Bob had none for Mae, so he takes his name for Sam.
     assert!(list(&app, "ada").await.contains(&(mae.clone(), "Mae".into(), 2)));
     assert!(list(&app, "bob").await.contains(&(mae.clone(), "Samuel".into(), 2)));
-    let not = |p: i64| ph.with_db(|ix| ix.conn().query_row("SELECT COUNT(*) FROM face_not WHERE face = ?1 AND person = ?2", [ids.z, p], |r| r.get::<_, i64>(0))).unwrap();
+    let not = |p: i64| {
+        ph.with_db(|ix| ix.conn().query_row("SELECT COUNT(*) FROM face_not WHERE face = ?1 AND person = ?2", [ids.z, p], |r| r.get::<_, i64>(0)))
+            .unwrap()
+    };
     assert_eq!((not(ps), not(pm)), (0, 1));
 
     assert_eq!(post(&app, &format!("/api/photos/people/merges/{m}/undo"), "ada", json!({})).await.status, 200);

@@ -635,11 +635,14 @@ pub fn name(ix: &Index, who: Who, user: &str, name: &str) -> rusqlite::Result<i6
     Ok(p)
 }
 
+/// A face as a merge found it: (id, person, auto, grp, suggest, hidden).
+pub type FaceWas = (i64, Option<i64>, i64, Option<i64>, Option<i64>, i64);
+
 /// What a merge changed, so [`undo`] can put it back (the `kept` JSON of a `merges` row).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Kept {
-    /// Every face it moved, as it was: (id, person, auto, grp, suggest, hidden).
-    pub faces: Vec<(i64, Option<i64>, i64, Option<i64>, Option<i64>, i64)>,
+    /// Every face it moved, as it was.
+    pub faces: Vec<FaceWas>,
     /// The people rows it deleted: (id, name, created).
     pub people: Vec<(i64, String, i64)>,
     /// Their names (per account): (person, user, name).
@@ -719,7 +722,9 @@ fn merge_step(ix: &Index, k: &mut Kept, from: Who, into: Who, asked: bool) -> ru
             k.names.push((old, user, n));
         }
         c.execute("DELETE FROM person_names WHERE person = ?1", [old])?;
-        if let Some(row) = c.query_row("SELECT id, name, created FROM people WHERE id = ?1", [old], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()? {
+        if let Some(row) =
+            c.query_row("SELECT id, name, created FROM people WHERE id = ?1", [old], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?
+        {
             k.people.push(row);
         }
         c.execute("DELETE FROM people WHERE id = ?1", [old])?;

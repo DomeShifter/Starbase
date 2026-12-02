@@ -584,10 +584,10 @@ mod forget_tests;
 mod info_tests;
 #[path = "locked_tests.rs"]
 mod locked_tests;
-#[path = "people_tests.rs"]
-mod people_tests;
 #[path = "people_merge_tests.rs"]
 mod people_merge_tests;
+#[path = "people_tests.rs"]
+mod people_tests;
 #[path = "scan_now_tests.rs"]
 mod scan_now_tests;
 #[path = "shared_albums_tests.rs"]
