@@ -6,7 +6,7 @@ Run:  python3 testing/card181-photos-row-height-input.py <TESTN> [chromium|firef
 Per browser:
  1. 1280x800: open Photos (All photos). The snapshot's home.photos.tileHeights (each drawn tile's height,
     by index) for the full rows: the median is about 180 px (165..200). Production showed about 140-152.
- 2. 960x800: the median is unchanged from production (about 100-118, never above 125).
+ 2. 960x800: the same rule, narrower: median about 180 px (165..200), 2 to 3 pictures per row (production ~110).
  3. Smoke at 1280: wheel-scroll the grid (the first tile's position changes), click tile 0 (the viewer opens),
     Escape closes it.
 Shots: c181e-<browser>-<w>.png. Exit 1 on any FAIL."""
@@ -72,7 +72,7 @@ def main():
             s.sign_in("ada")
             s.open("drive", tab="photos")
             measure(s, b, 1280, 165.0, 200.0)
-            measure(s, b, 960, 95.0, 125.0)
+            measure(s, b, 960, 165.0, 200.0)
             smoke(s, b)
     print("ALL PASS" if not FAILS else f"{len(FAILS)} FAIL", flush=True)
     sys.exit(1 if FAILS else 0)
