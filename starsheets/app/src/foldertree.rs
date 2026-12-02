@@ -1110,7 +1110,7 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     // and is cut with "…" (full text on hover), so Share stays on the row.
     ui.add_space(house::XS);
     let icon_share = share_icon_only(w);
-    let reserve_id = egui::Id::new((p, "head_row_reserve"));
+    let reserve_id = egui::Id::unique((p, "head_row_reserve"));
     let reserve = ui.ctx().data(|d| d.get_temp::<f32>(reserve_id)).unwrap_or(200.0);
     let body = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
@@ -1256,13 +1256,13 @@ mod tests {
 
     #[test]
     fn kittest_card170_share_on_the_header_row_at_960() {
-        // 960 window: the files area is about 960 - side menu (~260) - margins.
-        let (c, s) = header_row(960.0, 480.0);
+        // 960 window: the files area is about 960 - side menu (~260) - margins = ~640 (the switch alone is ~270).
+        let (c, s) = header_row(960.0, 640.0);
         let y = |k: &str| c[k][1].as_f64().unwrap();
         let right = |k: &str| c[k][0].as_f64().unwrap() + s[k][0].as_f64().unwrap() / 2.0;
         assert!((y("drive:share") - y("drive:head:chip")).abs() < 4.0, "Share wrapped: {c}");
         assert!((y("drive:share") - y("drive:scope:count")).abs() < 4.0, "Share not on the count row: {c}");
-        assert!(right("drive:share") <= 480.5, "Share past the files area: {c} {s}");
+        assert!(right("drive:share") <= 640.5, "Share past the files area: {c} {s}");
     }
 
     #[test]
