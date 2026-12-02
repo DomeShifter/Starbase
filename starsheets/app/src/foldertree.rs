@@ -1888,7 +1888,8 @@ mod tests {
                         ViewRow { key: "bin", label: "Bin", icon: "delete", count: Some(23) },
                     ];
                     let height = ui.available_height();
-                    let menu = Menu { views: &views, view: m.view, storage: Some(Some("412 GB used of 2 TB")), height, drawer: m.drawer, folders: true };
+                    let menu =
+                        Menu { views: &views, view: m.view, storage: Some(Some("412 GB used of 2 TB")), height, drawer: m.drawer, folders: true };
                     let e = side_menu(ui, "drive", &mut m.tree, menu, |ui| {
                         let r = ui.add(house::secondary("New"));
                         house::target(ui.ctx(), "drive:new", r.rect);
@@ -2042,7 +2043,8 @@ mod tests {
                         ViewRow { key: "bin", label: "Bin", icon: "delete", count: None },
                     ];
                     let height = ui.available_height();
-                    let menu = Menu { views: &views, view: None, storage: Some(Some("346 KB used of 249.9 GB")), height, drawer: false, folders: true };
+                    let menu =
+                        Menu { views: &views, view: None, storage: Some(Some("346 KB used of 249.9 GB")), height, drawer: false, folders: true };
                     side_menu(ui, "drive", t, menu, |ui| {
                         ui.add(house::secondary("New"));
                     });
@@ -2149,7 +2151,14 @@ mod tests {
                     let mut open = true;
                     drawer_ui(ui, "drive", &mut open, |ui, room| {
                         let views = [ViewRow { key: "recent", label: "Recent", icon: "schedule", count: None }];
-                        let menu = Menu { views: &views, view: m.view, storage: Some(Some("412 GB used of 2 TB")), height: room, drawer: true, folders: true };
+                        let menu = Menu {
+                            views: &views,
+                            view: m.view,
+                            storage: Some(Some("412 GB used of 2 TB")),
+                            height: room,
+                            drawer: true,
+                            folders: true,
+                        };
                         let e = side_menu(ui, "drive", &mut m.tree, menu, |ui| {
                             let r = ui.add(house::secondary("New"));
                             house::target(ui.ctx(), "drive:new", r.rect);

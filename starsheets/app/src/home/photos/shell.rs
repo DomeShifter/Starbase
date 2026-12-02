@@ -488,7 +488,8 @@ impl Home {
         let open = self.photo_open_view();
         let storage = self.storage_words();
         let drawer = ctx.content_rect().width() < foldertree::DRAWER_BELOW;
-        let menu = foldertree::Menu { views: &rows, view: open, storage: Some(storage.as_deref()), height, drawer, folders: !self.photos.shell.searching() };
+        let menu =
+            foldertree::Menu { views: &rows, view: open, storage: Some(storage.as_deref()), height, drawer, folders: !self.photos.shell.searching() };
         // Upload sits at the top of the menu (card 170 step 7); the tree is lent to the menu
         // while it draws, as Upload needs all of `self`.
         let (folder, grid) = self.photo_upload_where();
