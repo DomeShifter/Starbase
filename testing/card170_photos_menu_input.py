@@ -91,7 +91,7 @@ def main():
             if f"photos:tree:row:{rid}" not in tg():
                 return False
             s.click_text(f"photos:tree:row:{rid}"); time.sleep(3); return True
-        shared = next((r for r, n in zip(tree().get("rows") or [], tree().get("notes") or []) if "bob" in n.lower()), None)
+        shared = next((r for r, n in zip(tree().get("rows") or [], tree().get("notes") or []) if "bob" in n.lower() and "can view" in n.lower()), None)
         rec("8 open bob's folder", shared is not None and open_row(shared), str(shared))
         h = head(); s.shot(f"{br}-{w}-viewonly")
         rec("8 view-only: Can view chip, note names bob, Share greyed with reason", h.get("chip") == "Can view" and "bob" in (h.get("note") or "").lower() and bool(h.get("reason")), str(h))
