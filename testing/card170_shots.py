@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T00:28:06Z
+# Last updated: 2026-12-02T00:28:43Z
 """Live screenshots of Drive and Photos in the states of the card 170 full mockup set
 (~/.cache/mockups/card170-sidemenu/full), for side-by-side comparison. Seed first: card170_seed.py.
 Local: card170_shots.py URL OUTDIR  (ships itself to CT105 and pulls the shots into OUTDIR).
@@ -11,13 +11,13 @@ from starbase_ui import Session
 
 # (frame, app, theme, width, height, what to open)
 FRAMES = [
-    ("00", "photos", "dark", 1280, 800, "lake"), ("01", "photos", "dark", 960, 720, "lake"),
+    ("00", "photos", "dark", 1280, 800, "cornwall"), ("01", "photos", "dark", 960, 720, "cornwall"),
     ("02", "drive", "light", 1280, 800, "lake"), ("03", "drive", "light", 960, 720, "lake"),
     ("04", "drive", "dark", 1280, 800, "lake"), ("05", "drive", "dark", 960, 720, "lake"),
     ("06", "photos", "dark", 640, 480, "drawer"), ("07", "photos", "dark", 640, 480, "drawer-end"),
     ("08", "drive", "light", 640, 480, "drawer"),
     ("09", "drive", "light", 960, 720, "home"), ("10", "drive", "light", 960, 720, "home-bob"),
-    ("12", "drive", "light", 960, 720, "home"), ("13", "drive", "light", 1280, 800, "uni"),
+    ("12", "drive", "light", 960, 720, "home"), ("13", "drive", "light", 1280, 800, "home"),
     ("14", "photos", "dark", 960, 720, "loading"),
     ("11", "drive", "light", 1280, 800, "viewer"), ("15", "photos", "dark", 1280, 800, "all"),
     ("16", "drive", "light", 1280, 800, "bin"),
@@ -45,8 +45,8 @@ def shoot(base, theme, frames, user="ada"):
                 tog = next((k for k in tg() if k.startswith("drive:tree:toggle:") and k.endswith(":ada/Uni")), None)
                 if tog:
                     s.click_text(tog); time.sleep(1.5)
-            elif what in ("lake", "viewer"):
-                want = "Lake" if what == "lake" else "Bob trip"
+            elif what in ("lake", "cornwall", "viewer"):
+                want = {"lake": "Lake", "cornwall": "Cornwall"}.get(what, "Bob trip")
                 row = None
                 for part in ("ada", "ada/Holidays", "bob", "bob/Bob trip"):
                     row = next((k for k in tg() if k.startswith(f"{p}:tree:row:") and k.endswith(want)), None)
