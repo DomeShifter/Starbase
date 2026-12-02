@@ -1615,7 +1615,7 @@ mod tests {
             let mut h = menu_h(many(12), vec2(300.0, 736.0), None, false);
             let f = at(&h, "drive:menu:folders").unwrap();
             h.event(egui::Event::PointerMoved(f + vec2(40.0, 40.0)));
-            h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -400.0), modifiers: egui::Modifiers::NONE });
+            h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -400.0), modifiers: egui::Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown });
             h.run_steps(20);
             let id = "x:F10";
             assert!(at(&h, &format!("drive:tree:row:{id}")).is_some());
