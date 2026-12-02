@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-01T23:32:39Z
+# Last updated: 2026-12-02T03:29:57Z
 """Real-input check, card 170 step 6: Photos' left column is the shared side menu (same as Drive).
 Seed first: testing/card170_seed.py (ada with pictures in My files > Holidays > 2019 > Cornwall or any 3-deep folder).
 Usage: card170_photos_menu_input.py URL [--browser chromium|firefox] [--width 1280|960|640]
@@ -124,9 +124,11 @@ def main():
         s.pg.mouse.move(w * 0.7, 500); s.pg.mouse.wheel(0, 900); time.sleep(1.5)
         after = vis() or None
         rec("smoke: wheel scrolled the content", before is not None and after is not None and after != before, f"{len(before or [])} tiles before")
+        tiles = sorted(k for k in tg() if k.startswith("photos:tile:"))  # after the wheel: the old tiles scrolled away
+        rec("smoke: tiles in sight after the wheel", bool(tiles), "")
         if tiles:
-            s.click_text(sorted(tiles)[0]); time.sleep(2)
-            rec("smoke: clicking a picture opens it", bool((s.snapshot("home.photos") or {}).get("viewer")), "")
+            s.click_text(tiles[0]); time.sleep(2)
+            rec("smoke: clicking a picture opens it", bool((s.snapshot("home.photos") or {}).get("viewer")), str(tiles[0]))
         s.pg.keyboard.press("Escape"); time.sleep(1.5)  # close the viewer
         r0 = s.snapshot("home.photos") or {}
         s.click_text("workspace:search"); s.pg.keyboard.type("zz"); time.sleep(2)
