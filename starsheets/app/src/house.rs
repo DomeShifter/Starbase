@@ -1052,6 +1052,8 @@ pub fn select(ui: &mut Ui, id: &str, width: f32, current: &mut usize, labels: &[
 
 /// A row of tabs (Google's dialog tabs): text labels, the chosen one blue with a 3 px blue bar
 /// under it, a 1 px divider under the whole row. Returns true when the choice changed.
+/// Drawn with the same `tab_chrome` as `icon_tabs`: a soft hover tint, never a button frame, and a
+/// focus ring only for keyboard focus (a mouse click leaves none).
 pub fn tabs(ui: &mut Ui, current: &mut usize, labels: &[&str]) -> bool {
     let mut changed = false;
     let row = ui.horizontal(|ui| {
@@ -1059,22 +1061,14 @@ pub fn tabs(ui: &mut Ui, current: &mut usize, labels: &[&str]) -> bool {
         for (i, label) in labels.iter().enumerate() {
             let on = i == *current;
             let colour = if on { theme::BLUE } else { theme::text_dim() };
-            let text = RichText::new(*label).size(BODY).color(colour);
-            let r =
-                ui.add(egui::Button::new(if on { text.strong() } else { text }).frame_when_inactive(false).min_size(vec2(88.0, FIELD_HEIGHT + XS)));
-            target(ui.ctx(), &format!("tab:{label}"), r.rect);
-            if on {
-                let bar =
-                    egui::Rect::from_min_max(egui::pos2(r.rect.left() + S, r.rect.bottom() - 3.0), egui::pos2(r.rect.right() - S, r.rect.bottom()));
-                ui.painter().rect_filled(bar, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, theme::BLUE);
-            }
-            if r.clicked() {
-                // A click picks the tab; it must not leave a keyboard focus box round it.
-                r.surrender_focus();
-                if !on {
-                    *current = i;
-                    changed = true;
-                }
+            let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(BODY), colour);
+            let w = (galley.size().x + 2.0 * L).max(88.0);
+            let (rect, r) = ui.allocate_exact_size(vec2(w, FIELD_HEIGHT + XS), Sense::click());
+            let r = tab_chrome(ui, rect, r, on, label);
+            ui.painter().galley(rect.center() - galley.size() / 2.0, galley, colour);
+            if r.clicked() && !on {
+                *current = i;
+                changed = true;
             }
         }
     });
@@ -1082,6 +1076,28 @@ pub fn tabs(ui: &mut Ui, current: &mut usize, labels: &[&str]) -> bool {
     ui.painter().hline(ui.max_rect().x_range(), r.bottom(), Stroke::new(1.0, theme::divider()));
     ui.add_space(L);
     changed
+}
+
+/// What every tab shares (`tabs`, `icon_tabs`): the hover tint on a tab that is not chosen, the blue
+/// bar under the chosen one, a focus ring only while it has keyboard focus (a click gives the focus
+/// back, so clicking never leaves a box), the `tab:<label>` target and the accessibility role.
+fn tab_chrome(ui: &mut Ui, rect: egui::Rect, r: egui::Response, on: bool, label: &str) -> egui::Response {
+    if r.clicked() {
+        r.surrender_focus();
+    }
+    if r.hovered() && !on {
+        ui.painter().rect_filled(rect.shrink2(vec2(S, XS)), CornerRadius::same(BUTTON_RADIUS), theme::menu_hover());
+    }
+    if on {
+        let bar = egui::Rect::from_min_max(egui::pos2(rect.left() + S, rect.bottom() - 3.0), egui::pos2(rect.right() - S, rect.bottom()));
+        ui.painter().rect_filled(bar, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, theme::BLUE);
+    }
+    if r.has_focus() && !r.clicked() {
+        ui.painter().rect_stroke(rect.shrink2(vec2(S, XS)), CornerRadius::same(BUTTON_RADIUS), Stroke::new(2.0, theme::BLUE), egui::StrokeKind::Inside);
+    }
+    target(ui.ctx(), &format!("tab:{label}"), rect);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, label));
+    r
 }
 
 /// Big tabs for a side panel: each is an equal share of the width with its icon above its label
@@ -1096,22 +1112,14 @@ pub fn icon_tabs(ui: &mut Ui, current: &mut usize, tabs: &[(&str, &str, &str)]) 
             let on = i == *current;
             let colour = if on { theme::BLUE } else { theme::text_dim() };
             let (rect, r) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click());
-            if r.hovered() && !on {
-                ui.painter().rect_filled(rect.shrink2(vec2(S, XS)), CornerRadius::same(BUTTON_RADIUS), theme::menu_hover());
-            }
+            let r = tab_chrome(ui, rect, r, on, label);
             if let Some(img) = crate::icons::icon_in(icon, colour) {
                 let at = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 18.0), vec2(ICON, ICON));
                 img.fit_to_exact_size(vec2(ICON, ICON)).paint_at(ui, at);
             }
             let font = egui::FontId::proportional(NOTE);
             ui.painter().text(egui::pos2(rect.center().x, rect.top() + 40.0), egui::Align2::CENTER_CENTER, label, font, colour);
-            if on {
-                let bar = egui::Rect::from_min_max(egui::pos2(rect.left() + S, rect.bottom() - 3.0), egui::pos2(rect.right() - S, rect.bottom()));
-                ui.painter().rect_filled(bar, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, theme::BLUE);
-            }
-            target(ui.ctx(), &format!("tab:{label}"), rect);
             let r = r.on_hover_text(format!("{label} ({key})"));
-            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, *label));
             if r.clicked() && !on {
                 *current = i;
                 changed = true;

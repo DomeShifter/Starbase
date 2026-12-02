@@ -250,6 +250,10 @@ impl PhotoMode {
                     let gap = house::L;
                     let (per_row, _) = starbase_design::ui::card_row(ui.available_width(), gap, TILE_W, g.pics.len());
                     for (ri, row) in g.pics.chunks(per_row.max(1)).enumerate() {
+                        if ri > 0 {
+                            // A wrapped row starts the same gap below the row above as tiles sit apart.
+                            ui.add_space((gap - ui.spacing().item_spacing.y).max(0.0));
+                        }
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing = vec2(gap, gap);
                             for (k, p) in row.iter().enumerate() {

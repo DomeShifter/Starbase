@@ -147,6 +147,17 @@ def layout(s, b, w):
             if pic:
                 rows.setdefault(round(pic[1]), []).append(v[1])
     check(bool(rows) and all(max(r) - min(r) < 1.5 for r in rows.values()), f"{b} {w}: Make best copy links level per row {rows}")
+    # Verify 2026-12-02: a wrapped row started 8 px under the row above's links; it must start one tile gap (16 px) below.
+    ys = sorted(rows)
+    if len(ys) >= 2:
+        gaps = []
+        for y0, y1 in zip(ys, ys[1:]):
+            link_bottom = max(t[k][1] + sz.get(k, [0, 0])[1] / 2 for k in t if k.startswith("look:best:0:") and round(t.get("look:pic:0:" + k.rsplit(":", 1)[1], [0, -1])[1]) == y0)
+            pic_top = min(v[1] - sz.get(k, [0, 0])[1] / 2 for k, v in pics.items() if round(v[1]) == y1)
+            gaps.append(round(pic_top - link_bottom, 1))
+        check(all(14.5 <= g2 <= 20 for g2 in gaps), f"{b} {w}: wrapped rows start a tile gap below the row above {gaps}")
+    else:
+        print(f"INFO {b} {w}: group 0 fits on one row, row gap not measured here")
 
 
 def actions(s, b):
