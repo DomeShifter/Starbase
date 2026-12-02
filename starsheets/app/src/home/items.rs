@@ -42,7 +42,7 @@ impl Home {
                     "missing",
                     "folder_open",
                     "This folder doesn't exist or was moved",
-                    "It may have been renamed, moved, deleted, or you may no longer have access. Go back to Starbase Drive.",
+                    "It may have been renamed, moved, deleted, or you may no longer have access. Go back to My files.",
                 ),
                 Some(View::Recent) => ("recent", "history", "No recent files", "Files you open show here."),
                 Some(View::Starred) => ("starred", "star", "Nothing starred yet", "Right-click a file or folder and choose Star to keep it here."),
@@ -155,6 +155,7 @@ impl Home {
                     }
                     let (label, view) = crumbs[i].clone();
                     let r = ui.add(house::link(&label).wrap_mode(egui::TextWrapMode::Truncate));
+                    house::target(ui.ctx(), &format!("drive:crumb:{i}"), r.rect);
                     let folder = match &view {
                         Some(View::Mine(p) | View::Everyone(p)) if !p.is_empty() => Some(p.clone()),
                         Some(View::Shared(Some(p))) => Some(p.clone()),
@@ -589,10 +590,21 @@ impl Home {
             _ => None,
         };
         let Some(top) = top else {
+            self.head_shown = serde_json::Value::Null;
             crate::foldertree::head_ui(
                 ui,
                 "drive",
-                crate::foldertree::Head { crumbs: &[], title, access: None, count: None, scope: None, share: None },
+                crate::foldertree::Head {
+                    crumbs: &[],
+                    title,
+                    access: None,
+                    count: None,
+                    scope: None,
+                    share: None,
+                    empty: false,
+                    reason: None,
+                    note: None,
+                },
             );
             return;
         };
@@ -601,18 +613,22 @@ impl Home {
         let why = crate::foldertree::share_blocked(access, load);
         let failed = load == crate::foldertree::Load::Failed;
         let scope = self.scope();
-        let out = crate::foldertree::head_ui(
-            ui,
-            "drive",
-            crate::foldertree::Head {
-                crumbs: &[],
-                title,
-                access: Some(access),
-                count: Some(crate::foldertree::count_line(scope, here, all, ("item", "items"))),
-                scope: Some((scope, !failed)),
-                share: self.accounts.then_some(why.is_none()),
-            },
-        );
+        // A folder I can only view names its owner (count line and note); a removed account is said so.
+        let owner = (access == crate::foldertree::Access::CanView).then(|| self.folder_owner(&top));
+        let who = owner.as_ref().map_or(crate::foldertree::Who::Me, |o| crate::foldertree::Who::Owner(o.as_deref()));
+        let head = crate::foldertree::Head {
+            crumbs: &[],
+            title,
+            access: Some(access),
+            count: Some(crate::foldertree::count_line(scope, here, Some(all), ("item", "items"), who)),
+            scope: Some((scope, !failed)),
+            share: self.accounts.then_some(why.is_none()),
+            empty: !failed && crate::foldertree::is_empty(here, Some(all)),
+            reason: why,
+            note: owner.as_ref().map(|o| crate::foldertree::view_note(o.as_deref())),
+        };
+        self.head_shown = head.snapshot();
+        let out = crate::foldertree::head_ui(ui, "drive", head);
         if let Some(scope) = out.scope {
             self.scope_all = scope == crate::foldertree::Scope::WithSubfolders;
             self.store.set_setting("tree_scope_drive", if self.scope_all { "all" } else { "this" });
@@ -620,9 +636,6 @@ impl Home {
         if out.share {
             #[cfg(target_arch = "wasm32")]
             crate::share::share_item(ui.ctx(), true, &top, &self.folder_label(&top));
-        }
-        if let Some(why) = why {
-            house::note(ui, why);
         }
     }
 
@@ -769,7 +782,7 @@ impl Home {
                 };
                 let place =
                     if self.accounts { place.strip_prefix(self.space.as_str()).unwrap_or(&place).trim_start_matches('/').to_string() } else { place };
-                let place = if place.is_empty() { "Starbase Drive".to_string() } else { place };
+                let place = if place.is_empty() { "My files".to_string() } else { place };
                 let place = one_line(&p, place, 13.0, theme::text_dim(), ow - house::M);
                 p.galley(r.left_center() + vec2(ox, -7.0), place, theme::text_dim());
             } else if let Some((ox, ow)) = owner_col {

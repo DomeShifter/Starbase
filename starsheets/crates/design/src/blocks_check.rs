@@ -11,6 +11,7 @@
 //! - `raw-shadow`: a hand-made `Shadow {` (use `deep_space::shadow`);
 //! - `raw-loading`: `Spinner::new(`, `.spinner(`, a `"Loading…` string (house::loading comes in step 8);
 //! - `ok-button`: an `"OK"` label (say the action, or Dismiss);
+//! - `raw-slider`: `egui::Slider::new(` (use `ui::Slider`, one slider look for every app);
 //! - `raw-toast`: a hand-made bottom message (`toast_bg`, a `…_toast_area"`): use `ui::message_bar`.
 //!
 //! Every place that existed when the check came in is listed in `blocks-allow.txt` (file, kind,
@@ -29,7 +30,7 @@ const SERVER_DIR: &str = "starsheets/crates/server/src";
 /// Kinds that count only when a number follows the needle (`.size(14.0)`, not `.size(BODY)`).
 const NUMBER_ONLY: [&str; 2] = ["text-size", "raw-radius"];
 
-const KINDS: [(&str, &[&str]); 10] = [
+const KINDS: [(&str, &[&str]); 11] = [
     ("text-size", &[".size(", "FontId::proportional("]),
     ("raw-button", &["Button::new(", ".button(", ".small_button("]),
     ("raw-textbox", &["TextEdit::singleline(", "TextEdit::multiline(", "text_edit_singleline(", "text_edit_multiline("]),
@@ -53,6 +54,8 @@ const KINDS: [(&str, &[&str]); 10] = [
     ("raw-toast", &["toast_bg", "_toast_area\""]),
     // a hand-made list of person colours: use starbase_design::people (one colour per person)
     ("person-palette", &["[Color32; ", "] = [\"#"]),
+    // a hand-styled slider: use starbase_design::ui::Slider (card #97 prep, one slider for every app)
+    ("raw-slider", &["egui::Slider::new("]),
 ];
 
 /// How often `kind` appears in one line of code.
@@ -115,6 +118,7 @@ fn line_counting() {
     assert_eq!(n("egui::TextEdit::singleline(&mut s); ui.text_edit_multiline(&mut t)"), "raw-textbox=2");
     assert_eq!(n("// ui.button(\"old\")"), "");
     assert_eq!(n("egui::RadioButton::new(on, \"x\")"), "");
+    assert_eq!(n("let r = ui.add(egui::Slider::new(&mut v, 0.0..=1.0)); ui::Slider::new(\"Volume\", 0.0, 1.0)"), "raw-slider=1");
     assert_eq!(n("Color32::from_rgb(1, 2, 3); egui::Color32::from_gray(9)"), "raw-colour=2");
     assert_eq!(n("rgb(deep_space::LIGHT.fill)"), "");
     assert_eq!(n("CornerRadius::same(8); .corner_radius(radius::LARGE)"), "raw-radius=1");
