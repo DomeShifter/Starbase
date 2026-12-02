@@ -692,7 +692,7 @@ impl Home {
         self.photos.ftree.selected = Some(path.to_string());
     }
 
-    /// Above the grid: the crumbs ("Library › …"), the This folder / Include subfolders switch and
+    /// Above the grid: the crumbs ("My files › …"), the This folder / Include subfolders switch and
     /// the count line. Library (everything) has no folder, so the switch is off there.
     fn photo_place_ui(&mut self, ui: &mut Ui) {
         self.photos.header_count = None;
@@ -703,8 +703,10 @@ impl Home {
         let (Some(root), Some(current)) = (self.photos_root().map(str::to_string), self.photo_folder()) else { return };
         // My files itself is a folder view (Library › My files), not the whole library.
         let library = self.photos.shell.scope == Scope::All;
-        let mut parts = vec!["Library".to_string()];
-        let mut paths = vec![root.clone()];
+        // Crumbs start at My files (or the server folder) as in Drive (card 170 full mockup); the
+        // whole library is titled "All photos", its menu row's name.
+        let mut parts = if library { vec!["All photos".to_string()] } else { Vec::new() };
+        let mut paths = if library { vec![root.clone()] } else { Vec::new() };
         if !library {
             let base = self.photo_extras.iter().find(|e| under(&current, e) && !under(e, &root)).cloned().unwrap_or_else(|| root.clone());
             let mut at = base.clone();

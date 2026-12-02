@@ -889,17 +889,8 @@ pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&m
         house::panel_frame().show(ui, |ui| {
             ui.set_min_size(rect.size() - vec2(32.0, 32.0));
             ui.set_max_width(rect.width() - 32.0);
-            let close = ui
-                .horizontal(|ui| {
-                    ui.label(RichText::new("Menu").size(house::SEARCH_TEXT).strong().color(theme::text()));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| house::icon_button(ui, "close", "Close", false)).inner
-                })
-                .inner;
-            house::target(ui.ctx(), &format!("{p}:menu:close"), close.rect);
-            if close.clicked() {
-                *open = false;
-            }
-            ui.add_space(house::S);
+            // No title row: New / Upload is the first thing in the drawer (card 170 full mockup, 640);
+            // Escape, a click beside it or the Menu button close it.
             egui::ScrollArea::vertical().id_salt((p, "menu_scroll")).show(ui, contents);
         })
     });
@@ -980,16 +971,27 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     let t = ui.add(egui::Label::new(RichText::new(head.title).size(starbase_design::current::text::FOLDER_TITLE).color(theme::text())).truncate());
     house::target(ui.ctx(), &format!("{p}:head:title"), t.rect);
     let icon_share = w < DRAWER_BELOW;
-    let controls_w =
-        head.scope.map_or(0.0, |_| SWITCH_W.0 + SWITCH_W.1) + head.share.map_or(0.0, |_| house::S + if icon_share { 40.0 } else { 108.0 });
-    let controls = |ui: &mut Ui, out: &mut HeadOut| {
+    // One row in the mockup's order (card 170 full mockup): the switch, the count line, the
+    // access chip, Share; it wraps when the window is narrow. The reason Share is greyed goes
+    // under the row.
+    ui.add_space(house::XS);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
         if let Some((mut scope, enabled)) = head.scope
             && scope_ui(ui, p, &mut scope, enabled)
         {
             out.scope = Some(scope);
         }
+        if let Some(c) = head.count.as_ref().filter(|_| !head.empty) {
+            let r = ui.add(egui::Label::new(RichText::new(c).size(starbase_design::current::text::CHIP).color(theme::text_dim())).truncate());
+            house::target(ui.ctx(), &format!("{p}:scope:count"), r.rect);
+        }
+        let chip = if head.empty { Some(("folder", "Empty".to_string())) } else { head.access.map(|a| (a.icon(), a.chip_word())) };
+        if let Some((icon, word)) = chip {
+            let r = starbase_design::ui::status_chip(ui, theme::look(), crate::icons::icon(icon), &word);
+            house::target(ui.ctx(), &format!("{p}:head:chip"), r.rect);
+        }
         if let Some(enabled) = head.share {
-            ui.add_space(house::S);
             let r = if icon_share {
                 ui.add_enabled_ui(enabled, |ui| house::icon_button(ui, "share", "Share", false)).inner
             } else {
@@ -998,45 +1000,9 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
             house::target(ui.ctx(), &format!("{p}:share"), r.rect);
             out.share = r.clicked();
         }
-    };
-    let one_row = w >= HEAD_ONE_ROW;
-    ui.add_space(house::S);
-    ui.horizontal(|ui| {
-        let chip = if head.empty { Some(("folder", "Empty".to_string())) } else { head.access.map(|a| (a.icon(), a.chip_word())) };
-        if let Some((icon, word)) = chip {
-            let r = starbase_design::ui::status_chip(ui, theme::look(), crate::icons::icon(icon), &word);
-            house::target(ui.ctx(), &format!("{p}:head:chip"), r.rect);
-            ui.add_space(house::S);
-        }
-        let room = if one_row { (ui.available_width() - controls_w - house::M).max(0.0) } else { ui.available_width() };
-        if let Some(c) = head.count.as_ref().filter(|_| !head.empty) {
-            let r = ui
-                .scope(|ui| {
-                    ui.set_max_width(room);
-                    ui.add(egui::Label::new(RichText::new(c).size(starbase_design::current::text::CHIP).color(theme::text_dim())).truncate())
-                })
-                .inner;
-            house::target(ui.ctx(), &format!("{p}:scope:count"), r.rect);
-        }
-        if one_row && controls_w > 0.0 {
-            ui.add_space((ui.available_width() - controls_w).max(0.0));
-            controls(ui, &mut out);
-        }
     });
-    if !one_row && controls_w > 0.0 {
-        ui.add_space(house::S);
-        ui.horizontal(|ui| controls(ui, &mut out));
-    }
     if let Some(why) = head.reason {
-        // Under the switch and Share, from the switch's left edge (mockup viewer); on its own row when narrow.
-        let r = ui
-            .horizontal(|ui| {
-                if one_row {
-                    ui.add_space((ui.available_width() - controls_w).max(0.0));
-                }
-                ui.label(RichText::new(why).size(house::NOTE).color(theme::text_dim()))
-            })
-            .inner;
+        let r = ui.label(RichText::new(why).size(house::NOTE).color(theme::text_dim()));
         house::target(ui.ctx(), &format!("{p}:share:why"), r.rect);
     }
     if let Some(note) = &head.note {
