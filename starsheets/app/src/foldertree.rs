@@ -1008,7 +1008,7 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     // The reason Share is greyed goes under the row.
     ui.add_space(house::XS);
     let row_w = ui.available_width();
-    let icon_key = egui::Id::new((p, "head:share-icon-at"));
+    let icon_key = egui::Id::unique((p, "head:share-icon-at"));
     let icon_at: f32 = ui.data(|d| d.get_temp(icon_key)).unwrap_or(0.0);
     let icon_share = w < DRAWER_BELOW || row_w <= icon_at;
     ui.horizontal_wrapped(|ui| {
