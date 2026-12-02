@@ -570,7 +570,8 @@ mod tests {
         let views = h.state().drive_views();
         assert!(views.iter().any(|v| v.0 == "sharing" && v.3.is_none()), "{views:?}");
         let every = h.state().tree_nodes().into_iter().find(|n| n.id == "e:").expect("everyone");
-        assert_eq!(every.count, Some(0));
+        // me (Docs + Tax 2026 = 2) + sam (Holiday 2024 = 1): the total of every account.
+        assert_eq!(every.count, Some(3));
         // Inside Everyone's files the owner's own space is "My files" too (A5).
         let own = h.state().tree_nodes().into_iter().find(|n| n.id == "e:me").expect("own space");
         assert_eq!(own.name, "My files");
