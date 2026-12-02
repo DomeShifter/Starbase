@@ -661,17 +661,10 @@ impl Browser {
                 self.confirm_purge = None;
             }
         });
-        // Card 170 mockup frame 16: "<N> items · Items in the Bin are deleted…", then the
-        // Empty bin button beside it (a house secondary button, not red text at the far right).
-        ui.horizontal_wrapped(|ui| {
-            let r = ui.label(RichText::new(bin_meta(self.bin.len())).color(theme::TEXT_DIM));
-            crate::house::target(ui.ctx(), "bin:meta", r.rect);
-            let r = ui.add_enabled(!self.bin.is_empty(), crate::house::secondary("Empty bin"));
-            crate::house::target(ui.ctx(), "bin:empty", r.rect);
-            if r.clicked() {
-                self.confirm_purge = Some(None);
-            }
-        });
+        // Card 170 mockup frame 16: the shared Bin header (house::bin_header).
+        if crate::house::bin_header(ui, self.bin.len()).clicked() {
+            self.confirm_purge = Some(None);
+        }
         ui.add_space(6.0);
         egui::ScrollArea::vertical().max_height(400.0).auto_shrink([false, false]).show(ui, |ui| {
             if self.loading && self.bin.is_empty() {
@@ -706,22 +699,5 @@ impl Browser {
                 }
             }
         });
-    }
-}
-
-/// Days the server keeps things in the Bin (starsheets server `store::BIN_DAYS`).
-const BIN_DAYS: u32 = 30;
-
-/// The Bin's line under its title (card 170 mockup frame 16).
-fn bin_meta(n: usize) -> String {
-    format!("{n} {} · Items in the Bin are deleted for good after {BIN_DAYS} days.", if n == 1 { "item" } else { "items" })
-}
-
-#[cfg(test)]
-mod card170_bin_tests {
-    #[test]
-    fn bin_line_says_how_many_then_when_they_go() {
-        assert_eq!(super::bin_meta(23), "23 items · Items in the Bin are deleted for good after 30 days.");
-        assert!(super::bin_meta(1).starts_with("1 item ·"));
     }
 }

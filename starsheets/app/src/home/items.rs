@@ -28,9 +28,7 @@ impl Home {
         }
         if self.loading {
             self.empty_kind = None;
-            for (n, r) in starbase_design::ui::loading_rows(ui, theme::look(), 8, "Loading your files\u{2026}") {
-                house::target(ui.ctx(), &n, r);
-            }
+            loading_page(ui);
             return;
         }
         // Card 170 frame 7: a server folder that doesn't answer (not a missing one) says so, with
@@ -62,6 +60,13 @@ impl Home {
             ("search", "search", "Nothing matches", "Try other words, or clear the filters.")
         } else {
             match &self.view {
+                // A server folder still being read (after Try again, or on first open) is not
+                // missing: it says Loading until the read answers (then the folder, or "Can't reach").
+                _ if a_folder && self.shown_state().1 == crate::foldertree::Load::Loading => {
+                    self.empty_kind = Some("loading");
+                    loading_page(ui);
+                    return;
+                }
                 _ if a_folder && folder_missing(&self.view, |p| self.folder(p).is_some()) => (
                     "missing",
                     "folder_open",
@@ -1222,6 +1227,13 @@ pub(super) fn unreachable_line(name: &str) -> String {
 /// Whether the open folder view names a folder that isn't there (a typed or old address, a
 /// folder that was moved, deleted or unshared): the empty page then says so and offers no
 /// Upload or New folder, which would go nowhere. A space's own top ("ada") is never missing.
+/// Drive's loading page: the house grey rows while files are read (whole list or one server folder).
+fn loading_page(ui: &mut Ui) {
+    for (n, r) in starbase_design::ui::loading_rows(ui, theme::look(), 8, "Loading your files\u{2026}") {
+        house::target(ui.ctx(), &n, r);
+    }
+}
+
 pub(super) fn folder_missing(view: &Option<View>, known: impl Fn(&str) -> bool) -> bool {
     match view {
         Some(View::Mine(p)) | Some(View::Shared(Some(p))) | Some(View::Everyone(p)) => p.contains('/') && !known(p),
