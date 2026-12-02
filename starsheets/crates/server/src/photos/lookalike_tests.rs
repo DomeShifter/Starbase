@@ -1,0 +1,321 @@
+//! Tests for look-alike pictures (lookalike.rs), on generated pictures only (no real photos in
+//! this public repository): scenes of shapes on a gradient with a fine texture, their smaller,
+//! re-saved, turned, mirrored and recoloured copies, and near misses (a moved subject, another
+//! scene, flat pictures).
+#![allow(clippy::needless_range_loop)]
+use std::time::Instant;
+
+use image::{DynamicImage, GrayImage, ImageEncoder, Rgb, RgbImage, imageops};
+
+use super::index::Index;
+use super::lookalike::*;
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn f(&mut self) -> f32 {
+        (self.next() % 10_000) as f32 / 10_000.0
+    }
+}
+
+/// A scene: a gradient, `shapes` coloured ellipses and boxes, a fine texture. `moved` shifts
+/// the first (big) shape by that share of the width (a burst frame, the subject moved).
+fn scene(seed: u64, w: u32, h: u32, moved: f32) -> RgbImage {
+    let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let (c0, c1) = ([r.f() * 255.0, r.f() * 255.0, r.f() * 255.0], [r.f() * 255.0, r.f() * 255.0, r.f() * 255.0]);
+    let angle = r.f() * std::f32::consts::TAU;
+    let mut shapes = Vec::new();
+    for i in 0..14 {
+        let big = if i == 0 { 0.35 } else { 0.15 };
+        let (cx, cy) = (r.f() + if i == 0 { moved } else { 0.0 }, r.f());
+        let (rx, ry) = (0.03 + r.f() * big, 0.03 + r.f() * big);
+        shapes.push((cx, cy, rx, ry, r.next() % 2 == 0, [r.f() * 255.0, r.f() * 255.0, r.f() * 255.0]));
+    }
+    let mut img = RgbImage::new(w, h);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
+        let t = ((u - 0.5) * angle.cos() + (v - 0.5) * angle.sin() + 0.5).clamp(0.0, 1.0);
+        let mut c = [0f32; 3];
+        for k in 0..3 {
+            c[k] = c0[k] * (1.0 - t) + c1[k] * t;
+        }
+        for &(cx, cy, rx, ry, round, col) in &shapes {
+            let (dx, dy) = ((u - cx) / rx, (v - cy) / ry);
+            if (round && dx * dx + dy * dy < 1.0) || (!round && dx.abs() < 1.0 && dy.abs() < 1.0) {
+                c = col;
+            }
+        }
+        let tex = (((x / 3) * 7 + (y / 3) * 13) % 11) as f32 - 5.0;
+        *p = Rgb(c.map(|v| (v + tex).clamp(0.0, 255.0) as u8));
+    }
+    img
+}
+
+/// A flat picture: a soft sky gradient (G4 near miss).
+fn sky(seed: u64, w: u32, h: u32) -> RgbImage {
+    let k = (seed % 40) as f32;
+    RgbImage::from_fn(w, h, |_, y| {
+        let t = y as f32 / h as f32;
+        Rgb([(120.0 + k + 60.0 * t) as u8, (160.0 + 50.0 * t) as u8, (230.0 - k * 0.5) as u8])
+    })
+}
+
+fn jpeg(img: &RgbImage, q: u8) -> RgbImage {
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, q).write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgb8).unwrap();
+    image::load_from_memory(&out).unwrap().to_rgb8()
+}
+
+fn scaled(img: &RgbImage, s: f32) -> RgbImage {
+    imageops::resize(img, (img.width() as f32 * s) as u32, (img.height() as f32 * s) as u32, imageops::FilterType::Lanczos3)
+}
+
+/// What Photos keeps: a thumbnail at most `size` pixels on the longest side, saved as JPEG.
+fn thumb(img: &RgbImage, size: u32) -> RgbImage {
+    let s = (size as f32 / img.width().max(img.height()) as f32).min(1.0);
+    let t = imageops::resize(img, ((img.width() as f32 * s).round() as u32).max(1), ((img.height() as f32 * s).round() as u32).max(1), imageops::FilterType::Triangle);
+    jpeg(&t, 85)
+}
+
+fn sk(img: &RgbImage) -> Sketch {
+    sketch(&DynamicImage::ImageRgb8(thumb(img, 256)).to_luma8())
+}
+
+fn bits(a: &Sketch, b: &Sketch) -> u32 {
+    (a.phash ^ b.phash).count_ones()
+}
+
+fn warm(img: &RgbImage) -> RgbImage {
+    RgbImage::from_fn(img.width(), img.height(), |x, y| {
+        let [r, g, b] = img.get_pixel(x, y).0;
+        Rgb([(r as f32 * 1.18).min(255.0) as u8, (g as f32 * 1.04).min(255.0) as u8, (b as f32 * 0.8) as u8])
+    })
+}
+
+fn original(seed: u64) -> RgbImage {
+    scene(seed, 1600, 1200, 0.0)
+}
+
+#[test]
+fn smaller_and_resaved_copies_hash_close_unrelated_far() {
+    for seed in 1..=4 {
+        let o = original(seed);
+        let s = sk(&o);
+        assert!(!s.is_flat(), "scene {seed} counted as flat ({})", s.flat);
+        let half = bits(&s, &sk(&scaled(&o, 0.5)));
+        let quarter = bits(&s, &sk(&scaled(&o, 0.25)));
+        let q = bits(&sk(&jpeg(&o, 95)), &sk(&jpeg(&o, 40)));
+        assert!(half <= 4 && quarter <= 4 && q <= 4, "scene {seed}: half {half}, quarter {quarter}, q95/q40 {q} bits");
+    }
+    let sketches: Vec<Sketch> = (1..=8).map(|s| sk(&original(s))).collect();
+    for i in 0..sketches.len() {
+        for j in i + 1..sketches.len() {
+            let d = bits(&sketches[i], &sketches[j]);
+            assert!(d >= 20, "unrelated scenes {} and {} only {d} bits apart", i + 1, j + 1);
+        }
+    }
+}
+
+#[test]
+fn turned_and_mirrored_copies_are_found_from_the_stored_hash() {
+    let o = original(7);
+    let s = sk(&o);
+    for t in 1..8u8 {
+        let turned = sk(&turn_image(&o, t));
+        let d = (turn_bits(t, s.phash) ^ turned.phash).count_ones();
+        assert!(d <= 4, "turn {t}: {d} bits");
+        assert!(suspect(&s, &turned, t), "turn {t} not a suspect");
+        // The pair can be stored either way round.
+        assert!(suspect(&turned, &s, inverse(t)), "inverse of turn {t}");
+    }
+}
+
+#[test]
+fn turns_compose_like_the_pictures() {
+    let p = 0x0123_4567_89AB_CDEEu64; // DC bit 0
+    let mut seen = std::collections::HashSet::new();
+    for t in 0..8u8 {
+        assert_eq!(turn_bits(inverse(t), turn_bits(t, p)), p, "turn {t}");
+        seen.insert(turn_bits(t, p));
+    }
+    assert_eq!(seen.len(), 8, "the 8 turns differ");
+}
+
+/// Property test: the 9-part search returns exactly what an all-pairs loop does.
+#[test]
+fn band_search_matches_brute_force() {
+    let mut r = Rng(0xDEAD_BEEF);
+    let mut hashes: Vec<u64> = (0..5000).map(|_| r.next() & !1).collect();
+    // Plant near ones: copies with 1..=10 bits changed.
+    for i in 0..500 {
+        let mut h = hashes[i * 7];
+        for _ in 0..(1 + r.next() % 10) {
+            h ^= 1 << (1 + r.next() % 63);
+        }
+        hashes.push(h);
+    }
+    let bands = Bands::new(hashes.clone());
+    let t = Instant::now();
+    let mut found = 0;
+    for q in hashes.iter().step_by(3) {
+        for turn in [0u8, 3] {
+            let q = turn_bits(turn, *q);
+            let want: Vec<usize> = hashes.iter().enumerate().filter(|(_, h)| (**h ^ q).count_ones() <= NEAR_BITS).map(|(i, _)| i).collect();
+            let got = bands.near(q, NEAR_BITS);
+            assert_eq!(got, want);
+            found += got.len();
+        }
+    }
+    assert!(found > 3000, "the planted copies were compared ({found})");
+    eprintln!("band search: {} queries in {:?}", hashes.len() / 3 * 2, t.elapsed());
+}
+
+fn check(a: &RgbImage, b: &RgbImage, t: Turn) -> Verdict {
+    let (sa, sb) = (sk(a), sk(b));
+    same_frame(&thumb(a, 1024), &thumb(b, 1024), t, sa.is_flat() || sb.is_flat())
+}
+
+#[test]
+fn close_check_confirms_copies_and_labels_them() {
+    let mut times = Vec::new();
+    for seed in [3u64, 11, 19] {
+        let o = original(seed);
+        let cases: Vec<(&str, RgbImage, Turn, bool)> = vec![
+            ("half size", scaled(&o, 0.5), 0, false),
+            ("quarter size", scaled(&o, 0.25), 0, false),
+            ("quality 40", jpeg(&o, 40), 0, false),
+            ("turned 90", turn_image(&o, 3), 3, false),
+            ("turned 180", turn_image(&o, 6), 6, false),
+            ("mirrored", turn_image(&o, 2), 2, false),
+            ("warm filter", warm(&o), 0, true),
+        ];
+        for (name, copy, t, colours) in cases {
+            let (ta, tb) = (thumb(&o, 1024), thumb(&copy, 1024));
+            let start = Instant::now();
+            let v = same_frame(&ta, &tb, t, false);
+            times.push(start.elapsed());
+            match v {
+                Verdict::Same { colours: c, .. } => assert_eq!(c, colours, "scene {seed} {name}: colour label"),
+                other => panic!("scene {seed} {name}: {other:?}"),
+            }
+        }
+        // Labels from the verdict and the pixel counts.
+        assert_eq!(reason(0, false, (1600 * 1200, 800 * 600)), "smaller");
+        assert_eq!(reason(0, false, (1600 * 1200, 1600 * 1200)), "saved");
+        assert_eq!(reason(3, false, (1, 1)), "turned");
+        assert_eq!(reason(0, true, (1, 1)), "colours");
+    }
+    times.sort();
+    eprintln!("same-frame check (decoded 1024 thumbnails, this build): median {:?}, max {:?}", times[times.len() / 2], times[times.len() - 1]);
+}
+
+#[test]
+fn near_misses_are_rejected() {
+    for seed in [5u64, 13] {
+        let o = original(seed);
+        let moved = scene(seed, 1600, 1200, 0.12);
+        assert!(matches!(check(&o, &moved, 0), Verdict::Different(..)), "scene {seed}: moved subject accepted");
+        let other = original(seed + 100);
+        assert!(matches!(check(&o, &other, 0), Verdict::Different(..)), "scene {seed}: another scene accepted");
+    }
+    // Flat pictures: two skies are never copies of each other.
+    let (a, b) = (sky(1, 1600, 1200), sky(9, 1600, 1200));
+    assert!(sk(&a).is_flat() && sk(&b).is_flat());
+    assert!(matches!(check(&a, &b, 0), Verdict::Different(..)), "two skies accepted");
+    // G3: camera shots a second apart are a burst; a copy that lost its sub-seconds is not.
+    assert!(different_shots(Some("2024-07-14T19:05:33"), Some("2024-07-14T19:05:34")));
+    assert!(different_shots(Some("2024-07-14T19:05:33.10"), Some("2024-07-14T19:05:33.60")));
+    assert!(!different_shots(Some("2024-07-14T19:05:33.10"), Some("2024-07-14T19:05:33")));
+    assert!(!different_shots(Some("2024-07-14T19:05:33"), None));
+}
+
+fn save_jpeg(img: &RgbImage, f: &std::path::Path) {
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgb8).unwrap();
+    std::fs::write(f, out).unwrap();
+}
+
+fn add_photo(ix: &Index, n: usize, thumb: &str) {
+    ix.conn()
+        .execute(
+            "INSERT INTO photos(path, folder, name, size, mtime_ns, media, hash, state, thumb, width, height) VALUES(?1, 'f', ?1, 1, 1, 'image/jpeg', ?2, 1, ?2, 1600, 1200)",
+            rusqlite::params![format!("f/{n}.jpg"), thumb],
+        )
+        .unwrap();
+}
+
+/// The back-fill writes each sketch as it goes: stopped half way (the index closed), it carries
+/// on after a restart without doing any twice; then the search finds the copies, a version bump
+/// hashes again, and the sweep forgets pictures that went.
+#[test]
+fn backfill_resumes_after_a_restart_and_sweep_forgets() {
+    let dir = std::env::temp_dir().join(format!("lookalike-{}", crate::store::random_hex(6)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("index.db");
+    let mut keys = Vec::new();
+    for i in 0..12u64 {
+        let key = format!("{:064x}", i + 1);
+        // Pictures 0..6 are scenes; 6..12 their half-size copies.
+        let img = if i < 6 { original(i + 1) } else { scaled(&original(i - 5), 0.5) };
+        save_jpeg(&thumb(&img, 256), &dir.join(format!("{key}.jpg")));
+        keys.push(key);
+    }
+    let path_of = |k: &str| Some(dir.join(format!("{k}.jpg")));
+    {
+        let ix = Index::open(&db).unwrap();
+        for (n, k) in keys.iter().enumerate() {
+            add_photo(&ix, n, k);
+        }
+        assert_eq!(backfill(&ix, &path_of, 5).unwrap(), 5);
+    } // stopped
+    let ix = Index::open(&db).unwrap();
+    assert_eq!(counts(&ix).unwrap()[0], 5);
+    let t = Instant::now();
+    assert_eq!(backfill(&ix, &path_of, 100).unwrap(), 7);
+    let per = t.elapsed() / 7;
+    assert_eq!(backfill(&ix, &path_of, 100).unwrap(), 0, "nothing done twice");
+    assert_eq!(counts(&ix).unwrap()[0], 12);
+    eprintln!("back-fill: {per:?} per picture (read + decode + sketch, this build)");
+    assert_eq!(search(&ix).unwrap(), 12);
+    assert_eq!(search(&ix).unwrap(), 0, "searched once");
+    let pairs = pending(&ix, 100).unwrap();
+    let mut got: Vec<(String, String)> = pairs.iter().map(|p| (p.a.clone(), p.b.clone())).collect();
+    got.sort();
+    let want: Vec<(String, String)> = (0..6).map(|i| (keys[i].clone(), keys[i + 6].clone())).collect();
+    assert_eq!(got, want, "each scene pairs with its own copy only");
+    // A newer hash version hashes again.
+    ix.conn().execute("UPDATE lookalike_hash SET version = 0 WHERE thumb = ?1", [&keys[0]]).unwrap();
+    assert_eq!(todo(&ix, 100).unwrap(), vec![keys[0].clone()]);
+    backfill(&ix, &path_of, 100).unwrap();
+    // A verdict is kept; a picture that went takes its sketch and pairs with it.
+    decide(&ix, &keys[1], &keys[7], SAME, "smaller", 0).unwrap();
+    assert_eq!(pending(&ix, 100).unwrap().len(), 5);
+    ix.conn().execute("DELETE FROM photos WHERE thumb = ?1", [&keys[0]]).unwrap();
+    sweep(&ix).unwrap();
+    assert_eq!(counts(&ix).unwrap()[0], 11);
+    assert_eq!(pending(&ix, 100).unwrap().len(), 4);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_missing_thumbnail_is_marked_and_skipped() {
+    let dir = std::env::temp_dir().join(format!("lookalike-{}", crate::store::random_hex(6)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ix = Index::open(&dir.join("index.db")).unwrap();
+    add_photo(&ix, 0, &format!("{:064x}", 99));
+    assert_eq!(backfill(&ix, &|_| None, 10).unwrap(), 1);
+    assert_eq!(backfill(&ix, &|_| None, 10).unwrap(), 0, "not retried in a loop");
+    assert_eq!(search(&ix).unwrap(), 0, "an unreadable thumbnail is never a suspect");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn grey_sketch_of_a_tiny_picture_does_not_panic() {
+    let s = sketch(&GrayImage::new(1, 1));
+    assert!(s.is_flat());
+}
