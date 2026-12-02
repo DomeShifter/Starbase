@@ -752,6 +752,10 @@ impl PhotoMode {
             self.counts = Some(folder_counts(v));
         }
         let pics = Self::parse_pics(v);
+        // The whole library (same test as `list`): the side menu's Favourites count comes from it.
+        if self.shell.scope == shell::Scope::All || self.alb.tab == albums::Tab::Favourites {
+            self.alb.take_library(pics.clone(), self.newest_first);
+        }
         self.set_pics(pics);
     }
 
@@ -961,7 +965,11 @@ impl PhotoMode {
                         }
                     }
                 }
-                Got::Counted(v) => self.counts = Some(folder_counts(&v)),
+                Got::Counted(v) => {
+                    self.counts = Some(folder_counts(&v));
+                    // Asked oldest first (`list`): also the side menu's Favourites count.
+                    self.alb.take_library(Self::parse_pics(&v), false);
+                }
                 Got::Below(f, n) => self.take_below(&f, n),
                 Got::Switched => {
                     self.counts = None;
