@@ -6,9 +6,12 @@ starsheets/crates/server/src/photos/faces_eval.rs) on labelled picture sets and 
 variant: entries, one-face entries, wrong joins, entries per real person, and "Same person?"
 questions (same-person / wrong-person). Then applies the card's ship gate.
 
-A set is a folder of pictures named <person><number>.jpg (aldrin0.jpg, aldrin1.jpg, ...): only the
-biggest face of each picture is labelled. The NASA Commons seed (16 portraits of 4 people) is the
-standard set.
+A set is a folder of pictures named <person><number>.jpg (aldrin0.jpg, aldrin1.jpg, ...). If
+testing/people_grouping_labels/<set>.txt exists, it labels EVERY face (strangers as unknown-N), so a
+wrong join anywhere counts; otherwise only the biggest face of each picture is labelled, from the
+file name. To label a new set, run once with FACE_EVAL_CROPS=DIR set: each face is saved as
+DIR/<set>/<picture>-<k>.jpg (k = left to right) to look at. The NASA Commons seed (16 portraits of
+4 people, 23 faces, fully labelled) is the standard set.
 
 Usage:
   people_grouping_eval.py --models DIR nasa=DIR [trial=DIR ...]

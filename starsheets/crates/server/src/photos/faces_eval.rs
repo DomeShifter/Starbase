@@ -18,20 +18,54 @@ fn label_of(path: &Path) -> String {
     stem.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_' || c == '-').to_lowercase()
 }
 
-/// Every face of every picture in `dir`: (label when it is the picture's main face, face).
-fn faces_in(eng: &mut dyn super::Engine, dir: &Path) -> Vec<(Option<String>, Found)> {
+/// Labels for every face of a set, from `testing/people_grouping_labels/<set>.txt` (one
+/// `<picture stem>-<k> <label>` per line, k = the face's place left to right; strangers are
+/// `unknown-N`, a different N per different person). Without the file only each picture's biggest
+/// face is labelled, from the file name.
+fn fixture(set: &str) -> Option<HashMap<String, String>> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../../testing/people_grouping_labels/{set}.txt"));
+    let text = std::fs::read_to_string(path).ok()?;
+    Some(
+        text.lines()
+            .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+            .filter_map(|l| l.split_once(char::is_whitespace).map(|(k, v)| (k.to_string(), v.trim().to_string())))
+            .collect(),
+    )
+}
+
+/// Every face of every picture in `dir`: (its label, face). With `crops`, each face is also saved
+/// as `<crops>/<picture stem>-<k>.jpg` so a person can label it.
+fn faces_in(eng: &mut dyn super::Engine, dir: &Path, labels: Option<&HashMap<String, String>>, crops: Option<&Path>) -> Vec<(Option<String>, Found)> {
     let mut files: Vec<_> = std::fs::read_dir(dir).expect("set dir").filter_map(|e| e.ok().map(|e| e.path())).collect();
     files.sort();
     let mut out = Vec::new();
+    let mut missing = Vec::new();
     for f in files {
         let Ok(img) = image::open(&f) else { continue };
         let img = if img.width().max(img.height()) > THUMB { img.thumbnail(THUMB, THUMB) } else { img };
-        let found = super::look_img(eng, &img.to_rgb8()).expect("look");
+        let mut found = super::look_img(eng, &img.to_rgb8()).expect("look");
+        found.sort_by(|a, b| a.x.total_cmp(&b.x));
         let main = found.iter().enumerate().max_by(|a, b| a.1.px.total_cmp(&b.1.px)).map(|(i, _)| i);
-        for (i, face) in found.into_iter().enumerate() {
-            out.push(((Some(i) == main).then(|| label_of(&f)), face));
+        let stem = f.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        for (k, face) in found.into_iter().enumerate() {
+            let key = format!("{stem}-{k}");
+            if let Some(dir) = crops {
+                let (w, h) = (img.width() as f32, img.height() as f32);
+                let (x, y) = ((face.x * w).max(0.0) as u32, (face.y * h).max(0.0) as u32);
+                let (cw, ch) = (((face.w * w) as u32).min(img.width() - x).max(1), ((face.h * h) as u32).min(img.height() - y).max(1));
+                img.crop_imm(x, y, cw, ch).resize(160, 160, image::imageops::FilterType::Triangle).to_rgb8().save(dir.join(format!("{key}.jpg"))).expect("crop");
+            }
+            let label = match labels {
+                Some(l) => l.get(&key).cloned().or_else(|| {
+                    missing.push(key.clone());
+                    None
+                }),
+                None => (Some(k) == main).then(|| label_of(&f)),
+            };
+            out.push((label, face));
         }
     }
+    assert!(missing.is_empty() || crops.is_some(), "faces with no label in the fixture: {missing:?}");
     out
 }
 
@@ -63,6 +97,7 @@ fn report(set: &str, variant: &str, faces: &[(Option<String>, Found)], p: &Plan,
     let e = entries(p);
     let mut major: HashMap<i64, Option<String>> = HashMap::new();
     let (mut wrong, mut singles) = (0, 0);
+    let mut mixed = Vec::new();
     let mut per: BTreeMap<String, usize> = BTreeMap::new();
     for (k, ids) in &e {
         if ids.len() == 1 {
@@ -74,6 +109,9 @@ fn report(set: &str, variant: &str, faces: &[(Option<String>, Found)], p: &Plan,
         }
         let top = count.iter().max_by_key(|(_, n)| **n).map(|(l, n)| (l.clone(), *n));
         wrong += count.values().sum::<usize>() - top.as_ref().map_or(0, |t| t.1);
+        if count.len() > 1 {
+            mixed.push(count.iter().map(|(l, n)| format!("{l}x{n}")).collect::<Vec<_>>().join("+"));
+        }
         for l in count.keys() {
             *per.entry(l.clone()).or_default() += 1;
         }
@@ -89,9 +127,10 @@ fn report(set: &str, variant: &str, faces: &[(Option<String>, Found)], p: &Plan,
     }
     let per: Vec<String> = per.iter().map(|(l, n)| format!("{l}:{n}")).collect();
     println!(
-        "EVAL set={set} variant={variant} faces={} entries={} one_face={singles} wrong_joins={wrong} q_same={same} q_wrong={bad} q_unknown={unknown} per_person={}",
+        "EVAL set={set} variant={variant} faces={} entries={} one_face={singles} wrong_joins={wrong} q_same={same} q_wrong={bad} q_unknown={unknown} wrong_entries={} per_person={}",
         faces.len(),
         e.len(),
+        if mixed.is_empty() { "-".to_string() } else { mixed.join(";") },
         per.join(",")
     );
 }
@@ -106,7 +145,12 @@ fn faces_eval() {
     let base = faces::thresholds(&cfg.embedder);
     for set in sets.split(',') {
         let (name, dir) = set.split_once('=').expect("name=dir");
-        let faces = faces_in(eng.as_mut(), Path::new(dir));
+        let crops = std::env::var("FACE_EVAL_CROPS").ok().map(|c| Path::new(&c).join(name));
+        if let Some(c) = &crops {
+            std::fs::create_dir_all(c).expect("crops dir");
+        }
+        let labels = fixture(name);
+        let faces = faces_in(eng.as_mut(), Path::new(dir), labels.as_ref(), crops.as_deref());
         let s = snapshot(&faces);
         let weak = s.weak.len();
         println!("EVAL set={name} model={} faces={} weak={weak} thresholds={base:?}", cfg.embedder, faces.len());
@@ -120,13 +164,13 @@ fn faces_eval() {
         run("b_group_questions", base, Tuning::default(), Some(false));
         run("b_all_questions", base, Tuning::default(), Some(true));
         run("ab_all_questions", base, Tuning { weak_join: true }, Some(true));
-        for cut in [0.65, 0.70, 0.80, 0.85] {
+        for cut in [0.65, 0.70, 0.80, 0.82, 0.85] {
             run(&format!("c_cut_{cut:.2}"), Thresholds { group_cut: cut, ..base }, Tuning::default(), None);
         }
         for sug in [0.35, 0.40, 0.50] {
             run(&format!("c_suggest_{sug:.2}_all_q"), Thresholds { suggest: sug, ..base }, Tuning::default(), Some(true));
         }
-        // Raw similarities of the main faces, for reading the numbers above.
+        // Raw similarities of the labelled faces, for reading the numbers above.
         let main: Vec<(usize, &String)> = faces.iter().enumerate().filter_map(|(i, (l, _))| l.as_ref().map(|l| (i, l))).collect();
         let (mut same, mut diff) = (Vec::new(), Vec::new());
         for (x, (i, a)) in main.iter().enumerate() {
