@@ -53,7 +53,7 @@ def main():
             if not row: return None
             s.click_text(row, clip=fclip(p)); time.sleep(3)
             return row
-        for w in (1280, 960, 640):
+        for w in ((1280, 960, 640) if '--only-drive' not in a else ()):
             s.open("drive", tab="photos"); s.pg.set_viewport_size({"width": w, "height": 720}); time.sleep(4)
             if w == 640 and "photos:menu" in tg():
                 s.click_text("photos:menu"); time.sleep(2)
@@ -98,11 +98,25 @@ def main():
                     rec("P3 photos:more target", False)
                 mc = ph().get("menu_counts") or {}
                 rec("P4 People and Albums both numbers", isinstance(mc.get("people"), int) and isinstance(mc.get("albums"), int), mc)
-                s.pg.mouse.move(w * 0.6, 500); s.pg.mouse.wheel(0, 400); time.sleep(0.8)
+                # smoke (Lake, 24 pictures): wheel, click a picture, type in the search box; each asserted.
+                vis = lambda: sorted((k, tuple(v) if isinstance(v, list) else str(v)) for k, v in tg().items() if k.startswith("photos:tile:"))
+                before = vis() or None
+                s.pg.mouse.move(w * 0.6, 500); s.pg.mouse.wheel(0, 900); time.sleep(1.5)
+                after = vis() or None
+                rec("smoke: wheel scrolled the grid", before is not None and after is not None and after != before, f"{len(before or [])} tiles before")
+                tiles = sorted(k for k in tg() if k.startswith("photos:tile:"))
+                rec("smoke: tiles in sight after the wheel", bool(tiles))
+                if tiles:
+                    s.click_text(tiles[0]); time.sleep(2)
+                    rec("smoke: clicking a picture opens it", bool(ph().get("viewer")), tiles[0])
+                    s.pg.keyboard.press("Escape"); time.sleep(1.5)
+                s.click_text("workspace:search"); s.pg.keyboard.type("zz"); time.sleep(2)
+                rec("smoke: typed into search", ph().get("query") == "zz", ph().get("query"))
+                s.pg.keyboard.press("Escape"); s.pg.keyboard.press("Control+a"); s.pg.keyboard.press("Backspace"); time.sleep(1)
         # Drive: the same count words
         s.open("drive", path="/?test"); s.pg.set_viewport_size({"width": 1280, "height": 720}); time.sleep(3)
         s.hook("home:photos", on=False); time.sleep(2)
-        rec("D1 open Lake in Drive", open_lake("drive"), sorted(k for k in tg() if k.startswith("drive:tree:"))[:10])
+        rec("D1 open Lake in Drive", open_lake("drive"), [fclip("drive"), sorted(k for k in tg() if k.startswith("drive:tree:") and ":s:" not in k)])
         dh = (s.snapshot("home.tree") or {}).get("head") or {}
         rec("D1 Drive count line", str(dh.get("count") or "").endswith(" items · no subfolders"), dh.get("count"))
         s.shot(f"card170-finish-drive-{br}")

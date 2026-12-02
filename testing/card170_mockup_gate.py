@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+# Last updated: 2026-12-02T10:30:00Z
+"""Card 170 mockup gate: shots of mockup frames 00, 04, 06, 15 and the matching live views, side by side.
+Usage: card170_mockup_gate.py URL MOCKUP_HTML [--browser chromium|firefox]
+Frames (figure index in the full mockup page): 00 Photos 1280x800 (Holidays/Cornwall), 04 Drive dark 1280x800,
+06 Photos 640x480 menu open, 15 Photos 1280x800 All photos. Seed first: testing/card170_seed.py.
+Writes mock-<frame>.png and live-<frame>.png (put them side by side to compare) to the shots folder. A missing target is a FAIL."""
+import os, sys, time
+sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
+from starbase_ui import Session
+
+
+def main():
+    a = [x for x in sys.argv[1:] if x != "--remote"]
+    opt = lambda k, d: a[a.index(k) + 1] if k in a else d
+    base, br = a[0], opt("--browser", "chromium")
+    ok = []
+    os.makedirs("shots", exist_ok=True)
+    with Session(br, base=base, theme="dark") as s:
+        s.pg.set_viewport_size({"width": 1400, "height": 1000})
+        s.pg.goto("file://" + os.path.abspath("m.html")); time.sleep(2)
+        for i in (0, 4, 6, 15):
+            s.pg.locator("figure").nth(i).screenshot(path=f"shots/mock-{i:02d}.png")
+        s.sign_in("ada")
+        tg = lambda: s.snapshot("targets") or {}
+
+        def row(p, path):
+            for _ in range(15):
+                k = next((k for k in tg() if k.startswith(f"{p}:tree:row:m:") and k.endswith(path)), None)
+                if k: return k
+                time.sleep(1)
+            return None
+
+        def live(i, app, w, h, path=None, menu=False):
+            s.open("drive", tab="photos" if app == "photos" else None)
+            s.pg.set_viewport_size({"width": w, "height": h}); time.sleep(4)
+            if menu:
+                if "photos:menu" not in tg(): print("FAIL photos:menu target missing"); ok.append(False)
+                else: s.click_text("photos:menu"); time.sleep(2)
+            if path:
+                for part in path.split("/")[1:]:
+                    sub = path[:path.index(part) + len(part)]
+                    k = row(app, sub)
+                    if not k:
+                        tog = next((t for t in tg() if t.startswith(f"{app}:tree:toggle:") and t.endswith(":" + path[:path.index(part) - 1])), None)
+                        if tog: s.click_text(tog); time.sleep(1.5)
+                        k = row(app, sub)
+                    if not k: print(f"FAIL {i:02d} row {sub} not found"); ok.append(False); return
+                    s.click_text(k); time.sleep(2.5)
+            s.pg.screenshot(path=f"shots/live-{i:02d}-{br}.png"); ok.append(True)
+            print(f"PASS {i:02d} shot taken")
+
+        live(0, "photos", 1280, 800, "ada/Holidays/2019/Cornwall")
+        live(15, "photos", 1280, 800)
+        live(6, "photos", 640, 480, menu=True)
+        s.pg.evaluate("localStorage.setItem('starbase_drive_dark','1')")
+        live(4, "drive", 1280, 800, "ada/Holidays")
+    return 0 if ok and all(ok) else 1
+
+
+if __name__ == "__main__":
+    if "--remote" in sys.argv:
+        sys.exit(main())
+    import starbase_ui as ui
+    args = sys.argv[1:]
+    html = open(args.pop(1), "rb").read()
+    d = os.path.expanduser("~/.cache/starbase-shots/v442")
+    sys.exit(ui.ship_and_run(os.path.abspath(__file__), args, f"/tmp/c170-gate-{os.getpid()}", pyname="p.py",
+                             extra={"m.html": html}, shots_to=d))
