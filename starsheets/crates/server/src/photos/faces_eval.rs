@@ -53,7 +53,11 @@ fn faces_in(eng: &mut dyn super::Engine, dir: &Path, labels: Option<&HashMap<Str
                 let (w, h) = (img.width() as f32, img.height() as f32);
                 let (x, y) = ((face.x * w).max(0.0) as u32, (face.y * h).max(0.0) as u32);
                 let (cw, ch) = (((face.w * w) as u32).min(img.width() - x).max(1), ((face.h * h) as u32).min(img.height() - y).max(1));
-                img.crop_imm(x, y, cw, ch).resize(160, 160, image::imageops::FilterType::Triangle).to_rgb8().save(dir.join(format!("{key}.jpg"))).expect("crop");
+                img.crop_imm(x, y, cw, ch)
+                    .resize(160, 160, image::imageops::FilterType::Triangle)
+                    .to_rgb8()
+                    .save(dir.join(format!("{key}.jpg")))
+                    .expect("crop");
             }
             let label = match labels {
                 Some(l) => l.get(&key).cloned().or_else(|| {
