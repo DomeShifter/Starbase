@@ -1084,16 +1084,10 @@ pub struct HeadOut {
 }
 
 /// Crumbs (link colour), the 20 px title, then one wrapping row: the "This folder | Include
-/// subfolders" switch, the count line, the access chip and Share; below [`DRAWER_BELOW`] Share is an icon.
+/// subfolders" switch, the count line, the access chip and Share (with its word, 640 included).
 /// Under Share, the reason it is greyed; under the chip row, a notice strip (view-only folders).
 /// Targets `<p>:head:title`, `<p>:head:chip`, `<p>:scope:count`, `<p>:scope:this|all`, `<p>:share`,
 /// `<p>:share:why`, `<p>:head:note`.
-/// The folder header's Share is the round icon only below the drawer width (mockup 640); at
-/// 960 and wider it keeps its word (card 170 mockup frame 03).
-pub fn share_icon_only(window_w: f32) -> bool {
-    window_w < DRAWER_BELOW
-}
-
 pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     let mut out = HeadOut::default();
     let w = ui.ctx().content_rect().width();
@@ -1103,13 +1097,11 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     let t = ui.add(egui::Label::new(RichText::new(head.title).size(starbase_design::current::text::FOLDER_TITLE).color(theme::text())).truncate());
     house::target(ui.ctx(), &format!("{p}:head:title"), t.rect);
     // One row in the mockup's order (card 170 full mockup): the switch, the count line, the
-    // access chip, Share. Share shows its word as in the mockup (960 included); only below the
-    // drawer width (the mockup's 640 frame) is it the round Share icon. The reason Share is
-    // greyed goes under the row. From the drawer width up the row never wraps (mockup frame 9,
-    // 960): the count line gets only the room the chip and Share leave (measured last frame)
-    // and is cut with "…" (full text on hover), so Share stays on the row.
+    // access chip, Share with its word (mockup frames 3, 4 and 9: 1280, 960 and 640 alike). The
+    // reason Share is greyed goes under the row. The row never wraps: the count line gets only
+    // the room the chip and Share leave (measured last frame) and is cut with "…" (full text on
+    // hover), so the chip stays on one line and Share stays inside the files area.
     ui.add_space(house::XS);
-    let icon_share = share_icon_only(w);
     let reserve_id = egui::Id::unique((p, "head_row_reserve"));
     let reserve = ui.ctx().data(|d| d.get_temp::<f32>(reserve_id)).unwrap_or(200.0);
     let body = |ui: &mut Ui| {
@@ -1130,7 +1122,7 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
             }
         }
         if let Some(c) = head.count.as_ref().filter(|_| !head.empty) {
-            let room = if icon_share { f32::INFINITY } else { (ui.available_width() - reserve).max(40.0) };
+            let room = (ui.available_width() - reserve).max(40.0);
             let r = ui
                 .scope(|ui| {
                     ui.set_max_width(room);
@@ -1146,22 +1138,14 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
             house::target(ui.ctx(), &format!("{p}:head:chip"), r.rect);
         }
         if let Some(enabled) = head.share {
-            let r = if icon_share {
-                ui.add_enabled_ui(enabled, |ui| house::icon_button(ui, "share", "Share", false)).inner
-            } else {
-                ui.add_enabled(enabled, house::secondary("Share").icon(crate::icons::icon("share")))
-            };
+            let r = ui.add_enabled(enabled, house::secondary("Share").icon(crate::icons::icon("share")));
             house::target(ui.ctx(), &format!("{p}:share"), r.rect);
             out.share = r.clicked();
         }
         let used = (ui.min_rect().max.x - rest_from).max(0.0) + ui.spacing().item_spacing.x;
         ui.ctx().data_mut(|d| d.insert_temp(reserve_id, used));
     };
-    if icon_share {
-        ui.horizontal_wrapped(body);
-    } else {
-        ui.horizontal(body);
-    }
+    ui.horizontal(body);
     if let Some(note) = &head.note {
         ui.add_space(house::S);
         let r = starbase_design::ui::notice_strip(ui, theme::look(), crate::icons::icon("visibility"), note);
@@ -1217,14 +1201,8 @@ pub fn crumbs_ui(ui: &mut Ui, p: &str, parts: &[String], max: usize) -> Option<u
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn card170_share_keeps_its_word_at_960_icon_only_at_640() {
-        assert!(!super::share_icon_only(960.0) && !super::share_icon_only(1280.0));
-        assert!(super::share_icon_only(640.0));
-    }
-
-    /// kittest (card 170 mockup frame 9): in a 960 px window the folder header keeps Share on the
-    /// switch's row (the count line is cut instead); at 640 Share is the round icon.
+    /// kittest (card 170 mockup frames 4 and 9): at 960 and 640 the folder header keeps the chip
+    /// and Share (with its word) on the switch's row; the count line is cut instead.
     fn header_row(window: f32, content: f32) -> (serde_json::Value, serde_json::Value) {
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(window, 300.0)).with_accessibility_check(false).build_ui(|ui| {
             ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
@@ -1265,6 +1243,22 @@ mod tests {
         // The area starts at the panel margin (the title's left edge).
         let left = c["drive:head:title"][0].as_f64().unwrap() - s["drive:head:title"][0].as_f64().unwrap() / 2.0;
         assert!(right("drive:share") <= left + 640.5, "Share past the files area: {c} {s}");
+    }
+
+    #[test]
+    fn kittest_card170_header_row_fits_at_640() {
+        // 640 window, menu folded: the files area is 640 - 2 x 24 margins = 592.
+        let (c, s) = header_row(640.0, 592.0);
+        let y = |k: &str| c[k][1].as_f64().unwrap();
+        let right = |k: &str| c[k][0].as_f64().unwrap() + s[k][0].as_f64().unwrap() / 2.0;
+        assert!((y("drive:share") - y("drive:head:chip")).abs() < 4.0, "Share wrapped at 640: {c}");
+        assert!((y("drive:share") - y("drive:scope:count")).abs() < 4.0, "Share not on the count row at 640: {c}");
+        // The chip is one line: no taller than Share.
+        assert!(s["drive:head:chip"][1].as_f64().unwrap() <= s["drive:share"][1].as_f64().unwrap() + 0.5, "chip wrapped at 640: {s}");
+        // Share keeps its word (mockup frame 4): wider than a round icon.
+        assert!(s["drive:share"][0].as_f64().unwrap() > 60.0, "Share lost its word at 640: {s}");
+        let left = c["drive:head:title"][0].as_f64().unwrap() - s["drive:head:title"][0].as_f64().unwrap() / 2.0;
+        assert!(right("drive:share") <= left + 592.5, "Share past the files area at 640: {c} {s}");
     }
 
     #[test]
