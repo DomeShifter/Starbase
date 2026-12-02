@@ -251,6 +251,18 @@ pub fn search_box(ui: &mut Ui, salt: &str, text: &mut dyn egui::TextBuffer, hint
     r
 }
 
+pub use starbase_design::ui::{SideRow, SideRowOut};
+
+/// One row of the Drive/Photos side menu ([`ui::side_row`]) in the house colours.
+pub fn side_row(ui: &mut egui::Ui, row: SideRow<'_>) -> SideRowOut {
+    ui::side_row(ui, &look(), row)
+}
+
+/// The side menu's line between folders and views ([`ui::side_line`]).
+pub fn side_line(ui: &mut egui::Ui) {
+    ui::side_line(ui, &look())
+}
+
 /// The colour that dims the page behind a drawer ([`ui::scrim`]).
 pub fn scrim() -> egui::Color32 {
     ui::scrim()
@@ -623,6 +635,15 @@ pub fn dialog_frame() -> Frame {
 }
 
 /// The frame of a floating card (a note, a link, the date picker): 16 px padding.
+/// A card with a thin accent outline and no shadow (an inline editing card, card 170 S1/S2).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn card_outlined_frame() -> Frame {
+    Frame::NONE
+        .fill(theme::card())
+        .inner_margin(Margin::symmetric(M as i8, S as i8 + 2))
+        .corner_radius(CornerRadius::same(PANEL_RADIUS))
+        .stroke(egui::Stroke::new(1.0, look().accent))
+}
 pub fn card_frame() -> Frame {
     Frame::NONE.fill(theme::card()).inner_margin(Margin::same(L as i8)).corner_radius(CornerRadius::same(PANEL_RADIUS)).shadow(egui::epaint::Shadow {
         offset: [0, 2],

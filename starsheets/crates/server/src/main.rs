@@ -469,6 +469,7 @@ async fn accounts(
             let m = m.to_string();
             let (folder, label) = (json["path"].as_str().map(str::to_string), json["label"].as_str().map(str::to_string));
             let remove_inside = json["remove_inside"].as_bool().unwrap_or(false);
+            let check = json["check"].as_bool().unwrap_or(false);
             let (restore_id, at) = (json["id"].as_str().map(str::to_string), json["at"].as_u64().map(|n| n as usize));
             blocking(app, move |a| {
                 let store = &a.store;
@@ -492,6 +493,11 @@ async fn accounts(
                         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Send {\"mode\": \"all\"} or {\"mode\": \"only\"}."))
                         .and_then(|mode| mounts::set_photos_mode(store, &user, mode))
                         .map(|_| None),
+                    // Card 170: `"check": true` runs the same rules without saving (the picker asks on every pick).
+                    ("POST", Some(kind), check_id, None) if check => folder
+                        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Send {\"path\": …}."))
+                        .and_then(|f| mounts::check_only(store, &user, kind, check_id.as_deref(), &f))
+                        .map(|_| None),
                     ("POST", Some(kind), None, None) => folder
                         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Send {\"path\": ...}."))
                         .and_then(|f| {
@@ -508,7 +514,7 @@ async fn accounts(
                 match done {
                     Ok(changed) => {
                         // Photos follow the list: new folders are scanned, removed ones are only hidden.
-                        if (mode.is_some() || kind.is_some_and(mounts::Kind::photos))
+                        if !check && (mode.is_some() || kind.is_some_and(mounts::Kind::photos))
                             && let Some(service) = photos::service(store)
                         {
                             service.request_scan(&user.username, true, true);
@@ -3427,6 +3433,15 @@ mod tests {
         // A containing folder: 409 listing what it would remove, then confirmed with remove_inside.
         let r = call("POST", "/api/library-paths/photos-only".into(), ada.clone(), json!({"path": "ada/Pics"})).await;
         assert_eq!((r.status, r.json["would_remove"][0]["id"].as_str()), (409, Some(trip_id.as_str())), "{}", r.json);
+        // Card 170 dry run: the same answers, nothing written.
+        let dry = call("POST", "/api/library-paths/photos-only".into(), ada.clone(), json!({"path": "ada/Pics", "check": true})).await;
+        assert_eq!((dry.status, dry.json["would_remove"][0]["id"].as_str()), (409, Some(trip_id.as_str())), "{}", dry.json);
+        let dry = call("POST", "/api/library-paths/photos-only".into(), ada.clone(), json!({"path": "ada/Pics/Trip/x", "check": true})).await;
+        assert_eq!(dry.status, 400, "{}", dry.json);
+        let fine = call("POST", "/api/library-paths/drive".into(), ada.clone(), json!({"path": "bob", "check": true})).await;
+        assert_ne!(fine.status, 500);
+        let still = call("GET", "/api/library-paths".into(), ada.clone(), json!({})).await;
+        assert_eq!(still.json["photos_only"].as_array().map(Vec::len), Some(1), "a check never writes: {}", still.json);
         let added = call(
             "POST",
             "/api/library-paths/photos-only".into(),
