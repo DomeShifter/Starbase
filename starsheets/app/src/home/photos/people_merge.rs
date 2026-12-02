@@ -183,7 +183,7 @@ impl PhotoMode {
         self.people_changed(ctx, store, id);
     }
 
-    fn merge_call(&mut self, ctx: &egui::Context, store: &Backend, url: String, body: Json, done: impl FnOnce(Json) -> Got + 'static) {
+    pub(super) fn merge_call(&mut self, ctx: &egui::Context, store: &Backend, url: String, body: Json, done: impl FnOnce(Json) -> Got + 'static) {
         let (inbox, ctx2) = (self.library_inbox.clone(), ctx.clone());
         store.call(
             ctx,

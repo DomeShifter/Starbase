@@ -18,6 +18,8 @@ mod big_dialog;
 pub use big_dialog::*;
 pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};
+mod fold_row;
+pub use fold_row::*;
 mod view_bar;
 pub use view_bar::*;
 pub mod folder_picker;
