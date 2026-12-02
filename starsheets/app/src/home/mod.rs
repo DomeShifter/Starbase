@@ -1381,13 +1381,7 @@ impl Home {
         match self.view.clone() {
             // Inside an extra folder: its own name, then the folders below it.
             Some(View::Mine(p)) if let Some(top) = extra => walk(&mut parts, &top, name_of(&top).to_string(), &p, &View::Mine),
-            Some(View::Mine(p)) => walk(
-                &mut parts,
-                self.mine_root().unwrap_or(&self.space),
-                if self.accounts { "Starbase Drive".into() } else { "All files".into() },
-                &p,
-                &View::Mine,
-            ),
+            Some(View::Mine(p)) => walk(&mut parts, self.mine_root().unwrap_or(&self.space), "My files".into(), &p, &View::Mine),
             Some(View::Shared(None)) => parts.push(("Shared with me".into(), Some(View::Shared(None)))),
             Some(View::Shared(Some(p))) => {
                 parts.push(("Shared with me".into(), Some(View::Shared(None))));
@@ -1400,7 +1394,7 @@ impl Home {
                 if !p.is_empty() {
                     let top = space_of(&p).to_string();
                     let label = self.person(&top);
-                    walk(&mut parts, &top, if label == "me" { "Starbase Drive".into() } else { label }, &p, &View::Everyone);
+                    walk(&mut parts, &top, if label == "me" { "My files".into() } else { label }, &p, &View::Everyone);
                 }
             }
             Some(View::Sharing) => parts.push(("Sharing".into(), None)),
@@ -1640,7 +1634,7 @@ impl Home {
             return;
         }
         let Some(folder) = self.here().or_else(|| self.mine_root().map(str::to_string)) else {
-            self.error = Some("Starbase Drive is unavailable.".into());
+            self.error = Some("My files is unavailable.".into());
             return;
         };
         call(
@@ -1844,6 +1838,7 @@ impl Home {
             self.photo_nav = Default::default();
             self.photo_nav.photos_folder = Some(root);
             self.photos.go(photos::albums::Tab::Photos);
+            self.photos.take_album_link();
         }
         if next == Workspace::Kanban {
             self.show_kanban_picker();
@@ -1889,7 +1884,7 @@ impl Home {
     fn folder_label(&self, path: &str) -> String {
         if self.accounts && !path.contains('/') {
             let p = self.person(path);
-            return if p == "me" { "Starbase Drive".into() } else { p };
+            return if p == "me" { "My files".into() } else { p };
         }
         name_of(path).to_string()
     }

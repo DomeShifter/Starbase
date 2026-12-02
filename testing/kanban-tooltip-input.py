@@ -43,7 +43,7 @@ def check(browser, testn):
         put = s.pg.request.put(api, data=data, headers={"If-Match": row["version"]})
         assert put.ok, (put.status, put.text()[:200])
         s.click_text("workspace:switch")
-        s.click_text("workspace:drive")
+        s.click_text("bar:logo"); s.pg.wait_for_timeout(1000); s.click_text("bar:app:drive")
         assert s.wait_text(f"item:{name}.kanban")
         s.click_text(f"item:{name}.kanban")
         s.key("Return")

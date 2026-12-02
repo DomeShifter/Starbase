@@ -71,7 +71,7 @@ impl Home {
                 return;
             }
             let Some(folder) = here.clone().or_else(|| self.mine_root().map(str::to_string)) else {
-                ui.label("Starbase Drive is unavailable.");
+                ui.label("My files is unavailable.");
                 return;
             };
             // Top to bottom: uploads, a folder, then the apps, each with its own icon.
@@ -319,8 +319,7 @@ impl Home {
         };
         use foldertree::Kind::{Added, Everyone, MyFiles, Shared};
         if let Some(root) = self.mine_root() {
-            let name = if self.accounts { "My files" } else { "All files" };
-            walk(&mut out, "m", root, name.to_string(), MyFiles, None);
+            walk(&mut out, "m", root, "My files".to_string(), MyFiles, None);
         }
         for top in self.extra_tops() {
             walk(&mut out, "x", &top, name_of(&top).to_string(), Added, None);
@@ -345,7 +344,7 @@ impl Home {
                 tops.sort();
                 for t in tops {
                     let name = match self.person(t) {
-                        p if p == "me" => "Starbase Drive".to_string(),
+                        p if p == "me" => "My files".to_string(),
                         p => p,
                     };
                     walk(&mut out, "e", t, name, Everyone, Some("e:".into()));
@@ -355,7 +354,7 @@ impl Home {
         out
     }
 
-    /// Drive's "Locked" entry: into Photo Mode at its Locked tab, from a folder (Starbase Drive when
+    /// Drive's "Locked" entry: into Photo Mode at its Locked tab, from a folder (My files when
     /// the Drive shows no folder now, e.g. Recent or the bin).
     pub(super) fn open_locked(&mut self) {
         if let Some(v) = locked_view(self.view.as_ref(), &self.space) {
@@ -420,7 +419,7 @@ impl Home {
         let kids = self.children(path);
         let label = if kind == "every" && depth == 1 {
             let p = self.person(path);
-            if p == "me" { "Starbase Drive".to_string() } else { p }
+            if p == "me" { "My files".to_string() } else { p }
         } else {
             name_of(path).to_string()
         };
@@ -790,6 +789,23 @@ mod tests {
             (Some(View::Everyone("bob".into())), None),
         ] {
             assert_eq!(locked_view(view.as_ref(), "ada"), want, "{view:?}");
+        }
+    }
+
+    /// Card 170: the folder root reads "My files" in the crumbs and place words, accounts on or off;
+    /// "Starbase Drive" is only the product name.
+    #[test]
+    fn folder_root_is_called_my_files() {
+        for accounts in [false, true] {
+            let mut h = seeded();
+            h.accounts = accounts;
+            h.space = if accounts { "ada".into() } else { String::new() };
+            let inner = if accounts { "ada/a/b" } else { "a/b" };
+            h.view = Some(View::Mine(inner.into()));
+            let words: Vec<String> = h.title().into_iter().map(|(l, _)| l).collect();
+            assert_eq!(words.first().map(String::as_str), Some("My files"), "accounts {accounts}: {words:?}");
+            assert!(h.place(inner).starts_with("My files"), "accounts {accounts}: {}", h.place(inner));
+            assert!(!words.iter().any(|w| w.contains("Starbase Drive") || w == "All files"), "{words:?}");
         }
     }
 }

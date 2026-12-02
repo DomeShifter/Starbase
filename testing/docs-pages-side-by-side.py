@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Docs: View › Pages side by side (1 / 2 / Auto) with real input, via starbase_ui (on the build box).
 default Auto = as before. Args: BASE_URL --browser chromium|firefox [--shots DIR]. Needs starbase_ui.py next to this file or on PYTHONPATH.
-A 3-page document, at 2560x1080 and 1600x900: "2" in the bottom-right switch puts two
+A 3-page document, at 2560x1080 and 1600x900: View > Pages side by side (1 2 Auto; the bottom-right box is gone, card 129) puts two
 pages side by side; a click on page 2 and typing lands in page 2's text; Ctrl+End then typing reaches the end;
 Auto shows as many as fit; zoom still works; the choice survives a reload (kept per browser)."""
 import json, os, sys, time
@@ -39,13 +39,13 @@ with U.Session(br, base=base, outdir="shots") as s:
         st = s.snapshot("shell")
         if w == 2560:
             check(f"{tag} default is Auto (3 across at 100 %, as before)", st.get("pagesSideBySide") == "pagesAuto" and st.get("pageCols") == 3, st)
-        # The bottom-right switch, by a real click on its "2".
+        # Pages side by side, as View > Pages > 2 does.
         cr = st.get("canvasRect") or [0, 0, w, h]
         if w < 2000:
             s.hook("view.zoom", value=60); time.sleep(1)  # two pages only fit this width at 60 %
         for _try in range(3):
-            # A real click needs the control on the physical screen (window stays 1300x900), so the wide run uses the hook.
-            s.click_text("pages 2") if w < 2000 else s.hook("stardocs.pages2"); time.sleep(1.5)
+            # Card 129: the bottom-right 1 2 Auto box is gone; View > Pages side by side is the only switch (hook = its menu id).
+            s.hook("stardocs.pages2"); time.sleep(1.5)
             st = s.snapshot("shell")
             if st.get("pagesSideBySide") == "pages2":
                 break

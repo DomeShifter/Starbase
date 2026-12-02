@@ -125,7 +125,8 @@ fn insert_table_grid_inserts_a_table() {
 fn mode_box_switches_to_suggesting() {
     let mut h = window(1400.0);
     assert_eq!(h.state_mut().state()["mode"], "editing");
-    click(&mut h, "Editing");
+    h.get(By::new().label_contains("Editing")).click();
+    steps(&mut h, 3);
     click_containing(&mut h, "Edits become suggestions");
     assert!(h.state().app.session.doc.settings.track_changes);
     assert_eq!(h.state_mut().state()["mode"], "suggesting");
@@ -642,7 +643,8 @@ fn comment_cards_reply_resolve_and_delete_are_reachable() {
 fn viewing_mode_refuses_edits_for_this_session_only() {
     let mut h = window(1400.0);
     type_text(&mut h, "Draft");
-    click(&mut h, "Editing");
+    h.get(By::new().label_contains("Editing")).click();
+    steps(&mut h, 3);
     click_containing(&mut h, "Read or print the final document");
     assert_eq!(h.state_mut().state()["mode"], "viewing");
     assert_eq!(h.state_mut().view("viewing"), true);
@@ -912,7 +914,7 @@ fn commenting_allows_comments_only() {
     type_text(&mut h, "Shared words");
     run(&mut h, "view.commenting", json!({ "value": true }));
     assert_eq!(h.state_mut().state()["mode"], "commenting");
-    assert!(h.query_by_label("Commenting").is_some(), "the mode box says Commenting");
+    assert!(h.query_by_label_contains("Commenting").is_some(), "the mode box says Commenting");
     type_text(&mut h, " more");
     assert_eq!(body_text(&mut h), "Shared words", "typing is refused");
     run(&mut h, "select.all", json!({}));
