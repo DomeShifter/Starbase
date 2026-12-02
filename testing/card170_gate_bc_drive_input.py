@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T05:57:20Z
+# Last updated: 2026-12-02T06:15:41Z
 """Real-input check, card 170 mockup gate B + C, the DRIVE steps (card170_gate_b_input.py 1-3, card170_gate_c_input.py 1).
 Seed first: testing/card170_seed.py URL (and URL uni). ada can only view bob's "Bob trip".
 Usage: card170_gate_bc_drive_input.py URL [--browser chromium|firefox]
@@ -20,7 +20,7 @@ MUSIC = "ada/starbase-mounts/Music"
 
 
 def main():
-    a = sys.argv[1:]
+    a = [x for x in sys.argv[1:] if x != "--remote"]
     opt = lambda k, d: a[a.index(k) + 1] if k in a else d
     base, br = a[0], opt("--browser", "chromium")
     res = []
@@ -117,4 +117,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if "--remote" in sys.argv:
+        main()
+    else:  # run on CT105 under xvfb (no playwright here); shots come back to ~/.cache/starbase-shots/c170-gatebc
+        import starbase_ui as ui
+        d = os.path.expanduser("~/.cache/starbase-shots/c170-gatebc")
+        sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], f"/tmp/c170-gatebc-{os.getpid()}", pyname="p.py", shots_to=d))
