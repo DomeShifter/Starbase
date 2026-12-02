@@ -1477,13 +1477,10 @@ impl PhotoMode {
         self.grid_hit(&ctx, store, hit);
     }
 
-    /// The library groups its pictures by day; albums, people, search results and My Files don't.
-    fn dated_view(&self) -> bool {
-        self.alb.tab == albums::Tab::Photos
-            && self.in_library()
-            && self.shell.query.trim().is_empty()
-            && self.open_album().is_none()
-            && !self.locked_tab()
+    /// The library groups its pictures by day, search results too (card 181 mockup F5: the hits
+    /// in date order under the same day headings); albums, people and My Files don't.
+    pub(super) fn dated_view(&self) -> bool {
+        self.alb.tab == albums::Tab::Photos && self.in_library() && self.open_album().is_none() && !self.locked_tab()
     }
 
     /// The plain justified grid (no headings).
@@ -1942,6 +1939,17 @@ pub(crate) async fn decode_web(bytes: Vec<u8>, max: u32) -> Option<egui::ColorIm
 
 #[cfg(test)]
 mod tests {
+    /// Card 181 F5: search results in the library sit under day headings like the library.
+    #[test]
+    fn search_results_keep_the_day_headings() {
+        let mut pm = super::PhotoMode::default();
+        assert!(pm.dated_view(), "the library");
+        pm.shell.query = "aldrin".into();
+        assert!(pm.dated_view(), "a search in the library");
+        pm.alb.tab = super::albums::Tab::Favourites;
+        assert!(!pm.dated_view(), "other views stay flat");
+    }
+
     #[test]
     fn leaving_search_clears_it() {
         use super::albums::Tab;

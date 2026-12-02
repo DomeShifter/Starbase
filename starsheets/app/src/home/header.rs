@@ -175,6 +175,20 @@ pub(super) fn pill_button(ui: &mut Ui, target: &str, icon: &str, word: &str) -> 
 /// Height of the "+ New" button: a little under the 48 px search bar beside it.
 pub(super) const NEW_HEIGHT: f32 = 44.0;
 
+/// Where the search box starts beside the side menu: the content panel's left edge (the side
+/// column's width), so the box lines up with the panel below it (card 181 row 13). None in the
+/// narrow window, where there is no side column.
+pub(super) fn panel_edge(window: f32) -> Option<f32> {
+    (window >= crate::foldertree::DRAWER_BELOW).then(|| crate::foldertree::left_width(window))
+}
+
+/// Moves the top bar's cursor to [`panel_edge`] (Photos; Drive keeps its own spacing).
+pub(super) fn to_panel_edge(ui: &mut Ui) {
+    if let Some(x) = panel_edge(ui.ctx().content_rect().width()) {
+        ui.add_space((x - ui.cursor().left()).max(0.0));
+    }
+}
+
 /// The search box; returns the text field's response (Photos hangs its suggestions under it).
 pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &str, target: &str) -> egui::Response {
     let room = ui.available_width();
@@ -204,21 +218,29 @@ pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &st
     let width = (room - reserve).clamp(100.0, 600.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, 48.0), egui::Sense::hover());
     let mut search = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    let field = house::field(text, house::SEARCH_TEXT)
-        .id(field_id)
-        .hint_text(RichText::new(hint).size(house::SEARCH_TEXT))
-        .frame(egui::Frame::NONE)
-        .margin(vec2(0.0, 0.0))
-        .min_size(vec2(0.0, 24.0))
-        .desired_width((width - 57.0).max(40.0));
+    // Room for the clear X at the end while there is text (card 181 mockup F5).
+    let clear_room = if text.is_empty() { 0.0 } else { starbase_design::ui::SEARCH_CLEAR + house::S };
     let surface = if theme::photo_dark() { theme::menu_hover() } else { theme::drive_surface() };
     let input = egui::Frame::NONE.fill(surface).corner_radius(24).inner_margin(egui::Margin::symmetric(16, 12)).show(&mut search, |ui| {
+        // The bar fills its slot whatever is inside (the X comes and goes): one width, both edges fixed.
+        ui.set_min_width(ui.available_width());
         if let Some(img) = crate::icons::icon("search") {
             ui.add(img.fit_to_exact_size(vec2(20.0, 20.0)));
         }
         ui.add_space(house::S);
+        let field = house::field(text, house::SEARCH_TEXT)
+            .id(field_id)
+            .hint_text(RichText::new(hint).size(house::SEARCH_TEXT))
+            .frame(egui::Frame::NONE)
+            .margin(vec2(0.0, 0.0))
+            .min_size(vec2(0.0, 24.0))
+            // What is left of the bar after the icon (and the X): the bar keeps one width with or without text.
+            .desired_width((ui.available_width() - clear_room).max(40.0));
         let input = ui.add(field);
         house::target(ui.ctx(), target, input.rect);
+        if let Some(x) = starbase_design::ui::search_clear(ui, theme::look(), text) {
+            house::target(ui.ctx(), &format!("{target}:clear"), x.rect);
+        }
         input
     });
     house::target(ui.ctx(), "workspace:search", rect);
@@ -232,4 +254,16 @@ pub(super) fn switch(ui: &mut Ui, label: &str, target: &str, enabled: bool) -> b
     let button = ui.add_enabled_ui(enabled, |ui| ui.add_sized(vec2(126.0, house::BUTTON_HEIGHT), house::quiet_with(None, label, false))).inner;
     house::target(ui.ctx(), target, button.rect);
     button.clicked()
+}
+
+#[cfg(test)]
+mod card181_search_edge_tests {
+    /// Row 13: at 1280 and 960 the search box starts where the content panel starts.
+    #[test]
+    fn search_starts_at_the_panel_edge() {
+        for w in [1280.0, 960.0] {
+            assert_eq!(super::panel_edge(w), Some(crate::foldertree::left_width(w)), "at {w}");
+        }
+        assert_eq!(super::panel_edge(crate::foldertree::DRAWER_BELOW - 1.0), None, "narrow: no side column");
+    }
 }

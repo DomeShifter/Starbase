@@ -149,7 +149,8 @@ pub(super) fn sel_rows(in_album: bool) -> Vec<(Act, &'static str, &'static str, 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::home) enum Out {
     Star(Vec<String>),
-    Delete(Vec<String>),
+    /// Move to the Bin: the files (a stack is both) and how many pictures that is, for the note.
+    Delete(Vec<String>, usize),
     Info(String),
     /// Onto Starbase's clipboard (the same one Drive's Copy fills).
     Copy(Vec<String>),
@@ -370,12 +371,22 @@ impl PhotoMode {
                 // Deleting a stack moves both files (JPEG and RAW) to the bin, which Undo restores.
                 let ids: Vec<String> =
                     ids.iter().flat_map(|id| self.pics.iter().find(|p| &p.id == id).map_or_else(|| vec![id.clone()], |p| p.with_stack())).collect();
+                // The side menu's numbers and a later search drop them too (card 181 row 1).
+                if let Some(c) = &mut self.counts {
+                    for p in self.pics.iter().filter(|p| ids.contains(&p.id)) {
+                        if let Some(n) = c.get_mut(&p.folder) {
+                            *n = n.saturating_sub(1);
+                        }
+                    }
+                }
+                let n = self.pics.iter().filter(|p| ids.contains(&p.id)).count().max(1);
                 self.pics.retain(|p| !ids.contains(&p.id));
+                self.shell.full.retain(|p| !ids.contains(&p.id));
                 if let Some(v) = &mut self.viewer {
                     v.fit_list(self.pics.len());
                 }
                 self.clear_selection();
-                self.out.push(Out::Delete(ids));
+                self.out.push(Out::Delete(ids, n));
             }
             Act::SelectAll => self.select_all(),
             Act::Share => self.share_photos(ctx, store, ids),

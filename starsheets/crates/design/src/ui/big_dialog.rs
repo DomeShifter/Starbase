@@ -65,6 +65,26 @@ pub fn remove_button(ui: &mut Ui, look: &Look, what: &str) -> Response {
     })
 }
 
+/// Size of [`search_clear`]'s round X: the height of the text row inside a 48 px search bar.
+pub const SEARCH_CLEAR: f32 = 24.0;
+
+/// The clear X at the end of a search box (card 181 mockup F5), only while there is text: a
+/// click empties `value`, the same as deleting every letter. Every app's search bar uses it.
+pub fn search_clear(ui: &mut Ui, look: &Look, value: &mut String) -> Option<Response> {
+    if value.is_empty() {
+        return None;
+    }
+    let r = round_button(ui, look, SEARCH_CLEAR, "Clear search", |p, c, s| {
+        let d = 5.0;
+        p.line_segment([c + vec2(-d, -d), c + vec2(d, d)], s);
+        p.line_segment([c + vec2(-d, d), c + vec2(d, -d)], s);
+    });
+    if r.clicked() {
+        value.clear();
+    }
+    Some(r)
+}
+
 /// The "⋮" (more) button: three dots, opens the caller's menu.
 pub fn more_button(ui: &mut Ui, look: &Look, what: &str) -> Response {
     round_button(ui, look, ROUND_BUTTON, what, |p, c, s| {
@@ -236,6 +256,23 @@ pub fn choice_dialog(ctx: &egui::Context, look: &Look, id: &str, title: &str, li
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Card 181 F5: the clear X shows only with text, and a click empties the box.
+    #[test]
+    fn search_clear_empties_the_box() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut h = Harness::builder().with_size(vec2(200.0, 60.0)).build_ui_state(
+            |ui, text: &mut String| {
+                let _ = search_clear(ui, &Look::LIGHT, text);
+            },
+            "aldrin".to_string(),
+        );
+        h.run();
+        h.get_by_label("Clear search").click();
+        h.run();
+        assert_eq!(h.state(), "");
+        assert!(h.query_by_label("Clear search").is_none(), "no X without text");
+    }
 
     #[test]
     fn big_dialog_sizes() {

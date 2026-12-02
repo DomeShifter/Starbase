@@ -229,7 +229,12 @@ impl Home {
     /// Moves items to the bin; Ctrl+Z or the note's Undo puts them back (undo.rs). Something of
     /// someone else's goes to their bin, which only they can restore from: no Undo for that.
     pub(super) fn delete(&mut self, ctx: &egui::Context, items: Vec<Item>) {
-        let label = if items.len() == 1 { "Moved to bin".to_string() } else { format!("{} items moved to bin", items.len()) };
+        let label = bin_note(items.len(), "items", "bin");
+        self.delete_saying(ctx, items, label);
+    }
+
+    /// [`Self::delete`] with the caller's words for the note (Photos: "12 pictures moved to the Bin").
+    pub(super) fn delete_saying(&mut self, ctx: &egui::Context, items: Vec<Item>, label: String) {
         let group = self.undo.start(label, items.len(), true);
         let mine = if self.accounts { self.space.clone() } else { String::new() };
         for item in items {
@@ -513,7 +518,7 @@ impl Home {
                 photos::Out::Did(label, steps) => self.undo.record(label, steps),
                 photos::Out::Undo => self.undo(ctx),
                 photos::Out::Folder(path, all) => self.photo_filter_folder(ctx, &path, all),
-                photos::Out::Delete(ids) => self.delete(ctx, ids.into_iter().map(Item::File).collect()),
+                photos::Out::Delete(ids, n) => self.delete_saying(ctx, ids.into_iter().map(Item::File).collect(), bin_note(n, "pictures", "the Bin")),
                 photos::Out::Info(id) => self.show_details(ctx, Item::File(id)),
                 photos::Out::Copy(ids) => self.set_clipboard(ids.into_iter().map(Item::File).collect(), false),
                 photos::Out::NewFolder => {
@@ -1003,5 +1008,23 @@ mod view_only_tests {
         assert!(!all_editable(["comment"].into_iter()));
         // One view-only item among several greys out the rows for all of them.
         assert!(!all_editable(["owner", "view"].into_iter()));
+    }
+}
+
+/// The note after a move to the bin: "Moved to bin" / "3 items moved to bin" in Drive, "Moved to
+/// the Bin" / "12 pictures moved to the Bin" in Photos (card 181 row 1b). `many` and `bin` come
+/// from the caller.
+pub(super) fn bin_note(n: usize, many: &str, bin: &str) -> String {
+    if n == 1 { format!("Moved to {bin}") } else { format!("{n} {many} moved to {bin}") }
+}
+
+#[cfg(test)]
+mod card181_bin_note_tests {
+    #[test]
+    fn photos_and_drive_wording() {
+        assert_eq!(super::bin_note(1, "pictures", "the Bin"), "Moved to the Bin");
+        assert_eq!(super::bin_note(12, "pictures", "the Bin"), "12 pictures moved to the Bin");
+        assert_eq!(super::bin_note(1, "items", "bin"), "Moved to bin", "Drive unchanged");
+        assert_eq!(super::bin_note(3, "items", "bin"), "3 items moved to bin", "Drive unchanged");
     }
 }
