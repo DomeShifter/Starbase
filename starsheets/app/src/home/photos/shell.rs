@@ -629,7 +629,9 @@ impl Home {
             title: &title,
             access,
             count: count.clone(),
-            scope: Some((side, !library)),
+            // All photos is a view, not a folder: no switch (mockup frame 15).
+            scope: (!library).then_some((side, true)),
+            subfolders: counts.is_none_or(|c| c.keys().any(|k| k != &current && under(k, &current))),
             share: access.map(|_| why.is_none()),
             empty,
             reason: why,
