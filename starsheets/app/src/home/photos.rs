@@ -1756,6 +1756,8 @@ impl PhotoMode {
             "moreOpen": self.more_open,
             // The page title row's title (card 127; None on the picture grids and inside an album).
             "pageTitle": match self.alb.tab {
+                // Card 201: All photos' title is a page title too (foldertree `Head::page`).
+                albums::Tab::Photos if self.shell.scope == shell::Scope::All => Some("All photos"),
                 albums::Tab::Albums if self.alb.open.is_none() => Some("Albums"),
                 albums::Tab::Places if self.alb.open.is_none() => Some("Places"),
                 albums::Tab::Events if self.alb.open.is_none() => Some("Moments"),
