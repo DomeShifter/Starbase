@@ -551,10 +551,15 @@ impl Photos {
 /// Finds faces in a thumbnail (JPEG/PNG bytes) and embeds them.
 fn look(eng: &mut dyn Engine, bytes: &[u8]) -> Result<Vec<faces::Found>, String> {
     let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?.to_rgb8();
+    look_img(eng, &img)
+}
+
+/// [`look`] on a decoded picture.
+fn look_img(eng: &mut dyn Engine, img: &image::RgbImage) -> Result<Vec<faces::Found>, String> {
     let (w, h) = img.dimensions();
     let mut out = Vec::new();
-    for d in eng.detect(&img)? {
-        let crop = align(&img, &d.kps);
+    for d in eng.detect(img)? {
+        let crop = align(img, &d.kps);
         let mut emb = eng.embed(&crop)?;
         let n = emb.iter().map(|x| x * x).sum::<f32>().sqrt();
         if n > 0.0 {
@@ -825,6 +830,10 @@ mod onnx {
         }
     }
 }
+
+#[cfg(all(test, feature = "ml"))]
+#[path = "faces_eval.rs"]
+mod faces_eval;
 
 #[cfg(test)]
 mod nms_tests {

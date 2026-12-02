@@ -1014,6 +1014,7 @@ pub fn assign(ix: &Index, ids: &[i64], p: i64) -> rusqlite::Result<usize> {
 }
 
 /// What [`regroup`] needs, read under the index lock in one go.
+#[derive(Default)]
 pub struct Snapshot {
     /// Faces not with a person, and the newest [`RECHECK`] put with one automatically:
     /// (id, embedding, may it be grouped), newest first.
@@ -1025,6 +1026,8 @@ pub struct Snapshot {
     pub people: HashMap<i64, Vec<Vec<f32>>>,
     /// Face → people it was taken away from.
     pub not: HashMap<i64, HashSet<i64>>,
+    /// Loose faces that are shown but fail [`good`] (small or unsure): they never start a group.
+    pub weak: HashSet<i64>,
 }
 
 /// The most automatically matched faces looked at again in one pass (newest first).
@@ -1039,13 +1042,20 @@ fn snapshot_in(ix: &Index, model: &str, active: Option<&HashSet<String>>) -> rus
            WHERE model = ?1 AND person IS NOT NULL AND auto = 1 AND hidden IN (0, 2) ORDER BY id DESC LIMIT ?2)
          ORDER BY id DESC",
     )?;
-    let mut loose = Vec::new();
+    let (mut loose, mut weak) = (Vec::new(), HashSet::new());
     for row in st.query_map(params![model, RECHECK as i64], |r| {
         let (score, px, hidden): (f32, f32, i64) = (r.get(2)?, r.get(3)?, r.get(4)?);
-        Ok((r.get::<_, String>(5)?, (r.get(0)?, blob_to_emb(&r.get::<_, Vec<u8>>(1)?), hidden == 0 && good(score, px))))
+        Ok((
+            r.get::<_, String>(5)?,
+            hidden == 0 && !good(score, px),
+            (r.get(0)?, blob_to_emb(&r.get::<_, Vec<u8>>(1)?), hidden == 0 && good(score, px)),
+        ))
     })? {
-        let (thumb, entry) = row?;
+        let (thumb, is_weak, entry) = row?;
         if allowed(&thumb) {
+            if is_weak {
+                weak.insert(entry.0);
+            }
             loose.push(entry);
         }
     }
@@ -1067,7 +1077,7 @@ fn snapshot_in(ix: &Index, model: &str, active: Option<&HashSet<String>>) -> rus
         let (f, p) = r?;
         not.entry(f).or_default().insert(p);
     }
-    Ok(Snapshot { loose, people, not })
+    Ok(Snapshot { loose, people, not, weak })
 }
 
 /// What a regroup decided for each loose face: (face, person it joins, person offered, group).
@@ -1078,6 +1088,20 @@ pub type Plan = Vec<(i64, Option<i64>, Option<i64>, Option<i64>)>;
 /// average, isn't like that person: then the group stays a new, unnamed group and the person is
 /// only offered. Pure (no index lock held).
 pub fn plan(s: &Snapshot, t: Thresholds) -> Plan {
+    plan_with(s, t, Tuning::default())
+}
+
+/// Grouping changes measured by `testing/people_grouping_eval.py` (card 182, Rec 11) before any
+/// of them is turned on: [`plan`] uses the default (all off).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Tuning {
+    /// (a) A weak face (fails [`good`]) may JOIN an existing group of two or more when it is
+    /// within the group cut of it on average (it still never starts a group).
+    pub weak_join: bool,
+}
+
+/// [`plan`] with the measured changes of `tuning`.
+pub fn plan_with(s: &Snapshot, t: Thresholds, tuning: Tuning) -> Plan {
     let empty = HashSet::new();
     let n = s.loose.len();
     let not = |i: usize| s.not.get(&s.loose[i].0).unwrap_or(&empty);
@@ -1120,6 +1144,26 @@ pub fn plan(s: &Snapshot, t: Thresholds) -> Plan {
         }
     }
     let mut grp_of: HashMap<i64, i64> = HashMap::new();
+    if tuning.weak_join {
+        // Average similarity of each weak, unjoined face to each group of two or more; the best
+        // group within the cut takes it (the same rule average linkage uses for groups).
+        let groups: Vec<(usize, Vec<usize>)> = {
+            let ix: HashMap<i64, usize> = (0..n).map(|i| (s.loose[i].0, i)).collect();
+            let mut g: Vec<(usize, Vec<usize>)> =
+                left.iter().filter(|(_, ids)| ids.len() >= 2).map(|(l, ids)| (*l, ids.iter().map(|id| ix[id]).collect())).collect();
+            g.sort_by_key(|(l, _)| *l);
+            g
+        };
+        for i in (0..n).filter(|&i| joins[i].is_none() && label_of[i].is_none() && s.weak.contains(&s.loose[i].0)) {
+            let best = groups
+                .iter()
+                .map(|(l, m)| (*l, m.iter().map(|&j| similarity(&s.loose[i].1, &s.loose[j].1)).sum::<f32>() / m.len() as f32))
+                .fold(None, |acc: Option<(usize, f32)>, x| if acc.is_none_or(|a| x.1 > a.1) { Some(x) } else { acc });
+            if let Some((l, _)) = best.filter(|(_, sim)| 1.0 - sim < t.group_cut) {
+                left.entry(l).or_default().push(s.loose[i].0);
+            }
+        }
+    }
     for ids in left.values() {
         if ids.len() >= 2 {
             let g = *ids.iter().min().unwrap_or(&0);
@@ -1141,6 +1185,42 @@ pub fn plan(s: &Snapshot, t: Thresholds) -> Plan {
             }
         })
         .collect()
+}
+
+/// (b) "Same person?" between two unnamed entries of a plan (groups of two or more, and one-face
+/// entries when `singles`): every pair whose mean embeddings are at least [`Thresholds::suggest`]
+/// alike, most alike first, as (entry a, entry b, similarity). An entry is its group id, or the
+/// face id of a one-face entry. Measured only (card 182): nothing asks these yet.
+#[cfg_attr(not(test), allow(dead_code, reason = "measured only (card 182 Rec 11): not asked yet"))]
+pub fn entry_questions(s: &Snapshot, p: &Plan, t: Thresholds, singles: bool) -> Vec<(i64, i64, f32)> {
+    let emb: HashMap<i64, &Vec<f32>> = s.loose.iter().map(|(id, e, _)| (*id, e)).collect();
+    let mut entries: HashMap<i64, Vec<f32>> = HashMap::new();
+    for (id, person, _, grp) in p {
+        if person.is_some() {
+            continue;
+        }
+        let key = match grp {
+            Some(g) => *g,
+            None if singles => *id,
+            None => continue,
+        };
+        let e = emb[id];
+        let m = entries.entry(key).or_insert_with(|| vec![0.0; e.len()]);
+        m.iter_mut().zip(e.iter()).for_each(|(a, b)| *a += b);
+    }
+    let mut keys: Vec<i64> = entries.keys().copied().collect();
+    keys.sort_unstable();
+    let mut out = Vec::new();
+    for (x, a) in keys.iter().enumerate() {
+        for b in &keys[x + 1..] {
+            let sim = similarity(&entries[a], &entries[b]);
+            if sim >= t.suggest {
+                out.push((*a, *b, sim));
+            }
+        }
+    }
+    out.sort_by(|x, y| y.2.total_cmp(&x.2));
+    out
 }
 
 /// Writes a plan (faces changed by someone since the snapshot are left alone: only faces still
