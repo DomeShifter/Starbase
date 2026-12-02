@@ -163,7 +163,7 @@ pub fn list(ui: &mut Ui, field: Rect, has_focus: bool, text: &mut String) -> boo
     // The shared typed-suggestion list (also Photos > People naming); picked on the press.
     let views: Vec<starbase_design::ui::SuggestRow> =
         rows.iter().map(|(_, name)| starbase_design::ui::SuggestRow { label: name.clone(), ..Default::default() }).collect();
-    let shown = starbase_design::ui::suggest_list(ui.ctx(), &crate::theme::look(), "starsheets_mention_list", field, &views, pick, |_, _, _| {});
+    let shown = starbase_design::ui::suggest_list(ui.ctx(), crate::theme::look(), "starsheets_mention_list", field, &views, pick, |_, _, _| {});
     if shown.picked.is_some() {
         chosen = shown.picked;
     }

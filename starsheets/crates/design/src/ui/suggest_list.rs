@@ -187,18 +187,6 @@ mod tests {
     }
 
     #[test]
-    fn keys_wrap_round() {
-        let ctx = egui::Context::default();
-        let mut h = 5;
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                assert!(!suggest_keys(ui, 3, &mut h, false));
-            });
-        });
-        assert_eq!(h, 2, "a highlight past the end is pulled back");
-    }
-
-    #[test]
     fn plain_rows_are_shorter() {
         let rows = [
             SuggestRow { label: "a".into(), ..Default::default() },

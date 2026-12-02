@@ -150,7 +150,7 @@ impl PhotoMode {
                 })
                 .collect();
             let pick = self.alb.ppl.pick.min(rows.len() - 1);
-            let out = suggest_list(ctx, &theme::look(), "people-name", t.rect, &views, pick, |ui, i, r| match &faces[i] {
+            let out = suggest_list(ctx, theme::look(), "people-name", t.rect, &views, pick, |ui, i, r| match &faces[i] {
                 Some(p) => self.lead_face(ctx, store, ui, p, r),
                 None => {
                     if let Some(img) = crate::icons::icon_in("add", theme::text_dim()) {
@@ -231,6 +231,7 @@ impl PhotoMode {
 }
 
 /// The naming state for the test hook.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub(super) fn test_state(named: &[Card], text: &str, editing: Option<&str>, pick: usize, above: bool, ex: Option<&Exists>) -> Json {
     let rows: Vec<String> = editing.map_or_else(Vec::new, |id| name_rows(named, id, text).iter().map(|r| row_label(named, r)).collect());
     json!({
