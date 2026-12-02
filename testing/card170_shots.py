@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T00:28:43Z
+# Last updated: 2026-12-02T07:03:39Z
 """Live screenshots of Drive and Photos in the states of the card 170 full mockup set
 (~/.cache/mockups/card170-sidemenu/full), for side-by-side comparison. Seed first: card170_seed.py.
 Local: card170_shots.py URL OUTDIR  (ships itself to CT105 and pulls the shots into OUTDIR).
@@ -59,6 +59,10 @@ def shoot(base, theme, frames, user="ada"):
                 assert c and z, f"frame {f}: no {p}:menu:folders target, cannot keep the click inside the tree"
                 return (c[0] - z[0] / 2, c[1] - z[1] / 2 + 4, c[0] + z[0] / 2, c[1] + z[1] / 2 - 4)
 
+            def pick_row(want):  # the user's own copy first (m: My files); never Everyone's files (e:) when the
+                rows = [k for k in tg() if k.startswith(f"{p}:tree:row:") and k.endswith(want)]  # same folder is there too
+                own = [k for k in rows if f"{p}:tree:row:m:" in k]
+                return (own or [k for k in rows if f"{p}:tree:row:e:" not in k] or [None])[0]
             if w < 760:
                 s.click_text(f"{p}:menu"); time.sleep(2)
                 if what == "drawer-end":  # frame 07: the drawer scrolled to its end
@@ -72,7 +76,7 @@ def shoot(base, theme, frames, user="ada"):
                         "music": MUSIC}.get(what, "Ada trip")
                 row = None
                 for part in ("ada", "ada/Holidays", "ada/Holidays/2019", "ada/Uni", "ada/Uni/Year 2", "bob", "bob/Bob trip", "ada/Ada trip"):
-                    row = next((k for k in tg() if k.startswith(f"{p}:tree:row:") and k.endswith(want)), None)
+                    row = pick_row(want)
                     if row:
                         break
                     tog = next((k for k in tg() if k.startswith(f"{p}:tree:toggle:") and k.endswith(":" + part)), None)
@@ -80,7 +84,7 @@ def shoot(base, theme, frames, user="ada"):
                         s.click_text(tog, clip=folders_clip(f)); time.sleep(1.5)
                 if not row:  # below the fold of a long tree (Drive): filter it with "Find a folder"
                     s.click_text(f"{p}:tree:find"); s.pg.keyboard.type(want.split("/")[-1], delay=40); time.sleep(1.5)
-                    row = next((k for k in tg() if k.startswith(f"{p}:tree:row:") and k.endswith(want)), None)
+                    row = pick_row(want)
                 assert row, f"frame {f}: no tree row for {want!r} (never shoot the wrong view silently)"
                 # Click only inside the folders part: a row scrolled below it still has a target, and a plain click at
                 # its spot landed on the views under the tree (frame 03 opened Starred, c170t 2026-12-02).
@@ -88,6 +92,13 @@ def shoot(base, theme, frames, user="ada"):
                 print("row", f, row, tg().get(row), "folders clip", [round(v) for v in clip], flush=True)
                 s.click_text(row, clip=clip); time.sleep(4)
 
+                if what in ("lake", "dissertation") and app == "drive":  # frames 02-05/13: the user's own My files copy
+                    crumbs = (s.snapshot("home") or {}).get("crumbs")
+                    if not crumbs or crumbs[-1] != want.split("/")[-1]:  # the first click after typing in Find can only blur it
+                        s.click_text(row, clip=folders_clip(f)); time.sleep(4); crumbs = (s.snapshot("home") or {}).get("crumbs")
+                    assert crumbs and crumbs[0] == "My files" and crumbs[-1] == want.split("/")[-1], \
+                        f"frame {f}: crumbs {crumbs!r}: not My files > ... > {want} (wrong copy, or the click opened nothing)"
+                    print("crumbs", f, crumbs, flush=True)
                 sel = (s.snapshot("home.tree") or {}).get("selected") if os.environ.get("DUMP") else None
                 if sel is not None:
                     print("selected", f, sel, flush=True)
