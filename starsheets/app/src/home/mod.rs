@@ -1108,6 +1108,17 @@ impl Home {
         let known = |r: &str| r == path || self.folder(path).is_some();
         (self.photo_nav_path(root, path) && known(root))
             || (root == self.photos_root().unwrap_or_default() && self.photo_extras.iter().any(|e| under(path, e) && known(e)))
+            || self.photo_tree_row(path)
+    }
+
+    /// `path` is (inside) a row the Photos side menu shows besides My files: a folder shared
+    /// with me ("From Bob · Can view") or an account under Everyone's files (`e:<path>`).
+    /// Without this, a click on such a row fell back to My files (card 170 verify, 2026-12-02).
+    fn photo_tree_row(&self, path: &str) -> bool {
+        self.photos.ftree.nodes.iter().any(|n| {
+            let id = n.id.strip_prefix("e:").unwrap_or(&n.id);
+            !id.is_empty() && n.kind != crate::foldertree::Kind::MyFiles && (path == id || under(path, id))
+        })
     }
 
     /// Only folders from the selected tree. The account's mount registry is a
@@ -2007,6 +2018,25 @@ mod photo_folder_tests {
         assert_eq!(home.photo_extras, [extra]);
         assert!(home.photo_folder_listed("ada/Photos", extra));
         assert_eq!(home.photos.shell.scope, photos::shell::Scope::All);
+    }
+
+    /// Card 170 verify: a folder shared with me, shown in Photos' side menu, opens (it fell back
+    /// to My files), and so do its subfolders and Everyone's account rows; others still don't.
+    #[test]
+    fn a_shared_row_in_the_photos_menu_opens() {
+        use crate::foldertree::{Kind, Node};
+        let mut home = Home { accounts: true, photo_library: Some(Some("ada".into())), ..Default::default() };
+        assert!(!home.photo_folder_listed("ada", "bob/Bob trip"));
+        home.photos.ftree.nodes = vec![
+            Node { id: "ada".into(), name: "My files".into(), kind: Kind::MyFiles, ..Default::default() },
+            Node { id: "bob/Bob trip".into(), name: "Bob trip".into(), kind: Kind::Shared, ..Default::default() },
+            Node { id: "e:".into(), name: "Everyone's files".into(), kind: Kind::Everyone, ..Default::default() },
+            Node { id: "e:cara".into(), name: "Cara".into(), parent: Some("e:".into()), kind: Kind::Everyone, ..Default::default() },
+        ];
+        assert!(home.photo_folder_listed("ada", "bob/Bob trip"));
+        assert!(home.photo_folder_listed("ada", "bob/Bob trip/Day 1"));
+        assert!(home.photo_folder_listed("ada", "cara/Holidays"));
+        assert!(!home.photo_folder_listed("ada", "bob/Other"));
     }
 }
 
