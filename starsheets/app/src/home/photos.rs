@@ -1329,6 +1329,9 @@ impl PhotoMode {
         self.hint_shown = false;
         if self.in_library() {
             self.alb.boot_cards(ui.ctx(), store, &self.library_inbox);
+            // The side menu's People count, as Albums': known from the start, "0" when there are
+            // none (mockup frame 15), not only once People was opened.
+            self.people_boot(ui.ctx(), store);
         }
         match self.alb.tab {
             albums::Tab::Photos | albums::Tab::Favourites => self.folder_ui(ui, store, folder),

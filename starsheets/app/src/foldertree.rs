@@ -479,12 +479,14 @@ pub enum Who<'a> {
 /// `noun`: ("item", "items") or ("picture", "pictures"); `all` none = subfolders still counting.
 /// - subfolders hold more: both numbers, the switch's side first ("6 items in this folder · 214
 ///   with subfolders" / "214 items with subfolders · 6 in this folder");
-/// - no subfolders: ONE number ("12 items"), as two equal numbers read like a bug;
+/// - no subfolders at all: the number and "no subfolders" ("42 items · no subfolders", mockup
+///   frames 00 and 02: the same words in Drive and Photos, only the noun differs);
+/// - subfolders that hold nothing more: ONE number ("12 items"), as two equal numbers read like a bug;
 /// - still counting: "224 in this folder · counting subfolders…";
 /// - a folder you can only view: the chosen side's number and its owner ("388 items · owner Sam").
 ///
 /// An empty folder has no count line: the chip says "Empty" (see [`is_empty`]).
-pub fn count_line(scope: Scope, here: u64, all: Option<u64>, noun: (&str, &str), who: Who<'_>) -> String {
+pub fn count_line(scope: Scope, here: u64, all: Option<u64>, subfolders: bool, noun: (&str, &str), who: Who<'_>) -> String {
     let n = |c: u64| format!("{} {}", thousands(c), if c == 1 { noun.0 } else { noun.1 });
     let Some(all) = all else {
         return format!("{} in this folder · counting subfolders…", thousands(here));
@@ -492,6 +494,9 @@ pub fn count_line(scope: Scope, here: u64, all: Option<u64>, noun: (&str, &str),
     if let Who::Owner(owner) = who {
         let c = if scope == Scope::WithSubfolders { all.max(here) } else { here };
         return format!("{} · owner {}", n(c), owner.filter(|o| !o.is_empty()).unwrap_or("(removed account)"));
+    }
+    if !subfolders {
+        return format!("{} · no subfolders", n(here));
     }
     if all <= here {
         return n(here);
@@ -1045,6 +1050,9 @@ pub struct Head<'a> {
     pub subfolders: bool,
     /// Share, and whether it can be used; none where there is nothing to share.
     pub share: Option<bool>,
+    /// "▶ Slideshow" after Share (Photos, mockup frames 00 and 10), and whether there are pictures
+    /// to play; none in Drive.
+    pub slideshow: Option<bool>,
     /// Nothing in the folder: the chip says "Empty" (folder icon) and there is no count line.
     pub empty: bool,
     /// Why Share is greyed, in small dim words under it ("Only people who can change this folder
@@ -1071,6 +1079,7 @@ impl Head<'_> {
             "count": if self.empty { None } else { self.count.clone() },
             "reason": self.reason,
             "note": self.note,
+            "slideshow": self.slideshow,
         })
     }
 }
@@ -1081,13 +1090,14 @@ pub struct HeadOut {
     pub crumb: Option<usize>,
     pub scope: Option<Scope>,
     pub share: bool,
+    pub slideshow: bool,
 }
 
 /// Crumbs (link colour), the 20 px title, then one wrapping row: the "This folder | Include
 /// subfolders" switch, the count line, the access chip and Share (with its word, 640 included).
 /// Under Share, the reason it is greyed; under the chip row, a notice strip (view-only folders).
 /// Targets `<p>:head:title`, `<p>:head:chip`, `<p>:scope:count`, `<p>:scope:this|all`, `<p>:share`,
-/// `<p>:share:why`, `<p>:head:note`.
+/// `<p>:share:why`, `<p>:head:note`, `<p>:slideshow`.
 pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     let mut out = HeadOut::default();
     let w = ui.ctx().content_rect().width();
@@ -1141,6 +1151,11 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
             let r = ui.add_enabled(enabled, house::secondary("Share").icon(crate::icons::icon("share")));
             house::target(ui.ctx(), &format!("{p}:share"), r.rect);
             out.share = r.clicked();
+        }
+        if let Some(enabled) = head.slideshow {
+            let r = ui.add_enabled(enabled, house::secondary("Slideshow").icon(crate::icons::icon("play_arrow")));
+            house::target(ui.ctx(), &format!("{p}:slideshow"), r.rect);
+            out.slideshow = r.clicked();
         }
         let used = (ui.min_rect().max.x - rest_from).max(0.0) + ui.spacing().item_spacing.x;
         ui.ctx().data_mut(|d| d.insert_temp(reserve_id, used));
@@ -1204,6 +1219,11 @@ mod tests {
     /// kittest (card 170 mockup frames 4 and 9): at 960 and 640 the folder header keeps the chip
     /// and Share (with its word) on the switch's row; the count line is cut instead.
     fn header_row(window: f32, content: f32) -> (serde_json::Value, serde_json::Value) {
+        header_row_with(window, content, None)
+    }
+
+    /// `slideshow`: the Photos header (Share, then "▶ Slideshow"; mockup frames 00 and 04).
+    fn header_row_with(window: f32, content: f32, slideshow: Option<bool>) -> (serde_json::Value, serde_json::Value) {
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(window, 300.0)).with_accessibility_check(false).build_ui(|ui| {
             ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
             let rect = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(content, 280.0));
@@ -1219,6 +1239,7 @@ mod tests {
                         scope: Some((super::Scope::ThisFolder, true)),
                         subfolders: true,
                         share: Some(true),
+                        slideshow,
                         empty: false,
                         reason: None,
                         note: None,
@@ -1259,6 +1280,43 @@ mod tests {
         assert!(s["drive:share"][0].as_f64().unwrap() > 60.0, "Share lost its word at 640: {s}");
         let left = c["drive:head:title"][0].as_f64().unwrap() - s["drive:head:title"][0].as_f64().unwrap() / 2.0;
         assert!(right("drive:share") <= left + 592.5, "Share past the files area at 640: {c} {s}");
+    }
+
+    /// Photos (mockup frames 00 and 04): "▶ Slideshow" right after Share on the same row, inside
+    /// the files area at 1280, 960 and 640, with its word; the snapshot says it is there.
+    #[test]
+    fn kittest_card170_slideshow_beside_share() {
+        for (window, content) in [(1280.0, 900.0), (960.0, 640.0), (640.0, 592.0)] {
+            let (c, s) = header_row_with(window, content, Some(true));
+            let y = |k: &str| c[k][1].as_f64().unwrap();
+            let x = |k: &str| c[k][0].as_f64().unwrap();
+            let right = |k: &str| x(k) + s[k][0].as_f64().unwrap() / 2.0;
+            assert!((y("drive:slideshow") - y("drive:share")).abs() < 4.0, "Slideshow not beside Share at {window}: {c}");
+            assert!(x("drive:slideshow") > x("drive:share"), "Slideshow before Share at {window}: {c}");
+            assert!(s["drive:slideshow"][0].as_f64().unwrap() > 80.0, "Slideshow lost its word at {window}: {s}");
+            let left = c["drive:head:title"][0].as_f64().unwrap() - s["drive:head:title"][0].as_f64().unwrap() / 2.0;
+            assert!(right("drive:slideshow") <= left + content + 0.5, "Slideshow past the files area at {window}: {c} {s}");
+        }
+    }
+
+    #[test]
+    fn head_snapshot_names_the_slideshow() {
+        let h = |slideshow| Head {
+            crumbs: &[],
+            title: "Cornwall",
+            access: Some(Access::OnlyYou),
+            count: Some("96 pictures · no subfolders".into()),
+            scope: Some((Scope::ThisFolder, true)),
+            subfolders: false,
+            share: Some(true),
+            slideshow,
+            empty: false,
+            reason: None,
+            note: None,
+        };
+        assert_eq!(h(Some(true)).snapshot()["slideshow"], serde_json::json!(true));
+        assert_eq!(h(None).snapshot()["slideshow"], serde_json::Value::Null);
+        assert_eq!(h(None).snapshot()["switch"]["enabled"], serde_json::json!(false));
     }
 
     #[test]
@@ -1546,19 +1604,23 @@ mod tests {
     fn count_line_chosen_side_first() {
         let it = ("item", "items");
         let pics = ("picture", "pictures");
-        assert_eq!(count_line(Scope::ThisFolder, 6, Some(214), it, Who::Me), "6 items in this folder · 214 with subfolders");
-        assert_eq!(count_line(Scope::WithSubfolders, 6, Some(214), it, Who::Me), "214 items with subfolders · 6 in this folder");
-        assert_eq!(count_line(Scope::WithSubfolders, 224, Some(11686), pics, Who::Me), "11,686 pictures with subfolders · 224 in this folder");
+        assert_eq!(count_line(Scope::ThisFolder, 6, Some(214), true, it, Who::Me), "6 items in this folder · 214 with subfolders");
+        assert_eq!(count_line(Scope::WithSubfolders, 6, Some(214), true, it, Who::Me), "214 items with subfolders · 6 in this folder");
+        assert_eq!(count_line(Scope::WithSubfolders, 224, Some(11686), true, pics, Who::Me), "11,686 pictures with subfolders · 224 in this folder");
         // No subfolders: one number, whichever side is chosen.
-        assert_eq!(count_line(Scope::ThisFolder, 12, Some(12), it, Who::Me), "12 items");
-        assert_eq!(count_line(Scope::WithSubfolders, 1, Some(1), pics, Who::Me), "1 picture");
+        // No subfolders at all: the mockup's words, the same in Drive and Photos (frames 00, 02).
+        assert_eq!(count_line(Scope::ThisFolder, 42, Some(42), false, it, Who::Me), "42 items · no subfolders");
+        assert_eq!(count_line(Scope::WithSubfolders, 96, Some(96), false, pics, Who::Me), "96 pictures · no subfolders");
+        assert_eq!(count_line(Scope::ThisFolder, 1, Some(1), false, pics, Who::Me), "1 picture · no subfolders");
+        assert_eq!(count_line(Scope::ThisFolder, 12, Some(12), true, it, Who::Me), "12 items");
+        assert_eq!(count_line(Scope::WithSubfolders, 1, Some(1), true, pics, Who::Me), "1 picture");
         // Still counting the subfolders.
-        assert_eq!(count_line(Scope::WithSubfolders, 224, None, pics, Who::Me), "224 in this folder · counting subfolders…");
+        assert_eq!(count_line(Scope::WithSubfolders, 224, None, true, pics, Who::Me), "224 in this folder · counting subfolders…");
         // View-only: the chosen side's number and the owner; a removed owner is never blank.
-        assert_eq!(count_line(Scope::ThisFolder, 388, Some(388), it, Who::Owner(Some("Sam"))), "388 items · owner Sam");
-        assert_eq!(count_line(Scope::WithSubfolders, 3, Some(388), it, Who::Owner(Some("Sam"))), "388 items · owner Sam");
-        assert_eq!(count_line(Scope::ThisFolder, 2, Some(2), it, Who::Owner(None)), "2 items · owner (removed account)");
-        assert_eq!(count_line(Scope::ThisFolder, 2, Some(2), it, Who::Owner(Some(""))), "2 items · owner (removed account)");
+        assert_eq!(count_line(Scope::ThisFolder, 388, Some(388), true, it, Who::Owner(Some("Sam"))), "388 items · owner Sam");
+        assert_eq!(count_line(Scope::WithSubfolders, 3, Some(388), true, it, Who::Owner(Some("Sam"))), "388 items · owner Sam");
+        assert_eq!(count_line(Scope::ThisFolder, 2, Some(2), true, it, Who::Owner(None)), "2 items · owner (removed account)");
+        assert_eq!(count_line(Scope::ThisFolder, 2, Some(2), true, it, Who::Owner(Some(""))), "2 items · owner (removed account)");
         assert!(is_empty(0, Some(0)) && !is_empty(0, Some(3)) && !is_empty(0, None));
         assert_eq!(view_note(Some("Sam")), "You can view this folder. To add or change files, ask Sam, who owns it.");
         assert_eq!(view_note(None), "You can view this folder. To add or change files, ask its owner.");
