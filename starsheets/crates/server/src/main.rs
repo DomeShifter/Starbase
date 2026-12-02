@@ -1489,6 +1489,8 @@ async fn gate(
             }
         };
         let home = me.username.clone();
+        // Who started a transfer job (Move/Copy across disks): only they see and cancel it.
+        q.insert("who".into(), home.clone());
         let rest: Vec<&str> = p.iter().map(String::as_str).collect();
         let path_q = |q: &HashMap<String, String>, k: &str| store::rel(q.get(k).map(String::as_str)).map_err(|b| error(b.code, &b.msg));
         match (rest.as_slice(), m.as_str()) {
@@ -1579,6 +1581,9 @@ async fn gate(
                     // Anyone who can change it may share it; the rules are in sharing::update (card 159).
                     (["sharing"], "POST") => {
                         need(role, Role::View)?;
+                        if let Some(why) = store.being_moved(&path) {
+                            return Err(error(409, &why));
+                        }
                         return Err(match sharing::update(store, Item::File(id), &path, &json, role) {
                             Ok(skipped) => send_json(&sharing::saved(store, Item::File(id), &path, role, skipped), 200),
                             Err((code, why)) => error(code, &why),
@@ -1668,6 +1673,9 @@ async fn gate(
                             }
                             (["sharing"], "POST") => {
                                 need(role, Role::View)?;
+                                if let Some(why) = store.being_moved(&path) {
+                                    return Err(error(409, &why));
+                                }
                                 match sharing::update(store, Item::Folder(&id), &path, &json, role) {
                                     Ok(skipped) => send_json(&sharing::saved(store, Item::Folder(&id), &path, role, skipped), 200),
                                     Err((code, why)) => error(code, &why),
@@ -2953,6 +2961,11 @@ async fn serve() {
         keep: env("KEEP", "100").parse().unwrap_or(100),
         spaces: !matches!(env("STARBASE_AUTH", "on").trim().to_lowercase().as_str(), "off" | "false" | "0" | "no"),
     };
+    // Moves/copies a restart cut off: finished or rolled back by their recorded state (card 179).
+    {
+        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store.recover_transfers();
+    }
     let port: u16 = env("PORT", "8080").parse().unwrap_or(8080);
     let auth = !matches!(env("STARBASE_AUTH", "on").trim().to_lowercase().as_str(), "off" | "false" | "0" | "no");
     if let Some(why) = auth::given_setup_code().and_then(|c| auth::weak_setup_code(&c)) {
