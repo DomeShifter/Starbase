@@ -24,6 +24,7 @@ from starbase_browser import session
 
 PICS = os.environ.get("PICS") or (sys.argv[1] if len(sys.argv) > 1 else "")
 FOLDER = "c181c-dates"
+MOCKUP = os.environ.get("MOCKUP") or (sys.argv[2] if len(sys.argv) > 2 else "")
 FAILS = []
 
 
@@ -35,7 +36,7 @@ def check(ok, what):
 
 
 def state(page):
-    page.wait_for_function("window.starsheets && window.starsheets.readyAt", timeout=120_000)
+    page.wait_for_function("window.starsheets", timeout=180_000)
     got = json.loads(page.evaluate("async () => await starsheets.wait(starsheets.state())"))
     return got.get("ok") or {}
 
@@ -63,16 +64,18 @@ def wait(fn, secs=30):
 
 def seed(s):
     r = s.ctx.request
-    r.post(s.base + "/api/folders?" + "name=" + quote(FOLDER))
+    mk = r.post(s.base + "/api/folders?path=claude&name=" + quote(FOLDER))
+    assert mk.status in (200, 201, 409), f"make folder: {mk.status}"
+    full = "claude/" + FOLDER
     names = sorted(n for n in os.listdir(PICS) if n.lower().endswith((".jpg", ".jpeg", ".png")))
     for n in names:
         with open(os.path.join(PICS, n), "rb") as f:
-            up = r.post(s.base + f"/api/files?folder={quote(FOLDER)}&name={quote(n)}&as_is=1", data=f.read(),
+            up = r.post(s.base + f"/api/files?folder={quote(full)}&name={quote(n)}&as_is=1", data=f.read(),
                         headers={"content-type": "application/octet-stream"})
         assert up.status in (200, 201), f"upload {n}: {up.status}"
-    r.post(s.base + "/api/photos/enable?folder=" + quote(FOLDER))
+    r.post(s.base + "/api/photos/enable?folder=" + quote(full))
     ok = wait(lambda: all(p.get("state") in ("ready", "unsupported", "failed")
-                          for p in r.get(s.base + f"/api/photos?folder={quote(FOLDER)}&sub=1").json().get("photos", []) or [None]), 300)
+                          for p in r.get(s.base + f"/api/photos?folder={quote(full)}&sub=1").json().get("photos", []) or [None]), 300)
     check(bool(ok), f"seeded {len(names)} pictures")
     return len(names)
 
@@ -91,9 +94,8 @@ def library(s, b, w):
     check(abs(g[2] - sc[0]) <= 1.0, f"{b} {w}: pictures run up to the year strip (grid right {g[2]:.0f}, strip left {sc[0]:.0f})")
     check(L["total"] > (g[3] - g[1]) * 1.5, f"{b} {w}: enough pictures to scroll (total {L['total']:.0f})")
     s.shot(f"c181c-{b}-{w}-library")
-    # Pixel check: no light bar thumb in the 14 px column left of the strip (the old bar was a light grey pill).
-    col = p.screenshot(clip={"x": sc[0] - 14, "y": g[1] + 40, "width": 12, "height": 120})
-    check(col is not None, f"{b} {w}: column left of the strip captured (look at the library shot)")
+    # No column is left for a bar: the scroll area itself is the grid (grid right == strip left above).
+    check(g[2] - g[0] >= w * 0.5, f"{b} {w}: the grid is the full content width left of the strip ({g[2] - g[0]:.0f} px)")
     # 3. Wheel over the pictures.
     cx, cy = (g[0] + g[2]) / 2, (g[1] + g[3]) / 2
     p.mouse.move(cx, cy)
@@ -108,18 +110,18 @@ def library(s, b, w):
     low = wait(lambda: (lambda o: o if o > (after or before) + 50 else None)(lib(p).get("offset", 0)), 10)
     check(bool(low), f"{b} {w}: pressing the bottom of the year strip jumps down (offset {lib(p).get('offset', 0):.0f})")
     p.mouse.click(sx, sc[1] + 20)
-    high = wait(lambda: (lambda o: o if o < (low or 1e9) - 50 else None)(lib(p).get("offset", 0)), 10)
-    check(bool(high is not None and high is not False), f"{b} {w}: pressing the top of the year strip jumps back up (offset {lib(p).get('offset', 0):.0f})")
+    high = wait(lambda: (lambda o: True if o < (low or 1e9) - 50 else None)(lib(p).get("offset", 0)), 10)
+    check(bool(high), f"{b} {w}: pressing the top of the year strip jumps back up (offset {lib(p).get('offset', 0):.0f})")
     # 5. Smoke: open a picture, close it, type a search.
     t = (state(p).get("targets") or {}).get("photos:tile:0")
     if check(bool(t), f"{b} {w}: picture tile target"):
         p.mouse.click(float(t[0]), float(t[1])); time.sleep(1.5)
         p.keyboard.press("Escape"); time.sleep(0.8)
     sb = (state(p).get("targets") or {}).get("workspace:search")
-    if sb:
-        p.mouse.click(float(sb[0]), float(sb[1])); p.keyboard.type("seed", delay=40); time.sleep(1)
-        q = ((state(p).get("home") or {}).get("photos") or {}).get("query")
-        check(q is None or "seed" in str(q), f"{b} {w}: typing in the search box (query={q})")
+    if check(bool(sb), f"{b} {w}: search box target"):
+        p.mouse.click(float(sb[0]), float(sb[1])); p.keyboard.type("seed", delay=40)
+        q = wait(lambda: (lambda q: q if q and "seed" in str(q) else None)(((state(p).get("home") or {}).get("photos") or {}).get("query")), 10)
+        check(bool(q), f"{b} {w}: typing in the search box shows the query ({q})")
         p.keyboard.press("Escape")
 
 
@@ -129,9 +131,38 @@ def drive(s, b):
     p.goto(s.base + "/?test", wait_until="commit")
     state(p)
     run(p, "home:photos", on=False); time.sleep(1)
-    run(p, "home:folder", path=f"claude/{FOLDER}"); time.sleep(3)
+    run(p, "home:folder", path=f"claude/{FOLDER}")
+    files = wait(lambda: (lambda fs: fs if len(fs) >= 20 and all(f.get("rect") for f in fs[:3]) else None)(
+        ((state(p).get("home") or {}).get("files") or [])), 30)
+    if not check(bool(files), f"{b}: Drive lists the uploaded folder ({len(files or [])} files with rects)"):
+        return
+    rs = [f["rect"] for f in files if f.get("rect")]
+    right, top = max(r[2] for r in rs), min(r[1] for r in rs)
+    check(max(r[3] for r in rs) > 500 or len(rs) < len(files), f"{b}: the Drive list is longer than the window")
     s.shot(f"c181c-{b}-drive")
-    print(f"LOOK: c181c-{b}-drive should still show Drive's scroll bar on the file list", flush=True)
+    # The bar is a 10 px pill between the rows and the window edge: grab that column, wheel the list, grab again.
+    # A real bar's thumb moves, so the column changes; with no bar it stays plain background.
+    clip = {"x": right + 1, "y": top, "width": 1279 - right, "height": 480 - top}
+    a = p.screenshot(clip=clip)
+    p.mouse.move((rs[0][0] + right) / 2, top + 60)
+    for _ in range(4):
+        p.mouse.wheel(0, 300); time.sleep(0.15)
+    time.sleep(0.8)
+    z = p.screenshot(clip=clip)
+    check(a != z, f"{b}: Drive still draws a scroll bar (the column right of the rows changes when the list scrolls, x={right:.0f})")
+
+
+def mock(s):
+    """Shoots each 'After' picture of mockup frame F7 as c181c-mock-<n> for the side-by-side gate."""
+    p = s.page
+    p.set_viewport_size({"width": 1400, "height": 900})
+    p.set_content(open(MOCKUP).read())
+    frame = p.locator(".frame", has=p.locator("h2", has_text="F7"))
+    apps = frame.locator(".app")
+    n = apps.count()
+    check(n > 0, f"mockup F7 has pictures ({n})")
+    for i in range(n):
+        apps.nth(i).screenshot(path=os.path.join(s.shots, f"c181c-mock-{i}.png"))
 
 
 def main():
@@ -142,6 +173,14 @@ def main():
             check(n >= 20, f"{b}: at least 20 pictures to scroll ({n})")
             for w in (1280, 960):
                 library(s, b, w)
+            # Mockup gate: a plain library shot at 640 too (no checks: narrow layouts are another PR).
+            s.page.set_viewport_size({"width": 640, "height": 800})
+            s.page.goto(s.base + "/?test", wait_until="commit"); state(s.page)
+            run(s.page, "home:photos", on=True)
+            wait(lambda: lib(s.page).get("dated"), 60); time.sleep(1.5)
+            s.shot(f"c181c-{b}-640-library")
+            if b == "chromium" and MOCKUP:
+                mock(s)
             drive(s, b)
     print("RESULT", "FAIL" if FAILS else "PASS", len(FAILS), flush=True)
     sys.exit(1 if FAILS else 0)
