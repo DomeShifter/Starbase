@@ -55,6 +55,8 @@ fn face_card(f: &Json) -> Option<FaceCard> {
 mod merge;
 #[path = "people_naming.rs"]
 mod naming;
+#[path = "people_select.rs"]
+mod select;
 
 #[derive(Default)]
 pub(in crate::home) struct People {
@@ -92,6 +94,8 @@ pub(in crate::home) struct People {
     hidden_open: bool,
     /// The faces ticked on a person's page, and the ones the "Remove …?" question is about.
     pub selected: BTreeSet<i64>,
+    /// The list's select mode (Select → tick cards → Merge into one / Hide).
+    pub many: select::Many,
     confirm: Option<Vec<i64>>,
     /// "Not this person" (person page ⋮): clicking a face selects it, to take the selected ones
     /// out of the person.
@@ -154,7 +158,7 @@ impl People {
                 .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "face": c.face, "cover": c.cover.as_ref().map(|x| &x.0)}))
                 .collect::<Vec<_>>()
         };
-        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "same_all": self.same_all, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "off_page": off_page(&self.state)})
+        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "same_all": self.same_all, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "many": self.many.test_state(), "off_page": off_page(&self.state)})
     }
 
     /// The questions, at most [`QUESTIONS`] ("See all" shows them all).
@@ -301,12 +305,31 @@ impl PhotoMode {
         let (rect, resp) = ui.allocate_exact_size(vec2(CARD_W, CARD_H), Sense::click());
         house::target(ctx, &format!("person:{n}"), rect);
         let p = ui.painter_at(rect);
-        if resp.hovered() {
+        let choosing = self.alb.ppl.many.on;
+        let ticked = choosing && self.alb.ppl.many.ids.contains(&c.id);
+        if resp.hovered() && !ticked {
             p.rect_filled(rect, house::PANEL_RADIUS, theme::menu_hover());
+        }
+        if ticked {
+            p.rect_filled(rect, house::PANEL_RADIUS, theme::look().selected);
         }
         let centre = rect.min + vec2(CARD_W / 2.0, house::M + CARD_FACE / 2.0);
         if let (Some((id, v)), Some(bx)) = (&c.cover, c.bx) {
             self.face_ui(ctx, store, &p, (id, v, bx), c.face, centre, CARD_FACE / 2.0);
+        }
+        if choosing {
+            // Frame 6.1: a tick on every card, the name only shown (no naming, no menu); a click
+            // ticks.
+            self.many_mark(&p, rect, ticked);
+            house::target(ctx, &format!("people:tick:{n}"), rect);
+            let top = house::M + CARD_FACE + house::XS;
+            one_line(&p, rect.min + vec2(CARD_W / 2.0, top + 2.0), &c.name, CARD_FACE, house::BODY, theme::text());
+            let count = rect.min + vec2(CARD_W / 2.0, top + NAME_H + house::XS);
+            one_line(&p, count, &pictures(c.count), CARD_FACE, house::NOTE, theme::text_dim());
+            if resp.clicked() {
+                self.alb.ppl.many.toggle(&c.id);
+            }
+            return false;
         }
         if resp.hovered() {
             p.circle_stroke(centre, CARD_FACE / 2.0 + 1.0, egui::Stroke::new(3.0, theme::SHARE));
@@ -547,10 +570,25 @@ impl PhotoMode {
         let (mut named, mut groups) = (named, groups);
         list_order(&mut named, &mut groups);
         // "6 people · 12 not named yet" under the title.
-        let meta = ui.label(RichText::new(meta_line(named.len(), self.alb.ppl.groups_total)).size(house::NOTE).color(theme::text_dim()));
-        house::target(&ctx, "people:meta", meta.rect);
+        // In select mode the selection bar takes its place (frame 6.1).
+        if self.alb.ppl.many.on {
+            self.many_bar(ui, &ctx, store);
+        } else {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = house::M;
+                let meta = ui.label(RichText::new(meta_line(named.len(), self.alb.ppl.groups_total)).size(house::NOTE).color(theme::text_dim()));
+                house::target(&ctx, "people:meta", meta.rect);
+                let sel = ui.add(house::secondary("Select"));
+                house::target(&ctx, "people:select", sel.rect);
+                if sel.clicked() {
+                    self.alb.ppl.many = select::Many { on: true, ..Default::default() };
+                }
+            });
+        }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            self.same_ui(ui, &ctx, store);
+            if !self.alb.ppl.many.on {
+                self.same_ui(ui, &ctx, store);
+            }
             let width = ui.available_width();
             let total = self.alb.ppl.groups_total;
             for (title, list, target) in [("Named", &named[..], "people:named-heading"), ("Not named yet", &groups[..], "people:groups-heading")] {
@@ -874,48 +912,16 @@ impl PhotoMode {
     fn faces_grid(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, c: &Card) {
         let label = who_label(&c.name).to_string();
         let n = self.alb.ppl.selected.len();
-        if n > 0 {
-            ui.horizontal(|ui| {
-                ui.set_min_height(36.0);
-                ui.spacing_mut().item_spacing.x = house::M;
-                ui.label(RichText::new(format!("{n} selected")).size(house::BODY).strong().color(theme::text()));
-                let r = ui.add(house::primary(&format!("Remove {n} from {label}")));
-                house::target(ctx, "people:remove-selected", r.rect);
-                if r.clicked() {
-                    self.alb.ppl.confirm = Some(self.alb.ppl.selected.iter().copied().collect());
-                }
-                let x = ui.add(house::quiet("Cancel"));
-                house::target(ctx, "people:select-cancel", x.rect);
-                if x.clicked() {
-                    self.alb.ppl.selected.clear();
-                    self.alb.ppl.picking = false;
-                }
-            });
-            ui.add_space(house::S);
-        }
         let faces = self.alb.ppl.faces.clone();
         let (mut open, mut toggle, mut ask, mut mark) = (None, None, None, None);
         let picking = self.alb.ppl.picking;
-        if picking && n == 0 {
-            ui.horizontal(|ui| {
-                ui.set_min_height(36.0);
-                ui.spacing_mut().item_spacing.x = house::M;
-                let h = ui.label(RichText::new(format!("Click the faces that are not {label}")).size(house::BODY).color(theme::text()));
-                house::target(ctx, "people:pick-hint", h.rect);
-                let x = ui.add(house::quiet("Cancel"));
-                house::target(ctx, "people:pick-cancel", x.rect);
-                if x.clicked() {
-                    self.alb.ppl.picking = false;
-                }
-            });
-            ui.add_space(house::S);
-        }
         let any = n > 0 || picking;
         ui.horizontal_wrapped(|ui| {
             for (i, f) in faces.iter().take(200).enumerate() {
                 let (rect, resp) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::click());
                 house::target(ctx, &format!("face:{i}"), rect);
-                let dot = Rect::from_center_size(rect.left_top() + vec2(10.0, 10.0), vec2(20.0, 20.0));
+                // Frame 2.3: the tick sits at the top right of the face.
+                let dot = Rect::from_center_size(rect.right_top() + vec2(-8.0, 8.0), vec2(20.0, 20.0));
                 house::target(ctx, &format!("people:face-select:{i}"), dot);
                 let p = ui.painter_at(rect);
                 self.face_ui(ctx, store, &p, (&f.id, &f.v, f.bx), Some(f.face), rect.center(), 26.0);
@@ -924,11 +930,7 @@ impl PhotoMode {
                     p.circle_stroke(rect.center(), 26.0, egui::Stroke::new(3.0, super::super::ACCENT));
                 }
                 if on || any || resp.hovered() {
-                    let fill = if on { super::super::ACCENT } else { Color32::from_black_alpha(90) };
-                    p.circle(dot.center(), 8.0, fill, egui::Stroke::new(1.5, Color32::WHITE));
-                    if on {
-                        p.text(dot.center(), egui::Align2::CENTER_CENTER, "✓", egui::FontId::proportional(11.0), Color32::WHITE);
-                    }
+                    starbase_design::ui::tick_mark(&p, theme::look(), dot.center(), 9.0, on);
                 }
                 let resp = resp.on_hover_text("Click to open; the circle selects; right-click for more");
                 if resp.clicked() {
@@ -1074,8 +1076,22 @@ impl PhotoMode {
         ui.add_space(house::M);
         // "Faces 214" over the face row, "Photos" over the pictures (frames 2.1 / 2.4).
         let n = self.alb.ppl.faces.len();
-        let h = house::group_heading(ui, "Faces", &if n == 0 { String::new() } else { n.to_string() });
-        house::target(ctx, "people:faces-heading", h.rect);
+        if self.alb.ppl.picking || !self.alb.ppl.selected.is_empty() {
+            self.faces_bar(ui, ctx, c);
+            ui.add_space(house::S);
+        } else {
+            ui.horizontal(|ui| {
+                let h = house::group_heading(ui, "Faces", &if n == 0 { String::new() } else { n.to_string() });
+                house::target(ctx, "people:faces-heading", h.rect);
+                if n > 0 {
+                    let r = ui.add(house::link("Select faces"));
+                    house::target(ctx, "people:select-faces", r.rect);
+                    if r.clicked() {
+                        self.alb.ppl.picking = true;
+                    }
+                }
+            });
+        }
         self.faces_grid(ui, ctx, store, c);
         ui.add_space(house::L);
         let h = house::group_heading(ui, "Photos", "");

@@ -78,7 +78,11 @@ def main():
     post = lambda S, on: S.pg.request.post(f"{S.base}/api/photos/faces", data=json.dumps({"on": on}), headers={"Content-Type": "application/json"})
     if phase == "off":
         S = session(arg(a, "--user", "ada")); pe = lambda: S.snapshot("home.photos.people") or {}
-        post(S, False); S.hook("home:photos:tab", tab="photos"); time.sleep(1); S.hook("home:photos:tab", tab="people"); time.sleep(3)
+        post(S, False); S.close()
+        # The People view reads the face switch when it opens; it only refreshes live from PR 6 on, so reload.
+        # off_page is in the snapshot whatever the state: "on" == False is what says the off page is drawn.
+        S = session(arg(a, "--user", "ada")); pe = lambda: S.snapshot("home.photos.people") or {}
+        rec("owner: faces read as off after a reload", S.wait_for(lambda: pe().get("on") is False, secs=30, every=2), str(pe().get("on")))
         off = pe().get("off_page") or {}; t = S.snapshot("targets") or {}; S.shot(f"{br}-1-off-owner")
         rec("owner: heading", off.get("heading") == "Face recognition is off", str(off))
         rec("owner: one 'Turn on face recognition' button", off.get("button") == "Turn on face recognition" and "empty:people-off:main" in t, str([k for k in t if k.startswith("empty:")]))
@@ -98,14 +102,17 @@ def main():
         n = next((i for i, c in enumerate(cards) if c.get("name") == NAME), 0)
         rec("a person to open", cards, f"{len(cards)} cards")
         click(S, f"person:{n}"); time.sleep(3); t = S.snapshot("targets") or {}; S.shot(f"{br}-4-person")
-        left = ["people:face", "people:title", "people:count"]; right = ["people:slideshow", "people:more"]
+        left = ["people:face", "people:title", "people:count"]; right = ["people:also", "people:slideshow", "people:more"]
         rec("title row targets", all(k in t for k in left + right), str([k for k in t if k.startswith("people:")]))
         if all(k in t for k in left + right):
             xs = lambda k: centre(t[k])[0]
-            rec("face, name, count left; Slideshow then ⋮ right", xs("people:face") < xs("people:title") < xs("people:count") < xs("people:slideshow") < xs("people:more"))
+            ys = lambda k: centre(t[k])[1]
+            # Frame 2.2: face, then the name with a row under it: count, Also this person, Slideshow, ⋮.
+            rec("face left; name over count, Also, Slideshow, ⋮", xs("people:face") < xs("people:title") and ys("people:title") < ys("people:count")
+                and xs("people:count") < xs("people:also") < xs("people:slideshow") < xs("people:more"))
         click(S, "people:more"); time.sleep(1); t = S.snapshot("targets") or {}; S.shot(f"{br}-5-menu")
         menu = sorted(k for k in t if k.startswith("people:menu-"))
-        rec("menu = Merge, Hide, Not this person", menu == ["people:menu-hide", "people:menu-merge", "people:menu-not"], str(menu))
+        rec("menu = Rename, Not this person, Hide", menu == ["people:menu-hide", "people:menu-not", "people:menu-rename"], str(menu))
         click(S, "people:menu-not"); time.sleep(1)
         rec("Not this person: picking on", pe().get("picking") is True)
         faces = pe().get("faces") or 0
@@ -118,7 +125,10 @@ def main():
         rec("Slideshow opens the viewer", S.snapshot("home.photos.viewer") not in (None, {}, False), str(S.snapshot("home.photos.viewer"))[:120])
         S.shot(f"{br}-7-slideshow")
         # SMOKE (card 109): click into the content, type, wheel-scroll; each must take effect.
-        S.key("Escape", settle=1.5)  # leave the slideshow
+        for _ in range(3):  # leave the slideshow (one Escape may only stop it), then the viewer
+            if S.snapshot("home.photos.viewer") in (None, {}, False): break
+            S.key("Escape", settle=1.5)
+        rec("Escape closes the viewer", S.snapshot("home.photos.viewer") in (None, {}, False))
         click(S, "people:title"); time.sleep(1)
         rec("smoke click: the name opens for renaming", pe().get("editing") not in (None, False, 0), str(pe().get("editing")))
         S.key("ctrl+a", settle=0.3); subprocess.run(["xdotool", "type", "--delay", "40", "Pp Twelve"], check=True); S.key("Return", settle=2)
@@ -134,8 +144,10 @@ def main():
         y0 = t[k][1] if k else None; y0b = (t.get("photos:tile:0") or [0, 0])[1]
         if k:
             S._at(600, 250); subprocess.run(["xdotool", "click", "--repeat", "6", "--delay", "80", "5"], check=True); time.sleep(1.5)
-        y1 = (S.snapshot("targets") or {}).get(k, [0, None])[1] if k else None
-        print("NOTE wheel: the seeded person page is not taller than the window, so scrolling cannot be proven here; it did not move:", k, y0, y1)  # needs a person with many pictures
+        t1 = S.snapshot("targets") or {}
+        moved = {h: (t.get(h, [0, None])[1], t1.get(h, [0, None])[1]) for h in ("people:title", "people:faces-heading")}
+        # At 1100x330 the page (name, faces, Photos grid) is taller than the window: the wheel must move it. No target = FAIL.
+        rec("smoke wheel: the person page scrolls", any(a is not None and b is not None and b < a for a, b in moved.values()), str(moved))
         S.shot(f"{br}-9-scrolled")
     print(f"{sum(res)}/{len(res)} PASS", flush=True)
     sys.exit(0 if res and all(res) else 1)
