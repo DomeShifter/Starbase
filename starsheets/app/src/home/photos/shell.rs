@@ -698,6 +698,7 @@ impl Home {
         let library = self.photos.shell.scope == Scope::All;
         let mut parts = vec!["Library".to_string()];
         let mut paths = vec![root.clone()];
+        let mut row = None;
         if !library {
             // A folder outside My files: its added server folder, or the menu row holding it (a
             // folder shared with me, an Everyone's account), else the crumbs said "My files".
