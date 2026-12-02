@@ -55,8 +55,11 @@ def shoot(base, theme, frames, user="ada"):
                     tog = next((k for k in tg() if k.startswith(f"{p}:tree:toggle:") and k.endswith(":" + part)), None)
                     if tog:
                         s.click_text(tog); time.sleep(1.5)
-                if row:
-                    s.click_text(row); time.sleep(4)
+                if not row:  # below the fold of a long tree (Drive): filter it with "Find a folder"
+                    s.click_text(f"{p}:tree:find"); s.pg.keyboard.type(want, delay=40); time.sleep(1.5)
+                    row = next((k for k in tg() if k.startswith(f"{p}:tree:row:") and k.endswith(want)), None)
+                assert row, f"frame {f}: no tree row for {want!r} (never shoot the wrong view silently)"
+                s.click_text(row); time.sleep(4)
             elif what == "all":
                 s.click_text("photos:menu:view:all"); time.sleep(4)
             elif what == "bin":

@@ -31,6 +31,7 @@ def main():
     res = []
     def rec(n, ok, d=""): res.append(bool(ok)); print(("PASS " if ok else "FAIL ") + n, d, flush=True)
     with Session(br, base=base, theme=theme) as s:
+        s.pg.set_default_navigation_timeout(90000)  # first load of a fresh server in Firefox can pass 30 s
         tg = lambda: s.snapshot("targets") or {}
         # At 640 the menu is a drawer: wheel and click inside it (reach() otherwise wheels the page centre).
         dclip = lambda: (0, 64, 2 * tg()["drive:menu:drawer"][0], 800) if "drive:menu:drawer" in tg() else None
