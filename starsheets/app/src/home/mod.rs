@@ -706,7 +706,7 @@ impl Home {
         // Wait until the typing stops for a moment: one server search per pause, not per key.
         let now = gridcraft_ui_egui::monotonic_ms();
         if self.typed.0 != q {
-            self.typed = (q, now);
+            self.typed = (q.clone(), now);
         }
         let waited = now - self.typed.1;
         if waited < TEXT_ASK_MS {
