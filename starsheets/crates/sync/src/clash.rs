@@ -188,11 +188,19 @@ mod tests {
         sent.record("d", "a\nfirst");
         let (text, clashes) = merge_text("d", "a\nb", "a\nsecond", "a\nfirst", &sent, &ada_ben());
         assert_eq!((text.as_str(), clashes), ("a\nsecond", 0));
-        let (value, note) = merge_value("title", "t", "Plan", "Plan B", "Plan A", &{
-            let mut s = Sent::default();
-            s.record("t", "Plan A");
-            s
-        }, &ada_ben());
+        let (value, note) = merge_value(
+            "title",
+            "t",
+            "Plan",
+            "Plan B",
+            "Plan A",
+            &{
+                let mut s = Sent::default();
+                s.record("t", "Plan A");
+                s
+            },
+            &ada_ben(),
+        );
         assert_eq!((value.as_str(), note), ("Plan B", None));
     }
 
