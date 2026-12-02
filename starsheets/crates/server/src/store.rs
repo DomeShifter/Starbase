@@ -518,9 +518,6 @@ static BOOT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| random_he
 /// store lock, into a hidden staging name next to its target; then finished under the lock. The
 /// first user of the transfer job ([`transfer::Job`]).
 struct RestoreCopy {
-    root: PathBuf,
-    keep: usize,
-    spaces: bool,
     src: PathBuf,
     side: PathBuf,
     key: String,
@@ -1745,7 +1742,13 @@ impl Store {
                 let new = join(&to, &free);
                 // A copy, or a move across disks, is a transfer job (card 179): never copied
                 // under the store lock.
-                if action == "copy" || crosses(&self.full(&path), &self.full(&to)) {
+                let cross = crosses(&self.full(&path), &self.full(&to));
+                if action == "copy" && !cross && transfer::small(&self.full(&path)) {
+                    // A small copy on one disk: done now, as before.
+                    transfer::copy_run(&self.full(&path), &self.full(&new), &Default::default())?;
+                    return ok(json!({"path": new}));
+                }
+                if action == "copy" || cross {
                     return self.begin_transfer(action == "copy", &path, &new, None, qs(q, "who").unwrap_or(""));
                 }
                 fs::rename(self.full(&path), self.full(&new))?;
@@ -2016,9 +2019,6 @@ impl Store {
         bins.insert(key.to_string(), entry);
         self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
         let job = RestoreCopy {
-            root: self.root.clone(),
-            keep: self.keep,
-            spaces: self.spaces,
             side: binned_sidecar(bin, name),
             src,
             key: key.to_string(),

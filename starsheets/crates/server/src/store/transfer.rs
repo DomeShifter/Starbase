@@ -224,6 +224,26 @@ pub(crate) fn copy_run(src: &Path, dst: &Path, run: &Run) -> io::Result<()> {
     }
 }
 
+/// A folder small enough to copy at once on one disk (a bounded look: at most
+/// [`SMALL_FILES`] entries, [`SMALL_BYTES`] bytes); bigger ones are a job.
+pub(crate) fn small(top: &Path) -> bool {
+    fn walk(dir: &Path, n: &mut u64, bytes: &mut u64, depth: u32) -> bool {
+        let Ok(rd) = fs::read_dir(dir) else { return false };
+        for e in rd.flatten() {
+            *n += 1;
+            let Ok(m) = fs::symlink_metadata(e.path()) else { continue };
+            *bytes += if m.is_file() { m.len() } else { 0 };
+            if *n > SMALL_FILES || *bytes > SMALL_BYTES || (m.is_dir() && (depth > 32 || !walk(&e.path(), n, bytes, depth + 1))) {
+                return false;
+            }
+        }
+        true
+    }
+    walk(top, &mut 0, &mut 0, 0)
+}
+const SMALL_FILES: u64 = 200;
+const SMALL_BYTES: u64 = 16 << 20;
+
 /// What a tree holds: relative path ("" = the top) -> (folder?, size, modified ns). Folders are
 /// compared by being there only (their times change as things are put in them).
 type Listing = BTreeMap<String, (bool, u64, i128)>;
@@ -312,11 +332,8 @@ fn count_and_check(store: &Store, run: &Run, src: &Path, dest_dir: &Path, name: 
     run.files.store(list.values().filter(|v| !v.0).count() as u64, Relaxed);
     let dev = fs::metadata(dest_dir).ok().map(|m| m.dev());
     *lock(&run.dev) = dev;
-    let others: u64 = lock(&RUNS)
-        .values()
-        .filter(|r| !std::ptr::eq(r.as_ref(), run) && dev.is_some() && *lock(&r.dev) == dev)
-        .map(|r| r.left())
-        .sum();
+    let others: u64 =
+        lock(&RUNS).values().filter(|r| !std::ptr::eq(r.as_ref(), run) && dev.is_some() && *lock(&r.dev) == dev).map(|r| r.left()).sum();
     #[cfg(test)]
     let free = lock(&run.knobs).free.or_else(|| free_bytes(dest_dir));
     #[cfg(not(test))]
@@ -372,11 +389,25 @@ pub(crate) struct Transfer {
     src: PathBuf,
     stage: PathBuf,
     dest_dir: PathBuf,
+    /// (bytes, files) counted, kept in the record when the job ends.
+    sizes: (u64, u64),
+}
+
+impl Transfer {
+    fn keep_sizes(&self, store: &Store) {
+        if let Some(mut rec) = store.load_transfers().remove(&self.id) {
+            rec["bytes"] = json!(self.sizes.0);
+            rec["files"] = json!(self.sizes.1);
+            let _ = store.save_transfer(&self.id, &rec);
+        }
+    }
 }
 
 impl Job for Transfer {
     fn prepare(&mut self, store: &Store, run: &Run) -> Result<(), String> {
-        count_and_check(store, run, &self.src, &self.dest_dir, &self.name)
+        let r = count_and_check(store, run, &self.src, &self.dest_dir, &self.name);
+        self.sizes = (run.total.load(Relaxed), run.files.load(Relaxed));
+        r
     }
     fn copy(&mut self, _: &Store, run: &Run) -> Result<(), String> {
         let what = if self.copy { "copy" } else { "move" };
@@ -391,6 +422,7 @@ impl Job for Transfer {
             #[cfg(test)]
             tests::on_round(run, round);
             if !catch_up(&self.src, &self.stage, run).map_err(fail)? {
+                self.sizes = (run.total.load(Relaxed), run.files.load(Relaxed));
                 return Ok(());
             }
             if round > ROUNDS {
@@ -401,6 +433,7 @@ impl Job for Transfer {
         Err(format!("{} keeps changing, so it wasn't {verb}. Nothing was changed. Try again when nothing is using it.", quoted(&self.name)))
     }
     fn finish(&mut self, store: &Store) -> io::Result<Option<PathBuf>> {
+        self.keep_sizes(store);
         loop {
             match store.transfer_step(&self.id)? {
                 Step::More => {}
@@ -409,6 +442,7 @@ impl Job for Transfer {
         }
     }
     fn abort(&mut self, store: &Store, why: &str, cancelled: bool) {
+        self.keep_sizes(store);
         store.recover_transfer(&self.id, why, cancelled);
     }
 }
@@ -503,7 +537,7 @@ impl Store {
             "who": who, "started": now() as i64, "state": "copying", "dir": is_dir,
         });
         self.save_transfer(&id, &rec)?;
-        let job = Transfer { id: id.clone(), copy, name: base_of(src), src: full, stage: self.full(&stage), dest_dir: self.full(&folder) };
+        let job = Transfer { id: id.clone(), copy, name: base_of(src), src: full, stage: self.full(&stage), dest_dir: self.full(&folder), sizes: (0, 0) };
         start(self, &id, job);
         ok(json!({"path": target, "moving": true, "job": id}))
     }
@@ -664,7 +698,11 @@ impl Store {
         let running = lock(&RUNS);
         for (id, rec) in &all {
             if s(rec, "state") != "closed" && !running.contains_key(id) {
-                let why = format!("The server restarted, so {} wasn't {}. Nothing was changed.", quoted(&base_of(s(rec, "src"))), if s(rec, "kind") == "copy" { "copied" } else { "moved" });
+                let why = format!(
+                    "The server restarted, so {} wasn't {}. Nothing was changed.",
+                    quoted(&base_of(s(rec, "src"))),
+                    if s(rec, "kind") == "copy" { "copied" } else { "moved" }
+                );
                 self.recover_transfer(id, &why, false);
             } else if s(rec, "state") == "closed" {
                 // A deletion cut off after the record closed.
@@ -686,16 +724,14 @@ impl Store {
 
     fn transfer_status(&self, id: &str, rec: &Value) -> Value {
         let run = lock(&RUNS).get(id).cloned();
-        let state = if s(rec, "state") == "closed" {
-            s(rec, "result").to_string()
-        } else {
-            run.as_ref().map_or("finishing", |r| r.phase()).to_string()
-        };
-        let n = |f: fn(&Run) -> &AtomicU64| run.as_ref().map_or(0, |r| f(r).load(Relaxed));
+        let state =
+            if s(rec, "state") == "closed" { s(rec, "result").to_string() } else { run.as_ref().map_or("finishing", |r| r.phase()).to_string() };
+        let kept = |k: &str| rec.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let n = |f: fn(&Run) -> &AtomicU64, k: &str| run.as_ref().map_or(kept(k), |r| f(r).load(Relaxed));
         json!({
             "job": id, "kind": rec["kind"], "name": base_of(s(rec, "src")), "from": parent_of(s(rec, "src")),
             "path": rec["target"], "to": parent_of(s(rec, "target")), "state": state,
-            "bytes": n(|r| &r.total), "done": n(|r| &r.done).min(n(|r| &r.total)), "files": n(|r| &r.files),
+            "bytes": n(|r| &r.total, "bytes"), "done": n(|r| &r.done, "bytes").min(n(|r| &r.total, "bytes")), "files": n(|r| &r.files, "files"),
             "message": rec.get("message").cloned().unwrap_or(json!("")), "started": rec["started"],
         })
     }

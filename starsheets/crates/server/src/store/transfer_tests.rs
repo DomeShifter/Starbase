@@ -70,10 +70,14 @@ pub(crate) fn on_round(run: &Run, round: u32) {
 }
 
 fn call_body(store: &Store, method: &str, url: &str, body: &[u8]) -> (u16, Value) {
+    call_if(store, method, url, body, None)
+}
+
+fn call_if(store: &Store, method: &str, url: &str, body: &[u8], if_match: Option<&str>) -> (u16, Value) {
     let (path, query) = url.split_once('?').unwrap_or((url, ""));
     let p: Vec<String> = path.split('/').map(str::to_string).collect();
     let q: HashMap<String, String> = query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    match store.route(method, &p, &q, None, body) {
+    match store.route(method, &p, &q, if_match, body) {
         Ok(Reply::Json(v, code)) => (code, v),
         Ok(Reply::File { .. }) => (200, Value::Null),
         Err(b) => (b.code, json!({"error": b.msg})),
@@ -421,10 +425,7 @@ fn t31_a_folder_that_keeps_changing_is_not_moved() {
     let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
     let v = wait(&store, &id);
     assert_eq!(v["state"], "failed");
-    assert_eq!(
-        v["message"],
-        "\u{201c}Big\u{201d} keeps changing, so it wasn't moved. Nothing was changed. Try again when nothing is using it."
-    );
+    assert_eq!(v["message"], "\u{201c}Big\u{201d} keeps changing, so it wasn't moved. Nothing was changed. Try again when nothing is using it.");
     assert!(count(&dir.join("B")) == 0 && count(&dir.join("A/Big/sub")) == 5);
     let _ = fs::remove_dir_all(&dir);
 }
@@ -435,7 +436,8 @@ fn t32_saves_to_the_old_path_are_refused_and_history_moves_along() {
     let plan = id_of(&store, "A/Big/Plan.xlsx");
     for body in [b"v1".as_slice(), b"v2"] {
         let _g = lock(&LOCK);
-        assert_eq!(call_body(&store, "PUT", &format!("files/{plan}"), body).0, 200);
+        let v = store.version_of(&dir.join("A/Big/Plan.xlsx")).unwrap();
+        assert_eq!(call_if(&store, "PUT", &format!("files/{plan}"), body, Some(&v)).0, 200);
     }
     let versions = call(&store, "GET", &format!("files/{plan}/versions")).1.as_array().map_or(0, Vec::len);
     assert!(versions > 0);
