@@ -85,6 +85,20 @@ pub const SCHEMA_V7: &str = "BEGIN;
     PRAGMA user_version = 7;
     COMMIT;";
 
+/// Merge records (index schema version 10): every merge People makes (by hand, by the batch
+/// merge or by a "Same person?" yes) is kept with what it changed ([`Kept`], as JSON), so the
+/// account that made it can undo its latest one ([`undo`]). Records are never deleted (a later
+/// "Split back out" reads them); undone ones are marked.
+pub const SCHEMA_V10: &str = "BEGIN;
+    CREATE TABLE IF NOT EXISTS merges(
+        id INTEGER PRIMARY KEY, at INTEGER NOT NULL, user TEXT NOT NULL,
+        -- The person everything went into; kept: [`Kept`] as JSON.
+        person INTEGER NOT NULL, undone INTEGER NOT NULL DEFAULT 0, kept TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS merges_user ON merges(user, undone);
+    PRAGMA user_version = 10;
+    COMMIT;";
+
 /// The face finder's version, kept per picture in `faces_done.detect`. Raise it when the finder
 /// changes so that it finds faces it missed before: pictures looked at by an older one are
 /// looked at once more ([`recheck_todo`]), and only new faces are added ([`add_new`]).
@@ -621,35 +635,253 @@ pub fn name(ix: &Index, who: Who, user: &str, name: &str) -> rusqlite::Result<i6
     Ok(p)
 }
 
-/// Puts every face of `from` with `into`. When `into` is a group, it becomes a person first
-/// (named like `from` when that is a person, or unnamed). Returns the person.
-pub fn merge(ix: &Index, from: Who, into: Who) -> rusqlite::Result<i64> {
+/// A face as a merge found it: (id, person, auto, grp, suggest, hidden).
+pub type FaceWas = (i64, Option<i64>, i64, Option<i64>, Option<i64>, i64);
+
+/// What a merge changed, so [`undo`] can put it back (the `kept` JSON of a `merges` row).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Kept {
+    /// Every face it moved, as it was.
+    pub faces: Vec<FaceWas>,
+    /// The people rows it deleted: (id, name, created).
+    pub people: Vec<(i64, String, i64)>,
+    /// Their names (per account): (person, user, name).
+    pub names: Vec<(i64, String, String)>,
+    /// The accounts whose name for the merged person came from a deleted one.
+    pub took: Vec<String>,
+    /// "Not this person" rows of a deleted person: (face, person, moved onto the merged one).
+    pub face_not: Vec<(i64, i64, bool)>,
+    /// The person the merge made out of a group (deleted again when undo leaves it empty).
+    pub made: Option<i64>,
+}
+
+/// Remembers face `id` as it is now (once).
+fn keep_face(c: &Connection, k: &mut Kept, id: i64) -> rusqlite::Result<()> {
+    if k.faces.iter().any(|f| f.0 == id) {
+        return Ok(());
+    }
+    let f = c.query_row("SELECT id, person, auto, grp, suggest, hidden FROM faces WHERE id = ?1", [id], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+    })?;
+    k.faces.push(f);
+    Ok(())
+}
+
+/// Puts faces `ids` with person `p` (remembered in `k` first). `asked`: the answer to "Same
+/// person?": a face someone said isn't `p` stays out, and taken-out faces count again.
+fn move_faces(c: &Connection, k: &mut Kept, ids: &[i64], p: i64, asked: bool) -> rusqlite::Result<()> {
+    for &id in ids {
+        if asked && c.query_row("SELECT 1 FROM face_not WHERE face = ?1 AND person = ?2", params![id, p], |_| Ok(())).optional()?.is_some() {
+            continue;
+        }
+        keep_face(c, k, id)?;
+        let hidden = if asked { ", hidden = 0" } else { "" };
+        c.execute(&format!("UPDATE faces SET person = ?1, auto = 0, grp = NULL, suggest = NULL{hidden} WHERE id = ?2"), params![p, id])?;
+    }
+    Ok(())
+}
+
+/// One step of a merge: every face of `from` with `into` (a group becomes a person first, and a
+/// person merged into a group goes the other way, so the named one is kept). Returns the person.
+fn merge_step(ix: &Index, k: &mut Kept, from: Who, into: Who, asked: bool) -> rusqlite::Result<i64> {
     let c = conn(ix);
-    // Keep the named one: merging a person into a group goes the other way.
     let (from, into) = match (from, into) {
         (Who::Person(_), Who::Group(_) | Who::Loose(_)) => (into, from),
         x => x,
     };
     let p = match into {
         Who::Person(p) => p,
-        Who::Group(_) | Who::Loose(_) => name(ix, into, "", "")?,
+        Who::Group(_) | Who::Loose(_) => {
+            for id in ids_of(c, into)? {
+                keep_face(c, k, id)?;
+            }
+            let p = name(ix, into, "", "")?;
+            k.made.get_or_insert(p);
+            p
+        }
     };
-    for id in ids_of(c, from)? {
-        c.execute("UPDATE faces SET person = ?1, auto = 0, grp = NULL, suggest = NULL WHERE id = ?2", params![p, id])?;
-    }
+    move_faces(c, k, &ids_of(c, from)?, p, asked)?;
     if let Who::Person(old) = from
         && old != p
     {
-        c.execute("UPDATE face_not SET person = ?1 WHERE person = ?2", params![p, old])?;
+        // "Not this person" for the old one holds for the merged one too.
+        let mut st = c.prepare("SELECT face FROM face_not WHERE person = ?1")?;
+        let nots: Vec<i64> = st.query_map([old], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        for face in nots {
+            let moved = c.execute("UPDATE OR IGNORE face_not SET person = ?1 WHERE face = ?2 AND person = ?3", params![p, face, old])? > 0;
+            c.execute("DELETE FROM face_not WHERE face = ?1 AND person = ?2", params![face, old])?;
+            k.face_not.push((face, old, moved));
+        }
         // Each account keeps its name for the merged person (or takes the one it gave `from`).
-        c.execute(
-            "INSERT OR IGNORE INTO person_names(person, user, name) SELECT ?1, user, name FROM person_names WHERE person = ?2",
-            params![p, old],
-        )?;
+        let mut st = c.prepare("SELECT user, name FROM person_names WHERE person = ?1")?;
+        let names: Vec<(String, String)> = st.query_map([old], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        for (user, n) in names {
+            if c.execute("INSERT OR IGNORE INTO person_names(person, user, name) VALUES(?1, ?2, ?3)", params![p, user, n])? > 0 {
+                k.took.push(user.clone());
+            }
+            k.names.push((old, user, n));
+        }
         c.execute("DELETE FROM person_names WHERE person = ?1", [old])?;
+        if let Some(row) =
+            c.query_row("SELECT id, name, created FROM people WHERE id = ?1", [old], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?
+        {
+            k.people.push(row);
+        }
         c.execute("DELETE FROM people WHERE id = ?1", [old])?;
     }
     Ok(p)
+}
+
+/// Runs `f` in a savepoint: all of it is kept, or none of it.
+fn atomic<T>(ix: &Index, name: &str, f: impl FnOnce() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+    let c = conn(ix);
+    c.execute_batch(&format!("SAVEPOINT {name}"))?;
+    let r = f();
+    c.execute_batch(&if r.is_ok() { format!("RELEASE {name}") } else { format!("ROLLBACK TO {name}; RELEASE {name}") })?;
+    r
+}
+
+/// Writes the merge record (in the merge's savepoint). Returns its id.
+fn record(c: &Connection, user: &str, p: i64, k: &Kept) -> rusqlite::Result<i64> {
+    let kept = serde_json::to_string(k).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    c.execute("INSERT INTO merges(at, user, person, kept) VALUES(?1, ?2, ?3, ?4)", params![now(), user, p, kept])?;
+    Ok(c.last_insert_rowid())
+}
+
+/// Puts every face of each of `froms` with `into`, as one change made by `user` (kept in
+/// `merges`, all or nothing). When `into` is a group and one of `froms` is a person, that
+/// person is kept instead (the named one wins); a group kept becomes a person. Returns the
+/// person and the merge record.
+pub fn merge_many(ix: &Index, user: &str, froms: &[Who], into: Who) -> rusqlite::Result<(i64, i64)> {
+    let mut all: Vec<Who> = vec![into];
+    for &w in froms {
+        if !all.contains(&w) {
+            all.push(w);
+        }
+    }
+    if all.len() < 2 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    if !matches!(into, Who::Person(_))
+        && let Some(i) = all.iter().position(|w| matches!(w, Who::Person(_)))
+    {
+        all.swap(0, i);
+    }
+    atomic(ix, "merge", || {
+        let mut k = Kept::default();
+        let mut target = all[0];
+        for &from in &all[1..] {
+            if from != target {
+                target = Who::Person(merge_step(ix, &mut k, from, target, false)?);
+            }
+        }
+        let Who::Person(p) = target else { return Err(rusqlite::Error::QueryReturnedNoRows) };
+        Ok((p, record(conn(ix), user, p, &k)?))
+    })
+}
+
+/// [`merge_many`] of one, without an account (tests). Returns the person.
+#[cfg(test)]
+pub fn merge(ix: &Index, from: Who, into: Who) -> rusqlite::Result<i64> {
+    merge_many(ix, "", &[from], into).map(|(p, _)| p)
+}
+
+/// How an undo went.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Undo {
+    /// Put back: the person the merge had made.
+    Done(i64),
+    /// No such merge of this account.
+    Gone,
+    /// Already undone.
+    Undone,
+    /// The account made another merge since (only the latest is undone).
+    Newer,
+    /// None of its faces are still with the merged person.
+    Changed,
+}
+
+/// Undoes merge `id` of `user`, when it is that account's latest one not undone: the faces
+/// still with the merged person go back to where they were (a regroup never moves them: they
+/// are not `auto`), with the people, names and "not this person" rows the merge deleted.
+pub fn undo(ix: &Index, user: &str, id: i64) -> rusqlite::Result<Undo> {
+    let c = conn(ix);
+    let Some((p, undone, kept)) = c
+        .query_row("SELECT person, undone, kept FROM merges WHERE id = ?1 AND user = ?2", params![id, user], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
+        })
+        .optional()?
+    else {
+        return Ok(Undo::Gone);
+    };
+    if undone != 0 {
+        return Ok(Undo::Undone);
+    }
+    let last: Option<i64> = c.query_row("SELECT MAX(id) FROM merges WHERE user = ?1 AND undone = 0", [user], |r| r.get(0))?;
+    if last != Some(id) {
+        return Ok(Undo::Newer);
+    }
+    let k: Kept = serde_json::from_str(&kept).map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))?;
+    atomic(ix, "undo", || {
+        let mut back = 0;
+        for (fid, person, auto, grp, suggest, hidden) in &k.faces {
+            back += c.execute(
+                "UPDATE faces SET person = ?2, auto = ?3, grp = ?4, suggest = ?5, hidden = ?6 WHERE id = ?1 AND person = ?7 AND auto = 0 AND hidden IN (0, 2)",
+                params![fid, person, auto, grp, suggest, hidden, p],
+            )?;
+        }
+        if back == 0 {
+            return Ok(Undo::Changed);
+        }
+        for (pid, n, created) in &k.people {
+            c.execute("INSERT OR IGNORE INTO people(id, name, created) VALUES(?1, ?2, ?3)", params![pid, n, created])?;
+        }
+        for (pid, u, n) in &k.names {
+            c.execute("INSERT OR IGNORE INTO person_names(person, user, name) VALUES(?1, ?2, ?3)", params![pid, u, n])?;
+        }
+        for u in &k.took {
+            c.execute("DELETE FROM person_names WHERE person = ?1 AND user = ?2", params![p, u])?;
+        }
+        for (face, old, moved) in &k.face_not {
+            c.execute("INSERT OR IGNORE INTO face_not(face, person) VALUES(?1, ?2)", params![face, old])?;
+            if *moved {
+                c.execute("DELETE FROM face_not WHERE face = ?1 AND person = ?2", params![face, p])?;
+            }
+        }
+        if let Some(m) = k.made
+            && c.query_row("SELECT 1 FROM faces WHERE person = ?1 LIMIT 1", [m], |_| Ok(())).optional()?.is_none()
+        {
+            c.execute("DELETE FROM person_names WHERE person = ?1", [m])?;
+            c.execute("DELETE FROM face_not WHERE person = ?1", [m])?;
+            c.execute("DELETE FROM people WHERE id = ?1", [m])?;
+        }
+        c.execute("UPDATE merges SET undone = 1 WHERE id = ?1", [id])?;
+        Ok(Undo::Done(p))
+    })
+}
+
+/// The mean embedding of each person, group and loose face of `model` People shows, from at
+/// most [`MAX_GROUP`] faces each, counting only faces in thumbnails `seen` says yes to.
+pub fn means(ix: &Index, model: &str, seen: &dyn Fn(&str) -> bool) -> rusqlite::Result<HashMap<Who, Vec<f32>>> {
+    let mut st = conn(ix).prepare(&format!("SELECT id, thumb, person, grp, emb FROM faces WHERE model = ?1 AND {SHOWN}"))?;
+    let mut rows = st.query([model])?;
+    let mut sums: HashMap<Who, (Vec<f32>, usize)> = HashMap::new();
+    while let Some(r) = rows.next()? {
+        let thumb: String = r.get(1)?;
+        if !seen(&thumb) {
+            continue;
+        }
+        let (id, person, grp): (i64, Option<i64>, Option<i64>) = (r.get(0)?, r.get(2)?, r.get(3)?);
+        let who = person.map(Who::Person).or(grp.map(Who::Group)).unwrap_or(Who::Loose(id));
+        let e = blob_to_emb(&r.get::<_, Vec<u8>>(4)?);
+        let s = sums.entry(who).or_insert_with(|| (vec![0.0; e.len()], 0));
+        if s.1 < MAX_GROUP && s.0.len() == e.len() {
+            let norm = e.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
+            s.0.iter_mut().zip(&e).for_each(|(a, b)| *a += b / norm);
+            s.1 += 1;
+        }
+    }
+    Ok(sums.into_iter().map(|(w, (v, _))| (w, v)).collect())
 }
 
 /// Takes face `face` out of `who`. Out of a person it is a new face again: its own unnamed
@@ -673,33 +905,43 @@ pub fn remove(ix: &Index, who: Who, face: i64) -> rusqlite::Result<bool> {
 }
 
 /// The answer to "Same person?" for face `face` (with its group, when it is in one) and person
-/// `p`. Yes: they join `p`. No: "not this person", never asked or joined again. False when the
-/// face is already someone's or `p` is gone.
-pub fn answer(ix: &Index, face: i64, p: i64, yes: bool) -> rusqlite::Result<bool> {
+/// `p`. Yes: they join `p` (a merge by `user`, kept like any other, so it can be undone). No:
+/// "not this person", never asked or joined again. None when the face is already someone's or
+/// `p` is gone; otherwise the merge record (0 for a no).
+pub fn answer_by(ix: &Index, user: &str, face: i64, p: i64, yes: bool) -> rusqlite::Result<Option<i64>> {
     let c = conn(ix);
-    let Some(f) = self::face(ix, face)?.filter(|f| f.state != IGNORED && f.state != NOT_FACE) else { return Ok(false) };
+    let Some(f) = self::face(ix, face)?.filter(|f| f.state != IGNORED && f.state != NOT_FACE) else { return Ok(None) };
     let known: Option<i64> = c.query_row("SELECT id FROM people WHERE id = ?1", [p], |r| r.get(0)).optional()?;
     if f.person.is_some() || known.is_none() {
-        return Ok(false);
+        return Ok(None);
     }
-    let ids = match f.grp {
-        Some(g) => ids_of(c, Who::Group(g))?,
-        None => vec![face],
-    };
-    for id in ids {
-        let not: Option<i64> = c.query_row("SELECT face FROM face_not WHERE face = ?1 AND person = ?2", params![id, p], |r| r.get(0)).optional()?;
-        if yes && not.is_some() {
-            // Someone said this face isn't `p`: the rest of its group joins, it doesn't.
-            continue;
-        }
-        if yes {
-            c.execute("UPDATE faces SET person = ?1, auto = 0, grp = NULL, suggest = NULL, hidden = 0 WHERE id = ?2", params![p, id])?;
-        } else {
-            c.execute("INSERT OR IGNORE INTO face_not(face, person) VALUES(?1, ?2)", params![id, p])?;
-            c.execute("UPDATE faces SET suggest = NULL WHERE id = ?1 AND suggest = ?2", params![id, p])?;
-        }
+    let from = f.grp.map_or(Who::Loose(face), Who::Group);
+    if yes {
+        // Someone said a face isn't `p`: the rest of its group joins, it doesn't.
+        return atomic(ix, "merge", || {
+            let mut k = Kept::default();
+            let ids = match from {
+                Who::Group(_) => ids_of(c, from)?,
+                _ => vec![face],
+            };
+            move_faces(c, &mut k, &ids, p, true)?;
+            Ok(Some(record(c, user, p, &k)?))
+        });
     }
-    Ok(true)
+    for id in match from {
+        Who::Group(_) => ids_of(c, from)?,
+        _ => vec![face],
+    } {
+        c.execute("INSERT OR IGNORE INTO face_not(face, person) VALUES(?1, ?2)", params![id, p])?;
+        c.execute("UPDATE faces SET suggest = NULL WHERE id = ?1 AND suggest = ?2", params![id, p])?;
+    }
+    Ok(Some(0))
+}
+
+/// [`answer_by`] without an account: whether it was answered.
+#[cfg(test)]
+pub fn answer(ix: &Index, face: i64, p: i64, yes: bool) -> rusqlite::Result<bool> {
+    answer_by(ix, "", face, p, yes).map(|r| r.is_some())
 }
 
 /// Marks faces `ids` as [`IGNORED`] or [`NOT_FACE`]: out of their person or group (a face that

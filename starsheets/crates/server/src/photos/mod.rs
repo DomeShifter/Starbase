@@ -49,6 +49,7 @@ pub mod locked;
 pub mod ml;
 pub mod model;
 pub mod people;
+mod people_merge;
 pub mod raw;
 pub mod routes;
 mod scan_now;
