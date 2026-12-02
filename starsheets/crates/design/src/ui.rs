@@ -18,14 +18,14 @@ pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};
 mod view_bar;
 pub use view_bar::*;
-mod info_card;
 pub mod chip;
+mod info_card;
 pub mod people_picker;
 pub mod slider;
 pub use slider::{DARK_RAIL, Fill, Slider, slider_row};
 pub mod version_history;
-pub use info_card::info_card;
 pub use chip::{ChipIcon, ChipTone, LABEL_COLOURS, due_chip, icon_chip, label_chip, label_chip_removable, label_colour_swatches, label_colours};
+pub use info_card::info_card;
 pub mod calendar;
 pub use calendar::{Calendar, CalendarOut, calendar};
 
