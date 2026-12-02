@@ -49,12 +49,8 @@ fn face_card(f: &Json) -> Option<FaceCard> {
     })
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Ask {
-    #[default]
-    None,
-    Merge,
-}
+#[path = "people_merge.rs"]
+mod merge;
 
 #[derive(Default)]
 pub(in crate::home) struct People {
@@ -71,7 +67,8 @@ pub(in crate::home) struct People {
     pub state: Json,
     pub faces: Vec<FaceCard>,
     text: String,
-    ask: Ask,
+    /// "This is also…": the picker, its confirm and the Undo bar (people_merge.rs).
+    pub merge: merge::Merge,
     /// When the list was last asked for again while models download (seconds, egui time).
     poll: f64,
     /// The card whose name is being typed in place on the People list (its id), and whether
@@ -144,7 +141,7 @@ impl People {
                 .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "face": c.face, "cover": c.cover.as_ref().map(|x| &x.0)}))
                 .collect::<Vec<_>>()
         };
-        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.ask == Ask::Merge, "questions": self.asking().len(), "skipped": self.skipped.len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "off_page": off_page(&self.state)})
+        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "questions": self.asking().len(), "skipped": self.skipped.len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "off_page": off_page(&self.state)})
     }
 
     /// The questions not skipped, at most [`QUESTIONS`].
@@ -305,14 +302,18 @@ impl PhotoMode {
         self.card_name(ui, ctx, store, c, n, Rect::from_min_size(rect.min + vec2(house::M, top), vec2(CARD_FACE, NAME_H)));
         let count = Rect::from_min_size(rect.min + vec2(house::M, top + NAME_H + house::XS), vec2(CARD_FACE, 14.0));
         one_line(&p, count.center_top(), &pictures(c.count), CARD_FACE, house::NOTE, theme::text_dim());
-        let mut mark = None;
+        let (mut mark, mut also) = (None, false);
         resp.context_menu(|ui| {
             house::menu(ui, 220.0);
+            also = menu_row_at(ui, ctx, "call_merge", ALSO, "people:ctx-merge");
             mark = mark_rows(ui, ctx, "Ignore group");
             house::target(ctx, "people:card-menu", ui.min_rect());
         });
         if let Some(act) = mark {
             self.people_post(ctx, store, &format!("api/photos/people/{}/{act}", c.id), json!({}));
+        }
+        if also {
+            self.merge_open(ctx, store, c);
         }
         resp.clicked()
     }
@@ -460,7 +461,7 @@ impl PhotoMode {
         self.pics.clear();
         self.viewer = None;
         self.alb.ppl.faces.clear();
-        self.alb.ppl.ask = Ask::None;
+        self.alb.ppl.merge = Default::default();
         self.alb.ppl.editing = None;
         self.loading = true;
         let key = c.id.clone();
@@ -514,6 +515,7 @@ impl PhotoMode {
         {
             self.error = None;
         }
+        self.merge_ui(&ctx, store);
         if let Some(c) = self.alb.open.clone() {
             self.person_ui(ui, &ctx, store, &c);
             return;
@@ -726,7 +728,7 @@ impl PhotoMode {
     /// Back from a person's page to the list.
     fn person_close(&mut self) {
         self.alb.open = None;
-        self.alb.ppl.ask = Ask::None;
+        self.alb.ppl.merge = Default::default();
         self.alb.ppl.editing = None;
         self.alb.ppl.selected.clear();
         self.alb.ppl.confirm = None;
@@ -933,21 +935,21 @@ impl PhotoMode {
         self.remove_dialog(ctx, store, c);
     }
 
-    /// A person's page: "‹ People", the name as a title you click to rename, the count, a More
-    /// menu (Rename, Merge with…), the faces and then the same grid as Photos.
+    /// A person's page (card 182 frames 2.1-2.4): "People ›", then the round face beside the name
+    /// (click to rename) and, under it, the count, the filled "This is also…", Slideshow and ⋮
+    /// (Rename, Not Sam: remove faces, Hide Sam; Slideshow too at 640); then the faces and the
+    /// same grid as Photos.
     fn person_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, c: &Card) {
         let url = format!("api/photos/people/{}", c.id);
-        let back = ui.add(house::quiet_with(Some("chevron_left"), "People", false));
+        let back = ui.add(house::quiet_with(None, "People ›", false));
         house::target(ctx, "people:back", back.rect);
         if back.clicked() {
             self.person_close();
             return;
         }
         ui.add_space(house::S);
-        let mut gone = None;
-        let mut slideshow = false;
-        // The title row (card 127 step 11): round face, name (click to rename) and count on the
-        // left; Slideshow and ⋮ (Merge, Hide, Not this person) as house buttons on the right.
+        let narrow = ui.available_width() < PAGE_NARROW;
+        let mut act = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = house::M;
             let (fr, _) = ui.allocate_exact_size(vec2(PERSON_FACE, PERSON_FACE), Sense::hover());
@@ -956,89 +958,78 @@ impl PhotoMode {
                 let p = ui.painter_at(fr);
                 self.face_ui(ctx, store, &p, (id, v, bx), c.face, fr.center(), PERSON_FACE / 2.0);
             }
-            if self.alb.ppl.editing.as_deref() == Some(c.id.as_str()) {
-                self.name_box(ui, ctx, store, c, None, &["name field", "people:title"]);
-            } else {
-                let col = if c.name.is_empty() { theme::text_dim() } else { theme::text() };
-                let t = ui
-                    .add(egui::Label::new(RichText::new(shown_name(&c.name)).size(house::TITLE).color(col)).sense(Sense::click()))
-                    .on_hover_cursor(egui::CursorIcon::Text)
-                    .on_hover_text("Click to rename");
-                house::target(ctx, "people:title", t.rect);
-                if t.clicked() {
-                    self.start_naming(c);
+            ui.vertical(|ui| {
+                if self.alb.ppl.editing.as_deref() == Some(c.id.as_str()) {
+                    self.name_box(ui, ctx, store, c, None, &["name field", "people:title"]);
+                } else {
+                    let col = if c.name.is_empty() { theme::text_dim() } else { theme::text() };
+                    let t = ui
+                        .add(egui::Label::new(RichText::new(page_title(&c.name)).size(house::TITLE).color(col)).sense(Sense::click()))
+                        .on_hover_cursor(egui::CursorIcon::Text)
+                        .on_hover_text("Click to rename");
+                    house::target(ctx, "people:title", t.rect);
+                    if t.clicked() {
+                        self.start_naming(c);
+                    }
                 }
-            }
-            let count = ui.label(RichText::new(pictures(c.count)).size(house::NOTE).color(theme::text_dim()));
-            house::target(ctx, "people:count", count.rect);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let busy = self.alb.ppl.ask == Ask::Merge || self.alb.ppl.picking;
-                let more = house::icon_button(ui, "more_vert", "More", busy);
-                house::target(ctx, "people:more", more.rect);
-                let mut picked = None;
-                egui::Popup::menu(&more).show(|ui| {
-                    house::menu(ui, 220.0);
-                    for (i, (icon, label, target)) in PERSON_MENU.iter().enumerate() {
-                        if menu_row_at(ui, ctx, icon, label, target) {
-                            picked = Some(i);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = house::S;
+                    let count = ui.label(RichText::new(pictures(c.count)).size(house::NOTE).color(theme::text_dim()));
+                    house::target(ctx, "people:count", count.rect);
+                    ui.add_space(house::S);
+                    let busy = self.alb.ppl.merge.from.is_some() || self.alb.ppl.picking;
+                    let also = ui.add_enabled(!busy, house::primary_in(ALSO, theme::BLUE));
+                    house::target(ctx, "people:also", also.rect);
+                    if also.clicked() {
+                        act = Some(PageAct::Also);
+                    }
+                    if !narrow {
+                        let s = ui.add_enabled(!self.pics.is_empty(), house::secondary_in("▶ Slideshow", theme::BLUE));
+                        house::target(ctx, "people:slideshow", s.rect);
+                        if s.clicked() {
+                            act = Some(PageAct::Slideshow);
                         }
                     }
+                    let more = house::icon_button(ui, "more_vert", "More", busy);
+                    house::target(ctx, "people:more", more.rect);
+                    egui::Popup::menu(&more).show(|ui| {
+                        house::menu(ui, 240.0);
+                        for (icon, label, target, a) in person_menu(&c.name, narrow) {
+                            if a == PageAct::Hide {
+                                ui.separator();
+                            }
+                            if menu_row_at(ui, ctx, icon, &label, target) {
+                                act = Some(a);
+                            }
+                        }
+                        house::target(ctx, "people:menu", ui.min_rect());
+                    });
                 });
-                match picked {
-                    Some(0) => self.alb.ppl.ask = Ask::Merge,
-                    Some(1) => gone = Some("ignore"),
-                    Some(_) => {
-                        self.alb.ppl.ask = Ask::None;
-                        self.alb.ppl.selected.clear();
-                        self.alb.ppl.picking = true;
-                    }
-                    None => {}
-                }
-                let s = ui.add_enabled(!self.pics.is_empty(), house::secondary_in("Slideshow", theme::BLUE));
-                house::target(ctx, "people:slideshow", s.rect);
-                slideshow = s.clicked();
             });
         });
-        if slideshow {
-            self.slideshow(ctx);
-        }
-        if let Some(act) = gone {
-            // The group leaves People: back to the list, then mark it.
-            self.person_close();
-            // By the page's faces: after one face left, the group itself may already be gone
-            // (regrouped), so its id would no longer be found (verify of #183).
-            let ids: Vec<i64> = self.alb.ppl.faces.iter().map(|f| f.face).collect();
-            if ids.is_empty() {
-                self.people_post(ctx, store, &format!("{url}/{act}"), json!({}));
-            } else {
-                self.people_post(ctx, store, &format!("api/photos/people/faces/{act}"), json!({"faces": ids}));
+        match act {
+            Some(PageAct::Also) => self.merge_open(ctx, store, c),
+            Some(PageAct::Slideshow) => self.slideshow(ctx),
+            Some(PageAct::Rename) => self.start_naming(c),
+            Some(PageAct::NotThis) => {
+                self.alb.ppl.merge = Default::default();
+                self.alb.ppl.selected.clear();
+                self.alb.ppl.picking = true;
             }
-            return;
-        }
-        if self.alb.ppl.ask == Ask::Merge {
-            ui.add_space(house::S);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("The same person as:").size(house::NOTE).color(theme::text_dim()));
-                if ui.add(house::quiet("Cancel")).clicked() {
-                    self.alb.ppl.ask = Ask::None;
+            Some(PageAct::Hide) => {
+                // The group leaves People: back to the list, then mark it.
+                self.person_close();
+                // By the page's faces: after one face left, the group itself may already be gone
+                // (regrouped), so its id would no longer be found (verify of #183).
+                let ids: Vec<i64> = self.alb.ppl.faces.iter().map(|f| f.face).collect();
+                if ids.is_empty() {
+                    self.people_post(ctx, store, &format!("{url}/ignore"), json!({}));
+                } else {
+                    self.people_post(ctx, store, "api/photos/people/faces/ignore", json!({"faces": ids}));
                 }
-            });
-            let others: Vec<Card> = self.alb.ppl.named.iter().chain(&self.alb.ppl.groups).filter(|o| o.id != c.id).cloned().collect();
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(house::S, house::S);
-                for o in others.iter().take(60) {
-                    let label = if o.name.is_empty() { format!("Unnamed ({})", o.count) } else { o.name.clone() };
-                    if self.pill(ui, &label, false) {
-                        self.people_post(ctx, store, &format!("{url}/merge"), json!({"into": o.id}));
-                        if let Some(op) = self.alb.open.as_mut()
-                            && op.name.is_empty()
-                        {
-                            op.name = o.name.clone();
-                        }
-                        self.alb.ppl.ask = Ask::None;
-                    }
-                }
-            });
+                return;
+            }
+            None => {}
         }
         ui.add_space(house::M);
         self.faces_grid(ui, ctx, store, c);
@@ -1117,13 +1108,41 @@ fn menu_row_at(ui: &mut Ui, ctx: &egui::Context, icon: &str, label: &str, target
     hit
 }
 
-/// A person page's ⋮ menu, in order: Merge (pick the other person), Hide (the group leaves
-/// People, as "Ignore"), Not this person (click the faces to take out). Icon, label, target.
-const PERSON_MENU: [(&str, &str, &str); 3] = [
-    ("call_split", "Merge with…", "people:menu-merge"),
-    ("visibility_off", "Hide", "people:menu-hide"),
-    ("close", "Not this person", "people:menu-not"),
-];
+/// The main button on a person's page and on a card's right-click menu.
+const ALSO: &str = "This is also…";
+/// Below this width the person page's Slideshow moves into ⋮ (frame 2.4).
+const PAGE_NARROW: f32 = 560.0;
+
+/// What the person page's buttons and ⋮ menu do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageAct {
+    Also,
+    Slideshow,
+    Rename,
+    NotThis,
+    Hide,
+}
+
+/// A person page's ⋮ menu (frame 2.2), in order: (Slideshow at 640), Rename (Add a name when not
+/// named), Not Sam: remove faces (click the faces to take out), a line, Hide Sam (the group
+/// leaves People). Icon, label, target, action.
+fn person_menu(name: &str, narrow: bool) -> Vec<(&'static str, String, &'static str, PageAct)> {
+    let who = if name.trim().is_empty() { "this person" } else { name };
+    let mut out = Vec::new();
+    if narrow {
+        out.push(("slideshow", "Slideshow".to_string(), "people:menu-slideshow", PageAct::Slideshow));
+    }
+    let rename = if name.trim().is_empty() { "Add a name" } else { "Rename" };
+    out.push(("edit", rename.to_string(), "people:menu-rename", PageAct::Rename));
+    out.push(("close", format!("Not {who}: remove faces"), "people:menu-not", PageAct::NotThis));
+    out.push(("visibility_off", format!("Hide {who}"), "people:menu-hide", PageAct::Hide));
+    out
+}
+
+/// A person page's title: the name, or "Not named yet" (frame 2, not-named page).
+fn page_title(name: &str) -> &str {
+    if name.trim().is_empty() { "Not named yet" } else { name }
+}
 
 /// How a person without a name is shown, everywhere (cards, person page).
 fn shown_name(name: &str) -> &str {
@@ -1227,13 +1246,17 @@ mod tests {
     }
 
     #[test]
-    fn person_menu_has_merge_hide_and_not_this_person() {
-        let labels: Vec<&str> = PERSON_MENU.iter().map(|m| m.1).collect();
-        assert_eq!(labels, ["Merge with…", "Hide", "Not this person"]);
-        for (icon, _, target) in PERSON_MENU {
+    fn person_menu_has_rename_not_and_hide() {
+        let labels = |name, narrow| person_menu(name, narrow).into_iter().map(|m| m.1).collect::<Vec<_>>();
+        assert_eq!(labels("Sam", false), ["Rename", "Not Sam: remove faces", "Hide Sam"]);
+        assert_eq!(labels("", false), ["Add a name", "Not this person: remove faces", "Hide this person"]);
+        assert_eq!(labels("Sam", true)[0], "Slideshow");
+        for (icon, _, target, _) in person_menu("Sam", true) {
             assert!(crate::icons::has(icon), "icon {icon}");
             assert!(target.starts_with("people:menu-"));
         }
+        assert!(crate::icons::has("call_merge"));
+        assert_eq!(page_title(""), "Not named yet");
     }
 
     #[test]

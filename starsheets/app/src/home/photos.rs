@@ -257,6 +257,11 @@ pub(super) enum Got {
     Changed,
     /// A person changed (people.rs): what the opened one is called now.
     PersonIs(Option<String>),
+    /// "This is also…" (people_merge.rs): the entries most like one (its id), a merge's answer
+    /// (with the Undo bar's words and the kept one's name), an undo done.
+    Alike(String, Json),
+    Merged(Json, String, String),
+    Unmerged,
     /// Pictures went into an album (pick.rs): the album, how many were new, how many were asked.
     Added(albums::Card, u64, u64, Vec<String>),
     /// The "Add photos" picker's list (pick.rs).
@@ -888,6 +893,9 @@ impl PhotoMode {
                 Got::Dups(f, v) => self.dups.take(&f, &v),
                 Got::Changed => self.alb.changed(ctx, store, &self.library_inbox),
                 Got::PersonIs(id) => self.people_changed(ctx, store, id),
+                Got::Alike(id, v) => self.take_alike(&id, &v),
+                Got::Merged(v, words, name) => self.merged(ctx, store, &v, words, name),
+                Got::Unmerged => self.unmerged(ctx, store),
                 Got::Added(c, n, asked, ids) => self.added(ctx, store, c, n, asked, ids),
                 Got::Picker(v) => self.take_picker(&v),
                 Got::LockedState(v) => self.take_locked(ctx, &v),
