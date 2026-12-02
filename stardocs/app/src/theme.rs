@@ -26,8 +26,6 @@ pub(crate) struct Palette {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub accent: Color32,
     pub notice: Color32,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub error: Color32,
 }
 
 use starbase_design::current::docs as d;
@@ -53,7 +51,6 @@ static LIGHT: Palette = Palette {
     active: rgb(d::LIGHT.active),
     accent: rgb(d::LIGHT.accent),
     notice: rgb(d::LIGHT.notice),
-    error: rgb(d::LIGHT.error),
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -72,7 +69,6 @@ static DARK: Palette = Palette {
     active: rgb(d::DARK.active),
     accent: rgb(d::DARK.accent),
     notice: rgb(d::DARK.notice),
-    error: rgb(d::DARK.error),
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -153,6 +149,7 @@ fn after_pass(ctx: &egui::Context) {
             for i in 0..list.next_idx().0 {
                 list.mutate_shape(egui::layers::ShapeIdx(i), |cs| {
                     match l.order {
+                        Order::Tooltip if starbase_design::ui::message_bar::is_bar_layer(l.id) => {}
                         Order::Tooltip => {
                             if restyle_tip(&mut cs.shape, tip_fill) {
                                 cs.clip_rect = cs.clip_rect.expand2(vec2(8.0, 4.0));
