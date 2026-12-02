@@ -1,109 +1,115 @@
-"""Real-input check of card 182 step 2 (person page + "This is also…" picker + Undo), Chromium + Firefox, 1280 and 640.
+#!/usr/bin/env python3
+# Last updated: 2026-12-02T10:13:12Z
+"""Real-input check of card 182 step 2 (person page + "This is also…" picker + Undo), as the FAMILY account bob.
+Usage: card182_people_merge_input.py URL [--browser chromium|firefox] [--mock ~/.cache/mockups/card182-people/index.html]
+Seed first: card182_people_merge_api_check.py URL --user bob --password bobspassword --pics DIR --owner ada
+--owner-password adapassword (faces found). This script names one group "Mae" (API) when nobody is called Mae.
+Per width 1280, 960, 640: Drive > Photos > People (photos:menu:view:people); open a not-named group; ⋮ (people:more)
+opens its menu; "This is also…" (people:also) opens the picker with Merge disabled; type Mae -> only Mae; pick
+(people:pick:0) -> Merge enabled; Merge -> confirm; Merge (people:merge-confirm-go) -> bar "Merged … · Undo", People
+one entry fewer; Undo (message-bar:action) -> "Merge undone", count back. Right-click a card -> its menu's
+"This is also…" (people:ctx-merge) opens the picker. Smoke: click the list, wheel-scroll (a card moves), type in
+the search box (query == "zz"). Shots <browser>-<w>-{list,page,menu,picker,confirm,undo}; with --mock also the
+mockup frames mock-<n.k>.png (2.1 2.2 2.4 3.1 3.2 3.3 7.1). Exit 1 on any FAIL; missing data = FAIL."""
+import json, os, sys, time
 
-Run:  ~/.claude/tools/starbase-browser-kit run card182p2 testing/card182_people_merge_input.py [firefox]
-Needs a People list with a person named "Mae" and at least one one-face not-named group (NASA seed,
-testing/seed.py; name one group "Mae" first, e.g. through the API check card182_people_merge_api_check.py).
-UNRUN when written (build helper): the verify helper fixes up whatever the live hook shows differently.
-
-Steps, per size (1280x800, 640x800):
- 1. Photos > People; note the list count (named + groups). Open a not-named group with 1 picture.
- 2. Click "This is also…" (target people:also): the picker opens (hook people.merge.open), Merge disabled
-    (people.merge.can_merge false, target people:merge-go).
- 3. Type "Mae" in people:merge-search: tiles = only Mae (people.merge.tiles), no not-named tiles.
- 4. Click the Mae tile (people:pick:0): can_merge true; footer "Picked: Mae · N pictures".
- 5. Merge -> confirm (people.merge.confirm) -> Merge (people:merge-confirm-go): message bar
-    "Merged 1 picture into Mae" with Undo; the list count dropped by 1.
- 6. Undo (message-bar:action): "Merge undone"; count back. 7. Merge again: count drops by 1.
- Smoke: click into the photo grid, type in the search box, wheel-scroll the page; each asserted.
-Shots: card182p2-<browser>-<w>-{page,picker,confirm,undo}.png. Exit code 1 on any FAIL."""
-import json
-import sys
-
-from starbase_browser import session
-
-FAILS = []
-BROWSER = sys.argv[1] if len(sys.argv) > 1 else "chromium"
+FRAMES = ["2.1", "2.2", "2.4", "3.1", "3.2", "3.3", "7.1"]
 
 
-def check(ok, what):
-    print(("PASS " if ok else "FAIL ") + what, flush=True)
-    if not ok:
-        FAILS.append(what)
+def main():
+    from starbase_ui import Session
+    a = [x for x in sys.argv[1:] if x != "--remote"]
+    opt = lambda k, d: a[a.index(k) + 1] if k in a else d
+    base, br = a[0].rstrip("/"), opt("--browser", "chromium")
+    res = []
+    def rec(n, ok, d=""): res.append(bool(ok)); print(("PASS " if ok else "FAIL ") + n, str(d)[:300], flush=True)
+    with Session(br, base=base, theme="dark") as s:
+        if os.path.exists("mock.html"):
+            s.pg.set_viewport_size({"width": 1600, "height": 1000})
+            s.pg.goto("file://" + os.path.abspath("mock.html")); time.sleep(2)
+            for f in FRAMES:
+                n, k = (int(x) for x in f.split("."))
+                loc = s.pg.locator(".frames").nth(n - 1).locator("figure").nth(k - 1).locator(".app").first
+                loc.screenshot(path=f"shots/mock-{f}.png")
+        tg = lambda: s.snapshot("targets") or {}
+        pp = lambda: s.snapshot("home.photos.people") or {}
+        mg = lambda: pp().get("merge") or {}
+        count = lambda: len(pp().get("named") or []) + (pp().get("groups_total") or 0)
+        def click(t, button=1):
+            r = tg().get(t)
+            if not r: raise AssertionError(f"no target {t}")
+            s.click_xy((r[0] + r[2]) / 2, (r[1] + r[3]) / 2, button=button); time.sleep(0.8)
+        s.sign_in("bob")
+        J = {"content-type": "application/json"}
+        lst = s.ctx.request.get(base + "/api/photos/people").json()
+        if not any((p.get("name") or "") == "Mae" for p in lst.get("people") or []):
+            g = next((g for g in lst.get("groups") or [] if (g.get("count") or 0) >= 2), None)
+            rec("seed: a group of 2+ to name Mae", g, list(lst.keys()))
+            if g: s.ctx.request.post(base + f"/api/photos/people/{g['id']}/name", data=json.dumps({"name": "Mae"}), headers=J)
+        s.open("drive", tab="photos"); time.sleep(6)
+        for w in (1280, 960, 640):
+            s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(1.5)
+            try:
+                if not pp().get("named") and not pp().get("groups"):
+                    click("photos:menu:view:people"); time.sleep(3)
+                before = count()
+                rec(f"{w}: People has entries", before > 1, pp().get("groups_total"))
+                s.shot(f"{br}-{w}-list")
+                gs = pp().get("groups") or []
+                i = next((i for i, g in enumerate(gs) if not g.get("name")), None)
+                rec(f"{w}: a not-named group", i is not None, gs[:3])
+                click(f"person:{len(pp().get('named') or []) + i}"); time.sleep(2)
+                s.shot(f"{br}-{w}-page")
+                click("people:more"); s.shot(f"{br}-{w}-menu")
+                rec(f"{w}: ⋮ menu rows", "people:menu-rename" in tg() and "people:menu-hide" in tg(), [t for t in tg() if "menu-" in t])
+                s.pg.keyboard.press("Escape"); time.sleep(0.5)
+                click("people:also")
+                rec(f"{w}: picker open, Merge waits", mg().get("open") and not mg().get("can_merge"), mg())
+                click("people:merge-search"); s.pg.keyboard.type("Mae"); time.sleep(1)
+                rec(f"{w}: typing Mae shows only Mae", [t.get("name") for t in mg().get("tiles") or []] == ["Mae"], mg().get("tiles"))
+                click("people:pick:0")
+                rec(f"{w}: Merge enabled after the pick", mg().get("can_merge"), mg())
+                s.shot(f"{br}-{w}-picker")
+                click("people:merge-go")
+                rec(f"{w}: confirm shows", mg().get("confirm"), mg())
+                s.shot(f"{br}-{w}-confirm")
+                click("people:merge-confirm-go"); time.sleep(2.5)
+                rec(f"{w}: bar Merged … · Undo", (mg().get("note") or "").startswith("Merged ") and mg().get("note_undo"), mg().get("note"))
+                s.shot(f"{br}-{w}-undo")
+                if "people:back" in tg(): click("people:back"); time.sleep(2)
+                rec(f"{w}: People one entry fewer", count() == before - 1, (before, count()))
+                click("message-bar:action"); time.sleep(2.5)
+                rec(f"{w}: Merge undone", mg().get("note") == "Merge undone", mg().get("note"))
+                rec(f"{w}: count back after Undo", count() == before, (before, count()))
+                click("person:0", button=3); time.sleep(0.5)
+                click("people:ctx-merge"); time.sleep(1)
+                rec(f"{w}: right-click card > This is also… opens the picker", mg().get("open"), mg())
+                s.pg.keyboard.press("Escape"); time.sleep(0.8)
+                rec(f"{w}: Escape closes the picker", not mg().get("open"), mg())
+                # Smoke: click into the list, wheel-scroll (a card moves), type in the search box.
+                last = f"person:{max(0, count() - 1)}"
+                y0 = (tg().get(last) or [0, 0])[1]
+                s.click_xy(w / 2, 790); s.pg.mouse.move(w / 2, 600); s.pg.mouse.wheel(0, 600); time.sleep(1)
+                y1 = (tg().get(last) or [0, 0])[1]
+                rec(f"{w}: smoke wheel moves the cards", y1 != y0, (y0, y1))
+                s.pg.mouse.wheel(0, -1200); time.sleep(0.5)
+                click("workspace:search"); s.pg.keyboard.type("zz"); time.sleep(1)
+                rec(f"{w}: smoke typed into search", (s.snapshot("home.photos.query") or "") == "zz", s.snapshot("home.photos.query"))
+                for _ in range(2): s.pg.keyboard.press("Backspace")
+                s.pg.keyboard.press("Escape"); time.sleep(1)
+            except Exception as e:  # noqa: BLE001
+                rec(f"{w}: {e}", False)
+    print("ALL PASS" if res and all(res) else "FAILED")
+    sys.exit(0 if res and all(res) else 1)
 
 
-def hook(page):
-    page.wait_for_function("window.photos_test && window.photos_test.readyAt", timeout=60_000)
-    raw = page.evaluate("async () => await photos_test.wait(photos_test.state())")
-    return json.loads(raw)["ok"]
-
-
-def targets(page):
-    return hook(page).get("targets") or {}
-
-
-def click(page, name):
-    r = targets(page).get(name)
-    assert r, f"no target {name}"
-    x, y = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
-    page.mouse.click(x, y)
-    page.wait_for_timeout(400)
-
-
-def people(page):
-    return hook(page)["people"]
-
-
-def count(page):
-    p = people(page)
-    return len(p["named"]) + p["groups_total"]
-
-
-def run(s, w):
-    page = s.page
-    page.set_viewport_size({"width": w, "height": 800})
-    page.goto(f"{s.base}/photos/?test#people", wait_until="commit")
-    page.wait_for_timeout(3000)
-    before = count(page)
-    one = next((i for i, g in enumerate(people(page)["groups"]) if g.get("count") == 1), None)
-    check(one is not None, f"{w}: a one-picture group exists")
-    click(page, f"person:{len(people(page)['named']) + (one or 0)}")
-    s.shot(f"card182p2-{BROWSER}-{w}-page.png")
-    click(page, "people:also")
-    m = people(page)["merge"]
-    check(m["open"] and not m["can_merge"], f"{w}: picker open, Merge disabled")
-    click(page, "people:merge-search")
-    page.keyboard.type("Mae")
-    page.wait_for_timeout(400)
-    m = people(page)["merge"]
-    check([t["name"] for t in m["tiles"]] == ["Mae"], f"{w}: search Mae shows only Mae ({m['tiles']})")
-    click(page, "people:pick:0")
-    check(people(page)["merge"]["can_merge"], f"{w}: Merge enabled after the pick")
-    s.shot(f"card182p2-{BROWSER}-{w}-picker.png")
-    click(page, "people:merge-go")
-    check(people(page)["merge"]["confirm"], f"{w}: confirm shows")
-    s.shot(f"card182p2-{BROWSER}-{w}-confirm.png")
-    click(page, "people:merge-confirm-go")
-    page.wait_for_timeout(2000)
-    m = people(page)["merge"]
-    check((m["note"] or "").startswith("Merged ") and m["note_undo"], f"{w}: Undo bar ({m['note']})")
-    check(count(page) == before - 1, f"{w}: list count dropped by 1")
-    s.shot(f"card182p2-{BROWSER}-{w}-undo.png")
-    click(page, "message-bar:action")
-    page.wait_for_timeout(2000)
-    check(people(page)["merge"]["note"] == "Merge undone", f"{w}: Merge undone")
-    check(count(page) == before, f"{w}: count back after Undo")
-    # Smoke: wheel-scroll the page and click into it.
-    page.mouse.move(w / 2, 600)
-    page.mouse.wheel(0, 400)
-    page.wait_for_timeout(300)
-    check(hook(page) is not None, f"{w}: page alive after wheel")
-
-
-with session(browser=BROWSER) as s:
-    for w in (1280, 640):
-        try:
-            run(s, w)
-        except Exception as e:  # noqa: BLE001
-            check(False, f"{w}: {e}")
-print("ALL PASS" if not FAILS else f"{len(FAILS)} FAIL")
-sys.exit(1 if FAILS else 0)
+if __name__ == "__main__":
+    if "--remote" in sys.argv:
+        main()
+    else:
+        import starbase_ui as ui
+        argv, extra = sys.argv[1:], {}
+        if "--mock" in argv:
+            i = argv.index("--mock"); extra["mock.html"] = open(os.path.expanduser(argv[i + 1]), "rb").read(); del argv[i:i + 2]
+        d = os.path.expanduser("~/.cache/starbase-shots/v447")
+        sys.exit(ui.ship_and_run(os.path.abspath(__file__), argv, f"/tmp/v447-{os.getpid()}", pyname="p.py", extra=extra, shots_to=d))
