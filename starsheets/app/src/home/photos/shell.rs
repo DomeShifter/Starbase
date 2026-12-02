@@ -341,6 +341,7 @@ impl Home {
             self.workspace_menu(ui, header::Workspace::Photos);
             #[cfg(not(target_arch = "wasm32"))]
             header::brand(ui, crate::icons::photos_logo(36.0), "Photos", Some("photo-logo"));
+            header::to_panel_edge(ui);
             let input = header::search(ui, &mut self.search, "photo_search", "Search photos", "photo-search");
             self.photo_suggest_ui(ui, &input);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -487,7 +488,7 @@ impl Home {
         let open = self.photo_open_view();
         let storage = self.storage_words();
         let drawer = ctx.content_rect().width() < foldertree::DRAWER_BELOW;
-        let menu = foldertree::Menu { views: &rows, view: open, storage: Some(storage.as_deref()), height, drawer };
+        let menu = foldertree::Menu { views: &rows, view: open, storage: Some(storage.as_deref()), height, drawer, folders: !self.photos.shell.searching() };
         // Upload sits at the top of the menu (card 170 step 7); the tree is lent to the menu
         // while it draws, as Upload needs all of `self`.
         let (folder, grid) = self.photo_upload_where();
@@ -760,10 +761,14 @@ impl Home {
         let owner = (!library && self.access_of(&current) == foldertree::Access::CanView).then(|| self.folder_owner(&current));
         let who = owner.as_ref().map_or(foldertree::Who::Me, |o| foldertree::Who::Owner(o.as_deref()));
         let subfolders = counts.is_none_or(|c| c.keys().any(|k| k != &current && under(k, &current)));
-        let count = if library {
+        let shown = self.photos.pics.len();
+        let count = if self.photos.shell.filtering() {
+            // A search or a Type filter: the pictures it found, the tiles on screen (card 181 row 1).
+            Some(library_count(shown as u64))
+        } else if library {
             // The whole library, every added folder too (not only My files): the same number as
-            // the All photos row in the side menu (card 170 frame 15).
-            Some(library_count(library_total(counts).unwrap_or(self.photos.pics.len() as u64)))
+            // the All photos row in the side menu (card 170 frame 15); once listed, the tiles shown.
+            Some(library_count(shown_count(library_total(counts), shown, self.photos.loading)))
         } else {
             counted.then(|| foldertree::count_line(side, here, all, subfolders, ("picture", "pictures"), who))
         };
@@ -847,9 +852,33 @@ pub(in crate::home) fn library_total(counts: Option<&BTreeMap<String, u64>>) -> 
     counts.map(|c| c.values().sum())
 }
 
+/// All photos' number: the tiles on screen once the listing is in (after a move to the Bin too,
+/// card 181 row 1); while it loads, the library total from the folder counts.
+pub(in crate::home) fn shown_count(total: Option<u64>, shown: usize, loading: bool) -> u64 {
+    if loading { total.unwrap_or(shown as u64) } else { shown as u64 }
+}
+
 /// All photos' count, on the header row beside the rest (card 170 mockup frame 15).
 fn library_count(n: u64) -> String {
     starbase_design::ui::plural(n, "picture", "pictures")
+}
+
+#[cfg(test)]
+mod card181_count_tests {
+    use super::{library_count, shown_count};
+
+    /// Row 1: the line equals the tiles: a search's 3, 45 after 12 went to the Bin, "1 picture".
+    #[test]
+    fn count_line_is_what_is_on_screen() {
+        assert_eq!(shown_count(Some(57), 45, false), 45, "after a move to the Bin");
+        assert_eq!(shown_count(Some(57), 0, true), 57, "while the listing loads: the library total");
+        assert_eq!(shown_count(None, 3, true), 3);
+        assert_eq!(library_count(shown_count(Some(57), 1, false)), "1 picture");
+        let mut sh = super::Shell::default();
+        assert!(!sh.filtering());
+        sh.query = "aldrin".into();
+        assert!(sh.filtering() && sh.searching(), "a search counts the pictures it found");
+    }
 }
 
 #[cfg(test)]

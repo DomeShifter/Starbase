@@ -186,6 +186,8 @@ pub struct MenuSeen {
     pub one_scroll: bool,
     /// "Find a folder" was shown (more than [`FIND_ABOVE`] top folders).
     pub find: bool,
+    /// The folders part (My files / Everyone's files) was drawn (hidden while Photos searches).
+    pub folders: bool,
     /// The views and Storage were fully inside the column.
     pub views_in_sight: bool,
     pub storage: bool,
@@ -627,6 +629,9 @@ pub struct Menu<'a> {
     pub height: f32,
     /// Drawn in the narrow window's drawer: the column scrolls as one piece (D7).
     pub drawer: bool,
+    /// The folders part (My files, Everyone's files, the added folders) is drawn. Photos hides
+    /// it while a search is on, as a search looks everywhere (card 181 row 5); Drive always shows it.
+    pub folders: bool,
 }
 
 /// What a click in the side menu asked for.
@@ -649,7 +654,7 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
     }
     tree.apply_reveal();
     let one = menu.drawer || menu.height < ONE_SCROLL_BELOW;
-    let show_find = tree.top_count() > FIND_ABOVE;
+    let show_find = menu.folders && tree.top_count() > FIND_ABOVE;
     if !show_find {
         tree.find.clear();
     }
@@ -658,6 +663,7 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
         view: menu.view.map(str::to_string),
         one_scroll: one,
         find: show_find,
+        folders: menu.folders,
         views_in_sight: false,
         storage: menu.storage.is_some(),
         counts: menu.views.iter().map(|v| v.count).collect(),
@@ -678,6 +684,17 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
         let find = if show_find { Some(menu_find_ui(ui, p, tree, &mut event)) } else { None };
         let find_id = find.unwrap_or(egui::Id::NULL);
         let e = match room {
+            // No folders part (a search is on): the views and Storage still sit at the bottom.
+            Some(bottom) if !menu.folders => {
+                let bottom = if tree.menu_bottom > 0.0 { tree.menu_bottom } else { bottom };
+                ui.add_space((top + menu.height - bottom - ui.cursor().top()).max(0.0));
+                tree.more_below = false;
+                None
+            }
+            None if !menu.folders => {
+                tree.more_below = false;
+                None
+            }
             Some(bottom) => {
                 // First frame: the sizes the parts are drawn at, plus egui's gaps; then measured.
                 let gap = ui.spacing().item_spacing.y;
@@ -1871,7 +1888,7 @@ mod tests {
                         ViewRow { key: "bin", label: "Bin", icon: "delete", count: Some(23) },
                     ];
                     let height = ui.available_height();
-                    let menu = Menu { views: &views, view: m.view, storage: Some(Some("412 GB used of 2 TB")), height, drawer: m.drawer };
+                    let menu = Menu { views: &views, view: m.view, storage: Some(Some("412 GB used of 2 TB")), height, drawer: m.drawer, folders: true };
                     let e = side_menu(ui, "drive", &mut m.tree, menu, |ui| {
                         let r = ui.add(house::secondary("New"));
                         house::target(ui.ctx(), "drive:new", r.rect);
@@ -2025,7 +2042,7 @@ mod tests {
                         ViewRow { key: "bin", label: "Bin", icon: "delete", count: None },
                     ];
                     let height = ui.available_height();
-                    let menu = Menu { views: &views, view: None, storage: Some(Some("346 KB used of 249.9 GB")), height, drawer: false };
+                    let menu = Menu { views: &views, view: None, storage: Some(Some("346 KB used of 249.9 GB")), height, drawer: false, folders: true };
                     side_menu(ui, "drive", t, menu, |ui| {
                         ui.add(house::secondary("New"));
                     });
@@ -2041,6 +2058,37 @@ mod tests {
             }
             assert_eq!(h.state().top_count(), 14);
             assert!(h.state().menu.views_in_sight && h.state().more_below, "{:?}", h.state().menu);
+        }
+
+        /// Card 181 row 5: with `folders: false` (Photos while a search is on) the folders part
+        /// is not drawn and the views keep their place at the bottom; back on, it returns with
+        /// the same selection.
+        #[test]
+        fn folders_part_hides_and_comes_back() {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            static SHOW: AtomicBool = AtomicBool::new(true);
+            let mut h = Harness::builder().with_size(vec2(288.0, 720.0)).with_accessibility_check(false).build_ui_state(
+                |ui, t: &mut Tree| {
+                    let views = [ViewRow { key: "all", label: "All photos", icon: "photo_library", count: Some(57) }];
+                    let height = ui.available_height();
+                    let menu = Menu { views: &views, view: None, storage: Some(None), height, drawer: false, folders: SHOW.load(Ordering::SeqCst) };
+                    side_menu(ui, "photos", t, menu, |_| {});
+                },
+                many(2),
+            );
+            h.run_steps(2);
+            assert!(house::targets(&h.ctx).get("photos:menu:folders").is_some() && h.state().menu.folders);
+            let chosen = h.state().selected.clone();
+            let view_at = house::targets(&h.ctx)["photos:menu:view:all"][1].as_f64();
+            SHOW.store(false, Ordering::SeqCst);
+            h.run_steps(2);
+            assert!(house::targets(&h.ctx).get("photos:menu:folders").is_none(), "switch hidden while searching");
+            assert!(!h.state().menu.folders);
+            assert_eq!(house::targets(&h.ctx)["photos:menu:view:all"][1].as_f64(), view_at, "views stay at the bottom");
+            SHOW.store(true, Ordering::SeqCst);
+            h.run_steps(2);
+            assert!(house::targets(&h.ctx).get("photos:menu:folders").is_some());
+            assert_eq!(h.state().selected, chosen, "same choice as before the search");
         }
 
         /// Shared-with-me rows (verify of #435): the note says what was given, no "0" count.
@@ -2101,7 +2149,7 @@ mod tests {
                     let mut open = true;
                     drawer_ui(ui, "drive", &mut open, |ui, room| {
                         let views = [ViewRow { key: "recent", label: "Recent", icon: "schedule", count: None }];
-                        let menu = Menu { views: &views, view: m.view, storage: Some(Some("412 GB used of 2 TB")), height: room, drawer: true };
+                        let menu = Menu { views: &views, view: m.view, storage: Some(Some("412 GB used of 2 TB")), height: room, drawer: true, folders: true };
                         let e = side_menu(ui, "drive", &mut m.tree, menu, |ui| {
                             let r = ui.add(house::secondary("New"));
                             house::target(ui.ctx(), "drive:new", r.rect);

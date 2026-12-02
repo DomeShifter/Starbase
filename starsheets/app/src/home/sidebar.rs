@@ -176,7 +176,7 @@ impl Home {
         let open = self.view.as_ref().and_then(drive_view_key);
         let storage = self.storage_words();
         let drawer = ui.ctx().content_rect().width() < foldertree::DRAWER_BELOW;
-        let menu = foldertree::Menu { views: &rows, view: open, storage: Some(storage.as_deref()), height, drawer };
+        let menu = foldertree::Menu { views: &rows, view: open, storage: Some(storage.as_deref()), height, drawer, folders: true };
         // The tree is lent to the menu while New (which needs all of `self`) draws in its slot.
         let mut tree = std::mem::take(&mut self.ftree);
         let event = foldertree::side_menu(ui, "drive", &mut tree, menu, |ui| self.new_ui(ui));

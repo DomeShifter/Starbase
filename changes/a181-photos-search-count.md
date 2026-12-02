@@ -1,0 +1,1 @@
+- Photos: the count under the title always matches the pictures shown (search, after a move to the Bin); Photos' Bin note says "Moved to the Bin" / "N pictures moved to the Bin" with Undo; the My files / Everyone's files switch hides while a search is on; the search box lines up with the content panel's left edge (card 181 A1).

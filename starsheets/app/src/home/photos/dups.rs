@@ -166,7 +166,8 @@ impl PhotoMode {
     /// Keeps one picture of a group: the others go to the bin (with the Drive's Undo note).
     pub(super) fn keep_dup(&mut self, group: usize, index: usize) {
         if let Some(ids) = self.dups.keep(group, index) {
-            self.out.push(Out::Delete(ids));
+            let n = ids.len();
+            self.out.push(Out::Delete(ids, n));
         }
     }
 }

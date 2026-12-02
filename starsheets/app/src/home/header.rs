@@ -175,6 +175,20 @@ pub(super) fn pill_button(ui: &mut Ui, target: &str, icon: &str, word: &str) -> 
 /// Height of the "+ New" button: a little under the 48 px search bar beside it.
 pub(super) const NEW_HEIGHT: f32 = 44.0;
 
+/// Where the search box starts beside the side menu: the content panel's left edge (the side
+/// column's width), so the box lines up with the panel below it (card 181 row 13). None in the
+/// narrow window, where there is no side column.
+pub(super) fn panel_edge(window: f32) -> Option<f32> {
+    (window >= crate::foldertree::DRAWER_BELOW).then(|| crate::foldertree::left_width(window))
+}
+
+/// Moves the top bar's cursor to [`panel_edge`] (Photos; Drive keeps its own spacing).
+pub(super) fn to_panel_edge(ui: &mut Ui) {
+    if let Some(x) = panel_edge(ui.ctx().content_rect().width()) {
+        ui.add_space((x - ui.cursor().left()).max(0.0));
+    }
+}
+
 /// The search box; returns the text field's response (Photos hangs its suggestions under it).
 pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &str, target: &str) -> egui::Response {
     let room = ui.available_width();
@@ -232,4 +246,16 @@ pub(super) fn switch(ui: &mut Ui, label: &str, target: &str, enabled: bool) -> b
     let button = ui.add_enabled_ui(enabled, |ui| ui.add_sized(vec2(126.0, house::BUTTON_HEIGHT), house::quiet_with(None, label, false))).inner;
     house::target(ui.ctx(), target, button.rect);
     button.clicked()
+}
+
+#[cfg(test)]
+mod card181_search_edge_tests {
+    /// Row 13: at 1280 and 960 the search box starts where the content panel starts.
+    #[test]
+    fn search_starts_at_the_panel_edge() {
+        for w in [1280.0, 960.0] {
+            assert_eq!(super::panel_edge(w), Some(crate::foldertree::left_width(w)), "at {w}");
+        }
+        assert_eq!(super::panel_edge(crate::foldertree::DRAWER_BELOW - 1.0), None, "narrow: no side column");
+    }
 }
