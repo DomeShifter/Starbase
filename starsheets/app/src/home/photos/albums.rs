@@ -343,7 +343,7 @@ pub(super) fn nav_rows(my_files: bool) -> Vec<NavRow> {
         Go(Tab::Events, "Moments", "event"),
     ];
     if my_files {
-        rows.insert(0, Go(Tab::MyFiles, "Starbase Drive", "home_storage"));
+        rows.insert(0, Go(Tab::MyFiles, "My files", "home_storage"));
     }
     // Duplicates is in the grid's ⋮ menu (card tree: the left list is pages, then folders).
     if crate::home::LOCKED_PHOTOS_VISIBLE {

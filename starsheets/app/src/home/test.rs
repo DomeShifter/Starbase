@@ -66,6 +66,8 @@ impl Home {
             // Drive's left list has the "Locked" entry (target "drive:locked").
             "lockedEntry": LOCKED_PHOTOS_VISIBLE && self.photos_available(),
             "view": view,
+            // The breadcrumb words above the files, in order (card 170: the folder root is "My files").
+            "crumbs": self.title().into_iter().map(|(l, _)| l).collect::<Vec<_>>(),
             // Card 133: the extra folders on the left, how many folder reads were asked, and
             // whether the last one stopped early (a capped search).
             "extra_folders": self.extra_folders,
