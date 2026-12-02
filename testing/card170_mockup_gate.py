@@ -26,7 +26,9 @@ def main():
 
         def row(p, path):
             for _ in range(15):
-                k = next((k for k in tg() if k.startswith(f"{p}:tree:row:m:") and k.endswith(path)), None)
+                # Drive names the user's own rows m:<path>; Photos names them <path>. Never Everyone's files (e:).
+                rows = [k for k in tg() if k.startswith(f"{p}:tree:row:") and k.endswith(":" + path) and ":row:e:" not in k]
+                k = next((k for k in rows if ":row:m:" in k), rows[0] if rows else None)
                 if k: return k
                 time.sleep(1)
             return None
@@ -48,6 +50,7 @@ def main():
                     # Already open (My files opens itself): a toggle click would CLOSE it.
                     if not k and not any(t.startswith(f"{app}:tree:row:") and f":{parent}/" in t for t in tg()):
                         tog = next((t for t in tg() if t.startswith(f"{app}:tree:toggle:") and t.endswith(":" + path[:path.index(part) - 1])), None)
+                        tog = tog or row(app, parent)  # Drive may draw no toggle: opening the row shows its subfolders
                         if tog: s.click_text(tog); time.sleep(1.5)
                         k = row(app, sub)
                     if not k: print(f"FAIL {i:02d} row {sub} not found"); ok.append(False); return
