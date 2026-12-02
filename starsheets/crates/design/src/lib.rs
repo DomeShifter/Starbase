@@ -695,9 +695,9 @@ pub mod ui;
 mod blocks_check;
 
 pub mod browser;
-pub mod scheme;
 /// One save loop, its words and the unsent-changes store (card 174 step 2a); no egui.
 pub mod save;
+pub mod scheme;
 
 /// WCAG contrast ratio of two palette colours (1.0 ..= 21.0); text needs at least 4.5.
 pub fn contrast(a: Hex, b: Hex) -> f32 {
