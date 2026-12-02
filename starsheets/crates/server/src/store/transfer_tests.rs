@@ -486,6 +486,20 @@ fn at_most_two_jobs_copy_at_once_and_jobs_are_private() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(saw_waiting, "the third one waited");
+    // Proof from the server's own clock, not polling: all three ran, never three at once.
+    let spans: Vec<(u64, u64)> = stores
+        .iter()
+        .zip(&ids)
+        .map(|((_, s), id)| {
+            let v = status(s, id);
+            (v["slot_from"].as_u64().unwrap_or(0), v["slot_to"].as_u64().unwrap_or(0))
+        })
+        .collect();
+    assert!(spans.iter().all(|&(a, b)| a > 0 && b >= a), "{spans:?}");
+    for &(t0, _) in &spans {
+        let at_once = spans.iter().filter(|&&(a, b)| a <= t0 && t0 < b).count();
+        assert!(at_once <= MAX_RUNNING, "{spans:?}");
+    }
     // Someone else's job: not listed, not found, can't be cancelled.
     let (_, s) = &stores[0];
     assert_eq!(call(s, "GET", "transfers?who=bob").1.as_array().map(Vec::len), Some(0));

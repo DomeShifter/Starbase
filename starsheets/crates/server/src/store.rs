@@ -518,6 +518,10 @@ static BOOT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| random_he
 /// store lock, into a hidden staging name next to its target; then finished under the lock. The
 /// first user of the transfer job ([`transfer::Job`]).
 struct RestoreCopy {
+    /// Its job id: a record in transfers.json (kind "putback"), so it shows in GET transfers.
+    id: String,
+    /// (bytes, files) counted, kept in the record when the job ends.
+    sizes: (u64, u64),
     src: PathBuf,
     side: PathBuf,
     key: String,
@@ -1911,7 +1915,7 @@ impl Store {
                     if bin != self.bin(&space) {
                         return Err(Bad::new(409, "That can't be put back from here."));
                     }
-                    return self.restore_by_copy(&bins, &key, &info, &bin, name, &folder, &original, exact);
+                    return self.restore_by_copy(&bins, &key, &info, &bin, name, &folder, &original, exact, qs(q, "who").unwrap_or(""));
                 }
                 let target = if src.is_dir() {
                     let free = if exact {
@@ -1994,6 +1998,7 @@ impl Store {
         folder: &str,
         original: &str,
         exact: bool,
+        who: &str,
     ) -> R<Reply> {
         use std::os::unix::fs::MetadataExt;
         let src = bin.join(name);
@@ -2018,7 +2023,17 @@ impl Store {
         let mut bins = bins.clone();
         bins.insert(key.to_string(), entry);
         self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
+        let id = format!("bin-{}", random_hex(6));
+        self.save_transfer(
+            &id,
+            &json!({
+                "kind": "putback", "src": original, "target": target, "stage": stage, "claimed": "",
+                "who": who, "started": now() as i64, "state": "copying", "dir": is_dir,
+            }),
+        )?;
         let job = RestoreCopy {
+            id: id.clone(),
+            sizes: (0, 0),
             side: binned_sidecar(bin, name),
             src,
             key: key.to_string(),
@@ -2029,8 +2044,8 @@ impl Store {
             claim,
             is_dir,
         };
-        transfer::start(self, &format!("bin-{}", random_hex(6)), job);
-        ok(json!({"path": target, "copying": true}))
+        transfer::start(self, &id, job);
+        ok(json!({"path": target, "copying": true, "job": id}))
     }
 
     /// A file Move/Copy as a transfer job: `target` was just claimed (an empty file).
@@ -2519,10 +2534,17 @@ mod tests {
         let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         GRANT_MOUNTS.with(|g| g.set(true));
         FORCE_CROSS.with(|c| c.set(true));
-        let (code, v) = call(&store, "POST", "bin/restore?space=ann&name=Big");
+        let (code, v) = call(&store, "POST", "bin/restore?space=ann&name=Big&who=ann");
         FORCE_CROSS.with(|c| c.set(false));
         GRANT_MOUNTS.with(|g| g.set(false));
         assert_eq!((code, v["path"].as_str(), v["copying"].as_bool()), (200, Some(original.as_str()), Some(true)), "{v}");
+        // A job like Move/Copy (verify run 2: it had no id and was missing from the list).
+        let job = v["job"].as_str().expect("a job id").to_string();
+        let (code, list) = call(&store, "GET", "transfers?who=ann");
+        let mine: Vec<&Value> = list.as_array().unwrap().iter().filter(|j| j["job"] == json!(job)).collect();
+        assert_eq!((code, mine.len()), (200, 1), "{list}");
+        assert_eq!((mine[0]["kind"].as_str(), mine[0]["path"].as_str()), (Some("putback"), Some(original.as_str())));
+        assert_eq!(call(&store, "GET", &format!("transfers/{job}?who=bob")).0, 404, "only ann's");
         assert_eq!(call(&store, "POST", "bin/restore?space=ann&name=Big").0, 409, "already being put back");
         // The whole copy happens while the store lock is held elsewhere (here).
         let staged = || {
@@ -2541,10 +2563,13 @@ mod tests {
         }
         assert_eq!(fs::read_dir(library.join("Big/sub")).unwrap().count(), 300);
         let t1 = std::time::Instant::now();
-        while store.load_json(&store.bin_index_path()).contains_key("ann/Big") {
-            assert!(t1.elapsed().as_secs() < 5);
+        while store.load_json(&store.bin_index_path()).contains_key("ann/Big")
+            || call(&store, "GET", &format!("transfers/{job}?who=ann")).1["state"] != json!("done")
+        {
+            assert!(t1.elapsed().as_secs() < 5, "{}", call(&store, "GET", &format!("transfers/{job}?who=ann")).1);
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        assert!(call(&store, "GET", &format!("transfers/{job}?who=ann")).1["files"].as_u64().is_some_and(|n| n >= 300));
         let _ = fs::remove_dir_all(&dir);
     }
 

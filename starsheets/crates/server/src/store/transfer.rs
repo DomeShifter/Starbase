@@ -30,6 +30,10 @@ const ROUNDS: u32 = 3;
 const KEEP_CLOSED: i64 = 86_400;
 const CANCELLED: &str = "Cancelled. Nothing was changed.";
 
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -58,6 +62,10 @@ pub(crate) struct Run {
     pub files_done: AtomicU64,
     cancel: AtomicBool,
     phase: Mutex<&'static str>,
+    /// When it held one of the [`MAX_RUNNING`] copy places (ms since 1970; 0 = not yet), so a
+    /// check can prove from the server's own clock that no three jobs overlapped.
+    pub slot_from: AtomicU64,
+    pub slot_to: AtomicU64,
     /// The disk (st_dev) copied onto: other jobs to it count in the free-space check.
     dev: Mutex<Option<u64>>,
     #[cfg(test)]
@@ -96,7 +104,14 @@ impl Slot {
             }
             n = FREED.wait_timeout(n, std::time::Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
         }
+        #[cfg(test)]
+        {
+            // Never a third job counting or copying while two hold a place.
+            let busy = lock(&RUNS).values().filter(|r| matches!(r.phase(), "counting" | "copying")).count();
+            assert!(busy < MAX_RUNNING, "a slot was free while {busy} jobs were still copying");
+        }
         *n += 1;
+        run.slot_from.store(now_ms(), Relaxed);
         Ok(Slot)
     }
 }
@@ -134,11 +149,16 @@ pub(crate) fn start(store: &Store, id: &str, mut job: impl Job) -> Arc<Run> {
         let copied = (|| {
             let slot = Slot::take(&r)?;
             r.set("counting");
-            job.prepare(&store, &r)?;
-            r.set("copying");
-            job.copy(&store, &r)?;
+            let copied = job.prepare(&store, &r).and_then(|()| {
+                r.set("copying");
+                job.copy(&store, &r)
+            });
+            // The phase leaves counting/copying BEFORE the slot is given back, so no one ever
+            // sees three jobs counting or copying at once (verify run 2 saw a third).
+            r.set("finishing");
+            r.slot_to.store(now_ms(), Relaxed);
             drop(slot);
-            Ok::<(), String>(())
+            copied
         })();
         #[cfg(test)]
         if lock(&r.knobs).killed {
@@ -149,6 +169,11 @@ pub(crate) fn start(store: &Store, id: &str, mut job: impl Job) -> Arc<Run> {
         r.set("finishing");
         let aside = {
             let _g = lock(&LOCK);
+            if let Some(mut rec) = store.load_transfers().remove(&id) {
+                rec["slot_from"] = json!(r.slot_from.load(Relaxed));
+                rec["slot_to"] = json!(r.slot_to.load(Relaxed));
+                let _ = store.save_transfer(&id, &rec);
+            }
             match copied {
                 Ok(()) => match job.finish(&store) {
                     Ok(aside) => aside,
@@ -353,7 +378,9 @@ fn count_and_check(store: &Store, run: &Run, src: &Path, dest_dir: &Path, name: 
 impl Job for RestoreCopy {
     fn prepare(&mut self, store: &Store, run: &Run) -> Result<(), String> {
         let dest = self.stage.parent().map(Path::to_path_buf).unwrap_or_default();
-        count_and_check(store, run, &self.src, &dest, &base_of(&self.target))
+        let r = count_and_check(store, run, &self.src, &dest, &base_of(&self.target));
+        self.sizes = (run.total.load(Relaxed), run.files.load(Relaxed));
+        r
     }
     fn copy(&mut self, _: &Store, run: &Run) -> Result<(), String> {
         copy_run(&self.src, &self.stage, run)
@@ -367,15 +394,29 @@ impl Job for RestoreCopy {
             .map_err(|e| plain(&e, "put back", &base_of(&self.target)))
     }
     fn finish(&mut self, store: &Store) -> io::Result<Option<PathBuf>> {
-        store.finish_restore_copy(self).map(Some)
+        let aside = store.finish_restore_copy(self)?;
+        self.close(store, "done", "");
+        Ok(Some(aside))
     }
-    fn abort(&mut self, store: &Store, why: &str, _: bool) {
+    fn abort(&mut self, store: &Store, why: &str, cancelled: bool) {
         eprintln!("bin: putting back {} failed: {why}", self.target);
         let mut bins = store.load_json(&store.bin_index_path());
         if let Some(entry) = bins.get_mut(&self.key) {
             store.undo_restoring(entry);
         }
         let _ = store.save_json(&store.bin_index_path(), &Value::Object(bins));
+        self.close(store, if cancelled { "cancelled" } else { "failed" }, why);
+    }
+}
+
+impl RestoreCopy {
+    /// Closes its record in transfers.json, keeping what was counted.
+    fn close(&self, store: &Store, result: &str, why: &str) {
+        if let Some(mut rec) = store.load_transfers().remove(&self.id) {
+            rec["bytes"] = json!(self.sizes.0);
+            rec["files"] = json!(self.sizes.1);
+            let _ = store.close(&self.id, rec, result, why);
+        }
     }
 }
 
@@ -481,7 +522,7 @@ impl Store {
     pub(crate) fn load_transfers(&self) -> Map<String, Value> {
         self.load_json(&self.transfers_path())
     }
-    fn save_transfer(&self, id: &str, rec: &Value) -> io::Result<()> {
+    pub(crate) fn save_transfer(&self, id: &str, rec: &Value) -> io::Result<()> {
         let mut all = self.load_transfers();
         all.insert(id.to_string(), rec.clone());
         self.save_json(&self.transfers_path(), &Value::Object(all))
@@ -704,7 +745,13 @@ impl Store {
                     quoted(&base_of(s(rec, "src"))),
                     if s(rec, "kind") == "copy" { "copied" } else { "moved" }
                 );
-                self.recover_transfer(id, &why, false);
+                if s(rec, "kind") == "putback" {
+                    // The Bin tidies its own half at its next call (undo_restoring).
+                    let why = format!("The server restarted, so {} wasn't put back. It is still in the Bin.", quoted(&base_of(s(rec, "src"))));
+                    let _ = self.close(id, rec.clone(), "failed", &why);
+                } else {
+                    self.recover_transfer(id, &why, false);
+                }
             } else if s(rec, "state") == "closed" {
                 // A deletion cut off after the record closed.
                 let aside = s(rec, "aside");
@@ -734,6 +781,7 @@ impl Store {
             "path": rec["target"], "to": parent_of(s(rec, "target")), "state": state,
             "bytes": n(|r| &r.total, "bytes"), "done": n(|r| &r.done, "bytes").min(n(|r| &r.total, "bytes")), "files": n(|r| &r.files, "files"),
             "message": rec.get("message").cloned().unwrap_or(json!("")), "started": rec["started"],
+            "slot_from": n(|r| &r.slot_from, "slot_from"), "slot_to": n(|r| &r.slot_to, "slot_to"),
         })
     }
 

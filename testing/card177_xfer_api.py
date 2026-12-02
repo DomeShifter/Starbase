@@ -58,6 +58,7 @@ def main():
     data = a[a.index("--data") + 1]  # the store folder on that host (the container's /data)
     container = a[a.index("--container") + 1]
     big_mb = int(a[a.index("--big-mb") + 1]) if "--big-mb" in a else 300
+    prog_mb = int(a[a.index("--progress-mb") + 1]) if "--progress-mb" in a else 1500
     res = []
 
     def rec(name, ok):
@@ -128,10 +129,22 @@ def main():
         running and c409 == 409 and v409.get("error") == "“Big” is being moved. Try again when it has finished." and cdel == 409)
     code, _ = api.call("POST", "api/folders/rename?" + q(path=f"{root}/Small", name="Small2"))
     rec("2c other folders still change", code == 200)
-    samples = []
-    end = wait(job, samples)
+    end = wait(job)
+    # 2d on its own seed: ONE file of --progress-mb (default 1500 MB), polled without pause, so
+    # progress is seen for certain (run 2: 3x300 MB copied between two polls).
+    host(f"cd '{D}' && mkdir -p Huge && head -c {prog_mb}M /dev/urandom > Huge/h.bin")
+    api.call("POST", "api/folders?" + q(path=root, name="D2h"))
+    _, hv = copy(f"{root}/Huge", f"{root}/D2h")
+    samples, t0 = [], time.time()
+    while time.time() - t0 < 600:
+        s = api.call("GET", f"api/transfers/{hv.get('job', 'x')}", quiet=True)[1]
+        samples.append(s)
+        if s.get("state") in ("done", "failed", "cancelled", None):
+            break
+    hend = samples[-1] if samples else {}
+    host(f"cd '{D}' && rm -rf Huge D2h")
     prog = [s.get("done", 0) for s in samples if s.get("state") == "copying"]
-    rec(f"2d progress rises while copying ({len(prog)} samples, {sorted(set(prog))[:3]}...)", len(set(prog)) >= 2 and any(0 < p < end.get("bytes", 0) for p in prog))
+    rec(f"2d progress rises while copying ({len(prog)} samples, {sorted(set(prog))[:3]}...)", len(set(prog)) >= 2 and any(0 < p < hend.get("bytes", 0) for p in prog) and hend.get("state") == "done")
     rec("2e ends done, every file copied, the original unchanged, nothing hidden left",
         end.get("state") == "done" and count(f"{root}/D2/Big") == total_files and count(f"{root}/Big") == total_files and not leftovers(root))
 
@@ -166,7 +179,13 @@ def main():
             break
         time.sleep(0.05)
     print(f"  states at end {st}")
-    rec(f"4 three jobs: at most 2 copy at once (max seen {most}), one waited, all done", most <= 2 and waited and all(s == "done" for s in st))
+    # Proof from the server's own clock (when each job held a copy place), not from polling:
+    # three GETs one after another can straddle a hand-over and look like three at once.
+    spans = [(s.get("slot_from") or 0, s.get("slot_to") or 0) for s in (api.call("GET", f"api/transfers/{j}", quiet=True)[1] for j in jobs)]
+    over = max((sum(1 for a2, b2 in spans if a2 <= a1 < b2) for a1, _ in spans), default=0)
+    print(f"  slot spans (ms) {spans}; polled max {most}")
+    rec(f"4 three jobs: at most 2 copy at once (server spans overlap {over}), one waited, all done",
+        all(a1 > 0 and b1 >= a1 for a1, b1 in spans) and over <= 2 and waited and all(s == "done" for s in st))
     host(f"cd '{D}' && rm -rf J0 J1 J2 D40 D41 D42")
 
     # 5. A file changed during the copy is copied again.
@@ -195,8 +214,14 @@ def main():
     rec("7a small Move across disks is a job", code == 200 and v.get("moving") is True)
     end = wait(v.get("job", "x"))
     hc, hv = api.call("GET", f"api/files/{fid}/history")
-    rec("7b Move done, Keep.xlsx keeps its id (history 200), all 21 files there, source gone",
-        bool(fid) and end.get("state") == "done" and hc == 200 and count(f"{lib}/Small2") == 21 and count(f"{root}/Small2") == -1)
+    # The Library disk outlives a run: a Small2 left by an earlier one makes this "Small2 (2)", so
+    # count where the job says it went. Each part printed, so a FAIL says which one.
+    dest = end.get("path") or f"{lib}/Small2"
+    parts = {"job done": end.get("state") == "done", "id found before": bool(fid), f"history 200 (got {hc})": hc == 200,
+             f"21 files in {dest} (got {count(dest)})": count(dest) == 21, f"source gone (got {count(root + '/Small2')})": count(f"{root}/Small2") == -1}
+    for k, ok in parts.items():
+        print(f"  7b {'ok ' if ok else 'BAD'} {k}")
+    rec("7b Move done, Keep.xlsx keeps its id (history 200), all 21 files there, source gone", all(parts.values()))
 
     # 8. Bin put-back across disks runs as a job (an old account-Bin item whose place is now on a server folder).
     api.call("POST", "api/folders?" + q(path=root, name="Leg"))
@@ -209,10 +234,12 @@ def main():
     code, v = api.call("POST", "api/bin/restore?" + q(space=user, name=item.get("name", "Leg")))
     took = time.time() - t
     _, js = api.call("GET", "api/transfers")
-    pj = next((j for j in (js if isinstance(js, list) else []) if j.get("name") == "Leg" or "Leg" in str(j.get("path", ""))), {})
-    rec(f"8a put-back across disks answers at once as a job ({took:.2f}s, job {pj.get('job')})", code == 200 and v.get("copying") is True and took < 1 and bool(pj))
+    pj = next((j for j in (js if isinstance(js, list) else []) if j.get("job") == v.get("job")), {})
+    rec(f"8a put-back across disks answers at once as a job ({took:.2f}s, job {v.get('job')}, listed as {pj.get('kind')})",
+        code == 200 and v.get("copying") is True and took < 1 and bool(v.get("job")) and pj.get("kind") == "putback")
     end = wait(pj.get("job", "x")) if pj else {}
-    rec("8b put-back done: both files on the server folder, nothing hidden left", end.get("state") == "done" and count(f"{lib}/Leg") == 2 and not leftovers(lib))
+    back = end.get("path") or f"{lib}/Leg"
+    rec(f"8b put-back done: both files in {back}, nothing hidden left", end.get("state") == "done" and count(back) == 2 and not leftovers(lib))
 
     # 9. Server restart (kill -9) mid-Move: finished or rolled back, never half.
     code, v = copy(f"{root}/Mv", lib, move=True)
