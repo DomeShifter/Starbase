@@ -16,3 +16,8 @@ whose state is `pending` is not indexed yet, not a bug; the seeder fails naming 
 still pending after `--timeout` (default 120 s).
 
 Use the generators directly: `sys.path.insert(0, "testing"); from fixtures import photos, docs`.
+
+## Big-library bench
+
+Timing runs against a generated 18k-picture library on a network share, with stored baselines and
+a 30% rule: see [bench/README.md](bench/README.md).
