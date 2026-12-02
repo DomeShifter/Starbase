@@ -85,14 +85,20 @@ def run(base, testn):
                         if rows: s.pg.screenshot(path=p, clip=clip_rect(crop_box(ctx_rows(s) or rows)))
                         s.key("Escape"); s.key("Escape"); time.sleep(0.6)
                         return p if rows else None
+                    def href():
+                        """The page's address, asked from the page: Playwright's sync pg.url is only refreshed while
+                        an API call runs, so polling it between sleeps reads a stale /docs address."""
+                        try: return s.pg.evaluate("location.href")
+                        except Exception: return ""   # mid-navigation
                     def left_docs(path, secs=15):
                         """The URL leaves `path` within `secs` (Drive opens after a save: slow on a cold server)."""
                         t0 = time.time()
                         while time.time() - t0 < secs:
-                            if path not in s.pg.url: break
+                            u = href()
+                            if u and path not in u: break
                             time.sleep(0.5)
-                        ok = path not in s.pg.url
-                        print(f"  [{tag}] after {time.time() - t0:.1f}s url {s.pg.url}", flush=True); time.sleep(2)
+                        u = href(); ok = bool(u) and path not in u
+                        print(f"  [{tag}] after {time.time() - t0:.1f}s url {u}", flush=True); time.sleep(2)
                         return ok
                     def smoke(label):
                         before = (s.snapshot("text") or "")
@@ -181,23 +187,39 @@ def run(base, testn):
                         p = f"shots/{tag}-docs-{n}.png"
                         if os.path.exists(p): stack("shots", f"{tag}-stack-{n}", p, f"shots/{tag}-sheets-menu.png")
                     if theme == "light":
+                        dialogs = []
+                        def on_dialog(d):
+                            dialogs.append(d.type); print(f"  [{tag}] DIALOG {d.type} {d.message!r}", flush=True); d.dismiss()
+                        s.pg.on("dialog", on_dialog)
+                        def settle(secs=20):
+                            """Wait until the hook says nothing is unsaved (a leave-page warning would be right before that)."""
+                            t0 = time.time()
+                            while time.time() - t0 < secs and s.snapshot("dirty") is not False: time.sleep(0.5)
+                            time.sleep(3); print(f"  [{tag}] dirty={s.snapshot('dirty')} status={s.snapshot('status')!r} title={s.snapshot('title')!r}", flush=True)
                         # B2 Settings from Docs
-                        s.open("docs"); time.sleep(3); s.click_xy(*page_xy(s)); typ("bin me"); time.sleep(4)
-                        s.click_text("menu:File"); s.click_text("Settings")
-                        res["settings-drive"] = left_docs("/docs"); print(f"  [{tag}] settings url {s.pg.url}", flush=True)
+                        s.open("docs"); time.sleep(3); s.click_xy(*page_xy(s)); typ("bin me"); settle()
+                        s.click_text("menu:File"); time.sleep(1)
+                        s.click_text("Settings")
+                        res["settings-drive"] = left_docs("/docs")
                         s.shot(f"{tag}-settings")
                         # B3 Move to bin from a new doc
+                        s.open("drive", tab="bin"); time.sleep(3)
+                        bin0 = (s.snapshot("home") or {}).get("bin_count")
+                        assert isinstance(bin0, int), f"no bin_count in Drive's snapshot: {bin0!r}"
                         s.open("docs"); time.sleep(3); name = f"binme{int(time.time())}"
-                        s.click_xy(*page_xy(s)); typ(name); time.sleep(5)
-                        s.click_text("menu:File"); s.click_text("Move to bin")
+                        s.click_xy(*page_xy(s)); typ(name); settle()
+                        s.click_text("menu:File"); time.sleep(1); s.click_text("Move to bin")
                         res["bin-drive"] = left_docs("/docs")
                         s.shot(f"{tag}-after-bin")
                         s.open("drive", tab="bin"); time.sleep(3)
-                        res["bin-has-doc"] = name in str(s.snapshot("home"))
+                        bin1 = (s.snapshot("home") or {}).get("bin_count"); print(f"  [{tag}] bin count {bin0} -> {bin1}", flush=True)
+                        res["bin-count-up"] = isinstance(bin1, int) and bin1 == bin0 + 1
+                        res["no-leave-warning-after-save"] = not dialogs
                         # Sheets' File > Move to bin
                         s.open("sheets"); time.sleep(4); typ("1"); s.key("Return"); time.sleep(5)
-                        s.click_text("menu:File"); s.click_text("Move to bin")
-                        res["sheets-bin-drive"] = left_docs("/sheets")
+                        s.click_text("menu:File"); time.sleep(1); s.click_text("Move to bin")
+                        assert "file=" in href(), f"Sheets has no file in its address: {href()}"
+                        res["sheets-bin-drive"] = left_docs("file=")
             except Exception as e:
                 res["error"] = False; print(f"  [{br}-{theme}] {type(e).__name__}: {str(e)[:240]}", flush=True)
             ok = bool(res) and all(res.values())
