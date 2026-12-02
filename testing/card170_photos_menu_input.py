@@ -15,11 +15,20 @@ Checks (test hook home.photos.tree.tree; a missing field is a FAIL):
   11 Pictures-only account (cara, old single Photos folder): API says photos_mode only, My files first with Pictures under it;
   links: the My files row (was the Starbase Drive tab) opens the picture folders;
   smoke: click the content, type in the search box, wheel-scroll; each must take effect. Photos is always dark.
-Extra seed (run once, as ada): ada/Holidays/2019/Cornwall with a picture, 12 top-level folders, a long-named folder,
-bob shares "Bob trip" with a picture. The script makes these itself through the API (a re-run keeps what is there)."""
-import os, sys, time
+All folders come from card170_seed.py (run once per fresh server): ada/Holidays/2019/Cornwall with a picture,
+bob shares "Bob trip" (with a picture) view-only + 11 folders (one long-named) -> 12+ top-level rows. This script only adds cara."""
+import json, os, sys, time
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 from starbase_ui import Session
+from urllib.parse import quote
+
+
+def api(s, method, path, body=None):
+    """Signed-in API call through the browser context (shares the session cookie)."""
+    r = s.ctx.request.fetch(s.base.rstrip("/") + "/" + path, method=method, data=json.dumps(body) if body is not None else None,
+                            headers={"content-type": "application/json"} if body is not None else {})
+    try: return r.json()
+    except Exception: return {}
 
 
 def main():
@@ -33,12 +42,8 @@ def main():
         tree = lambda: ((s.snapshot("home.photos") or {}).get("tree") or {}).get("tree") or {}
         menu = lambda: tree().get("menu") or {}
         s.sign_in("ada")
-        s.pg.evaluate("""async () => { const mk = async (p, n) => { await fetch('api/folders?path=' + encodeURIComponent(p) + '&name=' + encodeURIComponent(n), {method: 'POST'}); return p + '/' + n; };
-            let p = 'ada'; for (const n of ['Holidays', '2019', 'Cornwall']) p = await mk(p, n);
-            for (let i = 1; i <= 12; i++) await mk('ada', 'Top ' + String(i).padStart(2, '0'));
-            await mk('ada', 'A very long folder name that will never fit in the side menu at all');
-            await fetch('api/users', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({username: 'cara', name: 'Cara', password: 'carapassword'})}); }""")
-        s.open("photos", path="/?test"); s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(4)
+        api(s, "POST", "api/users", {"username": "cara", "name": "Cara", "password": "carapassword"})
+        s.open("drive", tab="photos"); s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(4)
         narrow = w < 760
         if narrow:
             s.click_text("photos:menu"); time.sleep(2)
@@ -53,7 +58,7 @@ def main():
         rec("1 My files first", bool(rows) and rows[0].startswith("ada"), str(rows[:3]))
         labels, notes, rows = tree().get("labels") or [], tree().get("notes") or [], tree().get("rows") or []
         rec("1 My files label first", labels[:1] == ["My files"], str(labels[:3]))
-        rec("5 shared-with-me row says From bob · Can view", any("bob" in n.lower() and "Can view" in n for n in notes), str(notes))
+        rec("5 shared-with-me row says From bob · Can view (before opening)", any("bob" in n.lower() and "Can view" in n for n in notes), str(notes))
         rec("5 owner sees Everyone's files after a gap, All accounts", "Everyone's files" in labels and tree().get("gap") is True and "All accounts" in notes, str(labels))
         long_id = next((r for r, l in zip(rows, labels) if l.startswith("A very long")), None)
         rec("6 long name cut, count kept", long_id is not None and long_id in (tree().get("cut_rows") or []), str(tree().get("cut_rows")))
@@ -112,17 +117,17 @@ def main():
             rec("smoke: clicking a picture opens it", bool((s.snapshot("home.photos") or {}).get("viewer")), "")
     # Family member: no Everyone's files. Pictures-only (cara): photos_mode only, My files first.
     with Session(br, base=base, theme="dark") as s:
-        s.sign_in("bob"); s.open("photos", path="/?test"); s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(4)
+        s.sign_in("bob"); s.open("drive", tab="photos"); s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(4)
         if w < 760: s.click_text("photos:menu"); time.sleep(2)
         lb = (((s.snapshot("home.photos") or {}).get("tree") or {}).get("tree") or {}).get("labels")
         rec("1 family member: My files first, no Everyone's files", bool(lb) and lb[0] == "My files" and "Everyone's files" not in lb, str(lb))
     with Session(br, base=base, theme="dark") as s:
         s.sign_in("cara", "carapassword")
-        mode = s.pg.evaluate("""async () => { await fetch('api/folders?path=cara&name=Pictures', {method: 'POST'});
-            await fetch('api/library-roots', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({my_files: null, photos: {folder: 'cara/Pictures'}})});
-            return (await (await fetch('api/library-roots')).json()).photos_mode; }""")
+        api(s, "POST", "api/folders?path=cara&name=Pictures")
+        api(s, "PUT", "api/library-roots", {"my_files": None, "photos": {"folder": "cara/Pictures"}})
+        mode = (api(s, "GET", "api/library-roots") or {}).get("photos_mode")
         rec("11 Pictures-only account becomes only these folders", mode == "only", str(mode))
-        s.open("photos", path="/?test"); s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(4)
+        s.open("drive", tab="photos"); s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(4)
         if w < 760: s.click_text("photos:menu"); time.sleep(2)
         lb = (((s.snapshot("home.photos") or {}).get("tree") or {}).get("tree") or {}).get("labels")
         rec("11 Pictures-only: My files first, Pictures listed", bool(lb) and lb[0] == "My files" and "Pictures" in lb, str(lb))

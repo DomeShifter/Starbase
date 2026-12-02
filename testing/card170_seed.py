@@ -4,6 +4,7 @@
 ada: Holidays (stack set: 40 mixed landscape/portrait/square/panorama pictures) > Lake (dates set, 24),
      "Scotland 2025" (empty); Photos enabled on Holidays (with subfolders).
 bob: "Bob trip" (2 text files + harbour.jpg), shared with ada as VIEWER -> ada sees it view-only, owner bob.
+Run ONCE per fresh test server (folder create is not idempotent: a re-run makes "Holidays (2)").
 Prints the paths: holidays=, lake=, empty=, viewer=."""
 import os
 import sys
@@ -52,6 +53,15 @@ def main():
     buf = io.BytesIO(); Image.new("RGB", (1200, 800), (40, 120, 170)).save(buf, "JPEG")
     b.call("POST", "api/files?" + q(folder=v, name="harbour.jpg", as_is=1), buf.getvalue(), "application/octet-stream")
     b.call("POST", "api/folders/sharing?" + q(path=v), {"people": {"ada": "view"}})
+    # Many top-level rows for ada (Find a folder, long name cut): bob shares 11 more folders, one with a long name.
+    for n in [f"Shared {i:02d}" for i in range(1, 11)] + ["A very long folder name that will never fit in the side menu at all"]:
+        sp = b.call("POST", "api/folders?" + q(path="bob", name=n)).get("path") or f"bob/{n}"
+        b.call("POST", "api/folders/sharing?" + q(path=sp), {"people": {"ada": "edit"}})
+    # ada's 3-deep folder with a picture (the Photos tree lists folders with pictures).
+    c = a.call("POST", "api/folders?" + q(path="ada/Holidays", name="2019")).get("path") or "ada/Holidays/2019"
+    c = a.call("POST", "api/folders?" + q(path=c, name="Cornwall")).get("path") or c + "/Cornwall"
+    buf = io.BytesIO(); Image.new("RGB", (900, 1200), (170, 90, 40)).save(buf, "JPEG")
+    a.call("POST", "api/files?" + q(folder=c, name="st-ives.jpg", as_is=1), buf.getvalue(), "application/octet-stream")
     print(f"holidays={hol}\nlake={lake}\nempty={empty}\nviewer={v}")
 
 
