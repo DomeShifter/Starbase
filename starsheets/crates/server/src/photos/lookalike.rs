@@ -313,26 +313,29 @@ fn edge_map(g: &GrayImage) -> Work {
 /// Normalised correlation of `a` and `b` shifted by (dx, dy) (a(x, y) against b(x+dx, y+dy)),
 /// over the part of the overlap `x0..x1, y0..y1` (in a's pixels). Also how much either varies.
 fn ncc(a: &Work, b: &Work, dx: i32, dy: i32, (x0, y0, x1, y1): (usize, usize, usize, usize)) -> (f32, f32) {
+    // Only where both exist, so the loop needs no checks.
+    let x0 = x0.max((-dx).max(0) as usize);
+    let y0 = y0.max((-dy).max(0) as usize);
+    let x1 = x1.min((b.w as i32 - dx).max(0) as usize);
+    let y1 = y1.min((b.h as i32 - dy).max(0) as usize);
+    if x1 <= x0 || y1 <= y0 {
+        return (0.0, 0.0);
+    }
     let (mut n, mut sa, mut sb, mut saa, mut sbb, mut sab) = (0f64, 0f64, 0f64, 0f64, 0f64, 0f64);
     for y in y0..y1 {
-        let by = y as i32 + dy;
-        if by < 0 || by as usize >= b.h {
-            continue;
-        }
-        for x in x0..x1 {
-            let bx = x as i32 + dx;
-            if bx < 0 || bx as usize >= b.w {
-                continue;
-            }
-            let va = a.edges[y * a.w + x] as f64;
-            let vb = b.edges[by as usize * b.w + bx as usize] as f64;
-            n += 1.0;
+        let by = (y as i32 + dy) as usize;
+        let ra = &a.edges[y * a.w + x0..y * a.w + x1];
+        let start = by * b.w + (x0 as i32 + dx) as usize;
+        let rb = &b.edges[start..start + ra.len()];
+        for (&va, &vb) in ra.iter().zip(rb) {
+            let (va, vb) = (va as f64, vb as f64);
             sa += va;
             sb += vb;
             saa += va * va;
             sbb += vb * vb;
             sab += va * vb;
         }
+        n += ra.len() as f64;
     }
     if n < 4.0 {
         return (0.0, 0.0);
@@ -396,7 +399,8 @@ pub fn same_frame(a: &RgbImage, b: &RgbImage, t: Turn, flat: bool) -> Verdict {
     let (qa, qb) = (edge_map(&resized(&ga, w / 4, h / 4)), edge_map(&resized(&gb, w / 4, h / 4)));
     let (cx, cy, _) = best_shift(&qa, &qb, (0, 0), 4);
     let (fa, fb) = (edge_map(&ga), edge_map(&gb));
-    let (dx, dy, corr) = best_shift(&fa, &fb, (cx * 4, cy * 4), 4);
+    // One coarse pixel is 4 fine ones: +-3 covers it and its neighbours' halves.
+    let (dx, dy, corr) = best_shift(&fa, &fb, (cx * 4, cy * 4), 3);
     if corr < C_MIN {
         return Verdict::Different("edges", corr);
     }
