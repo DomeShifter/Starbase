@@ -35,8 +35,8 @@ const THUMB: f32 = 56.0;
 /// A marker's square while its picture loads (never white).
 const MARKER_GREY: Color32 = crate::theme::rgb(starbase_design::current::photos::MAP_MARKER);
 /// Width of each half of the List/Map switch, and its height.
-const SWITCH_HALF: f32 = 64.0;
-const SWITCH_H: f32 = 32.0;
+/// Each half of the List | Map switch is at least this wide (the shared switch grows for longer words).
+const SWITCH_W: f32 = 64.0;
 /// Gap between the map edge and the controls on it.
 const EDGE: f32 = 12.0;
 const MIN_ZOOM: f32 = 0.0;
@@ -291,6 +291,10 @@ pub(in crate::home) struct PlacesMap {
     drawn: Vec<(Rect, Vec<usize>, bool)>,
     /// The List/Map switch and the +, −, fit-all buttons as drawn last frame (test hook).
     ctl: Vec<(&'static str, Rect)>,
+    /// The Places title and the List | Map switch on its row, as drawn last frame in either view
+    /// (test hook: both share one row).
+    title: Option<Rect>,
+    switch: Option<Rect>,
     /// Thumbnails on screen in the open strip last frame (screen rects, clipped to the panel).
     strip: Vec<Rect>,
     /// What the open strip drew last frame, for the test hook.
@@ -371,30 +375,16 @@ fn fill_uv(tw: f32, th: f32, r: Rect) -> Rect {
     }
 }
 
-/// The segmented List | Map switch drawn in `rect`: `list` says which half is lit. Returns the
-/// half just clicked (true = List). Targeted `places:switch-list` / `places:switch-map`.
-pub(super) fn places_switch(ui: &mut Ui, rect: Rect, list: bool) -> Option<bool> {
-    let dark = theme::rgba(starbase_design::current::photos::MAP_SCRIM);
-    ui.painter().rect_filled(rect, 16, dark);
-    let mut hit = None;
-    for (i, (name, label)) in [("list", "List"), ("map", "Map")].into_iter().enumerate() {
-        let half = Rect::from_min_size(rect.min + vec2(i as f32 * SWITCH_HALF, 0.0), vec2(SWITCH_HALF, SWITCH_H));
-        let on = (i == 0) == list;
-        let resp = ui.interact(half, ui.scope_id().with(("places-switch", name)), Sense::click());
-        if on {
-            ui.painter().rect_filled(half.shrink(2.0), 14, theme::BLUE);
-        } else if resp.hovered() {
-            ui.painter().rect_filled(half.shrink(2.0), 14, theme::rgba(starbase_design::current::photos::MAP_SWITCH_LIT));
-        }
-        let colour = if on { Color32::WHITE } else { LABEL };
-        ui.painter().text(half.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(house::BODY), colour);
-        house::target(ui.ctx(), &format!("places:switch-{name}"), half);
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, label));
-        if resp.clicked() && !on {
-            hit = Some(i == 0);
-        }
+/// The shared List | Map switch ([`house::segmented`]), at the right end of the Places title row in
+/// both views: `list` says which half is lit. Returns the half just clicked (true = List) and the
+/// switch's rect. Targets `places:switch-list` / `places:switch-map`.
+pub(super) fn places_switch(ui: &mut Ui, list: bool) -> (Option<bool>, Rect) {
+    let (picked, parts) = house::segmented(ui, &["List", "Map"], if list { 0 } else { 1 }, &[SWITCH_W, SWITCH_W]);
+    for (r, name) in parts.iter().zip(["list", "map"]) {
+        house::target(ui.ctx(), &format!("places:switch-{name}"), r.rect);
     }
-    hit
+    let rect = parts.iter().map(|r| r.rect).reduce(|a, b| a.union(b)).unwrap_or(Rect::NOTHING);
+    (picked.map(|i| i == 0), rect)
 }
 
 impl PlacesMap {
@@ -461,6 +451,7 @@ impl PlacesMap {
             "list": self.list, "loaded": self.loaded, "zoom": self.zoom, "centre": self.centre, "pictures": self.pics.len(),
             "tiles": self.tiles.as_ref().map(|t| &t.1), "view": self.view.as_ref().map(r),
             "stacks": self.drawn.iter().map(|(rc, ix, ok)| json!({"rect": r(rc), "count": ix.len(), "loaded": *ok, "badge": ix.len() > 1})).collect::<Vec<_>>(),
+            "title": self.title.as_ref().map(r), "switch": self.switch.as_ref().map(r),
             "controls": self.ctl.iter().map(|(n, rc)| json!({"name": n, "rect": r(rc)})).collect::<Vec<_>>(),
             "open": self.open.as_ref().map(Vec::len), "strip": self.strip.iter().map(r).collect::<Vec<_>>(),
             "strip_body": self.seen.body.as_ref().map(r), "strip_first": self.seen.first, "strip_rows": self.seen.rows,
@@ -533,12 +524,16 @@ impl PhotoMode {
             self.map.fitted = false;
             self.map.open = None;
         }
-        house::page_title_row(ui, "places", "Places", |ui| {
-            if self.map.loaded && self.map.pics.is_empty() {
-                let filtered = !self.shell.query.trim().is_empty() || self.shell.types.iter().any(|t| *t);
-                ui.label(RichText::new(places_empty_text(filtered)).size(house::NOTE).color(theme::text_dim()));
+        let filtered = !self.shell.query.trim().is_empty() || self.shell.types.iter().any(|t| *t);
+        let empty = (self.map.loaded && self.map.pics.is_empty()).then(|| places_empty_text(filtered));
+        self.places_title(ui, false, |ui| {
+            if let Some(text) = empty {
+                ui.label(RichText::new(text).size(house::NOTE).color(theme::text_dim()));
             }
         });
+        if self.map.list {
+            return;
+        }
         ui.add_space(house::S);
         let size = ui.available_size().max(vec2(120.0, 160.0));
         let (view, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
@@ -577,14 +572,29 @@ impl PhotoMode {
         }
     }
 
-    /// The List/Map switch (top right) and the round +, −, fit-all buttons (bottom right).
+    /// The Places title row in List (`list`) or Map view: the title at the left, the shared List | Map
+    /// switch at the right end, then `extra` to its left. Flips the view when the switch is clicked.
+    pub(super) fn places_title(&mut self, ui: &mut Ui, list: bool, extra: impl FnOnce(&mut Ui)) {
+        let mut hit = None;
+        let title = house::page_title_row(ui, "places", "Places", |ui| {
+            let (h, r) = places_switch(ui, list);
+            hit = h;
+            self.map.switch = Some(r);
+            extra(ui);
+        });
+        self.map.title = Some(title.rect);
+        if let Some(l) = hit {
+            self.map.list = l;
+        }
+    }
+
+    /// The round +, −, fit-all buttons (bottom right). The List | Map switch sits on the title row
+    /// ([`Self::places_title`]); it is listed here too for the test hook.
     fn map_controls(&mut self, ui: &mut Ui, view: Rect, strip_h: f32) {
         self.map.ctl.clear();
-        let sw = Rect::from_min_size(pos2(view.max.x - EDGE - 2.0 * SWITCH_HALF, view.min.y + EDGE), vec2(2.0 * SWITCH_HALF, SWITCH_H));
-        if let Some(list) = places_switch(ui, sw, false) {
-            self.map.list = list;
+        if let Some(sw) = self.map.switch {
+            self.map.ctl.push(("switch", sw));
         }
-        self.map.ctl.push(("switch", sw));
         let side = house::BUTTON_HEIGHT;
         let gap = 6.0;
         let x = view.max.x - EDGE - side;
@@ -954,6 +964,34 @@ mod tests {
         // Scrolled right out of view: nothing to click or paint.
         let map = Rect::from_min_size(pos2(910.0, -200.0), vec2(360.0, 120.0));
         assert!(super::mini_map_shown(map, body, panel).height() <= 0.0);
+    }
+
+    /// The List | Map switch is the shared one, level with the "Places" title at the right end of
+    /// its row, in both views, and a click on the other half flips the view (card 181 row 6).
+    #[test]
+    fn places_switch_sits_on_the_title_row_and_flips() {
+        use egui_kittest::kittest::Queryable;
+        for (list, other) in [(true, "Map"), (false, "List")] {
+            let seen = std::rc::Rc::new(std::cell::Cell::new((Rect::NOTHING, Rect::NOTHING, None)));
+            let s = seen.clone();
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(960.0, 200.0)).build_ui(move |ui| {
+                let mut hit = None;
+                let title = house::page_title_row(ui, "places", "Places", |ui| {
+                    let (h, r) = super::places_switch(ui, list);
+                    hit = h;
+                    s.set((Rect::NOTHING, r, s.get().2));
+                });
+                let prev = s.get();
+                s.set((title.rect, prev.1, prev.2.or(hit)));
+            });
+            h.run();
+            let (title, switch, _) = seen.get();
+            assert!((title.center().y - switch.center().y).abs() <= 1.0, "list={list}: level with the title {title:?} {switch:?}");
+            assert!(switch.right() > 900.0 && switch.left() > title.right(), "list={list}: right end of the row {switch:?}");
+            h.get_by_label(other).click();
+            h.run();
+            assert_eq!(seen.get().2, Some(!list), "list={list}: clicking {other} flips");
+        }
     }
 
     #[test]
