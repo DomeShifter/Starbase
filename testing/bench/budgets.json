@@ -1,0 +1,47 @@
+{
+ "18k/ct105/B1 drive index cold ms": {
+  "commit": "2e0d5851",
+  "date": "2026-12-02",
+  "median": 2656.9178719073534
+ },
+ "18k/ct105/B1/B5 drive list root ms": {
+  "commit": "2e0d5851",
+  "date": "2026-12-02",
+  "median": 21.16510015912354
+ },
+ "18k/ct105/B12 photos all=1 ms": {
+  "commit": "2e0d5851",
+  "date": "2026-12-02",
+  "median": 1724.3752661161125
+ },
+ "18k/ct105/B12 photos all=1 raw bytes": {
+  "commit": "2e0d5851",
+  "date": "2026-12-02",
+  "median": 7229720
+ },
+ "18k/ct105/B12 photos all=1 wire bytes": {
+  "commit": "2e0d5851",
+  "date": "2026-12-02",
+  "median": 7229720
+ },
+ "18k/ct105/B22 full rescan ms": {
+  "commit": "2e0d5851",
+  "date": "2026-12-02",
+  "median": 1525.7656639441848
+ },
+ "18k/ct105/B25 photo index from empty ms": {
+  "commit": "2e0d5851",
+  "date": "2026-12-02",
+  "median": 290508.2153060939
+ },
+ "18k/ct105/B7 server RSS after index MB": {
+  "commit": "2e0d5851",
+  "date": "2026-12-02",
+  "median": 552.9765625
+ },
+ "18k/ct105/B7 server RSS peak MB": {
+  "commit": "2e0d5851",
+  "date": "2026-12-02",
+  "median": 616.765625
+ }
+}

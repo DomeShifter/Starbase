@@ -1,0 +1,1 @@
+- Photos: the All photos title is now the same page title as People, Places and Duplicates (same size and place), drawn by one shared title row (card 201).

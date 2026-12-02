@@ -633,6 +633,7 @@ impl Home {
                 crate::foldertree::Head {
                     crumbs: &[],
                     title,
+                    page: false,
                     access: None,
                     count: None,
                     scope: None,
@@ -652,6 +653,7 @@ impl Home {
             let head = crate::foldertree::Head {
                 crumbs: &[],
                 title,
+                page: false,
                 access: None,
                 count: None,
                 scope: None,
@@ -677,6 +679,7 @@ impl Home {
         let head = crate::foldertree::Head {
             crumbs: &[],
             title,
+            page: false,
             access: Some(access),
             count: Some(crate::foldertree::count_line(scope, here, Some(all), subfolders, ("item", "items"), who)),
             scope: Some((scope, !failed)),
