@@ -475,17 +475,12 @@ fn at_most_two_jobs_copy_at_once_and_jobs_are_private() {
             begin(s, "folders/copy?path=A/Big&to=B").1
         })
         .collect();
-    let mut saw_waiting = false;
-    loop {
-        let states: Vec<String> = stores.iter().zip(&ids).map(|((_, s), id)| status(s, id)["state"].as_str().unwrap_or("").to_string()).collect();
-        assert!(states.iter().filter(|s| *s == "copying" || *s == "counting").count() <= MAX_RUNNING, "{states:?}");
-        saw_waiting |= states.iter().any(|s| s == "waiting");
-        if states.iter().all(|s| s == "done") {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
+    // Three GETs one after another can straddle a hand-over (verify run 2 "saw" three), and
+    // other tests share the two places: the proof is the server's own clock below, plus the
+    // check in Slot::take that fails any test the moment a third job would start.
+    for ((_, s), id) in stores.iter().zip(&ids) {
+        assert_eq!(wait(s, id)["state"].as_str(), Some("done"));
     }
-    assert!(saw_waiting, "the third one waited");
     // Proof from the server's own clock, not polling: all three ran, never three at once.
     let spans: Vec<(u64, u64)> = stores
         .iter()
