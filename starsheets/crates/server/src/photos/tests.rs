@@ -768,6 +768,39 @@ mod http {
     }
 
     #[tokio::test]
+    /// Card 181 V1: a picture uploaded from the Library (no folder open: it lands in My files)
+    /// switches Photos on there, so the Library lists it; any other file switches nothing on.
+    async fn a_picture_uploaded_into_my_files_switches_photos_on_there() {
+        let root = tmp("libupload");
+        let s = Store { root: root.clone(), keep: 3, spaces: true };
+        for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
+            auth::add(&s, u, n, &format!("{u}password")).unwrap();
+        }
+        let svc = service(&s).unwrap();
+        let app: Shared = Arc::new(crate::App {
+            store: s,
+            base: root.clone(),
+            lock: &crate::store::LOCK,
+            location: "here".into(),
+            auth: true,
+            site: None,
+            rooms: crate::live::Rooms::default(),
+            imports: Default::default(),
+            oidc: None,
+        });
+        assert!(!svc.covers("ann") && !svc.covers("bob"), "nothing on yet");
+        let up = send(&app, "POST", "/api/files?folder=&name=sheet.xlsx&as_is=1", Some("bob"), &[], "x").await;
+        assert_eq!(up.status, 201, "{}", up.json);
+        assert!(!svc.covers("bob"), "a spreadsheet switches nothing on");
+        let up = send(&app, "POST", "/api/files?folder=&name=beach.jpg&as_is=1", Some("ann"), &[], "x").await;
+        assert_eq!(up.status, 201, "{}", up.json);
+        assert!(svc.covers("ann/beach.jpg"), "Photos is on where the picture went");
+        assert!(!svc.covers("bob"), "only the uploader's own folder");
+        svc.stop();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
     async fn only_people_who_may_see_a_picture_get_it() {
         let root = tmp("http");
         let s = Store { root: root.clone(), keep: 3, spaces: true };
