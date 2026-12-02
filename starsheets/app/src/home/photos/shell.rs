@@ -5,7 +5,7 @@
 
 use egui::{RichText, Ui, vec2};
 
-use super::super::{Home, header, name_of, under};
+use super::super::{Home, name_of, under};
 use super::albums::{Tab, view_rows};
 use super::search::{Chip, parse_date, text_part, year_month};
 use super::{PhotoMode, Pic};
@@ -336,25 +336,21 @@ impl Home {
     /// ([`Home::photo_more_ui`]), Scan now is in Settings > Photos, and the Drive logo at the top
     /// left goes back to Drive.
     pub(in crate::home) fn photo_top_ui(&mut self, ui: &mut Ui) {
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            #[cfg(target_arch = "wasm32")]
-            self.workspace_menu(ui, header::Workspace::Photos);
-            #[cfg(not(target_arch = "wasm32"))]
-            header::brand(ui, crate::icons::photos_logo(36.0), "Photos", Some("photo-logo"));
-            header::to_panel_edge(ui);
-            let input = header::search(ui, &mut self.search, "photo_search", "Search photos", "photo-search");
-            self.photo_suggest_ui(ui, &input);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = house::S;
-                self.header_account(ui);
+        // The same bar as Drive's (card 200): only the search words, suggestions and desktop's way back differ.
+        let bar = super::super::TopBar { photos: true, search_id: "photo_search", hint: "Search photos", target: "photo-search" };
+        self.app_top_ui(
+            ui,
+            bar,
+            |home, ui, input| home.photo_suggest_ui(ui, input),
+            |_home, _ui| {
                 // Desktop has no Drive logo to click: it keeps a way back.
                 #[cfg(not(target_arch = "wasm32"))]
-                if header::switch(ui, "Return to Drive", "photo-exit", true) {
-                    self.photos.set_on(&self.store, false);
-                    self.search.clear();
+                if super::super::header::switch(_ui, "Return to Drive", "photo-exit", true) {
+                    _home.photos.set_on(&_home.store, false);
+                    _home.search.clear();
                 }
-            });
-        });
+            },
+        );
     }
 
     /// Where Upload puts new pictures: the open folder, and whether a picture grid that takes
