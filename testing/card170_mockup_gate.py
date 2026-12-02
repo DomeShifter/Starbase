@@ -33,9 +33,39 @@ def main():
                 time.sleep(1)
             return None
 
+        def fclip(p):  # the folder list's own rect, so clicks never land on the header
+            c, z = tg().get(f"{p}:menu:folders"), (s.snapshot("target_sizes") or {}).get(f"{p}:menu:folders")
+            return (c[0] - z[0] / 2, c[1] - z[1] / 2 + 4, c[0] + z[0] / 2, c[1] + z[1] / 2 - 4) if c and z else None
+
+        def drive_open(path):
+            # Same steps as card170_finish_input.py's passing Drive check: Drive at /?test, Photos tab off,
+            # then open each part of ada's own (m:) tree, clicking inside the folder list's clip.
+            for _ in range(15):
+                if any(k.startswith("drive:tree:row:") for k in tg()): break
+                time.sleep(1)
+            parts = path.split("/")
+            for j in range(1, len(parts)):
+                part, sub = "/".join(parts[:j]), "/".join(parts[:j + 1])
+                if row("drive", sub): continue
+                if any(k.startswith("drive:tree:row:") and f":{part}/" in k for k in tg()): continue
+                tog = next((k for k in tg() if k.startswith("drive:tree:toggle:") and k.endswith(":" + part)), None)
+                tog = tog or next((k for k in tg() if k == f"drive:tree:row:m:{part}"), None) or row("drive", part)
+                if tog: s.click_text(tog, clip=fclip("drive")); time.sleep(1.5)
+            k = row("drive", path)
+            if not k:
+                print("FAIL 04 row", path, "not found", sorted(t for t in tg() if t.startswith("drive:tree:row:"))[:12]); return False
+            s.click_text(k, clip=fclip("drive")); time.sleep(3)
+            return True
+
         def live(i, app, w, h, path=None, menu=False):
-            s.open("drive", tab="photos" if app == "photos" else None)
-            s.pg.set_viewport_size({"width": w, "height": h}); time.sleep(4)
+            if app == "drive":
+                s.open("drive", path="/?test"); s.pg.set_viewport_size({"width": w, "height": h}); time.sleep(3)
+                s.hook("home:photos", on=False); time.sleep(2)
+                if path and not drive_open(path): ok.append(False); return
+                path = None
+            else:
+                s.open("drive", tab="photos")
+                s.pg.set_viewport_size({"width": w, "height": h}); time.sleep(4)
             if menu:
                 if "photos:menu" not in tg(): print("FAIL photos:menu target missing"); ok.append(False)
                 else: s.click_text("photos:menu"); time.sleep(2)
