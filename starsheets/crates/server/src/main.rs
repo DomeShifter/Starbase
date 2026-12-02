@@ -3539,7 +3539,9 @@ mod tests {
 
         // Fast = the 50,000 files are never walked for the root listing (card 185: checked by
         // what was listed and walked, not by a clock a busy build machine trips).
-        let in_mounts = |j: &serde_json::Value| j["files"].as_array().unwrap().iter().filter(|f| f["folder"].as_str().unwrap_or("").contains("starbase-mounts")).count();
+        let in_mounts = |j: &serde_json::Value| {
+            j["files"].as_array().unwrap().iter().filter(|f| f["folder"].as_str().unwrap_or("").contains("starbase-mounts")).count()
+        };
         let root = send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await;
         assert_eq!(root.status, 200);
         assert_eq!(in_mounts(&root.json), 0, "the extra folder was walked for the root listing");
