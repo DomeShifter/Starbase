@@ -170,6 +170,7 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         "avatar": crate::avatar::test_state(),
         "linkPreviewChecked": LINK_PREVIEW_SHOWN.with(std::cell::Cell::get),
         "folders": FOLDERS_STATE.with(|s| s.borrow().clone()),
+        "photosLook": PHOTOS_LOOK_STATE.with(|s| s.borrow().clone()),
         "storageStored": storage_stored(),
         "storage": STORAGE_STATE.with(|s| s.borrow().clone()),
         "backupFolders": BACKUP_FOLDERS_STATE.with(|s| s.borrow().clone()),
@@ -322,6 +323,10 @@ pub fn others_ui(ui: &mut Ui) {
 enum Reply {
     /// Server folders (card 116, owner) and what to say; or this account's one-time notes (`true`).
     ServerFolders(Json, Option<String>, bool),
+    /// Card 170: the server refused a Settings folder (400 with `inside`) or would take others
+    /// off the list to save it (409 with `would_remove`).
+    /// Card 170: the dry-run answer (check number, HTTP status, body) for the inline card.
+    PathChecked(u64, u16, Json),
     /// A settings save was refused (409): another device changed them first. The answer holds what is there now (`current` = backups, `user` = account).
     Conflict(Json),
     /// The account details as the server has them now (read when the window regains focus).
@@ -573,6 +578,43 @@ enum Dialog {
 /// The folder picker under Settings > Folders: which list, which entry (none = adding), and the
 /// shared picker (card #71) whose places are "" = your own My files, otherwise the id of an
 /// assigned folder.
+/// Card 170: a folder chosen in the picker, waiting on the inline card for Save (frames S1, S2).
+#[derive(Clone)]
+struct PendingAdd {
+    kind: &'static str,
+    id: Option<String>,
+    /// Server path, e.g. "ada/Pictures".
+    path: String,
+    /// What the card shows: "My files › Pictures".
+    shown: String,
+    /// Which check the answer must belong to.
+    seq: u64,
+    answer: Option<PathAnswer>,
+}
+
+/// The server's dry-run answer for a pending folder.
+#[derive(Clone, Debug, PartialEq)]
+enum PathAnswer {
+    Fine,
+    Refused(String),
+    /// The warning text and how many folders come off.
+    Warn(String, usize),
+}
+
+impl PathAnswer {
+    /// Reads a dry-run reply: 2xx fine, 409 `would_remove` a warning, anything else refused.
+    fn from_reply(status: u16, v: &Json, into: &str) -> PathAnswer {
+        match v["would_remove"].as_array() {
+            Some(list) if status == 409 => {
+                let names: Vec<String> = list.iter().map(entry_name).collect();
+                PathAnswer::Warn(removal_warning(&names, into), names.len())
+            }
+            _ if (200..300).contains(&status) => PathAnswer::Fine,
+            _ => PathAnswer::Refused(v["error"].as_str().unwrap_or("This folder can't be added.").to_string()),
+        }
+    }
+}
+
 struct PathEditor {
     kind: &'static str,
     id: Option<String>,
@@ -586,11 +628,49 @@ struct PathUndo {
     kind: &'static str,
     id: Option<String>,
     path: String,
+    /// Card 170: folders the change took off the list (`{id, path, label, at}`); Undo puts them back.
+    removed: Vec<Json>,
+}
+
+/// Shown in Settings > Folders and > Photos until the lists arrive.
+const LOADING_FOLDERS: &str = "Loading folders…";
+
+/// The list's key in `GET api/library-paths` for a list name in the URL ("photos-only" → "photos_only").
+fn list_key(kind: &str) -> &'static str {
+    match kind {
+        "photos" => "photos",
+        "photos-only" => "photos_only",
+        _ => "drive",
+    }
+}
+
+/// A list entry's name: its label, else its last folder.
+fn entry_name(e: &Json) -> String {
+    match e["label"].as_str().filter(|l| !l.is_empty()) {
+        Some(label) => label.to_string(),
+        None => crate::folderpick::short_name(e["path"].as_str().unwrap_or_default()).to_string(),
+    }
+}
+
+/// Card 170 warning before Save: "Saving will remove “Music” from the list, because it's inside “media”."
+/// Names up to 3 folders, then "and N more".
+fn removal_warning(names: &[String], into: &str) -> String {
+    let q = |n: &String| format!("\u{201c}{n}\u{201d}");
+    let shown: Vec<String> = names.iter().take(3).map(q).collect();
+    let list = match (shown.len(), names.len().saturating_sub(3)) {
+        (_, more) if more > 0 => format!("{} and {more} more", shown.join(", ")),
+        (1, _) => shown[0].clone(),
+        _ => format!("{} and {}", shown[..shown.len() - 1].join(", "), shown[shown.len() - 1]),
+    };
+    let (verb, it) = if names.len() == 1 { ("it's", "Its") } else { ("they're", "Their") };
+    format!("Saving will remove {list} from the list, because {verb} inside \u{201c}{into}\u{201d}. {it} files stay where they are.")
 }
 
 thread_local! {
     /// What the Folders tab shows, for the test hook.
     static FOLDERS_STATE: RefCell<Json> = const { RefCell::new(Json::Null) };
+    /// Settings > Photos "Look for pictures in" and its lists (card 170), for the test hook.
+    static PHOTOS_LOOK_STATE: RefCell<Json> = const { RefCell::new(Json::Null) };
     /// Settings > Photos delete dialogs (card 147): `{"ask": null|{"kind", "everyone"}, "said"}`.
     static PHOTOS_FORGET_STATE: RefCell<Json> = const { RefCell::new(Json::Null) };
     /// The test hook's view of Where files are kept / first-time setup: the folder chosen,
@@ -688,6 +768,11 @@ pub struct Account {
     folders_reveal: bool,
     /// Undo for the folder change on its way to the server, then for the snackbar showing it.
     undo_next: Option<PathUndo>,
+    /// Card 170: further folder calls of one Undo, sent one after another.
+    path_queue: std::collections::VecDeque<(Method, String, Option<Json>)>,
+    /// Card 170: the inline "Add folder" card's folder, and the number of the latest check.
+    pending: Option<PendingAdd>,
+    check_seq: u64,
     path_undo: Option<PathUndo>,
     /// Card 116: `GET api/server-folders` (owner), the folder to give again on Undo, notes for me.
     server_folders: Option<Json>,
@@ -829,8 +914,11 @@ thread_local! {
 }
 
 /// Settings tabs (card 116 A3: Server and Storage are sections of Folders now).
+/// Settings tab shown at each place, by its number inside (0 Appearance, 1 Photos, 2 Folders, 3 Backups).
+const TAB_ORDER: [usize; 4] = [0, 2, 1, 3];
+
 fn settings_labels(owner: bool) -> &'static [&'static str] {
-    if owner { &["Appearance", "Photos", "Folders", "Backups"] } else { &["Appearance", "Photos", "Folders"] }
+    if owner { &["Appearance", "Folders", "Photos", "Backups"] } else { &["Appearance", "Folders", "Photos"] }
 }
 
 fn settings_dialog<R>(ctx: &egui::Context, close: &mut bool, body: impl FnOnce(&mut Ui) -> R) -> R {
@@ -1084,12 +1172,30 @@ impl Account {
                         editor.pick.set_places(places);
                     }
                 }
+                Reply::PathChecked(seq, status, v) => {
+                    if let Some(p) = self.pending.as_mut().filter(|p| p.seq == seq) {
+                        let into = crate::folderpick::short_name(&p.path).to_string();
+                        p.answer = Some(PathAnswer::from_reply(status, &v, &into));
+                    }
+                }
+                Reply::Paths(value, said) if !self.path_queue.is_empty() => {
+                    self.paths = Some(value);
+                    if let Some((method, url, body)) = self.path_queue.pop_front() {
+                        self.busy = true;
+                        call(&self.inbox, ctx, method, &url, body, move |value| Reply::Paths(value, said));
+                    }
+                }
                 Reply::Paths(value, said) => {
+                    let removed = value["removed"].as_array().cloned().unwrap_or_default();
                     self.paths = Some(value);
                     if let Some(said) = said {
                         self.path_editor = None;
+                        self.pending = None;
                         self.remove_ask = None;
-                        self.path_undo = self.undo_next.take();
+                        self.path_undo = self.undo_next.take().map(|mut u| {
+                            u.removed = removed;
+                            u
+                        });
                         house::snackbar(ctx, &said, self.path_undo.is_some().then_some("Undo"));
                         ctx.data_mut(|data| data.insert_temp(egui::Id::unique(LIBRARY_SETTINGS_CHANGED), true));
                     }
@@ -1630,7 +1736,10 @@ impl Account {
         if self.settings_tab >= labels.len() {
             self.settings_tab = 0;
         }
-        let changed = house::tabs(ui, &mut self.settings_tab, labels);
+        // Shown in the mockup's order (Folders before Photos); the tab numbers inside stay the same.
+        let mut shown = TAB_ORDER.iter().position(|&t| t == self.settings_tab).unwrap_or(0);
+        let changed = house::tabs(ui, &mut shown, labels);
+        self.settings_tab = TAB_ORDER[shown];
         if changed {
             self.load_owner_tab(ui.ctx());
         }
@@ -1723,17 +1832,31 @@ impl Account {
     fn undo_path(&mut self, ctx: &egui::Context) {
         let Some(undo) = self.path_undo.take() else { return };
         let kind = undo.kind;
-        match undo.id {
-            Some(id) => {
-                self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}/{id}"), Some(json!({"path": undo.path})), "Change undone.", None)
-            }
+        let first = match undo.id {
+            Some(id) => Some((Method::Post, format!("api/library-paths/{kind}/{id}"), Some(json!({"path": undo.path})))),
             None => {
                 let lists = self.paths.clone().unwrap_or_default();
-                let found = lists[kind].as_array().and_then(|l| l.iter().find(|e| e["path"].as_str() == Some(undo.path.as_str())).cloned());
-                if let Some(id) = found.as_ref().and_then(|e| e["id"].as_str()) {
-                    self.path_call(ctx, Method::Delete, format!("api/library-paths/{kind}/{id}"), None, "Folder removed.", None);
-                }
+                let found = lists[list_key(kind)].as_array().and_then(|l| l.iter().find(|e| e["path"].as_str() == Some(undo.path.as_str())).cloned());
+                found.as_ref().and_then(|e| e["id"].as_str()).map(|id| (Method::Delete, format!("api/library-paths/{kind}/{id}"), None))
             }
+        };
+        // Card 170: then the folders the change took off come back, in their old places.
+        let mut back = undo.removed;
+        back.sort_by_key(|e| e["at"].as_u64());
+        self.path_queue = back
+            .iter()
+            .map(|e| {
+                (
+                    Method::Post,
+                    format!("api/library-paths/{kind}"),
+                    Some(json!({"path": e["path"], "label": e["label"], "id": e["id"], "at": e["at"]})),
+                )
+            })
+            .collect();
+        let said = if self.path_queue.is_empty() { "Change undone." } else { "Change undone. Folders put back." };
+        match first.or_else(|| self.path_queue.pop_front()) {
+            Some((method, url, body)) => self.path_call(ctx, method, url, body, said, None),
+            None => self.path_queue.clear(),
         }
     }
 
@@ -1747,14 +1870,15 @@ impl Account {
                 self.load_paths(ctx);
                 ctx.request_repaint_after(std::time::Duration::from_millis(200));
             }
-            house::note(ui, "Loading folders…");
+            house::note(ui, LOADING_FOLDERS);
             return;
         };
         let username = me().map(|m| m.username).unwrap_or_default();
-        let lists = [
-            ("drive", "Drive folders", "Drive shows these folders as My files. Remove only takes a folder off this list; it never deletes it."),
-            ("photos", "Photos folders", "Photos looks for pictures in these folders. Names you gave to faces are kept if you take one off."),
-        ];
+        let lists = [(
+            "drive",
+            "Drive folders",
+            "These folders show in Drive's menu under My files, in this order. Remove only takes a folder off this list; it never deletes it.",
+        )];
         let mut state = json!({"editor": null, "confirm": null});
         let owner = me().is_some_and(|m| m.owner);
         let sections: &[&str] = if owner { &["Your folders", "Server folders", "Storage used"] } else { &["Your folders"] };
@@ -1785,93 +1909,22 @@ impl Account {
             let origin = ui.min_rect().top();
             self.shared_notes_ui(ui, ctx);
             tops[0] = ui.cursor().top() - origin;
-            let heading = house::section(ui, sections[0]);
-            house::target(ctx, "settings:folders:section:0", heading.rect);
-            house::gap(ui);
+            // The owner's jump bar already names "Your folders"; a heading under it said it twice.
+            if owner {
+                let at = ui.cursor().left_top();
+                house::target(ctx, "settings:folders:section:0", egui::Rect::from_min_size(at, egui::vec2(ui.available_width(), 1.0)));
+            } else {
+                let heading = house::section(ui, sections[0]);
+                house::target(ctx, "settings:folders:section:0", heading.rect);
+                house::gap(ui);
+            }
             for (n, (kind, title, help)) in lists.into_iter().enumerate() {
                 if n > 0 {
                     house::divider(ui);
                 }
                 let top = ui.cursor().top();
                 house::settings_section(ui, title, help, |ui| {
-                    let entries: Vec<Json> = paths[kind].as_array().cloned().unwrap_or_default();
-                    let mut shown = Vec::new();
-                    house::list(ui, &format!("settings:folders:{kind}:list"), |ui| {
-                        for entry in &entries {
-                            let id = entry["id"].as_str().unwrap_or_default().to_string();
-                            let path = entry["path"].as_str().unwrap_or_default().to_string();
-                            let label = entry["label"].as_str().unwrap_or_default();
-                            let available = entry["available"].as_bool() != Some(false);
-                            let row = FolderRow::new(&username, &path, label, available);
-                            shown
-                                .push(json!({"path": path, "label": label, "available": entry["available"], "name": row.name, "detail": row.detail}));
-                            let t = format!("settings:folders:{kind}:row:{path}");
-                            if self.remove_ask.as_ref().is_some_and(|(k, i)| *k == kind && *i == id) {
-                                state["confirm"] = json!({"kind": kind, "path": path, "name": row.name});
-                                let question = format!("Take \u{201c}{}\u{201d} off this list?", row.name);
-                                let answer = ui
-                                    .add_enabled_ui(!self.busy, |ui| {
-                                        house::confirm_inline(ui, &t, &question, "Your files stay where they are.", "Remove")
-                                    })
-                                    .inner;
-                                // The old names stay for scripts: `…:remove-ok`, `…:remove-cancel`.
-                                for (from, to) in [("confirm", "remove-ok"), ("cancel", "remove-cancel")] {
-                                    if let Some(r) = house::target_rect(ctx, &format!("{t}:{from}")) {
-                                        house::target(ctx, &format!("settings:folders:{kind}:{to}:{path}"), r);
-                                    }
-                                }
-                                match answer {
-                                    Some(true) => {
-                                        self.path_call(ctx, Method::Delete, format!("api/library-paths/{kind}/{id}"), None, "Folder removed.", None)
-                                    }
-                                    Some(false) => self.remove_ask = None,
-                                    None => {}
-                                }
-                                continue;
-                            }
-                            let actions = [(house::Action::Edit, "Change folder"), (house::Action::Remove, "Remove from list")];
-                            let clicked = ui
-                                .add_enabled_ui(!self.busy, |ui| {
-                                    house::list_row(
-                                        ui,
-                                        &t,
-                                        &house::Row {
-                                            icon: Some("folder"),
-                                            name: &row.name,
-                                            detail: &row.detail,
-                                            problem: !available,
-                                            actions: &actions,
-                                        },
-                                    )
-                                })
-                                .inner;
-                            // Same names as before card 139, so older scripts keep working.
-                            for (action, name) in [("edit", "edit"), ("remove", "remove")] {
-                                if let Some(r) = house::target_rect(ctx, &format!("{t}:{action}")) {
-                                    house::target(ctx, &format!("settings:folders:{kind}:{name}:{path}"), r);
-                                }
-                            }
-                            match clicked {
-                                Some(house::Action::Edit) => {
-                                    let (root, at) = crate::folderlist::split_root(&username, &self.mounts, &path);
-                                    self.open_picker(ctx, kind, Some(id.clone()), &root, &at);
-                                }
-                                Some(house::Action::Remove) => self.remove_ask = Some((kind, id.clone())),
-                                _ => {}
-                            }
-                        }
-                        if entries.is_empty() {
-                            house::list_empty(ui, "No folders yet");
-                        }
-                    });
-                    ui.add_space(house::S);
-                    let add = ui.add_enabled(!self.busy && self.path_editor.is_none(), house::add_button("Add folder"));
-                    house::target(ctx, &format!("settings:folders:{kind}:add"), add.rect);
-                    if add.clicked() {
-                        self.remove_ask = None;
-                        self.open_picker(ctx, kind, None, "", "");
-                    }
-                    state[kind] = json!(shown);
+                    self.path_list_ui(ui, ctx, kind, &paths, &username, &mut state);
                 });
                 let heading = egui::Rect::from_min_max(egui::pos2(ui.min_rect().left(), top), egui::pos2(ui.min_rect().right(), top + 20.0));
                 house::target(ctx, &format!("settings:folders:{kind}"), heading);
@@ -1957,8 +2010,95 @@ impl Account {
             editor["root"] = editor["place"].clone();
             state["editor"] = editor;
         }
-        state["undo"] = json!(self.path_undo.as_ref().map(|u| json!({"kind": u.kind, "path": u.path, "change": u.id.is_some()})));
+        state["undo"] =
+            json!(self.path_undo.as_ref().map(|u| json!({"kind": u.kind, "path": u.path, "change": u.id.is_some(), "removed": u.removed.len()})));
         FOLDERS_STATE.with(|s| *s.borrow_mut() = state);
+    }
+
+    /// One Settings list of folders (Drive folders, Photos' "only these" and "Other folders"):
+    /// rows with change/remove, "No folders yet", and "+ Add folder" (card 139, card 170).
+    fn path_list_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, kind: &'static str, paths: &Json, username: &str, state: &mut Json) {
+        let entries: Vec<Json> = paths[list_key(kind)].as_array().cloned().unwrap_or_default();
+        let mut shown = Vec::new();
+        house::list(ui, &format!("settings:folders:{kind}:list"), |ui| {
+            for entry in &entries {
+                let id = entry["id"].as_str().unwrap_or_default().to_string();
+                let path = entry["path"].as_str().unwrap_or_default().to_string();
+                let label = entry["label"].as_str().unwrap_or_default();
+                let available = entry["available"].as_bool() != Some(false);
+                let row = FolderRow::new(username, &path, label, available);
+                shown.push(json!({"path": path, "label": label, "available": entry["available"], "name": row.name, "detail": row.detail}));
+                let t = format!("settings:folders:{kind}:row:{path}");
+                if self.remove_ask.as_ref().is_some_and(|(k, i)| *k == kind && *i == id) {
+                    state["confirm"] = json!({"kind": kind, "path": path, "name": row.name});
+                    let question = format!("Take \u{201c}{}\u{201d} off this list?", row.name);
+                    let answer = ui
+                        .add_enabled_ui(!self.busy, |ui| house::confirm_inline(ui, &t, &question, "Your files stay where they are.", "Remove"))
+                        .inner;
+                    // The old names stay for scripts: `…:remove-ok`, `…:remove-cancel`.
+                    for (from, to) in [("confirm", "remove-ok"), ("cancel", "remove-cancel")] {
+                        if let Some(r) = house::target_rect(ctx, &format!("{t}:{from}")) {
+                            house::target(ctx, &format!("settings:folders:{kind}:{to}:{path}"), r);
+                        }
+                    }
+                    match answer {
+                        Some(true) => self.path_call(ctx, Method::Delete, format!("api/library-paths/{kind}/{id}"), None, "Folder removed.", None),
+                        Some(false) => self.remove_ask = None,
+                        None => {}
+                    }
+                    continue;
+                }
+                let actions = [(house::Action::Edit, "Change folder"), (house::Action::Remove, "Remove from list")];
+                let clicked = ui
+                    .add_enabled_ui(!self.busy, |ui| {
+                        house::list_row(
+                            ui,
+                            &t,
+                            &house::Row { icon: Some("folder"), name: &row.name, detail: &row.detail, problem: !available, actions: &actions },
+                        )
+                    })
+                    .inner;
+                // Same names as before card 139, so older scripts keep working.
+                for (action, name) in [("edit", "edit"), ("remove", "remove")] {
+                    if let Some(r) = house::target_rect(ctx, &format!("{t}:{action}")) {
+                        house::target(ctx, &format!("settings:folders:{kind}:{name}:{path}"), r);
+                    }
+                }
+                match clicked {
+                    Some(house::Action::Edit) => {
+                        let (root, at) = crate::folderlist::split_root(username, &self.mounts, &path);
+                        self.open_picker(ctx, kind, Some(id.clone()), &root, &at);
+                    }
+                    Some(house::Action::Remove) => self.remove_ask = Some((kind, id.clone())),
+                    _ => {}
+                }
+            }
+            if entries.is_empty() {
+                house::list_empty(ui, "No folders yet");
+            }
+        });
+        ui.add_space(house::S);
+        if self.pending.as_ref().is_some_and(|p| p.kind == kind) {
+            self.pending_card_ui(ui, ctx, kind);
+            if let Some(p) = &self.pending {
+                let (tone, text, n) = match &p.answer {
+                    Some(PathAnswer::Refused(t)) => ("refused", t.clone(), 0),
+                    Some(PathAnswer::Warn(t, n)) => ("warning", t.clone(), *n),
+                    Some(PathAnswer::Fine) => ("fine", String::new(), 0),
+                    None => ("checking", String::new(), 0),
+                };
+                state["card"] = json!({"list": kind, "shown": p.shown, "tone": tone, "text": text, "removes": n});
+            }
+            state[list_key(kind)] = json!(shown);
+            return;
+        }
+        let add = ui.add_enabled(!self.busy && self.path_editor.is_none(), house::add_button("Add folder"));
+        house::target(ctx, &format!("settings:folders:{kind}:add"), add.rect);
+        if add.clicked() {
+            self.remove_ask = None;
+            self.open_picker(ctx, kind, None, "", "");
+        }
+        state[list_key(kind)] = json!(shown);
     }
 
     /// One-time notes: "The owner shared “Media” with you." with "Got it" (card 116, James answer b).
@@ -2086,21 +2226,25 @@ impl Account {
     fn mount_places(&self) -> Vec<crate::folderpick::Place> {
         use crate::folderpick::Place;
         let mut places: Vec<Place> = self.mounts.iter().map(|(id, path)| Place { id: id.clone(), label: path.clone() }).collect();
-        places.push(Place { id: String::new(), label: "My files".into() });
+        places.push(Place { id: String::new(), label: crate::folderlist::MY_SPACE.into() });
         places
     }
 
     /// Opens the folder picker (card #71) for list `kind`, looking at `at` in place `root`.
     fn open_picker(&mut self, ctx: &egui::Context, kind: &'static str, id: Option<String>, root: &str, at: &str) {
         use crate::folderpick::{Ask, FolderPick};
-        let places = self.mount_places();
-        let list = if kind == "photos" { "Photos" } else { "Drive" };
+        let mut places = self.mount_places();
+        if kind == "photos-only" {
+            places.retain(|p| p.id.is_empty());
+        }
+        let list = if kind == "drive" { "Drive" } else { "Photos" };
         let (title, verb) =
-            if id.is_some() { (format!("Change the folder for {list}"), "Use") } else { (format!("Choose a folder for {list} to show"), "Add") };
+            if id.is_some() { (format!("Change the folder for {list}"), "Use") } else { (format!("Choose a folder for {list} to show"), "Choose") };
         let pick = FolderPick::new(&title, verb, &format!("settings:folders:{kind}"), places, root, at);
         if let Ask::Browse { place, at } = pick.browse() {
             Self::browse_path(&self.inbox, ctx, &place, &at);
         }
+        self.pending = None;
         self.path_editor = Some(PathEditor { kind, id, pick });
     }
 
@@ -2113,40 +2257,194 @@ impl Account {
             Some(Ask::Browse { place, at }) => Self::browse_path(&self.inbox, ctx, &place, &at),
             Some(Ask::Cancel) => self.path_editor = None,
             Some(Ask::Use { place, at }) => {
+                // Card 170 (frames S1, S2): the picker only chooses; back in Settings an inline
+                // card shows the folder, the server's answer, and Cancel / Save.
                 let (kind, id) = (editor.kind, editor.id.clone());
-                if self.busy {
-                    return;
-                }
+                let place_label = editor.pick.crumbs().first().cloned().unwrap_or_default();
                 let Some(path) = crate::folderlist::join_root(username, &self.mounts, &place, &at) else { return };
-                match id {
-                    Some(id) => {
-                        let old = self
-                            .paths
-                            .as_ref()
-                            .and_then(|p| p[kind].as_array())
-                            .and_then(|l| l.iter().find(|e| e["id"].as_str() == Some(id.as_str())))
-                            .and_then(|e| e["path"].as_str())
-                            .map(str::to_string);
-                        let undo = old.filter(|o| *o != path).map(|old| PathUndo { kind, id: Some(id.clone()), path: old });
-                        self.path_call(
-                            ctx,
-                            Method::Post,
-                            format!("api/library-paths/{kind}/{id}"),
-                            Some(json!({"path": path})),
-                            "Folder changed.",
-                            undo,
-                        )
-                    }
-                    None => {
-                        let undo = Some(PathUndo { kind, id: None, path: path.clone() });
-                        self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}"), Some(json!({"path": path})), "Folder added.", undo)
-                    }
-                }
+                let shown = std::iter::once(place_label)
+                    .chain(at.split('/').filter(|p| !p.is_empty()).map(str::to_string))
+                    .collect::<Vec<_>>()
+                    .join(" \u{203a} ");
+                self.path_editor = None;
+                self.check_seq += 1;
+                self.pending = Some(PendingAdd { kind, id, path, shown, seq: self.check_seq, answer: None });
+                self.send_check(ctx);
             }
         }
     }
 
+    /// Card 170: asks the server whether the pending folder can be saved (dry run, the same rules
+    /// as Save), so the card shows a refusal or a removal warning before Save.
+    fn send_check(&self, ctx: &egui::Context) {
+        let Some(p) = &self.pending else { return };
+        let url = match &p.id {
+            Some(id) => format!("api/library-paths/{}/{id}", p.kind),
+            None => format!("api/library-paths/{}", p.kind),
+        };
+        let (inbox, ctx, seq) = (self.inbox.clone(), ctx.clone(), p.seq);
+        let body = serde_json::to_vec(&json!({"path": p.path, "check": true})).unwrap_or_default();
+        wasm_bindgen_futures::spawn_local(async move {
+            let reply = match fetch(Method::Post, &url, Some(body), None).await {
+                Ok((s, _, bytes)) => Reply::PathChecked(seq, s, serde_json::from_slice(&bytes).unwrap_or_default()),
+                Err(e) => Reply::PathChecked(seq, 0, json!({"error": e})),
+            };
+            inbox.borrow_mut().push(reply);
+            ctx.request_repaint();
+        });
+    }
+
+    /// The inline "Add folder" card under list `kind` (frames S1, S2): the chosen folder, the
+    /// server's answer, Cancel and Save ("Save and remove N" when smaller folders come off).
+    fn pending_card_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, kind: &'static str) {
+        let Some(p) = self.pending.as_ref().filter(|p| p.kind == kind) else { return };
+        let t = format!("settings:folders:{kind}:card");
+        let (title, shown) = (if p.id.is_some() { "Change folder" } else { "Add folder" }, p.shown.clone());
+        let answer = p.answer.clone();
+        let mut act = None;
+        let r = house::card_outlined_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.label(RichText::new(title).small().weak());
+            let path = ui.label(RichText::new(&shown).strong());
+            house::target(ctx, &format!("{t}:path"), path.rect);
+            let tone = match &answer {
+                Some(PathAnswer::Refused(why)) => Some((starbase_design::ui::MessageTone::Problem, why.clone())),
+                Some(PathAnswer::Warn(text, _)) => Some((starbase_design::ui::MessageTone::Warning, text.clone())),
+                _ => None,
+            };
+            if let Some((tone, text)) = tone {
+                ui.add_space(4.0);
+                if let Some(r) = starbase_design::ui::inline_message(ui, crate::theme::look(), tone, &text) {
+                    house::target(ctx, &format!("{t}:message"), r.rect);
+                }
+            }
+            let save = match &answer {
+                Some(PathAnswer::Warn(_, n)) => Some(format!("Save and remove {n}")),
+                Some(PathAnswer::Fine) => Some("Save".to_string()),
+                _ => None,
+            };
+            ui.add_space(4.0);
+            let label = save.clone().unwrap_or_else(|| "Save".into());
+            let look = crate::theme::look();
+            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 32.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = house::S;
+                let s = ui.add_enabled(save.is_some() && !self.busy, starbase_design::ui::primary_button(look, &label));
+                let c = ui.add(starbase_design::ui::secondary_button(look, "Cancel"));
+                house::target(ctx, &format!("{t}:save"), s.rect);
+                house::target(ctx, &format!("{t}:cancel"), c.rect);
+                house::target(ctx, &label, s.rect);
+                house::target(ctx, "Cancel", c.rect);
+                act = if c.clicked() {
+                    Some(0)
+                } else if s.clicked() {
+                    Some(1)
+                } else {
+                    None
+                };
+            });
+        });
+        house::target(ctx, &t, r.response.rect);
+        if matches!(answer, Some(PathAnswer::Refused(_))) {
+            // The mockup's tip under a refusal (frame S1).
+            house::note(
+                ui,
+                "Other refusals use the same sentence: \u{201c}\u{2026}inside My files.\u{201d} for any folder in your own space, and \u{201c}\u{2026}inside Everyone's files.\u{201d} (owner) for another person's space.",
+            );
+        }
+        match act {
+            Some(0) => self.pending = None,
+            Some(1) => self.save_pending(ctx),
+            _ => {}
+        }
+    }
+
+    /// Save on the inline card: adds (or changes) the folder, taking smaller ones off when warned.
+    fn save_pending(&mut self, ctx: &egui::Context) {
+        let Some(p) = self.pending.clone() else { return };
+        let remove_inside = matches!(p.answer, Some(PathAnswer::Warn(..)));
+        let kind = p.kind;
+        match p.id {
+            Some(id) => {
+                let old = self
+                    .paths
+                    .as_ref()
+                    .and_then(|v| v[list_key(kind)].as_array())
+                    .and_then(|l| l.iter().find(|e| e["id"].as_str() == Some(id.as_str())))
+                    .and_then(|e| e["path"].as_str())
+                    .map(str::to_string);
+                let undo = old.filter(|o| *o != p.path).map(|old| PathUndo { kind, id: Some(id.clone()), path: old, removed: Vec::new() });
+                let body = json!({"path": p.path, "remove_inside": remove_inside});
+                self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}/{id}"), Some(body), "Folder changed.", undo)
+            }
+            None => {
+                let undo = Some(PathUndo { kind, id: None, path: p.path.clone(), removed: Vec::new() });
+                let body = json!({"path": p.path, "remove_inside": remove_inside});
+                self.path_call(ctx, Method::Post, format!("api/library-paths/{kind}"), Some(body), "Folder added.", undo)
+            }
+        }
+    }
+
+    /// Settings > Photos, card 170 (frame S3): "Look for pictures in" all of My files or only the
+    /// listed folders inside it, then "Other folders" outside My files that Photos also shows.
+    fn photos_look_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let Some(paths) = self.paths.clone() else {
+            if !self.paths_asked.get() {
+                self.load_paths(ctx);
+            }
+            house::note(ui, LOADING_FOLDERS);
+            return;
+        };
+        let username = me().map(|m| m.username).unwrap_or_default();
+        let mut state = json!({});
+        let only = paths["photos_mode"].as_str() == Some("only");
+        let r = house::section(ui, "Look for pictures in");
+        house::target(ctx, "settings:photos:look", r.rect);
+        let mut mode = usize::from(only);
+        let choices = [
+            ("all", "All of My files", "Every picture in My files and its folders."),
+            ("only", "Only these folders inside it", "Only the folders listed here."),
+        ];
+        // Mockup frame S3: the two choices sit close together, no gap between the rows.
+        let spacing = ui.spacing().item_spacing.y;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (n, (name, label, hint)) in choices.into_iter().enumerate() {
+            let r =
+                ui.add_enabled_ui(!self.busy, |ui| house::radio_row(ui, &format!("settings:photos:look:{name}"), &mut mode, n, label, hint)).inner;
+            house::target(ctx, &format!("settings:photos:look:{name}"), r.rect);
+            if r.changed() {
+                let said = if n == 0 { "Photos looks in all of My files." } else { "Photos looks only in the folders listed." };
+                self.path_call(ctx, Method::Post, "api/library-paths/photos-mode".into(), Some(json!({"mode": name})), said, None);
+            }
+        }
+        ui.spacing_mut().item_spacing.y = spacing;
+        if only {
+            ui.horizontal(|ui| {
+                ui.add_space(40.0); // under the words, past the radio column
+                ui.vertical(|ui| self.path_list_ui(ui, ctx, "photos-only", &paths, &username, &mut state));
+            });
+        }
+        house::divider(ui);
+        house::settings_section(ui, "Other folders", "Folders outside My files that Photos also shows in its menu, in this order.", |ui| {
+            self.path_list_ui(ui, ctx, "photos", &paths, &username, &mut state);
+        });
+        state["mode"] = json!(if only { "only" } else { "all" });
+        state["undo"] = json!(self.path_undo.as_ref().map(|u| json!({"kind": u.kind, "path": u.path, "removed": u.removed.len()})));
+        self.picker_ui(ctx, &username);
+        if let Some(e) = &self.path_editor {
+            let mut editor = e.pick.snapshot();
+            editor["kind"] = json!(e.kind);
+            state["editor"] = editor;
+        }
+        if house::show_snackbar_in(ctx, SETTINGS_RECT.with(|c| c.get())) {
+            self.undo_path(ctx);
+        }
+        PHOTOS_LOOK_STATE.with(|s| *s.borrow_mut() = state);
+        house::section_gap(ui);
+    }
+
     fn photos_settings_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        self.photos_look_ui(ui, ctx);
         let mut enabled = photos_available();
         house::caps(ui, "Photos in Drive");
         house::gap(ui);
@@ -3356,14 +3654,31 @@ mod storage_picker_tests {
 mod settings_tab_tests {
     #[test]
     fn one_folders_tab_and_no_server_or_storage_tab() {
-        assert_eq!(super::settings_labels(true), ["Appearance", "Photos", "Folders", "Backups"]);
-        assert_eq!(super::settings_labels(false), ["Appearance", "Photos", "Folders"]);
+        assert_eq!(super::settings_labels(true), ["Appearance", "Folders", "Photos", "Backups"]);
+        assert_eq!(super::settings_labels(false), ["Appearance", "Folders", "Photos"]);
     }
 }
 
 #[cfg(test)]
 mod folder_row_tests {
     use super::FolderRow;
+
+    #[test]
+    fn removal_warning_names_up_to_three_then_counts() {
+        let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            removal_warning(&n(&["Music"]), "media"),
+            "Saving will remove \u{201c}Music\u{201d} from the list, because it's inside \u{201c}media\u{201d}. Its files stay where they are."
+        );
+        assert!(
+            removal_warning(&n(&["A", "B"]), "x")
+                .starts_with("Saving will remove \u{201c}A\u{201d} and \u{201c}B\u{201d} from the list, because they're")
+        );
+        assert!(removal_warning(&n(&["A", "B", "C", "D", "E"]), "x").contains("\u{201c}C\u{201d} and 2 more"));
+        assert_eq!((list_key("photos-only"), list_key("photos"), list_key("drive")), ("photos_only", "photos", "drive"));
+        assert_eq!(entry_name(&json!({"path": "srv/media/Music", "label": ""})), "Music");
+        assert_eq!(entry_name(&json!({"path": "x", "label": "Tax 2026"})), "Tax 2026");
+    }
 
     #[test]
     fn name_is_the_label_or_the_last_folder() {
@@ -3444,5 +3759,121 @@ mod folders_strip_tests {
             assert!(strip.is_none(), "member at {width} has a strip");
             assert_eq!(user.iter().map(|x| x.1).collect::<Vec<_>>(), [0, 0, 0], "member at {width}: {user:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod card170_settings_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    /// The Folders tab with the inline "Add folder" card for `shown`, after the server's dry run
+    /// answered `status` / `reply` (frames S1 and S2). Returns the Folders snapshot.
+    fn folders_with_answer(shown: &str, status: u16, reply: Json) -> (Json, Vec<String>, bool) {
+        ME.with(|m| *m.borrow_mut() = Some(Me { username: "ada".into(), owner: false, ..Me::default() }));
+        let mut acc = Account::default();
+        acc.paths =
+            Some(json!({"drive": [{"id": "m1", "path": "srv/media/Music", "label": ""}], "photos": [], "photos_mode": "all", "photos_only": []}));
+        let answer = Some(PathAnswer::from_reply(status, &reply, "2019"));
+        acc.pending = Some(PendingAdd { kind: "drive", id: None, path: "srv/family/2019".into(), shown: shown.into(), seq: 1, answer });
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1000.0, 900.0))
+            .build_ui_state(|ui, acc: &mut Account| acc.folders_ui(ui, &ui.ctx().clone()), acc);
+        h.run();
+        h.run();
+        let words =
+            [shown, "This is already in Folders, inside Family archive.", "Save and remove 1", "Cancel", "Other refusals use the same sentence"]
+                .iter()
+                .filter(|w| h.query_by_label_contains(w).is_some())
+                .map(|w| w.to_string())
+                .collect();
+        let card = house::target_rect(&h.ctx, "settings:folders:drive:card").is_some();
+        (FOLDERS_STATE.with(|s| s.borrow().clone()), words, card)
+    }
+
+    #[test]
+    fn s1_a_folder_inside_a_listed_one_is_refused_on_the_inline_card() {
+        let why = "This is already in Folders, inside Family archive.";
+        let (state, words, card) = folders_with_answer("Family archive \u{203a} 2019", 400, json!({"error": why, "inside": "x"}));
+        assert!(card, "the card sits inside Settings");
+        assert_eq!((state["card"]["tone"].as_str(), state["card"]["text"].as_str()), (Some("refused"), Some(why)), "{state}");
+        for w in ["Family archive \u{203a} 2019", why, "Cancel", "Other refusals use the same sentence"] {
+            assert!(words.contains(&w.to_string()), "missing {w}: {words:?}");
+        }
+    }
+
+    #[test]
+    fn s2_a_bigger_folder_warns_and_save_says_so() {
+        let reply = json!({"error": "x", "would_remove": [{"id": "m1", "path": "srv/media/Music", "label": ""}]});
+        let (state, words, card) = folders_with_answer("Family archive \u{203a} 2019", 409, reply);
+        assert!(card);
+        assert_eq!((state["card"]["tone"].as_str(), state["card"]["removes"].as_u64()), (Some("warning"), Some(1)), "{state}");
+        assert_eq!(state["card"]["text"], removal_warning(&["Music".to_string()], "2019").as_str());
+        assert!(words.contains(&"Save and remove 1".to_string()), "{words:?}");
+        assert!(!words.iter().any(|w| w.starts_with("Other refusals")), "the tip is for refusals only");
+    }
+
+    #[test]
+    fn dry_run_answers_read_as_fine_refused_or_warning() {
+        assert_eq!(PathAnswer::from_reply(200, &json!({"ok": true}), "a"), PathAnswer::Fine);
+        assert_eq!(PathAnswer::from_reply(400, &json!({"error": "No."}), "a"), PathAnswer::Refused("No.".into()));
+        let w = PathAnswer::from_reply(409, &json!({"would_remove": [{"path": "u/a/b"}, {"path": "u/a/c"}]}), "a");
+        assert!(matches!(w, PathAnswer::Warn(_, 2)), "{w:?}");
+    }
+
+    #[test]
+    fn photos_only_list_shows_its_own_card() {
+        ME.with(|m| *m.borrow_mut() = Some(Me { username: "ada".into(), owner: false, ..Me::default() }));
+        let mut acc = Account::default();
+        acc.paths = Some(json!({"drive": [], "photos": [], "photos_mode": "only", "photos_only": [{"id": "p1", "path": "ada/t/Trip", "label": ""}]}));
+        let answer = Some(PathAnswer::from_reply(400, &json!({"error": "This is already in Photos, inside Trip."}), "Day1"));
+        acc.pending = Some(PendingAdd {
+            kind: "photos-only",
+            id: None,
+            path: "ada/t/Trip/Day1".into(),
+            shown: "My files \u{203a} t \u{203a} Trip \u{203a} Day1".into(),
+            seq: 1,
+            answer,
+        });
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(960.0, 1400.0))
+            .build_ui_state(|ui, acc: &mut Account| acc.photos_look_ui(ui, &ui.ctx().clone()), acc);
+        h.run();
+        h.run();
+        assert!(house::target_rect(&h.ctx, "settings:folders:photos-only:card").is_some());
+        assert!(house::target_rect(&h.ctx, "settings:folders:photos:card").is_none(), "only under its own list");
+        assert!(h.query_by_label_contains("This is already in Photos, inside Trip.").is_some());
+        assert_eq!(PHOTOS_LOOK_STATE.with(|s| s.borrow()["card"]["tone"].clone()), "refused");
+    }
+
+    #[test]
+    fn s3_photos_look_for_pictures_in_only_these_folders() {
+        ME.with(|m| *m.borrow_mut() = Some(Me { username: "ada".into(), owner: false, ..Me::default() }));
+        let mut acc = Account::default();
+        acc.paths = Some(json!({
+            "drive": [], "photos_mode": "only",
+            "photos_only": [{"id": "p1", "path": "ada/Pictures", "label": ""}, {"id": "p2", "path": "ada/Phone/Camera uploads", "label": ""}],
+            "photos": [{"id": "o1", "path": "srv/family", "label": "Family archive"}],
+        }));
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(960.0, 1400.0))
+            .build_ui_state(|ui, acc: &mut Account| acc.photos_look_ui(ui, &ui.ctx().clone()), acc);
+        h.run();
+        h.run();
+        for w in [
+            "Look for pictures in",
+            "All of My files",
+            "Only these folders inside it",
+            "Other folders",
+            "Pictures",
+            "Camera uploads",
+            "Family archive",
+        ] {
+            assert!(h.query_by_label_contains(w).is_some(), "missing {w}");
+        }
+        let state = PHOTOS_LOOK_STATE.with(|s| s.borrow().clone());
+        assert_eq!(state["mode"], "only");
+        assert_eq!(state["photos_only"].as_array().map(Vec::len), Some(2), "{state}");
+        assert!(house::target_rect(&h.ctx, "settings:photos:look:all").is_some());
     }
 }
