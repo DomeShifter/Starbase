@@ -460,7 +460,10 @@ pub fn empty_state_outlined(ui: &mut Ui, icon: Option<&str>, title: &str, hint: 
 /// end of the same row. `actions` lays out right to left: the first button added is the
 /// rightmost, so add the main action first.
 pub fn page_title_row(ui: &mut Ui, key: &str, title: &str, actions: impl FnOnce(&mut Ui)) -> egui::Response {
-    ui.horizontal(|ui| {
+    // One button tall, so the title is centred against the buttons and switches at its right end
+    // (a plain `horizontal` row starts one text line tall and left the title above their centre).
+    let size = egui::vec2(ui.available_width(), BUTTON_HEIGHT);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
         let t = ui::page_title(ui, theme::look(), title);
         target(ui.ctx(), "photos:page-title", t.rect);
         target(ui.ctx(), &format!("{key}:title"), t.rect);
