@@ -36,7 +36,7 @@ for br in ("chromium", "firefox"):
         s.key("Escape"); time.sleep(0.5)
         # Settings tabs, in dark from the start
         s.click_text("account:avatar", button=3)
-        s.wait_for(lambda: tg().get("settings:dark"), secs=8)
+        s.wait_for(lambda: tg().get("appearance:now"), secs=8)
         for tab in ("Folders", "Backups", "Photos", "Appearance", "Account"):
             soft(f"tab {tab}", lambda tab=tab: (s.click_text(f"tab:{tab}"), time.sleep(1), s.shot(f"{br}-settings-{tab.lower()}-dark")))
         print(br, "dark flag in Settings snapshot:", (s.snapshot("account") or {}).get("dark"), flush=True)

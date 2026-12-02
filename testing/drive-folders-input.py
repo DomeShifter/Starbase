@@ -41,7 +41,7 @@ def check(browser, testn):
         ok("start: 15 mounted folders, none listed in Drive", extra() == [] and not [k for k in t if k.startswith("drive:extra")], (extra(), [k for k in t if k.startswith("drive:")]))
         s.shot(f"{browser}-1-before")
         s.click_text("account:avatar", button=3)
-        assert s.wait_for(lambda: tg().get("settings:dark"), secs=8), "Settings did not open"
+        assert s.wait_for(lambda: tg().get("appearance:now"), secs=8), "Settings did not open"
         s.click_text("tab:Folders")
         assert s.wait_for(lambda: tg().get(f"{P}:add"), secs=8), "no Add"
         s.click_text(f"{P}:add")
@@ -84,7 +84,7 @@ def check(browser, testn):
         time.sleep(1)
         # Remove in Settings
         s.click_text("account:avatar", button=3)
-        assert s.wait_for(lambda: tg().get("settings:dark"), secs=8)
+        assert s.wait_for(lambda: tg().get("appearance:now"), secs=8)
         s.click_text("tab:Folders")
         assert s.wait_for(lambda: tg().get(f"{P}:remove:{OTHER}"), secs=8), [k for k in tg() if "settings:folders" in k]
         s.click_text(f"{P}:remove:{OTHER}")
@@ -96,10 +96,10 @@ def check(browser, testn):
         s.shot(f"{browser}-4-removed")
         # Photos settings Add folder opens its picker (left over from card 138)
         s.click_text("account:avatar", button=3)
-        assert s.wait_for(lambda: tg().get("settings:dark"), secs=8)
+        assert s.wait_for(lambda: tg().get("appearance:now"), secs=8)
         if os.environ.get("STARBASE_THEME") == "dark":  # Drive dialogs follow Settings > Appearance > Dark
             if not (s.snapshot("account") or {}).get("dark"):
-                s.click_text("settings:dark"); time.sleep(0.8)
+                s.click_text("appearance:now"); time.sleep(0.8)
         s.click_text("tab:Folders")
         assert s.wait_for(lambda: tg().get("settings:folders:photos:add"), secs=8)
         s.pg.mouse.move(640, 400); s.pg.mouse.wheel(0, 3000); time.sleep(0.8)  # the dialog scrolls: Photos' Add is below the fold

@@ -26,8 +26,8 @@ def main():
     th = os.environ.get("STARBASE_THEME", "light")
     if th == "dark":
         S.click_text("account:avatar", button=3)
-        S.wait_for(lambda: (S.snapshot().get("targets") or {}).get("settings:dark"), secs=8)
-        S.click_text("settings:dark"); S.key("Escape"); time.sleep(1)
+        S.wait_for(lambda: (S.snapshot().get("targets") or {}).get("appearance:now"), secs=8)
+        S.click_text("appearance:now"); S.key("Escape"); time.sleep(1)
     tg = lambda: S.snapshot().get("targets") or {}
     call = lambda *a: S.pg.evaluate(FETCH, list(a))
     for f in ("DE83Empty", "DE83Bin"): call("DELETE", f"api/folders?path=ada%2F{f}")

@@ -6,9 +6,18 @@
 use egui::{Response, Ui};
 use starbase_design::ui::{self, Look};
 
-/// The dialogs are always light (white card), as before.
+thread_local! {
+    static DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Called every frame by [`crate::theme::sync`]: the dialogs follow the person's colour scheme (card 121).
+pub fn set_dark(dark: bool) {
+    DARK.with(|d| d.set(dark));
+}
+
+/// The shared look for the current colour scheme (light or dark card), like the other apps' dialogs.
 pub fn look() -> &'static Look {
-    &Look::LIGHT
+    Look::pick(DARK.with(|d| d.get()))
 }
 
 /// A one-line text box the shared way. `salt` names it for tests and keeps two boxes apart.

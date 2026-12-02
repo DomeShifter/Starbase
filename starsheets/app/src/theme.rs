@@ -3,6 +3,7 @@
 
 use egui::Color32;
 use gridcraft_ui_egui::theme::{self, Tokens};
+use starbase_design::scheme::Scheme;
 
 use starbase_design::current::sheets as ds;
 
@@ -132,27 +133,41 @@ pub fn sync_dark(ctx: &egui::Context, want: bool) {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-fn drive_storage() -> Option<web_sys::Storage> {
-    web_sys::window()?.local_storage().ok()?
+thread_local! {
+    /// The person's colour scheme choice (card 121), read from this browser on first use.
+    static SCHEME: std::cell::Cell<Option<Scheme>> = const { std::cell::Cell::new(None) };
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn set_drive_dark(dark: bool) {
-    if let Some(storage) = drive_storage() {
-        let _ = storage.set_item("starbase_drive_dark", if dark { "1" } else { "0" });
+/// The colour scheme choice: Match system, Light or Dark.
+pub fn scheme() -> Scheme {
+    SCHEME.with(|c| {
+        c.get().unwrap_or_else(|| {
+            let s = starbase_design::scheme::load();
+            c.set(Some(s));
+            s
+        })
+    })
+}
+
+/// Remembers a new colour scheme choice (in this browser, and for the next frame).
+pub fn set_scheme(s: Scheme) {
+    SCHEME.with(|c| c.set(Some(s)));
+    starbase_design::scheme::save(s);
+}
+
+/// Takes the choice saved to the account (on sign-in): shown at once and cached in this browser,
+/// without saving it back.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the account reply that calls it is browser-only"))]
+pub fn adopt_scheme(s: Scheme) {
+    if scheme() != s {
+        set_scheme(s);
     }
 }
 
+/// Whether the Drive and the apps draw dark: the choice wins over the computer's setting.
+/// (Photos is dark whatever this says, see `sync_dark`.)
 pub fn drive_dark() -> bool {
-    #[cfg(target_arch = "wasm32")]
-    {
-        drive_storage().and_then(|storage| storage.get_item("starbase_drive_dark").ok().flatten()).as_deref() == Some("1")
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        false
-    }
+    scheme().is_dark(starbase_design::scheme::system_dark())
 }
 
 /// Like `TEXT`, but dark in Photo Mode's dark look.

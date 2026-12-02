@@ -19,7 +19,7 @@ def check(browser, testn):
 
         def settings():
             s.click_text("account:avatar", button=3)
-            assert s.wait_for(lambda: target("settings:dark"), secs=6), "Right-click did not open Settings"
+            assert s.wait_for(lambda: target("appearance:now"), secs=6), "Right-click did not open Settings"
 
         def check_setting(key, value):
             assert s.pg.evaluate("(key) => localStorage.getItem(key)", key) == value
@@ -30,13 +30,13 @@ def check(browser, testn):
             return response.json()
 
         settings()
-        s.click_text("settings:dark")
+        s.click_text("appearance:now")
         check_setting("starbase_drive_dark", "1")
         s.shot(f"{browser}-dark-settings")
         s.open("drive")
         check_setting("starbase_drive_dark", "1")
         settings()
-        s.click_text("settings:dark")
+        s.click_text("appearance:now")
         check_setting("starbase_drive_dark", "0")
         assert s.wait_for(lambda: target("drive:photo_mode"), secs=6), "Photo Mode is not offered by default"
 
@@ -96,7 +96,7 @@ def check(browser, testn):
         member.sign_in("bob")
         member.open("drive")
         member.click_text("account:avatar", button=3)
-        assert member.wait_for(lambda: (member.snapshot("targets") or {}).get("settings:dark"), secs=6)
+        assert member.wait_for(lambda: (member.snapshot("targets") or {}).get("appearance:now"), secs=6)
         assert all("tab:" + name not in member.snapshot("targets") for name in ("Backups", "Server", "Storage")) and "tab:Folders" in member.snapshot("targets")
     print(f"PASS {browser}: settings, persistent appearance and Photos visibility, owner backup switch", flush=True)
 

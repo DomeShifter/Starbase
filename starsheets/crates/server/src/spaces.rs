@@ -240,6 +240,22 @@ pub fn set_star(store: &Store, user: &User, item: &str, on: bool) -> io::Result<
     save_prefs(store, &user.username, &p)
 }
 
+/// The colour scheme `user` picked in Settings > Appearance ("system", "light" or "dark"; card 121).
+/// Saved to the account so every browser they sign in to looks the same.
+pub fn appearance(store: &Store, user: &User) -> Option<String> {
+    prefs(store, &user.username).get("appearance").and_then(Value::as_str).map(str::to_string)
+}
+
+/// Saves the colour scheme choice. Only the three known words are kept.
+pub fn set_appearance(store: &Store, user: &User, scheme: &str) -> Result<(), String> {
+    if !matches!(scheme, "system" | "light" | "dark") {
+        return Err("Pick system, light or dark.".into());
+    }
+    let mut p = prefs(store, &user.username);
+    p.insert("appearance".into(), json!(scheme));
+    save_prefs(store, &user.username, &p).map_err(|e| e.to_string())
+}
+
 /// Folder colours `user` picked (folder id → "#RRGGBB"). Personal, as in Drive: they only change
 /// how the folders look to that person.
 pub fn colours(store: &Store, user: &User) -> Map<String, Value> {

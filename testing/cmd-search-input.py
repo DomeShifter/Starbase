@@ -27,8 +27,8 @@ def main():
     S.open("drive", path="/?test"); time.sleep(2)
     if os.environ.get("STARBASE_THEME") == "dark":  # the real switch: right-click avatar -> "Dark appearance"
         S.click_text("account:avatar", button=3)
-        S.wait_for(lambda: (S.snapshot().get("targets") or {}).get("settings:dark"), secs=8)
-        S.click_text("settings:dark"); S.key("Escape"); time.sleep(1)
+        S.wait_for(lambda: (S.snapshot().get("targets") or {}).get("appearance:now"), secs=8)
+        S.click_text("appearance:now"); S.key("Escape"); time.sleep(1)
     S.key("alt+slash"); b = box()
     rec("drive: Alt+/ opens the box", b.get("open") and b.get("mode") == "search", b.get("mode"))
     rec("drive: lists every command", len(b.get("results", [])) >= 12, len(b.get("results", [])))
