@@ -55,23 +55,16 @@ impl Home {
     /// folder shown (or in My files). Targets `drive:menu:new` and the old `New`.
     pub(super) fn new_ui(&mut self, ui: &mut Ui) {
         let here = self.here();
-        if self.view_only() {
-            // A folder I can only view: New is greyed; the reason is the line under the title.
+        if new_greyed(self.view_only(), self.view_only_here()) {
+            // A folder I can only view (shared with me, or a "Can view" server folder): New is
+            // greyed with the reason on hover (card 170 mockup frame 11).
             let r = ui.add_enabled_ui(false, drive_new_button).inner;
-            r.on_disabled_hover_text("You can only view this folder");
+            r.on_disabled_hover_text(super::VIEW_ONLY);
             return;
         }
         let new = drive_new_button(ui);
         let open = egui::Popup::menu(&new).show(|ui| {
             house::menu(ui, 260.0);
-            if self.view_only_here() {
-                // Card 116: shown, but greyed, with the reason.
-                house::menu_row(ui, Some("upload"), "Upload file", "", false);
-                house::menu_row(ui, Some("drive_folder_upload"), "Upload folder", "", false);
-                house::menu_row(ui, Some("create_new_folder"), "New folder", "", false);
-                super::view_only_note(ui);
-                return;
-            }
             let Some(folder) = here.clone().or_else(|| self.mine_root().map(str::to_string)) else {
                 ui.label("My files is unavailable.");
                 return;
@@ -121,7 +114,14 @@ impl Home {
     /// card 170 step 7), with the same menu style: a new folder in the folder shown, or pictures
     /// from this computer (`grid`: a picture grid that takes uploads is shown). Targets
     /// `photos:menu:upload` and the old `photos:new`, `photos:upload`.
-    pub(super) fn photo_new_ui(&mut self, ui: &mut Ui, folder: Option<&str>, grid: bool) {
+    /// `view_only`: the folder shown is one I can only view: Upload is greyed with the reason.
+    pub(super) fn photo_new_ui(&mut self, ui: &mut Ui, folder: Option<&str>, grid: bool, view_only: bool) {
+        if view_only {
+            let r = ui.add_enabled_ui(false, |ui| house::side_top_button(ui, "photos:menu:upload", "upload", "Upload")).inner;
+            house::target(ui.ctx(), "photos:new", r.rect);
+            r.on_disabled_hover_text(super::VIEW_ONLY);
+            return;
+        }
         let new = house::side_top_button(ui, "photos:menu:upload", "upload", "Upload");
         house::target(ui.ctx(), "photos:new", new.rect);
         house::target(ui.ctx(), "photos:upload", new.rect);
@@ -454,6 +454,12 @@ pub(super) fn id_view(id: &str) -> Option<View> {
 /// over it), else My files.
 /// Drive's "+ New" at the top of the side menu (card 170 step 7): `drive:menu:new`, and the old
 /// target `New` that scripts click.
+/// Whether Drive's New is greyed: in a folder shared with me as a viewer, or any "Can view"
+/// folder (card 170 mockup frame 11).
+fn new_greyed(view_only: bool, view_only_here: bool) -> bool {
+    view_only || view_only_here
+}
+
 fn drive_new_button(ui: &mut Ui) -> egui::Response {
     let r = house::side_top_button(ui, "drive:menu:new", "add", "New");
     house::target(ui.ctx(), "New", r.rect);
@@ -470,6 +476,13 @@ fn locked_view(view: Option<&View>, space: &str) -> Option<View> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn card170_new_is_greyed_in_any_view_only_folder() {
+        assert!(super::new_greyed(true, false), "shared with me as viewer");
+        assert!(super::new_greyed(false, true), "a Can view server folder");
+        assert!(!super::new_greyed(false, false), "my own folder");
+    }
+
     use super::*;
 
     fn seeded() -> Home {

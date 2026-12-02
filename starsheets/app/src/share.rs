@@ -265,11 +265,12 @@ impl Share {
             // Add people: everyone with an account here who isn't on the list yet.
             let others: Vec<Me> = self.users.iter().filter(|u| !self.people.iter().any(|p| p.username == u.username)).cloned().collect();
             if owner && others.is_empty() {
-                house::label(ui, "Add people", "Everyone with an account on this server is on the list below.");
+                house::section(ui, "Add people");
+                house::note(ui, "Everyone with an account on this server is on the list below.");
                 house::gap(ui);
             }
             if owner && !others.is_empty() {
-                house::label(ui, "Add people", "");
+                house::section(ui, "Add people");
                 ui.horizontal(|ui| {
                     let labels: Vec<String> = others.iter().map(|u| format!("{} ({})", u.name, u.username)).collect();
                     let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
@@ -290,7 +291,7 @@ impl Share {
                 });
                 house::gap(ui);
             }
-            house::label(ui, "People with access", "");
+            house::section(ui, "People with access");
             for (i, p) in self.people.iter().enumerate() {
                 ui.horizontal(|ui| {
                     crate::avatar::show(ui, &p.username, &p.name, &p.colour, 30.0);
@@ -314,7 +315,8 @@ impl Share {
                 ui.add_space(house::XS);
             }
             house::gap(ui);
-            house::label(ui, "General access", "\"Anyone\" means anyone with an account on this server.");
+            house::section(ui, "General access");
+            house::note(ui, "\"Anyone\" means anyone with an account on this server.");
             if owner {
                 house::select(ui, "starsheets_share_link", 400.0, &mut self.link, &LINKS, &[0]);
             } else {

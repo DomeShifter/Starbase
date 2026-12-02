@@ -41,7 +41,7 @@ def run(browser, testn):
         for dark in (True, False):
             s.open("drive")
             s.click_text("account:avatar", button=3)
-            s.click_text("settings:dark")
+            s.click_text("appearance:now")
             expected = "1" if dark else "0"
             assert s.pg.evaluate("localStorage.getItem('starbase_drive_dark')") == expected
             s.key("Escape")

@@ -20,15 +20,25 @@ pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};
 mod view_bar;
 pub use view_bar::*;
+pub mod folder_picker;
+pub use folder_picker::*;
+pub mod pages;
+pub use pages::*;
 pub mod chip;
+mod info_card;
 pub mod inline_message;
 pub use inline_message::{MessageTone, inline_message};
 pub mod people_picker;
+#[cfg(test)]
+mod shared_parts_f_tests;
+pub mod shortcuts;
+pub use shortcuts::*;
 pub mod share_dialog;
 pub mod slider;
 pub use slider::{DARK_RAIL, Fill, Slider, slider_row};
 pub mod version_history;
 pub use chip::{ChipIcon, ChipTone, LABEL_COLOURS, due_chip, icon_chip, label_chip, label_chip_removable, label_colour_swatches, label_colours};
+pub use info_card::info_card;
 pub mod calendar;
 pub use calendar::{Calendar, CalendarOut, calendar};
 
@@ -123,7 +133,7 @@ pub fn page_title(ui: &mut Ui, look: &Look, title: &str) -> Response {
 
 /// The title of a section inside a page, [`SECTION_TITLE`] size, bold.
 pub fn section_title(ui: &mut Ui, look: &Look, title: &str) -> Response {
-    ui.label(RichText::new(title).size(SECTION_TITLE).strong().color(look.text))
+    ui.label(RichText::new(title).font(crate::header::bold(ui.ctx(), SECTION_TITLE)).color(look.text))
 }
 
 /// The main button of a page or dialog: an accent pill with light text, the label exactly in the
@@ -138,6 +148,7 @@ pub fn primary_button(look: &Look, label: &str) -> Pill {
         min: None,
         icon: None,
         painted: None,
+        font: None,
     }
 }
 
@@ -153,6 +164,7 @@ pub fn danger_button(look: &Look, label: &str) -> Pill {
         min: None,
         icon: None,
         painted: None,
+        font: None,
     }
 }
 
@@ -166,6 +178,7 @@ pub fn secondary_button(look: &Look, label: &str) -> Pill {
         off: look.dim,
         min: None,
         icon: None,
+        font: None,
         painted: None,
     }
 }
@@ -181,10 +194,18 @@ pub struct Pill {
     off: Color32,
     min: Option<egui::Vec2>,
     icon: Option<egui::Image<'static>>,
+    /// The text font; `None` = the proportional font at BODY.
+    font: Option<egui::FontId>,
     painted: Option<fn(&Ui, Rect, Color32)>,
 }
 
 impl Pill {
+    /// Draw the label in this font (the account menu pins the header font, so Docs and Slides match Drive).
+    pub fn font(mut self, font: egui::FontId) -> Self {
+        self.font = Some(font);
+        self
+    }
+
     /// At least this size instead of [`BUTTON_MIN_WIDTH`] x the button height (a row of
     /// equal-width buttons, a button that may be narrower than the usual minimum).
     pub fn min_size(mut self, min: egui::Vec2) -> Self {
@@ -218,7 +239,7 @@ impl Pill {
 
     /// The width this button will take in `ui` (to decide whether a row of buttons still fits).
     pub fn width(&self, ui: &Ui) -> f32 {
-        let font = egui::FontId::proportional(text::BODY);
+        let font = self.font.clone().unwrap_or_else(|| egui::FontId::proportional(text::BODY));
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
         let icon = if self.icon.is_some() || self.painted.is_some() { ICON_SIZE + space::XS } else { 0.0 };
@@ -228,7 +249,7 @@ impl Pill {
 
 impl egui::Widget for Pill {
     fn ui(self, ui: &mut Ui) -> Response {
-        let font = egui::FontId::proportional(text::BODY);
+        let font = self.font.clone().unwrap_or_else(|| egui::FontId::proportional(text::BODY));
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
         let width = self.width(ui);
@@ -702,7 +723,19 @@ pub fn empty_page(
     button: Option<&str>,
     second: Option<&str>,
 ) -> EmptyPage {
-    let mut out = EmptyPage { main: None, second: None };
+    let buttons: Vec<(&str, bool)> = [(button, true), (second, false)].into_iter().filter_map(|(l, main)| l.map(|l| (l, main))).collect();
+    let mut made = status_page(ui, look, icon, heading, line, &buttons).into_iter();
+    let main = button.and_then(|_| made.next());
+    let second = second.and_then(|_| made.next());
+    EmptyPage { main, second }
+}
+
+/// The page body under [`empty_page`], [`pages::error_page`] and [`pages::binned_page`]: a
+/// centred dim 48 px icon, a 16 px heading, one 14 px line, then `buttons` side by side, each
+/// `(label, filled)`: filled = the main look, else outlined. Returns one response per button.
+/// Starts [`space::XL`] from the top.
+pub fn status_page(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, heading: &str, line: &str, buttons: &[(&str, bool)]) -> Vec<Response> {
+    let mut out = Vec::new();
     ui.add_space(space::XL);
     ui.vertical_centered(|ui| {
         if let Some(img) = icon {
@@ -716,25 +749,21 @@ pub fn empty_page(
             ui.add_space(space::XS);
             ui.label(RichText::new(line).size(text::BODY).color(look.dim));
         }
-        if button.is_none() && second.is_none() {
+        if buttons.is_empty() {
             return;
         }
         ui.add_space(space::L);
-        // Measure the row first so the pair sits centred, main button on the left.
-        let pills: Vec<(bool, Pill)> = [(true, button), (false, second)]
-            .into_iter()
-            .filter_map(|(main, l)| l.map(|l| (main, if main { primary_button(look, l) } else { secondary_button(look, l) })))
-            .collect();
-        let widths: Vec<f32> = pills.iter().map(|(_, p)| pill_width(ui, p)).collect();
+        // Measure the row first so the buttons sit centred, in the order given.
+        let pills: Vec<Pill> = buttons.iter().map(|(l, main)| if *main { primary_button(look, l) } else { secondary_button(look, l) }).collect();
+        let widths: Vec<f32> = pills.iter().map(|p| pill_width(ui, p)).collect();
         let total = widths.iter().sum::<f32>() + space::S * (widths.len() as f32 - 1.0);
         let left = ui.max_rect().center().x - total / 2.0;
         let top = ui.cursor().top();
         let mut x = left;
-        for ((main, pill), w) in pills.into_iter().zip(widths) {
+        for (pill, w) in pills.into_iter().zip(widths) {
             let rect = egui::Rect::from_min_size(egui::pos2(x, top), vec2(w, size::BUTTON_HEIGHT));
-            let r = ui.put(rect, pill);
+            out.push(ui.put(rect, pill));
             x += w + space::S;
-            if main { out.main = Some(r) } else { out.second = Some(r) }
         }
     });
     out
@@ -1252,7 +1281,7 @@ pub fn confirm_dialog_with(
         .inner_margin(Margin::same(space::XL as i8))
         .corner_radius(CornerRadius::same(DIALOG_RADIUS))
         .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
-    let shown = egui::Modal::new(egui::Id::unique(("starbase_confirm", id))).frame(frame).show(ctx, |ui| {
+    let shown = egui::Modal::new(egui::Id::unique(("starbase_confirm", id))).frame(frame).backdrop_color(scrim()).show(ctx, |ui| {
         ui.set_width(360.0);
         ui.label(RichText::new(title).size(text::TITLE).color(look.text));
         ui.add_space(space::M);

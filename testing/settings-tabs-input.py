@@ -3,7 +3,7 @@
 
 Run:  python3 testing/settings-tabs-input.py --testn N      (Chromium + Firefox, light and dark)
 Signed in as the owner (ada): right-click the avatar > Settings. For each tab (Appearance, Photos, Folders, Backups,
-the one Folders tab) take a shot; then flip one switch per tab and check it saved: Appearance "settings:dark" (snapshot
+the one Folders tab) take a shot; then flip one switch per tab and check it saved: Appearance "appearance:now" (snapshot
 theme), Photos "settings:photos-enabled", Folders "settings:link-preview" (in Joining and links) (GET api/link-preview/settings). Put it back."""
 import argparse
 import os
@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path.home() / ".claude/tools"))
 from starbase_ui import Session, ship_and_run  # noqa: E402
 
 TABS = ["Appearance", "Photos", "Folders", "Backups"]
-SWITCHES = {"Appearance": "settings:dark", "Photos": "settings:photos-enabled", "Folders": "settings:link-preview"}
+SWITCHES = {"Appearance": "appearance:now", "Photos": "settings:photos-enabled", "Folders": "settings:link-preview"}
 
 
 READ = {
@@ -33,7 +33,7 @@ def check(browser, testn, theme):
         def open_tab(tab):
             s.open("drive")
             s.click_text("account:avatar", button=3)
-            assert s.wait_for(lambda: tg("settings:dark"), secs=8), "Settings did not open"
+            assert s.wait_for(lambda: tg("appearance:now"), secs=8), "Settings did not open"
             s.click_text(f"tab:{tab}")
 
         for tab in TABS:

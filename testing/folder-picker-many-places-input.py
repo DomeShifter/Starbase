@@ -34,7 +34,7 @@ def check(browser, testn):
             s.pg.set_viewport_size({"width": size[0], "height": size[1]}); time.sleep(1.5)
             tag = f"{size[0]}x{size[1]}"
             s.click_text("account:avatar", button=3)
-            assert s.wait_for(lambda: tg("settings:dark"), secs=8), "Settings did not open"
+            assert s.wait_for(lambda: tg("appearance:now"), secs=8), "Settings did not open"
             s.click_text("tab:Folders")
             assert s.wait_for(lambda: tg(f"{P}:add"), secs=8), "no Add"
             s.click_text(f"{P}:add")

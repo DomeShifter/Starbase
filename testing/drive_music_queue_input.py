@@ -83,8 +83,8 @@ def run(browser, testn, files):
         # Dark mode look (Settings > Appearance > Dark).
         s.key("Escape")
         s.click_text("account:avatar", button=3)
-        assert s.wait_for(lambda: (s.snapshot("targets") or {}).get("settings:dark"), secs=8)
-        s.click_text("settings:dark")
+        assert s.wait_for(lambda: (s.snapshot("targets") or {}).get("appearance:now"), secs=8)
+        s.click_text("appearance:now")
         s.key("Escape")
         s.double_click_text("item:tone1.mp3")
         assert s.wait_for(lambda: s.snapshot("home.musicBar") is not None, secs=20)

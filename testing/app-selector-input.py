@@ -53,8 +53,8 @@ def main():
     S.open("drive"); time.sleep(2)
     if theme == "dark":  # the user's real switch: right-click the avatar -> Settings -> "Dark appearance"
         S.click_text("account:avatar", button=3)
-        S.wait_for(lambda: (S.snapshot().get("targets") or {}).get("settings:dark"), secs=8)
-        S.click_text("settings:dark"); S.key("Escape"); time.sleep(1)
+        S.wait_for(lambda: (S.snapshot().get("targets") or {}).get("appearance:now"), secs=8)
+        S.click_text("appearance:now"); S.key("Escape"); time.sleep(1)
     tg = lambda: S.snapshot().get("targets") or {}
     click = lambda name: S.click_text(name)  # targets are centre points; the library clicks them
     state = lambda k: find(S.snapshot(), k)

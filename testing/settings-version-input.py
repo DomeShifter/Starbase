@@ -28,7 +28,7 @@ sync = lambda s: U.dig(s.snapshot(), "account", "settingsSync", default={}) or {
 tg = lambda s, n: (s.snapshot().get("targets") or {}).get(n)
 def open_settings(s, tab):
     s.pg.bring_to_front(); s.click_text("account:avatar", button=3)
-    assert s.wait_for(lambda: tg(s, "settings:dark"), secs=8), "Settings did not open"
+    assert s.wait_for(lambda: tg(s, "appearance:now"), secs=8), "Settings did not open"
     s.click_text(f"tab:{tab}"); time.sleep(1.5)
 def server_enabled(s): return api(s, "/api/backup")["json"].get("enabled")
 

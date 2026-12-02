@@ -1027,6 +1027,12 @@ pub struct HeadOut {
 /// Under Share, the reason it is greyed; under the chip row, a notice strip (view-only folders).
 /// Targets `<p>:head:title`, `<p>:head:chip`, `<p>:scope:count`, `<p>:scope:this|all`, `<p>:share`,
 /// `<p>:share:why`, `<p>:head:note`.
+/// The folder header's Share is the round icon only below the drawer width (mockup 640); at
+/// 960 and wider it keeps its word (card 170 mockup frame 03).
+pub fn share_icon_only(window_w: f32) -> bool {
+    window_w < DRAWER_BELOW
+}
+
 pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     let mut out = HeadOut::default();
     let w = ui.ctx().content_rect().width();
@@ -1036,18 +1042,13 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     let t = ui.add(egui::Label::new(RichText::new(head.title).size(starbase_design::current::text::FOLDER_TITLE).color(theme::text())).truncate());
     house::target(ui.ctx(), &format!("{p}:head:title"), t.rect);
     // One row in the mockup's order (card 170 full mockup): the switch, the count line, the
-    // access chip, Share. Share keeps the row on one line as in the mockup: when its word would
-    // wrap to a second line (a long count at 960), it becomes the round Share icon, remembered
-    // per row width so it does not flip back and forth. Below the drawer width it always is.
-    // The reason Share is greyed goes under the row.
+    // access chip, Share. Share shows its word as in the mockup (960 included); only below the
+    // drawer width (the mockup's 640 frame) is it the round Share icon. The reason Share is
+    // greyed goes under the row.
     ui.add_space(house::XS);
-    let row_w = ui.available_width();
-    let icon_key = egui::Id::unique((p, "head:share-icon-at"));
-    let icon_at: f32 = ui.data(|d| d.get_temp(icon_key)).unwrap_or(0.0);
-    let icon_share = w < DRAWER_BELOW || row_w <= icon_at;
+    let icon_share = share_icon_only(w);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        let row_top = ui.cursor().min.y;
         if let Some((mut scope, enabled)) = head.switch() {
             let changed = ui
                 .scope(|ui| {
@@ -1078,10 +1079,6 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
             } else {
                 ui.add_enabled(enabled, house::secondary("Share").icon(crate::icons::icon("share")))
             };
-            if !icon_share && r.rect.min.y > row_top + 12.0 {
-                ui.data_mut(|d| d.insert_temp(icon_key, row_w));
-                ui.ctx().request_repaint();
-            }
             house::target(ui.ctx(), &format!("{p}:share"), r.rect);
             out.share = r.clicked();
         }
@@ -1141,6 +1138,11 @@ pub fn crumbs_ui(ui: &mut Ui, p: &str, parts: &[String], max: usize) -> Option<u
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn card170_share_keeps_its_word_at_960_icon_only_at_640() {
+        assert!(!super::share_icon_only(960.0) && !super::share_icon_only(1280.0));
+        assert!(super::share_icon_only(640.0));
+    }
     use super::*;
 
     fn node(id: &str, parent: Option<&str>, kind: Kind, kids: bool) -> Node {

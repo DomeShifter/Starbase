@@ -1,0 +1,83 @@
+//! The whole-page states every app shares (shared parts F): a loading page, loading rows for a
+//! list, an error page with "Try again", and the "This file is in the Bin" page. Each takes a
+//! [`Look`], so light and dark come from the caller; each registers named rectangles
+//! (`page:<name>:…`) for the test hook, returned in [`PageOut::targets`].
+
+use super::{Look, Response, status_page};
+use crate::current::{space, text};
+use egui::{CornerRadius, RichText, Stroke, Ui, vec2};
+
+/// What a page drew: its buttons' responses (in the order asked for) and named rectangles.
+pub struct PageOut {
+    pub buttons: Vec<Response>,
+    pub targets: Vec<(String, egui::Rect)>,
+}
+
+/// A spinner with one dim line under it ("Opening Household budget 2027…"), centred,
+/// [`space::XL`] from the top.
+pub fn loading_page(ui: &mut Ui, look: &Look, line: &str) -> Vec<(String, egui::Rect)> {
+    ui.add_space(space::XL);
+    let mut at = egui::Rect::NOTHING;
+    ui.vertical_centered(|ui| {
+        let r = ui.add(egui::Spinner::new().size(40.0).color(look.accent));
+        ui.add_space(space::L);
+        let l = ui.label(RichText::new(line).size(text::BODY).color(look.dim));
+        at = r.rect.union(l.rect);
+    });
+    vec![("page:loading".to_string(), at)]
+}
+
+/// Height of one [`loading_rows`] row.
+const ROW: f32 = 48.0;
+const ROW_BARS: [f32; 4] = [260.0, 180.0, 320.0, 220.0];
+
+/// Grey placeholder rows (a square, a name bar, two short bars) with the dim `line` under them
+/// ("Loading your files…"): the list is coming. `rows` of them, at the full width; the two short
+/// bars drop out when the width is under 640.
+pub fn loading_rows(ui: &mut Ui, look: &Look, rows: usize, line: &str) -> Vec<(String, egui::Rect)> {
+    let width = ui.available_width();
+    let wide = width >= 640.0;
+    let start = ui.cursor().min;
+    let fill = look.hover;
+    for i in 0..rows {
+        let (rect, _) = ui.allocate_exact_size(vec2(width, ROW), egui::Sense::hover());
+        let p = ui.painter_at(rect);
+        let bar = |x: f32, w: f32, h: f32| {
+            let r = egui::Rect::from_min_size(egui::pos2(rect.left() + x, rect.center().y - h / 2.0), vec2(w, h));
+            p.rect_filled(r, CornerRadius::same((h / 2.0) as u8), fill);
+        };
+        let square = egui::Rect::from_center_size(egui::pos2(rect.left() + 10.0, rect.center().y), vec2(20.0, 20.0));
+        p.rect_filled(square, CornerRadius::same(4), fill);
+        bar(36.0, ROW_BARS[i % ROW_BARS.len()].min(width - 36.0), 12.0);
+        if wide {
+            bar(width * 0.587, 80.0, 12.0);
+            bar(width * 0.765, 90.0, 12.0);
+        }
+        p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, look.edge.gamma_multiply(0.6)));
+    }
+    ui.add_space(space::M);
+    ui.label(RichText::new(line).size(text::NOTE).color(look.dim));
+    vec![("page:loading-rows".to_string(), egui::Rect::from_min_max(start, egui::pos2(start.x + width, ui.cursor().top())))]
+}
+
+/// "Couldn't open this spreadsheet": a dim icon (a crossed-out cloud), `heading`, one `line` of
+/// what went wrong, a filled Try again and, when `second` is given, an outlined second action
+/// ("Go to Drive"). Targets: `page:error:retry`, `page:error:second`.
+pub fn error_page(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, heading: &str, line: &str, second: Option<&str>) -> PageOut {
+    let mut labels = vec![("Try again", true)];
+    labels.extend(second.map(|s| (s, false)));
+    let buttons = status_page(ui, look, icon, heading, line, &labels);
+    let names = ["page:error:retry", "page:error:second"];
+    let targets = buttons.iter().zip(names).map(|(b, n)| (n.to_string(), b.rect)).collect();
+    PageOut { buttons, targets }
+}
+
+/// "This file is in the Bin": a dim bin icon, the title, `line` ("Aurélie moved it to the Bin on
+/// 28 Nov."), then two outlined buttons, Open Bin and Starbase home. Targets: `page:binned:open-bin`,
+/// `page:binned:home`.
+pub fn binned_page(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, line: &str) -> PageOut {
+    let buttons = status_page(ui, look, icon, "This file is in the Bin", line, &[("Open Bin", false), ("Starbase home", false)]);
+    let names = ["page:binned:open-bin", "page:binned:home"];
+    let targets = buttons.iter().zip(names).map(|(b, n)| (n.to_string(), b.rect)).collect();
+    PageOut { buttons, targets }
+}

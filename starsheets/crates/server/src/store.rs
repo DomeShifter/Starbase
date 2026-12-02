@@ -377,7 +377,8 @@ fn with_sidecar(src: &Path, side: &Path, dst: &Path, copy: bool) -> R<()> {
             }
         }
     }
-    let moved = if copy { fs::copy(src, dst).map(|_| ()) } else { move_any(src, dst) };
+    // Never a copy across disks here: callers send those to a transfer job ([`crosses`]).
+    let moved = if copy { fs::copy(src, dst).map(|_| ()) } else { fs::rename(src, dst) };
     if let Err(e) = moved {
         if let Some(to) = carried {
             let _ = if copy { fs::remove_file(&to) } else { move_new(&to, side) };
@@ -439,45 +440,12 @@ fn binned_sidecar(bin: &Path, name: &str) -> PathBuf {
     bin.join(".sidecars").join(format!("{name}.xmp"))
 }
 
-/// Moves a file or folder, copying when it has to cross file systems.
-fn move_any(src: &Path, dst: &Path) -> io::Result<()> {
-    match fs::rename(src, dst) {
-        Err(e) if e.raw_os_error() == Some(18) => {
-            // EXDEV
-            copy_tree(src, dst)?;
-            if src.is_dir() { fs::remove_dir_all(src) } else { fs::remove_file(src) }
-        }
-        other => other,
-    }
-}
-
-fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
-    let m = fs::symlink_metadata(src)?;
-    if m.file_type().is_symlink() {
-        // Links are never followed or copied (one could point anywhere on the server).
-        return Ok(());
-    }
-    if m.is_dir() {
-        fs::create_dir(dst)?;
-        for e in fs::read_dir(src)? {
-            let e = e?;
-            copy_tree(&e.path(), &dst.join(e.file_name()))?;
-        }
-        Ok(())
-    } else {
-        // Like Python's shutil.copy2: the copy keeps the original's modified time.
-        fs::copy(src, dst)?;
-        if let Ok(t) = fs::metadata(src).and_then(|m| m.modified()) {
-            let _ = fs::File::options().write(true).open(dst).and_then(|f| f.set_modified(t));
-        }
-        Ok(())
-    }
-}
-
 /// The store lock every caller holds around a store call (main.rs `App::lock`). Process-wide, so
 /// a Bin copy that has to cross disks can run on its own thread without it and take it only to
 /// finish ([`Store::finish_restore_copy`]).
 pub static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+mod transfer;
 
 /// The hidden Bin at the top of a server folder (a NAS share mounted at
 /// `<account>/starbase-mounts/<name>`): binning inside a share is a rename on the share's own
@@ -524,16 +492,36 @@ fn same_disk(a: &Path, dir: &Path) -> bool {
     }
 }
 
+/// Moving `a` into the folder `dir` can't be one rename: another disk, or another mount of the
+/// same disk (two server folders on one NAS share are separate binds: rename gives EXDEV though
+/// st_dev is equal). Probed with an empty folder renamed across and removed again.
+fn crosses(a: &Path, dir: &Path) -> bool {
+    if !same_disk(a, dir) {
+        return true;
+    }
+    let Some(parent) = a.parent() else { return true };
+    let name = format!(".starbase-probe-{}", random_hex(6));
+    let (here, there) = (parent.join(&name), dir.join(&name));
+    if fs::create_dir(&here).is_err() {
+        return true;
+    }
+    let moved = fs::rename(&here, &there);
+    let _ = fs::remove_dir(if moved.is_ok() { &there } else { &here });
+    moved.is_err()
+}
+
 /// This server process (a new id at every start): a put-back marked with another id was cut off
 /// by a restart, and is tidied up at the next Bin call ([`Store::undo_restoring`]).
 static BOOT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| random_hex(8));
 
 /// A put-back from the Bin that has to copy across disks: done on its own thread, without the
-/// store lock, into a hidden staging name next to its target; then finished under the lock.
+/// store lock, into a hidden staging name next to its target; then finished under the lock. The
+/// first user of the transfer job ([`transfer::Job`]).
 struct RestoreCopy {
-    root: PathBuf,
-    keep: usize,
-    spaces: bool,
+    /// Its job id: a record in transfers.json (kind "putback"), so it shows in GET transfers.
+    id: String,
+    /// (bytes, files) counted, kept in the record when the job ends.
+    sizes: (u64, u64),
     src: PathBuf,
     side: PathBuf,
     key: String,
@@ -546,38 +534,8 @@ struct RestoreCopy {
     is_dir: bool,
 }
 
-impl RestoreCopy {
-    /// Copies (no store lock held), then finishes under the lock; a failure cleans up after
-    /// itself and leaves the item in the bin, ready to try again.
-    fn run(self) {
-        let store = Store { root: self.root.clone(), keep: self.keep, spaces: self.spaces };
-        let copied = copy_tree(&self.src, &self.stage).and_then(|()| {
-            if !self.is_dir && fs::symlink_metadata(&self.side).is_ok_and(|m| m.is_file()) {
-                copy_tree(&self.side, &sidecar_of(&self.stage))
-            } else {
-                Ok(())
-            }
-        });
-        let aside = {
-            let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            match copied.and_then(|()| store.finish_restore_copy(&self)) {
-                Ok(aside) => Some(aside),
-                Err(e) => {
-                    eprintln!("bin: putting back {} failed: {e}", self.target);
-                    let mut bins = store.load_json(&store.bin_index_path());
-                    if let Some(entry) = bins.get_mut(&self.key) {
-                        store.undo_restoring(entry);
-                    }
-                    let _ = store.save_json(&store.bin_index_path(), &Value::Object(bins));
-                    None
-                }
-            }
-        };
-        if let Some(aside) = aside {
-            remove_any(&aside);
-        }
-    }
-}
+/// A file Copy bigger than this (64 MiB) is a transfer job even on one disk.
+const BIG_FILE: u64 = 64 << 20;
 
 /// Deletes a file or folder if it is there (never following a link).
 fn remove_any(p: &Path) {
@@ -1433,6 +1391,7 @@ impl Store {
             Some("files") => self.route_files(method, p, q, if_match, body, &mut index),
             Some("folders") => self.route_folders(method, p, q, &mut index),
             Some("bin") => self.route_bin(method, p, q, &mut index),
+            Some("transfers") => self.route_transfers(method, p, q),
             Some("usage") if p.len() == 1 && method == "GET" => self.storage(q),
             _ => Err(Bad::new(404, "not found")),
         }
@@ -1493,6 +1452,7 @@ impl Store {
         if p.len() == 1 && method == "POST" {
             let folder = rel(qs(q, "folder"))?;
             self.need_folder(&folder)?;
+            self.not_busy_into(&folder)?;
             // ?skip_dup=1 (phone uploads): a file already in this folder with exactly these bytes
             // is not saved again; the reply says which one it is ("duplicate", no new "id").
             if qs(q, "skip_dup") == Some("1")
@@ -1522,6 +1482,9 @@ impl Store {
         let path = index.get(fid).cloned().ok_or_else(|| Bad::new(404, "no such file"))?;
         let fpath = self.safe_file(&path).ok_or_else(|| Bad::new(404, "no such file"))?;
         let rest: Vec<&str> = p[2..].iter().map(String::as_str).collect();
+        if method != "GET" {
+            self.not_busy(&path)?;
+        }
         match (rest.as_slice(), method) {
             ([], "GET") => {
                 let mut data = Vec::new();
@@ -1606,6 +1569,7 @@ impl Store {
                 if folder == parent_of(&path) {
                     return ok(json!({"name": base_of(&path), "id": fid}));
                 }
+                self.not_busy_into(&folder)?;
                 let name = match qs(q, "as") {
                     // Named as a rename would be: the file keeps its own extension, so a move
                     // can't turn report.xlsx into report.html.
@@ -1618,6 +1582,10 @@ impl Store {
                         self.claim_name(&folder, &stem, &ext, None)?
                     }
                 };
+                if crosses(&fpath, &self.full(&folder)) {
+                    // Across disks: a transfer job (card 179), the id follows when it lands.
+                    return self.job_on_claim(false, &path, &join(&folder, &name), q);
+                }
                 with_sidecar(&fpath, &sidecar_of(&fpath), &self.full(&folder).join(&name), false)?;
                 index.insert(fid.to_string(), join(&folder, &name));
                 self.save_index(index)?;
@@ -1631,7 +1599,11 @@ impl Store {
                 if folder == parent {
                     stem = format!("Copy of {stem}");
                 }
+                self.not_busy_into(&folder)?;
                 let name = self.claim_name(&folder, &stem, &ext, None)?;
+                if crosses(&fpath, &self.full(&folder)) || fs::metadata(&fpath)?.len() > BIG_FILE {
+                    return self.job_on_claim(true, &path, &join(&folder, &name), q);
+                }
                 with_sidecar(&fpath, &sidecar_of(&fpath), &self.full(&folder).join(&name), true)?;
                 let new_id = random_hex(8);
                 index.insert(new_id.clone(), join(&folder, &name));
@@ -1738,6 +1710,9 @@ impl Store {
         if qs(q, "id").is_some_and(|want| want != fid) {
             return Err(Bad::new(409, format!("\u{201c}{}\u{201d} has been moved or renamed since, so it was left where it is.", base_of(&path))));
         }
+        if method != "GET" {
+            self.not_busy(&path)?;
+        }
         match (action, method) {
             // ?if_empty=1 (an Undo of New folder): refused once something has been put in it.
             ("", "DELETE") => {
@@ -1771,19 +1746,27 @@ impl Store {
                 if action == "move" && to == parent_of(&path) {
                     return ok(json!({"path": path}));
                 }
+                self.not_busy_into(&to)?;
                 // ?as=<name> (an Undo moving it back): exactly that name there, or refused.
                 let free = match qs(q, "as") {
                     Some(want) => self.exact_folder_name(&to, &clean_name(Some(want)))?,
                     None => self.free_folder_name(&to, &base_of(&path))?,
                 };
                 let new = join(&to, &free);
-                if action == "move" {
-                    move_any(&self.full(&path), &self.full(&new))?;
-                    self.moved_prefix(index, &path, &new)?;
-                    return ok(json!({"path": new, "id": fid}));
+                // A copy, or a move across disks, is a transfer job (card 179): never copied
+                // under the store lock.
+                let cross = crosses(&self.full(&path), &self.full(&to));
+                if action == "copy" && !cross && transfer::small(&self.full(&path)) {
+                    // A small copy on one disk: done now, as before.
+                    transfer::copy_run(&self.full(&path), &self.full(&new), &Default::default())?;
+                    return ok(json!({"path": new}));
                 }
-                copy_tree(&self.full(&path), &self.full(&new))?;
-                ok(json!({"path": new}))
+                if action == "copy" || cross {
+                    return self.begin_transfer(action == "copy", &path, &new, None, qs(q, "who").unwrap_or(""));
+                }
+                fs::rename(self.full(&path), self.full(&new))?;
+                self.moved_prefix(index, &path, &new)?;
+                ok(json!({"path": new, "id": fid}))
             }
             _ => Err(Bad::new(404, "not found")),
         }
@@ -1935,13 +1918,13 @@ impl Store {
                     folder = space.clone();
                 }
                 let src = bin.join(name);
-                if !same_disk(&src, &self.full(&folder)) {
+                if crosses(&src, &self.full(&folder)) {
                     // Only an item in the account's own bin (binned before shares had their own
                     // Bin) is ever copied back; a share's Bin item goes back by rename or not at all.
                     if bin != self.bin(&space) {
                         return Err(Bad::new(409, "That can't be put back from here."));
                     }
-                    return self.restore_by_copy(&bins, &key, &info, &bin, name, &folder, &original, exact);
+                    return self.restore_by_copy(&bins, &key, &info, &bin, name, &folder, &original, exact, qs(q, "who").unwrap_or(""));
                 }
                 let target = if src.is_dir() {
                     let free = if exact {
@@ -2024,6 +2007,7 @@ impl Store {
         folder: &str,
         original: &str,
         exact: bool,
+        who: &str,
     ) -> R<Reply> {
         use std::os::unix::fs::MetadataExt;
         let src = bin.join(name);
@@ -2048,10 +2032,17 @@ impl Store {
         let mut bins = bins.clone();
         bins.insert(key.to_string(), entry);
         self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
+        let id = format!("bin-{}", random_hex(6));
+        self.save_transfer(
+            &id,
+            &json!({
+                "kind": "putback", "src": original, "target": target, "stage": stage, "claimed": "",
+                "who": who, "started": now() as i64, "state": "copying", "dir": is_dir,
+            }),
+        )?;
         let job = RestoreCopy {
-            root: self.root.clone(),
-            keep: self.keep,
-            spaces: self.spaces,
+            id: id.clone(),
+            sizes: (0, 0),
             side: binned_sidecar(bin, name),
             src,
             key: key.to_string(),
@@ -2062,8 +2053,19 @@ impl Store {
             claim,
             is_dir,
         };
-        std::thread::spawn(move || job.run());
-        ok(json!({"path": target, "copying": true}))
+        transfer::start(self, &id, job);
+        ok(json!({"path": target, "copying": true, "job": id}))
+    }
+
+    /// A file Move/Copy as a transfer job: `target` was just claimed (an empty file).
+    fn job_on_claim(&self, copy: bool, path: &str, target: &str, q: &HashMap<String, String>) -> R<Reply> {
+        use std::os::unix::fs::MetadataExt;
+        let ino = fs::symlink_metadata(self.full(target))?.ino();
+        let r = self.begin_transfer(copy, path, target, Some(ino), qs(q, "who").unwrap_or(""));
+        if r.is_err() {
+            let _ = fs::remove_file(self.full(target));
+        }
+        r
     }
 
     /// The last step of a [`RestoreCopy`], under the store lock. The copy takes the reserved name
@@ -2541,10 +2543,17 @@ mod tests {
         let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         GRANT_MOUNTS.with(|g| g.set(true));
         FORCE_CROSS.with(|c| c.set(true));
-        let (code, v) = call(&store, "POST", "bin/restore?space=ann&name=Big");
+        let (code, v) = call(&store, "POST", "bin/restore?space=ann&name=Big&who=ann");
         FORCE_CROSS.with(|c| c.set(false));
         GRANT_MOUNTS.with(|g| g.set(false));
         assert_eq!((code, v["path"].as_str(), v["copying"].as_bool()), (200, Some(original.as_str()), Some(true)), "{v}");
+        // A job like Move/Copy (verify run 2: it had no id and was missing from the list).
+        let job = v["job"].as_str().expect("a job id").to_string();
+        let (code, list) = call(&store, "GET", "transfers?who=ann");
+        let mine: Vec<&Value> = list.as_array().unwrap().iter().filter(|j| j["job"] == json!(job)).collect();
+        assert_eq!((code, mine.len()), (200, 1), "{list}");
+        assert_eq!((mine[0]["kind"].as_str(), mine[0]["path"].as_str()), (Some("putback"), Some(original.as_str())));
+        assert_eq!(call(&store, "GET", &format!("transfers/{job}?who=bob")).0, 404, "only ann's");
         assert_eq!(call(&store, "POST", "bin/restore?space=ann&name=Big").0, 409, "already being put back");
         // The whole copy happens while the store lock is held elsewhere (here).
         let staged = || {
@@ -2563,10 +2572,13 @@ mod tests {
         }
         assert_eq!(fs::read_dir(library.join("Big/sub")).unwrap().count(), 300);
         let t1 = std::time::Instant::now();
-        while store.load_json(&store.bin_index_path()).contains_key("ann/Big") {
-            assert!(t1.elapsed().as_secs() < 5);
+        while store.load_json(&store.bin_index_path()).contains_key("ann/Big")
+            || call(&store, "GET", &format!("transfers/{job}?who=ann")).1["state"] != json!("done")
+        {
+            assert!(t1.elapsed().as_secs() < 5, "{}", call(&store, "GET", &format!("transfers/{job}?who=ann")).1);
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        assert!(call(&store, "GET", &format!("transfers/{job}?who=ann")).1["files"].as_u64().is_some_and(|n| n >= 300));
         let _ = fs::remove_dir_all(&dir);
     }
 
