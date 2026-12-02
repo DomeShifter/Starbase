@@ -1,0 +1,138 @@
+//! Drive pieces every app shares (spAB step B): the link that opens one of Drive's account
+//! windows (`?ss_account=settings`), and "Move to bin": the file goes to the Bin, then the page
+//! goes to Drive. Sheets (which is Drive) reads the link; Docs builds it. Both apps move a file
+//! to the Bin through [`move_to_bin_then_go`]. Off the browser the calls do nothing.
+
+/// The address parameter naming an account window to open when Drive loads.
+pub const ACCOUNT_PARAM: &str = "ss_account";
+
+/// The account windows another page may open through the address: "Your name and colour" (after
+/// confirming who you are at the sign-in service) and Settings.
+pub const ACCOUNT_PAGES: &[&str] = &["profile", "settings"];
+
+/// `base` with `ss_account=<page>` added (`?` or `&` as needed): opens that account window when
+/// Drive loads. `base` is Drive's address as the caller sees it (Docs: `../`).
+pub fn account_link(base: &str, page: &str) -> String {
+    let join = if base.contains('?') { '&' } else { '?' };
+    format!("{base}{join}{ACCOUNT_PARAM}={page}")
+}
+
+/// Drive's Settings window, from a page whose Drive is at `base`.
+pub fn settings_link(base: &str) -> String {
+    account_link(base, "settings")
+}
+
+/// The account window an `ss_account` value asks for, when it is one another page may open.
+pub fn account_page(value: Option<&str>) -> Option<&'static str> {
+    let v = value?;
+    ACCOUNT_PAGES.iter().find(|p| **p == v).copied()
+}
+
+/// Moves a file to the Bin (`DELETE file_url`, signed in by the page's own cookie), then goes to
+/// `then_url`. `done` hears the answer first: `Ok` just before the page leaves (clear any
+/// "unsaved changes" guard there), `Err` with the reason when the file stayed where it was.
+pub fn move_to_bin_then_go(file_url: &str, then_url: &str, done: impl FnOnce(Result<(), String>) + 'static) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let (file_url, then_url) = (file_url.to_string(), then_url.to_string());
+        wasm_bindgen_futures::spawn_local(async move {
+            match web::delete(&file_url).await {
+                Ok(()) => {
+                    done(Ok(()));
+                    if let Some(w) = web_sys::window() {
+                        let _ = w.location().set_href(&then_url);
+                    }
+                }
+                Err(e) => done(Err(e)),
+            }
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (file_url, then_url);
+        done(Err("Move to bin needs a Starbase server".into()));
+    }
+}
+
+/// Goes to `url` (Drive's Settings, say). No-op off the browser.
+pub fn go(url: &str) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(w) = web_sys::window() {
+        let _ = w.location().set_href(url);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = url;
+}
+
+/// Why a Move to bin failed, in words: the server's `{"error": …}` or the status code.
+pub fn bin_reason(status: u16, body: &str) -> String {
+    let said = body.split("\"error\"").nth(1).and_then(|r| r.split('"').nth(1)).filter(|s| !s.is_empty());
+    match (status, said) {
+        (_, Some(s)) => s.to_string(),
+        (401, _) => "please sign in".into(),
+        (403, _) => "you can't move this file".into(),
+        (404, _) => "the file isn't there any more".into(),
+        _ => format!("error {status}"),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use wasm_bindgen::JsCast as _;
+
+    pub async fn delete(url: &str) -> Result<(), String> {
+        let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
+        let w = web_sys::window().ok_or("no window")?;
+        let init = web_sys::RequestInit::new();
+        init.set_method("DELETE");
+        init.set_credentials(web_sys::RequestCredentials::SameOrigin);
+        let req = web_sys::Request::new_with_str_and_init(url, &init).map_err(js)?;
+        let resp: web_sys::Response = wasm_bindgen_futures::JsFuture::from(w.fetch_with_request(&req))
+            .await
+            .map_err(|_| "the file server can't be reached".to_string())?
+            .dyn_into()
+            .map_err(js)?;
+        if resp.status() < 400 {
+            return Ok(());
+        }
+        let text = match resp.text() {
+            Ok(p) => wasm_bindgen_futures::JsFuture::from(p).await.ok().and_then(|t| t.as_string()).unwrap_or_default(),
+            Err(_) => String::new(),
+        };
+        Err(super::bin_reason(resp.status(), &text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_open_drive_account_windows() {
+        assert_eq!(settings_link("../"), "../?ss_account=settings");
+        assert_eq!(account_link("/drive/?dir=a", "profile"), "/drive/?dir=a&ss_account=profile");
+    }
+
+    #[test]
+    fn only_known_account_windows_open_from_the_address() {
+        assert_eq!(account_page(Some("settings")), Some("settings"));
+        assert_eq!(account_page(Some("profile")), Some("profile"));
+        assert_eq!(account_page(Some("people")), None);
+        assert_eq!(account_page(None), None);
+    }
+
+    #[test]
+    fn bin_failures_say_why() {
+        assert_eq!(bin_reason(409, r#"{"error":"the file is locked"}"#), "the file is locked");
+        assert_eq!(bin_reason(403, ""), "you can't move this file");
+        assert_eq!(bin_reason(500, "oops"), "error 500");
+    }
+
+    #[test]
+    fn off_the_browser_the_file_stays() {
+        let got = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let g = got.clone();
+        move_to_bin_then_go("api/files/x", "../", move |r| *g.borrow_mut() = Some(r));
+        assert!(matches!(&*got.borrow(), Some(Err(_))));
+    }
+}

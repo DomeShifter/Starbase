@@ -62,7 +62,79 @@ pub const IMAGE: &[Item] = &[
 /// WordCraft's own, whose Size and Crop would open a ribbon tab StarDocs hides (fork change
 /// StarDocs 0007, `WordApp::set_picture_menu`). They are all WordCraft commands.
 pub fn picture_menu(app: &mut WordApp, ui: &mut Ui) {
-    menu_items(app, ui, &mut Flags::default(), IMAGE, None);
+    context_items(app, ui, IMAGE);
+}
+
+/// The page's right-click menus (text, spelling, table, link, equation, picture) drawn with the
+/// shared menu rows, dividers and submenu rows Sheets' menus use (design crate `menu_row_button`,
+/// `menu_sub_button`, `menu_divider`, `menu_style`; fork change StarDocs 0021,
+/// `WordApp::set_menu_look`). WordCraft still decides what is in them.
+pub const MENU_LOOK: wordcraft_ui_egui::MenuLook = wordcraft_ui_egui::MenuLook {
+    style: |ui| starbase_design::ui::menu_style(ui, &menu_colours(), CONTEXT_WIDTH),
+    row: context_row,
+    sub: |label| {
+        starbase_design::ui::menu_sub_button(
+            context_icon(label),
+            context_wording(label),
+            icons::icon("arrow_right"),
+            menu_colours().text,
+            CONTEXT_WIDTH,
+        )
+    },
+    sep: |ui| starbase_design::ui::menu_divider(ui, starbase_design::ui::menu_line(crate::theme::is_dark()), ui.min_rect().width().max(1.0)),
+};
+
+/// A right-click menu's width: Sheets' cell menu's (320 px, icons and shortcuts).
+const CONTEXT_WIDTH: f32 = 320.0;
+
+fn menu_colours() -> starbase_design::ui::Look {
+    *starbase_design::ui::Look::pick(crate::theme::is_dark())
+}
+
+/// A right-click row's icon, or the same space blank so every label lines up, as in Sheets.
+fn context_icon(label: &str) -> Option<egui::Image<'static>> {
+    icons::context_entry(label)
+        .map(|(_, n)| n)
+        .or_else(|| icons::menu_icon_name(label))
+        .and_then(icons::icon)
+        .or_else(|| icons::icon("check").map(|b| b.tint(Color32::TRANSPARENT)))
+}
+
+/// A right-click entry's wording in Sheets' sentence case ("Paste special" for WordCraft's
+/// "Paste Special…"); an entry WordCraft doesn't name the Word way is drawn as it comes.
+fn context_wording(label: &str) -> &str {
+    icons::context_entry(label).map_or(label, |(w, _)| w)
+}
+
+/// One right-click row: the shared menu row Sheets' cell menu uses, with its icon and wording.
+pub(crate) fn context_row(label: &str, keys: &str) -> Button<'static> {
+    starbase_design::ui::menu_row_button(context_icon(label), context_wording(label), keys, menu_colours().text)
+}
+
+/// StarDocs' own items (Format › Image for a picture) inside a right-click menu, with the same
+/// shared rows as WordCraft's items around them.
+fn context_items(app: &mut WordApp, ui: &mut Ui, items: &[Item]) {
+    for item in items {
+        match item {
+            Cmd(label, id, p, keys) => {
+                let r = ui.add_enabled(!greyed(app, id), context_row(label, keys));
+                target(ui.ctx(), label, r.rect);
+                if r.clicked() {
+                    run_menu(app, ui.ctx(), &mut Flags::default(), None, id, params(p));
+                    ui.close();
+                }
+            }
+            Sub(label, sub) => {
+                let (r, _) = egui::containers::menu::SubMenuButton::from_button((MENU_LOOK.sub)(label)).ui(ui, |ui| {
+                    (MENU_LOOK.style)(ui);
+                    context_items(app, ui, sub)
+                });
+                target(ui.ctx(), label, r.rect);
+            }
+            Sep => (MENU_LOOK.sep)(ui),
+            _ => {}
+        }
+    }
 }
 
 /// Format › Paragraph styles › Options, also at the foot of the toolbar's style box, as in Docs
@@ -104,6 +176,9 @@ pub const MENUS: &[(&str, &[Item])] = &[
                     Cmd("See version history", "stardocs.versionHistory", NO, "Ctrl+Alt+Shift+H"),
                 ],
             ),
+            Sep,
+            Cmd("Move to bin", "stardocs.bin", NO, ""),
+            Cmd("Settings", "stardocs.settings", NO, ""),
             Sep,
             Cmd("Page setup", "ui.dialog:pageSetup", NO, ""),
             Cmd("Print", "file.print", NO, "Ctrl+P"),
@@ -914,6 +989,8 @@ fn is_own(id: &str) -> bool {
             | "stardocs.makeCopy"
             | "stardocs.templates"
             | "stardocs.rename"
+            | "stardocs.bin"
+            | "stardocs.settings"
             | "stardocs.restartNumbering"
             | "stardocs.emoji"
             | "stardocs.versionHistory"
@@ -967,6 +1044,12 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
             ctx.data_mut(|d| d.insert_temp(egui::Id::unique(RENAME), true));
         }
         ("stardocs.rename", None) => run(app, "ui.dialog:renameDocument", json!({})),
+        // To the Bin, then Drive (the shared call Sheets uses too).
+        ("stardocs.bin", Some(link)) => link.move_to_bin(),
+        ("stardocs.bin", None) => app.status("Move to bin needs a Starbase server"),
+        // Drive's Settings window (Drive opens it from the address).
+        ("stardocs.settings", _) if cfg!(target_arch = "wasm32") => starbase_design::drive::go(&starbase_design::drive::settings_link("../")),
+        ("stardocs.settings", _) => app.status("Settings are in Starbase Drive"),
         ("file.new", Some(link)) => link.new_document(),
         ("file.new", None) => {
             run(app, "file.new", p);
@@ -1277,6 +1360,8 @@ impl Shell {
             starbase_design::browser::install_f11();
             // A selected picture's right-click menu: Format › Image's items.
             app.set_picture_menu(Some(picture_menu));
+            // Every right-click menu with the shared menu rows, as Sheets' (StarDocs 0021).
+            app.set_menu_look(Some(MENU_LOOK));
             // Menu Paste by the Paste standard (pasting.rs, crate starbase-clipboard).
             app.set_menu_paste(Some(crate::pasting::menu_paste));
         }
@@ -2883,5 +2968,47 @@ mod share_rule_tests {
         assert_eq!(probe_share(state(true, false)), greyed, "viewer");
         assert_eq!(probe_share(state(false, true)), greyed, "commenter");
         assert_eq!(probe_share(state(false, false)), ShareProbe { shown: true, opened: true, note: false }, "editor");
+    }
+}
+
+#[cfg(test)]
+mod shared_menu_tests {
+    /// The right-click menus use the design crate's shared rows (call-site count), and the host
+    /// hook is installed, so Docs' right-click looks like Sheets'.
+    #[test]
+    fn right_click_menus_use_the_shared_rows() {
+        let src = include_str!("shell.rs");
+        let body = &src[..src.find("mod shared_menu_tests").unwrap()];
+        for (part, at_least) in [("ui::menu_row_button(", 1), ("ui::menu_sub_button(", 1), ("ui::menu_divider(", 1), ("ui::menu_style(", 1)] {
+            assert!(body.matches(part).count() >= at_least, "{part} not used by Docs' right-click menus");
+        }
+        assert!(body.contains("app.set_menu_look(Some(MENU_LOOK))"), "the shared look is not installed");
+        assert!(body.contains("context_items(app, ui, IMAGE)"), "the picture items don't use the shared rows");
+    }
+
+    /// File has Move to bin and Settings, in Sheets' order (after Version history, before Page
+    /// setup), each with an icon, and both are Docs' own commands.
+    #[test]
+    fn file_menu_has_move_to_bin_and_settings() {
+        use super::{Item, MENUS};
+        let file = MENUS.iter().find(|(n, _)| *n == "File").unwrap().1;
+        let labels: Vec<&str> = file
+            .iter()
+            .filter_map(|i| match i {
+                Item::Cmd(l, ..) | Item::Sub(l, _) => Some(*l),
+                _ => None,
+            })
+            .collect();
+        let at = |l: &str| labels.iter().position(|x| *x == l).unwrap_or_else(|| panic!("File has no {l}"));
+        assert!(at("Version history") < at("Move to bin"));
+        assert!(at("Move to bin") < at("Settings"));
+        assert!(at("Settings") < at("Page setup"));
+        for l in ["Move to bin", "Settings"] {
+            let icon = crate::icons::menu_icon_name(l).unwrap_or_else(|| panic!("{l} has no icon"));
+            assert!(crate::icons::icon(icon).is_some(), "{l}: no {icon}.svg");
+        }
+        for id in ["stardocs.bin", "stardocs.settings"] {
+            assert!(super::is_own(id), "{id} is not handled by Docs");
+        }
     }
 }
