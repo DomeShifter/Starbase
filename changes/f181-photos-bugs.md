@@ -1,0 +1,2 @@
+- Photos: opening Photos shows the whole Library straight away at every width (it showed an empty top folder until "Show all photos").
+- Photos: in the Info panel, the map's pin scrolls away with the map instead of floating over the "Info" heading.
