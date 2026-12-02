@@ -44,6 +44,16 @@ pub(in crate::home) struct Merge {
     pub note: Option<Note>,
 }
 
+/// A join question's answer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Answer {
+    None,
+    Go,
+    /// Cancel (picker: back to it) or Keep separate (naming).
+    Alt,
+    Close,
+}
+
 /// The message bar after a merge ("Merged 14 pictures into Sam · Undo") or an undo.
 pub(in crate::home) struct Note {
     pub text: String,
@@ -311,9 +321,25 @@ impl PhotoMode {
     fn merge_confirm(&mut self, ctx: &egui::Context, store: &Backend, from: &Card, pick: &Card) {
         let (moved, kept) = direction(from, pick);
         let (title, body) = confirm_words(moved, kept);
+        match self.join_dialog(ctx, store, "people_merge_confirm", (moved, kept), (&title, &body), "Cancel", "people:merge-confirm") {
+            Answer::Go => {
+                self.alb.ppl.merge.close();
+                self.join(ctx, store, moved, kept);
+            }
+            // Back to the picker, the pick kept.
+            Answer::Alt => self.alb.ppl.merge.confirm = false,
+            Answer::Close => self.alb.ppl.merge.close(),
+            Answer::None => {}
+        }
+    }
+
+    /// A join question (picker confirm, naming's "already exists"): both faces with an arrow,
+    /// the words, then `alt` / Merge. Targets `<targets>-cancel` (the `alt` button) and `-go`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn join_dialog(&mut self, ctx: &egui::Context, store: &Backend, id: &str, (moved, kept): (&Card, &Card), (title, body): (&str, &str), alt: &str, targets: &str) -> Answer {
         let width = CONFIRM_W.min(ctx.content_rect().width() - 2.0 * house::L);
         let (mut close, mut cancel, mut go) = (false, false, false);
-        house::dialog(ctx, "people_merge_confirm", width, &title, Some(&mut close), |ui| {
+        house::dialog(ctx, id, width, title, Some(&mut close), |ui| {
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), TILE_FACE + house::M), Sense::hover());
             let p = ui.painter_at(row);
             let mid = row.center();
@@ -327,25 +353,30 @@ impl PhotoMode {
                 }
             }
             one_line(&p, mid - vec2(0.0, house::NOTE), "→", TILE_FACE, house::TITLE, theme::text_dim());
-            house::note(ui, &body);
-            let b = starbase_design::ui::dialog_footer(ui, theme::look(), &["Cancel", "Merge"], true);
-            house::target(ctx, "people:merge-confirm-cancel", b[0].rect);
-            house::target(ctx, "people:merge-confirm-go", b[1].rect);
+            house::note(ui, body);
+            let b = starbase_design::ui::dialog_footer(ui, theme::look(), &[alt, "Merge"], true);
+            house::target(ctx, &format!("{targets}-cancel"), b[0].rect);
+            house::target(ctx, &format!("{targets}-go"), b[1].rect);
             cancel = b[0].clicked();
             go = b[1].clicked();
         });
         if go {
-            let words = merged_words(moved, kept);
-            let name = kept.name.clone();
-            let body = json!({"ids": [moved.id], "into": kept.id});
-            self.alb.ppl.merge.close();
-            self.merge_call(ctx, store, "api/photos/people/merge".into(), body, move |v| Got::Merged(v, words, name));
+            Answer::Go
         } else if cancel {
-            // Back to the picker, the pick kept.
-            self.alb.ppl.merge.confirm = false;
+            Answer::Alt
         } else if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.alb.ppl.merge.close();
+            Answer::Close
+        } else {
+            Answer::None
         }
+    }
+
+    /// Join `moved` into `kept` (the merge call; its answer shows the Undo bar).
+    pub(super) fn join(&mut self, ctx: &egui::Context, store: &Backend, moved: &Card, kept: &Card) {
+        let words = merged_words(moved, kept);
+        let name = kept.name.clone();
+        let body = json!({"ids": [moved.id], "into": kept.id});
+        self.merge_call(ctx, store, "api/photos/people/merge".into(), body, move |v| Got::Merged(v, words, name));
     }
 
     /// The shared message bar: "Merged 14 pictures into Sam · Undo", then "Merge undone".
