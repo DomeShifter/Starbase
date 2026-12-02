@@ -34,8 +34,8 @@ def check(browser, testn):
         tg = lambda n=None: (s.snapshot("targets") or {}) if n is None else (s.snapshot("targets") or {}).get(n)  # noqa: E731
         if os.environ.get("STARBASE_THEME") == "dark":  # the real switch: avatar menu > Dark appearance
             s.click_text("account:avatar", button=3)
-            assert s.wait_for(lambda: tg("settings:dark"), secs=8)
-            s.click_text("settings:dark"); s.key("Escape")
+            assert s.wait_for(lambda: tg("appearance:now"), secs=8)
+            s.click_text("appearance:now"); s.key("Escape")
         call = lambda *a: s.pg.evaluate(FETCH, list(a))  # noqa: E731
         mv = lambda: s.snapshot("home.move_to") or {}  # noqa: E731
         files = lambda: s.snapshot("home.files") or []  # noqa: E731
@@ -89,7 +89,7 @@ def check(browser, testn):
         call("DELETE", "api/folders?path=ada%2FMC", None)
         # Settings > Storage > Choose folder…: dim notes, no New folder
         s.click_text("account:avatar", button=3)
-        assert s.wait_for(lambda: tg("settings:dark"), secs=6), "Settings did not open"
+        assert s.wait_for(lambda: tg("appearance:now"), secs=6), "Settings did not open"
         s.click_text("tab:Folders")
         assert s.wait_for(lambda: tg("settings:storage:choose"), secs=8), "no Choose folder…"
         s.click_text("settings:storage:choose")

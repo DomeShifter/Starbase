@@ -33,7 +33,7 @@ def check(browser, testn, pick):
         assert server()["model_chosen"] is False, "start from a fresh server (no model picked)"
         call("POST", "api/photos/tags", {"on": False})
         s.click_text("account:avatar", button=3)
-        assert s.wait_for(lambda: tg("settings:dark"), secs=6), "Settings did not open"
+        assert s.wait_for(lambda: tg("appearance:now"), secs=6), "Settings did not open"
         s.click_text("tab:Photos")
         assert s.wait_for(lambda: tg("settings:ai-tags") and st().get("loaded"), secs=8), "AI tags part missing"
         s.click_text("settings:ai-tags")

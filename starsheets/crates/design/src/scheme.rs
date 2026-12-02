@@ -1,0 +1,244 @@
+//! The colour scheme choice (card 121): Match system (default), Light or Dark.
+//!
+//! The person's choice wins over the computer's setting. Shared by every app, so nothing here
+//! is app specific: the choice, how it is saved in this browser, and how it turns into "dark or
+//! not" given what the computer is set to.
+
+/// What the person picked in Settings > Appearance > Colour scheme.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scheme {
+    /// Follow the computer's light/dark setting, live (the default).
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Scheme {
+    /// The three choices in the order the switch shows them.
+    pub const ALL: [Scheme; 3] = [Scheme::System, Scheme::Light, Scheme::Dark];
+
+    /// What the switch shows for this choice.
+    pub fn label(self) -> &'static str {
+        match self {
+            Scheme::System => "Match system",
+            Scheme::Light => "Light",
+            Scheme::Dark => "Dark",
+        }
+    }
+
+    /// The word stored in the browser (and later on the account): system, light or dark.
+    pub fn word(self) -> &'static str {
+        match self {
+            Scheme::System => "system",
+            Scheme::Light => "light",
+            Scheme::Dark => "dark",
+        }
+    }
+
+    /// Reads a stored word; anything unknown or missing is None.
+    pub fn parse(word: Option<&str>) -> Option<Scheme> {
+        match word? {
+            "system" => Some(Scheme::System),
+            "light" => Some(Scheme::Light),
+            "dark" => Some(Scheme::Dark),
+            _ => None,
+        }
+    }
+
+    /// Whether the apps draw dark, given whether the computer is set to dark.
+    pub fn is_dark(self, system_dark: bool) -> bool {
+        match self {
+            Scheme::System => system_dark,
+            Scheme::Light => false,
+            Scheme::Dark => true,
+        }
+    }
+
+    /// The "Right now" sentence under the switch.
+    pub fn right_now(self, system_dark: bool) -> (String, &'static str) {
+        let computer = if system_dark { "dark" } else { "light" };
+        let now = if self.is_dark(system_dark) { "dark" } else { "light" };
+        match self {
+            Scheme::System => (format!("Your computer is set to {computer}, so Starbase is {now}."), "Pick Light or Dark to keep it that way."),
+            _ => (
+                format!("You picked {now}, so Starbase is {now}."),
+                if self.is_dark(system_dark) == system_dark {
+                    "Your computer is set the same way."
+                } else {
+                    "Your computer is set differently, but your choice wins."
+                },
+            ),
+        }
+    }
+}
+
+/// The browser key; the old Dark switch's key is read once to carry its choice over.
+pub const KEY: &str = "starbase.scheme";
+const OLD_DARK_KEY: &str = "starbase_drive_dark";
+
+/// The choice from the two stored words (the new one wins, else the old Dark switch, else Match system).
+pub fn from_stored(new: Option<&str>, old_dark: Option<&str>) -> Scheme {
+    Scheme::parse(new).unwrap_or(match old_dark {
+        Some("1") => Scheme::Dark,
+        _ => Scheme::System,
+    })
+}
+
+/// The choice stored in this browser (Match system when none; always so off the browser).
+pub fn load() -> Scheme {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let get = |k: &str| web_sys::window().and_then(|w| w.local_storage().ok().flatten()).and_then(|s| s.get_item(k).ok().flatten());
+        let (new, old) = (get(KEY), get(OLD_DARK_KEY));
+        let scheme = from_stored(new.as_deref(), old.as_deref());
+        if new.is_none() && old.is_some() {
+            save(scheme); // carry the old Dark switch over once
+        }
+        scheme
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = OLD_DARK_KEY;
+        Scheme::System
+    }
+}
+
+/// Remembers the choice in this browser.
+pub fn save(scheme: Scheme) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = s.set_item(KEY, scheme.word());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = scheme;
+}
+
+/// For apps that hold a plain "dark?" flag (Docs, Slides): the flag follows the saved choice and the
+/// computer's setting live. A change made in another tab (storage event) or in the computer's
+/// light/dark setting updates it and repaints. One implementation for every app (card 121).
+#[cfg(all(target_arch = "wasm32", feature = "egui"))]
+pub fn watch_dark(ctx: &egui::Context) -> std::rc::Rc<std::cell::Cell<bool>> {
+    use wasm_bindgen::JsCast;
+    let media = web_sys::window().and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok().flatten());
+    let computer = std::rc::Rc::new(std::cell::Cell::new(media.as_ref().is_some_and(|m| m.matches())));
+    let dark = std::rc::Rc::new(std::cell::Cell::new(load().is_dark(computer.get())));
+    let refresh = {
+        let (dark, computer, ctx, media) = (dark.clone(), computer.clone(), ctx.clone(), media.clone());
+        move || {
+            if let Some(m) = &media {
+                computer.set(m.matches());
+            }
+            let next = load().is_dark(computer.get());
+            if dark.replace(next) != next {
+                ctx.request_repaint();
+            }
+        }
+    };
+    let on_change = wasm_bindgen::closure::Closure::<dyn Fn()>::new(refresh);
+    if let Some(window) = web_sys::window() {
+        let _ = window.add_event_listener_with_callback("storage", on_change.as_ref().unchecked_ref());
+    }
+    if let Some(m) = &media {
+        let _ = m.add_event_listener_with_callback("change", on_change.as_ref().unchecked_ref());
+    }
+    // The choice saved to the account (card 121) wins over this browser's copy: ask the server once
+    // on load, so Docs and Slides match it even in a browser where Drive was never opened.
+    let again: js_sys::Function = on_change.as_ref().unchecked_ref::<js_sys::Function>().clone();
+    on_change.forget();
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Some(scheme) = account_scheme().await {
+            if load() != scheme {
+                save(scheme);
+            }
+            let _ = again.call0(&wasm_bindgen::JsValue::NULL);
+        }
+    });
+    dark
+}
+
+/// The colour scheme saved to the account (GET /api/info `appearance`); None when signed out,
+/// offline or nothing picked yet (the browser's copy then stays).
+#[cfg(all(target_arch = "wasm32", feature = "egui"))]
+async fn account_scheme() -> Option<Scheme> {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_futures::JsFuture;
+    let reply = JsFuture::from(web_sys::window()?.fetch_with_str("/api/info")).await.ok()?;
+    let reply: web_sys::Response = reply.dyn_into().ok()?;
+    if !reply.ok() {
+        return None;
+    }
+    let info = JsFuture::from(reply.json().ok()?).await.ok()?;
+    let word = js_sys::Reflect::get(&info, &"appearance".into()).ok()?.as_string();
+    Scheme::parse(word.as_deref())
+}
+
+thread_local! {
+    static SEEN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static FAKE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Pretends the computer is set to dark (true) or light (false); None stops pretending. For tests.
+pub fn fake_system(dark: Option<bool>) {
+    FAKE.with(|c| c.set(dark));
+}
+
+/// Notes what the computer is set to (`Some(true)` = dark; the browser's `prefers-color-scheme`,
+/// which egui hands over on every frame, so it changes live while the page is open). Call once per frame.
+pub fn observe(system_dark: Option<bool>) {
+    if system_dark.is_some() {
+        SEEN.with(|c| c.set(system_dark));
+    }
+}
+
+/// Whether the computer is set to dark, as last observed (light until known).
+pub fn system_dark() -> bool {
+    FAKE.with(|c| c.get()).or_else(|| SEEN.with(|c| c.get())).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_choice_wins_over_the_computer() {
+        for sys in [true, false] {
+            assert!(Scheme::Dark.is_dark(sys));
+            assert!(!Scheme::Light.is_dark(sys));
+            assert_eq!(Scheme::System.is_dark(sys), sys);
+        }
+    }
+
+    #[test]
+    fn words_round_trip_and_junk_is_ignored() {
+        for s in Scheme::ALL {
+            assert_eq!(Scheme::parse(Some(s.word())), Some(s));
+        }
+        assert_eq!(Scheme::parse(Some("blue")), None);
+        assert_eq!(Scheme::parse(None), None);
+        assert_eq!(Scheme::default(), Scheme::System);
+    }
+
+    #[test]
+    fn the_old_dark_switch_carries_over_once() {
+        assert_eq!(from_stored(None, Some("1")), Scheme::Dark);
+        assert_eq!(from_stored(None, Some("0")), Scheme::System);
+        assert_eq!(from_stored(None, None), Scheme::System);
+        assert_eq!(from_stored(Some("light"), Some("1")), Scheme::Light);
+    }
+
+    #[test]
+    fn match_system_follows_a_faked_computer_setting() {
+        fake_system(Some(true));
+        assert!(Scheme::System.is_dark(system_dark()));
+        fake_system(Some(false));
+        assert!(!Scheme::System.is_dark(system_dark()));
+        fake_system(None);
+    }
+
+    #[test]
+    fn right_now_names_the_computer_and_the_result() {
+        assert_eq!(Scheme::System.right_now(false).0, "Your computer is set to light, so Starbase is light.");
+        assert!(Scheme::Dark.right_now(false).0.contains("dark"));
+    }
+}

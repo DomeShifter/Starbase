@@ -21,6 +21,7 @@ pub use message_bar::{Message, MessageBarOut, message_bar};
 mod view_bar;
 pub use view_bar::*;
 pub mod chip;
+mod info_card;
 pub mod inline_message;
 pub use inline_message::{MessageTone, inline_message};
 pub mod people_picker;
@@ -29,6 +30,7 @@ pub mod slider;
 pub use slider::{DARK_RAIL, Fill, Slider, slider_row};
 pub mod version_history;
 pub use chip::{ChipIcon, ChipTone, LABEL_COLOURS, due_chip, icon_chip, label_chip, label_chip_removable, label_colour_swatches, label_colours};
+pub use info_card::info_card;
 pub mod calendar;
 pub use calendar::{Calendar, CalendarOut, calendar};
 
@@ -123,7 +125,7 @@ pub fn page_title(ui: &mut Ui, look: &Look, title: &str) -> Response {
 
 /// The title of a section inside a page, [`SECTION_TITLE`] size, bold.
 pub fn section_title(ui: &mut Ui, look: &Look, title: &str) -> Response {
-    ui.label(RichText::new(title).size(SECTION_TITLE).strong().color(look.text))
+    ui.label(RichText::new(title).font(crate::header::bold(ui.ctx(), SECTION_TITLE)).color(look.text))
 }
 
 /// The main button of a page or dialog: an accent pill with light text, the label exactly in the
@@ -1217,7 +1219,7 @@ pub fn confirm_dialog_with(
         .inner_margin(Margin::same(space::XL as i8))
         .corner_radius(CornerRadius::same(DIALOG_RADIUS))
         .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
-    let shown = egui::Modal::new(egui::Id::unique(("starbase_confirm", id))).frame(frame).show(ctx, |ui| {
+    let shown = egui::Modal::new(egui::Id::unique(("starbase_confirm", id))).frame(frame).backdrop_color(scrim()).show(ctx, |ui| {
         ui.set_width(360.0);
         ui.label(RichText::new(title).size(text::TITLE).color(look.text));
         ui.add_space(space::M);

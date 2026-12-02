@@ -635,7 +635,7 @@ async fn accounts(
             let only = app.oidc.as_ref().is_some_and(|o| o.cfg.only);
             let signup = on && !setup && s.on && !only;
             send_json(
-                &json!({ "location": app.location, "auth": on, "signed_in": !on || me.is_some(), "setup": setup, "signup": signup, "signup_code": signup && !s.code.is_empty(), "user": me.as_ref().map(|u| u.json()), "two_step": me.as_ref().is_some_and(|u| twostep::is_on(&app.store, &u.username)), "sso": sso }),
+                &json!({ "location": app.location, "auth": on, "signed_in": !on || me.is_some(), "setup": setup, "signup": signup, "signup_code": signup && !s.code.is_empty(), "user": me.as_ref().map(|u| u.json()), "two_step": me.as_ref().is_some_and(|u| twostep::is_on(&app.store, &u.username)), "appearance": me.as_ref().and_then(|u| spaces::appearance(&app.store, u)), "sso": sso }),
                 200,
             )
         }
@@ -914,6 +914,15 @@ async fn accounts(
         }
         (["oidc", ..], _) => sso(app, &path, m, q, headers, &json, ask).await,
         (["devices", ..], _) => device_api(app, &path, m, q, headers, &json, ask).await,
+        (["me", "appearance"], "POST") => {
+            let Some(me) = me else { return Some(please_sign_in(app, headers)) };
+            let word = json.get("scheme").and_then(Value::as_str).unwrap_or("").to_string();
+            match blocking(app, move |app| spaces::set_appearance(&app.store, &me, &word)).await {
+                Some(Ok(())) => send_json(&json!({ "ok": true }), 200),
+                Some(Err(why)) => error(400, &why),
+                None => error(500, "Could not save."),
+            }
+        }
         (["me"], "POST") => {
             let Some(me) = me else { return Some(please_sign_in(app, headers)) };
             let mut new_hash = None;
@@ -3194,6 +3203,24 @@ mod tests {
 
     fn totp_for(secret: &str, ahead: u64) -> String {
         format!("{:06}", twostep::code_at(&twostep::unbase32(secret), (store::now() / 30.0) as u64 + ahead))
+    }
+
+    #[tokio::test]
+    async fn the_colour_scheme_is_saved_to_the_account_per_person() {
+        let (app, ip, boss) = owned().await;
+        for (u, pw) in [("ann", "annpassword"), ("bob", "bobpassword")] {
+            assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": u, "name": u, "password": pw})).await.status, 200);
+        }
+        let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        let bob = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "bob", "password": "bobpassword"})).await);
+        assert_eq!(send(&app, &ip, "GET", "/api/info", &ann, &[], vec![]).await.json["appearance"], Value::Null, "nothing picked yet");
+        assert_eq!(post(&app, &ip, "/api/me/appearance", &ann, json!({"scheme": "dark"})).await.status, 200);
+        assert_eq!(post(&app, &ip, "/api/me/appearance", &ann, json!({"scheme": "purple"})).await.status, 400, "junk refused");
+        assert_eq!(post(&app, &ip, "/api/me/appearance", "", json!({"scheme": "light"})).await.status / 100, 4, "signed out refused");
+        // A second browser (a new session) gets the same choice; another person does not.
+        let ann2 = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        assert_eq!(send(&app, &ip, "GET", "/api/info", &ann2, &[], vec![]).await.json["appearance"], "dark");
+        assert_eq!(send(&app, &ip, "GET", "/api/info", &bob, &[], vec![]).await.json["appearance"], Value::Null);
     }
 
     #[tokio::test]

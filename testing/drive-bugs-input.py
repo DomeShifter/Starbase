@@ -30,8 +30,8 @@ def api(s, method, path, body=None, raw=None, ok=True):
 def to_dark(s):
     tg = lambda n: (s.snapshot("targets") or {}).get(n)  # noqa: E731
     s.click_text("account:avatar", button=3)
-    assert s.wait_for(lambda: tg("settings:dark"), secs=8)
-    s.click_text("settings:dark"); s.key("Escape")
+    assert s.wait_for(lambda: tg("appearance:now"), secs=8)
+    s.click_text("appearance:now"); s.key("Escape")
 
 
 def run(browser, base):

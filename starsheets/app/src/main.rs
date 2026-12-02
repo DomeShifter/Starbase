@@ -12,6 +12,7 @@
 mod account;
 #[cfg(any(target_arch = "wasm32", test))]
 mod aitags;
+mod appearance;
 #[cfg(target_arch = "wasm32")]
 mod avatar;
 mod avatarcrop;
