@@ -7,9 +7,7 @@
 
 use std::cell::RefCell;
 
-use egui::{Area, Key, Order, Rect, Ui, vec2};
-
-use crate::house;
+use egui::{Rect, Ui};
 
 /// Most names shown in the list.
 const SHOWN: usize = 6;
@@ -158,42 +156,21 @@ pub fn list(ui: &mut Ui, field: Rect, has_focus: bool, text: &mut String) -> boo
         s.pick
     });
     // Keys are taken before the box sees them (Enter would add a line).
-    let (down, up, enter) = ui.input_mut(|i| {
-        (
-            i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
-            i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
-            i.consume_key(egui::Modifiers::NONE, Key::Enter) | i.consume_key(egui::Modifiers::NONE, Key::Tab),
-        )
-    });
     let mut pick = pick;
-    if down {
-        pick = (pick + 1) % rows.len();
-    }
-    if up {
-        pick = (pick + rows.len() - 1) % rows.len();
-    }
-    if enter {
+    if starbase_design::ui::suggest_keys(ui, rows.len(), &mut pick, true) {
         chosen = Some(pick);
     }
-    let shown = Area::new(egui::Id::unique("starsheets_mention_list")).order(Order::Tooltip).fixed_pos(field.left_bottom() + vec2(0.0, 2.0)).show(
-        ui.ctx(),
-        |ui| {
-            house::card_frame().show(ui, |ui| {
-                ui.set_width(field.width().max(180.0));
-                for (i, (_, name)) in rows.iter().enumerate() {
-                    // Picked on the press: the box loses focus then, and the list with it.
-                    let row = ui.selectable_label(i == pick, name);
-                    if row.clicked() || (row.hovered() && ui.input(|i| i.pointer.primary_pressed())) {
-                        chosen = Some(i);
-                    }
-                }
-            });
-        },
-    );
+    // The shared typed-suggestion list (also Photos > People naming); picked on the press.
+    let views: Vec<starbase_design::ui::SuggestRow> =
+        rows.iter().map(|(_, name)| starbase_design::ui::SuggestRow { label: name.clone(), ..Default::default() }).collect();
+    let shown = starbase_design::ui::suggest_list(ui.ctx(), crate::theme::look(), "starsheets_mention_list", field, &views, pick, |_, _, _| {});
+    if shown.picked.is_some() {
+        chosen = shown.picked;
+    }
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.pick = pick;
-        s.area = Some(shown.response.rect);
+        s.area = Some(shown.area);
     });
     if let Some(i) = chosen {
         *text = insert(text, at, &rows[i].1);

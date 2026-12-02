@@ -51,6 +51,8 @@ fn face_card(f: &Json) -> Option<FaceCard> {
 
 #[path = "people_merge.rs"]
 mod merge;
+#[path = "people_naming.rs"]
+mod naming;
 
 #[derive(Default)]
 pub(in crate::home) struct People {
@@ -75,6 +77,11 @@ pub(in crate::home) struct People {
     /// the box still needs the keyboard.
     pub editing: Option<String>,
     focus: bool,
+    /// The naming list's highlighted row (Enter takes it), whether it opened above the box, and
+    /// the "… already exists" question (people_naming.rs).
+    pick: usize,
+    list_above: bool,
+    exists: Option<naming::Exists>,
     /// "Same person?" questions from the list, and the ones skipped this time (by face).
     pub questions: Vec<Question>,
     skipped: HashSet<i64>,
@@ -141,7 +148,7 @@ impl People {
                 .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "face": c.face, "cover": c.cover.as_ref().map(|x| &x.0)}))
                 .collect::<Vec<_>>()
         };
-        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "questions": self.asking().len(), "skipped": self.skipped.len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "off_page": off_page(&self.state)})
+        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "skipped": self.skipped.len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "off_page": off_page(&self.state)})
     }
 
     /// The questions not skipped, at most [`QUESTIONS`].
@@ -318,40 +325,12 @@ impl PhotoMode {
         resp.clicked()
     }
 
-    /// The name box typed in place, for the card on the People list (`at`) or the person page's
-    /// title (`at` None: laid out in the row, title size). Enter or clicking elsewhere saves (the
-    /// person page's name call), Esc puts it back.
-    fn name_box(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, c: &Card, at: Option<Rect>, targets: &[&str]) {
-        let size = if at.is_some() { house::BODY } else { house::TITLE };
-        let w = at.map_or(280.0, |r| r.width());
-        let edit = egui::TextEdit::singleline(&mut self.alb.ppl.text).hint_text("Name").desired_width(w).font(egui::FontId::proportional(size));
-        let t = match at {
-            Some(r) => ui.put(r, edit),
-            None => ui.add(edit),
-        };
-        for name in targets {
-            house::target(ctx, name, t.rect);
-        }
-        if std::mem::take(&mut self.alb.ppl.focus) {
-            t.request_focus();
-        } else if t.lost_focus() {
-            let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-            self.alb.ppl.editing = None;
-            if let Some(name) = name_commit(esc, &self.alb.ppl.text, &c.name) {
-                self.people_post(ctx, store, &format!("api/photos/people/{}/name", c.id), json!({"name": name}));
-                let open = self.alb.open.as_mut().filter(|o| o.id == c.id);
-                for o in self.alb.ppl.named.iter_mut().chain(self.alb.ppl.groups.iter_mut()).chain(open).filter(|o| o.id == c.id) {
-                    o.name = name.clone();
-                }
-            }
-        }
-    }
-
     /// Start typing a name for `c` in place.
     fn start_naming(&mut self, c: &Card) {
         self.alb.ppl.editing = Some(c.id.clone());
         self.alb.ppl.text = c.name.clone();
         self.alb.ppl.focus = true;
+        self.alb.ppl.pick = 0;
     }
 
     /// A card's name on the People list: click it (or "Add a name") to type it in place.
@@ -516,6 +495,7 @@ impl PhotoMode {
             self.error = None;
         }
         self.merge_ui(&ctx, store);
+        self.exists_ui(&ctx, store);
         if let Some(c) = self.alb.open.clone() {
             self.person_ui(ui, &ctx, store, &c);
             return;

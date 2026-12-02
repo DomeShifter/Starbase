@@ -41,6 +41,8 @@ pub use chip::{ChipIcon, ChipTone, LABEL_COLOURS, due_chip, icon_chip, label_chi
 pub use info_card::info_card;
 pub mod calendar;
 pub use calendar::{Calendar, CalendarOut, calendar};
+pub mod suggest_list;
+pub use suggest_list::{SuggestOut, SuggestRow, match_order, suggest_keys, suggest_list};
 
 pub(crate) const fn rgb(hex: crate::Hex) -> Color32 {
     let [r, g, b] = crate::parts(hex);
