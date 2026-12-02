@@ -695,6 +695,7 @@ pub mod ui;
 mod blocks_check;
 
 pub mod browser;
+pub mod drive;
 /// One save loop, its words and the unsent-changes store (card 174 step 2a); no egui.
 pub mod save;
 pub mod scheme;

@@ -28,7 +28,7 @@ note = ["dep:pulldown-cmark"]
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Storage", "EventTarget", "KeyboardEvent", "MediaQueryList", "Response"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Storage", "EventTarget", "KeyboardEvent", "Location", "MediaQueryList", "Request", "RequestInit", "RequestCredentials", "Response"] }
 log = { workspace = true }
 
 # Native click tests of the menu pieces in `ui` (accessibility tree, no GPU).

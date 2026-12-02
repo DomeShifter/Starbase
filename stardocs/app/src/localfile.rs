@@ -585,6 +585,11 @@ impl Link {
         self.state.borrow_mut().download_next = true;
     }
 
+    /// File › Move to bin: local files have no Bin (only a Starbase server keeps one).
+    pub fn move_to_bin(&self) {
+        self.news("Move to bin needs a Starbase server".into());
+    }
+
     pub fn rename(&self, stem: &str) {
         let r = self.state.borrow_mut().store.rename(stem);
         match r {
