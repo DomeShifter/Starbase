@@ -35,7 +35,12 @@ fn fixture(set: &str) -> Option<HashMap<String, String>> {
 
 /// Every face of every picture in `dir`: (its label, face), and each face's picture. With `crops`, each face is also saved
 /// as `<crops>/<picture stem>-<k>.jpg` so a person can label it.
-fn faces_in(eng: &mut dyn super::Engine, dir: &Path, labels: Option<&HashMap<String, String>>, crops: Option<&Path>) -> (Vec<(Option<String>, Found)>, Vec<String>) {
+fn faces_in(
+    eng: &mut dyn super::Engine,
+    dir: &Path,
+    labels: Option<&HashMap<String, String>>,
+    crops: Option<&Path>,
+) -> (Vec<(Option<String>, Found)>, Vec<String>) {
     let mut files: Vec<_> = std::fs::read_dir(dir).expect("set dir").filter_map(|e| e.ok().map(|e| e.path())).collect();
     files.sort();
     let mut out = Vec::new();

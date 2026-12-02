@@ -769,8 +769,7 @@ fn a_changed_key_gives_each_orphan_to_one_new_face() {
         .unwrap();
     assert_ne!(pa, pb);
     // The other two people are named too, so every old face is someone's (or marked).
-    svc.with_db(|ix| Ok::<_, rusqlite::Error>((faces::name(ix, who(1), "ann", "C").unwrap(), faces::name(ix, who(3), "ann", "D").unwrap())))
-        .unwrap();
+    svc.with_db(|ix| Ok::<_, rusqlite::Error>((faces::name(ix, who(1), "ann", "C").unwrap(), faces::name(ix, who(3), "ann", "D").unwrap()))).unwrap();
     svc.with_db(|ix| faces::mark(ix, &[fs[4].id], faces::IGNORED)).unwrap();
     std::fs::remove_file(store.full("ann/Trip/sunset.JPG.xmp")).unwrap();
     super::tests::rescan(&svc);
