@@ -268,8 +268,11 @@ impl Home {
 
     /// Read a server folder that could not be read again (its menu row, or the page's Try again).
     pub(super) fn retry_folder(&mut self, p: &str) {
-        if self.lazy_failed.remove(p) {
-            self.lazy_asked.remove(&format!("{p}\n"));
+        // The folder itself, or the server folder above it whose read failed.
+        let failed: Vec<String> = self.lazy_failed.iter().filter(|f| under(p, f)).cloned().collect();
+        for f in failed {
+            self.lazy_failed.remove(&f);
+            self.lazy_asked.remove(&format!("{f}\n"));
         }
     }
 
@@ -290,7 +293,15 @@ impl Home {
         // The same words as the folder's row: a share given to me as "Can view" turns Share off.
         let access = self.access_of(p);
         let extra = self.extra_tops().iter().any(|t| under(p, t));
-        (access, if extra { self.load_of("x", p) } else { foldertree::Load::Ready })
+        // A folder inside a server folder that could not be read can't be reached either (not "missing").
+        let load = if !extra {
+            foldertree::Load::Ready
+        } else if self.lazy_failed.iter().any(|f| under(p, f)) {
+            foldertree::Load::Failed
+        } else {
+            self.load_of("x", p)
+        };
+        (access, load)
     }
 
     /// The "Menu" drawer of a narrow window (below 760 px): a close button, then the folder
