@@ -34,7 +34,7 @@ pub struct SuggestRow {
 
 /// What [`suggest_list`] drew: the picked row (clicked or pressed), each row's rect, the list's
 /// rect and whether it opened above the box (no room below).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SuggestOut {
     pub picked: Option<usize>,
     pub rows: Vec<Rect>,
@@ -110,7 +110,7 @@ pub fn suggest_list(
     highlight: usize,
     mut lead: impl FnMut(&Ui, usize, Rect),
 ) -> SuggestOut {
-    let mut out = SuggestOut::default();
+    let mut out = SuggestOut { picked: None, rows: Vec::new(), area: Rect::NOTHING, above: false };
     if rows.is_empty() {
         return out;
     }
@@ -126,7 +126,7 @@ pub fn suggest_list(
         .corner_radius(CornerRadius::same(RADIUS))
         .inner_margin(Margin::symmetric(0, PAD_Y as i8))
         .shadow(shadow_of(deep_space::shadow::MENU));
-    let shown = Area::new(egui::Id::new(("starbase_suggest_list", id))).order(Order::Tooltip).fixed_pos(egui::pos2(left, top)).show(ctx, |ui| {
+    let shown = Area::new(egui::Id::unique(("starbase_suggest_list", id))).order(Order::Tooltip).fixed_pos(egui::pos2(left, top)).show(ctx, |ui| {
         frame.show(ui, |ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -200,7 +200,10 @@ mod tests {
 
     #[test]
     fn plain_rows_are_shorter() {
-        let rows = [SuggestRow { label: "a".into(), ..Default::default() }, SuggestRow { label: "b".into(), detail: Some("2".into()), ..Default::default() }];
+        let rows = [
+            SuggestRow { label: "a".into(), ..Default::default() },
+            SuggestRow { label: "b".into(), detail: Some("2".into()), ..Default::default() },
+        ];
         assert_eq!(list_height(&rows), 2.0 * PAD_Y + ROW_PLAIN + ROW);
     }
 }

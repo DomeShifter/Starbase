@@ -9,7 +9,6 @@ use std::cell::RefCell;
 
 use egui::{Rect, Ui};
 
-
 /// Most names shown in the list.
 const SHOWN: usize = 6;
 /// Longest "@…" being typed that still counts as a name (display names can have spaces).
@@ -162,7 +161,8 @@ pub fn list(ui: &mut Ui, field: Rect, has_focus: bool, text: &mut String) -> boo
         chosen = Some(pick);
     }
     // The shared typed-suggestion list (also Photos > People naming); picked on the press.
-    let views: Vec<starbase_design::ui::SuggestRow> = rows.iter().map(|(_, name)| starbase_design::ui::SuggestRow { label: name.clone(), ..Default::default() }).collect();
+    let views: Vec<starbase_design::ui::SuggestRow> =
+        rows.iter().map(|(_, name)| starbase_design::ui::SuggestRow { label: name.clone(), ..Default::default() }).collect();
     let shown = starbase_design::ui::suggest_list(ui.ctx(), &crate::theme::look(), "starsheets_mention_list", field, &views, pick, |_, _, _| {});
     if shown.picked.is_some() {
         chosen = shown.picked;

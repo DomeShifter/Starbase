@@ -11,8 +11,8 @@ use egui::{Pos2, Rect, Ui};
 use serde_json::{Value as Json, json};
 use starbase_design::ui::{SuggestRow, match_order, suggest_keys, suggest_list};
 
-use super::super::albums::Card;
 use super::super::PhotoMode;
+use super::super::albums::Card;
 use super::{merge, name_commit, pictures};
 use crate::house;
 use crate::store::Backend;
@@ -53,7 +53,8 @@ pub(super) fn name_rows(named: &[Card], self_id: &str, typed: &str) -> Vec<NameR
         return Vec::new();
     }
     let others: Vec<&Card> = named.iter().filter(|c| c.id != self_id && !c.name.trim().is_empty()).collect();
-    let mut rows: Vec<NameRow> = match_order(others.iter().map(|c| c.name.as_str()), t).into_iter().map(|i| NameRow::Person(others[i].id.clone())).collect();
+    let mut rows: Vec<NameRow> =
+        match_order(others.iter().map(|c| c.name.as_str()), t).into_iter().map(|i| NameRow::Person(others[i].id.clone())).collect();
     rows.push(NameRow::New(t.to_string()));
     rows
 }
@@ -98,12 +99,13 @@ impl PhotoMode {
     pub(super) fn name_box(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, c: &Card, at: Option<Rect>, targets: &[&str]) {
         let size = if at.is_some() { house::BODY } else { house::TITLE };
         let w = at.map_or(280.0, |r| r.width());
-        let id = egui::Id::new(("people-name-box", c.id.as_str()));
+        let id = egui::Id::unique(("people-name-box", c.id.as_str()));
         let rows = name_rows(&self.alb.ppl.named, &c.id, &self.alb.ppl.text);
         let had_focus = ctx.memory(|m| m.has_focus(id));
         let enter = had_focus && suggest_keys(ui, rows.len(), &mut self.alb.ppl.pick, false);
         let before = self.alb.ppl.text.clone();
-        let edit = egui::TextEdit::singleline(&mut self.alb.ppl.text).id(id).hint_text("Name").desired_width(w).font(egui::FontId::proportional(size));
+        let edit =
+            egui::TextEdit::singleline(&mut self.alb.ppl.text).id(id).hint_text("Name").desired_width(w).font(egui::FontId::proportional(size));
         let t = match at {
             Some(r) => ui.put(r, edit),
             None => ui.add(edit),

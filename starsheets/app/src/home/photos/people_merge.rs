@@ -336,7 +336,16 @@ impl PhotoMode {
     /// A join question (picker confirm, naming's "already exists"): both faces with an arrow,
     /// the words, then `alt` / Merge. Targets `<targets>-cancel` (the `alt` button) and `-go`.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn join_dialog(&mut self, ctx: &egui::Context, store: &Backend, id: &str, (moved, kept): (&Card, &Card), (title, body): (&str, &str), alt: &str, targets: &str) -> Answer {
+    pub(super) fn join_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        store: &Backend,
+        id: &str,
+        (moved, kept): (&Card, &Card),
+        (title, body): (&str, &str),
+        alt: &str,
+        targets: &str,
+    ) -> Answer {
         let width = CONFIRM_W.min(ctx.content_rect().width() - 2.0 * house::L);
         let (mut close, mut cancel, mut go) = (false, false, false);
         house::dialog(ctx, id, width, title, Some(&mut close), |ui| {
