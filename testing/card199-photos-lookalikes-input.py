@@ -108,11 +108,38 @@ def open_looks(s, b, w):
     if not check(bool(tab), f"{b} {w}: Look-alikes tab drawn"):
         return False
     s.click_text(tab)
+    time.sleep(0.5)
     ok = s.wait_for(lambda: look(s).get("groups"), secs=60)
     check(bool(ok), f"{b} {w}: look-alike groups listed ({len(look(s).get('groups') or [])})")
     time.sleep(2)  # thumbnails settle
     s.shot(f"c199-{b}-{w}-lookalikes")
+    layout(s, b, w)
     return bool(ok)
+
+
+def layout(s, b, w):
+    """Fix PR #466 round 2: tiles wrap inside the group card, the Best copy badge sits on the picture with
+    the words below it, and each row's "Make best copy" links share one baseline."""
+    t = tg(s)
+    try:
+        sz = s.snapshot("target_sizes") or {}
+    except Exception:
+        sz = {}
+    g = t.get("look:group:0"); gs = sz.get("look:group:0")
+    pics = {k: v for k, v in t.items() if k.startswith("look:pic:0:")}
+    if not check(bool(g and gs and pics), f"{b} {w}: group 0 and its pictures have targets"):
+        return
+    right = g[0] + gs[0] / 2
+    check(all(v[0] + 90 <= right + 1 for v in pics.values()), f"{b} {w}: every picture of group 0 inside the card (wraps)")
+    badge, p0 = t.get("look:badge:0"), t.get("look:pic:0:0")
+    check(bool(badge and p0) and abs(badge[1] - p0[1]) < 60, f"{b} {w}: Best copy badge on the first picture")
+    rows = {}
+    for k, v in t.items():
+        if k.startswith("look:best:0:"):
+            pic = t.get("look:pic:0:" + k.rsplit(":", 1)[1])
+            if pic:
+                rows.setdefault(round(pic[1]), []).append(v[1])
+    check(bool(rows) and all(max(r) - min(r) < 1.5 for r in rows.values()), f"{b} {w}: Make best copy links level per row {rows}")
 
 
 def actions(s, b):
@@ -156,6 +183,9 @@ def actions(s, b):
     s.click_text("look:pic:0:0"); time.sleep(2)
     v = s.snapshot("home.photos.viewer")
     check(v is not None, f"{b}: tapping a picture opens the viewer ({str(v)[:80]})")
+    s.key("Escape"); time.sleep(1)
+    s.click_text("look:pic:0:1"); time.sleep(2)
+    check(s.snapshot("home.photos.viewer") is not None, f"{b}: tapping a second (not best) picture opens the viewer")
     s.shot(f"c199-{b}-1280-viewer")
     s.key("Escape"); time.sleep(1)
 

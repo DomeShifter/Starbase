@@ -1068,9 +1068,13 @@ pub fn tabs(ui: &mut Ui, current: &mut usize, labels: &[&str]) -> bool {
                     egui::Rect::from_min_max(egui::pos2(r.rect.left() + S, r.rect.bottom() - 3.0), egui::pos2(r.rect.right() - S, r.rect.bottom()));
                 ui.painter().rect_filled(bar, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, theme::BLUE);
             }
-            if r.clicked() && !on {
-                *current = i;
-                changed = true;
+            if r.clicked() {
+                // A click picks the tab; it must not leave a keyboard focus box round it.
+                r.surrender_focus();
+                if !on {
+                    *current = i;
+                    changed = true;
+                }
             }
         }
     });

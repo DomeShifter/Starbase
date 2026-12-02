@@ -167,6 +167,13 @@ impl Looks {
     }
 }
 
+/// A look-alike tile's picture size and the rows under it (mockup: two lines ~16 px apart).
+const TILE_W: f32 = 180.0;
+const PIC_H: f32 = 120.0;
+const LINE: f32 = 16.0;
+const ROW_H: f32 = 22.0;
+const TILE_H: f32 = PIC_H + house::XS + 2.0 + 2.0 * LINE + house::XS + 2.0 * ROW_H;
+
 enum Act {
     Open(usize, usize),
     Tick(usize, usize, bool),
@@ -238,59 +245,21 @@ impl PhotoMode {
                         });
                     });
                     ui.add_space(house::S);
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(house::L, house::L);
-                        for (pi, p) in g.pics.iter().enumerate() {
-                            ui.vertical(|ui| {
-                                let (w, h) = (180.0, 120.0);
-                                ui.set_max_width(w);
-                                let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-                                house::target(&ctx, &format!("look:pic:{gi}:{pi}"), rect);
-                                let painter = ui.painter_at(rect);
-                                painter.rect_filled(rect, 8, theme::menu_hover());
-                                self.want_id(&ctx, store, &p.pic.id, p.pic.v.as_deref(), SMALL);
-                                let frame = self.frame;
-                                if let Some(t) = self.tex.get(&(p.pic.id.clone(), SMALL), frame) {
-                                    let [tw, th] = t.size();
-                                    painter.image(t.id(), rect, cover_uv(tw as f32 * h / w, th as f32), Color32::WHITE);
+                    // Tiles wrap onto new rows (shared card_row: how many fit), every tile the same
+                    // fixed rows under the picture so the lines sit on one baseline across a row.
+                    let gap = house::L;
+                    let (per_row, _) = starbase_design::ui::card_row(ui.available_width(), gap, TILE_W, g.pics.len());
+                    for (ri, row) in g.pics.chunks(per_row.max(1)).enumerate() {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(gap, gap);
+                            for (k, p) in row.iter().enumerate() {
+                                let pi = ri * per_row.max(1) + k;
+                                if let Some(a) = self.look_tile(ui, store, gi, pi, p) {
+                                    act = Some(a);
                                 }
-                                if p.best {
-                                    let at = egui::Rect::from_min_size(rect.min + vec2(house::S, house::S), vec2(84.0, 22.0));
-                                    let r = ui.put(at, starbase_design::ui::chip(look, "Best copy", true));
-                                    house::target(&ctx, &format!("look:badge:{gi}"), r.rect);
-                                }
-                                if resp.clicked() {
-                                    act = Some(Act::Open(gi, pi));
-                                }
-                                ui.label(RichText::new(format!("{} × {} · {}", p.w, p.h, human(p.pic.size))).size(house::NOTE).color(theme::text()));
-                                let mut why = p.reason.clone();
-                                if !p.copies.is_empty() {
-                                    why = format!("{why} · +{} exact {}", p.copies.len(), if p.copies.len() == 1 { "copy" } else { "copies" });
-                                }
-                                ui.label(RichText::new(why).size(house::NOTE).color(theme::text_dim()));
-                                if !p.best {
-                                    if p.can_bin {
-                                        let mut on = p.ticked;
-                                        let r = ui.checkbox(&mut on, RichText::new("Bin this copy").size(house::NOTE));
-                                        house::target(&ctx, &format!("look:tick:{gi}:{pi}"), r.rect);
-                                        if r.changed() {
-                                            act = Some(Act::Tick(gi, pi, on));
-                                        }
-                                    }
-                                    if let Some(w) = &p.why_not
-                                        && !p.ticked
-                                    {
-                                        ui.label(RichText::new(w).size(house::NOTE).color(theme::text_dim()));
-                                    }
-                                    let r = ui.add(house::link("Make best copy"));
-                                    house::target(&ctx, &format!("look:best:{gi}:{pi}"), r.rect);
-                                    if r.clicked() {
-                                        act = Some(Act::Best(gi, pi));
-                                    }
-                                }
-                            });
-                        }
-                    });
+                            }
+                        });
+                    }
                 });
                 house::target(&ctx, &format!("look:group:{gi}"), frame.response.rect);
                 ui.add_space(house::M);
@@ -326,9 +295,16 @@ impl PhotoMode {
         let now = ctx.input(|i| i.time);
         match act {
             Some(Act::Open(g, i)) => {
-                let pics: Vec<Pic> = groups[g].pics.iter().map(|p| p.pic.clone()).collect();
-                self.viewer = Some(Viewer::new(i, pics.len()));
-                self.pics = pics;
+                // The same viewer as the grid: over the folder's own list when the picture is in it
+                // (so closing leaves the grid as it was), else over the group's pictures.
+                let id = &groups[g].pics[i].pic.id;
+                if let Some(k) = self.pics.iter().position(|p| &p.id == id) {
+                    self.viewer = Some(Viewer::new(k, self.pics.len()));
+                } else {
+                    let pics: Vec<Pic> = groups[g].pics.iter().map(|p| p.pic.clone()).collect();
+                    self.viewer = Some(Viewer::new(i, pics.len()));
+                    self.pics = pics;
+                }
                 self.info_detail = None;
             }
             Some(Act::Tick(g, i, on)) => {
@@ -367,6 +343,78 @@ impl PhotoMode {
     }
 
     /// The shared message bar after "Not duplicates": "Marked as not duplicates · Undo".
+    /// One look-alike tile: the picture (Best copy badge on it), then fixed rows under it: size,
+    /// reason, the tick (or why it is not ticked) and "Make best copy". Tapping the picture opens
+    /// the viewer.
+    fn look_tile(&mut self, ui: &mut Ui, store: &Backend, gi: usize, pi: usize, p: &LPic) -> Option<Act> {
+        let ctx = ui.ctx().clone();
+        let look = theme::look();
+        let mut act = None;
+        let (tile, _) = ui.allocate_exact_size(vec2(TILE_W, TILE_H), Sense::hover());
+        let rect = egui::Rect::from_min_size(tile.min, vec2(TILE_W, PIC_H));
+        let resp = ui.interact(rect, ui.id().with(("look-pic", gi, pi)), Sense::click());
+        house::target(&ctx, &format!("look:pic:{gi}:{pi}"), rect);
+        let painter = ui.painter_at(tile);
+        painter.rect_filled(rect, 8, theme::menu_hover());
+        self.want_id(&ctx, store, &p.pic.id, p.pic.v.as_deref(), SMALL);
+        let frame = self.frame;
+        if let Some(t) = self.tex.get(&(p.pic.id.clone(), SMALL), frame) {
+            let [tw, th] = t.size();
+            painter.image(t.id(), rect, cover_uv(tw as f32 * PIC_H / TILE_W, th as f32), Color32::WHITE);
+        }
+        if resp.clicked() {
+            act = Some(Act::Open(gi, pi));
+        }
+        if p.best {
+            let at = egui::Rect::from_min_size(rect.min + vec2(house::S, house::S), vec2(84.0, 22.0));
+            let r = ui.put(at, starbase_design::ui::chip(look, "Best copy", true));
+            house::target(&ctx, &format!("look:badge:{gi}"), r.rect);
+        }
+        // Two text lines LINE apart, painted (not widgets: nothing steals the picture's click).
+        let font = egui::FontId::proportional(house::NOTE);
+        let y0 = rect.bottom() + house::XS + 2.0;
+        let size = format!("{} × {} · {}", p.w, p.h, human(p.pic.size));
+        painter.text(egui::pos2(tile.left(), y0), egui::Align2::LEFT_TOP, size, font.clone(), theme::text());
+        let mut why = p.reason.clone();
+        if !p.copies.is_empty() {
+            why = format!("{why} · +{} exact {}", p.copies.len(), if p.copies.len() == 1 { "copy" } else { "copies" });
+        }
+        painter.text(egui::pos2(tile.left(), y0 + LINE), egui::Align2::LEFT_TOP, why, font.clone(), theme::text_dim());
+        if p.best {
+            return act;
+        }
+        let tick_row = egui::Rect::from_min_size(egui::pos2(tile.left(), y0 + 2.0 * LINE + house::XS), vec2(TILE_W, ROW_H));
+        let link_row = tick_row.translate(vec2(0.0, ROW_H));
+        let left = |r| egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center));
+        if p.can_bin {
+            ui.scope_builder(left(tick_row), |ui| {
+                let mut on = p.ticked;
+                // Left unticked on purpose (in an album, starred...): the reason is the tick's own
+                // words, on the tick's row, so the tile is no taller than the others.
+                let words = match &p.why_not {
+                    Some(w) if !p.ticked => w.as_str(),
+                    _ => "Bin this copy",
+                };
+                let r = ui.checkbox(&mut on, RichText::new(words).size(house::NOTE));
+                house::target(&ctx, &format!("look:tick:{gi}:{pi}"), r.rect);
+                if r.changed() {
+                    act = Some(Act::Tick(gi, pi, on));
+                }
+            });
+        } else if let Some(w) = &p.why_not {
+            // Where the tick box would be, same row, so every tile's link stays on one line.
+            painter.text(tick_row.left_center(), egui::Align2::LEFT_CENTER, w, font, theme::text_dim());
+        }
+        ui.scope_builder(left(link_row), |ui| {
+            let r = ui.add(house::link("Make best copy"));
+            house::target(&ctx, &format!("look:best:{gi}:{pi}"), r.rect);
+            if r.clicked() {
+                act = Some(Act::Best(gi, pi));
+            }
+        });
+        act
+    }
+
     fn looks_note(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some((pairs, until)) = self.dups.look.undo.clone() else { return };
         let mut msg = Some(starbase_design::ui::Message {
