@@ -89,18 +89,20 @@ impl Home {
                     Some(img) => egui::Button::image(img.fit_to_exact_size(vec2(22.0, 22.0))),
                     None => egui::Button::new(tip),
                 };
-                ui.add_enabled(enabled, b.frame(false).min_size(vec2(36.0, 36.0)).corner_radius(18))
+                let r = ui
+                    .add_enabled(enabled, b.frame(false).min_size(vec2(36.0, 36.0)).corner_radius(18))
                     .on_hover_text(tip)
-                    .on_disabled_hover_text(tip)
-                    .clicked()
+                    .on_disabled_hover_text(tip);
+                // Test targets drive:nav:arrow_back, drive:nav:arrow_forward, drive:nav:arrow_upward.
+                house::target(ui.ctx(), &format!("drive:nav:{icon}"), r.rect);
+                r.clicked()
             };
             // Narrow window: the folders live in the "Menu" drawer.
             if ui.ctx().content_rect().width() < crate::foldertree::DRAWER_BELOW {
                 // Pages, then folders, in the drawer shared with Photos; picking a page or folder closes it.
                 let before = self.view.clone();
                 let mut open = self.menu_open;
-                let h = ui.ctx().content_rect().height();
-                crate::foldertree::drawer_ui(ui, "drive", &mut open, |ui| self.left_ui(ui, (h - 120.0).max(240.0)));
+                crate::foldertree::drawer_ui(ui, "drive", &mut open, |ui, room| self.left_ui(ui, room));
                 self.menu_open = open && self.view == before;
             }
             if nav(ui, "arrow_back", !self.back.is_empty(), "Back (your mouse's back button)") {
@@ -600,6 +602,7 @@ impl Home {
                     access: None,
                     count: None,
                     scope: None,
+                    subfolders: false,
                     share: None,
                     empty: false,
                     reason: None,
@@ -622,6 +625,7 @@ impl Home {
             access: Some(access),
             count: Some(crate::foldertree::count_line(scope, here, Some(all), ("item", "items"), who)),
             scope: Some((scope, !failed)),
+            subfolders: self.has_subfolders(&top),
             share: self.accounts.then_some(why.is_none()),
             empty: !failed && crate::foldertree::is_empty(here, Some(all)),
             reason: why,

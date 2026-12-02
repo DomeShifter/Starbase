@@ -38,7 +38,7 @@ impl Kind {
     /// The icon of a top row of this kind (rows inside use `folder`).
     pub fn icon(self) -> &'static str {
         match self {
-            Kind::MyFiles => "home_storage",
+            Kind::MyFiles => "home",
             Kind::Added => "folder",
             Kind::Shared => "folder_shared",
             Kind::Everyone => "group",
@@ -60,13 +60,15 @@ pub enum Access {
     OnlyYou,
     Shared(u32),
     CanView,
+    /// Shared with me as "Can edit": said on the top row's note and the chip, not on every row.
+    CanEdit,
 }
 
 impl Access {
     /// The word shown on the row, or none for the usual case.
     pub fn row_word(self) -> Option<String> {
         match self {
-            Access::OnlyYou => None,
+            Access::OnlyYou | Access::CanEdit => None,
             Access::Shared(n) => Some(format!("Shared with {n}")),
             Access::CanView => Some("Can view".to_string()),
         }
@@ -74,13 +76,16 @@ impl Access {
 
     /// The words in the chip under a folder's title (every case, "Only you" too).
     pub fn chip_word(self) -> String {
-        self.row_word().unwrap_or_else(|| "Only you".to_string())
+        match self {
+            Access::CanEdit => "Can edit".to_string(),
+            _ => self.row_word().unwrap_or_else(|| "Only you".to_string()),
+        }
     }
 
     pub fn icon(self) -> &'static str {
         match self {
             Access::OnlyYou => "lock",
-            Access::Shared(_) => "group",
+            Access::Shared(_) | Access::CanEdit => "group",
             Access::CanView => "visibility",
         }
     }
@@ -153,6 +158,21 @@ pub struct Tree {
     pub more_below: bool,
     /// The side menu as drawn last frame (for the test hook), see [`side_menu`].
     pub menu: MenuSeen,
+    /// Measured last frame: the height of the line, views and Storage (gaps included), and
+    /// what the folder part took beyond its scroll room ("More folders below"). The folder part
+    /// gets what is left, so Storage always ends inside the column (card 170 acceptance 6).
+    menu_bottom: f32,
+    part_extra: f32,
+    /// A folder [`Tree::reveal`] was asked for before its row was known (the listing was
+    /// still loading): opened down to as soon as it is.
+    reveal_wait: Option<String>,
+    /// The open folder whose row was last brought fully into sight; a newly opened folder is
+    /// scrolled to once, by the least amount (card 170 mockup gate, rows 02/03).
+    scrolled_for: Option<String>,
+    /// The open folder's row last frame: its top inside the folder list and its height.
+    sel_at: Option<(String, f32, f32)>,
+    /// How far the folder list was scrolled last frame.
+    list_offset: f32,
 }
 
 /// What [`side_menu`] drew last frame.
@@ -169,6 +189,8 @@ pub struct MenuSeen {
     /// The views and Storage were fully inside the column.
     pub views_in_sight: bool,
     pub storage: bool,
+    /// Each view row's count, in row order (null = no count shown).
+    pub counts: Vec<Option<u64>>,
 }
 
 /// What a click or key asked the app to do.
@@ -224,6 +246,7 @@ impl Tree {
             (true, Kind::Everyone, _) => Some("All accounts".to_string()),
             (true, Kind::Shared, Some(o)) => Some(match n.access {
                 Access::CanView => format!("From {o} · Can view"),
+                Access::CanEdit => format!("From {o} · Can edit"),
                 _ => format!("From {o}"),
             }),
             _ => n.access.row_word(),
@@ -367,9 +390,23 @@ impl Tree {
         None
     }
 
-    /// Opens every folder above `id`, so a folder opened from elsewhere is in sight.
+    /// Opens every folder above `id`, so a folder opened from elsewhere is in sight. My files
+    /// itself opened (its root, or any own folder) shows its folders: it is never closed by
+    /// default (card 170 mockup gate, row 09); the shared rows follow its folders.
     pub fn reveal(&mut self, id: &str) {
-        let mut at = self.node(id).and_then(|n| n.parent.clone());
+        self.reveal_wait = Some(id.to_string());
+        self.apply_reveal();
+    }
+
+    /// Does a waiting [`Tree::reveal`] once its row is known.
+    fn apply_reveal(&mut self) {
+        let Some(id) = self.reveal_wait.clone() else { return };
+        let Some((parent, kind)) = self.node(&id).map(|n| (n.parent.clone(), n.kind)) else { return };
+        self.reveal_wait = None;
+        if parent.is_none() && kind == Kind::MyFiles {
+            self.expanded.insert(id.clone());
+        }
+        let mut at = parent;
         while let Some(p) = at {
             at = self.node(&p).and_then(|n| n.parent.clone());
             self.expanded.insert(p);
@@ -389,6 +426,8 @@ impl Tree {
             "no_match": self.lines().contains(&Line::NoMatch),
             "cut_rows": self.cut.iter().collect::<Vec<_>>(),
             "more_below": self.more_below,
+            // The open folder whose row was brought fully into sight (null while it is not yet).
+            "in_sight": self.scrolled_for,
             "counts": self.nodes.iter().filter_map(|n| n.count.map(|c| (n.id.clone(), c))).collect::<std::collections::BTreeMap<_, _>>(),
             // Card 170 side menu: each row's grey words, the gap, unreachable rows and the menu parts.
             "notes": self.row_ids().iter().map(|id| self.node(id).and_then(|n| self.note(n)).unwrap_or_default()).collect::<Vec<_>>(),
@@ -520,6 +559,7 @@ pub fn tree_ui(ui: &mut Ui, p: &str, tree: &mut Tree) -> Option<Event> {
 /// some are hidden. Targets as [`tree_ui`], plus `<p>:tree:more`.
 pub fn tree_list_ui(ui: &mut Ui, p: &str, tree: &mut Tree, height: f32) -> Option<Event> {
     let top = ui.cursor().top();
+    tree.apply_reveal();
     let find = find_ui(ui, p, tree);
     let cue = if tree.more_below { 24.0 } else { 0.0 };
     let room = (height - (ui.cursor().top() - top) - cue).max(ROW_H * 2.0);
@@ -529,12 +569,33 @@ pub fn tree_list_ui(ui: &mut Ui, p: &str, tree: &mut Tree, height: f32) -> Optio
 /// The folder rows in their own scroll area `room` high, with "More folders below" while some
 /// are hidden. Target `<p>:tree:more`.
 fn folder_part(ui: &mut Ui, p: &str, tree: &mut Tree, room: f32, find: egui::Id) -> Option<Event> {
-    let out = egui::ScrollArea::vertical().id_salt((p, "tree_list")).auto_shrink([false, true]).max_height(room).show(ui, |ui| {
+    let mut area = egui::ScrollArea::vertical().id_salt((p, "tree_list")).auto_shrink([false, true]).max_height(room);
+    // A newly opened folder's row out of sight: scroll by the least amount that shows it whole
+    // (mockup gate rows 02/03). In sight, or everything fits: the list stays where it is.
+    if let Some((id, y, h)) = tree.sel_at.clone()
+        && tree.selected.as_deref() == Some(id.as_str())
+        && tree.scrolled_for.as_deref() != Some(id.as_str())
+    {
+        let off = tree.list_offset;
+        let to = if y < off {
+            y
+        } else if y + h > off + room {
+            y + h - room
+        } else {
+            off
+        };
+        if (to - off).abs() > 0.5 {
+            area = area.vertical_scroll_offset(to.max(0.0));
+            ui.ctx().request_repaint();
+        }
+    }
+    let out = area.show(ui, |ui| {
         let e = rows_ui(ui, p, tree, find);
         // Rows end below the visible part: some are hidden.
         (e, ui.min_rect().bottom() > ui.clip_rect().bottom() + 1.0)
     });
     house::target(ui.ctx(), &format!("{p}:menu:folders"), out.inner_rect);
+    tree.list_offset = out.state.clamped_offset().y;
     let (event, more) = out.inner;
     tree.more_below = more;
     if tree.more_below {
@@ -552,6 +613,12 @@ pub struct ViewRow<'a> {
     pub label: &'a str,
     pub icon: &'a str,
     pub count: Option<u64>,
+}
+
+/// A folder row's count: like the views, only above 0 (no "From Bob 0"); an unreachable row
+/// says so in place of its count (A11).
+fn row_count(n: &Node, bad: bool) -> Option<String> {
+    if bad { None } else { n.count.filter(|c| *c > 0).map(thousands) }
 }
 
 /// What [`side_menu`] is given besides the tree.
@@ -585,6 +652,7 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
     if menu.view.is_some() {
         tree.selected = None;
     }
+    tree.apply_reveal();
     let one = menu.drawer || menu.height < ONE_SCROLL_BELOW;
     let show_find = tree.top_count() > FIND_ABOVE;
     if !show_find {
@@ -597,18 +665,37 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
         find: show_find,
         views_in_sight: false,
         storage: menu.storage.is_some(),
+        counts: menu.views.iter().map(|v| v.count).collect(),
     };
     let top = ui.cursor().top();
     let mut event = None;
-    let body = |ui: &mut Ui, tree: &mut Tree, room: Option<f32>| {
+    // The drawer and a short window scroll the column as one piece, under the app's
+    // Upload/New button, which stays put at the top (card 170 sidemenu mockup, 640 frame).
+    let mut slot = Some(slot);
+    if one && let Some(slot) = slot.take() {
         slot(ui);
+    }
+    let pinned = ui.cursor().top() - top;
+    let body = |ui: &mut Ui, tree: &mut Tree, room: Option<f32>| {
+        if let Some(slot) = slot {
+            slot(ui);
+        }
         let find = if show_find { Some(menu_find_ui(ui, p, tree, &mut event)) } else { None };
         let find_id = find.unwrap_or(egui::Id::NULL);
         let e = match room {
             Some(bottom) => {
-                let cue = if tree.more_below { 24.0 } else { 0.0 };
-                let room = (menu.height - (ui.cursor().top() - top) - bottom - cue).max(ROW_H * 3.0);
-                folder_part(ui, p, tree, room, find_id)
+                // First frame: the sizes the parts are drawn at, plus egui's gaps; then measured.
+                let gap = ui.spacing().item_spacing.y;
+                let bottom = if tree.menu_bottom > 0.0 { tree.menu_bottom } else { bottom + gap * (menu.views.len() as f32 + 2.0) };
+                let extra = if tree.more_below { tree.part_extra.max(24.0) } else { 0.0 };
+                let room = (menu.height - (ui.cursor().top() - top) - bottom - extra).max(ROW_H * 3.0);
+                let start = ui.cursor().top();
+                let e = folder_part(ui, p, tree, room, find_id);
+                tree.part_extra = (ui.cursor().top() - start - room).max(0.0);
+                // The folder part takes all its room, so the line, views and Storage sit at the
+                // bottom of the column (approved mockup, D-frames), however few folders there are.
+                ui.add_space((top + menu.height - bottom - ui.cursor().top()).max(0.0));
+                e
             }
             None => {
                 let r = ui.vertical(|ui| rows_ui(ui, p, tree, find_id));
@@ -621,6 +708,7 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
             event = Some(MenuEvent::Folder(e));
         }
         let line_top = ui.cursor().top();
+        let bottom_from = line_top;
         house::side_line(ui);
         house::target(
             ui.ctx(),
@@ -672,10 +760,15 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
             }
             last = out.response.rect.bottom();
         }
-        tree.menu.views_in_sight = last <= ui.clip_rect().bottom() + 0.5;
+        tree.menu.views_in_sight = last <= ui.clip_rect().bottom() + 0.5 && last <= top + menu.height + 0.5;
+        tree.menu_bottom = if room.is_some() { ui.cursor().top().max(last) - bottom_from } else { 0.0 };
     };
     if one {
-        egui::ScrollArea::vertical().id_salt((p, "side_all")).auto_shrink([false, true]).max_height(menu.height).show(ui, |ui| body(ui, tree, None));
+        egui::ScrollArea::vertical()
+            .id_salt((p, "side_all"))
+            .auto_shrink([false, true])
+            .max_height((menu.height - pinned).max(ROW_H * 3.0))
+            .show(ui, |ui| body(ui, tree, None));
     } else {
         let storage_h = match menu.storage {
             Some(Some(_)) => starbase_design::ui::SIDE_ROW_TALL,
@@ -729,6 +822,11 @@ fn find_ui(ui: &mut Ui, p: &str, tree: &mut Tree) -> egui::Id {
 
 fn rows_ui(ui: &mut Ui, p: &str, tree: &mut Tree, find: egui::Id) -> Option<Event> {
     let mut event = None;
+    if tree.selected.is_none() {
+        tree.scrolled_for = None;
+    }
+    // Rows sit edge to edge, ROW_H apart (mockup: 34 px), not ROW_H plus egui's item gap.
+    ui.spacing_mut().item_spacing.y = 0.0;
     for line in tree.lines() {
         match line {
             Line::Gap => {
@@ -780,7 +878,7 @@ fn row_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, depth: usize, arrow: 
         "folder"
     };
     // An unreachable row says so in place of its count (A11); the count is never cut.
-    let count = if bad { None } else { n.count.map(thousands) };
+    let count = row_count(&n, bad);
     let out = house::side_row(
         ui,
         house::SideRow {
@@ -802,6 +900,15 @@ fn row_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, depth: usize, arrow: 
     );
     let r = out.response.rect;
     house::target(ui.ctx(), &format!("{p}:tree:row:{id}"), r);
+    // The open folder's row: where it sits in the list, for [`folder_part`]'s scroll to it.
+    // Once it is wholly in sight it is left alone, so the wheel is never fought ("More
+    // folders below" may take room the frame after the scroll: then it scrolls again).
+    if tree.selected.as_deref() == Some(id) {
+        tree.sel_at = Some((id.to_string(), r.top() - ui.min_rect().top(), r.height()));
+        if tree.scrolled_for.as_deref() != Some(id) && ui.clip_rect().contains_rect(r) {
+            tree.scrolled_for = Some(id.to_string());
+        }
+    }
     if tree.focus.as_deref() == Some(id) && tree.selected.as_deref() != Some(id) {
         ui.painter().rect_stroke(r, 17, egui::Stroke::new(1.0, theme::text_dim()), egui::StrokeKind::Inside);
     }
@@ -863,12 +970,17 @@ pub const DRAWER_BELOW: f32 = 760.0;
 pub const DRAWER_W: f32 = 320.0;
 /// The drawer starts under the top bar (mockup A 640).
 pub const DRAWER_TOP: f32 = 64.0;
+/// The drawer frame's margin on each side (house panel frame: 16 px).
+const DRAWER_PAD: f32 = 16.0;
 
 /// The narrow-window "Menu" button and, when `open`, a drawer over the left edge holding
 /// `contents` (pages first, then folders: the caller draws them in that order). Escape, the
-/// "Close" button or a click outside closes it. Shared by Drive and Photos.
-/// Targets `<p>:menu`, `<p>:menu:close`.
-pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&mut Ui)) {
+/// "Close" button or a click outside closes it. Shared by Drive and Photos. `contents` gets the
+/// height left under the drawer's title, down to the window's bottom, and scrolls itself as one
+/// piece in it (the side menu does: [`Menu::drawer`]); the drawer adds no scroll area of its own,
+/// so no inner list can catch the wheel before the whole drawer has scrolled (card 170, 640 px).
+/// Targets `<p>:menu`, `<p>:menu:close`, `<p>:menu:drawer`.
+pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&mut Ui, f32)) {
     let b = ui.add(house::secondary("Menu").icon(crate::icons::icon("menu")).min_size(vec2(96.0, 36.0)));
     house::target(ui.ctx(), &format!("{p}:menu"), b.rect);
     if b.clicked() {
@@ -887,8 +999,8 @@ pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&m
     ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique((p, "menu_dim")))).rect_filled(dim, 0.0, house::scrim());
     let area = egui::Area::new(egui::Id::unique((p, "menu_drawer"))).order(egui::Order::Foreground).fixed_pos(rect.min).show(&ctx, |ui| {
         house::panel_frame().show(ui, |ui| {
-            ui.set_min_size(rect.size() - vec2(32.0, 32.0));
-            ui.set_max_width(rect.width() - 32.0);
+            ui.set_min_size(rect.size() - vec2(2.0 * DRAWER_PAD, 2.0 * DRAWER_PAD));
+            ui.set_max_width(rect.width() - 2.0 * DRAWER_PAD);
             let close = ui
                 .horizontal(|ui| {
                     ui.label(RichText::new("Menu").size(house::SEARCH_TEXT).strong().color(theme::text()));
@@ -900,9 +1012,13 @@ pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&m
                 *open = false;
             }
             ui.add_space(house::S);
-            egui::ScrollArea::vertical().id_salt((p, "menu_scroll")).show(ui, contents);
+            // The frame's inner bottom edge is the window's bottom less the frame's margin.
+            let room = (rect.bottom() - DRAWER_PAD - ui.cursor().top()).max(ROW_H * 3.0);
+            ui.set_max_height(rect.height() - 2.0 * DRAWER_PAD);
+            contents(ui, room);
         })
     });
+    house::target(&ctx, &format!("{p}:menu:drawer"), area.response.rect);
     let outside = ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|q| !area.response.rect.contains(q)));
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) || outside {
         *open = false;
@@ -930,8 +1046,12 @@ pub struct Head<'a> {
     pub access: Option<Access>,
     /// "11,686 pictures with subfolders · 224 in this folder".
     pub count: Option<String>,
-    /// The two-part switch and whether it can be used; none outside folders.
+    /// The two-part switch and whether it can be used; none outside folders (and on views such as
+    /// All photos, which are not a folder).
     pub scope: Option<(Scope, bool)>,
+    /// The folder has subfolders. Without any, the switch shows "This folder", greyed, with the
+    /// hover note "This folder has no subfolders" (spec D5, mockup Cornwall).
+    pub subfolders: bool,
     /// Share, and whether it can be used; none where there is nothing to share.
     pub share: Option<bool>,
     /// Nothing in the folder: the chip says "Empty" (folder icon) and there is no count line.
@@ -945,9 +1065,16 @@ pub struct Head<'a> {
 }
 
 impl Head<'_> {
-    /// What the block shows, for the test hook (`head`: chip, count, reason, note).
+    /// The switch as drawn: the side shown and whether it can be used. No subfolders: "This
+    /// folder", greyed, whatever side is remembered.
+    pub fn switch(&self) -> Option<(Scope, bool)> {
+        self.scope.map(|(s, on)| if self.subfolders { (s, on) } else { (Scope::ThisFolder, false) })
+    }
+
+    /// What the block shows, for the test hook (`head`: chip, count, reason, note, switch).
     pub fn snapshot(&self) -> serde_json::Value {
         serde_json::json!({
+            "switch": self.switch().map(|(s, on)| serde_json::json!({"side": s.word(), "enabled": on, "subfolders": self.subfolders})),
             "title": self.title,
             "chip": if self.empty { Some("Empty".to_string()) } else { self.access.map(Access::chip_word) },
             "count": if self.empty { None } else { self.count.clone() },
@@ -983,10 +1110,20 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     let controls_w =
         head.scope.map_or(0.0, |_| SWITCH_W.0 + SWITCH_W.1) + head.share.map_or(0.0, |_| house::S + if icon_share { 40.0 } else { 108.0 });
     let controls = |ui: &mut Ui, out: &mut HeadOut| {
-        if let Some((mut scope, enabled)) = head.scope
-            && scope_ui(ui, p, &mut scope, enabled)
-        {
-            out.scope = Some(scope);
+        if let Some((mut scope, enabled)) = head.switch() {
+            let changed = ui
+                .scope(|ui| {
+                    let changed = scope_ui(ui, p, &mut scope, enabled);
+                    if !head.subfolders {
+                        let r = ui.min_rect();
+                        ui.interact(r, ui.scope_id().with("no_sub"), Sense::hover()).on_hover_text("This folder has no subfolders");
+                    }
+                    changed
+                })
+                .inner;
+            if changed {
+                out.scope = Some(scope);
+            }
         }
         if let Some(enabled) = head.share {
             ui.add_space(house::S);
@@ -1027,22 +1164,27 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
         ui.add_space(house::S);
         ui.horizontal(|ui| controls(ui, &mut out));
     }
+    if let Some(note) = &head.note {
+        ui.add_space(house::S);
+        let r = starbase_design::ui::notice_strip(ui, theme::look(), crate::icons::icon("visibility"), note);
+        house::target(ui.ctx(), &format!("{p}:head:note"), r.rect);
+    }
     if let Some(why) = head.reason {
-        // Under the switch and Share, from the switch's left edge (mockup viewer); on its own row when narrow.
-        let r = ui
-            .horizontal(|ui| {
+        // A view-only folder: "Share is off: …" on its own line under the notice strip (mockup
+        // viewer). Otherwise (a folder that can't be reached) under the switch and Share.
+        let r = if head.note.is_some() {
+            ui.add_space(house::S);
+            ui.label(RichText::new(format!("Share is off: {}.", why.to_lowercase())).size(house::NOTE).color(theme::text_dim()))
+        } else {
+            ui.horizontal(|ui| {
                 if one_row {
                     ui.add_space((ui.available_width() - controls_w).max(0.0));
                 }
                 ui.label(RichText::new(why).size(house::NOTE).color(theme::text_dim()))
             })
-            .inner;
+            .inner
+        };
         house::target(ui.ctx(), &format!("{p}:share:why"), r.rect);
-    }
-    if let Some(note) = &head.note {
-        ui.add_space(house::S);
-        let r = starbase_design::ui::notice_strip(ui, theme::look(), crate::icons::icon("visibility"), note);
-        house::target(ui.ctx(), &format!("{p}:head:note"), r.rect);
     }
     out
 }
@@ -1126,6 +1268,13 @@ mod tests {
         assert!(sizes.get("t:tree:cut:me/Holidays").is_none(), "short name cut");
         let row_h = sizes["t:tree:row:me/Tax"][1].as_f64().unwrap() as f32;
         assert_eq!(row_h, ROW_H);
+        // Rows sit ROW_H apart, no gap between them (mockup: 34 px rows, live had 38).
+        let t = house::targets(&h.ctx);
+        let mut ys: Vec<f32> =
+            t.as_object().unwrap().iter().filter(|(k, _)| k.starts_with("t:tree:row:")).map(|(_, v)| v[1].as_f64().unwrap() as f32).collect();
+        ys.sort_by(f32::total_cmp);
+        assert!(ys.len() >= 2 && ys.windows(2).all(|w| (w[1] - w[0] - ROW_H).abs() < 0.5 || w[1] - w[0] > ROW_H + 5.0), "{ys:?}");
+        assert!(ys.windows(2).any(|w| (w[1] - w[0] - ROW_H).abs() < 0.5), "{ys:?}");
         // The cut name is one line, no taller than the row.
         let g = name_galley(&h.ctx.layer_painter(egui::LayerId::background()), long, 120.0);
         assert!(g.elided && g.rows.len() == 1 && g.size().y <= ROW_H, "{:?}", g.size());
@@ -1245,6 +1394,105 @@ mod tests {
         assert_eq!(t.selected.as_deref(), Some("me/Tax"));
     }
 
+    /// Mockup gate row 09: at the My files root, and with any own folder open, My files is
+    /// open, its folders listed, the added and shared rows after them; never closed by default.
+    #[test]
+    fn my_files_open_at_root_and_under_it() {
+        let mine = |t: &Tree| rows(t);
+        let menu_tree = || {
+            let mut t = menu_tree();
+            t.nodes.iter_mut().find(|n| n.id == "m:").unwrap().has_children = true;
+            for name in ["Holidays", "Tax"] {
+                t.nodes.push(Node { parent: Some("m:".into()), ..node(&format!("m:{name}"), None, Kind::MyFiles, false) });
+            }
+            t
+        };
+        let mut t = menu_tree();
+        assert_eq!(rows(&t)[0], "m:");
+        t.reveal("m:");
+        let r = mine(&t);
+        assert!(t.expanded.contains("m:"), "{r:?}");
+        let first_other = r.iter().position(|id| !id.starts_with("m:")).unwrap();
+        assert!(first_other > 1, "My files lists its folders first: {r:?}");
+        assert!(r[first_other..].iter().all(|id| !id.starts_with("m:")), "shared rows after My files' folders: {r:?}");
+        // An own folder opened: My files open too.
+        let mut t = menu_tree();
+        let own = t.nodes.iter().find(|n| n.parent.as_deref() == Some("m:")).unwrap().id.clone();
+        t.reveal(&own);
+        assert!(t.expanded.contains("m:"));
+        // Asked before the listing came: done once the row is known.
+        let mut t = menu_tree();
+        let nodes = std::mem::take(&mut t.nodes);
+        t.reveal("m:");
+        assert!(t.expanded.is_empty());
+        t.nodes = nodes;
+        t.apply_reveal();
+        assert!(t.expanded.contains("m:"));
+        // An added folder (not My files) opened at its own top stays as it was.
+        let mut t = menu_tree();
+        let added = t.nodes.iter().find(|n| n.parent.is_none() && n.kind == Kind::Added).unwrap().id.clone();
+        t.reveal(&added);
+        assert!(!t.expanded.contains("m:") && !t.expanded.contains(&added));
+    }
+
+    /// 40 own folders under My files, a list 300 px high (the tree scrolls).
+    fn tall_tree() -> Tree {
+        let mut nodes = vec![node("m:", None, Kind::MyFiles, true)];
+        for i in 0..40 {
+            nodes.push(node(&format!("m:/F{i:02}"), Some("m:"), Kind::MyFiles, false));
+        }
+        Tree { nodes, ..Default::default() }
+    }
+
+    fn rect_of(h: &egui_kittest::Harness<'_, Tree>, key: &str) -> egui::Rect {
+        let (c, z) = (&house::targets(&h.ctx)[key], &house::target_sizes(&h.ctx)[key]);
+        let f = |v: &serde_json::Value, i: usize| v[i].as_f64().unwrap_or_else(|| panic!("no target {key}")) as f32;
+        egui::Rect::from_center_size(egui::pos2(f(c, 0), f(c, 1)), egui::vec2(f(z, 0), f(z, 1)))
+    }
+
+    fn tall_harness(t: Tree) -> egui_kittest::Harness<'static, Tree> {
+        egui_kittest::Harness::builder()
+            .with_size(egui::vec2(260.0, 400.0))
+            .with_accessibility_check(false)
+            // The scroll to the open row is animated over a few frames.
+            .with_max_steps(30)
+            .build_ui_state(|ui, t: &mut Tree| _ = tree_list_ui(ui, "t", t, 300.0), t)
+    }
+
+    /// Mockup gate rows 02/03: the open folder's row is scrolled to only when out of sight,
+    /// by the least amount, fully visible (not under "More folders below"); a folder already
+    /// in sight leaves the tree at the top, My files the first row.
+    #[test]
+    fn kittest_scrolls_only_to_bring_open_row_into_sight() {
+        // In sight: no scroll, My files stays first at the top.
+        let mut t = tall_tree();
+        t.reveal("m:/F02");
+        t.selected = Some("m:/F02".into());
+        let mut h = tall_harness(t);
+        h.run();
+        let list = rect_of(&h, "t:menu:folders");
+        let top = rect_of(&h, "t:tree:row:m:");
+        assert!((top.top() - list.top()).abs() < 1.0, "My files first at the top: {top:?} in {list:?}");
+        assert_eq!(h.state().scrolled_for.as_deref(), Some("m:/F02"));
+        // Far below: scrolled until the row is wholly inside the list, its bottom at the
+        // list's bottom (the least scroll), and the list is not scrolled further.
+        let mut t = tall_tree();
+        t.reveal("m:/F30");
+        t.selected = Some("m:/F30".into());
+        let mut h = tall_harness(t);
+        h.run();
+        let list = rect_of(&h, "t:menu:folders");
+        let row = rect_of(&h, "t:tree:row:m:/F30");
+        assert!(list.contains_rect(row), "row fully in sight: {row:?} in {list:?}");
+        assert!((row.bottom() - list.bottom()).abs() < ROW_H, "least scroll: {row:?} in {list:?}");
+        assert!(h.state().more_below, "rows below the open one stay hidden");
+        assert_eq!(h.state().scrolled_for.as_deref(), Some("m:/F30"));
+        // Done once: the wheel (or anything else) is not fought afterwards.
+        let before = row;
+        h.run();
+        assert_eq!(rect_of(&h, "t:tree:row:m:/F30"), before);
+    }
+
     #[test]
     fn reveal_opens_parents() {
         let mut t = sample();
@@ -1309,7 +1557,7 @@ mod tests {
         fn harness() -> Harness<'static, St> {
             let mut h = Harness::builder().with_size(vec2(640.0, 600.0)).build_ui_state(
                 |ui, st: &mut St| {
-                    drawer_ui(ui, "photos", &mut st.open, |ui| {
+                    drawer_ui(ui, "photos", &mut st.open, |ui, _| {
                         if ui.add(house::link("Library")).clicked() {
                             st.pages += 1;
                         }
@@ -1361,6 +1609,47 @@ mod tests {
         }
 
         /// Mockup A: crumbs above the 20 px title; at 1280 the switch and Share sit on the chip's
+        /// Card 170 (spec D5, mockup Cornwall): a folder with no subfolders shows "This folder",
+        /// greyed, even when "Include subfolders" is the remembered side; a click on it does nothing.
+        /// A view-only folder: "Share is off: …" sits under the notice strip.
+        #[test]
+        fn no_subfolders_greys_the_switch_and_the_reason_sits_under_the_note() {
+            #[derive(Default)]
+            struct St {
+                picked: Option<Scope>,
+                snap: serde_json::Value,
+            }
+            let mut h = Harness::builder().with_size(vec2(1280.0, 400.0)).build_ui_state(
+                |ui, st: &mut St| {
+                    let head = Head {
+                        crumbs: &[],
+                        title: "Cornwall",
+                        access: Some(Access::CanView),
+                        count: Some("96 pictures".into()),
+                        scope: Some((Scope::WithSubfolders, true)),
+                        subfolders: false,
+                        share: Some(false),
+                        empty: false,
+                        reason: share_blocked(Access::CanView, Load::Ready),
+                        note: Some(view_note(Some("Sam"))),
+                    };
+                    st.snap = head.snapshot();
+                    if let Some(s) = head_ui(ui, "photos", head).scope {
+                        st.picked = Some(s);
+                    }
+                },
+                St::default(),
+            );
+            h.run();
+            assert_eq!(h.state().snap["switch"], serde_json::json!({"side": "This folder", "enabled": false, "subfolders": false}));
+            h.get_by_label("Include subfolders").click();
+            h.run();
+            assert_eq!(h.state().picked, None, "a greyed switch changed side");
+            let note = h.get_by_label("You can view this folder. To add or change files, ask Sam, who owns it.").rect();
+            let why = h.get_by_label("Share is off: only people who can change this folder can share it.").rect();
+            assert!(why.top() >= note.bottom() - 1.0, "reason {why:?} not under the note {note:?}");
+        }
+
         /// row (Share right of the switch), at 960 they wrap to a row of their own.
         #[test]
         fn the_title_block_matches_the_mockup_at_1280_and_960() {
@@ -1377,6 +1666,7 @@ mod tests {
                                 access: Some(Access::OnlyYou),
                                 count: Some("11,686 pictures with subfolders · 224 in this folder".into()),
                                 scope: Some((Scope::WithSubfolders, true)),
+                                subfolders: true,
                                 share: Some(true),
                                 empty: false,
                                 reason: None,
@@ -1577,6 +1867,77 @@ mod tests {
             assert_eq!(h.state().ev, [MenuEvent::Folder(Event::Open("x:Zeta".into()))]);
         }
 
+        /// Photos/Drive verify of #435/#436: after the folder part is wheel-scrolled, clicking a
+        /// row's target opens that row (the target sits where the row is drawn).
+        #[test]
+        fn click_after_scroll_opens_the_row() {
+            let mut h = menu_h(many(12), vec2(300.0, 736.0), None, false);
+            let f = at(&h, "drive:menu:folders").unwrap();
+            h.event(egui::Event::PointerMoved(f + vec2(40.0, 40.0)));
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -400.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            });
+            h.run_steps(20);
+            let id = "x:F10";
+            assert!(at(&h, &format!("drive:tree:row:{id}")).is_some());
+            h.state_mut().ev.clear();
+            click(&mut h, &format!("drive:tree:row:{id}"));
+            assert_eq!(h.state().ev, [MenuEvent::Folder(Event::Open(id.into()))]);
+        }
+
+        /// Acceptance 6 (verify of #435): Drive's five views, Storage with its words and 14 top
+        /// rows in the 1280x800 column: Storage ends inside the column at every frame after the first.
+        #[test]
+        fn fourteen_tops_five_views_storage_in_sight() {
+            let mut h = Harness::builder().with_size(vec2(288.0, 720.0)).with_accessibility_check(false).build_ui_state(
+                |ui, t: &mut Tree| {
+                    let views = [
+                        ViewRow { key: "recent", label: "Recent", icon: "schedule", count: None },
+                        ViewRow { key: "starred", label: "Starred", icon: "star", count: None },
+                        ViewRow { key: "shared", label: "Shared with me", icon: "folder_shared", count: Some(13) },
+                        ViewRow { key: "sharing", label: "Sharing", icon: "group", count: Some(1) },
+                        ViewRow { key: "bin", label: "Bin", icon: "delete", count: None },
+                    ];
+                    let height = ui.available_height();
+                    let menu = Menu { views: &views, view: None, storage: Some(Some("346 KB used of 249.9 GB")), height, drawer: false };
+                    side_menu(ui, "drive", t, menu, |ui| {
+                        ui.add(house::secondary("New"));
+                    });
+                },
+                many(14 - super::menu_tree().top_count()),
+            );
+            for _ in 0..4 {
+                h.run_steps(1);
+                // Targets give the centre; the Storage row (with its words) is SIDE_ROW_TALL high.
+                let c = house::targets(&h.ctx)["drive:menu:storage"][1].as_f64().expect("Storage drawn") as f32;
+                let bottom = c + starbase_design::ui::SIDE_ROW_TALL / 2.0;
+                assert!(bottom <= 720.5, "Storage cut off: ends at {bottom}");
+            }
+            assert_eq!(h.state().top_count(), 14);
+            assert!(h.state().menu.views_in_sight && h.state().more_below, "{:?}", h.state().menu);
+        }
+
+        /// Shared-with-me rows (verify of #435): the note says what was given, no "0" count.
+        #[test]
+        fn shared_note_says_the_share_and_no_zero_count() {
+            let t = Tree::default();
+            let n = |access| Node { owner: Some("Bob".into()), access, kind: Kind::Shared, ..Default::default() };
+            assert_eq!(t.note(&n(Access::CanView)).as_deref(), Some("From Bob · Can view"));
+            assert_eq!(t.note(&n(Access::CanEdit)).as_deref(), Some("From Bob · Can edit"));
+            assert_eq!(Access::CanEdit.chip_word(), "Can edit");
+            assert_eq!(Access::CanView.chip_word(), "Can view");
+            assert_eq!(Access::CanEdit.row_word(), None);
+            assert_eq!(share_blocked(Access::CanEdit, Load::Ready), None);
+            let zero = Node { count: Some(0), ..n(Access::CanView) };
+            assert_eq!(row_count(&zero, false), None);
+            assert_eq!(row_count(&Node { count: Some(1234), ..zero.clone() }, false).as_deref(), Some("1,234"));
+            assert_eq!(row_count(&Node { count: Some(5), ..zero }, true), None);
+        }
+
         /// F twelve-folders frame (1280x800): "Find a folder" shows, the folders scroll on their
         /// own and the views and Storage stay fully in sight.
         #[test]
@@ -1606,6 +1967,49 @@ mod tests {
             let m = &h.state().tree.menu;
             assert!(m.one_scroll && !m.views_in_sight, "{m:?}");
             assert!(!h.state().tree.more_below);
+        }
+
+        /// Card 170 at 640 × 800: the real drawer with 30 folders. Wheeling over the folders
+        /// scrolls the whole drawer down to Recent and Storage (no inner list keeps the wheel),
+        /// and the New slot stays pinned at the top.
+        #[test]
+        fn the_drawer_wheels_down_to_storage_with_new_pinned() {
+            let mut h = Harness::builder().with_size(vec2(640.0, 800.0)).with_accessibility_check(false).build_ui_state(
+                |ui, m: &mut M| {
+                    let mut open = true;
+                    drawer_ui(ui, "drive", &mut open, |ui, room| {
+                        let views = [ViewRow { key: "recent", label: "Recent", icon: "schedule", count: None }];
+                        let menu = Menu { views: &views, view: m.view, storage: Some(Some("412 GB used of 2 TB")), height: room, drawer: true };
+                        let e = side_menu(ui, "drive", &mut m.tree, menu, |ui| {
+                            let r = ui.add(house::secondary("New"));
+                            house::target(ui.ctx(), "drive:new", r.rect);
+                        });
+                        m.ev.extend(e);
+                    });
+                },
+                M { tree: many(30), view: None, drawer: true, ev: Vec::new() },
+            );
+            h.run_steps(3);
+            let new_y = y(&h, "drive:new");
+            assert!(y(&h, "drive:menu:storage") > 800.0, "storage starts below the window");
+            let over = egui::pos2(160.0, 400.0);
+            for _ in 0..20 {
+                h.event(egui::Event::PointerMoved(over));
+                h.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -400.0),
+                    modifiers: Default::default(),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                });
+                h.run_steps(2);
+            }
+            // Storage is a tall row (two lines): its middle at least half a row above the bottom.
+            let storage = y(&h, "drive:menu:storage");
+            assert!(storage <= 800.0 - starbase_design::ui::SIDE_ROW_TALL / 2.0 + 0.5, "Storage reached: {storage}");
+            assert!(y(&h, "drive:menu:view:recent") < 800.0);
+            assert!((y(&h, "drive:new") - new_y).abs() < 0.5, "New stays put");
+            assert!(h.state().tree.menu.views_in_sight);
         }
 
         /// F loading frame: rows without counts, a spinner in place of the icon, nothing breaks.

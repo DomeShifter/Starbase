@@ -155,7 +155,7 @@ enum Reply {
     PhotoPaths(Json),
     Bin(Vec<BinRow>),
     /// Storage figures: used, in the bin, free on the disk (None: unknown).
-    Storage(u64, u64, Option<u64>),
+    Storage(u64, u64, Option<u64>, Option<u64>),
     Refresh,
     /// A picture pasted into the Photos folder shown: list it again.
     PhotosPasted,
@@ -231,7 +231,7 @@ pub struct Home {
     folders: Vec<FolderRow>,
     bin: Vec<BinRow>,
     /// Bytes used by my files, bytes in my bin, free bytes on the disk (from api/usage).
-    storage: Option<(u64, u64, Option<u64>)>,
+    storage: Option<(u64, u64, Option<u64>, Option<u64>)>,
     /// My own folder ("" without accounts), whether I'm the server's owner, the tops of "Shared
     /// with me", and everyone's names.
     space: String,
@@ -250,6 +250,8 @@ pub struct Home {
     admin: bool,
     accounts: bool,
     shared_folders: Vec<String>,
+    /// What each folder in `shared_folders` was given to me as ("view", "edit"), from the share.
+    shared_roles: HashMap<String, String>,
     shared_files: Vec<String>,
     people: HashMap<String, Person>,
     /// What the folder title block showed last frame (test hook `tree.head` / `photos.head`).
@@ -670,7 +672,7 @@ impl Home {
     fn load_storage(&mut self, ctx: &egui::Context) {
         call(&self.store, &self.inbox, ctx, Method::Get, "api/usage".into(), None, |b| {
             let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-            Reply::Storage(v["used"].as_u64().unwrap_or(0), v["bin"].as_u64().unwrap_or(0), v["free"].as_u64())
+            Reply::Storage(v["used"].as_u64().unwrap_or(0), v["bin"].as_u64().unwrap_or(0), v["free"].as_u64(), v["total"].as_u64())
         });
     }
 
@@ -745,6 +747,8 @@ impl Home {
         self.lazy_asked.clear();
         let list = |k: &str| v["shared"][k].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>();
         self.shared_folders = list("folders");
+        self.shared_roles =
+            v["shared"]["roles"].as_object().into_iter().flatten().filter_map(|(k, r)| Some((k.clone(), r.as_str()?.to_string()))).collect();
         self.shared_files = list("files");
         self.people = v["people"].as_array().into_iter().flatten().map(|p| (s(p, "username"), Person { name: s(p, "name") })).collect();
         if self.view.is_none() || matches!(&self.view, Some(View::Mine(path)) if !self.drive_path(path)) {
@@ -1151,6 +1155,11 @@ impl Home {
     }
 
     /// Files in the shown folder, and in it with its subfolders (the count line).
+    /// The folder has at least one subfolder I can see (the header switch is greyed without one).
+    pub(super) fn has_subfolders(&self, p: &str) -> bool {
+        self.folders.iter().any(|f| f.path != p && parent_of(&f.path) == p && self.drive_path(&f.path))
+    }
+
     pub(super) fn scope_counts(&self, p: &str) -> (u64, u64) {
         let here = self.files.iter().filter(|f| f.folder == p && self.drive_path(&f.folder)).count() as u64;
         let kids = self.folders.iter().filter(|f| f.path != p && parent_of(&f.path) == p && self.drive_path(&f.path)).count() as u64;
@@ -1514,7 +1523,7 @@ impl Home {
                     self.bin = b;
                     self.loading = false;
                 }
-                Reply::Storage(u, b, f) => self.storage = Some((u, b, f)),
+                Reply::Storage(u, b, f, t) => self.storage = Some((u, b, f, t)),
                 Reply::Refresh => self.refresh(ctx),
                 Reply::PhotosPasted => {
                     self.refresh(ctx);
