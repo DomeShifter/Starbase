@@ -195,10 +195,8 @@ impl Home {
         match event {
             Some(foldertree::MenuEvent::Folder(foldertree::Event::Open(id))) => {
                 // A server folder that could not be read: opening it tries again.
-                if let Some(p) = id.strip_prefix("x:")
-                    && self.lazy_failed.remove(p)
-                {
-                    self.lazy_asked.remove(&format!("{p}\n"));
+                if let Some(p) = id.strip_prefix("x:") {
+                    self.retry_folder(p);
                 }
                 if let Some(v) = id_view(&id) {
                     self.navigate(v);
@@ -265,6 +263,21 @@ impl Home {
             foldertree::Load::Loading
         } else {
             foldertree::Load::Ready
+        }
+    }
+
+    /// Read a server folder that could not be read again (its menu row, or the page's Try again).
+    pub(super) fn retry_folder(&mut self, p: &str) {
+        if self.lazy_failed.remove(p) {
+            self.lazy_asked.remove(&format!("{p}\n"));
+        }
+    }
+
+    /// The shown folder, when it is a server folder that could not be read (card 170 frame 7).
+    pub(super) fn unreachable_shown(&self) -> Option<String> {
+        match self.view.as_ref() {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) if self.shown_state().1 == foldertree::Load::Failed => Some(p.clone()),
+            _ => None,
         }
     }
 
@@ -773,12 +786,36 @@ mod tests {
         home.lazy_failed.insert("nas".into());
         assert_eq!(row(&home), foldertree::Load::Failed);
         home.view = Some(View::Mine("nas".into()));
-        let mut h = row_ui(home);
-        assert!(h.query_by_label("Can't share while the folder can't be reached").is_some());
-        // The switch is greyed: clicking it changes nothing.
-        h.get_by_label("Include subfolders").click();
+        assert_eq!(home.unreachable_shown().as_deref(), Some("nas"));
+        // Card 170 frame 7: the header is the title alone (no count, switch or Share).
+        let h = row_ui(home);
+        assert!(h.query_by_label("Include subfolders").is_none());
+        assert!(h.state().head_shown["count"].is_null());
+    }
+
+    /// Card 170 frame 7: an unreachable server folder shows "Can't reach this folder" (not
+    /// "doesn't exist"), and Try again reads it again; a missing folder is not unreachable.
+    #[test]
+    fn unreachable_folder_page_and_try_again() {
+        let mut home = seeded();
+        home.accounts = true;
+        home.extra_folders = vec!["nas".into()];
+        home.lazy_asked.insert("nas\n".into());
+        home.lazy_failed.insert("nas".into());
+        home.view = Some(View::Mine("nas".into()));
+        let mut h = egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(|ui, h: &mut Home| h.empty_page(ui, true), home);
         h.run();
-        assert!(!h.state().scope_all);
+        assert_eq!(h.state().empty_kind, Some("unreachable"));
+        assert!(h.query_by_label("Can\u{2019}t reach this folder").is_some());
+        let line = super::super::items::unreachable_line(&h.state().folder_label("nas"));
+        assert!(h.query_by_label(&line).is_some());
+        h.get_by_label("Try again").click();
+        h.run();
+        assert!(!h.state().lazy_failed.contains("nas"));
+        assert!(!h.state().lazy_asked.contains("nas\n"));
+        let mut other = seeded();
+        other.view = Some(View::Mine("a/gone".into()));
+        assert_eq!(other.unreachable_shown(), None);
     }
 
     /// kittest: at 640 px a deep path's crumbs (and the "… ▾" fold) stop before Sort / Grid / List.

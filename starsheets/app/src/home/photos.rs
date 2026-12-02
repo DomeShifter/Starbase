@@ -1331,6 +1331,21 @@ impl PhotoMode {
         }
     }
 
+    /// Card 170 frame 9: while the pictures are still coming, grey tiles (rows as tall as the
+    /// grid's) stand in for them instead of a spinner. Target `photos:loading-tiles`.
+    fn skeleton_ui(&mut self, ui: &mut Ui) {
+        let row_h = justify::target_for(ui.available_width()) * 0.92;
+        let rows = ((ui.available_height() / (row_h + 4.0)).ceil() as usize).clamp(2, 6);
+        for (_, r) in starbase_design::ui::loading_tiles(ui, crate::theme::look(), rows, row_h) {
+            house::target(ui.ctx(), "photos:loading-tiles", r);
+        }
+    }
+
+    /// Whether the grey loading tiles are up (test hook "skeleton").
+    fn skeleton_shown(&self) -> bool {
+        self.loading && self.pics.is_empty() && self.enabled != Some(false)
+    }
+
     /// The grid (or the question whether to turn Photos on) for `folder`.
     fn folder_ui(&mut self, ui: &mut Ui, store: &Backend, folder: &str) {
         if let Some(e) = self.error.clone()
@@ -1341,8 +1356,7 @@ impl PhotoMode {
         match self.enabled {
             None => {
                 if self.loading {
-                    ui.add_space(house::XL);
-                    house::status_line(ui, house::Status::Loading, "Loading…");
+                    self.skeleton_ui(ui);
                 }
                 return;
             }
@@ -1367,8 +1381,7 @@ impl PhotoMode {
         self.search_chips_ui(ui, store);
         if self.pics.is_empty() {
             if self.loading {
-                ui.add_space(house::XL);
-                house::status_line(ui, house::Status::Loading, "Loading…");
+                self.skeleton_ui(ui);
             } else if self.shell.starred_only && !self.shell.filtering() {
                 house::empty_state(
                     ui,
@@ -1744,6 +1757,8 @@ impl PhotoMode {
             "total": self.shell.full.len(),
             "newestFirst": self.newest_first,
             "loading": self.loading,
+            // Card 170 frame 9: grey placeholder tiles shown in place of the grid.
+            "skeleton": self.skeleton_shown(),
             "waiting": self.waiting,
             "error": self.error,
             "count": self.pics.len(),
