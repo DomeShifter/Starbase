@@ -40,6 +40,12 @@ def crop_box(rows, w=320):
     return (int(cx - w / 2 - 12), int(min(ys) - 26), int(cx + w / 2 + 12), int(max(ys) + 26))
 
 
+def clip_rect(b):
+    """Playwright clip dict (keys x, y, width, height) from an (x0, y0, x1, y1) box, kept on the page."""
+    x0, y0 = max(0, b[0]), max(0, b[1])
+    return {"x": x0, "y": y0, "width": max(1, b[2] - x0), "height": max(1, b[3] - y0)}
+
+
 def stack(outdir, name, a, b):
     from PIL import Image
     A, B = Image.open(a), Image.open(b)
@@ -68,7 +74,7 @@ def run(base, testn):
                             else:
                                 res[f"{name}-sub-{sub}"] = False
                         p = f"shots/{tag}-docs-{name}.png"
-                        if rows: s.pg.screenshot(path=p, clip=dict(zip("xywh", (lambda b: (b[0], b[1], b[2] - b[0], b[3] - b[1]))(crop_box(ctx_rows(s) or rows)))))
+                        if rows: s.pg.screenshot(path=p, clip=clip_rect(crop_box(ctx_rows(s) or rows)))
                         s.key("Escape"); s.key("Escape"); time.sleep(0.6)
                         return p if rows else None
                     def smoke(label):
