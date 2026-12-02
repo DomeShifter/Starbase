@@ -35,7 +35,7 @@ import zipfile
 
 from PIL import Image, ImageDraw
 
-SETS = ("dates", "gps", "shapes", "types", "stack", "tones")
+SETS = ("dates", "gps", "shapes", "types", "stack", "tones", "oneday")
 
 # (name, lat, lon): the first three are one London street.
 PLACES = [
@@ -138,6 +138,13 @@ def photos(dir, set="dates"):
             pos = (53.9599 + (i % 5) * 0.0003, -1.0873 + (i // 5) * 0.0005)
             w, h = sizes[i % 4]
             out.append(_save(_image(w, h, 200 + i, f"s{i + 1}"), f"{dir}/stack-{i + 1:02d}.jpg", exif=exif_bytes(taken=when, gps=pos)))
+    elif set == "oneday":
+        # 30 pictures taken the same day, mixed shapes: fills justified rows (Photos row height / per row)
+        sizes = [(320, 240), (360, 240), (240, 320), (300, 300), (320, 240), (360, 240)]
+        for i in range(30):
+            when = datetime.datetime(2024, 7, 12, 9, 0) + datetime.timedelta(minutes=i)
+            w, h = sizes[i % len(sizes)]
+            out.append(_save(_image(w, h, 400 + i, f"d{i + 1}"), f"{dir}/day-{i + 1:02d}.jpg", exif=exif_bytes(taken=when)))
     elif set == "tones":
         # dark / bright / flat (low contrast, hazy) test pictures for the editor's tone sliders
         def tone(name, lo, hi, seed):

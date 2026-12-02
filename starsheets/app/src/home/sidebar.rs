@@ -190,8 +190,8 @@ impl Home {
         self.folder_tree_ui(ui, (height - used).max(foldertree::ROW_H * 3.0));
     }
 
-    /// The shared folder tree (card tree, PR 2): "Your folders" (My files and what is in it),
-    /// then "Server folders" (the extra folders of Settings > Folders, folders shared with me,
+    /// The shared folder tree (card tree, PR 2): My files (and what is in it),
+    /// then the extra folders of Settings > Folders, folders shared with me,
     /// and Everyone's files for admins). Targets: `drive:tree:*` (foldertree.rs).
     pub(super) fn folder_tree_ui(&mut self, ui: &mut Ui, height: f32) {
         self.ftree.nodes = self.tree_nodes();
@@ -270,36 +270,33 @@ impl Home {
                 _ if f.shared => foldertree::Access::Shared(1),
                 _ => foldertree::Access::OnlyYou,
             },
-            None => foldertree::Access::OnlyYou,
+            // A folder shared with me is often not in my folder list: its files' roles say it (card 170).
+            None => {
+                let folders: Vec<(&str, &str)> = self.folders.iter().map(|f| (f.path.as_str(), f.role.as_str())).collect();
+                let files: Vec<(&str, &str)> = self.files.iter().map(|f| (f.folder.as_str(), f.role.as_str())).collect();
+                if super::view_only_at(&folders, &files, p) { foldertree::Access::CanView } else { foldertree::Access::OnlyYou }
+            }
         }
     }
 
     pub(super) fn tree_nodes(&self) -> Vec<foldertree::Node> {
-        let mut counts: HashMap<&str, u64> = HashMap::new();
-        for f in &self.files {
-            let mut at = f.folder.as_str();
-            loop {
-                *counts.entry(at).or_default() += 1;
-                match at.rfind('/') {
-                    Some(i) => at = &at[..i],
-                    None => break,
-                }
-            }
-        }
+        let counts = self.subtree_counts();
         let count = |p: &str| Some(counts.get(p).copied().unwrap_or(0));
         let access = |p: &str| self.access_of(p);
         let mut out = Vec::new();
-        let walk = |out: &mut Vec<foldertree::Node>, pre: &str, top: &str, name: String, section: foldertree::Section, parent: Option<String>| {
+        let walk = |out: &mut Vec<foldertree::Node>, pre: &str, top: &str, name: String, kind: foldertree::Kind, parent: Option<String>| {
             let mut stack = vec![(top.to_string(), name, parent)];
             while let Some((path, name, parent)) = stack.pop() {
                 let id = format!("{pre}:{path}");
                 let kids = self.folder_children(&path);
                 let load = self.load_of(pre, &path);
+                let owner = (kind == foldertree::Kind::Shared && parent.is_none()).then(|| self.person(path.split('/').next().unwrap_or("")));
                 out.push(foldertree::Node {
                     id: id.clone(),
                     parent,
                     name,
-                    section,
+                    kind,
+                    owner,
                     access: access(&path),
                     count: count(&path),
                     load,
@@ -310,24 +307,24 @@ impl Home {
                 }
             }
         };
-        use foldertree::Section::{Server, Yours};
+        use foldertree::Kind::{Added, Everyone, MyFiles, Shared};
         if let Some(root) = self.mine_root() {
-            let name = "My files";
-            walk(&mut out, "m", root, name.to_string(), Yours, None);
+            walk(&mut out, "m", root, "My files".to_string(), MyFiles, None);
         }
         for top in self.extra_tops() {
-            walk(&mut out, "x", &top, name_of(&top).to_string(), Server, None);
+            walk(&mut out, "x", &top, name_of(&top).to_string(), Added, None);
         }
         if self.accounts {
             for top in &self.shared_folders {
-                walk(&mut out, "s", top, name_of(top).to_string(), Server, None);
+                walk(&mut out, "s", top, name_of(top).to_string(), Shared, None);
             }
             if self.admin {
                 out.push(foldertree::Node {
                     id: "e:".into(),
                     parent: None,
                     name: "Everyone's files".into(),
-                    section: Server,
+                    kind: Everyone,
+                    owner: None,
                     access: foldertree::Access::Shared(self.people.len() as u32),
                     count: None,
                     load: foldertree::Load::Ready,
@@ -340,7 +337,7 @@ impl Home {
                         p if p == "me" => "My files".to_string(),
                         p => p,
                     };
-                    walk(&mut out, "e", t, name, Server, Some("e:".into()));
+                    walk(&mut out, "e", t, name, Everyone, Some("e:".into()));
                 }
             }
         }
@@ -545,12 +542,26 @@ mod tests {
         let h = seeded();
         let nodes = h.tree_nodes();
         let a = nodes.iter().find(|n| n.id == "m:a").expect("row a");
-        assert_eq!(a.count, Some(3));
+        assert_eq!(a.count, Some(h.scope_counts("a").1));
         assert!(a.has_children);
-        assert_eq!(a.section, foldertree::Section::Yours);
+        assert_eq!(a.kind, foldertree::Kind::MyFiles);
         let c = nodes.iter().find(|n| n.id == "m:a/b/c").expect("row c");
         assert!(!c.has_children);
         assert_eq!(c.parent.as_deref(), Some("m:a/b"));
+    }
+
+    /// Card 170: the tree's number for a folder and the header's "with subfolders" number come
+    /// from one counter, and both count the subfolders as items (the mockup's 214 = 214).
+    #[test]
+    fn tree_count_matches_header_with_subfolders() {
+        let h = seeded();
+        let nodes = h.tree_nodes();
+        for n in nodes.iter().filter(|n| n.id.starts_with("m:")) {
+            let path = &n.id[2..];
+            assert_eq!(n.count, Some(h.scope_counts(path).1), "{path}");
+        }
+        let (here, all) = h.scope_counts("a");
+        assert!(all > here, "a has subfolders, so the two numbers differ");
     }
 
     /// The switch flips the count line and what the list holds.

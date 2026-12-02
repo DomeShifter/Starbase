@@ -251,6 +251,18 @@ pub fn search_box(ui: &mut Ui, salt: &str, text: &mut dyn egui::TextBuffer, hint
     r
 }
 
+pub use starbase_design::ui::{SideRow, SideRowOut};
+
+/// One row of the Drive/Photos side menu ([`ui::side_row`]) in the house colours.
+pub fn side_row(ui: &mut egui::Ui, row: SideRow<'_>) -> SideRowOut {
+    ui::side_row(ui, &look(), row)
+}
+
+/// The side menu's line between folders and views ([`ui::side_line`]).
+pub fn side_line(ui: &mut egui::Ui) {
+    ui::side_line(ui, &look())
+}
+
 /// The colour that dims the page behind a drawer ([`ui::scrim`]).
 pub fn scrim() -> egui::Color32 {
     ui::scrim()

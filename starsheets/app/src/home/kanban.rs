@@ -1018,7 +1018,7 @@ impl Kanban {
         let (mut save, trash, reload) = (flow.save, flow.trash, flow.reload);
         let mut close = false;
         if self.ask_save {
-            let (answer, dismissed, rects) = blocks::question_dialog(
+            let (answer, dismissed, rects) = blocks::choice_dialog(
                 ctx,
                 look,
                 "kanban-ask-save",
