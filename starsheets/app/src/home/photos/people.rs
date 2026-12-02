@@ -374,7 +374,7 @@ impl PhotoMode {
             house::target(ctx, &format!("people:tick:{n}"), rect);
             let top = house::M + CARD_FACE + house::XS;
             one_line(&p, rect.min + vec2(CARD_W / 2.0, top + 2.0), &c.name, CARD_FACE, house::BODY, theme::text());
-            let count = rect.min + vec2(CARD_W / 2.0, top + NAME_H + house::XS);
+            let count = rect.min + vec2(CARD_W / 2.0, COUNT_Y);
             one_line(&p, count, &pictures(c.count), CARD_FACE, house::NOTE, theme::text_dim());
             if resp.clicked() {
                 self.alb.ppl.many.toggle(&c.id);
@@ -386,7 +386,8 @@ impl PhotoMode {
         }
         let top = house::M + CARD_FACE + house::XS;
         self.card_name(ui, ctx, store, c, n, Rect::from_min_size(rect.min + vec2(house::M, top), vec2(CARD_FACE, NAME_H)));
-        let count = Rect::from_min_size(rect.min + vec2(house::M, top + NAME_H + house::XS), vec2(CARD_FACE, 14.0));
+        let count = Rect::from_min_size(rect.min + vec2(house::M, COUNT_Y), vec2(CARD_FACE, 14.0));
+        house::target(ctx, &format!("person:{n}:count"), count);
         one_line(&p, count.center_top(), &pictures(c.count), CARD_FACE, house::NOTE, theme::text_dim());
         let (mut mark, mut also) = (None, false);
         resp.context_menu(|ui| {
@@ -620,7 +621,8 @@ impl PhotoMode {
         if self.alb.ppl.many.on {
             self.many_bar(ui, &ctx, store);
         } else {
-            ui.horizontal(|ui| {
+            // One button-high row, both centred on it: the line sits level with Select.
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), house::BUTTON_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = house::M;
                 let meta = ui.label(RichText::new(meta_line(named.len(), self.alb.ppl.groups_total)).size(house::NOTE).color(theme::text_dim()));
                 house::target(&ctx, "people:meta", meta.rect);
@@ -646,7 +648,8 @@ impl PhotoMode {
                 let shown = if unnamed { unnamed_shown(list.len(), width, self.alb.ppl.unnamed_all) } else { list.len() };
                 ui.add_space(house::L);
                 let more = unnamed && (count > shown || self.alb.ppl.unnamed_all) && count > per_row(width) * UNNAMED_ROWS;
-                ui.horizontal(|ui| {
+                // A button-high row: the heading and "See all" share one centre line.
+                ui.allocate_ui_with_layout(vec2(width, house::BUTTON_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let h = house::group_heading(ui, title, &count.to_string());
                     house::target(&ctx, target, h.rect);
                     if more {
@@ -1190,6 +1193,9 @@ const CARD_H: f32 = 184.0;
 const CARD_FACE: f32 = 120.0;
 /// The name line's height under a card's face.
 const NAME_H: f32 = 18.0;
+/// Top of the "N pictures" line on a card: [`house::S`] under the open name box (which grows
+/// [`house::XS`] past the name line), so the two never nearly touch (card 198).
+const COUNT_Y: f32 = house::M + CARD_FACE + house::XS + NAME_H + house::XS + house::S;
 /// The round face at the left of a person page's title row.
 const PERSON_FACE: f32 = 56.0;
 /// A face in a "Same person?" question.

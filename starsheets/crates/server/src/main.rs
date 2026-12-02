@@ -1510,6 +1510,16 @@ async fn gate(
                     folder = home.clone();
                 }
                 need(a.folder_role(&folder), Role::Edit)?;
+                // A picture put into My files under "all of My files" (card 170) shows in the
+                // Library straight away (card 181 V1): Photos is switched on for that folder,
+                // as opening it would, instead of the upload staying unread until then.
+                if q.get("name").is_some_and(|n| photos::media_of(n).is_some_and(|(_, ok)| ok))
+                    && mounts::photos_whole_space(store, &me, &folder)
+                    && let Some(svc) = photos::service(store)
+                    && !svc.covers(&folder)
+                {
+                    let _ = svc.enable(&folder, &me.username);
+                }
                 q.insert("folder".into(), folder);
             }
             (["files", id, sub @ ..], _) => {
