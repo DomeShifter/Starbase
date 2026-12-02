@@ -1,0 +1,1 @@
+- Drive and Photos: one shared side menu (card 170 step 4 of 7): My files, added folders, folders shared with you ("From Sam · Can view"), Everyone's files ("All accounts") after a small gap, then a line, the views and Storage. Unreachable folders say "Can't reach this folder". "Find a folder" shows above 8 folders.
