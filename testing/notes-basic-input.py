@@ -125,7 +125,7 @@ def check(browser, testn):
         s.click_text(f"notes:notebook:{index}")
         assert s.wait_for(lambda: saved() and nt().get("id") == first and nt().get("urlNotes") == first), "chooser did not switch"
         s.click_text("workspace:switch")
-        s.click_text("workspace:drive")
+        s.click_text("bar:logo"); s.pg.wait_for_timeout(1000); s.click_text("bar:app:drive")
         assert s.wait_for(lambda: not s.snapshot("home.notes") and "notes=" not in s.pg.url), "app switcher did not return to Drive"
         print(f"PASS {browser}: switcher, add (button + click-away), edit, reload, delete + undo, Back/Forward, Drive open, chooser", flush=True)
 

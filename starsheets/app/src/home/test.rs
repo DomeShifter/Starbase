@@ -83,7 +83,7 @@ impl Home {
             "view_opts": json!({ "cols": self.vo.cols_str(), "grid": self.vo.grid_str() }),
             // Grid card height / picture height for the current size and date setting.
             "card": json!({ "h": self.vo.card_with(self.vo.dates || self.card_sub).1, "pic": self.vo.card_with(self.vo.dates).2 }),
-            "storage": self.storage.map(|(u, b, f)| json!({ "used": u, "bin": b, "free": f })),
+            "storage": self.storage.map(|(u, b, f, t)| json!({ "used": u, "bin": b, "free": f, "total": t, "words": self.storage_words() })),
             "loading": self.loading,
             // Quiet prefetch of Docs and Slides (prefetch.rs): "skipped" / "started" / "done" / null.
             "prefetch": crate::prefetch::test_state(),

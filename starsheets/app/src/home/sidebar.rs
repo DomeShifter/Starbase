@@ -231,10 +231,12 @@ impl Home {
     /// Drive's view rows in menu order (card 170 D2, A2): key, label, icon, count when known.
     pub(super) fn drive_views(&self) -> Vec<(&'static str, &'static str, &'static str, Option<u64>)> {
         let starred = (self.files.iter().filter(|f| f.starred).count() + self.folders.iter().filter(|f| f.starred).count()) as u64;
-        let mut v = vec![("recent", "Recent", "schedule", None), ("starred", "Starred", "star", Some(starred))];
+        let mut v = vec![("recent", "Recent", "schedule", None), ("starred", "Starred", "star", (starred > 0).then_some(starred))];
         if self.accounts {
-            v.push(("shared", "Shared with me", "folder_shared", Some(self.shared_folders.len() as u64)));
-            v.push(("sharing", "Sharing", "group", None));
+            v.push(("shared", "Shared with me", "folder_shared", (!self.shared_folders.is_empty()).then_some(self.shared_folders.len() as u64)));
+            let sharing =
+                (self.folders.iter().filter(|f| f.sharing.is_some()).count() + self.files.iter().filter(|f| f.sharing.is_some()).count()) as u64;
+            v.push(("sharing", "Sharing", "group", (sharing > 0).then_some(sharing)));
         }
         v.push(("bin", "Bin", "delete", (!self.bin.is_empty()).then_some(self.bin.len() as u64)));
         // Photos' Locked folder, findable from the Drive too (desktop only, A2).
@@ -244,11 +246,12 @@ impl Home {
         v
     }
 
-    /// The words under Storage: "412 GB used of 2 TB" (used + free), or just what is used.
+    /// The words under Storage: "412 GB used of 2 TB" (the disk size the server sends; used + free from an older server), or just what is used.
     pub(super) fn storage_words(&self) -> Option<String> {
-        self.storage.map(|(used, _, free)| match free {
-            Some(f) => format!("{} used of {}", size_text(used), size_text(used + f)),
-            None => format!("{} used", size_text(used)),
+        self.storage.map(|(used, _, free, total)| match (total, free) {
+            (Some(t), _) => format!("{} used of {}", size_text(used), size_text(t)),
+            (None, Some(f)) => format!("{} used of {}", size_text(used), size_text(used + f)),
+            (None, None) => format!("{} used", size_text(used)),
         })
     }
 
@@ -271,7 +274,8 @@ impl Home {
             Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => p.as_str(),
             _ => return (foldertree::Access::OnlyYou, foldertree::Load::Ready),
         };
-        let access = if self.view_only() { foldertree::Access::CanView } else { foldertree::Access::OnlyYou };
+        // The same words as the folder's row: a share given to me as "Can view" turns Share off.
+        let access = self.access_of(p);
         let extra = self.extra_tops().iter().any(|t| under(p, t));
         (access, if extra { self.load_of("x", p) } else { foldertree::Load::Ready })
     }
@@ -289,6 +293,10 @@ impl Home {
     /// Who can see or change the folder at `p`: the chip under a folder's title and the tree
     /// rows' words, for Drive and Photos alike.
     pub(super) fn access_of(&self, p: &str) -> foldertree::Access {
+        // A folder shared with me reads as it was given, even to the server's owner (card 170).
+        if let Some(role) = self.shared_folders.iter().find(|t| under(p, t)).and_then(|t| self.shared_roles.get(t)) {
+            return if may_edit(role) { foldertree::Access::CanEdit } else { foldertree::Access::CanView };
+        }
         match self.folder(p) {
             Some(f) if !may_edit(&f.role) => foldertree::Access::CanView,
             Some(f) => match &f.sharing {
@@ -306,17 +314,7 @@ impl Home {
     }
 
     pub(super) fn tree_nodes(&self) -> Vec<foldertree::Node> {
-        let mut counts: HashMap<&str, u64> = HashMap::new();
-        for f in &self.files {
-            let mut at = f.folder.as_str();
-            loop {
-                *counts.entry(at).or_default() += 1;
-                match at.rfind('/') {
-                    Some(i) => at = &at[..i],
-                    None => break,
-                }
-            }
-        }
+        let counts = self.subtree_counts();
         let count = |p: &str| Some(counts.get(p).copied().unwrap_or(0));
         let access = |p: &str| self.access_of(p);
         let mut out = Vec::new();
@@ -370,6 +368,10 @@ impl Home {
                 });
                 let mut tops: Vec<&str> = self.folders.iter().map(|f| f.path.as_str()).filter(|p| !p.is_empty() && !p.contains('/')).collect();
                 tops.sort();
+                // Everyone's files counts every account's items (the mockup's "788").
+                if let Some(e) = out.iter_mut().find(|n| n.id == "e:") {
+                    e.count = Some(tops.iter().map(|t| counts.get(t).copied().unwrap_or(0)).sum());
+                }
                 for t in tops {
                     let name = match self.person(t) {
                         p if p == "me" => "My files".to_string(),
@@ -565,6 +567,10 @@ mod tests {
         ] {
             assert!(house::targets(&h.ctx).get(target).is_some(), "missing target {target}");
         }
+        let views = h.state().drive_views();
+        assert!(views.iter().any(|v| v.0 == "sharing" && v.3.is_none()), "{views:?}");
+        let every = h.state().tree_nodes().into_iter().find(|n| n.id == "e:").expect("everyone");
+        assert_eq!(every.count, Some(0));
         // Inside Everyone's files the owner's own space is "My files" too (A5).
         let own = h.state().tree_nodes().into_iter().find(|n| n.id == "e:me").expect("own space");
         assert_eq!(own.name, "My files");
@@ -636,12 +642,26 @@ mod tests {
         let h = seeded();
         let nodes = h.tree_nodes();
         let a = nodes.iter().find(|n| n.id == "m:a").expect("row a");
-        assert_eq!(a.count, Some(3));
+        assert_eq!(a.count, Some(h.scope_counts("a").1));
         assert!(a.has_children);
         assert_eq!(a.kind, foldertree::Kind::MyFiles);
         let c = nodes.iter().find(|n| n.id == "m:a/b/c").expect("row c");
         assert!(!c.has_children);
         assert_eq!(c.parent.as_deref(), Some("m:a/b"));
+    }
+
+    /// Card 170: the tree's number for a folder and the header's "with subfolders" number come
+    /// from one counter, and both count the subfolders as items (the mockup's 214 = 214).
+    #[test]
+    fn tree_count_matches_header_with_subfolders() {
+        let h = seeded();
+        let nodes = h.tree_nodes();
+        for n in nodes.iter().filter(|n| n.id.starts_with("m:")) {
+            let path = &n.id[2..];
+            assert_eq!(n.count, Some(h.scope_counts(path).1), "{path}");
+        }
+        let (here, all) = h.scope_counts("a");
+        assert!(all > here, "a has subfolders, so the two numbers differ");
     }
 
     /// The switch flips the count line and what the list holds.
