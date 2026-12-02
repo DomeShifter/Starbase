@@ -18,7 +18,7 @@ async fn listed_v(app: &Shared, name: &str) -> String {
         if let Some(v) = v {
             return v;
         }
-        assert!(t.elapsed() < Duration::from_secs(20), "never read: {}", g.json);
+        assert!(t.elapsed() < Duration::from_secs(60), "never read: {}", g.json);
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -99,7 +99,7 @@ async fn edits_are_saved_in_a_sidecar_by_people_who_may_edit() {
             assert_eq!(g.headers[header::ETAG].to_str().unwrap(), format!("\"{v1}-256\""));
             break;
         }
-        assert!(t.elapsed() < Duration::from_secs(20), "thumbnail never made: {}", g.status);
+        assert!(t.elapsed() < Duration::from_secs(60), "thumbnail never made: {}", g.status);
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
@@ -187,7 +187,7 @@ async fn edits_are_saved_in_a_sidecar_by_people_who_may_edit() {
         if v != v0 && v != v1 {
             break;
         }
-        assert!(t.elapsed() < Duration::from_secs(20), "the new sidecar wasn't noticed");
+        assert!(t.elapsed() < Duration::from_secs(60), "the new sidecar wasn't noticed");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     std::fs::remove_file(app.store.full("ann/Trip/a.jpg.xmp")).unwrap();

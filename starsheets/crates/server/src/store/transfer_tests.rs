@@ -16,13 +16,17 @@ pub(crate) struct Knobs {
     pub kill_at_file: Option<u64>,
     /// The thread stops right after the copy, before Finish (a kill -9 there).
     pub hold: bool,
+    /// The copy waits after its first file until the test calls [`resume`] (or cancels): a
+    /// job that is surely still running, however slow or busy the machine (card 185: no
+    /// timing guesses).
+    pub paused: bool,
     pub killed: bool,
     pub on_round: Option<Box<dyn FnMut(u32) + Send>>,
 }
 
 impl Default for Knobs {
     fn default() -> Self {
-        Knobs { free: Some(1 << 50), slow_ms: 0, fail_after: None, kill_at_file: None, hold: false, killed: false, on_round: None }
+        Knobs { free: Some(1 << 50), slow_ms: 0, fail_after: None, kill_at_file: None, hold: false, paused: false, killed: false, on_round: None }
     }
 }
 
@@ -50,6 +54,11 @@ pub(crate) fn after_file(run: &Run) -> io::Result<()> {
     };
     if slow > 0 {
         std::thread::sleep(Duration::from_millis(slow));
+    }
+    // Paused: wait for the test (the cap only matters if a test forgets to resume).
+    let t = Instant::now();
+    while lock(&run.knobs).paused && !run.cancelled() && t.elapsed() < Duration::from_secs(120) {
+        std::thread::sleep(Duration::from_millis(2));
     }
     if kill.is_some_and(|k| run.files_done.load(Relaxed) >= k) {
         lock(&run.knobs).killed = true;
@@ -113,6 +122,27 @@ fn folder_id(store: &Store, path: &str) -> String {
     store.synced_folders().unwrap().into_iter().find(|(_, p)| p == path).map(|(k, _)| k).unwrap_or_default()
 }
 
+/// A job that waits after its first file until [`resume`].
+fn paused() -> Knobs {
+    Knobs { paused: true, ..Default::default() }
+}
+
+/// Lets a [`paused`] job go on.
+fn resume(id: &str) {
+    if let Some(run) = lock(&RUNS).get(id) {
+        lock(&run.knobs).paused = false;
+    }
+}
+
+/// Waits (generous cap: only a real hang hits it) until the job is copying.
+fn wait_copying(store: &Store, id: &str) {
+    let t = Instant::now();
+    while status(store, id)["state"] != "copying" {
+        assert!(t.elapsed() < Duration::from_secs(60), "never started copying");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Starts a Move/Copy as if across disks; returns (reply time, the job id).
 fn begin(store: &Store, url: &str) -> (Duration, String) {
     let t = Instant::now();
@@ -135,7 +165,7 @@ fn wait(store: &Store, id: &str) -> Value {
         if matches!(v["state"].as_str(), Some("done" | "failed" | "cancelled")) {
             return v;
         }
-        assert!(t.elapsed() < Duration::from_secs(30), "never ended: {v}");
+        assert!(t.elapsed() < Duration::from_secs(60), "never ended: {v}");
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -144,7 +174,7 @@ fn wait(store: &Store, id: &str) -> Value {
 fn wait_gone(id: &str) {
     let t = Instant::now();
     while lock(&RUNS).contains_key(id) {
-        assert!(t.elapsed() < Duration::from_secs(30));
+        assert!(t.elapsed() < Duration::from_secs(60), "the job thread never stopped");
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -166,31 +196,32 @@ fn count(dir: &Path) -> usize {
 fn t17_move_answers_at_once_others_keep_working_ids_follow() {
     let (dir, store) = fixture(200);
     let (plan, big) = (id_of(&store, "A/Big/Plan.xlsx"), folder_id(&store, "A/Big"));
-    set(&store, Knobs { slow_ms: 3, ..Default::default() });
-    let (took, id) = begin(&store, "folders/move?path=A/Big&to=B");
-    assert!(took < Duration::from_secs(1), "reply took {took:?}");
-    // The copy goes on while the store lock is held elsewhere (here): it never takes it.
+    set(&store, paused());
+    // The reply comes while the job is held after its first file: it did not wait for the copy
+    // (a reply that waited would only come once the 120 s pause cap ran out, with all files done).
+    let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
     let run = lock(&RUNS).get(&id).cloned().unwrap();
+    assert!(run.files_done.load(Relaxed) < 201, "the reply waited for the copy");
+    // Meanwhile: listings and saves elsewhere work while the job is mid-copy (the work itself,
+    // under the lock).
+    wait_copying(&store, &id);
+    for _ in 0..5 {
+        let _g = lock(&LOCK);
+        assert_eq!(call_body(&store, "GET", "files", b"").0, 200);
+        assert_eq!(call_body(&store, "POST", "files?folder=C&name=Other", b"x").0, 201);
+    }
+    assert_eq!(run.phase(), "copying", "the job was still mid-copy during those calls");
+    // The copy goes on while the store lock is held elsewhere (here): it never takes it.
     {
         let _g = lock(&LOCK);
-        let t = Instant::now();
         let before = run.files_done.load(Relaxed);
+        resume(&id);
+        let t = Instant::now();
         while run.files_done.load(Relaxed) < before + 20 {
-            assert!(t.elapsed() < Duration::from_secs(10), "the copy waited for the lock");
+            assert!(t.elapsed() < Duration::from_secs(60), "the copy waited for the lock");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
-    // Meanwhile: listings and saves elsewhere answer at once (the work itself, under the lock).
-    let mut checked = 0;
-    while run.phase() == "copying" && checked < 5 {
-        let _g = lock(&LOCK);
-        let t = Instant::now();
-        assert_eq!(call_body(&store, "GET", "files", b"").0, 200);
-        assert_eq!(call_body(&store, "POST", "files?folder=C&name=Other", b"x").0, 201);
-        assert!(t.elapsed() < Duration::from_millis(200), "took {:?}", t.elapsed());
-        checked += 1;
-    }
-    assert!(checked > 0, "the job ended before anything was checked");
     let v = wait(&store, &id);
     assert_eq!((v["state"].as_str(), v["path"].as_str()), (Some("done"), Some("B/Big")), "{v}");
     assert!(!dir.join("A/Big").exists(), "source gone");
@@ -206,8 +237,11 @@ fn t17_move_answers_at_once_others_keep_working_ids_follow() {
 fn t18_copy_gives_new_ids_and_leaves_the_original() {
     let (dir, store) = fixture(50);
     let plan = id_of(&store, "A/Big/Plan.xlsx");
-    let (took, id) = begin(&store, "folders/copy?path=A/Big&to=B");
-    assert!(took < Duration::from_secs(1));
+    set(&store, paused());
+    let (_, id) = begin(&store, "folders/copy?path=A/Big&to=B");
+    let run = lock(&RUNS).get(&id).cloned().unwrap();
+    assert!(run.files_done.load(Relaxed) < 51, "the reply waited for the copy");
+    resume(&id);
     let v = wait(&store, &id);
     assert_eq!(v["state"], "done", "{v}");
     assert_eq!((count(&dir.join("A/Big/sub")), count(&dir.join("B/Big/sub"))), (50, 50));
@@ -248,11 +282,9 @@ fn t20_not_enough_space_refused_before_copying() {
     assert_eq!(count(&dir.join("A/Big/sub")), 10);
     // Other running jobs to the same disk count too: alone it fits, beside a slow one it doesn't.
     let (dir2, store2) = fixture(40);
-    set(&store2, Knobs { slow_ms: 200, ..Default::default() });
+    set(&store2, paused());
     let (_, first) = begin(&store2, "folders/copy?path=A/Big&to=B");
-    while status(&store2, &first)["state"] != "copying" {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_copying(&store2, &first);
     fs::create_dir_all(dir2.join("A/Small")).unwrap();
     fs::write(dir2.join("A/Small/s.txt"), b"s").unwrap();
     set(&store2, Knobs { free: Some(MARGIN + 1_000), ..Default::default() });
@@ -269,11 +301,9 @@ fn t20_not_enough_space_refused_before_copying() {
 #[test]
 fn t21_cancel_removes_the_staging_and_the_source_is_usable_at_once() {
     let (dir, store) = fixture(100);
-    set(&store, Knobs { slow_ms: 5, ..Default::default() });
+    set(&store, paused());
     let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
-    while status(&store, &id)["state"] != "copying" {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_copying(&store, &id);
     assert_eq!(call(&store, "POST", &format!("transfers/{id}/cancel")).0, 200);
     let v = wait(&store, &id);
     assert_eq!((v["state"].as_str(), v["message"].as_str()), (Some("cancelled"), Some(CANCELLED)), "{v}");
@@ -316,7 +346,7 @@ fn t23_the_item_is_read_only_while_it_moves() {
     fs::write(dir.join("C/Note.xlsx"), b"n").unwrap();
     let plan = id_of(&store, "A/Big/Plan.xlsx");
     let note = id_of(&store, "C/Note.xlsx");
-    set(&store, Knobs { slow_ms: 10, ..Default::default() });
+    set(&store, paused());
     let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
     let busy = "\u{201c}Big\u{201d} is being moved. Try again when it has finished.";
     for (m, url) in [
@@ -441,12 +471,13 @@ fn t32_saves_to_the_old_path_are_refused_and_history_moves_along() {
     }
     let versions = call(&store, "GET", &format!("files/{plan}/versions")).1.as_array().map_or(0, Vec::len);
     assert!(versions > 0);
-    set(&store, Knobs { slow_ms: 5, ..Default::default() });
+    set(&store, paused());
     let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
     {
         let _g = lock(&LOCK);
         assert_eq!(call_body(&store, "PUT", &format!("files/{plan}"), b"late").0, 409, "an editor open at the start saves nothing");
     }
+    resume(&id);
     assert_eq!(wait(&store, &id)["state"], "done");
     assert_eq!(fs::read(dir.join("B/Big/Plan.xlsx")).unwrap(), b"v2");
     assert_eq!(call(&store, "GET", &format!("files/{plan}/versions")).1.as_array().map_or(0, Vec::len), versions);

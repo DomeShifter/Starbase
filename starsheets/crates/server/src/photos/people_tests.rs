@@ -44,7 +44,7 @@ async fn a_name_is_seen_only_by_the_account_that_gave_it() {
     let ph = service(&app.store).unwrap();
     let t = Instant::now();
     while ph.with_db(faces::thumb_paths).unwrap_or_default().len() < 4 {
-        assert!(t.elapsed() < Duration::from_secs(20), "never read");
+        assert!(t.elapsed() < Duration::from_secs(60), "never read");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     // One person's face in both pictures (as the face worker would keep them), then grouped.
@@ -215,7 +215,7 @@ async fn one_picture(name: &str, embs: &[[f32; 4]], group: bool) -> (Shared, std
     let ph = service(&app.store).unwrap();
     let t = Instant::now();
     while ph.with_db(faces::thumb_paths).unwrap_or_default().is_empty() {
-        assert!(t.elapsed() < Duration::from_secs(20), "never read");
+        assert!(t.elapsed() < Duration::from_secs(60), "never read");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let model = ph.face_model().to_string();

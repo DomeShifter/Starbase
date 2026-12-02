@@ -40,7 +40,7 @@ async fn identical_pictures_form_one_group() {
             assert_eq!(groups[0]["wasted"], groups[0]["photos"][0]["size"]);
             break;
         }
-        assert!(t.elapsed() < Duration::from_secs(20), "never grouped");
+        assert!(t.elapsed() < Duration::from_secs(60), "never grouped");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     // Someone with no access is refused.
