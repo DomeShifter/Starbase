@@ -811,7 +811,7 @@ fn row_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, depth: usize, arrow: 
         "folder"
     };
     // An unreachable row says so in place of its count (A11); the count is never cut.
-    let count = row_count(n, bad);
+    let count = row_count(&n, bad);
     let out = house::side_row(
         ui,
         house::SideRow {
@@ -1606,6 +1606,22 @@ mod tests {
             assert_eq!(h.state().tree.snapshot()["notes"][1], UNREACHABLE);
             click(&mut h, "drive:tree:row:x:Zeta");
             assert_eq!(h.state().ev, [MenuEvent::Folder(Event::Open("x:Zeta".into()))]);
+        }
+
+        /// Photos/Drive verify of #435/#436: after the folder part is wheel-scrolled, clicking a
+        /// row's target opens that row (the target sits where the row is drawn).
+        #[test]
+        fn click_after_scroll_opens_the_row() {
+            let mut h = menu_h(many(12), vec2(300.0, 736.0), None, false);
+            let f = at(&h, "drive:menu:folders").unwrap();
+            h.event(egui::Event::PointerMoved(f + vec2(40.0, 40.0)));
+            h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -400.0), modifiers: egui::Modifiers::NONE });
+            h.run_steps(20);
+            let id = "x:F10";
+            assert!(at(&h, &format!("drive:tree:row:{id}")).is_some());
+            h.state_mut().ev.clear();
+            click(&mut h, &format!("drive:tree:row:{id}"));
+            assert_eq!(h.state().ev, [MenuEvent::Folder(Event::Open(id.into()))]);
         }
 
         /// Acceptance 6 (verify of #435): Drive's five views, Storage with its words and 14 top
