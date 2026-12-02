@@ -216,9 +216,10 @@ def wait_indexed(me, container, want, stall_s, hard_s):
             return (time.perf_counter() - t0) * 1000, n
         now = time.perf_counter()
         if now - shown >= 60:
-            log(f"B25 index: {n} of {want}, {waiting} waiting, {rate_per_min(shown_n, n, now - shown):.0f} pictures/min "
-                f"(avg {rate_per_min(0, n, now - t0):.0f}), server cpu {server_cpu_s(container):.0f}s")
-            shown, shown_n = now, n
+            done = n - waiting  # listed AND finished (pictures appear at once, then "waiting" drains)
+            log(f"B25 index: {n} of {want} listed, {waiting} waiting, {rate_per_min(shown_n, done, now - shown):.0f} "
+                f"pictures/min done (avg {rate_per_min(0, done, now - t0):.0f}), server cpu {server_cpu_s(container):.0f}s")
+            shown, shown_n = now, done
         why = st.check((n, waiting), server_cpu_s(container))
         if why:
             raise SystemExit(f"index: {why}: {n} of {want}, {waiting} waiting")
