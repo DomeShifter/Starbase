@@ -26,6 +26,7 @@ pub(in crate::home) struct Many {
 }
 
 impl Many {
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn test_state(&self) -> Json {
         json!({"on": self.on, "ids": self.ids, "count": self.ids.len(), "dialog": self.keep.is_some(), "keep": self.keep})
     }

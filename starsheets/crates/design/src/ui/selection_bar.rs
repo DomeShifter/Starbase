@@ -37,7 +37,12 @@ impl<'a> SelectionAction<'a> {
 /// per action, in the order given.
 pub fn selection_bar(ui: &mut Ui, look: &Look, count: &str, actions: &[SelectionAction<'_>]) -> (Response, Vec<Response>) {
     let mut out = Vec::with_capacity(actions.len());
-    let frame = Frame::new().fill(look.selected).corner_radius(CornerRadius::same(SELECTION_BAR_RADIUS)).inner_margin(Margin { left: 16, right: 8, top: 4, bottom: 4 });
+    let frame = Frame::new().fill(look.selected).corner_radius(CornerRadius::same(SELECTION_BAR_RADIUS)).inner_margin(Margin {
+        left: 16,
+        right: 8,
+        top: 4,
+        bottom: 4,
+    });
     let r = frame
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -86,7 +91,8 @@ mod tests {
     fn bar_returns_one_response_per_action_in_order() {
         let mut h = egui_kittest::Harness::new_ui_state(
             |ui, got: &mut Vec<(bool, f32)>| {
-                let acts = [SelectionAction::main("Merge into one", false), SelectionAction::plain("Hide", true), SelectionAction::plain("Cancel", true)];
+                let acts =
+                    [SelectionAction::main("Merge into one", false), SelectionAction::plain("Hide", true), SelectionAction::plain("Cancel", true)];
                 let (_, r) = selection_bar(ui, &Look::DARK, "1 selected", &acts);
                 *got = r.iter().map(|r| (r.enabled(), r.rect.left())).collect();
             },
