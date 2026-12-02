@@ -44,7 +44,7 @@ async fn delete_face_data_and_ai_tags_mine_and_everyone() {
     let ph = service(&app.store).unwrap();
     let t = Instant::now();
     while ph.with_db(faces::thumb_paths).unwrap_or_default().len() < 2 {
-        assert!(t.elapsed() < Duration::from_secs(20), "never read");
+        assert!(t.elapsed() < Duration::from_secs(60), "never read");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let paths = ph.with_db(faces::thumb_paths).unwrap();

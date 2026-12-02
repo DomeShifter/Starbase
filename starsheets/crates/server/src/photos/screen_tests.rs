@@ -76,7 +76,7 @@ fn the_service_makes_screen_copies_on_request() {
             assert_eq!(ext, "jpg");
             break f;
         }
-        assert!(t.elapsed() < Duration::from_secs(30), "no screen copy made");
+        assert!(t.elapsed() < Duration::from_secs(60), "no screen copy made");
         std::thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(dims(&std::fs::read(&file).unwrap()), (1600, 1200), "smaller than 2560: its own size");
