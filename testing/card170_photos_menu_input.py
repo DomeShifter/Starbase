@@ -41,6 +41,14 @@ def main():
         tg = lambda: s.snapshot("targets") or {}
         # At 640 the menu is a drawer: wheel and click inside it (reach() otherwise wheels the page centre).
         dclip = lambda: (0, 64, 2 * tg()["photos:menu:drawer"][0], 800) if "photos:menu:drawer" in tg() else None
+        # Folder rows: click only inside the folders part's scroll box. A row scrolled out of it still reports its
+        # unclipped spot (e.g. over All photos below it): reach() must wheel the folders part until the row is inside.
+        def fclip():
+            c, z = tg().get("photos:menu:folders"), (s.snapshot("target_sizes") or {}).get("photos:menu:folders")
+            assert c and z, "no photos:menu:folders target: cannot keep folder clicks inside the folders part"
+            r = (c[0] - z[0] / 2, c[1] - z[1] / 2 + 4, c[0] + z[0] / 2, c[1] + z[1] / 2 - 4)
+            d = dclip()
+            return r if d is None else (max(r[0], d[0]), max(r[1], d[1]), min(r[2], d[2]), min(r[3], d[3]))
         tree = lambda: ((s.snapshot("home.photos") or {}).get("tree") or {}).get("tree") or {}
         menu = lambda: tree().get("menu") or {}
         s.sign_in("ada")
@@ -71,11 +79,11 @@ def main():
         path = "ada"
         for seg in ["Holidays", "2019"]:
             if s.snapshot("targets") and f"photos:tree:toggle:{path}" in tg():
-                s.click_text(f"photos:tree:toggle:{path}", clip=dclip()); time.sleep(1.5)
+                s.click_text(f"photos:tree:toggle:{path}", clip=fclip()); time.sleep(1.5)
             path = f"{path}/{seg}"
-        s.click_text(f"photos:tree:toggle:{path}", clip=dclip()); time.sleep(1.5)
+        s.click_text(f"photos:tree:toggle:{path}", clip=fclip()); time.sleep(1.5)
         deep = f"{path}/Cornwall"
-        s.click_text(f"photos:tree:row:{deep}", clip=dclip()); time.sleep(3)
+        s.click_text(f"photos:tree:row:{deep}", clip=fclip()); time.sleep(3)
         rec("2 deep folder highlighted", tree().get("selected") == deep, str(tree().get("selected")))
         rec("2 no view highlighted", menu().get("view") is None, str(menu().get("view")))
         s.shot(f"{br}-{w}-deep")
@@ -92,7 +100,8 @@ def main():
                 s.click_text("photos:menu"); time.sleep(2)
             if f"photos:tree:row:{rid}" not in tg():
                 return False
-            s.click_text(f"photos:tree:row:{rid}", clip=dclip()); time.sleep(3); return True
+            s.reach(f"photos:tree:row:{rid}", fclip()); time.sleep(1.5)  # let the wheel's smooth scroll settle
+            s.click_text(f"photos:tree:row:{rid}", clip=fclip()); time.sleep(3); return True
         shared = next((r for r, n in zip(tree().get("rows") or [], tree().get("notes") or []) if "bob" in n.lower() and "can view" in n.lower()), None)
         rec("8 open bob's folder", shared is not None and open_row(shared), str(shared))
         h = head(); s.shot(f"{br}-{w}-viewonly")
@@ -100,15 +109,15 @@ def main():
         rec("empty folder says Empty", open_row("ada/Scotland 2025") and head().get("chip") == "Empty", str(head()))
         s.shot(f"{br}-{w}-empty")
         rec("count line has both counts", open_row("ada/Holidays") and "with subfolders" in (head().get("count") or "") and "in this folder" in (head().get("count") or ""), str(head()))
-        rec("links: My files row opens the picture folders", open_row("ada") and tree().get("selected") == "ada" and (s.snapshot("home.photos") or {}).get("total", 0) > 0, str(tree().get("selected")))
+        rec("links: My files row opens My files with its count line", open_row("ada") and tree().get("selected") == "ada" and head().get("title") == "My files" and "with subfolders" in (head().get("count") or ""), str([tree().get("selected"), head()]))
         s.shot(f"{br}-{w}-myfiles")
+        # Smoke runs in Holidays: the seed turns photos on there (My files itself asks "Show this folder as photos?").
+        rec("smoke: Holidays opened for the smoke checks", open_row("ada/Holidays") and tree().get("selected") == "ada/Holidays", str(tree().get("selected")))
+        if narrow and "photos:menu:drawer" in tg():
+            s.pg.keyboard.press("Escape"); time.sleep(1)
         # smoke: click the content, type in the search box, wheel-scroll.
-        r0 = s.snapshot("home.photos") or {}
-        s.click_text("workspace:search"); s.pg.keyboard.type("zz"); time.sleep(2)
-        rec("smoke: typed into search", (s.snapshot("home.photos") or {}).get("query") == "zz", str((s.snapshot("home.photos") or {}).get("query")))
-        s.pg.keyboard.press("Escape"); s.pg.keyboard.press("Control+a"); s.pg.keyboard.press("Backspace"); time.sleep(1)
         tiles = [k for k in tg() if k.startswith("photos:tile:")]
-        rec("smoke: tiles to click", bool(tiles), str(len(tiles)))
+        rec("smoke: tiles to click", bool(tiles), str([len(tiles), head(), sorted(k for k in tg() if k.startswith("photos:"))[-12:]]))
         vis = lambda: sorted((k, tuple(v) if isinstance(v, list) else str(v)) for k, v in tg().items() if k.startswith("photos:tile:"))
         before = vis() or None  # tile targets and their rects: a scroll moves them
         s.pg.mouse.move(w * 0.7, 500); s.pg.mouse.wheel(0, 900); time.sleep(1.5)
@@ -117,6 +126,11 @@ def main():
         if tiles:
             s.click_text(sorted(tiles)[0]); time.sleep(2)
             rec("smoke: clicking a picture opens it", bool((s.snapshot("home.photos") or {}).get("viewer")), "")
+        s.pg.keyboard.press("Escape"); time.sleep(1.5)  # close the viewer
+        r0 = s.snapshot("home.photos") or {}
+        s.click_text("workspace:search"); s.pg.keyboard.type("zz"); time.sleep(2)
+        rec("smoke: typed into search", (s.snapshot("home.photos") or {}).get("query") == "zz", str((s.snapshot("home.photos") or {}).get("query")))
+        s.pg.keyboard.press("Escape"); s.pg.keyboard.press("Control+a"); s.pg.keyboard.press("Backspace"); time.sleep(1)
     # Family member: no Everyone's files. Pictures-only (cara): photos_mode only, My files first.
     with Session(br, base=base, theme="dark") as s:
         s.sign_in("bob"); s.open("drive", tab="photos"); s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(4)

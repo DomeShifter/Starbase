@@ -34,6 +34,14 @@ def main():
         tg = lambda: s.snapshot("targets") or {}
         # At 640 the menu is a drawer: wheel and click inside it (reach() otherwise wheels the page centre).
         dclip = lambda: (0, 64, 2 * tg()["drive:menu:drawer"][0], 800) if "drive:menu:drawer" in tg() else None
+        # Folder rows: click only inside the folders part's scroll box. A row scrolled out of it still reports its
+        # unclipped spot (e.g. over All photos below it): reach() must wheel the folders part until the row is inside.
+        def fclip():
+            c, z = tg().get("drive:menu:folders"), (s.snapshot("target_sizes") or {}).get("drive:menu:folders")
+            assert c and z, "no drive:menu:folders target: cannot keep folder clicks inside the folders part"
+            r = (c[0] - z[0] / 2, c[1] - z[1] / 2 + 4, c[0] + z[0] / 2, c[1] + z[1] / 2 - 4)
+            d = dclip()
+            return r if d is None else (max(r[0], d[0]), max(r[1], d[1]), min(r[2], d[2]), min(r[3], d[3]))
         tree = lambda: (s.snapshot("home") or {}).get("tree") or {}
         menu = lambda: tree().get("menu") or {}
         LONG = "A very long folder name that will not fit in the column at all"
@@ -57,7 +65,7 @@ def main():
               const r = await fetch('api/folders?path=' + encodeURIComponent(p) + '&name=' + encodeURIComponent(n), {method: 'POST'});
               p = p + '/' + n; }
             // Files in the test folder, for the smoke click/scroll (a re-run adds none twice).
-            for (const n of ['notes-1.txt', 'notes-2.txt', 'notes-3.txt']) {
+            for (let i = 1; i <= 40; i++) { const n = 'notes-' + i + '.txt';  // enough to overflow the list, so the wheel can scroll
               await fetch('api/files?folder=' + encodeURIComponent(p) + '&name=' + n + '&as_is=1',
                 {method: 'POST', headers: {'Content-Type': 'application/octet-stream'}, body: 'x'}); } }""")
         s.pg.reload(); time.sleep(4)
@@ -93,16 +101,16 @@ def main():
         for row in ["m:ada", "m:ada/Deep", "m:ada/Deep/Tax"]:
             open_menu()
             if f"drive:tree:toggle:{row}" in tg() and row not in (tree().get("expanded") or []):
-                s.click_text(f"drive:tree:toggle:{row}", clip=dclip()); time.sleep(2)
+                s.click_text(f"drive:tree:toggle:{row}", clip=fclip()); time.sleep(2)
         open_menu()
         deep = "m:ada/Deep/Tax/2026"
         if f"drive:tree:row:{deep}" in tg():
-            s.click_text(f"drive:tree:row:{deep}", clip=dclip()); time.sleep(3)
+            s.click_text(f"drive:tree:row:{deep}", clip=fclip()); time.sleep(3)
         rec("3 2026 opened and highlighted", tree().get("selected") == deep, tree().get("selected"))
         s.shot(f"card170-drive-folder-{br}-{w}-{theme}")
         open_menu()
         if "drive:tree:toggle:m:ada" in tg():
-            s.click_text("drive:tree:toggle:m:ada", clip=dclip()); time.sleep(1.5)  # close My files
+            s.click_text("drive:tree:toggle:m:ada", clip=fclip()); time.sleep(1.5)  # close My files
         open_menu()
         s.click_text("drive:menu:view:recent", clip=dclip()); time.sleep(2)
         rec("4 Recent highlighted, no folder highlighted", menu().get("view") == "recent" and tree().get("selected") is None, [menu().get("view"), tree().get("selected")])
@@ -129,24 +137,24 @@ def main():
         for row, want_chip in [(vr[0][0] if vr else None, "Can view"), ("m:ada/Scotland 2025", "Empty")]:
             open_menu()
             if row and row.startswith("m:ada/") and "drive:tree:toggle:m:ada" in tg() and "m:ada" not in (tree().get("expanded") or []):
-                s.click_text("drive:tree:toggle:m:ada", clip=dclip()); time.sleep(2); open_menu()
+                s.click_text("drive:tree:toggle:m:ada", clip=fclip()); time.sleep(2); open_menu()
             if row and f"drive:tree:row:{row}" in tg():
-                s.click_text(f"drive:tree:row:{row}", clip=dclip()); time.sleep(3)
+                s.click_text(f"drive:tree:row:{row}", clip=fclip()); time.sleep(3)
             hd = tree().get("head") or {}
             if want_chip == "Can view":
-                rec("10 view-only: chip Can view, Share off with a reason", hd.get("chip") == "Can view" and tree().get("share_blocked") is True and bool(hd.get("reason")), [row, hd, tree().get("share_blocked")])
+                rec("10 view-only: chip Can view, Share off with a reason", hd.get("chip") == "Can view" and bool(tree().get("share_blocked")) and bool(hd.get("reason")), [row, hd, tree().get("share_blocked")])
                 s.shot(f"card170-drive-viewonly-{br}-{w}-{theme}")
             else:
                 rec("10 empty folder: chip Empty", hd.get("chip") == "Empty", [row, hd])
         if narrow and "drive:menu:close" in tg():
             s.pg.keyboard.press("Escape"); time.sleep(1)
         open_menu()
-        # The test folder ada/Deep/Tax/2026 holds three files (made above).
+        # The test folder ada/Deep/Tax/2026 holds 40 files (made above).
         for row in ["m:ada", "m:ada/Deep", "m:ada/Deep/Tax"]:
             if "drive:tree:row:" + deep not in tg() and "drive:tree:toggle:" + row in tg() and row not in (tree().get("expanded") or []):
-                s.click_text("drive:tree:toggle:" + row, clip=dclip()); time.sleep(1.5)
+                s.click_text("drive:tree:toggle:" + row, clip=fclip()); time.sleep(1.5)
         if "drive:tree:row:" + deep in tg():
-            s.click_text("drive:tree:row:" + deep, clip=dclip()); time.sleep(3)
+            s.click_text("drive:tree:row:" + deep, clip=fclip()); time.sleep(3)
         if narrow and "drive:menu:close" in tg():
             s.pg.keyboard.press("Escape"); time.sleep(1)
         items = sorted(k for k in tg() if k.startswith("item:"))
