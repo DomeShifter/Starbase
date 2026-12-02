@@ -211,3 +211,23 @@ fn picker_search_filters_and_main_is_off_in_the_current_location() {
     click(&mut h, main.center());
     assert!(!h.state().1.as_ref().unwrap().actions.contains(&PickAction::Main), "disabled Move here does nothing");
 }
+
+#[test]
+fn group_heading_puts_the_count_beside_the_title_on_one_line() {
+    for look in LOOKS {
+        let mut h = Harness::builder().with_size(vec2(640.0, 200.0)).build_ui_state(
+            |ui, st: &mut Vec<Rect>| {
+                st.clear();
+                st.push(group_heading(ui, look, "Faces", "214").rect);
+                st.push(group_heading(ui, look, "Photos", "").rect);
+            },
+            Vec::new(),
+        );
+        h.run();
+        let (faces, photos) = (h.state()[0], h.state()[1]);
+        // One line each (no wrap), the count adds width beside the title, the second sits below.
+        assert!(faces.height() < 24.0 && photos.height() < 24.0, "{faces:?} {photos:?}");
+        assert!(faces.width() > photos.width(), "count beside the title: {faces:?} {photos:?}");
+        assert!(photos.top() >= faces.bottom(), "{faces:?} {photos:?}");
+    }
+}

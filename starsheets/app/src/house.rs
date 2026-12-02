@@ -901,6 +901,11 @@ pub fn section(ui: &mut Ui, title: &str) -> egui::Response {
     ui::section_title(ui, &look(), title)
 }
 
+/// A group heading with its count muted beside it ("Faces 214"; `ui::group_heading`).
+pub fn group_heading(ui: &mut Ui, title: &str, note: &str) -> egui::Response {
+    ui::group_heading(ui, &look(), title, note)
+}
+
 /// An on/off switch (a pill with a knob); `name` is what a screen reader says. `on` flips on a click and the response reports `changed`.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> egui::Response {
