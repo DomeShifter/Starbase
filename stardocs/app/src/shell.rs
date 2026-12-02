@@ -1170,6 +1170,7 @@ impl Shell {
             _ if link.view_only() => (SaveKind::ViewOnly, String::new()),
             Saved::Failed(why) => (SaveKind::Problem, why),
             Saved::Saving => (SaveKind::Saving, String::new()),
+            Saved::Offline => (SaveKind::Offline, starbase_design::save::OFFLINE_STATUS.to_string()),
             _ if app.session.dirty => (SaveKind::Unsaved, String::new()),
             Saved::Done | Saved::Nothing => (SaveKind::Saved, String::new()),
         };
@@ -1189,12 +1190,16 @@ impl Shell {
             Saved::Nothing => "nothing".to_string(),
             Saved::Saving => "saving".to_string(),
             Saved::Done => "saved".to_string(),
+            Saved::Offline => "offline".to_string(),
             Saved::Failed(why) => format!("failed: {why}"),
         });
         json!({
             "title": link.map(Link::name),
             "saved": saved,
             "notice": link.and_then(Link::notice),
+            // Card 174: the offline bar and the unsent-changes question (targets save:unsent-*).
+            "offlineBar": link.is_some_and(Link::offline).then_some(starbase_design::save::OFFLINE_BAR),
+            "unsent": link.and_then(Link::unsent_words),
             "saveIcon": link.map(|l| self.save_info(app, l).kind.word()),
             "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
             "header": self.header.as_ref().map(|(chip, shown, all, gap)| json!({"chip": chip, "menus_shown": shown, "menus": all, "gap": gap})),
@@ -1228,6 +1233,7 @@ impl Shell {
             "renaming": self.renaming,
             "dialogs": {
                 "share": self.share.is_open(),
+                "shareDialog": self.share.state(),
                 "versionHistory": self.history.open,
                 "nameVersion": self.history.naming(),
                 "shortcuts": self.shortcuts.open,
@@ -2053,7 +2059,9 @@ impl Shell {
             // A document on this computer (the desktop program's local mode): no Share.
             Some(l) if !l.can_share() => None,
             // Viewers and commenters: greyed with the note, never hidden (share_rule, James 2026-11-30).
-            Some(l) if !share_allowed(l.view_only(), l.comment_only()) => Some(false),
+            Some(l) if !starbase_design::share_rule::may_share(starbase_design::share_rule::role_from(l.view_only(), l.comment_only())) => {
+                Some(false)
+            }
             Some(_) => Some(true),
             None => Some(false),
         }
@@ -2269,6 +2277,37 @@ fn save_side(ctx: &egui::Context, id: &str) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = (ctx, id);
+}
+
+/// The save bars (card 174): "Offline: kept here, sent when you're back" while the server can't
+/// be reached, and "Unsent changes from Tuesday found · Discard / Send" when this browser kept
+/// some from an earlier visit. House parts only (message bar).
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn save_bars(ctx: &egui::Context, link: &Link) {
+    use starbase_design::{save, ui::message_bar};
+    let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+    if let Some(words) = link.unsent_words() {
+        let out = message_bar::choice_bar(ctx, look, &words, save::UNSENT_DISCARD, save::UNSENT_SEND);
+        if let Some(r) = out.bar {
+            target(ctx, "save:unsent", r);
+        }
+        if let Some(r) = out.action {
+            target(ctx, "save:unsent-discard", r);
+        }
+        if let Some(r) = out.second {
+            target(ctx, "save:unsent-send", r);
+        }
+        if out.action_clicked {
+            link.discard_unsent();
+        } else if out.second_clicked {
+            link.send_unsent();
+        }
+        return;
+    }
+    let out = message_bar::offline_bar(ctx, look, link.offline());
+    if let Some(r) = out.bar {
+        target(ctx, "save:offline-bar", r);
+    }
 }
 
 /// Remembers where a menu or menu entry was drawn, for the test hook's `targets`: real-click
@@ -2820,14 +2859,13 @@ impl Shell {
     }
 }
 
-/// The one Share rule (starbase_design::share_rule): only editors and owners may share.
-fn share_allowed(view_only: bool, comment_only: bool) -> bool {
-    !view_only && !comment_only
-}
-
 #[cfg(test)]
 mod share_rule_tests {
-    use super::share_allowed;
+    use starbase_design::share_rule::{may_share, role_from};
+
+    fn share_allowed(view_only: bool, comment_only: bool) -> bool {
+        may_share(role_from(view_only, comment_only))
+    }
 
     #[test]
     fn viewer_and_commenter_greyed_editor_enabled() {

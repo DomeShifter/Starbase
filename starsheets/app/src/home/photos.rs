@@ -23,6 +23,7 @@ mod empty;
 mod justify;
 mod locked;
 mod map;
+pub(super) use map::mini_map_shown;
 mod people;
 mod pick;
 pub(crate) mod scan;
@@ -483,7 +484,8 @@ impl Default for PhotoMode {
             hint_dismissed: false,
             hint_shown: false,
             folder: None,
-            sub: false,
+            // With the Library (`Shell::default`'s scope).
+            sub: true,
             newest_first: true,
             pics: Vec::new(),
             open_when_listed: None,
@@ -618,6 +620,13 @@ impl PhotoMode {
     fn push(inbox: &Arc<Mutex<Vec<Got>>>, ctx: &egui::Context, g: Got) {
         inbox.lock().unwrap_or_else(|e| e.into_inner()).push(g);
         ctx.request_repaint();
+    }
+
+    /// Back to the Library (every picture, no folder): how Photos opens.
+    pub(in crate::home) fn open_library(&mut self) {
+        self.shell.scope = shell::Scope::All;
+        self.sub = true;
+        self.reset_folder();
     }
 
     pub(super) fn reset_folder(&mut self) {
@@ -1923,10 +1932,12 @@ mod tests {
 
     /// Remembers settings like a browser's local storage; nothing else.
     #[derive(Default)]
-    struct Settings(std::cell::RefCell<HashMap<String, String>>);
+    struct Settings(std::cell::RefCell<HashMap<String, String>>, std::cell::RefCell<Vec<String>>);
 
     impl crate::store::Store for Settings {
-        fn call(&self, _: &egui::Context, _: crate::store::Method, _: &str, _: Option<Vec<u8>>, _: crate::store::Done) {}
+        fn call(&self, _: &egui::Context, _: crate::store::Method, url: &str, _: Option<Vec<u8>>, _: crate::store::Done) {
+            self.1.borrow_mut().push(url.to_string());
+        }
         fn open(&self, _: &str, _: &str) -> Result<(), String> {
             Ok(())
         }
@@ -1946,6 +1957,27 @@ mod tests {
         fn has_photos(&self) -> bool {
             true
         }
+    }
+
+    /// Card 181: a fresh Photos (any width) lists the whole Library, not the top folder alone
+    /// (which held no pictures of its own, so it said "No photos yet" until "Show all photos").
+    #[test]
+    fn photos_first_lists_the_whole_library() {
+        let ctx = egui::Context::default();
+        let settings = std::rc::Rc::new(Settings::default());
+        let store = Backend(settings.clone());
+        let mut pm = PhotoMode::default();
+        assert_eq!(pm.shell.scope, shell::Scope::All);
+        pm.list(&ctx, &store, "ada/Photos");
+        let calls = settings.1.borrow();
+        assert!(calls.iter().any(|u| u.starts_with("api/photos?all=1")), "{calls:?}");
+        assert!(!calls.iter().any(|u| u.starts_with("api/photos?folder=")), "{calls:?}");
+        drop(calls);
+        // Back from a folder: entering Photos again starts on the Library too.
+        pm.shell.scope = shell::Scope::Folder;
+        pm.sub = false;
+        pm.open_library();
+        assert_eq!((pm.shell.scope, pm.sub, pm.folder.as_deref()), (shell::Scope::All, true, None));
     }
 
     #[test]
