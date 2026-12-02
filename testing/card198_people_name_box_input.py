@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T20:15:23Z
+# Last updated: 2026-12-02T20:41:23Z
 """Real-input check of card 198: typing a name on a People card must not move the grid.
 Usage: card198_people_name_box_input.py URL [--browser chromium|firefox] [--user bob]
 Seed first (10+ not-named faces): card182_people_merge_api_check.py URL --user bob --password bobspassword --pics DIR
@@ -42,17 +42,18 @@ def main():
             s.pg.set_viewport_size({"width": w, "height": 900}); time.sleep(1.5)
             try:
                 if "people:back" in tg(): click("people:back"); time.sleep(1.5)
-                if not pp().get("named") and not pp().get("groups"):
+                # The People data is loaded before the page is shown: open the page unless its cards are drawn.
+                if not any(k.startswith("person:") for k in tg()):
                     click("photos:menu:view:people")
                 for _ in range(30):
-                    if len(pp().get("groups") or []) >= 10: break
+                    if len(pp().get("groups") or []) >= 10 and any(k.startswith("person:") for k in tg()): break
                     time.sleep(0.5)
                 named = len(pp().get("named") or [])
                 rec(f"{w}: 10+ not-named faces", len(pp().get("groups") or []) >= 10, len(pp().get("groups") or []))
                 before = rects()
                 # The first row of "Not named yet": cards after the named ones sharing the first group's top.
                 first = before.get(f"person:{named}")
-                if not first: raise AssertionError("no not-named card")
+                if not first: raise AssertionError(f"no not-named card person:{named}; cards {sorted(before)[:6]} targets {sorted(k for k in tg() if k.startswith('person'))[:6]} sizes {len(sz())} people keys {sorted(pp())}")
                 row = sorted((v[0], int(k.split(":")[1])) for k, v in before.items() if v[1] == first[1] and int(k.split(":")[1]) >= named)
                 rec(f"{w}: a row of 3+ cards", len(row) >= 3, row)
                 n = row[len(row) // 2][1]
@@ -76,10 +77,14 @@ def main():
                 saved = any(name in str(c) for c in pp().get("named") or [])
                 rec(f"{w}: name saved", saved, name)
                 s.shot(f"{br}-{w}-saved")
+                # Smoke: a short window so the page overflows (18 faces fit in 900 px), then wheel over the cards.
+                s.pg.set_viewport_size({"width": w, "height": 520}); time.sleep(1.5)
                 top = rects()
-                s.pg.mouse.move(w / 2, 500); s.pg.mouse.wheel(0, 400); time.sleep(1)
+                if not top: raise AssertionError("no cards drawn before the wheel")
+                s.pg.mouse.move(w / 2, 400); s.pg.mouse.wheel(0, 400); time.sleep(1)
                 rec(f"{w}: wheel scrolls the list", rects() != top, "")
                 s.pg.mouse.wheel(0, -2000); time.sleep(0.8)
+                s.pg.set_viewport_size({"width": w, "height": 900}); time.sleep(1)
             except Exception as e:
                 import traceback; traceback.print_exc(limit=4)
                 rec(f"{w}: {e}", False)
