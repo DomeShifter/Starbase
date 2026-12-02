@@ -852,16 +852,20 @@ impl PhotoMode {
         }
         let cap = if ui.available_width() < PAGE_NARROW { 1 } else { SAME_WIDE };
         let all = self.alb.ppl.same_all;
-        ui.horizontal(|ui| {
+        // A button-high row like the other sections: the heading and "See all" share one centre line
+        // (was ui.horizontal: "See all" sat 6 px lower than the heading).
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), house::BUTTON_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             let h = house::group_heading(ui, "Same person?", &qs.len().to_string());
             house::target(ctx, "people:same-heading", h.rect);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = ui.add(house::link(if all && qs.len() > cap { "Show fewer" } else { "See all" }));
-                house::target(ctx, "people:same-all", r.rect);
-                if r.clicked() {
-                    self.alb.ppl.same_all = !all;
-                }
-            });
+            if qs.len() > cap {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r = ui.add(house::link(if all { "Show fewer" } else { "See all" }));
+                    house::target(ctx, "people:same-all", r.rect);
+                    if r.clicked() {
+                        self.alb.ppl.same_all = !all;
+                    }
+                });
+            }
         });
         let look = house::house_look();
         let mut answer = None;

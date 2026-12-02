@@ -66,6 +66,12 @@ def main():
             rec(f"{w} {when}: boxes equal width, >= 300 px", cs and max(ws) - min(ws) <= 1 and min(ws) >= min(300, w - 40), ws)
             rec(f"{w} {when}: boxes short (no letter-per-line text)", cs and max(hs) <= 160, hs)
             rec(f"{w} {when}: no box past the right edge", cs and max(rights) <= w, rights)
+            # Visual check: "See all" shares the heading's centre line (it sat 6 px lower) and appears only
+            # when there are more questions than shown.
+            t = tg(); hd, sa = t.get("people:same-heading"), t.get("people:same-all")
+            rec(f"{w} {when}: heading present", hd is not None, sorted(k for k in t if k.startswith("people:same"))[:6])
+            if sa is not None:
+                rec(f"{w} {when}: See all on the heading's centre line", hd is not None and abs(sa[1] - hd[1]) <= 2, (hd, sa))
         def no_red(w, what):
             ok = not wait(lambda: err() is not None, 6)
             rec(f"{w} {what}: no red message", ok, err())
