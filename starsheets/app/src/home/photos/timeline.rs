@@ -19,8 +19,7 @@ use crate::theme;
 pub(super) const MONTHS: [&str; 12] =
     ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-/// Heights of a month heading and a day heading.
-pub(super) const MONTH_H: f32 = 46.0;
+/// Height of a day heading.
 pub(super) const DAY_H: f32 = 36.0;
 
 /// (year, month 1-12, day 1-31, seconds into the day) of a picture: taken date, else modified.
@@ -160,8 +159,6 @@ pub(super) fn group(pics: &[Pic], offset: i64, today: Day) -> Vec<Group> {
 }
 
 pub(in crate::home) enum Kind {
-    /// "November 2026".
-    Month(String),
     /// The heading of group n.
     Day(usize),
     Row(justify::Row),
@@ -196,8 +193,8 @@ pub(in crate::home) struct Dated {
     pub scrub: Option<Rect>,
 }
 
-/// Lays out `groups` of pictures with these `ratios` over `width`: month headings where the month
-/// changes, a heading per day, then the day's justified rows.
+/// Lays out `groups` of pictures with these `ratios` over `width`: a heading per day, then the
+/// day's justified rows (the months go to the slider only).
 pub(super) fn build(groups: Vec<Group>, ratios: &[f32], width: f32, gap: f32) -> Dated {
     let target = justify::target_for(width);
     let mut b = Dated { pic_y: vec![0.0; ratios.len()], ..Default::default() };
@@ -209,9 +206,9 @@ pub(super) fn build(groups: Vec<Group>, ratios: &[f32], width: f32, gap: f32) ->
                 month = Some((yr, mo));
                 let label = format!("{} {yr}", MONTHS[mo as usize - 1]);
                 b.months.push((yr, 0));
-                b.month_labels.push(label.clone());
-                b.items.push(Item { y, h: MONTH_H, kind: Kind::Month(label) });
-                y += MONTH_H;
+                // No month heading in the grid (card 170 mockup): the day headings already name
+                // the month; the slider still lists the months.
+                b.month_labels.push(label);
             }
             if let Some(m) = b.months.last_mut() {
                 m.1 += g.end - g.start;
@@ -305,9 +302,6 @@ impl super::PhotoMode {
             for it in &d.items[range] {
                 let top = area.min.y + it.y;
                 match &it.kind {
-                    Kind::Month(l) => {
-                        ui.painter().text(pos2(area.min.x + 2.0, top + 14.0), Align2::LEFT_TOP, l, FontId::proportional(house::TITLE), theme::text());
-                    }
                     Kind::Day(n) => {
                         let g = &d.groups[*n];
                         let row = Rect::from_min_size(pos2(area.min.x, top), vec2(width, DAY_H));

@@ -149,15 +149,8 @@ pub(super) fn brand(ui: &mut Ui, logo: Option<egui::Image<'static>>, name: &str,
 /// The logo and app name's width below 740 px (room for "Photos" beside the 36 px logo).
 pub(super) const COMPACT_BRAND_W: f32 = 140.0;
 
-/// The common "+ New" button of Drive and Photos: it sits in the top bar where the search bar used
-/// to start, only as wide as its icon and word need, with the search bar to its right. The house's
-/// flat button with a light blue tint ("Compose" blue), or the selection tint in the dark theme.
-/// The caller hangs its own menu on the returned response.
-pub(super) fn new_button(ui: &mut Ui, target: &str) -> egui::Response {
-    pill_button(ui, target, "add", "New")
-}
-
-/// The blue pill of [`new_button`] with another icon and word (Photos' "Upload", card 127).
+/// A blue pill with an icon and a word in a top bar (Kanban's "New column").
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(super) fn pill_button(ui: &mut Ui, target: &str, icon: &str, word: &str) -> egui::Response {
     let look = theme::look();
     let label = RichText::new(word).size(15.0).color(look.on_accent);
@@ -185,12 +178,34 @@ pub(super) const NEW_HEIGHT: f32 = 44.0;
 /// The search box; returns the text field's response (Photos hangs its suggestions under it).
 pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &str, target: &str) -> egui::Response {
     let room = ui.available_width();
+    // Narrow window (card 170 full mockup, 640): only a round search icon at the right, before the
+    // account picture; a click opens the box (it stays open while it has words or focus).
+    let open_id = egui::Id::unique((id, "narrow_open"));
+    let field_id = egui::Id::unique(id);
+    if ui.ctx().content_rect().width() < crate::foldertree::DRAWER_BELOW {
+        let open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+        let focused = ui.ctx().memory(|m| m.has_focus(field_id));
+        if text.is_empty() && !open && !focused {
+            ui.add_space((room - 40.0 - 96.0).max(0.0));
+            let b = house::icon_button(ui, "search", hint, false);
+            house::target(ui.ctx(), target, b.rect);
+            house::target(ui.ctx(), "workspace:search", b.rect);
+            if b.clicked() {
+                ui.ctx().data_mut(|d| d.insert_temp(open_id, true));
+                ui.ctx().memory_mut(|m| m.request_focus(field_id));
+            }
+            return b;
+        }
+        if open && !focused && text.is_empty() && ui.input(|i| i.pointer.any_click()) {
+            ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
+        }
+    }
     let reserve = if room < 770.0 { 218.0 } else { 490.0 };
     let width = (room - reserve).clamp(100.0, 600.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, 48.0), egui::Sense::hover());
     let mut search = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
     let field = house::field(text, house::SEARCH_TEXT)
-        .id(egui::Id::unique(id))
+        .id(field_id)
         .hint_text(RichText::new(hint).size(house::SEARCH_TEXT))
         .frame(egui::Frame::NONE)
         .margin(vec2(0.0, 0.0))

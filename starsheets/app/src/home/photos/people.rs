@@ -59,6 +59,8 @@ enum Ask {
 #[derive(Default)]
 pub(in crate::home) struct People {
     pub asked: bool,
+    /// The people list has arrived at least once (its side-menu count shows only then).
+    pub got: bool,
     pub named: Vec<Card>,
     pub groups: Vec<Card>,
     /// How many unnamed entries there are in all, and how many to ask for (the server sends 300
@@ -96,6 +98,7 @@ pub(in crate::home) struct People {
 
 impl People {
     pub fn take(&mut self, v: &Json) {
+        self.got = true;
         self.named = super::albums::cards(v, "people");
         self.groups = super::albums::cards(v, "groups");
         self.groups_total = v["groups_total"].as_u64().map_or(self.groups.len(), |n| n as usize);

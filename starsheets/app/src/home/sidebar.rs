@@ -50,26 +50,21 @@ impl Home {
         }
     }
 
-    /// The top bar's "+ New" button and its menu: a spreadsheet, a document, a folder, or files
-    /// from this computer, made in the folder shown (or in My files).
+    /// The "+ New" button at the top of the side menu (card 170 step 7, was in the top bar) and
+    /// its menu: a spreadsheet, a document, a folder, or files from this computer, made in the
+    /// folder shown (or in My files). Targets `drive:menu:new` and the old `New`.
     pub(super) fn new_ui(&mut self, ui: &mut Ui) {
         let here = self.here();
-        if self.view_only() {
-            // A folder I can only view: New is greyed; the reason is the line under the title.
-            ui.add_enabled_ui(false, |ui| header::new_button(ui, "New"));
+        if new_greyed(self.view_only(), self.view_only_here()) {
+            // A folder I can only view (shared with me, or a "Can view" server folder): New is
+            // greyed with the reason on hover (card 170 mockup frame 11).
+            let r = ui.add_enabled_ui(false, drive_new_button).inner;
+            r.on_disabled_hover_text(super::VIEW_ONLY);
             return;
         }
-        let new = header::new_button(ui, "New");
+        let new = drive_new_button(ui);
         let open = egui::Popup::menu(&new).show(|ui| {
             house::menu(ui, 260.0);
-            if self.view_only_here() {
-                // Card 116: shown, but greyed, with the reason.
-                house::menu_row(ui, Some("upload"), "Upload file", "", false);
-                house::menu_row(ui, Some("drive_folder_upload"), "Upload folder", "", false);
-                house::menu_row(ui, Some("create_new_folder"), "New folder", "", false);
-                super::view_only_note(ui);
-                return;
-            }
             let Some(folder) = here.clone().or_else(|| self.mine_root().map(str::to_string)) else {
                 ui.label("My files is unavailable.");
                 return;
@@ -115,12 +110,20 @@ impl Home {
         self.new_open = open.is_some();
     }
 
-    /// Photos' "+ New" button, in the same place as Drive's, with the same menu style: a new
-    /// folder in the folder shown, or pictures from this computer (`grid`: a picture grid that
-    /// takes uploads is shown).
-    pub(super) fn photo_new_ui(&mut self, ui: &mut Ui, folder: Option<&str>, grid: bool) {
-        // Card 127: "Upload" at the right of the top bar, next to the account picture.
-        let new = header::pill_button(ui, "photos:new", "upload", "Upload");
+    /// Photos' "Upload" button, in the same place as Drive's New (the top of the side menu,
+    /// card 170 step 7), with the same menu style: a new folder in the folder shown, or pictures
+    /// from this computer (`grid`: a picture grid that takes uploads is shown). Targets
+    /// `photos:menu:upload` and the old `photos:new`, `photos:upload`.
+    /// `view_only`: the folder shown is one I can only view: Upload is greyed with the reason.
+    pub(super) fn photo_new_ui(&mut self, ui: &mut Ui, folder: Option<&str>, grid: bool, view_only: bool) {
+        if view_only {
+            let r = ui.add_enabled_ui(false, |ui| house::side_top_button(ui, "photos:menu:upload", "upload", "Upload")).inner;
+            house::target(ui.ctx(), "photos:new", r.rect);
+            r.on_disabled_hover_text(super::VIEW_ONLY);
+            return;
+        }
+        let new = house::side_top_button(ui, "photos:menu:upload", "upload", "Upload");
+        house::target(ui.ctx(), "photos:new", new.rect);
         house::target(ui.ctx(), "photos:upload", new.rect);
         self.photos.up.btn = Some([new.rect.center().x, new.rect.center().y]);
         let open = egui::Popup::menu(&new).show(|ui| {
@@ -174,7 +177,10 @@ impl Home {
         let storage = self.storage_words();
         let drawer = ui.ctx().content_rect().width() < foldertree::DRAWER_BELOW;
         let menu = foldertree::Menu { views: &rows, view: open, storage: Some(storage.as_deref()), height, drawer };
-        let event = foldertree::side_menu(ui, "drive", &mut self.ftree, menu, |_| {});
+        // The tree is lent to the menu while New (which needs all of `self`) draws in its slot.
+        let mut tree = std::mem::take(&mut self.ftree);
+        let event = foldertree::side_menu(ui, "drive", &mut tree, menu, |ui| self.new_ui(ui));
+        self.ftree = tree;
         // The old target names, so older scripts still find the rows.
         let ctx = ui.ctx().clone();
         for (key, label, _, _) in &views {
@@ -189,10 +195,8 @@ impl Home {
         match event {
             Some(foldertree::MenuEvent::Folder(foldertree::Event::Open(id))) => {
                 // A server folder that could not be read: opening it tries again.
-                if let Some(p) = id.strip_prefix("x:")
-                    && self.lazy_failed.remove(p)
-                {
-                    self.lazy_asked.remove(&format!("{p}\n"));
+                if let Some(p) = id.strip_prefix("x:") {
+                    self.retry_folder(p);
                 }
                 if let Some(v) = id_view(&id) {
                     self.navigate(v);
@@ -262,6 +266,24 @@ impl Home {
         }
     }
 
+    /// Read a server folder that could not be read again (its menu row, or the page's Try again).
+    pub(super) fn retry_folder(&mut self, p: &str) {
+        // The folder itself, or the server folder above it whose read failed.
+        let failed: Vec<String> = self.lazy_failed.iter().filter(|f| under(p, f)).cloned().collect();
+        for f in failed {
+            self.lazy_failed.remove(&f);
+            self.lazy_asked.remove(&format!("{f}\n"));
+        }
+    }
+
+    /// The shown folder, when it is a server folder that could not be read (card 170 frame 7).
+    pub(super) fn unreachable_shown(&self) -> Option<String> {
+        match self.view.as_ref() {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) if self.shown_state().1 == foldertree::Load::Failed => Some(p.clone()),
+            _ => None,
+        }
+    }
+
     /// The shown folder's access and load, for Share and the switch.
     pub(super) fn shown_state(&self) -> (foldertree::Access, foldertree::Load) {
         let p = match self.view.as_ref() {
@@ -271,11 +293,19 @@ impl Home {
         // The same words as the folder's row: a share given to me as "Can view" turns Share off.
         let access = self.access_of(p);
         let extra = self.extra_tops().iter().any(|t| under(p, t));
-        (access, if extra { self.load_of("x", p) } else { foldertree::Load::Ready })
+        // A folder inside a server folder that could not be read can't be reached either (not "missing").
+        let load = if !extra {
+            foldertree::Load::Ready
+        } else if self.lazy_failed.iter().any(|f| under(p, f)) {
+            foldertree::Load::Failed
+        } else {
+            self.load_of("x", p)
+        };
+        (access, load)
     }
 
     /// The "Menu" drawer of a narrow window (below 760 px): a close button, then the folder
-    /// tree. Opening a folder closes it. Targets: `drive:menu:close`, the tree's `drive:tree:*`.
+    /// tree. Opening a folder closes it. Targets: `drive:menu:drawer`, the tree's `drive:tree:*`.
     fn extra_tops(&self) -> Vec<String> {
         if !self.accounts {
             return Vec::new();
@@ -446,6 +476,20 @@ pub(super) fn id_view(id: &str) -> Option<View> {
 
 /// Where Drive's "Locked" entry goes first: nowhere when a folder is shown (Photo Mode opens
 /// over it), else My files.
+/// Drive's "+ New" at the top of the side menu (card 170 step 7): `drive:menu:new`, and the old
+/// target `New` that scripts click.
+/// Whether Drive's New is greyed: in a folder shared with me as a viewer, or any "Can view"
+/// folder (card 170 mockup frame 11).
+fn new_greyed(view_only: bool, view_only_here: bool) -> bool {
+    view_only || view_only_here
+}
+
+fn drive_new_button(ui: &mut Ui) -> egui::Response {
+    let r = house::side_top_button(ui, "drive:menu:new", "add", "New");
+    house::target(ui.ctx(), "New", r.rect);
+    r
+}
+
 fn locked_view(view: Option<&View>, space: &str) -> Option<View> {
     match view {
         Some(View::Mine(_) | View::Shared(Some(_))) => None,
@@ -456,6 +500,13 @@ fn locked_view(view: Option<&View>, space: &str) -> Option<View> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn card170_new_is_greyed_in_any_view_only_folder() {
+        assert!(super::new_greyed(true, false), "shared with me as viewer");
+        assert!(super::new_greyed(false, true), "a Can view server folder");
+        assert!(!super::new_greyed(false, false), "my own folder");
+    }
+
     use super::*;
 
     fn seeded() -> Home {
@@ -497,6 +548,35 @@ mod tests {
 
     fn rows(h: &egui_kittest::Harness<'_, Home>) -> Vec<String> {
         serde_json::from_value(h.state().ftree.snapshot()["rows"].clone()).unwrap_or_default()
+    }
+
+    /// kittest, card 170 step 7: "+ New" is the first thing in the side menu, above My files,
+    /// under both its names, and a click opens its menu.
+    #[test]
+    fn kittest_new_tops_the_side_menu() {
+        let mut h = menu_ui(family(true), vec2(1280.0, 800.0));
+        let t = house::targets(&h.ctx);
+        let y = |k: &str| t.get(k).and_then(|c| c[1].as_f64()).unwrap_or_else(|| panic!("missing target {k}"));
+        assert_eq!(y("New"), y("drive:menu:new"));
+        assert!(y("drive:menu:new") < y("drive:tree:row:m:me"), "New sits above My files");
+        let size = house::target_sizes(&h.ctx)["drive:menu:new"].clone();
+        let (w, ht) = (size[0].as_f64().expect("w"), size[1].as_f64().expect("h"));
+        assert_eq!(ht as f32, starbase_design::ui::SIDE_TOP_H);
+        let left = t["drive:menu:new"][0].as_f64().expect("x") - w / 2.0;
+        assert!(left < 12.0, "New starts at the column's left: {left}");
+        click(&mut h, "drive:menu:new");
+        assert!(h.state().new_open, "a click opens New's menu");
+    }
+
+    fn click(h: &mut egui_kittest::Harness<'_, Home>, target: &str) {
+        let c = house::targets(&h.ctx)[target].clone();
+        let at = egui::pos2(c[0].as_f64().expect("x") as f32, c[1].as_f64().expect("y") as f32);
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(3);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(3);
+        }
     }
 
     /// kittest, card 170 D1: the owner's menu order, then the views, then Storage.
@@ -717,12 +797,82 @@ mod tests {
         home.lazy_failed.insert("nas".into());
         assert_eq!(row(&home), foldertree::Load::Failed);
         home.view = Some(View::Mine("nas".into()));
-        let mut h = row_ui(home);
-        assert!(h.query_by_label("Can't share while the folder can't be reached").is_some());
-        // The switch is greyed: clicking it changes nothing.
-        h.get_by_label("Include subfolders").click();
+        assert_eq!(home.unreachable_shown().as_deref(), Some("nas"));
+        // Card 170 frame 7: the header is the title alone (no count, switch or Share).
+        let h = row_ui(home);
+        assert!(h.query_by_label("Include subfolders").is_none());
+        assert!(h.state().head_shown["count"].is_null());
+    }
+
+    /// Card 170 frame 7: an unreachable server folder shows "Can't reach this folder" (not
+    /// "doesn't exist"), and Try again reads it again; a missing folder is not unreachable.
+    #[test]
+    fn unreachable_folder_page_and_try_again() {
+        let mut home = seeded();
+        home.accounts = true;
+        home.extra_folders = vec!["nas".into()];
+        home.lazy_asked.insert("nas\n".into());
+        home.lazy_failed.insert("nas".into());
+        home.view = Some(View::Mine("nas".into()));
+        let mut h = egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(|ui, h: &mut Home| h.empty_page(ui, true), home);
         h.run();
-        assert!(!h.state().scope_all);
+        assert_eq!(h.state().empty_kind, Some("unreachable"));
+        assert!(h.query_by_label("Can\u{2019}t reach this folder").is_some());
+        let line = super::super::items::unreachable_line(&h.state().folder_label("nas"));
+        assert!(h.query_by_label(&line).is_some());
+        h.get_by_label("Try again").click();
+        h.run();
+        assert!(!h.state().lazy_failed.contains("nas"));
+        assert!(!h.state().lazy_asked.contains("nas\n"));
+        let mut other = seeded();
+        other.view = Some(View::Mine("a/gone".into()));
+        assert_eq!(other.unreachable_shown(), None);
+    }
+
+    /// Card 170 frame 7 (gate row 12): the "Can't reach this folder" page sits under the
+    /// "My files ›" crumb, the hook says empty = unreachable, and while Try again reads the
+    /// folder again the page says Loading, never "doesn't exist".
+    #[test]
+    fn unreachable_page_has_my_files_crumb_and_hook_says_unreachable() {
+        let mut home = seeded();
+        home.accounts = true;
+        home.space = "ada".into();
+        home.extra_folders = vec!["nas".into()];
+        home.lazy_asked.insert("nas\n".into());
+        home.lazy_failed.insert("nas".into());
+        home.view = Some(View::Mine("nas/sub".into()));
+        let words: Vec<String> = home.title().into_iter().map(|(l, _)| l).collect();
+        assert_eq!(words, ["My files", "nas", "sub"]);
+        assert_eq!(home.title()[0].1, Some(View::Mine("ada".into())), "My files opens My files");
+        let mut h = egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(|ui, h: &mut Home| h.empty_page(ui, true), home);
+        h.run();
+        assert_eq!(h.state().empty_kind, Some("unreachable"));
+        assert!(h.state().unreachable_shown().is_some(), "the hook reports unreachable while this page shows");
+        h.get_by_label("Try again").click();
+        h.run();
+        h.state_mut().lazy_asked.insert("nas/sub\n".into());
+        h.run();
+        assert_eq!(h.state().empty_kind, Some("loading"), "a folder being read again is not missing");
+        assert!(h.query_by_label("This folder doesn\u{2019}t exist or was moved").is_none());
+    }
+
+    /// Card 170 frame 16 (gate row 16): web Drive's Bin uses the shared header: "<N> items ·
+    /// Items in the Bin are deleted for good after 30 days." and a house Empty bin beside it.
+    #[test]
+    fn web_bin_header_is_the_shared_one() {
+        assert_eq!(house::bin_meta(23), "23 items · Items in the Bin are deleted for good after 30 days.");
+        assert!(house::bin_meta(1).starts_with("1 item ·"));
+        let mut home = seeded();
+        for n in ["x", "y"] {
+            home.bin.push(BinRow { name: n.into(), original: format!("a/{n}.txt"), deleted: 0, folder: false });
+        }
+        let mut h = egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(|ui, h: &mut Home| h.bin_ui(ui), home);
+        h.run();
+        assert!(h.query_by_label(&house::bin_meta(2)).is_some());
+        assert!(h.query_by_label("Things in the bin are deleted for good after 30 days.").is_none());
+        h.get_by_label("Empty bin").click();
+        h.run();
+        assert_eq!(h.state().confirm_purge, Some(None));
     }
 
     /// kittest: at 640 px a deep path's crumbs (and the "… ▾" fold) stop before Sort / Grid / List.

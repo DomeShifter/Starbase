@@ -57,7 +57,7 @@ def main():
             rec("4 clicking Holidays in the tree opens it", tree().get("selected") == hol[len(pre):], tree().get("selected"))
         else:
             rec("4 Holidays row after opening My files", False, [k for k in tg() if k.startswith(pre)])
-        if w < 760 and f"{app}:menu:close" in tg():
+        if w < 760 and f"{app}:menu:drawer" in tg():
             s.pg.keyboard.press("Escape"); time.sleep(1)
         s.shot(f"card170-step4-{br}-{app}-{w}")
         items = sorted(k for k in tg() if k.startswith("item:") or k.startswith("photos:tile:"))

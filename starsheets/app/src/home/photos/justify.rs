@@ -7,10 +7,12 @@
 pub(in crate::home) const PHONE_WIDTH: f32 = 520.0;
 /// From this grid width the rows are the mockup's laptop height (card 170: 1280 window).
 pub(in crate::home) const WIDE_WIDTH: f32 = 800.0;
-/// Target row heights, px (card 170, the mockup's tile heights): a wide grid (1280: whole
-/// pictures about 5-6 across), a middle one (960 and 640 windows), and a phone.
-pub(in crate::home) const ROW_DESKTOP: f32 = 121.0;
-pub(in crate::home) const ROW_MIDDLE: f32 = 140.0;
+/// Target row heights, px: a wide grid (1280 window), a middle one (960 and 640 windows), and a
+/// phone. Card 170 mockup: its tiles are 118 px (1280) and 100 px (960) tall but cropped wider
+/// than the pictures, about 158 / 110 px per unit of width/height ratio. Whole pictures of that
+/// size are about 5-6 across; a full row comes out at ~0.92x the target, hence 152 and 118.
+pub(in crate::home) const ROW_DESKTOP: f32 = 152.0;
+pub(in crate::home) const ROW_MIDDLE: f32 = 118.0;
 pub(in crate::home) const ROW_PHONE: f32 = 110.0;
 /// A ratio outside this is treated as this (a 1:50 sliver would otherwise own a whole row).
 const MIN_RATIO: f32 = 0.2;

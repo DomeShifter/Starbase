@@ -660,17 +660,11 @@ impl Browser {
                 self.in_bin = false;
                 self.confirm_purge = None;
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = ui.add_enabled(
-                    !self.bin.is_empty(),
-                    egui::Button::new(RichText::new("Empty bin").color(crate::theme::rgb(starbase_design::current::house::DELETE))).frame(false),
-                );
-                if r.clicked() {
-                    self.confirm_purge = Some(None);
-                }
-            });
         });
-        ui.label(RichText::new("Files and folders moved to the bin stay here until you delete them forever.").color(theme::TEXT_DIM));
+        // Card 170 mockup frame 16: the shared Bin header (house::bin_header).
+        if crate::house::bin_header(ui, self.bin.len()).clicked() {
+            self.confirm_purge = Some(None);
+        }
         ui.add_space(6.0);
         egui::ScrollArea::vertical().max_height(400.0).auto_shrink([false, false]).show(ui, |ui| {
             if self.loading && self.bin.is_empty() {

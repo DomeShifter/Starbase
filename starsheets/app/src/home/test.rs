@@ -44,6 +44,8 @@ impl Home {
         tree["head"] = self.head_shown.clone();
         let mut photos = self.photos.test_state(self.photo_folder().is_some());
         photos["head"] = self.head_shown.clone();
+        // Side-menu counts by row key (null = not loaded yet, shown as no number).
+        photos["menu_counts"] = self.photo_menu_counts_json();
         json!({
             // The left-bar folder tree and the scope switch (card tree, PR 2).
             "tree": tree,
@@ -72,10 +74,11 @@ impl Home {
             // whether the last one stopped early (a capped search).
             "extra_folders": self.extra_folders,
             "lazy": json!({ "asked": self.lazy_asked.len(), "capped": self.lazy_capped.contains(self.search.trim()) }),
-            // Which empty page was drawn ("folder", "recent", "starred", "search", "shared", "kind", "bin") or null;
+            // Which empty page was drawn ("folder", "recent", "starred", "search", "shared", "kind", "bin",
+            // "missing", "loading", "unreachable") or null;
             // buttons are targets "empty:Upload files" / "empty:New folder". The bin's "Delete forever?" dialog:
             // null, "all" (Empty bin) or the item's name; its buttons are targets "bin_purge:cancel" / "bin_purge:ok".
-            "empty": self.empty_kind,
+            "empty": if self.unreachable_shown().is_some() && self.empty_kind.is_some() { Some("unreachable") } else { self.empty_kind },
             "bin_confirm": self.confirm_purge.as_ref().map(|c| c.clone().unwrap_or_else(|| "all".into())),
             "bin_count": self.bin.len(),
             "sort": self.commands_state(),

@@ -331,15 +331,11 @@ pub(in crate::home) fn picture_nodes(folders: &[(String, Kind, Access)], counts:
 }
 
 impl Home {
-    /// The top bar in Photo Mode (card 127): the app logos and name, search, then only Upload
-    /// and the account picture. View options and Slideshow are in the page's ⋮ menu
+    /// The top bar in Photo Mode (card 127): the app logos and name, search, then only the account
+    /// picture (Upload moved to the top of the side menu, card 170 step 7). View options and Slideshow are in the page's ⋮ menu
     /// ([`Home::photo_more_ui`]), Scan now is in Settings > Photos, and the Drive logo at the top
     /// left goes back to Drive.
     pub(in crate::home) fn photo_top_ui(&mut self, ui: &mut Ui) {
-        let folder = self.photo_folder();
-        let pm = &self.photos;
-        // Uploading, sorting and Slideshow belong to the picture grid (Photos and My Files).
-        let grid = folder.is_some() && pm.enabled == Some(true) && pm.alb.tab.folder_grid();
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             #[cfg(target_arch = "wasm32")]
             self.workspace_menu(ui, header::Workspace::Photos);
@@ -356,9 +352,17 @@ impl Home {
                     self.photos.set_on(&self.store, false);
                     self.search.clear();
                 }
-                self.photo_new_ui(ui, folder.as_deref(), grid);
             });
         });
+    }
+
+    /// Where Upload puts new pictures: the open folder, and whether a picture grid that takes
+    /// uploads is shown (uploading, sorting and Slideshow belong to the picture grid).
+    fn photo_upload_where(&self) -> (Option<String>, bool) {
+        let folder = self.photo_folder();
+        let pm = &self.photos;
+        let grid = folder.is_some() && pm.enabled == Some(true) && pm.alb.tab.folder_grid();
+        (folder, grid)
     }
 
     /// The ⋮ menu at the right of a picture grid's first row (card 127): View options (Show,
@@ -483,7 +487,13 @@ impl Home {
         let storage = self.storage_words();
         let drawer = ctx.content_rect().width() < foldertree::DRAWER_BELOW;
         let menu = foldertree::Menu { views: &rows, view: open, storage: Some(storage.as_deref()), height, drawer };
-        let event = foldertree::side_menu(ui, "photos", &mut self.photos.ftree, menu, |_| {});
+        // Upload sits at the top of the menu (card 170 step 7); the tree is lent to the menu
+        // while it draws, as Upload needs all of `self`.
+        let (folder, grid) = self.photo_upload_where();
+        let view_only = folder.as_deref().is_some_and(|p| self.access_of(p) == foldertree::Access::CanView);
+        let mut ftree = std::mem::take(&mut self.photos.ftree);
+        let event = foldertree::side_menu(ui, "photos", &mut ftree, menu, |ui| self.photo_new_ui(ui, folder.as_deref(), grid, view_only));
+        self.photos.ftree = ftree;
         // The old target names, so older scripts still find the rows.
         for (_, key, label, _) in &views {
             if let Some(r) = house::target_rect(&ctx, &format!("photos:menu:view:{key}")) {
@@ -536,7 +546,7 @@ impl Home {
 
     /// Counts beside the views when known (card 170 D2): All photos, Favourites, Albums, People.
     fn photo_view_counts(&self) -> Vec<Option<u64>> {
-        let total = self.photos.counts.as_ref().map(|c| c.values().sum::<u64>());
+        let total = library_total(self.photos.counts.as_ref());
         let alb = &self.photos.alb;
         view_rows()
             .iter()
@@ -545,6 +555,14 @@ impl Home {
                 _ => alb.view_count(*tab),
             })
             .collect()
+    }
+
+    /// The side-menu counts for the test hook: row key -> number (null while not loaded).
+    #[cfg(target_arch = "wasm32")]
+    pub(in crate::home) fn photo_menu_counts_json(&self) -> serde_json::Value {
+        let m: serde_json::Map<String, serde_json::Value> =
+            view_rows().iter().zip(self.photo_view_counts()).map(|((_, key, ..), n)| (key.to_string(), serde_json::json!(n))).collect();
+        serde_json::Value::Object(m)
     }
 
     /// A view row was clicked: All photos is the whole library, the others their own page.
@@ -684,7 +702,7 @@ impl Home {
         self.photos.ftree.selected = Some(path.to_string());
     }
 
-    /// Above the grid: the crumbs ("Library › …"), the This folder / Include subfolders switch and
+    /// Above the grid: the crumbs ("My files › …"), the This folder / Include subfolders switch and
     /// the count line. Library (everything) has no folder, so the switch is off there.
     fn photo_place_ui(&mut self, ui: &mut Ui) {
         self.photos.header_count = None;
@@ -695,8 +713,10 @@ impl Home {
         let (Some(root), Some(current)) = (self.photos_root().map(str::to_string), self.photo_folder()) else { return };
         // My files itself is a folder view (Library › My files), not the whole library.
         let library = self.photos.shell.scope == Scope::All;
-        let mut parts = vec!["Library".to_string()];
-        let mut paths = vec![root.clone()];
+        // Crumbs start at My files (or the server folder) as in Drive (card 170 full mockup); the
+        // whole library is titled "All photos", its menu row's name.
+        let mut parts = if library { vec!["All photos".to_string()] } else { Vec::new() };
+        let mut paths = if library { vec![root.clone()] } else { Vec::new() };
         let mut row = None;
         if !library {
             // A folder outside My files: its added server folder, or the menu row holding it (a
@@ -736,7 +756,13 @@ impl Home {
         // A folder I can only view names its owner (count line and note), as in Drive.
         let owner = (!library && self.access_of(&current) == foldertree::Access::CanView).then(|| self.folder_owner(&current));
         let who = owner.as_ref().map_or(foldertree::Who::Me, |o| foldertree::Who::Owner(o.as_deref()));
-        let count = (!library && counted).then(|| foldertree::count_line(side, here, all, ("picture", "pictures"), who));
+        let count = if library {
+            // The whole library, every added folder too (not only My files): the same number as
+            // the All photos row in the side menu (card 170 frame 15).
+            Some(library_count(library_total(counts).unwrap_or(self.photos.pics.len() as u64)))
+        } else {
+            counted.then(|| foldertree::count_line(side, here, all, ("picture", "pictures"), who))
+        };
         let empty = !library && counted && foldertree::is_empty(here, all);
         let access = (!library).then(|| self.access_of(&current));
         let title = parts.pop().unwrap_or_default();
@@ -799,6 +825,35 @@ impl Home {
 impl Shell {
     fn filtering_types(&self) -> bool {
         self.types.iter().any(|t| *t)
+    }
+}
+
+/// Pictures in the whole library (All photos): every folder the listing holds, including folders
+/// added to the library from outside My files. None until the library listing has loaded.
+pub(in crate::home) fn library_total(counts: Option<&BTreeMap<String, u64>>) -> Option<u64> {
+    counts.map(|c| c.values().sum())
+}
+
+/// All photos' count, on the header row beside the rest (card 170 mockup frame 15).
+fn library_count(n: u64) -> String {
+    format!("{} {}", foldertree::thousands(n), if n == 1 { "picture" } else { "pictures" })
+}
+
+#[cfg(test)]
+mod card170_count_tests {
+    #[test]
+    fn all_photos_count_is_one_header_line() {
+        assert_eq!(super::library_count(1), "1 picture");
+        assert!(super::library_count(18730).ends_with(" pictures"));
+    }
+
+    /// Frame 15: the header and the side menu's All photos row count the same thing, the whole
+    /// library, including a folder added from outside My files (was 126 vs 130).
+    #[test]
+    fn all_photos_counts_folders_outside_my_files() {
+        let c: std::collections::BTreeMap<String, u64> = [("ada/Pictures".to_string(), 126), ("bob/Shared 01".to_string(), 4)].into_iter().collect();
+        assert_eq!(super::library_total(Some(&c)), Some(130));
+        assert_eq!(super::library_total(None), None, "no number before the library has loaded");
     }
 }
 
@@ -981,6 +1036,19 @@ mod tests {
             h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
             h.run_steps(3);
         }
+    }
+
+    /// kittest, card 170 step 7: Upload is the first thing in Photos' side menu, above My
+    /// files, under all three of its names.
+    #[test]
+    fn kittest_upload_tops_the_side_menu() {
+        let h = photos_menu(photos_family(true));
+        let t = house::targets(&h.ctx);
+        let y = |k: &str| t.get(k).and_then(|c| c[1].as_f64()).unwrap_or_else(|| panic!("missing target {k}"));
+        assert_eq!(y("photos:upload"), y("photos:menu:upload"));
+        assert_eq!(y("photos:new"), y("photos:menu:upload"));
+        let first = h.state().photos.ftree.nodes.iter().find(|n| n.parent.is_none()).map(|n| n.id.clone()).expect("My files");
+        assert!(y("photos:menu:upload") < y(&format!("photos:tree:row:{first}")), "Upload sits above My files");
     }
 
     /// kittest, card 170 D1/D2: My files first, the added folder, then the line, the views in the
