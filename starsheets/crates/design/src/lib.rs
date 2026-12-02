@@ -462,6 +462,12 @@ pub mod deep_space {
         if dark { DARK } else { LIGHT }
     }
 
+    /// Background of a raised panel (dialogs, the app switcher panel): white, navy in dark. One token, so a
+    /// panel never takes the host app's own window colour (Docs and Slides had grey, the rest navy).
+    pub const fn dialog_bg(dark: bool) -> Hex {
+        if dark { 0x1A1F3A } else { 0xFFFFFF }
+    }
+
     /// Disabled content is `text` at this many percent, a disabled container at `DISABLED_FILL`.
     pub const DISABLED_TEXT: u8 = 38;
     pub const DISABLED_FILL: u8 = 12;
