@@ -45,6 +45,14 @@ def main():
                 if f(): return True
                 time.sleep(0.4)
             return False
+        def open_people():
+            """1280/960: the left column row. 640: the row lives in the Menu drawer (photos:menu), closed with Escape."""
+            if "photos:menu:view:people" not in tg() and "photos:menu" in tg():
+                click("photos:menu"); wait(lambda: "photos:menu:view:people" in tg(), 5)
+            click("photos:menu:view:people")
+            if "photos:menu:drawer" in tg():
+                s.pg.keyboard.press("Escape"); time.sleep(0.8)
+                if "photos:menu:drawer" in tg(): raise AssertionError("Escape did not close the Menu drawer")
         def faces(on):
             return s.pg.evaluate("""async on => (await fetch('api/photos/faces', {method: 'POST', credentials: 'include',
                 headers: {'content-type': 'application/json'}, body: JSON.stringify({on})})).status""", on)
@@ -61,7 +69,7 @@ def main():
                     if "people:back" in tg(): click("people:back")
                     # view() is a state word (always set), so open People unless its page is drawn.
                     shown = lambda: any(k.startswith(("empty:people", "person:", "people:")) for k in tg())
-                    if not shown(): click("photos:menu:view:people")
+                    if not shown(): open_people()
                     wait(lambda: view() == "off" and "empty:people-off" in tg())
                     rec(f"{who} {w} People page drawn", "empty:people-off" in tg(), sorted(k for k in tg() if "people" in k)[:8])
                     off = pp().get("off_page") or {}
@@ -104,7 +112,7 @@ def main():
                     s.pg.mouse.move(w / 2, 250); s.pg.mouse.wheel(0, 300); time.sleep(0.8)
                     rec(f"ada {w} wheel scrolls the list (360 tall)", tg().get(cards[0], [0, y0])[1] != y0, (y0, tg().get(cards[0])))
                     s.pg.set_viewport_size({"width": w, "height": 800})
-                    faces(False); click("photos:menu:view:people") if view() is None else None
+                    faces(False); open_people() if view() is None else None
                     s.pg.reload(); time.sleep(6)
                 except Exception as e:
                     rec(f"{who} {w} error", False, e)
