@@ -1295,7 +1295,7 @@ mod tests {
             assert!(x("drive:slideshow") > x("drive:share"), "Slideshow before Share at {window}: {c}");
             assert!(s["drive:slideshow"][0].as_f64().unwrap() > 80.0, "Slideshow lost its word at {window}: {s}");
             let left = c["drive:head:title"][0].as_f64().unwrap() - s["drive:head:title"][0].as_f64().unwrap() / 2.0;
-            assert!(right("drive:slideshow") <= left + content + 0.5, "Slideshow past the files area at {window}: {c} {s}");
+            assert!(right("drive:slideshow") <= left + f64::from(content) + 0.5, "Slideshow past the files area at {window}: {c} {s}");
         }
     }
 
