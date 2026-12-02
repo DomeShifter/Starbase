@@ -770,8 +770,13 @@ mod http {
         let root = tmp("http");
         let s = Store { root: root.clone(), keep: 3, spaces: true };
         for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
-            auth::add(&s, u, n, &format!("{u}password")).unwrap();
+            let user = auth::add(&s, u, n, &format!("{u}password")).unwrap();
+            // Ann picks "only these folders": her own folders ask before Photos turns on.
+            if u == "ann" {
+                crate::mounts::set_photos_mode(&s, &user, crate::mounts::PhotosMode::Only).unwrap();
+            }
         }
+        std::fs::create_dir_all(s.full("bob/Empty")).unwrap();
         let put = |p: &str, b: Vec<u8>| {
             std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
             std::fs::write(s.full(p), b).unwrap();
@@ -798,6 +803,9 @@ mod http {
         // Off until turned on: listed as off, nothing read, no thumbnails.
         let g = get(&app, "/api/photos?folder=ann/Trip", Some("ann"), &[]).await;
         assert_eq!((g.status, g.json["enabled"].as_bool(), g.json["can_enable"].as_bool()), (200, Some(false), Some(true)), "{}", g.json);
+        // Bob keeps "all of My files" (the default): his folders show pictures without asking (card 170).
+        let g = get(&app, "/api/photos?folder=bob/Empty&sub=1", Some("bob"), &[]).await;
+        assert_eq!((g.status, g.json["enabled"].as_bool()), (200, Some(true)), "{}", g.json);
         assert_eq!(g.json["photos"], json!([]));
         let g = get(&app, &format!("/api/photos/thumb/{a}/256"), Some("ann"), &[]).await;
         assert_eq!((g.status, g.json["state"].as_str()), (404, Some("off")));

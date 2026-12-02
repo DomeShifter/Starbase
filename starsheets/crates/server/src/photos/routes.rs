@@ -186,7 +186,7 @@ async fn status(app: &Shared, me: Option<auth::User>) -> Response<Body> {
 
 /// A folder checked for a listing: its path, the store's ids of the files in it (path → id), my
 /// role there, and whether that role is mine by name (not through a link).
-type Checked = (String, HashMap<String, String>, sharing::Role, bool, bool);
+type Checked = (String, HashMap<String, String>, sharing::Role, bool, bool, Option<String>);
 
 async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>) -> Response<Body> {
     let deep = q.get("sub").is_some_and(|v| v == "1" || v == "true");
@@ -212,11 +212,13 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
         let ids = acc.file_paths.iter().filter(|(_, p)| inside(p)).map(|(id, p)| (p.clone(), id.clone())).collect();
         // A server folder given to me as "Can view" shows its pictures without asking (card 116).
         let given_view = acc.view_only(&folder);
-        Ok((folder, ids, role, named, given_view))
+        // My files under "all of My files" (Settings > Folders) is chosen already: no asking (card 170).
+        let chosen = me.as_ref().filter(|u| crate::mounts::photos_whole_space(&a.store, u, &folder)).map(|u| u.username.clone());
+        Ok((folder, ids, role, named, given_view, chosen))
     })
     .await
     .unwrap_or_else(|| Err(error(500, "server error")));
-    let (folder, ids, role, named, given_view) = match checked {
+    let (folder, ids, role, named, given_view, chosen) = match checked {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -227,6 +229,11 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
         if !svc.covers(&f2) && given_view {
             // Previews only: the pictures themselves don't change, so a viewer needn't ask.
             svc.enable(&f2, "server").ok()?;
+        }
+        if !svc.covers(&f2)
+            && let Some(by) = chosen.as_deref()
+        {
+            svc.enable(&f2, by).ok()?;
         }
         if !svc.covers(&f2) {
             return Some((false, Vec::new(), HashMap::new(), 0));
@@ -345,11 +352,11 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             parent == folder || folder.is_empty() || parent.starts_with(&format!("{folder}/"))
         };
         let ids = acc.file_paths.iter().filter(|(_, p)| inside(p)).map(|(id, p)| (p.clone(), id.clone())).collect();
-        Ok((folder, ids, role, named, false))
+        Ok((folder, ids, role, named, false, None))
     })
     .await
     .unwrap_or_else(|| Err(error(500, "server error")));
-    let (folder, ids, role, named, _) = match checked {
+    let (folder, ids, role, named, _, _) = match checked {
         Ok(c) => c,
         Err(r) => return r,
     };
