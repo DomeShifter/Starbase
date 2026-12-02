@@ -33,6 +33,8 @@ def main():
     url = sys.argv[1]
     a = Client(url)
     a.call("POST", "api/login", {"username": "ada", "password": "adapassword"})
+    if sys.argv[2:] == ["uni"]:
+        return uni(a)
     hol = a.call("POST", "api/folders?" + q(path="ada", name="Holidays")).get("path") or "ada/Holidays"
     lake = a.call("POST", "api/folders?" + q(path=hol, name="Lake")).get("path") or hol + "/Lake"
     empty = a.call("POST", "api/folders?" + q(path="ada", name="Scotland 2025")).get("path") or "ada/Scotland 2025"
@@ -82,11 +84,30 @@ def main():
     print(f"sameday={day}\nholidays={hol}\nlake={lake}\nempty={empty}\nviewer={av}")
 
 
-# Frames 12 and 13 (an unreachable added folder, 11 added folders) are NOT seedable on a test server:
-# an added Drive folder must lie outside My files, and the whole of an account's space IS My files
-# (POST api/library-paths/drive answers 400 "This is already in Folders, inside My files."). Added
-# folders are real server mounts (mounts.rs mount_table reads /proc/self/mountinfo), which the
-# unprivileged test container cannot make. Those two frames are checked by the kittests instead.
+# Frame 12 (an unreachable added folder) is NOT seedable on a test server: an added Drive folder must
+# lie outside My files, and the whole of an account's space IS My files (POST api/library-paths/drive
+# answers 400 "This is already in Folders, inside My files."). Added folders are real server mounts
+# (mounts.rs mount_table reads /proc/self/mountinfo), which the unprivileged test container cannot make.
+# card170_shots.py simulates it in the browser instead: it adds one to the Drive list reply and fails
+# that folder's own listing, which is exactly what a share that stopped answering looks like to the app.
+# Frame 13 (a folder deep in the tree open): uni() below; run `card170_seed.py URL uni` on a seeded server.
+
+
+def uni(a):
+    """Frame 13: My files > Uni > Year 1, Year 2 > Dissertation with 8 files (the mockup's rows). Re-runnable."""
+    have = set(a.call("GET", "api/files").get("folders") or [])
+    if "ada/Uni/Year 2/Dissertation" in have:
+        print("uni=ada/Uni/Year 2/Dissertation (already there)")
+        return
+    u = "ada/Uni" if "ada/Uni" in have else mk(a, "ada", "Uni")
+    if f"{u}/Year 1" not in have:
+        mk(a, u, "Year 1")
+    y2 = f"{u}/Year 2" if f"{u}/Year 2" in have else mk(a, u, "Year 2")
+    d = mk(a, y2, "Dissertation")
+    for n in ("P60 2026.pdf", "Expenses.xlsx", "Letter to HMRC.docx", "Receipt boiler.jpg", "Pension statement.pdf",
+              "Mileage.xlsx", "Notes.docx", "Council tax.pdf"):
+        a.call("POST", "api/files?" + q(folder=d, name=n, as_is=1), b"x", "application/octet-stream")
+    print(f"uni={d}")
 
 
 
