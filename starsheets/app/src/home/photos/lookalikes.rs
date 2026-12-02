@@ -392,18 +392,18 @@ impl PhotoMode {
         let left = |r| egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center));
         if p.can_bin {
             let ui = &mut ui.new_child(left(tick_row));
-                let mut on = p.ticked;
-                // Left unticked on purpose (in an album, starred...): the reason is the tick's own
-                // words, on the tick's row, so the tile is no taller than the others.
-                let words = match &p.why_not {
-                    Some(w) if !p.ticked => w.as_str(),
-                    _ => "Bin this copy",
-                };
-                let r = ui.checkbox(&mut on, RichText::new(words).size(house::NOTE));
-                house::target(&ctx, &format!("look:tick:{gi}:{pi}"), r.rect);
-                if r.changed() {
-                    act = Some(Act::Tick(gi, pi, on));
-                }
+            let mut on = p.ticked;
+            // Left unticked on purpose (in an album, starred...): the reason is the tick's own
+            // words, on the tick's row, so the tile is no taller than the others.
+            let words = match &p.why_not {
+                Some(w) if !p.ticked => w.as_str(),
+                _ => "Bin this copy",
+            };
+            let r = ui.checkbox(&mut on, RichText::new(words).size(house::NOTE));
+            house::target(&ctx, &format!("look:tick:{gi}:{pi}"), r.rect);
+            if r.changed() {
+                act = Some(Act::Tick(gi, pi, on));
+            }
         } else if let Some(w) = &p.why_not {
             // Where the tick box would be, same row, so every tile's link stays on one line.
             painter.text(tick_row.left_center(), egui::Align2::LEFT_CENTER, w, font, theme::text_dim());
