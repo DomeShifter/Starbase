@@ -1262,7 +1262,9 @@ mod tests {
         let right = |k: &str| c[k][0].as_f64().unwrap() + s[k][0].as_f64().unwrap() / 2.0;
         assert!((y("drive:share") - y("drive:head:chip")).abs() < 4.0, "Share wrapped: {c}");
         assert!((y("drive:share") - y("drive:scope:count")).abs() < 4.0, "Share not on the count row: {c}");
-        assert!(right("drive:share") <= 640.5, "Share past the files area: {c} {s}");
+        // The area starts at the panel margin (the title's left edge).
+        let left = c["drive:head:title"][0].as_f64().unwrap() - s["drive:head:title"][0].as_f64().unwrap() / 2.0;
+        assert!(right("drive:share") <= left + 640.5, "Share past the files area: {c} {s}");
     }
 
     #[test]
