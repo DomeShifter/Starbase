@@ -823,9 +823,9 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             info_seen(ctx, &mut v, &sp);
             let Some(o) = sp.inner else { unreachable!("the panel was open") };
             let (g, lock, who) = (o.go, o.lock, o.who);
-            if let Some((r, lat, lon)) = o.map {
-                let r = r.intersect(sp.rect);
-                if r.height() > 4.0 && pm.mini_map(ui, store, r, lat, lon) {
+            if let Some((r, body, lat, lon)) = o.map {
+                let shown = super::photos::mini_map_shown(r, body, sp.rect);
+                if shown.height() > 4.0 && pm.mini_map(ui, store, r, shown, lat, lon) {
                     place = Some((lat, lon));
                 }
             }
@@ -1400,7 +1400,8 @@ struct InfoOut {
     /// A typed field finished: (field, text).
     save: Option<(String, String)>,
     /// Where the small map goes: (screen rect, lat, lon).
-    map: Option<(Rect, f64, f64)>,
+    /// The small map: its full rect, the part of the scroll body showing it, and the place.
+    map: Option<(Rect, Rect, f64, f64)>,
     /// An AI tag's button pressed: (word, true = Keep, false = Remove).
     ai: Option<(String, bool)>,
     /// The folder link clicked: its server path (opens in Photos' folder view).
@@ -1581,7 +1582,8 @@ fn info_panel(
                 }
                 Sec::Map(lat, lon) => {
                     let (r, _) = c.allocate_exact_size(vec2(c.available_width(), 120.0), Sense::hover());
-                    map = Some((r, lat, lon));
+                    // The scroll body's visible part: the map (and its pin) must not paint outside it.
+                    map = Some((r, c.clip_rect(), lat, lon));
                     c.add_space(house::S);
                 }
                 Sec::Edit(field, value, ph) => {
