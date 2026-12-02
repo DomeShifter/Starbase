@@ -970,13 +970,19 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     }
     let t = ui.add(egui::Label::new(RichText::new(head.title).size(starbase_design::current::text::FOLDER_TITLE).color(theme::text())).truncate());
     house::target(ui.ctx(), &format!("{p}:head:title"), t.rect);
-    let icon_share = w < DRAWER_BELOW;
     // One row in the mockup's order (card 170 full mockup): the switch, the count line, the
-    // access chip, Share; it wraps when the window is narrow. The reason Share is greyed goes
-    // under the row.
+    // access chip, Share. Share keeps the row on one line as in the mockup: when its word would
+    // wrap to a second line (a long count at 960), it becomes the round Share icon, remembered
+    // per row width so it does not flip back and forth. Below the drawer width it always is.
+    // The reason Share is greyed goes under the row.
     ui.add_space(house::XS);
+    let row_w = ui.available_width();
+    let icon_key = egui::Id::new((p, "head:share-icon-at"));
+    let icon_at: f32 = ui.data(|d| d.get_temp(icon_key)).unwrap_or(0.0);
+    let icon_share = w < DRAWER_BELOW || row_w <= icon_at;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
+        let row_top = ui.cursor().min.y;
         if let Some((mut scope, enabled)) = head.scope
             && scope_ui(ui, p, &mut scope, enabled)
         {
@@ -997,6 +1003,10 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
             } else {
                 ui.add_enabled(enabled, house::secondary("Share").icon(crate::icons::icon("share")))
             };
+            if !icon_share && r.rect.min.y > row_top + 12.0 {
+                ui.data_mut(|d| d.insert_temp(icon_key, row_w));
+                ui.ctx().request_repaint();
+            }
             house::target(ui.ctx(), &format!("{p}:share"), r.rect);
             out.share = r.clicked();
         }

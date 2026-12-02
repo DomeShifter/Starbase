@@ -4,7 +4,7 @@
 (~/.cache/mockups/card170-sidemenu/full), for side-by-side comparison. Seed first: card170_seed.py.
 Local: card170_shots.py URL OUTDIR  (ships itself to CT105 and pulls the shots into OUTDIR).
 Shots are named live-<frame>.png after the mockup frame numbers (mock-NN.png)."""
-import os, sys, time
+import json, os, sys, time
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 import starbase_ui
 from starbase_ui import Session
@@ -35,8 +35,8 @@ def shoot(base, theme, frames, user="ada"):
             if what == "loading":  # frame 14: shoot the first frames, before the counts arrive
                 s.hook("home:photos", on=True); time.sleep(0.3)
                 s.shot(f"live-{f}-{theme}"); print("shot", f, flush=True); continue
-            if app == "photos":
-                s.hook("home:photos", on=True); time.sleep(3)
+            # the Photos switch is remembered across reloads: set it for every frame (04/05 were Photos)
+            s.hook("home:photos", on=app == "photos"); time.sleep(3 if app == "photos" else 1)
             if w < 760:
                 s.click_text(f"{p}:menu"); time.sleep(2)
                 if what == "drawer-end":  # frame 07: the drawer scrolled to its end
@@ -64,13 +64,15 @@ def shoot(base, theme, frames, user="ada"):
             s.pg.mouse.move(w - 5, h - 5); time.sleep(1)
             s.shot(f"live-{f}-{theme}")
             print("shot", f, app, theme, w, what, flush=True)
+            if os.environ.get("DUMP"):  # the tree/header state, for checking a frame without a picture
+                print("tree", f, json.dumps(s.snapshot("home.tree"))[:1500], flush=True)
 
 
 def main():
     a = [x for x in sys.argv[1:] if x != "--remote"]
     if "--remote" not in sys.argv:
         sys.exit(starbase_ui.ship_and_run(os.path.abspath(__file__), a[:1], "/tmp/c170u-shots", shots_to=a[1],
-                                         env=f"FRAMES={os.environ.get('FRAMES', '')}"))
+                                         env=f"FRAMES={os.environ.get('FRAMES', '')} DUMP={os.environ.get('DUMP', '')}"))
     base = a[0]
     only = os.environ.get("FRAMES", "").split(",") if os.environ.get("FRAMES") else None
     pick = [x for x in FRAMES if not only or x[0] in only]
