@@ -11,7 +11,9 @@ pub(in crate::home) const WIDE_WIDTH: f32 = 800.0;
 /// phone. Card 170 mockup: its tiles are 118 px (1280) and 100 px (960) tall but cropped wider
 /// than the pictures, about 158 / 110 px per unit of width/height ratio. Whole pictures of that
 /// size are about 5-6 across; a full row comes out at ~0.92x the target, hence 152 and 118.
-pub(in crate::home) const ROW_DESKTOP: f32 = 152.0;
+/// Card 181 (spec row 9, mockup F7): the wide grid grows to Google-sized rows, about 180 px
+/// shown (196 x ~0.92), about 3-4 pictures across at 1280; the middle and phone sizes stay.
+pub(in crate::home) const ROW_DESKTOP: f32 = 196.0;
 pub(in crate::home) const ROW_MIDDLE: f32 = 118.0;
 pub(in crate::home) const ROW_PHONE: f32 = 110.0;
 /// A ratio outside this is treated as this (a 1:50 sliver would otherwise own a whole row).
@@ -139,5 +141,22 @@ mod tests {
         assert!((tops.last().unwrap() + last.height - total).abs() < 0.01);
         assert_eq!(ratio(0, 5), 4.0 / 3.0);
         assert_eq!(ratio(1000, 10), MAX_RATIO);
+    }
+
+    #[test]
+    fn wide_rows_show_about_180_px_and_the_960_size_is_unchanged() {
+        // A 1280 window leaves a grid about 1000 px wide (left menu + scroll strip).
+        let width = 1000.0;
+        assert_eq!(target_for(width), 196.0);
+        // Mixed shapes like the seed library: landscape, portrait, square.
+        let rs: Vec<f32> = [1.5, 0.75, 1.0, 1.33, 1.5, 0.67, 1.78, 1.0, 1.33, 0.75, 1.5, 1.0].repeat(4);
+        let all = rows(&rs, width, target_for(width), GAP);
+        let full = &all[..all.len() - 1];
+        let mean = full.iter().map(|r| r.height).sum::<f32>() / full.len() as f32;
+        assert!((170.0..=196.0).contains(&mean), "mean full-row height {mean}");
+        let per_row = (rs.len() - (all.last().unwrap().end - all.last().unwrap().start)) as f32 / full.len() as f32;
+        assert!((3.0..=5.0).contains(&per_row), "pictures per row {per_row}");
+        // The 960 window (grid about 680 px) and the phone keep their sizes.
+        assert_eq!((target_for(680.0), target_for(390.0)), (118.0, 110.0));
     }
 }

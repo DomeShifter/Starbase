@@ -430,6 +430,8 @@ pub(super) struct PhotoMode {
     pub info_edit: Option<(String, String)>,
     /// How many pictures were asked of the server (the test hook: one open = one request).
     pub image_requests: u64,
+    /// Test hook: the last drawn height of each picture tile by index (card 181 spec row 9: rows ~180 px at 1280).
+    tile_heights: std::collections::BTreeMap<usize, f32>,
     /// The photo editor, over the viewer (photo_edit.rs).
     pub editor: Option<super::photo_edit::Editor>,
     /// Albums and Places beside the grid (albums.rs).
@@ -524,6 +526,7 @@ impl Default for PhotoMode {
             info_detail: None,
             info_edit: None,
             image_requests: 0,
+            tile_heights: Default::default(),
             editor: None,
             alb: albums::Albums::default(),
             map: map::PlacesMap::default(),
@@ -836,6 +839,7 @@ impl PhotoMode {
     }
 
     fn set_pics(&mut self, pics: Vec<Pic>) {
+        self.tile_heights.clear();
         // A picture read since: its thumbnail may be asked for again (it was "not yet").
         for p in &pics {
             if p.v.is_some() {
@@ -1636,6 +1640,7 @@ impl PhotoMode {
         }
         let in_album = self.open_album().is_some();
         house::target(ui.ctx(), &format!("photos:tile:{i}"), rect);
+        self.tile_heights.insert(i, rect.height());
         let mut chosen = None;
         resp.context_menu(|ui| {
             house::menu(ui, 240.0);
@@ -1782,6 +1787,7 @@ impl PhotoMode {
             "waiting": self.waiting,
             "error": self.error,
             "count": self.pics.len(),
+            "tileHeights": self.tile_heights.iter().take(16).map(|(i, h)| json!([i, (h * 10.0).round() / 10.0])).collect::<Vec<_>>(),
             "countLines": count_lines,
             "library": self.dated_state(),
             "tree": {
