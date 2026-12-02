@@ -27,7 +27,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def main():
-    a = sys.argv[1:]
+    a = [x for x in sys.argv[1:] if x != "--remote"]
+    remote = "--remote" in sys.argv
     opt = lambda k, d: a[a.index(k) + 1] if k in a else d
     base, br, theme = a[0], opt("--browser", "chromium"), opt("--theme", "dark")
     res = []
@@ -38,11 +39,18 @@ def main():
     for w in ("1280", "960", "640"):
         runs.append(["card170_drive_menu_input.py", base, "--browser", br, "--width", w, "--theme", theme])
         runs.append(["card170_photos_menu_input.py", base, "--browser", br, "--width", w])
-    for r in runs:
+    for r in ([] if remote else runs):
         out = subprocess.run([sys.executable, "-I", os.path.join(HERE, r[0]), *r[1:]], capture_output=True, text=True)
         fails = [l for l in out.stdout.splitlines() if l.startswith("FAIL")]
         rec(f"A {' '.join(r[0:1] + r[2:])}", out.returncode == 0 and not fails and "PASS" in out.stdout, fails[:5] or out.stderr[-300:])
 
+    if not remote:  # B needs Playwright: it runs on CT105 under xvfb (c170v-P: run locally it died on the import)
+        import starbase_ui as ui
+        rc = ui.ship_and_run(os.path.abspath(__file__), a, f"/tmp/c170-full-{os.getpid()}", pyname="p.py",
+                             shots_to=os.path.expanduser("~/.cache/starbase-shots/c170-full"))
+        rec("B step 7 and the rest (on CT105)", rc == 0, f"rc={rc}")
+        print("ALL PASS" if res and all(res) else "FAILED", flush=True)
+        sys.exit(0 if res and all(res) else 1)
     # B. Step 7 and the rest.
     with Session(br, base=base, theme=theme) as s:
         tg = lambda: s.snapshot("targets") or {}
@@ -103,9 +111,8 @@ def main():
         rec("7c 640 New at the top of the drawer", n and row and n[1] < row[1], [n, row])
         s.shot("card170-full-drawer-640")
         s.pg.keyboard.press("Escape"); time.sleep(1)
-        # smoke: wheel the content.
-        s.pg.mouse.move(800, 400); s.pg.mouse.wheel(0, 400); time.sleep(1)
-        rec("smoke wheel-scroll", True)
+        # smoke (click, type, wheel, each asserted) is in part A: card170_photos_menu_input.py / card170_drive_menu_input.py.
+        # (The always-true "smoke wheel-scroll" line here was a silent pass: removed, c170v-P.)
     print(f"{sum(res)}/{len(res)} passed", flush=True)
     sys.exit(0 if res and all(res) else 1)
 
