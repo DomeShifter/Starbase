@@ -88,27 +88,36 @@ def run(base, testn):
                         res[f"smoke-{label}-scroll"] = (y0 is not None and y1 != y0) or c0 is not None
                     s.sign_in("ada"); s.open("docs"); time.sleep(3)
                     s.click_xy(*page_xy(s)); typ("Plain words here teh end"); s.key("Return"); time.sleep(4)
-                    c = caret(); res["caret"] = bool(c)
-                    # 1 text menu (on 'Plain', well left of the misspelt word)
-                    text_menu = menu("text", (c["x"] - 150, c["y"] - c["h"] / 2), ["Cut", "Copy", "Paste"])
-                    # 2 misspelt word 'teh' (last line typed is above the caret line): x by caret, back 8 chars of 'teh end'
-                    s.key("Up"); s.key("End"); time.sleep(0.8); c = caret()
-                    menu("spell", (c["x"] - 40, c["y"] + c["h"] / 2), ["the"])
+                    # caret to the end of the typed line ('... teh end'); both spots are measured from it
+                    s.key("Up"); s.key("End"); time.sleep(0.8); c = caret(); res["caret"] = bool(c)
+                    assert c, "no caret in the Docs snapshot"
+                    # 1 text menu (on 'words here', well left of the misspelt word)
+                    menu("text", (c["x"] - 150, c["y"] + c["h"] / 2), ["Cut", "Copy", "Paste"])
+                    # 2 misspelt word 'teh': 5-6 characters back from the end of 'teh end'
+                    # caret into 'teh' with the keyboard (5 left of the line end), then click on the caret spot
+                    for _ in range(5): s.key("Left")
+                    time.sleep(0.6); c2 = caret()
+                    menu("spell", (c2["x"], c2["y"] + c2["h"] / 2), ["the"])
                     # 3 table: caret onto the empty line, insert a 3x3 table, right-click inside it
                     s.key("ctrl+End"); s.hook("insert.table", rows=3, cols=3); time.sleep(2); c = caret()
                     menu("table", (c["x"] + 10, c["y"] + c["h"] / 2), ["Insert", "Delete"], subs=("Insert", "Delete"))
                     # 4 picture
                     s.key("ctrl+End")
-                    try: s.hook("insert.picture", name="dot.png", data="iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAQ0lEQVR4nO3PQQ0AIBDAMMC/5+ECkHQV0LszVgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADwN1kQAAEVb1GxAAAAAElFTkSuQmCC")
+                    # same params as shell_tests.rs (data = base64 PNG, width in points); the picture sits just left of the caret
+                    try: s.hook("insert.picture", data="iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAQ0lEQVR4nO3PQQ0AIBDAMMC/5+ECkHQV0LszVgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADwN1kQAAEVb1GxAAAAAElFTkSuQmCC", width=100)
                     except AssertionError as e: print(f"  [{tag}] insert.picture: {e}", flush=True)
-                    time.sleep(2); pic = (s.snapshot("targets") or {}).get("picture")
-                    res["picture-present"] = bool(pic)
-                    if pic: menu("picture", pic, ["Crop image", "Size and rotation", "Replace image", "Reset image"])
+                    time.sleep(2); c = caret()
+                    res["picture-present"] = bool(c) and c.get("h", 0) > 40
+                    if not res["picture-present"]: print(f"  [{tag}] caret after picture: {c}", flush=True)
+                    # picture spans from the caret before it to the caret after it: click the middle
+                    s.key("Left"); time.sleep(0.6); c0 = caret(); s.key("Right"); time.sleep(0.6)
+                    if c and c0: menu("picture", ((c0["x"] + c["x"]) / 2, c["y"] + c["h"] / 2), ["Crop image", "Size and rotation", "Replace image", "Reset image"])
                     smoke("docs-1280")
                     # 640 wide: text menu still opens, smoke still works
-                    s.pg.set_viewport_size({"width": 640, "height": 800}); time.sleep(2); c = caret()
+                    s.pg.set_viewport_size({"width": 640, "height": 800}); time.sleep(2)
+                    s.key("ctrl+Home"); s.key("End"); time.sleep(0.8); c = caret()
                     res["640-caret"] = bool(c)
-                    if c: menu("text640", (min(c["x"], 600) - 20, c["y"] + c["h"] / 2), ["Copy"])
+                    if c: menu("text640", (c["x"] - 60, c["y"] + c["h"] / 2), ["Copy"])
                     s.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(2)
                     # B1 File menu order
                     s.click_text("menu:File"); time.sleep(1)
@@ -119,22 +128,30 @@ def run(base, testn):
                     s.shot(f"{tag}-docs-file"); s.key("Escape")
                     # Sheets cell menu for the stacked crop
                     s.open("sheets"); time.sleep(4)
-                    a = (s.snapshot("active") or {}).get("activeXY") or (s.snapshot("cells") or {})
-                    sx, sy = (a if isinstance(a, list) else (300, 300))
-                    s.right_click_xy(sx, sy); time.sleep(1.5); s.shot(f"{tag}-sheets-menu"); s.key("Escape")
+                    a = s.wait_for(lambda: s.snapshot("activeXY"), 10)
+                    res["sheets-cell"] = bool(a)
+                    assert a, "no activeXY in the Sheets snapshot"
+                    t0 = set(s.snapshot("targets") or {})
+                    s.right_click_xy(*a); time.sleep(1.5)
+                    # Sheets names its menu rows by label (no "context: " prefix): the rows are the targets the click added
+                    srows = s.wait_for(lambda: {k: v for k, v in (s.snapshot("targets") or {}).items() if k not in t0}, 8) or {}
+                    res["sheets-menu"] = bool(srows)
+                    if not srows: print(f"  [{tag}] sheets menu targets: {sorted(s.snapshot('targets') or {})[:20]}", flush=True)
+                    s.pg.screenshot(path=f"shots/{tag}-sheets-menu.png", clip=clip_rect(crop_box(srows))) if srows else s.shot(f"{tag}-sheets-menu")
+                    s.key("Escape")
                     for n in ("text", "spell", "table", "picture"):
                         p = f"shots/{tag}-docs-{n}.png"
                         if os.path.exists(p): stack("shots", f"{tag}-stack-{n}", p, f"shots/{tag}-sheets-menu.png")
                     if theme == "light":
                         # B2 Settings from Docs
                         s.open("docs"); time.sleep(3); s.click_xy(*page_xy(s)); typ("bin me"); time.sleep(4)
-                        s.click_text("menu:File"); s.click_text("Settings"); time.sleep(6)
+                        s.click_text("menu:File"); s.click_text("Settings"); time.sleep(6); s.hookname = "starsheets"
                         res["settings-drive"] = "/docs" not in s.pg.url and bool(s.wait_text("tab:Appearance", 15) or s.wait_text("Settings", 5))
                         s.shot(f"{tag}-settings")
                         # B3 Move to bin from a new doc
                         s.open("docs"); time.sleep(3); name = f"binme{int(time.time())}"
                         s.click_xy(*page_xy(s)); typ(name); time.sleep(5)
-                        s.click_text("menu:File"); s.click_text("Move to bin"); time.sleep(6)
+                        s.click_text("menu:File"); s.click_text("Move to bin"); time.sleep(6); s.hookname = "starsheets"
                         res["bin-drive"] = "/docs" not in s.pg.url
                         s.shot(f"{tag}-after-bin"); res["bin-undo"] = s.wait_text("Undo", 10)
                         s.hook("home:bin", on=True); time.sleep(3)
