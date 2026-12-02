@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T07:28:04Z
+# Last updated: 2026-12-02T07:59:26Z
 """Card 170 mockup gates B + C, the PHOTOS steps (verify helper), with real input. Seed first: card170_seed.py.
 Usage: card170_gate_photos_input.py URL [--browser chromium|firefox] [--width 1280|960]
 (ships itself to CT105 under xvfb; shots come back to ~/.cache/starbase-shots/c170vP)
@@ -30,6 +30,23 @@ def main():
         sz = lambda: s.snapshot("target_sizes") or {}
         ph = lambda: s.snapshot("home.photos") or {}
         s.sign_in("ada")
+        # Frame 15 truth (c170v-P4): make sure ada has starred pictures, then count them from the server's
+        # own listing (ctx.request is not caught by the route below). A 0 here would compare nothing = FAIL.
+        s.ctx.request.post(base.rstrip("/") + "/api/login", data=json.dumps({"username": "ada", "password": "adapassword"}),
+                           headers={"content-type": "application/json"})
+        lib = s.ctx.request.get(base.rstrip("/") + "/api/photos?all=1&sort=taken&desc=1").json()
+        def pics_of(j):  # the listing's picture list, whatever key it sits under; missing = FAIL below
+            if isinstance(j, list): return [p for p in j if isinstance(p, dict) and "id" in p]
+            for v in (j.values() if isinstance(j, dict) else []):
+                if isinstance(v, list) and v and isinstance(v[0], dict) and "id" in v[0]: return v
+            print("no picture list in api/photos:", str(j)[:300], flush=True); return []
+        pics = pics_of(lib)
+        for p in [p for p in pics if not p.get("starred")][:max(0, 2 - sum(1 for p in pics if p.get("starred")))]:
+            s.ctx.request.post(base.rstrip("/") + f"/api/files/{p['id']}/star", data=json.dumps({"on": True}),
+                               headers={"content-type": "application/json"})
+        lib = s.ctx.request.get(base.rstrip("/") + "/api/photos?all=1&sort=taken&desc=1").json()
+        fav_truth = sum(1 for p in pics_of(lib) if p.get("starred"))
+        print("favourites on the server:", fav_truth, flush=True)
         held = []
         seen = []  # every photos request the page makes (Firefox: the route caught none in c170u-C)
         s.pg.on("request", lambda r: seen.append(r.url.split("/", 3)[-1][:80]) if "photos" in r.url else None)
@@ -74,6 +91,8 @@ def main():
         # (a number, not null; never opened in this session, so the tab is still All photos).
         rec("C2 frame 15: Favourites count shown without opening Favourites",
             isinstance(mc2.get("favourites"), int) and ph().get("tab") != "favourites", mc2)
+        rec("C2 frame 15: Favourites count = the server's starred count (> 0)",
+            fav_truth > 0 and mc2.get("favourites") == fav_truth, [fav_truth, mc2.get("favourites")])
     # ---- B1 + B4
     with Session(br, base=base, theme="dark") as s:
         tg = lambda: s.snapshot("targets") or {}
