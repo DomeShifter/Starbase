@@ -76,14 +76,17 @@ pub fn start() {
                     // The server or the host page sends the presentation; an empty one meanwhile,
                     // which the first file takes the place of.
                     if link.is_some() || app_bridge.is_some() {
-                        if let Err(e) = app.start_for_host() {
-                            log::error!("new presentation: {e}");
+                        // The empty one is also what `?new=1` saves as the new file (`Link::open`), so it
+                        // starts in the shared default font too; a file that arrives replaces it.
+                        match app.start_for_host() {
+                            Ok(_) => crate::fonts::default_look(&mut app.session),
+                            Err(e) => log::error!("new presentation: {e}"),
                         }
                     } else if query_has("sample") {
                         if let Err(e) = deckcraft_engine::sample::open_sample(&mut app.session) {
                             log::error!("sample deck: {e}");
                         }
-                    } else if let Err(e) = app.run("file.new", serde_json::json!({})) {
+                    } else if let Err(e) = app.run("file.new", serde_json::json!({})).map(|_| crate::fonts::default_look(&mut app.session)) {
                         log::error!("new presentation: {e}");
                     }
                     if let Some(link) = &link {

@@ -1529,7 +1529,7 @@ pub(crate) mod tests {
         let app = Arc::new(App {
             store,
             base: dir.clone(),
-            lock: Mutex::new(()),
+            lock: &crate::store::LOCK,
             location: String::new(),
             auth,
             site: None,
@@ -2036,7 +2036,7 @@ pub(crate) mod tests {
         let app = Arc::new(App {
             store,
             base: dir.clone(),
-            lock: Mutex::new(()),
+            lock: &crate::store::LOCK,
             location: String::new(),
             auth: false,
             site: None,
@@ -2082,7 +2082,7 @@ pub(crate) mod tests {
             Arc::new(App {
                 store: store(),
                 base: dir.clone(),
-                lock: Mutex::new(()),
+                lock: &crate::store::LOCK,
                 location: String::new(),
                 auth: false,
                 site: None,

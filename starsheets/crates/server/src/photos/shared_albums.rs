@@ -19,7 +19,8 @@
 //!   `add` `{"files"}` (Editor: only pictures I may see myself, never locked ones), `remove`
 //!   `{"files"}` (Editor: the files stay); `rename` `{"name"}`, `delete`, `members`
 //!   `{"members": [[username, role]]}` (the whole list, accounts on this server only) and
-//!   `settings` `{"show_places", "show_names"}` (Manager).
+//!   `settings` `{"show_places", "show_names", "link"}` (Manager). `link` on: anyone signed in to
+//!   this server who has the album's address opens it as a Viewer (Drive's "anyone with the link").
 
 use std::collections::{HashMap, HashSet};
 
@@ -52,6 +53,16 @@ impl Role {
         }
     }
 
+    /// The same role in the shared sharing rules' words (`starbase_design::share_rule`):
+    /// "Can view", "Can add photos" (an editor) and "Can manage" (an owner there).
+    fn shared(self) -> starbase_design::Role {
+        match self {
+            Role::Viewer => starbase_design::Role::Viewer,
+            Role::Editor => starbase_design::Role::Editor,
+            Role::Manager => starbase_design::Role::Owner,
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Role::Viewer => "viewer",
@@ -77,7 +88,12 @@ fn role_in(al: &Value, owner: &str, me: &str) -> Option<Role> {
     if me == owner {
         return Some(Role::Manager);
     }
-    members_of(al).into_iter().find(|(u, _)| u == me).map(|(_, r)| r)
+    // "Anyone signed in with the link" (card 127 step 10, as Drive's link setting): a Viewer.
+    members_of(al)
+        .into_iter()
+        .find(|(u, _)| u == me)
+        .map(|(_, r)| r)
+        .or_else(|| (!me.is_empty() && al["link"].as_bool() == Some(true)).then_some(Role::Viewer))
 }
 
 /// Whether guests see where the album's pictures were taken (`show_places`) or the names of the
@@ -201,7 +217,7 @@ pub(super) async fn open(app: &Shared, me: Option<auth::User>, owner: String, id
     mark_stars(&mut photos, &stars);
     send_json(
         &json!({
-            "id": al["id"], "owner": members[0]["username"], "name": al["name"], "role": role.name(), "members": members,
+            "id": al["id"], "owner": members[0]["username"], "name": al["name"], "role": role.name(), "members": members, "link": al["link"].as_bool() == Some(true),
             "show_places": shows(&al, "show_places"), "show_names": shows(&al, "show_names"), "photos": photos, "waiting": waiting,
         }),
         200,
@@ -220,27 +236,63 @@ fn set_added(al: &mut Value, file: &str, who: Option<&str>) {
     }
 }
 
-/// The new member list from `{"members": [[username, role]]}`: real accounts only, never the owner.
-fn new_members(a: &App, owner: &str, b: &Value) -> Result<Vec<Value>, Response<Body>> {
+/// The member list after a sharing request from someone with album role `you` (`mine`: they
+/// own it). Either a per-person diff `{"people": {username: "viewer" | "editor" | "manager" |
+/// "remove"}}` (card 159: only the people named change) or the whole list `{"members":
+/// [[username, role]]}` (the apps' old request: everyone left out is removed). Same rules as
+/// files (`starbase_design::share_rule`): "Can add photos" (editor) and up may share, up to
+/// their own role, never the owner, never someone above them. A deleted account never blocks a
+/// save: it is left as it was and named in the second list.
+fn new_members(a: &App, owner: &str, you: Role, mine: bool, al: &Value, b: &Value) -> Result<(Vec<Value>, Vec<String>), Response<Body>> {
+    use starbase_design::share_rule;
     let users: HashSet<String> = auth::users(&a.store).into_iter().map(|u| u.username).collect();
-    let mut out: Vec<(String, Role)> = Vec::new();
-    for m in b["members"].as_array().ok_or_else(|| error(400, "Send the members as a list."))? {
-        let (Some(u), Some(r)) = (m[0].as_str(), m[1].as_str().and_then(Role::parse)) else {
-            return Err(error(400, "Each member is a username and a role: viewer, editor or manager."));
-        };
-        if u == owner {
-            return Err(error(400, "The album's owner is always a Manager and can't be changed or removed."));
+    let bad_role = || error(400, "Each member is a username and a role: viewer, editor or manager.");
+    let mut out = members_of(al);
+    let mut want: Vec<(String, Option<Role>)> = Vec::new();
+    if let Some(people) = b["people"].as_object() {
+        for (u, r) in people {
+            let r = r.as_str().unwrap_or("");
+            want.push((u.clone(), if r == "remove" { None } else { Some(Role::parse(r).ok_or_else(bad_role)?) }));
         }
-        if !users.contains(u) {
+    } else {
+        let mut sent = Vec::new();
+        for m in b["members"].as_array().ok_or_else(|| error(400, "Send the members as a list."))? {
+            let (Some(u), Some(r)) = (m[0].as_str(), m[1].as_str().and_then(Role::parse)) else { return Err(bad_role()) };
+            sent.push((u.to_string(), Some(r)));
+        }
+        want.extend(out.iter().filter(|(u, _)| !sent.iter().any(|(x, _)| x == u)).map(|(u, _)| (u.clone(), None)));
+        want.extend(sent);
+    }
+    let mut skipped = Vec::new();
+    for (u, to) in want {
+        if u == owner {
+            return Err(error(if mine { 400 } else { 403 }, "The album's owner is always a Manager and can't be changed or removed."));
+        }
+        let from = out.iter().find(|(x, _)| *x == u).map(|(_, r)| *r);
+        if to.is_some() && !users.contains(&u) {
+            if from.is_some() {
+                skipped.push(u);
+                continue;
+            }
             return Err(error(400, &format!("There's no account called {u} on this server.")));
         }
-        out.retain(|(x, _)| x != u);
-        out.push((u.to_string(), r));
+        // Taking a deleted account off needs no rank: it can't come back, and the whole-list request
+        // removes everyone left out (an Editor's old-style save must not 403 on a ghost Manager).
+        let ghost_out = to.is_none() && !users.contains(&u);
+        if !ghost_out {
+            share_rule::may_set_person(you.shared(), from.map(Role::shared), to.map(Role::shared)).map_err(|e| error(403, e))?;
+        }
+        match (from, to) {
+            (Some(x), Some(y)) if x == y => {}
+            (Some(_), Some(r)) => out.iter_mut().filter(|(x, _)| *x == u).for_each(|m| m.1 = r),
+            (None, Some(r)) => out.push((u, r)),
+            (_, None) => out.retain(|(x, _)| *x != u),
+        }
     }
     if out.len() > MAX_MEMBERS {
         return Err(error(400, "That's too many people for one album."));
     }
-    Ok(out.into_iter().map(|(u, r)| json!([u, r.name()])).collect())
+    Ok((out.into_iter().map(|(u, r)| json!([u, r.name()])).collect(), skipped))
 }
 
 pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, id: String, act: String, b: Value) -> Response<Body> {
@@ -249,12 +301,22 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
         let Some(me) = me else { return Err(not_found()) };
         let need = match act.as_str() {
             "star" => Role::Viewer,
-            "add" | "remove" => Role::Editor,
-            "rename" | "delete" | "members" | "settings" => Role::Manager,
+            // Sharing: "Can add photos" and up, up to their own role (card 159, new_members).
+            "add" | "remove" | "members" => Role::Editor,
+            "rename" | "delete" | "settings" => Role::Manager,
             _ => return Err(error(404, "not found")),
         };
         if role < need {
-            return Err(error(403, if need == Role::Editor { "Viewers can't change this album." } else { "Only the album's Managers can do that." }));
+            return Err(error(
+                403,
+                if act == "members" {
+                    starbase_design::share_rule::NOT_YOURS
+                } else if need == Role::Editor {
+                    "Viewers can't change this album."
+                } else {
+                    "Only the album's Managers can do that."
+                },
+            ));
         }
         // The delete and the places/names switches are the owner's own, like Google Photos.
         if matches!(act.as_str(), "delete" | "settings") && me.username != owner {
@@ -262,6 +324,7 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
         }
         let ids = ids_of(&b);
         let mut changed: Vec<String> = Vec::new();
+        let mut skipped: Vec<String> = Vec::new();
         match act.as_str() {
             "star" => {
                 // My own star, on pictures in this album that still show in it.
@@ -308,8 +371,18 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
                 }
                 all[at]["name"] = json!(n);
             }
-            "members" => all[at]["members"] = json!(new_members(a, &owner, &b)?),
+            "members" => {
+                let (list, gone) = new_members(a, &owner, role, me.username == owner, &all[at], &b)?;
+                all[at]["members"] = json!(list);
+                skipped = gone;
+            }
             "settings" => {
+                // "Anyone signed in with the link" is General access (Viewer): the shared rule decides.
+                if let Some(on) = b["link"].as_bool() {
+                    let now = (all[at]["link"].as_bool() == Some(true)).then_some(starbase_design::Role::Viewer);
+                    starbase_design::share_rule::may_set_general(role.shared(), now, on.then_some(starbase_design::Role::Viewer)).map_err(|e| error(403, e))?;
+                    all[at]["link"] = json!(on);
+                }
                 for k in ["show_places", "show_names"] {
                     if let Some(on) = b[k].as_bool() {
                         all[at][k] = json!(on);
@@ -325,7 +398,7 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
         }
         let al = &all[at];
         let out = json!({"id": al["id"], "name": al["name"], "count": files_of(al).len(), "added": if act == "add" { changed.len() } else { 0 }, "ids": changed,
-            "members": al["members"], "show_places": shows(al, "show_places"), "show_names": shows(al, "show_names")});
+            "members": al["members"], "show_places": shows(al, "show_places"), "show_names": shows(al, "show_names"), "link": al["link"].as_bool() == Some(true), "skipped": skipped});
         albums::save_for(a, &owner, all)?;
         Ok(out)
     })

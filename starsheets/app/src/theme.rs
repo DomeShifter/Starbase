@@ -127,6 +127,8 @@ pub fn sync_dark(ctx: &egui::Context, want: bool) {
         set_photo_dark(want);
         theme::apply(ctx, want);
         crate::house::install(ctx);
+        // The new look shows on the next frame even if nothing else moves.
+        ctx.request_repaint();
     }
 }
 

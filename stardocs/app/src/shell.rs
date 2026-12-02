@@ -1063,12 +1063,12 @@ pub fn docs_defaults(doc: &mut wordcraft_doc::Document) {
     crate::mystyles::apply_saved(doc);
 }
 
-/// Google Docs' look for a new blank document: Arial, 11 pt body text, and Arial for the
-/// headings too (WordCraft's Normal template uses Aptos 12 pt). The margins are already 1 inch
+/// The look of a new blank document: the shared default font ([`starbase_design::DEFAULT_FONT`],
+/// Roboto; card 143), 11 pt body text, and the same font for the headings too (WordCraft's Normal template uses Aptos 12 pt). The margins are already 1 inch
 /// (2.54 cm) all round in WordCraft's blank document; they are set again here so they stay so.
 pub fn docs_look(doc: &mut wordcraft_doc::Document) {
     use wordcraft_doc::styles::{BODY_FONT, HEADING_FONT};
-    const FONT: &str = "Arial";
+    const FONT: &str = starbase_design::DEFAULT_FONT;
     let styles = std::sync::Arc::make_mut(&mut doc.styles);
     styles.default_chr.font = Some(FONT.into());
     styles.default_chr.size = Some(11.0);
@@ -1235,6 +1235,7 @@ impl Shell {
             _ if link.view_only() => (SaveKind::ViewOnly, String::new()),
             Saved::Failed(why) => (SaveKind::Problem, why),
             Saved::Saving => (SaveKind::Saving, String::new()),
+            Saved::Offline => (SaveKind::Offline, starbase_design::save::OFFLINE_STATUS.to_string()),
             _ if app.session.dirty => (SaveKind::Unsaved, String::new()),
             Saved::Done | Saved::Nothing => (SaveKind::Saved, String::new()),
         };
@@ -1254,12 +1255,16 @@ impl Shell {
             Saved::Nothing => "nothing".to_string(),
             Saved::Saving => "saving".to_string(),
             Saved::Done => "saved".to_string(),
+            Saved::Offline => "offline".to_string(),
             Saved::Failed(why) => format!("failed: {why}"),
         });
         json!({
             "title": link.map(Link::name),
             "saved": saved,
             "notice": link.and_then(Link::notice),
+            // Card 174: the offline bar and the unsent-changes question (targets save:unsent-*).
+            "offlineBar": link.is_some_and(Link::offline).then_some(starbase_design::save::OFFLINE_BAR),
+            "unsent": link.and_then(Link::unsent_words),
             "saveIcon": link.map(|l| self.save_info(app, l).kind.word()),
             "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
             "header": self.header.as_ref().map(|(chip, shown, all, gap)| json!({"chip": chip, "menus_shown": shown, "menus": all, "gap": gap})),
@@ -1293,6 +1298,7 @@ impl Shell {
             "renaming": self.renaming,
             "dialogs": {
                 "share": self.share.is_open(),
+                "shareDialog": self.share.state(),
                 "versionHistory": self.history.open,
                 "nameVersion": self.history.naming(),
                 "shortcuts": self.shortcuts.open,
@@ -1385,41 +1391,7 @@ impl Shell {
         if self.flags.words {
             self.word_count.ui(app, ui.ctx());
         }
-        self.pages_control(app, ui.ctx());
         self.flags.sync(before);
-    }
-
-    /// The small "pages side by side" switch at the bottom right, as Word's status bar has: one
-    /// page, two, or as many as fit (View › Pages side by side). Print layout only.
-    fn pages_control(&mut self, app: &mut WordApp, ctx: &egui::Context) {
-        if app.session.view.mode != wordcraft_engine::layout::ViewMode::Print || app.session.view.read_mode {
-            return;
-        }
-        let mut picked = None;
-        egui::Area::new(egui::Id::unique("stardocs_pages_side_by_side"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-24.0, -16.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).inner_margin(egui::vec2(6.0, 3.0)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        let choices =
-                            [(Pages::One, "1", "one page per row"), (Pages::Two, "2", "two pages"), (Pages::Auto, "Auto", "as many as fit")];
-                        for (p, label, tip) in choices {
-                            let text = egui::RichText::new(label).size(12.0);
-                            let r = ui.selectable_label(self.flags.pages == p, text).on_hover_text(format!("Pages side by side: {tip}"));
-                            target(ui.ctx(), &format!("pages {label}"), r.rect);
-                            if r.clicked() {
-                                picked = Some(p);
-                            }
-                        }
-                    });
-                });
-            });
-        if let Some(p) = picked {
-            self.flags.pages = p;
-            p.choose(app);
-        }
     }
 
     /// View › Comments options › Show comment side-bar: Comments in the shared right-hand side
@@ -2080,17 +2052,16 @@ fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
         Mode::Suggesting => ("rate_review", "Suggesting"),
         Mode::Editing => ("edit", "Editing"),
     };
-    let text = RichText::new(label).size(14.0).color(chrome_palette().text_dim);
-    let button = match icons::icon(icon) {
-        Some(img) => Button::image_and_text(img, text),
-        None => Button::new(text),
-    };
+    let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+    let button = starbase_design::ui::dropdown_button(look, icons::icon(icon), label, 116.0);
     if !may_edit {
         let why = if commenting { "You can comment on this document but not change it" } else { "You can view this document but not change it" };
-        ui.add_enabled(false, button).on_disabled_hover_text(why);
+        let r = ui.add_enabled(false, button).on_disabled_hover_text(why);
+        target(ui.ctx(), "mode:dropdown", r.rect);
         return;
     }
-    let r = ui.add(button.corner_radius(4.0).min_size(vec2(116.0, 28.0)));
+    let r = ui.add(button);
+    target(ui.ctx(), "mode:dropdown", r.rect);
     let tip = match mode {
         Mode::Viewing => "Viewing: read or print the final document",
         Mode::Suggesting => "Suggesting: your edits show as suggestions others can accept",
@@ -2109,7 +2080,9 @@ fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
                 Some(img) => Button::image_and_text(img, text),
                 None => Button::new(text),
             };
-            if ui.add(item.selected(to == mode).min_size(vec2(300.0, 44.0))).clicked() {
+            let row = ui.add(item.selected(to == mode).min_size(vec2(300.0, 44.0)));
+            target(ui.ctx(), &format!("mode:{title}"), row.rect);
+            if row.clicked() {
                 set_mode(app, to);
                 ui.close();
             }
@@ -2153,7 +2126,9 @@ impl Shell {
             // A document on this computer (the desktop program's local mode): no Share.
             Some(l) if !l.can_share() => None,
             // Viewers and commenters: greyed with the note, never hidden (share_rule, James 2026-11-30).
-            Some(l) if !share_allowed(l.view_only(), l.comment_only()) => Some(false),
+            Some(l) if !starbase_design::share_rule::may_share(starbase_design::share_rule::role_from(l.view_only(), l.comment_only())) => {
+                Some(false)
+            }
             Some(_) => Some(true),
             None => Some(false),
         }
@@ -2368,6 +2343,37 @@ fn save_side(ctx: &egui::Context, id: &str) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = (ctx, id);
+}
+
+/// The save bars (card 174): "Offline: kept here, sent when you're back" while the server can't
+/// be reached, and "Unsent changes from Tuesday found · Discard / Send" when this browser kept
+/// some from an earlier visit. House parts only (message bar).
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn save_bars(ctx: &egui::Context, link: &Link) {
+    use starbase_design::{save, ui::message_bar};
+    let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+    if let Some(words) = link.unsent_words() {
+        let out = message_bar::choice_bar(ctx, look, &words, save::UNSENT_DISCARD, save::UNSENT_SEND);
+        if let Some(r) = out.bar {
+            target(ctx, "save:unsent", r);
+        }
+        if let Some(r) = out.action {
+            target(ctx, "save:unsent-discard", r);
+        }
+        if let Some(r) = out.second {
+            target(ctx, "save:unsent-send", r);
+        }
+        if out.action_clicked {
+            link.discard_unsent();
+        } else if out.second_clicked {
+            link.send_unsent();
+        }
+        return;
+    }
+    let out = message_bar::offline_bar(ctx, look, link.offline());
+    if let Some(r) = out.bar {
+        target(ctx, "save:offline-bar", r);
+    }
 }
 
 /// Remembers where a menu or menu entry was drawn, for the test hook's `targets`: real-click
@@ -2919,14 +2925,13 @@ impl Shell {
     }
 }
 
-/// The one Share rule (starbase_design::share_rule): only editors and owners may share.
-fn share_allowed(view_only: bool, comment_only: bool) -> bool {
-    !view_only && !comment_only
-}
-
 #[cfg(test)]
 mod share_rule_tests {
-    use super::share_allowed;
+    use starbase_design::share_rule::{may_share, role_from};
+
+    fn share_allowed(view_only: bool, comment_only: bool) -> bool {
+        may_share(role_from(view_only, comment_only))
+    }
 
     #[test]
     fn viewer_and_commenter_greyed_editor_enabled() {

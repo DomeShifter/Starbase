@@ -5,8 +5,12 @@
 
 /// A phone-width window (at 390 px the rows are shorter so more fit).
 pub(in crate::home) const PHONE_WIDTH: f32 = 520.0;
-/// Target row height on a desktop and on a phone, px.
-pub(in crate::home) const ROW_DESKTOP: f32 = 180.0;
+/// From this grid width the rows are the mockup's laptop height (card 170: 1280 window).
+pub(in crate::home) const WIDE_WIDTH: f32 = 800.0;
+/// Target row heights, px (card 170, the mockup's tile heights): a wide grid (1280: whole
+/// pictures about 5-6 across), a middle one (960 and 640 windows), and a phone.
+pub(in crate::home) const ROW_DESKTOP: f32 = 121.0;
+pub(in crate::home) const ROW_MIDDLE: f32 = 140.0;
 pub(in crate::home) const ROW_PHONE: f32 = 110.0;
 /// A ratio outside this is treated as this (a 1:50 sliver would otherwise own a whole row).
 const MIN_RATIO: f32 = 0.2;
@@ -14,7 +18,13 @@ const MAX_RATIO: f32 = 5.0;
 
 /// The target row height for a grid `width` wide.
 pub(in crate::home) fn target_for(width: f32) -> f32 {
-    if width < PHONE_WIDTH { ROW_PHONE } else { ROW_DESKTOP }
+    if width < PHONE_WIDTH {
+        ROW_PHONE
+    } else if width < WIDE_WIDTH {
+        ROW_MIDDLE
+    } else {
+        ROW_DESKTOP
+    }
 }
 
 /// One row: pictures `start..end`, all `height` tall.
@@ -119,7 +129,7 @@ mod tests {
 
     #[test]
     fn phone_rows_are_shorter_and_offsets_add_up() {
-        assert_eq!((target_for(390.0), target_for(1200.0)), (110.0, 180.0));
+        assert_eq!((target_for(390.0), target_for(1200.0)), (ROW_PHONE, ROW_DESKTOP));
         let all = rows(&[1.0, 1.0, 1.0, 1.0, 1.0, 1.0], 390.0, 110.0, GAP);
         let (tops, total) = offsets(&all, GAP);
         assert_eq!(tops[0], 0.0);

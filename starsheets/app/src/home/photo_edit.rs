@@ -1320,15 +1320,15 @@ impl Editor {
     fn adjust_panel(&mut self, ui: &mut Ui) {
         house::caps(ui, "Quick fixes");
         ui.horizontal_wrapped(|ui| {
-            let auto =
-                ui.add(house::quiet_with(None, "Auto fix", false)).on_hover_text("Set brightness, contrast and colour balance from the picture");
+            let auto = ui.add(quick_fix("Auto fix", false)).on_hover_text("Set brightness, contrast and colour balance from the picture");
             self.hits[0] = Some(auto.rect);
             house::target(ui.ctx(), "photo_edit:auto", auto.rect);
             if auto.clicked() {
                 self.auto();
             }
             let possible = self.red_eye_possible();
-            let (clicked, rect) = chip_rect(ui, "Red eye", self.red_eye_on && possible);
+            let red = ui.add(quick_fix("Red eye", self.red_eye_on && possible));
+            let (clicked, rect) = (red.clicked(), red.rect);
             self.hits[1] = Some(rect);
             house::target(ui.ctx(), "photo_edit:red_eye", rect);
             if clicked && possible {
@@ -1701,68 +1701,29 @@ fn drag_crop(c: Crop, g: Grab, dx: f32, dy: f32, aspect: Option<f32>, frame: f32
 /// stops (-5..+5), so it is shown times 20.
 fn shown(exposure: bool, v: f32) -> String {
     let v = if exposure { v * 20.0 } else { v };
-    format!("{:+}", v.round() as i32)
+    match v.round() as i32 {
+        0 => "0".to_string(),
+        n => format!("{n:+}"),
+    }
 }
 
-/// A slider row: the label, its value at the right, the slider under them. A double click puts
-/// it back to `default`. True when the value changed.
+/// A slider row: the label, its value at the right, the shared slider under them (filled from
+/// the middle when the range crosses 0). A double click puts it back to `default`. True when the
+/// value changed.
 fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, min: f32, max: f32, (default, step): (f32, f64), fmt: impl Fn(f32) -> String) -> (bool, Rect) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(house::BODY).color(theme::text()));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(fmt(*v)).size(house::NOTE).color(theme::text_dim()));
-        });
-    });
-    let before = *v;
-    let w = ui.available_width();
-    let r = ui.scope(|ui| {
-        ui.spacing_mut().slider_width = w;
-        // The rail is dim; the fill (from the middle mark) and the handle are painted below.
-        let vis = &mut ui.visuals_mut().widgets;
-        for s in [&mut vis.inactive, &mut vis.hovered, &mut vis.active] {
-            s.bg_fill = Color32::from_white_alpha(46);
-            s.fg_stroke = Stroke::new(1.0, paint::accent());
-        }
-        // One arrow press moves one step; Shift adds nine more (below).
-        ui.add(egui::Slider::new(v, min..=max).step_by(step).show_value(false).trailing_fill(false).text(""))
-    });
-    let r = r.inner.on_hover_text("Double-click to reset");
-    r.widget_info(|| egui::WidgetInfo::slider(true, *v as f64, label));
-    if r.double_clicked() {
-        *v = default;
-    }
-    // A mouse press focuses the slider, so a click and then the arrow keys nudges it (a bare egui slider only takes focus from Tab).
-    if r.is_pointer_button_down_on() || r.clicked() {
-        r.request_focus();
-    }
-    if r.has_focus() {
-        let (dir, shift) = r.ctx.input(|i| {
-            let n = i.key_pressed(egui::Key::ArrowRight) as i32 + i.key_pressed(egui::Key::ArrowUp) as i32
-                - i.key_pressed(egui::Key::ArrowLeft) as i32
-                - i.key_pressed(egui::Key::ArrowDown) as i32;
-            (n, i.modifiers.shift)
-        });
-        if dir != 0 && shift {
-            *v = (*v + dir as f32 * 9.0 * step as f32).clamp(min, max);
-        }
-    }
-    // Fill from the middle mark to the handle, then the handle on top of it.
-    let radius = r.rect.height() / 2.5;
-    let (x0, x1) = (r.rect.left() + radius, r.rect.right() - radius);
-    let at = |val: f32| x0 + (x1 - x0) * ((val - min) / (max - min)).clamp(0.0, 1.0);
-    let centred = min < 0.0 && max > 0.0;
-    let (mid, now) = (at(if centred { 0.0 } else { min }), at(*v));
-    let y = r.rect.center().y;
-    let p = ui.painter_at(r.rect.expand(2.0));
-    p.rect_filled(Rect::from_min_max(pos2(mid.min(now), y - 2.0), pos2(mid.max(now), y + 2.0)), 0.0, paint::accent());
-    if centred {
-        p.line_segment([pos2(mid, y - 5.0), pos2(mid, y + 5.0)], Stroke::new(1.0, Color32::from_white_alpha(110)));
-    }
-    p.circle_filled(pos2(now, y), radius + if r.hovered() || r.dragged() { 1.0 } else { 0.0 }, paint::accent());
-    (*v != before, r.rect)
+    use starbase_design::ui as dui;
+    let slider = dui::Slider::new(label, min, max).step(step).reset(default).fill(dui::Fill::Centre).colours(dui::DARK_RAIL, paint::accent());
+    let r = dui::slider_row(ui, (theme::text(), theme::text_dim()), label, &fmt(*v), slider, v);
+    (r.changed(), r.rect)
 }
 
 /// A pill-shaped choice (aspect presets, Red eye): the shared quiet button, lit when `on`.
+/// A Quick fixes button: the house outlined pill in the editor's accent, filled while it is on.
+fn quick_fix(label: &str, on: bool) -> starbase_design::ui::Pill {
+    let pill = house::secondary_in(label, paint::accent());
+    if on { pill.fill(paint::accent().gamma_multiply(0.25)) } else { pill }
+}
+
 fn chip_rect(ui: &mut Ui, label: &str, on: bool) -> (bool, Rect) {
     let r = ui.add(house::quiet_with(None, label, on));
     (r.clicked(), r.rect)
@@ -2179,7 +2140,9 @@ mod tests {
         let ctx = egui::Context::default();
         let mut ed = Editor::open(&ctx, &store, "p1", "pic.jpg");
         ed.set_source(&egui::ColorImage::new([64, 48], vec![Color32::from_rgb(120, 90, 60); 64 * 48]));
-        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+        // 1/60 s a frame, so two quick clicks fit egui's 0.3 s double-click window (the default
+        // step is 0.5 s a frame).
+        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0).build_ui_state(
             |ui, st: &mut St| {
                 let o = st.ed.ui(ui.ctx(), &st.store);
                 if o != Outcome::Open {
@@ -2229,6 +2192,49 @@ mod tests {
         ed.do_undo();
         assert_eq!(ed.edits.shadows, 0);
         assert!(ed.test_run(&c, &store, "slider", &json!({"key": "nope", "value": 1})).is_err());
+    }
+
+    #[test]
+    fn the_shared_slider_takes_shift_arrows_and_a_double_click_resets_it() {
+        use egui::accesskit::Role;
+        let mut h = harness(reply(true, &[]));
+        h.state_mut().ed.tab = Tab::Adjust;
+        h.run();
+        let at = h.get_by_role_and_label(Role::Slider, "Contrast").rect().center();
+        // A press focuses it (and sets the value under the pointer); then the arrows nudge it.
+        press(&mut h, at, true);
+        press(&mut h, at, false);
+        let v0 = h.state().ed.edits.contrast;
+        h.key_press(Key::ArrowRight);
+        h.run();
+        let v1 = h.state().ed.edits.contrast;
+        assert_eq!(v1 - v0, 1, "{v0} -> {v1}");
+        h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowLeft);
+        h.run();
+        let v2 = h.state().ed.edits.contrast;
+        assert_eq!(v1 - v2, 10, "Shift = ten steps: {v1} -> {v2}");
+        // Move it away from 0, then a double click puts it back.
+        for _ in 0..3 {
+            h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+            h.run();
+        }
+        assert_ne!(h.state().ed.edits.contrast, 0);
+        let off = at + egui::vec2(40.0, 0.0);
+        // One frame per event (see `click_step`): a press held over many frames is not a click.
+        for _ in 0..2 {
+            click_step(&mut h, off, true);
+            click_step(&mut h, off, false);
+        }
+        h.run();
+        assert_eq!(h.state().ed.edits.contrast, 0, "double click resets");
+    }
+
+    /// Like `press` but one frame only: `run()` keeps stepping while the hover tip repaints, and
+    /// a double click must fit in egui's 0.3 s window.
+    fn click_step(h: &mut Harness<'static, St>, at: egui::Pos2, down: bool) {
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE });
+        h.step();
     }
 
     fn press(h: &mut Harness<'static, St>, at: egui::Pos2, down: bool) {

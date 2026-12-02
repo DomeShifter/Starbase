@@ -643,7 +643,7 @@ fn current(app: &SheetApp) -> Current {
         Some(st) => {
             Current { font: st.font.name.clone(), size: st.font.size, zoom, bold: st.font.bold, italic: st.font.italic, strike: st.font.strike }
         }
-        None => Current { font: "Arial".into(), size: 10.0, zoom, bold: false, italic: false, strike: false },
+        None => Current { font: starbase_design::DEFAULT_FONT.into(), size: 10.0, zoom, bold: false, italic: false, strike: false },
     }
 }
 
@@ -2234,7 +2234,7 @@ mod tests {
 /// commenters (their save state is View only) and files that can't be shared; enabled otherwise.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 fn share_state(viewer: bool, shareable: bool) -> starbase_design::header::Share {
-    starbase_design::header::Share { enabled: !viewer && shareable, shared_with: None }
+    starbase_design::share_rule::button(starbase_design::share_rule::role_from(viewer, false), shareable)
 }
 
 #[cfg(test)]

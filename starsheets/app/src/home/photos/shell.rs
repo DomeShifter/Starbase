@@ -101,7 +101,9 @@ pub(in crate::home) struct Shell {
 impl Default for Shell {
     fn default() -> Shell {
         Shell {
-            scope: Scope::Folder,
+            // Photos opens on the Library: every picture (card 181: it used to open on the top
+            // folder alone, which is empty when the pictures sit in subfolders).
+            scope: Scope::All,
             scope_root: None,
             types: [false; 7],
             query: String::new(),
@@ -543,7 +545,8 @@ impl Home {
     fn fill_photo_tree(&mut self, root: &str) {
         let mine = self.photos.alb.tab == Tab::MyFiles;
         let extras = if mine { Vec::new() } else { self.photo_extras.clone() };
-        let mut folders: Vec<(String, Section, Access)> = Vec::new();
+        // "My files" first, its folders one level under it (card 170, mockup A).
+        let mut folders: Vec<(String, Section, Access)> = vec![(root.to_string(), Section::Yours, Access::OnlyYou)];
         for e in &extras {
             if !under(e, root) && self.folder(e).is_none() {
                 folders.push((e.clone(), Section::Server, Access::OnlyYou));
@@ -562,8 +565,11 @@ impl Home {
         // Counts on every row, My files too (mockup A); the note "Counts include subfolders" follows.
         let counts = self.photos.counts.as_ref();
         self.photos.ftree.nodes = picture_nodes(&folders, counts);
+        if let Some(top) = self.photos.ftree.nodes.iter_mut().find(|n| n.id == root) {
+            top.name = "My files".to_string();
+        }
         let library = self.photos.shell.scope == Scope::All;
-        self.photos.ftree.selected = if library { None } else { self.photo_folder().filter(|p| p != root) };
+        self.photos.ftree.selected = if library { None } else { self.photo_folder() };
     }
 
     /// Opens a folder from the tree or the crumbs, with the remembered switch side.
@@ -584,11 +590,13 @@ impl Home {
     /// the count line. Library (everything) has no folder, so the switch is off there.
     fn photo_place_ui(&mut self, ui: &mut Ui) {
         self.photos.header_count = None;
+        self.head_shown = serde_json::Value::Null;
         if self.photos.alb.tab != Tab::Photos {
             return;
         }
         let (Some(root), Some(current)) = (self.photos_root().map(str::to_string), self.photo_folder()) else { return };
-        let library = self.photos.shell.scope == Scope::All || current == root;
+        // My files itself is a folder view (Library › My files), not the whole library.
+        let library = self.photos.shell.scope == Scope::All;
         let mut parts = vec!["Library".to_string()];
         let mut paths = vec![root.clone()];
         if !library {
@@ -605,33 +613,29 @@ impl Home {
         }
         let ctx = ui.ctx().clone();
         let side = self.photos.tree_scope(&self.store);
-        let count = if library {
-            None
-        } else {
-            self.photos
-                .counts
-                .as_ref()
-                .map(|c| {
-                    let all = c.iter().filter(|(k, _)| under(k, &current)).map(|(_, n)| *n).sum();
-                    foldertree::count_both(c.get(&current).copied().unwrap_or(0), all, ("picture", "pictures"))
-                })
-                // Counts not loaded yet (opened straight into a folder): the grid's own number, on the chip row.
-                .or_else(|| Some(foldertree::count_line(side, self.photos.pics.len() as u64, self.photos.pics.len() as u64, ("picture", "pictures"))))
-        };
+        // Both numbers, the switch's side first; one when there are no subfolders. Counts not
+        // loaded yet (opened straight into a folder): the grid's own number, "counting subfolders…".
+        let counts = self.photos.counts.as_ref();
+        let here = counts.map_or(self.photos.pics.len() as u64, |c| c.get(&current).copied().unwrap_or(0));
+        let all = counts.map(|c| c.iter().filter(|(k, _)| under(k, &current)).map(|(_, n)| *n).sum::<u64>());
+        let count = (!library).then(|| foldertree::count_line(side, here, all, ("picture", "pictures"), foldertree::Who::Me));
+        let empty = !library && foldertree::is_empty(here, all);
         let access = (!library).then(|| self.access_of(&current));
         let title = parts.pop().unwrap_or_default();
-        let out = foldertree::head_ui(
-            ui,
-            "photos",
-            foldertree::Head {
-                crumbs: &parts,
-                title: &title,
-                access,
-                count: count.clone(),
-                scope: Some((side, !library)),
-                share: access.map(|a| foldertree::share_blocked(a, foldertree::Load::Ready).is_none()),
-            },
-        );
+        let why = access.and_then(|a| foldertree::share_blocked(a, foldertree::Load::Ready));
+        let head = foldertree::Head {
+            crumbs: &parts,
+            title: &title,
+            access,
+            count: count.clone(),
+            scope: Some((side, !library)),
+            share: access.map(|_| why.is_none()),
+            empty,
+            reason: why,
+            note: None,
+        };
+        self.head_shown = head.snapshot();
+        let out = foldertree::head_ui(ui, "photos", head);
         self.photos.header_count = count;
         if let Some(i) = out.crumb {
             if i == 0 {

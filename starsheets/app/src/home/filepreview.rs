@@ -828,6 +828,9 @@ mod tests {
                     // The desktop app shows only pictures and text itself.
                     let here = if cfg!(target_arch = "wasm32") || matches!(want, Shown::Image | Shown::Text) { *want } else { Shown::None };
                     assert_eq!(shown_as(&name).here(), here, "{name}");
+                    // One picture list: every picture this preview draws opens in Photos' viewer instead
+                    // (card 126: an AVIF used to reach the older picture viewer here).
+                    assert_eq!(super::super::items::photo_preview(&name), *want == Shown::Image, "{name}");
                 }
             }
         }

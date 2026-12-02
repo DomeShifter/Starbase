@@ -23,6 +23,7 @@ mod empty;
 mod justify;
 mod locked;
 mod map;
+pub(super) use map::mini_map_shown;
 mod people;
 mod pick;
 pub(crate) mod scan;
@@ -250,6 +251,8 @@ pub(super) enum Got {
     /// accounts on this server.
     AlbumMembers(String, Json),
     AlbumUsers(Json),
+    /// The album made to share several pictures (card 127 step 10).
+    ShareNew(Json),
     /// An album changed: ask again.
     Changed,
     /// A person changed (people.rs): what the opened one is called now.
@@ -481,7 +484,8 @@ impl Default for PhotoMode {
             hint_dismissed: false,
             hint_shown: false,
             folder: None,
-            sub: false,
+            // With the Library (`Shell::default`'s scope).
+            sub: true,
             newest_first: true,
             pics: Vec::new(),
             open_when_listed: None,
@@ -616,6 +620,13 @@ impl PhotoMode {
     fn push(inbox: &Arc<Mutex<Vec<Got>>>, ctx: &egui::Context, g: Got) {
         inbox.lock().unwrap_or_else(|e| e.into_inner()).push(g);
         ctx.request_repaint();
+    }
+
+    /// Back to the Library (every picture, no folder): how Photos opens.
+    pub(in crate::home) fn open_library(&mut self) {
+        self.shell.scope = shell::Scope::All;
+        self.sub = true;
+        self.reset_folder();
     }
 
     pub(super) fn reset_folder(&mut self) {
@@ -859,7 +870,12 @@ impl PhotoMode {
         got.append(&mut self.library_inbox.lock().unwrap_or_else(|e| e.into_inner()));
         for g in got {
             match g {
-                Got::Cards(t, v) => self.alb.take_cards(t, &v),
+                Got::Cards(t, v) => {
+                    self.alb.take_cards(t, &v);
+                    if t == albums::Tab::Albums {
+                        self.open_linked(ctx, store);
+                    }
+                }
                 Got::Map(v) => self.map.take(&v),
                 Got::PersonPics(id, v) => {
                     let ids = Self::parse_pics(&v).into_iter().map(|p| p.id).collect();
@@ -874,6 +890,7 @@ impl PhotoMode {
                 Got::Opened(t, key, v) => self.take_opened(t, &key, &v),
                 Got::AlbumMembers(key, v) => self.alb.share.take_members(&key, &v),
                 Got::AlbumUsers(v) => self.alb.share.take_users(&v),
+                Got::ShareNew(v) => self.share_new(ctx, store, &v),
                 Got::Dups(f, v) => self.dups.take(&f, &v),
                 Got::Changed => self.alb.changed(ctx, store, &self.library_inbox),
                 Got::PersonIs(id) => self.people_changed(ctx, store, id),
@@ -1033,6 +1050,12 @@ impl PhotoMode {
         self.want_id(ctx, store, &id, v.as_deref(), size);
     }
 
+    /// Whether picture `id` (outside the library: opened from Drive) is one the browser decodes
+    /// itself because the server can't draw it ([`super::items::browser_drawn`]).
+    fn browser_drawn(&self, id: &str) -> bool {
+        !self.in_library() && self.pics.iter().any(|p| p.id == id && super::items::browser_drawn(&p.name))
+    }
+
     /// The same for a picture by its id and content tag (an album's cover).
     pub fn want_id(&mut self, ctx: &egui::Context, store: &Backend, id: &str, v: Option<&str>, size: u32) {
         let k: Key = (id.to_string(), size);
@@ -1051,7 +1074,8 @@ impl PhotoMode {
         } else if size == ORIGINAL && self.alb.pass.contains_key(id) {
             // Shared with me through an album: the album pass gives the screen size, not the file.
             format!("api/photos/thumb/{id}/{SCREEN}?v={}", v.unwrap_or(""))
-        } else if size == ORIGINAL {
+        } else if size == ORIGINAL || self.browser_drawn(id) {
+            // AVIF from Drive: the server has no copy of it, the browser decodes the file (at `size`).
             format!("api/files/{id}/raw")
         } else if self.browse_my_files() && size == SMALL {
             // Pictures show whole (the Photos timeline's look), not as the Drive's cropped card tile;
@@ -1085,6 +1109,7 @@ impl PhotoMode {
         self.asking.insert(k.clone());
         self.image_requests += 1;
         let max = ctx.input(|inp| inp.max_texture_side).min(8192) as u32;
+        let max = if size != ORIGINAL && self.browser_drawn(id) { max.min(size) } else { max };
         let inbox = if id.starts_with("face/") { self.library_inbox.clone() } else { self.inbox.clone() };
         let ctx2 = ctx.clone();
         store.call(
@@ -1354,6 +1379,7 @@ impl PhotoMode {
             self.sel_bar_ui(ui, store);
         }
         self.pick_ui(ui, store);
+        self.alb.share.ui(ui.ctx(), store, &self.library_inbox);
         self.upload_ui(ui);
         ui.add_space(house::S);
         self.search_chips_ui(ui, store);
@@ -1906,10 +1932,12 @@ mod tests {
 
     /// Remembers settings like a browser's local storage; nothing else.
     #[derive(Default)]
-    struct Settings(std::cell::RefCell<HashMap<String, String>>);
+    struct Settings(std::cell::RefCell<HashMap<String, String>>, std::cell::RefCell<Vec<String>>);
 
     impl crate::store::Store for Settings {
-        fn call(&self, _: &egui::Context, _: crate::store::Method, _: &str, _: Option<Vec<u8>>, _: crate::store::Done) {}
+        fn call(&self, _: &egui::Context, _: crate::store::Method, url: &str, _: Option<Vec<u8>>, _: crate::store::Done) {
+            self.1.borrow_mut().push(url.to_string());
+        }
         fn open(&self, _: &str, _: &str) -> Result<(), String> {
             Ok(())
         }
@@ -1929,6 +1957,27 @@ mod tests {
         fn has_photos(&self) -> bool {
             true
         }
+    }
+
+    /// Card 181: a fresh Photos (any width) lists the whole Library, not the top folder alone
+    /// (which held no pictures of its own, so it said "No photos yet" until "Show all photos").
+    #[test]
+    fn photos_first_lists_the_whole_library() {
+        let ctx = egui::Context::default();
+        let settings = std::rc::Rc::new(Settings::default());
+        let store = Backend(settings.clone());
+        let mut pm = PhotoMode::default();
+        assert_eq!(pm.shell.scope, shell::Scope::All);
+        pm.list(&ctx, &store, "ada/Photos");
+        let calls = settings.1.borrow();
+        assert!(calls.iter().any(|u| u.starts_with("api/photos?all=1")), "{calls:?}");
+        assert!(!calls.iter().any(|u| u.starts_with("api/photos?folder=")), "{calls:?}");
+        drop(calls);
+        // Back from a folder: entering Photos again starts on the Library too.
+        pm.shell.scope = shell::Scope::Folder;
+        pm.sub = false;
+        pm.open_library();
+        assert_eq!((pm.shell.scope, pm.sub, pm.folder.as_deref()), (shell::Scope::All, true, None));
     }
 
     #[test]

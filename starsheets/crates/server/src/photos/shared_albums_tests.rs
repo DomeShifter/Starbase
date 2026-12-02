@@ -44,7 +44,7 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
     let app: Shared = Arc::new(crate::App {
         store: s,
         base: root.clone(),
-        lock: std::sync::Mutex::new(()),
+        lock: &crate::store::LOCK,
         location: "here".into(),
         auth: true,
         site: None,
@@ -166,12 +166,21 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
         "Bob's star is his own"
     );
 
-    // Editor: adds only pictures she may see herself; can't rename, share or change settings.
+    // Editor ("Can add photos"): adds only pictures she may see herself; can't rename or change settings.
     let g = post(&app, &format!("{url}/add"), "cat", json!({"files": [k, c, "nosuchid"]})).await;
     assert_eq!((g.status, g.json["ids"].clone()), (200, json!([k])), "{}", g.json);
-    for act in ["rename", "members", "settings", "delete"] {
+    for act in ["rename", "settings", "delete"] {
         assert_eq!(post(&app, &format!("{url}/{act}"), "cat", json!({"name": "x", "members": []})).await.status, 403, "editor {act}");
     }
+    // She may share, up to her own role (card 159): never "Can manage", never the owner.
+    let g = post(&app, &format!("{url}/members"), "cat", json!({"people": {"bob": "manager"}})).await;
+    assert_eq!((g.status, g.json["error"].clone()), (403, json!(starbase_design::share_rule::ABOVE_YOU)), "{}", g.json);
+    assert_eq!(post(&app, &format!("{url}/members"), "cat", json!({"people": {"ann": "remove"}})).await.status, 403, "the owner");
+    let g = post(&app, &format!("{url}/members"), "cat", json!({"people": {"bob": "editor"}})).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    assert_eq!(g.json["members"], json!([["bob", "editor"], ["cat", "editor"]]), "only Bob changed, in his place");
+    assert_eq!(post(&app, &format!("{url}/members"), "cat", json!({"people": {"bob": "viewer"}})).await.status, 200);
+    assert_eq!(post(&app, &format!("{url}/members"), "cat", json!({"people": {"nobody": "viewer"}})).await.status, 400, "no such account");
     // A view-only picture from a third person is refused (rule 3); once it is hers to edit it goes in.
     let private_id = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Private").unwrap().0;
     let share = |role| sharing::Share { people: vec![("cat".into(), role)], link: sharing::Role::None, ..Default::default() };
@@ -186,7 +195,20 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
 
     // A Manager can't remove or demote the owner; Cat leaving keeps her picture in (Q3).
     post(&app, &format!("{url}/members"), "ann", json!({"members": [["bob", "manager"], ["cat", "editor"]]})).await;
-    assert_eq!(post(&app, &format!("{url}/members"), "bob", json!({"members": [["ann", "viewer"]]})).await.status, 400);
+    assert_eq!(post(&app, &format!("{url}/members"), "bob", json!({"members": [["ann", "viewer"]]})).await.status, 403);
+    // An editor can't remove or demote a Manager, even with the old whole-list request.
+    assert_eq!(post(&app, &format!("{url}/members"), "cat", json!({"people": {"bob": "remove"}})).await.status, 403);
+    assert_eq!(post(&app, &format!("{url}/members"), "cat", json!({"members": [["cat", "editor"]]})).await.status, 403);
+    // A deleted account left on the list never blocks a save (card 159).
+    let mut all = super::albums::load_for(&app, "ann");
+    let at = all.iter().position(|al| url.ends_with(al["id"].as_str().unwrap())).unwrap();
+    all[at]["members"] = json!([["bob", "manager"], ["cat", "editor"], ["ghost", "manager"]]);
+    assert!(super::albums::save_for(&app, "ann", all).is_ok());
+    let g = post(&app, &format!("{url}/members"), "cat", json!({"members": [["bob", "manager"], ["cat", "editor"], ["ghost", "manager"]]})).await;
+    assert_eq!((g.status, g.json["skipped"].clone()), (200, json!(["ghost"])), "{}", g.json);
+    // An Editor's old whole-list save that leaves out a deleted Manager takes it off: no rank needed.
+    let g = post(&app, &format!("{url}/members"), "cat", json!({"members": [["bob", "manager"], ["cat", "editor"]]})).await;
+    assert_eq!((g.status, g.json["members"].clone()), (200, json!([["bob", "manager"], ["cat", "editor"]])), "{}", g.json);
     assert_eq!(post(&app, &format!("{url}/members"), "bob", json!({"members": [["bob", "manager"]]})).await.status, 200);
     assert_eq!(get(&app, &url, Some("ann"), &[]).await.json["role"], "manager");
     // A Manager can't delete the album (rule 1) or touch the owner's switches (rule 2).
@@ -208,6 +230,28 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
     assert_eq!(send(&app, "DELETE", &format!("/api/files/{e}"), Some("ann"), &[], "").await.status, 200);
     assert_eq!(names(&get(&app, &url, Some("bob"), &[]).await), ["a.jpg", "k.jpg"]);
     assert_eq!(get(&app, &format!("/api/photos/thumb/{d}/256?{pass}"), Some("bob"), &[]).await.status, 404);
+
+    // "Anyone signed in with the link" (role_in): off, a non-member gets the plain 404; on, any
+    // signed-in person views; off again, closed again.
+    assert_eq!(get(&app, &url, Some("dan"), &[]).await.status, 404, "link off: non-member denied");
+    assert_eq!(post(&app, &format!("{url}/settings"), "ann", json!({"link": true})).await.json["link"], true);
+    let g = get(&app, &url, Some("dan"), &[]).await;
+    assert_eq!(g.status, 200, "link on: signed-in viewer allowed");
+    assert_eq!(names(&g), ["a.jpg", "k.jpg"]);
+    assert_eq!(post(&app, &format!("{url}/add"), "dan", json!({"files": [a]})).await.status, 403, "link gives Viewer only");
+    assert_eq!(post(&app, &format!("{url}/settings"), "ann", json!({"link": false})).await.json["link"], false);
+    assert_eq!(get(&app, &url, Some("dan"), &[]).await.status, 404, "link off again");
+
+    // A hidden album (made to share a few pictures) is off "My albums", listed under "Shared by me".
+    let h = post(&app, "/api/photos/albums", "ann", json!({"name": "2 pictures", "files": [a], "hidden": true})).await;
+    let hid = h.json["id"].as_str().unwrap().to_string();
+    let list = get(&app, "/api/photos/albums", Some("ann"), &[]).await;
+    let ids_in =
+        |k: &str| -> Vec<String> { list.json[k].as_array().into_iter().flatten().filter_map(|c| c["id"].as_str().map(str::to_string)).collect() };
+    assert!(!ids_in("albums").contains(&hid), "{}", list.json);
+    assert!(ids_in("albums").contains(&al), "{}", list.json);
+    assert_eq!(ids_in("shared_by_me"), vec![hid.clone()], "{}", list.json);
+    assert_eq!(post(&app, &format!("/api/photos/albums/{hid}/delete"), "ann", json!({})).await.status, 200);
 
     // Account removal: off every member list. The owner deleting the album keeps the files.
     crate::photos::shared_albums::forget_person(&app.store, "bob");

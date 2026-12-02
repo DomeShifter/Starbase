@@ -314,7 +314,8 @@ fn a_listed_photos_folder_inside_an_assigned_mount_is_scanned() {
     mounts::fake_mount(&store, "ann/starbase-mounts/Media");
     // Like the account on the live server: Photos switched on for one folder, listed first ...
     svc.enable("ann/Trip", "ann").unwrap();
-    mounts::update_path(&store, &ann, Kind::Photos, "main", Some("ann/Trip"), None).unwrap();
+    mounts::set_photos_mode(&store, &ann, mounts::PhotosMode::Only).unwrap();
+    mounts::add_path(&store, &ann, Kind::PhotosOnly, "ann/Trip", "").unwrap();
     // ... then a folder inside the mount added as the second Photos folder.
     mounts::add_path(&store, &ann, Kind::Photos, "ann/starbase-mounts/Media/Images/Sub", "").unwrap();
     rescan(&svc);
@@ -382,7 +383,8 @@ fn added_folder_is_scanned_at_once(trip_first: bool) {
     }
     mounts::fake_mount(&store, "ann/starbase-mounts/Media");
     if trip_first {
-        mounts::update_path(&store, &ann, Kind::Photos, "main", Some("ann/Trip"), None).unwrap();
+        mounts::set_photos_mode(&store, &ann, mounts::PhotosMode::Only).unwrap();
+        mounts::add_path(&store, &ann, Kind::PhotosOnly, "ann/Trip", "").unwrap();
     } else {
         svc.enable("ann", "ann").unwrap();
     }
@@ -645,7 +647,7 @@ mod http {
         let app: Shared = Arc::new(crate::App {
             store: s,
             base: root.clone(),
-            lock: std::sync::Mutex::new(()),
+            lock: &crate::store::LOCK,
             location: "here".into(),
             auth: true,
             site: None,
@@ -688,7 +690,7 @@ mod http {
         let app: Shared = Arc::new(crate::App {
             store: s,
             base: root.clone(),
-            lock: std::sync::Mutex::new(()),
+            lock: &crate::store::LOCK,
             location: "here".into(),
             auth: true,
             site: None,
@@ -730,7 +732,8 @@ mod http {
         // Like James on the live server: Photos on for the whole account, "main" set to a folder inside it.
         std::fs::create_dir_all(s.full("ann/Photos")).unwrap();
         service(&s).unwrap().enable("ann", "ann").unwrap();
-        mounts::update_path(&s, &ann, Kind::Photos, "main", Some("ann/Photos"), None).unwrap();
+        mounts::set_photos_mode(&s, &ann, mounts::PhotosMode::Only).unwrap();
+        mounts::add_path(&s, &ann, Kind::PhotosOnly, "ann/Photos", "").unwrap();
         mounts::add_path(&s, &ann, Kind::Photos, "ann/starbase-mounts/Media/Images/Sub", "").unwrap();
         let svc = service(&s).unwrap();
         let t = svc.request_scan("ann", true, true);
@@ -739,7 +742,7 @@ mod http {
         let app: Shared = Arc::new(crate::App {
             store: s,
             base: root.clone(),
-            lock: std::sync::Mutex::new(()),
+            lock: &crate::store::LOCK,
             location: "here".into(),
             auth: true,
             site: None,
@@ -782,7 +785,7 @@ mod http {
         let app: Shared = Arc::new(crate::App {
             store: s,
             base: root.clone(),
-            lock: std::sync::Mutex::new(()),
+            lock: &crate::store::LOCK,
             location: "here".into(),
             auth: true,
             site: None,
