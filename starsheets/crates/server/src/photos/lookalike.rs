@@ -191,8 +191,8 @@ pub type Turn = u8;
 /// mirror flips the sign of the odd ones (cos(pi(2(31-x)+1)u/64) = (-1)^u cos(pi(2x+1)u/64)).
 pub fn turn_bits(t: Turn, h: u64) -> u64 {
     let mut out = 0u64;
-    for v in 0..8 {
-        for u in 0..8 {
+    for v in 0..8usize {
+        for u in 0..8usize {
             let (su, sv) = if t & 1 != 0 { (v, u) } else { (u, v) };
             let mut bit = (h >> (sv * 8 + su)) & 1;
             if (u, v) != (0, 0) && ((t & 2 != 0 && !u.is_multiple_of(2)) ^ (t & 4 != 0 && !v.is_multiple_of(2))) {
