@@ -53,6 +53,7 @@ pub(in crate::home) struct Note {
 }
 
 impl Merge {
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn test_state(&self) -> Json {
         let (people, groups) = self.alike.as_deref().map(|a| filter(a, &self.query)).unwrap_or_default();
         let tiles: Vec<Json> = people.iter().chain(&groups).map(|c| json!({"id": c.id, "name": c.name, "count": c.count})).collect();
@@ -221,7 +222,7 @@ impl PhotoMode {
             house::target(ctx, "people:merge-search", s.rect);
             ui.add_space(house::S);
             let Some(alike) = alike.as_deref() else {
-                house::status_line(ui, house::Status::Loading, "Loading…");
+                house::status_line(ui, house::Status::Loading, "Finding the most alike…");
                 return;
             };
             let (people, groups) = filter(alike, &query);
