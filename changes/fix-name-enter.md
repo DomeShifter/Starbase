@@ -1,0 +1,1 @@
+- Photos, People: naming a person and pressing Enter in the same moment as the last letter now saves the whole name (it used to drop the last letters).
