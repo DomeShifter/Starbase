@@ -136,6 +136,22 @@ pub fn section_title(ui: &mut Ui, look: &Look, title: &str) -> Response {
     ui.label(RichText::new(title).font(crate::header::bold(ui.ctx(), SECTION_TITLE)).color(look.text))
 }
 
+/// A group heading inside a page or picker with its count muted beside it ("Faces 214", "Not
+/// named yet 3", "Photos"): the title in [`text::BODY`], the note in [`text::NOTE`]
+/// [`Look::dim`] (left out when empty), then a [`space::XS`] gap before the group.
+pub fn group_heading(ui: &mut Ui, look: &Look, title: &str, note: &str) -> Response {
+    let r = ui
+        .horizontal(|ui| {
+            ui.label(RichText::new(title).size(text::BODY).color(look.text));
+            if !note.is_empty() {
+                ui.label(RichText::new(note).size(text::NOTE).color(look.dim));
+            }
+        })
+        .response;
+    ui.add_space(space::XS);
+    r
+}
+
 /// The main button of a page or dialog: an accent pill with light text, the label exactly in the
 /// middle (painted at the pill's centre, not laid out from the left). One per place.
 pub fn primary_button(look: &Look, label: &str) -> Pill {

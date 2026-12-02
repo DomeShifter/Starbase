@@ -996,8 +996,10 @@ impl PhotoMode {
                     let more = house::icon_button(ui, "more_vert", "More", busy);
                     house::target(ctx, "people:more", more.rect);
                     egui::Popup::menu(&more).show(|ui| {
-                        house::menu(ui, 240.0);
-                        for (icon, label, target, a) in person_menu(&c.name, narrow) {
+                        // As wide as its longest row ("Not this person: remove faces" was cut).
+                        let rows = person_menu(&c.name, narrow);
+                        house::menu(ui, house::fit_width(ui, rows.iter().map(|r| r.1.as_str()), true).max(240.0));
+                        for (icon, label, target, a) in rows {
                             if a == PageAct::Hide {
                                 ui.separator();
                             }
@@ -1035,8 +1037,14 @@ impl PhotoMode {
             None => {}
         }
         ui.add_space(house::M);
+        // "Faces 214" over the face row, "Photos" over the pictures (frames 2.1 / 2.4).
+        let n = self.alb.ppl.faces.len();
+        let h = house::group_heading(ui, "Faces", &if n == 0 { String::new() } else { n.to_string() });
+        house::target(ctx, "people:faces-heading", h.rect);
         self.faces_grid(ui, ctx, store, c);
         ui.add_space(house::L);
+        let h = house::group_heading(ui, "Photos", "");
+        house::target(ctx, "people:photos-heading", h.rect);
         if self.pics.is_empty() {
             if self.loading {
                 house::status_line(ui, house::Status::Loading, "Loading…");

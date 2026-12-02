@@ -230,7 +230,7 @@ impl PhotoMode {
             let max_h = (screen.height() - 300.0).max(160.0);
             let r = egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
                 let like = if named(&from) { format!("most like {} first", from.name) } else { "most alike first".into() };
-                heading(ui, "People", &like);
+                house::group_heading(ui, "People", &like);
                 let mut n = 0;
                 clicked = clicked.take().or(self.merge_tiles(ui, ctx, store, &people, face, &mut n));
                 if people.is_empty() {
@@ -238,7 +238,7 @@ impl PhotoMode {
                 }
                 if !groups.is_empty() {
                     ui.add_space(house::M);
-                    heading(ui, "Not named yet", &groups.len().to_string());
+                    house::group_heading(ui, "Not named yet", &groups.len().to_string());
                     clicked = clicked.take().or(self.merge_tiles(ui, ctx, store, &groups, face, &mut n));
                 }
             });
@@ -374,14 +374,6 @@ impl PhotoMode {
 }
 
 /// A picker section heading: "People" and a muted note ("most like Sam first", a count).
-fn heading(ui: &mut Ui, title: &str, note: &str) {
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(title).size(house::BODY).color(theme::text()));
-        ui.label(egui::RichText::new(note).size(house::NOTE).color(theme::text_dim()));
-    });
-    ui.add_space(house::XS);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
