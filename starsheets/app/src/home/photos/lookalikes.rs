@@ -247,7 +247,7 @@ impl PhotoMode {
                                 let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
                                 house::target(&ctx, &format!("look:pic:{gi}:{pi}"), rect);
                                 let painter = ui.painter_at(rect);
-                                painter.rect_filled(rect, 8, Color32::from_gray(0x30));
+                                painter.rect_filled(rect, 8, theme::menu_hover());
                                 self.want_id(&ctx, store, &p.pic.id, p.pic.v.as_deref(), SMALL);
                                 let frame = self.frame;
                                 if let Some(t) = self.tex.get(&(p.pic.id.clone(), SMALL), frame) {

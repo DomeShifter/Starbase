@@ -111,8 +111,7 @@ pub fn stars(ranks: &[Rank], edges: &[(usize, usize)]) -> Vec<(usize, Vec<usize>
     }
     let mut left: Vec<bool> = adj.iter().map(|s| !s.is_empty()).collect();
     let mut out = Vec::new();
-    loop {
-        let Some(start) = (0..ranks.len()).find(|&i| left[i] && adj[i].iter().any(|&j| left[j])) else { break };
+    while let Some(start) = (0..ranks.len()).find(|&i| left[i] && adj[i].iter().any(|&j| left[j])) {
         // The connected part (within what is left).
         let (mut part, mut stack, mut seen) = (Vec::new(), vec![start], HashSet::from([start]));
         while let Some(i) = stack.pop() {

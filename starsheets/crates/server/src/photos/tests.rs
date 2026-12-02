@@ -574,8 +574,6 @@ fn inotify_sees_a_new_picture() {
 mod albums_tests;
 #[path = "dups_tests.rs"]
 mod dups_tests;
-#[path = "lookalike_route_tests.rs"]
-mod lookalike_route_tests;
 #[path = "edits_tests.rs"]
 mod edits_tests;
 #[path = "export_tests.rs"]
@@ -586,6 +584,8 @@ mod forget_tests;
 mod info_tests;
 #[path = "locked_tests.rs"]
 mod locked_tests;
+#[path = "lookalike_route_tests.rs"]
+mod lookalike_route_tests;
 #[path = "people_merge_tests.rs"]
 mod people_merge_tests;
 #[path = "people_tests.rs"]
