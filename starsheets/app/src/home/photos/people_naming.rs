@@ -112,15 +112,10 @@ impl PhotoMode {
         let n = name_rows(&self.alb.ppl.named, &c.id, &self.alb.ppl.text).len();
         let enter = had_focus && suggest_keys(ui, n, &mut self.alb.ppl.pick, false);
         let before = self.alb.ppl.text.clone();
+        let edit = egui::TextEdit::singleline(&mut self.alb.ppl.text);
         let t = match at {
-            Some(r) => text_field_at(ui, theme::look(), r, egui::TextEdit::singleline(&mut self.alb.ppl.text), id, size, "Name"),
-            None => ui.add(
-                egui::TextEdit::singleline(&mut self.alb.ppl.text)
-                    .id(id)
-                    .hint_text("Name")
-                    .desired_width(280.0)
-                    .font(egui::FontId::proportional(size)),
-            ),
+            Some(r) => text_field_at(ui, theme::look(), r, edit, id, size, "Name"),
+            None => ui.add(edit.id(id).hint_text("Name").desired_width(280.0).font(egui::FontId::proportional(size))),
         };
         if self.alb.ppl.text != before {
             self.alb.ppl.pick = 0;

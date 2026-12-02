@@ -1492,7 +1492,7 @@ mod tests {
             let (mut tiles, mut field) = (Vec::new(), None);
             for _ in 0..2 {
                 tiles.clear();
-                let _ = ctx.run_ui(
+                let mut out = ctx.run_ui(
                     egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(640.0, 600.0))), ..Default::default() },
                     |ui| {
                         ui.horizontal_wrapped(|ui| {
@@ -1510,6 +1510,7 @@ mod tests {
                         });
                     },
                 );
+                out.textures_delta.clear();
             }
             (tiles, field)
         }
