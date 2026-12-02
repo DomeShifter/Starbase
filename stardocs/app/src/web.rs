@@ -368,6 +368,7 @@ impl eframe::App for WebShell {
                 self.prefs.keep_own_author(&self.app.session.author, &own);
             }
             link.tick(&mut self.app, ctx);
+            crate::shell::save_bars(ctx, link);
         }
         if let Some(author) = self.plain_who.as_ref().and_then(|w| w.borrow_mut().take()) {
             let own = self.app.session.author.clone();

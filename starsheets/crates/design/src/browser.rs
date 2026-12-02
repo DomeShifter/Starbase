@@ -103,6 +103,27 @@ mod web {
             let _ = s.set_item(key, value);
         }
     }
+
+    /// Like [`set`], saying whether the browser took it (it refuses when its store is full).
+    pub fn try_set(key: &str, value: &str) -> bool {
+        storage().is_some_and(|s| s.set_item(key, value).is_ok())
+    }
+
+    pub fn remove(key: &str) {
+        if let Some(s) = storage() {
+            let _ = s.remove_item(key);
+        }
+    }
+
+    /// Removes every key starting with `prefix`.
+    pub fn remove_prefixed(prefix: &str) {
+        let Some(s) = storage() else { return };
+        let n = s.length().unwrap_or(0);
+        let keys: Vec<String> = (0..n).filter_map(|i| s.key(i).ok().flatten()).filter(|k| k.starts_with(prefix)).collect();
+        for k in keys {
+            let _ = s.remove_item(&k);
+        }
+    }
 }
 
 /// Whether the page is full screen now (always false off the browser).
@@ -161,6 +182,42 @@ pub fn save_compact(app: &str, on: bool) {
     web::set(&compact_key(app), compact_word(on));
     #[cfg(not(target_arch = "wasm32"))]
     let _ = (app, on);
+}
+
+/// Unsent changes kept in this browser (`save::Unsent`, card 174): the text under `key`.
+pub fn load_unsent(key: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    return web::get(key);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = key;
+        None
+    }
+}
+
+/// Keeps unsent changes under `key`; false when the browser has no room (or off the browser).
+pub fn keep_unsent(key: &str, text: &str) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return web::try_set(key, text);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (key, text);
+        false
+    }
+}
+
+/// Forgets the unsent changes under `key` (sent or discarded).
+pub fn forget_unsent(key: &str) {
+    #[cfg(target_arch = "wasm32")]
+    web::remove(key);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = key;
+}
+
+/// Forgets every app's unsent changes in this browser (sign-out).
+pub fn forget_all_unsent() {
+    #[cfg(target_arch = "wasm32")]
+    web::remove_prefixed(crate::save::UNSENT_PREFIX);
 }
 
 #[cfg(test)]
