@@ -302,6 +302,12 @@ pub struct Home {
     typed: (String, f64),
     /// How many folders and files the last search matched, before `SEARCH_SHOWN` cut it short.
     search_matches: std::cell::Cell<(usize, usize)>,
+    /// Bumped whenever the listing (files, folders) or the server's text matches change: the
+    /// memo below is keyed on it (card 184).
+    listing_gen: u64,
+    /// Search results and folder dates/sizes, worked out once and kept until what they are made
+    /// from changes (card 184: they were redone for every item drawn, on every frame).
+    memo: RefCell<Memo>,
     /// The chips under the search box (filters.rs).
     filters: filters::Filters,
     selected: Vec<Item>,
@@ -436,6 +442,34 @@ pub(super) fn in_scope(path: &str, top: &str) -> bool {
 fn under(path: &str, top: &str) -> bool {
     // No allocation: this runs for every file on every frame of a search (card 184).
     path.strip_prefix(top).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// What the listing-wide sums and the search results were last worked out from (card 184).
+#[derive(Clone, PartialEq, Default)]
+struct ListingKey {
+    generation: u64,
+    files: (usize, usize),
+    folders: (usize, usize),
+    /// Which folders count as Drive's (`drive_path`): signed-in space, own root, extra tops.
+    place: String,
+}
+
+#[derive(Clone, PartialEq, Default)]
+struct SearchKey {
+    listing: ListingKey,
+    q: String,
+    view: Option<View>,
+    sort: (u8, bool),
+    filters: filters::Filters,
+    found_for: String,
+}
+
+#[derive(Default)]
+struct Memo {
+    stats: Option<(ListingKey, Rc<HashMap<String, (i64, u64)>>)>,
+    search: Option<(SearchKey, Vec<FolderRow>, Vec<FileRow>)>,
+    /// How many times a search really went through the listing (test hook: an idle frame adds none).
+    search_runs: usize,
 }
 
 /// At most this many folders and this many files are shown for a search (card 184: typing one
@@ -664,6 +698,7 @@ impl Home {
             self.lazy_capped.insert(v["q"].as_str().unwrap_or("").to_string());
         }
         let (files, folders) = parse_rows(&v);
+        self.listing_gen += 1;
         if !searched {
             self.files.retain(|f| f.folder != folder);
             self.folders.retain(|f| f.path != folder && parent_of(&f.path) != folder);
@@ -701,6 +736,7 @@ impl Home {
             self.asked = q;
             self.found.clear();
             self.found_for.clear();
+            self.listing_gen += 1;
             return;
         }
         // Wait until the typing stops for a moment: one server search per pause, not per key.
@@ -766,6 +802,7 @@ impl Home {
         // read again (below).
         let kept_files: Vec<FileRow> = std::mem::take(&mut self.files).into_iter().filter(|f| in_extra(&f.folder)).collect();
         let kept_folders: Vec<FolderRow> = std::mem::take(&mut self.folders).into_iter().filter(|f| in_extra(&f.path)).collect();
+        self.listing_gen += 1;
         self.files = files.into_iter().filter(|f| !in_extra(&f.folder)).chain(kept_files).collect();
         self.folders = folders.into_iter().filter(|f| !in_extra(&f.path)).chain(kept_folders).collect();
         self.extra_folders = v["extra_folders"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
@@ -1271,6 +1308,20 @@ impl Home {
         let drive_files = || self.files.iter().filter(|f| self.drive_path(&f.folder));
         let q = self.search.trim().to_lowercase();
         if !q.is_empty() {
+            let key = SearchKey {
+                listing: self.listing_key(),
+                q: q.clone(),
+                view: self.view.clone(),
+                sort: (self.sort_by, self.descending),
+                filters: self.filters.clone(),
+                found_for: self.found_for.clone(),
+            };
+            if let Some((k, folders, files)) = self.memo.borrow().search.as_ref()
+                && *k == key
+            {
+                return (folders.clone(), files.clone());
+            }
+            self.memo.borrow_mut().search_runs += 1;
             let fl = &self.filters;
             let scope = self.search_scope();
             let root_extra = self.mine_root().is_some_and(in_extra);
@@ -1295,6 +1346,7 @@ impl Home {
             self.search_matches.set((folders.len(), files.len()));
             folders.truncate(SEARCH_SHOWN);
             files.truncate(SEARCH_SHOWN);
+            self.memo.borrow_mut().search = Some((key, folders.clone(), files.clone()));
             return (folders, files);
         }
         let (folders, files): (Vec<FolderRow>, Vec<FileRow>) = match self.view.clone() {
@@ -1336,14 +1388,31 @@ impl Home {
     }
 
     /// Newest change and total size of everything in a folder (for sorting folders by date/size).
+    /// From the sums kept for the whole listing (card 184: this was a pass over every file for
+    /// each folder drawn, on every frame).
     fn folder_stats(&self, path: &str) -> (i64, u64) {
-        let inside = self.files.iter().filter(|f| under(&f.folder, path) && self.drive_path(&f.folder));
-        inside.fold((0, 0), |(t, s), f| (t.max(f.modified), s + f.size))
+        self.all_folder_stats().get(path).copied().unwrap_or_default()
+    }
+
+    fn listing_key(&self) -> ListingKey {
+        ListingKey {
+            generation: self.listing_gen,
+            files: (self.files.len(), self.files.as_ptr() as usize),
+            folders: (self.folders.len(), self.folders.as_ptr() as usize),
+            place: format!("{}|{}|{:?}|{:?}", self.accounts, self.space, self.my_files_library, self.extra_folders),
+        }
     }
 
     /// Newest change and total size of every folder that holds files, in one pass over the files
     /// (card 184: `folder_stats` per folder was a pass over every file for each folder).
-    fn all_folder_stats(&self) -> HashMap<&str, (i64, u64)> {
+    /// Kept until the listing changes.
+    fn all_folder_stats(&self) -> Rc<HashMap<String, (i64, u64)>> {
+        let key = self.listing_key();
+        if let Some((k, m)) = self.memo.borrow().stats.as_ref()
+            && *k == key
+        {
+            return m.clone();
+        }
         let mut m: HashMap<&str, (i64, u64)> = HashMap::new();
         for f in self.files.iter().filter(|f| self.drive_path(&f.folder)) {
             let mut p = f.folder.as_str();
@@ -1356,6 +1425,8 @@ impl Home {
                 }
             }
         }
+        let m: Rc<HashMap<String, (i64, u64)>> = Rc::new(m.into_iter().map(|(p, v)| (p.to_string(), v)).collect());
+        self.memo.borrow_mut().stats = Some((key, m.clone()));
         m
     }
 
@@ -1686,6 +1757,7 @@ impl Home {
                     if q == self.search.trim() {
                         self.found = hits.into_iter().collect();
                         self.found_for = q;
+                        self.listing_gen += 1;
                     }
                 }
                 Reply::Error(e) => {
@@ -2401,8 +2473,68 @@ mod search_speed_tests {
         let home = big();
         let all = home.all_folder_stats();
         for p in ["ada", "ada/d0000", "ada/d0123", "ada/d3299"] {
-            assert_eq!(all.get(p).copied().unwrap_or_default(), home.folder_stats(p), "{p}");
+            let slow = home.files.iter().filter(|f| under(&f.folder, p)).fold((0, 0), |(t, s), f| (t.max(f.modified), s + f.size));
+            assert_eq!(all.get(p).copied().unwrap_or_default(), slow, "{p}");
+            assert_eq!(home.folder_stats(p), slow, "{p}");
         }
         assert!(under("ada/d1/x", "ada/d1") && under("ada", "ada") && !under("ada/d10", "ada/d1") && !under("ad", "ada"));
+    }
+
+    /// Card 184 bench: the 33,000-file account drawn in a real egui frame. Prints (a) one key
+    /// typed, (b) a frame while results show, (c) an idle frame after; `--nocapture` to read them.
+    fn frames(q: &str) -> [std::time::Duration; 3] {
+        let mut home = big();
+        home.view = Some(View::Mine("ada".into()));
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, home: &mut Home| home.ui(ui), home);
+        crate::fonts::install();
+        h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
+        crate::theme::install(&h.ctx);
+        h.step();
+        h.step();
+        let time = |h: &mut egui_kittest::Harness<'_, Home>| {
+            let t = std::time::Instant::now();
+            h.step();
+            t.elapsed()
+        };
+        h.state_mut().search = q[..q.len() - 1].into();
+        h.step();
+        h.state_mut().search = q.into();
+        let key = time(&mut h);
+        let results = time(&mut h);
+        let runs = h.state().memo.borrow().search_runs;
+        let idle = (0..5).map(|_| time(&mut h)).min().unwrap_or_default();
+        assert_eq!(h.state().memo.borrow().search_runs, runs, "{q}: frames with nothing new do not search again");
+        h.state_mut().search.push('0');
+        h.step();
+        assert_eq!(h.state().memo.borrow().search_runs, runs + 1, "{q}: one more key = one more search");
+        println!("card184 bench {q:?}: key {key:?}, results frame {results:?}, idle frame {idle:?}");
+        [key, results, idle]
+    }
+
+    /// Card 184: a frame drawn while results show does no search work again (it was the whole
+    /// search and sort once per item drawn, so 9 s a frame for "f" in a debug build). Generous
+    /// bounds: debug build on a shared box.
+    #[test]
+    fn frames_with_33k_files_stay_quick() {
+        for q in ["f", "f07", "d00"] {
+            let [key, results, idle] = frames(q);
+            assert!(key < std::time::Duration::from_secs(3) && results < std::time::Duration::from_secs(2), "{q}");
+            assert!(idle < std::time::Duration::from_millis(500), "{q}: idle frame {idle:?}");
+        }
+    }
+
+    /// A changed listing (a folder loaded) or a new server text match is searched again, not served
+    /// from the kept results.
+    #[test]
+    fn kept_results_follow_the_listing() {
+        let mut home = big();
+        home.search = "f07".into();
+        assert_eq!(home.contents().1.len(), SEARCH_SHOWN);
+        let runs = home.memo.borrow().search_runs;
+        assert_eq!(home.contents().1[0].name, "f07000.txt");
+        assert_eq!(home.memo.borrow().search_runs, runs, "nothing changed: the kept results");
+        home.take_lazy(serde_json::json!({ "lazy": "ada/new", "files": [{ "id": "n1", "name": "f07-new.txt", "folder": "ada/new" }] }));
+        assert_eq!(home.contents().1[0].name, "f07-new.txt", "the newly loaded file is found (sorts first by name)");
+        assert_eq!(home.search_matches.get().1, 1_001);
     }
 }

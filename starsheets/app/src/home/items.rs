@@ -416,8 +416,12 @@ impl Home {
         if let Item::File(id) = item {
             self.tile_rects.insert(id.clone(), resp.rect);
         }
-        let order = self.order();
-        self.select_click(ui, item, resp, &order);
+        // Only on a click: worked out for every item drawn, this was the whole listing's search
+        // and sort once per item per frame (card 184).
+        if resp.clicked() || resp.secondary_clicked() {
+            let order = self.order();
+            self.select_click(ui, item, resp, &order);
+        }
         if resp.double_clicked() {
             self.activate(ui.ctx(), item);
         }

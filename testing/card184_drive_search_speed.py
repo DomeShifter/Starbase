@@ -89,6 +89,11 @@ def check(browser, testn, baseline):
         ok("1000 file matches", (st.get("matches") or [0, 0])[1] == 1000, st)
         ok("at most shown_cap files listed", st.get("shown_cap") and 0 < len(s.snapshot("home.files") or []) <= st["shown_cap"], (len(s.snapshot("home.files") or []), st))
         ok("'Showing the first 300' line", s.wait_for(lambda: tg().get("home:search_more"), secs=3), sorted(tg())[:5])
+        # card 184 (2): frames drawn while results show do no search work again (runs stays put).
+        r0 = (s.snapshot("home.search_stats") or {}).get("runs")
+        time.sleep(2.0)
+        r1 = (s.snapshot("home.search_stats") or {}).get("runs")
+        ok("idle frames do not search again", r0 is not None and r0 == r1, (r0, r1))
         # smoke: wheel-scroll the results, then click a row
         fr = files()
         if not fr:
