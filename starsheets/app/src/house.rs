@@ -768,6 +768,28 @@ pub fn note(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(NOTE).color(theme::text_dim()));
 }
 
+/// Days the server keeps things in the Bin (server `store::BIN_DAYS`).
+pub const BIN_DAYS: u32 = 30;
+
+/// The Bin's line under its title (card 170 mockup frame 16).
+pub fn bin_meta(n: usize) -> String {
+    format!("{n} {} · Items in the Bin are deleted for good after {BIN_DAYS} days.", if n == 1 { "item" } else { "items" })
+}
+
+/// The Bin's header, the one used by every Bin in Drive (web home and desktop file browser):
+/// "<N> items · Items in the Bin are deleted…" and a house "Empty bin" button beside it
+/// (greyed when the bin is empty). Targets `bin:meta`, `bin:empty`. Returns the button.
+pub fn bin_header(ui: &mut Ui, n: usize) -> egui::Response {
+    ui.horizontal_wrapped(|ui| {
+        let r = ui.label(RichText::new(bin_meta(n)).size(NOTE).color(theme::text_dim()));
+        target(ui.ctx(), "bin:meta", r.rect);
+        let r = ui.add_enabled(n > 0, secondary("Empty bin"));
+        target(ui.ctx(), "bin:empty", r.rect);
+        r
+    })
+    .inner
+}
+
 /// A note with more detail when the pointer is over it.
 #[cfg(target_arch = "wasm32")]
 pub fn note_with_tip(ui: &mut Ui, text: &str, tip: &str) {

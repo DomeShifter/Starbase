@@ -62,6 +62,15 @@ impl Home {
             ("search", "search", "Nothing matches", "Try other words, or clear the filters.")
         } else {
             match &self.view {
+                // A server folder still being read (after Try again, or on first open) is not
+                // missing: it says Loading until the read answers (then the folder, or "Can't reach").
+                _ if a_folder && self.shown_state().1 == crate::foldertree::Load::Loading => {
+                    self.empty_kind = Some("loading");
+                    for (n, r) in starbase_design::ui::loading_rows(ui, theme::look(), 8, "Loading your files\u{2026}") {
+                        house::target(ui.ctx(), &n, r);
+                    }
+                    return;
+                }
                 _ if a_folder && folder_missing(&self.view, |p| self.folder(p).is_some()) => (
                     "missing",
                     "folder_open",

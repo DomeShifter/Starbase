@@ -818,6 +818,51 @@ mod tests {
         assert_eq!(other.unreachable_shown(), None);
     }
 
+    /// Card 170 frame 7 (gate row 12): the "Can't reach this folder" page sits under the
+    /// "My files ›" crumb, the hook says empty = unreachable, and while Try again reads the
+    /// folder again the page says Loading, never "doesn't exist".
+    #[test]
+    fn unreachable_page_has_my_files_crumb_and_hook_says_unreachable() {
+        let mut home = seeded();
+        home.accounts = true;
+        home.space = "ada".into();
+        home.extra_folders = vec!["nas".into()];
+        home.lazy_asked.insert("nas\n".into());
+        home.lazy_failed.insert("nas".into());
+        home.view = Some(View::Mine("nas/sub".into()));
+        let words: Vec<String> = home.title().into_iter().map(|(l, _)| l).collect();
+        assert_eq!(words, ["My files", "nas", "sub"]);
+        assert_eq!(home.title()[0].1, Some(View::Mine("ada".into())), "My files opens My files");
+        let mut h = egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(|ui, h: &mut Home| h.empty_page(ui, true), home);
+        h.run();
+        assert_eq!(h.state().test_state()["empty"], "unreachable");
+        h.get_by_label("Try again").click();
+        h.run();
+        h.state_mut().lazy_asked.insert("nas/sub\n".into());
+        h.run();
+        assert_eq!(h.state().empty_kind, Some("loading"), "a folder being read again is not missing");
+        assert!(h.query_by_label("This folder doesn\u{2019}t exist or was moved").is_none());
+    }
+
+    /// Card 170 frame 16 (gate row 16): web Drive's Bin uses the shared header: "<N> items ·
+    /// Items in the Bin are deleted for good after 30 days." and a house Empty bin beside it.
+    #[test]
+    fn web_bin_header_is_the_shared_one() {
+        assert_eq!(house::bin_meta(23), "23 items · Items in the Bin are deleted for good after 30 days.");
+        assert!(house::bin_meta(1).starts_with("1 item ·"));
+        let mut home = seeded();
+        for n in ["x", "y"] {
+            home.bin.push(BinRow { name: n.into(), original: format!("a/{n}.txt"), deleted: 0, folder: false });
+        }
+        let mut h = egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(|ui, h: &mut Home| h.bin_ui(ui), home);
+        h.run();
+        assert!(h.query_by_label(&house::bin_meta(2)).is_some());
+        assert!(h.query_by_label("Things in the bin are deleted for good after 30 days.").is_none());
+        h.get_by_label("Empty bin").click();
+        h.run();
+        assert_eq!(h.state().confirm_purge, Some(None));
+    }
+
     /// kittest: at 640 px a deep path's crumbs (and the "… ▾" fold) stop before Sort / Grid / List.
     #[test]
     fn kittest_crumbs_clear_of_view_buttons_640() {
