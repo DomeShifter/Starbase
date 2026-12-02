@@ -446,8 +446,7 @@ impl Home {
         if ui.ctx().content_rect().width() < crate::foldertree::DRAWER_BELOW {
             // Pages, then folders, in one drawer behind a "Menu" button (shared with Drive).
             let mut open = self.photo_nav.drawer_open;
-            let h = ui.ctx().content_rect().height();
-            crate::foldertree::drawer_ui(ui, "photos", &mut open, |ui| self.photo_left_ui(ui, (h - 120.0).max(240.0)));
+            crate::foldertree::drawer_ui(ui, "photos", &mut open, |ui, room| self.photo_left_ui(ui, room));
             self.photo_nav.drawer_open = open;
         }
         // The pages and the folder tree are in the left list (mockup A), not beside the pictures.

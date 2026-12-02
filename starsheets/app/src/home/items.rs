@@ -81,8 +81,7 @@ impl Home {
                 // Pages, then folders, in the drawer shared with Photos; picking a page or folder closes it.
                 let before = self.view.clone();
                 let mut open = self.menu_open;
-                let h = ui.ctx().content_rect().height();
-                crate::foldertree::drawer_ui(ui, "drive", &mut open, |ui| self.left_ui(ui, (h - 120.0).max(240.0)));
+                crate::foldertree::drawer_ui(ui, "drive", &mut open, |ui, room| self.left_ui(ui, room));
                 self.menu_open = open && self.view == before;
             }
             if nav(ui, "arrow_back", !self.back.is_empty(), "Back (your mouse's back button)") {
