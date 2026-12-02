@@ -1,2 +1,3 @@
 - Drive: a server folder that does not answer now shows "Can't reach this folder" with Try again (was "doesn't exist or was moved"); its header is just its name.
 - Photos: grey placeholder tiles while pictures load, instead of a small Loading line.
+- Drive and Photos: at 960 px wide the folder header keeps Share on its row (the count line is cut with "…" instead, full text on hover), as in the mockup.

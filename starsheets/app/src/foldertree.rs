@@ -1105,10 +1105,14 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     // One row in the mockup's order (card 170 full mockup): the switch, the count line, the
     // access chip, Share. Share shows its word as in the mockup (960 included); only below the
     // drawer width (the mockup's 640 frame) is it the round Share icon. The reason Share is
-    // greyed goes under the row.
+    // greyed goes under the row. From the drawer width up the row never wraps (mockup frame 9,
+    // 960): the count line gets only the room the chip and Share leave (measured last frame)
+    // and is cut with "…" (full text on hover), so Share stays on the row.
     ui.add_space(house::XS);
     let icon_share = share_icon_only(w);
-    ui.horizontal_wrapped(|ui| {
+    let reserve_id = egui::Id::new((p, "head_row_reserve"));
+    let reserve = ui.ctx().data(|d| d.get_temp::<f32>(reserve_id)).unwrap_or(200.0);
+    let body = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         if let Some((mut scope, enabled)) = head.switch() {
             let changed = ui
@@ -1126,9 +1130,16 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
             }
         }
         if let Some(c) = head.count.as_ref().filter(|_| !head.empty) {
-            let r = ui.add(egui::Label::new(RichText::new(c).size(starbase_design::current::text::CHIP).color(theme::text_dim())).truncate());
+            let room = if icon_share { f32::INFINITY } else { (ui.available_width() - reserve).max(40.0) };
+            let r = ui
+                .scope(|ui| {
+                    ui.set_max_width(room);
+                    ui.add(egui::Label::new(RichText::new(c).size(starbase_design::current::text::CHIP).color(theme::text_dim())).truncate())
+                })
+                .inner;
             house::target(ui.ctx(), &format!("{p}:scope:count"), r.rect);
         }
+        let rest_from = ui.cursor().min.x;
         let chip = if head.empty { Some(("folder", "Empty".to_string())) } else { head.access.map(|a| (a.icon(), a.chip_word())) };
         if let Some((icon, word)) = chip {
             let r = starbase_design::ui::status_chip(ui, theme::look(), crate::icons::icon(icon), &word);
@@ -1143,7 +1154,14 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
             house::target(ui.ctx(), &format!("{p}:share"), r.rect);
             out.share = r.clicked();
         }
-    });
+        let used = (ui.min_rect().max.x - rest_from).max(0.0) + ui.spacing().item_spacing.x;
+        ui.ctx().data_mut(|d| d.insert_temp(reserve_id, used));
+    };
+    if icon_share {
+        ui.horizontal_wrapped(body);
+    } else {
+        ui.horizontal(body);
+    }
     if let Some(note) = &head.note {
         ui.add_space(house::S);
         let r = starbase_design::ui::notice_strip(ui, theme::look(), crate::icons::icon("visibility"), note);
@@ -1203,6 +1221,55 @@ mod tests {
     fn card170_share_keeps_its_word_at_960_icon_only_at_640() {
         assert!(!super::share_icon_only(960.0) && !super::share_icon_only(1280.0));
         assert!(super::share_icon_only(640.0));
+    }
+
+    /// kittest (card 170 mockup frame 9): in a 960 px window the folder header keeps Share on the
+    /// switch's row (the count line is cut instead); at 640 Share is the round icon.
+    fn header_row(window: f32, content: f32) -> (serde_json::Value, serde_json::Value) {
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(window, 300.0)).with_accessibility_check(false).build_ui(|ui| {
+            ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+            let rect = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(content, 280.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                super::head_ui(
+                    ui,
+                    "drive",
+                    super::Head {
+                        crumbs: &[],
+                        title: "My files",
+                        access: Some(super::Access::OnlyYou),
+                        count: Some("10 items in this folder · 156 with subfolders".into()),
+                        scope: Some((super::Scope::ThisFolder, true)),
+                        subfolders: true,
+                        share: Some(true),
+                        empty: false,
+                        reason: None,
+                        note: None,
+                    },
+                );
+            });
+        });
+        h.run();
+        h.run();
+        h.run();
+        (crate::house::targets(&h.ctx), crate::house::target_sizes(&h.ctx))
+    }
+
+    #[test]
+    fn kittest_card170_share_on_the_header_row_at_960() {
+        // 960 window: the files area is about 960 - side menu (~260) - margins.
+        let (c, s) = header_row(960.0, 480.0);
+        let y = |k: &str| c[k][1].as_f64().unwrap();
+        let right = |k: &str| c[k][0].as_f64().unwrap() + s[k][0].as_f64().unwrap() / 2.0;
+        assert!((y("drive:share") - y("drive:head:chip")).abs() < 4.0, "Share wrapped: {c}");
+        assert!((y("drive:share") - y("drive:scope:count")).abs() < 4.0, "Share not on the count row: {c}");
+        assert!(right("drive:share") <= 480.5, "Share past the files area: {c} {s}");
+    }
+
+    #[test]
+    fn kittest_card170_share_on_the_header_row_wide() {
+        let (c, _) = header_row(1280.0, 900.0);
+        let y = |k: &str| c[k][1].as_f64().unwrap();
+        assert!((y("drive:share") - y("drive:scope:count")).abs() < 4.0, "Share wrapped at 1280: {c}");
     }
     use super::*;
 
