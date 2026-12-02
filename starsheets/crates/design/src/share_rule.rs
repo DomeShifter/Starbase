@@ -32,6 +32,25 @@ pub fn can_share(role: &str) -> bool {
     Role::parse(role).is_some_and(may_share)
 }
 
+/// Your role from an app's two flags (view only / comment only); otherwise you can change it.
+/// (The owner-only parts are checked by the server and the Share window, not the button.)
+pub fn role_from(view_only: bool, comment_only: bool) -> Role {
+    if view_only {
+        Role::Viewer
+    } else if comment_only {
+        Role::Commenter
+    } else {
+        Role::Editor
+    }
+}
+
+/// The header Share button for Sheets, Docs and Slides: greyed (never hidden) unless `you` may
+/// share ([`can_share`]) and the item can be shared right now (`available`: opened, on a server).
+#[cfg(feature = "egui")]
+pub fn button(you: Role, available: bool) -> crate::header::Share {
+    crate::header::Share { enabled: can_share(you.word()) && available, shared_with: None }
+}
+
 /// Anyone who can change an item may share it (files and folders: "Can change"; albums:
 /// "Can add photos" and "Can manage"). Viewers and commenters may not.
 pub fn may_share(you: Role) -> bool {

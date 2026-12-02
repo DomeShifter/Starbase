@@ -101,7 +101,9 @@ pub(in crate::home) struct Shell {
 impl Default for Shell {
     fn default() -> Shell {
         Shell {
-            scope: Scope::Folder,
+            // Photos opens on the Library: every picture (card 181: it used to open on the top
+            // folder alone, which is empty when the pictures sit in subfolders).
+            scope: Scope::All,
             scope_root: None,
             types: [false; 7],
             query: String::new(),
