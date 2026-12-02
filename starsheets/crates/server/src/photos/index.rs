@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::decode::Meta;
 
 /// The schema version this server writes.
-pub const SCHEMA: i32 = 10;
+pub const SCHEMA: i32 = 11;
 
 /// Where a picture is in the work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,6 +229,10 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     if v < 10 {
         // People's merge records, for undo (faces.rs `SCHEMA_V10`).
         conn.execute_batch(super::faces::SCHEMA_V10)?;
+    }
+    if v < 11 {
+        // Look-alike sketches and suspect pairs (lookalike.rs `SCHEMA_V11`).
+        conn.execute_batch(super::lookalike::SCHEMA_V11)?;
     }
     Ok(())
 }

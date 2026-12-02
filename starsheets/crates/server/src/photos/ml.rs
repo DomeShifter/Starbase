@@ -442,6 +442,10 @@ impl Photos {
                 engine = None;
                 self.ml.say("Off.");
                 // AI tags have their own switch: they run with faces off too.
+                // Look-alike pictures need no model: before AI tags (lookalike.rs).
+                if self.queued() == (0, 0) && self.lookalike_step() {
+                    continue;
+                }
                 self.fetch_tag_model();
                 if self.tag_step(&mut engine) {
                     continue;
@@ -502,6 +506,9 @@ impl Photos {
                 self.ml.say("Up to date.");
                 // Faces are done: AI tags get the thread (and the memory: the face models are
                 // unloaded while the picture model is in use, and loaded again afterwards).
+                if self.lookalike_step() {
+                    continue;
+                }
                 self.fetch_tag_model();
                 if self.tag_step(&mut engine) {
                     continue;

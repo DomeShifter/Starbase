@@ -46,6 +46,9 @@ pub mod index;
 pub mod info;
 pub mod jxl;
 pub mod locked;
+pub mod lookalike;
+#[cfg(test)]
+mod lookalike_tests;
 pub mod ml;
 pub mod model;
 pub mod people;
@@ -893,6 +896,10 @@ impl Photos {
                 }
                 let _ = self.db().done(path, size, mtime, &hash, &made.meta, render, &side);
                 self.made.fetch_add(1, Ordering::Relaxed);
+                // Its look-alike sketch, from the 256-pixel thumbnail just kept (videos have none).
+                if media.starts_with("image/") {
+                    self.sketch_thumb(&key);
+                }
                 // Then, after every waiting thumbnail, its screen copy in the best format.
                 if jxl::available() {
                     self.queue.lock().unwrap_or_else(|e| e.into_inner()).screen.push_back((path.to_string(), jxl::Format::Jxl));
@@ -1360,6 +1367,8 @@ impl Photos {
         if let Some(n) = self.clear_dir(&used, "screen", SCREEN_JPEG_CAP) {
             self.screen_jpeg_bytes.store(n, Ordering::Relaxed);
         }
+        // Look-alike sketches and pairs of contents no picture has now.
+        let _ = lookalike::sweep(&self.db());
     }
 
     /// [`Self::clear_unused`] for one folder of the cache, kept under `cap`: its size after.
