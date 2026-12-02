@@ -38,14 +38,14 @@ def main():
         def click(t, button=1):
             r = tg().get(t)
             if not r: raise AssertionError(f"no target {t}")
-            s.click_xy((r[0] + r[2]) / 2, (r[1] + r[3]) / 2, button=button); time.sleep(0.8)
+            s.click_xy(r[0], r[1], button=button)  # targets are [centre x, centre y]; time.sleep(0.8)
         s.sign_in("bob")
         J = {"content-type": "application/json"}
-        lst = s.ctx.request.get(base + "/api/photos/people").json()
+        lst = s.ctx.request.get(s.base + "/api/photos/people").json()
         if not any((p.get("name") or "") == "Mae" for p in lst.get("people") or []):
             g = next((g for g in lst.get("groups") or [] if (g.get("count") or 0) >= 2), None)
             rec("seed: a group of 2+ to name Mae", g, list(lst.keys()))
-            if g: s.ctx.request.post(base + f"/api/photos/people/{g['id']}/name", data=json.dumps({"name": "Mae"}), headers=J)
+            if g: s.ctx.request.post(s.base + f"/api/photos/people/{g['id']}/name", data=json.dumps({"name": "Mae"}), headers=J)
         s.open("drive", tab="photos"); time.sleep(6)
         for w in (1280, 960, 640):
             s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(1.5)
@@ -98,6 +98,7 @@ def main():
                 for _ in range(2): s.pg.keyboard.press("Backspace")
                 s.pg.keyboard.press("Escape"); time.sleep(1)
             except Exception as e:  # noqa: BLE001
+                import traceback; traceback.print_exc(limit=4)
                 rec(f"{w}: {e}", False)
     print("ALL PASS" if res and all(res) else "FAILED")
     sys.exit(0 if res and all(res) else 1)
