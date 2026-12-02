@@ -149,6 +149,13 @@ def run(base, testn):
                     # 640 wide: text menu still opens, smoke still works
                     s.pg.set_viewport_size({"width": 640, "height": 800}); time.sleep(2)
                     s.key("ctrl+Home"); s.key("End"); time.sleep(0.8); c = caret()
+                    if c and c.get("y", 0) < 0:
+                        # the 1280 smoke wheel-scrolled the page down; Firefox kept that scroll after ctrl+Home
+                        # (caret above the view): wheel back to the top so the menu spot is on screen
+                        print(f"  [{tag}] 640 caret above the view {c}, scrollY {(s.snapshot('view') or {}).get('scrollY')}: wheel up", flush=True)
+                        s._at(320, 400); subprocess.run(["xdotool", "click", "--repeat", "15", "4"]); time.sleep(1.2)
+                        s.key("ctrl+Home"); s.key("End"); time.sleep(0.8); c = caret()
+                        print(f"  [{tag}] 640 caret now {c}", flush=True)
                     res["640-caret"] = bool(c)
                     if c:
                         at = (c["x"] - 60, c["y"] + c["h"] / 2)
@@ -216,9 +223,13 @@ def run(base, testn):
                         res["bin-count-up"] = isinstance(bin1, int) and bin1 == bin0 + 1
                         res["no-leave-warning-after-save"] = not dialogs
                         # Sheets' File > Move to bin
-                        s.open("sheets"); time.sleep(4); typ("1"); s.key("Return"); time.sleep(5)
+                        s.open("sheets"); time.sleep(4); typ("1"); s.key("Return")
+                        # a new sheet gets file= only once it has saved: wait for it BEFORE the guard and the click
+                        t0 = time.time()
+                        while time.time() - t0 < 10 and "file=" not in href(): time.sleep(0.5)
+                        assert "file=" in href(), f"Sheets has no file in its address 10 s after typing: {href()}"
+                        print(f"  [{tag}] sheets address {href()}", flush=True)
                         s.click_text("menu:File"); time.sleep(1); s.click_text("Move to bin")
-                        assert "file=" in href(), f"Sheets has no file in its address: {href()}"
                         res["sheets-bin-drive"] = left_docs("file=")
             except Exception as e:
                 res["error"] = False; print(f"  [{br}-{theme}] {type(e).__name__}: {str(e)[:240]}", flush=True)
