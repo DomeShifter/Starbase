@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+# Last updated: 2026-12-02T05:57:20Z
+"""Real-input check, card 170 mockup gate B + C, the DRIVE steps (card170_gate_b_input.py 1-3, card170_gate_c_input.py 1).
+Seed first: testing/card170_seed.py URL (and URL uni). ada can only view bob's "Bob trip".
+Usage: card170_gate_bc_drive_input.py URL [--browser chromium|firefox]
+Checks (test hook; a missing field or target is a FAIL):
+  B1 1280: in "Bob trip" (view only) tree.view_only is true, New is greyed: hovering drive:menu:new shows a tooltip,
+     clicking it opens nothing (no "New folder" target appears).
+  B2 960: in an own folder (Holidays) drive:share is wider than 60 (the word shows); 640: narrower than 50 (icon).
+  B3 1280: two files put in the Bin, Bin view: bin:meta and bin:empty on one line (|dy| < 8), Empty bin right of it.
+  C1 960: an added folder whose read fails (simulated: the list gains ada/starbase-mounts/Music, its read aborts):
+     empty == "unreachable", targets drive:unreachable + :retry, no head count/switch; Try again with the read
+     answering reads it again (empty no longer "unreachable"); #/files/ada/nope still says missing.
+  (smoke: card170_drive_menu_input.py)"""
+import os, sys, time
+sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
+from starbase_ui import Session
+
+MUSIC = "ada/starbase-mounts/Music"
+
+
+def main():
+    a = sys.argv[1:]
+    opt = lambda k, d: a[a.index(k) + 1] if k in a else d
+    base, br = a[0], opt("--browser", "chromium")
+    res = []
+    def rec(n, ok, d=""): res.append(bool(ok)); print(("PASS " if ok else "FAIL ") + n, d, flush=True)
+    with Session(br, base=base, theme="light") as s:
+        tg = lambda: s.snapshot("targets") or {}
+        sz = lambda k: (s.snapshot("target_sizes") or {}).get(k)
+        home = lambda: s.snapshot("home") or {}
+        tree = lambda: home().get("tree") or {}
+        def go(w, h, hash_=""):
+            s.open("drive", path="/?test" + hash_); s.pg.set_viewport_size({"width": w, "height": h}); time.sleep(4)
+        def open_row(want):
+            for _ in range(3):
+                row = next((k for k in tg() if k.startswith("drive:tree:row:") and k.endswith(want)), None)
+                if row:
+                    s.click_text("drive:tree:find"); s.pg.keyboard.type(want.split("/")[-1], delay=40); time.sleep(1.5)
+                    row = next((k for k in tg() if k.startswith("drive:tree:row:") and k.endswith(want)), row)
+                    s.click_text(row); time.sleep(3); return row
+                time.sleep(2)
+            return None
+        s.sign_in("ada")
+        # B1 New greyed in a view-only folder
+        go(1280, 800)
+        row = open_row("Bob trip")
+        rec("B1 Bob trip opened", row and (tree().get("selected") or "").endswith("Bob trip"), (row, tree().get("selected")))
+        rec("B1 view_only true", tree().get("view_only") is True, tree().get("view_only"))
+        n = tg().get("drive:menu:new")
+        rec("B1 New target present", n is not None, n)
+        if n:
+            s.pg.mouse.move(n[0], n[1]); time.sleep(2)
+            tt = s.snapshot("tooltips")
+            rec("B1 hovering greyed New shows a tooltip", (tt or 0) >= 1, tt)
+            s.shot("b1-new-greyed")
+            s.pg.mouse.click(n[0], n[1]); time.sleep(1.5)
+            opened = [k for k in tg() if "New folder" in k or k.startswith("new:")]
+            rec("B1 clicking greyed New opens nothing", not opened, opened[:4])
+            s.key("Escape")
+        # B2 Share word at 960, icon at 640
+        for w, h in ((960, 720), (640, 480)):
+            go(w, h); open_row("Holidays")
+            z = sz("drive:share")
+            ok = z is not None and (z[0] > 60 if w == 960 else z[0] < 50)
+            rec(f"B2 {w}: Share {'word' if w == 960 else 'icon'}", ok, z)
+            if w == 960:
+                s.shot("b2-share-960")
+        # B3 Bin header
+        go(1280, 800)
+        got = s.pg.evaluate("""async () => { const ids = [];
+            for (const n of ['bin-a.txt', 'bin-b.txt']) {
+              const r = await fetch('api/files?folder=ada&as_is=1&name=' + n + Date.now(), {method: 'POST', body: 'x'});
+              const j = await r.json(); ids.push(j.id || (j.file && j.file.id)); }
+            for (const id of ids) await fetch('api/files/' + id, {method: 'DELETE'});
+            return ids; }""")
+        rec("B3 two files put in the Bin", len([i for i in got if i]) == 2, got)
+        go(1280, 800); s.click_text("drive:menu:view:bin"); time.sleep(3)
+        m, e = tg().get("bin:meta"), tg().get("bin:empty")
+        rec("B3 bin:meta + bin:empty present", m and e, (m, e))
+        if m and e:
+            rec("B3 Empty bin on the meta line, right of it", abs(m[1] - e[1]) < 8 and e[0] > m[0], (m, e))
+        rec("B3 bin count >= 2", (home().get("bin_count") or 0) >= 2, home().get("bin_count"))
+        s.shot("b3-bin")
+        # C1 unreachable added folder
+        mode = {"ok": False}
+        def route(r):
+            u = r.request.url
+            if "folder=" in u and "starbase-mounts" in u:
+                if not mode["ok"]:
+                    return r.abort()
+                rr = r.fetch(url=u.split("?")[0] + "?folder=ada%2FHolidays"); return r.fulfill(response=rr)
+            if "folder=" in u:
+                return r.continue_()
+            rr = r.fetch(); body = rr.json()
+            body["extra_folders"] = (body.get("extra_folders") or []) + [MUSIC]
+            r.fulfill(response=rr, json=body)
+        s.pg.route("**/api/files*", route)
+        go(960, 720); row = open_row("Music")
+        time.sleep(2)
+        hs = home(); hd = (hs.get("tree") or {}).get("head") or {}
+        rec("C1 Music row opened", row is not None, row)
+        rec("C1 empty == unreachable", hs.get("empty") == "unreachable", hs.get("empty"))
+        rec("C1 unreachable page + Try again targets", "drive:unreachable" in tg() and "drive:unreachable:retry" in tg())
+        rec("C1 header: no count, no switch", isinstance(hd, dict) and not hd.get("count") and not hd.get("switch"), hd)
+        rec("C1 crumbs My files ... Music", (hs.get("crumbs") or [None])[0] == "My files" and (hs.get("crumbs") or [""])[-1] == "Music", hs.get("crumbs"))
+        s.shot("c1-unreachable-960")
+        mode["ok"] = True
+        s.click_text("drive:unreachable:retry"); time.sleep(3)
+        rec("C1 Try again reads it again", home().get("empty") != "unreachable", home().get("empty"))
+        mode["ok"] = False
+        s.pg.unroute("**/api/files*")
+        go(960, 720, "#/files/ada/nope"); time.sleep(2)
+        rec("C1 missing folder still says missing", home().get("empty") == "missing", home().get("empty"))
+    print(f"{sum(res)}/{len(res)} pass"); print("ALL PASS" if all(res) else "FAILS")
+    sys.exit(0 if all(res) else 1)
+
+
+if __name__ == "__main__":
+    main()
