@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T10:39:30Z
+# Last updated: 2026-12-02T12:13:20Z
 """Real-input check of card 182 step 3 (naming list + "already exists" + rename selects the old name), as FAMILY bob.
 Usage: card182_naming_input.py URL [--browser chromium|firefox] [--mock ~/.cache/mockups/card182-people/index.html]
 Seed as for card182_people_merge_input.py (faces found; this names one group "Mae" by API if nobody is Mae).
@@ -39,14 +39,14 @@ def main():
         def click(t, button=1):
             r = tg().get(t)
             if not r: raise AssertionError(f"no target {t}")
-            s.click_xy((r[0] + r[2]) / 2, (r[1] + r[3]) / 2, button=button); time.sleep(0.8)
+            s.click_xy(r[0], r[1], button=button); time.sleep(0.8)  # targets are [centre x, centre y]
         s.sign_in("bob")
         J = {"content-type": "application/json"}
-        lst = s.ctx.request.get(base + "/api/photos/people").json()
+        lst = s.ctx.request.get(s.base + "/api/photos/people").json()
         if not any((p.get("name") or "") == "Mae" for p in lst.get("people") or []):
             g = next((g for g in lst.get("groups") or [] if (g.get("count") or 0) >= 2), None)
             rec("seed: a group of 2+ to name Mae", g, list(lst.keys()))
-            if g: s.ctx.request.post(base + f"/api/photos/people/{g['id']}/name", data=json.dumps({"name": "Mae"}), headers=J)
+            if g: s.ctx.request.post(s.base + f"/api/photos/people/{g['id']}/name", data=json.dumps({"name": "Mae"}), headers=J)
         s.open("drive", tab="photos"); time.sleep(6)
         for w in (1280, 960, 640):
             s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(1.5)
@@ -80,13 +80,14 @@ def main():
                 rec(f"{w}: count back after Undo", count() == before, (before, count()))
                 # Keep separate: exact name + Enter asks the same, then a second Mae.
                 n = group_card(); gid = (pp().get("groups") or [])[n - len(pp().get("named") or [])].get("id")
+                maes = {p.get("id") for p in pp().get("named") or [] if p.get("name") == "Mae"}
                 click(f"people:name:{n}"); s.pg.keyboard.type("Mae"); time.sleep(0.5); s.pg.keyboard.press("Enter"); time.sleep(0.8)
                 rec(f"{w}: Enter on an exact name asks", (nm().get("exists") or {}).get("title") == "Mae already exists", nm())
                 click("people:exists-cancel"); time.sleep(2.5)
                 rec(f"{w}: Keep separate makes a second Mae", named().count("Mae") == 2 and count() == before, (named(), count()))
                 s.shot(f"{br}-{w}-two")
                 # Rename types over the selected old name.
-                k = next((j for j, p in enumerate(pp().get("named") or []) if p.get("id") == gid), None)
+                k = next((j for j, p in enumerate(pp().get("named") or []) if p.get("name") == "Mae" and p.get("id") not in maes), None)  # naming gives the group a new person id
                 rec(f"{w}: the second Mae is on the list", k is not None, gid)
                 click(f"people:name:{k}"); time.sleep(0.5)
                 rec(f"{w}: rename box holds the old name", nm().get("text") == "Mae", nm().get("text"))
@@ -101,7 +102,7 @@ def main():
                 rec(f"{w}: smoke wheel moves the cards", (tg().get(last) or [0, 0])[1] != y0, y0)
                 s.pg.mouse.wheel(0, -1200); time.sleep(0.5)
             except Exception as e:  # noqa: BLE001
-                rec(f"{w}: {e}", False)
+                import traceback; rec(f"{w}: {e}", False, [(f.lineno, f.line) for f in traceback.extract_tb(e.__traceback__)][-2:])
     print("ALL PASS" if res and all(res) else "FAILED")
     sys.exit(0 if res and all(res) else 1)
 
