@@ -220,19 +220,19 @@ pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &st
     let mut search = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
     // Room for the clear X at the end while there is text (card 181 mockup F5).
     let clear_room = if text.is_empty() { 0.0 } else { starbase_design::ui::SEARCH_CLEAR + house::S };
-    let field = house::field(text, house::SEARCH_TEXT)
-        .id(field_id)
-        .hint_text(RichText::new(hint).size(house::SEARCH_TEXT))
-        .frame(egui::Frame::NONE)
-        .margin(vec2(0.0, 0.0))
-        .min_size(vec2(0.0, 24.0))
-        .desired_width((width - 57.0 - clear_room).max(40.0));
     let surface = if theme::photo_dark() { theme::menu_hover() } else { theme::drive_surface() };
     let input = egui::Frame::NONE.fill(surface).corner_radius(24).inner_margin(egui::Margin::symmetric(16, 12)).show(&mut search, |ui| {
         if let Some(img) = crate::icons::icon("search") {
             ui.add(img.fit_to_exact_size(vec2(20.0, 20.0)));
         }
         ui.add_space(house::S);
+        let field = house::field(text, house::SEARCH_TEXT)
+            .id(field_id)
+            .hint_text(RichText::new(hint).size(house::SEARCH_TEXT))
+            .frame(egui::Frame::NONE)
+            .margin(vec2(0.0, 0.0))
+            .min_size(vec2(0.0, 24.0))
+            .desired_width((width - 57.0 - clear_room).max(40.0));
         let input = ui.add(field);
         house::target(ui.ctx(), target, input.rect);
         if let Some(x) = starbase_design::ui::search_clear(ui, theme::look(), text) {

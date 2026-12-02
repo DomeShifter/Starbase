@@ -1480,10 +1480,7 @@ impl PhotoMode {
     /// The library groups its pictures by day, search results too (card 181 mockup F5: the hits
     /// in date order under the same day headings); albums, people and My Files don't.
     pub(super) fn dated_view(&self) -> bool {
-        self.alb.tab == albums::Tab::Photos
-            && self.in_library()
-            && self.open_album().is_none()
-            && !self.locked_tab()
+        self.alb.tab == albums::Tab::Photos && self.in_library() && self.open_album().is_none() && !self.locked_tab()
     }
 
     /// The plain justified grid (no headings).

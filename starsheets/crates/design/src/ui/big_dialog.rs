@@ -65,8 +65,8 @@ pub fn remove_button(ui: &mut Ui, look: &Look, what: &str) -> Response {
     })
 }
 
-/// Size of [`search_clear`]'s round X: fits inside a 48 px search bar beside the text.
-pub const SEARCH_CLEAR: f32 = 28.0;
+/// Size of [`search_clear`]'s round X: the height of the text row inside a 48 px search bar.
+pub const SEARCH_CLEAR: f32 = 24.0;
 
 /// The clear X at the end of a search box (card 181 mockup F5), only while there is text: a
 /// click empties `value`, the same as deleting every letter. Every app's search bar uses it.
