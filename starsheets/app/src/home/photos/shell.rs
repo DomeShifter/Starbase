@@ -744,7 +744,10 @@ impl Home {
         // A shared/Everyone's row's folder is not in my library's counts: no number rather than a
         // wrong "Empty" (its pictures are there, just not counted for me).
         let counted = row.is_none() || counts.is_some_and(|c| c.keys().any(|k| under(k, &current)));
-        let count = (!library && counted).then(|| foldertree::count_line(side, here, all, ("picture", "pictures"), foldertree::Who::Me));
+        // A folder I can only view names its owner (count line and note), as in Drive.
+        let owner = (!library && self.access_of(&current) == foldertree::Access::CanView).then(|| self.folder_owner(&current));
+        let who = owner.as_ref().map_or(foldertree::Who::Me, |o| foldertree::Who::Owner(o.as_deref()));
+        let count = (!library && counted).then(|| foldertree::count_line(side, here, all, ("picture", "pictures"), who));
         let empty = !library && counted && foldertree::is_empty(here, all);
         let access = (!library).then(|| self.access_of(&current));
         let title = parts.pop().unwrap_or_default();
@@ -758,7 +761,7 @@ impl Home {
             share: access.map(|_| why.is_none()),
             empty,
             reason: why,
-            note: None,
+            note: owner.as_ref().map(|o| foldertree::view_note(o.as_deref())),
         };
         self.head_shown = head.snapshot();
         let out = foldertree::head_ui(ui, "photos", head);
