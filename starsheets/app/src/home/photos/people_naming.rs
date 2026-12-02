@@ -8,7 +8,9 @@
 //! **"Sam already exists"**: **Merge** joins these pictures into Sam (the shared merge call and
 //! Undo bar from `people_merge.rs`); **Keep separate** saves the name, so there are two Sams.
 use egui::{Pos2, Rect, Ui};
-use serde_json::{Value as Json, json};
+#[cfg(any(test, target_arch = "wasm32"))]
+use serde_json::Value as Json;
+use serde_json::json;
 use starbase_design::ui::{SuggestRow, match_order, suggest_keys, suggest_list};
 
 use super::super::PhotoMode;
