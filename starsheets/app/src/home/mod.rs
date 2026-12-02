@@ -464,9 +464,12 @@ struct SearchKey {
     found_for: String,
 }
 
+/// Newest change and total size under each folder path.
+type FolderSums = Rc<HashMap<String, (i64, u64)>>;
+
 #[derive(Default)]
 struct Memo {
-    stats: Option<(ListingKey, Rc<HashMap<String, (i64, u64)>>)>,
+    stats: Option<(ListingKey, FolderSums)>,
     search: Option<(SearchKey, Vec<FolderRow>, Vec<FileRow>)>,
     /// How many times a search really went through the listing (test hook: an idle frame adds none).
     search_runs: usize,
@@ -1406,7 +1409,7 @@ impl Home {
     /// Newest change and total size of every folder that holds files, in one pass over the files
     /// (card 184: `folder_stats` per folder was a pass over every file for each folder).
     /// Kept until the listing changes.
-    fn all_folder_stats(&self) -> Rc<HashMap<String, (i64, u64)>> {
+    fn all_folder_stats(&self) -> FolderSums {
         let key = self.listing_key();
         if let Some((k, m)) = self.memo.borrow().stats.as_ref()
             && *k == key
@@ -1425,7 +1428,7 @@ impl Home {
                 }
             }
         }
-        let m: Rc<HashMap<String, (i64, u64)>> = Rc::new(m.into_iter().map(|(p, v)| (p.to_string(), v)).collect());
+        let m: FolderSums = Rc::new(m.into_iter().map(|(p, v)| (p.to_string(), v)).collect());
         self.memo.borrow_mut().stats = Some((key, m.clone()));
         m
     }
