@@ -48,13 +48,28 @@ def plural(n):
 
 
 def note(s):
-    n = (ph(s).get("pick") or {}).get("note") or {}
-    return n.get("text") or ""
+    # The Bin note is Drive's shared note (home.note), the same one Drive shows.
+    n = snap(s, "home").get("note")
+    return (n.get("text") if isinstance(n, dict) else n) or ""
+
+
+def tick(s, i):
+    """Click picture i's tick box (pick::box_rect: 28 px square centred 16,16 from the tile's top-left), measured
+    from the tile's hook rect, so the click selects instead of opening the viewer."""
+    t = snap(s, "targets").get(f"photos:tile:{i}"); z = snap(s, "target_sizes").get(f"photos:tile:{i}")
+    if not check(bool(t) and bool(z), f"tile {i} rect for the tick box"):
+        return
+    s.click_xy(float(t[0]) - float(z[0]) / 2 + 16, float(t[1]) - float(z[1]) / 2 + 16); time.sleep(0.6)
+
+
+def open_photos(s):
+    # A fresh Drive page switched to Photos through the test hook (starbase_ui has no "photos" app URL).
+    s.open("drive"); time.sleep(1); s.hook("home:photos", on=True); time.sleep(2)
 
 
 def run(s, b, w):
     s.pg.set_viewport_size({"width": w, "height": 800})
-    s.open("photos"); time.sleep(2)
+    open_photos(s)
     check(bool(s.wait_for(lambda: "photos:tile:0" in snap(s, "targets"), secs=40)), f"{b} {w}: library listed")
     t = snap(s, "targets")
     check("photos:menu:folders" in t, f"{b} {w}: folder switch shown before the search")
@@ -79,15 +94,33 @@ def run(s, b, w):
     check("photos:menu:folders" in snap(s, "targets"), f"{b} {w}: folder switch back after clearing")
     if w != 1280:
         return
-    s.click_text("photos:tile:0"); s.click_text("photos:tile:1", ctrl=True); s.key("Delete"); time.sleep(1.5)
+    # Smoke: wheel-scroll the grid (picture changes), then back; click + type was the search above.
+    t = snap(s, "targets"); tile = t.get("photos:tile:0")
+    if check(tile is not None, f"{b} smoke: a tile to scroll"):
+        before = s.pg.screenshot()
+        s.pg.mouse.move(float(tile[0]), float(tile[1])); s.pg.mouse.wheel(0, 900); time.sleep(1)
+        check(s.pg.screenshot() != before, f"{b} smoke: wheel scrolls the grid")
+        s.pg.mouse.wheel(0, -3000); time.sleep(0.8)
+    tick(s, 0); tick(s, 1); s.key("Delete"); time.sleep(1.5)
     check(note(s) == "2 pictures moved to the Bin", f"{b}: note {note(s)!r}")
     check(line(s) == plural(full - 2), f"{b}: after 2 to the Bin -> {line(s)!r}")
     s.shot(f"c181a1-{b}-bin2")
-    s.click_text("photos:tile:0"); s.key("Delete"); time.sleep(1.5)
+    tick(s, 0); s.key("Delete"); time.sleep(1.5)
     check(note(s) == "Moved to the Bin", f"{b}: note {note(s)!r}")
     check(line(s) == plural(full - 3), f"{b}: after 1 more -> {line(s)!r}")
     s.pg.keyboard.press("Control+z"); time.sleep(2)
     s.pg.keyboard.press("Control+z"); time.sleep(3)
+
+
+def narrow(s, b):
+    """640 wide: shots for the mockup side-by-side, plus the search count (no panel-edge check: the menu folds away)."""
+    s.pg.set_viewport_size({"width": 640, "height": 800})
+    open_photos(s)
+    check(bool(s.wait_for(lambda: "photos:tile:0" in snap(s, "targets"), secs=40)), f"{b} 640: library listed")
+    s.shot(f"c181a1-{b}-640-library")
+    s.click_text("photo-search"); s.pg.keyboard.type("aldrin", delay=40); time.sleep(2)
+    check(ph(s).get("count") == 3 and line(s) == "3 pictures", f"{b} 640: search aldrin -> {line(s)!r}")
+    s.shot(f"c181a1-{b}-640-search")
 
 
 def main():
@@ -98,6 +131,7 @@ def main():
             s.sign_in("ada")
             for w in (1280, 960):
                 run(s, b, w)
+            narrow(s, b)
     print("ALL PASS" if not FAILS else f"{len(FAILS)} FAIL", flush=True)
     sys.exit(1 if FAILS else 0)
 
