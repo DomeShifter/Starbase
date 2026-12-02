@@ -2474,12 +2474,15 @@ pub(crate) mod tests {
         assert!(crate::imports::loops_back(&app, b, a, "A1:C1"), "B's import is a loop");
         assert!(wait_secs(20, || import_error(&app, a, "C1:E1") == "circular"), "A's import shows circular");
         assert!(wait_secs(20, || import_error(&app, b, "A1:C1") == "circular"), "B's import shows circular");
+        // Quiet first: on a busy machine a newer read can still be under way and briefly replace
+        // circular before the next mark (FW16 under load, card 185); only a stale read is tested.
+        assert!(settled(&app), "the messages end");
+        assert_eq!(import_error(&app, a, "C1:E1"), "circular", "still circular once quiet");
         // A read of A's import that started before the mark and finishes after it (a busy
         // machine) is out of date: it must not overwrite circular.
         app.rooms.deliver_imports(a, vec![(b.to_string(), "C1:E1".to_string(), Ok(json!([[1.0, null, 1.0]])))], 0, Vec::new());
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(import_error(&app, a, "C1:E1"), "circular", "a late, older read leaves circular");
-        assert!(settled(&app), "the messages end");
         let n = announced(&app);
         assert!(n <= 8, "a handful of messages, not endless: {n}");
 
