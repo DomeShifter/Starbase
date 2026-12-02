@@ -115,7 +115,11 @@ impl PhotoMode {
         let t = match at {
             Some(r) => text_field_at(ui, theme::look(), r, egui::TextEdit::singleline(&mut self.alb.ppl.text), id, size, "Name"),
             None => ui.add(
-                egui::TextEdit::singleline(&mut self.alb.ppl.text).id(id).hint_text("Name").desired_width(280.0).font(egui::FontId::proportional(size)),
+                egui::TextEdit::singleline(&mut self.alb.ppl.text)
+                    .id(id)
+                    .hint_text("Name")
+                    .desired_width(280.0)
+                    .font(egui::FontId::proportional(size)),
             ),
         };
         if self.alb.ppl.text != before {

@@ -1492,21 +1492,24 @@ mod tests {
             let (mut tiles, mut field) = (Vec::new(), None);
             for _ in 0..2 {
                 tiles.clear();
-                let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(640.0, 600.0))), ..Default::default() }, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(16.0, 8.0);
-                        for i in 0..10 {
-                            let (r, _) = ui.allocate_exact_size(vec2(144.0, 184.0), Sense::click());
-                            tiles.push(r);
-                            if edit_on == Some(i) {
-                                let at = Rect::from_min_size(r.min + vec2(0.0, 132.0), vec2(144.0, 26.0));
-                                let id = egui::Id::new("name");
-                                let f = text_field_at(ui, &Look::DARK, at, egui::TextEdit::singleline(text), id, 14.0, "Name");
-                                field = Some(f.rect);
+                let _ = ctx.run_ui(
+                    egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(640.0, 600.0))), ..Default::default() },
+                    |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(16.0, 8.0);
+                            for i in 0..10 {
+                                let (r, _) = ui.allocate_exact_size(vec2(144.0, 184.0), Sense::click());
+                                tiles.push(r);
+                                if edit_on == Some(i) {
+                                    let at = Rect::from_min_size(r.min + vec2(0.0, 132.0), vec2(144.0, 26.0));
+                                    let id = egui::Id::new("name");
+                                    let f = text_field_at(ui, &Look::DARK, at, egui::TextEdit::singleline(text), id, 14.0, "Name");
+                                    field = Some(f.rect);
+                                }
                             }
-                        }
-                    });
-                });
+                        });
+                    },
+                );
             }
             (tiles, field)
         }
