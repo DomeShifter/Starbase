@@ -778,9 +778,8 @@ fn the_text_right_click_menu_uses_sheets_wording() {
         // and Linux, "Cut ⌘X" on macOS (egui writes the platform's own keys). A following
         // lowercase word is a longer entry ("Paste special"), not a shortcut.
         let is_row = |l: &str| {
-            l.strip_prefix(label).is_some_and(|rest| {
-                rest.is_empty() || rest.strip_prefix(' ').and_then(|k| k.chars().next()).is_some_and(|c| !c.is_lowercase())
-            })
+            l.strip_prefix(label)
+                .is_some_and(|rest| rest.is_empty() || rest.strip_prefix(' ').and_then(|k| k.chars().next()).is_some_and(|c| !c.is_lowercase()))
         };
         assert!(labels.iter().any(|l| is_row(l)), "{label} is in the menu: {labels:?}");
     }
