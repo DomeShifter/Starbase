@@ -364,15 +364,15 @@ impl Files {
                     app.message = Some(("Move to bin".into(), "This spreadsheet hasn't been saved yet.".into()));
                     return;
                 };
-                send(
-                    Method::Delete,
-                    format!("{API}/{}", l.id),
-                    None,
-                    None,
-                    self.inbox.clone(),
-                    ctx.clone(),
-                    |_, _, _| Reply::Navigate(String::new()),
-                );
+                // The shared Move to bin (Docs uses it too): to the Bin, then Drive's home.
+                let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
+                starbase_design::drive::move_to_bin_then_go(&format!("{API}/{}", l.id), &page_url(""), move |r| match r {
+                    Ok(()) => set_unsaved_flag(false),
+                    Err(e) => {
+                        inbox.borrow_mut().push(Reply::Failed(e));
+                        ctx.request_repaint();
+                    }
+                });
             }
             _ => {}
         }
