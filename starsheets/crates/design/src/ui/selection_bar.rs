@@ -46,10 +46,17 @@ pub fn selection_bar(ui: &mut Ui, look: &Look, count: &str, actions: &[Selection
     let r = frame
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.set_min_height(SELECTION_BAR_H - 8.0);
-            ui.horizontal_centered(|ui| {
+            // A fixed-height row: `horizontal_centered` and a centred right-to-left layout take
+            // all the height left in the page, so the bar used to swallow the cards below it.
+            let inner = SELECTION_BAR_H - 8.0;
+            ui.set_min_height(inner);
+            ui.set_max_height(inner);
+            let row = vec2(ui.available_width(), inner);
+            ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_max_height(inner);
                 ui.label(RichText::new(count).font(crate::header::bold(ui.ctx(), text::BODY)).color(look.text));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let rest = vec2(ui.available_width(), inner);
+                ui.allocate_ui_with_layout(rest, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let mut rev: Vec<Response> = actions
                         .iter()
@@ -105,5 +112,26 @@ mod tests {
         assert_eq!(got.len(), 3);
         assert!(!got[0].0 && got[1].0 && got[2].0, "Merge into one off, the others on");
         assert!(got[0].1 < got[1].1 && got[1].1 < got[2].1, "left to right in the order given");
+    }
+
+    /// In a tall page the bar stays one pill high (it used to fill all the height left, pushing
+    /// the cards below it off screen), and what comes after it starts right under it.
+    #[test]
+    fn bar_stays_one_row_high_in_a_tall_area() {
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1000.0, 900.0)).build_ui_state(
+            |ui, got: &mut (f32, f32, f32)| {
+                let acts = [SelectionAction::main("Merge into one", true), SelectionAction::plain("Cancel", true)];
+                let (bar, _) = selection_bar(ui, &Look::DARK, "2 selected", &acts);
+                let below = ui.label("card");
+                *got = (bar.rect.height(), bar.rect.bottom(), below.rect.top());
+            },
+            (0.0, 0.0, 0.0),
+        );
+        h.ctx.set_fonts(egui::FontDefinitions::default());
+        h.run();
+        let (height, bottom, below) = *h.state();
+        assert!(height <= 48.0, "bar is {height} px high, want one row (<= 48)");
+        assert!(height >= SELECTION_BAR_H - 1.0, "bar is {height} px high, want about {SELECTION_BAR_H}");
+        assert!(below - bottom < 20.0, "the next item starts right under the bar ({bottom} -> {below})");
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T12:36:54Z
+# Last updated: 2026-12-02T13:22:52Z
 """Real-input check of card 182 step 5 (select several + Merge into one; Select faces), as the FAMILY account bob. NOT run by the build helper.
 Usage: card182_select_input.py URL [--browser chromium|firefox] [--widths 1280,640] [--mock MOCKUP.html] (seed first as for card182_people_merge_input.py).
 Per width: Drive > Photos > People. Select (people:select) -> many.on, tick circles on every card, bar people:select-bar
@@ -52,8 +52,14 @@ def main():
             s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(1.5)
             try:
                 if "people:back" in tg(): click("people:back"); time.sleep(1.5)
-                if not pp().get("named") and not pp().get("groups"): click("photos:menu:view:people")
-                wait(lambda: count() > 2, 15)
+                if "people:meta" not in tg():  # People data can be loaded while another view shows
+                    if "photos:menu:view:people" not in tg() and "photos:menu" in tg(): click("photos:menu"); time.sleep(2)  # < 760: the Menu is a drawer
+                    click("photos:menu:view:people")
+                    wait(lambda: "photos:menu:drawer" not in tg(), 3)
+                    if "photos:menu:drawer" in tg(): s.pg.keyboard.press("Escape"); wait(lambda: "photos:menu:drawer" not in tg(), 5)  # 640: the drawer stays open after a view pick (not this card)
+                    if "photos:menu:drawer" in tg(): s.shot(f"{br}-{w}-drawer-stuck"); raise AssertionError("the Menu drawer is still open after picking People and Escape")
+                wait(lambda: count() > 2 and "people:select" in tg(), 15)
+                rec(f"{w} People list open (3+ entries)", count() > 2, f"count {count()} targets {sorted(k for k in tg() if k.startswith(('people', 'photos:menu')))[:12]}")
                 shot = lambda k: s.shot(f"{br}-{w}-{k}")
                 many = lambda: pp().get("many") or {}
                 before = count()
