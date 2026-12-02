@@ -1351,21 +1351,22 @@ mod tests {
         };
         for (window, content) in [(1280.0, 960.0), (960.0, 640.0)] {
             let draw = |which: u8| {
-                let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(window, 300.0)).with_accessibility_check(false).build_ui(move |ui| {
-                    ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
-                    let rect = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(content, 280.0));
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| match which {
-                        0 => {
-                            super::head_ui(ui, "photos", head(true, "All photos"));
-                        }
-                        1 => {
-                            crate::house::page_title_row(ui, "people", "People", |_| {});
-                        }
-                        _ => {
-                            super::head_ui(ui, "photos", head(false, "Cornwall"));
-                        }
+                let mut h =
+                    egui_kittest::Harness::builder().with_size(egui::vec2(window, 300.0)).with_accessibility_check(false).build_ui(move |ui| {
+                        ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                        let rect = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(content, 280.0));
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| match which {
+                            0 => {
+                                super::head_ui(ui, "photos", head(true, "All photos"));
+                            }
+                            1 => {
+                                crate::house::page_title_row(ui, "people", "People", |_| {});
+                            }
+                            _ => {
+                                super::head_ui(ui, "photos", head(false, "Cornwall"));
+                            }
+                        });
                     });
-                });
                 h.run();
                 h.run();
                 (crate::house::targets(&h.ctx), crate::house::target_sizes(&h.ctx))
@@ -1373,7 +1374,9 @@ mod tests {
             let (lc, ls) = draw(0);
             let (pc, ps) = draw(1);
             let (fc, fs) = draw(2);
-            let edge = |c: &serde_json::Value, s: &serde_json::Value, k: &str, i: usize| c[k][i].as_f64().unwrap_or_else(|| panic!("no {k}: {c}")) - s[k][i].as_f64().unwrap() / 2.0;
+            let edge = |c: &serde_json::Value, s: &serde_json::Value, k: &str, i: usize| {
+                c[k][i].as_f64().unwrap_or_else(|| panic!("no {k}: {c}")) - s[k][i].as_f64().unwrap() / 2.0
+            };
             let (lib, ppl) = ("photos:head:title", "people:title");
             assert!(lc["photos:page-title"].is_array(), "All photos has no photos:page-title at {window}: {lc}");
             assert!((edge(&lc, &ls, lib, 0) - edge(&pc, &ps, ppl, 0)).abs() < 0.5, "left edge differs at {window}: {lc} {pc}");
