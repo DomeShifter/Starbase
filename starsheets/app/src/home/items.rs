@@ -38,7 +38,14 @@ impl Home {
         if a_folder && let Some(p) = self.unreachable_shown() {
             self.empty_kind = Some("unreachable");
             let icon = crate::icons::icon_in("cloud_off", theme::look().dim);
-            let page = starbase_design::ui::error_page(ui, theme::look(), icon, "Can\u{2019}t reach this folder", &unreachable_line(&self.folder_label(&p)), None);
+            let page = starbase_design::ui::error_page(
+                ui,
+                theme::look(),
+                icon,
+                "Can\u{2019}t reach this folder",
+                &unreachable_line(&self.folder_label(&p)),
+                None,
+            );
             let whole = page.targets.iter().fold(egui::Rect::NOTHING, |a, (_, r)| a.union(*r));
             house::target(ui.ctx(), "drive:unreachable", whole);
             if let Some((_, r)) = page.targets.first() {
@@ -631,7 +638,18 @@ impl Home {
         let (access, load) = self.shown_state();
         if load == crate::foldertree::Load::Failed {
             // Card 170 frame 7: an unreachable folder's header is its title alone (the page says why).
-            let head = crate::foldertree::Head { crumbs: &[], title, access: None, count: None, scope: None, subfolders: false, share: None, empty: false, reason: None, note: None };
+            let head = crate::foldertree::Head {
+                crumbs: &[],
+                title,
+                access: None,
+                count: None,
+                scope: None,
+                subfolders: false,
+                share: None,
+                empty: false,
+                reason: None,
+                note: None,
+            };
             self.head_shown = head.snapshot();
             crate::foldertree::head_ui(ui, "drive", head);
             return;

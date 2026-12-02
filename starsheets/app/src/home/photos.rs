@@ -1342,6 +1342,7 @@ impl PhotoMode {
     }
 
     /// Whether the grey loading tiles are up (test hook "skeleton").
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     fn skeleton_shown(&self) -> bool {
         self.loading && self.pics.is_empty() && self.enabled != Some(false)
     }
