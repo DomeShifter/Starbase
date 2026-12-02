@@ -59,7 +59,16 @@ def shoot(base, theme, frames, user="ada"):
                     s.click_text(f"{p}:tree:find"); s.pg.keyboard.type(want, delay=40); time.sleep(1.5)
                     row = next((k for k in tg() if k.startswith(f"{p}:tree:row:") and k.endswith(want)), None)
                 assert row, f"frame {f}: no tree row for {want!r} (never shoot the wrong view silently)"
-                s.click_text(row); time.sleep(4)
+                # Click only inside the folders part: a row scrolled below it still has a target, and a plain click at
+                # its spot landed on the views under the tree (frame 03 opened Starred, c170t 2026-12-02).
+                c, z = tg().get(f"{p}:menu:folders"), (s.snapshot("target_sizes") or {}).get(f"{p}:menu:folders")
+                assert c and z, f"frame {f}: no {p}:menu:folders target, cannot keep the click inside the tree"
+                clip = (c[0] - z[0] / 2, c[1] - z[1] / 2 + 4, c[0] + z[0] / 2, c[1] + z[1] / 2 - 4)
+                print("row", f, row, tg().get(row), "folders clip", [round(v) for v in clip], flush=True)
+                s.click_text(row, clip=clip); time.sleep(4)
+                sel = (s.snapshot("home.tree") or {}).get("selected") if os.environ.get("DUMP") else None
+                if sel is not None:
+                    print("selected", f, sel, flush=True)
             elif what == "all":
                 s.click_text("photos:menu:view:all"); time.sleep(4)
             elif what == "bin":
