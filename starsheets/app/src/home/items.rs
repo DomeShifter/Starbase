@@ -21,7 +21,7 @@ impl Home {
                     "missing",
                     "folder_open",
                     "This folder doesn't exist or was moved",
-                    "It may have been renamed, moved, deleted, or you may no longer have access. Go back to Starbase Drive.",
+                    "It may have been renamed, moved, deleted, or you may no longer have access. Go back to My files.",
                 ),
                 Some(View::Recent) => ("recent", "history", "No recent files", "Files you open show here."),
                 Some(View::Starred) => ("starred", "star", "Nothing starred yet", "Right-click a file or folder and choose Star to keep it here."),
@@ -134,6 +134,7 @@ impl Home {
                     }
                     let (label, view) = crumbs[i].clone();
                     let r = ui.add(house::link(&label).wrap_mode(egui::TextWrapMode::Truncate));
+                    house::target(ui.ctx(), &format!("drive:crumb:{i}"), r.rect);
                     let folder = match &view {
                         Some(View::Mine(p) | View::Everyone(p)) if !p.is_empty() => Some(p.clone()),
                         Some(View::Shared(Some(p))) => Some(p.clone()),
@@ -566,10 +567,21 @@ impl Home {
             _ => None,
         };
         let Some(top) = top else {
+            self.head_shown = serde_json::Value::Null;
             crate::foldertree::head_ui(
                 ui,
                 "drive",
-                crate::foldertree::Head { crumbs: &[], title, access: None, count: None, scope: None, share: None },
+                crate::foldertree::Head {
+                    crumbs: &[],
+                    title,
+                    access: None,
+                    count: None,
+                    scope: None,
+                    share: None,
+                    empty: false,
+                    reason: None,
+                    note: None,
+                },
             );
             return;
         };
@@ -578,18 +590,22 @@ impl Home {
         let why = crate::foldertree::share_blocked(access, load);
         let failed = load == crate::foldertree::Load::Failed;
         let scope = self.scope();
-        let out = crate::foldertree::head_ui(
-            ui,
-            "drive",
-            crate::foldertree::Head {
-                crumbs: &[],
-                title,
-                access: Some(access),
-                count: Some(crate::foldertree::count_line(scope, here, all, ("item", "items"))),
-                scope: Some((scope, !failed)),
-                share: self.accounts.then_some(why.is_none()),
-            },
-        );
+        // A folder I can only view names its owner (count line and note); a removed account is said so.
+        let owner = (access == crate::foldertree::Access::CanView).then(|| self.folder_owner(&top));
+        let who = owner.as_ref().map_or(crate::foldertree::Who::Me, |o| crate::foldertree::Who::Owner(o.as_deref()));
+        let head = crate::foldertree::Head {
+            crumbs: &[],
+            title,
+            access: Some(access),
+            count: Some(crate::foldertree::count_line(scope, here, Some(all), ("item", "items"), who)),
+            scope: Some((scope, !failed)),
+            share: self.accounts.then_some(why.is_none()),
+            empty: !failed && crate::foldertree::is_empty(here, Some(all)),
+            reason: why,
+            note: owner.as_ref().map(|o| crate::foldertree::view_note(o.as_deref())),
+        };
+        self.head_shown = head.snapshot();
+        let out = crate::foldertree::head_ui(ui, "drive", head);
         if let Some(scope) = out.scope {
             self.scope_all = scope == crate::foldertree::Scope::WithSubfolders;
             self.store.set_setting("tree_scope_drive", if self.scope_all { "all" } else { "this" });
@@ -597,9 +613,6 @@ impl Home {
         if out.share {
             #[cfg(target_arch = "wasm32")]
             crate::share::share_item(ui.ctx(), true, &top, &self.folder_label(&top));
-        }
-        if let Some(why) = why {
-            house::note(ui, why);
         }
     }
 
@@ -746,7 +759,7 @@ impl Home {
                 };
                 let place =
                     if self.accounts { place.strip_prefix(self.space.as_str()).unwrap_or(&place).trim_start_matches('/').to_string() } else { place };
-                let place = if place.is_empty() { "Starbase Drive".to_string() } else { place };
+                let place = if place.is_empty() { "My files".to_string() } else { place };
                 let place = one_line(&p, place, 13.0, theme::text_dim(), ow - house::M);
                 p.galley(r.left_center() + vec2(ox, -7.0), place, theme::text_dim());
             } else if let Some((ox, ow)) = owner_col {
@@ -954,10 +967,16 @@ pub(super) fn photos_image(name: &str) -> bool {
     matches!(ext.as_deref(), Some("jpe" | "heic" | "heif" | "dng" | "cr2" | "cr3" | "nef" | "arw" | "orf" | "rw2" | "raf" | "pef" | "srw"))
 }
 
-/// Pictures supported by the server's unindexed 1024-pixel viewer endpoint.
+/// Pictures Drive opens in the Photos viewer: the one picture list ([`file_kind`] "image"), the
+/// same one the Drive preview draws, so no picture opens in the older Drive preview (card 126).
 pub(super) fn photo_preview(name: &str) -> bool {
-    let ext = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
-    matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg" | "jfif" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff"))
+    file_kind(name) == "image"
+}
+
+/// Pictures the server can't draw a 1024-pixel copy of yet (AVIF needs the native dav1d library):
+/// the Photos viewer opened from Drive asks for the file itself and the browser decodes it.
+pub(super) fn browser_drawn(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("avif"))
 }
 
 /// The icon of a file's type.
@@ -1026,7 +1045,16 @@ pub(super) fn one_line(p: &egui::Painter, text: String, size: f32, colour: Color
 /// something; for a folder you can only view, just that it is empty.
 #[cfg(test)]
 mod tests {
-    use super::{Opens, kind_icon, opens_as, shown_name};
+    use super::{Opens, browser_drawn, kind_icon, opens_as, photo_preview, shown_name};
+
+    /// AVIF opens in Photos' viewer (card 126), which asks for the file itself since the server
+    /// can't draw it; pictures the server draws keep its copy.
+    #[test]
+    fn avif_opens_in_the_photos_viewer() {
+        assert!(photo_preview("Holiday.AVIF") && photo_preview("a.avif") && photo_preview("b.tiff"));
+        assert!(browser_drawn("Holiday.AVIF") && !browser_drawn("a.jpg") && !browser_drawn("a.tiff") && !browser_drawn("avif"));
+        assert!(!photo_preview("a.heic") && !photo_preview("a.pdf") && !photo_preview("avif") && !photo_preview("a.svg"));
+    }
 
     #[test]
     fn every_file_type_has_an_icon_and_a_way_to_open() {

@@ -15,7 +15,7 @@
 #   - Engines: GridCraft, WordCraft and DeckCraft come from our forks as `git` sources pinned to
 #     the commits in starsheets/, stardocs/ and slides/upstream.pin. pin-engines.sh (next to this file)
 #     copies them in; CI runs it before building and warns if the committed lines were behind.
-#   - Fonts: the desktop programs only embed fonts that are committed (starsheets/app/fonts,
+#   - Fonts: the desktop programs only embed fonts that are committed (starsheets/crates/design/roboto,
 #     stardocs/app/fonts). The web fonts and the word list that starsheets/scripts/fetch-*.py
 #     download are used by the web build only, so they are not sources here. If a native build
 #     ever embeds them, add them as `file` sources (url + sha256).
@@ -195,7 +195,7 @@ modules:
       # two equal (pin-engines.sh). slides/Cargo.toml is committed, so gen-cargo.py need not run.
       - type: git
         url: https://github.com/DomeShifter/deckcraft.git
-        commit: b9518f617bdceaa8549fd5cb6e6658787053ad47
+        commit: 1c93db59829726a2755ea2fce004ff63ace51bd5
         dest: slides/upstream/deckcraft
       - cargo-sources-slides.json
 

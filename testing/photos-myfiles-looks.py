@@ -43,7 +43,7 @@ def run(browser, a):
         s.hook("home:photos:tab", tab="albums")
         time.sleep(2)
         s.shot(f"{a.tag}-pre"); print("targets", list((s.snapshot("targets") or {}).keys())[:40], flush=True)
-        s.click_text("Starbase Drive")
+        s.click_text("My files")
         time.sleep(2)
         print("folders:", [k for k in s.snapshot("targets") if k.startswith("photos:folder")], flush=True)
         s.click_text("photos:folder:ada/seed-shapes")

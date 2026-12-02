@@ -184,6 +184,8 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     let got = blocking(app, move |a| {
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
         let shared = super::shared_albums::shared_with_me(a, &me);
+        // A hidden album (made to share a few pictures, card 127 step 10) stays off "My albums":
+        // it is listed apart, under "Shared by me".
         let mine = load(a, &me)
             .into_iter()
             .map(|al| {
@@ -193,7 +195,8 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
                 // Shared with anyone: the Albums page says "· shared" under the card.
                 // How many other people it is shared with (card 111): the card's badge shows it.
                 let people = al["members"].as_array().map_or(0, Vec::len);
-                (al["id"].clone(), al["name"].clone(), vis, files, people)
+                let hidden = al["hidden"].as_bool() == Some(true);
+                (al["id"].clone(), al["name"].clone(), vis, files, people, hidden)
             })
             .collect::<Vec<_>>();
         (mine, shared)
@@ -201,15 +204,15 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     .await
     .unwrap_or_default();
     let app = app.clone();
-    let (out, shared) = tokio::task::spawn_blocking(move || {
+    let (out, by_me, shared) = tokio::task::spawn_blocking(move || {
         let (mine, shared) = got;
-        let mine = mine
-            .into_iter()
-            .map(|(id, name, vis, files, people)| {
-                let (rows, _) = rows_of(&app, vis);
-                json!({"id": id, "name": name, "count": rows.len(), "cover": cover(&rows), "files": files, "shared": people > 0, "people": people})
-            })
-            .collect::<Vec<_>>();
+        let (mut out, mut by_me) = (Vec::new(), Vec::new());
+        for (id, name, vis, files, people, hidden) in mine {
+            let (rows, _) = rows_of(&app, vis);
+            let card =
+                json!({"id": id, "name": name, "count": rows.len(), "cover": cover(&rows), "files": files, "shared": people > 0, "people": people});
+            if hidden { by_me.push(card) } else { out.push(card) }
+        }
         // Albums other people shared with me: no file ids (the Info panel lists only my own albums).
         let shared = shared
             .into_iter()
@@ -220,11 +223,11 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
                 card
             })
             .collect::<Vec<_>>();
-        (mine, shared)
+        (out, by_me, shared)
     })
     .await
     .unwrap_or_default();
-    send_json(&json!({"albums": out, "shared": shared}), 200)
+    send_json(&json!({"albums": out, "shared_by_me": by_me, "shared": shared}), 200)
 }
 
 async fn create(app: &Shared, me: Option<auth::User>, b: Value) -> Response<Body> {
@@ -245,7 +248,11 @@ async fn create(app: &Shared, me: Option<auth::User>, b: Value) -> Response<Body
         let id = crate::store::random_hex(6);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let files_n = files.len();
-        all.push(json!({"id": id, "name": name, "created": now, "files": files}));
+        let mut al = json!({"id": id, "name": name, "created": now, "files": files});
+        if b["hidden"].as_bool() == Some(true) {
+            al["hidden"] = json!(true);
+        }
+        all.push(al);
         save(a, &me, all)?;
         Ok(json!({"id": id, "name": name, "count": files_n}))
     })

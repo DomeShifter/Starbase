@@ -311,38 +311,47 @@ fn saved_for(ui: &Ui, kind: SaveKind) -> f64 {
     since
 }
 
-/// The header's own face: Roboto Regular (OFL 1.1, `starsheets/app/fonts/OFL.txt`), registered once under
+/// The header's own face: Roboto Regular (OFL 1.1, `starsheets/crates/design/roboto/OFL.txt`), registered once under
 /// this name by [`font`], so no app's own font install (Docs' Inter, Slides' Inter, Sheets' Roboto roles)
 /// can change the header's widths. Every header text goes through [`font`], never `FontId::proportional`.
 pub const FAMILY: &str = "sb-header";
-static FACE: &[u8] = include_bytes!("../../../app/fonts/Roboto-Regular.ttf");
+use crate::fonts::roboto::REGULAR as FACE;
+
+/// The bold UI face: Roboto Medium (same licence), registered by the design crate itself under this name
+/// by [`bold`], so every app gets the same bold names (the switcher panel) without its own font setup.
+pub const BOLD_FAMILY: &str = "sb-ui-bold";
+use crate::fonts::roboto::MEDIUM as BOLD_FACE;
 
 /// The header font at `size`. Registers [`FAMILY`] when the context has not got it (first frame, or an app
 /// replaced all its fonts); until egui has taken it the proportional font is used for that one frame.
 pub fn font(ctx: &egui::Context, size: f32) -> FontId {
-    named_font(ctx, size, FAMILY, FACE)
+    shared_face(ctx, FAMILY, FACE, size)
 }
 
-/// The house bold face (Roboto Bold, registered by the design crate itself, E21) at `size`: for action
-/// words that must read as bold whatever fonts the app installed (message bar actions, card 174).
-pub const BOLD_FAMILY: &str = "sb-bold";
-static BOLD_FACE: &[u8] = include_bytes!("../../../app/fonts/Roboto-Bold.ttf");
-
-/// [`BOLD_FAMILY`] at `size`, registered like [`font`].
-pub fn bold_font(ctx: &egui::Context, size: f32) -> FontId {
-    named_font(ctx, size, BOLD_FAMILY, BOLD_FACE)
+/// The bold UI font at `size` ([`BOLD_FAMILY`]), registered the same way as [`font`].
+pub fn bold(ctx: &egui::Context, size: f32) -> FontId {
+    shared_face(ctx, BOLD_FAMILY, BOLD_FACE, size)
 }
 
-fn named_font(ctx: &egui::Context, size: f32, name: &'static str, face: &'static [u8]) -> FontId {
+/// Passes a shared face may stay missing after it was handed to egui before debug builds stop on it:
+/// a face that never arrives means an app keeps throwing the design crate's fonts away.
+const MISSING_PASSES: u64 = 10;
+
+/// One shared face at `size`: the family when the context has it, else it is handed to egui (once per
+/// pass) and the plain font stands in for that frame.
+fn shared_face(ctx: &egui::Context, name: &'static str, face: &'static [u8], size: f32) -> FontId {
     let family = egui::FontFamily::Name(name.into());
     if ctx.fonts(|f| f.definitions().families.contains_key(&family)) {
         return FontId::new(size, family);
     }
-    let asked = egui::Id::unique(("sb-font-asked", name));
+    let asked = egui::Id::unique(("sb-shared-face-asked", name));
     let pass = ctx.cumulative_pass_nr();
-    let again = ctx.data_mut(|d| d.get_temp::<u64>(asked)) != Some(pass);
-    if again {
-        ctx.data_mut(|d| d.insert_temp(asked, pass));
+    // (first pass it was missing in this run of misses, last pass asked)
+    let (first, last) = ctx.data_mut(|d| d.get_temp::<(u64, u64)>(asked)).unwrap_or((pass, u64::MAX));
+    if last != pass {
+        let first = if last.wrapping_add(1) == pass { first } else { pass };
+        debug_assert!(pass - first < MISSING_PASSES, "shared font {name} still missing after {MISSING_PASSES} passes");
+        ctx.data_mut(|d| d.insert_temp(asked, (first, pass)));
         ctx.add_font(egui::epaint::text::FontInsert::new(
             name,
             egui::FontData::from_static(face),

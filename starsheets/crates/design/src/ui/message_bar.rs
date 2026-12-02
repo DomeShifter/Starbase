@@ -146,7 +146,7 @@ const ACTION_GAP: f32 = space::L;
 
 /// One action of the bar ("Undo", "Discard", "Send"): bold house face in the bar's accent colour, no frame.
 fn action_button(ui: &mut Ui, label: &str, act: Color32) -> egui::Response {
-    let font = crate::header::bold_font(ui.ctx(), text::BODY);
+    let font = crate::header::bold(ui.ctx(), text::BODY);
     ui.add(egui::Button::new(RichText::new(label).font(font).color(act)).frame(false))
 }
 
@@ -154,7 +154,7 @@ fn bar_row(ui: &mut Ui, words: &str, [action, second]: [Option<&str>; 2], close:
     let mut out = MessageBarOut::default();
     let ctx = ui.ctx().clone();
     let width_of = |s: &str, font: egui::FontId| ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font, fg).size().x) + 2.0 * ACTION_PAD;
-    let bold = crate::header::bold_font(&ctx, text::BODY);
+    let bold = crate::header::bold(&ctx, text::BODY);
     let close_w = if close { width_of("\u{00D7}", egui::FontId::proportional(text::BODY)) + ACTION_GAP } else { 0.0 };
     let actions = [action, second].into_iter().flatten().map(|a| width_of(a, bold.clone()) + ACTION_GAP).sum::<f32>();
     let text_w = (inner - close_w - actions).max(40.0);

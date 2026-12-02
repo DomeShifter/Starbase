@@ -18,16 +18,22 @@ pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};
 mod view_bar;
 pub use view_bar::*;
+pub mod chip;
 pub mod people_picker;
+pub mod slider;
+pub use slider::{DARK_RAIL, Fill, Slider, slider_row};
 pub mod version_history;
+pub use chip::{ChipIcon, ChipTone, LABEL_COLOURS, due_chip, icon_chip, label_chip, label_chip_removable, label_colour_swatches, label_colours};
+pub mod calendar;
+pub use calendar::{Calendar, CalendarOut, calendar};
 
-const fn rgb(hex: crate::Hex) -> Color32 {
+pub(crate) const fn rgb(hex: crate::Hex) -> Color32 {
     let [r, g, b] = crate::parts(hex);
     Color32::from_rgb(r, g, b)
 }
 
 /// A `deep_space::shadow` token as an egui shadow (black at the token's alpha).
-fn shadow_of(s: crate::deep_space::Shadow) -> egui::epaint::Shadow {
+pub(crate) fn shadow_of(s: crate::deep_space::Shadow) -> egui::epaint::Shadow {
     egui::epaint::Shadow { offset: [0, s.y], blur: s.blur, spread: 0, color: Color32::from_black_alpha(s.alpha) }
 }
 
@@ -526,6 +532,28 @@ pub fn quiet_button(look: &Look, icon: Option<egui::Image<'static>>, label: &str
     if on { b.fill(look.selected) } else { b }
 }
 
+/// A dropdown button: a normal outlined button in the normal text colour (never dim, so it does
+/// not look like a label), an optional icon, the current choice as its word and a small arrow at
+/// the right showing that it opens a menu. Open the menu from the response with
+/// `egui::Popup::menu(&r)`. `enabled` false = greyed (a viewer who may not change the choice).
+/// Docs' Editing / Suggesting / Viewing is its first user.
+#[must_use = "add it with ui.add(…) and open its menu from the response"]
+pub fn dropdown_button(look: &Look, icon: Option<egui::Image<'static>>, label: &str, min_width: f32) -> egui::Button<'static> {
+    let t = RichText::new(label.to_string()).size(text::BODY).color(look.text);
+    let b = match icon.map(|i| i.fit_to_exact_size(vec2(ICON_SIZE, ICON_SIZE))) {
+        Some(img) => egui::Button::image_and_text(img, t),
+        None => egui::Button::new(t),
+    };
+    b.shortcut_text(RichText::new(DROPDOWN_ARROW).size(text::BODY).color(look.text))
+        .fill(look.card)
+        .stroke(Stroke::new(1.0, look.edge))
+        .corner_radius(CornerRadius::same(radius::BUTTON))
+        .min_size(vec2(min_width, size::ROW_HEIGHT))
+}
+
+/// The arrow [`dropdown_button`] ends with.
+pub const DROPDOWN_ARROW: &str = "\u{25be}";
+
 // ---------------------------------------------------------------- menus (guide section 8)
 
 /// Sets a menu's `Ui` up the guide's way: flat full-width rows [`MENU_INSET`] from the sides,
@@ -636,6 +664,45 @@ pub fn menu_row_reason(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, 
         reason_note(ui, &hit, id, reason);
     }
     r
+}
+
+/// A small status chip, as under a folder's title (card tree, mockup A): an icon and a word in a
+/// filled pill with a thin edge: "Only you", "Shared with 3", "Can view", "Empty".
+pub fn status_chip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, label: &str) -> Response {
+    Frame::NONE
+        .fill(look.hover)
+        .stroke(Stroke::new(1.0, look.edge))
+        .corner_radius(radius::BUTTON)
+        .inner_margin(Margin::symmetric(12, 6))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = space::XS;
+            if let Some(img) = icon {
+                ui.add(img.fit_to_exact_size(vec2(14.0, 14.0)));
+            }
+            ui.label(RichText::new(label).size(text::CHIP).color(look.text));
+        })
+        .response
+}
+
+/// A full-width notice strip (card 170, the view-only folder's note): a filled band in the hover
+/// colour with an icon and one line of text, e.g. "You can view this folder. To add or change
+/// files, ask Sam, who owns it."
+pub fn notice_strip(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, words: &str) -> Response {
+    Frame::NONE
+        .fill(look.hover)
+        .corner_radius(radius::BUTTON)
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::S;
+                if let Some(img) = icon {
+                    ui.add(img.fit_to_exact_size(vec2(16.0, 16.0)));
+                }
+                ui.add(egui::Label::new(RichText::new(words).size(text::CHIP).color(look.text)).wrap());
+            });
+        })
+        .response
 }
 
 #[cfg(test)]

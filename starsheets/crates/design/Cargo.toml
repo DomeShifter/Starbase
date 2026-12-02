@@ -33,4 +33,6 @@ log = { workspace = true }
 # Native click tests of the menu pieces in `ui` (accessibility tree, no GPU).
 [dev-dependencies]
 egui_kittest = "0.37"
+# The switcher panel draws the apps' SVG logos: the harness installs the same loaders the apps do.
+egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 egui = { workspace = true, features = ["default_fonts"] }

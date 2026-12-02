@@ -12,7 +12,7 @@ import starbase_ui as ui
 
 
 # starbase_ui.APP_URL only knows drive/sheets/docs/slides
-PATHS = {"kanban": "apps:kanban", "notes": "apps:notes", "photos": "workspace:photos"}  # reached from the Drive bar
+PATHS = {"kanban": "bar:app:kanban", "notes": "bar:app:notes", "photos": "bar:app:photos"}  # reached from the Drive logo switcher (#417: no quick logos)
 
 
 def launcher():
@@ -30,10 +30,10 @@ def main():
         return sum(k.startswith("bar:app:") for k in snap["targets"])
     def go_drive_app(app):  # Kanban, Notes and Photos live inside the Drive page: bar menu, then the entry
         S.open("drive"); time.sleep(2)
-        if app != "photos": S.click_text("workspace:apps"); time.sleep(1)
+        S.click_text("bar:logo"); time.sleep(1)
         S.click_text(PATHS[app]); time.sleep(3)
         tg = S.snapshot().get("targets", {})
-        assert "workspace:apps" in tg or "photo-logo" in tg, f"{app}: bar not shown, targets {list(tg)[:8]}"
+        assert "bar:logo" in tg, f"{app}: bar not shown, targets {list(tg)[:8]}"
     S.open("drive"); time.sleep(3)  # fetch needs a real page origin, not about:blank
     for f in ("stardrive.svg", "favicon.svg", "starphotos.svg", "starkanban.svg", "starnotes.svg", "favicon.ico", "apple-touch-icon.png"):
         r = S.pg.evaluate("f => fetch(f).then(r => r.text().then(t => [r.status, t.slice(0, 400)]))", f)

@@ -197,7 +197,7 @@ async fn browse_my_files(app: &Shared, q: &HashMap<String, String>, me: Option<a
         use crate::mounts::{Root, private_path, roots, within};
 
         let Root::Available(root) = roots(&a.store, &me).my_files else {
-            return error(403, "Starbase Drive location is unavailable.");
+            return error(403, "My files is unavailable.");
         };
         let folder = match requested {
             Some(path) => match store::rel(Some(&path)) {
