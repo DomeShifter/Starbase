@@ -179,6 +179,8 @@ impl PhotoMode {
     pub(in crate::home) fn unmerged(&mut self, ctx: &egui::Context, store: &Backend) {
         let until = ctx.input(|i| i.time) + NOTE_SECS;
         self.alb.ppl.merge.note = Some(Note { text: "Merge undone".into(), merge: None, until });
+        // An undone "Same person?" Yes may be asked again: let the list show it.
+        self.alb.ppl.answered.clear();
         let id = self.alb.open.as_ref().map(|c| c.id.clone());
         self.people_changed(ctx, store, id);
     }
