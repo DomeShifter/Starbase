@@ -38,7 +38,13 @@ def main():
         ys = [v[1] for k, v in tg().items() if k.startswith("drive:tree:row:")]
         rec("1 My files is the top row in sight", ys and rowy("m:ada") == min(ys), (rowy("m:ada"), ys and min(ys)))
         # 2: open Gate 24 from the file list (not the tree).
-        s.double_click_text("Gate 24"); time.sleep(3)
+        # The file list is longer than the window: wheel it (over the main content) until Gate 24's item is in sight.
+        for _ in range(30):
+            it = tg().get("item:Gate 24")
+            if it and 120 <= it[1] <= 680: break
+            s.pg.mouse.move(w * 0.65, 400); s.pg.mouse.wheel(0, 200 if not it or it[1] > 680 else -200); time.sleep(0.6)
+        assert tg().get("item:Gate 24"), "no item:Gate 24 target in the file list (seeded 24 Gate folders)"
+        s.double_click_text("item:Gate 24"); time.sleep(3)
         t = tree(); g = "m:ada/Gate 24"
         rec("2 Gate 24 open", t.get("selected") == g, t.get("selected"))
         rec("2 Gate 24 row wholly in sight", t.get("in_sight") == g, t.get("in_sight"))

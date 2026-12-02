@@ -35,6 +35,14 @@ def main():
         def open_row(want):
             for _ in range(3):
                 row = next((k for k in tg() if k.startswith("drive:tree:row:") and k.endswith(want)), None)
+                if row and "drive:tree:find" not in tg():  # few top rows (bob): no Find box, wheel the tree to the row
+                    for _ in range(40):
+                        c, z = tg().get("drive:menu:folders"), (s.snapshot("target_sizes") or {}).get("drive:menu:folders")
+                        assert c and z, "no drive:menu:folders target"
+                        y0, y1 = c[1] - z[1] / 2 + 6, c[1] + z[1] / 2 - 6; r = tg().get(row)
+                        if r and y0 <= r[1] <= y1: break
+                        s.pg.mouse.move(c[0], c[1]); s.pg.mouse.wheel(0, 150 if not r or r[1] > y1 else -150); time.sleep(0.5)
+                    s.click_text(row, clip=(c[0] - z[0] / 2, y0, c[0] + z[0] / 2, y1)); time.sleep(3); return row
                 if row:
                     s.click_text("drive:tree:find"); s.pg.keyboard.type(want.split("/")[-1], delay=40); time.sleep(1.5)
                     row = next((k for k in tg() if k.startswith("drive:tree:row:") and k.endswith(want)), row)
