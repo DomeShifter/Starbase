@@ -320,6 +320,8 @@ impl Tree {
     pub fn snapshot(&self) -> serde_json::Value {
         serde_json::json!({
             "rows": self.row_ids(),
+            // The shown name of each row, in row order (card 170: "My files" first).
+            "labels": self.row_ids().iter().map(|id| self.nodes.iter().find(|n| &n.id == id).map(|n| n.name.clone()).unwrap_or_default()).collect::<Vec<_>>(),
             "expanded": self.expanded.iter().collect::<Vec<_>>(),
             "find": self.find,
             "focus": self.focus,
@@ -361,24 +363,52 @@ pub fn thousands(n: u64) -> String {
     out
 }
 
-/// The one short count line beside the switch: how many are in the view the switch chose
-/// ("7 pictures"). Drive and Photos both draw it; the other side's number is the switch's job.
-/// `noun`: ("item", "items") or ("picture", "pictures").
-pub fn count_line(scope: Scope, here: u64, all: u64, noun: (&str, &str)) -> String {
-    let c = match scope {
-        Scope::ThisFolder => here,
-        Scope::WithSubfolders => all,
-    };
-    format!("{} {}", thousands(c), if c == 1 { noun.0 } else { noun.1 })
+/// Whose folder the count line is about: yours (or one you can change), or one you can only view,
+/// which names its owner ("388 items · owner Sam"). `Owner(None)`: the owner's account was removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Who<'a> {
+    Me,
+    Owner(Option<&'a str>),
 }
 
-/// Both counts on the chip row (mockup A): "11,686 pictures with subfolders · 224 in this folder";
-/// just "224 pictures" when there are no pictures deeper down.
-pub fn count_both(here: u64, all: u64, noun: (&str, &str)) -> String {
-    if all <= here {
-        return count_line(Scope::ThisFolder, here, here, noun);
+/// The one count line beside the chip, shared by Drive and Photos (card 170, mockup A).
+/// `noun`: ("item", "items") or ("picture", "pictures"); `all` none = subfolders still counting.
+/// - subfolders hold more: both numbers, the switch's side first ("6 items in this folder · 214
+///   with subfolders" / "214 items with subfolders · 6 in this folder");
+/// - no subfolders: ONE number ("12 items"), as two equal numbers read like a bug;
+/// - still counting: "224 in this folder · counting subfolders…";
+/// - a folder you can only view: the chosen side's number and its owner ("388 items · owner Sam").
+///
+/// An empty folder has no count line: the chip says "Empty" (see [`is_empty`]).
+pub fn count_line(scope: Scope, here: u64, all: Option<u64>, noun: (&str, &str), who: Who<'_>) -> String {
+    let n = |c: u64| format!("{} {}", thousands(c), if c == 1 { noun.0 } else { noun.1 });
+    let Some(all) = all else {
+        return format!("{} in this folder · counting subfolders…", thousands(here));
+    };
+    if let Who::Owner(owner) = who {
+        let c = if scope == Scope::WithSubfolders { all.max(here) } else { here };
+        return format!("{} · owner {}", n(c), owner.filter(|o| !o.is_empty()).unwrap_or("(removed account)"));
     }
-    format!("{} {} with subfolders · {} in this folder", thousands(all), noun.1, thousands(here))
+    if all <= here {
+        return n(here);
+    }
+    match scope {
+        Scope::ThisFolder => format!("{} in this folder · {} with subfolders", n(here), thousands(all)),
+        Scope::WithSubfolders => format!("{} with subfolders · {} in this folder", n(all), thousands(here)),
+    }
+}
+
+/// Nothing in the folder or below it: the chip row says "Empty" instead of a count.
+pub fn is_empty(here: u64, all: Option<u64>) -> bool {
+    here == 0 && all == Some(0)
+}
+
+/// The note under a view-only folder's chip row (mockup A, viewer).
+pub fn view_note(owner: Option<&str>) -> String {
+    match owner.filter(|o| !o.is_empty()) {
+        Some(who) => format!("You can view this folder. To add or change files, ask {who}, who owns it."),
+        None => "You can view this folder. To add or change files, ask its owner.".to_string(),
+    }
 }
 
 /// Why Share (and the switch, for a failed folder) is greyed, or none when it is not.
@@ -684,6 +714,27 @@ pub struct Head<'a> {
     pub scope: Option<(Scope, bool)>,
     /// Share, and whether it can be used; none where there is nothing to share.
     pub share: Option<bool>,
+    /// Nothing in the folder: the chip says "Empty" (folder icon) and there is no count line.
+    pub empty: bool,
+    /// Why Share is greyed, in small dim words under it ("Only people who can change this folder
+    /// can share it"); none when it can be used.
+    pub reason: Option<&'a str>,
+    /// A notice strip under the chip row ("You can view this folder. To add or change files, ask
+    /// Sam, who owns it."); none for your own folders.
+    pub note: Option<String>,
+}
+
+impl Head<'_> {
+    /// What the block shows, for the test hook (`head`: chip, count, reason, note).
+    pub fn snapshot(&self) -> serde_json::Value {
+        serde_json::json!({
+            "title": self.title,
+            "chip": if self.empty { Some("Empty".to_string()) } else { self.access.map(Access::chip_word) },
+            "count": if self.empty { None } else { self.count.clone() },
+            "reason": self.reason,
+            "note": self.note,
+        })
+    }
 }
 
 /// What the title block was asked to do this frame.
@@ -697,7 +748,9 @@ pub struct HeadOut {
 /// Crumbs (link colour), the 20 px title, then the access chip and the count line with, on the
 /// right, the "This folder | Include subfolders" switch and Share. Below [`HEAD_ONE_ROW`] the
 /// switch and Share wrap onto their own row; below [`DRAWER_BELOW`] Share is an icon.
-/// Targets `<p>:head:title`, `<p>:head:chip`, `<p>:scope:count`, `<p>:scope:this|all`, `<p>:share`.
+/// Under Share, the reason it is greyed; under the chip row, a notice strip (view-only folders).
+/// Targets `<p>:head:title`, `<p>:head:chip`, `<p>:scope:count`, `<p>:scope:this|all`, `<p>:share`,
+/// `<p>:share:why`, `<p>:head:note`.
 pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     let mut out = HeadOut::default();
     let w = ui.ctx().content_rect().width();
@@ -729,25 +782,14 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     let one_row = w >= HEAD_ONE_ROW;
     ui.add_space(house::S);
     ui.horizontal(|ui| {
-        if let Some(a) = head.access {
-            let r = egui::Frame::NONE
-                .fill(theme::hover())
-                .stroke(egui::Stroke::new(1.0, theme::divider()))
-                .corner_radius(house::BUTTON_RADIUS)
-                .inner_margin(egui::Margin::symmetric(12, 6))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = house::XS;
-                    if let Some(img) = crate::icons::icon(a.icon()) {
-                        ui.add(img.fit_to_exact_size(vec2(14.0, 14.0)));
-                    }
-                    ui.label(RichText::new(a.chip_word()).size(starbase_design::current::text::CHIP).color(theme::text()));
-                })
-                .response;
+        let chip = if head.empty { Some(("folder", "Empty".to_string())) } else { head.access.map(|a| (a.icon(), a.chip_word())) };
+        if let Some((icon, word)) = chip {
+            let r = starbase_design::ui::status_chip(ui, theme::look(), crate::icons::icon(icon), &word);
             house::target(ui.ctx(), &format!("{p}:head:chip"), r.rect);
             ui.add_space(house::S);
         }
         let room = if one_row { (ui.available_width() - controls_w - house::M).max(0.0) } else { ui.available_width() };
-        if let Some(c) = &head.count {
+        if let Some(c) = head.count.as_ref().filter(|_| !head.empty) {
             let r = ui
                 .scope(|ui| {
                     ui.set_max_width(room);
@@ -764,6 +806,23 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     if !one_row && controls_w > 0.0 {
         ui.add_space(house::S);
         ui.horizontal(|ui| controls(ui, &mut out));
+    }
+    if let Some(why) = head.reason {
+        // Under the switch and Share, from the switch's left edge (mockup viewer); on its own row when narrow.
+        let r = ui
+            .horizontal(|ui| {
+                if one_row {
+                    ui.add_space((ui.available_width() - controls_w).max(0.0));
+                }
+                ui.label(RichText::new(why).size(house::NOTE).color(theme::text_dim()))
+            })
+            .inner;
+        house::target(ui.ctx(), &format!("{p}:share:why"), r.rect);
+    }
+    if let Some(note) = &head.note {
+        ui.add_space(house::S);
+        let r = starbase_design::ui::notice_strip(ui, theme::look(), crate::icons::icon("visibility"), note);
+        house::target(ui.ctx(), &format!("{p}:head:note"), r.rect);
     }
     out
 }
@@ -951,9 +1010,23 @@ mod tests {
     #[test]
     fn count_line_chosen_side_first() {
         let it = ("item", "items");
-        assert_eq!(count_line(Scope::ThisFolder, 6, 214, it), "6 items");
-        assert_eq!(count_line(Scope::WithSubfolders, 6, 214, it), "214 items");
-        assert_eq!(count_line(Scope::WithSubfolders, 1, 10482, ("picture", "pictures")), "10,482 pictures");
+        let pics = ("picture", "pictures");
+        assert_eq!(count_line(Scope::ThisFolder, 6, Some(214), it, Who::Me), "6 items in this folder · 214 with subfolders");
+        assert_eq!(count_line(Scope::WithSubfolders, 6, Some(214), it, Who::Me), "214 items with subfolders · 6 in this folder");
+        assert_eq!(count_line(Scope::WithSubfolders, 224, Some(11686), pics, Who::Me), "11,686 pictures with subfolders · 224 in this folder");
+        // No subfolders: one number, whichever side is chosen.
+        assert_eq!(count_line(Scope::ThisFolder, 12, Some(12), it, Who::Me), "12 items");
+        assert_eq!(count_line(Scope::WithSubfolders, 1, Some(1), pics, Who::Me), "1 picture");
+        // Still counting the subfolders.
+        assert_eq!(count_line(Scope::WithSubfolders, 224, None, pics, Who::Me), "224 in this folder · counting subfolders…");
+        // View-only: the chosen side's number and the owner; a removed owner is never blank.
+        assert_eq!(count_line(Scope::ThisFolder, 388, Some(388), it, Who::Owner(Some("Sam"))), "388 items · owner Sam");
+        assert_eq!(count_line(Scope::WithSubfolders, 3, Some(388), it, Who::Owner(Some("Sam"))), "388 items · owner Sam");
+        assert_eq!(count_line(Scope::ThisFolder, 2, Some(2), it, Who::Owner(None)), "2 items · owner (removed account)");
+        assert_eq!(count_line(Scope::ThisFolder, 2, Some(2), it, Who::Owner(Some(""))), "2 items · owner (removed account)");
+        assert!(is_empty(0, Some(0)) && !is_empty(0, Some(3)) && !is_empty(0, None));
+        assert_eq!(view_note(Some("Sam")), "You can view this folder. To add or change files, ask Sam, who owns it.");
+        assert_eq!(view_note(None), "You can view this folder. To add or change files, ask its owner.");
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(1022), "1,022");
         assert_eq!(thousands(1_000_000), "1,000,000");
@@ -1060,6 +1133,9 @@ mod tests {
                                 count: Some("11,686 pictures with subfolders · 224 in this folder".into()),
                                 scope: Some((Scope::WithSubfolders, true)),
                                 share: Some(true),
+                                empty: false,
+                                reason: None,
+                                note: None,
                             },
                         );
                     },

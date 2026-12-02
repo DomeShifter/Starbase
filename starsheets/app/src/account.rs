@@ -574,7 +574,7 @@ enum Dialog {
 }
 
 /// The folder picker under Settings > Folders: which list, which entry (none = adding), and the
-/// shared picker (card #71) whose places are "" = your own Starbase Drive, otherwise the id of an
+/// shared picker (card #71) whose places are "" = your own My files, otherwise the id of an
 /// assigned folder.
 struct PathEditor {
     kind: &'static str,
@@ -1086,7 +1086,7 @@ impl Account {
                 Reply::LibraryRoots(value) => {
                     self.mounts = serde_json::from_value(value["mounts"].clone()).unwrap_or_default();
                     // Card 116: a picker opened before the list arrived (e.g. just after the owner's
-                    // Add) offers the new folders too, not only Starbase Drive.
+                    // Add) offers the new folders too, not only My files.
                     let places = self.mount_places();
                     if let Some(editor) = &mut self.path_editor {
                         editor.pick.set_places(places);
@@ -1501,7 +1501,7 @@ impl Account {
         let here = |p: &str| if p.is_empty() { location.to_string() } else { format!("{location} › {}", p.replace('/', " › ")) };
         let heading = house::section(ui, "Where files are kept");
         house::target(ctx, "settings:storage", heading.rect);
-        // Card #145: where this account's Starbase Drive really is, by the data folder's own name (never a host path).
+        // Card #145: where this account's My files really is, by the data folder's own name (never a host path).
         let username = me().map(|m| m.username).unwrap_or_default();
         let stored = stored_line(location, &username);
         let line = ui.label(RichText::new(&stored).small().color(theme::text_dim()));
@@ -1753,7 +1753,7 @@ impl Account {
         };
         let username = me().map(|m| m.username).unwrap_or_default();
         let lists = [
-            ("drive", "Drive folders", "Drive shows these folders as Starbase Drive. Remove only takes a folder off this list; it never deletes it."),
+            ("drive", "Drive folders", "Drive shows these folders as My files. Remove only takes a folder off this list; it never deletes it."),
             ("photos", "Photos folders", "Photos looks for pictures in these folders. Names you gave to faces are kept if you take one off."),
         ];
         let mut state = json!({"editor": null, "confirm": null});
@@ -2083,11 +2083,11 @@ impl Account {
     }
 
     /// The picker's places: the folders the owner assigned (Media, Study, ...) first (card #145),
-    /// Starbase Drive after them.
+    /// My files after them.
     fn mount_places(&self) -> Vec<crate::folderpick::Place> {
         use crate::folderpick::Place;
         let mut places: Vec<Place> = self.mounts.iter().map(|(id, path)| Place { id: id.clone(), label: path.clone() }).collect();
-        places.push(Place { id: String::new(), label: "Starbase Drive".into() });
+        places.push(Place { id: String::new(), label: "My files".into() });
         places
     }
 
@@ -3369,13 +3369,13 @@ mod folder_row_tests {
     #[test]
     fn name_is_the_label_or_the_last_folder() {
         let r = FolderRow::new("ann", "ann/Documents", "", true);
-        assert_eq!(r, FolderRow { name: "Documents".into(), detail: "Starbase Drive \u{203a} Documents".into() });
+        assert_eq!(r, FolderRow { name: "Documents".into(), detail: "My files \u{203a} Documents".into() });
         let top = FolderRow::new("ann", "ann", "", true);
         assert_ne!(top.name, top.detail, "a root must not show its name twice");
         let r = FolderRow::new("ann", "shared/Family/Photos", "Family photos", true);
         assert_eq!(r.name, "Family photos");
         assert_eq!(r.detail, "shared \u{203a} Family \u{203a} Photos");
-        assert_eq!(FolderRow::new("ann", "ann", "", true).name, "Starbase Drive");
+        assert_eq!(FolderRow::new("ann", "ann", "", true).name, "My files");
     }
 
     #[test]

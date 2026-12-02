@@ -37,7 +37,7 @@ def check(browser, testn, theme):
         s.click_text("kanban:create")
         assert s.wait_text("kanban:save:saved")
         s.click_text("workspace:switch")
-        s.click_text("workspace:drive")
+        s.click_text("bar:logo"); time.sleep(1); s.click_text("bar:app:drive")
         assert s.wait_text(f"item:{name}.kanban"), "did not return to Drive"
         s.click_text("workspace:switch")
         s.click_text("apps:kanban")

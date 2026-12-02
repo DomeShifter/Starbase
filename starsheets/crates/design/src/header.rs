@@ -317,32 +317,41 @@ fn saved_for(ui: &Ui, kind: SaveKind) -> f64 {
 pub const FAMILY: &str = "sb-header";
 use crate::fonts::roboto::REGULAR as FACE;
 
+/// The bold UI face: Roboto Medium (same licence), registered by the design crate itself under this name
+/// by [`bold`], so every app gets the same bold names (the switcher panel) without its own font setup.
+pub const BOLD_FAMILY: &str = "sb-ui-bold";
+use crate::fonts::roboto::MEDIUM as BOLD_FACE;
+
 /// The header font at `size`. Registers [`FAMILY`] when the context has not got it (first frame, or an app
 /// replaced all its fonts); until egui has taken it the proportional font is used for that one frame.
 pub fn font(ctx: &egui::Context, size: f32) -> FontId {
-    face_font(ctx, FAMILY, FACE, size)
+    shared_face(ctx, FAMILY, FACE, size)
 }
 
-/// The bold face (Roboto Bold), registered once under this name by [`bold_font`]: section titles use it,
-/// since egui's `strong()` only changes the colour, never the weight.
-pub const BOLD_FAMILY: &str = "sb-bold";
-static BOLD_FACE: &[u8] = crate::fonts::roboto::BOLD;
-
-/// The bold font at `size` (same one-frame fallback as [`font`]).
-pub fn bold_font(ctx: &egui::Context, size: f32) -> FontId {
-    face_font(ctx, BOLD_FAMILY, BOLD_FACE, size)
+/// The bold UI font at `size` ([`BOLD_FAMILY`]), registered the same way as [`font`].
+pub fn bold(ctx: &egui::Context, size: f32) -> FontId {
+    shared_face(ctx, BOLD_FAMILY, BOLD_FACE, size)
 }
 
-fn face_font(ctx: &egui::Context, name: &'static str, face: &'static [u8], size: f32) -> FontId {
+/// Passes a shared face may stay missing after it was handed to egui before debug builds stop on it:
+/// a face that never arrives means an app keeps throwing the design crate's fonts away.
+const MISSING_PASSES: u64 = 10;
+
+/// One shared face at `size`: the family when the context has it, else it is handed to egui (once per
+/// pass) and the plain font stands in for that frame.
+fn shared_face(ctx: &egui::Context, name: &'static str, face: &'static [u8], size: f32) -> FontId {
     let family = egui::FontFamily::Name(name.into());
     if ctx.fonts(|f| f.definitions().families.contains_key(&family)) {
         return FontId::new(size, family);
     }
-    let asked = egui::Id::unique(("sb-font-asked", name));
+    let asked = egui::Id::unique(("sb-shared-face-asked", name));
     let pass = ctx.cumulative_pass_nr();
-    let again = ctx.data_mut(|d| d.get_temp::<u64>(asked)) != Some(pass);
-    if again {
-        ctx.data_mut(|d| d.insert_temp(asked, pass));
+    // (first pass it was missing in this run of misses, last pass asked)
+    let (first, last) = ctx.data_mut(|d| d.get_temp::<(u64, u64)>(asked)).unwrap_or((pass, u64::MAX));
+    if last != pass {
+        let first = if last.wrapping_add(1) == pass { first } else { pass };
+        debug_assert!(pass - first < MISSING_PASSES, "shared font {name} still missing after {MISSING_PASSES} passes");
+        ctx.data_mut(|d| d.insert_temp(asked, (first, pass)));
         ctx.add_font(egui::epaint::text::FontInsert::new(
             name,
             egui::FontData::from_static(face),

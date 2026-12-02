@@ -98,7 +98,7 @@ def check(browser, testn, folder):
         s.click_text("tab:Folders")
         assert s.wait_for(lambda: tg("settings:folders:drive") and tg("settings:folders:photos"), secs=8), "two lists missing"
         s.shot(f"{browser}-folders-start")
-        # Both lists start as "Starbase Drive" (the whole space); a folder inside it overlaps, so take the old rows off
+        # Both lists start as "My files" (the whole space); a folder inside it overlaps, so take the old rows off
         # first with real Remove clicks and put them back at the end.
         saved = {k: [r["path"] for r in state().get(k, [])] for k in ("drive", "photos")}
         print(browser, "lists at start:", saved)
@@ -200,7 +200,7 @@ def check_bob(browser, testn, folder):
         s.open("drive")
         ada_call = lambda *a: s.pg.evaluate(FETCH, list(a))  # noqa: E731
         ada_saved = ada_call("GET", "api/library-paths", None)[1]["photos"]
-        for e in ada_saved:  # "Starbase Drive" (ada) would overlap ada/<folder>
+        for e in ada_saved:  # "My files" (ada) would overlap ada/<folder>
             ada_call("DELETE", f"api/library-paths/photos/{e['id']}", None)
         made = ada_call("POST", "api/library-paths/photos", {"path": f"ada/{folder}"})
         assert made[0] == 200, made
@@ -234,7 +234,7 @@ def check_bob(browser, testn, folder):
         if "bob/BobDocs" not in (call("GET", "api/files", None)[1] or {}).get("folders", []):
             call("POST", "api/folders?name=BobDocs", None)
         own = [e for e in call("GET", "api/library-paths", None)[1]["drive"]]
-        for e in own:  # "Starbase Drive" (bob) would overlap bob/BobDocs
+        for e in own:  # "My files" (bob) would overlap bob/BobDocs
             assert call("DELETE", f"api/library-paths/drive/{e['id']}", None)[0] == 200
         r = call("POST", "api/library-paths/drive", {"path": "bob/BobDocs"})
         assert r[0] == 200, r
