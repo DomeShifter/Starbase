@@ -195,7 +195,7 @@ pub fn turn_bits(t: Turn, h: u64) -> u64 {
         for u in 0..8 {
             let (su, sv) = if t & 1 != 0 { (v, u) } else { (u, v) };
             let mut bit = (h >> (sv * 8 + su)) & 1;
-            if (u, v) != (0, 0) && ((t & 2 != 0 && u % 2 == 1) ^ (t & 4 != 0 && v % 2 == 1)) {
+            if (u, v) != (0, 0) && ((t & 2 != 0 && !u.is_multiple_of(2)) ^ (t & 4 != 0 && !v.is_multiple_of(2))) {
                 bit ^= 1;
             }
             out |= bit << (v * 8 + u);

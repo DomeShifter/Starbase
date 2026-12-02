@@ -33,7 +33,7 @@ fn scene(seed: u64, w: u32, h: u32, moved: f32) -> RgbImage {
     for _ in 0..24 {
         let (cx, cy) = (r.f(), r.f());
         let (rx, ry) = (0.03 + r.f() * 0.25, 0.03 + r.f() * 0.25);
-        shapes.push((cx, cy, rx, ry, r.next() % 2 == 0, [r.f() * 255.0, r.f() * 255.0, r.f() * 255.0]));
+        shapes.push((cx, cy, rx, ry, r.next().is_multiple_of(2), [r.f() * 255.0, r.f() * 255.0, r.f() * 255.0]));
     }
     // The subject, drawn last (on top): a dark round shape `moved` moves sideways.
     let (sx, sy) = (0.2 + r.f() * 0.4 + moved, 0.3 + r.f() * 0.4);
