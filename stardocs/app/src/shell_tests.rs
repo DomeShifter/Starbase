@@ -754,7 +754,11 @@ fn every_menu_icon_is_bundled() {
 fn right_click_entries_are_sentence_case_with_icons() {
     for (word, ours, icon) in crate::icons::context_entries() {
         assert!(crate::icons::icon(icon).is_some(), "{word}: icon {icon} is not bundled");
-        assert_eq!(word.trim_end_matches('…').to_lowercase(), ours.trim_end_matches('…').to_lowercase(), "{word} is reworded, not just recased: {ours}");
+        assert_eq!(
+            word.trim_end_matches('…').to_lowercase(),
+            ours.trim_end_matches('…').to_lowercase(),
+            "{word} is reworded, not just recased: {ours}"
+        );
         let rest: Vec<&str> = ours.split(' ').skip(1).collect();
         assert!(rest.iter().all(|w| w.chars().next().is_some_and(|c| !c.is_uppercase())), "{ours} is not sentence case");
     }
