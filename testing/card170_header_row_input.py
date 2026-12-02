@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T07:27:25Z
+# Last updated: 2026-12-02T07:36:37Z
 """Real-input check, card 170 mockup frames 4 and 9: the folder header keeps the chip and Share on its row at 960 and 640.
 Seed first: testing/card170_seed.py (ada = server owner).
 Usage: card170_header_row_input.py URL [--browser chromium|firefox]
@@ -51,7 +51,9 @@ def main():
                 after = (s.snapshot("home") or {}).get("search")
                 rec("smoke search text changed", before != after, f"{before!r} -> {after!r}")
                 # clear the search again, so the 640 pass sees the folder header, not search results
-                s.pg.keyboard.press("Control+a"); s.pg.keyboard.press("Backspace"); s.pg.keyboard.press("Escape"); time.sleep(1.5)
+                s.click_text("drive:search"); time.sleep(0.4)
+                for _ in range(len("tax") + 2): s.pg.keyboard.press("Backspace"); time.sleep(0.12)  # Ctrl+A did not select in egui (vD5)
+                time.sleep(1.5)
                 rec("smoke search cleared", not (s.snapshot("home") or {}).get("search"), repr((s.snapshot("home") or {}).get("search")))
     print("ALL PASS" if all(res) and res else "SOME FAIL")
     return 0 if all(res) and res else 1
