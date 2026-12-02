@@ -31,7 +31,18 @@ def main():
     res = []
     def rec(n, ok, d=""): res.append(bool(ok)); print(("PASS " if ok else "FAIL ") + n, d, flush=True)
     with Session(br, base=base, theme=theme) as s:
+        s.pg.set_default_navigation_timeout(90000)  # first load of a fresh server in Firefox can pass 30 s
         tg = lambda: s.snapshot("targets") or {}
+        # At 640 the menu is a drawer: wheel and click inside it (reach() otherwise wheels the page centre).
+        dclip = lambda: (0, 64, 2 * tg()["drive:menu:drawer"][0], 800) if "drive:menu:drawer" in tg() else None
+        # Folder rows: click only inside the folders part's scroll box. A row scrolled out of it still reports its
+        # unclipped spot (e.g. over All photos below it): reach() must wheel the folders part until the row is inside.
+        def fclip():
+            c, z = tg().get("drive:menu:folders"), (s.snapshot("target_sizes") or {}).get("drive:menu:folders")
+            assert c and z, "no drive:menu:folders target: cannot keep folder clicks inside the folders part"
+            r = (c[0] - z[0] / 2, c[1] - z[1] / 2 + 4, c[0] + z[0] / 2, c[1] + z[1] / 2 - 4)
+            d = dclip()
+            return r if d is None else (max(r[0], d[0]), max(r[1], d[1]), min(r[2], d[2]), min(r[3], d[3]))
         tree = lambda: (s.snapshot("home") or {}).get("tree") or {}
         menu = lambda: tree().get("menu") or {}
         LONG = "A very long folder name that will not fit in the column at all"
@@ -55,11 +66,60 @@ def main():
               const r = await fetch('api/folders?path=' + encodeURIComponent(p) + '&name=' + encodeURIComponent(n), {method: 'POST'});
               p = p + '/' + n; }
             // Files in the test folder, for the smoke click/scroll (a re-run adds none twice).
-            for (const n of ['notes-1.txt', 'notes-2.txt', 'notes-3.txt']) {
+            for (let i = 1; i <= 40; i++) { const n = 'notes-' + i + '.txt';  // enough to overflow the list, so the wheel can scroll
               await fetch('api/files?folder=' + encodeURIComponent(p) + '&name=' + n + '&as_is=1',
                 {method: 'POST', headers: {'Content-Type': 'application/octet-stream'}, body: 'x'}); } }""")
         s.pg.reload(); time.sleep(4)
         narrow = w < 760
+        P = "drive"
+        def vclick(name):
+            """Click a view/Storage row. In the 640 drawer the folders part is its own scroll box: wheel the drawer at a
+            spot OUTSIDE it (reach() wheels the clip centre, which sits over the folders, so the views never came into
+            view, and a click could land on a folder row instead). A view row under the folders part = FAIL."""
+            if not narrow:
+                s.click_text(name, clip=dclip()); return
+            top0 = None
+            for _ in range(15):
+                t, z = tg(), s.snapshot("target_sizes") or {}
+                assert name in t and P + ":menu:drawer" in t, f"no {name} / drawer target"
+                x, y = t[name]; c, fz = t.get(P + ":menu:folders"), z.get(P + ":menu:folders")
+                fy0, fy1 = (c[1] - fz[1] / 2, c[1] + fz[1] / 2) if c and fz else (0, 0)
+                if 70 <= y <= 790 and not (fy0 <= y <= fy1):
+                    time.sleep(0.5)  # the wheel scroll animates: click only once the row has stopped moving
+                    if abs(tg().get(name, (0, -99))[1] - y) > 1:
+                        continue
+                    s.click_xy(x, y); time.sleep(1.5)
+                    open_menu()  # the drawer closes on a click and the menu/tree snapshot is only fresh while it is drawn
+                    return
+                # Since c170q the folders, views and Storage share ONE scroll area under the pinned top button: wheel the
+                # middle of the drawer (a wheel at y=70 hit the pinned slot). The top button must never move.
+                nt = t.get("drive:menu:new"); assert nt, "no drive:menu:new target in the drawer"
+                top0 = top0 or nt
+                assert abs(nt[1] - top0[1]) < 2, f"drive:menu:new moved while the drawer scrolled: {top0} -> {nt}"
+                wy = 430
+                s.pg.mouse.move(t[P + ":menu:drawer"][0], wy); s.pg.mouse.wheel(0, 200 if y > 790 or fy0 <= y <= fy1 else -200); time.sleep(0.6)
+            raise AssertionError(f"{name} at y={y:.0f} never came into view outside the folders part ({fy0:.0f}-{fy1:.0f}) of the drawer")
+        def drawer_row(name):
+            """640: bring a folder row of the drawer's one scroll area into view (wheel from the top down), then click it.
+            A row that never shows = FAIL (no silent skip: the old `if row in tg()` skipped off-screen rows)."""
+            if not narrow:
+                # Wide: the folders part scrolls by itself; wheel it (pixels, not xdotool notches, which move little in
+                # Firefox) until the row is inside, so many folders (the tree gate adds 24) still reach every row.
+                for _ in range(40):
+                    x0, y0, x1, y1 = fclip(); r = tg().get(name)
+                    if r and y0 + 4 <= r[1] <= y1 - 4: break
+                    s.pg.mouse.move((x0 + x1) / 2, (y0 + y1) / 2); s.pg.mouse.wheel(0, 150 if not r or r[1] > y1 else -150); time.sleep(0.5)
+                s.click_text(name, clip=fclip()); return
+            s.pg.mouse.move(tg()[P + ":menu:drawer"][0], 430); s.pg.mouse.wheel(0, -20000); time.sleep(1)
+            for _ in range(40):
+                t = tg()
+                if name in t and 150 <= t[name][1] <= 780:
+                    y = t[name][1]; time.sleep(0.5)
+                    if abs(tg().get(name, (0, -99))[1] - y) <= 1:
+                        s.click_xy(t[name][0], y); return
+                    continue
+                s.pg.mouse.move(t[P + ":menu:drawer"][0], 430); s.pg.mouse.wheel(0, 200); time.sleep(0.6)
+            raise AssertionError(f"{name} never came into view in the drawer")
         def open_menu():
             if narrow and "drive:tree:row:m:ada" not in tg():
                 s.click_text("drive:menu"); time.sleep(2)
@@ -67,6 +127,9 @@ def main():
         t = tree()
         labels, rows, notes = t.get("labels") or [], t.get("rows") or [], t.get("notes") or []
         tops = [l for l, r in zip(labels, rows) if not r.startswith("e:") or r == "e:"]
+        ys = sorted({round(v[1]) for k, v in tg().items() if k.startswith("drive:tree:row:")}); d = [b - a for a, b in zip(ys, ys[1:]) if b - a < 60]
+        pt = max(set(d), key=d.count) if len(d) >= 2 else None
+        rec("gate: folder rows 34 px apart", pt in (34, 35), str(pt))
         rec("1 first row is My files", labels[:1] == ["My files"], labels[:6])
         rec("1 Everyone's files last top row, note All accounts, gap before it",
             "Everyone's files" in labels and t.get("gap") is True and "All accounts" in notes, [labels, notes])
@@ -91,30 +154,32 @@ def main():
         for row in ["m:ada", "m:ada/Deep", "m:ada/Deep/Tax"]:
             open_menu()
             if f"drive:tree:toggle:{row}" in tg() and row not in (tree().get("expanded") or []):
-                s.click_text(f"drive:tree:toggle:{row}"); time.sleep(2)
+                s.click_text(f"drive:tree:toggle:{row}", clip=fclip()); time.sleep(2)
         open_menu()
         deep = "m:ada/Deep/Tax/2026"
         if f"drive:tree:row:{deep}" in tg():
-            s.click_text(f"drive:tree:row:{deep}"); time.sleep(3)
+            s.click_text(f"drive:tree:row:{deep}", clip=fclip()); time.sleep(3)
         rec("3 2026 opened and highlighted", tree().get("selected") == deep, tree().get("selected"))
         s.shot(f"card170-drive-folder-{br}-{w}-{theme}")
         open_menu()
         if "drive:tree:toggle:m:ada" in tg():
-            s.click_text("drive:tree:toggle:m:ada"); time.sleep(1.5)  # close My files
+            s.click_text("drive:tree:toggle:m:ada", clip=fclip()); time.sleep(1.5)  # close My files
         open_menu()
-        s.click_text("drive:menu:view:recent"); time.sleep(2)
+        vclick("drive:menu:view:recent"); time.sleep(2)
         rec("4 Recent highlighted, no folder highlighted", menu().get("view") == "recent" and tree().get("selected") is None, [menu().get("view"), tree().get("selected")])
         back = "drive:nav:arrow_back" if "drive:nav:arrow_back" in tg() else None  # the toolbar's Back
         if back:
+            if narrow and "drive:menu:drawer" in tg():
+                s.pg.keyboard.press("Escape"); time.sleep(1)  # the toolbar sits under the open drawer's scrim
             s.click_text(back); time.sleep(3)
         open_menu()
         ex = tree().get("expanded") or []
         rec("4 Back reopens 2026: highlighted, parents expanded", tree().get("selected") == deep and all(p in ex for p in ["m:ada", "m:ada/Deep", "m:ada/Deep/Tax"]), [back, tree().get("selected"), ex])
         open_menu()
-        s.click_text("drive:menu:view:bin"); time.sleep(2)
+        vclick("drive:menu:view:bin"); time.sleep(2)
         rec("5 Bin highlighted, no folder", menu().get("view") == "bin" and tree().get("selected") is None, menu().get("view"))
         open_menu()
-        s.click_text("drive:menu:storage"); time.sleep(2)
+        vclick("drive:menu:storage"); time.sleep(2)
         rec("5 Storage highlighted", menu().get("view") == "storage", menu().get("view"))
         open_menu()
         if narrow:
@@ -122,29 +187,31 @@ def main():
         else:
             rec("6 views and Storage in sight", menu().get("views_in_sight") is True, menu())
         s.shot(f"card170-drive-menu-{br}-{w}-{theme}")
-        if narrow and "drive:menu:close" in tg():
+        if narrow and "drive:menu:drawer" in tg():
             s.pg.keyboard.press("Escape"); time.sleep(1)
         for row, want_chip in [(vr[0][0] if vr else None, "Can view"), ("m:ada/Scotland 2025", "Empty")]:
             open_menu()
             if row and row.startswith("m:ada/") and "drive:tree:toggle:m:ada" in tg() and "m:ada" not in (tree().get("expanded") or []):
-                s.click_text("drive:tree:toggle:m:ada"); time.sleep(2); open_menu()
-            if row and f"drive:tree:row:{row}" in tg():
-                s.click_text(f"drive:tree:row:{row}"); time.sleep(3)
+                s.click_text("drive:tree:toggle:m:ada", clip=fclip()); time.sleep(2); open_menu()
+            assert row, "no view-only shared row found for step 10"
+            drawer_row(f"drive:tree:row:{row}"); time.sleep(3)
             hd = tree().get("head") or {}
             if want_chip == "Can view":
-                rec("10 view-only: chip Can view, Share off with a reason", hd.get("chip") == "Can view" and tree().get("share_blocked") is True and bool(hd.get("reason")), [row, hd, tree().get("share_blocked")])
+                rec("10 view-only: chip Can view, Share off with a reason", hd.get("chip") == "Can view" and bool(tree().get("share_blocked")) and bool(hd.get("reason")), [row, hd, tree().get("share_blocked")])
                 s.shot(f"card170-drive-viewonly-{br}-{w}-{theme}")
             else:
                 rec("10 empty folder: chip Empty", hd.get("chip") == "Empty", [row, hd])
+                sw = hd.get("switch")
+                rec("gate: no subfolders -> switch greyed on This folder", isinstance(sw, dict) and sw.get("enabled") is False and sw.get("side") == "This folder", str(sw))
         if narrow and "drive:menu:close" in tg():
             s.pg.keyboard.press("Escape"); time.sleep(1)
         open_menu()
-        # The test folder ada/Deep/Tax/2026 holds three files (made above).
+        # The test folder ada/Deep/Tax/2026 holds 40 files (made above).
         for row in ["m:ada", "m:ada/Deep", "m:ada/Deep/Tax"]:
             if "drive:tree:row:" + deep not in tg() and "drive:tree:toggle:" + row in tg() and row not in (tree().get("expanded") or []):
-                s.click_text("drive:tree:toggle:" + row); time.sleep(1.5)
+                s.click_text("drive:tree:toggle:" + row, clip=fclip()); time.sleep(1.5)
         if "drive:tree:row:" + deep in tg():
-            s.click_text("drive:tree:row:" + deep); time.sleep(3)
+            drawer_row("drive:tree:row:" + deep); time.sleep(3)
         if narrow and "drive:menu:close" in tg():
             s.pg.keyboard.press("Escape"); time.sleep(1)
         items = sorted(k for k in tg() if k.startswith("item:"))
@@ -175,4 +242,4 @@ if __name__ == "__main__":
     else:  # run on CT105 under xvfb; shots come back to ~/.cache/starbase-shots/c170d
         import starbase_ui as ui
         d = os.path.expanduser("~/.cache/starbase-shots/v170d")
-        sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/c170d-menu", pyname="p.py", shots_to=d))
+        sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], f"/tmp/c170d-menu-{os.getpid()}", pyname="p.py", shots_to=d))

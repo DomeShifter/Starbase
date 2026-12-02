@@ -974,12 +974,12 @@ pub const DRAWER_TOP: f32 = 64.0;
 const DRAWER_PAD: f32 = 16.0;
 
 /// The narrow-window "Menu" button and, when `open`, a drawer over the left edge holding
-/// `contents` (pages first, then folders: the caller draws them in that order). Escape, the
-/// "Close" button or a click outside closes it. Shared by Drive and Photos. `contents` gets the
-/// height left under the drawer's title, down to the window's bottom, and scrolls itself as one
-/// piece in it (the side menu does: [`Menu::drawer`]); the drawer adds no scroll area of its own,
-/// so no inner list can catch the wheel before the whole drawer has scrolled (card 170, 640 px).
-/// Targets `<p>:menu`, `<p>:menu:close`, `<p>:menu:drawer`.
+/// `contents` (pages first, then folders: the caller draws them in that order). Escape, the Menu
+/// button again or a click outside closes it. Shared by Drive and Photos. `contents` gets the
+/// height left in the drawer, down to the window's bottom, and scrolls itself as one piece in it
+/// (the side menu does: [`Menu::drawer`]); the drawer adds no scroll area of its own, so no inner
+/// list can catch the wheel before the whole drawer has scrolled (card 170, 640 px).
+/// Targets `<p>:menu`, `<p>:menu:drawer`.
 pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&mut Ui, f32)) {
     let b = ui.add(house::secondary("Menu").icon(crate::icons::icon("menu")).min_size(vec2(96.0, 36.0)));
     house::target(ui.ctx(), &format!("{p}:menu"), b.rect);
@@ -1001,18 +1001,9 @@ pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&m
         house::panel_frame().show(ui, |ui| {
             ui.set_min_size(rect.size() - vec2(2.0 * DRAWER_PAD, 2.0 * DRAWER_PAD));
             ui.set_max_width(rect.width() - 2.0 * DRAWER_PAD);
-            let close = ui
-                .horizontal(|ui| {
-                    ui.label(RichText::new("Menu").size(house::SEARCH_TEXT).strong().color(theme::text()));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| house::icon_button(ui, "close", "Close", false)).inner
-                })
-                .inner;
-            house::target(ui.ctx(), &format!("{p}:menu:close"), close.rect);
-            if close.clicked() {
-                *open = false;
-            }
-            ui.add_space(house::S);
-            // The frame's inner bottom edge is the window's bottom less the frame's margin.
+            // No title row: New / Upload is the first thing in the drawer (card 170 full mockup, 640);
+            // Escape, a click beside it or the Menu button close it. The frame's inner bottom edge
+            // is the window's bottom less the frame's margin.
             let room = (rect.bottom() - DRAWER_PAD - ui.cursor().top()).max(ROW_H * 3.0);
             ui.set_max_height(rect.height() - 2.0 * DRAWER_PAD);
             contents(ui, room);
@@ -1092,9 +1083,8 @@ pub struct HeadOut {
     pub share: bool,
 }
 
-/// Crumbs (link colour), the 20 px title, then the access chip and the count line with, on the
-/// right, the "This folder | Include subfolders" switch and Share. Below [`HEAD_ONE_ROW`] the
-/// switch and Share wrap onto their own row; below [`DRAWER_BELOW`] Share is an icon.
+/// Crumbs (link colour), the 20 px title, then one wrapping row: the "This folder | Include
+/// subfolders" switch, the count line, the access chip and Share (with its word, 640 included).
 /// Under Share, the reason it is greyed; under the chip row, a notice strip (view-only folders).
 /// Targets `<p>:head:title`, `<p>:head:chip`, `<p>:scope:count`, `<p>:scope:this|all`, `<p>:share`,
 /// `<p>:share:why`, `<p>:head:note`.
@@ -1106,10 +1096,16 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     }
     let t = ui.add(egui::Label::new(RichText::new(head.title).size(starbase_design::current::text::FOLDER_TITLE).color(theme::text())).truncate());
     house::target(ui.ctx(), &format!("{p}:head:title"), t.rect);
-    let icon_share = w < DRAWER_BELOW;
-    let controls_w =
-        head.scope.map_or(0.0, |_| SWITCH_W.0 + SWITCH_W.1) + head.share.map_or(0.0, |_| house::S + if icon_share { 40.0 } else { 108.0 });
-    let controls = |ui: &mut Ui, out: &mut HeadOut| {
+    // One row in the mockup's order (card 170 full mockup): the switch, the count line, the
+    // access chip, Share with its word (mockup frames 3, 4 and 9: 1280, 960 and 640 alike). The
+    // reason Share is greyed goes under the row. The row never wraps: the count line gets only
+    // the room the chip and Share leave (measured last frame) and is cut with "…" (full text on
+    // hover), so the chip stays on one line and Share stays inside the files area.
+    ui.add_space(house::XS);
+    let reserve_id = egui::Id::unique((p, "head_row_reserve"));
+    let reserve = ui.ctx().data(|d| d.get_temp::<f32>(reserve_id)).unwrap_or(200.0);
+    let body = |ui: &mut Ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
         if let Some((mut scope, enabled)) = head.switch() {
             let changed = ui
                 .scope(|ui| {
@@ -1125,28 +1121,8 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
                 out.scope = Some(scope);
             }
         }
-        if let Some(enabled) = head.share {
-            ui.add_space(house::S);
-            let r = if icon_share {
-                ui.add_enabled_ui(enabled, |ui| house::icon_button(ui, "share", "Share", false)).inner
-            } else {
-                ui.add_enabled(enabled, house::secondary("Share").icon(crate::icons::icon("share")))
-            };
-            house::target(ui.ctx(), &format!("{p}:share"), r.rect);
-            out.share = r.clicked();
-        }
-    };
-    let one_row = w >= HEAD_ONE_ROW;
-    ui.add_space(house::S);
-    ui.horizontal(|ui| {
-        let chip = if head.empty { Some(("folder", "Empty".to_string())) } else { head.access.map(|a| (a.icon(), a.chip_word())) };
-        if let Some((icon, word)) = chip {
-            let r = starbase_design::ui::status_chip(ui, theme::look(), crate::icons::icon(icon), &word);
-            house::target(ui.ctx(), &format!("{p}:head:chip"), r.rect);
-            ui.add_space(house::S);
-        }
-        let room = if one_row { (ui.available_width() - controls_w - house::M).max(0.0) } else { ui.available_width() };
         if let Some(c) = head.count.as_ref().filter(|_| !head.empty) {
+            let room = (ui.available_width() - reserve).max(40.0);
             let r = ui
                 .scope(|ui| {
                     ui.set_max_width(room);
@@ -1155,15 +1131,21 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
                 .inner;
             house::target(ui.ctx(), &format!("{p}:scope:count"), r.rect);
         }
-        if one_row && controls_w > 0.0 {
-            ui.add_space((ui.available_width() - controls_w).max(0.0));
-            controls(ui, &mut out);
+        let rest_from = ui.cursor().min.x;
+        let chip = if head.empty { Some(("folder", "Empty".to_string())) } else { head.access.map(|a| (a.icon(), a.chip_word())) };
+        if let Some((icon, word)) = chip {
+            let r = starbase_design::ui::status_chip(ui, theme::look(), crate::icons::icon(icon), &word);
+            house::target(ui.ctx(), &format!("{p}:head:chip"), r.rect);
         }
-    });
-    if !one_row && controls_w > 0.0 {
-        ui.add_space(house::S);
-        ui.horizontal(|ui| controls(ui, &mut out));
-    }
+        if let Some(enabled) = head.share {
+            let r = ui.add_enabled(enabled, house::secondary("Share").icon(crate::icons::icon("share")));
+            house::target(ui.ctx(), &format!("{p}:share"), r.rect);
+            out.share = r.clicked();
+        }
+        let used = (ui.min_rect().max.x - rest_from).max(0.0) + ui.spacing().item_spacing.x;
+        ui.ctx().data_mut(|d| d.insert_temp(reserve_id, used));
+    };
+    ui.horizontal(body);
     if let Some(note) = &head.note {
         ui.add_space(house::S);
         let r = starbase_design::ui::notice_strip(ui, theme::look(), crate::icons::icon("visibility"), note);
@@ -1171,18 +1153,12 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     }
     if let Some(why) = head.reason {
         // A view-only folder: "Share is off: …" on its own line under the notice strip (mockup
-        // viewer). Otherwise (a folder that can't be reached) under the switch and Share.
+        // viewer). Otherwise (a folder that can't be reached) under the one row.
         let r = if head.note.is_some() {
             ui.add_space(house::S);
             ui.label(RichText::new(format!("Share is off: {}.", why.to_lowercase())).size(house::NOTE).color(theme::text_dim()))
         } else {
-            ui.horizontal(|ui| {
-                if one_row {
-                    ui.add_space((ui.available_width() - controls_w).max(0.0));
-                }
-                ui.label(RichText::new(why).size(house::NOTE).color(theme::text_dim()))
-            })
-            .inner
+            ui.label(RichText::new(why).size(house::NOTE).color(theme::text_dim()))
         };
         house::target(ui.ctx(), &format!("{p}:share:why"), r.rect);
     }
@@ -1225,6 +1201,72 @@ pub fn crumbs_ui(ui: &mut Ui, p: &str, parts: &[String], max: usize) -> Option<u
 
 #[cfg(test)]
 mod tests {
+    /// kittest (card 170 mockup frames 4 and 9): at 960 and 640 the folder header keeps the chip
+    /// and Share (with its word) on the switch's row; the count line is cut instead.
+    fn header_row(window: f32, content: f32) -> (serde_json::Value, serde_json::Value) {
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(window, 300.0)).with_accessibility_check(false).build_ui(|ui| {
+            ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+            let rect = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(content, 280.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                super::head_ui(
+                    ui,
+                    "drive",
+                    super::Head {
+                        crumbs: &[],
+                        title: "My files",
+                        access: Some(super::Access::OnlyYou),
+                        count: Some("10 items in this folder · 156 with subfolders".into()),
+                        scope: Some((super::Scope::ThisFolder, true)),
+                        subfolders: true,
+                        share: Some(true),
+                        empty: false,
+                        reason: None,
+                        note: None,
+                    },
+                );
+            });
+        });
+        h.run();
+        h.run();
+        h.run();
+        (crate::house::targets(&h.ctx), crate::house::target_sizes(&h.ctx))
+    }
+
+    #[test]
+    fn kittest_card170_share_on_the_header_row_at_960() {
+        // 960 window: the files area is about 960 - side menu (~260) - margins = ~640 (the switch alone is ~270).
+        let (c, s) = header_row(960.0, 640.0);
+        let y = |k: &str| c[k][1].as_f64().unwrap();
+        let right = |k: &str| c[k][0].as_f64().unwrap() + s[k][0].as_f64().unwrap() / 2.0;
+        assert!((y("drive:share") - y("drive:head:chip")).abs() < 4.0, "Share wrapped: {c}");
+        assert!((y("drive:share") - y("drive:scope:count")).abs() < 4.0, "Share not on the count row: {c}");
+        // The area starts at the panel margin (the title's left edge).
+        let left = c["drive:head:title"][0].as_f64().unwrap() - s["drive:head:title"][0].as_f64().unwrap() / 2.0;
+        assert!(right("drive:share") <= left + 640.5, "Share past the files area: {c} {s}");
+    }
+
+    #[test]
+    fn kittest_card170_header_row_fits_at_640() {
+        // 640 window, menu folded: the files area is 640 - 2 x 24 margins = 592.
+        let (c, s) = header_row(640.0, 592.0);
+        let y = |k: &str| c[k][1].as_f64().unwrap();
+        let right = |k: &str| c[k][0].as_f64().unwrap() + s[k][0].as_f64().unwrap() / 2.0;
+        assert!((y("drive:share") - y("drive:head:chip")).abs() < 4.0, "Share wrapped at 640: {c}");
+        assert!((y("drive:share") - y("drive:scope:count")).abs() < 4.0, "Share not on the count row at 640: {c}");
+        // The chip is one line: no taller than Share.
+        assert!(s["drive:head:chip"][1].as_f64().unwrap() <= s["drive:share"][1].as_f64().unwrap() + 0.5, "chip wrapped at 640: {s}");
+        // Share keeps its word (mockup frame 4): wider than a round icon.
+        assert!(s["drive:share"][0].as_f64().unwrap() > 60.0, "Share lost its word at 640: {s}");
+        let left = c["drive:head:title"][0].as_f64().unwrap() - s["drive:head:title"][0].as_f64().unwrap() / 2.0;
+        assert!(right("drive:share") <= left + 592.5, "Share past the files area at 640: {c} {s}");
+    }
+
+    #[test]
+    fn kittest_card170_share_on_the_header_row_wide() {
+        let (c, _) = header_row(1280.0, 900.0);
+        let y = |k: &str| c[k][1].as_f64().unwrap();
+        assert!((y("drive:share") - y("drive:scope:count")).abs() < 4.0, "Share wrapped at 1280: {c}");
+    }
     use super::*;
 
     fn node(id: &str, parent: Option<&str>, kind: Kind, kids: bool) -> Node {
@@ -1583,7 +1625,7 @@ mod tests {
             h.get_by_label("Library").click();
             h.run();
             assert_eq!(h.state().pages, 1);
-            h.get_by_label("Close").click();
+            h.get_by_label("Menu").click();
             h.run();
             assert!(!h.state().open);
             assert!(h.query_by_label("Library").is_none());
@@ -1608,8 +1650,6 @@ mod tests {
             assert_eq!(h.state().scope, Scope::WithSubfolders);
         }
 
-        /// Mockup A: crumbs above the 20 px title; at 1280 the switch and Share sit on the chip's
-        /// Card 170 (spec D5, mockup Cornwall): a folder with no subfolders shows "This folder",
         /// greyed, even when "Include subfolders" is the remembered side; a click on it does nothing.
         /// A view-only folder: "Share is off: …" sits under the notice strip.
         #[test]
@@ -1650,10 +1690,11 @@ mod tests {
             assert!(why.top() >= note.bottom() - 1.0, "reason {why:?} not under the note {note:?}");
         }
 
-        /// row (Share right of the switch), at 960 they wrap to a row of their own.
+        /// Full mockup: crumbs above the 20 px title, then one row in the mockup's order: the switch,
+        /// the count, the access chip and Share (at 1280 and at 960).
         #[test]
         fn the_title_block_matches_the_mockup_at_1280_and_960() {
-            for (w, one_row) in [(1280.0, true), (960.0, false)] {
+            for w in [1280.0, 960.0] {
                 let mut h = Harness::builder().with_size(vec2(w, 400.0)).build_ui_state(
                     |ui, _: &mut ()| {
                         let crumbs = ["Library".to_string(), "My files".to_string()];
@@ -1683,8 +1724,9 @@ mod tests {
                 let this = h.get_by_label("This folder").rect();
                 let share = h.get_by_label("Share").rect();
                 assert!(crumb.bottom() <= title.top() + 1.0 && title.bottom() <= chip.top() + 1.0, "{w}");
-                assert_eq!((this.center().y - chip.center().y).abs() < 8.0, one_row, "switch row at {w}");
-                assert!(share.left() > this.right() && (share.center().y - this.center().y).abs() < 8.0, "{w}");
+                assert!((this.center().y - chip.center().y).abs() < 8.0, "switch row at {w}");
+                assert!(chip.left() > this.right() && share.left() > chip.right(), "order at {w}");
+                assert!((share.center().y - this.center().y).abs() < 8.0, "{w}");
             }
         }
 

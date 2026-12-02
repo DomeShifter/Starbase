@@ -60,6 +60,35 @@ pub fn loading_rows(ui: &mut Ui, look: &Look, rows: usize, line: &str) -> Vec<(S
     vec![("page:loading-rows".to_string(), egui::Rect::from_min_max(start, egui::pos2(start.x + width, ui.cursor().top())))]
 }
 
+/// The widths of one [`loading_tiles`] row, as parts of the row (card 170 mockup frame 9).
+const TILE_PARTS: [f32; 5] = [1.0, 1.3, 1.0, 0.8, 1.2];
+/// The gap between placeholder tiles and between their rows, px.
+const TILE_GAP: f32 = 4.0;
+
+/// The five tile widths of one [`loading_tiles`] row `width` wide, gaps taken out.
+pub fn tile_widths(width: f32) -> [f32; 5] {
+    let parts: f32 = TILE_PARTS.iter().sum();
+    let room = (width - TILE_GAP * (TILE_PARTS.len() - 1) as f32).max(0.0);
+    TILE_PARTS.map(|p| room * p / parts)
+}
+
+/// Grey placeholder tiles while a picture grid loads (Photos): `rows` rows `row_h` tall at the
+/// full width, five tiles of differing width each, 4 px apart, no words. Target `page:loading-tiles`.
+pub fn loading_tiles(ui: &mut Ui, look: &Look, rows: usize, row_h: f32) -> Vec<(String, egui::Rect)> {
+    let width = ui.available_width();
+    let start = ui.cursor().min;
+    for _ in 0..rows {
+        let (rect, _) = ui.allocate_exact_size(vec2(width, row_h + TILE_GAP), egui::Sense::hover());
+        let p = ui.painter_at(rect);
+        let mut x = rect.left();
+        for w in tile_widths(width) {
+            p.rect_filled(egui::Rect::from_min_size(egui::pos2(x, rect.top()), vec2(w, row_h)), CornerRadius::same(2), look.hover);
+            x += w + TILE_GAP;
+        }
+    }
+    vec![("page:loading-tiles".to_string(), egui::Rect::from_min_max(start, egui::pos2(start.x + width, ui.cursor().top())))]
+}
+
 /// "Couldn't open this spreadsheet": a dim icon (a crossed-out cloud), `heading`, one `line` of
 /// what went wrong, a filled Try again and, when `second` is given, an outlined second action
 /// ("Go to Drive"). Targets: `page:error:retry`, `page:error:second`.
@@ -80,4 +109,18 @@ pub fn binned_page(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, line
     let names = ["page:binned:open-bin", "page:binned:home"];
     let targets = buttons.iter().zip(names).map(|(b, n)| (n.to_string(), b.rect)).collect();
     PageOut { buttons, targets }
+}
+
+#[cfg(test)]
+mod tile_tests {
+    use super::tile_widths;
+
+    /// Five tiles fill the row exactly (gaps included), the 1.3 part the widest.
+    #[test]
+    fn tiles_fill_the_row() {
+        let w = tile_widths(904.0);
+        assert!((w.iter().sum::<f32>() + 16.0 - 904.0).abs() < 0.01);
+        assert!(w[1] > w[4] && w[4] > w[0] && w[0] > w[3]);
+        assert_eq!(tile_widths(0.0), [0.0; 5]);
+    }
 }

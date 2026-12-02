@@ -24,16 +24,10 @@ impl Home {
     pub(super) fn bin_ui(&mut self, ui: &mut Ui) {
         self.empty_kind = None;
         self.purge_dialog(ui.ctx());
-        ui.horizontal(|ui| {
-            house::note(ui, "Things in the bin are deleted for good after 30 days.");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = ui.add_enabled(!self.bin.is_empty(), egui::Button::new(RichText::new("Empty bin").color(house::ERROR)).frame(false));
-                house::target(ui.ctx(), "bin:empty", r.rect);
-                if r.clicked() {
-                    self.confirm_purge = Some(None);
-                }
-            });
-        });
+        // Card 170 frame 16: the shared Bin header (house::bin_header), as in the desktop file browser.
+        if house::bin_header(ui, self.bin.len()).clicked() {
+            self.confirm_purge = Some(None);
+        }
         ui.add_space(house::S);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if self.loading && self.bin.is_empty() {

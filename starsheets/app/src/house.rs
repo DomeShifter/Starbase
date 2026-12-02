@@ -263,6 +263,14 @@ pub fn side_line(ui: &mut egui::Ui) {
     ui::side_line(ui, &look())
 }
 
+/// The New/Upload button at the top of the side menu ([`ui::side_top_button`], card 170),
+/// with its Google-style icon, registered as test target `target`.
+pub fn side_top_button(ui: &mut egui::Ui, target: &str, icon: &str, word: &str) -> egui::Response {
+    let r = ui::side_top_button(ui, &look(), crate::icons::icon(icon), word);
+    self::target(ui.ctx(), target, r.rect);
+    r
+}
+
 /// The colour that dims the page behind a drawer ([`ui::scrim`]).
 pub fn scrim() -> egui::Color32 {
     ui::scrim()
@@ -758,6 +766,28 @@ pub fn label(ui: &mut Ui, text: &str, note: &str) {
 /// Help text: small and grey.
 pub fn note(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(NOTE).color(theme::text_dim()));
+}
+
+/// Days the server keeps things in the Bin (server `store::BIN_DAYS`).
+pub const BIN_DAYS: u32 = 30;
+
+/// The Bin's line under its title (card 170 mockup frame 16).
+pub fn bin_meta(n: usize) -> String {
+    format!("{n} {} · Items in the Bin are deleted for good after {BIN_DAYS} days.", if n == 1 { "item" } else { "items" })
+}
+
+/// The Bin's header, the one used by every Bin in Drive (web home and desktop file browser):
+/// "<N> items · Items in the Bin are deleted…" and a house "Empty bin" button beside it
+/// (greyed when the bin is empty). Targets `bin:meta`, `bin:empty`. Returns the button.
+pub fn bin_header(ui: &mut Ui, n: usize) -> egui::Response {
+    ui.horizontal_wrapped(|ui| {
+        let r = ui.label(RichText::new(bin_meta(n)).size(NOTE).color(theme::text_dim()));
+        target(ui.ctx(), "bin:meta", r.rect);
+        let r = ui.add_enabled(n > 0, secondary("Empty bin"));
+        target(ui.ctx(), "bin:empty", r.rect);
+        r
+    })
+    .inner
 }
 
 /// A note with more detail when the pointer is over it.

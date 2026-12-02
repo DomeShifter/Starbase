@@ -56,7 +56,11 @@ def check(browser, testn, mock):
             def settings(tab):
                 s.pg.reload(); s.open("drive"); time.sleep(2)
                 s.click_text("account:avatar", button=3)
-                assert s.wait_for(lambda: tg().get("settings:dark"), secs=8), "Settings did not open"
+                # The dialog's tab row (card 121 replaced the old "settings:dark" switch with Match system / Light / Dark).
+                if not s.wait_for(lambda: tg().get(f"tab:{tab}"), secs=8):
+                    s.shot(f"{browser}-{theme}-no-settings")
+                    raise AssertionError(("Settings did not open", tab, s.pg.viewport_size, tg().get("account:avatar"),
+                                          sorted(k for k in tg() if k.startswith(("account", "settings", "tab:", "dialog")))[:30]))
                 s.click_text(f"tab:{tab}"); time.sleep(0.8)
 
             def pick(prefix, path, snap):

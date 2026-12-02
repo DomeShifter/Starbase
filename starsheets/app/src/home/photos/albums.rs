@@ -155,6 +155,10 @@ pub(in crate::home) struct Albums {
     places: Vec<Card>,
     events: Vec<Card>,
     asked: bool,
+    /// The album list / Favourites have arrived at least once: their side-menu counts show only
+    /// then, never a "0" while still loading (card 170 frame 14).
+    got_albums: bool,
+    got_favs: bool,
     asked_places: bool,
     asked_events: bool,
     /// The Albums page asked for the library once, to count and cover its Favourites card.
@@ -304,9 +308,9 @@ impl Albums {
     /// People; the others show none.
     pub(super) fn view_count(&self, tab: Tab) -> Option<u64> {
         match tab {
-            Tab::Favourites => self.asked_favs.then_some(self.fav.count),
-            Tab::Albums => self.asked.then_some(self.albums.len() as u64),
-            Tab::People => self.ppl.asked.then_some(self.ppl.named.len() as u64),
+            Tab::Favourites => self.got_favs.then_some(self.fav.count),
+            Tab::Albums => self.got_albums.then_some(self.albums.len() as u64),
+            Tab::People => self.ppl.got.then_some(self.ppl.named.len() as u64),
             _ => None,
         }
     }
@@ -428,9 +432,21 @@ impl Albums {
         for p in self.fav_lib.iter_mut().filter(|p| ids.contains(&p.id)) {
             p.starred = on;
         }
-        if self.asked_favs {
+        if self.got_favs {
             self.fav = favourites_card(&self.fav_lib);
         }
+    }
+
+    /// The whole library arrived (All photos, or the listing behind the tree's counts): the
+    /// Favourites count and cover come from it, so the side menu shows that number at once,
+    /// with no request of its own (card 170 frame 15). `newest_first` is the listing's order.
+    pub(super) fn take_library(&mut self, mut pics: Vec<super::Pic>, newest_first: bool) {
+        if !newest_first {
+            pics.reverse();
+        }
+        self.fav_lib = pics;
+        self.fav = favourites_card(&self.fav_lib);
+        self.got_favs = true;
     }
 
     /// The albums holding a picture (from the list asked for at start and after every change).
@@ -461,6 +477,7 @@ impl Albums {
     pub fn take_cards(&mut self, t: Tab, v: &Json) {
         match t {
             Tab::Albums => {
+                self.got_albums = true;
                 self.albums = cards(v, "albums");
                 self.by_me = cards(v, "shared_by_me");
                 self.shared = cards(v, "shared").into_iter().filter(|c| !c.owner.is_empty()).collect();
@@ -476,6 +493,7 @@ impl Albums {
             Tab::Favourites => {
                 self.fav_lib = PhotoMode::parse_pics(v);
                 self.fav = favourites_card(&self.fav_lib);
+                self.got_favs = true;
             }
             Tab::Photos | Tab::Duplicates | Tab::Locked => {}
         }
@@ -1136,6 +1154,42 @@ impl PhotoMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Frame 14: while Photos loads, the side menu shows no Albums / Favourites / People count
+    /// (asked is not loaded: never a "0"); once the lists arrive, their real numbers.
+    #[test]
+    fn menu_counts_wait_for_the_lists() {
+        let mut a = Albums { asked: true, asked_favs: true, ..Default::default() };
+        a.ppl.asked = true;
+        for t in [Tab::Albums, Tab::Favourites, Tab::People] {
+            assert_eq!(a.view_count(t), None, "{t:?} counted before it loaded");
+        }
+        a.take_cards(Tab::Albums, &serde_json::json!({"albums": []}));
+        a.take_cards(Tab::Favourites, &serde_json::json!({"photos": []}));
+        a.take_cards(Tab::People, &serde_json::json!({"people": []}));
+        for t in [Tab::Albums, Tab::Favourites, Tab::People] {
+            assert_eq!(a.view_count(t), Some(0), "{t:?} loaded and empty");
+        }
+    }
+
+    /// Frame 15: the Favourites count shows once the library has loaded, before the Favourites
+    /// page is ever opened (no number while loading); the cover is the newest starred picture
+    /// whichever order the listing came in, and a star click moves the count.
+    #[test]
+    fn favourites_count_comes_with_the_library() {
+        let pic = |id: &str, starred: bool| super::super::Pic { id: id.into(), starred, ..Default::default() };
+        let mut a = Albums::default();
+        assert_eq!(a.view_count(Tab::Favourites), None, "no number while loading");
+        // Oldest first (the tree's counts listing): b is the newest starred picture.
+        a.take_library(vec![pic("a", true), pic("x", false), pic("b", true)], false);
+        assert_eq!(a.view_count(Tab::Favourites), Some(2));
+        assert_eq!(a.fav.cover.as_ref().map(|c| c.0.as_str()), Some("b"));
+        a.starred(&["x".to_string()], true);
+        assert_eq!(a.view_count(Tab::Favourites), Some(3), "a star click counts at once");
+        let mut n = Albums::default();
+        n.take_library(vec![pic("c", true), pic("d", true)], true);
+        assert_eq!(n.fav.cover.as_ref().map(|c| c.0.as_str()), Some("c"));
+    }
 
     /// At a 640-wide window an album's title row can't hold its buttons next to a long title: the
     /// buttons move to their own row and stay inside the window, for every role (a viewer's row is

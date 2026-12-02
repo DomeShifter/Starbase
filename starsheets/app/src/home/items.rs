@@ -5,7 +5,7 @@ use super::*;
 impl Home {
     /// Drive's one empty page (folder, Recent, Starred, a search, Shared, a kind): the shared
     /// empty state, with Upload files and New folder where files can be added.
-    fn empty_page(&mut self, ui: &mut Ui, a_folder: bool) {
+    pub(super) fn empty_page(&mut self, ui: &mut Ui, a_folder: bool) {
         if let Some(why) = self.load_failed.clone() {
             self.empty_kind = Some("error");
             let icon = crate::icons::icon_in("cloud_off", theme::look().dim);
@@ -28,8 +28,30 @@ impl Home {
         }
         if self.loading {
             self.empty_kind = None;
-            for (n, r) in starbase_design::ui::loading_rows(ui, theme::look(), 8, "Loading your files\u{2026}") {
-                house::target(ui.ctx(), &n, r);
+            loading_page(ui);
+            return;
+        }
+        // Card 170 frame 7: a server folder that doesn't answer (not a missing one) says so, with
+        // Try again that reads it again. Targets: `drive:unreachable`, `drive:unreachable:retry`.
+        if a_folder && let Some(p) = self.unreachable_shown() {
+            self.empty_kind = Some("unreachable");
+            let icon = crate::icons::icon_in("cloud_off", theme::look().dim);
+            let page = starbase_design::ui::error_page(
+                ui,
+                theme::look(),
+                icon,
+                "Can\u{2019}t reach this folder",
+                &unreachable_line(&self.folder_label(&p)),
+                None,
+            );
+            let whole = page.targets.iter().fold(egui::Rect::NOTHING, |a, (_, r)| a.union(*r));
+            house::target(ui.ctx(), "drive:unreachable", whole);
+            if let Some((_, r)) = page.targets.first() {
+                house::target(ui.ctx(), "drive:unreachable:retry", *r);
+            }
+            if page.buttons[0].clicked() {
+                self.retry_folder(&p);
+                ui.ctx().request_repaint();
             }
             return;
         }
@@ -38,6 +60,13 @@ impl Home {
             ("search", "search", "Nothing matches", "Try other words, or clear the filters.")
         } else {
             match &self.view {
+                // A server folder still being read (after Try again, or on first open) is not
+                // missing: it says Loading until the read answers (then the folder, or "Can't reach").
+                _ if a_folder && self.shown_state().1 == crate::foldertree::Load::Loading => {
+                    self.empty_kind = Some("loading");
+                    loading_page(ui);
+                    return;
+                }
                 _ if a_folder && folder_missing(&self.view, |p| self.folder(p).is_some()) => (
                     "missing",
                     "folder_open",
@@ -245,7 +274,7 @@ impl Home {
         let mut clicked_item = false;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let a_folder = matches!(self.view, Some(View::Mine(_) | View::Everyone(_) | View::Shared(Some(_))));
-            if folders.is_empty() && files.is_empty() {
+            if (folders.is_empty() && files.is_empty()) || (a_folder && self.unreachable_shown().is_some()) {
                 self.empty_page(ui, a_folder);
             } else {
                 self.empty_kind = None;
@@ -611,8 +640,26 @@ impl Home {
             );
             return;
         };
-        let (here, all) = self.scope_counts(&top);
         let (access, load) = self.shown_state();
+        if load == crate::foldertree::Load::Failed {
+            // Card 170 frame 7: an unreachable folder's header is its title alone (the page says why).
+            let head = crate::foldertree::Head {
+                crumbs: &[],
+                title,
+                access: None,
+                count: None,
+                scope: None,
+                subfolders: false,
+                share: None,
+                empty: false,
+                reason: None,
+                note: None,
+            };
+            self.head_shown = head.snapshot();
+            crate::foldertree::head_ui(ui, "drive", head);
+            return;
+        }
+        let (here, all) = self.scope_counts(&top);
         let why = crate::foldertree::share_blocked(access, load);
         let failed = load == crate::foldertree::Load::Failed;
         let scope = self.scope();
@@ -1172,9 +1219,21 @@ impl Home {
     }
 }
 
+/// The line under "Can't reach this folder" (card 170 frame 7).
+pub(super) fn unreachable_line(name: &str) -> String {
+    format!("The disk or network share that holds {name} isn\u{2019}t answering. Your files are not lost.")
+}
+
 /// Whether the open folder view names a folder that isn't there (a typed or old address, a
 /// folder that was moved, deleted or unshared): the empty page then says so and offers no
 /// Upload or New folder, which would go nowhere. A space's own top ("ada") is never missing.
+/// Drive's loading page: the house grey rows while files are read (whole list or one server folder).
+fn loading_page(ui: &mut Ui) {
+    for (n, r) in starbase_design::ui::loading_rows(ui, theme::look(), 8, "Loading your files\u{2026}") {
+        house::target(ui.ctx(), &n, r);
+    }
+}
+
 pub(super) fn folder_missing(view: &Option<View>, known: impl Fn(&str) -> bool) -> bool {
     match view {
         Some(View::Mine(p)) | Some(View::Shared(Some(p))) | Some(View::Everyone(p)) => p.contains('/') && !known(p),
