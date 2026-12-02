@@ -77,7 +77,7 @@ pub const DIFFERENT: i64 = 2;
 pub const SCHEMA_V11: &str = "BEGIN;
     -- One sketch hash per thumbnail key. flat < 0: the 256-pixel thumbnail could not be read
     -- (hashed again when it is next made). searched = 0: not yet compared with the others.
-    CREATE TABLE lookalike_hash(
+    CREATE TABLE IF NOT EXISTS lookalike_hash(
         thumb TEXT PRIMARY KEY,
         phash INTEGER NOT NULL,
         dhash INTEGER NOT NULL,
@@ -87,10 +87,10 @@ pub const SCHEMA_V11: &str = "BEGIN;
         version INTEGER NOT NULL,
         searched INTEGER NOT NULL DEFAULT 0
     );
-    CREATE INDEX lookalike_hash_searched ON lookalike_hash(searched);
+    CREATE INDEX IF NOT EXISTS lookalike_hash_searched ON lookalike_hash(searched);
     -- Suspect pairs (a < b, thumbnail keys) and the close check's verdict. turn maps a onto b
     -- (turn_bits); reason: smaller, saved, colours, turned; or why not (burst, moved, flat...).
-    CREATE TABLE lookalike_pair(
+    CREATE TABLE IF NOT EXISTS lookalike_pair(
         a TEXT NOT NULL,
         b TEXT NOT NULL,
         turn INTEGER NOT NULL,
@@ -99,10 +99,12 @@ pub const SCHEMA_V11: &str = "BEGIN;
         verdict INTEGER NOT NULL DEFAULT 0,
         reason TEXT,
         crop_pct INTEGER,
+        -- The close check's correlation (the worst block's when rejected for it), for tuning.
+        score REAL,
         PRIMARY KEY(a, b)
     );
-    CREATE INDEX lookalike_pair_b ON lookalike_pair(b);
-    CREATE INDEX lookalike_pair_verdict ON lookalike_pair(verdict);
+    CREATE INDEX IF NOT EXISTS lookalike_pair_b ON lookalike_pair(b);
+    CREATE INDEX IF NOT EXISTS lookalike_pair_verdict ON lookalike_pair(verdict);
     PRAGMA user_version = 11;
     COMMIT;";
 
@@ -525,19 +527,19 @@ pub fn pending(ix: &Index, n: usize) -> rusqlite::Result<Vec<Pending>> {
     let mut s = ix.conn().prepare(
         "SELECT p.a, p.b, p.turn, p.tier, MIN(ha.flat, hb.flat) FROM lookalike_pair p
          JOIN lookalike_hash ha ON ha.thumb = p.a JOIN lookalike_hash hb ON hb.thumb = p.b
-         WHERE p.verdict = 0 OR p.version < ?1 ORDER BY p.rowid LIMIT ?2",
+         WHERE p.verdict = ?3 OR p.version < ?1 ORDER BY p.rowid LIMIT ?2",
     )?;
-    s.query_map(params![CHECK_VERSION, n as i64], |r| {
+    s.query_map(params![CHECK_VERSION, n as i64, WAITING], |r| {
         Ok(Pending { a: r.get(0)?, b: r.get(1)?, turn: r.get::<_, i64>(2)? as u8, tier: r.get(3)?, flat: r.get::<_, i64>(4)? < FLAT_EDGES })
     })?
     .collect()
 }
 
 /// Keeps the close check's verdict for a pair.
-pub fn decide(ix: &Index, a: &str, b: &str, verdict: i64, reason: &str, crop_pct: u32) -> rusqlite::Result<()> {
+pub fn decide(ix: &Index, a: &str, b: &str, verdict: i64, reason: &str, crop_pct: u32, score: f32) -> rusqlite::Result<()> {
     ix.conn().execute(
-        "UPDATE lookalike_pair SET verdict = ?3, reason = ?4, crop_pct = ?5, version = ?6 WHERE a = ?1 AND b = ?2",
-        params![a, b, verdict, reason, crop_pct, CHECK_VERSION],
+        "UPDATE lookalike_pair SET verdict = ?3, reason = ?4, crop_pct = ?5, version = ?6, score = ?7 WHERE a = ?1 AND b = ?2",
+        params![a, b, verdict, reason, crop_pct, CHECK_VERSION, score as f64],
     )?;
     Ok(())
 }
@@ -581,7 +583,9 @@ pub fn sweep(ix: &Index) -> rusqlite::Result<()> {
     )
 }
 
-/// How the work stands: sketches made / pictures, pairs waiting / confirmed.
+/// How the work stands: sketches made / pictures, pairs waiting / confirmed (the route's
+/// "Still checking", card #199 PR-b).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn counts(ix: &Index) -> rusqlite::Result<[i64; 4]> {
     ix.conn().query_row(
         "SELECT (SELECT COUNT(*) FROM lookalike_hash WHERE version = ?1),
@@ -600,7 +604,7 @@ fn load_rgb(f: &Path) -> Option<RgbImage> {
 // ---- The worker step (on the shared low-priority thread, after faces and before AI tags) ----
 
 /// Sketches made per step of the back-fill.
-const BACKFILL_BATCH: usize = 256;
+const BACKFILL_BATCH: usize = 32;
 /// Close checks per step.
 const CHECK_BATCH: usize = 32;
 
@@ -615,16 +619,8 @@ impl Photos {
     /// (the caller looks again instead of sleeping).
     pub(super) fn lookalike_step(&self) -> bool {
         let thumb256 = |k: &str| self.thumb_file(k, super::decode::SIZES[0]).map(|(f, _)| f);
-        let keys = self.with_db(|ix| todo(ix, BACKFILL_BATCH)).unwrap_or_default();
-        if !keys.is_empty() {
-            // Read without holding the index; written one by one.
-            for k in &keys {
-                if self.stopped() {
-                    return false;
-                }
-                let s = thumb256(k).and_then(|f| std::fs::read(f).ok()).and_then(|b| sketch_bytes(&b));
-                let _ = put(&self.db(), k, s.as_ref());
-            }
+        // Small batches: the index is held while they are read (about a millisecond each).
+        if self.with_db(|ix| backfill(ix, &thumb256, BACKFILL_BATCH)).unwrap_or(0) > 0 {
             return true;
         }
         if self.with_db(search).unwrap_or(0) > 0 {
@@ -648,23 +644,18 @@ impl Photos {
         let (Some((fa, _)), Some((fb, _))) = (self.thumb_file(&p.a, big), self.thumb_file(&p.b, big)) else { return false };
         let ((ta, pa), (tb, pb)) = self.with_db(|ix| (facts(ix, &p.a).unwrap_or_default(), facts(ix, &p.b).unwrap_or_default()));
         let decided = if different_shots(ta.as_deref(), tb.as_deref()) {
-            (DIFFERENT, "burst", 0)
+            (DIFFERENT, "burst", 0, 0.0)
         } else if p.tier == TIER_AI {
             // TODO(card #199 PR-c): the crop search for AI-neighbour suspects.
             return false;
         } else {
             let (Some(a), Some(b)) = (load_rgb(&fa), load_rgb(&fb)) else { return false };
             match same_frame(&a, &b, p.turn, p.flat) {
-                Verdict::Same { colours, shift_pct, .. } => (SAME, reason(p.turn, colours, (pa, pb)), shift_pct),
-                Verdict::Different(why, _) => (DIFFERENT, why, 0),
+                Verdict::Same { colours, shift_pct, corr } => (SAME, reason(p.turn, colours, (pa, pb)), shift_pct, corr),
+                Verdict::Different(why, score) => (DIFFERENT, why, 0, score),
             }
         };
-        let _ = self.with_db(|ix| decide(ix, &p.a, &p.b, decided.0, decided.1, decided.2));
+        let _ = self.with_db(|ix| decide(ix, &p.a, &p.b, decided.0, decided.1, decided.2, decided.3));
         true
-    }
-
-    /// The back-fill and pair counts (for the route, PR-b): sketched, pictures, waiting, confirmed.
-    pub fn lookalike_counts(&self) -> [i64; 4] {
-        self.with_db(counts).unwrap_or_default()
     }
 }
