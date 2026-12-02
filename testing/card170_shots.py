@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T07:03:39Z
+# Last updated: 2026-12-02T07:28:04Z
 """Live screenshots of Drive and Photos in the states of the card 170 full mockup set
 (~/.cache/mockups/card170-sidemenu/full), for side-by-side comparison. Seed first: card170_seed.py.
 Local: card170_shots.py URL OUTDIR  (ships itself to CT105 and pulls the shots into OUTDIR).
@@ -50,7 +50,7 @@ def shoot(base, theme, frames, user="ada"):
             # the Photos switch is remembered across reloads: set it for every frame (04/05 were Photos)
             if what == "loading":  # frame 14: hold every Photos read from the switch on, so the loading look stays.
                 # Photos reads its library once (opening a folder later asks for nothing), so it cannot be a folder.
-                s.pg.route("**/api/photos*", lambda route: held.append(route))
+                s.pg.route("**/api/photos**", lambda route: held.append(route))
             s.hook("home:photos", on=app == "photos"); time.sleep(3 if app == "photos" else 1)
             if what == "loading":
                 assert held, f"frame {f}: Photos asked for no pictures, nothing was held (no loading look)"
@@ -112,7 +112,7 @@ def shoot(base, theme, frames, user="ada"):
                 bad = (s.snapshot("home.tree") or {}).get("unreachable")
                 assert bad, f"frame {f}: the added folder did not turn unreachable: {bad!r}"
             if held or what == "music":
-                s.pg.unroute("**/api/photos*" if what == "loading" else "**/api/files*")
+                s.pg.unroute("**/api/photos**" if what == "loading" else "**/api/files*")
                 for r in held:
                     try:
                         r.continue_()
