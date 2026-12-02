@@ -760,6 +760,8 @@ fn find_ui(ui: &mut Ui, p: &str, tree: &mut Tree) -> egui::Id {
 
 fn rows_ui(ui: &mut Ui, p: &str, tree: &mut Tree, find: egui::Id) -> Option<Event> {
     let mut event = None;
+    // Rows sit edge to edge, ROW_H apart (mockup: 34 px), not ROW_H plus egui's item gap.
+    ui.spacing_mut().item_spacing.y = 0.0;
     for line in tree.lines() {
         match line {
             Line::Gap => {
@@ -961,8 +963,12 @@ pub struct Head<'a> {
     pub access: Option<Access>,
     /// "11,686 pictures with subfolders · 224 in this folder".
     pub count: Option<String>,
-    /// The two-part switch and whether it can be used; none outside folders.
+    /// The two-part switch and whether it can be used; none outside folders (and on views such as
+    /// All photos, which are not a folder).
     pub scope: Option<(Scope, bool)>,
+    /// The folder has subfolders. Without any, the switch shows "This folder", greyed, with the
+    /// hover note "This folder has no subfolders" (spec D5, mockup Cornwall).
+    pub subfolders: bool,
     /// Share, and whether it can be used; none where there is nothing to share.
     pub share: Option<bool>,
     /// Nothing in the folder: the chip says "Empty" (folder icon) and there is no count line.
@@ -976,9 +982,16 @@ pub struct Head<'a> {
 }
 
 impl Head<'_> {
-    /// What the block shows, for the test hook (`head`: chip, count, reason, note).
+    /// The switch as drawn: the side shown and whether it can be used. No subfolders: "This
+    /// folder", greyed, whatever side is remembered.
+    pub fn switch(&self) -> Option<(Scope, bool)> {
+        self.scope.map(|(s, on)| if self.subfolders { (s, on) } else { (Scope::ThisFolder, false) })
+    }
+
+    /// What the block shows, for the test hook (`head`: chip, count, reason, note, switch).
     pub fn snapshot(&self) -> serde_json::Value {
         serde_json::json!({
+            "switch": self.switch().map(|(s, on)| serde_json::json!({"side": s.word(), "enabled": on, "subfolders": self.subfolders})),
             "title": self.title,
             "chip": if self.empty { Some("Empty".to_string()) } else { self.access.map(Access::chip_word) },
             "count": if self.empty { None } else { self.count.clone() },
@@ -1014,10 +1027,20 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     let controls_w =
         head.scope.map_or(0.0, |_| SWITCH_W.0 + SWITCH_W.1) + head.share.map_or(0.0, |_| house::S + if icon_share { 40.0 } else { 108.0 });
     let controls = |ui: &mut Ui, out: &mut HeadOut| {
-        if let Some((mut scope, enabled)) = head.scope
-            && scope_ui(ui, p, &mut scope, enabled)
-        {
-            out.scope = Some(scope);
+        if let Some((mut scope, enabled)) = head.switch() {
+            let changed = ui
+                .scope(|ui| {
+                    let changed = scope_ui(ui, p, &mut scope, enabled);
+                    if !head.subfolders {
+                        let r = ui.min_rect();
+                        ui.interact(r, ui.id().with("no_sub"), Sense::hover()).on_hover_text("This folder has no subfolders");
+                    }
+                    changed
+                })
+                .inner;
+            if changed {
+                out.scope = Some(scope);
+            }
         }
         if let Some(enabled) = head.share {
             ui.add_space(house::S);
@@ -1058,22 +1081,27 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
         ui.add_space(house::S);
         ui.horizontal(|ui| controls(ui, &mut out));
     }
+    if let Some(note) = &head.note {
+        ui.add_space(house::S);
+        let r = starbase_design::ui::notice_strip(ui, theme::look(), crate::icons::icon("visibility"), note);
+        house::target(ui.ctx(), &format!("{p}:head:note"), r.rect);
+    }
     if let Some(why) = head.reason {
-        // Under the switch and Share, from the switch's left edge (mockup viewer); on its own row when narrow.
-        let r = ui
-            .horizontal(|ui| {
+        // A view-only folder: "Share is off: …" on its own line under the notice strip (mockup
+        // viewer). Otherwise (a folder that can't be reached) under the switch and Share.
+        let r = if head.note.is_some() {
+            ui.add_space(house::S);
+            ui.label(RichText::new(format!("Share is off: {}.", why.to_lowercase())).size(house::NOTE).color(theme::text_dim()))
+        } else {
+            ui.horizontal(|ui| {
                 if one_row {
                     ui.add_space((ui.available_width() - controls_w).max(0.0));
                 }
                 ui.label(RichText::new(why).size(house::NOTE).color(theme::text_dim()))
             })
-            .inner;
+            .inner
+        };
         house::target(ui.ctx(), &format!("{p}:share:why"), r.rect);
-    }
-    if let Some(note) = &head.note {
-        ui.add_space(house::S);
-        let r = starbase_design::ui::notice_strip(ui, theme::look(), crate::icons::icon("visibility"), note);
-        house::target(ui.ctx(), &format!("{p}:head:note"), r.rect);
     }
     out
 }
@@ -1157,6 +1185,13 @@ mod tests {
         assert!(sizes.get("t:tree:cut:me/Holidays").is_none(), "short name cut");
         let row_h = sizes["t:tree:row:me/Tax"][1].as_f64().unwrap() as f32;
         assert_eq!(row_h, ROW_H);
+        // Rows sit ROW_H apart, no gap between them (mockup: 34 px rows, live had 38).
+        let t = house::targets(&h.ctx);
+        let mut ys: Vec<f32> =
+            t.as_object().unwrap().iter().filter(|(k, _)| k.starts_with("t:tree:row:")).map(|(_, v)| v[1].as_f64().unwrap() as f32).collect();
+        ys.sort_by(f32::total_cmp);
+        assert!(ys.len() >= 2 && ys.windows(2).all(|w| (w[1] - w[0] - ROW_H).abs() < 0.5 || w[1] - w[0] > ROW_H + 5.0), "{ys:?}");
+        assert!(ys.windows(2).any(|w| (w[1] - w[0] - ROW_H).abs() < 0.5), "{ys:?}");
         // The cut name is one line, no taller than the row.
         let g = name_galley(&h.ctx.layer_painter(egui::LayerId::background()), long, 120.0);
         assert!(g.elided && g.rows.len() == 1 && g.size().y <= ROW_H, "{:?}", g.size());
@@ -1392,6 +1427,47 @@ mod tests {
         }
 
         /// Mockup A: crumbs above the 20 px title; at 1280 the switch and Share sit on the chip's
+        /// Card 170 (spec D5, mockup Cornwall): a folder with no subfolders shows "This folder",
+        /// greyed, even when "Include subfolders" is the remembered side; a click on it does nothing.
+        /// A view-only folder: "Share is off: …" sits under the notice strip.
+        #[test]
+        fn no_subfolders_greys_the_switch_and_the_reason_sits_under_the_note() {
+            #[derive(Default)]
+            struct St {
+                picked: Option<Scope>,
+                snap: serde_json::Value,
+            }
+            let mut h = Harness::builder().with_size(vec2(1280.0, 400.0)).build_ui_state(
+                |ui, st: &mut St| {
+                    let head = Head {
+                        crumbs: &[],
+                        title: "Cornwall",
+                        access: Some(Access::CanView),
+                        count: Some("96 pictures".into()),
+                        scope: Some((Scope::WithSubfolders, true)),
+                        subfolders: false,
+                        share: Some(false),
+                        empty: false,
+                        reason: share_blocked(Access::CanView, Load::Ready),
+                        note: Some(view_note(Some("Sam"))),
+                    };
+                    st.snap = head.snapshot();
+                    if let Some(s) = head_ui(ui, "photos", head).scope {
+                        st.picked = Some(s);
+                    }
+                },
+                St::default(),
+            );
+            h.run();
+            assert_eq!(h.state().snap["switch"], serde_json::json!({"side": "This folder", "enabled": false, "subfolders": false}));
+            h.get_by_label("Include subfolders").click();
+            h.run();
+            assert_eq!(h.state().picked, None, "a greyed switch changed side");
+            let note = h.get_by_label("You can view this folder. To add or change files, ask Sam, who owns it.").rect();
+            let why = h.get_by_label("Share is off: only people who can change this folder can share it.").rect();
+            assert!(why.top() >= note.bottom() - 1.0, "reason {why:?} not under the note {note:?}");
+        }
+
         /// row (Share right of the switch), at 960 they wrap to a row of their own.
         #[test]
         fn the_title_block_matches_the_mockup_at_1280_and_960() {
@@ -1408,6 +1484,7 @@ mod tests {
                                 access: Some(Access::OnlyYou),
                                 count: Some("11,686 pictures with subfolders · 224 in this folder".into()),
                                 scope: Some((Scope::WithSubfolders, true)),
+                                subfolders: true,
                                 share: Some(true),
                                 empty: false,
                                 reason: None,

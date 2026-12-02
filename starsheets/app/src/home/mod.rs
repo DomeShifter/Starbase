@@ -1160,6 +1160,11 @@ impl Home {
     }
 
     /// Files in the shown folder, and in it with its subfolders (the count line).
+    /// The folder has at least one subfolder I can see (the header switch is greyed without one).
+    pub(super) fn has_subfolders(&self, p: &str) -> bool {
+        self.folders.iter().any(|f| f.path != p && parent_of(&f.path) == p && self.drive_path(&f.path))
+    }
+
     pub(super) fn scope_counts(&self, p: &str) -> (u64, u64) {
         let here = self.files.iter().filter(|f| f.folder == p && self.drive_path(&f.folder)).count() as u64;
         let kids = self.folders.iter().filter(|f| f.path != p && parent_of(&f.path) == p && self.drive_path(&f.path)).count() as u64;
