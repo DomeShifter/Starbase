@@ -9,7 +9,7 @@ use super::super::{Home, header, name_of, under};
 use super::albums::{NavRow, Tab, nav_rows};
 use super::search::{Chip, parse_date, text_part, year_month};
 use super::{PhotoMode, Pic};
-use crate::foldertree::{self, Access, Node, Section};
+use crate::foldertree::{self, Access, Kind, Node};
 use crate::house;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -308,9 +308,9 @@ pub(in crate::home) fn grid_scope(library: bool, side: foldertree::Scope) -> Sco
 /// subfolders from `counts` (pictures directly in each folder). Once counts are known, a folder
 /// shows only when it or a folder inside it holds pictures; before that every folder shows,
 /// without a count.
-pub(in crate::home) fn picture_nodes(folders: &[(String, Section, Access)], counts: Option<&BTreeMap<String, u64>>) -> Vec<Node> {
+pub(in crate::home) fn picture_nodes(folders: &[(String, Kind, Access)], counts: Option<&BTreeMap<String, u64>>) -> Vec<Node> {
     let total = |p: &str| counts.map(|c| c.iter().filter(|(k, _)| under(k, p)).map(|(_, n)| *n).sum::<u64>());
-    let kept: Vec<&(String, Section, Access)> = folders.iter().filter(|(p, ..)| total(p).is_none_or(|n| n > 0)).collect();
+    let kept: Vec<&(String, Kind, Access)> = folders.iter().filter(|(p, ..)| total(p).is_none_or(|n| n > 0)).collect();
     kept.iter()
         .map(|(p, section, access)| {
             let parent = kept.iter().map(|(q, ..)| q).filter(|q| q.as_str() != p && under(p, q)).max_by_key(|q| q.len()).cloned();
@@ -318,7 +318,8 @@ pub(in crate::home) fn picture_nodes(folders: &[(String, Section, Access)], coun
                 id: p.clone(),
                 parent,
                 name: name_of(p).to_string(),
-                section: *section,
+                kind: *section,
+                owner: None,
                 access: *access,
                 count: total(p),
                 load: foldertree::Load::Ready,
@@ -539,17 +540,17 @@ impl Home {
         }
     }
 
-    /// The tree's rows for this frame: the folders under the library (Your folders) and the server
-    /// folders added to Photos (Server folders), only those holding pictures once the library's
+    /// The tree's rows for this frame: the folders under the library (My files) and the server
+    /// folders added to Photos, only those holding pictures once the library's
     /// counts are known.
     fn fill_photo_tree(&mut self, root: &str) {
         let mine = self.photos.alb.tab == Tab::MyFiles;
         let extras = if mine { Vec::new() } else { self.photo_extras.clone() };
         // "My files" first, its folders one level under it (card 170, mockup A).
-        let mut folders: Vec<(String, Section, Access)> = vec![(root.to_string(), Section::Yours, Access::OnlyYou)];
+        let mut folders: Vec<(String, Kind, Access)> = vec![(root.to_string(), Kind::MyFiles, Access::OnlyYou)];
         for e in &extras {
             if !under(e, root) && self.folder(e).is_none() {
-                folders.push((e.clone(), Section::Server, Access::OnlyYou));
+                folders.push((e.clone(), Kind::Added, Access::OnlyYou));
             }
         }
         for f in &self.folders {
@@ -560,7 +561,7 @@ impl Home {
             }
             // Same badges as Drive's tree (#371): exceptions only.
             let access = self.access_of(&f.path);
-            folders.push((f.path.clone(), if yours { Section::Yours } else { Section::Server }, access));
+            folders.push((f.path.clone(), if yours { Kind::MyFiles } else { Kind::Added }, access));
         }
         // Counts on every row, My files too (mockup A); the note "Counts include subfolders" follows.
         let counts = self.photos.counts.as_ref();
@@ -707,13 +708,13 @@ mod tests {
     fn picture_tree_keeps_folders_with_pictures() {
         let f = |p: &str, s| (p.to_string(), s, Access::OnlyYou);
         let folders = vec![
-            f("/me/Holidays", Section::Yours),
-            f("/me/Holidays/2024", Section::Yours),
-            f("/me/Holidays/2024/Rome", Section::Yours),
-            f("/me/Empty", Section::Yours),
-            f("/me/Docs", Section::Yours),
-            f("/nas/Team", Section::Server),
-            f("/nas/Team/Raw", Section::Server),
+            f("/me/Holidays", Kind::MyFiles),
+            f("/me/Holidays/2024", Kind::MyFiles),
+            f("/me/Holidays/2024/Rome", Kind::MyFiles),
+            f("/me/Empty", Kind::MyFiles),
+            f("/me/Docs", Kind::MyFiles),
+            f("/nas/Team", Kind::Added),
+            f("/nas/Team/Raw", Kind::Added),
         ];
         let counts: BTreeMap<String, u64> =
             [("/me/Holidays/2024/Rome", 5), ("/me/Holidays", 2), ("/nas/Team/Raw", 40)].into_iter().map(|(k, n)| (k.to_string(), n)).collect();
@@ -727,7 +728,7 @@ mod tests {
         assert!(get("/me/Holidays/2024").has_children);
         assert!(!get("/me/Holidays/2024/Rome").has_children);
         assert_eq!(get("/me/Holidays").parent, None);
-        assert_eq!(get("/nas/Team").section, Section::Server);
+        assert_eq!(get("/nas/Team").kind, Kind::Added);
         assert_eq!(get("/nas/Team").count, Some(40));
         let none = picture_nodes(&folders, None);
         assert_eq!(none.len(), folders.len());

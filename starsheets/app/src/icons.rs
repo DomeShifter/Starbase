@@ -77,6 +77,8 @@ const ICONS: &[(&str, &[u8])] = &[
     ("image", include_bytes!("../icons/image.svg")),
     // Photos (home/photos.rs); white_* are the same symbols in white, for the dark photo viewer.
     ("photo_library", include_bytes!("../icons/photo_library.svg")),
+    ("photo_album", include_bytes!("../icons/photo_album.svg")),
+    ("storage", include_bytes!("../icons/storage.svg")),
     ("play_arrow", include_bytes!("../icons/play_arrow.svg")),
     ("pause", include_bytes!("../icons/pause.svg")),
     ("shuffle", include_bytes!("../icons/shuffle.svg")),

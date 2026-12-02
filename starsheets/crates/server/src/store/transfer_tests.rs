@@ -1,0 +1,524 @@
+//! Transfer jobs (card 179, spec card177 tests 17-23, 25, 26, 31-33). Small fixtures stand in
+//! for big folders: a per-store "slow" knob keeps a job running long enough to test around it.
+
+use super::*;
+use std::time::{Duration, Instant};
+
+/// Test-only behaviour of the next job started on a store root.
+pub(crate) struct Knobs {
+    /// Free bytes the destination reports (default: plenty).
+    pub free: Option<u64>,
+    /// A pause after every file copied.
+    pub slow_ms: u64,
+    /// ENOSPC once this many bytes have been written.
+    pub fail_after: Option<u64>,
+    /// The thread just stops (a kill -9) after this many files.
+    pub kill_at_file: Option<u64>,
+    /// The thread stops right after the copy, before Finish (a kill -9 there).
+    pub hold: bool,
+    pub killed: bool,
+    pub on_round: Option<Box<dyn FnMut(u32) + Send>>,
+}
+
+impl Default for Knobs {
+    fn default() -> Self {
+        Knobs { free: Some(1 << 50), slow_ms: 0, fail_after: None, kill_at_file: None, hold: false, killed: false, on_round: None }
+    }
+}
+
+static KNOBS: std::sync::LazyLock<Mutex<HashMap<PathBuf, Knobs>>> = std::sync::LazyLock::new(Default::default);
+
+pub(crate) fn knobs_for(root: &Path) -> Knobs {
+    lock(&KNOBS).remove(root).unwrap_or_default()
+}
+
+fn set(store: &Store, k: Knobs) {
+    lock(&KNOBS).insert(store.root.clone(), k);
+}
+
+pub(crate) fn fault(run: &Run, n: u64) -> io::Result<()> {
+    if lock(&run.knobs).fail_after.is_some_and(|x| run.done.load(Relaxed) + n > x) {
+        return Err(io::Error::from_raw_os_error(28));
+    }
+    Ok(())
+}
+
+pub(crate) fn after_file(run: &Run) -> io::Result<()> {
+    let (slow, kill) = {
+        let k = lock(&run.knobs);
+        (k.slow_ms, k.kill_at_file)
+    };
+    if slow > 0 {
+        std::thread::sleep(Duration::from_millis(slow));
+    }
+    if kill.is_some_and(|k| run.files_done.load(Relaxed) >= k) {
+        lock(&run.knobs).killed = true;
+        return Err(io::Error::other("killed (test)"));
+    }
+    Ok(())
+}
+
+pub(crate) fn on_round(run: &Run, round: u32) {
+    let mut k = lock(&run.knobs);
+    if round == 1 && k.hold {
+        // Stopped after the copy: the record still says `copying`.
+        k.killed = true;
+    }
+    if let Some(f) = k.on_round.as_mut() {
+        f(round);
+    }
+}
+
+fn call_body(store: &Store, method: &str, url: &str, body: &[u8]) -> (u16, Value) {
+    call_if(store, method, url, body, None)
+}
+
+fn call_if(store: &Store, method: &str, url: &str, body: &[u8], if_match: Option<&str>) -> (u16, Value) {
+    let (path, query) = url.split_once('?').unwrap_or((url, ""));
+    let p: Vec<String> = path.split('/').map(str::to_string).collect();
+    let q: HashMap<String, String> = query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    match store.route(method, &p, &q, if_match, body) {
+        Ok(Reply::Json(v, code)) => (code, v),
+        Ok(Reply::File { .. }) => (200, Value::Null),
+        Err(b) => (b.code, json!({"error": b.msg})),
+    }
+}
+
+/// As main.rs calls the store: under the store lock.
+fn call(store: &Store, method: &str, url: &str) -> (u16, Value) {
+    let _g = lock(&LOCK);
+    call_body(store, method, url, b"")
+}
+
+/// A/Big (Plan.xlsx + `n` small files in sub/), B, C.
+fn fixture(n: usize) -> (PathBuf, Store) {
+    let dir = std::env::temp_dir().join(format!("starsheets-xfer-{}", random_hex(6)));
+    fs::create_dir_all(dir.join("A/Big/sub")).unwrap();
+    fs::create_dir_all(dir.join("B")).unwrap();
+    fs::create_dir_all(dir.join("C")).unwrap();
+    fs::write(dir.join("A/Big/Plan.xlsx"), b"plan").unwrap();
+    for i in 0..n {
+        fs::write(dir.join(format!("A/Big/sub/f{i}.txt")), vec![b'x'; 1000]).unwrap();
+    }
+    let store = Store { root: dir.clone(), keep: 3, spaces: false };
+    store.synced_index().unwrap();
+    (dir, store)
+}
+
+fn id_of(store: &Store, path: &str) -> String {
+    store.synced_index().unwrap().into_iter().find(|(_, p)| p == path).map(|(k, _)| k).unwrap_or_default()
+}
+
+fn folder_id(store: &Store, path: &str) -> String {
+    store.synced_folders().unwrap().into_iter().find(|(_, p)| p == path).map(|(k, _)| k).unwrap_or_default()
+}
+
+/// Starts a Move/Copy as if across disks; returns (reply time, the job id).
+fn begin(store: &Store, url: &str) -> (Duration, String) {
+    let t = Instant::now();
+    FORCE_CROSS.with(|c| c.set(true));
+    let (code, v) = call(store, "POST", url);
+    FORCE_CROSS.with(|c| c.set(false));
+    assert_eq!((code, v["moving"].as_bool()), (200, Some(true)), "{v}");
+    (t.elapsed(), v["job"].as_str().unwrap().to_string())
+}
+
+fn status(store: &Store, id: &str) -> Value {
+    call(store, "GET", &format!("transfers/{id}")).1
+}
+
+/// Waits until the job has ended; its status.
+fn wait(store: &Store, id: &str) -> Value {
+    let t = Instant::now();
+    loop {
+        let v = status(store, id);
+        if matches!(v["state"].as_str(), Some("done" | "failed" | "cancelled")) {
+            return v;
+        }
+        assert!(t.elapsed() < Duration::from_secs(30), "never ended: {v}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Waits until the job's thread has stopped (a test kill).
+fn wait_gone(id: &str) {
+    let t = Instant::now();
+    while lock(&RUNS).contains_key(id) {
+        assert!(t.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn hidden_left(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".starbase-") || n.starts_with(".purging-"))
+        .collect()
+}
+
+fn count(dir: &Path) -> usize {
+    fs::read_dir(dir).map_or(0, Iterator::count)
+}
+
+#[test]
+fn t17_move_answers_at_once_others_keep_working_ids_follow() {
+    let (dir, store) = fixture(200);
+    let (plan, big) = (id_of(&store, "A/Big/Plan.xlsx"), folder_id(&store, "A/Big"));
+    set(&store, Knobs { slow_ms: 3, ..Default::default() });
+    let (took, id) = begin(&store, "folders/move?path=A/Big&to=B");
+    assert!(took < Duration::from_secs(1), "reply took {took:?}");
+    // The copy goes on while the store lock is held elsewhere (here): it never takes it.
+    let run = lock(&RUNS).get(&id).cloned().unwrap();
+    {
+        let _g = lock(&LOCK);
+        let t = Instant::now();
+        let before = run.files_done.load(Relaxed);
+        while run.files_done.load(Relaxed) < before + 20 {
+            assert!(t.elapsed() < Duration::from_secs(10), "the copy waited for the lock");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    // Meanwhile: listings and saves elsewhere answer at once (the work itself, under the lock).
+    let mut checked = 0;
+    while run.phase() == "copying" && checked < 5 {
+        let _g = lock(&LOCK);
+        let t = Instant::now();
+        assert_eq!(call_body(&store, "GET", "files", b"").0, 200);
+        assert_eq!(call_body(&store, "POST", "files?folder=C&name=Other", b"x").0, 201);
+        assert!(t.elapsed() < Duration::from_millis(200), "took {:?}", t.elapsed());
+        checked += 1;
+    }
+    assert!(checked > 0, "the job ended before anything was checked");
+    let v = wait(&store, &id);
+    assert_eq!((v["state"].as_str(), v["path"].as_str()), (Some("done"), Some("B/Big")), "{v}");
+    assert!(!dir.join("A/Big").exists(), "source gone");
+    assert_eq!(count(&dir.join("B/Big/sub")), 200);
+    assert_eq!(id_of(&store, "B/Big/Plan.xlsx"), plan, "the file keeps its id");
+    assert_eq!(folder_id(&store, "B/Big"), big, "the folder keeps its id");
+    assert!(hidden_left(&dir.join("A")).is_empty() && hidden_left(&dir.join("B")).is_empty());
+    assert_eq!((v["bytes"].as_u64(), v["files"].as_u64()), (Some(200 * 1000 + 4), Some(201)), "{v}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t18_copy_gives_new_ids_and_leaves_the_original() {
+    let (dir, store) = fixture(50);
+    let plan = id_of(&store, "A/Big/Plan.xlsx");
+    let (took, id) = begin(&store, "folders/copy?path=A/Big&to=B");
+    assert!(took < Duration::from_secs(1));
+    let v = wait(&store, &id);
+    assert_eq!(v["state"], "done", "{v}");
+    assert_eq!((count(&dir.join("A/Big/sub")), count(&dir.join("B/Big/sub"))), (50, 50));
+    assert_eq!(id_of(&store, "A/Big/Plan.xlsx"), plan);
+    let copy = id_of(&store, "B/Big/Plan.xlsx");
+    assert!(!copy.is_empty() && copy != plan);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t19_killed_mid_copy_rolls_back_at_restart() {
+    let (dir, store) = fixture(40);
+    set(&store, Knobs { kill_at_file: Some(10), ..Default::default() });
+    let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
+    wait_gone(&id);
+    assert!(!hidden_left(&dir.join("B")).is_empty(), "a half copy is there before the restart");
+    {
+        let _g = lock(&LOCK);
+        store.recover_transfers();
+    }
+    assert!(hidden_left(&dir.join("B")).is_empty() && !dir.join("B/Big").exists(), "no half folder");
+    assert_eq!(count(&dir.join("A/Big/sub")), 40, "source intact");
+    let v = status(&store, &id);
+    assert_eq!(v["state"], "failed", "record closed: {v}");
+    assert!(v["message"].as_str().unwrap().contains("restarted"), "{v}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t20_not_enough_space_refused_before_copying() {
+    let (dir, store) = fixture(10);
+    set(&store, Knobs { free: Some(5_000), ..Default::default() });
+    let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
+    let v = wait(&store, &id);
+    assert_eq!(v["state"], "failed");
+    assert_eq!(v["message"], "Not enough space in \u{201c}B\u{201d} for \u{201c}Big\u{201d} (11 KB needed).", "{v}");
+    assert!(count(&dir.join("B")) == 0, "nothing written");
+    assert_eq!(count(&dir.join("A/Big/sub")), 10);
+    // Other running jobs to the same disk count too: alone it fits, beside a slow one it doesn't.
+    let (dir2, store2) = fixture(40);
+    set(&store2, Knobs { slow_ms: 200, ..Default::default() });
+    let (_, first) = begin(&store2, "folders/copy?path=A/Big&to=B");
+    while status(&store2, &first)["state"] != "copying" {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    fs::create_dir_all(dir2.join("A/Small")).unwrap();
+    fs::write(dir2.join("A/Small/s.txt"), b"s").unwrap();
+    set(&store2, Knobs { free: Some(MARGIN + 1_000), ..Default::default() });
+    let (_, second) = begin(&store2, "folders/copy?path=A/Small&to=C");
+    let v = wait(&store2, &second);
+    assert_eq!(v["state"], "failed", "{v}");
+    assert!(v["message"].as_str().unwrap().starts_with("Not enough space"), "{v}");
+    let _ = call(&store2, "POST", &format!("transfers/{first}/cancel"));
+    wait(&store2, &first);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir2);
+}
+
+#[test]
+fn t21_cancel_removes_the_staging_and_the_source_is_usable_at_once() {
+    let (dir, store) = fixture(100);
+    set(&store, Knobs { slow_ms: 5, ..Default::default() });
+    let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
+    while status(&store, &id)["state"] != "copying" {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(call(&store, "POST", &format!("transfers/{id}/cancel")).0, 200);
+    let v = wait(&store, &id);
+    assert_eq!((v["state"].as_str(), v["message"].as_str()), (Some("cancelled"), Some(CANCELLED)), "{v}");
+    assert!(hidden_left(&dir.join("B")).is_empty() && count(&dir.join("B")) == 0);
+    assert_eq!(count(&dir.join("A/Big/sub")), 100);
+    assert_eq!(call(&store, "POST", "folders/rename?path=A/Big&name=Big2").0, 200, "usable at once");
+    assert_eq!(call(&store, "POST", &format!("transfers/{id}/cancel")).0, 409, "already ended");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t22_changes_during_the_copy_are_caught_up() {
+    let (dir, store) = fixture(5);
+    let src = dir.join("A/Big");
+    set(
+        &store,
+        Knobs {
+            on_round: Some(Box::new(move |round| {
+                if round == 1 {
+                    fs::write(src.join("sub/f1.txt"), b"changed on the share").unwrap();
+                    fs::write(src.join("sub/new.txt"), b"new").unwrap();
+                    fs::remove_file(src.join("sub/f2.txt")).unwrap();
+                    fs::create_dir(src.join("sub/inner")).unwrap();
+                }
+            })),
+            ..Default::default()
+        },
+    );
+    let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
+    assert_eq!(wait(&store, &id)["state"], "done");
+    let to = dir.join("B/Big/sub");
+    assert_eq!(fs::read(to.join("f1.txt")).unwrap(), b"changed on the share");
+    assert!(to.join("new.txt").is_file() && to.join("inner").is_dir() && !to.join("f2.txt").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t23_the_item_is_read_only_while_it_moves() {
+    let (dir, store) = fixture(100);
+    fs::write(dir.join("C/Note.xlsx"), b"n").unwrap();
+    let plan = id_of(&store, "A/Big/Plan.xlsx");
+    let note = id_of(&store, "C/Note.xlsx");
+    set(&store, Knobs { slow_ms: 10, ..Default::default() });
+    let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
+    let busy = "\u{201c}Big\u{201d} is being moved. Try again when it has finished.";
+    for (m, url) in [
+        ("POST", "folders/rename?path=A/Big&name=X".to_string()),
+        ("DELETE", "folders?path=A/Big".to_string()),
+        ("POST", "folders/move?path=A/Big&to=C".to_string()),
+        ("POST", "folders/rename?path=A&name=Z".to_string()),
+        ("POST", "folders/move?path=C&to=A/Big".to_string()),
+        ("POST", format!("files/{note}/move?folder=A/Big")),
+        ("POST", format!("files/{plan}/rename?name=Q")),
+        ("DELETE", format!("files/{plan}")),
+        ("POST", "files?folder=A/Big/sub&name=New".to_string()),
+    ] {
+        let (code, v) = call(&store, m, &url);
+        assert_eq!((code, v["error"].as_str()), (409, Some(busy)), "{m} {url}");
+    }
+    assert_eq!(store.being_moved("A/Big/sub").as_deref(), Some(busy), "sharing is refused too (main.rs)");
+    assert_eq!(store.being_moved("C"), None);
+    assert_eq!(call(&store, "POST", "folders/rename?path=C&name=C2").0, 200, "other work goes on");
+    let _ = call(&store, "POST", &format!("transfers/{id}/cancel"));
+    wait(&store, &id);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t25_a_file_move_across_disks_uses_the_same_job() {
+    let (dir, store) = fixture(0);
+    fs::write(dir.join("A/video.mp4"), vec![7u8; 300_000]).unwrap();
+    fs::write(dir.join("A/video.mp4.xmp"), b"<edits/>").unwrap();
+    let vid = id_of(&store, "A/video.mp4");
+    let (_, id) = begin(&store, &format!("files/{vid}/move?folder=B"));
+    let v = wait(&store, &id);
+    assert_eq!((v["state"].as_str(), v["path"].as_str()), (Some("done"), Some("B/video.mp4")), "{v}");
+    assert_eq!(fs::read(dir.join("B/video.mp4")).unwrap().len(), 300_000);
+    assert_eq!(fs::read(dir.join("B/video.mp4.xmp")).unwrap(), b"<edits/>", "edits follow");
+    assert!(!dir.join("A/video.mp4").exists() && !dir.join("A/video.mp4.xmp").exists());
+    assert_eq!(id_of(&store, "B/video.mp4"), vid);
+    assert!(hidden_left(&dir.join("A")).is_empty() && hidden_left(&dir.join("B")).is_empty());
+    // A big file Copy on one disk is a job too.
+    fs::write(dir.join("A/huge.bin"), vec![1u8; (BIG_FILE + 1) as usize]).unwrap();
+    let huge = id_of(&store, "A/huge.bin");
+    let (code, v) = call(&store, "POST", &format!("files/{huge}/copy?folder=C"));
+    assert_eq!((code, v["moving"].as_bool()), (200, Some(true)), "{v}");
+    assert_eq!(wait(&store, v["job"].as_str().unwrap())["state"], "done");
+    assert!(dir.join("A/huge.bin").is_file() && dir.join("C/huge.bin").is_file());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Kill between the renames: the job is stopped after the copy, the finishing steps run here one
+/// by one, the "process" dies at a point, and a restart recovers.
+fn killed_at(copy: bool, steps: usize, mid_step: bool) -> (PathBuf, Store, String, String) {
+    let (dir, store) = fixture(20);
+    let plan = id_of(&store, "A/Big/Plan.xlsx");
+    set(&store, Knobs { hold: true, ..Default::default() });
+    let (_, id) = begin(&store, &format!("folders/{}?path=A/Big&to=B", if copy { "copy" } else { "move" }));
+    wait_gone(&id);
+    let _g = lock(&LOCK);
+    for _ in 0..steps {
+        assert!(matches!(store.transfer_step(&id), Ok(Step::More)));
+    }
+    if mid_step {
+        CRASH_BEFORE_SAVE.with(|c| c.set(true));
+        assert!(store.transfer_step(&id).is_err());
+        CRASH_BEFORE_SAVE.with(|c| c.set(false));
+    }
+    store.recover_transfers();
+    (dir, store, id, plan)
+}
+
+#[test]
+fn t26_killed_in_every_finishing_state_leaves_one_copy() {
+    // (steps done, killed inside the next one, ends up moved)
+    for (steps, mid, moved) in [(0, false, false), (1, false, false), (1, true, true), (2, false, true), (2, true, true), (3, false, true)] {
+        let (dir, store, id, plan) = killed_at(false, steps, mid);
+        let at = format!("state {steps} {mid}");
+        assert_eq!((dir.join("A/Big").exists(), dir.join("B/Big").exists()), (!moved, moved), "exactly one place: {at}");
+        let path = store.load_index().get(&plan).cloned().unwrap();
+        assert!(dir.join(&path).is_file(), "the id resolves: {at} {path}");
+        assert_eq!(path, if moved { "B/Big/Plan.xlsx" } else { "A/Big/Plan.xlsx" }, "{at}");
+        assert!(hidden_left(&dir.join("A")).is_empty() && hidden_left(&dir.join("B")).is_empty(), "{at}");
+        assert_eq!(store.load_transfers()[&id]["state"], "closed", "{at}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+    for (steps, mid) in [(1, false), (1, true), (2, false)] {
+        let (dir, store, _, plan) = killed_at(true, steps, mid);
+        assert_eq!(count(&dir.join("A/Big/sub")), 20, "original untouched");
+        assert_eq!(store.load_index()[&plan], "A/Big/Plan.xlsx");
+        assert!(hidden_left(&dir.join("B")).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn t31_a_folder_that_keeps_changing_is_not_moved() {
+    let (dir, store) = fixture(5);
+    let f = dir.join("A/Big/sub/f1.txt");
+    set(
+        &store,
+        Knobs {
+            on_round: Some(Box::new(move |round| {
+                fs::write(&f, vec![b'y'; 2000 + round as usize]).unwrap();
+            })),
+            ..Default::default()
+        },
+    );
+    let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
+    let v = wait(&store, &id);
+    assert_eq!(v["state"], "failed");
+    assert_eq!(v["message"], "\u{201c}Big\u{201d} keeps changing, so it wasn't moved. Nothing was changed. Try again when nothing is using it.");
+    assert!(count(&dir.join("B")) == 0 && count(&dir.join("A/Big/sub")) == 5);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t32_saves_to_the_old_path_are_refused_and_history_moves_along() {
+    let (dir, store) = fixture(60);
+    let plan = id_of(&store, "A/Big/Plan.xlsx");
+    for body in [b"v1".as_slice(), b"v2"] {
+        let _g = lock(&LOCK);
+        let v = store.version_of(&dir.join("A/Big/Plan.xlsx")).unwrap();
+        assert_eq!(call_if(&store, "PUT", &format!("files/{plan}"), body, Some(&v)).0, 200);
+    }
+    let versions = call(&store, "GET", &format!("files/{plan}/versions")).1.as_array().map_or(0, Vec::len);
+    assert!(versions > 0);
+    set(&store, Knobs { slow_ms: 5, ..Default::default() });
+    let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
+    {
+        let _g = lock(&LOCK);
+        assert_eq!(call_body(&store, "PUT", &format!("files/{plan}"), b"late").0, 409, "an editor open at the start saves nothing");
+    }
+    assert_eq!(wait(&store, &id)["state"], "done");
+    assert_eq!(fs::read(dir.join("B/Big/Plan.xlsx")).unwrap(), b"v2");
+    assert_eq!(call(&store, "GET", &format!("files/{plan}/versions")).1.as_array().map_or(0, Vec::len), versions);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t33_disk_full_mid_copy_cleans_up() {
+    let (dir, store) = fixture(30);
+    set(&store, Knobs { fail_after: Some(10_000), ..Default::default() });
+    let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
+    let v = wait(&store, &id);
+    assert_eq!(v["state"], "failed");
+    assert_eq!(v["message"], "Couldn't move \u{201c}Big\u{201d}: the disk is full. Nothing was changed.");
+    assert!(count(&dir.join("B")) == 0 && count(&dir.join("A/Big/sub")) == 30);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn at_most_two_jobs_copy_at_once_and_jobs_are_private() {
+    let stores: Vec<(PathBuf, Store)> = (0..3).map(|_| fixture(30)).collect();
+    let ids: Vec<String> = stores
+        .iter()
+        .map(|(_, s)| {
+            set(s, Knobs { slow_ms: 5, ..Default::default() });
+            begin(s, "folders/copy?path=A/Big&to=B").1
+        })
+        .collect();
+    // Three GETs one after another can straddle a hand-over (verify run 2 "saw" three), and
+    // other tests share the two places: the proof is the server's own clock below, plus the
+    // check in Slot::take that fails any test the moment a third job would start.
+    for ((_, s), id) in stores.iter().zip(&ids) {
+        assert_eq!(wait(s, id)["state"].as_str(), Some("done"));
+    }
+    // Proof from the server's own clock, not polling: all three ran, never three at once.
+    let spans: Vec<(u64, u64)> = stores
+        .iter()
+        .zip(&ids)
+        .map(|((_, s), id)| {
+            let v = status(s, id);
+            (v["slot_from"].as_u64().unwrap_or(0), v["slot_to"].as_u64().unwrap_or(0))
+        })
+        .collect();
+    assert!(spans.iter().all(|&(a, b)| a > 0 && b >= a), "{spans:?}");
+    for &(t0, _) in &spans {
+        let at_once = spans.iter().filter(|&&(a, b)| a <= t0 && t0 < b).count();
+        assert!(at_once <= MAX_RUNNING, "{spans:?}");
+    }
+    // Someone else's job: not listed, not found, can't be cancelled.
+    let (_, s) = &stores[0];
+    assert_eq!(call(s, "GET", "transfers?who=bob").1.as_array().map(Vec::len), Some(0));
+    assert_eq!(call(s, "GET", &format!("transfers/{}?who=bob", ids[0])).0, 404);
+    assert_eq!(call(s, "POST", &format!("transfers/{}/cancel?who=bob", ids[0])).0, 404);
+    assert_eq!(call(s, "GET", "transfers").1.as_array().map(Vec::len), Some(1));
+    for (d, _) in &stores {
+        let _ = fs::remove_dir_all(d);
+    }
+}
+
+#[test]
+fn a_big_file_is_written_to_disk_as_it_goes() {
+    // Unwritten copy data can't be freed: a 100 MB file waits for the disk every 32 MB.
+    let dir = std::env::temp_dir().join(format!("c177-flush-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("big.bin");
+    let data: Vec<u8> = (0..100u32 << 20).map(|i| (i % 251) as u8).collect();
+    fs::write(&src, &data).unwrap();
+    let run = Run::default();
+    copy_file(&src, &dir.join("copy.bin"), &run).unwrap();
+    assert_eq!(run.flushes.load(Relaxed), 3, "100 MB = 3 waits for the disk mid-file");
+    assert!(fs::read(dir.join("copy.bin")).unwrap() == data, "copy is identical");
+    assert_eq!(run.done.load(Relaxed), 100 << 20);
+    let _ = fs::remove_dir_all(&dir);
+}

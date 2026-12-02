@@ -469,6 +469,7 @@ async fn accounts(
             let m = m.to_string();
             let (folder, label) = (json["path"].as_str().map(str::to_string), json["label"].as_str().map(str::to_string));
             let remove_inside = json["remove_inside"].as_bool().unwrap_or(false);
+            let check = json["check"].as_bool().unwrap_or(false);
             let (restore_id, at) = (json["id"].as_str().map(str::to_string), json["at"].as_u64().map(|n| n as usize));
             blocking(app, move |a| {
                 let store = &a.store;
@@ -492,6 +493,11 @@ async fn accounts(
                         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Send {\"mode\": \"all\"} or {\"mode\": \"only\"}."))
                         .and_then(|mode| mounts::set_photos_mode(store, &user, mode))
                         .map(|_| None),
+                    // Card 170: `"check": true` runs the same rules without saving (the picker asks on every pick).
+                    ("POST", Some(kind), check_id, None) if check => folder
+                        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Send {\"path\": …}."))
+                        .and_then(|f| mounts::check_only(store, &user, kind, check_id.as_deref(), &f))
+                        .map(|_| None),
                     ("POST", Some(kind), None, None) => folder
                         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Send {\"path\": ...}."))
                         .and_then(|f| {
@@ -508,7 +514,7 @@ async fn accounts(
                 match done {
                     Ok(changed) => {
                         // Photos follow the list: new folders are scanned, removed ones are only hidden.
-                        if (mode.is_some() || kind.is_some_and(mounts::Kind::photos))
+                        if !check && (mode.is_some() || kind.is_some_and(mounts::Kind::photos))
                             && let Some(service) = photos::service(store)
                         {
                             service.request_scan(&user.username, true, true);
@@ -1483,6 +1489,8 @@ async fn gate(
             }
         };
         let home = me.username.clone();
+        // Who started a transfer job (Move/Copy across disks): only they see and cancel it.
+        q.insert("who".into(), home.clone());
         let rest: Vec<&str> = p.iter().map(String::as_str).collect();
         let path_q = |q: &HashMap<String, String>, k: &str| store::rel(q.get(k).map(String::as_str)).map_err(|b| error(b.code, &b.msg));
         match (rest.as_slice(), m.as_str()) {
@@ -1573,6 +1581,9 @@ async fn gate(
                     // Anyone who can change it may share it; the rules are in sharing::update (card 159).
                     (["sharing"], "POST") => {
                         need(role, Role::View)?;
+                        if let Some(why) = store.being_moved(&path) {
+                            return Err(error(409, &why));
+                        }
                         return Err(match sharing::update(store, Item::File(id), &path, &json, role) {
                             Ok(skipped) => send_json(&sharing::saved(store, Item::File(id), &path, role, skipped), 200),
                             Err((code, why)) => error(code, &why),
@@ -1662,6 +1673,9 @@ async fn gate(
                             }
                             (["sharing"], "POST") => {
                                 need(role, Role::View)?;
+                                if let Some(why) = store.being_moved(&path) {
+                                    return Err(error(409, &why));
+                                }
                                 match sharing::update(store, Item::Folder(&id), &path, &json, role) {
                                     Ok(skipped) => send_json(&sharing::saved(store, Item::Folder(&id), &path, role, skipped), 200),
                                     Err((code, why)) => error(code, &why),
@@ -2947,6 +2961,11 @@ async fn serve() {
         keep: env("KEEP", "100").parse().unwrap_or(100),
         spaces: !matches!(env("STARBASE_AUTH", "on").trim().to_lowercase().as_str(), "off" | "false" | "0" | "no"),
     };
+    // Moves/copies a restart cut off: finished or rolled back by their recorded state (card 179).
+    {
+        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store.recover_transfers();
+    }
     let port: u16 = env("PORT", "8080").parse().unwrap_or(8080);
     let auth = !matches!(env("STARBASE_AUTH", "on").trim().to_lowercase().as_str(), "off" | "false" | "0" | "no");
     if let Some(why) = auth::given_setup_code().and_then(|c| auth::weak_setup_code(&c)) {
@@ -3400,6 +3419,15 @@ mod tests {
         // A containing folder: 409 listing what it would remove, then confirmed with remove_inside.
         let r = call("POST", "/api/library-paths/photos-only".into(), ada.clone(), json!({"path": "ada/Pics"})).await;
         assert_eq!((r.status, r.json["would_remove"][0]["id"].as_str()), (409, Some(trip_id.as_str())), "{}", r.json);
+        // Card 170 dry run: the same answers, nothing written.
+        let dry = call("POST", "/api/library-paths/photos-only".into(), ada.clone(), json!({"path": "ada/Pics", "check": true})).await;
+        assert_eq!((dry.status, dry.json["would_remove"][0]["id"].as_str()), (409, Some(trip_id.as_str())), "{}", dry.json);
+        let dry = call("POST", "/api/library-paths/photos-only".into(), ada.clone(), json!({"path": "ada/Pics/Trip/x", "check": true})).await;
+        assert_eq!(dry.status, 400, "{}", dry.json);
+        let fine = call("POST", "/api/library-paths/drive".into(), ada.clone(), json!({"path": "bob", "check": true})).await;
+        assert_ne!(fine.status, 500);
+        let still = call("GET", "/api/library-paths".into(), ada.clone(), json!({})).await;
+        assert_eq!(still.json["photos_only"].as_array().map(Vec::len), Some(1), "a check never writes: {}", still.json);
         let added = call(
             "POST",
             "/api/library-paths/photos-only".into(),

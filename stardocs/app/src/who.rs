@@ -18,6 +18,8 @@ pub fn from_info(info: &serde_json::Value) -> Option<Me> {
     let name = user["name"].as_str().filter(|n| !n.trim().is_empty()).or(Some(username.as_str()).filter(|u| !u.is_empty()))?;
     let name = name.trim().to_string();
     let saved = user["colour"].as_str().unwrap_or("");
+    // The shared account menu's rows (card 155): password kind and owner.
+    starbase_design::account::remember(info["sso"]["password"].as_bool().unwrap_or(true), user["owner"].as_bool().unwrap_or(false));
     starbase_design::ui::know_person(&username, saved);
     let author = if username.is_empty() || name == username { name.clone() } else { format!("{name} ({username})") };
     let colour = starbase_design::ui::account_css(if username.is_empty() { &name } else { &username });

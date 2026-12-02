@@ -65,7 +65,9 @@ impl Home {
                 );
                 let restore = Rect::from_min_size(r.right_top() + vec2(-260.0, 6.0), vec2(96.0, ROW - 6.0));
                 let purge = Rect::from_min_size(r.right_top() + vec2(-156.0, 6.0), vec2(150.0, ROW - 6.0));
-                if ui.put(restore, house::secondary_in("Restore", ACCENT)).clicked() {
+                let rr = ui.put(restore, house::secondary_in("Restore", ACCENT));
+                house::target(ui.ctx(), &format!("bin:restore:{}", b.name), rr.rect);
+                if rr.clicked() {
                     call(&self.store, &self.inbox, ui.ctx(), Method::Post, format!("api/bin/restore?name={}", enc(&b.name)), None, refresh_after);
                 }
                 let r = ui.put(purge, egui::Button::new(RichText::new("Delete forever").color(house::ERROR)).frame(false));

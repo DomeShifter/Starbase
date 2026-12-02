@@ -14,6 +14,8 @@ use egui::{Color32, CornerRadius, Frame, Margin, Rect, Response, RichText, Sense
 
 mod side_panel;
 pub use side_panel::*;
+mod big_dialog;
+pub use big_dialog::*;
 pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};
 mod view_bar;
@@ -23,6 +25,8 @@ pub use folder_picker::*;
 pub mod pages;
 pub use pages::*;
 pub mod chip;
+pub mod inline_message;
+pub use inline_message::{MessageTone, inline_message};
 pub mod people_picker;
 #[cfg(test)]
 mod shared_parts_f_tests;
@@ -142,6 +146,7 @@ pub fn primary_button(look: &Look, label: &str) -> Pill {
         min: None,
         icon: None,
         painted: None,
+        font: None,
     }
 }
 
@@ -157,6 +162,7 @@ pub fn danger_button(look: &Look, label: &str) -> Pill {
         min: None,
         icon: None,
         painted: None,
+        font: None,
     }
 }
 
@@ -170,6 +176,7 @@ pub fn secondary_button(look: &Look, label: &str) -> Pill {
         off: look.dim,
         min: None,
         icon: None,
+        font: None,
         painted: None,
     }
 }
@@ -185,10 +192,18 @@ pub struct Pill {
     off: Color32,
     min: Option<egui::Vec2>,
     icon: Option<egui::Image<'static>>,
+    /// The text font; `None` = the proportional font at BODY.
+    font: Option<egui::FontId>,
     painted: Option<fn(&Ui, Rect, Color32)>,
 }
 
 impl Pill {
+    /// Draw the label in this font (the account menu pins the header font, so Docs and Slides match Drive).
+    pub fn font(mut self, font: egui::FontId) -> Self {
+        self.font = Some(font);
+        self
+    }
+
     /// At least this size instead of [`BUTTON_MIN_WIDTH`] x the button height (a row of
     /// equal-width buttons, a button that may be narrower than the usual minimum).
     pub fn min_size(mut self, min: egui::Vec2) -> Self {
@@ -222,7 +237,7 @@ impl Pill {
 
     /// The width this button will take in `ui` (to decide whether a row of buttons still fits).
     pub fn width(&self, ui: &Ui) -> f32 {
-        let font = egui::FontId::proportional(text::BODY);
+        let font = self.font.clone().unwrap_or_else(|| egui::FontId::proportional(text::BODY));
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
         let icon = if self.icon.is_some() || self.painted.is_some() { ICON_SIZE + space::XS } else { 0.0 };
@@ -232,7 +247,7 @@ impl Pill {
 
 impl egui::Widget for Pill {
     fn ui(self, ui: &mut Ui) -> Response {
-        let font = egui::FontId::proportional(text::BODY);
+        let font = self.font.clone().unwrap_or_else(|| egui::FontId::proportional(text::BODY));
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
         let width = self.width(ui);
@@ -250,7 +265,11 @@ impl egui::Widget for Pill {
                 self.fill
             };
             let colour = if enabled { self.text } else { self.off };
-            let painter = ui.painter();
+            // egui already fades a disabled ui; the greyed fill and text are the disabled look, so
+            // paint them at full strength (a faded grey on grey was nearly invisible in light).
+            let mut painter = ui.painter().clone();
+            painter.set_opacity(1.0);
+            let painter = &painter;
             painter.rect(rect, CornerRadius::same(radius::BUTTON), fill, self.stroke, egui::StrokeKind::Inside);
             let icon_w = if self.icon.is_some() || self.painted.is_some() { ICON_SIZE + space::XS } else { 0.0 };
             let pos = rect.center() - galley.size() / 2.0 + vec2(icon_w / 2.0, 0.0);
@@ -485,6 +504,119 @@ pub fn list_row(ui: &mut Ui, look: &Look, label: &str, detail: Option<&str>, sel
         }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Height of a [`side_row`] (card 170 side menu: folder rows and view rows).
+pub const SIDE_ROW_H: f32 = 34.0;
+/// Height of a [`side_row`] with a second line (the Storage row).
+pub const SIDE_ROW_TALL: f32 = 44.0;
+
+/// One row of the Drive/Photos side menu (card 170): `[▸/▾] [icon] Name… [note] [count]`, the
+/// same row for folders and views. The name is cut first ("…"), then the note; the count never.
+pub struct SideRow<'a> {
+    /// Pixels from the row's left edge to the arrow slot (6 + 16 per level in the mockup).
+    pub indent: f32,
+    /// `Some(open)` draws the open/closed arrow; `None` leaves its 12 px slot empty.
+    pub arrow: Option<bool>,
+    pub icon: Option<egui::Image<'a>>,
+    /// A spinner in place of the icon (a retry in flight).
+    pub busy: bool,
+    pub name: &'a str,
+    /// Grey words between the name and the count ("From Sam · Can view", "All accounts").
+    pub note: Option<&'a str>,
+    pub count: Option<&'a str>,
+    /// A second, small line under the name (the Storage row's "412 GB used of 2 TB").
+    pub sub: Option<&'a str>,
+    pub selected: bool,
+    /// Can't be reached: grey name, the note in the warning colour and never cut.
+    pub bad: bool,
+}
+
+/// What [`side_row`] drew.
+pub struct SideRowOut {
+    pub response: Response,
+    /// The arrow's click area, when there is an arrow.
+    pub arrow: Option<egui::Rect>,
+    /// The name was cut with "…" (the full name is the hover text).
+    pub cut: bool,
+    /// The note was cut too (the name had nothing left to give).
+    pub note_cut: bool,
+}
+
+/// Draws one [`SideRow`], the full width. Click it like a button.
+pub fn side_row(ui: &mut Ui, look: &Look, row: SideRow<'_>) -> SideRowOut {
+    let h = if row.sub.is_some() { SIDE_ROW_TALL } else { SIDE_ROW_H };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+    let fill = match (row.selected, row.bad) {
+        (true, true) => look.hover,
+        (true, false) => look.selected,
+        _ if response.hovered() => look.hover,
+        _ => Color32::TRANSPARENT,
+    };
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, CornerRadius::same((SIDE_ROW_H / 2.0) as u8), fill);
+    let cy = rect.center().y;
+    let x = rect.left() + row.indent;
+    // Arrow slot: 12 px, a small filled triangle (no font glyph needed).
+    let arrow = row.arrow.map(|open| {
+        let c = egui::pos2(x + 6.0, cy);
+        let pts = if open {
+            vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)]
+        } else {
+            vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)]
+        };
+        painter.add(egui::Shape::convex_polygon(pts, look.dim, Stroke::NONE));
+        egui::Rect::from_center_size(c, vec2(20.0, 20.0))
+    });
+    let icon_r = egui::Rect::from_min_size(egui::pos2(x + 20.0, cy - 9.0), vec2(18.0, 18.0));
+    if row.busy {
+        egui::Spinner::new().size(16.0).color(look.dim).paint_at(ui, icon_r);
+    } else if let Some(img) = row.icon {
+        img.tint(if row.bad { look.dim } else { look.text }).paint_at(ui, icon_r);
+    }
+    let text_x = x + 46.0;
+    let right = rect.right() - 10.0;
+    let small = egui::FontId::proportional(text::NOTE);
+    let mut end = right;
+    if let Some(c) = row.count {
+        let g = painter.layout_no_wrap(c.to_owned(), small.clone(), look.dim);
+        end -= g.size().x;
+        painter.galley(egui::pos2(end, cy - g.size().y / 2.0), g, look.dim);
+        end -= 4.0;
+    }
+    let name_colour = if row.bad { look.dim } else { look.text };
+    let name_y = if row.sub.is_some() { cy - 8.0 } else { cy };
+    // The name keeps at least this much before the note gives way.
+    let keep_name = 48.0;
+    let mut note_cut = false;
+    if let Some(n) = row.note {
+        let colour = if row.bad { look.danger } else { look.dim };
+        let full = painter.layout_no_wrap(n.to_owned(), small.clone(), colour).size().x;
+        let room = (end - text_x).max(0.0);
+        let max = if row.bad { room } else { (room * 0.6).min((room - keep_name).max(0.0)) };
+        let (g, cut) = one_line(&painter, n, small.clone(), colour, max.min(full));
+        note_cut = cut;
+        end -= g.size().x;
+        painter.galley(egui::pos2(end, name_y - g.size().y / 2.0), g, colour);
+        end -= 8.0;
+    }
+    let (g, cut) = one_line(&painter, row.name, egui::FontId::proportional(text::BODY), name_colour, end - text_x);
+    painter.galley(egui::pos2(text_x, name_y - g.size().y / 2.0), g, name_colour);
+    if let Some(sub) = row.sub {
+        let (g, _) = one_line(&painter, sub, small, look.dim, right - text_x);
+        painter.galley(egui::pos2(text_x, cy + 8.0 - g.size().y / 2.0), g, look.dim);
+    }
+    let response = if cut { response.on_hover_text(row.name) } else { response };
+    SideRowOut { response: response.on_hover_cursor(egui::CursorIcon::PointingHand), arrow, cut, note_cut }
+}
+
+/// The side menu's line between the folders and the views: 1 px, 12 px above, 10 px below,
+/// inset 6 px (card 170 mockup).
+pub fn side_line(ui: &mut Ui, look: &Look) {
+    ui.add_space(12.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline((r.left() + 6.0)..=(r.right() - 6.0), r.center().y, Stroke::new(1.0, look.edge));
+    ui.add_space(10.0);
 }
 
 /// The empty state of a page: centred, [`space::XL`] from the top, a bold title, one dim hint
