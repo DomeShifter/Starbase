@@ -116,6 +116,8 @@ impl Home {
             // or Undo says "Still working" while either is non-zero).
             "undoWaiting": self.undo.waiting.len(),
             "undoing": self.undo.undoing.is_some(),
+            // Actions Ctrl+Z / Undo can still take back (newest last).
+            "undoDone": self.undo.done.len(),
             "folders": folders.iter().map(|f| json!({ "path": f.path, "name": name_of(&f.path) })).collect::<Vec<_>>(),
             "files": files
                 .iter()

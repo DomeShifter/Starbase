@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Real-input check of card 181 PR A2 (spec rows 11, 12), Chromium + Firefox, 1280 and 960 wide (Photos is dark).
 Run:  python3 testing/card181-a2-targets-undo-input.py <TESTN> [chromium|firefox]   (ships itself to CT105).
-Data: ada's library seeded with 15+ pictures, at least one day holding 3+ of them, and pictures with a place.
+Data: each browser/size pass seeds its own 4 pictures (unique canvas JPEGs, taken today = the newest day, so
+day 0 is the pass's own day) into a fresh folder, and empties ada's Bin back into place at the start and end of the
+pass (a failed pass never drains the next). Places needs pictures with a position: seed.py --set gps once.
 Per browser and width:
  1. Upload (row 11): click `photos:upload` (side menu top): `photos:upload:files` and `photos:upload:folder`
     are in targets. (Clicking files opens the browser's file picker: the verify helper attaches files with
@@ -62,6 +64,40 @@ def wait(s, cond, secs=10):
     return False
 
 
+JS_SEED = """async ([folder, n]) => {
+  const q = o => new URLSearchParams(o).toString();
+  let r = await fetch('api/folders?' + q({name: folder}), {method: 'POST'});
+  const made = await r.json().catch(() => ({}));
+  const path = made.path || folder;
+  for (let i = 0; i < n; i++) {
+    const c = document.createElement('canvas'); c.width = 320; c.height = 240;
+    const g = c.getContext('2d');
+    g.fillStyle = `hsl(${Math.random() * 360},70%,50%)`; g.fillRect(0, 0, 320, 240);
+    g.fillStyle = '#fff'; g.font = '40px sans-serif'; g.fillText(folder.slice(-6) + ' ' + i + ' ' + Math.random(), 10, 120);
+    const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.9));
+    r = await fetch('api/files?' + q({folder: path, name: `p${i}.jpg`, as_is: 1}), {method: 'POST', body: blob});
+    if (!r.ok) return 'upload ' + r.status;
+  }
+  r = await fetch('api/photos/enable?' + q({folder: path}), {method: 'POST'});
+  return r.ok ? 'ok' : 'enable ' + r.status;
+}"""
+JS_UNBIN = """async () => {
+  const bin = await (await fetch('api/bin')).json();
+  let n = 0;
+  for (const b of bin) { if ((await fetch('api/bin/restore?name=' + encodeURIComponent(b.name), {method: 'POST'})).ok) n++; }
+  return n;
+}"""
+
+
+def unbin(s, what):
+    print(f"INFO {what}: restored {s.pg.evaluate(JS_UNBIN)} item(s) from the Bin", flush=True)
+
+
+def seed(s, b, w):
+    r = s.pg.evaluate(JS_SEED, [f"c181a2-{b}-{w}-{int(time.time())}", 4])
+    check(r == "ok", f"{b} {w}: seeded 4 own pictures ({r})")
+
+
 def open_photos(s):
     s.open("drive"); time.sleep(1); s.hook("home:photos", on=True); time.sleep(2)
 
@@ -105,28 +141,34 @@ def selected(s):
 
 
 def typing_ctrlz(s, b, w):
+    """Ctrl+Z while the search box has the keys must NOT run the Photos undo. Focus is proved by the hook
+    (home.photos.keysFree false = a text box has the keys); the undo still waiting is proved by home.undoDone
+    (the undo stack), not by the timed note. Then click the count line (box loses the keys) and Ctrl+Z undoes."""
     before = count(s)
     if not check("photos:day:0" in targets(s), f"{b} {w} typing: day 0 tick shown"):
         return
     s.click_text("photos:day:0"); time.sleep(0.8)
     s.click_text("photos:sel:move-to-bin")
     wait(s, lambda: snap(s, "home").get("undoWaiting") == 0 and count(s) < before)
-    after = count(s)
-    if not check(after < before, f"{b} {w} typing: day binned ({before} -> {after})"):
+    after, done = count(s), snap(s, "home").get("undoDone")
+    if not check(after < before and isinstance(done, int) and done > 0, f"{b} {w} typing: day binned ({before} -> {after}), undo stack {done}"):
         return
-    s.click_text("photo-search"); time.sleep(0.5)
-    check(snap(s, "home.photos").get("keysFree") is False, f"{b} {w} typing: keysFree false in the search box")
-    s.pg.keyboard.type("x", delay=40); time.sleep(0.6); s.pg.keyboard.press("Backspace"); time.sleep(1)
-    s.pg.keyboard.press("Control+z"); time.sleep(2.5)
-    check(not snap(s, "home").get("undoing"), f"{b} {w} typing: Ctrl+Z in the search box did not start the Photos undo")
-    q = snap(s, "home.photos").get("query") or ""
-    print(f"INFO {b} {w}: query after Ctrl+Z in the box {q!r}", flush=True)
-    if q and "photo-search:clear" in targets(s):
+    s.click_text("photo-search")
+    focused = wait(s, lambda: snap(s, "home.photos").get("keysFree") is False, 5)
+    if not focused:
+        s.click_text("photo-search"); focused = wait(s, lambda: snap(s, "home.photos").get("keysFree") is False, 5)
+    if check(focused, f"{b} {w} typing: search box has the keys (keysFree false)"):
+        s.pg.keyboard.type("x", delay=40); s.pg.keyboard.press("Backspace"); time.sleep(0.5)
+        s.pg.keyboard.press("Control+z"); time.sleep(2)
+        h = snap(s, "home")
+        check(not h.get("undoing") and h.get("undoDone") == done, f"{b} {w} typing: Ctrl+Z in the box left the Photos undo alone (stack {h.get('undoDone')}, want {done})")
+    if (snap(s, "home.photos").get("query") or "") and "photo-search:clear" in targets(s):
         s.click_text("photo-search:clear"); time.sleep(1.5)
     check(wait(s, lambda: count(s) == after, 6), f"{b} {w} typing: still binned after Ctrl+Z in the box ({count(s)}, want {after})")
-    if check("message:undo" in targets(s), f"{b} {w} typing: Undo still offered"):
-        s.click_text("message:undo")
-        check(wait(s, lambda: not snap(s, "home").get("undoing") and count(s) == before, 15), f"{b} {w} typing: Undo button restores ({count(s)}, want {before})")
+    s.click_text("photos:scope:count")
+    if check(wait(s, lambda: snap(s, "home.photos").get("keysFree") is True, 5), f"{b} {w} typing: keys back after leaving the box"):
+        s.pg.keyboard.press("Control+z")
+        check(wait(s, lambda: not snap(s, "home").get("undoing") and count(s) == before, 15), f"{b} {w} typing: Ctrl+Z after leaving the box restores ({count(s)}, want {before})")
 
 
 def esc_ctrla(s, b, w):
@@ -151,6 +193,8 @@ def smoke_wheel(s, b, w):
 
 def run(s, b, w):
     s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(1.5)
+    open_photos(s)
+    unbin(s, f"{b} {w} start"); seed(s, b, w); time.sleep(3)
     open_photos(s)
     s.click_text("photos:upload"); time.sleep(0.8)
     t = targets(s)
@@ -183,7 +227,10 @@ def main():
         with Session(b, testn=testn, outdir="shots", theme="dark") as s:
             s.sign_in("ada")
             for w in (1280, 960):
-                run(s, b, w)
+                try:
+                    run(s, b, w)
+                finally:
+                    unbin(s, f"{b} {w} end")
             s.pg.set_viewport_size({"width": 640, "height": 800}); time.sleep(1.5)
             open_photos(s); s.shot(f"c181a2-{b}-640-library")
     print("ALL PASS" if not FAILS else f"{len(FAILS)} FAIL", flush=True)
