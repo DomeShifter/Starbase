@@ -1,1 +1,2 @@
 - Photos, People: naming a person and pressing Enter in the same moment as the last letter now saves the whole name (it used to drop the last letters).
+- Photos: Add to album: typing an album name and pressing Enter quickly now picks that album (Enter used to read the list from before the last letters).

@@ -565,9 +565,10 @@ impl PhotoMode {
         let skip = self.open_album().map(|c| c.id);
         let albums: Vec<Card> = self.alb.albums.iter().filter(|c| Some(&c.id) != skip.as_ref()).cloned().collect();
         let recent = self.recent(store).clone();
-        let rows = picker_rows(&albums, &recent, &d.search);
-        // ↑/↓ move over "New album" (row 0) and the albums; Enter picks.
-        let last = rows.len();
+        // ↑/↓ move over "New album" (row 0) and the albums; Enter picks. The arrows act on the
+        // list as it stood, but the list Enter picks from is rebuilt below after the search box
+        // takes this frame's typing: fast type + Enter in one frame used to pick from the old list.
+        let last = picker_rows(&albums, &recent, &d.search).len();
         let (up, down, enter) =
             ctx.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter)));
         if !d.naming {
@@ -609,10 +610,12 @@ impl PhotoMode {
                 r.request_focus();
                 d.focused = true;
             }
+            let rows = picker_rows(&albums, &recent, &d.search);
             // Typing: the first match is the one Enter takes.
             if d.search != before {
-                d.cursor = usize::from(!d.search.trim().is_empty() && last > 0);
+                d.cursor = usize::from(!d.search.trim().is_empty() && !rows.is_empty());
             }
+            d.cursor = d.cursor.min(rows.len());
             ui.add_space(house::S);
             ui.vertical(|ui| {
                 house::menu(ui, 336.0);
@@ -977,6 +980,31 @@ mod tests {
         assert!(sel_rows(false).iter().any(|r| r.0 == Act::Share && !r.3));
         assert!(!guest_may(Act::Share, true));
         assert_eq!(share_album_name(3), "Shared 3 photos");
+    }
+    /// Rendered: typing an album name and Enter in ONE frame adds to THAT album (the list Enter
+    /// picked from used to be last frame's, so "Trip" + Enter took the first album of all).
+    #[test]
+    fn kittest_typing_and_enter_in_one_frame_picks_the_typed_album() {
+        let store = Backend::default();
+        let mut p = PhotoMode::default();
+        let a = |id: &str, name: &str| Card { id: id.into(), name: name.into(), count: 1, ..Default::default() };
+        p.alb.albums = vec![a("a1", "Beach"), a("a2", "Garden"), a("a3", "Trip")];
+        p.pick.recent = Some(vec![]);
+        p.pick.dialog = Some(Dialog { ids: vec!["x".into()], ..Default::default() });
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)).with_accessibility_check(false).build_state(
+            move |ctx, p: &mut PhotoMode| p.dialog_ui(ctx, &store),
+            p,
+        );
+        crate::fonts::install();
+        h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
+        theme::install(&h.ctx);
+        h.run_steps(3);
+        assert!(h.state().pick.dialog.is_some());
+        h.event(egui::Event::Text("Trip".into()));
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert!(h.state().pick.dialog.is_none(), "Enter closed the picker");
+        assert_eq!(h.state().pick.recent.as_ref().and_then(|r| r.first()).map(String::as_str), Some("a3"));
     }
     /// The picker footer: greyed "Add" at 0, then "Add N" and a count line.
     #[test]
