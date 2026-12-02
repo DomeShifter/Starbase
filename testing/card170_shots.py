@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: @NOW@
+# Last updated: 2026-12-02T00:00:45Z
 """Live screenshots of Drive and Photos in the states of the card 170 full mockup set
 (~/.cache/mockups/card170-sidemenu/full), for side-by-side comparison. Seed first: card170_seed.py.
 Local: card170_shots.py URL OUTDIR  (ships itself to CT105 and pulls the shots into OUTDIR).
