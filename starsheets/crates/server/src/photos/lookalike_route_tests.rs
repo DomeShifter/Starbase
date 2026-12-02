@@ -90,7 +90,10 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
             let (ta, tb) = (thumbs[x].clone(), thumbs.get(y).cloned().unwrap_or_else(|| "f".repeat(64)));
             let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
             ix.conn()
-                .execute("INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason) VALUES (?1, ?2, 0, 1, 1, 1, ?3)", [ta, tb, why.into()])
+                .execute(
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason) VALUES (?1, ?2, 0, 1, 1, 1, ?3)",
+                    [ta, tb, why.into()],
+                )
                 .unwrap();
         }
     });

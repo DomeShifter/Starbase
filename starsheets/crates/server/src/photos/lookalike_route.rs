@@ -259,7 +259,12 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         svc.look_at(&f2, true);
         let rows = svc.rows(&f2, true);
         let (pairs, gone, counts, ai) = svc.with_db(|ix| {
-            (confirmed(ix).unwrap_or_default(), dismissed(ix, &user).unwrap_or_default(), lookalike::counts(ix).unwrap_or([0; 4]), super::tags::on(ix))
+            (
+                confirmed(ix).unwrap_or_default(),
+                dismissed(ix, &user).unwrap_or_default(),
+                lookalike::counts(ix).unwrap_or([0; 4]),
+                super::tags::on(ix),
+            )
         });
         Some(Some((rows, pairs, gone, counts, ai)))
     })

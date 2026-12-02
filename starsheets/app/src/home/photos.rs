@@ -19,10 +19,10 @@ use serde_json::Value as Json;
 
 pub(super) mod albums;
 mod dups;
-mod lookalikes;
 mod empty;
 mod justify;
 mod locked;
+mod lookalikes;
 mod map;
 pub(super) use map::mini_map_shown;
 mod people;

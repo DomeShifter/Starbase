@@ -39,7 +39,11 @@ pub(in crate::home) struct LGroup {
 impl LGroup {
     /// Files "Keep best, bin N" moves to the bin: ticked pictures and their exact copies.
     pub fn bin_ids(&self) -> Vec<String> {
-        self.pics.iter().filter(|p| p.ticked && !p.best && p.can_bin).flat_map(|p| std::iter::once(p.pic.id.clone()).chain(p.copies.iter().cloned())).collect()
+        self.pics
+            .iter()
+            .filter(|p| p.ticked && !p.best && p.can_bin)
+            .flat_map(|p| std::iter::once(p.pic.id.clone()).chain(p.copies.iter().cloned()))
+            .collect()
     }
     pub fn free(&self) -> u64 {
         self.pics.iter().filter(|p| p.ticked && !p.best && p.can_bin).map(|p| p.all_size).sum()
@@ -216,7 +220,11 @@ impl PhotoMode {
                         let _ = ui.add(starbase_design::ui::chip(look, &format!("could free {}", human(g.free())), false));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let bn = g.bin_ids().len();
-                            let r = if bn == 0 { ui.add_enabled(false, house::primary_off("Nothing to bin")) } else { ui.add(house::primary(&format!("Keep best, bin {bn}"))) };
+                            let r = if bn == 0 {
+                                ui.add_enabled(false, house::primary_off("Nothing to bin"))
+                            } else {
+                                ui.add(house::primary(&format!("Keep best, bin {bn}")))
+                            };
                             house::target(&ctx, &format!("look:keep:{gi}"), r.rect);
                             if r.clicked() {
                                 act = Some(Act::Keep(gi));
@@ -287,7 +295,11 @@ impl PhotoMode {
                 ui.add_space(house::M);
             }
             if !hidden.is_empty() {
-                let r = ui.add(house::link(&if show_hidden { "Hide groups marked not duplicates".to_string() } else { format!("Show groups marked not duplicates ({})", hidden.len()) }));
+                let r = ui.add(house::link(&if show_hidden {
+                    "Hide groups marked not duplicates".to_string()
+                } else {
+                    format!("Show groups marked not duplicates ({})", hidden.len())
+                }));
                 house::target(&ctx, "look:hidden-link", r.rect);
                 if r.clicked() {
                     toggle_hidden = true;
@@ -356,7 +368,12 @@ impl PhotoMode {
     /// The shared message bar after "Not duplicates": "Marked as not duplicates · Undo".
     fn looks_note(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some((pairs, until)) = self.dups.look.undo.clone() else { return };
-        let mut msg = Some(starbase_design::ui::Message { text: "Marked as not duplicates".into(), action: Some("Undo".into()), owner: "photos-looks".into(), until });
+        let mut msg = Some(starbase_design::ui::Message {
+            text: "Marked as not duplicates".into(),
+            action: Some("Undo".into()),
+            owner: "photos-looks".into(),
+            until,
+        });
         let out = starbase_design::ui::message_bar(ctx, theme::look(), &mut msg);
         house::name_message_targets(ctx, &out);
         if out.action_clicked {
@@ -386,7 +403,12 @@ mod tests {
         let mut c = pic("c", false, true, true);
         c.copies = vec!["c2".into()];
         c.all_size = 200;
-        l.groups.push(LGroup { key: "k".into(), pairs: json!([["x", "y"]]), pics: vec![pic("a", true, false, true), pic("b", false, true, true), c], ..LGroup::default() });
+        l.groups.push(LGroup {
+            key: "k".into(),
+            pairs: json!([["x", "y"]]),
+            pics: vec![pic("a", true, false, true), pic("b", false, true, true), c],
+            ..LGroup::default()
+        });
         assert_eq!(l.groups[0].bin_ids(), vec!["b", "c", "c2"], "exact copies go with their picture");
         assert_eq!(l.free(), 300);
         l.groups[0].pics[1].ticked = false;
