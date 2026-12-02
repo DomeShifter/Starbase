@@ -34,12 +34,14 @@ def shoot(base, theme, frames):
                 s.click_text(f"{p}:menu"); time.sleep(2)
             elif what in ("lake", "viewer"):
                 want = "Lake" if what == "lake" else "Bob trip"
-                for _ in range(4):  # open parents until the row shows
+                row = None
+                for part in ("ada", "ada/Holidays", "bob", "bob/Bob trip"):
                     row = next((k for k in tg() if k.startswith(f"{p}:tree:row:") and k.endswith(want)), None)
                     if row:
                         break
-                    for k in [k for k in tg() if k.startswith(f"{p}:tree:toggle:") and "Holidays" in k or k.endswith(":ada")]:
-                        s.click_text(k); time.sleep(1.5)
+                    tog = next((k for k in tg() if k.startswith(f"{p}:tree:toggle:") and k.endswith(":" + part)), None)
+                    if tog:
+                        s.click_text(tog); time.sleep(1.5)
                 if row:
                     s.click_text(row); time.sleep(4)
             elif what == "all":
