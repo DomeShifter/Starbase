@@ -158,7 +158,14 @@ impl People {
                 .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "face": c.face, "cover": c.cover.as_ref().map(|x| &x.0)}))
                 .collect::<Vec<_>>()
         };
-        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "same_all": self.same_all, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "many": self.many.test_state(), "off_page": off_page(&self.state)})
+        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "same_all": self.same_all, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "many": self.many.test_state(), "off_page": off_page(&self.state), "view": self.view().word(), "scan": scan_words(&self.state)})
+    }
+
+    /// Which page People shows: loading, off, empty or the list (card 182 frames 7.3-7.5).
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+    fn view(&self) -> PeopleView {
+        let any = !self.named.is_empty() || !self.groups.is_empty() || !self.ignored.is_empty() || !self.notfaces.is_empty();
+        people_view(&self.state, any)
     }
 
     /// The questions, at most [`QUESTIONS`] ("See all" shows them all).
@@ -388,27 +395,11 @@ impl PhotoMode {
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(secs));
     }
 
-    /// "Finding faces: 4 of 10" as a bar; true while the scan is running. After a face finder
-    /// update, older photos are looked at once more: "Checking older photos again: 4 of 10".
+    /// "Finding faces · 4 of 10 pictures" over a thin progress line (frame 7.5); true while the
+    /// scan is running. After a face finder update, older photos are looked at once more:
+    /// "Checking older photos again · 4 of 10 pictures". Targets `people:scan` and `people:progress`.
     fn scan_bar(&mut self, ui: &mut Ui, st: &Json, wide: bool) -> bool {
-        let pr = &st["progress"];
-        let n = |v: &Json| v.as_u64().unwrap_or(0);
-        let (mut done, mut all, mut what) = (n(&pr["done"]), n(&pr["all"]), "Finding faces");
-        if done >= all {
-            (done, all, what) = (n(&pr["recheck"]["done"]), n(&pr["recheck"]["all"]), "Checking older photos again");
-        }
-        if done >= all {
-            return false;
-        }
-        let bar = egui::ProgressBar::new(done as f32 / all.max(1) as f32)
-            .desired_width(if wide { 320.0 } else { 220.0 })
-            .text(RichText::new(format!("{what}: {done} of {all}")).size(house::NOTE));
-        let r = ui.add(bar);
-        house::target(ui.ctx(), "people:progress", r.rect);
-        if wide {
-            ui.label(RichText::new("You can keep using Photos. People appear here as they are found.").size(house::NOTE).color(theme::text_dim()));
-        }
-        true
+        scan_line(ui, st, wide)
     }
 
     /// Turn face recognition on (fetching the models first when they are missing).
@@ -458,6 +449,22 @@ impl PhotoMode {
         }
         let scanning = self.scan_bar(ui, st, true);
         if scanning || missing.is_some() {
+            self.people_poll(ui, 2.0);
+        }
+    }
+
+    /// [`Self::people_working`] for the off, empty and loading pages: the download and model
+    /// notes only (the loading page draws the scan line itself), and the list asked again while
+    /// a scan runs.
+    fn people_working_quiet(&mut self, ui: &mut Ui, ctx: &egui::Context, st: &Json, view: PeopleView) {
+        if view == PeopleView::Off {
+            self.download_ui(ui, ctx, st);
+            return;
+        }
+        let mut quiet = st.clone();
+        quiet["progress"] = Json::Null;
+        self.people_working(ui, ctx, &quiet);
+        if scan_count(st).is_some() {
             self.people_poll(ui, 2.0);
         }
     }
@@ -532,40 +539,36 @@ impl PhotoMode {
         let st = self.alb.ppl.state.clone();
         self.people_header(ui);
         ui.add_space(house::S);
-        if st.is_null() {
-            house::status_line(ui, house::Status::Loading, "Loading…");
+        let marked = !self.alb.ppl.ignored.is_empty() || !self.alb.ppl.notfaces.is_empty();
+        let any = !self.alb.ppl.named.is_empty() || !self.alb.ppl.groups.is_empty() || marked;
+        let view = people_view(&st, any);
+        if !st.is_null() {
+            self.people_working_quiet(ui, &ctx, &st, view);
+        }
+        if view != PeopleView::List {
+            if view == PeopleView::Empty {
+                self.people_poll(ui, 5.0);
+            }
+            match states_ui(ui, view, &st, cfg!(target_arch = "wasm32")) {
+                Some(StateClick::Settings) => {
+                    #[cfg(target_arch = "wasm32")]
+                    let _ = crate::account::request(&ctx, "faces-settings");
+                }
+                Some(StateClick::TurnOn) => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.turn_on(&ctx, store, &st);
+                }
+                Some(StateClick::Scan) => {
+                    #[cfg(target_arch = "wasm32")]
+                    let _ = crate::account::request(&ctx, "photos-scan");
+                    self.people_changed(&ctx, store, None);
+                }
+                None => {}
+            }
             return;
         }
         self.people_working(ui, &ctx, &st);
-        if st["on"].as_bool() != Some(true) {
-            // In the browser the switch lives in Settings → Photos: the button opens it.
-            #[cfg(target_arch = "wasm32")]
-            {
-                let (title, hint, button) = off_view(&st, true);
-                if house::empty_view(ui, "people-off", "groups", title, hint, button, None).is_some() {
-                    let _ = crate::account::request(&ctx, "photos-settings");
-                }
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            let (title, hint, button) = off_view(&st, false);
-            #[cfg(not(target_arch = "wasm32"))]
-            if house::empty_state(ui, Some("groups"), title, hint, button) {
-                self.turn_on(&ctx, store, &st);
-            }
-            return;
-        }
         let (named, groups) = (self.alb.ppl.named.clone(), self.alb.ppl.groups.clone());
-        let marked = !self.alb.ppl.ignored.is_empty() || !self.alb.ppl.notfaces.is_empty();
-        if named.is_empty() && groups.is_empty() && !marked {
-            let scanning = st["progress"]["done"].as_u64() < st["progress"]["all"].as_u64();
-            let (title, hint) = if scanning {
-                ("Still looking", "People appear here as they are found.")
-            } else {
-                ("No faces found", "No faces were found in these pictures.")
-            };
-            house::empty_state(ui, Some("groups"), title, hint, None);
-            return;
-        }
         let (mut open, mut n) = (None, 0);
         let (mut named, mut groups) = (named, groups);
         list_order(&mut named, &mut groups);
@@ -708,7 +711,7 @@ impl PhotoMode {
                         if resp.on_hover_text("Show the faces in this group").clicked() {
                             self.alb.ppl.marked_open = if open { None } else { Some(ids.clone()) };
                         }
-                        let count = if g.len() == 1 { "1 face".to_string() } else { format!("{} faces", g.len()) };
+                        let count = starbase_design::ui::plural(g.len() as u64, "face", "faces");
                         ui.add_sized(vec2(MARK_W, NAME_H), egui::Label::new(RichText::new(count).size(house::NOTE).color(theme::text_dim())));
                         let button = |ui: &mut Ui, label: &str, name: String| {
                             let r = ui.add_sized(vec2(MARK_W, MARK_BTN), house::quiet(label));
@@ -870,7 +873,7 @@ impl PhotoMode {
     fn remove_dialog(&mut self, ctx: &egui::Context, store: &Backend, c: &Card) {
         let Some(ids) = self.alb.ppl.confirm.clone() else { return };
         let n = ids.len();
-        let title = format!("Remove {n} {} from {}?", if n == 1 { "face" } else { "faces" }, who_label(&c.name));
+        let title = format!("Remove {} from {}?", starbase_design::ui::plural(n as u64, "face", "faces"), who_label(&c.name));
         let (mut close, mut yes, mut cancel) = (false, false, false);
         house::dialog(ctx, "people_remove_confirm", 380.0, &title, Some(&mut close), |ui| {
             let body = if c.id.starts_with('p') {
@@ -1138,9 +1141,6 @@ const MARK_FACE: f32 = 64.0;
 const MARK_W: f32 = 128.0;
 /// A tile button's height.
 const MARK_BTN: f32 = 28.0;
-/// Said wherever face recognition is offered.
-#[cfg(test)]
-const PRIVACY: &str = "It runs on this server only; nothing is sent anywhere.";
 
 /// "Ignore …" and "Not a face" in a right-click or More menu: the server action picked.
 /// Ignored or "not a face" faces as tiles: one per group they were in (in list order), a face
@@ -1278,22 +1278,144 @@ fn needs_models(st: &Json) -> bool {
     st["can_download"].as_bool() == Some(true) && st["missing"].as_array().is_some_and(|m| !m.is_empty())
 }
 
-/// The off page (the shared empty page): heading, line and the one main button (none while the
-/// models download, or for someone who may not turn it on). In the browser (`web`) the owner's
-/// button opens Settings → Photos, which also fetches missing models, so it always reads "Turn on
-/// face recognition".
+/// The off page (the shared empty page, frame 7.4): heading, line and the one outlined button.
+/// In the browser (`web`) the owner's button is "Open Settings" (Settings → Photos, scrolled to
+/// Face recognition, which also fetches missing models); family members, who may not turn it on,
+/// get no button. The desktop app turns it on in place (none while the models download).
 fn off_view(st: &Json, web: bool) -> (&'static str, &'static str, Option<&'static str>) {
     const TITLE: &str = "Face recognition is off";
     if st["can_toggle"].as_bool() != Some(true) {
-        return (TITLE, "Ask the server owner to turn on face recognition.", None);
+        return (TITLE, "Ask the server's owner to turn it on.", None);
     }
-    let hint = "It groups the same face across your pictures. It runs on this server only; nothing is sent anywhere.";
-    if st["download"]["busy"].as_bool() == Some(true) {
+    let hint = "Turn it on in Settings to group pictures by person.";
+    if web {
+        (TITLE, hint, Some("Open Settings"))
+    } else if st["download"]["busy"].as_bool() == Some(true) {
         (TITLE, hint, None)
-    } else if needs_models(st) && !web {
+    } else if needs_models(st) {
         (TITLE, hint, Some("Download face models and turn on"))
     } else {
         (TITLE, hint, Some("Turn on face recognition"))
+    }
+}
+
+/// Which page People shows (card 182 frames 7.3-7.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PeopleView {
+    /// Nothing read yet, or a scan running with no people found so far: scan line + grey cards.
+    Loading,
+    /// Face recognition is off: the off page.
+    Off,
+    /// On, nothing found and no scan running: "No people yet" + Scan now.
+    Empty,
+    /// The people list.
+    List,
+}
+
+impl PeopleView {
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+    fn word(self) -> &'static str {
+        match self {
+            Self::Loading => "loading",
+            Self::Off => "off",
+            Self::Empty => "empty",
+            Self::List => "list",
+        }
+    }
+}
+
+/// The page for the face state `st` (`Json::Null` = not read yet) and whether any person,
+/// group or marked face is in the list.
+fn people_view(st: &Json, any: bool) -> PeopleView {
+    if st.is_null() {
+        PeopleView::Loading
+    } else if st["on"].as_bool() != Some(true) {
+        PeopleView::Off
+    } else if any {
+        PeopleView::List
+    } else if scan_count(st).is_some() {
+        PeopleView::Loading
+    } else {
+        PeopleView::Empty
+    }
+}
+
+/// The running scan: (what, done, all), or None when nothing is left to look at.
+fn scan_count(st: &Json) -> Option<(&'static str, u64, u64)> {
+    let pr = &st["progress"];
+    let n = |v: &Json| v.as_u64().unwrap_or(0);
+    let (done, all) = (n(&pr["done"]), n(&pr["all"]));
+    if done < all {
+        return Some(("Finding faces", done, all));
+    }
+    let (done, all) = (n(&pr["recheck"]["done"]), n(&pr["recheck"]["all"]));
+    (done < all).then_some(("Checking older photos again", done, all))
+}
+
+/// "Finding faces · 7,120 of 18,730 pictures" (null when no scan runs).
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+fn scan_words(st: &Json) -> Json {
+    scan_count(st).map_or(Json::Null, |(what, done, all)| json!(format!("{what} · {} of {}", starbase_design::ui::thousands(done), pictures(all))))
+}
+
+/// The scan meta line and the progress line under it; false (nothing drawn) when no scan runs.
+fn scan_line(ui: &mut Ui, st: &Json, wide: bool) -> bool {
+    let (Some((_, done, all)), Json::String(words)) = (scan_count(st), scan_words(st)) else {
+        return false;
+    };
+    let l = ui.label(RichText::new(words).size(house::NOTE).color(theme::text_dim()));
+    house::target(ui.ctx(), "people:scan", l.rect);
+    ui.add_space(house::XS);
+    let r = starbase_design::ui::progress_line(
+        ui,
+        crate::theme::look(),
+        if wide { SCAN_LINE_W } else { SCAN_LINE_NARROW },
+        done as f32 / all.max(1) as f32,
+    );
+    house::target(ui.ctx(), "people:progress", r);
+    ui.add_space(house::M);
+    true
+}
+
+/// The width of the scan progress line (frame 7.5), and in a narrow window.
+const SCAN_LINE_W: f32 = 320.0;
+const SCAN_LINE_NARROW: f32 = 220.0;
+
+/// What was clicked on an off, empty or loading page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StateClick {
+    /// Off page, browser: open Settings → Photos at Face recognition.
+    Settings,
+    /// Off page, desktop: turn it on here.
+    TurnOn,
+    /// Empty page: Scan now.
+    Scan,
+}
+
+/// The off (7.4), empty (7.3) and loading (7.5) pages, all from shared parts: the shared empty
+/// page with one outlined button, or the scan line over two rows of grey placeholder cards.
+/// Targets: `empty:people-off`, `empty:people-empty` (+ `:second`, `empty:<label>`),
+/// `people:scan`, `people:progress`, `people:loading-cards`.
+fn states_ui(ui: &mut Ui, view: PeopleView, st: &Json, web: bool) -> Option<StateClick> {
+    match view {
+        PeopleView::Off => {
+            let (title, line, button) = off_view(st, web);
+            let click = house::empty_view_face(ui, "people-off", title, line, None, button)?;
+            (click == house::EmptyClick::Second).then_some(if web { StateClick::Settings } else { StateClick::TurnOn })
+        }
+        PeopleView::Empty => {
+            let hint = "Photos groups faces after it scans your pictures. People will show up here.";
+            let click = house::empty_view_face(ui, "people-empty", "No people yet", hint, None, Some("Scan now"))?;
+            (click == house::EmptyClick::Second).then_some(StateClick::Scan)
+        }
+        PeopleView::Loading => {
+            let wide = ui.available_width() >= 600.0;
+            scan_line(ui, st, wide);
+            let r = starbase_design::ui::loading_cards(ui, crate::theme::look(), 2, egui::vec2(CARD_W, CARD_H), CARD_FACE);
+            house::target(ui.ctx(), "people:loading-cards", r);
+            None
+        }
+        PeopleView::List => None,
     }
 }
 
@@ -1370,20 +1492,121 @@ mod tests {
     fn face_menu_and_off_page() {
         let owner = json!({"on": false, "can_toggle": true, "can_download": true, "missing": [{"file": "a"}], "download": {}});
         assert_eq!(off_view(&owner, false).2, Some("Download face models and turn on"));
-        // In the browser the owner always gets the one button that opens Settings → Photos.
-        assert_eq!(off_view(&owner, true).2, Some("Turn on face recognition"));
+        // Frame 7.4: in the browser the owner gets one outlined "Open Settings".
+        assert_eq!(off_view(&owner, true).2, Some("Open Settings"));
         let ready = json!({"on": false, "can_toggle": true, "can_download": true, "missing": [], "download": {}});
-        assert_eq!(off_view(&ready, true).2, Some("Turn on face recognition"));
+        assert_eq!(off_view(&ready, true), ("Face recognition is off", "Turn it on in Settings to group pictures by person.", Some("Open Settings")));
         let busy = json!({"on": false, "can_toggle": true, "download": {"busy": true}});
-        assert_eq!(off_view(&busy, true).2, None);
+        assert_eq!(off_view(&busy, false).2, None);
+        // Family members (not the owner) get the off message and no button.
         let guest = json!({"on": false, "can_toggle": false});
-        assert_eq!(off_view(&guest, true).2, None);
-        assert_eq!(off_view(&guest, true).1, "Ask the server owner to turn on face recognition.");
+        assert_eq!(off_view(&guest, true), ("Face recognition is off", "Ask the server's owner to turn it on.", None));
         assert_eq!(off_view(&guest, false).2, None);
         assert_eq!(off_page(&guest)["button"], Json::Null);
-        assert_eq!(off_page(&ready)["button"], "Turn on face recognition");
+        assert_eq!(off_page(&ready)["button"], "Open Settings");
         assert_eq!(off_page(&ready)["heading"], "Face recognition is off");
-        assert!(off_view(&ready, true).1.contains(PRIVACY));
+    }
+
+    /// Frames 7.3-7.5: which page shows, and the scan words with grouped thousands.
+    #[test]
+    fn people_view_picks_loading_off_empty_or_list() {
+        assert_eq!(people_view(&Json::Null, false), PeopleView::Loading);
+        assert_eq!(people_view(&json!({"on": false}), true), PeopleView::Off);
+        let scanning = json!({"on": true, "progress": {"done": 7120, "all": 18730}});
+        assert_eq!(people_view(&scanning, false), PeopleView::Loading);
+        assert_eq!(people_view(&scanning, true), PeopleView::List);
+        let done = json!({"on": true, "progress": {"done": 5, "all": 5}});
+        assert_eq!(people_view(&done, false), PeopleView::Empty);
+        assert_eq!(scan_words(&scanning), "Finding faces · 7,120 of 18,730 pictures");
+        assert_eq!(scan_words(&done), Json::Null);
+        let again = json!({"on": true, "progress": {"done": 5, "all": 5, "recheck": {"done": 0, "all": 1}}});
+        assert_eq!(scan_words(&again), "Checking older photos again · 0 of 1 picture");
+        assert_eq!(PeopleView::Off.word(), "off");
+    }
+
+    fn states_kit(view: PeopleView, st: Json, web: bool) -> (egui_kittest::Harness<'static>, std::rc::Rc<std::cell::Cell<Option<StateClick>>>) {
+        let got = std::rc::Rc::new(std::cell::Cell::new(None));
+        let g = got.clone();
+        let h = egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 600.0)).build_ui(move |ui| {
+            ui.ctx().set_visuals(egui::Visuals::dark());
+            if let Some(c) = states_ui(ui, view, &st, web) {
+                g.set(Some(c));
+            }
+        });
+        (h, got)
+    }
+
+    /// Frame 7.4: the owner's outlined Open Settings is a real button; a family member sees none.
+    #[test]
+    fn off_page_owner_opens_settings_family_has_no_button() {
+        use egui_kittest::kittest::Queryable;
+        let (mut h, got) = states_kit(PeopleView::Off, json!({"on": false, "can_toggle": true}), true);
+        h.run();
+        h.get_by_label("Face recognition is off");
+        h.get_by_label("Open Settings").click();
+        h.run();
+        assert_eq!(got.get(), Some(StateClick::Settings));
+        let (mut h, _) = states_kit(PeopleView::Off, json!({"on": false, "can_toggle": false}), true);
+        h.run();
+        h.get_by_label("Ask the server's owner to turn it on.");
+        assert!(h.query_by_label("Open Settings").is_none());
+    }
+
+    /// Frames 7.3 and 7.5: the empty page's Scan now, and the loading page's scan words.
+    #[test]
+    fn empty_page_scans_and_loading_page_says_progress() {
+        use egui_kittest::kittest::Queryable;
+        let (mut h, got) = states_kit(PeopleView::Empty, json!({"on": true}), true);
+        h.run();
+        h.get_by_label("No people yet");
+        h.get_by_label("Scan now").click();
+        h.run();
+        assert_eq!(got.get(), Some(StateClick::Scan));
+        let (mut h, got) = states_kit(PeopleView::Loading, json!({"on": true, "progress": {"done": 7120, "all": 18730}}), true);
+        h.run();
+        h.get_by_label("Finding faces · 7,120 of 18,730 pictures");
+        assert_eq!(got.get(), None);
+    }
+
+    /// Frames 7.3, 7.4 and 7.5 at 1280x800, drawn on the CPU and saved as PNGs for a person to
+    /// compare with the mockup (`~/.cache/starbase-shots/v452/kit-7.x.png`, when HOME is set).
+    #[test]
+    fn state_pages_render_for_the_mockup_check() {
+        let pages = [
+            ("7.3", PeopleView::Empty, json!({"on": true})),
+            ("7.4", PeopleView::Off, json!({"on": false, "can_toggle": true})),
+            ("7.5", PeopleView::Loading, json!({"on": true, "progress": {"done": 7120, "all": 18730}})),
+        ];
+        for (frame, view, st) in pages {
+            let ctx = egui::Context::default();
+            // Fonts and the house theme before the first frame (as web.rs does).
+            crate::fonts::install();
+            let mut defs = gridcraft_ui_egui::theme::font_definitions();
+            starbase_design::fonts::add_shared_faces(&mut defs);
+            ctx.set_fonts(defs);
+            crate::theme::install(&ctx);
+            crate::theme::set_photo_dark(true);
+            ctx.set_visuals(egui::Visuals::dark());
+            let shot = starbase_design::shot::render(&ctx, egui::vec2(1280.0, 800.0), 3, |ui| {
+                ui.add_space(24.0);
+                let _ = states_ui(ui, view, &st, true);
+            });
+            crate::theme::set_photo_dark(false);
+            assert_eq!((shot.width, shot.height), (1280, 800));
+            // Something besides the background was drawn (the face, the words, the cards).
+            let first = &shot.rgba[..4];
+            assert!(shot.rgba.chunks(4).filter(|p| *p != first).count() > 2000, "frame {frame} is blank");
+            let Some(home) = std::env::var_os("HOME") else { continue };
+            let dir = std::path::Path::new(&home).join(".cache/starbase-shots/v452");
+            if std::fs::create_dir_all(&dir).is_err() {
+                continue;
+            }
+            let file = std::fs::File::create(dir.join(format!("kit-{frame}.png"))).unwrap();
+            let mut enc = png::Encoder::new(std::io::BufWriter::new(file), shot.width, shot.height);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&shot.rgba).unwrap();
+        }
     }
 
     #[test]

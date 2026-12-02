@@ -686,6 +686,8 @@ pub mod headerfit;
 pub mod note;
 /// No egui in its rules: the server uses them too (card 159); the egui note is gated inside.
 pub mod share_rule;
+#[cfg(all(feature = "egui", not(target_arch = "wasm32")))]
+pub mod shot;
 #[cfg(feature = "egui")]
 pub mod topbar;
 #[cfg(feature = "egui")]

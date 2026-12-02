@@ -90,6 +90,8 @@ pub fn request(ctx: &egui::Context, what: &str) -> Result<(), String> {
             | "refocus"
             | "settings"
             | "photos-settings"
+            | "faces-settings"
+            | "photos-scan"
             | "server-settings"
             | "twostep"
     ) {
@@ -746,6 +748,8 @@ pub struct Account {
     face_settings: Option<Json>,
     /// "Scan for new photos now" (card 127): runs here, so it works without Photos open.
     photos_scan: crate::home::PhotosScan,
+    /// Settings was opened from Photos People's off page: scroll to Face recognition once it is drawn.
+    scroll_faces: bool,
     tag_settings: Option<Json>,
     /// The open "Delete all face data / AI tags?" dialog: kind ("faces"/"tags") and "for everyone".
     forget_ask: Option<(&'static str, bool)>,
@@ -1328,11 +1332,18 @@ impl Account {
                     self.code.clear();
                     call(&self.inbox, ctx, Method::Get, "api/info", None, |v| Reply::TwoStepState(v["two_step"].as_bool().unwrap_or(false)));
                 }
-                "settings" | "photos-settings" | "folders" | "backups" | "server-settings" | "storage" => {
+                // Photos People's empty page (card 182 frame 7.3): start a scan, no dialog.
+                "photos-scan" => {
+                    self.photos_scan.start(ctx, &crate::store::Backend::default());
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(PHOTOS_SCAN_SAID), ("Looking for new photos…".to_string(), true, None::<f32>)));
+                }
+                "settings" | "photos-settings" | "faces-settings" | "folders" | "backups" | "server-settings" | "storage" => {
                     self.open(Dialog::Settings);
+                    // People's off page (frame 7.4): Settings → Photos scrolled to Face recognition.
+                    self.scroll_faces = req == "faces-settings";
                     let owner = me().is_some_and(|m| m.owner);
                     self.settings_tab = match req.as_str() {
-                        "photos-settings" => 1,
+                        "photos-settings" | "faces-settings" => 1,
                         "folders" => 2,
                         "backups" if owner => 3,
                         // The Server and Storage tabs became sections of Folders (card 116).
@@ -1803,6 +1814,8 @@ impl Account {
             self.storage_pick = None;
         } else if self.storage_picker.is_none() && (close || ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
             self.dialog = Dialog::None;
+            // Photos People reads the face state again when Settings closes (card 182 PR 6).
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FACES_SETTINGS_CHANGED), true));
         }
     }
 
@@ -2631,6 +2644,9 @@ impl Account {
         let note = state["note"].as_str().filter(|n| *n != "Off.").unwrap_or("Turning off face recognition keeps names and groups.").to_string();
         let can = state["can_toggle"].as_bool() == Some(true) && !self.busy && !busy;
         let r = house::switch_row(ui, "settings:faces", "Face recognition", &note, &mut on, can);
+        if std::mem::take(&mut self.scroll_faces) {
+            r.scroll_to_me(Some(egui::Align::Min));
+        }
         if r.changed() {
             self.busy = true;
             self.error = None;

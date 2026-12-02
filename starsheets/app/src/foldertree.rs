@@ -454,18 +454,8 @@ impl Scope {
     }
 }
 
-/// 10482 → "10,482".
-pub fn thousands(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
+/// 10482 → "10,482" (the design crate's, shared with Photos People).
+pub use starbase_design::ui::thousands;
 
 /// Whose folder the count line is about: yours (or one you can change), or one you can only view,
 /// which names its owner ("388 items · owner Sam"). `Owner(None)`: the owner's account was removed.

@@ -849,7 +849,7 @@ pub(in crate::home) fn library_total(counts: Option<&BTreeMap<String, u64>>) -> 
 
 /// All photos' count, on the header row beside the rest (card 170 mockup frame 15).
 fn library_count(n: u64) -> String {
-    format!("{} {}", foldertree::thousands(n), if n == 1 { "picture" } else { "pictures" })
+    starbase_design::ui::plural(n, "picture", "pictures")
 }
 
 #[cfg(test)]

@@ -6,9 +6,23 @@ use super::Look;
 use crate::current::{space, text};
 use egui::{CornerRadius, Frame, Margin, Response, RichText, Sense, Stroke, Ui, vec2};
 
-/// A count with its word: `plural(1, "picture", "pictures")` = "1 picture", 5 → "5 pictures".
+/// A count with its word: `plural(1, "picture", "pictures")` = "1 picture", 5 → "5 pictures",
+/// 18730 → "18,730 pictures" (thousands grouped, like every other count).
 pub fn plural(n: u64, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
+    format!("{} {}", thousands(n), if n == 1 { one } else { many })
+}
+
+/// 10482 → "10,482".
+pub fn thousands(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// The height of a [`fold_row`].
@@ -62,6 +76,13 @@ pub fn question_words(ui: &mut Ui, look: &Look, title: &str, line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plural_groups_thousands() {
+        assert_eq!(super::thousands(999), "999");
+        assert_eq!(super::thousands(18730), "18,730");
+        assert_eq!(super::plural(1_234_567, "picture", "pictures"), "1,234,567 pictures");
+    }
 
     #[test]
     fn plural_uses_the_single_word_only_for_one() {
