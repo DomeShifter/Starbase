@@ -2007,22 +2007,22 @@ pub(crate) mod tests {
     fn resync_is_rate_limited() {
         let (app, file, dir) = app();
         let mut a = join(&app, &file, "a");
+        // Card 185: judged by what arrives, not by fixed sleeps a busy machine outruns. Five asks
+        // get the file twice: once at once, once more (the asks in between) no sooner than
+        // RESYNC_GAP after the first went out, which was after `asked`.
+        let asked = Instant::now();
         for _ in 0..5 {
             app.rooms.send(&app, &file, RoomMsg::From { client: "a".into(), msg: ToServer::Resync });
         }
         assert!(matches!(next(&mut a), ToClient::Reset { .. }));
-        std::thread::sleep(Duration::from_millis(300));
+        assert!(matches!(next(&mut a), ToClient::Reset { .. }), "the asks in between are answered");
+        assert!(asked.elapsed() >= RESYNC_GAP, "not again straight away: {:?}", asked.elapsed());
+        std::thread::sleep(RESYNC_GAP * 2);
         let mut resets = 0;
         while let Ok(m) = a.rx.try_recv() {
             resets += usize::from(matches!(serde_json::from_str(&m).unwrap(), ToClient::Reset { .. }));
         }
-        assert_eq!(resets, 0, "not again straight away");
-        std::thread::sleep(RESYNC_GAP);
-        let mut resets = 0;
-        while let Ok(m) = a.rx.try_recv() {
-            resets += usize::from(matches!(serde_json::from_str(&m).unwrap(), ToClient::Reset { .. }));
-        }
-        assert_eq!(resets, 1, "the asks in between are answered once");
+        assert_eq!(resets, 0, "the asks in between are answered once");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2276,8 +2276,6 @@ pub(crate) mod tests {
         let mut d = join_as(&app, &dest, "c2", "tab-d", Some(boss), true);
         let at = |t: &Tab, cell: &str| t.session.active().unwrap().wb.sheets[0].value(CellRef::parse(cell).unwrap());
         let reads = || app.rooms.import_reads.load(Relaxed);
-        // Long enough for the 1 s quiet wait, the read and the change to arrive.
-        let settle = || std::thread::sleep(Duration::from_millis(2500));
 
         edit(&app, &dest, &mut d, "cell.set", json!({"cell": "D1", "input": format!("=IMPORTRANGE(\"{source}\",\"A1:B2\")")}));
         take_applied(&mut d);
@@ -2294,7 +2292,9 @@ pub(crate) mod tests {
         // An edit outside the range: no read, nothing sent.
         edit(&app, &source, &mut s, "cell.set", json!({"cell": "C9", "input": "far away"}));
         take_applied(&mut s);
-        settle();
+        // Card 185: wait until the rooms are quiet (no read under way, no message held back),
+        // not a fixed 2.5 s a busy machine can outrun.
+        assert!(settled(&app), "the rooms go quiet");
         assert_eq!(reads(), n + 1, "an edit outside the range reads nothing");
         // Nothing but "saved" notices reached the importing tab.
         while let Ok(m) = d.rx.try_recv() {
@@ -2311,7 +2311,7 @@ pub(crate) mod tests {
         }
         let quick = burst.elapsed() < ANNOUNCE_MAX - ANNOUNCE_QUIET;
         assert!(applied_until(&mut d, 15, |t| at(t, "E2") == Value::number(19.0)), "the last value arrives");
-        settle();
+        assert!(settled(&app), "the rooms go quiet after the burst");
         if quick {
             assert_eq!(reads(), n + 2, "a burst of typing is read once");
         } else {
