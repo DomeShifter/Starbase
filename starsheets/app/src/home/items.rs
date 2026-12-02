@@ -6,10 +6,31 @@ impl Home {
     /// Drive's one empty page (folder, Recent, Starred, a search, Shared, a kind): the shared
     /// empty state, with Upload files and New folder where files can be added.
     fn empty_page(&mut self, ui: &mut Ui, a_folder: bool) {
+        if let Some(why) = self.load_failed.clone() {
+            self.empty_kind = Some("error");
+            let icon = crate::icons::icon_in("cloud_off", theme::look().dim);
+            let page = starbase_design::ui::error_page(
+                ui,
+                theme::look(),
+                icon,
+                "Couldn\u{2019}t load your files",
+                &format!("{} Check your connection, then try again.", sentence(&why)),
+                None,
+            );
+            for (n, r) in &page.targets {
+                house::target(ui.ctx(), n, *r);
+            }
+            if page.buttons[0].clicked() {
+                self.load_failed = None;
+                self.refresh(&ui.ctx().clone());
+            }
+            return;
+        }
         if self.loading {
             self.empty_kind = None;
-            ui.add_space(house::XL);
-            ui.vertical_centered(|ui| ui.label(RichText::new("Loading…").color(theme::text_dim())));
+            for (n, r) in starbase_design::ui::loading_rows(ui, theme::look(), 8, "Loading your files\u{2026}") {
+                house::target(ui.ctx(), &n, r);
+            }
             return;
         }
         let here = self.here();
@@ -224,6 +245,8 @@ impl Home {
             let a_folder = matches!(self.view, Some(View::Mine(_) | View::Everyone(_) | View::Shared(Some(_))));
             if folders.is_empty() && files.is_empty() {
                 self.empty_page(ui, a_folder);
+            } else {
+                self.empty_kind = None;
             }
             let order = self.shown(&folders, &files);
             self.card_sub = files.iter().any(|f| !self.card_sub_text(f).is_empty());
@@ -1184,4 +1207,25 @@ pub(super) fn sub_folder_line(top: &str, folder: &str) -> Option<String> {
 /// (or the page), not stay behind on screen.
 fn pointer_on(ui: &Ui, r: Rect) -> bool {
     ui.input(|i| i.pointer.has_pointer() && i.pointer.hover_pos().is_some_and(|p| r.contains(p)))
+}
+
+/// "the file server can't be reached" -> "The file server can't be reached." (an error read out as a sentence).
+fn sentence(why: &str) -> String {
+    let why = why.trim();
+    let mut c = why.chars();
+    let mut out: String = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
+    if !out.is_empty() && !out.ends_with(['.', '!', '?']) {
+        out.push('.');
+    }
+    out
+}
+
+#[cfg(test)]
+mod sentence_tests {
+    #[test]
+    fn errors_read_as_sentences() {
+        assert_eq!(super::sentence("the file server can't be reached"), "The file server can't be reached.");
+        assert_eq!(super::sentence("Timed out."), "Timed out.");
+        assert_eq!(super::sentence(""), "");
+    }
 }
