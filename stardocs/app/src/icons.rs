@@ -8,6 +8,8 @@ macro_rules! icons {
 }
 
 static ICONS: &[(&str, &[u8])] = icons!(
+    "delete",
+    "settings",
     "undo",
     "redo",
     "print",
@@ -96,6 +98,10 @@ static ICONS: &[(&str, &[u8])] = icons!(
     "horizontal_split",
     "flip_to_back",
     "flip_to_front",
+    // The page's right-click menus: Sheets' icons for the same actions.
+    "cell_merge",
+    "table_rows",
+    "text_rotation_angleup",
 );
 
 /// Each menu entry's icon, as Docs shows them (Material Symbols names), by its wording.
@@ -106,6 +112,8 @@ static MENU_ICONS: &[(&str, &str)] = &[
     ("Open", "folder_open"),
     ("Download", "download"),
     ("Rename", "drive_file_rename_outline"),
+    ("Move to bin", "delete"),
+    ("Settings", "settings"),
     ("Page setup", "article"),
     ("Print", "print"),
     // Edit
@@ -176,6 +184,79 @@ static MENU_ICONS: &[(&str, &str)] = &[
     ("Keyboard shortcuts", "keyboard"),
     ("About Starbase Docs", "info"),
 ];
+
+/// The page's right-click menus (WordCraft's, StarDocs 0021): WordCraft's Word-style Title Case
+/// wording, the sentence case Sheets' cell menu uses, and the icon (Sheets' icon for the same
+/// action). Entries WordCraft already words in sentence case (Cut, Copy, Paste) are listed too
+/// for their icons. Anything not here (a synonym, an equation action) is drawn as it comes.
+static CONTEXT_MENU: &[(&str, &str, &str)] = &[
+    // Text
+    ("Cut", "Cut", "content_cut"),
+    ("Copy", "Copy", "content_copy"),
+    ("Paste", "Paste", "content_paste"),
+    ("Keep Text Only", "Keep text only", "content_paste_go"),
+    ("Merge Formatting", "Merge formatting", "format_paint"),
+    ("Paste Special…", "Paste special", "content_paste"),
+    ("Synonyms", "Synonyms", "swap_horiz"),
+    ("Font…", "Font…", "format_size"),
+    ("Paragraph…", "Paragraph…", "format_line_spacing"),
+    ("Link…", "Link…", "link"),
+    ("New Comment", "New comment", "add_comment"),
+    // Spelling and grammar
+    ("Ignore", "Ignore", "close"),
+    ("Ignore All", "Ignore all", "close"),
+    ("Add to Dictionary", "Add to dictionary", "add"),
+    // Fields and tables of contents
+    ("Update Field", "Update field", "restart_alt"),
+    ("Edit Field…", "Edit field…", "edit"),
+    ("Toggle Field Codes", "Toggle field codes", "functions"),
+    ("Remove Table of Contents", "Remove table of contents", "delete"),
+    // Equations
+    ("Equation Number", "Equation number", "numbers_123"),
+    ("Close Equation", "Close equation", "close"),
+    // Pictures and shapes
+    ("View Alt Text…", "View alt text…", "visibility"),
+    ("Change Picture…", "Change picture…", "swap_horiz"),
+    ("Reset Picture", "Reset picture", "restart_alt"),
+    ("Size and Crop…", "Size and crop…", "crop"),
+    ("Crop", "Crop", "crop"),
+    ("Insert Caption…", "Insert caption…", "notes"),
+    ("Wrap Text", "Wrap text", "format_image_left"),
+    ("Format Shape…", "Format shape…", "tune"),
+    // Tables
+    ("Insert", "Insert", "add"),
+    ("Insert Columns to the Left", "Insert columns to the left", "add"),
+    ("Insert Columns to the Right", "Insert columns to the right", "add"),
+    ("Insert Rows Above", "Insert rows above", "add"),
+    ("Insert Rows Below", "Insert rows below", "add"),
+    ("Delete", "Delete", "delete"),
+    ("Delete Cells", "Delete cells", "delete"),
+    ("Delete Columns", "Delete columns", "delete"),
+    ("Delete Rows", "Delete rows", "delete"),
+    ("Delete Table", "Delete table", "delete"),
+    ("Split Cells", "Split cells", "horizontal_split"),
+    ("Merge Cells", "Merge cells", "cell_merge"),
+    ("Distribute Rows", "Distribute rows", "table_rows"),
+    ("Distribute Columns", "Distribute columns", "view_column"),
+    ("AutoFit", "Autofit", "fit_page_width"),
+    ("AutoFit Contents", "Autofit contents", "fit_page_width"),
+    ("AutoFit Window", "Autofit window", "fit_page_width"),
+    ("Fixed Column Width", "Fixed column width", "view_column"),
+    ("Text Direction", "Text direction", "text_rotation_angleup"),
+    ("Table Properties…", "Table properties…", "table"),
+];
+
+/// How a right-click entry WordCraft words `label` reads in StarDocs (Sheets' sentence case),
+/// and its icon; `None` for an entry not in [`CONTEXT_MENU`].
+pub fn context_entry(label: &str) -> Option<(&'static str, &'static str)> {
+    CONTEXT_MENU.iter().find(|(l, ..)| *l == label).map(|(_, w, n)| (*w, *n))
+}
+
+/// Every right-click entry: WordCraft's wording, StarDocs' wording, the icon (for tests).
+#[cfg(test)]
+pub fn context_entries() -> &'static [(&'static str, &'static str, &'static str)] {
+    CONTEXT_MENU
+}
 
 /// The Material Symbols name of the menu entry worded `label`, if Docs shows it with an icon.
 pub fn menu_icon_name(label: &str) -> Option<&'static str> {

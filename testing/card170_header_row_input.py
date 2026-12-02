@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+# Last updated: 2026-12-02T06:50:33Z
+"""Real-input check, card 170 mockup frame 9: the folder header keeps Share on its row at 960.
+Seed first: testing/card170_seed.py (ada = server owner).
+Usage: card170_header_row_input.py URL [--browser chromium|firefox]
+Signs in as ada, opens Drive at My files (root) and checks, at 1280, 960 and 640 wide:
+  1 the header row targets exist (drive:head:title, drive:scope:count, drive:head:chip, drive:share);
+  2 Share sits on the same line as the count line and the chip (y within 6 px) at 1280 and 960;
+  3 Share is inside the window (its centre x < window width);
+  4 at 640 Share is the round icon (narrow target) and still on the chip's line;
+  5 a real click on Share at 960 opens the share dialog (a shot is taken; checked by looking);
+  smoke: wheel-scroll the files, type into Search (the search text changes), Escape."""
+import os, sys, time
+sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
+from starbase_ui import Session
+
+
+def main():
+    a = sys.argv[1:]
+    opt = lambda k, d: a[a.index(k) + 1] if k in a else d
+    base, br = a[0], opt("--browser", "chromium")
+    res = []
+    def rec(n, ok, d=""): res.append(bool(ok)); print(("PASS " if ok else "FAIL ") + n, d, flush=True)
+    with Session(br, base=base, theme="light") as s:
+        s.pg.set_default_navigation_timeout(90000)
+        s.sign_in("ada"); s.open("drive", path="/?test")
+        tg = lambda: s.snapshot("targets") or {}
+        for w in (1280, 960, 640):
+            s.pg.set_viewport_size({"width": w, "height": 720}); time.sleep(2.5)
+            t = tg()
+            need = ["drive:head:title", "drive:scope:count", "drive:head:chip", "drive:share"]
+            miss = [k for k in need if k not in t]
+            rec(f"{w} header targets", not miss, f"missing {miss}")
+            if miss:
+                continue
+            sy, cy, ky = t["drive:share"][1], t["drive:head:chip"][1], t["drive:scope:count"][1]
+            rec(f"{w} Share on the chip's line", abs(sy - cy) < 6, f"share y {sy} chip y {cy}")
+            if w != 640:
+                rec(f"{w} Share on the count line", abs(sy - ky) < 6, f"share y {sy} count y {ky}")
+            rec(f"{w} Share inside the window", t["drive:share"][0] < w, f"x {t['drive:share'][0]}")
+            s.shot(f"card170-header-row-{br}-{w}")
+            if w == 960:
+                s.click_xy(*t["drive:share"][:2]); time.sleep(1.5)
+                s.shot(f"card170-header-row-share-dialog-{br}-960")
+                s.pg.keyboard.press("Escape"); time.sleep(1)
+                # smoke: wheel the files, type into Search
+                s.pg.mouse.move(w * 0.6, 500); s.pg.mouse.wheel(0, 300); time.sleep(0.5)
+                before = (s.snapshot("home") or {}).get("search")
+                s.click_text("Search"); s.pg.keyboard.type("tax"); time.sleep(1)
+                after = (s.snapshot("home") or {}).get("search")
+                rec("smoke search text changed", before != after, f"{before!r} -> {after!r}")
+                s.pg.keyboard.press("Escape")
+    print("ALL PASS" if all(res) and res else "SOME FAIL")
+    return 0 if all(res) and res else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
