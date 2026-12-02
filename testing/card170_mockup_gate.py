@@ -40,8 +40,13 @@ def main():
             if path:
                 for part in path.split("/")[1:]:
                     sub = path[:path.index(part) + len(part)]
-                    k = row(app, sub)
-                    if not k:
+                    for _ in range(8):  # the subfolders load after the parent opens
+                        k = row(app, sub)
+                        if k: break
+                        time.sleep(1)
+                    parent = path[:path.index(part) - 1]
+                    # Already open (My files opens itself): a toggle click would CLOSE it.
+                    if not k and not any(t.startswith(f"{app}:tree:row:") and f":{parent}/" in t for t in tg()):
                         tog = next((t for t in tg() if t.startswith(f"{app}:tree:toggle:") and t.endswith(":" + path[:path.index(part) - 1])), None)
                         if tog: s.click_text(tog); time.sleep(1.5)
                         k = row(app, sub)

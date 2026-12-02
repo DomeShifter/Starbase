@@ -1171,7 +1171,7 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
         let used = (ui.min_rect().max.x - rest_from).max(0.0) + ui.spacing().item_spacing.x;
         ui.ctx().data_mut(|d| d.insert_temp(reserve_id, used));
         if let Some(enabled) = head.slideshow.filter(|_| show_here) {
-            let r = ui.add_enabled(enabled, house::secondary("Slideshow").icon(crate::icons::icon("play_arrow")));
+            let r = ui.add_enabled(enabled, house::plain("Slideshow").icon(crate::icons::icon("play_arrow")));
             house::target(ui.ctx(), &format!("{p}:slideshow"), r.rect);
             out.slideshow = r.clicked();
             out.slideshow_shown = true;

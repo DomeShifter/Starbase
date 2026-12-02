@@ -44,6 +44,11 @@ def main():
                 time.sleep(1)
             for part in ("ada", "ada/Holidays"):
                 if pick(p): break
+                # Already open (My files opens itself): a toggle click would CLOSE it again.
+                if any(k.startswith(f"{p}:tree:row:") and f":{part}/" in k for k in tg()): continue
+                for _ in range(8):  # the arrow is drawn once the folder's subfolders are known
+                    if any(k.startswith(f"{p}:tree:toggle:") and k.endswith(":" + part) for k in tg()): break
+                    time.sleep(1)
                 tog = next((k for k in tg() if k.startswith(f"{p}:tree:toggle:") and k.endswith(":" + part)), None)
                 # Drive names its rows drive:tree:row:m:ada and may draw no toggle: opening the row
                 # (the user's own copy, m:) shows its subfolders too.
@@ -116,7 +121,11 @@ def main():
         # Drive: the same count words
         s.open("drive", path="/?test"); s.pg.set_viewport_size({"width": 1280, "height": 720}); time.sleep(3)
         s.hook("home:photos", on=False); time.sleep(2)
-        rec("D1 open Lake in Drive", open_lake("drive"), [fclip("drive"), sorted(k for k in tg() if k.startswith("drive:tree:") and ":s:" not in k)])
+        lake_d = open_lake("drive")
+        if not lake_d:  # probe: which folders Drive knows and which rows are open
+            ht = s.snapshot("home") or {}
+            print("PROBE folders", [f.get("path") for f in ht.get("folders") or []][:20], "tree", {k: (ht.get("tree") or {}).get(k) for k in ("rows", "expanded", "selected")}, flush=True)
+        rec("D1 open Lake in Drive", lake_d, [fclip("drive"), sorted(k for k in tg() if k.startswith("drive:tree:") and ":s:" not in k)])
         dh = (s.snapshot("home.tree") or {}).get("head") or {}
         rec("D1 Drive count line", str(dh.get("count") or "").endswith(" items · no subfolders"), dh.get("count"))
         s.shot(f"card170-finish-drive-{br}")
