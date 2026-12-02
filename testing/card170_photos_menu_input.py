@@ -57,20 +57,46 @@ def main():
         s.open("drive", tab="photos"); s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(4)
         narrow = w < 760
         P = "photos"
+        def open_menu():
+            if narrow and "photos:menu:drawer" not in tg():
+                s.click_text("photos:menu"); time.sleep(2)
+        def drawer_row(name):
+            """640: wheel the drawer's one scroll area from the top until the row is in view, then click it (FAIL if never)."""
+            open_menu(); s.pg.mouse.move(tg()[P + ":menu:drawer"][0], 430); s.pg.mouse.wheel(0, -20000); time.sleep(1)
+            for _ in range(40):
+                t = tg()
+                if name in t and 150 <= t[name][1] <= 780:
+                    y = t[name][1]; time.sleep(0.5)
+                    if abs(tg().get(name, (0, -99))[1] - y) <= 1:
+                        s.click_xy(t[name][0], y); return
+                    continue
+                s.pg.mouse.move(t[P + ":menu:drawer"][0], 430); s.pg.mouse.wheel(0, 200); time.sleep(0.6)
+            raise AssertionError(f"{name} never came into view in the drawer")
         def vclick(name):
             """Click a view/Storage row. In the 640 drawer the folders part is its own scroll box: wheel the drawer at a
             spot OUTSIDE it (reach() wheels the clip centre, which sits over the folders, so the views never came into
             view, and a click could land on a folder row instead). A view row under the folders part = FAIL."""
             if not narrow:
                 s.click_text(name, clip=dclip()); return
+            top0 = None
             for _ in range(15):
                 t, z = tg(), s.snapshot("target_sizes") or {}
                 assert name in t and P + ":menu:drawer" in t, f"no {name} / drawer target"
                 x, y = t[name]; c, fz = t.get(P + ":menu:folders"), z.get(P + ":menu:folders")
                 fy0, fy1 = (c[1] - fz[1] / 2, c[1] + fz[1] / 2) if c and fz else (0, 0)
                 if 70 <= y <= 790 and not (fy0 <= y <= fy1):
-                    s.click_xy(x, y); return
-                wy = fy1 + 15 if fy1 + 15 < 790 else max(70, fy0 - 15)
+                    time.sleep(0.5)  # the wheel scroll animates: click only once the row has stopped moving
+                    if abs(tg().get(name, (0, -99))[1] - y) > 1:
+                        continue
+                    s.click_xy(x, y); time.sleep(1.5)
+                    open_menu()  # the drawer closes on a click and the menu/tree snapshot is only fresh while it is drawn
+                    return
+                # Since c170q the folders, views and Storage share ONE scroll area under the pinned top button: wheel the
+                # middle of the drawer (a wheel at y=70 hit the pinned slot). The top button must never move.
+                nt = t.get("photos:menu:upload"); assert nt, "no photos:menu:upload target in the drawer"
+                top0 = top0 or nt
+                assert abs(nt[1] - top0[1]) < 2, f"photos:menu:upload moved while the drawer scrolled: {top0} -> {nt}"
+                wy = 430
                 s.pg.mouse.move(t[P + ":menu:drawer"][0], wy); s.pg.mouse.wheel(0, 200 if y > 790 or fy0 <= y <= fy1 else -200); time.sleep(0.6)
             raise AssertionError(f"{name} at y={y:.0f} never came into view outside the folders part ({fy0:.0f}-{fy1:.0f}) of the drawer")
         if narrow:
@@ -113,8 +139,7 @@ def main():
         rec("gate: no subfolders -> switch greyed on This folder", isinstance(hs, dict) and hs.get("enabled") is False and hs.get("side") == "This folder", str(hs))
         rec("2 no view highlighted", menu().get("view") is None, str(menu().get("view")))
         s.shot(f"{br}-{w}-deep")
-        if narrow:
-            s.click_text("photos:menu"); time.sleep(2)
+        open_menu()
         vclick("photos:menu:view:all"); time.sleep(2)
         rec("3 All photos highlighted", menu().get("view") == "all" and tree().get("selected") is None, str(menu()))
         s.shot(f"{br}-{w}-all")
@@ -124,8 +149,8 @@ def main():
         rec("3 Albums highlighted", menu().get("view") == "albums")
         head = lambda: (s.snapshot("home.photos") or {}).get("head") or {}
         def open_row(rid):
-            if narrow and f"photos:tree:row:{rid}" not in tg():
-                s.click_text("photos:menu"); time.sleep(2)
+            if narrow:
+                drawer_row(f"photos:tree:row:{rid}"); time.sleep(3); return True
             if f"photos:tree:row:{rid}" not in tg():
                 return False
             s.reach(f"photos:tree:row:{rid}", fclip()); time.sleep(1.5)  # let the wheel's smooth scroll settle

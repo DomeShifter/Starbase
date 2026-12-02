@@ -77,16 +77,42 @@ def main():
             view, and a click could land on a folder row instead). A view row under the folders part = FAIL."""
             if not narrow:
                 s.click_text(name, clip=dclip()); return
+            top0 = None
             for _ in range(15):
                 t, z = tg(), s.snapshot("target_sizes") or {}
                 assert name in t and P + ":menu:drawer" in t, f"no {name} / drawer target"
                 x, y = t[name]; c, fz = t.get(P + ":menu:folders"), z.get(P + ":menu:folders")
                 fy0, fy1 = (c[1] - fz[1] / 2, c[1] + fz[1] / 2) if c and fz else (0, 0)
                 if 70 <= y <= 790 and not (fy0 <= y <= fy1):
-                    s.click_xy(x, y); return
-                wy = fy1 + 15 if fy1 + 15 < 790 else max(70, fy0 - 15)
+                    time.sleep(0.5)  # the wheel scroll animates: click only once the row has stopped moving
+                    if abs(tg().get(name, (0, -99))[1] - y) > 1:
+                        continue
+                    s.click_xy(x, y); time.sleep(1.5)
+                    open_menu()  # the drawer closes on a click and the menu/tree snapshot is only fresh while it is drawn
+                    return
+                # Since c170q the folders, views and Storage share ONE scroll area under the pinned top button: wheel the
+                # middle of the drawer (a wheel at y=70 hit the pinned slot). The top button must never move.
+                nt = t.get("drive:menu:new"); assert nt, "no drive:menu:new target in the drawer"
+                top0 = top0 or nt
+                assert abs(nt[1] - top0[1]) < 2, f"drive:menu:new moved while the drawer scrolled: {top0} -> {nt}"
+                wy = 430
                 s.pg.mouse.move(t[P + ":menu:drawer"][0], wy); s.pg.mouse.wheel(0, 200 if y > 790 or fy0 <= y <= fy1 else -200); time.sleep(0.6)
             raise AssertionError(f"{name} at y={y:.0f} never came into view outside the folders part ({fy0:.0f}-{fy1:.0f}) of the drawer")
+        def drawer_row(name):
+            """640: bring a folder row of the drawer's one scroll area into view (wheel from the top down), then click it.
+            A row that never shows = FAIL (no silent skip: the old `if row in tg()` skipped off-screen rows)."""
+            if not narrow:
+                s.click_text(name, clip=fclip()); return
+            s.pg.mouse.move(tg()[P + ":menu:drawer"][0], 430); s.pg.mouse.wheel(0, -20000); time.sleep(1)
+            for _ in range(40):
+                t = tg()
+                if name in t and 150 <= t[name][1] <= 780:
+                    y = t[name][1]; time.sleep(0.5)
+                    if abs(tg().get(name, (0, -99))[1] - y) <= 1:
+                        s.click_xy(t[name][0], y); return
+                    continue
+                s.pg.mouse.move(t[P + ":menu:drawer"][0], 430); s.pg.mouse.wheel(0, 200); time.sleep(0.6)
+            raise AssertionError(f"{name} never came into view in the drawer")
         def open_menu():
             if narrow and "drive:tree:row:m:ada" not in tg():
                 s.click_text("drive:menu"); time.sleep(2)
@@ -136,6 +162,8 @@ def main():
         rec("4 Recent highlighted, no folder highlighted", menu().get("view") == "recent" and tree().get("selected") is None, [menu().get("view"), tree().get("selected")])
         back = "drive:nav:arrow_back" if "drive:nav:arrow_back" in tg() else None  # the toolbar's Back
         if back:
+            if narrow and "drive:menu:drawer" in tg():
+                s.pg.keyboard.press("Escape"); time.sleep(1)  # the toolbar sits under the open drawer's scrim
             s.click_text(back); time.sleep(3)
         open_menu()
         ex = tree().get("expanded") or []
@@ -158,8 +186,8 @@ def main():
             open_menu()
             if row and row.startswith("m:ada/") and "drive:tree:toggle:m:ada" in tg() and "m:ada" not in (tree().get("expanded") or []):
                 s.click_text("drive:tree:toggle:m:ada", clip=fclip()); time.sleep(2); open_menu()
-            if row and f"drive:tree:row:{row}" in tg():
-                s.click_text(f"drive:tree:row:{row}", clip=fclip()); time.sleep(3)
+            assert row, "no view-only shared row found for step 10"
+            drawer_row(f"drive:tree:row:{row}"); time.sleep(3)
             hd = tree().get("head") or {}
             if want_chip == "Can view":
                 rec("10 view-only: chip Can view, Share off with a reason", hd.get("chip") == "Can view" and bool(tree().get("share_blocked")) and bool(hd.get("reason")), [row, hd, tree().get("share_blocked")])

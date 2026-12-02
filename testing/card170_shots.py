@@ -25,7 +25,7 @@ FRAMES = [
 
 
 def shoot(base, theme, frames, user="ada"):
-    with Session("chromium", base=base, theme=theme) as s:
+    with Session(os.environ.get("BROWSER") or "chromium", base=base, theme=theme) as s:
         tg = lambda: s.snapshot("targets") or {}
         s.sign_in(user)
         for f, app, _, w, h, what in frames:
@@ -71,8 +71,8 @@ def shoot(base, theme, frames, user="ada"):
 def main():
     a = [x for x in sys.argv[1:] if x != "--remote"]
     if "--remote" not in sys.argv:
-        sys.exit(starbase_ui.ship_and_run(os.path.abspath(__file__), a[:1], "/tmp/c170u-shots", shots_to=a[1],
-                                         env=f"FRAMES={os.environ.get('FRAMES', '')} DUMP={os.environ.get('DUMP', '')}"))
+        sys.exit(starbase_ui.ship_and_run(os.path.abspath(__file__), a[:1], f"/tmp/c170u-shots-{os.getpid()}", shots_to=a[1],
+                                         env=f"FRAMES={os.environ.get('FRAMES', '')} DUMP={os.environ.get('DUMP', '')} BROWSER={os.environ.get('BROWSER', '')}"))
     base = a[0]
     only = os.environ.get("FRAMES", "").split(",") if os.environ.get("FRAMES") else None
     pick = [x for x in FRAMES if not only or x[0] in only]
