@@ -133,8 +133,8 @@ starsheets/app/src/home/photos/locked.rs raw-loading 2
 starsheets/app/src/home/photos/map.rs text-size 1
 starsheets/app/src/home/photos/people.rs raw-colour 1
 starsheets/app/src/home/photos/people.rs raw-loading 2
-starsheets/app/src/home/photos/people.rs raw-textbox 1
 starsheets/app/src/home/photos/people.rs text-size 1
+starsheets/app/src/home/photos/people_naming.rs raw-textbox 1
 starsheets/app/src/home/photos/pick.rs raw-colour 4
 starsheets/app/src/home/photos/pick.rs raw-loading 1
 starsheets/app/src/home/photos/pick.rs text-size 1
