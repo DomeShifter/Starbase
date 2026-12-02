@@ -89,6 +89,47 @@ pub fn loading_tiles(ui: &mut Ui, look: &Look, rows: usize, row_h: f32) -> Vec<(
     vec![("page:loading-tiles".to_string(), egui::Rect::from_min_max(start, egui::pos2(start.x + width, ui.cursor().top())))]
 }
 
+/// A thin progress line (scan progress, card 182 frame 7.5): `width` wide, 4 px tall, rounded,
+/// the track in the hover grey and the done part (`done`, 0..1) in the accent. Returns its rect.
+pub fn progress_line(ui: &mut Ui, look: &Look, width: f32, done: f32) -> egui::Rect {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, PROGRESS_H), egui::Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, CornerRadius::same(2), look.hover);
+    let mut part = rect;
+    part.set_width(width * done.clamp(0.0, 1.0));
+    if part.width() > 0.0 {
+        p.rect_filled(part, CornerRadius::same(2), look.accent);
+    }
+    rect
+}
+
+/// The height of a [`progress_line`].
+pub const PROGRESS_H: f32 = 4.0;
+
+/// Grey placeholder cards while a list of round-faced cards loads (Photos People, card 182
+/// frame 7.5): `rows` rows of as many `card` sized cells as fit, each a grey circle `face`
+/// across with two short grey bars under it (name, count), no words. Returns the area drawn.
+pub fn loading_cards(ui: &mut Ui, look: &Look, rows: usize, card: egui::Vec2, face: f32) -> egui::Rect {
+    let width = ui.available_width();
+    let gap = space::S;
+    let per_row = (((width + gap) / (card.x + gap)).floor() as usize).max(1);
+    let start = ui.cursor().min;
+    for _ in 0..rows {
+        let (rect, _) = ui.allocate_exact_size(vec2(width, card.y + gap), egui::Sense::hover());
+        let p = ui.painter_at(rect);
+        for i in 0..per_row {
+            let left = rect.left() + i as f32 * (card.x + gap);
+            let centre = egui::pos2(left + card.x / 2.0, rect.top() + space::M + face / 2.0);
+            p.circle_filled(centre, face / 2.0, look.hover);
+            let bar = |top: f32, w: f32, h: f32| egui::Rect::from_center_size(egui::pos2(centre.x, top + h / 2.0), vec2(w, h));
+            let top = centre.y + face / 2.0 + space::S;
+            p.rect_filled(bar(top, 70.0, 12.0), CornerRadius::same(2), look.hover);
+            p.rect_filled(bar(top + 12.0 + space::XS + 2.0, 50.0, 10.0), CornerRadius::same(2), look.hover);
+        }
+    }
+    egui::Rect::from_min_max(start, egui::pos2(start.x + width, ui.cursor().top()))
+}
+
 /// "Couldn't open this spreadsheet": a dim icon (a crossed-out cloud), `heading`, one `line` of
 /// what went wrong, a filled Try again and, when `second` is given, an outlined second action
 /// ("Go to Drive"). Targets: `page:error:retry`, `page:error:second`.
