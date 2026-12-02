@@ -117,13 +117,14 @@ pub(super) fn workspace(ui: &mut Ui, current: Workspace, photos: bool, enabled: 
         }
     }
     APPS_OPEN.with(|c| c.set(panel_open));
-    if !compact {
-        bar.add_space(house::S);
-        bar.add(
-            egui::Label::new(RichText::new(current.name()).size(17.0).line_height(Some(20.0)).color(theme::text()))
-                .wrap_mode(egui::TextWrapMode::Extend),
-        );
-    }
+    // The app's name beside the logo at every width (sidemenu mockup, 640 frame: "Drive",
+    // "Photos"); narrow, a little smaller in the [`COMPACT_BRAND_W`] box.
+    bar.add_space(house::S);
+    let name = bar.add(
+        egui::Label::new(RichText::new(current.name()).size(if compact { 16.0 } else { 17.0 }).line_height(Some(20.0)).color(theme::text()))
+            .truncate(),
+    );
+    house::target(ui.ctx(), "bar:app-name", name.rect);
     let usable = |app: Workspace| enabled && (app != Workspace::Photos || photos) && (app != Workspace::Slides || SLIDES.with(|c| c.get()));
     out.chosen.and_then(Workspace::of_slug).filter(|app| usable(*app) && (*app != current || matches!(app, Workspace::Drive)))
 }

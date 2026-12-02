@@ -620,8 +620,17 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
     };
     let top = ui.cursor().top();
     let mut event = None;
-    let body = |ui: &mut Ui, tree: &mut Tree, room: Option<f32>| {
+    // The drawer and a short window scroll the column as one piece, under the app's
+    // Upload/New button, which stays put at the top (card 170 sidemenu mockup, 640 frame).
+    let mut slot = Some(slot);
+    if one && let Some(slot) = slot.take() {
         slot(ui);
+    }
+    let pinned = ui.cursor().top() - top;
+    let body = |ui: &mut Ui, tree: &mut Tree, room: Option<f32>| {
+        if let Some(slot) = slot {
+            slot(ui);
+        }
         let find = if show_find { Some(menu_find_ui(ui, p, tree, &mut event)) } else { None };
         let find_id = find.unwrap_or(egui::Id::NULL);
         let e = match room {
@@ -706,7 +715,7 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
         tree.menu_bottom = if room.is_some() { ui.cursor().top().max(last) - bottom_from } else { 0.0 };
     };
     if one {
-        egui::ScrollArea::vertical().id_salt((p, "side_all")).auto_shrink([false, true]).max_height(menu.height).show(ui, |ui| body(ui, tree, None));
+        egui::ScrollArea::vertical().id_salt((p, "side_all")).auto_shrink([false, true]).max_height((menu.height - pinned).max(ROW_H * 3.0)).show(ui, |ui| body(ui, tree, None));
     } else {
         let storage_h = match menu.storage {
             Some(Some(_)) => starbase_design::ui::SIDE_ROW_TALL,
@@ -896,12 +905,17 @@ pub const DRAWER_BELOW: f32 = 760.0;
 pub const DRAWER_W: f32 = 320.0;
 /// The drawer starts under the top bar (mockup A 640).
 pub const DRAWER_TOP: f32 = 64.0;
+/// The drawer frame's margin on each side (house panel frame: 16 px).
+const DRAWER_PAD: f32 = 16.0;
 
 /// The narrow-window "Menu" button and, when `open`, a drawer over the left edge holding
 /// `contents` (pages first, then folders: the caller draws them in that order). Escape, the
-/// "Close" button or a click outside closes it. Shared by Drive and Photos.
-/// Targets `<p>:menu`, `<p>:menu:close`.
-pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&mut Ui)) {
+/// "Close" button or a click outside closes it. Shared by Drive and Photos. `contents` gets the
+/// height left under the drawer's title, down to the window's bottom, and scrolls itself as one
+/// piece in it (the side menu does: [`Menu::drawer`]); the drawer adds no scroll area of its own,
+/// so no inner list can catch the wheel before the whole drawer has scrolled (card 170, 640 px).
+/// Targets `<p>:menu`, `<p>:menu:close`, `<p>:menu:drawer`.
+pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&mut Ui, f32)) {
     let b = ui.add(house::secondary("Menu").icon(crate::icons::icon("menu")).min_size(vec2(96.0, 36.0)));
     house::target(ui.ctx(), &format!("{p}:menu"), b.rect);
     if b.clicked() {
@@ -920,8 +934,8 @@ pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&m
     ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique((p, "menu_dim")))).rect_filled(dim, 0.0, house::scrim());
     let area = egui::Area::new(egui::Id::unique((p, "menu_drawer"))).order(egui::Order::Foreground).fixed_pos(rect.min).show(&ctx, |ui| {
         house::panel_frame().show(ui, |ui| {
-            ui.set_min_size(rect.size() - vec2(32.0, 32.0));
-            ui.set_max_width(rect.width() - 32.0);
+            ui.set_min_size(rect.size() - vec2(2.0 * DRAWER_PAD, 2.0 * DRAWER_PAD));
+            ui.set_max_width(rect.width() - 2.0 * DRAWER_PAD);
             let close = ui
                 .horizontal(|ui| {
                     ui.label(RichText::new("Menu").size(house::SEARCH_TEXT).strong().color(theme::text()));
@@ -933,9 +947,13 @@ pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&m
                 *open = false;
             }
             ui.add_space(house::S);
-            egui::ScrollArea::vertical().id_salt((p, "menu_scroll")).show(ui, contents);
+            // The frame's inner bottom edge is the window's bottom less the frame's margin.
+            let room = (rect.bottom() - DRAWER_PAD - ui.cursor().top()).max(ROW_H * 3.0);
+            ui.set_max_height(rect.height() - 2.0 * DRAWER_PAD);
+            contents(ui, room);
         })
     });
+    house::target(&ctx, &format!("{p}:menu:drawer"), area.response.rect);
     let outside = ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|q| !area.response.rect.contains(q)));
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) || outside {
         *open = false;
@@ -1375,7 +1393,7 @@ mod tests {
         fn harness() -> Harness<'static, St> {
             let mut h = Harness::builder().with_size(vec2(640.0, 600.0)).build_ui_state(
                 |ui, st: &mut St| {
-                    drawer_ui(ui, "photos", &mut st.open, |ui| {
+                    drawer_ui(ui, "photos", &mut st.open, |ui, _| {
                         if ui.add(house::link("Library")).clicked() {
                             st.pages += 1;
                         }
@@ -1785,6 +1803,48 @@ mod tests {
             let m = &h.state().tree.menu;
             assert!(m.one_scroll && !m.views_in_sight, "{m:?}");
             assert!(!h.state().tree.more_below);
+        }
+
+        /// Card 170 at 640 × 800: the real drawer with 30 folders. Wheeling over the folders
+        /// scrolls the whole drawer down to Recent and Storage (no inner list keeps the wheel),
+        /// and the New slot stays pinned at the top.
+        #[test]
+        fn the_drawer_wheels_down_to_storage_with_new_pinned() {
+            let mut h = Harness::builder().with_size(vec2(640.0, 800.0)).with_accessibility_check(false).build_ui_state(
+                |ui, m: &mut M| {
+                    let mut open = true;
+                    drawer_ui(ui, "drive", &mut open, |ui, room| {
+                        let views = [ViewRow { key: "recent", label: "Recent", icon: "schedule", count: None }];
+                        let menu = Menu { views: &views, view: m.view, storage: Some(Some("412 GB used of 2 TB")), height: room, drawer: true };
+                        let e = side_menu(ui, "drive", &mut m.tree, menu, |ui| {
+                            let r = ui.add(house::secondary("New"));
+                            house::target(ui.ctx(), "drive:new", r.rect);
+                        });
+                        m.ev.extend(e);
+                    });
+                },
+                M { tree: many(30), view: None, drawer: true, ev: Vec::new() },
+            );
+            h.run_steps(3);
+            let new_y = y(&h, "drive:new");
+            assert!(y(&h, "drive:menu:storage") > 800.0, "storage starts below the window");
+            let over = egui::pos2(160.0, 400.0);
+            for _ in 0..20 {
+                h.event(egui::Event::PointerMoved(over));
+                h.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -400.0),
+                    modifiers: Default::default(),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                });
+                h.run_steps(2);
+            }
+            let storage = house::target_rect(&h.ctx, "drive:menu:storage").expect("storage drawn");
+            assert!(storage.bottom() <= 800.0 + 0.5, "Storage reached: {storage:?}");
+            assert!(y(&h, "drive:menu:view:recent") < 800.0);
+            assert!((y(&h, "drive:new") - new_y).abs() < 0.5, "New stays put");
+            assert!(h.state().tree.menu.views_in_sight);
         }
 
         /// F loading frame: rows without counts, a spinner in place of the icon, nothing breaks.
