@@ -699,10 +699,23 @@ impl Home {
         let mut parts = vec!["Library".to_string()];
         let mut paths = vec![root.clone()];
         if !library {
-            let base = self.photo_extras.iter().find(|e| under(&current, e) && !under(e, &root)).cloned().unwrap_or_else(|| root.clone());
+            // A folder outside My files: its added server folder, or the menu row holding it (a
+            // folder shared with me, an Everyone's account), else the crumbs said "My files".
+            row = (!under(&current, &root)).then(|| self.photo_row_of(&current)).flatten();
+            let base = self
+                .photo_extras
+                .iter()
+                .find(|e| under(&current, e) && !under(e, &root))
+                .cloned()
+                .or_else(|| row.as_ref().map(|r| r.0.clone()))
+                .unwrap_or_else(|| root.clone());
             let mut at = base.clone();
             // Library › My files › … (mockup A); a server folder: Library › its name › ….
-            parts.push(if base == root { "My files".to_string() } else { name_of(&base).to_string() });
+            parts.push(match &row {
+                _ if base == root => "My files".to_string(),
+                Some((id, name)) if *id == base => name.clone(),
+                _ => name_of(&base).to_string(),
+            });
             paths.push(base.clone());
             for seg in current.strip_prefix(&base).unwrap_or("").split('/').filter(|s| !s.is_empty()) {
                 at = format!("{at}/{seg}");
@@ -717,8 +730,11 @@ impl Home {
         let counts = self.photos.counts.as_ref();
         let here = counts.map_or(self.photos.pics.len() as u64, |c| c.get(&current).copied().unwrap_or(0));
         let all = counts.map(|c| c.iter().filter(|(k, _)| under(k, &current)).map(|(_, n)| *n).sum::<u64>());
-        let count = (!library).then(|| foldertree::count_line(side, here, all, ("picture", "pictures"), foldertree::Who::Me));
-        let empty = !library && foldertree::is_empty(here, all);
+        // A shared/Everyone's row's folder is not in my library's counts: no number rather than a
+        // wrong "Empty" (its pictures are there, just not counted for me).
+        let counted = row.is_none() || counts.is_some_and(|c| c.keys().any(|k| under(k, &current)));
+        let count = (!library && counted).then(|| foldertree::count_line(side, here, all, ("picture", "pictures"), foldertree::Who::Me));
+        let empty = !library && counted && foldertree::is_empty(here, all);
         let access = (!library).then(|| self.access_of(&current));
         let title = parts.pop().unwrap_or_default();
         let why = access.and_then(|a| foldertree::share_blocked(a, foldertree::Load::Ready));

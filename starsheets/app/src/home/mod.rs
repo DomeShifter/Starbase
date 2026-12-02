@@ -1121,6 +1121,19 @@ impl Home {
         })
     }
 
+    /// The side-menu row (path, shown name) holding `path` outside My files, deepest first.
+    pub(in crate::home) fn photo_row_of(&self, path: &str) -> Option<(String, String)> {
+        self.photos
+            .ftree
+            .nodes
+            .iter()
+            .filter(|n| n.kind != crate::foldertree::Kind::MyFiles)
+            .map(|n| (n.id.strip_prefix("e:").unwrap_or(&n.id), n))
+            .filter(|(id, _)| !id.is_empty() && (path == *id || under(path, id)))
+            .max_by_key(|(id, _)| id.len())
+            .map(|(id, n)| (id.to_string(), n.name.clone()))
+    }
+
     /// Only folders from the selected tree. The account's mount registry is a
     /// container for granted roots, not a folder in either library.
     fn photo_nav_path(&self, root: &str, path: &str) -> bool {
@@ -2039,6 +2052,10 @@ mod photo_folder_tests {
         assert!(home.photo_folder_listed("ada", "bob/Bob trip/Day 1"));
         assert!(home.photo_folder_listed("ada", "cara/Holidays"));
         assert!(!home.photo_folder_listed("ada", "bob/Other"));
+        // The header names the row, not "My files" (card 170 verify c170h, 2026-12-02).
+        assert_eq!(home.photo_row_of("bob/Bob trip/Day 1"), Some(("bob/Bob trip".into(), "Bob trip".into())));
+        assert_eq!(home.photo_row_of("cara/Holidays"), Some(("cara".into(), "Cara".into())));
+        assert_eq!(home.photo_row_of("bob/Other"), None);
     }
 }
 
