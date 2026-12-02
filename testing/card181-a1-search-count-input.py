@@ -9,7 +9,11 @@ Per browser and width:
  2. Search box alignment (row 13): left of `photo-search` (centre - width/2 from target_sizes) equals the content
     panel's left edge (300 at 1280, 260 at 960), within 2 px. Compare a shot with mockup frame F5.
  3. Type "aldrin": count line says "3 pictures", tiles = 3, `photos:menu:folders` gone.
- 4. Clear the search: the old count is back and `photos:menu:folders` is back.
+ 3b. (design fix) Search results sit under day headings: home.photos.library.dated is true and
+    library.headings is non-empty. The count line's centre y (`photos:scope:count`) equals Slideshow's
+    (`photos:slideshow`) within 1 px, in the library and in the search. `photo-search:clear` (the X) is shown.
+ 4. Clear the search with the X (`photo-search:clear`): the box is empty, the old count is back and
+    `photos:menu:folders` is back; the X is gone.
  5. Bin (1280 only): select 2 pictures (photos:tile:0, ctrl photos:tile:1), Delete key: note says
     "2 pictures moved to the Bin" with Undo, count line drops by 2; then 1 picture: "Moved to the Bin", drops by 1.
 Shots: c181a1-<browser>-<w>-*.png. Exit 1 on any FAIL; missing data FAILS (never a silent pass)."""
@@ -67,6 +71,13 @@ def open_photos(s):
     s.open("drive"); time.sleep(1); s.hook("home:photos", on=True); time.sleep(2)
 
 
+def level(s, what):
+    """Row fix: the count line's centre is level with Slideshow's (within 1 px)."""
+    t = snap(s, "targets"); c, sl = t.get("photos:scope:count"), t.get("photos:slideshow")
+    if check(bool(c) and bool(sl), f"{what}: count line + Slideshow targets present"):
+        check(abs(float(c[1]) - float(sl[1])) <= 1.0, f"{what}: count centre y {float(c[1]):.1f} == Slideshow {float(sl[1]):.1f}")
+
+
 def run(s, b, w):
     s.pg.set_viewport_size({"width": w, "height": 800})
     open_photos(s)
@@ -80,16 +91,20 @@ def run(s, b, w):
         left = float(t["photo-search"][0]) - float(sz[0]) / 2
         edge = 300.0 if w >= 1100 else 260.0  # foldertree::left_width (HEAD_ONE_ROW)
         check(abs(left - edge) <= 2, f"{b} {w}: search box left {left:.1f} at panel edge {edge}")
+    level(s, f"{b} {w} library")
     s.shot(f"c181a1-{b}-{w}-library")
     s.click_text("photo-search"); s.pg.keyboard.type("aldrin", delay=40); time.sleep(2)
     p = ph(s); t = snap(s, "targets")
     check(p.get("count") == 3 and line(s) == "3 pictures", f"{b} {w}: search aldrin -> {line(s)!r}, tiles {p.get('count')}")
     check("photos:menu:folders" not in t, f"{b} {w}: folder switch hidden while searching")
+    lib = p.get("library") or {}
+    check(lib.get("dated") is True and bool(lib.get("headings")), f"{b} {w}: search results under day headings {lib.get('headings')}")
+    level(s, f"{b} {w} search")
+    check("photo-search:clear" in t, f"{b} {w}: clear X shown in the search box")
     s.shot(f"c181a1-{b}-{w}-search")
-    s.click_text("photo-search"); s.pg.keyboard.press("End")
-    for _ in range(8):
-        s.pg.keyboard.press("Backspace"); time.sleep(0.1)
-    time.sleep(1.5)
+    s.click_text("photo-search:clear"); time.sleep(1.5)
+    check(not (ph(s).get("query") or ""), f"{b} {w}: X emptied the search ({ph(s).get('query')!r})")
+    check("photo-search:clear" not in snap(s, "targets"), f"{b} {w}: X gone once empty")
     check(line(s) == plural(full), f"{b} {w}: cleared -> {line(s)!r}")
     check("photos:menu:folders" in snap(s, "targets"), f"{b} {w}: folder switch back after clearing")
     if w != 1280:

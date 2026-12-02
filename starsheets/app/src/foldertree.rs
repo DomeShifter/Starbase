@@ -1186,7 +1186,10 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
             ui.ctx().data_mut(|d| d.insert_temp(show_w_id, w));
         }
     };
-    ui.horizontal(body);
+    // One fixed-height row, every part centred on it: a plain `horizontal` centres the count line
+    // in a shorter row than the 36 px buttons, leaving it ~7 px above Slideshow (card 181 F5).
+    let row_h = ui.spacing().interact_size.y.max(starbase_design::current::size::BUTTON_HEIGHT);
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), row_h), egui::Layout::left_to_right(egui::Align::Center), body);
     if let Some(note) = &head.note {
         ui.add_space(house::S);
         let r = starbase_design::ui::notice_strip(ui, theme::look(), crate::icons::icon("visibility"), note);
@@ -1277,6 +1280,43 @@ mod tests {
         h.run();
         h.run();
         (crate::house::targets(&h.ctx), crate::house::target_sizes(&h.ctx))
+    }
+
+    /// Card 181 F5: All photos' row (count line + Slideshow, no switch/chip/Share): the count
+    /// line's centre is level with Slideshow's, within 1 px, at 1280 and 960.
+    #[test]
+    fn kittest_card181_count_level_with_slideshow() {
+        for (window, content) in [(1280.0, 960.0), (960.0, 640.0)] {
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(window, 300.0)).with_accessibility_check(false).build_ui(|ui| {
+                ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                let rect = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(content, 280.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    super::head_ui(
+                        ui,
+                        "photos",
+                        super::Head {
+                            crumbs: &[],
+                            title: "All photos",
+                            access: None,
+                            count: Some("3 pictures".into()),
+                            scope: None,
+                            subfolders: false,
+                            share: None,
+                            slideshow: Some(true),
+                            empty: false,
+                            reason: None,
+                            note: None,
+                        },
+                    );
+                });
+            });
+            h.run();
+            h.run();
+            h.run();
+            let c = crate::house::targets(&h.ctx);
+            let y = |k: &str| c[k][1].as_f64().unwrap_or_else(|| panic!("no {k}: {c}"));
+            assert!((y("photos:scope:count") - y("photos:slideshow")).abs() <= 1.0, "at {window}: count not level with Slideshow: {c}");
+        }
     }
 
     #[test]
