@@ -1033,7 +1033,7 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
                     let changed = scope_ui(ui, p, &mut scope, enabled);
                     if !head.subfolders {
                         let r = ui.min_rect();
-                        ui.interact(r, ui.id().with("no_sub"), Sense::hover()).on_hover_text("This folder has no subfolders");
+                        ui.interact(r, ui.scope_id().with("no_sub"), Sense::hover()).on_hover_text("This folder has no subfolders");
                     }
                     changed
                 })
