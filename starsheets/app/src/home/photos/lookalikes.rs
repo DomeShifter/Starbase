@@ -352,7 +352,7 @@ impl PhotoMode {
         let mut act = None;
         let (tile, _) = ui.allocate_exact_size(vec2(TILE_W, TILE_H), Sense::hover());
         let rect = egui::Rect::from_min_size(tile.min, vec2(TILE_W, PIC_H));
-        let resp = ui.interact(rect, ui.id().with(("look-pic", gi, pi)), Sense::click());
+        let resp = ui.interact(rect, egui::Id::new(("look-pic", gi, pi)), Sense::click());
         house::target(&ctx, &format!("look:pic:{gi}:{pi}"), rect);
         let painter = ui.painter_at(tile);
         painter.rect_filled(rect, 8, theme::menu_hover());
