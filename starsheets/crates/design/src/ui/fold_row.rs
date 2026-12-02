@@ -37,16 +37,13 @@ pub fn fold_row(ui: &mut Ui, look: &Look, title: &str, note: &str, open: &mut bo
     if r.clicked() {
         *open = !*open;
     }
-    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, *open, title));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
     r
 }
 
 /// The tinted, rounded card that holds one question in a list ("Is this Sam?" with Yes / No).
 pub fn question_card(look: &Look) -> Frame {
-    Frame::new()
-        .fill(look.hover)
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::symmetric(14, space::M as i8))
+    Frame::new().fill(look.hover).corner_radius(CornerRadius::same(14)).inner_margin(Margin::symmetric(14, space::M as i8))
 }
 
 /// A question card's title and muted line under it ("Is this Sam?", "14 pictures").
