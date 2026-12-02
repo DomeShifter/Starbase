@@ -715,7 +715,7 @@ mod tests {
         home.people.insert("bob".into(), Person { name: "Sam".into() });
         home.view = Some(View::Shared(Some("bob/x".into())));
         let h = row_ui(home);
-        assert!(h.query_by_label("Only people who can change this folder can share it").is_some());
+        assert!(h.query_by_label("Share is off: only people who can change this folder can share it.").is_some());
         assert!(h.query_by_label("Share").is_some());
         // Card 170: the owner in the count line, and the note under the chip row.
         assert!(h.query_by_label("1 item · owner Sam").is_some());

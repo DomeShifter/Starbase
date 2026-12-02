@@ -89,7 +89,8 @@ pub(super) fn apps_open() -> bool {
 #[cfg(target_arch = "wasm32")]
 pub(super) fn workspace(ui: &mut Ui, current: Workspace, photos: bool, enabled: bool) -> Option<Workspace> {
     let compact = ui.available_width() < 740.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(if compact { 52.0 } else { LEFT - 24.0 }, 48.0), egui::Sense::hover());
+    // Narrow (640): the logo and the app's name still show (mockup frames 06/08), just less room.
+    let (rect, _) = ui.allocate_exact_size(vec2(if compact { COMPACT_BRAND_W } else { LEFT - 24.0 }, 48.0), egui::Sense::hover());
     let mut bar =
         ui.new_child(egui::UiBuilder::new().id_salt("workspace_title").max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
     let logo = starbase_design::topbar::app_logo(current.slug(), starbase_design::topbar::LOGO);
@@ -130,7 +131,7 @@ pub(super) fn workspace(ui: &mut Ui, current: Workspace, photos: bool, enabled: 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn brand(ui: &mut Ui, logo: Option<egui::Image<'static>>, name: &str, target: Option<&str>) {
     let compact = ui.available_width() < 740.0;
-    let width = if compact { 52.0 } else { LEFT - 32.0 };
+    let width = if compact { COMPACT_BRAND_W } else { LEFT - 32.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(width, 48.0), egui::Sense::hover());
     let mut title =
         ui.new_child(egui::UiBuilder::new().id_salt("workspace_title").max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -140,11 +141,12 @@ pub(super) fn brand(ui: &mut Ui, logo: Option<egui::Image<'static>>, name: &str,
             house::target(ui.ctx(), target, image.rect);
         }
     }
-    if !compact {
-        title.add_space(house::S);
-        title.label(RichText::new(name).size(22.0).color(theme::text()));
-    }
+    title.add_space(house::S);
+    title.add(egui::Label::new(RichText::new(name).size(if compact { 18.0 } else { 22.0 }).color(theme::text())).truncate());
 }
+
+/// The logo and app name's width below 740 px (room for "Photos" beside the 36 px logo).
+pub(super) const COMPACT_BRAND_W: f32 = 140.0;
 
 /// A blue pill with an icon and a word in a top bar (Kanban's "New column").
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
