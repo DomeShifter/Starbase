@@ -273,6 +273,7 @@ pub(super) fn brand(ui: &mut Ui, logo: Option<egui::Image<'static>>, name: &str,
 }
 
 /// A blue pill with an icon and a word in a top bar (Kanban's "New column").
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(super) fn pill_button(ui: &mut Ui, target: &str, icon: &str, word: &str) -> egui::Response {
     let look = theme::look();
     let label = RichText::new(word).size(15.0).color(look.on_accent);

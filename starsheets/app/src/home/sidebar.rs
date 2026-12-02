@@ -57,7 +57,7 @@ impl Home {
         let here = self.here();
         if self.view_only() {
             // A folder I can only view: New is greyed; the reason is the line under the title.
-            let r = ui.add_enabled_ui(false, |ui| drive_new_button(ui)).inner;
+            let r = ui.add_enabled_ui(false, drive_new_button).inner;
             r.on_disabled_hover_text("You can only view this folder");
             return;
         }
