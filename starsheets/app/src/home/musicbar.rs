@@ -290,11 +290,8 @@ impl MusicBar {
                         if round_button(ui, "queue_music", "Queue", "music_queue") {
                             act = Some(Act::ToggleQueue);
                         }
-                        ui.spacing_mut().slider_width = 90.0;
-                        style_slider(ui);
                         let mut v = self.vol;
-                        let r = ui.add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(false).trailing_fill(true));
-                        r.widget_info(|| egui::WidgetInfo::slider(true, v as f64, "Volume"));
+                        let r = slider("Volume", 0.0, 1.0).width(90.0).show(ui, &mut v);
                         house::target(&ctx, "music_volume", r.rect);
                         if r.changed() {
                             act = Some(Act::Volume(v));
@@ -305,10 +302,9 @@ impl MusicBar {
                         ui.add_space(14.0);
                         ui.label(RichText::new(clock(self.dur)).size(house::NOTE).color(DIM));
                         let w = (ui.available_width() - 48.0).max(60.0);
-                        ui.spacing_mut().slider_width = w;
-                        let mut p = self.pos;
-                        let r = ui.add(egui::Slider::new(&mut p, 0.0..=self.dur.max(1.0)).show_value(false).trailing_fill(true));
-                        r.widget_info(|| egui::WidgetInfo::slider(true, p, "Position"));
+                        let mut p = self.pos as f32;
+                        let r = slider("Position", 0.0, self.dur.max(1.0) as f32).width(w).show(ui, &mut p);
+                        let p = f64::from(p);
                         house::target(&ctx, "music_seek", r.rect);
                         if r.changed() {
                             act = Some(Act::Seek(p));
@@ -442,14 +438,9 @@ fn round_button(ui: &mut Ui, icon: &str, tip: &str, target: &str) -> bool {
     r.clicked()
 }
 
-/// A white-on-grey slider for the black bar.
-fn style_slider(ui: &mut Ui) {
-    let v = ui.visuals_mut();
-    v.selection.bg_fill = Color32::WHITE;
-    v.widgets.inactive.bg_fill = Color32::from_gray(70);
-    v.widgets.hovered.bg_fill = Color32::from_gray(90);
-    v.widgets.active.bg_fill = Color32::from_gray(90);
-    v.widgets.inactive.fg_stroke.color = Color32::WHITE;
+/// The bar's sliders: the shared slider, filled from the left in white on a grey rail.
+fn slider(name: &str, min: f32, max: f32) -> starbase_design::ui::Slider<'_> {
+    starbase_design::ui::Slider::new(name, min, max).fill(starbase_design::ui::Fill::Left).colours(Color32::from_gray(70), Color32::WHITE)
 }
 
 /// Asks the server for the song's tags (title, artist) once.

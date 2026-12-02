@@ -1318,41 +1318,7 @@ impl Shell {
         if self.flags.words {
             self.word_count.ui(app, ui.ctx());
         }
-        self.pages_control(app, ui.ctx());
         self.flags.sync(before);
-    }
-
-    /// The small "pages side by side" switch at the bottom right, as Word's status bar has: one
-    /// page, two, or as many as fit (View › Pages side by side). Print layout only.
-    fn pages_control(&mut self, app: &mut WordApp, ctx: &egui::Context) {
-        if app.session.view.mode != wordcraft_engine::layout::ViewMode::Print || app.session.view.read_mode {
-            return;
-        }
-        let mut picked = None;
-        egui::Area::new(egui::Id::unique("stardocs_pages_side_by_side"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-24.0, -16.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).inner_margin(egui::vec2(6.0, 3.0)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        let choices =
-                            [(Pages::One, "1", "one page per row"), (Pages::Two, "2", "two pages"), (Pages::Auto, "Auto", "as many as fit")];
-                        for (p, label, tip) in choices {
-                            let text = egui::RichText::new(label).size(12.0);
-                            let r = ui.selectable_label(self.flags.pages == p, text).on_hover_text(format!("Pages side by side: {tip}"));
-                            target(ui.ctx(), &format!("pages {label}"), r.rect);
-                            if r.clicked() {
-                                picked = Some(p);
-                            }
-                        }
-                    });
-                });
-            });
-        if let Some(p) = picked {
-            self.flags.pages = p;
-            p.choose(app);
-        }
     }
 
     /// View › Comments options › Show comment side-bar: Comments in the shared right-hand side
@@ -2013,17 +1979,16 @@ fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
         Mode::Suggesting => ("rate_review", "Suggesting"),
         Mode::Editing => ("edit", "Editing"),
     };
-    let text = RichText::new(label).size(14.0).color(chrome_palette().text_dim);
-    let button = match icons::icon(icon) {
-        Some(img) => Button::image_and_text(img, text),
-        None => Button::new(text),
-    };
+    let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+    let button = starbase_design::ui::dropdown_button(look, icons::icon(icon), label, 116.0);
     if !may_edit {
         let why = if commenting { "You can comment on this document but not change it" } else { "You can view this document but not change it" };
-        ui.add_enabled(false, button).on_disabled_hover_text(why);
+        let r = ui.add_enabled(false, button).on_disabled_hover_text(why);
+        target(ui.ctx(), "mode:dropdown", r.rect);
         return;
     }
-    let r = ui.add(button.corner_radius(4.0).min_size(vec2(116.0, 28.0)));
+    let r = ui.add(button);
+    target(ui.ctx(), "mode:dropdown", r.rect);
     let tip = match mode {
         Mode::Viewing => "Viewing: read or print the final document",
         Mode::Suggesting => "Suggesting: your edits show as suggestions others can accept",
@@ -2042,7 +2007,9 @@ fn mode_switch(app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
                 Some(img) => Button::image_and_text(img, text),
                 None => Button::new(text),
             };
-            if ui.add(item.selected(to == mode).min_size(vec2(300.0, 44.0))).clicked() {
+            let row = ui.add(item.selected(to == mode).min_size(vec2(300.0, 44.0)));
+            target(ui.ctx(), &format!("mode:{title}"), row.rect);
+            if row.clicked() {
                 set_mode(app, to);
                 ui.close();
             }

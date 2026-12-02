@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 
-/// A stored folder path in words: "Starbase Drive › Pictures", or the assigned folder's own path.
+/// A stored folder path in words: "My files › Pictures", or the assigned folder's own path.
 /// The name of your own space in paths and the folder picker (one place, so a rename reaches all).
-pub const MY_SPACE: &str = "Starbase Drive";
+pub const MY_SPACE: &str = "My files";
 
 pub fn show_path(username: &str, path: &str) -> String {
     let words = |p: &str| p.replace('/', " › ");
@@ -22,7 +22,7 @@ pub fn show_path(username: &str, path: &str) -> String {
     }
 }
 
-/// Which place a stored path lives in ("" = your own Starbase Drive, otherwise an assigned folder's
+/// Which place a stored path lives in ("" = your own My files, otherwise an assigned folder's
 /// id) and the rest of the path below that place. The longest assigned folder wins.
 pub fn split_root(username: &str, mounts: &BTreeMap<String, String>, path: &str) -> (String, String) {
     let below = |root: &str| -> Option<String> {
@@ -61,8 +61,8 @@ mod tests {
 
     #[test]
     fn paths_read_in_words() {
-        assert_eq!(show_path("ada", "ada"), "Starbase Drive");
-        assert_eq!(show_path("ada", "ada/Pics/2024"), "Starbase Drive › Pics › 2024");
+        assert_eq!(show_path("ada", "ada"), "My files");
+        assert_eq!(show_path("ada", "ada/Pics/2024"), "My files › Pics › 2024");
         assert_eq!(show_path("ada", "ada/starbase-mounts/Media/Images/Avatars"), "Media › Images › Avatars");
         assert_eq!(show_path("ada", "ada/starbase-mounts/Media"), "Media");
         assert!(!show_path("ada", "ada/starbase-mounts/Study/").contains("starbase-mounts"));

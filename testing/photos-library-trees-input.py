@@ -124,7 +124,7 @@ def check(browser, testn):
             assert selected["roots"] == {"my_files": work, "photos": library}
             open_photos(session, library)
 
-            check_tree(session, "Starbase Drive", "my-files", work, work_child, library_child)
+            check_tree(session, "My files", "my-files", work, work_child, library_child)
             expect_picture(session, drive_picture, library_picture)
             drive_id = open_info(session, drive_picture)
             assert session.wait_text("viewer:info-panel")
@@ -161,7 +161,7 @@ def check(browser, testn):
                 assert state["roots"] == {"my_files": root, "photos": root}
                 open_photos(session, root)
                 assert "Photos" in targets(session)
-                assert "Starbase Drive" not in targets(session), "My Files appeared for an identical Photos root"
+                assert "My files" not in targets(session), "My Files appeared for an identical Photos root"
         finally:
             library_settings(session, initial["selected"])
 
