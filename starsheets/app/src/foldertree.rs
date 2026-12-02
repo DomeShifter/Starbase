@@ -715,7 +715,11 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
         tree.menu_bottom = if room.is_some() { ui.cursor().top().max(last) - bottom_from } else { 0.0 };
     };
     if one {
-        egui::ScrollArea::vertical().id_salt((p, "side_all")).auto_shrink([false, true]).max_height((menu.height - pinned).max(ROW_H * 3.0)).show(ui, |ui| body(ui, tree, None));
+        egui::ScrollArea::vertical()
+            .id_salt((p, "side_all"))
+            .auto_shrink([false, true])
+            .max_height((menu.height - pinned).max(ROW_H * 3.0))
+            .show(ui, |ui| body(ui, tree, None));
     } else {
         let storage_h = match menu.storage {
             Some(Some(_)) => starbase_design::ui::SIDE_ROW_TALL,
@@ -1840,8 +1844,9 @@ mod tests {
                 });
                 h.run_steps(2);
             }
-            let storage = house::target_rect(&h.ctx, "drive:menu:storage").expect("storage drawn");
-            assert!(storage.bottom() <= 800.0 + 0.5, "Storage reached: {storage:?}");
+            // Storage is a tall row (two lines): its middle at least half a row above the bottom.
+            let storage = y(&h, "drive:menu:storage");
+            assert!(storage <= 800.0 - starbase_design::ui::SIDE_ROW_TALL / 2.0 + 0.5, "Storage reached: {storage}");
             assert!(y(&h, "drive:menu:view:recent") < 800.0);
             assert!((y(&h, "drive:new") - new_y).abs() < 0.5, "New stays put");
             assert!(h.state().tree.menu.views_in_sight);
