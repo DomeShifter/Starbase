@@ -231,14 +231,14 @@ impl PhotoMode {
                 let like = if named(&from) { format!("most like {} first", from.name) } else { "most alike first".into() };
                 heading(ui, "People", &like);
                 let mut n = 0;
-                clicked = clicked.or(self.merge_tiles(ui, ctx, store, &people, face, &mut n));
+                clicked = clicked.take().or(self.merge_tiles(ui, ctx, store, &people, face, &mut n));
                 if people.is_empty() {
                     house::note(ui, if query.trim().is_empty() { "No named people yet." } else { "No names match." });
                 }
                 if !groups.is_empty() {
                     ui.add_space(house::M);
                     heading(ui, "Not named yet", &groups.len().to_string());
-                    clicked = clicked.or(self.merge_tiles(ui, ctx, store, &groups, face, &mut n));
+                    clicked = clicked.take().or(self.merge_tiles(ui, ctx, store, &groups, face, &mut n));
                 }
             });
             house::target(ctx, "people:merge-list", r.inner_rect);
@@ -384,6 +384,7 @@ fn heading(ui: &mut Ui, title: &str, note: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::kittest::Queryable;
 
     fn card(id: &str, name: &str, count: u64) -> Card {
         Card { id: id.into(), name: name.into(), count, ..Default::default() }
@@ -430,5 +431,65 @@ mod tests {
         assert_eq!(merged_words(&g, &sam), "Merged 14 pictures into Sam");
         assert_eq!(picker_title(&sam), "Who else is Sam?");
         assert_eq!(picker_title(&g), "Who else is this person?");
+    }
+
+    fn press(h: &mut egui_kittest::Harness<'_, PhotoMode>, target: &str) {
+        let c = house::targets(&h.ctx).get(target).cloned().unwrap_or_else(|| panic!("missing target {target}"));
+        let at = egui::pos2(c[0].as_f64().expect("x") as f32, c[1].as_f64().expect("y") as f32);
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(3);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(3);
+        }
+    }
+
+    fn picker(from: Card) -> egui_kittest::Harness<'static, PhotoMode> {
+        let store = Backend::default();
+        let mut p = PhotoMode::default();
+        p.alb.ppl.merge.from = Some(from);
+        p.alb.ppl.merge.alike = Some(vec![card("p2", "Mae", 1), card("p3", "Sam", 214), card("g2", "", 14)]);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(1280.0, 800.0))
+            .with_accessibility_check(false)
+            .build_ui_state(move |ui, p: &mut PhotoMode| p.merge_ui(ui.ctx(), &store), p);
+        // Fonts and the house theme before the first frame (as web.rs does).
+        crate::fonts::install();
+        h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
+        theme::install(&h.ctx);
+        h.run_steps(3);
+        h
+    }
+
+    /// Rendered: typing "Mae" leaves only Mae; Merge does nothing until a pick; the confirm
+    /// says what happens for a not-named group joining a named person.
+    #[test]
+    fn kittest_picker_filters_waits_for_a_pick_and_confirms() {
+        let mut h = picker(card("g1", "", 3));
+        assert!(house::targets(&h.ctx).get("people:pick:2").is_some(), "three tiles before typing");
+        press(&mut h, "people:merge-search");
+        h.event(egui::Event::Text("Mae".into()));
+        h.run_steps(3);
+        let t = house::targets(&h.ctx);
+        assert!(t.get("people:pick:0").is_some() && !t.get("people:pick:1").is_some(), "only Mae after typing Mae");
+        assert_eq!(h.state().alb.ppl.merge.test_state()["tiles"][0]["name"], "Mae");
+        press(&mut h, "people:merge-go");
+        assert!(!h.state().alb.ppl.merge.confirm, "Merge must wait for a pick");
+        press(&mut h, "people:pick:0");
+        assert_eq!(h.state().alb.ppl.merge.picked.as_deref(), Some("p2"));
+        press(&mut h, "people:merge-go");
+        assert!(h.state().alb.ppl.merge.confirm, "Merge after a pick opens the confirm");
+        assert!(h.query_by_label_contains("Merge into Mae?").is_some(), "confirm title");
+        assert!(h.query_by_label_contains("Join 3 pictures of this not-named group into Mae?").is_some(), "confirm body");
+    }
+
+    /// Rendered: a named person picked from a named page: the pick's name goes.
+    #[test]
+    fn kittest_confirm_for_two_named_people() {
+        let mut h = picker(card("p1", "Ada", 188));
+        press(&mut h, "people:pick:0");
+        press(&mut h, "people:merge-go");
+        assert!(h.query_by_label_contains("Merge into Ada?").is_some(), "confirm title");
+        assert!(h.query_by_label_contains("The name Mae goes.").is_some(), "confirm body");
     }
 }
