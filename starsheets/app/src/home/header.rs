@@ -232,7 +232,8 @@ pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &st
             .frame(egui::Frame::NONE)
             .margin(vec2(0.0, 0.0))
             .min_size(vec2(0.0, 24.0))
-            .desired_width((width - 57.0 - clear_room).max(40.0));
+            // What is left of the bar after the icon (and the X): the bar keeps one width with or without text.
+            .desired_width((ui.available_width() - clear_room).max(40.0));
         let input = ui.add(field);
         house::target(ui.ctx(), target, input.rect);
         if let Some(x) = starbase_design::ui::search_clear(ui, theme::look(), text) {

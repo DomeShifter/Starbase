@@ -377,7 +377,8 @@ impl Home {
         let ctx = ui.ctx().clone();
         // The Photos tab's folder header has "▶ Slideshow" (mockup frame 00): not twice.
         let items = view_items(true, !pm.pics.is_empty() && (pm.alb.tab != Tab::Photos || pm.slideshow_in_menu));
-        let lit = pm.shell.filtering();
+        // Lit only while a View option (Type) narrows the grid: a search shows in its own box (mockup F5).
+        let lit = pm.shell.types.iter().any(|t| *t);
         let top = ui.max_rect().right_top();
         let rect = egui::Rect::from_min_max(top - vec2(house::BUTTON_HEIGHT, 0.0), top + vec2(0.0, house::BUTTON_HEIGHT));
         let mut row =
