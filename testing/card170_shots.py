@@ -17,11 +17,14 @@ FRAMES = [
     ("06", "photos", "dark", 640, 480, "drawer"), ("07", "photos", "dark", 640, 480, "drawer-end"),
     ("08", "drive", "light", 640, 480, "drawer"),
     ("09", "drive", "light", 960, 720, "home"), ("10", "drive", "light", 960, 720, "home-bob"),
-    ("12", "drive", "light", 960, 720, "home"), ("13", "drive", "light", 1280, 800, "home"),
+    ("12", "drive", "light", 960, 720, "music"), ("13", "drive", "light", 1280, 800, "dissertation"),
     ("14", "photos", "dark", 960, 720, "loading"),
     ("11", "drive", "light", 1280, 800, "viewer"), ("15", "photos", "dark", 1280, 800, "all"),
     ("16", "drive", "light", 1280, 800, "bin"),
 ]
+
+
+MUSIC = "ada/starbase-mounts/Music"
 
 
 def shoot(base, theme, frames, user="ada"):
@@ -29,14 +32,32 @@ def shoot(base, theme, frames, user="ada"):
         tg = lambda: s.snapshot("targets") or {}
         s.sign_in(user)
         for f, app, _, w, h, what in frames:
+            held = []
+            if what == "music":
+                # Frame 12, simulated (a test server cannot have a real added folder, see card170_seed.py): the
+                # Drive list reply gains an added folder, and reading that folder fails, as a dead share does.
+                def unreachable(route):
+                    if "folder=" in route.request.url:
+                        return route.abort() if "starbase-mounts" in route.request.url else route.continue_()
+                    r = route.fetch(); body = r.json()
+                    body["extra_folders"] = (body.get("extra_folders") or []) + [MUSIC]
+                    route.fulfill(response=r, json=body)
+                s.pg.route("**/api/files*", unreachable)
             s.open("drive", path="/?test"); s.pg.set_viewport_size({"width": w, "height": h})
             s.pg.evaluate(f"localStorage.setItem('starbase_drive_dark', '{1 if theme == 'dark' else 0}')"); time.sleep(2)
             p = "photos" if app == "photos" else "drive"
-            if what == "loading":  # frame 14: shoot the first frames, before the counts arrive
-                s.hook("home:photos", on=True); time.sleep(0.3)
-                s.shot(f"live-{f}-{theme}"); print("shot", f, flush=True); continue
             # the Photos switch is remembered across reloads: set it for every frame (04/05 were Photos)
+            if what == "loading":  # frame 14: hold every Photos read from the switch on, so the loading look stays.
+                # Photos reads its library once (opening a folder later asks for nothing), so it cannot be a folder.
+                s.pg.route("**/api/photos*", lambda route: held.append(route))
             s.hook("home:photos", on=app == "photos"); time.sleep(3 if app == "photos" else 1)
+            if what == "loading":
+                assert held, f"frame {f}: Photos asked for no pictures, nothing was held (no loading look)"
+            def folders_clip(f):
+                c, z = tg().get(f"{p}:menu:folders"), (s.snapshot("target_sizes") or {}).get(f"{p}:menu:folders")
+                assert c and z, f"frame {f}: no {p}:menu:folders target, cannot keep the click inside the tree"
+                return (c[0] - z[0] / 2, c[1] - z[1] / 2 + 4, c[0] + z[0] / 2, c[1] + z[1] / 2 - 4)
+
             if w < 760:
                 s.click_text(f"{p}:menu"); time.sleep(2)
                 if what == "drawer-end":  # frame 07: the drawer scrolled to its end
@@ -45,27 +66,27 @@ def shoot(base, theme, frames, user="ada"):
                 tog = next((k for k in tg() if k.startswith("drive:tree:toggle:") and k.endswith(":ada/Uni")), None)
                 if tog:
                     s.click_text(tog); time.sleep(1.5)
-            elif what in ("lake", "cornwall", "viewer"):
-                want = {"lake": "Lake", "cornwall": "Cornwall"}.get(what, "Bob trip")
+            elif what in ("lake", "cornwall", "viewer", "dissertation", "music"):
+                want = {"lake": "Lake", "cornwall": "Cornwall", "dissertation": "Uni/Year 2/Dissertation",
+                        "music": MUSIC}.get(what, "Bob trip")
                 row = None
-                for part in ("ada", "ada/Holidays", "bob", "bob/Bob trip"):
+                for part in ("ada", "ada/Holidays", "ada/Holidays/2019", "ada/Uni", "ada/Uni/Year 2", "bob", "bob/Bob trip"):
                     row = next((k for k in tg() if k.startswith(f"{p}:tree:row:") and k.endswith(want)), None)
                     if row:
                         break
                     tog = next((k for k in tg() if k.startswith(f"{p}:tree:toggle:") and k.endswith(":" + part)), None)
-                    if tog:
-                        s.click_text(tog); time.sleep(1.5)
+                    if tog:  # inside the folders part: a deep toggle can sit below it (Year 2, frame 13)
+                        s.click_text(tog, clip=folders_clip(f)); time.sleep(1.5)
                 if not row:  # below the fold of a long tree (Drive): filter it with "Find a folder"
-                    s.click_text(f"{p}:tree:find"); s.pg.keyboard.type(want, delay=40); time.sleep(1.5)
+                    s.click_text(f"{p}:tree:find"); s.pg.keyboard.type(want.split("/")[-1], delay=40); time.sleep(1.5)
                     row = next((k for k in tg() if k.startswith(f"{p}:tree:row:") and k.endswith(want)), None)
                 assert row, f"frame {f}: no tree row for {want!r} (never shoot the wrong view silently)"
                 # Click only inside the folders part: a row scrolled below it still has a target, and a plain click at
                 # its spot landed on the views under the tree (frame 03 opened Starred, c170t 2026-12-02).
-                c, z = tg().get(f"{p}:menu:folders"), (s.snapshot("target_sizes") or {}).get(f"{p}:menu:folders")
-                assert c and z, f"frame {f}: no {p}:menu:folders target, cannot keep the click inside the tree"
-                clip = (c[0] - z[0] / 2, c[1] - z[1] / 2 + 4, c[0] + z[0] / 2, c[1] + z[1] / 2 - 4)
+                clip = folders_clip(f)
                 print("row", f, row, tg().get(row), "folders clip", [round(v) for v in clip], flush=True)
                 s.click_text(row, clip=clip); time.sleep(4)
+
                 sel = (s.snapshot("home.tree") or {}).get("selected") if os.environ.get("DUMP") else None
                 if sel is not None:
                     print("selected", f, sel, flush=True)
@@ -75,6 +96,16 @@ def shoot(base, theme, frames, user="ada"):
                 s.click_text("drive:menu:view:bin"); time.sleep(3)
             s.pg.mouse.move(w - 5, h - 5); time.sleep(1)
             s.shot(f"live-{f}-{theme}")
+            if what == "music":  # after the shot, so a failing frame can still be looked at
+                bad = (s.snapshot("home.tree") or {}).get("unreachable")
+                assert bad, f"frame {f}: the added folder did not turn unreachable: {bad!r}"
+            if held or what == "music":
+                s.pg.unroute("**/api/photos*" if what == "loading" else "**/api/files*")
+                for r in held:
+                    try:
+                        r.continue_()
+                    except Exception:
+                        pass
             print("shot", f, app, theme, w, what, flush=True)
             if os.environ.get("DUMP"):  # the tree/header state, for checking a frame without a picture
                 print("tree", f, json.dumps(s.snapshot("home.tree"))[:1500], flush=True)
