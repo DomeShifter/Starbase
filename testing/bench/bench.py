@@ -157,7 +157,7 @@ def setup_accounts(base, pw):
 def wait_indexed(me, want, limit_s):
     """Turn Photos on for the library and wait until every picture and video is indexed (not pending)."""
     t0 = time.perf_counter()
-    s, js, _, _, _ = me.call("POST", "/api/photos/enable?folder=" + urllib.parse.quote(LIBRARY_FOLDER))
+    s, js, _, _, _ = me.call("POST", "/api/photos/enable?folder=" + urllib.parse.quote(f"{BENCH_USER}/{LIBRARY_FOLDER}"))
     if s != 200:
         raise SystemExit(f"enable Photos failed: {s} {js}")
     n = waiting = 0
@@ -218,7 +218,7 @@ def main():
     # B1 warm + B5: Drive list (the account root, then one month folder).
     warm = [me.call("GET", "/api/files")[2] for _ in range(a.runs)]
     J("B1/B5 drive list root ms", warm, folders)
-    month = urllib.parse.quote(f"{LIBRARY_FOLDER}/2020/05")
+    month = urllib.parse.quote(f"{BENCH_USER}/{LIBRARY_FOLDER}/2020/05")
     got = [me.call("GET", f"/api/files?folder={month}") for _ in range(a.runs)]
     J("B5 drive list month ms", [g[2] for g in got], len((got[-1][1] or {}).get("files", [])))
     # B12 (and B10 total until the per-step server log lines land): first Photos page, all=1.
