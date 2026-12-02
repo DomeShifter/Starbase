@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T20:06:22Z
+# Last updated: 2026-12-02T20:12:20Z
 """Real-input check of card 197 (+186): Photos > People "Same person?" boxes. NOT run by the build helper.
 Usage: card197_same_person_input.py URL [--browser chromium|firefox] [--user U --password P]
 Needs 3+ "Same person?" questions for the account (seed as for card182_people_merge_input.py; fewer = FAIL, say so).
@@ -42,7 +42,12 @@ def main():
             t = tg()
             return [t[k] for k in sorted((k for k in t if k.startswith("people:same-card:")), key=lambda k: int(k.rsplit(":", 1)[1]))]
         def even(w, when):
-            cs = cards()  # rects [x, y, w, h] (centre x/y as the kit reports; top = y - h/2)
+            # targets = centre [x, y]; target_sizes = [w, h] (house.rs), so top = y - h/2
+            t, sz = tg(), s.snapshot("target_sizes") or {}
+            ks = sorted((k for k in t if k.startswith("people:same-card:")), key=lambda k: int(k.rsplit(":", 1)[1]))
+            if not ks or any(k not in sz for k in ks):
+                rec(f"{w} {when}: card rects", False, f"cards {ks} sizes missing"); return
+            cs = [(t[k][0], t[k][1], sz[k][0], sz[k][1]) for k in ks]
             tops = [c[1] - c[3] / 2 for c in cs]
             hs = [c[3] for c in cs]
             rec(f"{w} {when}: boxes top-aligned", cs and max(tops) - min(tops) <= 1, tops)
@@ -83,7 +88,17 @@ def main():
                 s.shot(f"{br}-{w}-settled")
                 before = cards()
                 s.pg.mouse.move(w / 2, 400); s.pg.mouse.wheel(0, 300); time.sleep(0.8)
-                rec(f"{w} wheel scroll moves the list", cards() != before or not before)
+                rec(f"{w} wheel scroll moves the list", before and cards() != before, (before, cards()))
+                gs = pp().get("groups") or []
+                gi = next((i for i, g in enumerate(gs) if not g.get("name")), None)
+                nt = None if gi is None else f"people:name:{len(pp().get('named') or []) + gi}"
+                if nt not in tg():
+                    rec(f"{w} smoke: a name box to type into", False, f"{nt} not on screen")
+                else:
+                    click(nt); s.pg.keyboard.type("Zq"); time.sleep(0.8)
+                    rec(f"{w} smoke: typing reaches the name box", (pp().get("naming") or {}).get("text") == "Zq", pp().get("naming"))
+                    s.pg.keyboard.press("Escape"); time.sleep(0.8)
+                s.pg.mouse.move(w / 2, 400); s.pg.mouse.wheel(0, -3000); time.sleep(0.8)
             except AssertionError as e:
                 rec(f"{w} run", False, e)
     print("ALL PASS" if res and all(res) else "FAILED")
