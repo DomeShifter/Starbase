@@ -33,6 +33,14 @@ a network (CIFS) mount. It refuses to start when the build box has under 10% dis
 `bench.py` refuses any server that is not a local test container with the bench library mounted.
 It creates two accounts: `bench` owns the library, `bench2` has no shares and must see none of it.
 
+A full 18k run takes hours (the first Photos index is the long part), so start it detached:
+`run-bench.sh start 18k --accept` returns at once and keeps running after the session ends; `bench.py`
+runs on the build box as its own systemd service, and its progress lines (pictures/minute every minute,
+one line per finished measure) go to `~/.cache/starbase/jobs/bench-18k.log` (or `$BENCH_LOG`).
+Waits never use a fixed time limit: one fails only after 10 minutes with no progress (`--stall`),
+where progress = the count moved or the server is still using CPU. Each finished measure is saved to
+`result.json` straight away, so a later failure keeps the earlier numbers.
+
 | Row | Measure | Runs |
 |---|---|---|
 | B1 | Drive whole-tree index, first call (cold) and warm | 1 + 5 |

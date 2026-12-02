@@ -154,34 +154,105 @@ def setup_accounts(base, pw):
     return own, me, other
 
 
-def wait_indexed(me, want, limit_s):
-    """Turn Photos on for the library and wait until every picture and video is indexed (not pending)."""
+def log(msg):
+    """A timestamped progress line (the detached run's log is read while it runs)."""
+    print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + " " + msg, flush=True)
+
+
+def server_cpu_s(container):
+    """CPU seconds the server process has used so far (user + system, all threads)."""
+    pid = subprocess.run(["docker", "inspect", "-f", "{{.State.Pid}}", container], capture_output=True, text=True).stdout.strip()
+    try:
+        f = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+        return (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        return 0.0
+
+
+class Stall:
+    """Progress-based timeout: a wait fails only when nothing moved for `stall_s` (default 10 min), not
+    after a fixed time, so a big library that is slow but moving is never cut off. "Moved" = the
+    observed state changed, or the server burned at least `busy_cpu` of a core since the last check
+    (a rescan of unchanged files shows no count change but keeps the server busy).
+    `hard_s` is a last-resort cap far above any honest run."""
+
+    def __init__(self, stall_s=600, hard_s=6 * 3600, busy_cpu=0.2, now=time.monotonic):
+        self.stall_s, self.hard_s, self.busy_cpu, self.now = stall_s, hard_s, busy_cpu, now
+        self.t0 = self.last_move = self.last_check = now()
+        self.state = self.cpu = None
+
+    def check(self, state, cpu_s):
+        """Record one sample; returns None while fine, else the reason to give up."""
+        t = self.now()
+        dt = max(t - self.last_check, 1e-9)
+        moved = state != self.state or (self.cpu is not None and (cpu_s - self.cpu) / dt >= self.busy_cpu)
+        if moved:
+            self.last_move = t
+        self.state, self.cpu, self.last_check = state, cpu_s, t
+        if t - self.t0 > self.hard_s:
+            return f"still not done after {t - self.t0:.0f}s (hard cap)"
+        if t - self.last_move > self.stall_s:
+            return f"no progress for {t - self.last_move:.0f}s (stuck at {state})"
+        return None
+
+
+def rate_per_min(n0, n1, seconds):
+    return 0.0 if seconds <= 0 else (n1 - n0) * 60.0 / seconds
+
+
+def wait_indexed(me, container, want, stall_s, hard_s):
+    """Turn Photos on for the library and wait until every picture and video is indexed (not pending).
+    Logs pictures/minute every minute; fails only when the count stops moving for stall_s."""
     t0 = time.perf_counter()
     s, js, _, _, _ = me.call("POST", "/api/photos/enable?folder=" + urllib.parse.quote(f"{BENCH_USER}/{LIBRARY_FOLDER}"))
     if s != 200:
         raise SystemExit(f"enable Photos failed: {s} {js}")
-    n = waiting = 0
-    while time.perf_counter() - t0 < limit_s:
+    st, n, waiting, shown, shown_n = Stall(stall_s, hard_s), 0, 0, t0, 0
+    while True:
         _, js, _, _, _ = me.call("GET", "/api/photos?all=1")
         n, waiting = len((js or {}).get("photos", [])), (js or {}).get("waiting", 0)
         if n >= want and not waiting:
+            log(f"B25 index done: {n} of {want} in {time.perf_counter() - t0:.0f}s")
             return (time.perf_counter() - t0) * 1000, n
+        now = time.perf_counter()
+        if now - shown >= 60:
+            log(f"B25 index: {n} of {want}, {waiting} waiting, {rate_per_min(shown_n, n, now - shown):.0f} pictures/min "
+                f"(avg {rate_per_min(0, n, now - t0):.0f}), server cpu {server_cpu_s(container):.0f}s")
+            shown, shown_n = now, n
+        why = st.check((n, waiting), server_cpu_s(container))
+        if why:
+            raise SystemExit(f"index: {why}: {n} of {want}, {waiting} waiting")
         time.sleep(5)
-    raise SystemExit(f"index not finished after {limit_s}s: {n} of {want}, {waiting} waiting")
 
 
-def wait_scan(me, limit_s):
-    t0 = time.perf_counter()
+def wait_scan(me, container, stall_s, hard_s):
+    """'Scan now' and wait for it. Done = busy false. (`queued` in the reply is how many folders the
+    run asked for, it never drops to 0, so it is not a done signal: the 2026-12-02 18k run waited on
+    it for an hour.)"""
     s, js, _, _, _ = me.call("POST", "/api/photos/scan")
+    for _ in range(40):  # one "Scan now" per 30 s per person: a quick previous run gets 429, wait it out
+        if s != 429:
+            break
+        time.sleep(1)
+        s, js, _, _, _ = me.call("POST", "/api/photos/scan")
+    t0 = time.perf_counter()
     if s != 200:
         raise SystemExit(f"scan failed: {s} {js}")
     time.sleep(0.5)
-    while time.perf_counter() - t0 < limit_s:
+    st, shown = Stall(stall_s, hard_s), t0
+    while True:
         _, js, _, _, _ = me.call("GET", "/api/photos/scan")
-        if js and not js.get("busy") and not js.get("queued"):
+        js = js or {}
+        if js and not js.get("busy"):
             return (time.perf_counter() - t0) * 1000
-        time.sleep(0.5)
-    raise SystemExit(f"rescan not finished after {limit_s}s")
+        if time.perf_counter() - shown >= 60:
+            log(f"B22 rescan busy {time.perf_counter() - t0:.0f}s: new {js.get('photos_new')}, "
+                f"thumbs waiting {js.get('thumbs_waiting')}, server cpu {server_cpu_s(container):.0f}s")
+            shown = time.perf_counter()
+        why = st.check((js.get("photos_new"), js.get("thumbs_waiting")), server_cpu_s(container))
+        if why:
+            raise SystemExit(f"rescan: {why}")
+        time.sleep(1)
 
 
 def main():
@@ -195,7 +266,8 @@ def main():
     ap.add_argument("--out", default="bench-result.json")
     ap.add_argument("--commit", default="unknown")
     ap.add_argument("--accept", action="store_true")
-    ap.add_argument("--index-limit", type=int, default=7200, help="seconds to wait for the first index")
+    ap.add_argument("--stall", type=int, default=600, help="fail a wait only after this many seconds without progress")
+    ap.add_argument("--hard-limit", type=int, default=6 * 3600, help="last-resort cap on one wait, seconds")
     a = ap.parse_args()
     base = f"http://127.0.0.1:{a.port}"
     lib = os.path.join(BENCH_ROOT, f"lib-{a.size}")
@@ -205,14 +277,26 @@ def main():
     budgets = json.load(open(a.budgets)) if os.path.exists(a.budgets) else {}
     pw = "bench-" + os.urandom(6).hex()  # throwaway, test server only
     own, me, other = setup_accounts(base, pw)
-    rows, J = [], lambda name, samples, items: rows.append(judge(a.size, a.box, name, samples, items, budgets))
+    rows = []
+
+    def save():  # after every measure, so a later failure still keeps the earlier numbers
+        json.dump({"size": a.size, "box": a.box, "commit": a.commit, "date": time.strftime("%Y-%m-%d", time.gmtime()),
+                   "manifest": man, "rows": rows}, open(a.out, "w"), indent=1)
+
+    def J(name, samples, items):
+        rows.append(judge(a.size, a.box, name, samples, items, budgets))
+        r = rows[-1]
+        log(f"row {name}: median {r['median']:,.0f} items {items} {r['result']}")
+        save()
+
+    log(f"bench {a.size} on {a.container}: {want} pictures and videos, commit {a.commit}")
 
     # B1: the Drive's whole-tree index (synced_index -> walk). First call after the server start = cold.
     s, js, cold, _, _ = me.call("GET", "/api/files")
     folders = len((js or {}).get("folders", [])) if s == 200 else 0
     J("B1 drive index cold ms", [cold], folders)
     # B25: photo index from empty (Photos turned on for the whole library).
-    ms, n = wait_indexed(me, want, a.index_limit)
+    ms, n = wait_indexed(me, a.container, want, a.stall, a.hard_limit)
     J("B25 photo index from empty ms", [ms], n if n == want else 0)
     idle, _ = rss_mb(a.container)
     # B1 warm + B5: Drive list (the account root, then one month folder).
@@ -233,7 +317,7 @@ def main():
         rows.append({"size": a.size, "measure": "other account sees bench pictures", "median": leak, "p95": leak,
                      "items": leak, "baseline": 0, "delta": None, "result": "FAIL (privacy)"})
     # B22: full rescan ("Scan now"), 3 runs: it is slow.
-    scans = [wait_scan(me, 3600) for _ in range(min(3, a.runs))]
+    scans = [wait_scan(me, a.container, a.stall, a.hard_limit) for _ in range(min(3, a.runs))]
     J("B22 full rescan ms", scans, n_all)
     now, peak = rss_mb(a.container)
     J("B7 server RSS after index MB", [idle], n_all)
@@ -241,8 +325,7 @@ def main():
 
     print(table(rows))
     day = time.strftime("%Y-%m-%d", time.gmtime())
-    json.dump({"size": a.size, "box": a.box, "commit": a.commit, "date": day, "manifest": man, "rows": rows},
-              open(a.out, "w"), indent=1)
+    save()
     if a.accept:
         json.dump(accept(rows, a.box, budgets, a.commit, day), open(a.budgets, "w"), indent=1, sort_keys=True)
         print(f"baseline stored in {a.budgets}")

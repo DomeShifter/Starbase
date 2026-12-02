@@ -92,5 +92,46 @@ class Generator(unittest.TestCase):
             genlib.plan = orig
 
 
+class Waiting(unittest.TestCase):
+    """The long waits fail only when nothing moves for 10 minutes, never after a fixed time."""
+
+    def clock(self):
+        t = [0.0]
+        return t, (lambda: t[0])
+
+    def test_slow_but_moving_never_times_out(self):
+        t, now = self.clock()
+        st = bench.Stall(stall_s=600, hard_s=10**9, now=now)
+        for i in range(1, 1000):  # 1000 checks a minute apart, one more picture each time = 16 h
+            t[0] = i * 60.0
+            self.assertIsNone(st.check((i, 5), 0.0))
+
+    def test_no_change_and_idle_server_fails_after_the_stall_time(self):
+        t, now = self.clock()
+        st = bench.Stall(stall_s=600, now=now)
+        for i in range(1, 11):
+            t[0] = i * 60.0
+            self.assertIsNone(st.check((7, 3), 1.0))
+        t[0] = 661.0  # first sample (t=60) is the last "move"
+        self.assertIn("no progress", st.check((7, 3), 1.0))
+
+    def test_a_busy_server_counts_as_progress(self):
+        t, now = self.clock()
+        st = bench.Stall(stall_s=600, busy_cpu=0.2, now=now)
+        for i in range(1, 30):  # counts frozen, server burning half a core
+            t[0] = i * 60.0
+            self.assertIsNone(st.check((7, 3), i * 30.0))
+
+    def test_hard_cap(self):
+        t, now = self.clock()
+        st = bench.Stall(stall_s=600, hard_s=3600, now=now)
+        t[0] = 3601.0
+        self.assertIn("hard cap", st.check((1,), 0.0))
+
+    def test_rate(self):
+        self.assertEqual(bench.rate_per_min(100, 400, 60), 300)
+        self.assertEqual(bench.rate_per_min(0, 10, 0), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
