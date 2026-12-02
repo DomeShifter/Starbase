@@ -1579,6 +1579,11 @@ mod tests {
         ];
         for (frame, view, st) in pages {
             let ctx = egui::Context::default();
+            // Fonts and the house theme before the first frame (as web.rs does).
+            crate::fonts::install();
+            let mut defs = gridcraft_ui_egui::theme::font_definitions();
+            starbase_design::fonts::add_shared_faces(&mut defs);
+            ctx.set_fonts(defs);
             crate::theme::install(&ctx);
             crate::theme::set_photo_dark(true);
             ctx.set_visuals(egui::Visuals::dark());

@@ -19,10 +19,10 @@ pub fn render(ctx: &Context, size: Vec2, frames: usize, mut ui_fn: impl FnMut(&m
     let mut last = None;
     for _ in 0..frames.max(1) {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
-        let out = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, &mut ui_fn);
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, &mut ui_fn);
         });
-        for (id, delta) in &out.textures_delta.set {
+        for (id, delta) in out.textures_delta.set.iter().flat_map(|(id, ds)| ds.iter().map(move |d| (id, d))) {
             #[allow(unreachable_patterns)]
             let img = match &delta.image {
                 egui::ImageData::Color(img) => img.clone(),
@@ -44,6 +44,7 @@ pub fn render(ctx: &Context, size: Vec2, frames: usize, mut ui_fn: impl FnMut(&m
                 }
             }
         }
+        out.textures_delta.clear();
         last = Some(out.shapes);
     }
     let (width, height) = (size.x as usize, size.y as usize);
@@ -52,7 +53,7 @@ pub fn render(ctx: &Context, size: Vec2, frames: usize, mut ui_fn: impl FnMut(&m
         let egui::epaint::Primitive::Mesh(mesh) = clipped.primitive else { continue };
         let clip = clipped.clip_rect.intersect(Rect::from_min_size(Pos2::ZERO, size));
         let tex = textures.get(&mesh.texture_id);
-        for tri in mesh.indices.chunks_exact(3) {
+        for tri in mesh.indices.as_chunks::<3>().0 {
             let v = [&mesh.vertices[tri[0] as usize], &mesh.vertices[tri[1] as usize], &mesh.vertices[tri[2] as usize]];
             fill_triangle(&mut px, width, clip, v, tex);
         }
