@@ -297,6 +297,11 @@ pub struct Home {
     card_sub: bool,
     /// The search last sent to the server for text matches.
     asked: String,
+    /// The search typed, and when it last changed (ms): the server is asked once it has been
+    /// still for `TEXT_ASK_MS` (card 184: not once per key).
+    typed: (String, f64),
+    /// How many folders and files the last search matched, before `SEARCH_SHOWN` cut it short.
+    search_matches: std::cell::Cell<(usize, usize)>,
     /// The chips under the search box (filters.rs).
     filters: filters::Filters,
     selected: Vec<Item>,
@@ -429,8 +434,17 @@ pub(super) fn in_scope(path: &str, top: &str) -> bool {
 }
 
 fn under(path: &str, top: &str) -> bool {
-    path == top || path.starts_with(&format!("{top}/"))
+    // No allocation: this runs for every file on every frame of a search (card 184).
+    path.strip_prefix(top).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
+
+/// At most this many folders and this many files are shown for a search (card 184: typing one
+/// letter in an account with 33,000 files froze the page drawing and sorting every match).
+/// Typing more narrows it; the line under the results says how many there were.
+pub(super) const SEARCH_SHOWN: usize = 300;
+
+/// How long the search box must be still (ms) before the server is asked which files hold the words.
+const TEXT_ASK_MS: f64 = 250.0;
 
 #[cfg(target_arch = "wasm32")]
 fn query(name: &str) -> Option<String> {
@@ -683,12 +697,23 @@ impl Home {
         if q == self.asked {
             return;
         }
-        self.asked = q.clone();
         if q.chars().count() < 2 {
+            self.asked = q;
             self.found.clear();
             self.found_for.clear();
             return;
         }
+        // Wait until the typing stops for a moment: one server search per pause, not per key.
+        let now = gridcraft_ui_egui::monotonic_ms();
+        if self.typed.0 != q {
+            self.typed = (q, now);
+        }
+        let waited = now - self.typed.1;
+        if waited < TEXT_ASK_MS {
+            ctx.request_repaint_after(std::time::Duration::from_millis((TEXT_ASK_MS - waited).ceil() as u64));
+            return;
+        }
+        self.asked = q.clone();
         let url = format!("api/content-search?q={}", enc(&q));
         let q2 = q.clone();
         call_any(&self.store, &self.inbox, ctx, Method::Get, url, None, move |r| {
@@ -1257,15 +1282,20 @@ impl Home {
             let drive_files = || drive_files().filter(|f| in_scope(&f.folder));
             let folders = drive_folders()
                 .filter(|f| name_of(&f.path).to_lowercase().contains(&q) && Some(f.path.as_str()) != self.mine_root() && f.path.contains('/'))
-                .filter(|f| !fl.any() || fl.folder_ok(f, &self.space, self.folder_stats(&f.path).0))
-                .cloned()
-                .collect();
+                .collect::<Vec<_>>();
+            let stats = (fl.any() && !folders.is_empty()).then(|| self.all_folder_stats());
+            let newest = |p: &str| stats.as_ref().and_then(|m| m.get(p)).map_or(0, |s| s.0);
+            let folders = folders.into_iter().filter(|f| !fl.any() || fl.folder_ok(f, &self.space, newest(&f.path))).cloned().collect();
             let text = self.found_for.to_lowercase() == q;
             let files = drive_files()
                 .filter(|f| (f.name.to_lowercase().contains(&q) || (text && self.found.contains_key(&f.id))) && fl.file_ok(f, &self.space))
                 .cloned()
                 .collect();
-            return self.sorted(folders, files);
+            let (mut folders, mut files) = self.sorted(folders, files);
+            self.search_matches.set((folders.len(), files.len()));
+            folders.truncate(SEARCH_SHOWN);
+            files.truncate(SEARCH_SHOWN);
+            return (folders, files);
         }
         let (folders, files): (Vec<FolderRow>, Vec<FileRow>) = match self.view.clone() {
             Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) if self.scope_all => {
@@ -1311,15 +1341,26 @@ impl Home {
         inside.fold((0, 0), |(t, s), f| (t.max(f.modified), s + f.size))
     }
 
-    /// What an item sorts by (name, date or size), as a comparable key.
-    fn sort_key(&self, item: &Item) -> (i64, u64, String) {
-        let (name, date, size) = match item {
-            Item::Folder(p) => {
-                let (d, s) = self.folder_stats(p);
-                (self.folder_label(p), d, s)
+    /// Newest change and total size of every folder that holds files, in one pass over the files
+    /// (card 184: `folder_stats` per folder was a pass over every file for each folder).
+    fn all_folder_stats(&self) -> HashMap<&str, (i64, u64)> {
+        let mut m: HashMap<&str, (i64, u64)> = HashMap::new();
+        for f in self.files.iter().filter(|f| self.drive_path(&f.folder)) {
+            let mut p = f.folder.as_str();
+            loop {
+                let e = m.entry(p).or_default();
+                *e = (e.0.max(f.modified), e.1 + f.size);
+                match p.rsplit_once('/') {
+                    Some((up, _)) => p = up,
+                    None => break,
+                }
             }
-            Item::File(id) => self.file(id).map_or((String::new(), 0, 0), |f| (f.name.clone(), f.modified, f.size)),
-        };
+        }
+        m
+    }
+
+    /// What an item sorts by (name, date or size), as a comparable key.
+    fn sort_key(&self, name: &str, date: i64, size: u64) -> (i64, u64, String) {
         match self.sort_by {
             1 => (date, 0, name.to_lowercase()),
             2 => (0, size, name.to_lowercase()),
@@ -1327,8 +1368,19 @@ impl Home {
         }
     }
 
+    /// Sorts `items` by the chosen sort. Each file and folder is looked up once through a map
+    /// (card 184: a look-up through every file per item made a search of 33,000 files freeze).
     fn sort_items(&self, items: &mut [Item]) {
-        items.sort_by_cached_key(|i| self.sort_key(i));
+        let stats = (self.sort_by != 0 && items.iter().any(|i| matches!(i, Item::Folder(_)))).then(|| self.all_folder_stats());
+        let ids: HashSet<&str> = items.iter().filter_map(|i| if let Item::File(id) = i { Some(id.as_str()) } else { None }).collect();
+        let files: HashMap<&str, &FileRow> = self.files.iter().filter(|f| ids.contains(f.id.as_str())).map(|f| (f.id.as_str(), f)).collect();
+        items.sort_by_cached_key(|i| match i {
+            Item::Folder(p) => {
+                let (d, s) = stats.as_ref().and_then(|m| m.get(p.as_str()).copied()).unwrap_or_default();
+                self.sort_key(&self.folder_label(p), d, s)
+            }
+            Item::File(id) => files.get(id.as_str()).map_or_else(|| self.sort_key("", 0, 0), |f| self.sort_key(&f.name, f.modified, f.size)),
+        });
         if self.descending {
             items.reverse();
         }
@@ -1345,8 +1397,11 @@ impl Home {
         let mut fi: Vec<Item> = files.iter().map(|f| Item::File(f.id.clone())).collect();
         self.sort_items(&mut fo);
         self.sort_items(&mut fi);
-        let fo = fo.iter().filter_map(|i| if let Item::Folder(p) = i { folders.iter().find(|f| f.path == *p).cloned() } else { None }).collect();
-        let fi = fi.iter().filter_map(|i| if let Item::File(id) = i { files.iter().find(|f| f.id == *id).cloned() } else { None }).collect();
+        // Back from items to rows through maps (card 184: a find per item was 33,000² steps).
+        let mut by_path: HashMap<String, FolderRow> = folders.into_iter().map(|f| (f.path.clone(), f)).collect();
+        let mut by_id: HashMap<String, FileRow> = files.into_iter().map(|f| (f.id.clone(), f)).collect();
+        let fo = fo.iter().filter_map(|i| if let Item::Folder(p) = i { by_path.remove(p) } else { None }).collect();
+        let fi = fi.iter().filter_map(|i| if let Item::File(id) = i { by_id.remove(id) } else { None }).collect();
         (fo, fi)
     }
 
@@ -2279,5 +2334,75 @@ mod info_save_keeps_viewer_tests {
             h.run();
         }
         assert!(!crate::theme::photo_dark() && !h.ctx.global_style().visuals.dark_mode, "Drive is light again after the editor");
+    }
+}
+
+#[cfg(test)]
+mod search_speed_tests {
+    use super::*;
+
+    /// 33,000 files over 3,300 folders, named like the account that froze (card 184).
+    fn big() -> Home {
+        let mut home = Home::default();
+        home.view = Some(View::Mine(String::new()));
+        home.folders = (0..3_300).map(|d| FolderRow { path: format!("ada/d{d:04}"), ..Default::default() }).collect();
+        home.files = (0..33_000)
+            .map(|i| FileRow {
+                id: format!("id{i}"),
+                name: format!("f{i:05}.txt"),
+                folder: format!("ada/d{:04}", i % 3_300),
+                modified: i64::from(i),
+                size: 10,
+                ..Default::default()
+            })
+            .collect();
+        home
+    }
+
+    /// Card 184: typing "f", "f0", "f07" in an account with 33,000 files froze the page: sorting
+    /// looked each match up through every file (33,000² steps), and every match was drawn. Now each
+    /// keystroke's results come back quickly, sorted, and cut at SEARCH_SHOWN with the full count kept.
+    #[test]
+    fn a_search_of_33k_files_answers_quickly() {
+        let mut home = big();
+        for sort_by in [0, 1, 2] {
+            home.sort_by = sort_by;
+            for q in ["f", "f0", "f07"] {
+                home.search = q.into();
+                let t = std::time::Instant::now();
+                let (_, files) = home.contents();
+                let order = home.order();
+                let took = t.elapsed();
+                // Debug build, shared CI box: generous, but the old code took minutes here.
+                assert!(took < std::time::Duration::from_secs(3), "{q} sort {sort_by}: {took:?}");
+                assert!(files.len() <= SEARCH_SHOWN && order.len() <= 2 * SEARCH_SHOWN);
+                assert!(files.iter().all(|f| f.name.contains(q)));
+            }
+        }
+        home.sort_by = 0;
+        home.search = "f".into();
+        let (_, files) = home.contents();
+        assert_eq!(home.search_matches.get().1, 33_000, "the full count is kept for the note");
+        assert_eq!(files.len(), SEARCH_SHOWN);
+        assert_eq!(files[0].name, "f00000.txt", "the first of the sorted matches are the ones shown");
+        home.search = "f07".into();
+        let (_, files) = home.contents();
+        assert_eq!(home.search_matches.get().1, 1_000);
+        home.sort_by = 1;
+        home.descending = true;
+        let (_, newest) = home.contents();
+        assert_eq!(newest[0].name, "f07999.txt", "newest first still sorts the whole match set");
+        assert_eq!(files.len(), SEARCH_SHOWN);
+    }
+
+    /// Folder dates/sizes for sorting come from one pass and match the per-folder sum.
+    #[test]
+    fn folder_stats_in_one_pass_match_the_slow_way() {
+        let home = big();
+        let all = home.all_folder_stats();
+        for p in ["ada", "ada/d0000", "ada/d0123", "ada/d3299"] {
+            assert_eq!(all.get(p).copied().unwrap_or_default(), home.folder_stats(p), "{p}");
+        }
+        assert!(under("ada/d1/x", "ada/d1") && under("ada", "ada") && !under("ada/d10", "ada/d1") && !under("ad", "ada"));
     }
 }

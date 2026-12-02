@@ -325,6 +325,7 @@ impl Home {
                     });
                 }
             }
+            self.search_cut_note(ui);
         });
         // Empty space: a click clears the selection; a right-click offers New and Paste (into the
         // folder shown, or your own folder where nothing can be made, e.g. Recent).
@@ -700,6 +701,24 @@ impl Home {
             _ => return None,
         };
         sub_folder_line(top, &f.folder)
+    }
+
+    /// Under search results cut short at `SEARCH_SHOWN`: how many matched, and to type more
+    /// (card 184). Target `home:search_more`.
+    fn search_cut_note(&self, ui: &mut Ui) {
+        let (fo, fi) = self.search_matches.get();
+        if self.search.trim().is_empty() || (fo <= super::SEARCH_SHOWN && fi <= super::SEARCH_SHOWN) {
+            return;
+        }
+        ui.add_space(house::L);
+        let r = ui
+            .label(
+                RichText::new(format!("Showing the first {} of {} matches. Type more to narrow it down.", super::SEARCH_SHOWN, fo.max(fi)))
+                    .size(house::NOTE)
+                    .color(theme::text_dim()),
+            )
+            .rect;
+        house::target(ui.ctx(), "home:search_more", r);
     }
 
     /// The words around the match inside this file, while a search that found text in it is shown.
