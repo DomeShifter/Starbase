@@ -490,8 +490,9 @@ impl Home {
         // Upload sits at the top of the menu (card 170 step 7); the tree is lent to the menu
         // while it draws, as Upload needs all of `self`.
         let (folder, grid) = self.photo_upload_where();
+        let view_only = folder.as_deref().is_some_and(|p| self.access_of(p) == foldertree::Access::CanView);
         let mut ftree = std::mem::take(&mut self.photos.ftree);
-        let event = foldertree::side_menu(ui, "photos", &mut ftree, menu, |ui| self.photo_new_ui(ui, folder.as_deref(), grid));
+        let event = foldertree::side_menu(ui, "photos", &mut ftree, menu, |ui| self.photo_new_ui(ui, folder.as_deref(), grid, view_only));
         self.photos.ftree = ftree;
         // The old target names, so older scripts still find the rows.
         for (_, key, label, _) in &views {
@@ -747,7 +748,11 @@ impl Home {
         // A folder I can only view names its owner (count line and note), as in Drive.
         let owner = (!library && self.access_of(&current) == foldertree::Access::CanView).then(|| self.folder_owner(&current));
         let who = owner.as_ref().map_or(foldertree::Who::Me, |o| foldertree::Who::Owner(o.as_deref()));
-        let count = (!library && counted).then(|| foldertree::count_line(side, here, all, ("picture", "pictures"), who));
+        let count = if library {
+            Some(library_count(all.unwrap_or(self.photos.pics.len() as u64)))
+        } else {
+            counted.then(|| foldertree::count_line(side, here, all, ("picture", "pictures"), who))
+        };
         let empty = !library && counted && foldertree::is_empty(here, all);
         let access = (!library).then(|| self.access_of(&current));
         let title = parts.pop().unwrap_or_default();
@@ -810,6 +815,20 @@ impl Home {
 impl Shell {
     fn filtering_types(&self) -> bool {
         self.types.iter().any(|t| *t)
+    }
+}
+
+/// All photos' count, on the header row beside the rest (card 170 mockup frame 15).
+fn library_count(n: u64) -> String {
+    format!("{} {}", foldertree::thousands(n), if n == 1 { "picture" } else { "pictures" })
+}
+
+#[cfg(test)]
+mod card170_count_tests {
+    #[test]
+    fn all_photos_count_is_one_header_line() {
+        assert_eq!(super::library_count(1), "1 picture");
+        assert!(super::library_count(18730).ends_with(" pictures"));
     }
 }
 
