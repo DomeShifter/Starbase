@@ -1509,7 +1509,7 @@ mod alt_slash_tests {
 /// The one Share rule (starbase_design::share_rule): greyed, never hidden, for viewers,
 /// commenters and presentations that failed to open; enabled for editors and owners.
 fn share_state(viewer: bool, can_change: bool, opened: bool) -> starbase_design::header::Share {
-    starbase_design::header::Share { enabled: !viewer && can_change && opened, shared_with: None }
+    starbase_design::share_rule::button(starbase_design::share_rule::role_from(viewer || !can_change, false), opened)
 }
 
 #[cfg(test)]

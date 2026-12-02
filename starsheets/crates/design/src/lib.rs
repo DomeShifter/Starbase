@@ -462,6 +462,12 @@ pub mod deep_space {
         if dark { DARK } else { LIGHT }
     }
 
+    /// Background of a raised panel (dialogs, the app switcher panel): white, navy in dark. One token, so a
+    /// panel never takes the host app's own window colour (Docs and Slides had grey, the rest navy).
+    pub const fn dialog_bg(dark: bool) -> Hex {
+        if dark { 0x1A1F3A } else { 0xFFFFFF }
+    }
+
     /// Disabled content is `text` at this many percent, a disabled container at `DISABLED_FILL`.
     pub const DISABLED_TEXT: u8 = 38;
     pub const DISABLED_FILL: u8 = 12;
@@ -689,6 +695,8 @@ pub mod ui;
 mod blocks_check;
 
 pub mod browser;
+/// One save loop, its words and the unsent-changes store (card 174 step 2a); no egui.
+pub mod save;
 
 /// WCAG contrast ratio of two palette colours (1.0 ..= 21.0); text needs at least 4.5.
 pub fn contrast(a: Hex, b: Hex) -> f32 {

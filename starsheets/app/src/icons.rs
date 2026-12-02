@@ -251,26 +251,16 @@ pub fn app_logo(slug: &str, size: f32) -> Option<Image<'static>> {
     starbase_design::topbar::app_logo(slug, size)
 }
 
-/// The StarDrive logo at `size` px.
+/// The StarDrive logo at `size` px (the desktop bar; the web bar has the shared switcher).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn drive_logo(size: f32) -> Option<Image<'static>> {
     app_logo("drive", size)
 }
 
-/// The Starbase Photos logo at `size` px.
+/// The Starbase Photos logo at `size` px (desktop bar).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn photos_logo(size: f32) -> Option<Image<'static>> {
     app_logo("photos", size)
-}
-
-/// The Starbase Notes logo at `size` px.
-#[cfg(target_arch = "wasm32")]
-pub fn notes_logo(size: f32) -> Option<Image<'static>> {
-    app_logo("notes", size)
-}
-
-/// The Starbase Kanban logo at `size` px.
-#[cfg(target_arch = "wasm32")]
-pub fn kanban_logo(size: f32) -> Option<Image<'static>> {
-    app_logo("kanban", size)
 }
 
 #[cfg(test)]

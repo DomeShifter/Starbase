@@ -36,7 +36,7 @@ def check(browser, testn):
         assert put.ok, (put.status, put.text()[:200])
         # Back to Drive through the app switcher, then reopen from Drive.
         s.click_text("workspace:switch")
-        s.click_text("workspace:drive")
+        s.click_text("bar:logo"); s.pg.wait_for_timeout(1000); s.click_text("bar:app:drive")
         assert s.wait_text(f"item:{name}.kanban"), "app switcher did not return to Drive"
         s.click_text(f"item:{name}.kanban")
         s.key("Return")

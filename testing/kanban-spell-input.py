@@ -42,7 +42,7 @@ def make_board(s, card):
 
 def open_card(s, name, loaded=True):
     s.click_text("workspace:switch")
-    s.click_text("workspace:drive")
+    s.click_text("bar:logo"); time.sleep(1); s.click_text("bar:app:drive")
     assert s.wait_text(f"item:{name}.kanban")
     s.click_text(f"item:{name}.kanban")
     s.key("Return")

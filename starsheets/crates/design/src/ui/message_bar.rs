@@ -1,5 +1,5 @@
 //! The one message bar ("Moved to the bin   Undo") every app uses for something that already
-//! happened. Bottom-left, house snackbar colours (light and dark), an optional action button (Undo,
+//! happened. Bottom-centre, house snackbar colours (light and dark), an optional action button (Undo,
 //! Open album…), a close ×, and an auto-hide timer (4 s, 8 s with an action, kept while hovered).
 //! The text wraps on a narrow window so the button always stays on screen.
 //!
@@ -18,7 +18,7 @@ use egui::{Align2, Color32, CornerRadius, Frame, Rect, RichText, Ui, vec2};
 
 /// The widest the bar gets.
 pub const MESSAGE_BAR_MAX_WIDTH: f32 = 480.0;
-/// The bar's gap from the window's left and bottom edges.
+/// The bar's gap from the window's bottom edge (and the least gap at its sides).
 pub const MESSAGE_BAR_MARGIN: f32 = space::XL;
 const ROW: f32 = 48.0;
 
@@ -50,12 +50,17 @@ impl Message {
 pub struct MessageBarOut {
     /// The whole bar (`message-bar`).
     pub bar: Option<Rect>,
+    /// The words (for checks that the actions sit on the same line).
+    pub words: Option<Rect>,
     /// The action button (`message-bar:action`).
     pub action: Option<Rect>,
     /// The close × (`message-bar:close`).
     pub close: Option<Rect>,
     pub action_clicked: bool,
     pub closed: bool,
+    /// A [`choice_bar`]'s second button (`message-bar:second`).
+    pub second: Option<Rect>,
+    pub second_clicked: bool,
 }
 
 /// How wide the bar is in a window `screen_width` wide.
@@ -74,7 +79,7 @@ pub fn message_bar(ctx: &egui::Context, look: &Look, msg: &mut Option<Message>) 
     message_bar_at(ctx, look, msg, None)
 }
 
-/// Like [`message_bar`], but with `inside` set it sits on that rect's bottom-left edge (a dialog
+/// Like [`message_bar`], but with `inside` set it sits centred on that rect's bottom edge (a dialog
 /// such as Settings, card 116) instead of the window's.
 pub fn message_bar_at(ctx: &egui::Context, look: &Look, msg: &mut Option<Message>, inside: Option<Rect>) -> MessageBarOut {
     let now = ctx.input(|i| i.time);
@@ -89,11 +94,11 @@ pub fn message_bar_at(ctx: &egui::Context, look: &Look, msg: &mut Option<Message
     let (words, action) = (m.text.clone(), m.action.clone());
     let area = egui::Area::new(egui::Id::unique("starbase_message_bar")).order(egui::Order::Tooltip);
     let area = match inside {
-        Some(r) => area.pivot(Align2::LEFT_BOTTOM).fixed_pos(r.left_bottom() + vec2(MESSAGE_BAR_MARGIN, -MESSAGE_BAR_MARGIN)),
-        None => area.anchor(Align2::LEFT_BOTTOM, vec2(MESSAGE_BAR_MARGIN, -MESSAGE_BAR_MARGIN)),
+        Some(r) => area.pivot(Align2::CENTER_BOTTOM).fixed_pos(r.center_bottom() + vec2(0.0, -MESSAGE_BAR_MARGIN)),
+        None => area.anchor(Align2::CENTER_BOTTOM, vec2(0.0, -MESSAGE_BAR_MARGIN)),
     };
     let area = area.show(ctx, |ui| {
-        out = bar_body(ui, look, width, &words, action.as_deref());
+        out = bar_body(ui, look, width, &words, action.as_deref(), None, true);
     });
     out.bar = Some(area.response.rect);
     if area.response.contains_pointer()
@@ -109,49 +114,121 @@ pub fn message_bar_at(ctx: &egui::Context, look: &Look, msg: &mut Option<Message
 /// previews. `bar` is the box's rect.
 pub fn message_bar_in(ui: &mut Ui, look: &Look, width: f32, words: &str, action: Option<&str>) -> MessageBarOut {
     let top = ui.cursor().min;
-    let mut out = bar_body(ui, look, width, words, action);
+    let mut out = bar_body(ui, look, width, words, action, None, true);
     out.bar = Some(Rect::from_min_size(top, vec2(width, ui.min_rect().max.y - top.y)));
     out
 }
 
-fn bar_body(ui: &mut Ui, look: &Look, width: f32, words: &str, action: Option<&str>) -> MessageBarOut {
+fn bar_body(ui: &mut Ui, look: &Look, width: f32, words: &str, action: Option<&str>, second: Option<&str>, close: bool) -> MessageBarOut {
     let (bg, fg, act) = colours(look);
-    let pad = space::L;
+    let pad = space::L + space::XS; // 20 px, the mockup (card 174)
+    // With actions and no ×, the last action's words end `pad + ACTION_PAD` from the edge (mockup 174: 20 px).
+    let right = if close || action.is_none() { space::S } else { pad - ACTION_PAD };
     Frame::new()
         .fill(bg)
         .corner_radius(CornerRadius::same(radius::PANEL))
         .shadow(super::shadow_of(deep_space::shadow::MENU))
-        .inner_margin(egui::Margin { left: pad as i8, right: space::S as i8, top: space::S as i8, bottom: space::S as i8 })
+        .inner_margin(egui::Margin { left: pad as i8, right: right as i8, top: space::S as i8, bottom: space::S as i8 })
         .show(ui, |ui| {
-            let inner = (width - pad - space::S).max(0.0);
+            let inner = (width - pad - right).max(0.0);
             ui.set_width(inner);
             ui.set_min_height(ROW - 2.0 * space::S);
-            bar_row(ui, words, action, inner, fg, act)
+            bar_row(ui, words, [action, second], close, inner, fg, act)
         })
         .inner
 }
 
-fn bar_row(ui: &mut Ui, words: &str, action: Option<&str>, inner: f32, fg: Color32, act: Color32) -> MessageBarOut {
+/// Padding either side of an action's words (its click area).
+const ACTION_PAD: f32 = space::XS;
+/// Gap between the words and the first action, and between two actions (mockup 174: ~24 px between
+/// "Discard" and "Send" once both pads are added).
+const ACTION_GAP: f32 = space::L;
+
+/// One action of the bar ("Undo", "Discard", "Send"): bold house face in the bar's accent colour, no frame.
+fn action_button(ui: &mut Ui, label: &str, act: Color32) -> egui::Response {
+    let font = crate::header::bold(ui.ctx(), text::BODY);
+    ui.add(egui::Button::new(RichText::new(label).font(font).color(act)).frame(false))
+}
+
+fn bar_row(ui: &mut Ui, words: &str, [action, second]: [Option<&str>; 2], close: bool, inner: f32, fg: Color32, act: Color32) -> MessageBarOut {
     let mut out = MessageBarOut::default();
-    let font = egui::FontId::proportional(text::BODY);
-    let button_w = |s: &str| ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), fg).size().x) + 2.0 * space::S;
-    let close_w = button_w("\u{00D7}");
-    let action_w = action.map_or(0.0, button_w);
-    let text_w = (inner - close_w - action_w - space::S).max(40.0);
-    ui.horizontal(|ui| {
-        ui.allocate_ui(vec2(text_w, 0.0), |ui| {
+    let ctx = ui.ctx().clone();
+    let width_of = |s: &str, font: egui::FontId| ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font, fg).size().x) + 2.0 * ACTION_PAD;
+    let bold = crate::header::bold(&ctx, text::BODY);
+    let close_w = if close { width_of("\u{00D7}", egui::FontId::proportional(text::BODY)) + ACTION_GAP } else { 0.0 };
+    let actions = [action, second].into_iter().flatten().map(|a| width_of(a, bold.clone()) + ACTION_GAP).sum::<f32>();
+    let text_w = (inner - close_w - actions).max(40.0);
+    let row_h = ROW - 2.0 * space::S;
+    let centred = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(vec2(inner, row_h), centred, |ui| {
+        ui.spacing_mut().item_spacing.x = ACTION_GAP;
+        ui.spacing_mut().button_padding = vec2(ACTION_PAD, space::XS);
+        let w = ui.allocate_ui_with_layout(vec2(text_w, row_h), centred, |ui| {
             ui.set_width(text_w);
-            ui.add(egui::Label::new(RichText::new(words).size(text::BODY).color(fg)).wrap());
+            ui.add(egui::Label::new(RichText::new(words).size(text::BODY).color(fg)).wrap()).rect
         });
+        out.words = Some(w.inner);
         if let Some(a) = action {
-            let r = ui.add(egui::Button::new(RichText::new(a).size(text::BODY).strong().color(act)).frame(false));
+            let r = action_button(ui, a, act);
             out.action = Some(r.rect);
             out.action_clicked = r.clicked();
         }
-        let x = ui.add(egui::Button::new(RichText::new("\u{00D7}").size(text::BODY).color(fg)).frame(false)).on_hover_text("Close");
-        out.close = Some(x.rect);
-        out.closed = x.clicked();
+        if let Some(a) = second {
+            let r = action_button(ui, a, act);
+            out.second = Some(r.rect);
+            out.second_clicked = r.clicked();
+        }
+        if close {
+            let x = ui.add(egui::Button::new(RichText::new("\u{00D7}").size(text::BODY).color(fg)).frame(false)).on_hover_text("Close");
+            out.close = Some(x.rect);
+            out.closed = x.clicked();
+        }
     });
+    out
+}
+
+/// True for the layers the shared bars draw on (message, choice and offline bar). Apps that restyle
+/// the tooltip layer (Docs paints tooltip text white) must leave these alone, or the accent actions
+/// lose their colour (card 174 verify).
+pub fn is_bar_layer(id: egui::Id) -> bool {
+    ["starbase_message_bar", "starbase_choice_bar", "starbase_offline_bar"].into_iter().any(|n| egui::Id::unique(n) == id)
+}
+
+/// A bar that asks: words and two buttons ("Unsent changes from Tuesday found   Discard   Send",
+/// card 174), no × and no timer: it stays until one is clicked. Same place and colours as
+/// [`message_bar`]. `first` is `action`/`action_clicked`, `second` is `second`/`second_clicked`.
+pub fn choice_bar(ctx: &egui::Context, look: &Look, words: &str, first: &str, second: &str) -> MessageBarOut {
+    let width = message_bar_width(ctx.content_rect().width());
+    let mut out = MessageBarOut::default();
+    let area = egui::Area::new(egui::Id::unique("starbase_choice_bar"))
+        .order(egui::Order::Tooltip)
+        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -MESSAGE_BAR_MARGIN))
+        .show(ctx, |ui| {
+            out = bar_body(ui, look, width, words, Some(first), Some(second), false);
+        });
+    out.bar = Some(area.response.rect);
+    out
+}
+
+/// The bar while a file can't be saved because the server can't be reached ("Offline: kept here,
+/// sent when you're back", card 174): shown, bottom-centre and only as wide as its words, for as
+/// long as `offline` is true. No × and no timer (the mockup): it goes when the connection is back.
+pub fn offline_bar(ctx: &egui::Context, look: &Look, offline: bool) -> MessageBarOut {
+    if !offline {
+        return MessageBarOut::default();
+    }
+    let words = crate::save::OFFLINE_BAR;
+    let font = egui::FontId::proportional(text::BODY);
+    let text_w = ctx.fonts_mut(|f| f.layout_no_wrap(words.to_string(), font, Color32::WHITE).size().x);
+    let width = (text_w + 2.0 * space::L + space::S).min(message_bar_width(ctx.content_rect().width()));
+    let mut out = MessageBarOut::default();
+    let area = egui::Area::new(egui::Id::unique("starbase_offline_bar"))
+        .order(egui::Order::Tooltip)
+        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -MESSAGE_BAR_MARGIN))
+        .show(ctx, |ui| {
+            out = bar_body(ui, look, width, words, None, None, false);
+        });
+    out.bar = Some(area.response.rect);
     out
 }
 
@@ -261,6 +338,78 @@ mod tests {
                 assert!(bar.contains_rect(action) && window.contains_rect(action), "Undo {action:?} in {width}");
                 assert!(window.contains_rect(close), "× {close:?} in {width}");
                 assert!(bar.width() <= MESSAGE_BAR_MAX_WIDTH + 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn choice_bar_has_both_buttons_in_order_and_no_close() {
+        for look in [&Look::LIGHT, &Look::DARK] {
+            for width in [1280.0, 640.0] {
+                let mut h = Harness::builder().with_size(vec2(width, 800.0)).build_ui_state(
+                    |ui, st: &mut (MessageBarOut, &'static Look)| {
+                        st.0 = choice_bar(&ui.ctx().clone(), st.1, "Unsent changes from Tuesday found", "Discard", "Send");
+                    },
+                    (MessageBarOut::default(), look),
+                );
+                h.run();
+                let out = h.state().0;
+                let window = Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0));
+                let (bar, first, second) = (out.bar.unwrap(), out.action.unwrap(), out.second.unwrap());
+                assert!(window.contains_rect(bar) && bar.contains_rect(first) && bar.contains_rect(second), "{width}");
+                assert!(first.right() <= second.left(), "Discard before Send");
+                assert!(second.left() - first.right() >= ACTION_GAP, "a clear gap between Discard and Send: {first:?} {second:?}");
+                let words = out.words.unwrap();
+                for r in [first, second] {
+                    assert!((r.center().y - words.center().y).abs() < 1.5, "actions on the words' line: {r:?} {words:?}");
+                }
+                assert!(out.close.is_none(), "no × on a question");
+                let mid = (bar.left() + bar.right()) / 2.0;
+                assert!((mid - width / 2.0).abs() < 1.0, "bottom-centre (E13): {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn choice_bar_actions_are_painted_in_the_accent() {
+        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+            |ui, st: &mut MessageBarOut| {
+                *st = choice_bar(&ui.ctx().clone(), &Look::LIGHT, "Unsent changes", "Discard", "Send");
+            },
+            MessageBarOut::default(),
+        );
+        h.run();
+        let act = colours(&Look::LIGHT).2;
+        let mut seen = Vec::new();
+        for cs in &h.output().shapes {
+            if let egui::Shape::Text(t) = &cs.shape
+                && t.galley.job.text.contains("Send")
+            {
+                seen.push((t.galley.job.sections.iter().map(|s| s.format.color).collect::<Vec<_>>(), t.override_text_color, t.fallback_color));
+            }
+        }
+        eprintln!("SEND PAINT {seen:?} act {act:?}");
+        assert!(seen.iter().any(|(c, o, _)| o.unwrap_or(c[0]) == act), "Send painted in the accent: {seen:?}");
+    }
+
+    #[test]
+    fn offline_bar_sits_bottom_centre_fits_its_words_and_has_no_close() {
+        for look in [&Look::LIGHT, &Look::DARK] {
+            for width in [1280.0, 640.0] {
+                let mut h = Harness::builder().with_size(vec2(width, 800.0)).build_ui_state(
+                    |ui, st: &mut (MessageBarOut, &'static Look, bool)| {
+                        st.0 = offline_bar(&ui.ctx().clone(), st.1, st.2);
+                    },
+                    (MessageBarOut::default(), look, true),
+                );
+                h.run();
+                let bar = h.state().0.bar.unwrap();
+                assert!((bar.center().x - width / 2.0).abs() < 1.0, "bottom-centre: {bar:?}");
+                assert!(bar.bottom() > 700.0 && bar.width() < MESSAGE_BAR_MAX_WIDTH, "{bar:?}");
+                assert!(h.state().0.close.is_none(), "no × on the offline bar");
+                h.state_mut().2 = false;
+                h.run();
+                assert!(h.state().0.bar.is_none(), "gone when back online");
             }
         }
     }

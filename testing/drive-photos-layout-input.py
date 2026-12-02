@@ -21,7 +21,7 @@ def check(browser, testn):
         point = before["drive:photo_mode"]
         s.pg.mouse.click(*point)
         # Card 127 step 1: the web top bar has no "Return to Drive" (photo-exit) any more; the
-        # Drive logo top left (workspace:drive) goes back to Drive.
+        # Drive logo top left (bar:logo, then bar:app:drive) goes back to Drive.
         assert s.wait_text("photos:upload")
         after = targets()
         assert "photo-exit" not in after, "Return to Drive is back in the Photos top bar"
@@ -30,7 +30,7 @@ def check(browser, testn):
             (before["workspace:search"], after["workspace:search"]),
         ):
             assert max(abs(x-y) for x, y in zip(a, b)) < 2, (a, b)
-        s.pg.mouse.click(*after["workspace:drive"])
+        s.click_text("bar:logo"); s.pg.wait_for_timeout(1000); s.click_text("bar:app:drive")
         assert s.wait_text("drive:photo_mode"), "The Drive logo did not return to Drive"
         print(f"PASS {browser}: photo-only switch, aligned search and account, Drive logo returns to Drive", flush=True)
 

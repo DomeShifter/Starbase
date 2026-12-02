@@ -1812,6 +1812,7 @@ impl Home {
                 {
                     self.photo_nav = Default::default();
                     self.photos.go(photos::albums::Tab::Photos);
+                    self.photos.open_library();
                     self.photos.set_on(&self.store, true);
                     self.search.clear();
                 }
@@ -1853,6 +1854,7 @@ impl Home {
             self.photo_nav = Default::default();
             self.photo_nav.photos_folder = Some(root);
             self.photos.go(photos::albums::Tab::Photos);
+            self.photos.open_library();
             self.photos.take_album_link();
         }
         if next == Workspace::Kanban {
