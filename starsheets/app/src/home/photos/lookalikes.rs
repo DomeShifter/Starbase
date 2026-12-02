@@ -252,7 +252,7 @@ impl PhotoMode {
                         (act, inner.response.rect.right() - inner.inner)
                     };
                     // Width the actions took last frame (first frame: a generous guess).
-                    let wid = ui.id().with(("look-actions-w", gi));
+                    let wid = ui.scope_id().with(("look-actions-w", gi));
                     let need = ui.data(|d| d.get_temp::<f32>(wid)).unwrap_or(280.0);
                     let mut below = false;
                     ui.horizontal(|ui| {
@@ -262,7 +262,9 @@ impl PhotoMode {
                         house::target(&ctx, &format!("look:free:{gi}"), r.rect);
                         if ui.available_width() >= need + house::L {
                             let (a, w) = actions(ui);
-                            act = act.or(a);
+                            if a.is_some() {
+                                act = a;
+                            }
                             ui.data_mut(|d| d.insert_temp(wid, w));
                         } else {
                             below = true;
@@ -271,7 +273,9 @@ impl PhotoMode {
                     if below {
                         ui.horizontal(|ui| {
                             let (a, w) = actions(ui);
-                            act = act.or(a);
+                            if a.is_some() {
+                                act = a;
+                            }
                             ui.data_mut(|d| d.insert_temp(wid, w));
                         });
                     }
