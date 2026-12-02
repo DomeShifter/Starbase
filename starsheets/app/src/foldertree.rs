@@ -1091,7 +1091,13 @@ pub struct HeadOut {
     pub scope: Option<Scope>,
     pub share: bool,
     pub slideshow: bool,
+    /// Slideshow was on the row this frame; false when the row had no room for it (it then lives
+    /// in the app's ⋮ menu, mockup frame 06) or the header has none.
+    pub slideshow_shown: bool,
 }
+
+/// The least the count line keeps before Slideshow gives up its place on the row.
+const COUNT_KEEP: f32 = 120.0;
 
 /// Crumbs (link colour), the 20 px title, then one wrapping row: the "This folder | Include
 /// subfolders" switch, the count line, the access chip and Share (with its word, 640 included).
@@ -1113,7 +1119,10 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
     // hover), so the chip stays on one line and Share stays inside the files area.
     ui.add_space(house::XS);
     let reserve_id = egui::Id::unique((p, "head_row_reserve"));
+    let show_w_id = egui::Id::unique((p, "head_row_slideshow_w"));
+    // Measured last frame: the chip and Share (`reserve`), and Slideshow on its own.
     let reserve = ui.ctx().data(|d| d.get_temp::<f32>(reserve_id)).unwrap_or(200.0);
+    let show_w = ui.ctx().data(|d| d.get_temp::<f32>(show_w_id)).unwrap_or(130.0);
     let body = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         if let Some((mut scope, enabled)) = head.switch() {
@@ -1131,6 +1140,13 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
                 out.scope = Some(scope);
             }
         }
+        // Slideshow stays on the row only while the count line keeps COUNT_KEEP and everything
+        // stays inside the files area; else it moves to the ⋮ menu (decided by measured width, not
+        // a window breakpoint). Share always keeps its word.
+        let counted = head.count.is_some() && !head.empty;
+        let keep = if counted { COUNT_KEEP } else { 0.0 };
+        let show_here = head.slideshow.is_some() && ui.available_width() - reserve - show_w >= keep;
+        let reserve = if show_here { reserve + show_w } else { reserve };
         if let Some(c) = head.count.as_ref().filter(|_| !head.empty) {
             let room = (ui.available_width() - reserve).max(40.0);
             let r = ui
@@ -1152,13 +1168,16 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
             house::target(ui.ctx(), &format!("{p}:share"), r.rect);
             out.share = r.clicked();
         }
-        if let Some(enabled) = head.slideshow {
+        let used = (ui.min_rect().max.x - rest_from).max(0.0) + ui.spacing().item_spacing.x;
+        ui.ctx().data_mut(|d| d.insert_temp(reserve_id, used));
+        if let Some(enabled) = head.slideshow.filter(|_| show_here) {
             let r = ui.add_enabled(enabled, house::secondary("Slideshow").icon(crate::icons::icon("play_arrow")));
             house::target(ui.ctx(), &format!("{p}:slideshow"), r.rect);
             out.slideshow = r.clicked();
+            out.slideshow_shown = true;
+            let w = r.rect.width() + ui.spacing().item_spacing.x;
+            ui.ctx().data_mut(|d| d.insert_temp(show_w_id, w));
         }
-        let used = (ui.min_rect().max.x - rest_from).max(0.0) + ui.spacing().item_spacing.x;
-        ui.ctx().data_mut(|d| d.insert_temp(reserve_id, used));
     };
     ui.horizontal(body);
     if let Some(note) = &head.note {
@@ -1282,20 +1301,27 @@ mod tests {
         assert!(right("drive:share") <= left + 592.5, "Share past the files area at 640: {c} {s}");
     }
 
-    /// Photos (mockup frames 00 and 04): "▶ Slideshow" right after Share on the same row, inside
-    /// the files area at 1280, 960 and 640, with its word; the snapshot says it is there.
+    /// Photos (mockup frames 00, 04 and 06): "▶ Slideshow" right after Share on the same row with
+    /// its word when the row has room (1280); where it has not (960, 640) it leaves the row for the
+    /// ⋮ menu instead of running past the files area. Share keeps its word at every width.
     #[test]
     fn kittest_card170_slideshow_beside_share() {
-        for (window, content) in [(1280.0, 900.0), (960.0, 640.0), (640.0, 592.0)] {
+        for (window, content, must_show) in [(1280.0, 900.0, true), (960.0, 640.0, false), (640.0, 592.0, false)] {
             let (c, s) = header_row_with(window, content, Some(true));
             let y = |k: &str| c[k][1].as_f64().unwrap();
             let x = |k: &str| c[k][0].as_f64().unwrap();
             let right = |k: &str| x(k) + s[k][0].as_f64().unwrap() / 2.0;
-            assert!((y("drive:slideshow") - y("drive:share")).abs() < 4.0, "Slideshow not beside Share at {window}: {c}");
-            assert!(x("drive:slideshow") > x("drive:share"), "Slideshow before Share at {window}: {c}");
-            assert!(s["drive:slideshow"][0].as_f64().unwrap() > 80.0, "Slideshow lost its word at {window}: {s}");
             let left = c["drive:head:title"][0].as_f64().unwrap() - s["drive:head:title"][0].as_f64().unwrap() / 2.0;
-            assert!(right("drive:slideshow") <= left + f64::from(content) + 0.5, "Slideshow past the files area at {window}: {c} {s}");
+            assert!(s["drive:share"][0].as_f64().unwrap() > 60.0, "Share lost its word at {window}: {s}");
+            assert!(right("drive:share") <= left + f64::from(content) + 0.5, "Share past the files area at {window}: {c} {s}");
+            let shown = c.get("drive:slideshow").is_some_and(|v| !v.is_null());
+            assert_eq!(shown, must_show, "Slideshow on the row at {window}: {c}");
+            if shown {
+                assert!((y("drive:slideshow") - y("drive:share")).abs() < 4.0, "Slideshow not beside Share at {window}: {c}");
+                assert!(x("drive:slideshow") > x("drive:share"), "Slideshow before Share at {window}: {c}");
+                assert!(s["drive:slideshow"][0].as_f64().unwrap() > 80.0, "Slideshow lost its word at {window}: {s}");
+                assert!(right("drive:slideshow") <= left + f64::from(content) + 0.5, "Slideshow past the files area at {window}: {c} {s}");
+            }
         }
     }
 

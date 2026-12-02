@@ -375,7 +375,7 @@ impl Home {
         }
         let ctx = ui.ctx().clone();
         // The Photos tab's folder header has "▶ Slideshow" (mockup frame 00): not twice.
-        let items = view_items(true, !pm.pics.is_empty() && pm.alb.tab != Tab::Photos);
+        let items = view_items(true, !pm.pics.is_empty() && (pm.alb.tab != Tab::Photos || pm.slideshow_in_menu));
         let lit = pm.shell.filtering();
         let top = ui.max_rect().right_top();
         let rect = egui::Rect::from_min_max(top - vec2(house::BUTTON_HEIGHT, 0.0), top + vec2(0.0, house::BUTTON_HEIGHT));
@@ -707,6 +707,8 @@ impl Home {
     /// the count line. Library (everything) has no folder, so the switch is off there.
     fn photo_place_ui(&mut self, ui: &mut Ui) {
         self.photos.header_count = None;
+        // No header row drawn: Slideshow stays reachable from the ⋮ menu.
+        self.photos.slideshow_in_menu = true;
         self.head_shown = serde_json::Value::Null;
         if self.photos.alb.tab != Tab::Photos {
             return;
@@ -787,6 +789,9 @@ impl Home {
         };
         self.head_shown = head.snapshot();
         let out = foldertree::head_ui(ui, "photos", head);
+        // No room on the row: Slideshow is the ⋮ menu's last row (mockup frame 06, 640).
+        self.photos.slideshow_in_menu = !out.slideshow_shown;
+        self.head_shown["slideshow_in_menu"] = serde_json::json!(!out.slideshow_shown);
         self.photos.header_count = count;
         if let Some(i) = out.crumb {
             if i == 0 {
