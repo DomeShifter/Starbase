@@ -49,8 +49,6 @@ pub mod locked;
 pub mod lookalike;
 pub mod lookalike_route;
 #[cfg(test)]
-mod lookalike_route_tests;
-#[cfg(test)]
 mod lookalike_tests;
 pub mod ml;
 pub mod model;

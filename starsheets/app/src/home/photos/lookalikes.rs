@@ -30,6 +30,7 @@ pub(in crate::home) struct LPic {
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::home) struct LGroup {
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // read by the wasm test hook
     pub key: String,
     pub kind: String,
     pub pics: Vec<LPic>,
