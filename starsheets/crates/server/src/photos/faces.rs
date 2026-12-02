@@ -803,7 +803,11 @@ fn snapshot_in(ix: &Index, model: &str, active: Option<&HashSet<String>>) -> rus
     let (mut loose, mut weak) = (Vec::new(), HashSet::new());
     for row in st.query_map(params![model, RECHECK as i64], |r| {
         let (score, px, hidden): (f32, f32, i64) = (r.get(2)?, r.get(3)?, r.get(4)?);
-        Ok((r.get::<_, String>(5)?, hidden == 0 && !good(score, px), (r.get(0)?, blob_to_emb(&r.get::<_, Vec<u8>>(1)?), hidden == 0 && good(score, px))))
+        Ok((
+            r.get::<_, String>(5)?,
+            hidden == 0 && !good(score, px),
+            (r.get(0)?, blob_to_emb(&r.get::<_, Vec<u8>>(1)?), hidden == 0 && good(score, px)),
+        ))
     })? {
         let (thumb, is_weak, entry) = row?;
         if allowed(&thumb) {
@@ -903,7 +907,8 @@ pub fn plan_with(s: &Snapshot, t: Thresholds, tuning: Tuning) -> Plan {
         // group within the cut takes it (the same rule average linkage uses for groups).
         let groups: Vec<(usize, Vec<usize>)> = {
             let ix: HashMap<i64, usize> = (0..n).map(|i| (s.loose[i].0, i)).collect();
-            let mut g: Vec<(usize, Vec<usize>)> = left.iter().filter(|(_, ids)| ids.len() >= 2).map(|(l, ids)| (*l, ids.iter().map(|id| ix[id]).collect())).collect();
+            let mut g: Vec<(usize, Vec<usize>)> =
+                left.iter().filter(|(_, ids)| ids.len() >= 2).map(|(l, ids)| (*l, ids.iter().map(|id| ix[id]).collect())).collect();
             g.sort_by_key(|(l, _)| *l);
             g
         };
@@ -944,6 +949,7 @@ pub fn plan_with(s: &Snapshot, t: Thresholds, tuning: Tuning) -> Plan {
 /// entries when `singles`): every pair whose mean embeddings are at least [`Thresholds::suggest`]
 /// alike, most alike first, as (entry a, entry b, similarity). An entry is its group id, or the
 /// face id of a one-face entry. Measured only (card 182): nothing asks these yet.
+#[cfg_attr(not(test), allow(dead_code, reason = "measured only (card 182 Rec 11): not asked yet"))]
 pub fn entry_questions(s: &Snapshot, p: &Plan, t: Thresholds, singles: bool) -> Vec<(i64, i64, f32)> {
     let emb: HashMap<i64, &Vec<f32>> = s.loose.iter().map(|(id, e, _)| (*id, e)).collect();
     let mut entries: HashMap<i64, Vec<f32>> = HashMap::new();
