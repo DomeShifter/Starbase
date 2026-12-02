@@ -719,6 +719,15 @@ fn change<T>(store: &Store, user: &User, table: &MountTable, edit: impl FnOnce(&
     Ok(done)
 }
 
+/// Card 170 dry run: the same checks as an add (or a change of entry `skip`), without writing.
+/// Ok = it can be saved as it is; errors are the same 400/409 refusals the real save gives.
+pub fn check_only(store: &Store, user: &User, kind: Kind, skip: Option<&str>, path: &str) -> io::Result<()> {
+    check_account(store, user)?;
+    let table = mount_table();
+    let mut saved = materialise(store, user, &table);
+    check_path(store, user, kind, saved.list(kind), skip, path, false, &table).map(|_| ())
+}
+
 /// The result of an add or change: the entry, and the entries it replaced with their old
 /// positions (for Undo: delete `entry`, then add each removed one back with its id and `at`).
 #[derive(Clone, Debug, PartialEq, Eq)]

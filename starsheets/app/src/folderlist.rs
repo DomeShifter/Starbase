@@ -4,6 +4,9 @@
 use std::collections::BTreeMap;
 
 /// A stored folder path in words: "My files › Pictures", or the assigned folder's own path.
+/// The name of your own space in paths and the folder picker (one place, so a rename reaches all).
+pub const MY_SPACE: &str = "My files";
+
 pub fn show_path(username: &str, path: &str) -> String {
     let words = |p: &str| p.replace('/', " › ");
     // An assigned folder reads by its own name: "<user>/starbase-mounts/Media/Images" is "Media › Images".
@@ -13,8 +16,8 @@ pub fn show_path(username: &str, path: &str) -> String {
         return words(inside.trim_end_matches('/'));
     }
     match path.strip_prefix(username) {
-        Some("") => "My files".to_string(),
-        Some(rest) if !username.is_empty() && rest.starts_with('/') => format!("My files{}", words(rest)),
+        Some("") => MY_SPACE.to_string(),
+        Some(rest) if !username.is_empty() && rest.starts_with('/') => format!("{MY_SPACE}{}", words(rest)),
         _ => words(path),
     }
 }

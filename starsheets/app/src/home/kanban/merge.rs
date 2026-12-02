@@ -20,7 +20,7 @@ pub(super) struct Merged {
 
 /// The same card in two boards: by its id when both have one, else (older boards) by content.
 fn same_id(a: &Card, b: &Card) -> bool {
-    if a.uid != 0 && b.uid != 0 { a.uid == b.uid } else { a.number == b.number && same_card(a, b) }
+    starsheets_sync::clash::same_item(a.uid, b.uid, || a.number == b.number && same_card(a, b))
 }
 
 fn cards(board: &Board) -> impl Iterator<Item = (Place, &Card)> {

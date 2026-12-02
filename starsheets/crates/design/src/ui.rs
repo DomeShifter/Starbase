@@ -14,11 +14,15 @@ use egui::{Color32, CornerRadius, Frame, Margin, Rect, Response, RichText, Sense
 
 mod side_panel;
 pub use side_panel::*;
+mod big_dialog;
+pub use big_dialog::*;
 pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};
 mod view_bar;
 pub use view_bar::*;
 pub mod chip;
+pub mod inline_message;
+pub use inline_message::{MessageTone, inline_message};
 pub mod people_picker;
 pub mod share_dialog;
 pub mod slider;
@@ -242,7 +246,11 @@ impl egui::Widget for Pill {
                 self.fill
             };
             let colour = if enabled { self.text } else { self.off };
-            let painter = ui.painter();
+            // egui already fades a disabled ui; the greyed fill and text are the disabled look, so
+            // paint them at full strength (a faded grey on grey was nearly invisible in light).
+            let mut painter = ui.painter().clone();
+            painter.set_opacity(1.0);
+            let painter = &painter;
             painter.rect(rect, CornerRadius::same(radius::BUTTON), fill, self.stroke, egui::StrokeKind::Inside);
             let icon_w = if self.icon.is_some() || self.painted.is_some() { ICON_SIZE + space::XS } else { 0.0 };
             let pos = rect.center() - galley.size() / 2.0 + vec2(icon_w / 2.0, 0.0);
