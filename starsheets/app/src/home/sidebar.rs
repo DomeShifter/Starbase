@@ -225,11 +225,11 @@ impl Home {
     /// Drive's view rows in menu order (card 170 D2, A2): key, label, icon, count when known.
     pub(super) fn drive_views(&self) -> Vec<(&'static str, &'static str, &'static str, Option<u64>)> {
         let starred = (self.files.iter().filter(|f| f.starred).count() + self.folders.iter().filter(|f| f.starred).count()) as u64;
-        let mut v = vec![("recent", "Recent", "schedule", None), ("starred", "Starred", "star", Some(starred))];
+        let mut v = vec![("recent", "Recent", "schedule", None), ("starred", "Starred", "star", (starred > 0).then_some(starred))];
         if self.accounts {
-            v.push(("shared", "Shared with me", "folder_shared", Some(self.shared_folders.len() as u64)));
+            v.push(("shared", "Shared with me", "folder_shared", (!self.shared_folders.is_empty()).then_some(self.shared_folders.len() as u64)));
             let sharing = (self.folders.iter().filter(|f| f.sharing.is_some()).count() + self.files.iter().filter(|f| f.sharing.is_some()).count()) as u64;
-            v.push(("sharing", "Sharing", "group", Some(sharing)));
+            v.push(("sharing", "Sharing", "group", (sharing > 0).then_some(sharing)));
         }
         v.push(("bin", "Bin", "delete", (!self.bin.is_empty()).then_some(self.bin.len() as u64)));
         // Photos' Locked folder, findable from the Drive too (desktop only, A2).
@@ -529,7 +529,7 @@ mod tests {
             assert!(house::targets(&h.ctx).get(target).is_some(), "missing target {target}");
         }
         let views = h.state().drive_views();
-        assert!(views.iter().any(|v| v.0 == "sharing" && v.3 == Some(0)), "{views:?}");
+        assert!(views.iter().any(|v| v.0 == "sharing" && v.3.is_none()), "{views:?}");
         let every = h.state().tree_nodes().into_iter().find(|n| n.id == "e:").expect("everyone");
         assert_eq!(every.count, Some(0));
         // Inside Everyone's files the owner's own space is "My files" too (A5).
