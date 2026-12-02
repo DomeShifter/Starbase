@@ -119,6 +119,13 @@ fn resolve<T: Clone>(base: &[T], mine: &[T], theirs: &[T], eq: Same<T>, clash: C
 /// Line-by-line three-way merge of a text. A clash keeps both versions inside a marked note
 /// ([`CLASH_START`] .. [`CLASH_END`]); the count says how many notes were written.
 pub fn merge_lines(base: &str, mine: &str, theirs: &str) -> (String, usize) {
+    merge_lines_headed(base, mine, theirs, CLASH_START, CLASH_MINE)
+}
+
+/// [`merge_lines`] with the clash block's two heading lines given: the first goes above their
+/// lines, the second above mine, then [`CLASH_END`]. The shared merge (`crate::clash`) passes
+/// people's names here ("[Clash] Ben's version:").
+pub fn merge_lines_headed(base: &str, mine: &str, theirs: &str, theirs_head: &str, mine_head: &str) -> (String, usize) {
     if mine == base || mine == theirs {
         return (theirs.to_string(), 0);
     }
@@ -128,9 +135,9 @@ pub fn merge_lines(base: &str, mine: &str, theirs: &str) -> (String, usize) {
     let split = |s: &str| s.split('\n').map(str::to_string).collect::<Vec<_>>();
     let (b, m, t) = (split(base), split(mine), split(theirs));
     let merged = merge_seq(&b, &m, &t, &|x, y| x == y, &|x, y| x == y, &mut |_, m, _| m.clone(), &mut |theirs, mine, out| {
-        out.push(CLASH_START.into());
+        out.push(theirs_head.into());
         out.extend_from_slice(theirs);
-        out.push(CLASH_MINE.into());
+        out.push(mine_head.into());
         out.extend_from_slice(mine);
         out.push(CLASH_END.into());
     });
