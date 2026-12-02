@@ -138,7 +138,7 @@ def check(browser, testn):
         assert s.wait_for(lambda: [c["number"] for c in board()["columns"][0]["cards"]] == [2, 3])
         assert s.pg.request.get(api + "/versions").json() == []
         s.click_text("workspace:switch")
-        s.click_text("workspace:drive")
+        s.click_text("bar:logo"); s.pg.wait_for_timeout(1000); s.click_text("bar:app:drive")
         assert s.wait_text(f"item:{name}.kanban")
         s.click_text("workspace:switch")
         s.click_text("apps:kanban")

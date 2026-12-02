@@ -25,6 +25,27 @@ pub mod roboto {
     }
 }
 
+/// Adds the design crate's own named faces to `defs`: the header face ([`crate::header::FAMILY`],
+/// Roboto Regular) and the bold UI face ([`crate::header::BOLD_FAMILY`], Roboto Medium). An app (or a
+/// test harness) that calls `ctx.set_fonts` passes its definitions through this before the first frame,
+/// so the shared header and switcher never paint a family egui has not bound yet; without it the
+/// header registers them itself one pass late (plain font for that pass).
+#[cfg(feature = "egui")]
+pub fn add_shared_faces(defs: &mut egui::FontDefinitions) {
+    for (name, face) in [(crate::header::FAMILY, roboto::REGULAR), (crate::header::BOLD_FAMILY, roboto::MEDIUM)] {
+        defs.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_static(face)));
+        defs.families.insert(egui::FontFamily::Name(name.into()), vec![name.into()]);
+    }
+}
+
+/// `egui`'s default fonts plus [`add_shared_faces`], installed on `ctx` (call before the first frame).
+#[cfg(feature = "egui")]
+pub fn install_shared_faces(ctx: &egui::Context) {
+    let mut defs = egui::FontDefinitions::default();
+    add_shared_faces(&mut defs);
+    ctx.set_fonts(defs);
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
