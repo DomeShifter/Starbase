@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-01T23:02:16Z
+# Last updated: 2026-12-02T00:23:45Z
 """Real-input check, card 170 step 5: Drive's left column is the shared side menu.
 Seed first: testing/card170_seed.py (ada = server owner; bob's "Bob trip" shared view-only with ada).
 The script itself makes ada/Deep/Tax/2026 (three levels) through the app's API.
@@ -13,7 +13,12 @@ Checks (test hook home.tree; a missing field is a FAIL):
     with its parents expanded (even after My files was closed);
   5 click Bin: Bin highlighted; click Storage: Storage highlighted;
   6 at 640 the Menu drawer scrolls as one piece; at 1280x800 views + Storage are fully in sight;
-  smoke: wheel-scroll the content."""
+  7 family member (bob): My files first, no gap, no Everyone's files (accounts-off: kittest only, needs a no-accounts server);
+  8 counts: Shared with me / Sharing / Everyone's files have counts; Storage reads "X used of <disk>" with a disk size;
+  9 14 top rows (bob shares 12 folders with ada): Find a folder shown; at 960 the long name is cut (ends in ...);
+ 10 view-only folder Bob trip: row note "From bob · Can view", chip Can view, Share off with a reason; empty folder chip Empty;
+  (unreachable row: kittest only, needs a failing server mount)
+  smoke: click a file, type into Search (search text changes), wheel-scroll the content."""
 import json, os, sys, time
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 from starbase_ui import Session
@@ -29,6 +34,20 @@ def main():
         tg = lambda: s.snapshot("targets") or {}
         tree = lambda: (s.snapshot("home") or {}).get("tree") or {}
         menu = lambda: tree().get("menu") or {}
+        LONG = "A very long folder name that will not fit in the column at all"
+        s.sign_in("bob"); s.open("drive", path="/?test"); s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(3)
+        s.pg.evaluate("""async (long) => { const names = [long];
+            for (let i = 1; i <= 11; i++) names.push('Share ' + String(i).padStart(2, '0'));
+            for (const n of names) {
+              await fetch('api/folders?path=bob&name=' + encodeURIComponent(n), {method: 'POST'});
+              await fetch('api/folders/sharing?path=' + encodeURIComponent('bob/' + n), {method: 'POST',
+                headers: {'Content-Type': 'application/json'}, body: JSON.stringify({people: {ada: 'view'}})}); } }""", LONG)
+        s.pg.reload(); time.sleep(4)
+        if w < 760 and "drive:tree:row:m:bob" not in tg():
+            s.click_text("drive:menu"); time.sleep(2)
+        bt = tree(); bl = bt.get("labels") or []
+        rec("7 family member: My files first, no gap, no Everyone's files",
+            bl[:1] == ["My files"] and "Everyone's files" not in bl and bt.get("gap") is False, bl)
         s.sign_in("ada"); s.open("drive", path="/?test"); s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(2)
         # Three levels: ada/Deep/Tax/2026 (a re-run keeps what is there).
         s.pg.evaluate("""async () => { let p = 'ada';
@@ -49,6 +68,21 @@ def main():
             "Everyone's files" in labels and t.get("gap") is True and "All accounts" in notes, [labels, notes])
         want = ["recent", "starred", "shared", "sharing", "bin"]
         rec("1 views in order, Storage shown", (menu().get("views") or [])[:5] == want and menu().get("storage") is True, menu())
+        tops_n = sum(1 for r in rows if r.count("/") == 0 and (":" not in r or r.split(":", 1)[1].count("/") == 0))
+        vs, cs = menu().get("views") or [], menu().get("counts")
+        cnt = dict(zip(vs, cs)) if isinstance(cs, list) and len(cs) == len(vs) else {}
+        rec("8 counts on Shared with me and Sharing", (cnt.get("shared") or 0) >= 12 and (cnt.get("sharing") or 0) >= 1, cnt or menu())
+        ev = [r for l, r in zip(labels, rows) if l == "Everyone's files"]
+        rec("8 Everyone's files has a count", bool(ev) and (t.get("counts") or {}).get(ev[0], 0) > 0, [ev, t.get("counts")])
+        import re
+        st = (s.snapshot("home") or {}).get("storage") or {}
+        rec("8 Storage says X used of <disk>", st.get("total") is not None and re.fullmatch(r"[\d.,]+ \S+ used of [\d.,]+ \S+", st.get("words") or "") is not None, st)
+        rec("9 Find a folder shown with 14 top rows", menu().get("find") is True, [tops_n, menu().get("find")])
+        lr = [r for l, r in zip(labels, rows) if l == LONG]
+        if w == 960:
+            rec("9 long name cut at 260 px", bool(lr) and lr[0] in (t.get("cut_rows") or []), [lr, t.get("cut_rows")])
+        vr = [(r, n) for l, r, n in zip(labels, rows, notes) if l == "Bob trip"]
+        rec("10 Bob trip row says From bob · Can view", bool(vr) and vr[0][1].lower() == "from bob · can view", vr)
         rec("2 no section headings", not [k for k in tg() if ":tree:heading:" in k])
         for row in ["m:ada", "m:ada/Deep", "m:ada/Deep/Tax"]:
             open_menu()
@@ -86,11 +120,43 @@ def main():
         s.shot(f"card170-drive-menu-{br}-{w}-{theme}")
         if narrow and "drive:menu:close" in tg():
             s.pg.keyboard.press("Escape"); time.sleep(1)
+        for row, want_chip in [(vr[0][0] if vr else None, "Can view"), ("m:ada/Scotland 2025", "Empty")]:
+            open_menu()
+            if row and row.startswith("m:ada/") and "drive:tree:toggle:m:ada" in tg() and "m:ada" not in (tree().get("expanded") or []):
+                s.click_text("drive:tree:toggle:m:ada"); time.sleep(2); open_menu()
+            if row and f"drive:tree:row:{row}" in tg():
+                s.click_text(f"drive:tree:row:{row}"); time.sleep(3)
+            hd = tree().get("head") or {}
+            if want_chip == "Can view":
+                rec("10 view-only: chip Can view, Share off with a reason", hd.get("chip") == "Can view" and tree().get("share_blocked") is True and bool(hd.get("reason")), [row, hd, tree().get("share_blocked")])
+                s.shot(f"card170-drive-viewonly-{br}-{w}-{theme}")
+            else:
+                rec("10 empty folder: chip Empty", hd.get("chip") == "Empty", [row, hd])
+        if narrow and "drive:menu:close" in tg():
+            s.pg.keyboard.press("Escape"); time.sleep(1)
+        open_menu()
+        if "drive:tree:row:m:ada/Holidays" not in tg() and "drive:tree:row:m:ada" in tg():
+            s.click_text("drive:tree:row:m:ada"); time.sleep(3)
+        if narrow and "drive:menu:close" in tg():
+            s.pg.keyboard.press("Escape"); time.sleep(1)
+        items = sorted(k for k in tg() if k.startswith("item:"))
+        rec("smoke: content has items", bool(items), sorted(tg())[:20])
+        if items:
+            s.click_text(items[0]); time.sleep(1.5)
+            rec("smoke: click selects an item", ((s.snapshot("home") or {}).get("selected") or 0) >= 1, (s.snapshot("home") or {}).get("selected"))
+        if "drive:search" in tg():
+            s.click_text("drive:search"); time.sleep(0.5); s.pg.keyboard.type("Hol", delay=60); time.sleep(1.5)
+            rec("smoke: typing reaches Search", ((s.snapshot("home") or {}).get("search") or "") == "Hol", (s.snapshot("home") or {}).get("search"))
+            s.pg.keyboard.press("Control+a"); s.pg.keyboard.press("Backspace"); time.sleep(1.5)
+        else:
+            rec("smoke: Search box found", False, "no drive:search target")
         items = sorted(k for k in tg() if k.startswith("item:"))
         if items:
             r0 = tg()[items[0]]; s.pg.mouse.move(r0[0] + 10, r0[1] + 10); s.pg.mouse.wheel(0, 600); time.sleep(1.5)
             r1 = tg().get(items[0])
             rec("smoke: wheel scrolled the content", r1 is None or r1[1] != r0[1], f"{r0[1]} -> {r1 and r1[1]}")
+        else:
+            rec("smoke: wheel (no items to scroll)", False)
     print("ALL PASS" if res and all(res) else "FAILED")
     sys.exit(0 if res and all(res) else 1)
 
@@ -100,5 +166,5 @@ if __name__ == "__main__":
         main()
     else:  # run on CT105 under xvfb; shots come back to ~/.cache/starbase-shots/c170d
         import starbase_ui as ui
-        d = os.path.expanduser("~/.cache/starbase-shots/c170d")
+        d = os.path.expanduser("~/.cache/starbase-shots/v170d")
         sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/c170d-menu", pyname="p.py", shots_to=d))

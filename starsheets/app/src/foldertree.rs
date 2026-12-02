@@ -38,7 +38,7 @@ impl Kind {
     /// The icon of a top row of this kind (rows inside use `folder`).
     pub fn icon(self) -> &'static str {
         match self {
-            Kind::MyFiles => "home_storage",
+            Kind::MyFiles => "home",
             Kind::Added => "folder",
             Kind::Shared => "folder_shared",
             Kind::Everyone => "group",
@@ -169,6 +169,8 @@ pub struct MenuSeen {
     /// The views and Storage were fully inside the column.
     pub views_in_sight: bool,
     pub storage: bool,
+    /// Each view row's count, in row order (null = no count shown).
+    pub counts: Vec<Option<u64>>,
 }
 
 /// What a click or key asked the app to do.
@@ -597,6 +599,7 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
         find: show_find,
         views_in_sight: false,
         storage: menu.storage.is_some(),
+        counts: menu.views.iter().map(|v| v.count).collect(),
     };
     let top = ui.cursor().top();
     let mut event = None;

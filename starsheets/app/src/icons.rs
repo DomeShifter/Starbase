@@ -174,6 +174,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("grid_view", include_bytes!("../icons/grid_view.svg")),
     ("group", include_bytes!("../icons/group.svg")),
     ("groups", include_bytes!("../icons/groups.svg")),
+    ("home", include_bytes!("../icons/home.svg")),
     ("home_storage", include_bytes!("../icons/home_storage.svg")),
     ("more_vert", include_bytes!("../icons/more_vert.svg")),
     ("person_add", include_bytes!("../icons/person_add.svg")),
