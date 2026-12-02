@@ -558,6 +558,7 @@ impl Home {
     }
 
     /// The side-menu counts for the test hook: row key -> number (null while not loaded).
+    #[cfg(target_arch = "wasm32")]
     pub(in crate::home) fn photo_menu_counts_json(&self) -> serde_json::Value {
         let m: serde_json::Map<String, serde_json::Value> =
             view_rows().iter().zip(self.photo_view_counts()).map(|((_, key, ..), n)| (key.to_string(), serde_json::json!(n))).collect();
@@ -850,8 +851,7 @@ mod card170_count_tests {
     /// library, including a folder added from outside My files (was 126 vs 130).
     #[test]
     fn all_photos_counts_folders_outside_my_files() {
-        let c: std::collections::BTreeMap<String, u64> =
-            [("ada/Pictures".to_string(), 126), ("bob/Shared 01".to_string(), 4)].into_iter().collect();
+        let c: std::collections::BTreeMap<String, u64> = [("ada/Pictures".to_string(), 126), ("bob/Shared 01".to_string(), 4)].into_iter().collect();
         assert_eq!(super::library_total(Some(&c)), Some(130));
         assert_eq!(super::library_total(None), None, "no number before the library has loaded");
     }
