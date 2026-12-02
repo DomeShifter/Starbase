@@ -89,6 +89,12 @@ pub(in crate::home) struct People {
     /// "Same person?" questions from the list, and whether "See all" shows every one.
     pub questions: Vec<Question>,
     same_all: bool,
+    /// "Same person?" questions already answered here (Yes or No sent): gone from the list at
+    /// once, and kept out of any list that arrives later (one asked before the answer landed
+    /// still has them), until an Undo. A refused answer puts its question back.
+    pub answered: std::collections::BTreeMap<i64, Question>,
+    /// The tallest "Same person?" card last frame: every card is made this tall (one even row).
+    same_h: f32,
     /// "See all" on Not named yet (more than two rows), and the folded Hidden people row.
     unnamed_all: bool,
     hidden_open: bool,
@@ -129,6 +135,7 @@ impl People {
                     b: face_card(&q["b"])?,
                 })
             })
+            .filter(|q: &Question| !self.answered.contains_key(&q.face))
             .collect();
         let marks = |k: &str| v[k].as_array().into_iter().flatten().filter_map(face_card).collect::<Vec<_>>();
         self.ignored = marks("ignored");
@@ -158,7 +165,7 @@ impl People {
                 .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "face": c.face, "cover": c.cover.as_ref().map(|x| &x.0)}))
                 .collect::<Vec<_>>()
         };
-        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "same_all": self.same_all, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "many": self.many.test_state(), "off_page": off_page(&self.state), "view": self.view().word(), "scan": scan_words(&self.state)})
+        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "answered": self.answered.keys().collect::<Vec<_>>(), "same_all": self.same_all, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "many": self.many.test_state(), "off_page": off_page(&self.state), "view": self.view().word(), "scan": scan_words(&self.state)})
     }
 
     /// Which page People shows: loading, off, empty or the list (card 182 frames 7.3-7.5).
@@ -168,9 +175,42 @@ impl People {
         people_view(&self.state, any)
     }
 
+    /// A "Same person?" answer goes out: its box goes at once (and stays gone).
+    pub fn answer_sent(&mut self, q: &Question) {
+        self.questions.retain(|o| o.face != q.face);
+        self.answered.insert(q.face, q.clone());
+    }
+
+    /// The server refused an answer (not "already answered"): the question comes back, first.
+    pub fn answer_refused(&mut self, face: i64) {
+        if let Some(q) = self.answered.remove(&face)
+            && !self.questions.iter().any(|o| o.face == face)
+        {
+            self.questions.insert(0, q);
+        }
+    }
+
     /// The questions, at most [`QUESTIONS`] ("See all" shows them all).
     fn asking(&self) -> Vec<Question> {
         self.questions.iter().take(QUESTIONS).cloned().collect()
+    }
+}
+
+/// What a "Same person?" answer's reply means. 200 is done; so is 404 ("That question was
+/// already answered": a second click, or another tab got there first), with no message.
+/// Anything else is refused: the question comes back with the server's words.
+#[derive(Debug, PartialEq)]
+pub(in crate::home) enum SameReply {
+    Done,
+    AlreadyDone,
+    Refused,
+}
+
+pub(in crate::home) fn same_reply(status: u16) -> SameReply {
+    match status {
+        200 => SameReply::Done,
+        404 => SameReply::AlreadyDone,
+        _ => SameReply::Refused,
     }
 }
 
@@ -288,7 +328,10 @@ impl PhotoMode {
                 round(p, t.id(), c, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
                 return true;
             }
-            if !self.failed.contains(&(key, SMALL)) {
+            // The server said "not yet" for the face picture (it retries): ask for the small
+            // thumbnail meanwhile, so the circle is never left empty while it waits.
+            let waiting = self.retry_at.contains_key(&(key.clone(), SMALL));
+            if !self.failed.contains(&(key, SMALL)) && !waiting {
                 if let Some(t) = self.tex.get(&(id.to_string(), SMALL), frame) {
                     let [w, h] = t.size();
                     round(p, t.id(), c, r, face_uv(bx, w as f32, h as f32));
@@ -819,11 +862,15 @@ impl PhotoMode {
         });
         let look = house::house_look();
         let mut answer = None;
-        ui.horizontal_wrapped(|ui| {
+        // One even row: top-aligned (a centred wrapping row set each card lower than the last)
+        // and every card as tall as the tallest one last frame.
+        let (want, mut tallest) = (self.alb.ppl.same_h, 0.0_f32);
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
             ui.spacing_mut().item_spacing = vec2(house::M, house::M);
             for (k, q) in qs.iter().take(if all { qs.len() } else { cap }).enumerate() {
                 let card = starbase_design::ui::question_card(&look).show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.set_min_height(want);
+                    let inner = ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = house::M;
                         let (r, _) = ui.allocate_exact_size(vec2(2.0 * SAME_FACE + house::M, SAME_FACE), Sense::hover());
                         house::target(ctx, &format!("people:same-faces:{k}"), r);
@@ -852,21 +899,49 @@ impl PhotoMode {
                             });
                         });
                     });
+                    tallest = tallest.max(inner.response.rect.height());
                 });
                 house::target(ctx, &format!("people:same-card:{k}"), card.response.rect);
             }
         });
-        if let Some((q, yes)) = answer {
-            self.alb.ppl.questions.retain(|o| o.face != q.face);
-            let url = format!("api/photos/people/{}/same", q.person);
-            let body = json!({"face": q.face, "yes": yes});
-            if yes {
-                let (words, name) = (format!("Merged {} into {}", pictures(q.count), who_label(&q.name)), q.name.clone());
-                self.merge_call(ctx, store, url, body, move |v| Got::Merged(v, words, name));
-            } else {
-                self.people_post(ctx, store, &url, body);
-            }
+        if (tallest - want).abs() > 0.5 {
+            self.alb.ppl.same_h = tallest;
+            ctx.request_repaint();
         }
+        if let Some((q, yes)) = answer {
+            self.alb.ppl.answer_sent(&q);
+            self.same_send(ctx, store, &q, yes);
+        }
+    }
+
+    /// Sends a "Same person?" answer. Yes joins (with the Undo bar), No is remembered; a 404
+    /// ("already answered") counts as done, quietly; any other refusal brings the question back.
+    fn same_send(&mut self, ctx: &egui::Context, store: &Backend, q: &Question, yes: bool) {
+        let (inbox, ctx2, face) = (self.library_inbox.clone(), ctx.clone(), q.face);
+        let (words, name) = (format!("Merged {} into {}", pictures(q.count), who_label(&q.name)), q.name.clone());
+        let body = json!({"face": q.face, "yes": yes});
+        store.call(
+            ctx,
+            Method::Post,
+            &format!("api/photos/people/{}/same", q.person),
+            Some(body.to_string().into_bytes()),
+            Box::new(move |a| {
+                let g = match a {
+                    Ok((s, b)) => {
+                        let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+                        match same_reply(s) {
+                            SameReply::Done if yes => Got::Merged(v, words, name),
+                            SameReply::Done | SameReply::AlreadyDone => Got::PersonIs(None),
+                            SameReply::Refused => {
+                                Got::SameRefused(face, v["error"].as_str().map_or(format!("The server said {s}."), str::to_string))
+                            }
+                        }
+                    }
+                    Err(e) => Got::SameRefused(face, e),
+                };
+                PhotoMode::push(&inbox, &ctx2, g);
+            }),
+        );
     }
 
     /// The "Remove N faces from X?" question; Remove sends them back to the unnamed groups.
@@ -1442,6 +1517,46 @@ fn one_line(p: &egui::Painter, top: Pos2, text: &str, width: f32, size: f32, col
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn question(face: i64) -> Question {
+        let fc = |f: i64| FaceCard { face: f, id: format!("f{f}"), v: "1".into(), bx: [0.1, 0.1, 0.2, 0.2], grp: None };
+        Question { face, person: "p1".into(), name: "Sam".into(), count: 2, a: fc(face), b: fc(100) }
+    }
+
+    fn listed(faces: &[i64]) -> Json {
+        let f = |n: i64| json!({"face": n, "id": format!("f{n}"), "v": "1", "box": [0.1, 0.1, 0.2, 0.2]});
+        json!({"questions": faces.iter().map(|&n| json!({"face": n, "person": "p1", "name": "Sam", "count": 2, "a": f(n), "b": f(100)})).collect::<Vec<_>>()})
+    }
+
+    #[test]
+    fn an_answered_question_goes_at_once_and_stays_gone() {
+        let mut p = People::default();
+        p.take(&listed(&[1, 2, 3]));
+        assert_eq!(p.questions.len(), 3);
+        p.answer_sent(&question(2));
+        assert_eq!(p.questions.iter().map(|q| q.face).collect::<Vec<_>>(), [1, 3]);
+        // A list asked before the answer landed still has it: it stays gone (no second click).
+        p.take(&listed(&[1, 2, 3]));
+        assert_eq!(p.questions.iter().map(|q| q.face).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(p.test_state()["answered"], json!([2]));
+        // Refused for another reason: it comes back, first, and is no longer hidden.
+        p.answer_refused(2);
+        assert_eq!(p.questions.iter().map(|q| q.face).collect::<Vec<_>>(), [2, 1, 3]);
+        p.take(&listed(&[1, 2]));
+        assert_eq!(p.questions.len(), 2);
+        // Refusing twice (or one never sent) adds nothing.
+        p.answer_refused(2);
+        assert_eq!(p.questions.len(), 2);
+    }
+
+    #[test]
+    fn already_answered_counts_as_done() {
+        assert_eq!(same_reply(200), SameReply::Done);
+        assert_eq!(same_reply(404), SameReply::AlreadyDone);
+        for s in [400, 403, 409, 500, 503] {
+            assert_eq!(same_reply(s), SameReply::Refused, "{s}");
+        }
+    }
 
     #[test]
     fn unnamed_reads_add_a_name() {
