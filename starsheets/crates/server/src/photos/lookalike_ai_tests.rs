@@ -35,7 +35,7 @@ fn crop_search_finds_crops_and_strong_filters() {
     let mut times = Vec::new();
     for seed in [3u64, 11] {
         let o = original(seed);
-        let half = crop(&o, 0.7071, 0.5, 0.5);
+        let half = crop(&o, std::f32::consts::FRAC_1_SQRT_2, 0.5, 0.5);
         // (name, copy, the crop is the second picture, expected % cut (None: not labelled cropped), colours changed)
         let cases: Vec<(&str, RgbImage, Option<u32>, bool)> = vec![
             ("cropped 50%", half.clone(), Some(50), false),
@@ -88,7 +88,7 @@ fn crop_search_rejects_look_alike_scenes() {
         let other = original(seed + 100);
         for (name, b) in [
             ("another scene", other.clone()),
-            ("a crop of another scene", crop(&other, 0.7071, 0.5, 0.5)),
+            ("a crop of another scene", crop(&other, std::f32::consts::FRAC_1_SQRT_2, 0.5, 0.5)),
             ("subject moved", moved.clone()),
             ("a crop with the subject moved", crop(&moved, 0.8367, 0.5, 0.5)),
         ] {
