@@ -709,6 +709,7 @@ impl Home {
         // whole library is titled "All photos", its menu row's name.
         let mut parts = if library { vec!["All photos".to_string()] } else { Vec::new() };
         let mut paths = if library { vec![root.clone()] } else { Vec::new() };
+        let mut row = None;
         if !library {
             // A folder outside My files: its added server folder, or the menu row holding it (a
             // folder shared with me, an Everyone's account), else the crumbs said "My files".
