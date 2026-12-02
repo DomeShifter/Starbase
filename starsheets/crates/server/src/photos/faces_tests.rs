@@ -87,6 +87,7 @@ fn plan_matches_people_then_groups() {
         people,
         not: HashMap::new(),
         weak: HashSet::from([6]),
+        ..Snapshot::default()
     };
     let s2 = similarity(&snap.loose[1].1, &snap.people[&7][0]);
     let p = plan(&snap, t);
@@ -134,6 +135,55 @@ fn weak_faces_join_groups_and_alike_groups_are_asked() {
     assert!(q.iter().all(|(a, b, sim)| a != b && *sim >= t.suggest), "{q:?}");
     let alike = similarity(&near(1, 0, 0.0), &near(3, 0, 0.0)) >= t.suggest;
     assert_eq!(q.iter().any(|(a, b, _)| (*a, *b) == (1, 5)), alike, "{q:?}");
+}
+
+/// Card 182 step 7b: two faces of one picture are never one person: never one group (even when
+/// alike), never both put with one person, never asked about together, and a face of a picture a
+/// person is confirmed in is never put with or offered that person.
+#[test]
+fn faces_of_one_picture_are_never_one_person() {
+    let t = thresholds("auraface");
+    let pic = |v: &[(i64, &str)]| v.iter().map(|(id, p)| (*id, p.to_string())).collect::<HashMap<_, _>>();
+    // 1 and 2 are alike but in one picture; 3 is like both, in another picture.
+    let snap = Snapshot {
+        loose: vec![(1, near(1, 0, 0.0), true), (2, near(1, 1, 0.05), true), (3, near(1, 2, 0.05), true)],
+        pic: pic(&[(1, "a"), (2, "a"), (3, "b")]),
+        ..Snapshot::default()
+    };
+    let p = plan(&snap, t);
+    let g = |p: &Plan, id: i64| p.iter().find(|r| r.0 == id).unwrap().3;
+    assert!(g(&p, 1).is_none() || g(&p, 1) != g(&p, 2), "{p:?}");
+    assert!(g(&p, 3).is_some(), "3 still groups with one of them: {p:?}");
+    // Without pictures they would all be one group (the rule is what keeps 1 and 2 apart).
+    let free = Snapshot { loose: snap.loose.clone(), ..Snapshot::default() };
+    assert_eq!(g(&plan(&free, t), 1), g(&plan(&free, t), 2));
+    // Questions: never between two entries sharing a picture.
+    let ab = Snapshot { loose: snap.loose[..2].to_vec(), pic: pic(&[(1, "a"), (2, "a")]), ..Snapshot::default() };
+    let pp = plan(&ab, t);
+    assert!(entry_questions(&ab, &pp, t, true).is_empty(), "same picture is never asked");
+    // People: two faces of one picture like person 7 → only the more alike joins; a face of a
+    // picture 7 is confirmed in is neither put with 7 nor offered 7.
+    let mut people = HashMap::new();
+    people.insert(7, vec![near(0, 0, 0.0)]);
+    let snap = Snapshot {
+        loose: vec![(1, near(0, 1, 0.05), true), (2, near(0, 2, 0.15), true)],
+        people: people.clone(),
+        pic: pic(&[(1, "a"), (2, "a")]),
+        ..Snapshot::default()
+    };
+    let p = plan(&snap, t);
+    let row = |p: &Plan, id: i64| *p.iter().find(|r| r.0 == id).unwrap();
+    assert_eq!(row(&p, 1).1, Some(7), "{p:?}");
+    assert_eq!((row(&p, 2).1, row(&p, 2).2), (None, None), "{p:?}");
+    let snap = Snapshot {
+        loose: vec![(3, near(0, 3, 0.05), true)],
+        people,
+        pic: pic(&[(3, "c")]),
+        person_pics: HashMap::from([(7, HashSet::from(["c".to_string()]))]),
+        ..Snapshot::default()
+    };
+    let p = plan(&snap, t);
+    assert_eq!((row(&p, 3).1, row(&p, 3).2), (None, None), "{p:?}");
 }
 
 fn found(e: Vec<f32>) -> Found {
@@ -330,14 +380,25 @@ fn a_new_person_in_a_later_scan_becomes_a_new_group() {
 #[test]
 fn new_faces_of_a_known_person_still_join() {
     let lock = index();
-    lock.lock().map(|ix| faces::keep(&ix, "a1", "auraface", &[found(near(0, 0, 0.1)), found(near(0, 1, 0.1))]).unwrap()).unwrap();
+    // One face per picture: one person is never twice in a picture (card 182 step 7b).
+    lock.lock()
+        .map(|ix| {
+            faces::keep(&ix, "a1", "auraface", &[found(near(0, 0, 0.1))]).unwrap();
+            faces::keep(&ix, "a1b", "auraface", &[found(near(0, 1, 0.1))]).unwrap();
+        })
+        .unwrap();
     faces::regroup(&lock, "auraface").unwrap();
     let ann = {
         let ix = lock.lock().unwrap();
         let g = faces::faces(&ix, "auraface").unwrap().iter().find_map(Who::of).unwrap();
         faces::name(&ix, g, "ada", "Ann").unwrap()
     };
-    lock.lock().map(|ix| faces::keep(&ix, "a2", "auraface", &[found(near(0, 2, 0.2)), found(near(0, 3, 0.2))]).unwrap()).unwrap();
+    lock.lock()
+        .map(|ix| {
+            faces::keep(&ix, "a2", "auraface", &[found(near(0, 2, 0.2))]).unwrap();
+            faces::keep(&ix, "a2b", "auraface", &[found(near(0, 3, 0.2))]).unwrap();
+        })
+        .unwrap();
     faces::regroup(&lock, "auraface").unwrap();
     // Looked at again in later passes: they stay.
     faces::regroup(&lock, "auraface").unwrap();
@@ -367,7 +428,13 @@ fn face_crop_is_square_and_sharp() {
 /// Ann, named from two faces (near 0), in a fresh index.
 fn with_ann() -> (std::sync::Mutex<Index>, i64) {
     let lock = index();
-    lock.lock().map(|ix| faces::keep(&ix, "a1", "auraface", &[found(near(0, 0, 0.1)), found(near(0, 1, 0.1))]).unwrap()).unwrap();
+    // One face per picture: one person is never twice in a picture (card 182 step 7b).
+    lock.lock()
+        .map(|ix| {
+            faces::keep(&ix, "a1", "auraface", &[found(near(0, 0, 0.1))]).unwrap();
+            faces::keep(&ix, "a1b", "auraface", &[found(near(0, 1, 0.1))]).unwrap();
+        })
+        .unwrap();
     faces::regroup(&lock, "auraface").unwrap();
     let ann = {
         let ix = lock.lock().unwrap();
@@ -456,7 +523,12 @@ fn found_at(e: Vec<f32>, x: f32) -> Found {
 #[test]
 fn ignore_a_group_and_undo() {
     let lock = index();
-    lock.lock().map(|ix| faces::keep(&ix, "s1", "auraface", &[found(near(2, 0, 0.1)), found(near(2, 1, 0.1))]).unwrap()).unwrap();
+    lock.lock()
+        .map(|ix| {
+            faces::keep(&ix, "s1", "auraface", &[found(near(2, 0, 0.1))]).unwrap();
+            faces::keep(&ix, "s1b", "auraface", &[found(near(2, 1, 0.1))]).unwrap();
+        })
+        .unwrap();
     faces::regroup(&lock, "auraface").unwrap();
     let g = by_thumb(&lock, "s1").grp.expect("a group");
     let ids: Vec<i64> =
@@ -681,10 +753,11 @@ fn a_changed_key_gives_each_orphan_to_one_new_face() {
     let old = key("ann/Trip/sunset.JPG");
     let model = svc.face_model().to_string();
     let set = vec![
+        // Five different people: one person is never twice in a picture (card 182 step 7b).
         found_at(near(0, 0, 0.1), 0.05),
-        found_at(near(0, 1, 0.1), 0.2),
+        found_at(near(5, 0, 0.1), 0.2),
         found_at(near(1, 0, 0.1), 0.4),
-        found_at(near(1, 1, 0.1), 0.55),
+        found_at(near(6, 0, 0.1), 0.55),
         found_at(near(2, 0, 0.1), 0.75),
     ];
     svc.with_db(|ix| faces::keep(ix, &old, &model, &set)).unwrap();
@@ -695,6 +768,8 @@ fn a_changed_key_gives_each_orphan_to_one_new_face() {
         .with_db(|ix| Ok::<_, rusqlite::Error>((faces::name(ix, who(0), "ann", "A").unwrap(), faces::name(ix, who(2), "ann", "B").unwrap())))
         .unwrap();
     assert_ne!(pa, pb);
+    // The other two people are named too, so every old face is someone's (or marked).
+    svc.with_db(|ix| Ok::<_, rusqlite::Error>((faces::name(ix, who(1), "ann", "C").unwrap(), faces::name(ix, who(3), "ann", "D").unwrap()))).unwrap();
     svc.with_db(|ix| faces::mark(ix, &[fs[4].id], faces::IGNORED)).unwrap();
     std::fs::remove_file(store.full("ann/Trip/sunset.JPG.xmp")).unwrap();
     super::tests::rescan(&svc);
@@ -706,7 +781,7 @@ fn a_changed_key_gives_each_orphan_to_one_new_face() {
     svc.with_db(|ix| faces::keep(ix, &new, &model, &again)).unwrap();
     let all = svc.with_db(|ix| faces::faces(ix, &model)).unwrap();
     let count = |p: i64| all.iter().filter(|f| f.thumb == new && f.person == Some(p)).count();
-    assert_eq!((count(pa), count(pb)), (2, 2), "each orphan went to exactly one new face");
+    assert_eq!((count(pa), count(pb)), (1, 1), "each orphan went to exactly one new face");
     let marked = svc.with_db(|ix| faces::marked(ix, &model)).unwrap();
     assert_eq!(marked.iter().filter(|f| f.thumb == new && f.state == faces::IGNORED).count(), 1, "the mark carried over");
     assert!(all.iter().all(|f| f.thumb != old), "none left behind");
