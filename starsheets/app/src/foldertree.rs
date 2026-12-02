@@ -1615,7 +1615,13 @@ mod tests {
             let mut h = menu_h(many(12), vec2(300.0, 736.0), None, false);
             let f = at(&h, "drive:menu:folders").unwrap();
             h.event(egui::Event::PointerMoved(f + vec2(40.0, 40.0)));
-            h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -400.0), modifiers: egui::Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown });
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -400.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            });
             h.run_steps(20);
             let id = "x:F10";
             assert!(at(&h, &format!("drive:tree:row:{id}")).is_some());
@@ -1647,8 +1653,10 @@ mod tests {
             );
             for _ in 0..4 {
                 h.run_steps(1);
-                let r = house::target_rect(&h.ctx, "drive:menu:storage").expect("Storage drawn");
-                assert!(r.bottom() <= 720.5, "Storage cut off: {r:?}");
+                // Targets give the centre; the Storage row (with its words) is SIDE_ROW_TALL high.
+                let c = house::targets(&h.ctx)["drive:menu:storage"][1].as_f64().expect("Storage drawn") as f32;
+                let bottom = c + starbase_design::ui::SIDE_ROW_TALL / 2.0;
+                assert!(bottom <= 720.5, "Storage cut off: ends at {bottom}");
             }
             assert_eq!(h.state().top_count(), 14);
             assert!(h.state().menu.views_in_sight && h.state().more_below, "{:?}", h.state().menu);
