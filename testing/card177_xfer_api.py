@@ -69,6 +69,13 @@ def main():
         return host_run(shell, cmd)
 
     api = Api(base, user, pw)
+    # The server folders must be GIVEN to the account (listed + mounted is not enough: copy/move
+    # into them is 403 until then). A rebuilt test server starts with none given, so give them here.
+    for name in ("Tiny", "Library"):
+        code, _ = api.call("POST", "api/server-folders", {"path": f"{user}/starbase-mounts/{name}", "access": "change", "to": user})
+        if code != 200:
+            print(f"SETUP FAIL: could not give server folder {name} to {user} ({code}); is it mounted?", flush=True)
+            sys.exit(2)
     top = f"c177-{int(time.time())}"
     api.call("POST", "api/folders?" + q(path=user, name=top))
     root = f"{user}/{top}"
