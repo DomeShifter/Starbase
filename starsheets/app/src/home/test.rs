@@ -66,6 +66,8 @@ impl Home {
             // Drive's left list has the "Locked" entry (target "drive:locked").
             "lockedEntry": LOCKED_PHOTOS_VISIBLE && self.photos_available(),
             "view": view,
+            // The breadcrumb words above the files, in order (card 170: the folder root is "My files").
+            "crumbs": self.title().into_iter().map(|(l, _)| l).collect::<Vec<_>>(),
             // Card 133: the extra folders on the left, how many folder reads were asked, and
             // whether the last one stopped early (a capped search).
             "extra_folders": self.extra_folders,
@@ -81,7 +83,7 @@ impl Home {
             "view_opts": json!({ "cols": self.vo.cols_str(), "grid": self.vo.grid_str() }),
             // Grid card height / picture height for the current size and date setting.
             "card": json!({ "h": self.vo.card_with(self.vo.dates || self.card_sub).1, "pic": self.vo.card_with(self.vo.dates).2 }),
-            "storage": self.storage.map(|(u, b, f)| json!({ "used": u, "bin": b, "free": f })),
+            "storage": self.storage.map(|(u, b, f, t)| json!({ "used": u, "bin": b, "free": f, "total": t, "words": self.storage_words() })),
             "loading": self.loading,
             // Quiet prefetch of Docs and Slides (prefetch.rs): "skipped" / "started" / "done" / null.
             "prefetch": crate::prefetch::test_state(),

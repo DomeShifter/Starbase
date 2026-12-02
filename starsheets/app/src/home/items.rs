@@ -21,7 +21,7 @@ impl Home {
                     "missing",
                     "folder_open",
                     "This folder doesn't exist or was moved",
-                    "It may have been renamed, moved, deleted, or you may no longer have access. Go back to Starbase Drive.",
+                    "It may have been renamed, moved, deleted, or you may no longer have access. Go back to My files.",
                 ),
                 Some(View::Recent) => ("recent", "history", "No recent files", "Files you open show here."),
                 Some(View::Starred) => ("starred", "star", "Nothing starred yet", "Right-click a file or folder and choose Star to keep it here."),
@@ -134,6 +134,7 @@ impl Home {
                     }
                     let (label, view) = crumbs[i].clone();
                     let r = ui.add(house::link(&label).wrap_mode(egui::TextWrapMode::Truncate));
+                    house::target(ui.ctx(), &format!("drive:crumb:{i}"), r.rect);
                     let folder = match &view {
                         Some(View::Mine(p) | View::Everyone(p)) if !p.is_empty() => Some(p.clone()),
                         Some(View::Shared(Some(p))) => Some(p.clone()),
@@ -758,7 +759,7 @@ impl Home {
                 };
                 let place =
                     if self.accounts { place.strip_prefix(self.space.as_str()).unwrap_or(&place).trim_start_matches('/').to_string() } else { place };
-                let place = if place.is_empty() { "Starbase Drive".to_string() } else { place };
+                let place = if place.is_empty() { "My files".to_string() } else { place };
                 let place = one_line(&p, place, 13.0, theme::text_dim(), ow - house::M);
                 p.galley(r.left_center() + vec2(ox, -7.0), place, theme::text_dim());
             } else if let Some((ox, ow)) = owner_col {

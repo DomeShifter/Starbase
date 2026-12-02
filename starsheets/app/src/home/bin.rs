@@ -52,7 +52,7 @@ impl Home {
                 p.text(r.left_center() + vec2(44.0, -8.0), Align2::LEFT_CENTER, name_of(&b.original), FontId::proportional(14.0), theme::text());
                 let from = parent_of(&b.original);
                 let from = if from.is_empty() || from == self.space {
-                    "Starbase Drive".to_string()
+                    "My files".to_string()
                 } else {
                     from.strip_prefix(&format!("{}/", self.space)).unwrap_or(from).to_string()
                 };
@@ -81,7 +81,7 @@ impl Home {
 impl Home {
     /// The top of the Storage view: what my files and my bin take, and the link to the bin.
     pub(super) fn storage_header(&mut self, ui: &mut Ui) {
-        let (used, bin) = self.storage.map_or((0, 0), |(u, b, _)| (u, b));
+        let (used, bin) = self.storage.map_or((0, 0), |(u, b, _, _)| (u, b));
         ui.horizontal(|ui| {
             house::note(ui, &format!("{} used by your files, biggest first. The bin holds {} more.", size_text(used), size_text(bin)));
             let link = ui.add(house::link("Empty bin"));

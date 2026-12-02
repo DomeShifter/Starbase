@@ -155,7 +155,7 @@ enum Reply {
     PhotoPaths(Json),
     Bin(Vec<BinRow>),
     /// Storage figures: used, in the bin, free on the disk (None: unknown).
-    Storage(u64, u64, Option<u64>),
+    Storage(u64, u64, Option<u64>, Option<u64>),
     Refresh,
     /// A picture pasted into the Photos folder shown: list it again.
     PhotosPasted,
@@ -225,7 +225,7 @@ pub struct Home {
     folders: Vec<FolderRow>,
     bin: Vec<BinRow>,
     /// Bytes used by my files, bytes in my bin, free bytes on the disk (from api/usage).
-    storage: Option<(u64, u64, Option<u64>)>,
+    storage: Option<(u64, u64, Option<u64>, Option<u64>)>,
     /// My own folder ("" without accounts), whether I'm the server's owner, the tops of "Shared
     /// with me", and everyone's names.
     space: String,
@@ -662,7 +662,7 @@ impl Home {
     fn load_storage(&mut self, ctx: &egui::Context) {
         call(&self.store, &self.inbox, ctx, Method::Get, "api/usage".into(), None, |b| {
             let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-            Reply::Storage(v["used"].as_u64().unwrap_or(0), v["bin"].as_u64().unwrap_or(0), v["free"].as_u64())
+            Reply::Storage(v["used"].as_u64().unwrap_or(0), v["bin"].as_u64().unwrap_or(0), v["free"].as_u64(), v["total"].as_u64())
         });
     }
 
@@ -1371,13 +1371,7 @@ impl Home {
         match self.view.clone() {
             // Inside an extra folder: its own name, then the folders below it.
             Some(View::Mine(p)) if let Some(top) = extra => walk(&mut parts, &top, name_of(&top).to_string(), &p, &View::Mine),
-            Some(View::Mine(p)) => walk(
-                &mut parts,
-                self.mine_root().unwrap_or(&self.space),
-                if self.accounts { "Starbase Drive".into() } else { "All files".into() },
-                &p,
-                &View::Mine,
-            ),
+            Some(View::Mine(p)) => walk(&mut parts, self.mine_root().unwrap_or(&self.space), "My files".into(), &p, &View::Mine),
             Some(View::Shared(None)) => parts.push(("Shared with me".into(), Some(View::Shared(None)))),
             Some(View::Shared(Some(p))) => {
                 parts.push(("Shared with me".into(), Some(View::Shared(None))));
@@ -1390,7 +1384,7 @@ impl Home {
                 if !p.is_empty() {
                     let top = space_of(&p).to_string();
                     let label = self.person(&top);
-                    walk(&mut parts, &top, if label == "me" { "Starbase Drive".into() } else { label }, &p, &View::Everyone);
+                    walk(&mut parts, &top, if label == "me" { "My files".into() } else { label }, &p, &View::Everyone);
                 }
             }
             Some(View::Sharing) => parts.push(("Sharing".into(), None)),
@@ -1477,7 +1471,7 @@ impl Home {
                     self.bin = b;
                     self.loading = false;
                 }
-                Reply::Storage(u, b, f) => self.storage = Some((u, b, f)),
+                Reply::Storage(u, b, f, t) => self.storage = Some((u, b, f, t)),
                 Reply::Refresh => self.refresh(ctx),
                 Reply::PhotosPasted => {
                     self.refresh(ctx);
@@ -1617,7 +1611,7 @@ impl Home {
             return;
         }
         let Some(folder) = self.here().or_else(|| self.mine_root().map(str::to_string)) else {
-            self.error = Some("Starbase Drive is unavailable.".into());
+            self.error = Some("My files is unavailable.".into());
             return;
         };
         call(
@@ -1867,7 +1861,7 @@ impl Home {
     fn folder_label(&self, path: &str) -> String {
         if self.accounts && !path.contains('/') {
             let p = self.person(path);
-            return if p == "me" { "Starbase Drive".into() } else { p };
+            return if p == "me" { "My files".into() } else { p };
         }
         name_of(path).to_string()
     }

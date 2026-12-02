@@ -626,6 +626,15 @@ fn free_bytes(path: &Path) -> Option<u64> {
     (unsafe { libc::statvfs(c.as_ptr(), &mut st) } == 0).then(|| st.f_bavail as u64 * st.f_frsize as u64)
 }
 
+/// The size of the disk holding `path` (the "of 2 TB" under Storage).
+fn total_bytes(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: c is a valid NUL-terminated path and st a valid out-pointer.
+    (unsafe { libc::statvfs(c.as_ptr(), &mut st) } == 0).then(|| st.f_blocks as u64 * st.f_frsize as u64)
+}
+
 pub fn space_of(relpath: &str) -> &str {
     relpath.split('/').next().unwrap_or("")
 }
@@ -1440,7 +1449,7 @@ impl Store {
         self.walk_dir(&space, &mut files, &mut folders);
         let used: u64 = files.iter().filter_map(|f| fs::symlink_metadata(self.full(f)).ok()).map(|m| m.len()).sum();
         let bin_bytes = dir_bytes(&self.bin(&space), 0);
-        ok(json!({"used": used, "files": files.len(), "bin": bin_bytes, "free": free_bytes(&self.root)}))
+        ok(json!({"used": used, "files": files.len(), "bin": bin_bytes, "free": free_bytes(&self.root), "total": total_bytes(&self.root)}))
     }
 
     fn route_files(

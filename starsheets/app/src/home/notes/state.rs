@@ -100,7 +100,7 @@ pub(in crate::home) struct Notes {
     pub(super) undo_said: Option<String>,
     /// A delete-forever waiting for the confirm dialog's answer.
     pub(super) confirm: Option<Sure>,
-    /// The "New notebook" dialog's name field, and the folder it was asked for in (else Starbase Drive).
+    /// The "New notebook" dialog's name field, and the folder it was asked for in (else My files).
     pub(super) naming: Option<String>,
     pub(super) create_in: Option<String>,
     /// A notebook was made: Drive's file list (and the chooser) must be read again.
