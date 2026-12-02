@@ -68,10 +68,12 @@ impl Home {
                     Some(img) => egui::Button::image(img.fit_to_exact_size(vec2(22.0, 22.0))),
                     None => egui::Button::new(tip),
                 };
-                ui.add_enabled(enabled, b.frame(false).min_size(vec2(36.0, 36.0)).corner_radius(18))
+                let r = ui.add_enabled(enabled, b.frame(false).min_size(vec2(36.0, 36.0)).corner_radius(18))
                     .on_hover_text(tip)
-                    .on_disabled_hover_text(tip)
-                    .clicked()
+                    .on_disabled_hover_text(tip);
+                // Test targets drive:nav:arrow_back, drive:nav:arrow_forward, drive:nav:arrow_upward.
+                house::target(ui.ctx(), &format!("drive:nav:{icon}"), r.rect);
+                r.clicked()
             };
             // Narrow window: the folders live in the "Menu" drawer.
             if ui.ctx().content_rect().width() < crate::foldertree::DRAWER_BELOW {

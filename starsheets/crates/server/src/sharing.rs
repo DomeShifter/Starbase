@@ -427,6 +427,13 @@ impl Access {
         files.sort();
         (folders, files)
     }
+
+    /// What the share on `folder` gives me ("From Bob · Can view"), whatever more I may do as
+    /// the server's owner (card 170: a folder shared with me reads and acts as it was given).
+    pub fn given_folder_role(&self, folder: &str) -> Role {
+        let me = self.me();
+        self.folders.get(folder).and_then(|s| s.people.iter().find(|(p, _)| p == me).map(|(_, r)| *r)).unwrap_or(Role::None)
+    }
 }
 
 /// What `user` may do with `file` (one-off check, e.g. joining a live file).

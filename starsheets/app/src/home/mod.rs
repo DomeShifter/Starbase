@@ -244,6 +244,8 @@ pub struct Home {
     admin: bool,
     accounts: bool,
     shared_folders: Vec<String>,
+    /// What each folder in `shared_folders` was given to me as ("view", "edit"), from the share.
+    shared_roles: HashMap<String, String>,
     shared_files: Vec<String>,
     people: HashMap<String, Person>,
     /// What the folder title block showed last frame (test hook `tree.head` / `photos.head`).
@@ -736,6 +738,7 @@ impl Home {
         self.lazy_asked.clear();
         let list = |k: &str| v["shared"][k].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>();
         self.shared_folders = list("folders");
+        self.shared_roles = v["shared"]["roles"].as_object().into_iter().flatten().filter_map(|(k, r)| Some((k.clone(), r.as_str()?.to_string()))).collect();
         self.shared_files = list("files");
         self.people = v["people"].as_array().into_iter().flatten().map(|p| (s(p, "username"), Person { name: s(p, "name") })).collect();
         if self.view.is_none() || matches!(&self.view, Some(View::Mine(path)) if !self.drive_path(path)) {

@@ -60,13 +60,15 @@ pub enum Access {
     OnlyYou,
     Shared(u32),
     CanView,
+    /// Shared with me as "Can edit": said on the top row's note and the chip, not on every row.
+    CanEdit,
 }
 
 impl Access {
     /// The word shown on the row, or none for the usual case.
     pub fn row_word(self) -> Option<String> {
         match self {
-            Access::OnlyYou => None,
+            Access::OnlyYou | Access::CanEdit => None,
             Access::Shared(n) => Some(format!("Shared with {n}")),
             Access::CanView => Some("Can view".to_string()),
         }
@@ -74,13 +76,16 @@ impl Access {
 
     /// The words in the chip under a folder's title (every case, "Only you" too).
     pub fn chip_word(self) -> String {
-        self.row_word().unwrap_or_else(|| "Only you".to_string())
+        match self {
+            Access::CanEdit => "Can edit".to_string(),
+            _ => self.row_word().unwrap_or_else(|| "Only you".to_string()),
+        }
     }
 
     pub fn icon(self) -> &'static str {
         match self {
             Access::OnlyYou => "lock",
-            Access::Shared(_) => "group",
+            Access::Shared(_) | Access::CanEdit => "group",
             Access::CanView => "visibility",
         }
     }
@@ -153,6 +158,11 @@ pub struct Tree {
     pub more_below: bool,
     /// The side menu as drawn last frame (for the test hook), see [`side_menu`].
     pub menu: MenuSeen,
+    /// Measured last frame: the height of the line, views and Storage (gaps included), and
+    /// what the folder part took beyond its scroll room ("More folders below"). The folder part
+    /// gets what is left, so Storage always ends inside the column (card 170 acceptance 6).
+    menu_bottom: f32,
+    part_extra: f32,
 }
 
 /// What [`side_menu`] drew last frame.
@@ -226,6 +236,7 @@ impl Tree {
             (true, Kind::Everyone, _) => Some("All accounts".to_string()),
             (true, Kind::Shared, Some(o)) => Some(match n.access {
                 Access::CanView => format!("From {o} · Can view"),
+                Access::CanEdit => format!("From {o} · Can edit"),
                 _ => format!("From {o}"),
             }),
             _ => n.access.row_word(),
@@ -556,6 +567,12 @@ pub struct ViewRow<'a> {
     pub count: Option<u64>,
 }
 
+/// A folder row's count: like the views, only above 0 (no "From Bob 0"); an unreachable row
+/// says so in place of its count (A11).
+fn row_count(n: &Node, bad: bool) -> Option<String> {
+    if bad { None } else { n.count.filter(|c| *c > 0).map(thousands) }
+}
+
 /// What [`side_menu`] is given besides the tree.
 pub struct Menu<'a> {
     pub views: &'a [ViewRow<'a>],
@@ -609,15 +626,17 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
         let find_id = find.unwrap_or(egui::Id::NULL);
         let e = match room {
             Some(bottom) => {
-                let cue = if tree.more_below { 24.0 } else { 0.0 };
-                let room = (menu.height - (ui.cursor().top() - top) - bottom - cue).max(ROW_H * 3.0);
+                // First frame: the sizes the parts are drawn at, plus egui's gaps; then measured.
+                let gap = ui.spacing().item_spacing.y;
+                let bottom = if tree.menu_bottom > 0.0 { tree.menu_bottom } else { bottom + gap * (menu.views.len() as f32 + 2.0) };
+                let extra = if tree.more_below { tree.part_extra.max(24.0) } else { 0.0 };
+                let room = (menu.height - (ui.cursor().top() - top) - bottom - extra).max(ROW_H * 3.0);
                 let start = ui.cursor().top();
                 let e = folder_part(ui, p, tree, room, find_id);
+                tree.part_extra = (ui.cursor().top() - start - room).max(0.0);
                 // The folder part takes all its room, so the line, views and Storage sit at the
                 // bottom of the column (approved mockup, D-frames), however few folders there are.
-                // Less the gaps egui puts between the rows below, so Storage still ends inside the column.
-                let gaps = ui.spacing().item_spacing.y * (menu.views.len() as f32 + 3.0) + 2.0;
-                ui.add_space((start + room - ui.cursor().top() - gaps).max(0.0));
+                ui.add_space((top + menu.height - bottom - ui.cursor().top()).max(0.0));
                 e
             }
             None => {
@@ -631,6 +650,7 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
             event = Some(MenuEvent::Folder(e));
         }
         let line_top = ui.cursor().top();
+        let bottom_from = line_top;
         house::side_line(ui);
         house::target(
             ui.ctx(),
@@ -682,7 +702,8 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
             }
             last = out.response.rect.bottom();
         }
-        tree.menu.views_in_sight = last <= ui.clip_rect().bottom() + 0.5;
+        tree.menu.views_in_sight = last <= ui.clip_rect().bottom() + 0.5 && last <= top + menu.height + 0.5;
+        tree.menu_bottom = if room.is_some() { ui.cursor().top().max(last) - bottom_from } else { 0.0 };
     };
     if one {
         egui::ScrollArea::vertical().id_salt((p, "side_all")).auto_shrink([false, true]).max_height(menu.height).show(ui, |ui| body(ui, tree, None));
@@ -790,7 +811,7 @@ fn row_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, depth: usize, arrow: 
         "folder"
     };
     // An unreachable row says so in place of its count (A11); the count is never cut.
-    let count = if bad { None } else { n.count.map(thousands) };
+    let count = row_count(n, bad);
     let out = house::side_row(
         ui,
         house::SideRow {
@@ -1585,6 +1606,53 @@ mod tests {
             assert_eq!(h.state().tree.snapshot()["notes"][1], UNREACHABLE);
             click(&mut h, "drive:tree:row:x:Zeta");
             assert_eq!(h.state().ev, [MenuEvent::Folder(Event::Open("x:Zeta".into()))]);
+        }
+
+        /// Acceptance 6 (verify of #435): Drive's five views, Storage with its words and 14 top
+        /// rows in the 1280x800 column: Storage ends inside the column at every frame after the first.
+        #[test]
+        fn fourteen_tops_five_views_storage_in_sight() {
+            let mut h = Harness::builder().with_size(vec2(288.0, 720.0)).with_accessibility_check(false).build_ui_state(
+                |ui, t: &mut Tree| {
+                    let views = [
+                        ViewRow { key: "recent", label: "Recent", icon: "schedule", count: None },
+                        ViewRow { key: "starred", label: "Starred", icon: "star", count: None },
+                        ViewRow { key: "shared", label: "Shared with me", icon: "folder_shared", count: Some(13) },
+                        ViewRow { key: "sharing", label: "Sharing", icon: "group", count: Some(1) },
+                        ViewRow { key: "bin", label: "Bin", icon: "delete", count: None },
+                    ];
+                    let height = ui.available_height();
+                    let menu = Menu { views: &views, view: None, storage: Some(Some("346 KB used of 249.9 GB")), height, drawer: false };
+                    side_menu(ui, "drive", t, menu, |ui| {
+                        ui.add(house::secondary("New"));
+                    });
+                },
+                many(14 - super::menu_tree().top_count()),
+            );
+            for _ in 0..4 {
+                h.run_steps(1);
+                let r = house::target_rect(&h.ctx, "drive:menu:storage").expect("Storage drawn");
+                assert!(r.bottom() <= 720.5, "Storage cut off: {r:?}");
+            }
+            assert_eq!(h.state().top_count(), 14);
+            assert!(h.state().menu.views_in_sight && h.state().more_below, "{:?}", h.state().menu);
+        }
+
+        /// Shared-with-me rows (verify of #435): the note says what was given, no "0" count.
+        #[test]
+        fn shared_note_says_the_share_and_no_zero_count() {
+            let t = Tree::default();
+            let n = |access| Node { owner: Some("Bob".into()), access, kind: Kind::Shared, ..Default::default() };
+            assert_eq!(t.note(&n(Access::CanView)).as_deref(), Some("From Bob · Can view"));
+            assert_eq!(t.note(&n(Access::CanEdit)).as_deref(), Some("From Bob · Can edit"));
+            assert_eq!(Access::CanEdit.chip_word(), "Can edit");
+            assert_eq!(Access::CanView.chip_word(), "Can view");
+            assert_eq!(Access::CanEdit.row_word(), None);
+            assert_eq!(share_blocked(Access::CanEdit, Load::Ready), None);
+            let zero = Node { count: Some(0), ..n(Access::CanView) };
+            assert_eq!(row_count(&zero, false), None);
+            assert_eq!(row_count(&Node { count: Some(1234), ..zero.clone() }, false).as_deref(), Some("1,234"));
+            assert_eq!(row_count(&Node { count: Some(5), ..zero }, true), None);
         }
 
         /// F twelve-folders frame (1280x800): "Find a folder" shows, the folders scroll on their

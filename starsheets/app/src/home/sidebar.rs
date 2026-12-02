@@ -268,7 +268,8 @@ impl Home {
             Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => p.as_str(),
             _ => return (foldertree::Access::OnlyYou, foldertree::Load::Ready),
         };
-        let access = if self.view_only() { foldertree::Access::CanView } else { foldertree::Access::OnlyYou };
+        // The same words as the folder's row: a share given to me as "Can view" turns Share off.
+        let access = self.access_of(p);
         let extra = self.extra_tops().iter().any(|t| under(p, t));
         (access, if extra { self.load_of("x", p) } else { foldertree::Load::Ready })
     }
@@ -286,6 +287,10 @@ impl Home {
     /// Who can see or change the folder at `p`: the chip under a folder's title and the tree
     /// rows' words, for Drive and Photos alike.
     pub(super) fn access_of(&self, p: &str) -> foldertree::Access {
+        // A folder shared with me reads as it was given, even to the server's owner (card 170).
+        if let Some(role) = self.shared_folders.iter().find(|t| under(p, t)).and_then(|t| self.shared_roles.get(t)) {
+            return if may_edit(role) { foldertree::Access::CanEdit } else { foldertree::Access::CanView };
+        }
         match self.folder(p) {
             Some(f) if !may_edit(&f.role) => foldertree::Access::CanView,
             Some(f) => match &f.sharing {

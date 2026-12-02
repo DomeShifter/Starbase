@@ -2288,10 +2288,11 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
         })
         .collect();
     let (shared_folders, shared_files) = a.shared_roots();
+    let shared_roles: serde_json::Map<String, Value> = shared_folders.iter().map(|f| (f.clone(), json!(a.given_folder_role(f).name()))).collect();
     let people: Vec<Value> = auth::users(&app.store).iter().map(|u| json!({ "username": u.username, "name": u.name, "colour": u.colour })).collect();
     let mut result = json!({
         "files": files, "folders": folders, "folder_info": info, "space": me.username, "admin": me.owner,
-        "shared": { "folders": shared_folders, "files": shared_files }, "people": people,
+        "shared": { "roles": shared_roles, "folders": shared_folders, "files": shared_files }, "people": people,
     });
     // The Drive folders this account lists in Settings besides My files, in the order listed
     // (Drive shows each as its own top-level entry; each is read only when opened, with

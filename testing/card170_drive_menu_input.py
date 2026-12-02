@@ -53,7 +53,11 @@ def main():
         s.pg.evaluate("""async () => { let p = 'ada';
             for (const n of ['Deep', 'Tax', '2026']) {
               const r = await fetch('api/folders?path=' + encodeURIComponent(p) + '&name=' + encodeURIComponent(n), {method: 'POST'});
-              p = p + '/' + n; } }""")
+              p = p + '/' + n; }
+            // Files in the test folder, for the smoke click/scroll (a re-run adds none twice).
+            for (const n of ['notes-1.txt', 'notes-2.txt', 'notes-3.txt']) {
+              await fetch('api/files?folder=' + encodeURIComponent(p) + '&name=' + n + '&as_is=1',
+                {method: 'POST', headers: {'Content-Type': 'application/octet-stream'}, body: 'x'}); } }""")
         s.pg.reload(); time.sleep(4)
         narrow = w < 760
         def open_menu():
@@ -100,7 +104,7 @@ def main():
         open_menu()
         s.click_text("drive:menu:view:recent"); time.sleep(2)
         rec("4 Recent highlighted, no folder highlighted", menu().get("view") == "recent" and tree().get("selected") is None, [menu().get("view"), tree().get("selected")])
-        back = next((k for k in tg() if "back" in k.lower()), None)
+        back = "drive:nav:arrow_back" if "drive:nav:arrow_back" in tg() else None  # the toolbar's Back
         if back:
             s.click_text(back); time.sleep(3)
         open_menu()
@@ -135,8 +139,12 @@ def main():
         if narrow and "drive:menu:close" in tg():
             s.pg.keyboard.press("Escape"); time.sleep(1)
         open_menu()
-        if "drive:tree:row:m:ada/Holidays" not in tg() and "drive:tree:row:m:ada" in tg():
-            s.click_text("drive:tree:row:m:ada"); time.sleep(3)
+        # The test folder ada/Deep/Tax/2026 holds three files (made above).
+        for row in ["m:ada", "m:ada/Deep", "m:ada/Deep/Tax"]:
+            if "drive:tree:row:" + deep not in tg() and "drive:tree:toggle:" + row in tg() and row not in (tree().get("expanded") or []):
+                s.click_text("drive:tree:toggle:" + row); time.sleep(1.5)
+        if "drive:tree:row:" + deep in tg():
+            s.click_text("drive:tree:row:" + deep); time.sleep(3)
         if narrow and "drive:menu:close" in tg():
             s.pg.keyboard.press("Escape"); time.sleep(1)
         items = sorted(k for k in tg() if k.startswith("item:"))
