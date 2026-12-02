@@ -64,7 +64,7 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
         if st.json["pictures"]["ready"].as_u64().unwrap_or(0) >= 6 && st.json["pictures"]["pending"].as_u64() == Some(0) {
             break;
         }
-        assert!(t.elapsed() < Duration::from_secs(30), "never read: {}", st.json);
+        assert!(t.elapsed() < Duration::from_secs(60), "never read: {}", st.json);
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 

@@ -7,7 +7,7 @@
 //! - `GET /api/photos/scan`: how my last "Scan now" is getting on: `{"busy", "queued",
 //!   "photos_new", "faces_on", "thumbs_waiting", "faces": {"done", "all"}, "faces_new"}`.
 //!   `busy` while a queued rescan hasn't finished; "new" = entered the index in my folders since
-//!   my previous "Scan now" (the first time: the last 10 minutes), also when the watcher found it first; `faces` is the face worker's progress; `faces_new`
+//!   my previous "Scan now" finished (the first time: the last 10 minutes), also when the watcher found it first; `faces` is the face worker's progress; `faces_new`
 //!   counts only faces in pictures in my folders.
 //!
 //! Nothing here adds a schedule: the 10-minute rescan, the rescan on opening a folder and the
@@ -29,8 +29,11 @@ pub const GAP: Duration = Duration::from_secs(30);
 /// One person's last "Scan now".
 pub struct Run {
     at: Instant,
-    /// Unix seconds when this run started: the next run counts what is new since then.
+    /// Unix seconds when this run started, and when it was first seen finished: the next run
+    /// counts what is new since then (card 185: since the finish, so a picture this run found
+    /// in a later second than it started, on a busy machine, is not new again next time).
     at_unix: i64,
+    done_unix: Option<i64>,
     /// "New" = entered the index at or after this (the previous run, or 10 minutes back).
     since: i64,
     tickets: Vec<u64>,
@@ -131,8 +134,8 @@ fn start(a: &crate::App, me: Option<&auth::User>, who: &str, ph: &Photos) -> Res
         runs.clear();
     }
     let at_unix = now_unix();
-    let since = runs.get(who).map_or(at_unix - 600, |r| r.at_unix);
-    runs.insert(who.to_string(), Run { at: Instant::now(), at_unix, since, tickets, folders });
+    let since = runs.get(who).map_or(at_unix - 600, |r| r.done_unix.unwrap_or(r.at_unix));
+    runs.insert(who.to_string(), Run { at: Instant::now(), at_unix, done_unix: None, since, tickets, folders });
     send_json(&json!({ "queued": n }), 200)
 }
 
@@ -150,6 +153,12 @@ fn how_far(a: &crate::App, me: Option<&auth::User>, who: &str, ph: &Photos) -> R
         new.retain(|path| acc.photo_allowed(&a.store, path));
     }
     let busy = tickets.iter().any(|t| !ph.wait_scan(*t, Duration::ZERO));
+    if !busy
+        && !tickets.is_empty()
+        && let Some(r) = ph.scan_now.lock().unwrap_or_else(|e| e.into_inner()).get_mut(who)
+    {
+        r.done_unix.get_or_insert_with(now_unix);
+    }
     let model = crate::mounts::face_model(&a.store, me, ph.face_model());
     let (done, all) = if model.contains(':') {
         let thumbs = ph.active_face_libraries(ph.face_model()).and_then(|mut active| active.remove(&model)).unwrap_or_default();

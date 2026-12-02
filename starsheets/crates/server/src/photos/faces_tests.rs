@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::faces::{self, Found, Snapshot, Who, average_linkage, plan, similarity, thresholds};
+use super::faces::{self, Found, Plan, Snapshot, Tuning, Who, average_linkage, entry_questions, plan, plan_with, similarity, thresholds};
 use super::index::Index;
 use super::ml::{self, Det, TEMPLATE, YuStride, align, nms, similarity_transform, yunet_decode};
 
@@ -86,6 +86,7 @@ fn plan_matches_people_then_groups() {
         ],
         people,
         not: HashMap::new(),
+        weak: HashSet::from([6]),
     };
     let s2 = similarity(&snap.loose[1].1, &snap.people[&7][0]);
     let p = plan(&snap, t);
@@ -104,6 +105,35 @@ fn plan_matches_people_then_groups() {
     let mut snap = snap;
     snap.not.insert(1, HashSet::from([7]));
     assert_eq!(plan(&snap, t).iter().find(|r| r.0 == 1).unwrap().1, None);
+}
+
+/// Card 182 Rec 11 (a): a weak face joins an existing group like it (never starts one); (b) two
+/// unnamed groups that are alike are asked about, unlike ones are not.
+#[test]
+fn weak_faces_join_groups_and_alike_groups_are_asked() {
+    let t = thresholds("auraface");
+    let snap = Snapshot {
+        loose: vec![
+            (1, near(1, 0, 0.1), true),
+            (2, near(1, 1, 0.1), true),
+            (3, near(1, 2, 0.1), false), // weak, like 1/2
+            (4, near(2, 0, 0.1), false), // weak, alone
+            (5, near(3, 0, 0.0), true),
+            (6, near(3, 1, 0.0), true),
+        ],
+        weak: HashSet::from([3, 4]),
+        ..Snapshot::default()
+    };
+    let row = |p: &Plan, id: i64| *p.iter().find(|r| r.0 == id).unwrap();
+    let off = plan(&snap, t);
+    assert_eq!(row(&off, 3).3, None, "off by default");
+    let on = plan_with(&snap, t, Tuning { weak_join: true });
+    assert_eq!(row(&on, 3).3, Some(1), "a weak face joins the group it is like");
+    assert_eq!(row(&on, 4).3, None, "a weak face alone never starts a group");
+    let q = entry_questions(&snap, &on, t, false);
+    assert!(q.iter().all(|(a, b, sim)| a != b && *sim >= t.suggest), "{q:?}");
+    let alike = similarity(&near(1, 0, 0.0), &near(3, 0, 0.0)) >= t.suggest;
+    assert_eq!(q.iter().any(|(a, b, _)| (*a, *b) == (1, 5)), alike, "{q:?}");
 }
 
 fn found(e: Vec<f32>) -> Found {

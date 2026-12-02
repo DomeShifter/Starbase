@@ -46,7 +46,7 @@ async fn locked_pictures_are_hidden_until_the_owner_types_the_password() {
     .unwrap();
     let t = Instant::now();
     while count(&get(&app, "/api/photos?folder=ann/Trip", Some("ann"), &[]).await, "photos") < 2 {
-        assert!(t.elapsed() < Duration::from_secs(20), "never listed");
+        assert!(t.elapsed() < Duration::from_secs(60), "never listed");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(get(&app, "/api/photos/locked", None, &[]).await.status, 401);

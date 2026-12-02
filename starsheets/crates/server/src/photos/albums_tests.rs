@@ -51,7 +51,7 @@ async fn albums_are_virtual_and_show_only_what_the_viewer_may_see() {
         if places.json["places"].as_array().is_some_and(|p| !p.is_empty()) && ready >= 3 && pending == 0 {
             break;
         }
-        assert!(t.elapsed() < Duration::from_secs(30), "never read: {}", st.json);
+        assert!(t.elapsed() < Duration::from_secs(60), "never read: {}", st.json);
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
