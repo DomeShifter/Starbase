@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T00:00:45Z
+# Last updated: 2026-12-02T00:28:06Z
 """Live screenshots of Drive and Photos in the states of the card 170 full mockup set
 (~/.cache/mockups/card170-sidemenu/full), for side-by-side comparison. Seed first: card170_seed.py.
 Local: card170_shots.py URL OUTDIR  (ships itself to CT105 and pulls the shots into OUTDIR).
@@ -14,24 +14,37 @@ FRAMES = [
     ("00", "photos", "dark", 1280, 800, "lake"), ("01", "photos", "dark", 960, 720, "lake"),
     ("02", "drive", "light", 1280, 800, "lake"), ("03", "drive", "light", 960, 720, "lake"),
     ("04", "drive", "dark", 1280, 800, "lake"), ("05", "drive", "dark", 960, 720, "lake"),
-    ("06", "photos", "dark", 640, 480, "drawer"), ("08", "drive", "light", 640, 480, "drawer"),
+    ("06", "photos", "dark", 640, 480, "drawer"), ("07", "photos", "dark", 640, 480, "drawer-end"),
+    ("08", "drive", "light", 640, 480, "drawer"),
+    ("09", "drive", "light", 960, 720, "home"), ("10", "drive", "light", 960, 720, "home-bob"),
+    ("12", "drive", "light", 960, 720, "home"), ("13", "drive", "light", 1280, 800, "uni"),
+    ("14", "photos", "dark", 960, 720, "loading"),
     ("11", "drive", "light", 1280, 800, "viewer"), ("15", "photos", "dark", 1280, 800, "all"),
     ("16", "drive", "light", 1280, 800, "bin"),
 ]
 
 
-def shoot(base, theme, frames):
+def shoot(base, theme, frames, user="ada"):
     with Session("chromium", base=base, theme=theme) as s:
         tg = lambda: s.snapshot("targets") or {}
-        s.sign_in("ada")
+        s.sign_in(user)
         for f, app, _, w, h, what in frames:
             s.open("drive", path="/?test"); s.pg.set_viewport_size({"width": w, "height": h})
             s.pg.evaluate(f"localStorage.setItem('starbase_drive_dark', '{1 if theme == 'dark' else 0}')"); time.sleep(2)
             p = "photos" if app == "photos" else "drive"
+            if what == "loading":  # frame 14: shoot the first frames, before the counts arrive
+                s.hook("home:photos", on=True); time.sleep(0.3)
+                s.shot(f"live-{f}-{theme}"); print("shot", f, flush=True); continue
             if app == "photos":
                 s.hook("home:photos", on=True); time.sleep(3)
             if w < 760:
                 s.click_text(f"{p}:menu"); time.sleep(2)
+                if what == "drawer-end":  # frame 07: the drawer scrolled to its end
+                    s.pg.mouse.move(160, h - 60); s.pg.mouse.wheel(0, 3000); time.sleep(1.5)
+            elif what == "uni":
+                tog = next((k for k in tg() if k.startswith("drive:tree:toggle:") and k.endswith(":ada/Uni")), None)
+                if tog:
+                    s.click_text(tog); time.sleep(1.5)
             elif what in ("lake", "viewer"):
                 want = "Lake" if what == "lake" else "Bob trip"
                 row = None
@@ -56,10 +69,15 @@ def shoot(base, theme, frames):
 def main():
     a = [x for x in sys.argv[1:] if x != "--remote"]
     if "--remote" not in sys.argv:
-        sys.exit(starbase_ui.ship_and_run(os.path.abspath(__file__), a[:1], "/tmp/c170u-shots", shots_to=a[1]))
+        sys.exit(starbase_ui.ship_and_run(os.path.abspath(__file__), a[:1], "/tmp/c170u-shots", shots_to=a[1],
+                                         env=f"FRAMES={os.environ.get('FRAMES', '')}"))
     base = a[0]
+    only = os.environ.get("FRAMES", "").split(",") if os.environ.get("FRAMES") else None
+    pick = [x for x in FRAMES if not only or x[0] in only]
     for theme in ("light", "dark"):
-        shoot(base, theme, [x for x in FRAMES if x[2] == theme])
+        shoot(base, theme, [x for x in pick if x[2] == theme and x[5] != "home-bob"])
+    if any(x[5] == "home-bob" for x in pick):
+        shoot(base, "light", [x for x in pick if x[5] == "home-bob"], user="bob")
 
 
 if __name__ == "__main__":
