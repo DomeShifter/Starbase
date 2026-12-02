@@ -1,88 +1,205 @@
 #!/usr/bin/env python3
-"""Card #199 PR-b real input (UNRUN by the build helper; the verify helper runs it).
-
-Photos > Duplicates > Look-alikes, Chromium + Firefox, at 1280 and 960 wide, dark (Photos is always dark).
-Seed first: `python3 testing/card199-photos-lookalikes-input.py --make DIR` writes an original, a half-size copy,
-a quality-40 copy, a turned copy and a warm-filter copy (plus one unrelated picture); upload DIR with
-testing/seed.py (as_is=1) into a folder with Photos on, then wait for the look-alike worker (GET
-api/photos/lookalikes until "groups" is non-empty).
-Checks (test-hook snapshot, not pixels): tabs drawn; untick a picture -> Keep best count drops; Keep best -> Undo
-restores the same ids; Not duplicates -> group hidden -> "Show groups marked not duplicates" -> Show again.
-Then compare against the mockup (ALIGN_CHECK) and gh-pr-ready.
-"""
-import argparse
+"""Card #199 PR-b real input: Photos > Duplicates > Look-alikes, Chromium + Firefox, 1280 / 960 / 640 wide (always dark).
+Seed (from this machine, test server URL):
+  ~/.cache/starbase-venv/bin/python testing/card199-photos-lookalikes-input.py --seed URL PASSWORD
+  -> enables Photos on ada's My files (the Duplicates view works per folder), folder look199: original + smaller + re-saved (q40) + turned + mirrored + warm filter, a second picture + its
+     smaller copy, one unrelated picture; the turned copy goes in an album (it must never be ticked).
+Run:  python3 testing/card199-photos-lookalikes-input.py <TESTN> [chromium|firefox]  (ships itself to the browser box).
+Checks (hook snapshot home.photos.dups.look, real xdotool clicks):
+ 1. per width: tab:Look-alikes is drawn, groups load, shot (for the mockup side-by-side).
+ 2. 1280: the album picture is not ticked (why_not set); untick a ticked picture -> "Keep best, bin N" drops by 1,
+    tick again; Keep best -> group goes -> message-bar Undo -> after reload the same ids are back in a group;
+    Not duplicates -> hidden list + link -> Show again -> group back; tap a picture -> the viewer opens.
+ 3. smoke (640): wheel-scroll the list (screen changes), click the search box and type (query matches).
+Missing data FAILS (never a silent pass). Exit 1 on any FAIL. Shots: ~/.cache/starbase-shots/b199b."""
 import os
 import sys
-from pathlib import Path
+import time
 
-sys.path.insert(0, str(Path.home() / ".claude/tools"))
+sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
+FAILS = []
+
+
+def check(ok, what):
+    print(("PASS " if ok else "FAIL ") + what, flush=True)
+    if not ok:
+        FAILS.append(what)
+    return ok
 
 
 def make(out):
-    from PIL import Image, ImageDraw, ImageEnhance
+    from PIL import Image, ImageDraw, ImageEnhance, ImageOps
     os.makedirs(out, exist_ok=True)
-    img = Image.new("RGB", (2400, 1600), (40, 90, 160))
-    d = ImageDraw.Draw(img)
-    for i in range(40):
-        d.ellipse([(i * 53) % 2200, (i * 97) % 1400, (i * 53) % 2200 + 180, (i * 97) % 1400 + 140], fill=((i * 41) % 255, (i * 73) % 255, (i * 29) % 255))
+
+    def scene(seed, size):
+        img = Image.new("RGB", size, ((seed * 70) % 200 + 30, 90, 160))
+        d = ImageDraw.Draw(img)
+        for i in range(40):
+            x, y = (i * 53 * seed) % (size[0] - 200), (i * 97 + seed * 31) % (size[1] - 160)
+            d.ellipse([x, y, x + 180, y + 140], fill=((i * 41 * seed) % 255, (i * 73) % 255, (i * 29 + seed) % 255))
+        return img
+
+    img = scene(1, (2400, 1600))
     img.save(f"{out}/original.jpg", quality=95)
     img.resize((1200, 800)).save(f"{out}/smaller.jpg", quality=85)
     img.save(f"{out}/resaved.jpg", quality=40)
     img.rotate(90, expand=True).save(f"{out}/turned.jpg", quality=90)
+    ImageOps.mirror(img).save(f"{out}/mirrored.jpg", quality=90)
     ImageEnhance.Color(img).enhance(1.8).save(f"{out}/warm.jpg", quality=90)
+    two = scene(3, (2000, 1500))
+    two.save(f"{out}/beach.jpg", quality=95)
+    two.resize((800, 600)).save(f"{out}/beach-small.jpg", quality=80)
     Image.new("RGB", (1600, 1200), (200, 40, 40)).save(f"{out}/other.jpg")
 
 
-def check(browser, testn, width):
+def seed(url, password):
+    import tempfile
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from seed import Client, q
+    c = Client(url)
+    c.call("POST", "api/login", {"username": "ada", "password": password})
+    folder = c.call("POST", "api/folders?" + q(name="look199")).get("path") or "look199"
+    with tempfile.TemporaryDirectory() as tmp:
+        make(tmp)
+        names = sorted(os.listdir(tmp))
+        for n in names:
+            with open(os.path.join(tmp, n), "rb") as f:
+                c.call("POST", "api/files?" + q(folder=folder, name=n, as_is=1), f.read(), "application/octet-stream")
+    c.call("POST", "api/photos/enable?" + q(folder=folder))
+    c.call("POST", "api/photos/enable?" + q(folder="ada"))
+    t0 = time.time()
+    rows = {}
+    while time.time() - t0 < 300:
+        rows = {p["name"]: p for p in c.call("GET", "api/photos?" + q(folder=folder, sub=1)).get("photos", [])}
+        if all(n in rows and rows[n]["state"] != "pending" for n in names):
+            break
+        time.sleep(2)
+    assert "turned.jpg" in rows, f"turned.jpg not indexed: {sorted(rows)}"
+    alb = c.call("POST", "api/photos/albums", {"name": "Holiday", "files": [rows["turned.jpg"]["id"]]})
+    print("album", alb)
+    while time.time() - t0 < 600:
+        g = c.call("GET", "api/photos/lookalikes?" + q(folder="ada")).get("groups") or []
+        if g:
+            print(f"look-alike groups: {len(g)} after {time.time() - t0:.0f}s")
+            return
+        time.sleep(5)
+    sys.exit("FAIL: no look-alike groups after 600 s")
+
+
+def tg(s):
+    try:
+        return s.snapshot("targets") or {}
+    except Exception:
+        return {}
+
+
+def look(s):
+    try:
+        return s.snapshot("home.photos.dups.look") or {}
+    except Exception:
+        return {}
+
+
+def open_looks(s, b, w):
+    s.pg.set_viewport_size({"width": w, "height": 900})
+    s.open("drive"); time.sleep(1); s.hook("home:photos", on=True); time.sleep(2.5)
+    s.click_text("photos:menu:view:duplicates"); time.sleep(1.5)
+    tab = s.wait_for(lambda: next((k for k in tg(s) if k.startswith("tab:Look-alikes")), None), secs=15)
+    if not check(bool(tab), f"{b} {w}: Look-alikes tab drawn"):
+        return False
+    s.click_text(tab)
+    ok = s.wait_for(lambda: look(s).get("groups"), secs=60)
+    check(bool(ok), f"{b} {w}: look-alike groups listed ({len(look(s).get('groups') or [])})")
+    time.sleep(2)  # thumbnails settle
+    s.shot(f"c199-{b}-{w}-lookalikes")
+    return bool(ok)
+
+
+def actions(s, b):
+    w = 1280
+    gs = look(s)["groups"]
+    pics = [p for g in gs for p in g["photos"]]
+    turned = [p for p in pics if p["name"] == "turned.jpg"]
+    check(bool(turned), f"{b}: turned.jpg (in an album) is in a group")
+    if turned:
+        check(not turned[0]["ticked"] and bool(turned[0]["why_not"]), f"{b}: album picture never ticked ({turned[0]})")
+    print("KINDS", [(g["kind"], [(p["name"], p["reason"], p["ticked"]) for p in g["photos"]]) for g in gs], flush=True)
+    g = gs[0]
+    n0 = g["bin_n"]
+    ticked = [i for i, p in enumerate(g["photos"]) if p["ticked"]]
+    if not check(bool(ticked), f"{b}: group 0 has ticked pictures ({g})"):
+        return
+    s.click_text(f"look:tick:0:{ticked[0]}")
+    check(bool(s.wait_for(lambda: look(s)["groups"][0]["bin_n"] == n0 - 1, secs=5)), f"{b}: untick drops Keep best count {n0}->{n0 - 1}")
+    s.click_text(f"look:tick:0:{ticked[0]}")
+    check(bool(s.wait_for(lambda: look(s)["groups"][0]["bin_n"] == n0, secs=5)), f"{b}: tick again restores the count")
+    ids = {p["id"] for p in look(s)["groups"][0]["photos"] if p["ticked"]}
+    groups0 = len(look(s)["groups"])
+    s.click_text("look:keep:0")
+    check(bool(s.wait_for(lambda: len(look(s).get("groups") or []) == groups0 - 1, secs=10)), f"{b}: Keep best removes the group")
+    undo = s.wait_for(lambda: tg(s).get("message:undo") or tg(s).get("message-bar:action"), secs=10)
+    if check(bool(undo), f"{b}: Undo offered after Keep best"):
+        s.click_text("message:undo" if "message:undo" in tg(s) else "message-bar:action"); time.sleep(3)
+    s.pg.reload(wait_until="commit"); time.sleep(4)
+    if not open_looks(s, b, w):
+        return
+    back = s.wait_for(lambda: ids <= {p["id"] for gg in look(s).get("groups", []) for p in gg["photos"]}, secs=60)
+    check(bool(back), f"{b}: Undo brings the binned pictures back into a group")
+    h0 = len(look(s).get("hidden") or [])
+    s.click_text("look:not:0")
+    check(bool(s.wait_for(lambda: len(look(s).get("hidden") or []) == h0 + 1 and tg(s).get("look:hidden-link"), secs=10)),
+          f"{b}: Not duplicates hides the group + shows the link")
+    s.click_text("look:hidden-link"); time.sleep(1)
+    s.shot(f"c199-{b}-1280-hidden")
+    s.click_text("look:show-again:0")
+    check(bool(s.wait_for(lambda: len(look(s).get("hidden") or []) == h0, secs=10)), f"{b}: Show again brings it back")
+    s.click_text("look:pic:0:0"); time.sleep(2)
+    v = s.snapshot("home.photos.viewer")
+    check(v is not None, f"{b}: tapping a picture opens the viewer ({str(v)[:80]})")
+    s.shot(f"c199-{b}-1280-viewer")
+    s.key("Escape"); time.sleep(1)
+
+
+def smoke(s, b):
+    if not open_looks(s, b, 1280):
+        return
+    s.pg.set_viewport_size({"width": 640, "height": 900}); time.sleep(2)
+    t = tg(s).get("look:group:0")
+    if not check(t is not None, f"{b} smoke: a group to scroll over"):
+        return
+    before = s.pg.screenshot()
+    s.pg.mouse.move(float(t[0]), float(t[1])); s.pg.mouse.wheel(0, 600); time.sleep(1)
+    check(s.pg.screenshot() != before, f"{b} smoke: wheel scrolls the look-alike list")
+    s.pg.mouse.wheel(0, -3000); time.sleep(0.6)
+    s.click_text("photo-search"); s.pg.keyboard.type("beach", delay=40); time.sleep(1.2)
+    check(s.snapshot("home.photos.query") == "beach", f"{b} smoke: typing reaches search ({s.snapshot('home.photos.query')!r})")
+
+
+def main():
     from starbase_ui import Session
-    with Session(browser, testn=testn, theme="dark") as s:
-        s.sign_in("ada")
-        s.open("photos")
-        if width != 1280:
-            s.pg.set_viewport_size({"width": width, "height": 800})
-        tg = lambda n: (s.snapshot("targets") or {}).get(n)  # noqa: E731
-        look = lambda: ((s.snapshot("photos") or {}).get("dups") or {}).get("look") or {}  # noqa: E731
-        s.click_text("Duplicates")
-        assert s.wait_for(lambda: any(k.startswith("tab:Look-alikes") for k in (s.snapshot("targets") or {})), secs=10), "no Look-alikes tab"
-        s.click_text(next(k for k in s.snapshot("targets") if k.startswith("tab:Look-alikes")))
-        assert s.wait_for(lambda: look().get("groups"), secs=30), f"no groups: {look()}"
-        s.shot(f"{browser}-{width}-lookalikes")
-        g = look()["groups"][0]
-        n0 = g["bin_n"]
-        ticked = [i for i, p in enumerate(g["photos"]) if p["ticked"]]
-        assert ticked, g
-        s.click_text(f"look:tick:0:{ticked[0]}")
-        assert s.wait_for(lambda: look()["groups"][0]["bin_n"] == n0 - 1, secs=5), "untick did not drop the count"
-        s.click_text(f"look:tick:0:{ticked[0]}")
-        ids = [p["id"] for p in look()["groups"][0]["photos"] if p["ticked"]]
-        groups0 = len(look()["groups"])
-        s.click_text("look:keep:0")
-        assert s.wait_for(lambda: len(look()["groups"]) == groups0 - 1, secs=5)
-        s.wait_text("Undo")
-        s.click_text("Undo")
-        s.pg.reload(wait_until="commit")
-        s.click_text("Duplicates")
-        s.click_text(next(k for k in s.snapshot("targets") if k.startswith("tab:Look-alikes")))
-        assert s.wait_for(lambda: any(p["id"] in ids for gg in look().get("groups", []) for p in gg["photos"]), secs=30), "Undo did not restore"
-        s.click_text("look:not:0")
-        assert s.wait_for(lambda: look()["hidden"] and tg("look:hidden-link"), secs=5)
-        s.click_text("look:hidden-link")
-        s.click_text("look:show-again:0")
-        assert s.wait_for(lambda: not look()["hidden"], secs=5)
-        s.shot(f"{browser}-{width}-shown-again")
-        # Wheel-scroll the list and tap a picture: the viewer opens.
-        s.pg.mouse.wheel(0, 300)
-        s.click_text("look:pic:0:0")
-    return True
+    a = [x for x in sys.argv[1:] if x != "--remote"]
+    testn, browsers = int(a[0]), (a[1:] or ["chromium", "firefox"])
+    for b in browsers:
+        with Session(b, testn=testn, outdir="shots", theme="dark") as s:
+            s.sign_in("ada")
+            if open_looks(s, b, 1280):
+                for w in (960, 640):  # the narrow side menu has no view list: open at 1280, then narrow the window
+                    s.pg.set_viewport_size({"width": w, "height": 900}); time.sleep(2.5)
+                    check(bool(look(s).get("groups")) and "look:group:0" in tg(s), f"{b} {w}: groups still drawn")
+                    s.shot(f"c199-{b}-{w}-lookalikes")
+                s.pg.set_viewport_size({"width": 1280, "height": 900}); time.sleep(1.5)
+                actions(s, b)
+            smoke(s, b)
+    print("ALL PASS" if not FAILS else f"{len(FAILS)} FAIL", flush=True)
+    sys.exit(1 if FAILS else 0)
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--testn", type=int)
-    ap.add_argument("--make")
-    a = ap.parse_args()
-    if a.make:
-        make(a.make)
-        sys.exit(0)
-    ok = [check(b, a.testn, w) for b in ("chromium", "firefox") for w in (1280, 960)]
-    sys.exit(0 if all(ok) else 1)
+    if "--seed" in sys.argv:
+        i = sys.argv.index("--seed")
+        seed(sys.argv[i + 1], sys.argv[i + 2])
+    elif "--remote" in sys.argv:
+        main()
+    else:
+        from starbase_ui import ship_and_run
+        sys.exit(ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/c199", shots_to=os.path.expanduser("~/.cache/starbase-shots/b199b")))
