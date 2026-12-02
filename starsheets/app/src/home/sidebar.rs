@@ -835,7 +835,8 @@ mod tests {
         assert_eq!(home.title()[0].1, Some(View::Mine("ada".into())), "My files opens My files");
         let mut h = egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(|ui, h: &mut Home| h.empty_page(ui, true), home);
         h.run();
-        assert_eq!(h.state().test_state()["empty"], "unreachable");
+        assert_eq!(h.state().empty_kind, Some("unreachable"));
+        assert!(h.state().unreachable_shown().is_some(), "the hook reports unreachable while this page shows");
         h.get_by_label("Try again").click();
         h.run();
         h.state_mut().lazy_asked.insert("nas/sub\n".into());

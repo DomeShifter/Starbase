@@ -103,6 +103,7 @@ def main():
         rec("C1 empty == unreachable", hs.get("empty") == "unreachable", hs.get("empty"))
         rec("C1 unreachable page + Try again targets", "drive:unreachable" in tg() and "drive:unreachable:retry" in tg())
         rec("C1 header: no count, no switch", isinstance(hd, dict) and not hd.get("count") and not hd.get("switch"), hd)
+        rec("C1 My files crumb drawn above the title (drive:crumb:0)", "drive:crumb:0" in tg(), sorted(k for k in tg() if k.startswith("drive:crumb")))
         rec("C1 crumbs My files ... Music", (hs.get("crumbs") or [None])[0] == "My files" and (hs.get("crumbs") or [""])[-1] == "Music", hs.get("crumbs"))
         s.shot("c1-unreachable-960")
         mode["ok"] = True
