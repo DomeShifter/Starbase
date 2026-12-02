@@ -1,0 +1,1 @@
+- Photos folder header: "Slideshow" button beside Share (left the ⋮ menu); count line says "N pictures · no subfolders" / "N items · no subfolders" in Photos and Drive; the People count shows from the start like Albums (card 170).

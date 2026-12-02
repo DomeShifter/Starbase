@@ -831,6 +831,11 @@ pub fn secondary(text: &str) -> ui::Pill {
     ui::secondary_button(&house_look(), text)
 }
 
+/// An outlined pill in the text colour (no accent): see [`ui::plain_button`].
+pub fn plain(text: &str) -> ui::Pill {
+    ui::plain_button(&house_look(), text)
+}
+
 /// Any other button, its text in another accent.
 pub fn secondary_in(text: &str, accent: Color32) -> ui::Pill {
     ui::secondary_button(&look_in(accent), text)
