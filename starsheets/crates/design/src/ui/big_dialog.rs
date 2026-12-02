@@ -214,7 +214,7 @@ pub fn big_dialog<S>(
 /// A question with a choice of answers ("Save changes?": Discard, Save): a title, one line, then
 /// the `labels` at the bottom right, the last one the main button. Returns (the picked label's
 /// index, whether it was dismissed with Escape or a click outside, every button's rect for test hooks).
-pub fn question_dialog(ctx: &egui::Context, look: &Look, id: &str, title: &str, line: &str, labels: &[&str]) -> (Option<usize>, bool, Vec<Rect>) {
+pub fn choice_dialog(ctx: &egui::Context, look: &Look, id: &str, title: &str, line: &str, labels: &[&str]) -> (Option<usize>, bool, Vec<Rect>) {
     let frame = Frame::new()
         .fill(look.card)
         .inner_margin(Margin::same(space::XL as i8))
