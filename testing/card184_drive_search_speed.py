@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T10:20:40Z
+# Last updated: 2026-12-02T10:37:39Z
 """Card 184: Drive search stays quick on an account with ~33,000 files (real keys, Chromium + Firefox, 1280x720).
 Run (from a worktree, test server up):  python3 testing/card184_drive_search_speed.py --testn N [--baseline]
 Setup (local side, before the browsers): 33,000 small files ada/C184/dNNNN/fNNNNN.txt (3,300 folders) are made
@@ -74,8 +74,12 @@ def check(browser, testn, baseline):
         if answered is None:
             ok("page answers within 90 s", False, "still frozen after 90 s")
             return False
-        got = s.wait_for(lambda: len(files()) > 0 and all("f07" in f["name"] for f in files()), secs=90, every=0.1)
+        # poll the small search_stats (home.files is ~33k entries: polling it every 0.1 s slows the page it measures)
+        stats = lambda: s.snapshot("home.search_stats") or {}  # noqa: E731
+        got = s.wait_for(lambda: (stats().get("matches") or [0, 0])[1] == 1000, secs=90, every=0.1) if not baseline else \
+            s.wait_for(lambda: len(files()) > 0 and all("f07" in f["name"] for f in files()), secs=90, every=0.1)
         shown = time.time() - t_last
+        ok("every listed file holds 'f07'", files() and all("f07" in f["name"] for f in files()), [f["name"] for f in files()][:5])
         print(f"TIMING [{browser}{' main' if baseline else ''}] results shown {round(shown, 2)} s after the last key", flush=True)
         text = s.snapshot("home.search")
         s.shot(f"{browser}-f07")
@@ -111,7 +115,7 @@ def check(browser, testn, baseline):
             if not r1:
                 ok("smoke: rows after scroll", False, "no rows drawn")
             else:
-                _, (x, y) = min(r1.items(), key=lambda kv: kv[1][1])
+                _, (x, y) = min(r1.items(), key=lambda kv: abs(kv[1][1] - 450))  # a fully shown row, not one clipped under the header
                 s.click_xy(x, y)
                 ok("smoke: click selects a row", s.wait_for(lambda: (s.snapshot("home.selected") or 0) >= 1, secs=4), s.snapshot("home.selected"))
         s.click_text("workspace:search")
@@ -123,6 +127,15 @@ def check(browser, testn, baseline):
         ok("'f079': 100 matches", got9, s.snapshot("home.search_stats"))
         ok("'f079': no 'Showing the first' line", not tg().get("home:search_more"), "line still there")
         s.shot(f"{browser}-f079")
+        if browser == "chromium":  # design: the same results in the light theme
+            s.pg.evaluate("localStorage.setItem('starbase.scheme', 'light')")
+            s.pg.reload(wait_until="commit")
+            s.open("drive")
+            ok("light: Drive opens", s.wait_for(lambda: tg().get("workspace:search"), secs=120), sorted(tg())[:8])
+            s.click_text("workspace:search")
+            subprocess.run(["xdotool", "type", "--delay", "30", "f07"], check=True)
+            ok("light: f07 results", s.wait_for(lambda: (stats().get("matches") or [0, 0])[1] == 1000, secs=30, every=0.2), stats())
+            s.shot(f"{browser}-f07-light")
     return all(res) and bool(res)
 
 
