@@ -13,9 +13,6 @@
 //!   picture is not brought back by a re-scan or another model.
 //! - **Off until the owner turns it on** (setting `ai_tags`), with the model size the owner picked
 //!   (setting `ai_tags_model`, see [`MODELS`]).
-// The API that calls the rest of this (on/off, model choice, remove a tag) is the next step of the plan.
-#![allow(dead_code)]
-
 use rusqlite::{OptionalExtension, params};
 
 use super::Photos;

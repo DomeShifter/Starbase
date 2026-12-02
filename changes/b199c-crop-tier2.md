@@ -1,0 +1,1 @@
+- Photos: the Look-alikes search now also finds cropped copies and copies with strong colour changes (black and white, heavy filters) while AI tags are on. Pairs it finds are labelled "Cropped (about N% cut)" or "Colours changed". With AI tags off nothing changes. (card #199 part 3)

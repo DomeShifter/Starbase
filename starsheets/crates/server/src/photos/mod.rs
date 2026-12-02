@@ -47,6 +47,9 @@ pub mod info;
 pub mod jxl;
 pub mod locked;
 pub mod lookalike;
+pub mod lookalike_ai;
+#[cfg(test)]
+mod lookalike_ai_tests;
 #[cfg(test)]
 mod lookalike_tests;
 pub mod ml;
