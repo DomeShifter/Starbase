@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T09:22:28Z
+# Last updated: 2026-12-02T09:39:06Z
 """API check of card 182 step 1 (People merge server). Not yet run by the build helper.
 Run against a test server with faces found (e.g. the NASA seed), as a FAMILY account (not the owner):
     card182_people_merge_api_check.py http://<host>:<port> --user <family> --password <pw>
@@ -9,7 +9,8 @@ Prints each step and PASS/FAIL:
 3. POST /api/photos/people/merge {"ids": [second], "into": first}: 200 with person, merge, pictures;
    the list has one entry fewer.
 4. POST /api/photos/people/merges/<merge>/undo: 200; the list (id, name, count) is exactly as in 1.
-5. The same undo again: 409."""
+5. The same undo again: 409.
+6. Batch: POST merge {"ids": [second, third], "into": first} (needs 3 unnamed): list two fewer; undo; list as in 1."""
 import http.cookiejar, json, sys, urllib.error, urllib.request
 
 
@@ -77,6 +78,17 @@ def main():
     check(code == 200 and sorted(back) == sorted(before), "4. list exactly as before")
     code, u = api.call("POST", f"api/photos/people/merges/{r['merge']}/undo")
     check(code == 409, f"5. second undo refused ({code})")
+    if len(unnamed) >= 3:
+        c = unnamed[2][0]
+        code, r = api.call("POST", "api/photos/people/merge", {"ids": [b, c], "into": a})
+        print(f"6. batch merge {b},{c} into {a}: {code}")
+        check(code == 200 and isinstance(r, dict) and r.get("merge"), "6. batch merge answered with a record")
+        after = entries(api)
+        check(len(after) == len(before) - 2, f"6. list {len(before)} -> {len(after)}")
+        code, _ = api.call("POST", f"api/photos/people/merges/{r['merge']}/undo") if code == 200 else (0, None)
+        check(code == 200 and sorted(entries(api)) == sorted(before), "6. batch undo: list exactly as before")
+    else:
+        check(False, "6. batch merge needs 3 unnamed entries")
     print("ALL PASS" if not fails else f"{len(fails)} FAILED")
     sys.exit(1 if fails else 0)
 
