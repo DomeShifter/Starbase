@@ -136,6 +136,8 @@ impl Palette {
 /// Makes DeckCraft's own tokens match `dark` (its `view.dark` command restyles on the next frame).
 /// Only runs the command when they differ, so it costs nothing on most frames.
 pub fn sync(app: &mut SlideApp, dark: bool) {
+    #[cfg(any(target_arch = "wasm32", test))]
+    crate::dialog_kit::set_dark(dark);
     if app.ui.brightness != brightness(dark) {
         let _ = app.run("view.dark", json!({ "on": dark }));
     }

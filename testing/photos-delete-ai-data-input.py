@@ -103,7 +103,7 @@ def check(browser, testn, user):
             print(f"FAIL typed label not saved: {info(fid).get('info')}")
             ok = False
         s.click_text("account:avatar", button=3)
-        assert s.wait_for(lambda: tg("settings:dark"), secs=6), "Settings did not open"
+        assert s.wait_for(lambda: tg("appearance:now"), secs=6), "Settings did not open"
         s.click_text("tab:Photos")
         for kind, count, path in (("faces", people, "api/photos/faces"), ("tags", tags, "api/photos/tags")):
             row, conf = f"settings:photos:delete-{kind}", f"settings:photos:delete-{kind}-confirm"
@@ -143,7 +143,7 @@ def check(browser, testn, user):
         ok &= kw1 == ["harbour"]
         # smoke: close Settings, click into the main content, type in search, wheel-scroll
         s.key("Escape")
-        s.wait_for(lambda: not tg("settings:dark"), secs=6)
+        s.wait_for(lambda: not tg("appearance:now"), secs=6)
         s.pg.set_viewport_size({"width": 1280, "height": 300}); time.sleep(1)
         s.click_text("drive:search"); s.pg.keyboard.type("zz", delay=30); time.sleep(1.2)
         names = lambda: [f["name"] for f in ((s.snapshot().get("home") or {}).get("files") or [])]  # noqa: E731
@@ -172,7 +172,7 @@ def non_owner(browser, testn):
         s.open("drive")
         tg = lambda n: (s.snapshot("targets") or {}).get(n)  # noqa: E731
         s.click_text("account:avatar", button=3)
-        assert s.wait_for(lambda: tg("settings:dark"), secs=6), "Settings did not open (bob)"
+        assert s.wait_for(lambda: tg("appearance:now"), secs=6), "Settings did not open (bob)"
         s.click_text("tab:Photos")
         for kind in ("faces", "tags"):
             row, conf = f"settings:photos:delete-{kind}", f"settings:photos:delete-{kind}-confirm"

@@ -635,7 +635,7 @@ async fn accounts(
             let only = app.oidc.as_ref().is_some_and(|o| o.cfg.only);
             let signup = on && !setup && s.on && !only;
             send_json(
-                &json!({ "location": app.location, "auth": on, "signed_in": !on || me.is_some(), "setup": setup, "signup": signup, "signup_code": signup && !s.code.is_empty(), "user": me.as_ref().map(|u| u.json()), "two_step": me.as_ref().is_some_and(|u| twostep::is_on(&app.store, &u.username)), "sso": sso }),
+                &json!({ "location": app.location, "auth": on, "signed_in": !on || me.is_some(), "setup": setup, "signup": signup, "signup_code": signup && !s.code.is_empty(), "user": me.as_ref().map(|u| u.json()), "two_step": me.as_ref().is_some_and(|u| twostep::is_on(&app.store, &u.username)), "appearance": me.as_ref().and_then(|u| spaces::appearance(&app.store, u)), "sso": sso }),
                 200,
             )
         }
@@ -914,6 +914,15 @@ async fn accounts(
         }
         (["oidc", ..], _) => sso(app, &path, m, q, headers, &json, ask).await,
         (["devices", ..], _) => device_api(app, &path, m, q, headers, &json, ask).await,
+        (["me", "appearance"], "POST") => {
+            let Some(me) = me else { return Some(please_sign_in(app, headers)) };
+            let word = json.get("scheme").and_then(Value::as_str).unwrap_or("").to_string();
+            match blocking(app, move |app| spaces::set_appearance(&app.store, &me, &word)).await {
+                Some(Ok(())) => send_json(&json!({ "ok": true }), 200),
+                Some(Err(why)) => error(400, &why),
+                None => error(500, "Could not save."),
+            }
+        }
         (["me"], "POST") => {
             let Some(me) = me else { return Some(please_sign_in(app, headers)) };
             let mut new_hash = None;
@@ -1489,6 +1498,8 @@ async fn gate(
             }
         };
         let home = me.username.clone();
+        // Who started a transfer job (Move/Copy across disks): only they see and cancel it.
+        q.insert("who".into(), home.clone());
         let rest: Vec<&str> = p.iter().map(String::as_str).collect();
         let path_q = |q: &HashMap<String, String>, k: &str| store::rel(q.get(k).map(String::as_str)).map_err(|b| error(b.code, &b.msg));
         match (rest.as_slice(), m.as_str()) {
@@ -1579,6 +1590,9 @@ async fn gate(
                     // Anyone who can change it may share it; the rules are in sharing::update (card 159).
                     (["sharing"], "POST") => {
                         need(role, Role::View)?;
+                        if let Some(why) = store.being_moved(&path) {
+                            return Err(error(409, &why));
+                        }
                         return Err(match sharing::update(store, Item::File(id), &path, &json, role) {
                             Ok(skipped) => send_json(&sharing::saved(store, Item::File(id), &path, role, skipped), 200),
                             Err((code, why)) => error(code, &why),
@@ -1668,6 +1682,9 @@ async fn gate(
                             }
                             (["sharing"], "POST") => {
                                 need(role, Role::View)?;
+                                if let Some(why) = store.being_moved(&path) {
+                                    return Err(error(409, &why));
+                                }
                                 match sharing::update(store, Item::Folder(&id), &path, &json, role) {
                                     Ok(skipped) => send_json(&sharing::saved(store, Item::Folder(&id), &path, role, skipped), 200),
                                     Err((code, why)) => error(code, &why),
@@ -2954,6 +2971,11 @@ async fn serve() {
         keep: env("KEEP", "100").parse().unwrap_or(100),
         spaces: !matches!(env("STARBASE_AUTH", "on").trim().to_lowercase().as_str(), "off" | "false" | "0" | "no"),
     };
+    // Moves/copies a restart cut off: finished or rolled back by their recorded state (card 179).
+    {
+        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store.recover_transfers();
+    }
     let port: u16 = env("PORT", "8080").parse().unwrap_or(8080);
     let auth = !matches!(env("STARBASE_AUTH", "on").trim().to_lowercase().as_str(), "off" | "false" | "0" | "no");
     if let Some(why) = auth::given_setup_code().and_then(|c| auth::weak_setup_code(&c)) {
@@ -3182,6 +3204,24 @@ mod tests {
 
     fn totp_for(secret: &str, ahead: u64) -> String {
         format!("{:06}", twostep::code_at(&twostep::unbase32(secret), (store::now() / 30.0) as u64 + ahead))
+    }
+
+    #[tokio::test]
+    async fn the_colour_scheme_is_saved_to_the_account_per_person() {
+        let (app, ip, boss) = owned().await;
+        for (u, pw) in [("ann", "annpassword"), ("bob", "bobpassword")] {
+            assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": u, "name": u, "password": pw})).await.status, 200);
+        }
+        let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        let bob = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "bob", "password": "bobpassword"})).await);
+        assert_eq!(send(&app, &ip, "GET", "/api/info", &ann, &[], vec![]).await.json["appearance"], Value::Null, "nothing picked yet");
+        assert_eq!(post(&app, &ip, "/api/me/appearance", &ann, json!({"scheme": "dark"})).await.status, 200);
+        assert_eq!(post(&app, &ip, "/api/me/appearance", &ann, json!({"scheme": "purple"})).await.status, 400, "junk refused");
+        assert_eq!(post(&app, &ip, "/api/me/appearance", "", json!({"scheme": "light"})).await.status / 100, 4, "signed out refused");
+        // A second browser (a new session) gets the same choice; another person does not.
+        let ann2 = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        assert_eq!(send(&app, &ip, "GET", "/api/info", &ann2, &[], vec![]).await.json["appearance"], "dark");
+        assert_eq!(send(&app, &ip, "GET", "/api/info", &bob, &[], vec![]).await.json["appearance"], Value::Null);
     }
 
     #[tokio::test]

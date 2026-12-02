@@ -1,0 +1,1 @@
+Shared parts F: the design crate gets a loading page and loading rows, an error page with Try again, the "This file is in the Bin" page, a keyboard-shortcuts dialog and a folder picker, as in the approved mockups. Drive now shows grey loading rows while its files load, an error page with Try again when they cannot be read, and the new Move to / Copy to dialog.

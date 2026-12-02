@@ -15,7 +15,7 @@ def check(browser, testn):
         tg = lambda n: (s.snapshot("targets") or {}).get(n)  # noqa: E731
         st = lambda: (s.snapshot("account.aiTags") or {})  # noqa: E731
         s.click_text("account:avatar", button=3)
-        assert s.wait_for(lambda: tg("settings:dark"), secs=6), "Settings did not open"
+        assert s.wait_for(lambda: tg("appearance:now"), secs=6), "Settings did not open"
         s.click_text("tab:Photos")
         assert s.wait_for(lambda: st().get("loaded"), secs=8), "AI part missing"
         s.shot(f"{browser}-bob")

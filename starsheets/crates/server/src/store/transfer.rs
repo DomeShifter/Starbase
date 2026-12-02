@@ -1,0 +1,850 @@
+//! Long copies off the store lock (cards 177/179): a Move or Copy that can't be one rename (it
+//! crosses disks, e.g. between two server folders) and a Bin put-back that has to copy all run as
+//! a **transfer job** in three steps ([`Job`]): Prepare (count, check the room) and Copy run on the
+//! job's own thread WITHOUT the store lock; only Finish takes it. At most [`MAX_RUNNING`] jobs copy
+//! at a time; the others wait ("waiting").
+//!
+//! A Move/Copy keeps a record in `.starsheets/transfers.json` whose `state` is written BEFORE the
+//! step it names, so a restart finishes or rolls back each job from its state
+//! ([`Store::recover_transfers`]): after it the item is in exactly one place (Move) or the original
+//! is untouched (Copy), never two copies claiming the same ids.
+//!
+//! | state       | then (under the lock)                         | recovery                                   |
+//! |-------------|-----------------------------------------------|--------------------------------------------|
+//! | `copying`   | nothing yet (the copy runs unlocked)          | staging deleted, source kept, closed        |
+//! | `finishing` | staging renamed to the real name              | staging there: roll back; else go forward   |
+//! | `swapped`   | ids follow; source renamed aside (Move only)  | redo (both steps are idempotent)            |
+//! | `aside`     | closed; the aside is deleted after the lock   | aside deleted, closed                       |
+
+use super::*;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+
+/// Most jobs copying at once; the rest wait.
+pub(crate) const MAX_RUNNING: usize = 2;
+/// Room left free on the destination disk on top of what a job needs.
+const MARGIN: u64 = 1 << 30;
+/// Final-pass rounds before a folder that keeps changing fails.
+const ROUNDS: u32 = 3;
+/// How long a finished job's record is kept, for a page reloaded later to read its result.
+const KEEP_CLOSED: i64 = 86_400;
+const CANCELLED: &str = "Cancelled. Nothing was changed.";
+/// A copy waits for the disk after this much: unwritten copy data can't be freed, so a fast
+/// read and a slow disk filled the server's memory with it until the kernel killed the server
+/// (verify 2026-12-02: 1.2 GB "under writeback" in a 1.5 GB container, requests stalled 60 s first).
+const FLUSH_EVERY: u64 = 32 << 20;
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn quoted(s: &str) -> String {
+    format!("\u{201c}{s}\u{201d}")
+}
+
+/// "5.2 GB" (decimal, like Explorer's "GB" on a NAS).
+pub(crate) fn gb(bytes: u64) -> String {
+    if bytes >= 100_000_000 {
+        format!("{:.1} GB", bytes as f64 / 1e9)
+    } else if bytes >= 1_000_000 {
+        format!("{:.1} MB", bytes as f64 / 1e6)
+    } else {
+        format!("{} KB", bytes.div_ceil(1000))
+    }
+}
+
+/// A running job's progress, shared between its thread and the status/cancel calls.
+#[derive(Default)]
+pub(crate) struct Run {
+    pub total: AtomicU64,
+    pub done: AtomicU64,
+    pub files: AtomicU64,
+    pub files_done: AtomicU64,
+    cancel: AtomicBool,
+    phase: Mutex<&'static str>,
+    /// When it held one of the [`MAX_RUNNING`] copy places (ms since 1970; 0 = not yet), so a
+    /// check can prove from the server's own clock that no three jobs overlapped.
+    pub slot_from: AtomicU64,
+    pub slot_to: AtomicU64,
+    /// The disk (st_dev) copied onto: other jobs to it count in the free-space check.
+    dev: Mutex<Option<u64>>,
+    /// Tests: how often a copy waited for the disk mid-file.
+    #[cfg(test)]
+    pub(crate) flushes: AtomicU64,
+    #[cfg(test)]
+    knobs: Mutex<tests::Knobs>,
+}
+
+impl Run {
+    pub fn phase(&self) -> &'static str {
+        let p = *lock(&self.phase);
+        if p.is_empty() { "waiting" } else { p }
+    }
+    fn set(&self, p: &'static str) {
+        *lock(&self.phase) = p;
+    }
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Relaxed)
+    }
+    fn left(&self) -> u64 {
+        self.total.load(Relaxed).saturating_sub(self.done.load(Relaxed))
+    }
+}
+
+/// Jobs of this process, by id (gone once the job has ended).
+static RUNS: std::sync::LazyLock<Mutex<HashMap<String, Arc<Run>>>> = std::sync::LazyLock::new(Default::default);
+static RUNNING: Mutex<usize> = Mutex::new(0);
+static FREED: Condvar = Condvar::new();
+
+/// One of the [`MAX_RUNNING`] copy places, given back when dropped.
+struct Slot;
+impl Slot {
+    fn take(run: &Run) -> Result<Slot, String> {
+        let mut n = lock(&RUNNING);
+        while *n >= MAX_RUNNING {
+            if run.cancelled() {
+                return Err(CANCELLED.into());
+            }
+            n = FREED.wait_timeout(n, std::time::Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        #[cfg(test)]
+        {
+            // Never a third job counting or copying while two hold a place.
+            let busy = lock(&RUNS).values().filter(|r| matches!(r.phase(), "counting" | "copying")).count();
+            assert!(busy < MAX_RUNNING, "a slot was free while {busy} jobs were still copying");
+        }
+        *n += 1;
+        run.slot_from.store(now_ms(), Relaxed);
+        Ok(Slot)
+    }
+}
+impl Drop for Slot {
+    fn drop(&mut self) {
+        *lock(&RUNNING) -= 1;
+        FREED.notify_all();
+    }
+}
+
+/// A long copy in three steps. Prepare and Copy run WITHOUT the store lock, Finish and Abort
+/// under it.
+pub(crate) trait Job: Send + 'static {
+    /// Counts what is to be copied (the pre-walk) and checks there is room. Err = a plain reason.
+    fn prepare(&mut self, store: &Store, run: &Run) -> Result<(), String>;
+    /// Copies into the hidden staging name. Err = a plain reason (cancel included).
+    fn copy(&mut self, store: &Store, run: &Run) -> Result<(), String>;
+    /// Puts the copy in place. Returns something to delete once the lock is let go.
+    fn finish(&mut self, store: &Store) -> io::Result<Option<PathBuf>>;
+    /// Undoes what was done (staging deleted, source untouched) and records why.
+    fn abort(&mut self, store: &Store, why: &str, cancelled: bool);
+}
+
+/// Starts `job` on its own thread; answers at once.
+pub(crate) fn start(store: &Store, id: &str, mut job: impl Job) -> Arc<Run> {
+    let run = Arc::new(Run::default());
+    #[cfg(test)]
+    {
+        *lock(&run.knobs) = tests::knobs_for(&store.root);
+    }
+    lock(&RUNS).insert(id.to_string(), run.clone());
+    let store = Store { root: store.root.clone(), keep: store.keep, spaces: store.spaces };
+    let (id, r) = (id.to_string(), run.clone());
+    std::thread::spawn(move || {
+        let copied = (|| {
+            let slot = Slot::take(&r)?;
+            r.set("counting");
+            let copied = job.prepare(&store, &r).and_then(|()| {
+                r.set("copying");
+                job.copy(&store, &r)
+            });
+            // The phase leaves counting/copying BEFORE the slot is given back, so no one ever
+            // sees three jobs counting or copying at once (verify run 2 saw a third).
+            r.set("finishing");
+            r.slot_to.store(now_ms(), Relaxed);
+            drop(slot);
+            copied
+        })();
+        #[cfg(test)]
+        if lock(&r.knobs).killed {
+            // A test's "kill -9": the thread just stops, as the process would.
+            lock(&RUNS).remove(&id);
+            return;
+        }
+        r.set("finishing");
+        let aside = {
+            let _g = lock(&LOCK);
+            if let Some(mut rec) = store.load_transfers().remove(&id) {
+                rec["slot_from"] = json!(r.slot_from.load(Relaxed));
+                rec["slot_to"] = json!(r.slot_to.load(Relaxed));
+                let _ = store.save_transfer(&id, &rec);
+            }
+            match copied {
+                Ok(()) => match job.finish(&store) {
+                    Ok(aside) => aside,
+                    Err(e) => {
+                        eprintln!("transfer {id}: finishing failed: {e}");
+                        job.abort(&store, &format!("Something went wrong: {e}."), false);
+                        None
+                    }
+                },
+                Err(why) => {
+                    job.abort(&store, &why, r.cancelled());
+                    None
+                }
+            }
+        };
+        if let Some(a) = aside {
+            remove_any(&a);
+            remove_any(&sidecar_of(&a));
+        }
+        lock(&RUNS).remove(&id);
+    });
+    run
+}
+
+// ------------------------------------------------------------ copying with progress
+
+/// Waits until what was written is on the disk, then lets the kernel drop both files' cached
+/// pages (they won't be read again by this copy), so a big copy never piles up in memory.
+fn flush(r: &fs::File, w: &fs::File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    w.sync_data()?;
+    for f in [r, w] {
+        // SAFETY: a valid open descriptor; advice only, no memory is touched.
+        unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    }
+    Ok(())
+}
+
+/// One file, in pieces, counting bytes; stops on Cancel. Keeps the modified time and mode.
+fn copy_file(src: &Path, dst: &Path, run: &Run) -> io::Result<()> {
+    use std::io::{Read, Write};
+    let meta = fs::metadata(src)?;
+    let mut r = fs::File::open(src)?;
+    let mut w = fs::File::create(dst)?;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut unflushed = 0u64;
+    loop {
+        if run.cancelled() {
+            return Err(io::Error::other(CANCELLED));
+        }
+        let n = r.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        #[cfg(test)]
+        tests::fault(run, n as u64)?;
+        w.write_all(&buf[..n])?;
+        run.done.fetch_add(n as u64, Relaxed);
+        unflushed += n as u64;
+        if unflushed >= FLUSH_EVERY {
+            flush(&r, &w)?;
+            unflushed = 0;
+            #[cfg(test)]
+            run.flushes.fetch_add(1, Relaxed);
+        }
+    }
+    flush(&r, &w)?;
+    drop(w);
+    let _ = fs::set_permissions(dst, meta.permissions());
+    if let Ok(t) = meta.modified() {
+        let _ = fs::File::options().write(true).open(dst).and_then(|f| f.set_modified(t));
+    }
+    run.files_done.fetch_add(1, Relaxed);
+    #[cfg(test)]
+    tests::after_file(run)?;
+    Ok(())
+}
+
+/// A file or folder (links never followed or copied), counting progress.
+pub(crate) fn copy_run(src: &Path, dst: &Path, run: &Run) -> io::Result<()> {
+    let m = fs::symlink_metadata(src)?;
+    if m.file_type().is_symlink() {
+        return Ok(());
+    }
+    if m.is_dir() {
+        fs::create_dir(dst)?;
+        for e in fs::read_dir(src)? {
+            let e = e?;
+            copy_run(&e.path(), &dst.join(e.file_name()), run)?;
+        }
+        Ok(())
+    } else {
+        copy_file(src, dst, run)
+    }
+}
+
+/// A folder small enough to copy at once on one disk (a bounded look: at most
+/// [`SMALL_FILES`] entries, [`SMALL_BYTES`] bytes); bigger ones are a job.
+pub(crate) fn small(top: &Path) -> bool {
+    fn walk(dir: &Path, n: &mut u64, bytes: &mut u64, depth: u32) -> bool {
+        let Ok(rd) = fs::read_dir(dir) else { return false };
+        for e in rd.flatten() {
+            *n += 1;
+            let Ok(m) = fs::symlink_metadata(e.path()) else { continue };
+            *bytes += if m.is_file() { m.len() } else { 0 };
+            if *n > SMALL_FILES || *bytes > SMALL_BYTES || (m.is_dir() && (depth > 32 || !walk(&e.path(), n, bytes, depth + 1))) {
+                return false;
+            }
+        }
+        true
+    }
+    walk(top, &mut 0, &mut 0, 0)
+}
+const SMALL_FILES: u64 = 200;
+const SMALL_BYTES: u64 = 16 << 20;
+
+/// What a tree holds: relative path ("" = the top) -> (folder?, size, modified ns). Folders are
+/// compared by being there only (their times change as things are put in them).
+type Listing = BTreeMap<String, (bool, u64, i128)>;
+
+fn at(base: &Path, rel: &str) -> PathBuf {
+    if rel.is_empty() { base.to_path_buf() } else { base.join(rel) }
+}
+
+pub(crate) fn listing(top: &Path) -> io::Result<Listing> {
+    fn walk(dir: &Path, rel: &str, out: &mut Listing, depth: u32) -> io::Result<()> {
+        for e in fs::read_dir(dir)? {
+            let e = e?;
+            let m = fs::symlink_metadata(e.path())?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+            if m.is_dir() && depth < 64 {
+                out.insert(r.clone(), (true, 0, 0));
+                walk(&e.path(), &r, out, depth + 1)?;
+            } else if m.is_file() {
+                out.insert(r, (false, m.len(), ns(&m)));
+            }
+        }
+        Ok(())
+    }
+    fn ns(m: &fs::Metadata) -> i128 {
+        m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i128)
+    }
+    let m = fs::symlink_metadata(top)?;
+    let mut out = Listing::new();
+    if m.is_dir() {
+        out.insert(String::new(), (true, 0, 0));
+        walk(top, "", &mut out, 0)?;
+    } else if m.is_file() {
+        out.insert(String::new(), (false, m.len(), ns(&m)));
+    }
+    Ok(out)
+}
+
+/// The final pass: makes `stage` match `src` again (changed and new files copied, deleted ones
+/// removed). False = it already matched.
+fn catch_up(src: &Path, stage: &Path, run: &Run) -> io::Result<bool> {
+    let (a, b) = (listing(src)?, listing(stage)?);
+    let mut changed = false;
+    for (k, v) in b.iter().rev() {
+        if a.get(k).is_none_or(|x| x.0 != v.0) {
+            remove_any(&at(stage, k));
+            changed = true;
+        }
+    }
+    for (k, v) in &a {
+        if b.get(k) == Some(v) {
+            continue;
+        }
+        changed = true;
+        let (from, to) = (at(src, k), at(stage, k));
+        if v.0 {
+            fs::create_dir_all(&to)?;
+        } else {
+            run.total.fetch_add(v.1, Relaxed);
+            copy_file(&from, &to, run)?;
+        }
+    }
+    Ok(changed)
+}
+
+fn plain(e: &io::Error, what: &str, name: &str) -> String {
+    if e.to_string() == CANCELLED {
+        return CANCELLED.into();
+    }
+    let why = match e.raw_os_error() {
+        Some(28) => "the disk is full".to_string(),
+        Some(5 | 110 | 112 | 113) => "the NAS stopped answering".to_string(),
+        _ if e.kind() == io::ErrorKind::NotFound => "it isn't there any more".to_string(),
+        _ => e.to_string(),
+    };
+    format!("Couldn't {what} {}: {why}. Nothing was changed.", quoted(name))
+}
+
+/// The pre-walk and free-space check every copy job shares: needs its size + [`MARGIN`] + what
+/// other running jobs to the same disk still have to write.
+fn count_and_check(store: &Store, run: &Run, src: &Path, dest_dir: &Path, name: &str) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let list = listing(src).map_err(|e| plain(&e, "copy", name))?;
+    let total: u64 = list.values().filter(|v| !v.0).map(|v| v.1).sum();
+    run.total.store(total, Relaxed);
+    run.files.store(list.values().filter(|v| !v.0).count() as u64, Relaxed);
+    let dev = fs::metadata(dest_dir).ok().map(|m| m.dev());
+    *lock(&run.dev) = dev;
+    let others: u64 =
+        lock(&RUNS).values().filter(|r| !std::ptr::eq(r.as_ref(), run) && dev.is_some() && *lock(&r.dev) == dev).map(|r| r.left()).sum();
+    #[cfg(test)]
+    let free = lock(&run.knobs).free.or_else(|| free_bytes(dest_dir));
+    #[cfg(not(test))]
+    let free = free_bytes(dest_dir);
+    let _ = store;
+    if let Some(free) = free
+        && free < total + MARGIN + others
+    {
+        let folder = dest_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        return Err(format!("Not enough space in {} for {} ({} needed).", quoted(&folder), quoted(name), gb(total)));
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------ Bin put-back (first user)
+
+impl Job for RestoreCopy {
+    fn prepare(&mut self, store: &Store, run: &Run) -> Result<(), String> {
+        let dest = self.stage.parent().map(Path::to_path_buf).unwrap_or_default();
+        let r = count_and_check(store, run, &self.src, &dest, &base_of(&self.target));
+        self.sizes = (run.total.load(Relaxed), run.files.load(Relaxed));
+        r
+    }
+    fn copy(&mut self, _: &Store, run: &Run) -> Result<(), String> {
+        copy_run(&self.src, &self.stage, run)
+            .and_then(|()| {
+                if !self.is_dir && fs::symlink_metadata(&self.side).is_ok_and(|m| m.is_file()) {
+                    copy_run(&self.side, &sidecar_of(&self.stage), run)
+                } else {
+                    Ok(())
+                }
+            })
+            .map_err(|e| plain(&e, "put back", &base_of(&self.target)))
+    }
+    fn finish(&mut self, store: &Store) -> io::Result<Option<PathBuf>> {
+        let aside = store.finish_restore_copy(self)?;
+        self.close(store, "done", "");
+        Ok(Some(aside))
+    }
+    fn abort(&mut self, store: &Store, why: &str, cancelled: bool) {
+        eprintln!("bin: putting back {} failed: {why}", self.target);
+        let mut bins = store.load_json(&store.bin_index_path());
+        if let Some(entry) = bins.get_mut(&self.key) {
+            store.undo_restoring(entry);
+        }
+        let _ = store.save_json(&store.bin_index_path(), &Value::Object(bins));
+        self.close(store, if cancelled { "cancelled" } else { "failed" }, why);
+    }
+}
+
+impl RestoreCopy {
+    /// Closes its record in transfers.json, keeping what was counted.
+    fn close(&self, store: &Store, result: &str, why: &str) {
+        if let Some(mut rec) = store.load_transfers().remove(&self.id) {
+            rec["bytes"] = json!(self.sizes.0);
+            rec["files"] = json!(self.sizes.1);
+            let _ = store.close(&self.id, rec, result, why);
+        }
+    }
+}
+
+// ------------------------------------------------------------ Move / Copy (second user)
+
+/// A Move or Copy job; its record (in transfers.json) is the source of truth.
+pub(crate) struct Transfer {
+    id: String,
+    copy: bool,
+    name: String,
+    src: PathBuf,
+    stage: PathBuf,
+    dest_dir: PathBuf,
+    /// (bytes, files) counted, kept in the record when the job ends.
+    sizes: (u64, u64),
+}
+
+impl Transfer {
+    fn keep_sizes(&self, store: &Store) {
+        if let Some(mut rec) = store.load_transfers().remove(&self.id) {
+            rec["bytes"] = json!(self.sizes.0);
+            rec["files"] = json!(self.sizes.1);
+            let _ = store.save_transfer(&self.id, &rec);
+        }
+    }
+}
+
+impl Job for Transfer {
+    fn prepare(&mut self, store: &Store, run: &Run) -> Result<(), String> {
+        let r = count_and_check(store, run, &self.src, &self.dest_dir, &self.name);
+        self.sizes = (run.total.load(Relaxed), run.files.load(Relaxed));
+        r
+    }
+    fn copy(&mut self, _: &Store, run: &Run) -> Result<(), String> {
+        let what = if self.copy { "copy" } else { "move" };
+        let fail = |e: io::Error| plain(&e, what, &self.name);
+        copy_run(&self.src, &self.stage, run).map_err(fail)?;
+        let side = sidecar_of(&self.src);
+        if fs::symlink_metadata(&self.src).is_ok_and(|m| m.is_file()) && fs::symlink_metadata(&side).is_ok_and(|m| m.is_file()) {
+            copy_run(&side, &sidecar_of(&self.stage), run).map_err(fail)?;
+        }
+        // The final pass: what changed meanwhile is copied again, up to ROUNDS times.
+        for round in 1..=ROUNDS + 1 {
+            #[cfg(test)]
+            tests::on_round(run, round);
+            if !catch_up(&self.src, &self.stage, run).map_err(fail)? {
+                self.sizes = (run.total.load(Relaxed), run.files.load(Relaxed));
+                return Ok(());
+            }
+            if round > ROUNDS {
+                break;
+            }
+        }
+        let verb = if self.copy { "copied" } else { "moved" };
+        Err(format!("{} keeps changing, so it wasn't {verb}. Nothing was changed. Try again when nothing is using it.", quoted(&self.name)))
+    }
+    fn finish(&mut self, store: &Store) -> io::Result<Option<PathBuf>> {
+        self.keep_sizes(store);
+        loop {
+            match store.transfer_step(&self.id)? {
+                Step::More => {}
+                Step::Done(aside) => return Ok(aside),
+            }
+        }
+    }
+    fn abort(&mut self, store: &Store, why: &str, cancelled: bool) {
+        self.keep_sizes(store);
+        store.recover_transfer(&self.id, why, cancelled);
+    }
+}
+
+pub(crate) enum Step {
+    More,
+    Done(Option<PathBuf>),
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: a transfer step stops after its file change, before it records the new state.
+    pub(crate) static CRASH_BEFORE_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn crash_point() -> io::Result<()> {
+    #[cfg(test)]
+    if CRASH_BEFORE_SAVE.with(std::cell::Cell::get) {
+        return Err(io::Error::other("killed (test)"));
+    }
+    Ok(())
+}
+
+fn s<'a>(rec: &'a Value, k: &str) -> &'a str {
+    rec.get(k).and_then(Value::as_str).unwrap_or("")
+}
+
+fn inside(p: &str, top: &str) -> bool {
+    !top.is_empty() && (p == top || p.starts_with(&format!("{top}/")))
+}
+
+impl Store {
+    fn transfers_path(&self) -> PathBuf {
+        self.meta().join("transfers.json")
+    }
+    pub(crate) fn load_transfers(&self) -> Map<String, Value> {
+        self.load_json(&self.transfers_path())
+    }
+    pub(crate) fn save_transfer(&self, id: &str, rec: &Value) -> io::Result<()> {
+        let mut all = self.load_transfers();
+        all.insert(id.to_string(), rec.clone());
+        self.save_json(&self.transfers_path(), &Value::Object(all))
+    }
+    fn open_transfers(&self) -> impl Iterator<Item = Value> {
+        self.load_transfers().into_values().filter(|r| s(r, "state") != "closed")
+    }
+
+    /// 409 if `path` can't change now: it (or something around or inside it) is being moved, or
+    /// it is where a transfer is going. A copy's source may still be edited (the final pass
+    /// catches it up), but not renamed, moved or deleted with its folder.
+    pub(crate) fn not_busy(&self, path: &str) -> R<()> {
+        for r in self.open_transfers() {
+            let (src, target, claimed) = (s(&r, "src"), s(&r, "target"), s(&r, "claimed"));
+            let hit = (s(&r, "kind") == "move" && (inside(path, src) || inside(src, path)))
+                || inside(src, path)
+                || inside(path, target)
+                || inside(target, path)
+                || inside(path, claimed);
+            if hit {
+                return Err(Bad::new(409, format!("{} is being moved. Try again when it has finished.", quoted(&base_of(src)))));
+            }
+        }
+        Ok(())
+    }
+    /// 409 if something can't be put into `folder` now (it is inside something being moved).
+    pub(crate) fn not_busy_into(&self, folder: &str) -> R<()> {
+        for r in self.open_transfers() {
+            let src = s(&r, "src");
+            if s(&r, "kind") == "move" && inside(folder, src) {
+                return Err(Bad::new(409, format!("{} is being moved. Try again when it has finished.", quoted(&base_of(src)))));
+            }
+        }
+        Ok(())
+    }
+    /// For main.rs (sharing changes): the reason `path` is busy, if it is.
+    pub fn being_moved(&self, path: &str) -> Option<String> {
+        self.not_busy(path).err().map(|b| b.msg)
+    }
+
+    /// Starts a Move/Copy job of `src` to `target` (a name already chosen; for a file, `claim` is
+    /// the inode of the empty file reserving it). Under the store lock; answers at once.
+    pub(crate) fn begin_transfer(&self, copy: bool, src: &str, target: &str, claim: Option<u64>, who: &str) -> R<Reply> {
+        self.not_busy(src)?;
+        let id = random_hex(6);
+        let folder = parent_of(target);
+        let stage = join(&folder, &format!(".starbase-moving-{id}"));
+        let full = self.full(src);
+        let is_dir = fs::symlink_metadata(&full)?.is_dir();
+        let rec = json!({
+            "kind": if copy { "copy" } else { "move" }, "src": src, "target": target, "stage": stage,
+            "claimed": if claim.is_some() { target } else { "" }, "claim": claim,
+            "who": who, "started": now() as i64, "state": "copying", "dir": is_dir,
+        });
+        self.save_transfer(&id, &rec)?;
+        let job =
+            Transfer { id: id.clone(), copy, name: base_of(src), src: full, stage: self.full(&stage), dest_dir: self.full(&folder), sizes: (0, 0) };
+        start(self, &id, job);
+        ok(json!({"path": target, "moving": true, "job": id}))
+    }
+
+    /// One finishing step of a Move/Copy (under the store lock), recorded before it is done.
+    pub(crate) fn transfer_step(&self, id: &str) -> io::Result<Step> {
+        use std::os::unix::fs::MetadataExt;
+        let mut rec = self.load_transfers().remove(id).ok_or_else(|| io::Error::other("no such transfer"))?;
+        let (copy, src, stage) = (s(&rec, "kind") == "copy", self.full(s(&rec, "src")), self.full(s(&rec, "stage")));
+        match s(&rec, "state") {
+            "copying" => {
+                // The name reserved at the start, if still ours; else a free one now.
+                let target = s(&rec, "target").to_string();
+                let folder = parent_of(&target);
+                let dst = self.full(&target);
+                let ours = if rec["dir"].as_bool() == Some(true) {
+                    fs::symlink_metadata(&dst).is_err()
+                } else {
+                    fs::symlink_metadata(&dst).is_ok_and(|m| m.is_file() && m.len() == 0 && Some(m.ino()) == rec["claim"].as_u64())
+                };
+                if !ours {
+                    let no_name = |_| io::Error::other("no free name");
+                    let name = if rec["dir"].as_bool() == Some(true) {
+                        self.free_folder_name(&folder, &base_of(&target)).map_err(no_name)?
+                    } else {
+                        let (stem, ext) = split_existing(&base_of(&target));
+                        let n = self.claim_name(&folder, &stem, &ext, None).map_err(no_name)?;
+                        rec["claim"] = json!(fs::symlink_metadata(self.full(&join(&folder, &n)))?.ino());
+                        rec["claimed"] = json!(join(&folder, &n));
+                        n
+                    };
+                    rec["target"] = json!(join(&folder, &name));
+                }
+                rec["state"] = json!("finishing");
+                self.save_transfer(id, &rec)?;
+                Ok(Step::More)
+            }
+            "finishing" => {
+                let dst = self.full(s(&rec, "target"));
+                fs::rename(&stage, &dst)?;
+                let staged_side = sidecar_of(&stage);
+                if fs::symlink_metadata(&staged_side).is_ok_and(|m| m.is_file()) {
+                    let to = sidecar_of(&dst);
+                    if fs::symlink_metadata(&to).is_err() { fs::rename(&staged_side, &to)? } else { fs::remove_file(&staged_side)? }
+                }
+                crash_point()?;
+                self.forward(id, rec)
+            }
+            "swapped" => {
+                let target = s(&rec, "target").to_string();
+                if copy {
+                    // The copy is a new file: its own new id (folders get theirs when listed).
+                    let mut index = self.load_index();
+                    if rec["dir"].as_bool() != Some(true) && !index.values().any(|p| *p == target) {
+                        index.insert(random_hex(8), target);
+                        self.save_index(&index)?;
+                    }
+                    return self.close(id, rec, "done", "");
+                }
+                // Ids follow (moved_prefix is idempotent), then the source goes aside.
+                let old = s(&rec, "src").to_string();
+                let mut index = self.load_index();
+                if src.symlink_metadata().is_ok() {
+                    index.retain(|_, p| !inside(p, &target));
+                    let mut folders = self.load_folders();
+                    folders.retain(|_, p| !inside(p, &target));
+                    self.save_folders(&folders)?;
+                    self.moved_prefix(&mut index, &old, &target)?;
+                    let aside = self.full(s(&rec, "aside"));
+                    let side = sidecar_of(&src);
+                    let carry_side = fs::symlink_metadata(&side).is_ok_and(|m| m.is_file());
+                    fs::rename(&src, &aside)?;
+                    if carry_side {
+                        let _ = fs::rename(&side, sidecar_of(&aside));
+                    }
+                }
+                crash_point()?;
+                rec["state"] = json!("aside");
+                self.save_transfer(id, &rec)?;
+                Ok(Step::More)
+            }
+            "aside" => {
+                let aside = s(&rec, "aside").to_string();
+                self.close(id, rec, "done", "")?;
+                Ok(Step::Done((!aside.is_empty()).then(|| self.full(&aside))))
+            }
+            _ => Ok(Step::Done(None)),
+        }
+    }
+
+    /// After the rename: recorded as `swapped` (with the aside name for a Move).
+    fn forward(&self, id: &str, mut rec: Value) -> io::Result<Step> {
+        if s(&rec, "kind") == "move" && s(&rec, "aside").is_empty() {
+            rec["aside"] = json!(join(&parent_of(s(&rec, "src")), &format!(".purging-{}-{}", BOOT.as_str(), random_hex(6))));
+        }
+        rec["state"] = json!("swapped");
+        self.save_transfer(id, &rec)?;
+        Ok(Step::More)
+    }
+
+    fn close(&self, id: &str, mut rec: Value, result: &str, message: &str) -> io::Result<Step> {
+        rec["state"] = json!("closed");
+        rec["result"] = json!(result);
+        rec["message"] = json!(message);
+        rec["ended"] = json!(now() as i64);
+        self.save_transfer(id, &rec)?;
+        Ok(Step::Done(None))
+    }
+
+    /// Finishes or rolls back one interrupted (or failed) Move/Copy by its recorded state.
+    pub(crate) fn recover_transfer(&self, id: &str, why: &str, cancelled: bool) {
+        use std::os::unix::fs::MetadataExt;
+        let Some(rec) = self.load_transfers().remove(id) else { return };
+        let stage = self.full(s(&rec, "stage"));
+        let roll_back = match s(&rec, "state") {
+            "copying" => true,
+            "finishing" => stage.symlink_metadata().is_ok() || self.full(s(&rec, "target")).symlink_metadata().is_err(),
+            _ => false,
+        };
+        if roll_back {
+            remove_any(&sidecar_of(&stage));
+            remove_any(&stage);
+            let claimed = self.full(s(&rec, "claimed"));
+            if !s(&rec, "claimed").is_empty()
+                && fs::symlink_metadata(&claimed).is_ok_and(|m| m.is_file() && m.len() == 0 && Some(m.ino()) == rec["claim"].as_u64())
+            {
+                let _ = fs::remove_file(&claimed);
+            }
+            let _ = self.close(id, rec, if cancelled { "cancelled" } else { "failed" }, why);
+            return;
+        }
+        if s(&rec, "state") == "finishing" {
+            let _ = self.forward(id, rec);
+        }
+        // Forward: the remaining steps are idempotent.
+        for _ in 0..8 {
+            match self.transfer_step(id) {
+                Ok(Step::More) => {}
+                Ok(Step::Done(aside)) => {
+                    if let Some(a) = aside {
+                        remove_any(&a);
+                        remove_any(&sidecar_of(&a));
+                    }
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("transfer {id}: recovery stopped: {e}");
+                    return;
+                }
+            }
+        }
+    }
+
+    /// At start (under the store lock, before any request): every Move/Copy a restart cut off is
+    /// finished or rolled back by its state; old closed records are dropped.
+    pub fn recover_transfers(&self) {
+        let all = self.load_transfers();
+        let running = lock(&RUNS);
+        for (id, rec) in &all {
+            if s(rec, "state") != "closed" && !running.contains_key(id) {
+                let why = format!(
+                    "The server restarted, so {} wasn't {}. Nothing was changed.",
+                    quoted(&base_of(s(rec, "src"))),
+                    if s(rec, "kind") == "copy" { "copied" } else { "moved" }
+                );
+                if s(rec, "kind") == "putback" {
+                    // The Bin tidies its own half at its next call (undo_restoring).
+                    let why = format!("The server restarted, so {} wasn't put back. It is still in the Bin.", quoted(&base_of(s(rec, "src"))));
+                    let _ = self.close(id, rec.clone(), "failed", &why);
+                } else {
+                    self.recover_transfer(id, &why, false);
+                }
+            } else if s(rec, "state") == "closed" {
+                // A deletion cut off after the record closed.
+                let aside = s(rec, "aside");
+                if !aside.is_empty() && s(rec, "result") == "done" {
+                    remove_any(&self.full(aside));
+                }
+            }
+        }
+        drop(running);
+        let cutoff = now() as i64 - KEEP_CLOSED;
+        let mut all = self.load_transfers();
+        let before = all.len();
+        all.retain(|_, r| s(r, "state") != "closed" || r["ended"].as_i64().unwrap_or(0) > cutoff);
+        if all.len() != before {
+            let _ = self.save_json(&self.transfers_path(), &Value::Object(all));
+        }
+    }
+
+    fn transfer_status(&self, id: &str, rec: &Value) -> Value {
+        let run = lock(&RUNS).get(id).cloned();
+        let state = if s(rec, "state") == "closed" && run.is_none() {
+            s(rec, "result").to_string()
+        } else {
+            // Closed but its thread still deleting what was set aside: not done yet.
+            run.as_ref().map_or("finishing", |r| r.phase()).to_string()
+        };
+        let kept = |k: &str| rec.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let n = |f: fn(&Run) -> &AtomicU64, k: &str| run.as_ref().map_or(kept(k), |r| f(r).load(Relaxed));
+        json!({
+            "job": id, "kind": rec["kind"], "name": base_of(s(rec, "src")), "from": parent_of(s(rec, "src")),
+            "path": rec["target"], "to": parent_of(s(rec, "target")), "state": state,
+            "bytes": n(|r| &r.total, "bytes"), "done": n(|r| &r.done, "bytes").min(n(|r| &r.total, "bytes")), "files": n(|r| &r.files, "files"),
+            "message": rec.get("message").cloned().unwrap_or(json!("")), "started": rec["started"],
+            "slot_from": n(|r| &r.slot_from, "slot_from"), "slot_to": n(|r| &r.slot_to, "slot_to"),
+        })
+    }
+
+    /// GET transfers (the caller's jobs), GET transfers/<id>, POST transfers/<id>/cancel.
+    /// `who` is set by main.rs from the sign-in (never the caller's own query).
+    pub(crate) fn route_transfers(&self, method: &str, p: &[String], q: &HashMap<String, String>) -> R<Reply> {
+        let who = qs(q, "who").unwrap_or("");
+        let all = self.load_transfers();
+        let mine = |r: &Value| s(r, "who") == who;
+        match (&p[1..], method) {
+            ([], "GET") => ok(Value::Array(all.iter().filter(|(_, r)| mine(r)).map(|(id, r)| self.transfer_status(id, r)).collect())),
+            ([id], "GET") => {
+                let r = all.get(id.as_str()).filter(|r| mine(r)).ok_or_else(|| Bad::new(404, "no such job"))?;
+                ok(self.transfer_status(id, r))
+            }
+            ([id, c], "POST") if c == "cancel" => {
+                let r = all.get(id.as_str()).filter(|r| mine(r)).ok_or_else(|| Bad::new(404, "no such job"))?;
+                let run = lock(&RUNS).get(id.as_str()).cloned();
+                match run {
+                    Some(run) if s(r, "state") == "copying" && run.phase() != "finishing" => {
+                        run.cancel.store(true, Relaxed);
+                        ok(json!({"ok": true}))
+                    }
+                    _ => Err(Bad::new(409, "It has already finished.")),
+                }
+            }
+            _ => Err(Bad::new(404, "not found")),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "transfer_tests.rs"]
+mod tests;

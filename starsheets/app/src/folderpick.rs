@@ -413,6 +413,59 @@ impl FolderPick {
         ask
     }
 
+    /// Draws the picker as the approved Move dialog (shared parts F): "Now in: …", a search box,
+    /// a back arrow, the folders (click one to go inside; `current`, the folder the item sits
+    /// in, is greyed and marked "Current location"), "+ New folder" (when `new_folder`),
+    /// Cancel and "Move here" / "Copy here". Returns what the caller should do this frame.
+    pub fn show_move(&mut self, ctx: &egui::Context, now_in: &str, current: &str, search: &mut String, new_folder: bool) -> Option<Ask> {
+        use blocks::{PickAction, PickRow, PickView};
+        crate::input::note_modal(ctx);
+        let p = self.prefix.clone();
+        let join = |at: &str, name: &str| [self.place_id(), at, name].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("/");
+        let here = self.at();
+        // At the top of a place with others beside it, the other places are listed like folders.
+        let others: Vec<usize> =
+            if self.at.is_empty() && self.places.len() > 1 { (0..self.places.len()).filter(|i| *i != self.place).collect() } else { Vec::new() };
+        let mut rows: Vec<PickRow> =
+            self.folders.iter().map(|f| PickRow { name: f.name.clone(), current: join(&here, &f.name) == current }).collect();
+        rows.extend(others.iter().map(|i| PickRow { name: self.places[*i].label.clone(), current: false }));
+        let main = if self.verb.starts_with("Copy") { "Copy here" } else { "Move here" };
+        let heading = self.crumbs().last().cloned().unwrap_or_default();
+        let view = PickView {
+            title: &self.title,
+            now_in,
+            here: &heading,
+            can_back: !self.at.is_empty() || self.place > 0,
+            rows: &rows,
+            loading: self.loading,
+            main,
+            main_on: self.main_on(),
+            new_folder,
+        };
+        let out = blocks::folder_picker(ctx, theme::look(), search, &view, &|n, c| crate::icons::icon_in(n, c));
+        for (n, r) in &out.targets {
+            house::target(ctx, &n.replacen("picker:", &format!("{p}:"), 1), *r);
+        }
+        let mut ask = None;
+        for a in out.actions {
+            match a {
+                PickAction::Cancel => ask = Some(Ask::Cancel),
+                PickAction::Main => ask = self.chosen().or(ask),
+                PickAction::Back => ask = if self.at.is_empty() { Some(self.go(0, Vec::new())) } else { self.up() },
+                PickAction::Enter(i) if i < self.folders.len() => {
+                    search.clear();
+                    ask = self.enter(i);
+                }
+                PickAction::Enter(i) => {
+                    search.clear();
+                    ask = others.get(i - self.folders.len()).map(|pl| self.go(*pl, Vec::new()));
+                }
+                PickAction::NewFolder => {}
+            }
+        }
+        ask
+    }
+
     fn crumbs_ui(&mut self, ui: &mut Ui, p: &str, ask: &mut Option<Ask>) {
         let crumbs = self.crumbs();
         let last = crumbs.len() - 1;

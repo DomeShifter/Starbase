@@ -242,6 +242,7 @@ impl eframe::App for WebShell {
             });
         }
         // Files first: it takes Ctrl+O for its Open dialog before GridCraft's keymap sees it.
+        starbase_design::scheme::observe(ctx.input(|i| i.raw.system_theme).map(|t| t == egui::Theme::Dark));
         self.account.logic(ctx);
         if self.home.active {
             // The home screen: no spreadsheet runs; dropped files are uploaded where you are.

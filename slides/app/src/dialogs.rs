@@ -6,18 +6,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use egui::{Align, Color32, Layout, RichText, Ui, vec2};
+use egui::{Align, Layout, RichText, Ui, vec2};
 use serde_json::{Value as Json, json};
 
 use starbase_design::current::{radius, space, text};
 
 use crate::dialog_kit::{self as kit, look};
 use crate::server::{api, fetch};
-
-const TEXT: Color32 = Color32::from_rgb(0x20, 0x21, 0x24);
-const TEXT_DIM: Color32 = Color32::from_rgb(0x5F, 0x63, 0x68);
-
-const ERROR: Color32 = Color32::from_rgb(0xB3, 0x26, 0x1E);
 
 #[derive(Clone)]
 struct Person {
@@ -105,7 +100,7 @@ fn person(p: &Json) -> Person {
 }
 
 fn pick(ui: &mut Ui, id: &str, width: f32, current: &mut usize, labels: &[&str]) {
-    egui::ComboBox::from_id_salt(id).width(width).selected_text(RichText::new(labels[(*current).min(labels.len() - 1)]).color(TEXT)).show_ui(
+    egui::ComboBox::from_id_salt(id).width(width).selected_text(RichText::new(labels[(*current).min(labels.len() - 1)]).color(look().text)).show_ui(
         ui,
         |ui| {
             for (i, l) in labels.iter().enumerate() {
@@ -122,7 +117,7 @@ fn heading(ui: &mut Ui, text: &str) {
 }
 
 fn note(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(text::NOTE).color(TEXT_DIM));
+    ui.label(RichText::new(text).size(text::NOTE).color(look().dim));
 }
 
 /// The white card every dialog sits on.
@@ -136,7 +131,7 @@ fn title(ui: &mut Ui, t: &str) {
 }
 
 fn error(ui: &mut Ui, e: &str) {
-    ui.label(RichText::new(e).size(text::NOTE).color(ERROR));
+    ui.label(RichText::new(e).size(text::NOTE).color(look().danger));
 }
 
 /// Copies `text`. Browsers offer the clipboard API only on https (or localhost), so on a plain
@@ -263,7 +258,7 @@ impl Share {
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(RichText::new(&p.name).size(text::BODY).color(TEXT));
+                        ui.label(RichText::new(&p.name).size(text::BODY).color(look().text));
                         note(ui, &p.username);
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -284,7 +279,7 @@ impl Share {
             if owner {
                 pick(ui, "starslides_share_link", 380.0, &mut self.link, &LINKS);
             } else {
-                ui.label(RichText::new(LINKS[self.link]).size(text::BODY).color(TEXT));
+                ui.label(RichText::new(LINKS[self.link]).size(text::BODY).color(look().text));
                 note(ui, "Only the owner can change who has access.");
             }
             ui.add_space(12.0);
