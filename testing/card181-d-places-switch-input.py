@@ -3,7 +3,7 @@
 (house::segmented) at the right end of the "Places" title row, in both views; the hand-made switch
 inside the map is gone; the map keeps its round +, -, fit buttons. Desktop, 1280 and 960 wide.
 Seed first (gps set):  python3 -I testing/seed.py --url <URL> --password adapassword --set gps
-Run:  starbase-browser-kit run c181d testing/card181-d-places-switch-input.py   (args: TESTN [browsers])
+Run:  testing/card181-d-places-switch-input.py TESTN [browsers] [widths, default 1280,960]   (ships itself to the browser box)
 Reads home.photos.map: "title" and "switch" rects (x, y, w, h), "list", "view", "controls".
  1. Open Places (side menu photos:menu:view:places). Map view: switch centre y == title centre y
     (+-2 px), switch right end near the page right, switch bottom above the map top; round
@@ -16,7 +16,7 @@ Reads home.photos.map: "title" and "switch" rects (x, y, w, h), "list", "view", 
 Exit 1 on any FAIL; missing data (no place cards, no markers) FAILS. Shots: c181d-<browser>-<w>-*."""
 import os, subprocess, sys, time
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
-from starbase_ui import Session
+from starbase_ui import Session, ship_and_run
 
 FAILS = []
 
@@ -78,7 +78,9 @@ def run(s, b, w):
 
     s.click_text("places:switch-map")
     check(wait(lambda: m().get("list") is False and bool(m().get("stacks")), 10), f"{b} {w}: Map click returns to the map")
-    s.click_text("photo-search"); s.key("a"); s.key("BackSpace"); time.sleep(1)
+    s.click_text("photo-search"); s.key("a"); time.sleep(1.5)
+    check(bool(snap(s, "home.photos").get("searching")), f"{b} {w}: typing in the search box searches")
+    s.key("BackSpace"); time.sleep(1.5)
     view = m().get("view")
     if view:
         z0 = m().get("zoom")
@@ -98,15 +100,18 @@ def run(s, b, w):
 
 def main():
     a = [x for x in sys.argv[1:] if x != "--remote"]
-    testn, browsers = int(a[0]), (a[1:] or ["chromium", "firefox"])
+    widths = [int(x) for x in next((x for x in a[1:] if x[0].isdigit()), "1280,960").split(",")]
+    testn, browsers = int(a[0]), ([x for x in a[1:] if not x[0].isdigit()] or ["chromium", "firefox"])
     for b in browsers:
         with Session(b, testn=testn, outdir="shots", theme="dark") as s:
             s.sign_in("ada")
-            for w in (1280, 960):
+            for w in widths:
                 run(s, b, w)
     print("ALL PASS" if not FAILS else f"{len(FAILS)} FAIL", flush=True)
     sys.exit(1 if FAILS else 0)
 
 
 if __name__ == "__main__":
-    main()
+    if "--remote" in sys.argv: main()
+    else: sys.exit(ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/c181d",
+                                shots_to=os.path.expanduser("~/.cache/starbase-shots/" + os.environ.get("SHOTS", "a181d"))))
