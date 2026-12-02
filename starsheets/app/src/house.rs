@@ -485,6 +485,17 @@ pub fn empty_view(ui: &mut Ui, key: &str, icon: &str, heading: &str, line: &str,
     let img = crate::icons::icon_in(icon, theme::text_dim());
     let top = ui.cursor().top();
     let got = ui::empty_page(ui, &house_look(), img, heading, line, button, second);
+    empty_view_targets(ui, key, top, got, button, second)
+}
+
+/// [`empty_view`] with the round grey face (head and shoulders) as its icon: People's pages.
+pub fn empty_view_face(ui: &mut Ui, key: &str, heading: &str, line: &str, button: Option<&str>, second: Option<&str>) -> Option<EmptyClick> {
+    let top = ui.cursor().top();
+    let got = ui::empty_page_face(ui, &house_look(), heading, line, button, second);
+    empty_view_targets(ui, key, top, got, button, second)
+}
+
+fn empty_view_targets(ui: &Ui, key: &str, top: f32, got: ui::EmptyPage, button: Option<&str>, second: Option<&str>) -> Option<EmptyClick> {
     let ctx = ui.ctx().clone();
     target(&ctx, &format!("empty:{key}"), egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top()));
     let mut click = None;

@@ -1400,12 +1400,12 @@ fn states_ui(ui: &mut Ui, view: PeopleView, st: &Json, web: bool) -> Option<Stat
     match view {
         PeopleView::Off => {
             let (title, line, button) = off_view(st, web);
-            let click = house::empty_view(ui, "people-off", "groups", title, line, None, button)?;
+            let click = house::empty_view_face(ui, "people-off", title, line, None, button)?;
             (click == house::EmptyClick::Second).then_some(if web { StateClick::Settings } else { StateClick::TurnOn })
         }
         PeopleView::Empty => {
             let hint = "Photos groups faces after it scans your pictures. People will show up here.";
-            let click = house::empty_view(ui, "people-empty", "groups", "No people yet", hint, None, Some("Scan now"))?;
+            let click = house::empty_view_face(ui, "people-empty", "No people yet", hint, None, Some("Scan now"))?;
             (click == house::EmptyClick::Second).then_some(StateClick::Scan)
         }
         PeopleView::Loading => {
@@ -1566,6 +1566,42 @@ mod tests {
         h.run();
         h.get_by_label("Finding faces · 7,120 of 18,730 pictures");
         assert_eq!(got.get(), None);
+    }
+
+    /// Frames 7.3, 7.4 and 7.5 at 1280x800, drawn on the CPU and saved as PNGs for a person to
+    /// compare with the mockup (`~/.cache/starbase-shots/v452/kit-7.x.png`, when HOME is set).
+    #[test]
+    fn state_pages_render_for_the_mockup_check() {
+        let pages = [
+            ("7.3", PeopleView::Empty, json!({"on": true})),
+            ("7.4", PeopleView::Off, json!({"on": false, "can_toggle": true})),
+            ("7.5", PeopleView::Loading, json!({"on": true, "progress": {"done": 7120, "all": 18730}})),
+        ];
+        for (frame, view, st) in pages {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            crate::theme::set_photo_dark(true);
+            ctx.set_visuals(egui::Visuals::dark());
+            let shot = starbase_design::shot::render(&ctx, egui::vec2(1280.0, 800.0), 3, |ui| {
+                ui.add_space(24.0);
+                let _ = states_ui(ui, view, &st, true);
+            });
+            crate::theme::set_photo_dark(false);
+            assert_eq!((shot.width, shot.height), (1280, 800));
+            // Something besides the background was drawn (the face, the words, the cards).
+            let first = &shot.rgba[..4];
+            assert!(shot.rgba.chunks(4).filter(|p| *p != first).count() > 2000, "frame {frame} is blank");
+            let Some(home) = std::env::var_os("HOME") else { continue };
+            let dir = std::path::Path::new(&home).join(".cache/starbase-shots/v452");
+            if std::fs::create_dir_all(&dir).is_err() {
+                continue;
+            }
+            let file = std::fs::File::create(dir.join(format!("kit-{frame}.png"))).unwrap();
+            let mut enc = png::Encoder::new(std::io::BufWriter::new(file), shot.width, shot.height);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&shot.rgba).unwrap();
+        }
     }
 
     #[test]

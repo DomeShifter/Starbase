@@ -763,11 +763,64 @@ pub fn empty_page(
 /// `(label, filled)`: filled = the main look, else outlined. Returns one response per button.
 /// Starts [`space::XL`] from the top.
 pub fn status_page(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, heading: &str, line: &str, buttons: &[(&str, bool)]) -> Vec<Response> {
+    let draw = icon.map(|img| move |ui: &mut Ui| drop(ui.add(img.fit_to_exact_size(vec2(48.0, 48.0)))));
+    status_body(ui, look, draw, heading, line, buttons)
+}
+
+/// [`empty_page`] with the round grey face (a head and shoulders, [`face_placeholder`]) as its
+/// 48 px icon: People's "no people yet", "face recognition is off" and similar pages.
+pub fn empty_page_face(ui: &mut Ui, look: &Look, heading: &str, line: &str, button: Option<&str>, second: Option<&str>) -> EmptyPage {
+    let buttons: Vec<(&str, bool)> = [(button, true), (second, false)].into_iter().filter_map(|(l, main)| l.map(|l| (l, main))).collect();
+    let draw = |ui: &mut Ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(48.0, 48.0), egui::Sense::hover());
+        face_placeholder(ui.painter(), rect.center(), 24.0, look);
+    };
+    let mut made = status_body(ui, look, Some(draw), heading, line, &buttons).into_iter();
+    let main = button.and_then(|_| made.next());
+    let second = second.and_then(|_| made.next());
+    EmptyPage { main, second }
+}
+
+/// A person with no picture: a grey circle of `radius` around `centre` holding a lighter head
+/// and shoulders, cut to the circle (drawn as shapes, so no font glyph is needed).
+pub fn face_placeholder(painter: &egui::Painter, centre: egui::Pos2, radius: f32, look: &Look) {
+    let figure = look.dim.gamma_multiply(0.75);
+    painter.circle_filled(centre, radius, look.hover);
+    // In a 40-unit box with the circle at (20, 20) r 20: head at (20, 16) r 7.5, shoulders a
+    // dome from (5, 44) up to (20, 27) and down to (35, 44), as in the mockup's drawing.
+    let k = radius / 20.0;
+    let at = |x: f32, y: f32| egui::pos2(centre.x + (x - 20.0) * k, centre.y + (y - 20.0) * k);
+    painter.circle_filled(at(20.0, 16.0), 7.5 * k, figure);
+    let bez = |a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2], t: f32| {
+        let u = 1.0 - t;
+        let f = |i: usize| u * u * u * a[i] + 3.0 * u * u * t * b[i] + 3.0 * u * t * t * c[i] + t * t * t * d[i];
+        [f(0), f(1)]
+    };
+    let mut dome: Vec<[f32; 2]> = (0..=16).map(|i| bez([5.0, 44.0], [6.0, 33.0], [12.0, 27.0], [20.0, 27.0], i as f32 / 16.0)).collect();
+    dome.extend((1..=16).map(|i| bez([20.0, 27.0], [28.0, 27.0], [34.0, 33.0], [35.0, 44.0], i as f32 / 16.0)));
+    let inside = |p: &[f32; 2]| (p[0] - 20.0).hypot(p[1] - 20.0) < 19.8;
+    let mut pts: Vec<[f32; 2]> = dome.into_iter().filter(inside).collect();
+    let (Some(first), Some(last)) = (pts.first().copied(), pts.last().copied()) else { return };
+    // Close it along the bottom of the circle, from the right edge round to the left.
+    let ang = |p: [f32; 2]| (p[1] - 20.0).atan2(p[0] - 20.0);
+    let (a0, mut a1) = (ang(last), ang(first));
+    if a1 < a0 {
+        a1 += std::f32::consts::TAU;
+    }
+    pts.extend((1..24).map(|i| {
+        let a = a0 + (a1 - a0) * i as f32 / 24.0;
+        [20.0 + 19.8 * a.cos(), 20.0 + 19.8 * a.sin()]
+    }));
+    painter.add(egui::Shape::convex_polygon(pts.into_iter().map(|p| at(p[0], p[1])).collect(), figure, egui::Stroke::NONE));
+}
+
+/// The body of [`status_page`] with any icon drawer (48 px tall) above the heading.
+fn status_body(ui: &mut Ui, look: &Look, icon: Option<impl FnOnce(&mut Ui)>, heading: &str, line: &str, buttons: &[(&str, bool)]) -> Vec<Response> {
     let mut out = Vec::new();
     ui.add_space(space::XL);
     ui.vertical_centered(|ui| {
-        if let Some(img) = icon {
-            ui.add(img.fit_to_exact_size(vec2(48.0, 48.0)));
+        if let Some(draw) = icon {
+            draw(ui);
             ui.add_space(space::M);
         }
         if !heading.is_empty() {

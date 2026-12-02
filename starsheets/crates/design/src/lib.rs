@@ -681,6 +681,8 @@ pub mod fonts;
 pub use fonts::DEFAULT_FONT;
 #[cfg(feature = "egui")]
 pub mod header;
+#[cfg(all(feature = "egui", not(target_arch = "wasm32")))]
+pub mod shot;
 pub mod headerfit;
 #[cfg(feature = "note")]
 pub mod note;
