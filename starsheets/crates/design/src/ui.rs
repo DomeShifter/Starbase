@@ -138,6 +138,7 @@ pub fn primary_button(look: &Look, label: &str) -> Pill {
         min: None,
         icon: None,
         painted: None,
+        font: None,
     }
 }
 
@@ -153,6 +154,7 @@ pub fn danger_button(look: &Look, label: &str) -> Pill {
         min: None,
         icon: None,
         painted: None,
+        font: None,
     }
 }
 
@@ -166,6 +168,7 @@ pub fn secondary_button(look: &Look, label: &str) -> Pill {
         off: look.dim,
         min: None,
         icon: None,
+        font: None,
         painted: None,
     }
 }
@@ -181,10 +184,18 @@ pub struct Pill {
     off: Color32,
     min: Option<egui::Vec2>,
     icon: Option<egui::Image<'static>>,
+    /// The text font; `None` = the proportional font at BODY.
+    font: Option<egui::FontId>,
     painted: Option<fn(&Ui, Rect, Color32)>,
 }
 
 impl Pill {
+    /// Draw the label in this font (the account menu pins the header font, so Docs and Slides match Drive).
+    pub fn font(mut self, font: egui::FontId) -> Self {
+        self.font = Some(font);
+        self
+    }
+
     /// At least this size instead of [`BUTTON_MIN_WIDTH`] x the button height (a row of
     /// equal-width buttons, a button that may be narrower than the usual minimum).
     pub fn min_size(mut self, min: egui::Vec2) -> Self {
@@ -218,7 +229,7 @@ impl Pill {
 
     /// The width this button will take in `ui` (to decide whether a row of buttons still fits).
     pub fn width(&self, ui: &Ui) -> f32 {
-        let font = egui::FontId::proportional(text::BODY);
+        let font = self.font.clone().unwrap_or_else(|| egui::FontId::proportional(text::BODY));
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
         let icon = if self.icon.is_some() || self.painted.is_some() { ICON_SIZE + space::XS } else { 0.0 };
@@ -228,7 +239,7 @@ impl Pill {
 
 impl egui::Widget for Pill {
     fn ui(self, ui: &mut Ui) -> Response {
-        let font = egui::FontId::proportional(text::BODY);
+        let font = self.font.clone().unwrap_or_else(|| egui::FontId::proportional(text::BODY));
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
         let width = self.width(ui);

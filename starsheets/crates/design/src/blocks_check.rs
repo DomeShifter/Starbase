@@ -182,8 +182,31 @@ fn no_new_hand_made_ui() {
 /// switcher through this single call (the editors get it from `header::two_line`).
 const SWITCHER_CALL: &str = "starbase_design::topbar::app_switcher(";
 
-const HEADER_ONLY: [&str; 7] =
-    ["fn avatar(", "fn parse_colour(", "app_switcher(", "topbar::app_logo(", "Share with people or by link", "\"Hi, {", "fn paint_avatar("];
+/// Card 155 follow-up: the account menu's rows too (one menu, Drive's, in every app).
+const HEADER_ONLY: [&str; 10] = [
+    "fn avatar(",
+    "fn parse_colour(",
+    "app_switcher(",
+    "topbar::app_logo(",
+    "Share with people or by link",
+    "\"Hi, {",
+    "fn paint_avatar(",
+    "\"Sign out\"",
+    "\"Change password…\"",
+    "\"Two-step sign-in…\"",
+];
+
+/// Card 155 follow-up (James 2026-12-01: Slides' File, Edit, View… were in another font): every
+/// app's menu bar draws its titles through `header::menu_title`, the one font, size and padding.
+#[test]
+fn menu_bars_use_the_shared_title() {
+    let root = repo_root();
+    for f in ["starsheets/app/src/shell.rs", "stardocs/app/src/shell.rs", "slides/app/src/shell.rs"] {
+        let src = std::fs::read_to_string(root.join(f)).unwrap_or_default();
+        assert!(src.contains("header::menu_title("), "{f}: the menu bar must use starbase_design::header::menu_title");
+        assert!(!src.contains("Part::AccountMenu"), "{f}: the account menu rows come from starbase_design::account");
+    }
+}
 
 /// The HEADER_ONLY pieces on one line of app code. A call INTO the design crate by its full path
 /// (`starbase_design::topbar::app_logo(`: an app asking for a logo) is allowed; drawing the piece

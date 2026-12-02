@@ -2164,7 +2164,10 @@ impl Shell {
             share,
             search: true,
             app: "docs",
-            me: me.as_ref().map(|(name, username, colour)| starbase_design::account::Me { name, username, colour, ..Default::default() }),
+            me: me.as_ref().map(|(name, username, colour)| {
+                let (has_password, owner) = starbase_design::account::remembered();
+                starbase_design::account::Me { name, username, colour, has_password, owner, ..Default::default() }
+            }),
         };
         let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
         let (out, rect) = starbase_design::header::place(ui, |ui| {
@@ -2177,29 +2180,28 @@ impl Shell {
                     None
                 }
                 starbase_design::header::Part::Menu(i) => {
-                    flat(ui);
-                    ui.spacing_mut().button_padding = vec2(starbase_design::header::MENU_PAD, 2.0);
                     let (title, items) = MENUS[i];
-                    Some(menu_bar_menu(ui, title, |ui| menu_items(app, ui, &mut self.flags, items, link)))
+                    Some(menu_bar_menu(ui, look, title, |ui| menu_items(app, ui, &mut self.flags, items, link)))
                 }
                 starbase_design::header::Part::MoreGroup(i) => {
                     menu_items(app, ui, &mut self.flags, MENUS[i].1, link);
                     None
                 }
-                starbase_design::header::Part::AccountMenu => {
-                    // Docs' row under the shared head: back to the home screen.
-                    if ui.button(RichText::new("Starbase home").size(14.0).color(chrome_palette().text)).clicked() {
-                        #[cfg(target_arch = "wasm32")]
-                        if let Some(l) = link {
-                            l.home();
-                        }
-                        ui.close();
-                    }
-                    None
-                }
                 starbase_design::header::Part::Extras => None,
             })
         });
+        // A row of the shared account menu (card 155): Sign out here, in place; the dialogs
+        // (Settings, People…) open in Drive for now.
+        #[cfg(target_arch = "wasm32")]
+        match out.account.action {
+            Some(starbase_design::account::Action::SignOut) => crate::server::sign_out(),
+            Some(action) => {
+                if let Some(w) = web_sys::window() {
+                    let _ = w.location().set_href(&starbase_design::account::drive_address(action));
+                }
+            }
+            None => {}
+        }
         if let Some(slug) = out.switch {
             go_app(link, slug);
         }
@@ -2321,9 +2323,8 @@ fn docs_menu_style() -> egui::style::StyleModifier {
 }
 
 /// One of the menu bar's menus with [`docs_menu_style`].
-fn menu_bar_menu(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) -> egui::Response {
-    let config = egui::containers::menu::MenuConfig::new().style(docs_menu_style());
-    let (r, _) = egui::containers::menu::MenuButton::new(RichText::new(title).size(14.0).color(chrome_palette().text)).config(config).ui(ui, add);
+fn menu_bar_menu(ui: &mut Ui, look: &starbase_design::ui::Look, title: &str, add: impl FnOnce(&mut Ui)) -> egui::Response {
+    let r = starbase_design::header::menu_title(ui, look, title, Some(docs_menu_style()), add);
     target(ui.ctx(), &format!("menu:{title}"), r.rect);
     r
 }
