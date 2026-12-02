@@ -128,6 +128,9 @@ pub struct Rooms {
     pub building: std::sync::atomic::AtomicUsize,
     /// How many IMPORTRANGE reads rooms have started (for tests and the log).
     pub import_reads: std::sync::atomic::AtomicUsize,
+    /// How many of those reads have handed their results to the room (tests: a read still under
+    /// way means the files are not settled yet, however long it takes on a busy machine).
+    pub import_reads_done: std::sync::atomic::AtomicUsize,
     /// How many "a source changed" messages were sent to rooms (tests count them: a loop of
     /// imports must not send them for ever).
     pub announcements: std::sync::atomic::AtomicUsize,
@@ -1124,7 +1127,8 @@ impl Room {
             return;
         }
         let asked = self.ask_imports(&fetch);
-        self.app.rooms.import_reads.fetch_add(fetch.len(), std::sync::atomic::Ordering::Relaxed);
+        let n = fetch.len();
+        self.app.rooms.import_reads.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
         let (app, file) = (self.app.clone(), self.file.clone());
         let _ = std::thread::Builder::new().name(format!("imports-{file}")).spawn(move || {
             let results = fetch
@@ -1135,6 +1139,7 @@ impl Room {
                 })
                 .collect();
             app.rooms.deliver_imports(&file, results, asked, chain);
+            app.rooms.import_reads_done.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
         });
     }
 
@@ -1541,7 +1546,9 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn next(t: &mut Tab) -> ToClient {
-        for _ in 0..400 {
+        // Card 185: a generous cap (only a real hang hits it); a busy machine is just slower.
+        let end = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < end {
             if let Ok(m) = t.rx.try_recv() {
                 let m: ToClient = serde_json::from_str(&m).unwrap();
                 if matches!(m, ToClient::People { .. } | ToClient::Presence { .. }) {
@@ -1614,7 +1621,7 @@ pub(crate) mod tests {
     /// Applies what reaches tab `t` until `cond` holds (at most `secs` seconds); whether it does.
     /// For results that depend on the server's timing (a busy CI machine), instead of a fixed wait.
     fn applied_until(t: &mut Tab, secs: u64, cond: impl Fn(&Tab) -> bool) -> bool {
-        let end = Instant::now() + Duration::from_secs(secs);
+        let end = Instant::now() + Duration::from_secs(secs.max(60));
         while !cond(t) && Instant::now() < end {
             let Ok(m) = t.rx.try_recv() else {
                 std::thread::sleep(Duration::from_millis(5));
@@ -2353,9 +2360,11 @@ pub(crate) mod tests {
         found["error"].as_str().unwrap_or_default().to_string()
     }
 
-    /// Polls for at most `secs` seconds; whether the condition held.
+    /// Polls until the condition holds; whether it did. Waits at least 60 s (card 185: `secs` is
+    /// how long it usually takes at most, but a busy build machine can take far longer, and the
+    /// cap should only ever matter on a real hang).
     fn wait_secs(secs: u64, mut cond: impl FnMut() -> bool) -> bool {
-        let end = std::time::Instant::now() + Duration::from_secs(secs);
+        let end = std::time::Instant::now() + Duration::from_secs(secs.max(60));
         while !cond() && std::time::Instant::now() < end {
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -2368,6 +2377,29 @@ pub(crate) mod tests {
 
     fn announced(app: &Shared) -> usize {
         app.rooms.announcements.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Waits (at most 120 s: only a real hang hits it) until the files have settled: no IMPORTRANGE
+    /// read under way and no announcement for longer than a room may hold one back
+    /// (ANNOUNCE_MAX, plus a second for the room to act). Card 185: judged from what the rooms
+    /// are doing, not from a fixed sample of the clock, so a busy machine only makes it slower.
+    /// Whether it settled.
+    fn settled(app: &Shared) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let busy = || app.rooms.import_reads.load(Relaxed) != app.rooms.import_reads_done.load(Relaxed);
+        let window = ANNOUNCE_MAX + Duration::from_secs(1);
+        let end = Instant::now() + Duration::from_secs(120);
+        let (mut last, mut since) = (announced(app), Instant::now());
+        while Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+            let now = announced(app);
+            if now != last || busy() {
+                (last, since) = (now, Instant::now());
+            } else if since.elapsed() >= window {
+                return true;
+            }
+        }
+        false
     }
 
     /// Waits until no announcement has been made for `quiet_ms` (at most 60 s): a fixed sleep is
@@ -2437,14 +2469,6 @@ pub(crate) mod tests {
         edit(&app, b, &mut tb, "cell.set", formula(a, "A1:C1"));
         assert!(wait_secs(10, || live_at(&app, b, "C1") == gridcraft_engine::core::Value::number(1.0)));
         edit(&app, a, &mut ta, "cell.set", formula(b, "C1:E1"));
-        let stable = |secs: u64| {
-            let mut last = announced(&app);
-            wait_secs(secs, || {
-                std::thread::sleep(Duration::from_millis(3000));
-                let now = announced(&app);
-                std::mem::replace(&mut last, now) == now
-            })
-        };
         // The loop is read from the formulas, whatever order the rooms ran in.
         assert!(crate::imports::loops_back(&app, a, b, "C1:E1"), "A's import is a loop");
         assert!(crate::imports::loops_back(&app, b, a, "A1:C1"), "B's import is a loop");
@@ -2455,13 +2479,13 @@ pub(crate) mod tests {
         app.rooms.deliver_imports(a, vec![(b.to_string(), "C1:E1".to_string(), Ok(json!([[1.0, null, 1.0]])))], 0, Vec::new());
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(import_error(&app, a, "C1:E1"), "circular", "a late, older read leaves circular");
-        assert!(stable(30), "the messages end");
+        assert!(settled(&app), "the messages end");
         let n = announced(&app);
         assert!(n <= 8, "a handful of messages, not endless: {n}");
 
         // A new edit in the loop: again a few messages, then quiet; still circular.
         edit(&app, a, &mut ta, "cell.set", json!({"cell": "A1", "input": "5"}));
-        assert!(stable(30), "the messages end after an edit too");
+        assert!(settled(&app), "the messages end after an edit too");
         let more = announced(&app) - n;
         assert!(more <= 4, "an edit in a loop sends a few messages: {more}");
         assert_eq!(import_error(&app, a, "C1:E1"), "circular");

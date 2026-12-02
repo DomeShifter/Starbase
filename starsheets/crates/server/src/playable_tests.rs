@@ -117,7 +117,9 @@ fn fake_run(_input: File, mut out: File, plan: &Plan, _max: u64, _limit: Duratio
 }
 
 async fn until_settled(app: &Shared, ip: &str, url: &str, who: &str) -> Value {
-    for _ in 0..400 {
+    let t = std::time::Instant::now();
+    // Card 185: a generous cap (only a real hang hits it), not a count of tries.
+    while t.elapsed() < Duration::from_secs(60) {
         let v = send(app, ip, "GET", url, who, &[], vec![]).await.json;
         if v["state"] != "working" && v["state"] != "busy" {
             return v;
@@ -130,7 +132,9 @@ async fn until_settled(app: &Shared, ip: &str, url: &str, who: &str) -> Value {
 /// POSTs `url` until it isn't "busy": the last job's copy shows "ready" a moment before its
 /// worker lets go of the queue (the viewers ask again the same way).
 async fn start_when_free(app: &Shared, ip: &str, url: &str, who: &str) -> Value {
-    for _ in 0..400 {
+    let t = std::time::Instant::now();
+    // Card 185: a generous cap (only a real hang hits it), not a count of tries.
+    while t.elapsed() < Duration::from_secs(60) {
         let v = send(app, ip, "POST", url, who, &[], vec![]).await.json;
         if v["state"] != "busy" {
             return v;
@@ -172,7 +176,8 @@ async fn routes() {
     let g = send(&app, &ip, "POST", &at(&hevc), &boss, &[], vec![]).await;
     assert_eq!((g.status, g.json["state"].as_str()), (200, Some("working")), "{}", g.json);
     let mut seen = Value::Null;
-    for _ in 0..200 {
+    let t = std::time::Instant::now();
+    while t.elapsed() < Duration::from_secs(60) {
         seen = send(&app, &ip, "GET", &at(&hevc), &boss, &[], vec![]).await.json;
         if seen["progress"].as_f64().unwrap_or(0.0) > 0.0 {
             break;

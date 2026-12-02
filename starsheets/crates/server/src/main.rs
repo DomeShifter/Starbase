@@ -3537,11 +3537,13 @@ mod tests {
         app.store.save_json(&app.store.meta().join("mounts.json"), &json!({ key: { "archive": big } })).unwrap();
         mounts::fake_mount(&app.store, big);
 
-        let started = std::time::Instant::now();
+        // Fast = the 50,000 files are never walked for the root listing (card 185: checked by
+        // what was listed and walked, not by a clock a busy build machine trips).
+        let in_mounts = |j: &serde_json::Value| j["files"].as_array().unwrap().iter().filter(|f| f["folder"].as_str().unwrap_or("").contains("starbase-mounts")).count();
         let root = send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await;
-        let took = started.elapsed();
         assert_eq!(root.status, 200);
-        assert!(took < std::time::Duration::from_millis(500), "root listing took {took:?}");
+        assert_eq!(in_mounts(&root.json), 0, "the extra folder was walked for the root listing");
+        assert!(app.store.walk().0.iter().all(|p| !p.contains("starbase-mounts")));
         // A mounted folder that was not added in Settings is not on Drive's list.
         assert_eq!(root.json["extra_folders"], json!([]));
         let added = send(
@@ -3595,9 +3597,10 @@ mod tests {
         assert!(whole.json.to_string().contains("too many for one zip"), "{:?}", whole.json);
 
         // The root listing stays fast with ids handed out, and the storage count leaves it out.
-        let started = std::time::Instant::now();
-        assert_eq!(send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await.status, 200);
-        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        let root = send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await;
+        assert_eq!(root.status, 200);
+        assert_eq!(in_mounts(&root.json), 0, "the extra folder was walked once ids were handed out");
+        assert!(app.store.walk().0.iter().all(|p| !p.contains("starbase-mounts")));
         let usage = send(&app, &ip, "GET", "/api/usage?space=boss", &boss, &[], vec![]).await;
         assert!(usage.json["files"].as_u64().unwrap() < 100);
 

@@ -58,14 +58,14 @@ async fn scan_now_queues_only_my_folders_and_waits_between_asks() {
             assert_eq!(st["queued"], 1);
             break;
         }
-        assert!(t.elapsed() < Duration::from_secs(20), "scan never finished: {st}");
+        assert!(t.elapsed() < Duration::from_secs(60), "scan never finished: {st}");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let ph = service(&app.store).unwrap();
     assert!(ph.rows("ada/Pics", true).iter().any(|r| r.path == "ada/Pics/c.jpg"), "the new picture is in the index");
     // A face in Bob's picture is not one of Ada's new faces; one in hers is.
     while ph.with_db(faces::thumb_paths).unwrap_or_default().len() < 3 {
-        assert!(t.elapsed() < Duration::from_secs(20), "thumbnails never made");
+        assert!(t.elapsed() < Duration::from_secs(60), "thumbnails never made");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let model = ph.face_model().to_string();
@@ -84,7 +84,7 @@ async fn scan_now_queues_only_my_folders_and_waits_between_asks() {
     std::fs::write(app.store.full("ada/Pics/d.jpg"), jpeg(&halves(50, 30))).unwrap();
     let t = Instant::now();
     while !ph.rows("ada/Pics", true).iter().any(|r| r.path == "ada/Pics/d.jpg") {
-        assert!(t.elapsed() < Duration::from_secs(20), "the watcher never indexed d.jpg");
+        assert!(t.elapsed() < Duration::from_secs(60), "the watcher never indexed d.jpg");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     crate::photos::scan_now::backdate(&ph, "ada");
@@ -95,7 +95,7 @@ async fn scan_now_queues_only_my_folders_and_waits_between_asks() {
         if st["busy"] == false {
             break st;
         }
-        assert!(t.elapsed() < Duration::from_secs(20), "second scan never finished: {st}");
+        assert!(t.elapsed() < Duration::from_secs(60), "second scan never finished: {st}");
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     assert_eq!(st["photos_new"], 1, "only d.jpg is new since Ada's last Scan now: {st}");
