@@ -370,7 +370,7 @@ impl Home {
                 tops.sort();
                 // Everyone's files counts every account's items (the mockup's "788").
                 if let Some(e) = out.iter_mut().find(|n| n.id == "e:") {
-                    e.count = Some(tops.iter().map(|t| counts.get(t).copied().unwrap_or(0)).sum());
+                    e.count = Some(tops.iter().map(|t| counts.get(*t).copied().unwrap_or(0)).sum());
                 }
                 for t in tops {
                     let name = match self.person(t) {
