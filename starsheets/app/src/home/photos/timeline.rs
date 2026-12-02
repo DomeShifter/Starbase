@@ -9,8 +9,8 @@
 //! - Dates: the EXIF taken date as the camera wrote it (its own local day, whatever zone the
 //!   viewer is in), else the file's modified time in the viewer's time zone; neither: "No date".
 
-use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
 use egui::scroll_area::ScrollBarVisibility;
+use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
 
 use super::{GAP, Pic, SMALL, justify, scrub};
 use crate::house;
@@ -303,11 +303,7 @@ impl super::PhotoMode {
         // The year strip is the one scroll indicator here (card 181 F7): no plain scroll bar, and no
         // room kept for one. The wheel, touch drag and the strip still scroll.
         let bar = if SCROLL_BAR { ScrollBarVisibility::VisibleWhenNeeded } else { ScrollBarVisibility::AlwaysHidden };
-        let mut sa = egui::ScrollArea::vertical()
-            .id_salt("photos_dated")
-            .auto_shrink([false, false])
-            .max_width(width)
-            .scroll_bar_visibility(bar);
+        let mut sa = egui::ScrollArea::vertical().id_salt("photos_dated").auto_shrink([false, false]).max_width(width).scroll_bar_visibility(bar);
         if let Some(o) = d.scroll_to.take() {
             sa = sa.vertical_scroll_offset(o);
         }
