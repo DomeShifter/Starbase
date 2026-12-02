@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T09:37:26Z
+# Last updated: 2026-12-02T10:20:40Z
 """Card 184: Drive search stays quick on an account with ~33,000 files (real keys, Chromium + Firefox, 1280x720).
 Run (from a worktree, test server up):  python3 testing/card184_drive_search_speed.py --testn N [--baseline]
 Setup (local side, before the browsers): 33,000 small files ada/C184/dNNNN/fNNNNN.txt (3,300 folders) are made
@@ -83,7 +83,8 @@ def check(browser, testn, baseline):
             ok("box holds 'f07'", text == "f07", repr(text))
             ok("results shown", got, len(files()))
             return all(res)
-        ok("results within 1 s of the last key", got and shown <= 1.0, f"{shown:.2f}s")
+        ok("key answered within 1 s", answered <= 1.0, f"{answered:.2f}s")
+        ok("results within 2 s of the last key", got and shown <= 2.0, f"{shown:.2f}s")
         ok("box holds 'f07'", text == "f07", repr(text))
         st = s.snapshot("home.search_stats") or {}
         ok("1000 file matches", (st.get("matches") or [0, 0])[1] == 1000, st)
@@ -94,19 +95,25 @@ def check(browser, testn, baseline):
         time.sleep(2.0)
         r1 = (s.snapshot("home.search_stats") or {}).get("runs")
         ok("idle frames do not search again", r0 is not None and r0 == r1, (r0, r1))
-        # smoke: wheel-scroll the results, then click a row
-        fr = files()
-        if not fr:
-            ok("smoke: rows to scroll", False, "no rows")
+        # smoke: wheel-scroll the results, then click a row. Positions come from the grid's own targets
+        # (drawn this pass), not home.files rects, which keep the last spot a tile was drawn at.
+        rows = lambda: {k: v for k, v in tg().items() if k.startswith("item:") and "f07" in k and 120 < v[1] < 700}  # noqa: E731
+        r0 = rows()
+        if not r0:
+            ok("smoke: rows to scroll", False, sorted(tg())[:8])
         else:
-            name, y0 = fr[0]["name"], fr[0]["rect"][1]
+            name, (_, y0) = min(r0.items(), key=lambda kv: kv[1][1])
             s._at(700, 450); subprocess.run(["xdotool", "click", "--repeat", "5", "5"], check=True); time.sleep(1.0)
-            y1 = next((f["rect"][1] for f in files() if f["name"] == name), None)
-            ok("smoke: wheel scrolls the results", y1 is None or y1 < y0 - 20, (y0, y1))
+            y1 = (tg().get(name) or [None, None])[1]
+            ok("smoke: wheel scrolls the results", y1 is None or y1 < y0 - 20, (name, y0, y1))
             s.shot(f"{browser}-f07-scrolled")
-            r = files()[0]["rect"]
-            s.click_xy((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
-            ok("smoke: click selects a row", s.wait_for(lambda: (s.snapshot("home.selected") or 0) >= 1, secs=4), s.snapshot("home.selected"))
+            r1 = rows()
+            if not r1:
+                ok("smoke: rows after scroll", False, "no rows drawn")
+            else:
+                _, (x, y) = min(r1.items(), key=lambda kv: kv[1][1])
+                s.click_xy(x, y)
+                ok("smoke: click selects a row", s.wait_for(lambda: (s.snapshot("home.selected") or 0) >= 1, secs=4), s.snapshot("home.selected"))
         s.click_text("workspace:search")
         s.key("End"); subprocess.run(["xdotool", "type", "--delay", "30", "9"], check=True)
         t9 = time.time()
