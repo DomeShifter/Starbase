@@ -277,8 +277,10 @@ impl Home {
             self.error = Some(format!("Couldn't undo all of it: {}", errors.join(" ")));
         }
         self.refresh(ctx);
-        // A bin or restore undone in Photos: list the grid again, as Pasted does.
+        // A bin or restore undone in Photos: list the grid again, as Pasted does, and keep listing
+        // a short while: the server indexes the restored pictures after it answers (card 181 row 12).
         if let Some(f) = self.photos.folder.clone().filter(|_| self.photos.on) {
+            self.photos.relist_until = now + photos::PASTE_RELIST_FOR;
             self.photos.list(ctx, &self.store, &f);
         }
     }

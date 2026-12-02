@@ -1300,7 +1300,8 @@ pub fn show_message_in(ctx: &egui::Context, inside: Option<egui::Rect>) -> starb
 
 /// Names a drawn message bar's parts for the test hook.
 pub fn name_message_targets(ctx: &egui::Context, out: &starbase_design::ui::MessageBarOut) {
-    for (name, rect) in [("message-bar", out.bar), ("message-bar:action", out.action), ("message-bar:close", out.close)] {
+    let undo = out.action.filter(|_| out.undo);
+    for (name, rect) in [("message-bar", out.bar), ("message-bar:action", out.action), ("message-bar:close", out.close), ("message:undo", undo)] {
         if let Some(r) = rect {
             target(ctx, name, r);
         }

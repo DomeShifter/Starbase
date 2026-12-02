@@ -1540,12 +1540,9 @@ impl PhotoMode {
             None => {}
         }
         // Esc clears the selection, Ctrl/⌘-A selects every picture listed (when no viewer, dialog
-        // or text box has the keys).
-        let free = self.viewer.is_none()
-            && !self.alb.share.is_open()
-            && self.pick.dialog.is_none()
-            && self.pick.picker.is_none()
-            && ctx.memory(|m| m.focused().is_none());
+        // or text box has the keys). A focused button or tick box (the day's tick just clicked)
+        // does not hold the keys: Ctrl+Z after "Move to the Bin" was lost to it (card 181 row 12).
+        let free = self.viewer.is_none() && !self.alb.share.is_open() && self.pick.dialog.is_none() && self.pick.picker.is_none() && !typing(&ctx);
         self.keys_free = free;
         if free && !self.alb.selected.is_empty() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.clear_selection();
@@ -2182,6 +2179,12 @@ mod tests {
 }
 
 /// Pictures directly in each folder, from a listing's `folder` fields.
+/// A text box has the keyboard (its own Ctrl+Z, Ctrl+A and Esc win). A focused button or tick
+/// box does not count: it keeps focus after a click, and Photos' keys must still work then.
+fn typing(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.focused()).is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some())
+}
+
 fn folder_counts(v: &Json) -> std::collections::BTreeMap<String, u64> {
     let mut c = std::collections::BTreeMap::new();
     for p in v["photos"].as_array().into_iter().flatten() {

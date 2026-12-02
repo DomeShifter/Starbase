@@ -133,7 +133,16 @@ impl Home {
                     PhotoNew::Folder => folder.is_some(),
                     PhotoNew::Upload => grid,
                 };
-                if !house::menu_row(ui, Some(row.icon()), row.label(), "", enabled) {
+                let clicked = house::menu_row(ui, Some(row.icon()), row.label(), "", enabled);
+                // Card 181: `photos:upload:files` (pictures from this computer), `photos:upload:folder`.
+                if let Some(r) = house::target_rect(ui.ctx(), row.label()) {
+                    let name = match row {
+                        PhotoNew::Folder => "photos:upload:folder",
+                        PhotoNew::Upload => "photos:upload:files",
+                    };
+                    house::target(ui.ctx(), name, r);
+                }
+                if !clicked {
                     continue;
                 }
                 match (row, folder) {

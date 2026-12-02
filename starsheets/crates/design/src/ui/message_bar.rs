@@ -57,6 +57,8 @@ pub struct MessageBarOut {
     /// The close × (`message-bar:close`).
     pub close: Option<Rect>,
     pub action_clicked: bool,
+    /// The action button reads "Undo" (the test hook also names it `message:undo`, card 181).
+    pub undo: bool,
     pub closed: bool,
     /// A [`choice_bar`]'s second button (`message-bar:second`).
     pub second: Option<Rect>,
@@ -172,6 +174,7 @@ fn bar_row(ui: &mut Ui, words: &str, [action, second]: [Option<&str>; 2], close:
             let r = action_button(ui, a, act);
             out.action = Some(r.rect);
             out.action_clicked = r.clicked();
+            out.undo = a == "Undo";
         }
         if let Some(a) = second {
             let r = action_button(ui, a, act);
