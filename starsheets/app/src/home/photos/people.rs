@@ -1248,7 +1248,7 @@ fn unnamed_shown(total: usize, width: f32, all: bool) -> usize {
 /// Named people sorted by name; not-named groups by pictures, most first.
 fn list_order(named: &mut [Card], groups: &mut [Card]) {
     named.sort_by_key(|c| c.name.to_lowercase());
-    groups.sort_by(|a, b| b.count.cmp(&a.count));
+    groups.sort_by_key(|c| std::cmp::Reverse(c.count));
 }
 
 /// The name to save after typing in place, or None (Esc, empty or unchanged).

@@ -74,6 +74,8 @@ mod tests {
             },
             open,
         );
+        // Fonts before the first real frame (a font added inside a frame panics in kittest).
+        h.ctx.set_fonts(egui::FontDefinitions::default());
         h.run();
         h.get_by_label("Hidden people").click();
         h.run();
