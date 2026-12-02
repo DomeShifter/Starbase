@@ -222,6 +222,8 @@ pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &st
     let clear_room = if text.is_empty() { 0.0 } else { starbase_design::ui::SEARCH_CLEAR + house::S };
     let surface = if theme::photo_dark() { theme::menu_hover() } else { theme::drive_surface() };
     let input = egui::Frame::NONE.fill(surface).corner_radius(24).inner_margin(egui::Margin::symmetric(16, 12)).show(&mut search, |ui| {
+        // The bar fills its slot whatever is inside (the X comes and goes): one width, both edges fixed.
+        ui.set_min_width(ui.available_width());
         if let Some(img) = crate::icons::icon("search") {
             ui.add(img.fit_to_exact_size(vec2(20.0, 20.0)));
         }
