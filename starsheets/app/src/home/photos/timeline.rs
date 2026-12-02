@@ -10,6 +10,7 @@
 //!   viewer is in), else the file's modified time in the viewer's time zone; neither: "No date".
 
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
+use egui::scroll_area::ScrollBarVisibility;
 
 use super::{GAP, Pic, SMALL, justify, scrub};
 use crate::house;
@@ -191,6 +192,8 @@ pub(in crate::home) struct Dated {
     /// For the test hook: day headings on screen (label, group), each tick's rect, the slider.
     pub shown: Vec<(String, usize, Rect)>,
     pub scrub: Option<Rect>,
+    /// For the test hook: where the pictures scroll (ends where the year strip starts).
+    pub grid: Option<Rect>,
 }
 
 /// Lays out `groups` of pictures with these `ratios` over `width`: a heading per day, then the
@@ -268,6 +271,16 @@ pub(in crate::home) fn filter_pick(path: &str, root: &str, current: &str, everyt
     (!same).then_some(all)
 }
 
+/// Whether the library grid draws egui's plain scroll bar. It does not: the year strip on the
+/// right is the scroll indicator (card 181 F7). Drive and the other Photos lists keep theirs.
+pub(super) const SCROLL_BAR: bool = false;
+
+/// The width the library pictures get: everything left of the year strip.
+pub(super) fn grid_width(avail: f32) -> f32 {
+    let room = if SCROLL_BAR { house::SCROLL_ROOM } else { 0.0 };
+    (avail - room - scrub::WIDTH).max(80.0)
+}
+
 impl super::PhotoMode {
     /// The library grid under day headings, with the date slider on the right. Returns what a
     /// tile was clicked with, as the plain grid does.
@@ -275,7 +288,7 @@ impl super::PhotoMode {
         let (offset, today) = here_now();
         order(&mut self.pics, offset, self.newest_first);
         let avail = ui.available_rect_before_wrap();
-        let width = (avail.width() - house::SCROLL_ROOM - scrub::WIDTH).max(80.0);
+        let width = grid_width(avail.width());
         let id = |p: Option<&Pic>| p.map(|p| p.id.clone()).unwrap_or_default();
         let key = (width.to_bits(), self.pics.len(), id(self.pics.first()), id(self.pics.last()), self.ratios.len(), offset, today);
         let mut d = std::mem::take(&mut self.dated);
@@ -287,7 +300,14 @@ impl super::PhotoMode {
             b.scroll_to = d.scroll_to;
             d = b;
         }
-        let mut sa = egui::ScrollArea::vertical().id_salt("photos_dated").auto_shrink([false, false]).max_width(width + house::SCROLL_ROOM);
+        // The year strip is the one scroll indicator here (card 181 F7): no plain scroll bar, and no
+        // room kept for one. The wheel, touch drag and the strip still scroll.
+        let bar = if SCROLL_BAR { ScrollBarVisibility::VisibleWhenNeeded } else { ScrollBarVisibility::AlwaysHidden };
+        let mut sa = egui::ScrollArea::vertical()
+            .id_salt("photos_dated")
+            .auto_shrink([false, false])
+            .max_width(width)
+            .scroll_bar_visibility(bar);
         if let Some(o) = d.scroll_to.take() {
             sa = sa.vertical_scroll_offset(o);
         }
@@ -394,6 +414,8 @@ impl super::PhotoMode {
         }
         d.shown = shown;
         d.scrub = Some(rect);
+        d.grid = Some(out.inner_rect);
+        house::target(ctx, "photos:grid", out.inner_rect);
         self.dated = d;
         hit
     }
@@ -445,6 +467,8 @@ impl super::PhotoMode {
             "groups": d.groups.iter().map(|g| serde_json::json!([g.label, g.end - g.start])).collect::<Vec<_>>(),
             "selected": self.alb.selected.len(),
             "scrub": d.scrub.as_ref().map(r),
+            "scrollBar": SCROLL_BAR,
+            "grid": d.grid.as_ref().map(r),
             "bubble": d.bubble.as_ref().map(|b| &b.1),
             "offset": d.offset,
             "total": d.total,
@@ -591,6 +615,16 @@ mod tests {
         assert_eq!(v.start, 0);
         assert!(v.end >= 1 && v.end < b.items.len());
         assert_eq!(b.visible(b.total + 100.0, b.total + 200.0).len(), 0);
+    }
+
+    #[test]
+    fn the_year_strip_is_the_only_scroll_indicator() {
+        assert!(!SCROLL_BAR, "no plain scroll bar in the library");
+        for avail in [1000.0_f32, 700.0, 400.0] {
+            // The pictures run right up to the year strip: no room is kept for a bar.
+            assert_eq!(grid_width(avail) + scrub::WIDTH, avail, "at {avail}");
+        }
+        assert_eq!(grid_width(50.0), 80.0, "never narrower than one picture");
     }
 
     #[test]
