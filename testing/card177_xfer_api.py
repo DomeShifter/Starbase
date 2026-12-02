@@ -99,11 +99,13 @@ def main():
         print(f"  job {job} never ended")
         return {}
 
+    # Server folders are mounts INSIDE the container (bind of another disk, tmpfs): the host's copy of
+    # <data>/<user>/starbase-mounts/* is an empty mount point, so count and look inside the container.
     def count(rel):
-        return int(host(f"[ -d '{data}/{rel}' ] && find '{data}/{rel}' -type f | wc -l || echo -1"))
+        return int(host(f"docker exec {container} sh -c \"[ -d '/data/{rel}' ] && find '/data/{rel}' -type f | wc -l || echo -1\""))
 
     def leftovers(rel):
-        return host(f"find '{data}/{rel}' -name '.starbase-moving-*' -o -name '.starbase-restoring-*' | head -3").strip()
+        return host(f"docker exec {container} sh -c \"find '/data/{rel}' -name '.starbase-moving-*' -o -name '.starbase-restoring-*' | head -3\"").strip()
 
     def copy(src, to, move=False):
         return api.call("POST", f"api/folders/{'move' if move else 'copy'}?" + q(path=src, to=to))
@@ -192,7 +194,8 @@ def main():
     api.call("POST", "api/folders?" + q(path=root, name="D5"))
     code, v = copy(f"{root}/Big", f"{root}/D5")
     job = v.get("job", "x")
-    mid = wait(job, until=lambda s: s.get("state") == "copying" and s.get("done", 0) > s.get("bytes", 1) // 2)
+    # As soon as copying has started (a 0.9 GB copy can pass its half way between two polls).
+    mid = wait(job, until=lambda s: s.get("state") == "copying" and s.get("done", 0) > 0)
     host(f"cd '{D}/Big' && echo changed-during-copy >> s0/f0.txt && head -c 1M /dev/urandom >> b0.bin")
     end = wait(job)
     same = host(f"cd '{D}' && cmp Big/s0/f0.txt D5/Big/s0/f0.txt && cmp Big/b0.bin D5/Big/b0.bin && echo SAME").strip()
