@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T05:57:13Z
+# Last updated: 2026-12-02T07:28:04Z
 """Card 170 mockup gates B + C, the PHOTOS steps (verify helper), with real input. Seed first: card170_seed.py.
 Usage: card170_gate_photos_input.py URL [--browser chromium|firefox] [--width 1280|960]
 (ships itself to CT105 under xvfb; shots come back to ~/.cache/starbase-shots/c170vP)
@@ -33,7 +33,7 @@ def main():
         held = []
         seen = []  # every photos request the page makes (Firefox: the route caught none in c170u-C)
         s.pg.on("request", lambda r: seen.append(r.url.split("/", 3)[-1][:80]) if "photos" in r.url else None)
-        s.ctx.route("**/api/photos*", lambda route: held.append(route))
+        s.ctx.route("**/api/photos**", lambda route: held.append(route))
         s.open("drive", path="/?test"); s.pg.set_viewport_size({"width": w, "height": h}); time.sleep(2)
         s.hook("home:photos", on=True); time.sleep(4)
         for _ in range(15):  # Firefox loads the app slower: its first Photos read can come seconds later
@@ -43,6 +43,10 @@ def main():
         # route is removed (c170v-P); so "held" = caught by the handler, or the library read not yet made.
         rec("C2 the library read is held", bool(held) or not any(u.startswith("api/photos?") for u in seen), [len(held), seen[:6]])
         rec("C2 skeleton shown while loading", ph().get("skeleton") is True, {k: ph().get(k) for k in ("skeleton", "loading", "count")})
+        # Frame 14: the side-menu counts are null (not loaded) while the reads are held, never a "0".
+        mc = ph().get("menu_counts")
+        rec("C2 frame 14: menu_counts key present", isinstance(mc, dict) and len(mc) > 0, mc)
+        rec("C2 frame 14: no 0 count while loading", isinstance(mc, dict) and len(mc) > 0 and 0 not in mc.values(), mc)
         lt, lz = tg().get("photos:loading-tiles"), sz().get("photos:loading-tiles")
         rec("C2 loading tiles cover the content", bool(lt and lz and lz[0] > 0.45 * w and lz[1] > 200), [lt, lz])
         s.pg.mouse.move(w - 5, h - 5); time.sleep(0.5); s.shot(f"{br}-{w}-c2-loading")
@@ -54,7 +58,7 @@ def main():
         rec("C2 typed into search while loading", ph().get("query") == "zz", ph().get("query"))
         s.click_text("workspace:search"); s.pg.keyboard.press("End"); s.pg.keyboard.press("Backspace"); s.pg.keyboard.press("Backspace"); time.sleep(1)
         rec("C2 search cleared again", ph().get("query") in ("", None), ph().get("query"))
-        s.ctx.unroute("**/api/photos*")
+        s.ctx.unroute("**/api/photos**")
         for r in held:
             try: r.continue_()
             except Exception: pass
@@ -64,6 +68,8 @@ def main():
         rec("C2 released: tiles gone, pictures shown", ph().get("skeleton") is False and (ph().get("count") or 0) > 0,
             [{k: ph().get(k) for k in ("skeleton", "loading", "count", "total", "query", "error")}, seen[-6:]])
         rec("C2 no loading-tiles target after load", "photos:loading-tiles" not in tg(), "")
+        mc2 = ph().get("menu_counts") or {}
+        rec("C2 frame 14: All photos count shown after load", isinstance(mc2.get("all", mc2.get("photos")), int) and mc2.get("all", mc2.get("photos")) > 0, mc2)
     # ---- B1 + B4
     with Session(br, base=base, theme="dark") as s:
         tg = lambda: s.snapshot("targets") or {}
