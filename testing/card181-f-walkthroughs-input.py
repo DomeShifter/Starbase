@@ -167,7 +167,7 @@ def v1_v6(s, b, w, month):
     # By a place word: the server's own place name for the London picture.
     mine = {p.get("name"): p for p in api_photos(s) if p.get("name") in want}
     lon = next((p for nm, p in mine.items() if "london" in nm), None)
-    place = (lon or {}).get("place") or ""
+    place = ((lon or {}).get("gps") or {}).get("place") or ""  # api: gps.place
     if check(bool(place), f"{b} {w} V1: the London upload has a place name ({place!r})"):
         word = place.replace(",", " ").split()[0]
         search(s, word)
@@ -205,6 +205,12 @@ def v2(s, b, w):
     s.click_text("photos:menu:view:people"); time.sleep(2.5)
     if "people:enable" in tg(s):
         s.click_text("people:enable"); time.sleep(2)
+        # In a browser the button opens Settings > Photos at Face recognition (people.rs StateClick::Settings):
+        # flip that switch, close Settings, back to People.
+        if "settings:faces" in tg(s):
+            s.click_text("settings:faces"); time.sleep(2); s.key("Escape"); time.sleep(1)
+            if "photos:menu:view:people" in tg(s):
+                s.click_text("photos:menu:view:people"); time.sleep(2)
         check(wait(lambda: pe(s).get("on") is True, 30), f"{b} {w} V2: people:enable turned face finding on")
     if not check(pe(s).get("on") is True, f"{b} {w} V2: face finding is on ({ {k: pe(s).get(k) for k in ('on', 'missing')} })"):
         return
@@ -218,7 +224,7 @@ def v2(s, b, w):
     if NAME not in named():
         s.click_text(f"person:{len(named())}"); time.sleep(2)
         s.click_text("people:title"); time.sleep(1)
-        s.pg.keyboard.type(NAME, delay=40); s.key("Enter"); time.sleep(2)
+        s.pg.keyboard.type(NAME, delay=40); s.key("Return"); time.sleep(2)
         s.click_text("people:back"); time.sleep(1.5)
         check(wait(lambda: NAME in named(), 20), f"{b} {w} V2: person named {NAME!r}")
     if NAME not in named():
@@ -360,7 +366,7 @@ def v4_bob(b):
             g.click_text(f"album-card:{ALBUM}")
             check(wait(lambda: len(dig(g.snapshot(), "home", "photos", "items") or []) == 3, 15), f"{b} {w} V4 bob: album shows 3 pictures")
             t = tg(g)
-            owner = [x for x in ("pill-Delete album", "pill-Share", "pill-Add photos", "album:more") if x in t]
+            owner = [x for x in ("pill-Delete album", "pill-Add photos", "album:more") if x in t]  # Viewer: greyed Share by design (albums.rs)
             print(f"INFO {b} {w} V4 bob sees: {owner}", flush=True)
             check(not owner, f"{b} {w} V4 bob: no owner buttons ({owner})")
             t0 = box(g, "photos:tile:0")
