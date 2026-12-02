@@ -14,7 +14,7 @@ pub fn plural(n: u64, one: &str, many: &str) -> String {
 /// The height of a [`fold_row`].
 pub const FOLD_ROW_H: f32 = 40.0;
 
-/// A folded row at the bottom of a list ("▸ Hidden people 3"): a line above, the arrow, the
+/// A folded row at the bottom of a list ("▸ Hidden people 3"): a line above, the arrow (▸, ▾ open), the
 /// title and its count, all muted, the full width. Clicking it flips `open` (▾ when open).
 pub fn fold_row(ui: &mut Ui, look: &Look, title: &str, note: &str, open: &mut bool) -> Response {
     ui.add_space(space::M);
@@ -24,9 +24,16 @@ pub fn fold_row(ui: &mut Ui, look: &Look, title: &str, note: &str, open: &mut bo
     if r.hovered() {
         p.rect_filled(rect.shrink2(vec2(0.0, 1.0)), 4.0, look.hover);
     }
-    let arrow = if *open { "▾" } else { "▸" };
-    let mut x = rect.left() + space::XS;
-    for (words, size) in [(arrow, text::BODY), (title, text::BODY), (note, text::NOTE)] {
+    // The arrow is drawn, not a glyph: the house fonts have no "▸" (kittest panics on it).
+    let c = egui::pos2(rect.left() + space::XS + 5.0, rect.center().y);
+    let pts = if *open {
+        vec![c + vec2(-5.0, -3.0), c + vec2(5.0, -3.0), c + vec2(0.0, 3.0)]
+    } else {
+        vec![c + vec2(-3.0, -5.0), c + vec2(3.0, 0.0), c + vec2(-3.0, 5.0)]
+    };
+    p.add(egui::Shape::convex_polygon(pts, look.dim, Stroke::NONE));
+    let mut x = rect.left() + space::XS + 10.0 + space::S;
+    for (words, size) in [(title, text::BODY), (note, text::NOTE)] {
         if words.is_empty() {
             continue;
         }
