@@ -605,8 +605,6 @@ fn load_rgb(f: &Path) -> Option<RgbImage> {
 
 /// Sketches made per step of the back-fill.
 const BACKFILL_BATCH: usize = 32;
-/// Close checks per step.
-const CHECK_BATCH: usize = 32;
 
 impl Photos {
     /// Sketches a thumbnail just kept (its 256-pixel copy is read back).
