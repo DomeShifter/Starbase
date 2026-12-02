@@ -31,17 +31,30 @@ def main():
         tg = lambda: s.snapshot("targets") or {}
         ph = lambda: s.snapshot("home.photos") or {}
         s.sign_in("ada")
+        def fclip(p):
+            c, z = tg().get(f"{p}:menu:folders"), (s.snapshot("target_sizes") or {}).get(f"{p}:menu:folders")
+            return (c[0] - z[0] / 2, c[1] - z[1] / 2 + 4, c[0] + z[0] / 2, c[1] + z[1] / 2 - 4) if c and z else None
+        def pick(p):  # the user's own copy (m:), never Everyone's files (e:)
+            rows = [k for k in tg() if k.startswith(f"{p}:tree:row:") and k.endswith("ada/Holidays/Lake")]
+            return ([k for k in rows if ":row:m:" in k] or [k for k in rows if ":row:e:" not in k] or [None])[0]
+        def open_lake(p):
+            for _ in range(15):
+                if any(k.startswith(f"{p}:tree:row:") for k in tg()): break
+                time.sleep(1)
+            for part in ("ada", "ada/Holidays"):
+                if pick(p): break
+                tog = next((k for k in tg() if k.startswith(f"{p}:tree:toggle:") and k.endswith(":" + part)), None)
+                if tog: s.click_text(tog, clip=fclip(p)); time.sleep(1.5)
+            row = pick(p)
+            if not row: return None
+            s.click_text(row, clip=fclip(p)); time.sleep(3)
+            return row
         for w in (1280, 960, 640):
             s.open("drive", tab="photos"); s.pg.set_viewport_size({"width": w, "height": 720}); time.sleep(4)
-            if w == 640 and "photos:menu:open" in tg():
-                s.click_text("photos:menu:open"); time.sleep(1.5)
-            for rid in ("ada/Holidays", "ada/Holidays/Lake"):
-                for _ in range(10):
-                    if f"photos:tree:row:{rid}" in tg(): break
-                    time.sleep(1)
-                if f"photos:tree:row:{rid}" not in tg():
-                    rec(f"{w} tree row {rid}", False, sorted(k for k in tg() if k.startswith("photos:tree:row:"))[:8]); break
-                s.click_text(f"photos:tree:row:{rid}"); time.sleep(3)
+            if w == 640 and "photos:menu" in tg():
+                s.click_text("photos:menu"); time.sleep(2)
+            if not open_lake("photos"):
+                rec(f"{w} open ada/Holidays/Lake", False, sorted(k for k in tg() if ":tree:" in k)[:10])
             head = ph().get("head") or {}
             rec(f"P1 {w} count line", str(head.get("count") or "").endswith(" pictures · no subfolders"), head.get("count"))
             rec(f"P1 {w} switch greyed", (head.get("switch") or {}).get("enabled") is False, head.get("switch"))
@@ -70,11 +83,8 @@ def main():
                 s.pg.mouse.move(w * 0.6, 500); s.pg.mouse.wheel(0, 400); time.sleep(0.8)
         # Drive: the same count words
         s.open("drive", path="/?test"); s.pg.set_viewport_size({"width": 1280, "height": 720}); time.sleep(3)
-        for rid in ("ada/Holidays", "ada/Holidays/Lake"):
-            k = next((k for k in tg() if k.startswith("drive:tree:row:") and k.endswith(rid)), None)
-            if not k:
-                rec(f"D1 drive tree row {rid}", False); break
-            s.click_text(k); time.sleep(2.5)
+        s.hook("home:photos", on=False); time.sleep(2)
+        rec("D1 open Lake in Drive", open_lake("drive"), sorted(k for k in tg() if k.startswith("drive:tree:"))[:10])
         dh = (s.snapshot("home.tree") or {}).get("head") or {}
         rec("D1 Drive count line", str(dh.get("count") or "").endswith(" items · no subfolders"), dh.get("count"))
         s.shot(f"card170-finish-drive-{br}")
@@ -83,4 +93,8 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    if "--remote" in sys.argv:
+        sys.exit(main())
+    import starbase_ui as ui
+    d = os.path.expanduser("~/.cache/starbase-shots/c170-finish")
+    sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], f"/tmp/c170-finish-{os.getpid()}", pyname="p.py", shots_to=d))
