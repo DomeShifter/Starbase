@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T12:13:20Z
+# Last updated: 2026-12-02T12:35:46Z
 """Real-input check of card 182 step 3 (naming list + "already exists" + rename selects the old name), as FAMILY bob.
 Usage: card182_naming_input.py URL [--browser chromium|firefox] [--mock ~/.cache/mockups/card182-people/index.html]
 Seed as for card182_people_merge_input.py (faces found; this names one group "Mae" by API if nobody is Mae).
@@ -8,11 +8,12 @@ Mae -> list rows == ["Mae", 'New person "Mae"'] with Mae highlighted (people:nam
 "Mae already exists" / "Join these N pictures into Mae? You can undo this."; Merge (people:exists-go) -> bar
 "Merged … · Undo", one entry fewer; Undo -> count back. Name the same group Mae + Enter -> the same question; Keep
 separate (people:exists-cancel) -> two Maes, count unchanged. Rename that second Mae: click its name -> the box
-holds "Mae" all selected; type Zo<w> -> text is exactly Zo<w> (typed over); Enter -> saved. Smoke: wheel-scroll
+holds "Mae" all selected; type Zo<w><b><run> -> text is exactly that (typed over); Enter -> saved. Smoke: wheel-scroll
 the list. Shots <browser>-<w>-{typing,exists,merged,two,rename}; --mock adds mock-5.1/5.2/5.3. Exit 1 on any FAIL."""
 import json, os, sys, time
 
 FRAMES = ["5.1", "5.2", "5.3"]
+RUN = int(time.time()) % 10000
 
 
 def main():
@@ -37,7 +38,11 @@ def main():
         named = lambda: [p.get("name") for p in pp().get("named") or []]
         count = lambda: len(pp().get("named") or []) + (pp().get("groups_total") or 0)
         def click(t, button=1):
-            r = tg().get(t)
+            vw, vh = s.pg.viewport_size["width"], s.pg.viewport_size["height"]
+            for _ in range(12):  # bring the card into view: the smoke wheel of the last width leaves the list scrolled
+                r = tg().get(t)
+                if r and 180 < r[1] < vh - 40: break  # above ~180 the Menu/People header covers the list
+                s.pg.mouse.move(vw / 2, vh / 2); s.pg.mouse.wheel(0, 300 if r and r[1] >= vh - 40 else -300); time.sleep(0.6)
             if not r: raise AssertionError(f"no target {t}")
             s.click_xy(r[0], r[1], button=button); time.sleep(0.8)  # targets are [centre x, centre y]
         s.sign_in("bob")
@@ -81,7 +86,12 @@ def main():
                 # Keep separate: exact name + Enter asks the same, then a second Mae.
                 n = group_card(); gid = (pp().get("groups") or [])[n - len(pp().get("named") or [])].get("id")
                 maes = {p.get("id") for p in pp().get("named") or [] if p.get("name") == "Mae"}
-                click(f"people:name:{n}"); s.pg.keyboard.type("Mae"); time.sleep(0.5); s.pg.keyboard.press("Enter"); time.sleep(0.8)
+                click(f"people:name:{n}"); s.pg.keyboard.type("Mae")
+                for _ in range(20):  # wait for the suggestion list (Firefox 640 was slower than 0.5 s after Undo)
+                    if nm().get("rows"): break
+                    time.sleep(0.25)
+                rec(f"{w}: list shown before Enter", nm().get("rows"), nm())
+                s.pg.keyboard.press("Enter"); time.sleep(0.8)
                 rec(f"{w}: Enter on an exact name asks", (nm().get("exists") or {}).get("title") == "Mae already exists", nm())
                 click("people:exists-cancel"); time.sleep(2.5)
                 rec(f"{w}: Keep separate makes a second Mae", named().count("Mae") == 2 and count() == before, (named(), count()))
@@ -90,12 +100,13 @@ def main():
                 k = next((j for j, p in enumerate(pp().get("named") or []) if p.get("name") == "Mae" and p.get("id") not in maes), None)  # naming gives the group a new person id
                 rec(f"{w}: the second Mae is on the list", k is not None, gid)
                 click(f"people:name:{k}"); time.sleep(0.5)
-                rec(f"{w}: rename box holds the old name", nm().get("text") == "Mae", nm().get("text"))
-                s.pg.keyboard.type(f"Zo{w}"); time.sleep(0.5)
-                rec(f"{w}: typing replaced the selected name", nm().get("text") == f"Zo{w}", nm().get("text"))
+                rec(f"{w}: rename box holds the old name", pp().get("editing") and nm().get("text") == "Mae", (pp().get("editing"), nm().get("text")))
+                zo = f"Zo{w}{br[0]}{RUN}"  # unique per run: an earlier run's Zo name would trigger "already exists"
+                s.pg.keyboard.type(zo); time.sleep(0.5)
+                rec(f"{w}: typing replaced the selected name", nm().get("text") == zo, nm().get("text"))
                 s.shot(f"{br}-{w}-rename")
                 s.pg.keyboard.press("Enter"); time.sleep(2)
-                rec(f"{w}: renamed", f"Zo{w}" in named() and named().count("Mae") == 1, named())
+                rec(f"{w}: renamed", zo in named() and named().count("Mae") == 1, named())
                 last = f"person:{max(0, count() - 1)}"
                 y0 = (tg().get(last) or [0, 0])[1]
                 s.pg.mouse.move(w / 2, 600); s.pg.mouse.wheel(0, 600); time.sleep(1)
