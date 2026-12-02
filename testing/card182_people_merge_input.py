@@ -4,7 +4,8 @@
 Usage: card182_people_merge_input.py URL [--browser chromium|firefox] [--mock ~/.cache/mockups/card182-people/index.html]
 Seed first: card182_people_merge_api_check.py URL --user bob --password bobspassword --pics DIR --owner ada
 --owner-password adapassword (faces found). This script names one group "Mae" (API) when nobody is called Mae.
-Per width 1280, 960, 640: Drive > Photos > People (photos:menu:view:people); open a not-named group; ⋮ (people:more)
+Per width 1280, 960, 640: Drive > Photos > People (photos:menu:view:people); open a not-named group (headings
+"Faces N" over the faces, "Photos" over the pictures: people:faces-heading above people:photos-heading); ⋮ (people:more)
 opens its menu; "This is also…" (people:also) opens the picker with Merge disabled; type Mae -> only Mae; pick
 (people:pick:0) -> Merge enabled; Merge -> confirm; Merge (people:merge-confirm-go) -> bar "Merged … · Undo", People
 one entry fewer; Undo (message-bar:action) -> "Merge undone", count back. Right-click a card -> its menu's
@@ -64,6 +65,8 @@ def main():
                 rec(f"{w}: a not-named group", i is not None, gs[:3])
                 click(f"person:{len(pp().get('named') or []) + i}"); time.sleep(2)
                 s.shot(f"{br}-{w}-page")
+                fh, ph = tg().get("people:faces-heading"), tg().get("people:photos-heading")
+                rec(f"{w}: Faces N heading above Photos heading", fh and ph and fh[1] < ph[1], (fh, ph))
                 click("people:more"); s.shot(f"{br}-{w}-menu")
                 rec(f"{w}: ⋮ menu rows", "people:menu-rename" in tg() and "people:menu-hide" in tg(), [t for t in tg() if "menu-" in t])
                 s.pg.keyboard.press("Escape"); time.sleep(0.5)
