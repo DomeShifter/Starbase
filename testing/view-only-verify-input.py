@@ -64,5 +64,5 @@ if __name__ == "__main__":
         s.key("Escape"); s.right_click_xy(700, 500); time.sleep(1); sn = s.snapshot()
         print("CTX-BG", [k for k in sn["targets"] if k.startswith(("menu", "ctx", "Paste", "New"))]); s.shot("bob-ctxbg"); s.key("Escape")
         s.click_text("New"); time.sleep(1); s.shot("bob-new")
-        s.key("Escape"); s.click_text("workspace:photos"); time.sleep(4); sn = s.snapshot()
+        s.key("Escape"); s.click_text("bar:logo"); time.sleep(1); s.click_text("bar:app:photos"); time.sleep(4); sn = s.snapshot()
         print("PHOTOS", json.dumps(sn.get("photos"))[:500]); s.shot("bob-photos")

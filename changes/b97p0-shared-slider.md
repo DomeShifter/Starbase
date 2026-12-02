@@ -1,0 +1,1 @@
+- One shared slider for every app (card 97 prep): the photo editor's Adjust sliders, the music bar's volume and position, and the profile-picture zoom now use the same slider part. Same behaviour everywhere: click then arrow keys to nudge (Shift = ten steps); the editor's sliders still reset on double-click.

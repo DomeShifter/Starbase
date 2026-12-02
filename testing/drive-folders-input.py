@@ -71,7 +71,7 @@ def check(browser, testn):
         s.pg.keyboard.press("Control+a"); s.pg.keyboard.press("Delete"); time.sleep(0.8)
         s.click_text("drive:extra:Other Files")  # back to the folder after search; also a click into the sidebar
         s.pg.set_viewport_size({"width": 1280, "height": 300}); time.sleep(1)
-        s.click_text("Starbase Drive"); time.sleep(1.5)
+        s.click_text("My files"); time.sleep(1.5)
         fl = lambda: (s.snapshot().get("home") or {}).get("files") or []  # noqa: E731
         if fl():
             y0 = fl()[0]["rect"][1]; s.pg.mouse.move(700, 200); s.pg.mouse.wheel(0, 300); time.sleep(0.8)
