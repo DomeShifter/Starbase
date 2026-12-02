@@ -64,6 +64,16 @@ def main():
                 bc = tg().get(f"people:name:{n}")
                 rec(f"{w}: box is the card's width", box and abs(box[0] - card[2]) < 0.6, (box, card))
                 rec(f"{w}: box inside the card", bc and card[0] <= bc[0] - box[0] / 2 + 0.5 and bc[0] + box[0] / 2 <= card[0] + card[2] + 0.5, (bc, box, card))
+                # Alignment (James 2026-12-02 visual check): measured from the hook's rects.
+                cc, cz = tg().get(f"person:{n}:count"), sz().get(f"person:{n}:count")
+                gap = cc and bc and box and (cc[1] - cz[1] / 2) - (bc[1] + box[1] / 2)
+                rec(f"{w}: name box >= 8 px above the pictures line", gap is not None and gap >= 7.5, gap)
+                t, z = tg(), sz()
+                def mid(k): return t[k][1] if k in t and k in z else None
+                hm, am = mid("people:groups-heading"), mid("people:groups-all")
+                rec(f"{w}: See all level with Not named yet", hm is not None and am is not None and abs(hm - am) <= 1.0, (hm, am))
+                mm, sm = mid("people:meta"), mid("people:select")
+                rec(f"{w}: count line centred with Select", mm is not None and sm is not None and abs(mm - sm) <= 1.0, (mm, sm))
                 after = rects()
                 rec(f"{w}: no card moved while editing", after == before, {k: (before.get(k), v) for k, v in after.items() if before.get(k) != v})
                 s.shot(f"{br}-{w}-editing")
