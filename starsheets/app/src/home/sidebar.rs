@@ -228,7 +228,8 @@ impl Home {
         let mut v = vec![("recent", "Recent", "schedule", None), ("starred", "Starred", "star", (starred > 0).then_some(starred))];
         if self.accounts {
             v.push(("shared", "Shared with me", "folder_shared", (!self.shared_folders.is_empty()).then_some(self.shared_folders.len() as u64)));
-            let sharing = (self.folders.iter().filter(|f| f.sharing.is_some()).count() + self.files.iter().filter(|f| f.sharing.is_some()).count()) as u64;
+            let sharing =
+                (self.folders.iter().filter(|f| f.sharing.is_some()).count() + self.files.iter().filter(|f| f.sharing.is_some()).count()) as u64;
             v.push(("sharing", "Sharing", "group", (sharing > 0).then_some(sharing)));
         }
         v.push(("bin", "Bin", "delete", (!self.bin.is_empty()).then_some(self.bin.len() as u64)));

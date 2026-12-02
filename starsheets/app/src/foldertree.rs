@@ -612,7 +612,9 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
                 let e = folder_part(ui, p, tree, room, find_id);
                 // The folder part takes all its room, so the line, views and Storage sit at the
                 // bottom of the column (approved mockup, D-frames), however few folders there are.
-                ui.add_space((start + room - ui.cursor().top()).max(0.0));
+                // Less the gaps egui puts between the rows below, so Storage still ends inside the column.
+                let gaps = ui.spacing().item_spacing.y * (menu.views.len() as f32 + 3.0) + 2.0;
+                ui.add_space((start + room - ui.cursor().top() - gaps).max(0.0));
                 e
             }
             None => {
