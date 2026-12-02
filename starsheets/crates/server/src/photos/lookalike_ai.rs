@@ -57,7 +57,7 @@ pub type Signs = [u64; SIGN_WORDS];
 
 pub fn signs(emb: &[u8]) -> Signs {
     let mut s = [0u64; SIGN_WORDS];
-    for (i, c) in emb.chunks_exact(4).take(tags::FINGERPRINT_LEN).enumerate() {
+    for (i, c) in emb.as_chunks::<4>().0.iter().take(tags::FINGERPRINT_LEN).enumerate() {
         if c[3] & 0x80 == 0 {
             s[i / 64] |= 1 << (i % 64);
         }
@@ -66,7 +66,7 @@ pub fn signs(emb: &[u8]) -> Signs {
 }
 
 fn floats(emb: &[u8]) -> Vec<f32> {
-    emb.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    emb.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()
 }
 
 fn hamming(a: &Signs, b: &Signs) -> u32 {
@@ -216,8 +216,7 @@ pub fn crop_search(a: &RgbImage, b: &RgbImage, flat: bool) -> (Turn, Verdict) {
         })
         .collect();
     let greys: Vec<(GrayImage, GrayImage)> = ways.iter().map(|(big, small, _)| (grey(big), grey(small))).collect();
-    let pyramids: Vec<Vec<Work>> =
-        greys.iter().map(|(g, _)| LEVELS.iter().map(|&k| edges_at(g, g.dimensions(), k)).collect()).collect();
+    let pyramids: Vec<Vec<Work>> = greys.iter().map(|(g, _)| LEVELS.iter().map(|&k| edges_at(g, g.dimensions(), k)).collect()).collect();
     let step = (1.0 - CROP_MIN) / (CROP_STEPS - 1) as f32;
     let size = |way: usize, s: f32| crop_size(greys[way].0.dimensions(), greys[way].1.dimensions(), s);
     // Coarse: every way, every scale, every position.
