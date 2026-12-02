@@ -84,7 +84,7 @@ def main():
         else:
             rec("6 views and Storage in sight", menu().get("views_in_sight") is True, menu())
         s.shot(f"card170-drive-menu-{br}-{w}-{theme}")
-        if narrow and "drive:menu:close" in tg():
+        if narrow and "drive:menu:drawer" in tg():
             s.pg.keyboard.press("Escape"); time.sleep(1)
         items = sorted(k for k in tg() if k.startswith("item:"))
         if items:

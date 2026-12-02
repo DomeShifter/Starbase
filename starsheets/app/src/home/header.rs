@@ -303,7 +303,7 @@ pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &st
     let room = ui.available_width();
     // Narrow window (card 170 full mockup, 640): only a round search icon at the right, before the
     // account picture; a click opens the box (it stays open while it has words or focus).
-    let open_id = egui::Id::new((id, "narrow_open"));
+    let open_id = egui::Id::unique((id, "narrow_open"));
     let field_id = egui::Id::unique(id);
     if ui.ctx().content_rect().width() < crate::foldertree::DRAWER_BELOW {
         let open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);

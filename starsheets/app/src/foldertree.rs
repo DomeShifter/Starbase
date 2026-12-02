@@ -865,9 +865,9 @@ pub const DRAWER_W: f32 = 320.0;
 pub const DRAWER_TOP: f32 = 64.0;
 
 /// The narrow-window "Menu" button and, when `open`, a drawer over the left edge holding
-/// `contents` (pages first, then folders: the caller draws them in that order). Escape, the
-/// "Close" button or a click outside closes it. Shared by Drive and Photos.
-/// Targets `<p>:menu`, `<p>:menu:close`.
+/// `contents` (pages first, then folders: the caller draws them in that order). Escape, the Menu
+/// button again or a click outside closes it. Shared by Drive and Photos.
+/// Targets `<p>:menu`, `<p>:menu:drawer`.
 pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&mut Ui)) {
     let b = ui.add(house::secondary("Menu").icon(crate::icons::icon("menu")).min_size(vec2(96.0, 36.0)));
     house::target(ui.ctx(), &format!("{p}:menu"), b.rect);
@@ -894,6 +894,7 @@ pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&m
             egui::ScrollArea::vertical().id_salt((p, "menu_scroll")).show(ui, contents);
         })
     });
+    house::target(&ctx, &format!("{p}:menu:drawer"), area.response.rect);
     let outside = ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|q| !area.response.rect.contains(q)));
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) || outside {
         *open = false;
@@ -956,9 +957,8 @@ pub struct HeadOut {
     pub share: bool,
 }
 
-/// Crumbs (link colour), the 20 px title, then the access chip and the count line with, on the
-/// right, the "This folder | Include subfolders" switch and Share. Below [`HEAD_ONE_ROW`] the
-/// switch and Share wrap onto their own row; below [`DRAWER_BELOW`] Share is an icon.
+/// Crumbs (link colour), the 20 px title, then one wrapping row: the "This folder | Include
+/// subfolders" switch, the count line, the access chip and Share; below [`DRAWER_BELOW`] Share is an icon.
 /// Under Share, the reason it is greyed; under the chip row, a notice strip (view-only folders).
 /// Targets `<p>:head:title`, `<p>:head:chip`, `<p>:scope:count`, `<p>:scope:this|all`, `<p>:share`,
 /// `<p>:share:why`, `<p>:head:note`.
@@ -1301,7 +1301,7 @@ mod tests {
             h.get_by_label("Library").click();
             h.run();
             assert_eq!(h.state().pages, 1);
-            h.get_by_label("Close").click();
+            h.get_by_label("Menu").click();
             h.run();
             assert!(!h.state().open);
             assert!(h.query_by_label("Library").is_none());
@@ -1326,11 +1326,11 @@ mod tests {
             assert_eq!(h.state().scope, Scope::WithSubfolders);
         }
 
-        /// Mockup A: crumbs above the 20 px title; at 1280 the switch and Share sit on the chip's
-        /// row (Share right of the switch), at 960 they wrap to a row of their own.
+        /// Full mockup: crumbs above the 20 px title, then one row in the mockup's order: the switch,
+        /// the count, the access chip and Share (at 1280 and at 960).
         #[test]
         fn the_title_block_matches_the_mockup_at_1280_and_960() {
-            for (w, one_row) in [(1280.0, true), (960.0, false)] {
+            for w in [1280.0, 960.0] {
                 let mut h = Harness::builder().with_size(vec2(w, 400.0)).build_ui_state(
                     |ui, _: &mut ()| {
                         let crumbs = ["Library".to_string(), "My files".to_string()];
@@ -1359,8 +1359,9 @@ mod tests {
                 let this = h.get_by_label("This folder").rect();
                 let share = h.get_by_label("Share").rect();
                 assert!(crumb.bottom() <= title.top() + 1.0 && title.bottom() <= chip.top() + 1.0, "{w}");
-                assert_eq!((this.center().y - chip.center().y).abs() < 8.0, one_row, "switch row at {w}");
-                assert!(share.left() > this.right() && (share.center().y - this.center().y).abs() < 8.0, "{w}");
+                assert!((this.center().y - chip.center().y).abs() < 8.0, "switch row at {w}");
+                assert!(chip.left() > this.right() && share.left() > chip.right(), "order at {w}");
+                assert!((share.center().y - this.center().y).abs() < 8.0, "{w}");
             }
         }
 

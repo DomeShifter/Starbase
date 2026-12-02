@@ -58,7 +58,7 @@ def main():
         if app == "photos": rec("Counts include subfolders note", "Counts include subfolders" in str(s.pg.content()) or f"{p}:tree:note" in tg())
         target = best
         s.click_text(target); time.sleep(4)
-        if w < 760 and f"{p}:menu:close" in tg(): s.click_text(f"{p}:menu:close"); time.sleep(1.5)
+        if w < 760 and f"{p}:menu:drawer" in tg(): s.pg.keyboard.press("Escape"); time.sleep(1.5)
         t = tg()
         title, chip = t.get(f"{p}:head:title"), t.get(f"{p}:head:chip")
         this, share = t.get(f"{p}:scope:this"), t.get(f"{p}:share")
@@ -83,7 +83,7 @@ def main():
         s.click_text(f"{p}:tree:find"); s.pg.keyboard.type("zz-no-such", delay=30); time.sleep(1.5)
         rec("typing in Find a folder filters", len(tree().get("rows") or []) < len(rows) or not any(k.startswith(f"{p}:tree:row:") for k in tg()))
         s.pg.keyboard.press("Control+a"); s.pg.keyboard.press("Backspace"); time.sleep(1)
-        if w < 760 and f"{p}:menu:close" in tg(): s.click_text(f"{p}:menu:close"); time.sleep(1.5)
+        if w < 760 and f"{p}:menu:drawer" in tg(): s.pg.keyboard.press("Escape"); time.sleep(1.5)
         b0 = {k: v[1] for k, v in tg().items() if v[0] > w * 0.3 and v[1] > 200}
         s.pg.mouse.move(w * 0.7, 500); s.pg.mouse.wheel(0, 600); time.sleep(1.5)
         b1 = tg()
@@ -96,7 +96,7 @@ def main():
             rec("server folder opens with the title block", f"{p}:head:title" in tg(), server)
         else:
             print("NOTE no server folder on this box", flush=True)
-        if w < 760 and f"{p}:menu:close" in tg(): s.click_text(f"{p}:menu:close"); time.sleep(1.5)
+        if w < 760 and f"{p}:menu:drawer" in tg(): s.pg.keyboard.press("Escape"); time.sleep(1.5)
         s.shot(f"{app}-{br}-{w}-3-end")
     print("RESULT", "PASS" if res and all(res) else "FAIL"); sys.exit(0 if res and all(res) else 1)
 

@@ -277,7 +277,7 @@ impl Home {
     }
 
     /// The "Menu" drawer of a narrow window (below 760 px): a close button, then the folder
-    /// tree. Opening a folder closes it. Targets: `drive:menu:close`, the tree's `drive:tree:*`.
+    /// tree. Opening a folder closes it. Targets: `drive:menu:drawer`, the tree's `drive:tree:*`.
     fn extra_tops(&self) -> Vec<String> {
         if !self.accounts {
             return Vec::new();
