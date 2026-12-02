@@ -60,6 +60,9 @@ def check(browser, testn, mock):
                 s.click_text(f"tab:{tab}"); time.sleep(0.8)
 
             def pick(prefix, path, snap):
+                if not s.wait_for(lambda: tg().get(f"{prefix}:add"), secs=15):
+                    s.shot(f"{browser}-{theme}-no-add")
+                    raise AssertionError((f"{prefix}:add missing", s.pg.viewport_size, [k for k in tg() if k.startswith(("tab:", "settings:folders"))][:25], s.snapshot("account.folders")))
                 s.click_text(f"{prefix}:add")
                 assert s.wait_for(lambda: tg().get(f"{prefix}:use") and not snap().get("loading"), secs=10), f"no picker for {prefix}"
                 for name in path[:-1]:
@@ -94,6 +97,9 @@ def check(browser, testn, mock):
                 ok(f"S2 {width}: warning at once", s.wait_for(lambda: card().get("tone") == "warning", secs=8), card())
                 ok(f"S2 {width}: Save and remove 1", card().get("removes") == 1 and bool(tg().get(f"{P}:card:save")), card())
                 b = s.shot(f"{browser}-{theme}-{width}-s2")
+                if width == 1280:
+                    sv = tg().get(f"{P}:card:save") or [0, 9999]
+                    ok("S2 1280x720: the card's Save is above the fold", 0 < sv[1] and sv[1] + (sv[3] if len(sv) > 3 else 36) <= 720, sv)
                 for n, live in ((0, mk), (1, b)):
                     side(s, mock, n, live, f"{browser}-{theme}-{width}-S{n + 1}-side")
                 if width != 1280:
