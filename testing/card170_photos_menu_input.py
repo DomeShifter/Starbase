@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T03:29:57Z
+# Last updated: 2026-12-02T05:13:30Z
 """Real-input check, card 170 step 6: Photos' left column is the shared side menu (same as Drive).
 Seed first: testing/card170_seed.py (ada with pictures in My files > Holidays > 2019 > Cornwall or any 3-deep folder).
 Usage: card170_photos_menu_input.py URL [--browser chromium|firefox] [--width 1280|960|640]
@@ -29,6 +29,15 @@ def api(s, method, path, body=None):
                             headers={"content-type": "application/json"} if body is not None else {})
     try: return r.json()
     except Exception: return {}
+
+
+def png():
+    """A small PNG with a colour unique to this run (Photos skips identical bytes)."""
+    import struct, zlib
+    c = int(time.time() * 1000) & 0xFFFFFF
+    row = b"\x00" + bytes([c >> 16, (c >> 8) & 255, c & 255]) * 64
+    chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 48, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(row * 48)) + chunk(b"IEND", b"")
 
 
 def main():
@@ -142,10 +151,11 @@ def main():
         open_menu()
         vclick("photos:menu:view:all"); time.sleep(2)
         rec("3 All photos highlighted", menu().get("view") == "all" and tree().get("selected") is None, str(menu()))
-        s.shot(f"{br}-{w}-all")
-        vclick("photos:menu:view:albums"); time.sleep(2)
+        # Read the head on All photos itself: the Albums tab draws no folder head (head is null there).
         ha = (s.snapshot("home.photos") or {}).get("head") or {}
         rec("gate: All photos has no folder switch", ha.get("title") == "All photos" and ha.get("switch") is None, str(ha))
+        s.shot(f"{br}-{w}-all")
+        vclick("photos:menu:view:albums"); time.sleep(2)
         rec("3 Albums highlighted", menu().get("view") == "albums")
         head = lambda: (s.snapshot("home.photos") or {}).get("head") or {}
         def open_row(rid):
@@ -195,14 +205,30 @@ def main():
         rec("1 family member: My files first, no Everyone's files", bool(lb) and lb[0] == "My files" and "Everyone's files" not in lb, str(lb))
     with Session(br, base=base, theme="dark") as s:
         s.sign_in(cara, "carapassword")
+        tg2 = lambda: s.snapshot("targets") or {}
         api(s, "POST", f"api/folders?path={cara}&name=Pictures")
         api(s, "PUT", "api/library-roots", {"my_files": None, "photos": {"folder": "Pictures"}})  # relative to My files
+        # A folder under My files shows in the Photos tree only once it holds pictures (spec A6): put one in Pictures.
+        r = s.ctx.request.fetch(s.base.rstrip("/") + "/" + f"api/files?folder={cara}/Pictures&name=one.png&as_is=1",
+                                method="POST", data=png(), headers={"content-type": "application/octet-stream"})
+        rec("11 picture uploaded into Pictures", r.ok, str(r.status))
         mode = (api(s, "GET", "api/library-paths") or {}).get("photos_mode")
         rec("11 Pictures-only account becomes only these folders", mode == "only", str(mode))
         s.open("drive", tab="photos"); s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(4)
         if w < 760: s.click_text("photos:menu"); time.sleep(2)
-        lb = (((s.snapshot("home.photos") or {}).get("tree") or {}).get("tree") or {}).get("labels")
-        rec("11 Pictures-only: My files first, Pictures listed", bool(lb) and lb[0] == "My files" and "Pictures" in lb, str(lb))
+        for _ in range(12):  # the scan counts the new picture a little later
+            lb = (((s.snapshot("home.photos") or {}).get("tree") or {}).get("tree") or {}).get("labels") or []
+            # Nothing is open on All photos, so My files starts closed (mockup: only the open folder is opened down
+            # to): open it with its arrow, then Pictures must be its row.
+            if f"photos:tree:toggle:{cara}" in tg2() and cara not in ((((s.snapshot("home.photos") or {}).get("tree") or {}).get("tree") or {}).get("expanded") or []):
+                s.click_text(f"photos:tree:toggle:{cara}"); time.sleep(1.5)
+                lb = (((s.snapshot("home.photos") or {}).get("tree") or {}).get("tree") or {}).get("labels") or []
+            if "Pictures" in lb: break
+            s.open("drive", tab="photos"); s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(4)
+            if w < 760: s.click_text("photos:menu"); time.sleep(2)
+        rec("11 Pictures-only: My files first, Pictures listed", bool(lb) and lb[0] == "My files" and "Pictures" in lb,
+            str([lb, (((s.snapshot("home.photos") or {}).get("tree") or {}).get("tree") or {}).get("expanded"),
+                 ((s.snapshot("home.photos") or {}).get("tree") or {}).get("counted"), [k for k in tg2() if "tree:" in k]]))
     print("ALL PASS" if res and all(res) else "FAILED")
     sys.exit(0 if res and all(res) else 1)
 
