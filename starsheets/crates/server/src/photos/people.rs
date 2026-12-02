@@ -255,7 +255,9 @@ fn list(a: &App, me: Option<auth::User>, owner: bool, want: usize) -> Answer {
         let Some(Some(b)) = groups.get(&Who::Person(p)).map(|g| g.1.clone()) else { continue };
         let Some(a) = face_json(f, &vis) else { continue };
         if questions.len() < MAX_QUESTIONS && asked.insert((f.grp.unwrap_or(-f.id), p)) {
-            questions.push(json!({"face": f.id, "person": Who::Person(p).key(), "name": names.get(&p).cloned().unwrap_or_default(), "a": a, "b": b}));
+            // How many pictures the asked-about group (or loose face) is in: "14 pictures".
+            let count = Who::of(f).and_then(|w| groups.get(&w)).map_or(1, |g| g.0.len());
+            questions.push(json!({"face": f.id, "person": Who::Person(p).key(), "name": names.get(&p).cloned().unwrap_or_default(), "count": count, "a": a, "b": b}));
         }
     }
     let mut named = Vec::new();

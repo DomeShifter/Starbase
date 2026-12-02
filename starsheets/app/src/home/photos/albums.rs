@@ -310,7 +310,7 @@ impl Albums {
         match tab {
             Tab::Favourites => self.got_favs.then_some(self.fav.count),
             Tab::Albums => self.got_albums.then_some(self.albums.len() as u64),
-            Tab::People => self.ppl.got.then_some(self.ppl.named.len() as u64),
+            Tab::People => self.ppl.got.then_some((self.ppl.named.len() + self.ppl.groups_total) as u64),
             _ => None,
         }
     }

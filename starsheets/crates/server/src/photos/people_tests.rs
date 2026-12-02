@@ -288,3 +288,19 @@ async fn more_than_300_unnamed_entries_are_all_reachable() {
     assert_eq!(ids.len(), 320, "no entry hidden by the page size");
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn a_same_person_question_says_how_many_pictures_its_group_is_in() {
+    // Two faces nothing alike: one named Sally, the other made a borderline match for her.
+    let (app, root, _) = one_picture("people-question-count", &[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]], true).await;
+    let l = get(&app, "/api/photos/people", Some("ada"), &[]).await.json;
+    let ids: Vec<String> = l["groups"].as_array().unwrap().iter().map(|g| g["id"].as_str().unwrap().to_string()).collect();
+    let named = post(&app, &format!("/api/photos/people/{}/name", ids[0]), "ada", json!({"name": "Sally"})).await;
+    let p: i64 = named.json["id"].as_str().unwrap()[1..].parse().unwrap();
+    let other: i64 = ids[1][1..].parse().unwrap();
+    service(&app.store).unwrap().with_db(|ix| ix.conn().execute("UPDATE faces SET suggest = ?1 WHERE id = ?2", [p, other])).unwrap();
+    let l = get(&app, "/api/photos/people", Some("ada"), &[]).await.json;
+    let q = &l["questions"][0];
+    assert_eq!((q["face"].clone(), q["name"].clone(), q["count"].clone()), (json!(other), json!("Sally"), json!(1)), "{l}");
+    let _ = std::fs::remove_dir_all(root);
+}

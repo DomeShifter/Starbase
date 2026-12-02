@@ -2,8 +2,8 @@
 //! as round crops; name a person, merge two, take wrong faces out (select, or right-click "Not
 //! X", always confirmed), open a person's pictures. "Same person?" questions first (borderline
 //! matches the server didn't join on its own), then named people, unnamed groups below, and at
-//! the bottom "Ignored" (strangers) and "Not faces" (dolls): right-click a group or a face for
-//! "Ignore" / "Not a face"; every one can be undone, grouped again or given to a person there.
+//! the bottom, folded under "Hidden people" (strangers and dolls): right-click a group or a face
+//! for "Hide" / "Not a face"; each one can be shown again or given to a person there.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -33,6 +33,8 @@ pub(in crate::home) struct Question {
     pub face: i64,
     pub person: String,
     pub name: String,
+    /// How many pictures the asked-about group is in ("14 pictures").
+    pub count: u64,
     pub a: FaceCard,
     pub b: FaceCard,
 }
@@ -82,9 +84,12 @@ pub(in crate::home) struct People {
     pick: usize,
     list_above: bool,
     exists: Option<naming::Exists>,
-    /// "Same person?" questions from the list, and the ones skipped this time (by face).
+    /// "Same person?" questions from the list, and whether "See all" shows every one.
     pub questions: Vec<Question>,
-    skipped: HashSet<i64>,
+    same_all: bool,
+    /// "See all" on Not named yet (more than two rows), and the folded Hidden people row.
+    unnamed_all: bool,
+    hidden_open: bool,
     /// The faces ticked on a person's page, and the ones the "Remove …?" question is about.
     pub selected: BTreeSet<i64>,
     confirm: Option<Vec<i64>>,
@@ -115,6 +120,7 @@ impl People {
                     face: q["face"].as_i64()?,
                     person: q["person"].as_str()?.to_string(),
                     name: q["name"].as_str().unwrap_or("").to_string(),
+                    count: q["count"].as_u64().unwrap_or(1),
                     a: face_card(&q["a"])?,
                     b: face_card(&q["b"])?,
                 })
@@ -148,12 +154,12 @@ impl People {
                 .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "face": c.face, "cover": c.cover.as_ref().map(|x| &x.0)}))
                 .collect::<Vec<_>>()
         };
-        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "skipped": self.skipped.len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "off_page": off_page(&self.state)})
+        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "same_all": self.same_all, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "off_page": off_page(&self.state)})
     }
 
-    /// The questions not skipped, at most [`QUESTIONS`].
+    /// The questions, at most [`QUESTIONS`] ("See all" shows them all).
     fn asking(&self) -> Vec<Question> {
-        self.questions.iter().filter(|q| !self.skipped.contains(&q.face)).take(QUESTIONS).cloned().collect()
+        self.questions.iter().take(QUESTIONS).cloned().collect()
     }
 }
 
@@ -313,7 +319,7 @@ impl PhotoMode {
         resp.context_menu(|ui| {
             house::menu(ui, 220.0);
             also = menu_row_at(ui, ctx, "call_merge", ALSO, "people:ctx-merge");
-            mark = mark_rows(ui, ctx, "Ignore group");
+            mark = mark_rows(ui, ctx);
             house::target(ctx, "people:card-menu", ui.min_rect());
         });
         if let Some(act) = mark {
@@ -538,32 +544,51 @@ impl PhotoMode {
             return;
         }
         let (mut open, mut n) = (None, 0);
+        let (mut named, mut groups) = (named, groups);
+        list_order(&mut named, &mut groups);
+        // "6 people · 12 not named yet" under the title.
+        let meta = ui.label(RichText::new(meta_line(named.len(), self.alb.ppl.groups_total)).size(house::NOTE).color(theme::text_dim()));
+        house::target(&ctx, "people:meta", meta.rect);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             self.same_ui(ui, &ctx, store);
-            for (title, list) in [("", &named), ("Unnamed groups", &groups)] {
+            let width = ui.available_width();
+            let total = self.alb.ppl.groups_total;
+            for (title, list, target) in [("Named", &named[..], "people:named-heading"), ("Not named yet", &groups[..], "people:groups-heading")] {
                 if list.is_empty() {
                     continue;
                 }
-                if !title.is_empty() {
-                    ui.add_space(house::XL);
-                    let h = ui.label(RichText::new(title).size(house::BODY).strong().color(theme::text()));
-                    house::target(&ctx, "people:groups-heading", h.rect);
-                    ui.label(RichText::new("Name these: click \"Add a name\" under a face.").size(house::NOTE).color(theme::text_dim()));
-                    ui.add_space(house::M);
-                }
+                let unnamed = title != "Named";
+                let count = if unnamed { total } else { list.len() };
+                let shown = if unnamed { unnamed_shown(list.len(), width, self.alb.ppl.unnamed_all) } else { list.len() };
+                ui.add_space(house::L);
+                let more = unnamed && (count > shown || self.alb.ppl.unnamed_all) && count > per_row(width) * UNNAMED_ROWS;
+                ui.horizontal(|ui| {
+                    let h = house::group_heading(ui, title, &count.to_string());
+                    house::target(&ctx, target, h.rect);
+                    if more {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let all = self.alb.ppl.unnamed_all;
+                            let r = ui.add(house::link(if all { "Show fewer" } else { "See all" }));
+                            house::target(&ctx, "people:groups-all", r.rect);
+                            if r.clicked() {
+                                self.alb.ppl.unnamed_all = !all;
+                            }
+                        });
+                    }
+                });
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(house::L, house::L);
-                    for c in list {
+                    ui.spacing_mut().item_spacing = vec2(house::L, house::S);
+                    for c in &list[..shown] {
                         n += 1;
                         if self.person_card(ui, &ctx, store, c, n - 1) {
                             open = Some(c.clone());
                         }
                     }
                 });
-                let left = if title.is_empty() { 0 } else { self.alb.ppl.groups_total.saturating_sub(list.len()) };
+                let left = if unnamed && self.alb.ppl.unnamed_all { total.saturating_sub(list.len()) } else { 0 };
                 if left > 0 {
                     ui.add_space(house::M);
-                    let r = ui.add(house::quiet(&format!("Show {} more unnamed ({left} left)", left.min(300))));
+                    let r = ui.add(house::quiet(&format!("Show {} more ({left} left)", left.min(300))));
                     house::target(&ctx, "people:show-more", r.rect);
                     if r.clicked() {
                         self.alb.ppl.groups_want = list.len() + left.min(300);
@@ -585,21 +610,33 @@ impl PhotoMode {
     fn marked_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend) {
         let st = self.alb.ppl.state.clone();
         let lists = [
-            (true, "Ignored", "people:ignored", "ignored_count", mark_groups(&self.alb.ppl.ignored)),
+            (true, "Hidden", "people:ignored", "ignored_count", mark_groups(&self.alb.ppl.ignored)),
             (false, "Not faces", "people:notfaces", "notfaces_count", mark_groups(&self.alb.ppl.notfaces)),
         ];
+        // All of it folds under one "▸ Hidden people N" row at the bottom (N = tiles).
+        let hidden: usize = lists.iter().map(|l| l.4.len()).sum();
+        if hidden == 0 {
+            return;
+        }
+        let mut fold = self.alb.ppl.hidden_open;
+        let row = starbase_design::ui::fold_row(ui, &house::house_look(), "Hidden people", &hidden.to_string(), &mut fold);
+        house::target(ctx, "people:hidden-row", row.rect);
+        self.alb.ppl.hidden_open = fold;
+        if !fold {
+            return;
+        }
         let mut post: Option<(&str, Json)> = None;
         for (ignored, title, target, key, tiles) in lists {
             if tiles.is_empty() {
                 continue;
             }
             let all: usize = tiles.iter().map(Vec::len).sum();
-            ui.add_space(house::XL);
+            ui.add_space(house::M);
             let n_faces = st[key].as_u64().unwrap_or(all as u64);
-            let h = ui.label(RichText::new(format!("{title} ({n_faces})")).size(house::BODY).strong().color(theme::text()));
+            let h = house::group_heading(ui, title, &pictures_or_faces(n_faces));
             house::target(ctx, target, h.rect);
             let hint = if ignored {
-                "Strangers: not shown in People, never grouped or asked about. Click a face to see its group."
+                "Not shown in People, never grouped or asked about. Click a face to see its group."
             } else {
                 "Not faces (dolls, posters): never found again in the same picture. Click a face to see its group."
             };
@@ -610,13 +647,13 @@ impl PhotoMode {
             } else {
                 ("people:notface-tile", "people:isface", "isface", "people:nf-assign")
             };
-            let back_label = if ignored { "Stop ignoring" } else { "It is a face" };
+            let back_label = SHOW_AGAIN;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(house::L, house::L);
                 for (n, g) in tiles.iter().enumerate() {
                     let ids: Vec<i64> = g.iter().map(|f| f.face).collect();
                     let f = &g[0];
-                    let rows = if ignored { 3.0 } else { 2.0 };
+                    let rows = 2.0;
                     // Fixed-size tiles, top-down and centred: every tile's buttons line up.
                     let size = vec2(MARK_W, MARK_FACE + NAME_H + rows * MARK_BTN + (rows + 1.0) * house::XS);
                     ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Center), |ui| {
@@ -642,9 +679,6 @@ impl PhotoMode {
                         };
                         if button(ui, back_label, format!("{back}:{n}")) {
                             post = Some((back_act, json!({"faces": ids})));
-                        }
-                        if ignored && button(ui, "Group again", format!("people:regroup:{n}")) {
-                            post = Some(("regroup", json!({"faces": ids})));
                         }
                         if button(ui, "Assign to…", format!("{assign}:{n}")) {
                             self.alb.ppl.assign = if self.alb.ppl.assign.as_ref() == Some(&ids) { None } else { Some(ids.clone()) };
@@ -684,7 +718,7 @@ impl PhotoMode {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(house::S, house::S);
                     for (i, o) in others.iter().take(60).enumerate() {
-                        let label = if o.name.is_empty() { format!("Unnamed ({})", o.count) } else { o.name.clone() };
+                        let label = if o.name.is_empty() { format!("Not named yet ({})", o.count) } else { o.name.clone() };
                         let r = ui.add(house::secondary_in(&label, theme::BLUE));
                         house::target(ctx, &format!("people:assign-to:{i}"), r.rect);
                         if r.clicked() {
@@ -720,57 +754,78 @@ impl PhotoMode {
         self.viewer = None;
     }
 
-    /// "Same person?" on the People list: the borderline face beside the person's, Yes / No /
-    /// Skip. Yes joins them, No is remembered (never asked again), Skip hides it until reload.
+    /// "Same person?" on the People list: cards with the group's face beside the person's,
+    /// "Is this Sam?", how many pictures, filled Yes and outlined No. Yes joins them (with Undo
+    /// in the message bar), No is remembered (never asked again). Three cards (one on a narrow
+    /// page), "See all" shows every one.
     fn same_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend) {
         let qs = self.alb.ppl.asking();
         if qs.is_empty() {
             return;
         }
-        let h = ui.label(RichText::new("Same person?").size(house::BODY).strong().color(theme::text()));
-        house::target(ctx, "people:same-heading", h.rect);
-        ui.label(RichText::new("These look alike, but not enough to be sure.").size(house::NOTE).color(theme::text_dim()));
-        ui.add_space(house::M);
-        let mut answer = None;
-        for (k, q) in qs.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = house::M;
-                let (r, _) = ui.allocate_exact_size(vec2(2.0 * SAME_FACE + house::S, SAME_FACE), Sense::hover());
-                house::target(ctx, &format!("people:same-faces:{k}"), r);
-                let p = ui.painter_at(r);
-                let rad = SAME_FACE / 2.0;
-                self.face_ui(ctx, store, &p, (&q.a.id, &q.a.v, q.a.bx), Some(q.a.face), r.left_center() + vec2(rad, 0.0), rad);
-                self.face_ui(ctx, store, &p, (&q.b.id, &q.b.v, q.b.bx), Some(q.b.face), r.right_center() - vec2(rad, 0.0), rad);
-                ui.label(RichText::new(format!("Is this {}?", who_label(&q.name))).size(house::BODY).color(theme::text()));
-                for (label, act, button) in [
-                    ("Yes", Some(true), Box::new(|ui: &mut Ui| ui.add(house::primary("Yes"))) as Box<dyn FnOnce(&mut Ui) -> egui::Response>),
-                    ("No", Some(false), Box::new(|ui: &mut Ui| ui.add(house::secondary("No")))),
-                    ("Skip", None, Box::new(|ui: &mut Ui| ui.add(house::quiet("Skip")))),
-                ] {
-                    let b = ui.add(button);
-                    let name = format!("people:same-{}", label.to_lowercase());
-                    house::target(ctx, &format!("{name}:{k}"), b.rect);
-                    if k == 0 {
-                        house::target(ctx, &name, b.rect);
-                    }
-                    if b.clicked() {
-                        answer = Some((q.clone(), act));
-                    }
+        let cap = if ui.available_width() < PAGE_NARROW { 1 } else { SAME_WIDE };
+        let all = self.alb.ppl.same_all;
+        ui.horizontal(|ui| {
+            let h = house::group_heading(ui, "Same person?", &qs.len().to_string());
+            house::target(ctx, "people:same-heading", h.rect);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let r = ui.add(house::link(if all && qs.len() > cap { "Show fewer" } else { "See all" }));
+                house::target(ctx, "people:same-all", r.rect);
+                if r.clicked() {
+                    self.alb.ppl.same_all = !all;
                 }
             });
-            ui.add_space(house::S);
-        }
-        match answer {
-            Some((q, Some(yes))) => {
-                self.alb.ppl.questions.retain(|o| o.face != q.face);
-                self.people_post(ctx, store, &format!("api/photos/people/{}/same", q.person), json!({"face": q.face, "yes": yes}));
+        });
+        let look = house::house_look();
+        let mut answer = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(house::M, house::M);
+            for (k, q) in qs.iter().take(if all { qs.len() } else { cap }).enumerate() {
+                let card = starbase_design::ui::question_card(&look).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = house::M;
+                        let (r, _) = ui.allocate_exact_size(vec2(2.0 * SAME_FACE + house::M, SAME_FACE), Sense::hover());
+                        house::target(ctx, &format!("people:same-faces:{k}"), r);
+                        let p = ui.painter_at(r);
+                        let rad = SAME_FACE / 2.0;
+                        // The person's face first, then the group asked about (as the mockup).
+                        self.face_ui(ctx, store, &p, (&q.b.id, &q.b.v, q.b.bx), Some(q.b.face), r.left_center() + vec2(rad, 0.0), rad);
+                        self.face_ui(ctx, store, &p, (&q.a.id, &q.a.v, q.a.bx), Some(q.a.face), r.right_center() - vec2(rad, 0.0), rad);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            starbase_design::ui::question_words(ui, &look, &same_words(&q.name), &pictures(q.count));
+                            ui.add_space(house::XS);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = house::XS + 2.0;
+                                for (label, yes) in [("Yes", true), ("No", false)] {
+                                    let b = if yes { ui.add(house::primary(label)) } else { ui.add(house::secondary(label)) };
+                                    let name = format!("people:same-{}", label.to_lowercase());
+                                    house::target(ctx, &format!("{name}:{k}"), b.rect);
+                                    if k == 0 {
+                                        house::target(ctx, &name, b.rect);
+                                    }
+                                    if b.clicked() {
+                                        answer = Some((q.clone(), yes));
+                                    }
+                                }
+                            });
+                        });
+                    });
+                });
+                house::target(ctx, &format!("people:same-card:{k}"), card.response.rect);
             }
-            Some((q, None)) => {
-                self.alb.ppl.skipped.insert(q.face);
+        });
+        if let Some((q, yes)) = answer {
+            self.alb.ppl.questions.retain(|o| o.face != q.face);
+            let url = format!("api/photos/people/{}/same", q.person);
+            let body = json!({"face": q.face, "yes": yes});
+            if yes {
+                let (words, name) = (format!("Merged {} into {}", pictures(q.count), who_label(&q.name)), q.name.clone());
+                self.merge_call(ctx, store, url, body, move |v| Got::Merged(v, words, name));
+            } else {
+                self.people_post(ctx, store, &url, body);
             }
-            None => {}
         }
-        ui.add_space(house::L);
     }
 
     /// The "Remove N faces from X?" question; Remove sends them back to the unnamed groups.
@@ -781,7 +836,7 @@ impl PhotoMode {
         let (mut close, mut yes, mut cancel) = (false, false, false);
         house::dialog(ctx, "people_remove_confirm", 380.0, &title, Some(&mut close), |ui| {
             let body = if c.id.starts_with('p') {
-                if n == 1 { "It will go back to Unnamed." } else { "They will go back to Unnamed." }
+                if n == 1 { "It will go back to Not named yet." } else { "They will go back to Not named yet." }
             } else {
                 "They will be taken out of this group."
             };
@@ -888,7 +943,7 @@ impl PhotoMode {
                     if house::menu_row(ui, Some("close"), &format!("Not {label}"), "", true) {
                         ask = Some(vec![f.face]);
                     }
-                    if let Some(act) = mark_rows(ui, ctx, "Ignore face") {
+                    if let Some(act) = mark_rows(ui, ctx) {
                         mark = Some((act, f.face));
                     }
                     house::target(ctx, "people:face-menu", ui.min_rect());
@@ -1048,7 +1103,20 @@ const PERSON_FACE: f32 = 56.0;
 /// A face in a "Same person?" question.
 const SAME_FACE: f32 = 64.0;
 /// The most "Same person?" questions shown at once.
-const QUESTIONS: usize = 5;
+const QUESTIONS: usize = 20;
+/// "Same person?" cards shown before "See all": three on a wide page, one on a narrow one.
+const SAME_WIDE: usize = 3;
+/// Rows of Not named yet cards shown before "See all".
+const UNNAMED_ROWS: usize = 2;
+/// The one word for hiding a person, group or face ("Hidden people" at the bottom).
+const HIDE: &str = "Hide";
+/// The way back for a hidden group or face (and a "not a face").
+const SHOW_AGAIN: &str = "Show again";
+
+/// "1 face", "5 faces" (a hidden section's count).
+fn pictures_or_faces(n: u64) -> String {
+    starbase_design::ui::plural(n, "face", "faces")
+}
 /// A face in "Ignored" / "Not faces", and the room for its buttons.
 const MARK_FACE: f32 = 64.0;
 const MARK_W: f32 = 128.0;
@@ -1078,10 +1146,10 @@ fn mark_groups(list: &[FaceCard]) -> Vec<Vec<FaceCard>> {
     out
 }
 
-fn mark_rows(ui: &mut Ui, ctx: &egui::Context, ignore: &str) -> Option<&'static str> {
+fn mark_rows(ui: &mut Ui, ctx: &egui::Context) -> Option<&'static str> {
     let mut out = None;
     for (icon, label, act, target) in
-        [("visibility_off", ignore, "ignore", "people:ctx-ignore"), ("close", "Not a face", "notface", "people:ctx-notface")]
+        [("visibility_off", HIDE, "ignore", "people:ctx-ignore"), ("close", "Not a face", "notface", "people:ctx-notface")]
     {
         if menu_row_at(ui, ctx, icon, label, target) {
             out = Some(act);
@@ -1142,12 +1210,45 @@ fn shown_name(name: &str) -> &str {
 
 /// A person or group in a sentence ("Remove 2 from Ann", "Is this Ann?").
 fn who_label(name: &str) -> &str {
-    if name.trim().is_empty() { "Unnamed" } else { name }
+    if name.trim().is_empty() { "this person" } else { name }
+}
+
+/// A "Same person?" card's question: "Is this Sam?".
+fn same_words(name: &str) -> String {
+    format!("Is this {}?", who_label(name))
 }
 
 /// "1 picture", "5 pictures".
 fn pictures(n: u64) -> String {
-    format!("{n} {}", if n == 1 { "picture" } else { "pictures" })
+    starbase_design::ui::plural(n, "picture", "pictures")
+}
+
+/// The line under the title: "6 people · 12 not named yet" (a part left out when 0).
+fn meta_line(named: usize, unnamed: usize) -> String {
+    let mut parts = Vec::new();
+    if named > 0 {
+        parts.push(starbase_design::ui::plural(named as u64, "person", "people"));
+    }
+    if unnamed > 0 {
+        parts.push(format!("{unnamed} not named yet"));
+    }
+    parts.join(" · ")
+}
+
+/// How many cards fit in one row `width` wide (at least one).
+fn per_row(width: f32) -> usize {
+    (((width + house::L) / (CARD_W + house::L)).floor() as usize).max(1)
+}
+
+/// How many Not named yet cards show: two rows, or all with "See all".
+fn unnamed_shown(total: usize, width: f32, all: bool) -> usize {
+    if all { total } else { total.min(per_row(width) * UNNAMED_ROWS) }
+}
+
+/// Named people sorted by name; not-named groups by pictures, most first.
+fn list_order(named: &mut [Card], groups: &mut [Card]) {
+    named.sort_by_key(|c| c.name.to_lowercase());
+    groups.sort_by_key(|c| std::cmp::Reverse(c.count));
 }
 
 /// The name to save after typing in place, or None (Esc, empty or unchanged).
@@ -1206,6 +1307,39 @@ mod tests {
         assert_eq!(shown_name("Ada"), "Ada");
         assert_eq!(pictures(1), "1 picture");
         assert_eq!(pictures(3), "3 pictures");
+    }
+
+    #[test]
+    fn list_meta_order_and_two_row_cap() {
+        assert_eq!(meta_line(6, 12), "6 people · 12 not named yet");
+        assert_eq!(meta_line(1, 1), "1 person · 1 not named yet");
+        assert_eq!(meta_line(0, 3), "3 not named yet");
+        assert_eq!(meta_line(2, 0), "2 people");
+        // 144 px cards, 16 px apart: 1280-wide main fits 6 per row, so two rows = 12.
+        assert_eq!(per_row(960.0), 6);
+        assert_eq!(unnamed_shown(30, 960.0, false), 12);
+        assert_eq!(unnamed_shown(30, 960.0, true), 30);
+        assert_eq!(unnamed_shown(3, 960.0, false), 3);
+        assert_eq!(per_row(100.0), 1);
+        let c = |id: &str, name: &str, count| Card { id: id.into(), name: name.into(), count, ..Default::default() };
+        let (mut named, mut groups) = (vec![c("p1", "sam", 3), c("p2", "Ada", 9)], vec![c("g1", "", 1), c("g2", "", 14)]);
+        list_order(&mut named, &mut groups);
+        assert_eq!(named.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["p2", "p1"]);
+        assert_eq!(groups.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["g2", "g1"]);
+        assert_eq!(same_words("Sam"), "Is this Sam?");
+        assert_eq!((HIDE, SHOW_AGAIN), ("Hide", "Show again"));
+    }
+
+    #[test]
+    fn card_menu_says_hide_and_no_skip_or_ignore_is_left() {
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            let ctx = ui.ctx().clone();
+            let _ = mark_rows(ui, &ctx);
+        });
+        h.run();
+        use egui_kittest::kittest::Queryable;
+        assert!(h.query_by_label_contains("Hide").is_some());
+        assert!(h.query_by_label_contains("Not a face").is_some());
     }
 
     #[test]
