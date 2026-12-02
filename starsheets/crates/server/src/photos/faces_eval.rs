@@ -33,12 +33,13 @@ fn fixture(set: &str) -> Option<HashMap<String, String>> {
     )
 }
 
-/// Every face of every picture in `dir`: (its label, face). With `crops`, each face is also saved
+/// Every face of every picture in `dir`: (its label, face), and each face's picture. With `crops`, each face is also saved
 /// as `<crops>/<picture stem>-<k>.jpg` so a person can label it.
-fn faces_in(eng: &mut dyn super::Engine, dir: &Path, labels: Option<&HashMap<String, String>>, crops: Option<&Path>) -> Vec<(Option<String>, Found)> {
+fn faces_in(eng: &mut dyn super::Engine, dir: &Path, labels: Option<&HashMap<String, String>>, crops: Option<&Path>) -> (Vec<(Option<String>, Found)>, Vec<String>) {
     let mut files: Vec<_> = std::fs::read_dir(dir).expect("set dir").filter_map(|e| e.ok().map(|e| e.path())).collect();
     files.sort();
     let mut out = Vec::new();
+    let mut pics = Vec::new();
     let mut missing = Vec::new();
     for f in files {
         let Ok(img) = image::open(&f) else { continue };
@@ -67,14 +68,15 @@ fn faces_in(eng: &mut dyn super::Engine, dir: &Path, labels: Option<&HashMap<Str
                 None => (Some(k) == main).then(|| label_of(&f)),
             };
             out.push((label, face));
+            pics.push(stem.clone());
         }
     }
     assert!(missing.is_empty() || crops.is_some(), "faces with no label in the fixture: {missing:?}");
-    out
+    (out, pics)
 }
 
 /// A first scan's snapshot: every face loose, nobody named.
-fn snapshot(faces: &[(Option<String>, Found)]) -> Snapshot {
+fn snapshot(faces: &[(Option<String>, Found)], pics: &[String]) -> Snapshot {
     let mut s = Snapshot::default();
     for (i, (_, f)) in faces.iter().enumerate().rev() {
         let id = i as i64 + 1;
@@ -82,6 +84,7 @@ fn snapshot(faces: &[(Option<String>, Found)]) -> Snapshot {
         if !ok {
             s.weak.insert(id);
         }
+        s.pic.insert(id, pics[i].clone());
         s.loose.push((id, f.emb.clone(), ok));
     }
     s
@@ -154,8 +157,8 @@ fn faces_eval() {
             std::fs::create_dir_all(c).expect("crops dir");
         }
         let labels = fixture(name);
-        let faces = faces_in(eng.as_mut(), Path::new(dir), labels.as_ref(), crops.as_deref());
-        let s = snapshot(&faces);
+        let (faces, pics) = faces_in(eng.as_mut(), Path::new(dir), labels.as_ref(), crops.as_deref());
+        let s = snapshot(&faces, &pics);
         let weak = s.weak.len();
         println!("EVAL set={name} model={} faces={} weak={weak} thresholds={base:?}", cfg.embedder, faces.len());
         let run = |variant: &str, t: Thresholds, tuning: Tuning, ask: Option<bool>| {
@@ -170,6 +173,13 @@ fn faces_eval() {
         run("ab_all_questions", base, Tuning { weak_join: true }, Some(true));
         for cut in [0.65, 0.70, 0.80, 0.82, 0.85] {
             run(&format!("c_cut_{cut:.2}"), Thresholds { group_cut: cut, ..base }, Tuning::default(), None);
+        }
+        // Before step 7b (faces of one picture could share a group), for comparison.
+        let mut old = snapshot(&faces, &pics);
+        old.pic.clear();
+        for cut in [0.75, 0.80] {
+            let p = faces::plan_with(&old, Thresholds { group_cut: cut, ..base }, Tuning::default());
+            report(name, &format!("old_same_pic_cut_{cut:.2}"), &faces, &p, &[]);
         }
         for sug in [0.35, 0.40, 0.50] {
             run(&format!("c_suggest_{sug:.2}_all_q"), Thresholds { suggest: sug, ..base }, Tuning::default(), Some(true));

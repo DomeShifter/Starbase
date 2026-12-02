@@ -161,7 +161,16 @@ pub fn similarity(a: &[f32], b: &[f32]) -> f32 {
 /// Average-linkage (UPGMA) grouping of `embs`, cut at distance `cut` (1 − cosine similarity):
 /// a group label for each item (labels are 0.. in no particular order). Uses the
 /// nearest-neighbour chain, O(n²) time and memory.
+#[cfg(test)]
 pub fn average_linkage(embs: &[Vec<f32>], cut: f32) -> Vec<usize> {
+    average_linkage_apart(embs, &vec![None; embs.len()], cut)
+}
+
+/// [`average_linkage`] where two items with the same `pics` entry (faces from one picture) are
+/// never in one group: one person is never twice in the same picture (card 182 step 7b: with
+/// every NASA face labelled, the 0.75 cut put Armstrong with the man beside him in his photo).
+/// Their distance is infinite, so every average over a group holding both is too.
+pub fn average_linkage_apart(embs: &[Vec<f32>], pics: &[Option<&str>], cut: f32) -> Vec<usize> {
     let n = embs.len();
     if n == 0 {
         return Vec::new();
@@ -169,7 +178,8 @@ pub fn average_linkage(embs: &[Vec<f32>], cut: f32) -> Vec<usize> {
     let mut d = vec![0f32; n * n];
     for i in 0..n {
         for j in i + 1..n {
-            let v = 1.0 - similarity(&embs[i], &embs[j]);
+            let same_pic = matches!((pics.get(i), pics.get(j)), (Some(Some(a)), Some(Some(b))) if a == b);
+            let v = if same_pic { f32::INFINITY } else { 1.0 - similarity(&embs[i], &embs[j]) };
             d[i * n + j] = v;
             d[j * n + i] = v;
         }
@@ -786,6 +796,12 @@ pub struct Snapshot {
     pub not: HashMap<i64, HashSet<i64>>,
     /// Loose faces that are shown but fail [`good`] (small or unsure): they never start a group.
     pub weak: HashSet<i64>,
+    /// Loose face → its picture (thumbnail key). Two faces of one picture are never one person:
+    /// never one group, never one person in one regroup, never asked about together.
+    pub pic: HashMap<i64, String>,
+    /// Person → pictures someone confirmed them in: another face of such a picture is never put
+    /// with, or offered, that person.
+    pub person_pics: HashMap<i64, HashSet<String>>,
 }
 
 /// The most automatically matched faces looked at again in one pass (newest first).
@@ -800,7 +816,7 @@ fn snapshot_in(ix: &Index, model: &str, active: Option<&HashSet<String>>) -> rus
            WHERE model = ?1 AND person IS NOT NULL AND auto = 1 AND hidden IN (0, 2) ORDER BY id DESC LIMIT ?2)
          ORDER BY id DESC",
     )?;
-    let (mut loose, mut weak) = (Vec::new(), HashSet::new());
+    let (mut loose, mut weak, mut pic) = (Vec::new(), HashSet::new(), HashMap::new());
     for row in st.query_map(params![model, RECHECK as i64], |r| {
         let (score, px, hidden): (f32, f32, i64) = (r.get(2)?, r.get(3)?, r.get(4)?);
         Ok((
@@ -814,16 +830,19 @@ fn snapshot_in(ix: &Index, model: &str, active: Option<&HashSet<String>>) -> rus
             if is_weak {
                 weak.insert(entry.0);
             }
+            pic.insert(entry.0, thumb);
             loose.push(entry);
         }
     }
     let mut people: HashMap<i64, Vec<Vec<f32>>> = HashMap::new();
+    let mut person_pics: HashMap<i64, HashSet<String>> = HashMap::new();
     let mut st = c.prepare("SELECT person, emb, thumb FROM faces WHERE model = ?1 AND person IS NOT NULL AND auto = 0 ORDER BY id DESC")?;
     for r in st.query_map([model], |r| Ok((r.get::<_, i64>(0)?, blob_to_emb(&r.get::<_, Vec<u8>>(1)?), r.get::<_, String>(2)?)))? {
         let (p, e, thumb) = r?;
         if !allowed(&thumb) {
             continue;
         }
+        person_pics.entry(p).or_default().insert(thumb);
         let v = people.entry(p).or_default();
         if v.len() < PROTOTYPES {
             v.push(e);
@@ -835,7 +854,7 @@ fn snapshot_in(ix: &Index, model: &str, active: Option<&HashSet<String>>) -> rus
         let (f, p) = r?;
         not.entry(f).or_default().insert(p);
     }
-    Ok(Snapshot { loose, people, not, weak })
+    Ok(Snapshot { loose, people, not, weak, pic, person_pics })
 }
 
 /// What a regroup decided for each loose face: (face, person it joins, person offered, group).
@@ -860,13 +879,24 @@ pub struct Tuning {
 
 /// [`plan`] with the measured changes of `tuning`.
 pub fn plan_with(s: &Snapshot, t: Thresholds, tuning: Tuning) -> Plan {
-    let empty = HashSet::new();
     let n = s.loose.len();
-    let not = |i: usize| s.not.get(&s.loose[i].0).unwrap_or(&empty);
-    let best: Vec<Option<(i64, f32)>> = (0..n).map(|i| best_person(&s.loose[i].1, &s.people, not(i))).collect();
+    let pic = |i: usize| s.pic.get(&s.loose[i].0).map(String::as_str);
+    // People a face can't be: taken away from them, or already confirmed in the same picture.
+    let nots: Vec<HashSet<i64>> = (0..n)
+        .map(|i| {
+            let mut v = s.not.get(&s.loose[i].0).cloned().unwrap_or_default();
+            if let Some(pc) = pic(i) {
+                v.extend(s.person_pics.iter().filter(|(_, ps)| ps.contains(pc)).map(|(p, _)| *p));
+            }
+            v
+        })
+        .collect();
+    let not = |i: usize| &nots[i];
+    let mut best: Vec<Option<(i64, f32)>> = (0..n).map(|i| best_person(&s.loose[i].1, &s.people, not(i))).collect();
     let rest: Vec<usize> = (0..n).filter(|&i| s.loose[i].2).take(MAX_GROUP).collect();
     let embs: Vec<Vec<f32>> = rest.iter().map(|&i| s.loose[i].1.clone()).collect();
-    let labels = average_linkage(&embs, t.group_cut);
+    let pics: Vec<Option<&str>> = rest.iter().map(|&i| pic(i)).collect();
+    let labels = average_linkage_apart(&embs, &pics, t.group_cut);
     let mut label_of: Vec<Option<usize>> = vec![None; n];
     let mut members: HashMap<usize, Vec<usize>> = HashMap::new();
     for (k, &i) in rest.iter().enumerate() {
@@ -894,6 +924,25 @@ pub fn plan_with(s: &Snapshot, t: Thresholds, tuning: Tuning) -> Plan {
             joins[i] = Some(p);
         }
     }
+    // One picture, one face per person: of several faces of a picture matching the same person,
+    // only the most alike joins; the others are not offered that person either.
+    let mut top: HashMap<(&str, i64), usize> = HashMap::new();
+    for i in 0..n {
+        if let (Some(pc), Some((p, sim))) = (pic(i), best[i]) {
+            let e = top.entry((pc, p)).or_insert(i);
+            if best[*e].is_none_or(|(_, bs)| sim > bs) {
+                *e = i;
+            }
+        }
+    }
+    for i in 0..n {
+        if let (Some(pc), Some((p, _))) = (pic(i), best[i])
+            && top.get(&(pc, p)) != Some(&i)
+        {
+            joins[i] = None;
+            best[i] = None;
+        }
+    }
     // Groups of what is left, named by their smallest face id; groups of one stay loose.
     let mut left: HashMap<usize, Vec<i64>> = HashMap::new();
     for &i in &rest {
@@ -915,6 +964,7 @@ pub fn plan_with(s: &Snapshot, t: Thresholds, tuning: Tuning) -> Plan {
         for i in (0..n).filter(|&i| joins[i].is_none() && label_of[i].is_none() && s.weak.contains(&s.loose[i].0)) {
             let best = groups
                 .iter()
+                .filter(|(l, _)| left[l].iter().all(|id| pic(i).is_none() || s.pic.get(id).map(String::as_str) != pic(i)))
                 .map(|(l, m)| (*l, m.iter().map(|&j| similarity(&s.loose[i].1, &s.loose[j].1)).sum::<f32>() / m.len() as f32))
                 .fold(None, |acc: Option<(usize, f32)>, x| if acc.is_none_or(|a| x.1 > a.1) { Some(x) } else { acc });
             if let Some((l, _)) = best.filter(|(_, sim)| 1.0 - sim < t.group_cut) {
@@ -966,11 +1016,23 @@ pub fn entry_questions(s: &Snapshot, p: &Plan, t: Thresholds, singles: bool) -> 
         let m = entries.entry(key).or_insert_with(|| vec![0.0; e.len()]);
         m.iter_mut().zip(e.iter()).for_each(|(a, b)| *a += b);
     }
+    // Pictures of each entry: two entries with a face in the same picture are two people.
+    let mut pics: HashMap<i64, HashSet<&str>> = HashMap::new();
+    for (id, person, _, grp) in p {
+        if let (None, Some(pc)) = (person, s.pic.get(id)) {
+            pics.entry(grp.unwrap_or(*id)).or_default().insert(pc.as_str());
+        }
+    }
     let mut keys: Vec<i64> = entries.keys().copied().collect();
     keys.sort_unstable();
     let mut out = Vec::new();
     for (x, a) in keys.iter().enumerate() {
         for b in &keys[x + 1..] {
+            if let (Some(pa), Some(pb)) = (pics.get(a), pics.get(b))
+                && !pa.is_disjoint(pb)
+            {
+                continue;
+            }
             let sim = similarity(&entries[a], &entries[b]);
             if sim >= t.suggest {
                 out.push((*a, *b, sim));
