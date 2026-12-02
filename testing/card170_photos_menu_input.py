@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-01T23:32:39Z
+# Last updated: 2026-12-02T01:58:26Z
 """Real-input check, card 170 step 6: Photos' left column is the shared side menu (same as Drive).
 Seed first: testing/card170_seed.py (ada with pictures in My files > Holidays > 2019 > Cornwall or any 3-deep folder).
 Usage: card170_photos_menu_input.py URL [--browser chromium|firefox] [--width 1280|960|640]
@@ -29,6 +29,19 @@ def api(s, method, path, body=None):
                             headers={"content-type": "application/json"} if body is not None else {})
     try: return r.json()
     except Exception: return {}
+
+
+def menu_click(s, key):
+    """Click a side-menu row: wheel-scroll the FOLDER PART (not the page centre) until the row is in it, then re-read
+    the spot until two reads agree (the scroll eases), so the click never lands on a stale rect."""
+    H = s.pg.evaluate("innerHeight"); clip = (0, 130, 270, int(H * 0.55))
+    s.reach(key, clip, tries=40); time.sleep(1)
+    prev = None
+    for _ in range(6):
+        cur = s.reach(key, clip)
+        if cur == prev: break
+        prev = cur; time.sleep(0.5)
+    s.click_xy(*cur)
 
 
 def main():
@@ -73,7 +86,7 @@ def main():
             path = f"{path}/{seg}"
         s.click_text(f"photos:tree:toggle:{path}"); time.sleep(1.5)
         deep = f"{path}/Cornwall"
-        s.click_text(f"photos:tree:row:{deep}"); time.sleep(3)
+        menu_click(s, f"photos:tree:row:{deep}"); time.sleep(3)
         rec("2 deep folder highlighted", tree().get("selected") == deep, str(tree().get("selected")))
         rec("2 no view highlighted", menu().get("view") is None, str(menu().get("view")))
         s.shot(f"{br}-{w}-deep")
@@ -90,7 +103,7 @@ def main():
                 s.click_text("photos:menu"); time.sleep(2)
             if f"photos:tree:row:{rid}" not in tg():
                 return False
-            s.click_text(f"photos:tree:row:{rid}"); time.sleep(3); return True
+            menu_click(s, f"photos:tree:row:{rid}"); time.sleep(3); return True
         shared = next((r for r, n in zip(tree().get("rows") or [], tree().get("notes") or []) if "bob" in n.lower()), None)
         rec("8 open bob's folder", shared is not None and open_row(shared), str(shared))
         h = head(); s.shot(f"{br}-{w}-viewonly")
@@ -100,7 +113,8 @@ def main():
         rec("count line has both counts", open_row("ada/Holidays") and "with subfolders" in (head().get("count") or "") and "in this folder" in (head().get("count") or ""), str(head()))
         rec("links: My files row opens the picture folders", open_row("ada") and tree().get("selected") == "ada" and (s.snapshot("home.photos") or {}).get("total", 0) > 0, str(tree().get("selected")))
         s.shot(f"{br}-{w}-myfiles")
-        # smoke: click the content, type in the search box, wheel-scroll.
+        # smoke: in a Photos folder with pictures (My files itself is not a Photos folder in the seed).
+        rec("smoke: Holidays opened for the smoke", open_row("ada/Holidays") and tree().get("selected") == "ada/Holidays", str(tree().get("selected")))
         r0 = s.snapshot("home.photos") or {}
         s.click_text("workspace:search"); s.pg.keyboard.type("zz"); time.sleep(2)
         rec("smoke: typed into search", (s.snapshot("home.photos") or {}).get("query") == "zz", str((s.snapshot("home.photos") or {}).get("query")))

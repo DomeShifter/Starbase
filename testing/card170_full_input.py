@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-01T23:51:07Z
+# Last updated: 2026-12-02T01:46:35Z
 """Real-input check, card 170 (all 7 steps), acceptance 1-12 of card170-sidemenu-spec, both apps.
 Not yet run by the build helper (step 7): the verify helper runs it.
 Seed first: testing/card170_seed.py URL (ada = owner; bob's "Bob trip" shared with ada as viewer).
@@ -17,7 +17,7 @@ Runs, in order:
       5 at 960 (260 px column) a long folder name ends in "…" and its count is fully inside the column.
       7 an unreachable folder row says "Can't reach this folder" (only when the server has one; else SKIP).
       8 Bob trip (view-only): "Can view" chip, the banner, Share greyed; New greyed and a click opens nothing.
-  smoke: wheel-scroll the file list.
+  smoke: asserted in part A's scripts (click, type, wheel-scroll; no always-pass check here).
 """
 import os, subprocess, sys, time
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
@@ -103,9 +103,7 @@ def main():
         rec("7c 640 New at the top of the drawer", n and row and n[1] < row[1], [n, row])
         s.shot("card170-full-drawer-640")
         s.pg.keyboard.press("Escape"); time.sleep(1)
-        # smoke: wheel the content.
-        s.pg.mouse.move(800, 400); s.pg.mouse.wheel(0, 400); time.sleep(1)
-        rec("smoke wheel-scroll", True)
+        # smoke (click, type, wheel, each asserted) runs in part A: card170_drive_menu_input + card170_photos_menu_input.
     print(f"{sum(res)}/{len(res)} passed", flush=True)
     sys.exit(0 if res and all(res) else 1)
 

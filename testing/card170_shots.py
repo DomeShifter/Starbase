@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T00:28:43Z
+# Last updated: 2026-12-02T01:36:16Z
 """Live screenshots of Drive and Photos in the states of the card 170 full mockup set
 (~/.cache/mockups/card170-sidemenu/full), for side-by-side comparison. Seed first: card170_seed.py.
 Local: card170_shots.py URL OUTDIR  (ships itself to CT105 and pulls the shots into OUTDIR).
@@ -25,7 +25,8 @@ FRAMES = [
 
 
 def shoot(base, theme, frames, user="ada"):
-    with Session("chromium", base=base, theme=theme) as s:
+    br = os.environ.get("BROWSER") or "chromium"
+    with Session(br, base=base, theme=theme) as s:
         tg = lambda: s.snapshot("targets") or {}
         s.sign_in(user)
         for f, app, _, w, h, what in frames:
@@ -34,7 +35,7 @@ def shoot(base, theme, frames, user="ada"):
             p = "photos" if app == "photos" else "drive"
             if what == "loading":  # frame 14: shoot the first frames, before the counts arrive
                 s.hook("home:photos", on=True); time.sleep(0.3)
-                s.shot(f"live-{f}-{theme}"); print("shot", f, flush=True); continue
+                s.shot(f"live-{f}-{theme}-{br}"); print("shot", f, flush=True); continue
             # the Photos switch is remembered across reloads: set it for every frame (04/05 were Photos)
             s.hook("home:photos", on=app == "photos"); time.sleep(3 if app == "photos" else 1)
             if w < 760:
@@ -62,7 +63,7 @@ def shoot(base, theme, frames, user="ada"):
             elif what == "bin":
                 s.click_text("drive:menu:view:bin"); time.sleep(3)
             s.pg.mouse.move(w - 5, h - 5); time.sleep(1)
-            s.shot(f"live-{f}-{theme}")
+            s.shot(f"live-{f}-{theme}-{br}")
             print("shot", f, app, theme, w, what, flush=True)
             if os.environ.get("DUMP"):  # the tree/header state, for checking a frame without a picture
                 print("tree", f, json.dumps(s.snapshot("home.tree"))[:1500], flush=True)
@@ -72,7 +73,7 @@ def main():
     a = [x for x in sys.argv[1:] if x != "--remote"]
     if "--remote" not in sys.argv:
         sys.exit(starbase_ui.ship_and_run(os.path.abspath(__file__), a[:1], "/tmp/c170u-shots", shots_to=a[1],
-                                         env=f"FRAMES={os.environ.get('FRAMES', '')} DUMP={os.environ.get('DUMP', '')}"))
+                                         env=f"BROWSER={os.environ.get('BROWSER', '')} FRAMES={os.environ.get('FRAMES', '')} DUMP={os.environ.get('DUMP', '')}"))
     base = a[0]
     only = os.environ.get("FRAMES", "").split(",") if os.environ.get("FRAMES") else None
     pick = [x for x in FRAMES if not only or x[0] in only]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T00:23:45Z
+# Last updated: 2026-12-02T01:58:26Z
 """Real-input check, card 170 step 5: Drive's left column is the shared side menu.
 Seed first: testing/card170_seed.py (ada = server owner; bob's "Bob trip" shared view-only with ada).
 The script itself makes ada/Deep/Tax/2026 (three levels) through the app's API.
@@ -22,6 +22,19 @@ Checks (test hook home.tree; a missing field is a FAIL):
 import json, os, sys, time
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 from starbase_ui import Session
+
+
+def menu_click(s, key):
+    """Click a side-menu row: wheel-scroll the FOLDER PART (not the page centre) until the row is in it, then re-read
+    the spot until two reads agree (the scroll eases), so the click never lands on a stale rect."""
+    H = s.pg.evaluate("innerHeight"); clip = (0, 130, 270, int(H * 0.55))
+    s.reach(key, clip, tries=40); time.sleep(1)
+    prev = None
+    for _ in range(6):
+        cur = s.reach(key, clip)
+        if cur == prev: break
+        prev = cur; time.sleep(0.5)
+    s.click_xy(*cur)
 
 
 def main():
@@ -95,7 +108,7 @@ def main():
         open_menu()
         deep = "m:ada/Deep/Tax/2026"
         if f"drive:tree:row:{deep}" in tg():
-            s.click_text(f"drive:tree:row:{deep}"); time.sleep(3)
+            menu_click(s, f"drive:tree:row:{deep}"); time.sleep(3)
         rec("3 2026 opened and highlighted", tree().get("selected") == deep, tree().get("selected"))
         s.shot(f"card170-drive-folder-{br}-{w}-{theme}")
         open_menu()
@@ -129,10 +142,10 @@ def main():
             if row and row.startswith("m:ada/") and "drive:tree:toggle:m:ada" in tg() and "m:ada" not in (tree().get("expanded") or []):
                 s.click_text("drive:tree:toggle:m:ada"); time.sleep(2); open_menu()
             if row and f"drive:tree:row:{row}" in tg():
-                s.click_text(f"drive:tree:row:{row}"); time.sleep(3)
+                menu_click(s, f"drive:tree:row:{row}"); time.sleep(3)
             hd = tree().get("head") or {}
             if want_chip == "Can view":
-                rec("10 view-only: chip Can view, Share off with a reason", hd.get("chip") == "Can view" and tree().get("share_blocked") is True and bool(hd.get("reason")), [row, hd, tree().get("share_blocked")])
+                rec("10 view-only: chip Can view, Share off with a reason", hd.get("chip") == "Can view" and bool(tree().get("share_blocked")) and bool(hd.get("reason")), [row, hd, tree().get("share_blocked")])
                 s.shot(f"card170-drive-viewonly-{br}-{w}-{theme}")
             else:
                 rec("10 empty folder: chip Empty", hd.get("chip") == "Empty", [row, hd])
@@ -143,8 +156,10 @@ def main():
         for row in ["m:ada", "m:ada/Deep", "m:ada/Deep/Tax"]:
             if "drive:tree:row:" + deep not in tg() and "drive:tree:toggle:" + row in tg() and row not in (tree().get("expanded") or []):
                 s.click_text("drive:tree:toggle:" + row); time.sleep(1.5)
+        rec("smoke: test folder row in the menu", "drive:tree:row:" + deep in tg(), [tree().get("expanded"), [k for k in tg() if "Deep" in k][:6]])
         if "drive:tree:row:" + deep in tg():
-            s.click_text("drive:tree:row:" + deep); time.sleep(3)
+            menu_click(s, "drive:tree:row:" + deep); time.sleep(3)
+        rec("smoke: test folder opened", (tree().get("selected") or "") == deep, tree().get("selected"))
         if narrow and "drive:menu:close" in tg():
             s.pg.keyboard.press("Escape"); time.sleep(1)
         items = sorted(k for k in tg() if k.startswith("item:"))
