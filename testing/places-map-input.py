@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Real-input check of the Photos > Places map (card 127 step 6): the List | Map switch at the map's
-top right, round + / - / fit-all buttons in its bottom-right corner, markers with a count badge,
+"""Real-input check of the Photos > Places map (card 127 step 6): the List | Map switch (the shared one, on
+the Places title row since card 181), round + / - / fit-all buttons in its bottom-right corner, markers with a count badge,
 wheel zoom, click on a marker, typing in the search box. Photos is dark only.
 Seed first:  python3 -I testing/seed.py --url <URL> --password adapassword --set gps
 Run:         testing/places-map-input.py <URL> --browser chromium   (then --browser firefox)
@@ -35,7 +35,9 @@ def main():
     S.shot(f"{p}-1-map")
     view = m()["view"]
     sw, zi, zo, fit = ctl("switch"), ctl("zoom-in"), ctl("zoom-out"), ctl("fit-all")
-    rec("switch is at the map's top right", sw and sw[0] + sw[2] > view[0] + view[2] - 30 and sw[1] < view[1] + 30, f"{sw} in {view}")
+    t = m().get("title")
+    rec("switch is on the title row, right end, above the map (card 181)", sw and t and sw[1] + sw[3] <= view[1] + 1
+        and abs((sw[1] + sw[3] / 2) - (t[1] + t[3] / 2)) <= 2 and sw[0] + sw[2] > view[0] + view[2] - 30, f"{sw} title {t} map {view}")
     rec("round buttons are stacked bottom right", all((zi, zo, fit)) and zi[1] < zo[1] < fit[1] and zi[0] > view[0] + view[2] - 60 and fit[1] + fit[3] > view[1] + view[3] - 40, f"{zi} {zo} {fit}")
     rec("no old text pills", "pill-Fit all" not in (S.snapshot().get("targets") or {}))
     rec("markers carry badge only when grouped", all(s["badge"] == (s["count"] > 1) for s in m()["stacks"]))

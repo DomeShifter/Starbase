@@ -205,10 +205,8 @@ pub mod current {
         pub const MAP_MARKER: Hex = 0x5F6368;
         /// The red pin of a single place.
         pub const MAP_PIN: Hex = 0xEA4335;
-        /// The dark, slightly see-through bar behind the List | Map switch, round buttons and the top strip.
+        /// The dark, slightly see-through disc behind the round map buttons and the top strip.
         pub const MAP_SCRIM: Rgba = [0x10, 0x11, 0x14, 235];
-        /// The lit half of the List | Map switch.
-        pub const MAP_SWITCH_LIT: Rgba = [255, 255, 255, 24];
         /// A faint dark wash over a picture on the map list tile.
         pub const MAP_TILE_SHADE: Rgba = [0, 0, 0, 40];
         pub const LOADING: Hex = 0xE8EAED;
