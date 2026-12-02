@@ -865,48 +865,48 @@ impl PhotoMode {
         });
         let look = house::house_look();
         let mut answer = None;
-        // One even row: top-aligned (a centred wrapping row set each card lower than the last)
-        // and every card as tall as the tallest one last frame.
+        // Tidy rows of equal cards, tops aligned: as many as fit, each wide enough that its words
+        // never wrap a letter at a time (a 3rd card squeezed at the edge did), the rest on the
+        // next row; every card as tall as the tallest one last frame.
         let (want, mut tallest) = (self.alb.ppl.same_h, 0.0_f32);
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
-            ui.spacing_mut().item_spacing = vec2(house::M, house::M);
-            for (k, q) in qs.iter().take(if all { qs.len() } else { cap }).enumerate() {
-                let card = starbase_design::ui::question_card(&look).show(ui, |ui| {
-                    ui.set_min_height(want);
-                    let inner = ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = house::M;
-                        let (r, _) = ui.allocate_exact_size(vec2(2.0 * SAME_FACE + house::M, SAME_FACE), Sense::hover());
-                        house::target(ctx, &format!("people:same-faces:{k}"), r);
-                        let p = ui.painter_at(r);
-                        let rad = SAME_FACE / 2.0;
-                        // The person's face first, then the group asked about (as the mockup).
-                        self.face_ui(ctx, store, &p, (&q.b.id, &q.b.v, q.b.bx), Some(q.b.face), r.left_center() + vec2(rad, 0.0), rad);
-                        self.face_ui(ctx, store, &p, (&q.a.id, &q.a.v, q.a.bx), Some(q.a.face), r.right_center() - vec2(rad, 0.0), rad);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            starbase_design::ui::question_words(ui, &look, &same_words(&q.name), &pictures(q.count));
-                            ui.add_space(house::XS);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = house::XS + 2.0;
-                                for (label, yes) in [("Yes", true), ("No", false)] {
-                                    let b = if yes { ui.add(house::primary(label)) } else { ui.add(house::secondary(label)) };
-                                    let name = format!("people:same-{}", label.to_lowercase());
-                                    house::target(ctx, &format!("{name}:{k}"), b.rect);
-                                    if k == 0 {
-                                        house::target(ctx, &name, b.rect);
-                                    }
-                                    if b.clicked() {
-                                        answer = Some((q.clone(), yes));
-                                    }
-                                }
-                            });
-                        });
+        let shown: Vec<&Question> = qs.iter().take(if all { qs.len() } else { cap }).collect();
+        let cards = starbase_design::ui::question_cards(ui, &look, shown.len(), SAME_CARD_MIN, |ui, k| {
+            let q = shown[k];
+            ui.set_min_height(want);
+            let inner = ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = house::M;
+                let (r, _) = ui.allocate_exact_size(vec2(2.0 * SAME_FACE + house::M, SAME_FACE), Sense::hover());
+                house::target(ctx, &format!("people:same-faces:{k}"), r);
+                let p = ui.painter_at(r);
+                let rad = SAME_FACE / 2.0;
+                // The person's face first, then the group asked about (as the mockup).
+                self.face_ui(ctx, store, &p, (&q.b.id, &q.b.v, q.b.bx), Some(q.b.face), r.left_center() + vec2(rad, 0.0), rad);
+                self.face_ui(ctx, store, &p, (&q.a.id, &q.a.v, q.a.bx), Some(q.a.face), r.right_center() - vec2(rad, 0.0), rad);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    starbase_design::ui::question_words(ui, &look, &same_words(&q.name), &pictures(q.count));
+                    ui.add_space(house::XS);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = house::XS + 2.0;
+                        for (label, yes) in [("Yes", true), ("No", false)] {
+                            let b = if yes { ui.add(house::primary(label)) } else { ui.add(house::secondary(label)) };
+                            let name = format!("people:same-{}", label.to_lowercase());
+                            house::target(ctx, &format!("{name}:{k}"), b.rect);
+                            if k == 0 {
+                                house::target(ctx, &name, b.rect);
+                            }
+                            if b.clicked() {
+                                answer = Some((q.clone(), yes));
+                            }
+                        }
                     });
-                    tallest = tallest.max(inner.response.rect.height());
                 });
-                house::target(ctx, &format!("people:same-card:{k}"), card.response.rect);
-            }
+            });
+            tallest = tallest.max(inner.response.rect.height());
         });
+        for (k, card) in cards.iter().enumerate() {
+            house::target(ctx, &format!("people:same-card:{k}"), card.rect);
+        }
         if (tallest - want).abs() > 0.5 {
             self.alb.ppl.same_h = tallest;
             ctx.request_repaint();
@@ -1204,6 +1204,8 @@ const SAME_FACE: f32 = 64.0;
 const QUESTIONS: usize = 20;
 /// "Same person?" cards shown before "See all": three on a wide page, one on a narrow one.
 const SAME_WIDE: usize = 3;
+/// A "Same person?" card's narrowest width: two faces, "Is this James Moss?" and Yes / No.
+const SAME_CARD_MIN: f32 = 340.0;
 /// Rows of Not named yet cards shown before "See all".
 const UNNAMED_ROWS: usize = 2;
 /// The one word for hiding a person, group or face ("Hidden people" at the bottom).
@@ -1308,9 +1310,10 @@ fn who_label(name: &str) -> &str {
     if name.trim().is_empty() { "this person" } else { name }
 }
 
-/// A "Same person?" card's question: "Is this Sam?".
+/// A "Same person?" card's question: "Is this Sam?", or "Same person?" when not named yet
+/// ("Is this this person?" read badly).
 fn same_words(name: &str) -> String {
-    format!("Is this {}?", who_label(name))
+    if name.trim().is_empty() { "Same person?".to_string() } else { format!("Is this {name}?") }
 }
 
 /// "1 picture", "5 pictures".
@@ -1589,6 +1592,7 @@ mod tests {
         assert_eq!(named.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["p2", "p1"]);
         assert_eq!(groups.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["g2", "g1"]);
         assert_eq!(same_words("Sam"), "Is this Sam?");
+        assert_eq!(same_words(" "), "Same person?");
         assert_eq!((HIDE, SHOW_AGAIN), ("Hide", "Show again"));
     }
 

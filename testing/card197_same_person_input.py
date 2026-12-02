@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T20:41:37Z
+# Last updated: 2026-12-02T22:03:32Z
 """Real-input check of card 197 (+186): Photos > People "Same person?" boxes. NOT run by the build helper.
 Usage: card197_same_person_input.py URL [--browser chromium|firefox] [--user U --password P]
 Needs 3+ "Same person?" questions for the account (seed as for card182_people_merge_input.py; fewer = FAIL, say so).
 Per width 1280 then 960: Drive > Photos > People (photos:menu:view:people).
- 1. Layout: every people:same-card:K has the same top y (+-1 px) and the same height (+-1 px)  (card 186).
+ 1. Layout: people:same-card:K boxes, per row the same top y (+-1 px); all the same height and width (+-1 px),
+    >= 300 px wide, <= 160 px tall (no letter-per-line text), none past the window's right edge (card 186/197).
+    Unnamed suggestion reads "Same person?" (look at the shot), never "Is this this person?".
  2. Yes twice fast on card 0 (people:same-yes:0, two clicks 80 ms apart, same spot): the box is gone at once
     (home.photos.people.questions one less, its face in people.answered, within 0.5 s); no red message
     (home.photos.error stays null for 6 s); "Merged ... · Undo" bar shows.
@@ -50,9 +52,20 @@ def main():
                 rec(f"{w} {when}: card rects", False, f"cards {ks} sizes missing"); return
             cs = [(t[k][0], t[k][1], sz[k][0], sz[k][1]) for k in ks]
             tops = [c[1] - c[3] / 2 for c in cs]
-            hs = [c[3] for c in cs]
-            rec(f"{w} {when}: boxes top-aligned", cs and max(tops) - min(tops) <= 1, tops)
+            hs, ws = [c[3] for c in cs], [c[2] for c in cs]
+            rights = [c[0] + c[2] / 2 for c in cs]
+            # Cards may wrap onto a 2nd row (narrow page): each row top-aligned, cards in order.
+            rows = []
+            for top in tops:
+                if rows and abs(top - rows[-1][0]) <= 1: rows[-1].append(top)
+                else: rows.append([top])
+            rec(f"{w} {when}: boxes top-aligned per row", cs and all(max(r) - min(r) <= 1 for r in rows), tops)
             rec(f"{w} {when}: boxes equal height", cs and max(hs) - min(hs) <= 1, hs)
+            # Design (card 197 design fail): equal widths, never squeezed (letter-per-line text made
+            # them 438 px tall), never past the window's right edge.
+            rec(f"{w} {when}: boxes equal width, >= 300 px", cs and max(ws) - min(ws) <= 1 and min(ws) >= min(300, w - 40), ws)
+            rec(f"{w} {when}: boxes short (no letter-per-line text)", cs and max(hs) <= 160, hs)
+            rec(f"{w} {when}: no box past the right edge", cs and max(rights) <= w, rights)
         def no_red(w, what):
             ok = not wait(lambda: err() is not None, 6)
             rec(f"{w} {what}: no red message", ok, err())
