@@ -47,9 +47,24 @@ def box(s, name):
 
 
 def bar(s):
-    top = snap(s, "home.top") or {}
-    return {"search": top.get("search") or box(s, "workspace:search"), "edge": top.get("panel_edge"),
+    top = snap(s, "home.top")
+    if not top:
+        check(False, "test hook home.top missing (no silent pass)")
+        top = {}
+    return {"search": top.get("search"), "edge": top.get("panel_edge"),
             "logo": box(s, "workspace:switch"), "avatar": box(s, "account:avatar"), "app": top.get("app")}
+
+
+def same_place(b, w, where, t, ref):
+    """This Drive screen's search box sits where My files' did (and at the panel edge)."""
+    check(t["app"] == "drive", f"{b} {w} {where}: top bar drawn by the shared bar as drive ({t['app']})")
+    check(near(t["search"], ref["search"]), f"{b} {w} {where}: search {t['search']} == My files {ref['search']}")
+    check(bool(t["search"]) and t["edge"] is not None and abs(t["search"][0] - t["edge"]) <= 1,
+          f"{b} {w} {where}: search x {t['search'] and t['search'][0]} == panel edge {t['edge']}")
+
+
+def items(s):
+    return {k: v for k, v in snap(s, "targets").items() if k.startswith("item:")}
 
 
 def near(a, b):
@@ -64,10 +79,9 @@ def run(s, b, w):
     s.hook("home:photos", on=True); time.sleep(3)
     p = bar(s); s.shot(f"c200-{b}-{w}-photos")
     print(f"PHOTOS {b} {w}: {p}", flush=True)
-    edge = p["edge"] or (p["search"] or [None])[0]  # Photos lines up with the panel (audit 2026-12-02)
     for app, t in (("drive", d), ("photos", p)):
-        sb = t["search"]
-        check(bool(sb) and t["app"] in (app, None), f"{b} {w} {app}: search box drawn by the shared bar ({t['app']})")
+        sb, edge = t["search"], t["edge"]
+        check(bool(sb) and t["app"] == app, f"{b} {w} {app}: search box drawn by the shared bar ({t['app']})")
         check(bool(sb) and edge is not None and abs(sb[0] - edge) <= 1, f"{b} {w} {app}: search x {sb and sb[0]} == panel edge {edge}")
         check(bool(sb) and abs(sb[3] - 48) <= 1, f"{b} {w} {app}: search height {sb and sb[3]} == 48")
     check(near(d["search"], p["search"]), f"{b} {w}: Drive search {d['search']} == Photos search {p['search']}")
@@ -81,12 +95,43 @@ def run(s, b, w):
     s.hook("home:photos", on=False); time.sleep(2.5)
     s.click_text("drive:search"); s.key("a"); time.sleep(1.5)
     check("drive:search:clear" in snap(s, "targets"), f"{b} {w}: typing in Drive's search box shows its clear X")
+    check(snap(s, "home.search") == "a", f"{b} {w}: Drive search text is 'a' ({snap(s, 'home.search')!r})")
     s.key("BackSpace"); time.sleep(1)
-    sb = d["search"] or [w / 2, 100, 0, 0]
-    s._at(sb[0] + 200, 400)
-    for _ in range(3):
-        subprocess.run(["xdotool", "click", "5"], check=True); time.sleep(0.2)
-    s.shot(f"c200-{b}-{w}-scrolled")
+    check(s.snapshot("home.search") == "", f"{b} {w}: Backspace cleared Drive search ({snap(s, 'home.search')!r}, focus {snap(s, 'focus')!r})")
+    # Wheel-scroll the file list (seeded with 30+ folders): the first row moves up.
+    rows = items(s)
+    check(len(rows) >= 10, f"{b} {w}: Drive lists {len(rows)} rows (need 10+, seed scroll-NN folders)")
+    if rows:
+        k = min(rows, key=lambda n: rows[n][1]); y0 = rows[k][1]
+        s._at(d["search"][0] + 200 if d["search"] else w / 2, 450)
+        for _ in range(4):
+            subprocess.run(["xdotool", "click", "5"], check=True); time.sleep(0.2)
+        time.sleep(1); y1 = (items(s).get(k) or [0, y0])[1]
+        check(y1 < y0 - 20, f"{b} {w}: wheel scrolled the list ({k} y {y0} -> {y1})")
+        s.shot(f"c200-{b}-{w}-scrolled")
+    # + New opens its menu, the bar does not move.
+    s.click_text("drive:menu:new"); time.sleep(1.2)
+    check(bool(snap(s, "home.new").get("menu_open")), f"{b} {w}: + New opens its menu")
+    s.shot(f"c200-{b}-{w}-new"); s.key("Escape"); time.sleep(1)
+    check(not snap(s, "home.new").get("menu_open"), f"{b} {w}: Escape closes the + New menu")
+    # Open a folder (real double-click), then Starred and Bin: the search box stays put.
+    s.hook("home:folder", path="ada"); time.sleep(2)
+    s._at(w / 2 + 100, 450)
+    for _ in range(12):
+        subprocess.run(["xdotool", "click", "4"], check=True); time.sleep(0.15)
+    time.sleep(1.5)
+    vis = {k: v for k, v in items(s).items() if k[5:] in ("Archive", "Budgets", "Photos") and 200 < v[1] < 700}
+    check(bool(vis), f"{b} {w}: a folder row is visible after scrolling back up ({list(items(s))[:4]})")
+    k = min(vis, key=lambda n: vis[n][1]) if vis else "item:Archive"
+    s.double_click_text(k, settle=2.5)
+    crumbs = snap(s, "home.crumbs") or []
+    check(bool(crumbs) and crumbs[-1] == k[5:], f"{b} {w}: double-click opened {k[5:]} ({crumbs})")
+    same_place(b, w, "folder", bar(s), d); s.shot(f"c200-{b}-{w}-folder")
+    for where in ("starred", "bin"):
+        s.hook("home:" + where); time.sleep(2.5)
+        same_place(b, w, where, bar(s), d)
+    s.shot(f"c200-{b}-{w}-bin")
+    s.hook("home:folder", path="ada"); time.sleep(1.5)
 
 
 def main():
