@@ -182,11 +182,18 @@ pub(super) fn panel_edge(window: f32) -> Option<f32> {
     (window >= crate::foldertree::DRAWER_BELOW).then(|| crate::foldertree::left_width(window))
 }
 
-/// Moves the top bar's cursor to [`panel_edge`] (Photos; Drive keeps its own spacing).
+/// Moves the top bar's cursor to [`panel_edge`] (the shared Drive and Photos top bar, card 200).
 pub(super) fn to_panel_edge(ui: &mut Ui) {
     if let Some(x) = panel_edge(ui.ctx().content_rect().width()) {
         ui.add_space((x - ui.cursor().left()).max(0.0));
     }
+}
+
+const SEARCH_RECT: &str = "header_search_rect";
+
+/// The round search bar last drawn by [`search`] (None while the narrow window shows only its icon).
+pub(super) fn last_search_rect(ctx: &egui::Context) -> Option<egui::Rect> {
+    ctx.data(|d| d.get_temp::<Option<egui::Rect>>(egui::Id::unique(SEARCH_RECT))).flatten()
 }
 
 /// The search box; returns the text field's response (Photos hangs its suggestions under it).
@@ -204,6 +211,7 @@ pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &st
             let b = house::icon_button(ui, "search", hint, false);
             house::target(ui.ctx(), target, b.rect);
             house::target(ui.ctx(), "workspace:search", b.rect);
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(SEARCH_RECT), None::<egui::Rect>));
             if b.clicked() {
                 ui.ctx().data_mut(|d| d.insert_temp(open_id, true));
                 ui.ctx().memory_mut(|m| m.request_focus(field_id));
@@ -217,6 +225,7 @@ pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &st
     let reserve = if room < 770.0 { 218.0 } else { 490.0 };
     let width = (room - reserve).clamp(100.0, 600.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, 48.0), egui::Sense::hover());
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(SEARCH_RECT), Some(rect)));
     let mut search = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
     // Room for the clear X at the end while there is text (card 181 mockup F5).
     let clear_room = if text.is_empty() { 0.0 } else { starbase_design::ui::SEARCH_CLEAR + house::S };
