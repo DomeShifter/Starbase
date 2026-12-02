@@ -932,9 +932,7 @@ impl PhotoMode {
                         match same_reply(s) {
                             SameReply::Done if yes => Got::Merged(v, words, name),
                             SameReply::Done | SameReply::AlreadyDone => Got::PersonIs(None),
-                            SameReply::Refused => {
-                                Got::SameRefused(face, v["error"].as_str().map_or(format!("The server said {s}."), str::to_string))
-                            }
+                            SameReply::Refused => Got::SameRefused(face, v["error"].as_str().map_or(format!("The server said {s}."), str::to_string)),
                         }
                     }
                     Err(e) => Got::SameRefused(face, e),
@@ -1538,7 +1536,7 @@ mod tests {
         // A list asked before the answer landed still has it: it stays gone (no second click).
         p.take(&listed(&[1, 2, 3]));
         assert_eq!(p.questions.iter().map(|q| q.face).collect::<Vec<_>>(), [1, 3]);
-        assert_eq!(p.test_state()["answered"], json!([2]));
+        assert_eq!(p.answered.keys().copied().collect::<Vec<_>>(), [2]);
         // Refused for another reason: it comes back, first, and is no longer hidden.
         p.answer_refused(2);
         assert_eq!(p.questions.iter().map(|q| q.face).collect::<Vec<_>>(), [2, 1, 3]);
