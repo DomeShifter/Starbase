@@ -546,7 +546,7 @@ impl Home {
 
     /// Counts beside the views when known (card 170 D2): All photos, Favourites, Albums, People.
     fn photo_view_counts(&self) -> Vec<Option<u64>> {
-        let total = self.photos.counts.as_ref().map(|c| c.values().sum::<u64>());
+        let total = library_total(self.photos.counts.as_ref());
         let alb = &self.photos.alb;
         view_rows()
             .iter()
@@ -555,6 +555,14 @@ impl Home {
                 _ => alb.view_count(*tab),
             })
             .collect()
+    }
+
+    /// The side-menu counts for the test hook: row key -> number (null while not loaded).
+    #[cfg(target_arch = "wasm32")]
+    pub(in crate::home) fn photo_menu_counts_json(&self) -> serde_json::Value {
+        let m: serde_json::Map<String, serde_json::Value> =
+            view_rows().iter().zip(self.photo_view_counts()).map(|((_, key, ..), n)| (key.to_string(), serde_json::json!(n))).collect();
+        serde_json::Value::Object(m)
     }
 
     /// A view row was clicked: All photos is the whole library, the others their own page.
@@ -749,7 +757,9 @@ impl Home {
         let owner = (!library && self.access_of(&current) == foldertree::Access::CanView).then(|| self.folder_owner(&current));
         let who = owner.as_ref().map_or(foldertree::Who::Me, |o| foldertree::Who::Owner(o.as_deref()));
         let count = if library {
-            Some(library_count(all.unwrap_or(self.photos.pics.len() as u64)))
+            // The whole library, every added folder too (not only My files): the same number as
+            // the All photos row in the side menu (card 170 frame 15).
+            Some(library_count(library_total(counts).unwrap_or(self.photos.pics.len() as u64)))
         } else {
             counted.then(|| foldertree::count_line(side, here, all, ("picture", "pictures"), who))
         };
@@ -818,6 +828,12 @@ impl Shell {
     }
 }
 
+/// Pictures in the whole library (All photos): every folder the listing holds, including folders
+/// added to the library from outside My files. None until the library listing has loaded.
+pub(in crate::home) fn library_total(counts: Option<&BTreeMap<String, u64>>) -> Option<u64> {
+    counts.map(|c| c.values().sum())
+}
+
 /// All photos' count, on the header row beside the rest (card 170 mockup frame 15).
 fn library_count(n: u64) -> String {
     format!("{} {}", foldertree::thousands(n), if n == 1 { "picture" } else { "pictures" })
@@ -829,6 +845,15 @@ mod card170_count_tests {
     fn all_photos_count_is_one_header_line() {
         assert_eq!(super::library_count(1), "1 picture");
         assert!(super::library_count(18730).ends_with(" pictures"));
+    }
+
+    /// Frame 15: the header and the side menu's All photos row count the same thing, the whole
+    /// library, including a folder added from outside My files (was 126 vs 130).
+    #[test]
+    fn all_photos_counts_folders_outside_my_files() {
+        let c: std::collections::BTreeMap<String, u64> = [("ada/Pictures".to_string(), 126), ("bob/Shared 01".to_string(), 4)].into_iter().collect();
+        assert_eq!(super::library_total(Some(&c)), Some(130));
+        assert_eq!(super::library_total(None), None, "no number before the library has loaded");
     }
 }
 
