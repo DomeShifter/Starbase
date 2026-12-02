@@ -70,6 +70,10 @@ def main():
         rec("C2 no loading-tiles target after load", "photos:loading-tiles" not in tg(), "")
         mc2 = ph().get("menu_counts") or {}
         rec("C2 frame 14: All photos count shown after load", isinstance(mc2.get("all", mc2.get("photos")), int) and mc2.get("all", mc2.get("photos")) > 0, mc2)
+        # Frame 15 (c170u-I): Favourites has its count once the library loaded, without opening Favourites
+        # (a number, not null; never opened in this session, so the tab is still All photos).
+        rec("C2 frame 15: Favourites count shown without opening Favourites",
+            isinstance(mc2.get("favourites"), int) and ph().get("tab") != "favourites", mc2)
     # ---- B1 + B4
     with Session(br, base=base, theme="dark") as s:
         tg = lambda: s.snapshot("targets") or {}

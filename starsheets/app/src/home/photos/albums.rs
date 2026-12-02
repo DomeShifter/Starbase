@@ -432,9 +432,21 @@ impl Albums {
         for p in self.fav_lib.iter_mut().filter(|p| ids.contains(&p.id)) {
             p.starred = on;
         }
-        if self.asked_favs {
+        if self.got_favs {
             self.fav = favourites_card(&self.fav_lib);
         }
+    }
+
+    /// The whole library arrived (All photos, or the listing behind the tree's counts): the
+    /// Favourites count and cover come from it, so the side menu shows that number at once,
+    /// with no request of its own (card 170 frame 15). `newest_first` is the listing's order.
+    pub(super) fn take_library(&mut self, mut pics: Vec<super::Pic>, newest_first: bool) {
+        if !newest_first {
+            pics.reverse();
+        }
+        self.fav_lib = pics;
+        self.fav = favourites_card(&self.fav_lib);
+        self.got_favs = true;
     }
 
     /// The albums holding a picture (from the list asked for at start and after every change).
@@ -1158,6 +1170,25 @@ mod tests {
         for t in [Tab::Albums, Tab::Favourites, Tab::People] {
             assert_eq!(a.view_count(t), Some(0), "{t:?} loaded and empty");
         }
+    }
+
+    /// Frame 15: the Favourites count shows once the library has loaded, before the Favourites
+    /// page is ever opened (no number while loading); the cover is the newest starred picture
+    /// whichever order the listing came in, and a star click moves the count.
+    #[test]
+    fn favourites_count_comes_with_the_library() {
+        let pic = |id: &str, starred: bool| super::super::Pic { id: id.into(), starred, ..Default::default() };
+        let mut a = Albums::default();
+        assert_eq!(a.view_count(Tab::Favourites), None, "no number while loading");
+        // Oldest first (the tree's counts listing): b is the newest starred picture.
+        a.take_library(vec![pic("a", true), pic("x", false), pic("b", true)], false);
+        assert_eq!(a.view_count(Tab::Favourites), Some(2));
+        assert_eq!(a.fav.cover.as_ref().map(|c| c.0.as_str()), Some("b"));
+        a.starred(&["x".to_string()], true);
+        assert_eq!(a.view_count(Tab::Favourites), Some(3), "a star click counts at once");
+        let mut n = Albums::default();
+        n.take_library(vec![pic("c", true), pic("d", true)], true);
+        assert_eq!(n.fav.cover.as_ref().map(|c| c.0.as_str()), Some("c"));
     }
 
     /// At a 640-wide window an album's title row can't hold its buttons next to a long title: the

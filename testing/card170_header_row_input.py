@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T07:23:05Z
-"""Real-input check, card 170 mockup frame 9: the folder header keeps Share on its row at 960.
+# Last updated: 2026-12-02T07:27:25Z
+"""Real-input check, card 170 mockup frames 4 and 9: the folder header keeps the chip and Share on its row at 960 and 640.
 Seed first: testing/card170_seed.py (ada = server owner).
 Usage: card170_header_row_input.py URL [--browser chromium|firefox]
 Signs in as ada, opens Drive at My files (root) and checks, at 1280, 960 and 640 wide:
   1 the header row targets exist (drive:head:title, drive:scope:count, drive:head:chip, drive:share);
-  2 Share sits on the same line as the count line and the chip (y within 6 px) at 1280 and 960;
-  3 Share is inside the window (its centre x < window width);
-  4 at 640 Share is the round icon (narrow target) and still on the chip's line;
+  2 Share sits on the same line as the count line and the chip (y within 6 px) at 1280, 960 and 640;
+  3 Share is inside the files area (its centre x < window width - 24 margin - 30 half button);
+  4 at 640 Share keeps its word (mockup frame 4) and the chip is one line (shot: looked at);
   5 a real click on Share at 960 opens the share dialog (a shot is taken; checked by looking);
   smoke: wheel-scroll the files, type into Search (the search text changes), Escape."""
 import os, sys, time
@@ -35,9 +35,8 @@ def main():
                 continue
             sy, cy, ky = t["drive:share"][1], t["drive:head:chip"][1], t["drive:scope:count"][1]
             rec(f"{w} Share on the chip's line", abs(sy - cy) < 6, f"share y {sy} chip y {cy}")
-            if w != 640:
-                rec(f"{w} Share on the count line", abs(sy - ky) < 6, f"share y {sy} count y {ky}")
-            rec(f"{w} Share inside the window", t["drive:share"][0] < w, f"x {t['drive:share'][0]}")
+            rec(f"{w} Share on the count line", abs(sy - ky) < 6, f"share y {sy} count y {ky}")
+            rec(f"{w} Share inside the files area", t["drive:share"][0] < w - 54, f"x {t['drive:share'][0]}")
             s.shot(f"card170-header-row-{br}-{w}")
             if w == 960:
                 s.click_xy(*t["drive:share"][:2]); time.sleep(1.5)
