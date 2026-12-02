@@ -138,6 +138,14 @@ def layout(s, b, w):
         by_row.setdefault(round(v[1]), []).append(v[0])
     steps = [b2 - a2 for xs in by_row.values() for a2, b2 in zip(sorted(xs), sorted(xs)[1:])]
     check(bool(steps) and min(steps) >= 180 and max(steps) - min(steps) < 1.5, f"{b} {w}: tiles do not overlap, equal gaps {steps}")
+    # Verify 2026-12-02 (640 wide): the "could free" chip ran under "Not duplicates"; the actions must clear it by 8 px
+    # or sit on their own row below it.
+    fr, nd = t.get("look:free:0"), t.get("look:not:0")
+    check(bool(fr and nd and "look:free:0" in sz and "look:not:0" in sz), f"{b} {w}: group 0 'could free' chip and 'Not duplicates' drawn")
+    if fr and nd and "look:free:0" in sz and "look:not:0" in sz:
+        f_right, f_bottom = fr[0] + sz["look:free:0"][0] / 2, fr[1] + sz["look:free:0"][1] / 2
+        n_left, n_top = nd[0] - sz["look:not:0"][0] / 2, nd[1] - sz["look:not:0"][1] / 2
+        check(n_left - f_right >= 8 or n_top >= f_bottom, f"{b} {w}: header actions clear the chips (gap {round(n_left - f_right, 1)}, below {n_top >= f_bottom})")
     badge, p0 = t.get("look:badge:0"), t.get("look:pic:0:0")
     check(bool(badge and p0) and abs(badge[1] - p0[1]) < 60, f"{b} {w}: Best copy badge on the first picture")
     rows = {}
@@ -239,6 +247,7 @@ def main():
                     s.pg.set_viewport_size({"width": w, "height": 900}); time.sleep(2.5)
                     check(bool(look(s).get("groups")) and "look:group:0" in tg(s), f"{b} {w}: groups still drawn")
                     s.shot(f"c199-{b}-{w}-lookalikes")
+                    layout(s, b, w)
                 s.pg.set_viewport_size({"width": 1280, "height": 900}); time.sleep(1.5)
                 actions(s, b)
             smoke(s, b)

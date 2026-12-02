@@ -1093,7 +1093,12 @@ fn tab_chrome(ui: &mut Ui, rect: egui::Rect, r: egui::Response, on: bool, label:
         ui.painter().rect_filled(bar, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, theme::BLUE);
     }
     if r.has_focus() && !r.clicked() {
-        ui.painter().rect_stroke(rect.shrink2(vec2(S, XS)), CornerRadius::same(BUTTON_RADIUS), Stroke::new(2.0, theme::BLUE), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            rect.shrink2(vec2(S, XS)),
+            CornerRadius::same(BUTTON_RADIUS),
+            Stroke::new(2.0, theme::BLUE),
+            egui::StrokeKind::Inside,
+        );
     }
     target(ui.ctx(), &format!("tab:{label}"), rect);
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, label));

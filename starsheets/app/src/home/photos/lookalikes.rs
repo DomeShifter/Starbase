@@ -226,11 +226,12 @@ impl PhotoMode {
             for (gi, g) in groups.iter().enumerate() {
                 let frame = house::card_outlined_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&g.kind).size(house::BODY).strong().color(theme::text()));
-                        let _ = ui.add(starbase_design::ui::chip(look, &format!("{} pictures", g.pics.len()), false));
-                        let _ = ui.add(starbase_design::ui::chip(look, &format!("could free {}", human(g.free())), false));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // The actions sit at the right of the title row while they fit; on a narrow window
+                    // they move to their own row (right-aligned) instead of running over the chips
+                    // (verify 2026-12-02, 640 wide: "could free" ran under "Not duplicates").
+                    let actions = |ui: &mut egui::Ui| -> (Option<Act>, f32) {
+                        let mut act = None;
+                        let inner = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let bn = g.bin_ids().len();
                             let r = if bn == 0 {
                                 ui.add_enabled(false, house::primary_off("Nothing to bin"))
@@ -246,8 +247,34 @@ impl PhotoMode {
                             if r.clicked() {
                                 act = Some(Act::Dismiss(gi));
                             }
+                            r.rect.left()
                         });
+                        (act, inner.response.rect.right() - inner.inner)
+                    };
+                    // Width the actions took last frame (first frame: a generous guess).
+                    let wid = ui.id().with(("look-actions-w", gi));
+                    let need = ui.data(|d| d.get_temp::<f32>(wid)).unwrap_or(280.0);
+                    let mut below = false;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&g.kind).size(house::BODY).strong().color(theme::text()));
+                        let _ = ui.add(starbase_design::ui::chip(look, &format!("{} pictures", g.pics.len()), false));
+                        let r = ui.add(starbase_design::ui::chip(look, &format!("could free {}", human(g.free())), false));
+                        house::target(&ctx, &format!("look:free:{gi}"), r.rect);
+                        if ui.available_width() >= need + house::L {
+                            let (a, w) = actions(ui);
+                            act = act.or(a);
+                            ui.data_mut(|d| d.insert_temp(wid, w));
+                        } else {
+                            below = true;
+                        }
                     });
+                    if below {
+                        ui.horizontal(|ui| {
+                            let (a, w) = actions(ui);
+                            act = act.or(a);
+                            ui.data_mut(|d| d.insert_temp(wid, w));
+                        });
+                    }
                     ui.add_space(house::S);
                     // Tiles wrap onto new rows (shared card_row: how many fit), every tile the same
                     // fixed rows under the picture so the lines sit on one baseline across a row.
