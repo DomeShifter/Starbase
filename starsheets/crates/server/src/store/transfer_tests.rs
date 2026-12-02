@@ -505,3 +505,20 @@ fn at_most_two_jobs_copy_at_once_and_jobs_are_private() {
         let _ = fs::remove_dir_all(d);
     }
 }
+
+#[test]
+fn a_big_file_is_written_to_disk_as_it_goes() {
+    // Unwritten copy data can't be freed: a 100 MB file waits for the disk every 32 MB.
+    let dir = std::env::temp_dir().join(format!("c177-flush-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("big.bin");
+    let data: Vec<u8> = (0..100u32 << 20).map(|i| (i % 251) as u8).collect();
+    fs::write(&src, &data).unwrap();
+    let run = Run::default();
+    copy_file(&src, &dir.join("copy.bin"), &run).unwrap();
+    assert_eq!(run.flushes.load(Relaxed), 3, "100 MB = 3 waits for the disk mid-file");
+    assert!(fs::read(dir.join("copy.bin")).unwrap() == data, "copy is identical");
+    assert_eq!(run.done.load(Relaxed), 100 << 20);
+    let _ = fs::remove_dir_all(&dir);
+}

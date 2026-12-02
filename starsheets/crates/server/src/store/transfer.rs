@@ -29,6 +29,10 @@ const ROUNDS: u32 = 3;
 /// How long a finished job's record is kept, for a page reloaded later to read its result.
 const KEEP_CLOSED: i64 = 86_400;
 const CANCELLED: &str = "Cancelled. Nothing was changed.";
+/// A copy waits for the disk after this much: unwritten copy data can't be freed, so a fast
+/// read and a slow disk filled the server's memory with it until the kernel killed the server
+/// (verify 2026-12-02: 1.2 GB "under writeback" in a 1.5 GB container, requests stalled 60 s first).
+const FLUSH_EVERY: u64 = 32 << 20;
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
@@ -68,6 +72,9 @@ pub(crate) struct Run {
     pub slot_to: AtomicU64,
     /// The disk (st_dev) copied onto: other jobs to it count in the free-space check.
     dev: Mutex<Option<u64>>,
+    /// Tests: how often a copy waited for the disk mid-file.
+    #[cfg(test)]
+    pub(crate) flushes: AtomicU64,
     #[cfg(test)]
     knobs: Mutex<tests::Knobs>,
 }
@@ -200,6 +207,18 @@ pub(crate) fn start(store: &Store, id: &str, mut job: impl Job) -> Arc<Run> {
 
 // ------------------------------------------------------------ copying with progress
 
+/// Waits until what was written is on the disk, then lets the kernel drop both files' cached
+/// pages (they won't be read again by this copy), so a big copy never piles up in memory.
+fn flush(r: &fs::File, w: &fs::File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    w.sync_data()?;
+    for f in [r, w] {
+        // SAFETY: a valid open descriptor; advice only, no memory is touched.
+        unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    }
+    Ok(())
+}
+
 /// One file, in pieces, counting bytes; stops on Cancel. Keeps the modified time and mode.
 fn copy_file(src: &Path, dst: &Path, run: &Run) -> io::Result<()> {
     use std::io::{Read, Write};
@@ -207,6 +226,7 @@ fn copy_file(src: &Path, dst: &Path, run: &Run) -> io::Result<()> {
     let mut r = fs::File::open(src)?;
     let mut w = fs::File::create(dst)?;
     let mut buf = vec![0u8; 1 << 20];
+    let mut unflushed = 0u64;
     loop {
         if run.cancelled() {
             return Err(io::Error::other(CANCELLED));
@@ -219,7 +239,15 @@ fn copy_file(src: &Path, dst: &Path, run: &Run) -> io::Result<()> {
         tests::fault(run, n as u64)?;
         w.write_all(&buf[..n])?;
         run.done.fetch_add(n as u64, Relaxed);
+        unflushed += n as u64;
+        if unflushed >= FLUSH_EVERY {
+            flush(&r, &w)?;
+            unflushed = 0;
+            #[cfg(test)]
+            run.flushes.fetch_add(1, Relaxed);
+        }
     }
+    flush(&r, &w)?;
     drop(w);
     let _ = fs::set_permissions(dst, meta.permissions());
     if let Ok(t) = meta.modified() {
