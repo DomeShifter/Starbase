@@ -3,7 +3,7 @@
 
 Per browser (chromium, firefox) x theme (light, dark) x width (1280, 400):
   Drive, Photos, Notes: right-click the first item -> Move to bin (Delete in Notes) -> bar with text + Undo + x
-  in one spot bottom-left, inside the window -> Undo brings the item back -> delete again, x closes the bar ->
+  in one spot bottom-centre, inside the window -> Undo brings the item back -> delete again, x closes the bar ->
   delete again, the bar hides by itself (~8 s). Smoke: click into main content, type, wheel-scroll, each asserted.
 Docs, Sheets, Slides: version history Restore shows the same bar with Undo; Undo puts the newer version back.
 Run: python3 testing/message-bar-input.py --testn N [--browsers chromium,firefox] [--dump]
@@ -110,7 +110,7 @@ def look_at_bar(s, tag, W, H, places):
     # targets are centre points [x, y]
     check(0 < b[0] < W and 0 < b[1] < H, f"{tag}: bar inside window {b}")
     check(0 < act[0] < W and 0 < x[0] < W and act[1] > H / 2 and x[1] > H / 2, f"{tag}: Undo {act} and x {x} inside window {W}")
-    check(b[1] > H / 2 and (W < 600 or b[0] < W / 2) and act[0] < x[0], f"{tag}: bottom-left {b}")
+    check(b[1] > H / 2 and abs(b[0] - W / 2) < 8 and act[0] < x[0], f"{tag}: bottom-centre {b}")
     places.append((tag, round(b[0]), round(b[1])))
 
 
@@ -134,6 +134,9 @@ def app_flow(s, app, prefix, menu, tag, W, H, places, full=True):
     n0 = count(s, prefix)
     check(n0 >= 3, f"{tag}: seeded items ({n0})")
     name = s.wait_for(lambda: first_name(s, prefix), secs=30)
+    if not name:
+        check(False, f"{tag}: no {prefix}* item on screen after 30 s (nothing seeded?); skipping this app")
+        return
     check(delete_first(s, tag, prefix, menu), f"{tag}: bar after delete")
     pos = name.rsplit(":", 1)[-1].isdigit()  # positional names (tile:0, card:0) can't show "gone"/"back"
     check(pos or name not in targets(s), f"{tag}: {name} gone after delete")
@@ -146,13 +149,14 @@ def app_flow(s, app, prefix, menu, tag, W, H, places, full=True):
     if full:
         name = first_name(s, prefix)
         if delete_first(s, tag, prefix, menu):
-            s.pg.mouse.move(640, 300) if False else None
             s.click_text("message-bar:close")
             check(bool(s.wait_for(lambda: not shown(s), secs=5)), f"{tag}: x closes bar")
             time.sleep(1)
             check(pos or name not in targets(s), f"{tag}: {name} stays deleted after x")
         name = first_name(s, prefix)
         if delete_first(s, tag, prefix, menu):
+            # Hovering keeps the bar up (by design): the menu item can sit over the bottom-centre bar, so move away first.
+            s.pg.mouse.move(40, 120)
             t = time.time()
             gone = s.wait_for(lambda: not shown(s), secs=14)
             check(bool(gone) and 5 <= time.time() - t <= 12, f"{tag}: bar hides itself after {time.time() - t:.1f}s")
@@ -186,17 +190,48 @@ def docs_saved(s, secs=60):
     return False
 
 
+def docs_page_xy(s):
+    """Middle of the first page, read from the Docs hook (shell.pageRects [x, y, w, h])."""
+    r = (s.snapshot("shell.pageRects") or [None])[0]
+    assert r, "docs hook has no pageRects"
+    return r[0] + r[2] / 2, r[1] + min(r[3] / 2, 120)
+
+
+def older_row(s):
+    """The newest older version row in the shared history panel (hook targets history:row-N)."""
+    rows = sorted((n for n in targets(s) if n.startswith("history:row-") and not n.endswith("18446744073709551615")),
+                  key=lambda n: int(n.rsplit("-", 1)[1]))
+    assert len(rows) >= 2, f"history panel lists fewer than two versions: {rows}"
+    return rows[-2]
+
+
+def sheets_cell_xy(s):
+    """Centre of the active cell (Sheets hook activeXY)."""
+    xy = s.snapshot("activeXY")
+    assert xy, "sheets hook has no activeXY"
+    return xy
+
+
+def slides_middle_xy(s):
+    """Slides has no canvas rect in its hook (follow-up): the middle of the window's main area."""
+    v = s.pg.viewport_size
+    return v["width"] / 2, v["height"] * 0.41
+
+
 def docs_restore(s, tag):
     s.open("docs"); time.sleep(3)
-    s.click_xy(640, 420)
+    s.click_xy(*docs_page_xy(s))
     subprocess.run(["xdotool", "type", "--delay", "60", "First"]); docs_saved(s); time.sleep(2)  # version 1
     subprocess.run(["xdotool", "type", "--delay", "60", " second"]); docs_saved(s); time.sleep(2)  # version 2
     x, y = s._locate("save-icon")
     s.click_xy(x, y, settle=3)
     s.shot(f"{tag}-docs-history")
-    s.click_xy(1150, 277, settle=2)  # the older version row in the panel (no per-row hook target)
+    s.click_text(older_row(s), settle=2)
     s.shot(f"{tag}-docs-picked")
-    check("history:restore" in targets(s), f"{tag}: docs history has Restore: {[n for n in targets(s) if 'history' in n]}")
+    ok = "history:restore" in targets(s)
+    check(ok, f"{tag}: docs history has Restore (also missing on main 09c1e8a5: the panel shows the viewer branch, can_restore false): {[n for n in targets(s) if 'history' in n]}")
+    if not ok:
+        return
     s.click_text("history:restore", settle=1.5)
     s.wait_for(lambda: shown(s), secs=8)
     s.shot(f"{tag}-docs-restore")
@@ -223,18 +258,18 @@ def sheets_restore(s, tag):
     """Sheets: two saved versions, restore the older one (the page reloads), the shared bar shows after the reload,
     Undo puts the newer value back."""
     s.open("sheets"); time.sleep(3)
-    s.click_xy(300, 200); typ("one"); s.key("Return"); time.sleep(2); any_saved(s); time.sleep(3)
+    s.click_xy(*sheets_cell_xy(s)); typ("one"); s.key("Return"); time.sleep(2); any_saved(s); time.sleep(3)
     s.wait_for(lambda: s.snapshot("fileId"), secs=20)
     fid = str(s.snapshot("fileId"))
     check(f"file={fid}" in s.pg.url, f"{tag}: a saved sheet keeps ?file= in the address bar: {s.pg.url}")
     # Open it the way Drive does (a ?file= link), so the restore reload must come back to this file.
     s.pg.goto(s.base + f"/?file={fid}&test", wait_until="commit"); s.wait_for(lambda: s.snapshot("fileId"), secs=40); time.sleep(3)
-    s.click_xy(300, 200); typ("two"); s.key("Return"); time.sleep(2); any_saved(s); time.sleep(3)
+    s.click_xy(*sheets_cell_xy(s)); typ("two"); s.key("Return"); time.sleep(2); any_saved(s); time.sleep(3)
     s.click_text("save-icon", settle=3)
     s.wait_for(lambda: "history:panel" in targets(s), secs=20)
     check("history:panel" in targets(s), f"{tag}: sheets opens the shared history panel: {[n for n in targets(s) if 'history' in n]}")
     s.shot(f"{tag}-sheets-history")
-    s.click_xy(1150, 277, settle=2)  # the older version row in the panel (no per-row hook target)
+    s.click_text(older_row(s), settle=2)
     s.shot(f"{tag}-sheets-picked")
     check("history:restore" in targets(s), f"{tag}: sheets older version offers Restore: {[n for n in targets(s) if 'history' in n]}")
     if "history:restore" not in targets(s):
@@ -251,7 +286,7 @@ def sheets_restore(s, tag):
     if "message-bar:action" in targets(s):
         s.click_text("message-bar:action", settle=4)
         s.wait_for(lambda: s.snapshot("fileId"), secs=40); time.sleep(3)
-        s.click_xy(300, 200); time.sleep(1)
+        s.click_xy(*sheets_cell_xy(s)); time.sleep(1)
         c = json.dumps(s.snapshot("cell") or "")
         s.shot(f"{tag}-sheets-undone")
         check("two" in c, f"{tag}: sheets Undo brings back two: {c[:80]}")
@@ -262,7 +297,7 @@ def slides_restore(s, tag):
     s.open("slides"); time.sleep(4)
     hist = lambda: s.snapshot("shell.history") or s.snapshot("history") or {}
     for word in ("Alpha", " Beta"):
-        s.click_xy(640, 330); typ(word); s.key("Escape"); time.sleep(15); any_saved(s); time.sleep(2)
+        s.click_xy(*slides_middle_xy(s)); typ(word); s.key("Escape"); time.sleep(15); any_saved(s); time.sleep(2)
     s.click_text("save-icon", settle=3)
     rows = lambda: sorted(n for n in targets(s) if n.startswith("history:row-") and not n.endswith("18446744073709551615"))
     s.wait_for(lambda: len(rows()) >= 1, secs=20)
