@@ -7,11 +7,11 @@
 //! Picking a person, or saving a name someone already has (Enter, or clicking away), asks
 //! **"Sam already exists"**: **Merge** joins these pictures into Sam (the shared merge call and
 //! Undo bar from `people_merge.rs`); **Keep separate** saves the name, so there are two Sams.
-use egui::{Pos2, Rect, Ui};
+use egui::{Pos2, Rect, Ui, vec2};
 #[cfg(any(test, target_arch = "wasm32"))]
 use serde_json::Value as Json;
 use serde_json::json;
-use starbase_design::ui::{SuggestRow, match_order, suggest_keys, suggest_list};
+use starbase_design::ui::{SuggestRow, match_order, suggest_keys, suggest_list, text_field_at};
 
 use super::super::PhotoMode;
 use super::super::albums::Card;
@@ -100,7 +100,10 @@ impl PhotoMode {
     /// title (`at` None: laid out in the row, title size), with its naming list.
     pub(super) fn name_box(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, c: &Card, at: Option<Rect>, targets: &[&str]) {
         let size = if at.is_some() { house::BODY } else { house::TITLE };
-        let w = at.map_or(280.0, |r| r.width());
+        // On a card the box takes the tile's whole width (the name line plus the card's side
+        // padding) and grows only into the padding above and below it: the grid never moves
+        // while a name is typed (card 198).
+        let at = at.map(|r| r.expand2(vec2(house::M, house::XS)));
         let id = egui::Id::unique(("people-name-box", c.id.as_str()));
         // Enter and the arrows are taken before the box sees them (Enter must not end the edit),
         // but the list they act on is rebuilt below from this frame's typing: the last letter and
@@ -109,11 +112,11 @@ impl PhotoMode {
         let n = name_rows(&self.alb.ppl.named, &c.id, &self.alb.ppl.text).len();
         let enter = had_focus && suggest_keys(ui, n, &mut self.alb.ppl.pick, false);
         let before = self.alb.ppl.text.clone();
-        let edit =
-            egui::TextEdit::singleline(&mut self.alb.ppl.text).id(id).hint_text("Name").desired_width(w).font(egui::FontId::proportional(size));
         let t = match at {
-            Some(r) => ui.put(r, edit),
-            None => ui.add(edit),
+            Some(r) => text_field_at(ui, theme::look(), r, egui::TextEdit::singleline(&mut self.alb.ppl.text), id, size, "Name"),
+            None => ui.add(
+                egui::TextEdit::singleline(&mut self.alb.ppl.text).id(id).hint_text("Name").desired_width(280.0).font(egui::FontId::proportional(size)),
+            ),
         };
         if self.alb.ppl.text != before {
             self.alb.ppl.pick = 0;

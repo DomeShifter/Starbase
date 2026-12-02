@@ -398,6 +398,24 @@ pub fn text_area(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::
     framed_field(ui, look, egui::TextEdit::multiline(value).desired_rows(1), id, text::BODY, hint, radius::PANEL)
 }
 
+/// A one-line text field that fills exactly `rect` (a name typed in place on a tile): the house
+/// frame, fill and focus ring, the text clipped inside it. Nothing is allocated in `ui`'s layout,
+/// so a wrapped grid keeps every tile (and every row) where it was while someone types. `id` is
+/// the text box's own id; `font` its text size. The response's rect is the whole field.
+pub fn text_field_at(ui: &mut Ui, look: &Look, rect: Rect, edit: egui::TextEdit<'_>, id: egui::Id, font: f32, hint: &str) -> Response {
+    let focused = ui.memory(|m| m.has_focus(id));
+    let stroke = if focused { Stroke::new(2.0, look.accent) } else { Stroke::new(1.0, look.edge) };
+    ui.painter().rect(rect, CornerRadius::same(radius::FIELD), look.card, stroke, egui::StrokeKind::Inside);
+    let inner = rect.shrink2(vec2(space::S, 0.0));
+    let layout = egui::Layout::centered_and_justified(egui::Direction::TopDown);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
+    child.set_clip_rect(inner.intersect(ui.clip_rect()));
+    let mut r = child.add(edit_of(edit, id, font, look, hint).margin(Margin::ZERO).desired_width(inner.width()));
+    r.rect = rect;
+    r.interact_rect = rect;
+    r
+}
+
 /// A search bar: a fully rounded field with [`text::SEARCH`] text.
 pub fn search_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str) -> Response {
     let id = ui.scope_id().with(("starbase_search", id_salt));
@@ -1464,6 +1482,45 @@ mod tests {
     }
 
     use super::*;
+
+    /// Card 198: a name box on one tile of a wrapped grid (even with a very long name typed) keeps
+    /// the tile's width and moves no other tile or row.
+    #[test]
+    fn a_field_at_a_tile_never_moves_the_grid() {
+        fn grid(edit_on: Option<usize>, text: &mut String) -> (Vec<Rect>, Option<Rect>) {
+            let ctx = egui::Context::default();
+            let (mut tiles, mut field) = (Vec::new(), None);
+            for _ in 0..2 {
+                tiles.clear();
+                let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(640.0, 600.0))), ..Default::default() }, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(16.0, 8.0);
+                        for i in 0..10 {
+                            let (r, _) = ui.allocate_exact_size(vec2(144.0, 184.0), Sense::click());
+                            tiles.push(r);
+                            if edit_on == Some(i) {
+                                let at = Rect::from_min_size(r.min + vec2(0.0, 132.0), vec2(144.0, 26.0));
+                                let id = egui::Id::new("name");
+                                let f = text_field_at(ui, &Look::DARK, at, egui::TextEdit::singleline(text), id, 14.0, "Name");
+                                field = Some(f.rect);
+                            }
+                        }
+                    });
+                });
+            }
+            (tiles, field)
+        }
+        let (before, _) = grid(None, &mut String::new());
+        let mut long = "A very long name typed into the box ".repeat(4);
+        let (during, field) = grid(Some(4), &mut long);
+        assert_eq!(before, during, "every tile stays put while a name is typed");
+        let field = field.expect("field drawn");
+        assert_eq!(field.width(), 144.0, "the box is the tile's width");
+        assert!(before[4].contains_rect(field), "the box stays inside its tile");
+        let tops: Vec<f32> = during.iter().map(|r| r.top()).collect();
+        assert_eq!(tops[..4], [tops[0]; 4], "first row level");
+        assert_eq!(tops[4..8], [tops[4]; 4], "second row level, not staggered");
+    }
 
     #[test]
     fn one_line_cuts_long_names_with_an_ellipsis() {
