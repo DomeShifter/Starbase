@@ -100,7 +100,7 @@ fn context_icon(label: &str) -> Option<egui::Image<'static>> {
         .or_else(|| icons::icon("check").map(|b| b.tint(Color32::TRANSPARENT)))
 }
 
-/// A right-click entry's wording in Sheets' sentence case ("Paste special…" for WordCraft's
+/// A right-click entry's wording in Sheets' sentence case ("Paste special" for WordCraft's
 /// "Paste Special…"); an entry WordCraft doesn't name the Word way is drawn as it comes.
 fn context_wording(label: &str) -> &str {
     icons::context_entry(label).map_or(label, |(w, _)| w)

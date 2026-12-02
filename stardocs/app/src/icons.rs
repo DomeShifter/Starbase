@@ -196,7 +196,7 @@ static CONTEXT_MENU: &[(&str, &str, &str)] = &[
     ("Paste", "Paste", "content_paste"),
     ("Keep Text Only", "Keep text only", "content_paste_go"),
     ("Merge Formatting", "Merge formatting", "format_paint"),
-    ("Paste Special…", "Paste special…", "content_paste"),
+    ("Paste Special…", "Paste special", "content_paste"),
     ("Synonyms", "Synonyms", "swap_horiz"),
     ("Font…", "Font…", "format_size"),
     ("Paragraph…", "Paragraph…", "format_line_spacing"),

@@ -747,13 +747,14 @@ fn every_menu_icon_is_bundled() {
     assert!(bad.is_empty(), "menu icons missing from icons.rs: {bad:?}");
 }
 
-/// The page's right-click menus read like Sheets' cell menu: sentence case ("Paste special…",
-/// never Word's "Paste Special…"), and every entry has a bundled icon, as Sheets' rows do.
+/// The page's right-click menus read like Sheets' cell menu: sentence case ("Paste special",
+/// never Word's "Paste Special…"), and every entry has a bundled icon, as Sheets' rows do. Only a
+/// trailing "…" may go (Sheets' "Paste special" has none).
 #[test]
 fn right_click_entries_are_sentence_case_with_icons() {
     for (word, ours, icon) in crate::icons::context_entries() {
         assert!(crate::icons::icon(icon).is_some(), "{word}: icon {icon} is not bundled");
-        assert_eq!(word.to_lowercase(), ours.to_lowercase(), "{word} is reworded, not just recased: {ours}");
+        assert_eq!(word.trim_end_matches('…').to_lowercase(), ours.trim_end_matches('…').to_lowercase(), "{word} is reworded, not just recased: {ours}");
         let rest: Vec<&str> = ours.split(' ').skip(1).collect();
         assert!(rest.iter().all(|w| w.chars().next().is_some_and(|c| !c.is_uppercase())), "{ours} is not sentence case");
     }
@@ -768,7 +769,7 @@ fn the_text_right_click_menu_uses_sheets_wording() {
     steps(&mut h, 3);
     let labels: Vec<String> =
         h.query_all(By::new().role(Role::Button)).map(|n| n.accesskit_node().label().unwrap_or_default().trim().to_string()).collect();
-    for label in ["Cut", "Copy", "Paste", "Keep text only", "Merge formatting", "Paste special…", "New comment"] {
+    for label in ["Cut", "Copy", "Paste", "Keep text only", "Merge formatting", "Paste special", "New comment"] {
         // A row's name is its wording, then its shortcut if it has one ("Cut Ctrl+X").
         assert!(labels.iter().any(|l| l == label || l.starts_with(&format!("{label} Ctrl"))), "{label} is in the menu: {labels:?}");
     }
@@ -1531,4 +1532,40 @@ fn proofing_pane_ignore_once_ignore_all_and_add_to_dictionary_finish_without_edi
         assert_eq!(body_text(&mut h).trim(), format!("The {word} cat."), "{button} keeps the text");
         assert!(h.query_by_label("Not in Dictionary").is_none(), "{button} moves past the only issue");
     }
+}
+
+/// A right-click in the middle of a misspelt word opens the spelling menu (suggestions, Add to
+/// dictionary), measured the way the real-input script does: the word's two edges from the caret.
+#[test]
+fn a_right_click_on_a_misspelt_word_offers_the_spelling_rows() {
+    let mut h = window(1400.0);
+    type_text(&mut h, "Plain words here teh end");
+    let key = |h: &mut Harness<'static, Win>, key: Key| {
+        for pressed in [true, false] {
+            h.input_mut().events.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+        }
+        steps(h, 1);
+    };
+    let caret = |h: &mut Harness<'static, Win>| wordcraft_ui_egui::canvas::caret_screen(&mut h.state_mut().app).expect("a caret on screen");
+    // " end" is 4 characters: 4 left = the word's end, 3 more = its start.
+    for _ in 0..4 {
+        key(&mut h, Key::ArrowLeft);
+    }
+    let (end, _) = caret(&mut h);
+    for _ in 0..3 {
+        key(&mut h, Key::ArrowLeft);
+    }
+    let (start, height) = caret(&mut h);
+    key(&mut h, Key::End);
+    let pos = egui::pos2((start.x + end.x) / 2.0, start.y + height / 2.0);
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    steps(&mut h, 1);
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        steps(&mut h, 1);
+    }
+    steps(&mut h, 3);
+    let labels: Vec<String> =
+        h.query_all(By::new().role(Role::Button)).map(|n| n.accesskit_node().label().unwrap_or_default().trim().to_string()).collect();
+    assert!(labels.iter().any(|l| l == "Add to dictionary"), "a right-click at {pos:?} on 'teh' offers Add to dictionary: {labels:?}");
 }

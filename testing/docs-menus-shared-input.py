@@ -85,6 +85,15 @@ def run(base, testn):
                         if rows: s.pg.screenshot(path=p, clip=clip_rect(crop_box(ctx_rows(s) or rows)))
                         s.key("Escape"); s.key("Escape"); time.sleep(0.6)
                         return p if rows else None
+                    def left_docs(path, secs=15):
+                        """The URL leaves `path` within `secs` (Drive opens after a save: slow on a cold server)."""
+                        t0 = time.time()
+                        while time.time() - t0 < secs:
+                            if path not in s.pg.url: break
+                            time.sleep(0.5)
+                        ok = path not in s.pg.url
+                        print(f"  [{tag}] after {time.time() - t0:.1f}s url {s.pg.url}", flush=True); time.sleep(2)
+                        return ok
                     def smoke(label):
                         before = (s.snapshot("text") or "")
                         s.click_xy(*page_xy(s)); typ(" zq"); time.sleep(1.5)
@@ -101,11 +110,21 @@ def run(base, testn):
                     assert c, "no caret in the Docs snapshot"
                     # 1 text menu (on 'words here', well left of the misspelt word)
                     menu("text", (c["x"] - 150, c["y"] + c["h"] / 2), ["Cut", "Copy", "Paste"])
-                    # 2 misspelt word 'teh': 5-6 characters back from the end of 'teh end'
-                    # caret into 'teh' with the keyboard (5 left of the line end), then click on the caret spot
-                    for _ in range(5): s.key("Left")
-                    time.sleep(0.6); c2 = caret()
-                    menu("spell", (c2["x"], c2["y"] + c2["h"] / 2), [])
+                    # 2 misspelt word 'wrld'. The text right-click above MOVED the caret to its click spot
+                    # (that was the old FAIL: 5x Left then walked inside 'words'), so go back to the line end
+                    # first, then measure the word's two edges from the caret and click the middle of the word
+                    # (the centre of its red underline).
+                    s.key("End"); time.sleep(0.4)
+                    for _ in range(4): s.key("Left")
+                    time.sleep(0.5); w1 = caret()
+                    for _ in range(4): s.key("Left")
+                    time.sleep(0.5); w0 = caret(); s.key("End")
+                    spot = ((w0["x"] + w1["x"]) / 2, w0["y"] + w0["h"] / 2)
+                    print(f"  [{tag}] spell word spans x {w0['x']:.0f}..{w1['x']:.0f}, click {spot}", flush=True)
+                    menu("spell", spot, ["Add to Dictionary"])  # hook target names stay WordCraft's Title Case
+                    # the right-click puts the caret where it lands: it must be inside the word
+                    cs = caret(); res["spell-click-on-word"] = bool(cs) and w0["x"] - 1 <= cs["x"] <= w1["x"] + 1
+                    if not res["spell-click-on-word"]: print(f"  [{tag}] spell click landed at caret {cs}", flush=True)
                     # 3 table: caret onto the empty line, insert a 3x3 table, right-click inside it
                     s.key("ctrl+End"); s.hook("insert.table", rows=3, cols=3); time.sleep(2); c = caret()
                     menu("table", (c["x"] + 10, c["y"] + c["h"] / 2), ["Insert", "Delete"], subs=("Insert", "Delete"))
@@ -125,7 +144,19 @@ def run(base, testn):
                     s.pg.set_viewport_size({"width": 640, "height": 800}); time.sleep(2)
                     s.key("ctrl+Home"); s.key("End"); time.sleep(0.8); c = caret()
                     res["640-caret"] = bool(c)
-                    if c: menu("text640", (c["x"] - 60, c["y"] + c["h"] / 2), ["Copy"])
+                    if c:
+                        at = (c["x"] - 60, c["y"] + c["h"] / 2)
+                        # probe: does a real (xdotool) LEFT click at that spot land there? (Firefox once gave no
+                        # menu at 640: this tells a wrong screen origin after the resize from an app bug)
+                        print(f"  [{tag}] 640 origin {s.origin()} inner {s.pg.evaluate('[innerWidth, innerHeight]')}", flush=True)
+                        s.click_xy(*at); time.sleep(0.6); cp = caret()
+                        res["640-click-lands"] = bool(cp) and abs(cp["x"] - at[0]) < 12 and abs(cp["y"] - c["y"]) < 4
+                        if not res["640-click-lands"]: print(f"  [{tag}] 640 left click at {at} -> caret {cp}", flush=True)
+                        menu("text640", at, ["Copy"])
+                        if not res.get("text640-open"):  # same spot through Playwright's own mouse: menu or not?
+                            s.pg.mouse.click(*at, button="right"); time.sleep(1.2)
+                            print(f"  [{tag}] 640 Playwright right-click menu rows: {len(ctx_rows(s) or {})}", flush=True)
+                            s.key("Escape")
                     s.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(2)
                     # B1 File menu order
                     s.click_text("menu:File"); time.sleep(1)
@@ -152,21 +183,21 @@ def run(base, testn):
                     if theme == "light":
                         # B2 Settings from Docs
                         s.open("docs"); time.sleep(3); s.click_xy(*page_xy(s)); typ("bin me"); time.sleep(4)
-                        s.click_text("menu:File"); s.click_text("Settings"); time.sleep(6)
-                        res["settings-drive"] = "/docs" not in s.pg.url; print(f"  [{tag}] settings url {s.pg.url}", flush=True)
+                        s.click_text("menu:File"); s.click_text("Settings")
+                        res["settings-drive"] = left_docs("/docs"); print(f"  [{tag}] settings url {s.pg.url}", flush=True)
                         s.shot(f"{tag}-settings")
                         # B3 Move to bin from a new doc
                         s.open("docs"); time.sleep(3); name = f"binme{int(time.time())}"
                         s.click_xy(*page_xy(s)); typ(name); time.sleep(5)
-                        s.click_text("menu:File"); s.click_text("Move to bin"); time.sleep(6)
-                        res["bin-drive"] = "/docs" not in s.pg.url
+                        s.click_text("menu:File"); s.click_text("Move to bin")
+                        res["bin-drive"] = left_docs("/docs")
                         s.shot(f"{tag}-after-bin")
                         s.open("drive", tab="bin"); time.sleep(3)
                         res["bin-has-doc"] = name in str(s.snapshot("home"))
                         # Sheets' File > Move to bin
                         s.open("sheets"); time.sleep(4); typ("1"); s.key("Return"); time.sleep(5)
-                        s.click_text("menu:File"); s.click_text("Move to bin"); time.sleep(6)
-                        res["sheets-bin-drive"] = "/sheets" not in s.pg.url
+                        s.click_text("menu:File"); s.click_text("Move to bin")
+                        res["sheets-bin-drive"] = left_docs("/sheets")
             except Exception as e:
                 res["error"] = False; print(f"  [{br}-{theme}] {type(e).__name__}: {str(e)[:240]}", flush=True)
             ok = bool(res) and all(res.values())
