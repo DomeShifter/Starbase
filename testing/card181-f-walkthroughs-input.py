@@ -147,6 +147,8 @@ def v1_v6(s, b, w, month):
     if not check("photos:upload:files" in tg(s), f"{b} {w} V1: Upload photos row shown"):
         return
     s.upload([os.path.abspath(f) for f in files], target="photos:upload:files")
+    time.sleep(4)
+    print(f"INFO {b} {w} V1 upload state: {ph(s).get('upload')}", flush=True)
     got = lambda: {p.get("name") for p in api_photos(s)} & want
     check(wait(lambda: got() == want, 60, 2), f"{b} {w} V1: all 3 uploads in the library ({sorted(got())})")
     open_photos(s)
@@ -190,6 +192,12 @@ def seed_faces(s, b):
     ok = all(s.pg.request.post(f"{s.base}/api/files?name={q(f)}&as_is=1&folder={q(folder)}", data=open(f, "rb").read()).ok for f in files)
     en = s.pg.request.post(f"{s.base}/api/photos/enable?folder={q(folder)}").ok
     check(len(files) >= 6 and ok and en, f"{b} V2: {len(files)} face pictures seeded into {folder!r}")
+    # The face models are a one-off download on a fresh server (setup, as photos_people_input.py): people:enable
+    # needs them; the click itself stays the real-input step.
+    st = lambda: s.pg.request.get(f"{s.base}/api/photos/faces").json()
+    if st().get("missing"):
+        s.pg.request.post(f"{s.base}/api/photos/faces/models", data="{}", headers={"Content-Type": "application/json"})
+    check(wait(lambda: not st().get("missing"), 600, 5), f"{b} V2: face models on the server ({st().get('missing')})")
 
 
 def v2(s, b, w):
@@ -352,7 +360,9 @@ def v4_bob(b):
             g.click_text(f"album-card:{ALBUM}")
             check(wait(lambda: len(dig(g.snapshot(), "home", "photos", "items") or []) == 3, 15), f"{b} {w} V4 bob: album shows 3 pictures")
             t = tg(g)
-            check(not any(x in t for x in ("pill-Delete album", "pill-Share", "pill-Add photos", "album:more")), f"{b} {w} V4 bob: no owner buttons")
+            owner = [x for x in ("pill-Delete album", "pill-Share", "pill-Add photos", "album:more") if x in t]
+            print(f"INFO {b} {w} V4 bob sees: {owner}", flush=True)
+            check(not owner, f"{b} {w} V4 bob: no owner buttons ({owner})")
             t0 = box(g, "photos:tile:0")
             if check(t0 is not None, f"{b} {w} V4 bob: a tile to tick"):
                 g.click_xy(t0[0] + 16, t0[1] + 16); time.sleep(0.8)
@@ -367,6 +377,8 @@ def main():
     global TESTN
     a = [x for x in sys.argv[1:] if x != "--remote"]
     TESTN, browsers = int(a[0]), [x for x in a[1:] if x in ("chromium", "firefox")] or ["chromium", "firefox"]
+    only = next((x.split("=", 1)[1].split(",") for x in a if x.startswith("--only=")), None)
+    on = lambda step: only is None or step in only
     for b in browsers:
         with Session(b, testn=TESTN, outdir="shots", theme="dark") as s:
             s.sign_in("ada")
@@ -377,19 +389,27 @@ def main():
                 s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(1.5)
                 open_photos(s); unbin(s, f"{b} {w} start")
                 try:
-                    v1_v6(s, b, w, month)
-                    v2(s, b, w)
-                    v3(s, b, w)
-                    v5(s, b, w, "click")
-                    v5(s, b, w, "ctrlz")
-                    smoke(s, b, w)
-                    v4_owner(s, b, w)
+                    if on('v1_v6'):
+                        v1_v6(s, b, w, month)
+                    if on('v2'):
+                        v2(s, b, w)
+                    if on('v3'):
+                        v3(s, b, w)
+                    if on('v5'):
+                        v5(s, b, w, "click")
+                    if on('v5'):
+                        v5(s, b, w, "ctrlz")
+                    if on('smoke'):
+                        smoke(s, b, w)
+                    if on('v4_owner'):
+                        v4_owner(s, b, w)
                 finally:
                     unbin(s, f"{b} {w} end")
             s.pg.set_viewport_size({"width": 640, "height": 800}); time.sleep(1.5)
             open_photos(s); shot(s, b, 640, "library")
             search(s, "2011"); shot(s, b, 640, "search")
-        v4_bob(b)
+        if on('v4_bob'):
+            v4_bob(b)
     print("ALL PASS" if not FAILS else f"{len(FAILS)} FAIL", flush=True)
     sys.exit(1 if FAILS else 0)
 
