@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-02T10:13:12Z
+# Last updated: 2026-12-02T11:10:20Z
 """Real-input check of card 182 step 2 (person page + "This is also…" picker + Undo), as the FAMILY account bob.
 Usage: card182_people_merge_input.py URL [--browser chromium|firefox] [--mock ~/.cache/mockups/card182-people/index.html]
 Seed first: card182_people_merge_api_check.py URL --user bob --password bobspassword --pics DIR --owner ada
@@ -50,6 +50,7 @@ def main():
         for w in (1280, 960, 640):
             s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(1.5)
             try:
+                if "people:back" in tg(): click("people:back"); time.sleep(1.5)  # the last width's smoke click may open a card
                 if not pp().get("named") and not pp().get("groups"):
                     click("photos:menu:view:people")
                 for _ in range(30):  # Firefox: the list can still be loading on the first width
@@ -68,7 +69,13 @@ def main():
                 s.pg.keyboard.press("Escape"); time.sleep(0.5)
                 click("people:also")
                 rec(f"{w}: picker open, Merge waits", mg().get("open") and not mg().get("can_merge"), mg())
+                for _ in range(40):  # the alike list is still loading: typing now would be lost
+                    if not mg().get("loading"): break
+                    time.sleep(0.3)
                 click("people:merge-search"); s.pg.keyboard.type("Mae"); time.sleep(1)
+                if mg().get("query") != "Mae":  # logged, so a lost first click shows in the report
+                    print(f"RETRY {w}: typed Mae but query is {mg().get('query')!r}; clicking the box again", flush=True)
+                    click("people:merge-search"); s.pg.keyboard.press("Control+A"); s.pg.keyboard.type("Mae"); time.sleep(1)
                 rec(f"{w}: typing Mae shows only Mae", [t.get("name") for t in mg().get("tiles") or []] == ["Mae"], mg().get("tiles"))
                 click("people:pick:0")
                 rec(f"{w}: Merge enabled after the pick", mg().get("can_merge"), mg())
@@ -76,14 +83,18 @@ def main():
                 click("people:merge-go")
                 rec(f"{w}: confirm shows", mg().get("confirm"), mg())
                 s.shot(f"{br}-{w}-confirm")
-                click("people:merge-confirm-go"); time.sleep(2.5)
+                t0 = time.time(); click("people:merge-confirm-go")
+                while time.time() - t0 < 15 and not mg().get("note"): time.sleep(0.3)  # the merge answer can take a few seconds
+                print(f"merge answered after {time.time() - t0:.1f}s", flush=True); time.sleep(1)
                 rec(f"{w}: bar Merged … · Undo", (mg().get("note") or "").startswith("Merged ") and mg().get("note_undo"), mg().get("note"))
                 s.shot(f"{br}-{w}-undo")
                 # The app stays on the kept person's page; back to the list: the Undo bar must stay (mockup 7.1).
                 if "people:back" in tg(): click("people:back"); time.sleep(1.5)
                 rec(f"{w}: Undo bar still shows on the list", "message-bar:action" in tg() and mg().get("note_undo"), mg().get("note"))
                 rec(f"{w}: People one entry fewer", count() == before - 1, (before, count()))
-                click("message-bar:action"); time.sleep(2.5)
+                t0 = time.time(); click("message-bar:action")
+                while time.time() - t0 < 15 and mg().get("note") != "Merge undone": time.sleep(0.3)
+                print(f"undo answered after {time.time() - t0:.1f}s", flush=True); time.sleep(1)
                 rec(f"{w}: Merge undone", mg().get("note") == "Merge undone", mg().get("note"))
                 rec(f"{w}: count back after Undo", count() == before, (before, count()))
                 click("person:0", button=3); time.sleep(0.5)
@@ -98,7 +109,7 @@ def main():
                 y1 = (tg().get(last) or [0, 0])[1]
                 rec(f"{w}: smoke wheel moves the cards", y1 != y0, (y0, y1))
                 s.pg.mouse.wheel(0, -1200); time.sleep(0.5)
-                click("workspace:search"); s.pg.keyboard.type("zz"); time.sleep(1)
+                click("workspace:search"); s.pg.keyboard.press("Control+A"); s.pg.keyboard.type("zz"); time.sleep(1)
                 rec(f"{w}: smoke typed into search", (s.snapshot("home.photos.query") or "") == "zz", s.snapshot("home.photos.query"))
                 for _ in range(2): s.pg.keyboard.press("Backspace")
                 s.pg.keyboard.press("Escape"); time.sleep(1)
