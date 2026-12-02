@@ -1,0 +1,26 @@
+# Every face the detector finds in the NASA Commons seed (23), labelled by looking at each crop
+# (2026-12-02). Key = <picture>-<k>, k = the face's place left to right. unknown-N = a stranger,
+# a different N for each different person. aldrin0, armstrong1 and ride1 have no face found.
+aldrin1-0 aldrin
+aldrin2-0 aldrin
+armstrong0-0 unknown-1
+armstrong0-1 unknown-2
+armstrong0-2 armstrong
+armstrong0-3 unknown-3
+armstrong2-0 armstrong
+armstrong2-1 unknown-4
+armstrong3-0 unknown-5
+armstrong3-1 unknown-6
+armstrong3-2 armstrong
+armstrong3-3 unknown-7
+armstrong3-4 unknown-8
+armstrong3-5 unknown-9
+jemison0-0 jemison
+jemison1-0 jemison
+jemison2-0 jemison
+jemison3-0 jemison
+ride0-0 ride
+ride0-1 unknown-10
+ride2-0 ride
+ride2-1 unknown-11
+ride3-0 ride
