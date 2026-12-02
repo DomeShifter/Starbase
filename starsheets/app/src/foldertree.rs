@@ -577,7 +577,13 @@ fn folder_part(ui: &mut Ui, p: &str, tree: &mut Tree, room: f32, find: egui::Id)
         && tree.scrolled_for.as_deref() != Some(id.as_str())
     {
         let off = tree.list_offset;
-        let to = if y < off { y } else if y + h > off + room { y + h - room } else { off };
+        let to = if y < off {
+            y
+        } else if y + h > off + room {
+            y + h - room
+        } else {
+            off
+        };
         if (to - off).abs() > 0.5 {
             area = area.vertical_scroll_offset(to.max(0.0));
             ui.ctx().request_repaint();
