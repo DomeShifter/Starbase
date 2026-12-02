@@ -16,6 +16,13 @@ Per browser and width:
     back to before (assert home.photos.count, the tiles, not the header text).
  5. Undo by Ctrl+Z (row 12): repeat 4, but press Ctrl+Z straight after the
     Bin (the day tick keeps focus; that focus used to swallow Ctrl+Z): count back. home.photos.keysFree true.
+ 6. Ctrl+Z while typing (verify): bin a day, click the search box, type "x", Backspace, Ctrl+Z: the Photos
+    undo must NOT run (home.undoing stays false; after clearing the box the count is still the binned one);
+    then the Undo button restores the day.
+ 7. Esc / Ctrl+A (verify): tick tile 0 (focus on the tick box), Ctrl+A selects every tile
+    (home.photos.library.selected == count), Esc clears it (0).
+ 8. Smoke: click (tick) + type (search) above, and wheel-scroll the grid (picture changes).
+ 9. 640 wide: library shot for the mockup side-by-side.
 Exit 1 on any FAIL; missing data FAILS."""
 import os, sys, time
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
@@ -79,6 +86,67 @@ def bin_day_then(s, b, w, how):
     back = wait(s, lambda: not snap(s, "home").get("undoing") and count(s) == before, 15)
     check(back, f"{b} {w} {how}: Undo brings them back ({after} -> {count(s)}, want {before})")
     s.shot(f"c181a2-{b}-{w}-{how}-undone")
+    if how == "click":
+        s.shot(f"c181a2-{b}-{w}-library")
+
+
+def tick(s, i):
+    t = targets(s).get(f"photos:tile:{i}"); z = snap(s, "target_sizes").get(f"photos:tile:{i}")
+    if not check(bool(t) and bool(z), f"tile {i} rect for the tick box"):
+        return False
+    s.click_xy(float(t[0]) - float(z[0]) / 2 + 16, float(t[1]) - float(z[1]) / 2 + 16); time.sleep(0.6)
+    return True
+
+
+def selected(s):
+    v = snap(s, "home.photos").get("library", {}).get("selected")
+    check(v is not None, "home.photos.library.selected present")
+    return v
+
+
+def typing_ctrlz(s, b, w):
+    before = count(s)
+    if not check("photos:day:0" in targets(s), f"{b} {w} typing: day 0 tick shown"):
+        return
+    s.click_text("photos:day:0"); time.sleep(0.8)
+    s.click_text("photos:sel:move-to-bin")
+    wait(s, lambda: snap(s, "home").get("undoWaiting") == 0 and count(s) < before)
+    after = count(s)
+    if not check(after < before, f"{b} {w} typing: day binned ({before} -> {after})"):
+        return
+    s.click_text("photo-search"); time.sleep(0.5)
+    check(snap(s, "home.photos").get("keysFree") is False, f"{b} {w} typing: keysFree false in the search box")
+    s.pg.keyboard.type("x", delay=40); time.sleep(0.6); s.pg.keyboard.press("Backspace"); time.sleep(1)
+    s.pg.keyboard.press("Control+z"); time.sleep(2.5)
+    check(not snap(s, "home").get("undoing"), f"{b} {w} typing: Ctrl+Z in the search box did not start the Photos undo")
+    q = snap(s, "home.photos").get("query") or ""
+    print(f"INFO {b} {w}: query after Ctrl+Z in the box {q!r}", flush=True)
+    if q and "photo-search:clear" in targets(s):
+        s.click_text("photo-search:clear"); time.sleep(1.5)
+    check(wait(s, lambda: count(s) == after, 6), f"{b} {w} typing: still binned after Ctrl+Z in the box ({count(s)}, want {after})")
+    if check("message:undo" in targets(s), f"{b} {w} typing: Undo still offered"):
+        s.click_text("message:undo")
+        check(wait(s, lambda: not snap(s, "home").get("undoing") and count(s) == before, 15), f"{b} {w} typing: Undo button restores ({count(s)}, want {before})")
+
+
+def esc_ctrla(s, b, w):
+    n = count(s)
+    if not tick(s, 0):
+        return
+    check(selected(s) == 1, f"{b} {w}: tick selects 1 ({selected(s)})")
+    s.pg.keyboard.press("Control+a"); time.sleep(1)
+    check(selected(s) == n and n > 0, f"{b} {w}: Ctrl+A after the tick selects all ({selected(s)}, want {n})")
+    s.key("Escape"); time.sleep(0.8)
+    check(selected(s) == 0, f"{b} {w}: Esc clears the selection ({selected(s)})")
+
+
+def smoke_wheel(s, b, w):
+    tile = targets(s).get("photos:tile:0")
+    if check(tile is not None, f"{b} {w} smoke: a tile to scroll"):
+        before = s.pg.screenshot()
+        s.pg.mouse.move(float(tile[0]), float(tile[1])); s.pg.mouse.wheel(0, 900); time.sleep(1)
+        check(s.pg.screenshot() != before, f"{b} {w} smoke: wheel scrolls the grid")
+        s.pg.mouse.wheel(0, -3000); time.sleep(0.8)
 
 
 def run(s, b, w):
@@ -103,6 +171,9 @@ def run(s, b, w):
     open_photos(s)
     bin_day_then(s, b, w, "click")
     bin_day_then(s, b, w, "ctrlz")
+    typing_ctrlz(s, b, w)
+    esc_ctrla(s, b, w)
+    smoke_wheel(s, b, w)
 
 
 def main():
@@ -113,6 +184,8 @@ def main():
             s.sign_in("ada")
             for w in (1280, 960):
                 run(s, b, w)
+            s.pg.set_viewport_size({"width": 640, "height": 800}); time.sleep(1.5)
+            open_photos(s); s.shot(f"c181a2-{b}-640-library")
     print("ALL PASS" if not FAILS else f"{len(FAILS)} FAIL", flush=True)
     sys.exit(1 if FAILS else 0)
 
