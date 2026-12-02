@@ -39,6 +39,8 @@ def main():
     def rec(n, ok, d=""): res.append(bool(ok)); print(("PASS " if ok else "FAIL ") + n, d, flush=True)
     with Session(br, base=base, theme="dark") as s:
         tg = lambda: s.snapshot("targets") or {}
+        # At 640 the menu is a drawer: wheel and click inside it (reach() otherwise wheels the page centre).
+        dclip = lambda: (0, 64, 2 * tg()["photos:menu:drawer"][0], 800) if "photos:menu:drawer" in tg() else None
         tree = lambda: ((s.snapshot("home.photos") or {}).get("tree") or {}).get("tree") or {}
         menu = lambda: tree().get("menu") or {}
         s.sign_in("ada")
@@ -69,20 +71,20 @@ def main():
         path = "ada"
         for seg in ["Holidays", "2019"]:
             if s.snapshot("targets") and f"photos:tree:toggle:{path}" in tg():
-                s.click_text(f"photos:tree:toggle:{path}"); time.sleep(1.5)
+                s.click_text(f"photos:tree:toggle:{path}", clip=dclip()); time.sleep(1.5)
             path = f"{path}/{seg}"
-        s.click_text(f"photos:tree:toggle:{path}"); time.sleep(1.5)
+        s.click_text(f"photos:tree:toggle:{path}", clip=dclip()); time.sleep(1.5)
         deep = f"{path}/Cornwall"
-        s.click_text(f"photos:tree:row:{deep}"); time.sleep(3)
+        s.click_text(f"photos:tree:row:{deep}", clip=dclip()); time.sleep(3)
         rec("2 deep folder highlighted", tree().get("selected") == deep, str(tree().get("selected")))
         rec("2 no view highlighted", menu().get("view") is None, str(menu().get("view")))
         s.shot(f"{br}-{w}-deep")
         if narrow:
             s.click_text("photos:menu"); time.sleep(2)
-        s.click_text("photos:menu:view:all"); time.sleep(2)
+        s.click_text("photos:menu:view:all", clip=dclip()); time.sleep(2)
         rec("3 All photos highlighted", menu().get("view") == "all" and tree().get("selected") is None, str(menu()))
         s.shot(f"{br}-{w}-all")
-        s.click_text("photos:menu:view:albums"); time.sleep(2)
+        s.click_text("photos:menu:view:albums", clip=dclip()); time.sleep(2)
         rec("3 Albums highlighted", menu().get("view") == "albums")
         head = lambda: (s.snapshot("home.photos") or {}).get("head") or {}
         def open_row(rid):
@@ -90,7 +92,7 @@ def main():
                 s.click_text("photos:menu"); time.sleep(2)
             if f"photos:tree:row:{rid}" not in tg():
                 return False
-            s.click_text(f"photos:tree:row:{rid}"); time.sleep(3); return True
+            s.click_text(f"photos:tree:row:{rid}", clip=dclip()); time.sleep(3); return True
         shared = next((r for r, n in zip(tree().get("rows") or [], tree().get("notes") or []) if "bob" in n.lower() and "can view" in n.lower()), None)
         rec("8 open bob's folder", shared is not None and open_row(shared), str(shared))
         h = head(); s.shot(f"{br}-{w}-viewonly")
