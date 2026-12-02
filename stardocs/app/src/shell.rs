@@ -72,7 +72,7 @@ pub fn picture_menu(app: &mut WordApp, ui: &mut Ui) {
 pub const MENU_LOOK: wordcraft_ui_egui::MenuLook = wordcraft_ui_egui::MenuLook {
     style: |ui| starbase_design::ui::menu_style(ui, &menu_colours(), CONTEXT_WIDTH),
     row: context_row,
-    sub: |label| starbase_design::ui::menu_sub_button(context_icon(label), label, icons::icon("arrow_right"), menu_colours().text, CONTEXT_WIDTH),
+    sub: |label| starbase_design::ui::menu_sub_button(context_icon(label), context_wording(label), icons::icon("arrow_right"), menu_colours().text, CONTEXT_WIDTH),
     sep: |ui| starbase_design::ui::menu_divider(ui, starbase_design::ui::menu_line(crate::theme::is_dark()), ui.min_rect().width().max(1.0)),
 };
 
@@ -85,12 +85,18 @@ fn menu_colours() -> starbase_design::ui::Look {
 
 /// A right-click row's icon, or the same space blank so every label lines up, as in Sheets.
 fn context_icon(label: &str) -> Option<egui::Image<'static>> {
-    icons::menu_icon_name(label).and_then(icons::icon).or_else(|| icons::icon("check").map(|b| b.tint(Color32::TRANSPARENT)))
+    icons::context_entry(label).map(|(_, n)| n).or_else(|| icons::menu_icon_name(label)).and_then(icons::icon).or_else(|| icons::icon("check").map(|b| b.tint(Color32::TRANSPARENT)))
 }
 
-/// One right-click row: the shared menu row with Docs' icon for the label.
-fn context_row(label: &str, keys: &str) -> Button<'static> {
-    starbase_design::ui::menu_row_button(context_icon(label), label, keys, menu_colours().text)
+/// A right-click entry's wording in Sheets' sentence case ("Paste special…" for WordCraft's
+/// "Paste Special…"); an entry WordCraft doesn't name the Word way is drawn as it comes.
+fn context_wording(label: &str) -> &str {
+    icons::context_entry(label).map_or(label, |(w, _)| w)
+}
+
+/// One right-click row: the shared menu row Sheets' cell menu uses, with its icon and wording.
+pub(crate) fn context_row(label: &str, keys: &str) -> Button<'static> {
+    starbase_design::ui::menu_row_button(context_icon(label), context_wording(label), keys, menu_colours().text)
 }
 
 /// StarDocs' own items (Format › Image for a picture) inside a right-click menu, with the same

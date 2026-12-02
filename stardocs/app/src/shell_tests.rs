@@ -747,6 +747,35 @@ fn every_menu_icon_is_bundled() {
     assert!(bad.is_empty(), "menu icons missing from icons.rs: {bad:?}");
 }
 
+/// The page's right-click menus read like Sheets' cell menu: sentence case ("Paste special…",
+/// never Word's "Paste Special…"), and every entry has a bundled icon, as Sheets' rows do.
+#[test]
+fn right_click_entries_are_sentence_case_with_icons() {
+    for (word, ours, icon) in crate::icons::context_entries() {
+        assert!(crate::icons::icon(icon).is_some(), "{word}: icon {icon} is not bundled");
+        assert_eq!(word.to_lowercase(), ours.to_lowercase(), "{word} is reworded, not just recased: {ours}");
+        let rest: Vec<&str> = ours.split(' ').skip(1).collect();
+        assert!(rest.iter().all(|w| w.chars().next().is_some_and(|c| !c.is_uppercase())), "{ours} is not sentence case");
+    }
+}
+
+/// The text right-click menu: Sheets' wording and an icon on every row.
+#[test]
+fn the_text_right_click_menu_uses_sheets_wording() {
+    let mut h = window(1400.0);
+    run(&mut h, "text.insert", json!({"text": "Some words"}));
+    h.state_mut().app.canvas.context_menu_from_keys = true;
+    steps(&mut h, 3);
+    let labels: Vec<String> =
+        h.query_all(By::new().role(Role::Button)).map(|n| n.accesskit_node().label().unwrap_or_default().trim().to_string()).collect();
+    for label in ["Cut", "Copy", "Paste", "Keep text only", "Merge formatting", "Paste special…", "New comment"] {
+        assert!(labels.iter().any(|l| l == label), "{label} is in the menu: {labels:?}");
+    }
+    for label in ["Keep Text Only", "Merge Formatting", "Paste Special…", "New Comment"] {
+        assert!(!labels.iter().any(|l| l == label), "Word's Title Case {label} is gone: {labels:?}");
+    }
+}
+
 /// Docs' menus: every row the same height, and every row (so every label after the icon
 /// column) starting at the same place.
 #[test]
