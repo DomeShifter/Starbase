@@ -234,6 +234,10 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         // Look-alike sketches and suspect pairs (lookalike.rs `SCHEMA_V11`).
         conn.execute_batch(super::lookalike::SCHEMA_V11)?;
     }
+    if v < 12 {
+        // "Not duplicates" marks on look-alike pairs (lookalike_route.rs `SCHEMA_V12`).
+        conn.execute_batch(super::lookalike_route::SCHEMA_V12)?;
+    }
     Ok(())
 }
 

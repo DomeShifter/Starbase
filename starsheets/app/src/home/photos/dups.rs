@@ -25,6 +25,9 @@ pub(in crate::home) struct Dups {
     pub enabled: bool,
     pub wasted: u64,
     pub groups: Vec<Group>,
+    /// The tab: 0 Exact copies, 1 Look-alikes (card #199).
+    pub tab: usize,
+    pub look: super::lookalikes::Looks,
 }
 
 pub(super) fn human(b: u64) -> String {
@@ -64,7 +67,8 @@ impl Dups {
     }
 
     pub fn reset(&mut self) {
-        *self = Dups::default();
+        let tab = self.tab;
+        *self = Dups { tab, ..Dups::default() };
     }
 
     /// Keeps picture `index` of group `group`: the others are returned (to be binned) and the group goes.
@@ -80,7 +84,7 @@ impl Dups {
     #[cfg(target_arch = "wasm32")]
     pub fn test_state(&self) -> Json {
         serde_json::json!({
-            "loaded": self.loaded, "enabled": self.enabled, "wasted": self.wasted,
+            "loaded": self.loaded, "enabled": self.enabled, "wasted": self.wasted, "tab": self.tab, "look": self.look.test_state(),
             "groups": self.groups.iter().map(|g| serde_json::json!({
                 "photos": g.pics.iter().map(|(p, f)| serde_json::json!({"id": p.id, "name": p.name, "folder": f, "size": p.size})).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
@@ -97,9 +101,24 @@ impl PhotoMode {
             self.dups.asked = Some(folder.to_string());
             let f = folder.to_string();
             get(&ctx, store, &self.library_inbox, &format!("api/photos/duplicates?folder={}", enc(folder)), move |v| Got::Dups(f, v));
+            self.dups.look.asked = Some(folder.to_string());
+            let f = folder.to_string();
+            get(&ctx, store, &self.library_inbox, &format!("api/photos/lookalikes?folder={}", enc(folder)), move |v| Got::Looks(f, v));
         }
         house::page_title_row(ui, "dups", "Duplicates", |_| {});
         ui.add_space(house::S);
+        // Two tabs (card #199): Exact copies (unchanged below) and Look-alikes (lookalikes.rs).
+        let count = |loaded: bool, n: usize| if loaded { format!(" · {n}") } else { String::new() };
+        let labels = [
+            format!("Exact copies{}", count(self.dups.loaded, self.dups.groups.len())),
+            format!("Look-alikes{}", count(self.dups.look.loaded, self.dups.look.groups.len())),
+        ];
+        house::tabs(ui, &mut self.dups.tab, &[labels[0].as_str(), labels[1].as_str()]);
+        ui.add_space(house::S);
+        if self.dups.tab == 1 {
+            self.looks_ui(ui, store);
+            return;
+        }
         let dim = |t: String| RichText::new(t).size(house::BODY).color(theme::text_dim());
         if !self.dups.loaded {
             ui.label(dim("Looking for duplicates…".into()));
