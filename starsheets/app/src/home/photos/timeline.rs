@@ -603,7 +603,7 @@ mod tests {
         // Each picture keeps its shape: rows are only scaled, never cropped.
         for it in &b.items {
             if let Kind::Row(r) = &it.kind {
-                assert!(r.height > 0.0 && r.height <= 180.0 + 0.01);
+                assert!(r.height > 0.0 && r.height <= justify::ROW_DESKTOP + 0.01);
             }
         }
         // Visible finds only what reaches into the window.

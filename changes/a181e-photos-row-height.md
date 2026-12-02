@@ -1,0 +1,1 @@
+- Photos (card 181 E, mockup F7): bigger pictures in the library, rows about 180 px tall at 1280 (about 3 to 4 across) and at 960 (about 2 to 3 across), like Google Photos; the phone size is unchanged.

@@ -5,13 +5,18 @@
 
 /// A phone-width window (at 390 px the rows are shorter so more fit).
 pub(in crate::home) const PHONE_WIDTH: f32 = 520.0;
-/// From this grid width the rows are the mockup's laptop height (card 170: 1280 window).
-pub(in crate::home) const WIDE_WIDTH: f32 = 800.0;
+/// From this grid width the rows are the mockup's laptop height. Card 181 mockup F7: the 960
+/// window follows the same rule as 1280, only narrower. Measured grids (real input, 2026-12-02):
+/// 1280 window about 890 px, 960 about 610 (left menu + year strip), 640 about 550 (no left menu),
+/// which keeps the middle size; 580 sits halfway between the 960 and 640 grids.
+pub(in crate::home) const WIDE_WIDTH: f32 = 580.0;
 /// Target row heights, px: a wide grid (1280 window), a middle one (960 and 640 windows), and a
 /// phone. Card 170 mockup: its tiles are 118 px (1280) and 100 px (960) tall but cropped wider
 /// than the pictures, about 158 / 110 px per unit of width/height ratio. Whole pictures of that
 /// size are about 5-6 across; a full row comes out at ~0.92x the target, hence 152 and 118.
-pub(in crate::home) const ROW_DESKTOP: f32 = 152.0;
+/// Card 181 (spec row 9, mockup F7): the wide grid grows to Google-sized rows, about 180 px
+/// shown (196 x ~0.92), about 3-4 pictures across at 1280 and 2-3 at 960; the phone size stays.
+pub(in crate::home) const ROW_DESKTOP: f32 = 196.0;
 pub(in crate::home) const ROW_MIDDLE: f32 = 118.0;
 pub(in crate::home) const ROW_PHONE: f32 = 110.0;
 /// A ratio outside this is treated as this (a 1:50 sliver would otherwise own a whole row).
@@ -139,5 +144,24 @@ mod tests {
         assert!((tops.last().unwrap() + last.height - total).abs() < 0.01);
         assert_eq!(ratio(0, 5), 4.0 / 3.0);
         assert_eq!(ratio(1000, 10), MAX_RATIO);
+    }
+
+    #[test]
+    fn rows_show_about_180_px_at_1280_and_960_and_the_phone_is_unchanged() {
+        // Mixed shapes like the seed library: landscape, portrait, square.
+        let rs: Vec<f32> = [1.5, 0.75, 1.0, 1.33, 1.5, 0.67, 1.78, 1.0, 1.33, 0.75, 1.5, 1.0].repeat(4);
+        // Measured grids: a 1280 window about 890 px wide, a 960 one about 610 (left menu + year strip).
+        for (width, across) in [(890.0, 3.0..=5.0), (610.0, 2.0..=3.5)] {
+            assert_eq!(target_for(width), 196.0);
+            let all = rows(&rs, width, target_for(width), GAP);
+            let full = &all[..all.len() - 1];
+            let mean = full.iter().map(|r| r.height).sum::<f32>() / full.len() as f32;
+            assert!((165.0..=196.0).contains(&mean), "{width}: mean full-row height {mean}");
+            let last = all.last().unwrap();
+            let per_row = (rs.len() - (last.end - last.start)) as f32 / full.len() as f32;
+            assert!(across.contains(&per_row), "{width}: pictures per row {per_row}");
+        }
+        // A 640 window's grid and the phone keep their sizes.
+        assert_eq!((target_for(550.0), target_for(390.0)), (118.0, 110.0));
     }
 }
