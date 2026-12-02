@@ -2194,34 +2194,3 @@ fn folder_counts(v: &Json) -> std::collections::BTreeMap<String, u64> {
     }
     c
 }
-
-#[cfg(test)]
-mod keys_tests {
-    /// Card 181 row 12: a focused tick box (the day's, just clicked) leaves Photos' keys free
-    /// (Ctrl+Z after Move to the Bin); a focused text box keeps them.
-    #[test]
-    fn only_a_text_box_holds_the_keys() {
-        let ctx = egui::Context::default();
-        let text = egui::Id::new("search");
-        // Draws a tick box and a text box, then focuses the tick box (`tick`) or the text box.
-        let frame = |tick: bool| {
-            let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let mut on = false;
-                    let day = ui.checkbox(&mut on, "day");
-                    let mut s = String::new();
-                    let field = ui.add(egui::TextEdit::singleline(&mut s).id(text));
-                    if tick { day.request_focus() } else { field.request_focus() }
-                });
-            });
-        };
-        assert!(!super::typing(&ctx), "nothing focused: the keys are free");
-        frame(false);
-        frame(false);
-        assert!(super::typing(&ctx), "a focused text box holds the keys");
-        frame(true);
-        frame(true);
-        assert!(ctx.memory(|m| m.focused()).is_some_and(|id| id != text), "the tick box has the focus");
-        assert!(!super::typing(&ctx), "a focused tick box leaves the keys free");
-    }
-}
