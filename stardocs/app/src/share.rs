@@ -1,77 +1,46 @@
-//! The Share dialog for a document, as in Google Docs: who has access (owner, can edit, can
-//! comment, can view), adding people with an account on this server, and general access
-//! (restricted, or anyone with the link, signed in here, can view, comment or edit). A commenter
-//! may read the document and add, reply to and resolve comments, not change its text (the server
-//! checks their saves: starsheets/crates/server/src/commenting.rs).
-//!
-//! Same server API and same choices as StarSheets' Share dialog (StarSheets `app/src/share.rs`),
-//! so a document shared from the home screen and one shared from here behave the same:
-//! `GET/POST api/files/<id>/sharing` and `GET api/users`. Kept as its own copy, drawn with
-//! StarDocs' colours, until the two apps share one repo and one house-style crate.
+//! Docs' Share button and the server calls behind it. The window itself is the ONE shared Share
+//! window (`starbase_design::ui::share_dialog`, card 159): this file only fetches who has access
+//! (`GET api/files/<id>/sharing`, `GET api/users`), sends what changed (`POST …/sharing`, only the
+//! changed people and General access), copies the link and shows "Shared with …" with Undo.
+//! A document not saved yet is saved first; the window opens once the server has given it an id.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use egui::{Align, Layout, RichText, Ui, vec2};
-use serde_json::{Value as Json, json};
+use serde_json::{Map, Value as Json, json};
+use starbase_design::Role;
+use starbase_design::ui::share_dialog::{Kind, ShareDialog, ShareEvent, ShareOut, SharePerson};
 use wordcraft_ui_egui::WordApp;
 
 use crate::server::{Link, api, fetch};
-use crate::theme::palette;
 
-#[derive(Clone)]
-struct Person {
-    username: String,
-    name: String,
-    colour: String,
-    role: String,
-}
+/// The message bar's owner name, so its Undo comes back here.
+const BAR: &str = "stardocs-share";
 
 enum Reply {
-    Loaded { people: Vec<Person>, link: String, you: String },
-    Users(Vec<Person>),
+    Loaded { people: Vec<SharePerson>, link: Option<Role>, you: Role },
+    Users(Vec<SharePerson>),
     Saved,
+    Undone,
     Error(String),
-}
-
-const ROLES: [&str; 4] = ["Viewer", "Commenter", "Editor", "Remove access"];
-/// What each of ROLES is called on the server.
-const ROLE_NAMES: [&str; 4] = ["view", "comment", "edit", "remove"];
-const LINKS: [&str; 4] = [
-    "Restricted: only people added can open it",
-    "Anyone with the link can view",
-    "Anyone with the link can comment",
-    "Anyone with the link can edit",
-];
-const LINK_NAMES: [&str; 4] = ["none", "view", "comment", "edit"];
-
-/// A role's index in ROLES (an unknown one shows as Viewer).
-fn role_index(role: &str) -> usize {
-    ROLE_NAMES.iter().position(|n| *n == role).unwrap_or(0)
 }
 
 #[derive(Default)]
 pub struct Share {
     inbox: Rc<RefCell<Vec<Reply>>>,
-    open: bool,
-    /// Share was pressed on a document not saved yet: it is being saved, and the dialog opens once
+    /// Share was pressed on a document not saved yet: it is being saved, and the window opens once
     /// the server has given it an id.
     pending: bool,
     id: String,
-    name: String,
-    loaded: bool,
-    people: Vec<Person>,
-    /// Role picks per person (index in ROLES), as shown.
-    picks: Vec<usize>,
-    link: usize,
-    you: String,
-    users: Vec<Person>,
-    add: usize,
-    add_role: usize,
-    error: Option<String>,
-    copied: bool,
-    copy_failed: bool,
-    busy: bool,
+    dialog: Option<ShareDialog>,
+    /// Everyone with an account, until the sharing answer is in too.
+    users: Option<Vec<SharePerson>>,
+    loaded: Option<(Vec<SharePerson>, Option<Role>, Role)>,
+    /// The reverse of the last save, for the message bar's Undo.
+    undo: Option<ShareEvent>,
+    out: ShareOut,
+    /// The signed-in username, for "(you)" after your own name.
+    me: String,
 }
 
 fn call(
@@ -97,35 +66,208 @@ fn call(
     });
 }
 
-fn person(p: &Json) -> Person {
-    starbase_design::ui::know_person(p["username"].as_str().unwrap_or(""), p["colour"].as_str().unwrap_or(""));
-    Person {
-        username: p["username"].as_str().unwrap_or("").into(),
+fn person(p: &Json, me: &str) -> SharePerson {
+    let username = p["username"].as_str().unwrap_or("");
+    starbase_design::ui::know_person(username, p["colour"].as_str().unwrap_or(""));
+    SharePerson {
+        username: username.into(),
         name: p["name"].as_str().unwrap_or("").into(),
-        colour: p["colour"].as_str().unwrap_or("#5F6368").into(),
-        role: p["role"].as_str().unwrap_or("view").into(),
+        colour: p["colour"].as_str().unwrap_or("").into(),
+        role: p["role"].as_str().and_then(Role::parse),
+        you: !me.is_empty() && username == me,
     }
 }
 
-fn pick(ui: &mut Ui, id: &str, width: f32, current: &mut usize, labels: &[&str]) {
-    egui::ComboBox::from_id_salt(id)
-        .width(width)
-        .selected_text(RichText::new(labels[(*current).min(labels.len() - 1)]).color(palette().text))
-        .show_ui(ui, |ui| {
-            for (i, l) in labels.iter().enumerate() {
-                ui.selectable_value(current, i, *l);
-            }
+/// The body `POST …/sharing` takes: only what changed.
+fn body(e: &ShareEvent) -> Option<Json> {
+    let ShareEvent::Save { people, link } = e else { return None };
+    let mut map = Map::new();
+    for (u, w) in people {
+        map.insert(u.clone(), json!(w));
+    }
+    let mut b = json!({ "people": map });
+    if let Some(l) = link {
+        b["link"] = json!(l);
+    }
+    Some(b)
+}
+
+impl Share {
+    /// The Share button: opens the window, saving the document first if the server hasn't got it yet.
+    pub fn ask(&mut self, app: &mut WordApp, link: &Link, ctx: &egui::Context) {
+        if link.id().is_none() {
+            self.pending = true;
+            link.save_now(app);
+        } else {
+            self.start(link, ctx);
+        }
+    }
+
+    fn start(&mut self, link: &Link, ctx: &egui::Context) {
+        let Some(id) = link.id() else { return };
+        let name = link.name();
+        let name = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s).to_string();
+        let mut d = ShareDialog::new(Kind::Doc, &name);
+        d.link_url = link_url(&id);
+        self.dialog = Some(d);
+        self.id = id;
+        self.me = link.me().map(|(_, username, _)| username).unwrap_or_default();
+        self.fetch(ctx);
+    }
+
+    fn fetch(&mut self, ctx: &egui::Context) {
+        self.users = None;
+        self.loaded = None;
+        let me = self.me.clone();
+        let me2 = me.clone();
+        call(&self.inbox, ctx, "GET", api(&format!("api/files/{}/sharing", self.id)), None, move |v| Reply::Loaded {
+            people: v["people"].as_array().into_iter().flatten().map(|p| person(p, &me)).collect(),
+            link: v["link"].as_str().and_then(Role::parse),
+            you: Role::or_viewer(v["you"].as_str()),
         });
+        call(&self.inbox, ctx, "GET", api("api/users"), None, move |v| {
+            Reply::Users(
+                v.as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|p| person(&json!({"role": null, "username": p["username"], "name": p["name"], "colour": p["colour"]}), &me2))
+                    .collect(),
+            )
+        });
+    }
+
+    /// Every frame: the pending first save, and the server's replies.
+    pub fn logic(&mut self, link: Option<&Link>, ctx: &egui::Context) {
+        if self.pending
+            && let Some(link) = link
+            && link.id().is_some()
+        {
+            self.pending = false;
+            self.start(link, ctx);
+        }
+        let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
+        for r in replies {
+            match r {
+                Reply::Loaded { people, link, you } => self.loaded = Some((people, link, you)),
+                Reply::Users(u) => self.users = Some(u),
+                Reply::Saved => {
+                    if let Some(mut d) = self.dialog.take() {
+                        let (words, undo) = d.saved();
+                        self.undo = Some(undo);
+                        starbase_design::ui::message_bar::say(ctx, BAR, &words, Some("Undo"));
+                    }
+                }
+                Reply::Undone => starbase_design::ui::message_bar::say(ctx, BAR, "Sharing restored", None),
+                Reply::Error(e) => match self.dialog.as_mut() {
+                    Some(d) => d.failed(&e),
+                    None => starbase_design::ui::message_bar::say(ctx, BAR, &e, None),
+                },
+            }
+        }
+        if let Some(d) = self.dialog.as_mut()
+            && !d.loaded
+            && let (Some(users), Some(_)) = (&self.users, &self.loaded)
+        {
+            let users = users.clone();
+            let (people, link, you) = self.loaded.take().unwrap_or_default();
+            d.load(people, users, link, you);
+        }
+    }
+
+    /// The window is showing.
+    pub fn is_open(&self) -> bool {
+        self.dialog.is_some()
+    }
+
+    /// Whether the Share button is waiting for the first save.
+    pub fn waiting(&self) -> bool {
+        self.pending
+    }
+
+    /// The window's state and where its parts are, for the test hook ("shareDialog").
+    pub fn state(&self) -> Json {
+        let Some(d) = &self.dialog else { return Json::Null };
+        let r = |r: &egui::Rect| json!([r.min.x, r.min.y, r.width(), r.height()]);
+        let o = &self.out;
+        json!({
+            "loaded": d.loaded, "busy": d.busy, "error": d.error, "discard": d.discard,
+            "search": d.search, "selectedOnly": d.selected_only, "selected": d.selected(),
+            "fileId": self.id, "you": self.me, "note": o.note.map(|x| r(&x)), "copy": o.copy.map(|x| r(&x)),
+            "countLine": d.count_line(), "summary": d.summary(), "general": starbase_design::ui::share_dialog::link_word(d.link),
+            "rows": o.rows.iter().map(|(u, t, m)| json!({"user": u, "ticked": d.ticked(u), "role": starbase_design::ui::share_dialog::role_word(d.shown_role(u)), "tick": r(t), "menu": r(m)})).collect::<Vec<_>>(),
+            "options": o.options.iter().map(|(u, w, x)| json!({"user": u, "word": w, "rect": r(x)})).collect::<Vec<_>>(),
+            "generalOptions": o.general_options.iter().map(|(w, x)| json!({"word": w, "rect": r(x)})).collect::<Vec<_>>(),
+        })
+    }
+
+    pub fn ui(&mut self, ctx: &egui::Context) {
+        let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+        let bar = starbase_design::ui::message_bar::show(ctx, look);
+        if let Some(b) = bar.action {
+            crate::shell::target(ctx, "share: undo", b);
+        }
+        if starbase_design::ui::message_bar::take_action(ctx, BAR)
+            && let Some(undo) = self.undo.take()
+            && let Some(b) = body(&undo)
+        {
+            call(&self.inbox, ctx, "POST", api(&format!("api/files/{}/sharing", self.id)), Some(b), |_| Reply::Undone);
+        }
+        let Some(d) = self.dialog.as_mut() else { return };
+        self.out = d.show(ctx, look, "stardocs_share");
+        let o = &self.out;
+        for (name, rect) in [
+            ("share: dialog", o.dialog),
+            ("share: search", o.search),
+            ("share: selected", o.selected_chip),
+            ("share: general", o.general),
+            ("share: link settings", o.link_settings),
+            ("share: copy link", o.copy),
+            ("share: footer note", o.note),
+            ("share: cancel", o.buttons.first().copied().filter(|_| o.buttons.len() == 2)),
+            ("share: close", o.buttons.first().copied().filter(|_| !d.loaded)),
+            ("share: done", o.buttons.get(1).copied().filter(|_| d.loaded)),
+            ("share: keep editing", o.discard.first().copied()),
+            ("share: discard", o.discard.get(1).copied()),
+        ] {
+            if let Some(r) = rect {
+                crate::shell::target(ctx, name, r);
+            }
+        }
+        for (u, tick, menu) in &o.rows {
+            crate::shell::target(ctx, &format!("share: tick {u}"), *tick);
+            crate::shell::target(ctx, &format!("share: role {u}"), *menu);
+        }
+        let mut retry = false;
+        match o.event.clone() {
+            Some(ShareEvent::Close) => self.dialog = None,
+            Some(ShareEvent::Retry) => {
+                let name = d.name.clone();
+                *d = ShareDialog::new(Kind::Doc, &name);
+                d.link_url = link_url(&self.id);
+                retry = true;
+            }
+            Some(ShareEvent::CopyLink) => {
+                let ok = copy_text(&d.link_url);
+                d.copied(ok, ctx.input(|i| i.time));
+            }
+            Some(save @ ShareEvent::Save { .. }) => {
+                if let Some(b) = body(&save) {
+                    call(&self.inbox, ctx, "POST", api(&format!("api/files/{}/sharing", self.id)), Some(b), |_| Reply::Saved);
+                }
+            }
+            None => {}
+        }
+        if retry {
+            self.fetch(ctx);
+        }
+    }
 }
 
-fn heading(ui: &mut Ui, text: &str) {
-    ui.add_space(12.0);
-    starbase_design::ui::section_title(ui, starbase_design::ui::Look::pick(crate::theme::is_dark()), text);
-    ui.add_space(4.0);
-}
-
-fn note(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(12.0).color(palette().text_dim));
+/// The address Copy link copies: this page with the document's id (the reader signs in first).
+fn link_url(id: &str) -> String {
+    let base = web_sys::window().and_then(|w| w.location().href().ok()).unwrap_or_default();
+    let base = base.split(['?', '#']).next().unwrap_or("").to_string();
+    format!("{base}?file={id}")
 }
 
 /// Copies `text`. Browsers offer the clipboard API only on https (or localhost), so on a plain
@@ -152,216 +294,4 @@ fn copy_text(text: &str) -> bool {
     let done = doc.dyn_ref::<web_sys::HtmlDocument>().is_some_and(|d| d.exec_command("copy").unwrap_or(false));
     area.remove();
     done
-}
-
-impl Share {
-    /// The Share button: opens the dialog, saving the document first if the server hasn't got it yet.
-    pub fn ask(&mut self, app: &mut WordApp, link: &Link, ctx: &egui::Context) {
-        if link.id().is_none() {
-            self.pending = true;
-            link.save_now(app);
-        } else {
-            self.start(link, ctx);
-        }
-    }
-
-    fn start(&mut self, link: &Link, ctx: &egui::Context) {
-        let Some(id) = link.id() else { return };
-        let name = Some(link.name()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Untitled document".to_string());
-        let name = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s).to_string();
-        *self = Share { inbox: self.inbox.clone(), open: true, id: id.clone(), name, ..Share::default() };
-        call(&self.inbox, ctx, "GET", api(&format!("api/files/{id}/sharing")), None, |v| Reply::Loaded {
-            people: v["people"].as_array().into_iter().flatten().map(person).collect(),
-            link: v["link"].as_str().unwrap_or("none").into(),
-            you: v["you"].as_str().unwrap_or("view").into(),
-        });
-        call(&self.inbox, ctx, "GET", api("api/users"), None, |v| Reply::Users(v.as_array().into_iter().flatten().map(person).collect()));
-    }
-
-    /// Every frame: the pending first save, and the server's replies.
-    pub fn logic(&mut self, link: Option<&Link>, ctx: &egui::Context) {
-        if self.pending
-            && let Some(link) = link
-            && link.id().is_some()
-        {
-            self.pending = false;
-            self.start(link, ctx);
-        }
-        let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
-        for r in replies {
-            self.busy = false;
-            match r {
-                Reply::Loaded { people, link, you } => {
-                    self.picks = people.iter().map(|p| role_index(&p.role)).collect();
-                    self.people = people;
-                    self.link = LINK_NAMES.iter().position(|n| *n == link).unwrap_or(0);
-                    self.you = you;
-                    self.loaded = true;
-                }
-                Reply::Users(u) => self.users = u,
-                Reply::Saved => self.open = false,
-                Reply::Error(e) => self.error = Some(e),
-            }
-        }
-    }
-
-    /// Whether the Share button is waiting for the first save.
-    /// The dialog is showing.
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
-    pub fn waiting(&self) -> bool {
-        self.pending
-    }
-
-    fn link_url(&self) -> String {
-        let base = web_sys::window().and_then(|w| w.location().href().ok()).unwrap_or_default();
-        let base = base.split(['?', '#']).next().unwrap_or("").to_string();
-        format!("{base}?file={}", self.id)
-    }
-
-    pub fn ui(&mut self, ctx: &egui::Context) {
-        if !self.open {
-            return;
-        }
-        let owner = starbase_design::Role::or_viewer(Some(&self.you)).can_share();
-        let mut close = false;
-        let mut save = false;
-        // Anchored by its top edge, not its centre: adding a person makes the dialog taller, and
-        // centred it would jump up by half a row each time.
-        let id = egui::Id::unique("stardocs_share");
-        let top = (ctx.content_rect().height() * 0.12).clamp(24.0, 120.0);
-        let modal = egui::Modal::new(id)
-            .area(egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, vec2(0.0, top)))
-            .frame(egui::Frame::popup(&ctx.global_style()).fill(palette().card).corner_radius(8.0).inner_margin(24.0));
-        let shown = modal.show(ctx, |ui| {
-            ui.set_width(520.0);
-            let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
-            ui.label(RichText::new(format!("Share \"{}\"", self.name)).size(22.0).color(palette().text));
-            if !self.loaded {
-                ui.add_space(12.0);
-                note(ui, "Loading…");
-                if let Some(e) = &self.error {
-                    ui.label(RichText::new(e).size(12.0).color(palette().error));
-                }
-                let b = starbase_design::ui::dialog_footer(ui, look, &["Close"], true);
-                crate::shell::target(ui.ctx(), "share: close", b[0].rect);
-                if b[0].clicked() {
-                    close = true;
-                }
-                return;
-            }
-            // Add people: everyone with an account here who isn't on the list yet.
-            let others: Vec<Person> = self.users.iter().filter(|u| !self.people.iter().any(|p| p.username == u.username)).cloned().collect();
-            if owner && others.is_empty() {
-                // Kept in place (not hidden) so the dialog doesn't jump when the last person is added.
-                heading(ui, "Add people");
-                note(ui, "Everyone with an account on this server is on the list below.");
-            }
-            if owner && !others.is_empty() {
-                heading(ui, "Add people");
-                ui.horizontal(|ui| {
-                    let labels: Vec<String> = others.iter().map(|u| format!("{} ({})", u.name, u.username)).collect();
-                    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-                    self.add = self.add.min(refs.len() - 1);
-                    pick(ui, "stardocs_share_add", 250.0, &mut self.add, &refs);
-                    pick(ui, "stardocs_share_add_role", 100.0, &mut self.add_role, &ROLES[..3]);
-                    let add = ui.add(starbase_design::ui::secondary_button(look, "Add"));
-                    crate::shell::target(ui.ctx(), "share: add", add.rect);
-                    if add.clicked()
-                        && let Some(u) = others.get(self.add)
-                    {
-                        self.people.push(Person { role: ROLE_NAMES[self.add_role.min(2)].into(), ..u.clone() });
-                        self.picks.push(self.add_role);
-                    }
-                });
-            }
-            heading(ui, "People with access");
-            for (i, p) in self.people.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    starbase_design::account::avatar(ui, &p.name, &p.colour, None, 30.0);
-                    ui.add_space(8.0);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(RichText::new(&p.name).size(14.0).color(palette().text));
-                        note(ui, &p.username);
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if starbase_design::Role::or_viewer(Some(&p.role)).is_owner() {
-                            note(ui, "Owner");
-                        } else if owner {
-                            pick(ui, &format!("stardocs_share_role_{i}"), 130.0, &mut self.picks[i], &ROLES);
-                        } else {
-                            note(ui, ROLES[role_index(&p.role).min(2)]);
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-            }
-            heading(ui, "General access");
-            note(ui, "\"Anyone\" means anyone with an account on this server.");
-            ui.add_space(4.0);
-            if owner {
-                pick(ui, "stardocs_share_link", 380.0, &mut self.link, &LINKS);
-            } else {
-                ui.label(RichText::new(LINKS[self.link]).size(14.0).color(palette().text));
-                note(ui, "Only the owner can change who has access.");
-            }
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                let mut url = self.link_url();
-                let width = ui.available_width() - 120.0;
-                let field = ui.allocate_ui(vec2(width, 36.0), |ui| starbase_design::ui::text_field(ui, look, "share_link", &mut url, "")).inner;
-                crate::shell::target(ui.ctx(), "share: link", field.rect);
-                let copy =
-                    ui.add(starbase_design::ui::secondary_button(look, if self.copied { "Copied" } else { "Copy link" }).min_size(vec2(100.0, 36.0)));
-                crate::shell::target(ui.ctx(), "share: copy link", copy.rect);
-                if copy.clicked() {
-                    self.copied = copy_text(&url);
-                    self.copy_failed = !self.copied;
-                }
-            });
-            if self.copied {
-                note(ui, "Link copied. Anyone you send it to signs in here first.");
-            } else if self.copy_failed {
-                note(ui, "Couldn't copy here: select the link above and copy it yourself.");
-            }
-            if let Some(e) = &self.error {
-                ui.add_space(6.0);
-                ui.label(RichText::new(e).size(12.0).color(palette().error));
-            }
-            if owner {
-                let b = starbase_design::ui::dialog_footer(ui, look, &["Cancel", "Done"], true);
-                crate::shell::target(ui.ctx(), "share: cancel", b[0].rect);
-                crate::shell::target(ui.ctx(), "share: done", b[1].rect);
-                if b[1].clicked() {
-                    save = true;
-                } else if b[0].clicked() {
-                    close = true;
-                }
-            } else {
-                let b = starbase_design::ui::dialog_footer(ui, look, &["Done"], true);
-                crate::shell::target(ui.ctx(), "share: done", b[0].rect);
-                if b[0].clicked() {
-                    close = true;
-                }
-            }
-        });
-        if close || shown.should_close() {
-            self.open = false;
-        } else if save && !self.busy {
-            self.busy = true;
-            self.error = None;
-            let mut people = serde_json::Map::new();
-            for (p, pick) in self.people.iter().zip(&self.picks) {
-                if !starbase_design::Role::or_viewer(Some(&p.role)).is_owner() {
-                    people.insert(p.username.clone(), json!(ROLE_NAMES[(*pick).min(3)]));
-                }
-            }
-            let general = LINK_NAMES[self.link.min(3)];
-            let body = json!({ "people": people, "link": general });
-            call(&self.inbox, ctx, "POST", api(&format!("api/files/{}/sharing", self.id)), Some(body), |_| Reply::Saved);
-        }
-    }
 }

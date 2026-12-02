@@ -1,0 +1,251 @@
+use super::*;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+
+fn p(u: &str, role: Option<Role>) -> SharePerson {
+    let mut name = u.to_string();
+    name[..1].make_ascii_uppercase();
+    SharePerson { username: u.into(), name, colour: String::new(), role, you: u == "james" }
+}
+
+/// The mockup's 5: James owner, Aurélie can change, Claude can view, Sam and Alex without access.
+fn five(you: Role) -> ShareDialog {
+    let mut d = ShareDialog::new(Kind::Doc, "Household budget 2027");
+    let with = vec![p("james", Some(Role::Owner)), p("aurelie", Some(Role::Editor)), p("claude", Some(Role::Viewer))];
+    let all = ["james", "aurelie", "claude", "sam", "alex"].iter().map(|u| p(u, None)).collect();
+    d.load(with, all, None, you);
+    d
+}
+
+/// 140 accounts, 5 with access.
+fn many() -> ShareDialog {
+    let mut d = ShareDialog::new(Kind::Doc, "Budget");
+    let with = vec![
+        p("james", Some(Role::Owner)),
+        p("dana", Some(Role::Viewer)),
+        p("morgan", Some(Role::Viewer)),
+        p("joan", Some(Role::Viewer)),
+        p("zed", Some(Role::Editor)),
+    ];
+    let mut all: Vec<SharePerson> = (0..135).map(|i| p(&format!("user{i:03}"), None)).collect();
+    all.extend(["anna", "andrew", "hannah"].iter().map(|u| p(u, None)));
+    d.load(with, all, None, Role::Owner);
+    d
+}
+
+fn save(e: Option<ShareEvent>) -> (Vec<(String, &'static str)>, Option<&'static str>) {
+    match e {
+        Some(ShareEvent::Save { people, link }) => (people, link),
+        other => panic!("expected Save, got {other:?}"),
+    }
+}
+
+#[test]
+fn kinds_give_the_right_roles_and_words() {
+    assert_eq!(Kind::Doc.roles(), &[Role::Viewer, Role::Commenter, Role::Editor]);
+    assert_eq!(Kind::Sheet.roles(), &[Role::Viewer, Role::Editor], "a sheet has no Can comment");
+    assert_eq!(ShareDialog::new(Kind::Doc, " ").name, "Untitled document");
+    assert!(Kind::Folder.hint().is_some() && Kind::Doc.hint().is_none());
+    assert_eq!([role_label(Role::Viewer), role_label(Role::Editor)], ["Can view", "Can change"]);
+}
+
+#[test]
+fn owner_first_then_people_with_access_then_others_and_ticking_never_moves_a_row() {
+    let mut d = five(Role::Owner);
+    let names = |d: &ShareDialog| d.order().into_iter().map(|i| d.people[i].username.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&d), ["james", "aurelie", "claude", "alex", "sam"]);
+    d.toggle("sam");
+    d.toggle("claude");
+    assert_eq!(names(&d), ["james", "aurelie", "claude", "alex", "sam"]);
+    assert_eq!(d.count_line(), "3 of 5 have access");
+}
+
+#[test]
+fn new_people_start_as_can_change_and_done_sends_only_changes() {
+    let mut d = five(Role::Owner);
+    assert!(d.changes().is_none(), "nothing changed: Done just closes");
+    d.toggle("sam");
+    assert_eq!(d.shown_role("sam"), Some(Role::Editor), "E10: new people start as Can change");
+    d.set("claude", Some(Role::Commenter));
+    d.set("aurelie", None);
+    assert_eq!(d.summary(), "Adding 1 \u{b7} Changing 1 \u{b7} Removing 1");
+    let (people, link) = save(d.changes());
+    assert_eq!(people, [("aurelie".into(), "remove"), ("claude".into(), "comment"), ("sam".into(), "edit")]);
+    assert_eq!(link, None, "General access untouched: not sent");
+    assert!(!people.iter().any(|(u, _)| u == "james"), "the owner is never sent");
+}
+
+#[test]
+fn undoing_a_pick_in_the_window_drops_it_from_the_save() {
+    let mut d = five(Role::Owner);
+    d.set("claude", Some(Role::Editor));
+    d.set("claude", Some(Role::Viewer));
+    d.toggle("aurelie");
+    d.toggle("aurelie");
+    d.toggle("sam");
+    d.toggle("sam");
+    assert!(!d.has_changes());
+    assert_eq!(d.summary(), "");
+}
+
+#[test]
+fn saved_gives_message_and_the_reverse_for_undo() {
+    let mut d = five(Role::Owner);
+    d.toggle("sam");
+    d.toggle("alex");
+    d.set("claude", Some(Role::Editor));
+    d.toggle("aurelie");
+    d.link = Some(Role::Viewer);
+    let (words, undo) = d.saved();
+    assert_eq!(words, "Shared with 2 people \u{b7} 1 changed \u{b7} 1 removed \u{b7} General access changed");
+    let (people, link) = save(Some(undo));
+    assert_eq!(people, [("alex".into(), "remove"), ("aurelie".into(), "edit"), ("claude".into(), "view"), ("sam".into(), "remove")]);
+    assert_eq!(link, Some("none"));
+}
+
+#[test]
+fn ticks_survive_searches_and_the_selected_chip_lists_only_ticked_people() {
+    let mut d = many();
+    d.search = "an".into();
+    let found: Vec<String> = d.order().into_iter().map(|i| d.people[i].username.clone()).collect();
+    assert!(found.contains(&"anna".to_string()) && found.contains(&"hannah".to_string()));
+    for u in ["anna", "andrew", "hannah"] {
+        d.toggle(u);
+    }
+    d.search = "user00".into();
+    d.toggle("user001");
+    d.search.clear();
+    for u in ["anna", "andrew", "hannah", "user001"] {
+        assert!(d.ticked(u), "{u} still ticked after another search");
+    }
+    assert_eq!(d.selected(), 8, "4 with access (owner left out) + 4 new");
+    d.selected_only = true;
+    assert_eq!(d.order().len(), 9, "owner + the 8 ticked");
+    assert!(d.count_line().starts_with("5 of 143 have access"));
+}
+
+#[test]
+fn a_co_editor_cannot_touch_the_owner_or_give_more_than_their_own_role() {
+    let mut d = five(Role::Editor);
+    assert!(!d.may_edit("james"), "owner row has no menu");
+    d.set("james", None);
+    d.toggle("james");
+    assert!(d.changes().is_none(), "nothing sent for the owner");
+    assert_eq!(d.choices("claude"), [Some(Role::Viewer), Some(Role::Commenter), Some(Role::Editor), None]);
+    assert!(!d.link_choices().is_empty(), "co-editors may open it to everyone here (up to their role)");
+    let mut c = five(Role::Commenter);
+    assert!(!c.may_edit("sam"), "a commenter changes nobody");
+    c.toggle("sam");
+    assert!(c.changes().is_none());
+}
+
+/// Draws the dialog and keeps the last event.
+fn harness(d: ShareDialog, size: egui::Vec2, look: &'static Look) -> Harness<'static, (ShareDialog, ShareOut)> {
+    let mut h = Harness::builder().with_size(size).build_ui_state(
+        move |ui, st: &mut (ShareDialog, ShareOut)| {
+            let ctx = ui.ctx().clone();
+            let keep = st.1.event.clone();
+            st.1 = st.0.show(&ctx, look, "t");
+            if st.1.event.is_none() {
+                st.1.event = keep;
+            }
+        },
+        (d, ShareOut::default()),
+    );
+    h.run();
+    h
+}
+
+fn click(h: &mut Harness<'static, (ShareDialog, ShareOut)>, at: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(at));
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.run();
+}
+
+#[test]
+fn fits_every_window_light_and_dark_with_5_and_140_people() {
+    for look in [&Look::LIGHT, &Look::DARK] {
+        for (w, hgt) in [(1280.0, 800.0), (640.0, 720.0), (640.0, 480.0)] {
+            for d in [five(Role::Owner), many()] {
+                let n = d.people.len();
+                let h = harness(d, vec2(w, hgt), look);
+                let out = &h.state().1;
+                let win = Rect::from_min_size(egui::Pos2::ZERO, vec2(w, hgt));
+                let dlg = out.dialog.unwrap();
+                assert!(win.contains_rect(dlg), "{n} people: dialog {dlg:?} in {w}x{hgt}");
+                assert_eq!(out.search.is_some(), n > SEARCH_FROM, "search only above {SEARCH_FROM}");
+                assert_eq!(out.selected_chip.is_some(), n > SEARCH_FROM);
+                assert!(out.rows.len() >= 3, "at least 3 rows seen at {w}x{hgt}");
+                assert_eq!(out.buttons.len(), 2);
+                let left = if hgt < FOLD_BELOW { out.note.expect("short window: footer note") } else { out.copy.expect("Copy link") };
+                assert_eq!(out.copy.is_some(), hgt >= FOLD_BELOW, "Copy link only when General access shows");
+                assert!(
+                    left.right() < out.buttons[0].left() && out.buttons[0].left() < out.buttons[1].left(),
+                    "Copy link (or the note) | Cancel | Done at {w}x{hgt}"
+                );
+                assert_eq!(out.link_settings.is_some(), hgt < FOLD_BELOW, "folds below {FOLD_BELOW}");
+                assert_eq!(out.rows[0].0, "james", "owner on top");
+            }
+        }
+    }
+}
+
+#[test]
+fn click_tick_then_done_saves_only_that_person() {
+    let mut h = harness(five(Role::Owner), vec2(1280.0, 800.0), &Look::LIGHT);
+    let sam = h.state().1.rows.iter().find(|r| r.0 == "sam").unwrap().1.center();
+    click(&mut h, sam);
+    assert!(h.state().0.ticked("sam"));
+    // The window must settle: it once grew by half its free height every frame after a change.
+    let (dlg, buttons) = (h.state().1.dialog, h.state().1.buttons.clone());
+    h.run();
+    assert_eq!((h.state().1.dialog, &h.state().1.buttons), (dlg, &buttons), "dialog grows after a tick");
+    assert!(dlg.unwrap().bottom() <= 800.0, "Done stays on the screen");
+    let done = h.state().1.buttons[1].center();
+    click(&mut h, done);
+    assert_eq!(h.state().1.event, Some(ShareEvent::Save { people: vec![("sam".into(), "edit")], link: None }));
+}
+
+#[test]
+fn cancel_with_changes_asks_discard_and_keep_editing_keeps_the_picks() {
+    let mut h = harness(five(Role::Owner), vec2(1280.0, 800.0), &Look::LIGHT);
+    let cancel = h.state().1.buttons[0].center();
+    // No changes: Cancel just closes.
+    click(&mut h, cancel);
+    assert_eq!(h.state().1.event, Some(ShareEvent::Close));
+    let mut h = harness(five(Role::Owner), vec2(1280.0, 800.0), &Look::LIGHT);
+    h.state_mut().0.toggle("alex");
+    h.run();
+    // "Adding 1" now sits above the buttons: read Cancel again.
+    let cancel = h.state().1.buttons[0].center();
+    click(&mut h, cancel);
+    assert!(h.state().0.discard, "Discard changes? shown");
+    assert_eq!(h.state().1.event, None);
+    let keep = h.state().1.discard[0].center();
+    click(&mut h, keep);
+    assert!(!h.state().0.discard && h.state().0.ticked("alex"), "Keep editing keeps the pick");
+    click(&mut h, cancel);
+    let discard = h.state().1.discard[1].center();
+    click(&mut h, discard);
+    assert_eq!(h.state().1.event, Some(ShareEvent::Close));
+}
+
+#[test]
+fn owner_row_has_a_lock_and_your_name_says_you() {
+    let h = harness(five(Role::Owner), vec2(1280.0, 800.0), &Look::LIGHT);
+    assert!(h.query_by_label("Owner (always has access)").is_some(), "lock on the owner row");
+    assert!(h.query_by_label("Share with James").is_none(), "no tick box for the owner");
+    assert!(h.query_by_label("James (you)").is_some(), "(you) after your own name");
+    assert!(h.query_by_label("Aurelie (you)").is_none());
+}
+
+#[test]
+fn short_window_footer_says_where_they_find_it() {
+    let h = harness(many(), vec2(640.0, 480.0), &Look::LIGHT);
+    assert!(h.query_by_label(SHARED_NOTE).is_some(), "footer note at 640x480");
+    assert!(h.query_by_label("Copy link").is_none());
+    let h = harness(five(Role::Owner), vec2(640.0, 800.0), &Look::LIGHT);
+    assert!(h.query_by_label(SHARED_NOTE).is_none(), "tall window: Copy link instead");
+    assert!(h.state().1.copy.is_some());
+}

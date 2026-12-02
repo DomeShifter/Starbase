@@ -2242,7 +2242,7 @@ mod tests {
 /// commenters (their save state is View only) and files that can't be shared; enabled otherwise.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 fn share_state(viewer: bool, shareable: bool) -> starbase_design::header::Share {
-    starbase_design::header::Share { enabled: !viewer && shareable, shared_with: None }
+    starbase_design::share_rule::button(starbase_design::share_rule::role_from(viewer, false), shareable)
 }
 
 #[cfg(test)]
