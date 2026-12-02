@@ -3,7 +3,7 @@
 //! one (pick the name to keep; one server call, one Undo), Hide and Cancel. On a person's page,
 //! Select faces ticks faces; the bar offers "Not Sam" (the existing remove, asked first).
 
-use serde_json::{Value as Json, json};
+use serde_json::json;
 use starbase_design::ui::{SelectionAction, plural, selection_bar, tick_mark};
 
 use super::super::albums::Card;
@@ -27,7 +27,7 @@ pub(in crate::home) struct Many {
 
 impl Many {
     #[cfg(any(test, target_arch = "wasm32"))]
-    pub fn test_state(&self) -> Json {
+    pub fn test_state(&self) -> serde_json::Value {
         json!({"on": self.on, "ids": self.ids, "count": self.ids.len(), "dialog": self.keep.is_some(), "keep": self.keep})
     }
 
