@@ -248,7 +248,7 @@ fn t20_not_enough_space_refused_before_copying() {
     assert_eq!(count(&dir.join("A/Big/sub")), 10);
     // Other running jobs to the same disk count too: alone it fits, beside a slow one it doesn't.
     let (dir2, store2) = fixture(40);
-    set(&store2, Knobs { slow_ms: 20, ..Default::default() });
+    set(&store2, Knobs { slow_ms: 200, ..Default::default() });
     let (_, first) = begin(&store2, "folders/copy?path=A/Big&to=B");
     while status(&store2, &first)["state"] != "copying" {
         std::thread::sleep(Duration::from_millis(5));
