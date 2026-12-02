@@ -15,7 +15,7 @@ def bob_view(br, theme, tag, narrow=False):
         s.shot(tag + "-ctx"); s.key("Escape"); time.sleep(0.5)
         s.click_text("New"); time.sleep(1); s.shot(tag + "-new"); s.key("Escape")
         if not narrow and theme != "dark":
-            s.click_text("workspace:photos"); time.sleep(5); sn = s.snapshot()
+            s.click_text("bar:logo"); time.sleep(1); s.click_text("bar:app:photos"); time.sleep(5); sn = s.snapshot()
             print(tag, "photos targets", [k for k in sn["targets"] if "photo" in k.lower() or k.startswith("item")][:12]); s.shot(tag + "-photos")
 if __name__ == "__main__":
     if "--remote" not in sys.argv:
