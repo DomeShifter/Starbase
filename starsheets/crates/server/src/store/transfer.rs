@@ -772,13 +772,12 @@ impl Store {
 
     fn transfer_status(&self, id: &str, rec: &Value) -> Value {
         let run = lock(&RUNS).get(id).cloned();
-        let state =
-            if s(rec, "state") == "closed" && run.is_none() {
-                s(rec, "result").to_string()
-            } else {
-                // Closed but its thread still deleting what was set aside: not done yet.
-                run.as_ref().map_or("finishing", |r| r.phase()).to_string()
-            };
+        let state = if s(rec, "state") == "closed" && run.is_none() {
+            s(rec, "result").to_string()
+        } else {
+            // Closed but its thread still deleting what was set aside: not done yet.
+            run.as_ref().map_or("finishing", |r| r.phase()).to_string()
+        };
         let kept = |k: &str| rec.get(k).and_then(Value::as_u64).unwrap_or(0);
         let n = |f: fn(&Run) -> &AtomicU64, k: &str| run.as_ref().map_or(kept(k), |r| f(r).load(Relaxed));
         json!({
