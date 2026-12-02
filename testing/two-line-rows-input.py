@@ -32,7 +32,7 @@ def main():
     def tg(): return (S.snapshot() or {}).get("targets") or {}
     def opn():
         S.click_text("account:avatar", button=3)
-        assert S.wait_for(lambda: tg().get("settings:dark"), secs=8), "Settings did not open"
+        assert S.wait_for(lambda: tg().get("appearance:now"), secs=8), "Settings did not open"
     def tab(n):
         S.click_text("tab:" + n); time.sleep(1.5)
     opn()
@@ -44,7 +44,7 @@ def main():
     for dark in (False, True):
         tab("Appearance")
         if bool((S.snapshot("account") or {}).get("dark")) != dark:
-            S.click_text("settings:dark"); time.sleep(1)
+            S.click_text("appearance:now"); time.sleep(1)
         for w in (1280, 640):
             S.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(1.5)
             for n in ("Folders",):  # Photos folders and Drive folders both sit on this tab

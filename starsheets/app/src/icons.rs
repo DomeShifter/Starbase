@@ -41,6 +41,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("decimal_decrease", include_bytes!("../icons/decimal_decrease.svg")),
     ("decimal_increase", include_bytes!("../icons/decimal_increase.svg")),
     ("delete", include_bytes!("../icons/delete.svg")),
+    ("cloud_off", include_bytes!("../icons/cloud_off.svg")),
     ("copyright", include_bytes!("../icons/copyright.svg")),
     ("description", include_bytes!("../icons/description.svg")),
     ("share", include_bytes!("../icons/share.svg")),
@@ -77,7 +78,6 @@ const ICONS: &[(&str, &[u8])] = &[
     // Photos (home/photos.rs); white_* are the same symbols in white, for the dark photo viewer.
     ("photo_library", include_bytes!("../icons/photo_library.svg")),
     ("photo_album", include_bytes!("../icons/photo_album.svg")),
-    ("cloud_off", include_bytes!("../icons/cloud_off.svg")),
     ("storage", include_bytes!("../icons/storage.svg")),
     ("play_arrow", include_bytes!("../icons/play_arrow.svg")),
     ("pause", include_bytes!("../icons/pause.svg")),

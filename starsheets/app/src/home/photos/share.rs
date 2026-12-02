@@ -156,9 +156,11 @@ impl AlbumShare {
             }
             let others: Vec<User> = self.users.iter().filter(|u| !self.people.iter().any(|p| p.username == u.username)).cloned().collect();
             if others.is_empty() {
-                house::label(ui, "Add people", "Everyone with an account on this server is on the list below.");
+                house::section(ui, "Add people");
+                house::note(ui, "Everyone with an account on this server is on the list below.");
             } else {
-                house::label(ui, "Add people", "People with an account on this server.");
+                house::section(ui, "Add people");
+                house::note(ui, "People with an account on this server.");
                 ui.horizontal(|ui| {
                     let labels: Vec<String> = others.iter().map(|u| format!("{} ({})", u.name, u.username)).collect();
                     let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
@@ -177,7 +179,7 @@ impl AlbumShare {
                 });
             }
             house::gap(ui);
-            house::label(ui, "People with access", "");
+            house::section(ui, "People with access");
             for (i, p) in self.people.iter().enumerate() {
                 let row = ui.horizontal(|ui| {
                     // The avatar module is web-only (the native build is for tests).

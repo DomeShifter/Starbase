@@ -56,7 +56,7 @@ def check(browser, testn, folder):
         s.click_text(f"settings:folders:server:row:{path}:add")
         assert s.wait_for(lambda: row()["given"], secs=8), f"Add did not give the folder: {state()}"
         s.shot(f"{browser}-given")
-        dark = lambda: (s.click_text("tab:Appearance"), s.click_text("settings:dark"), time.sleep(1), s.click_text("tab:Folders"))  # noqa: E731
+        dark = lambda: (s.click_text("tab:Appearance"), s.click_text("appearance:now"), time.sleep(1), s.click_text("tab:Folders"))  # noqa: E731
         dark(); reach(s, f"settings:folders:server:row:{path}:remove")
         s.shot(f"{browser}-given-dark"); dark()
         reach(s, f"settings:folders:server:row:{path}:remove")

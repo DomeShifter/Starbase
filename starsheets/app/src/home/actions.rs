@@ -411,7 +411,9 @@ impl Home {
         let (title, verb, prefix) =
             if cut { (format!("Move {label}"), "Move to", "drive:move") } else { (format!("Copy {label}"), "Copy to", "drive:copy") };
         let mut pick = FolderPick::new(&title, verb, prefix, places, &place, &at);
-        let mut mv = MoveTo { items, cut, pick: FolderPick::new("", "", "", Vec::new(), "", "") };
+        let current = here.clone();
+        let now_in = pick.crumbs().join(" \u{203a} ");
+        let mut mv = MoveTo { items, cut, pick: FolderPick::new("", "", "", Vec::new(), "", ""), now_in, current, search: String::new() };
         let ask = pick.browse();
         self.answer_move_browse(&mut pick, &mv, ask);
         mv.pick = pick;
@@ -436,12 +438,25 @@ impl Home {
         tops
     }
 
+    /// The folder an item is in now (from Drive's latest list).
+    fn parent_now(&self, item: &Item) -> Option<String> {
+        match item {
+            Item::File(id) => self.file(id).map(|f| f.folder.clone()),
+            Item::Folder(p) => Some(parent_of(p).to_string()),
+        }
+    }
+
     /// Answers the picker's "what's inside" from the folders Drive already has loaded.
     fn answer_move_browse(&self, pick: &mut crate::folderpick::FolderPick, mv: &MoveTo, ask: crate::folderpick::Ask) {
         let crate::folderpick::Ask::Browse { place, at } = ask else { return };
         let full = join_path(&place, &at);
         let moving: Vec<&str> = mv.items.iter().filter_map(|i| if let Item::Folder(p) = i { Some(p.as_str()) } else { None }).collect();
-        let (folders, here) = move_folders(&self.folders, &full, &moving, mv.cut, |p| self.drive_path(p));
+        let (folders, mut here) = move_folders(&self.folders, &full, &moving, mv.cut, |p| self.drive_path(p));
+        // Moving into the folder the items are in now does nothing: Move here is off there.
+        // Their parent is read from Drive's list now, not from when the picker opened.
+        if mv.cut && here.is_none() && !mv.items.is_empty() && mv.items.iter().all(|i| self.parent_now(i).as_deref() == Some(full.as_str())) {
+            here = Some("Already in this folder".into());
+        }
         pick.set_folders(&place, &at, folders);
         pick.block_here(&place, &at, here);
     }
@@ -451,7 +466,12 @@ impl Home {
         use crate::folderpick::{Ask, FolderPick};
         let Some(mut mv) = self.move_to.take() else { return };
         let mut pick = std::mem::replace(&mut mv.pick, FolderPick::new("", "", "", Vec::new(), "", ""));
-        match pick.show(ctx) {
+        let now_in = std::mem::take(&mut mv.now_in);
+        let current = mv.current.clone();
+        let mut search = std::mem::take(&mut mv.search);
+        let asked = pick.show_move(ctx, &now_in, &current, &mut search, false);
+        (mv.now_in, mv.search) = (now_in, search);
+        match asked {
             Some(ask @ Ask::Browse { .. }) => {
                 self.answer_move_browse(&mut pick, &mv, ask);
                 ctx.request_repaint();

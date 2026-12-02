@@ -164,6 +164,7 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
         .is_some_and(|e| e.style().get_property_value("display").is_ok_and(|v| v != "none" && !v.is_empty()));
     json!({
+        "scheme": crate::appearance::test_state(),
         "shown": app_shown(),
         "signedIn": me().is_some(),
         "user": me().map(|m| json!({ "username": m.username, "name": m.name })),
@@ -338,6 +339,8 @@ enum Reply {
         user: Option<Me>,
         /// Single sign-on (STARBASE_OIDC_*), when the server has it.
         sso: Option<Sso>,
+        /// The colour scheme saved to the account (card 121), when one was picked.
+        appearance: Option<String>,
     },
     /// Looked again whether this tab is still signed in (the live connection kept failing).
     Check {
@@ -960,6 +963,7 @@ impl Account {
                 signed_in: v["signed_in"].as_bool().unwrap_or(true),
                 user: me_from(&v["user"]),
                 sso: sso_from(&v["sso"]),
+                appearance: v["appearance"].as_str().map(str::to_string),
             });
         }
         self.photos_scan.tick(ctx, &crate::store::Backend::default());
@@ -1010,7 +1014,11 @@ impl Account {
                         ME.with(|m| *m.borrow_mut() = Some(fresh));
                     }
                 }
-                Reply::Info { auth, setup, signup, signup_code, signed_in, user, sso } => {
+                Reply::Info { auth, setup, signup, signup_code, signed_in, user, sso, appearance } => {
+                    // The account's choice wins over this browser's cached copy.
+                    if let Some(s) = starbase_design::scheme::Scheme::parse(appearance.as_deref()) {
+                        crate::theme::adopt_scheme(s);
+                    }
                     self.auth = auth;
                     self.signup = signup;
                     self.signup_code = signup_code;
@@ -1773,19 +1781,12 @@ impl Account {
                 return;
             }
             if self.settings_tab == 0 {
-                let mut dark = crate::theme::drive_dark();
-                house::section(ui, "Appearance");
-                house::gap(ui);
-                let r = house::switch_row(
-                    ui,
-                    "settings:dark",
-                    "Dark appearance",
-                    "Saved in this browser. Photos always uses the dark appearance.",
-                    &mut dark,
-                    true,
-                );
-                if r.changed() {
-                    crate::theme::set_drive_dark(dark);
+                if let Some(picked) = crate::appearance::ui(ui) {
+                    // Saved to the account; this browser keeps a copy for the next load (and offline).
+                    let body = serde_json::to_vec(&json!({ "scheme": picked.word() })).ok();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let _ = fetch(Method::Post, "api/me/appearance", body, None).await;
+                    });
                 }
             } else if self.settings_tab == 2 {
                 self.folders_ui(ui, ctx);

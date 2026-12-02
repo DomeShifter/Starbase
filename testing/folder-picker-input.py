@@ -41,7 +41,7 @@ def check(browser, testn):
         before = call("GET", "api/library-paths", None)[1]["drive"]
         start = before[0]["path"]
         s.click_text("account:avatar", button=3)
-        assert s.wait_for(lambda: tg("settings:dark"), secs=6), "Settings did not open"
+        assert s.wait_for(lambda: tg("appearance:now"), secs=6), "Settings did not open"
         s.click_text("tab:Folders")
         assert s.wait_for(lambda: tg(f"{P}:edit:{start}"), secs=8), "no Edit on the Drive list"
         s.click_text(f"{P}:edit:{start}")
