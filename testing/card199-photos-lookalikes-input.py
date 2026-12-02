@@ -131,6 +131,13 @@ def layout(s, b, w):
         return
     right = g[0] + gs[0] / 2
     check(all(v[0] + 90 <= right + 1 for v in pics.values()), f"{b} {w}: every picture of group 0 inside the card (wraps)")
+    # No overlap (verify 2026-12-02: the badge/tick rows moved the row cursor back, tiles ~108 px apart over 180 px pictures):
+    # pictures on one row are a whole tile (180 px) plus a gap apart, every gap the same.
+    by_row = {}
+    for v in pics.values():
+        by_row.setdefault(round(v[1]), []).append(v[0])
+    steps = [b2 - a2 for xs in by_row.values() for a2, b2 in zip(sorted(xs), sorted(xs)[1:])]
+    check(bool(steps) and min(steps) >= 180 and max(steps) - min(steps) < 1.5, f"{b} {w}: tiles do not overlap, equal gaps {steps}")
     badge, p0 = t.get("look:badge:0"), t.get("look:pic:0:0")
     check(bool(badge and p0) and abs(badge[1] - p0[1]) < 60, f"{b} {w}: Best copy badge on the first picture")
     rows = {}
@@ -176,6 +183,10 @@ def actions(s, b):
     s.click_text("look:not:0")
     check(bool(s.wait_for(lambda: len(look(s).get("hidden") or []) == h0 + 1 and tg(s).get("look:hidden-link"), secs=10)),
           f"{b}: Not duplicates hides the group + shows the link")
+    # The "Marked as not duplicates / Undo" bar floats over the bottom of the list (where this link is):
+    # close it first, as a user would (it also times out by itself).
+    if tg(s).get("message-bar:close"):
+        s.click_text("message-bar:close"); time.sleep(1)
     s.click_text("look:hidden-link"); time.sleep(1)
     s.shot(f"c199-{b}-1280-hidden")
     s.click_text("look:show-again:0")

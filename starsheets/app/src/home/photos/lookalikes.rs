@@ -367,7 +367,9 @@ impl PhotoMode {
         }
         if p.best {
             let at = egui::Rect::from_min_size(rect.min + vec2(house::S, house::S), vec2(84.0, 22.0));
-            let r = ui.put(at, starbase_design::ui::chip(look, "Best copy", true));
+            // A child Ui, not ui.put: put allocates in the row and moves its cursor back to the
+            // badge's right edge, so the next tile was drawn over this one.
+            let r = ui.new_child(egui::UiBuilder::new().max_rect(at)).add(starbase_design::ui::chip(look, "Best copy", true));
             house::target(&ctx, &format!("look:badge:{gi}"), r.rect);
         }
         // Two text lines LINE apart, painted (not widgets: nothing steals the picture's click).
@@ -385,9 +387,11 @@ impl PhotoMode {
         }
         let tick_row = egui::Rect::from_min_size(egui::pos2(tile.left(), y0 + 2.0 * LINE + house::XS), vec2(TILE_W, ROW_H));
         let link_row = tick_row.translate(vec2(0.0, ROW_H));
+        // Rows are child Uis (new_child), never scope_builder/put: those allocate in the tile row and
+        // move its cursor back, so the next tile was drawn over this one (verify 2026-12-02).
         let left = |r| egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center));
         if p.can_bin {
-            ui.scope_builder(left(tick_row), |ui| {
+            let ui = &mut ui.new_child(left(tick_row));
                 let mut on = p.ticked;
                 // Left unticked on purpose (in an album, starred...): the reason is the tick's own
                 // words, on the tick's row, so the tile is no taller than the others.
@@ -400,18 +404,18 @@ impl PhotoMode {
                 if r.changed() {
                     act = Some(Act::Tick(gi, pi, on));
                 }
-            });
         } else if let Some(w) = &p.why_not {
             // Where the tick box would be, same row, so every tile's link stays on one line.
             painter.text(tick_row.left_center(), egui::Align2::LEFT_CENTER, w, font, theme::text_dim());
         }
-        ui.scope_builder(left(link_row), |ui| {
+        {
+            let ui = &mut ui.new_child(left(link_row));
             let r = ui.add(house::link("Make best copy"));
             house::target(&ctx, &format!("look:best:{gi}:{pi}"), r.rect);
             if r.clicked() {
                 act = Some(Act::Best(gi, pi));
             }
-        });
+        }
         act
     }
 
