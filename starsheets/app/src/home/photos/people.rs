@@ -706,9 +706,12 @@ impl PhotoMode {
     }
 
     /// Back from a person's page to the list.
-    fn person_close(&mut self) {
+    pub(super) fn person_close(&mut self) {
         self.alb.open = None;
+        // The "Merged … · Undo" bar outlives the page: every merge can be undone from the list too.
+        let note = self.alb.ppl.merge.note.take();
         self.alb.ppl.merge = Default::default();
+        self.alb.ppl.merge.note = note;
         self.alb.ppl.editing = None;
         self.alb.ppl.selected.clear();
         self.alb.ppl.confirm = None;

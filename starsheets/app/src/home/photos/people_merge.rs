@@ -524,6 +524,32 @@ mod tests {
         assert!(h.query_by_label_contains("Join 3 pictures of this not-named group into Mae?").is_some(), "confirm body");
     }
 
+    /// Back to the People list after a merge: the picker closes but the Undo bar stays.
+    #[test]
+    fn leaving_the_page_keeps_the_undo_bar() {
+        let mut p = PhotoMode::default();
+        p.alb.open = Some(card("p1", "Mae", 12));
+        p.alb.ppl.merge.from = Some(card("g1", "", 2));
+        p.alb.ppl.merge.note = Some(Note { text: "Merged 2 pictures into Mae".into(), merge: Some(7), until: 10.0 });
+        p.person_close();
+        assert!(p.alb.open.is_none() && p.alb.ppl.merge.from.is_none(), "page and picker closed");
+        let s = p.alb.ppl.merge.test_state();
+        assert_eq!(s["note"], "Merged 2 pictures into Mae");
+        assert_eq!(s["note_undo"], true, "Undo still offered on the list");
+    }
+
+    /// After a merge the reopened page counts the joined pictures (was the old "2 pictures").
+    #[test]
+    fn reopened_page_after_a_merge_shows_the_new_count() {
+        let mut p = PhotoMode::default();
+        p.alb.tab = albums::Tab::People;
+        p.alb.open = Some(card("p1", "Mae", 2));
+        let key = p.alb.open.as_ref().map(Card::key).unwrap_or_default();
+        let photos: Vec<Json> = (0..6).map(|i| json!({ "id": format!("x{i}") })).collect();
+        p.take_opened(albums::Tab::People, &key, &json!({ "id": "p1", "name": "Mae", "faces": [], "photos": photos }));
+        assert_eq!(p.alb.open.as_ref().map(|c| c.count), Some(6));
+    }
+
     /// Rendered: a named person picked from a named page: the pick's name goes.
     #[test]
     fn kittest_confirm_for_two_named_people() {

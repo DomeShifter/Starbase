@@ -38,7 +38,7 @@ def main():
         def click(t, button=1):
             r = tg().get(t)
             if not r: raise AssertionError(f"no target {t}")
-            s.click_xy(r[0], r[1], button=button)  # targets are [centre x, centre y]; time.sleep(0.8)
+            s.click_xy(r[0], r[1], button=button); time.sleep(0.8)  # targets are [centre x, centre y]
         s.sign_in("bob")
         J = {"content-type": "application/json"}
         lst = s.ctx.request.get(s.base + "/api/photos/people").json()
@@ -51,7 +51,10 @@ def main():
             s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(1.5)
             try:
                 if not pp().get("named") and not pp().get("groups"):
-                    click("photos:menu:view:people"); time.sleep(3)
+                    click("photos:menu:view:people")
+                for _ in range(30):  # Firefox: the list can still be loading on the first width
+                    if count() > 1: break
+                    time.sleep(0.5)
                 before = count()
                 rec(f"{w}: People has entries", before > 1, pp().get("groups_total"))
                 s.shot(f"{br}-{w}-list")
@@ -76,7 +79,9 @@ def main():
                 click("people:merge-confirm-go"); time.sleep(2.5)
                 rec(f"{w}: bar Merged … · Undo", (mg().get("note") or "").startswith("Merged ") and mg().get("note_undo"), mg().get("note"))
                 s.shot(f"{br}-{w}-undo")
-                if "people:back" in tg(): click("people:back"); time.sleep(2)
+                # The app stays on the kept person's page; back to the list: the Undo bar must stay (mockup 7.1).
+                if "people:back" in tg(): click("people:back"); time.sleep(1.5)
+                rec(f"{w}: Undo bar still shows on the list", "message-bar:action" in tg() and mg().get("note_undo"), mg().get("note"))
                 rec(f"{w}: People one entry fewer", count() == before - 1, (before, count()))
                 click("message-bar:action"); time.sleep(2.5)
                 rec(f"{w}: Merge undone", mg().get("note") == "Merge undone", mg().get("note"))
