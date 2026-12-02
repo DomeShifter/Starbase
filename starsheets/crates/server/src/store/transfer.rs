@@ -537,7 +537,8 @@ impl Store {
             "who": who, "started": now() as i64, "state": "copying", "dir": is_dir,
         });
         self.save_transfer(&id, &rec)?;
-        let job = Transfer { id: id.clone(), copy, name: base_of(src), src: full, stage: self.full(&stage), dest_dir: self.full(&folder), sizes: (0, 0) };
+        let job =
+            Transfer { id: id.clone(), copy, name: base_of(src), src: full, stage: self.full(&stage), dest_dir: self.full(&folder), sizes: (0, 0) };
         start(self, &id, job);
         ok(json!({"path": target, "moving": true, "job": id}))
     }
