@@ -50,15 +50,20 @@ def main():
                 headers: {'content-type': 'application/json'}, body: JSON.stringify({on})})).status""", on)
         for who in ("ada", "bob"):
             s.sign_in(who)
-            if who == "ada": faces(False)
             s.open("drive", tab="photos"); time.sleep(6)
+            if who == "ada":  # fetch needs the app page (relative URL), then open again to read the new state
+                rec("ada faces off via API", faces(False) == 200)
+                s.open("drive", tab="photos"); time.sleep(6)
             for w in widths:
                 s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(1.5)
                 shot = lambda k: s.shot(f"{br}-{w}-{k}")
                 try:
                     if "people:back" in tg(): click("people:back")
-                    if view() is None: click("photos:menu:view:people")
-                    wait(lambda: view() == "off")
+                    # view() is a state word (always set), so open People unless its page is drawn.
+                    shown = lambda: any(k.startswith(("empty:people", "person:", "people:")) for k in tg())
+                    if not shown(): click("photos:menu:view:people")
+                    wait(lambda: view() == "off" and "empty:people-off" in tg())
+                    rec(f"{who} {w} People page drawn", "empty:people-off" in tg(), sorted(k for k in tg() if "people" in k)[:8])
                     off = pp().get("off_page") or {}
                     rec(f"{who} {w} off page", view() == "off" and off.get("heading") == "Face recognition is off", off)
                     if who == "bob":
@@ -80,7 +85,25 @@ def main():
                         rec(f"ada {w} loading parts", "people:loading-cards" in tg(), pp().get("scan"))
                     elif v == "empty":
                         rec(f"ada {w} Scan now", "empty:people-empty:second" in tg())
-                    s.pg.mouse.move(w / 2, 500); s.pg.mouse.wheel(0, 300); time.sleep(0.5)
+                    # Smoke (NO SILENT PASS): wait for the list, type into a name box, wheel-scroll the cards.
+                    rec(f"ada {w} list shows after the scan", wait(lambda: view() == "list", 120), view())
+                    gs = pp().get("groups") or []
+                    gi = next((i for i, g in enumerate(gs) if not g.get("name")), None)
+                    if gi is None:
+                        rec(f"ada {w} a not-named card to type into", False, "no not-named group")
+                    else:
+                        click(f"people:name:{len(pp().get('named') or []) + gi}")
+                        s.pg.keyboard.type("Zq"); time.sleep(0.8)
+                        rec(f"ada {w} typing reaches the name box", (pp().get("naming") or {}).get("text") == "Zq", pp().get("naming"))
+                        s.pg.keyboard.press("Escape"); time.sleep(0.8)
+                    cards = sorted(k for k in tg() if k.startswith("person:"))
+                    if not cards: raise AssertionError("no person: cards to scroll")
+                    # A short window so the few seeded cards overflow (at 800 px they all fit and nothing can scroll).
+                    s.pg.set_viewport_size({"width": w, "height": 360}); time.sleep(1.5)
+                    y0 = tg()[cards[0]][1]
+                    s.pg.mouse.move(w / 2, 250); s.pg.mouse.wheel(0, 300); time.sleep(0.8)
+                    rec(f"ada {w} wheel scrolls the list (360 tall)", tg().get(cards[0], [0, y0])[1] != y0, (y0, tg().get(cards[0])))
+                    s.pg.set_viewport_size({"width": w, "height": 800})
                     faces(False); click("photos:menu:view:people") if view() is None else None
                     s.pg.reload(); time.sleep(6)
                 except Exception as e:
@@ -97,5 +120,5 @@ if __name__ == "__main__":
         argv, extra = sys.argv[1:], {}
         if "--mock" in argv:
             i = argv.index("--mock"); extra["mock.html"] = open(os.path.expanduser(argv[i + 1]), "rb").read(); del argv[i:i + 2]
-        d = os.path.expanduser("~/.cache/starbase-shots/c182p6")
+        d = os.path.expanduser("~/.cache/starbase-shots/v452")
         sys.exit(ui.ship_and_run(os.path.abspath(__file__), argv, f"/tmp/c182p6-{os.getpid()}", pyname="p.py", extra=extra, shots_to=d))
