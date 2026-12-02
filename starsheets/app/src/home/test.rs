@@ -53,6 +53,11 @@ impl Home {
             "notes": notes,
             // The "+ New" button of the top bar (targets "New" in Drive, "photos:new" in Photos).
             "new": json!({ "menu_open": self.new_open }),
+            "top": self.top_shown.map(|t| json!({
+                "app": if t.photos { "photos" } else { "drive" },
+                "search": t.search.map(|r| [r.min.x, r.min.y, r.width(), r.height()]),
+                "panel_edge": t.panel_edge,
+            })),
             // What Copy put on Starbase's clipboard: how many, and whether it is a cut.
             "selected": self.selected.len(),
             // The last Photos paste: what went where ("copy 1 -> folder"), or why nothing did.
