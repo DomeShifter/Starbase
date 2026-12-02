@@ -10,7 +10,7 @@
 //! builds raw buttons / text boxes instead of using these.
 
 use crate::current::{house, radius, size, space, text};
-use egui::{Color32, CornerRadius, Frame, Margin, Response, RichText, Sense, Stroke, Ui, vec2};
+use egui::{Color32, CornerRadius, Frame, Margin, Rect, Response, RichText, Sense, Stroke, Ui, vec2};
 
 mod side_panel;
 pub use side_panel::*;
@@ -20,6 +20,7 @@ mod view_bar;
 pub use view_bar::*;
 pub mod chip;
 pub mod people_picker;
+pub mod share_dialog;
 pub mod slider;
 pub use slider::{DARK_RAIL, Fill, Slider, slider_row};
 pub mod version_history;
@@ -124,18 +125,45 @@ pub fn section_title(ui: &mut Ui, look: &Look, title: &str) -> Response {
 /// The main button of a page or dialog: an accent pill with light text, the label exactly in the
 /// middle (painted at the pill's centre, not laid out from the left). One per place.
 pub fn primary_button(look: &Look, label: &str) -> Pill {
-    Pill { label: label.to_string(), fill: look.accent, text: look.on_accent, stroke: Stroke::NONE, off: look.dim, min: None, icon: None }
+    Pill {
+        label: label.to_string(),
+        fill: look.accent,
+        text: look.on_accent,
+        stroke: Stroke::NONE,
+        off: look.dim,
+        min: None,
+        icon: None,
+        painted: None,
+    }
 }
 
 /// The red button of a confirm dialog ("Delete forever"): like [`primary_button`] in
 /// [`Look::danger`].
 pub fn danger_button(look: &Look, label: &str) -> Pill {
-    Pill { label: label.to_string(), fill: look.danger, text: look.on_accent, stroke: Stroke::NONE, off: look.dim, min: None, icon: None }
+    Pill {
+        label: label.to_string(),
+        fill: look.danger,
+        text: look.on_accent,
+        stroke: Stroke::NONE,
+        off: look.dim,
+        min: None,
+        icon: None,
+        painted: None,
+    }
 }
 
 /// Any other button: a card-coloured pill with an outline and accent text, label centred.
 pub fn secondary_button(look: &Look, label: &str) -> Pill {
-    Pill { label: label.to_string(), fill: look.card, text: look.accent, stroke: Stroke::new(1.0, look.edge), off: look.dim, min: None, icon: None }
+    Pill {
+        label: label.to_string(),
+        fill: look.card,
+        text: look.accent,
+        stroke: Stroke::new(1.0, look.edge),
+        off: look.dim,
+        min: None,
+        icon: None,
+        painted: None,
+    }
 }
 
 /// A pill button from [`primary_button`] / [`secondary_button`]; add it with `ui.add` or
@@ -149,6 +177,7 @@ pub struct Pill {
     off: Color32,
     min: Option<egui::Vec2>,
     icon: Option<egui::Image<'static>>,
+    painted: Option<fn(&Ui, Rect, Color32)>,
 }
 
 impl Pill {
@@ -162,6 +191,13 @@ impl Pill {
     /// An icon before the label (Share with its icon), [`ICON_SIZE`] square.
     pub fn icon(mut self, icon: Option<egui::Image<'static>>) -> Self {
         self.icon = icon;
+        self
+    }
+
+    /// A painted icon before the label (the design crate's own icons, e.g. [`view_bar::link_icon`]),
+    /// [`ICON_SIZE`] square, in the label's colour.
+    pub fn painted_icon(mut self, paint: fn(&Ui, Rect, Color32)) -> Self {
+        self.painted = Some(paint);
         self
     }
 
@@ -181,7 +217,7 @@ impl Pill {
         let font = egui::FontId::proportional(text::BODY);
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
-        let icon = if self.icon.is_some() { ICON_SIZE + space::XS } else { 0.0 };
+        let icon = if self.icon.is_some() || self.painted.is_some() { ICON_SIZE + space::XS } else { 0.0 };
         (galley.size().x + icon + 2.0 * space::L).max(min.x)
     }
 }
@@ -208,11 +244,15 @@ impl egui::Widget for Pill {
             let colour = if enabled { self.text } else { self.off };
             let painter = ui.painter();
             painter.rect(rect, CornerRadius::same(radius::BUTTON), fill, self.stroke, egui::StrokeKind::Inside);
-            let icon_w = if self.icon.is_some() { ICON_SIZE + space::XS } else { 0.0 };
+            let icon_w = if self.icon.is_some() || self.painted.is_some() { ICON_SIZE + space::XS } else { 0.0 };
             let pos = rect.center() - galley.size() / 2.0 + vec2(icon_w / 2.0, 0.0);
             if let Some(icon) = &self.icon {
                 let at = egui::Rect::from_center_size(egui::pos2(pos.x - space::XS - ICON_SIZE / 2.0, rect.center().y), vec2(ICON_SIZE, ICON_SIZE));
                 icon.clone().tint(colour).paint_at(ui, at);
+            }
+            if let Some(paint) = self.painted {
+                let at = egui::Rect::from_center_size(egui::pos2(pos.x - space::XS - ICON_SIZE / 2.0, rect.center().y), vec2(ICON_SIZE, ICON_SIZE));
+                paint(ui, at, colour);
             }
             painter.galley(pos, galley, colour);
         }
@@ -235,7 +275,7 @@ fn field_frame(look: &Look, focused: bool, corner: u8) -> Frame {
 }
 
 fn framed_field(ui: &mut Ui, look: &Look, edit: egui::TextEdit<'_>, id: egui::Id, font: f32, hint: &str, corner: u8) -> Response {
-    framed_field_icon(ui, look, edit, id, font, hint, corner, None)
+    framed_field_icon(ui, look, edit, id, font, hint, corner, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -248,15 +288,23 @@ fn framed_field_icon(
     hint: &str,
     corner: u8,
     icon: Option<egui::Image<'static>>,
+    paint: Option<fn(&Ui, Rect, Color32)>,
 ) -> Response {
     let focused = ui.memory(|m| m.has_focus(id));
     field_frame(look, focused, corner)
         .show(ui, |ui| {
             ui.set_min_height(size::FIELD_HEIGHT - 2.0 * space::XS);
-            let Some(icon) = icon else { return ui.add(edit_of(edit, id, font, look, hint)) };
+            if icon.is_none() && paint.is_none() {
+                return ui.add(edit_of(edit, id, font, look, hint));
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::S;
-                ui.add(icon.tint(look.dim).fit_to_exact_size(vec2(ICON_SIZE, ICON_SIZE)));
+                if let Some(icon) = icon {
+                    ui.add(icon.tint(look.dim).fit_to_exact_size(vec2(ICON_SIZE, ICON_SIZE)));
+                } else if let Some(paint) = paint {
+                    let (r, _) = ui.allocate_exact_size(vec2(ICON_SIZE, ICON_SIZE), Sense::hover());
+                    paint(ui, r, look.dim);
+                }
                 ui.add(edit_of(edit, id, font, look, hint))
             })
             .inner
@@ -309,7 +357,20 @@ pub fn search_field_icon(
     icon: Option<egui::Image<'static>>,
 ) -> Response {
     let id = ui.scope_id().with(("starbase_search", id_salt));
-    framed_field_icon(ui, look, egui::TextEdit::singleline(value), id, text::BODY, hint, radius::BUTTON, icon)
+    framed_field_icon(ui, look, egui::TextEdit::singleline(value), id, text::BODY, hint, radius::BUTTON, icon, None)
+}
+
+/// [`search_field_icon`] with one of the design crate's painted icons (e.g. [`view_bar::search_icon`]).
+pub fn search_field_painted(
+    ui: &mut Ui,
+    look: &Look,
+    id_salt: &str,
+    value: &mut dyn egui::TextBuffer,
+    hint: &str,
+    paint: fn(&Ui, Rect, Color32),
+) -> Response {
+    let id = ui.scope_id().with(("starbase_search", id_salt));
+    framed_field_icon(ui, look, egui::TextEdit::singleline(value), id, text::BODY, hint, radius::BUTTON, None, Some(paint))
 }
 
 /// A two-part (or more) switch: ONE outlined pill, the chosen part filled in the accent with
@@ -905,6 +966,88 @@ fn footer(ui: &mut Ui, labels: &[&str], pick: impl Fn(usize, &str) -> (Pill, boo
     out
 }
 
+/// [`dialog_footer`] with one more (secondary) button at the LEFT edge of the same row, e.g. the
+/// Share window's "Copy link" left of Cancel / Done. Returns the left button, then the others in
+/// `labels` order.
+pub fn dialog_footer_left(ui: &mut Ui, look: &Look, left: &str, labels: &[&str], main_enabled: bool) -> (Response, Vec<Response>) {
+    dialog_footer_left_with(ui, look, secondary_button(look, left), labels, main_enabled)
+}
+
+/// [`dialog_footer_left`] with a ready-made left button (e.g. Copy link with its link icon).
+pub fn dialog_footer_left_with(ui: &mut Ui, look: &Look, left: Pill, labels: &[&str], main_enabled: bool) -> (Response, Vec<Response>) {
+    ui.add_space(space::XL - space::S);
+    let mut out = Vec::with_capacity(labels.len());
+    let row = ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = space::S;
+        for (i, l) in labels.iter().enumerate().rev() {
+            let main = i + 1 == labels.len();
+            let b = if main { primary_button(look, l) } else { secondary_button(look, l) };
+            out.push(ui.add_enabled(!main || main_enabled, b));
+        }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(left)).inner
+    });
+    out.reverse();
+    (row.inner, out)
+}
+
+/// [`dialog_footer_left`] with a dim note on the left instead of a button ("They'll see it under
+/// Shared with me"); returns the note's rect and the buttons.
+pub fn dialog_footer_note(ui: &mut Ui, look: &Look, note: &str, labels: &[&str], main_enabled: bool) -> (Rect, Vec<Response>) {
+    ui.add_space(space::XL - space::S);
+    let mut out = Vec::with_capacity(labels.len());
+    let row = ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = space::S;
+        for (i, l) in labels.iter().enumerate().rev() {
+            let main = i + 1 == labels.len();
+            let b = if main { primary_button(look, l) } else { secondary_button(look, l) };
+            out.push(ui.add_enabled(!main || main_enabled, b));
+        }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(RichText::new(note).size(text::NOTE).color(look.dim)).truncate()).rect
+        })
+        .inner
+    });
+    out.reverse();
+    (row.inner, out)
+}
+
+/// A small rounded label ("New", "Selected (12)"): accent-tinted when `on`, outlined otherwise.
+/// Clickable (the caller decides whether a click means anything).
+pub fn chip(look: &Look, label: &str, on: bool) -> egui::Button<'static> {
+    let (fill, ink) = if on { (look.selected, look.accent) } else { (Color32::TRANSPARENT, look.text) };
+    egui::Button::new(RichText::new(label.to_string()).size(text::NOTE).color(ink))
+        .fill(fill)
+        .stroke(if on { egui::Stroke::NONE } else { egui::Stroke::new(1.0, look.edge) })
+        .corner_radius(CornerRadius::same(12))
+        .min_size(vec2(0.0, 22.0))
+}
+
+/// A question that is NOT destructive enough for red ("Discard changes?"): title, one line, then
+/// `keep` (secondary) and the blue `action` button. Same answers and rects as [`confirm_dialog_at`].
+pub fn question_dialog(ctx: &egui::Context, look: &Look, id: &str, title: &str, line: &str, keep: &str, action: &str) -> (Confirm, Vec<egui::Rect>) {
+    let frame = Frame::new()
+        .fill(look.card)
+        .inner_margin(Margin::same(space::XL as i8))
+        .corner_radius(CornerRadius::same(DIALOG_RADIUS))
+        .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
+    let shown = egui::Modal::new(egui::Id::unique(("starbase_question", id))).frame(frame).show(ctx, |ui| {
+        ui.set_width(312.0);
+        ui.label(RichText::new(title).size(text::TITLE).color(look.text));
+        ui.add_space(space::M);
+        ui.label(RichText::new(line).size(text::BODY).color(look.dim));
+        dialog_footer(ui, look, &[keep, action], true)
+    });
+    let rects = shown.inner.iter().map(|r| r.rect).collect();
+    let answer = if shown.inner.get(1).is_some_and(Response::clicked) {
+        Confirm::Yes
+    } else if shown.inner.first().is_some_and(Response::clicked) || shown.should_close() {
+        Confirm::Cancel
+    } else {
+        Confirm::Open
+    };
+    (answer, rects)
+}
+
 /// What the user did with a [`confirm_dialog`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Confirm {
@@ -1292,4 +1435,80 @@ pub fn avatar(ui: &mut Ui, name: &str, saved: &str, size: f32) -> Response {
 /// The avatars drawn so far, name -> `#RRGGBB` (test hooks: the same person has the same colour in every app).
 pub fn avatars_drawn() -> Vec<(String, String)> {
     AVATARS.with(|a| a.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+}
+
+/// The house dropdown (card 159 mockup): a rounded box with a thin outline, the choice and a chevron,
+/// one row high. `framed: false` shows the same menu as plain text + chevron (General access
+/// "Restricted"). The menu's choices are added by `add`.
+pub fn house_dropdown<R>(
+    ui: &mut Ui,
+    look: &Look,
+    id: impl egui::AsIdSalt,
+    width: f32,
+    framed: bool,
+    selected: RichText,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> Response {
+    ui.scope(|ui| {
+        let s = ui.style_mut();
+        s.spacing.button_padding = vec2(space::M, space::XS);
+        s.spacing.interact_size.y = size::ROW_HEIGHT;
+        let w = &mut s.visuals.widgets;
+        for v in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+            v.corner_radius = CornerRadius::same(radius::PANEL);
+            v.expansion = 0.0;
+            if framed {
+                v.bg_stroke = Stroke::new(1.0, look.edge);
+            } else {
+                v.bg_stroke = Stroke::NONE;
+            }
+        }
+        w.inactive.weak_bg_fill = if framed { look.card } else { Color32::TRANSPARENT };
+        w.inactive.bg_fill = w.inactive.weak_bg_fill;
+        w.hovered.weak_bg_fill = look.hover;
+        let ink = look.dim;
+        let mut c = egui::ComboBox::from_id_salt(id).selected_text(selected).icon(move |ui, r, _v, _open| chevron(ui, r, ink));
+        if framed {
+            c = c.width(width);
+        }
+        c.show_ui(ui, add).response
+    })
+    .inner
+}
+
+/// A small down-pointing chevron centred in `r` (the house dropdown's icon).
+pub fn chevron(ui: &Ui, r: Rect, c: Color32) {
+    let s = r.width().min(r.height()).min(14.0) * 0.5;
+    let m = r.center();
+    let pts = vec![egui::pos2(m.x - s * 0.7, m.y - s * 0.35), egui::pos2(m.x, m.y + s * 0.35), egui::pos2(m.x + s * 0.7, m.y - s * 0.35)];
+    ui.painter().add(egui::Shape::line(pts, Stroke::new(1.6, c)));
+}
+
+/// A row that opens more settings (the Share window's "Link settings" on a short window): an icon,
+/// the title with a dim line under it, and a chevron at the right (pointing down while `open`).
+/// Full width, a soft fill under the pointer. Click it like a button.
+pub fn drill_row(ui: &mut Ui, look: &Look, icon: fn(&Ui, Rect, Color32), label: &str, sub: &str, open: bool) -> Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, LIST_ROW_HEIGHT + space::M), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    if ui.is_rect_visible(rect) {
+        if response.hovered() {
+            ui.painter().rect_filled(rect, CornerRadius::same(radius::FIELD), look.hover);
+        }
+        let x = rect.left() + space::XS;
+        icon(ui, Rect::from_center_size(egui::pos2(x + ICON_SIZE / 2.0, rect.center().y), vec2(ICON_SIZE, ICON_SIZE) * 0.8), look.dim);
+        let tx = x + ICON_SIZE + space::S;
+        let p = ui.painter();
+        p.text(egui::pos2(tx, rect.center().y - 1.0), egui::Align2::LEFT_BOTTOM, label, egui::FontId::proportional(text::BODY), look.text);
+        p.text(egui::pos2(tx, rect.center().y + 1.0), egui::Align2::LEFT_TOP, sub, egui::FontId::proportional(text::NOTE), look.dim);
+        let c = Rect::from_center_size(egui::pos2(rect.right() - space::S - 7.0, rect.center().y), vec2(14.0, 14.0));
+        if open {
+            chevron(ui, c, look.dim);
+        } else {
+            let m = c.center();
+            let pts = vec![egui::pos2(m.x - 2.5, m.y - 5.0), egui::pos2(m.x + 2.5, m.y), egui::pos2(m.x - 2.5, m.y + 5.0)];
+            ui.painter().add(egui::Shape::line(pts, Stroke::new(1.6, look.dim)));
+        }
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
