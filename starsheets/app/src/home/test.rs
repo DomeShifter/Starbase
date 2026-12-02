@@ -73,9 +73,9 @@ impl Home {
             // Card 133: the extra folders on the left, how many folder reads were asked, and
             // whether the last one stopped early (a capped search).
             "extra_folders": self.extra_folders,
-            // Card 184: how many folders/files the search matched before only the first SEARCH_SHOWN
+            // Card 184: ("search_stats": "search" is the typed text) how many folders/files the search matched before only the first SEARCH_SHOWN
             // of each were shown, and the search last sent to the server for text matches.
-            "search": json!({ "matches": [self.search_matches.get().0, self.search_matches.get().1], "shown_cap": super::SEARCH_SHOWN, "asked": self.asked }),
+            "search_stats": json!({ "matches": [self.search_matches.get().0, self.search_matches.get().1], "shown_cap": super::SEARCH_SHOWN, "asked": self.asked }),
             "lazy": json!({ "asked": self.lazy_asked.len(), "capped": self.lazy_capped.contains(self.search.trim()) }),
             // Which empty page was drawn ("folder", "recent", "starred", "search", "shared", "kind", "bin",
             // "missing", "loading", "unreachable") or null;
