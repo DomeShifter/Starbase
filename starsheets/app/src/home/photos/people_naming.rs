@@ -102,9 +102,12 @@ impl PhotoMode {
         let size = if at.is_some() { house::BODY } else { house::TITLE };
         let w = at.map_or(280.0, |r| r.width());
         let id = egui::Id::unique(("people-name-box", c.id.as_str()));
-        let rows = name_rows(&self.alb.ppl.named, &c.id, &self.alb.ppl.text);
+        // Enter and the arrows are taken before the box sees them (Enter must not end the edit),
+        // but the list they act on is rebuilt below from this frame's typing: the last letter and
+        // Enter can arrive in one frame ("Twelve" saved as "Twelv" otherwise).
         let had_focus = ctx.memory(|m| m.has_focus(id));
-        let enter = had_focus && suggest_keys(ui, rows.len(), &mut self.alb.ppl.pick, false);
+        let n = name_rows(&self.alb.ppl.named, &c.id, &self.alb.ppl.text).len();
+        let enter = had_focus && suggest_keys(ui, n, &mut self.alb.ppl.pick, false);
         let before = self.alb.ppl.text.clone();
         let edit =
             egui::TextEdit::singleline(&mut self.alb.ppl.text).id(id).hint_text("Name").desired_width(w).font(egui::FontId::proportional(size));
@@ -115,6 +118,7 @@ impl PhotoMode {
         if self.alb.ppl.text != before {
             self.alb.ppl.pick = 0;
         }
+        let rows = name_rows(&self.alb.ppl.named, &c.id, &self.alb.ppl.text);
         for name in targets {
             house::target(ctx, name, t.rect);
         }
@@ -286,6 +290,34 @@ mod tests {
         assert_eq!(row_act(&NameRow::Person("2".into()), ""), NameAct::Ask("2".into()));
         assert_eq!(row_act(&NameRow::New("Sam".into()), ""), NameAct::Save("Sam".into()));
         assert_eq!(row_act(&NameRow::New("Bob".into()), "Bob"), NameAct::Nothing);
+    }
+
+    /// Rendered: renaming, the last letters and Enter in ONE frame save the whole name (the list
+    /// used to be read before the box took this frame's typing: "Twelve" saved as "Pp").
+    #[test]
+    fn kittest_typing_and_enter_in_one_frame_saves_the_whole_name() {
+        let store = Backend::default();
+        let mut p = PhotoMode::default();
+        let me = card("p1", "Pp", 3);
+        p.alb.ppl.named = vec![me.clone(), card("p2", "Sam", 9)];
+        p.alb.ppl.text = "Pp".into();
+        p.alb.ppl.focus = true;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)).with_accessibility_check(false).build_ui_state(
+            move |ui, p: &mut PhotoMode| {
+                let ctx = ui.ctx().clone();
+                p.name_box(ui, &ctx, &store, &me, None, &["name field"]);
+            },
+            p,
+        );
+        crate::fonts::install();
+        h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
+        theme::install(&h.ctx);
+        h.run_steps(3);
+        // Rename selected "Pp": typing replaces it, Enter in the same frame.
+        h.event(egui::Event::Text("Twelve".into()));
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().alb.ppl.named[0].name, "Twelve");
     }
 
     #[test]
