@@ -22,6 +22,7 @@ def main():
     base, br = a[0].rstrip("/"), (a[a.index("--browser") + 1] if "--browser" in a else "chromium")
     user = a[a.index("--user") + 1] if "--user" in a else "bob"
     pw = a[a.index("--password") + 1] if "--password" in a else None
+    widths = [int(x) for x in a[a.index("--widths") + 1].split(",")] if "--widths" in a else [1280, 960]  # one width per seeded set
     res = []
     def rec(n, ok, d=""): res.append(bool(ok)); print(("PASS " if ok else "FAIL ") + n, str(d)[:300], flush=True)
     with Session(br, base=base, theme="dark") as s:
@@ -57,7 +58,7 @@ def main():
             rec(f"{w} {what}: no red message", ok, err())
         s.sign_in(user, pw)
         s.open("drive", tab="photos"); time.sleep(6)
-        for w in (1280, 960):
+        for w in widths:
             s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(1.5)
             try:
                 if "photos:menu:view:people" not in tg() and "photos:menu" in tg(): click("photos:menu"); time.sleep(0.8)
@@ -90,10 +91,16 @@ def main():
                 s.pg.mouse.move(w / 2, 400); s.pg.mouse.wheel(0, 300); time.sleep(0.8)
                 rec(f"{w} wheel scroll moves the list", before and cards() != before, (before, cards()))
                 gs = pp().get("groups") or []
-                gi = next((i for i, g in enumerate(gs) if not g.get("name")), None)
-                nt = None if gi is None else f"people:name:{len(pp().get('named') or []) + gi}"
-                if nt not in tg():
-                    rec(f"{w} smoke: a name box to type into", False, f"{nt} not on screen")
+                nn, t0 = len(pp().get("named") or []), tg()
+                # only a name box inside the 800 px viewport: a click below it lands nowhere (script fault, not the app)
+                vis = [f"people:name:{nn + i}" for i, g in enumerate(gs) if not g.get("name")]
+                nt = next((t for t in vis if t in t0 and 40 < t0[t][1] < 760), None)
+                for _ in range(8):  # scroll the list down until an unnamed person's name box is on screen
+                    if nt is not None: break
+                    s.pg.mouse.move(w / 2, 400); s.pg.mouse.wheel(0, 300); time.sleep(0.6); t0 = tg()
+                    nt = next((t for t in vis if t in t0 and 40 < t0[t][1] < 760), None)
+                if nt is None:
+                    rec(f"{w} smoke: a name box to type into", False, f"none of {vis[:4]} inside the viewport")
                 else:
                     click(nt); time.sleep(0.4); ed = pp().get("editing"); s.pg.keyboard.type("Zq"); time.sleep(0.8)
                     rec(f"{w} smoke: typing reaches the name box", (pp().get("naming") or {}).get("text") == "Zq", (nt, tg().get(nt), ed, pp().get("editing"), pp().get("naming")))
