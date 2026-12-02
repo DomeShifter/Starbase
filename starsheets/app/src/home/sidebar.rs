@@ -280,17 +280,7 @@ impl Home {
     }
 
     pub(super) fn tree_nodes(&self) -> Vec<foldertree::Node> {
-        let mut counts: HashMap<&str, u64> = HashMap::new();
-        for f in &self.files {
-            let mut at = f.folder.as_str();
-            loop {
-                *counts.entry(at).or_default() += 1;
-                match at.rfind('/') {
-                    Some(i) => at = &at[..i],
-                    None => break,
-                }
-            }
-        }
+        let counts = self.subtree_counts();
         let count = |p: &str| Some(counts.get(p).copied().unwrap_or(0));
         let access = |p: &str| self.access_of(p);
         let mut out = Vec::new();
@@ -552,12 +542,26 @@ mod tests {
         let h = seeded();
         let nodes = h.tree_nodes();
         let a = nodes.iter().find(|n| n.id == "m:a").expect("row a");
-        assert_eq!(a.count, Some(3));
+        assert_eq!(a.count, Some(h.scope_counts("a").1));
         assert!(a.has_children);
         assert_eq!(a.kind, foldertree::Kind::MyFiles);
         let c = nodes.iter().find(|n| n.id == "m:a/b/c").expect("row c");
         assert!(!c.has_children);
         assert_eq!(c.parent.as_deref(), Some("m:a/b"));
+    }
+
+    /// Card 170: the tree's number for a folder and the header's "with subfolders" number come
+    /// from one counter, and both count the subfolders as items (the mockup's 214 = 214).
+    #[test]
+    fn tree_count_matches_header_with_subfolders() {
+        let h = seeded();
+        let nodes = h.tree_nodes();
+        for n in nodes.iter().filter(|n| n.id.starts_with("m:")) {
+            let path = &n.id[2..];
+            assert_eq!(n.count, Some(h.scope_counts(path).1), "{path}");
+        }
+        let (here, all) = h.scope_counts("a");
+        assert!(all > here, "a has subfolders, so the two numbers differ");
     }
 
     /// The switch flips the count line and what the list holds.
