@@ -163,6 +163,16 @@ pub struct Tree {
     /// gets what is left, so Storage always ends inside the column (card 170 acceptance 6).
     menu_bottom: f32,
     part_extra: f32,
+    /// A folder [`Tree::reveal`] was asked for before its row was known (the listing was
+    /// still loading): opened down to as soon as it is.
+    reveal_wait: Option<String>,
+    /// The open folder whose row was last brought fully into sight; a newly opened folder is
+    /// scrolled to once, by the least amount (card 170 mockup gate, rows 02/03).
+    scrolled_for: Option<String>,
+    /// The open folder's row last frame: its top inside the folder list and its height.
+    sel_at: Option<(String, f32, f32)>,
+    /// How far the folder list was scrolled last frame.
+    list_offset: f32,
 }
 
 /// What [`side_menu`] drew last frame.
@@ -380,9 +390,23 @@ impl Tree {
         None
     }
 
-    /// Opens every folder above `id`, so a folder opened from elsewhere is in sight.
+    /// Opens every folder above `id`, so a folder opened from elsewhere is in sight. My files
+    /// itself opened (its root, or any own folder) shows its folders: it is never closed by
+    /// default (card 170 mockup gate, row 09); the shared rows follow its folders.
     pub fn reveal(&mut self, id: &str) {
-        let mut at = self.node(id).and_then(|n| n.parent.clone());
+        self.reveal_wait = Some(id.to_string());
+        self.apply_reveal();
+    }
+
+    /// Does a waiting [`Tree::reveal`] once its row is known.
+    fn apply_reveal(&mut self) {
+        let Some(id) = self.reveal_wait.clone() else { return };
+        let Some((parent, kind)) = self.node(&id).map(|n| (n.parent.clone(), n.kind)) else { return };
+        self.reveal_wait = None;
+        if parent.is_none() && kind == Kind::MyFiles {
+            self.expanded.insert(id.clone());
+        }
+        let mut at = parent;
         while let Some(p) = at {
             at = self.node(&p).and_then(|n| n.parent.clone());
             self.expanded.insert(p);
@@ -402,6 +426,8 @@ impl Tree {
             "no_match": self.lines().contains(&Line::NoMatch),
             "cut_rows": self.cut.iter().collect::<Vec<_>>(),
             "more_below": self.more_below,
+            // The open folder whose row was brought fully into sight (null while it is not yet).
+            "in_sight": self.scrolled_for,
             "counts": self.nodes.iter().filter_map(|n| n.count.map(|c| (n.id.clone(), c))).collect::<std::collections::BTreeMap<_, _>>(),
             // Card 170 side menu: each row's grey words, the gap, unreachable rows and the menu parts.
             "notes": self.row_ids().iter().map(|id| self.node(id).and_then(|n| self.note(n)).unwrap_or_default()).collect::<Vec<_>>(),
@@ -533,6 +559,7 @@ pub fn tree_ui(ui: &mut Ui, p: &str, tree: &mut Tree) -> Option<Event> {
 /// some are hidden. Targets as [`tree_ui`], plus `<p>:tree:more`.
 pub fn tree_list_ui(ui: &mut Ui, p: &str, tree: &mut Tree, height: f32) -> Option<Event> {
     let top = ui.cursor().top();
+    tree.apply_reveal();
     let find = find_ui(ui, p, tree);
     let cue = if tree.more_below { 24.0 } else { 0.0 };
     let room = (height - (ui.cursor().top() - top) - cue).max(ROW_H * 2.0);
@@ -542,12 +569,27 @@ pub fn tree_list_ui(ui: &mut Ui, p: &str, tree: &mut Tree, height: f32) -> Optio
 /// The folder rows in their own scroll area `room` high, with "More folders below" while some
 /// are hidden. Target `<p>:tree:more`.
 fn folder_part(ui: &mut Ui, p: &str, tree: &mut Tree, room: f32, find: egui::Id) -> Option<Event> {
-    let out = egui::ScrollArea::vertical().id_salt((p, "tree_list")).auto_shrink([false, true]).max_height(room).show(ui, |ui| {
+    let mut area = egui::ScrollArea::vertical().id_salt((p, "tree_list")).auto_shrink([false, true]).max_height(room);
+    // A newly opened folder's row out of sight: scroll by the least amount that shows it whole
+    // (mockup gate rows 02/03). In sight, or everything fits: the list stays where it is.
+    if let Some((id, y, h)) = tree.sel_at.clone()
+        && tree.selected.as_deref() == Some(id.as_str())
+        && tree.scrolled_for.as_deref() != Some(id.as_str())
+    {
+        let off = tree.list_offset;
+        let to = if y < off { y } else if y + h > off + room { y + h - room } else { off };
+        if (to - off).abs() > 0.5 {
+            area = area.vertical_scroll_offset(to.max(0.0));
+            ui.ctx().request_repaint();
+        }
+    }
+    let out = area.show(ui, |ui| {
         let e = rows_ui(ui, p, tree, find);
         // Rows end below the visible part: some are hidden.
         (e, ui.min_rect().bottom() > ui.clip_rect().bottom() + 1.0)
     });
     house::target(ui.ctx(), &format!("{p}:menu:folders"), out.inner_rect);
+    tree.list_offset = out.state.clamped_offset().y;
     let (event, more) = out.inner;
     tree.more_below = more;
     if tree.more_below {
@@ -604,6 +646,7 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
     if menu.view.is_some() {
         tree.selected = None;
     }
+    tree.apply_reveal();
     let one = menu.drawer || menu.height < ONE_SCROLL_BELOW;
     let show_find = tree.top_count() > FIND_ABOVE;
     if !show_find {
@@ -773,6 +816,9 @@ fn find_ui(ui: &mut Ui, p: &str, tree: &mut Tree) -> egui::Id {
 
 fn rows_ui(ui: &mut Ui, p: &str, tree: &mut Tree, find: egui::Id) -> Option<Event> {
     let mut event = None;
+    if tree.selected.is_none() {
+        tree.scrolled_for = None;
+    }
     // Rows sit edge to edge, ROW_H apart (mockup: 34 px), not ROW_H plus egui's item gap.
     ui.spacing_mut().item_spacing.y = 0.0;
     for line in tree.lines() {
@@ -848,6 +894,15 @@ fn row_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, depth: usize, arrow: 
     );
     let r = out.response.rect;
     house::target(ui.ctx(), &format!("{p}:tree:row:{id}"), r);
+    // The open folder's row: where it sits in the list, for [`folder_part`]'s scroll to it.
+    // Once it is wholly in sight it is left alone, so the wheel is never fought ("More
+    // folders below" may take room the frame after the scroll: then it scrolls again).
+    if tree.selected.as_deref() == Some(id) {
+        tree.sel_at = Some((id.to_string(), r.top() - ui.min_rect().top(), r.height()));
+        if tree.scrolled_for.as_deref() != Some(id) && ui.clip_rect().contains_rect(r) {
+            tree.scrolled_for = Some(id.to_string());
+        }
+    }
     if tree.focus.as_deref() == Some(id) && tree.selected.as_deref() != Some(id) {
         ui.painter().rect_stroke(r, 17, egui::Stroke::new(1.0, theme::text_dim()), egui::StrokeKind::Inside);
     }
@@ -1331,6 +1386,105 @@ mod tests {
         assert_eq!(t.focus.as_deref(), Some("me/Tax"));
         assert_eq!(t.key(Key::Enter), Some(Event::Open("me/Tax".into())));
         assert_eq!(t.selected.as_deref(), Some("me/Tax"));
+    }
+
+    /// Mockup gate row 09: at the My files root, and with any own folder open, My files is
+    /// open, its folders listed, the added and shared rows after them; never closed by default.
+    #[test]
+    fn my_files_open_at_root_and_under_it() {
+        let mine = |t: &Tree| rows(t);
+        let menu_tree = || {
+            let mut t = menu_tree();
+            t.nodes.iter_mut().find(|n| n.id == "m:").unwrap().has_children = true;
+            for name in ["Holidays", "Tax"] {
+                t.nodes.push(Node { parent: Some("m:".into()), ..node(&format!("m:{name}"), None, Kind::MyFiles, false) });
+            }
+            t
+        };
+        let mut t = menu_tree();
+        assert_eq!(rows(&t)[0], "m:");
+        t.reveal("m:");
+        let r = mine(&t);
+        assert!(t.expanded.contains("m:"), "{r:?}");
+        let first_other = r.iter().position(|id| !id.starts_with("m:")).unwrap();
+        assert!(first_other > 1, "My files lists its folders first: {r:?}");
+        assert!(r[first_other..].iter().all(|id| !id.starts_with("m:")), "shared rows after My files' folders: {r:?}");
+        // An own folder opened: My files open too.
+        let mut t = menu_tree();
+        let own = t.nodes.iter().find(|n| n.parent.as_deref() == Some("m:")).unwrap().id.clone();
+        t.reveal(&own);
+        assert!(t.expanded.contains("m:"));
+        // Asked before the listing came: done once the row is known.
+        let mut t = menu_tree();
+        let nodes = std::mem::take(&mut t.nodes);
+        t.reveal("m:");
+        assert!(t.expanded.is_empty());
+        t.nodes = nodes;
+        t.apply_reveal();
+        assert!(t.expanded.contains("m:"));
+        // An added folder (not My files) opened at its own top stays as it was.
+        let mut t = menu_tree();
+        let added = t.nodes.iter().find(|n| n.parent.is_none() && n.kind == Kind::Added).unwrap().id.clone();
+        t.reveal(&added);
+        assert!(!t.expanded.contains("m:") && !t.expanded.contains(&added));
+    }
+
+    /// 40 own folders under My files, a list 300 px high (the tree scrolls).
+    fn tall_tree() -> Tree {
+        let mut nodes = vec![node("m:", None, Kind::MyFiles, true)];
+        for i in 0..40 {
+            nodes.push(node(&format!("m:/F{i:02}"), Some("m:"), Kind::MyFiles, false));
+        }
+        Tree { nodes, ..Default::default() }
+    }
+
+    fn rect_of(h: &egui_kittest::Harness<'_, Tree>, key: &str) -> egui::Rect {
+        let (c, z) = (&house::targets(&h.ctx)[key], &house::target_sizes(&h.ctx)[key]);
+        let f = |v: &serde_json::Value, i: usize| v[i].as_f64().unwrap_or_else(|| panic!("no target {key}")) as f32;
+        egui::Rect::from_center_size(egui::pos2(f(c, 0), f(c, 1)), egui::vec2(f(z, 0), f(z, 1)))
+    }
+
+    fn tall_harness(t: Tree) -> egui_kittest::Harness<'static, Tree> {
+        egui_kittest::Harness::builder()
+            .with_size(egui::vec2(260.0, 400.0))
+            .with_accessibility_check(false)
+            // The scroll to the open row is animated over a few frames.
+            .with_max_steps(30)
+            .build_ui_state(|ui, t: &mut Tree| _ = tree_list_ui(ui, "t", t, 300.0), t)
+    }
+
+    /// Mockup gate rows 02/03: the open folder's row is scrolled to only when out of sight,
+    /// by the least amount, fully visible (not under "More folders below"); a folder already
+    /// in sight leaves the tree at the top, My files the first row.
+    #[test]
+    fn kittest_scrolls_only_to_bring_open_row_into_sight() {
+        // In sight: no scroll, My files stays first at the top.
+        let mut t = tall_tree();
+        t.reveal("m:/F02");
+        t.selected = Some("m:/F02".into());
+        let mut h = tall_harness(t);
+        h.run();
+        let list = rect_of(&h, "t:menu:folders");
+        let top = rect_of(&h, "t:tree:row:m:");
+        assert!((top.top() - list.top()).abs() < 1.0, "My files first at the top: {top:?} in {list:?}");
+        assert_eq!(h.state().scrolled_for.as_deref(), Some("m:/F02"));
+        // Far below: scrolled until the row is wholly inside the list, its bottom at the
+        // list's bottom (the least scroll), and the list is not scrolled further.
+        let mut t = tall_tree();
+        t.reveal("m:/F30");
+        t.selected = Some("m:/F30".into());
+        let mut h = tall_harness(t);
+        h.run();
+        let list = rect_of(&h, "t:menu:folders");
+        let row = rect_of(&h, "t:tree:row:m:/F30");
+        assert!(list.contains_rect(row), "row fully in sight: {row:?} in {list:?}");
+        assert!((row.bottom() - list.bottom()).abs() < ROW_H, "least scroll: {row:?} in {list:?}");
+        assert!(h.state().more_below, "rows below the open one stay hidden");
+        assert_eq!(h.state().scrolled_for.as_deref(), Some("m:/F30"));
+        // Done once: the wheel (or anything else) is not fought afterwards.
+        let before = row;
+        h.run();
+        assert_eq!(rect_of(&h, "t:tree:row:m:/F30"), before);
     }
 
     #[test]

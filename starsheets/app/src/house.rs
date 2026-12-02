@@ -693,6 +693,8 @@ pub fn dialog<R>(ctx: &egui::Context, id: &str, width: f32, title: &str, close: 
     crate::input::note_modal(ctx);
     egui::Modal::new(egui::Id::unique(id))
         .frame(dialog_frame())
+        // The house scrim dims the page behind every dialog (centred by the modal itself).
+        .backdrop_color(ui::scrim())
         .show(ctx, |ui| {
             form_style(ui);
             ui.set_width(width);

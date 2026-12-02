@@ -43,6 +43,8 @@ thread_local! {
     static TYPING: RefCell<bool> = const { RefCell::new(false) };
     /// The signed-in account has a password (accounts made through single sign-on have none).
     static HAS_PASSWORD: RefCell<bool> = const { RefCell::new(true) };
+    /// `?account=` was read (once per page).
+    static ADDRESS_ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The page is on its way to the provider to renew the session.
     static LEAVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The server said this tab may see Drive (signed in, or sign-in off). Until then nothing of
@@ -162,6 +164,7 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
         .is_some_and(|e| e.style().get_property_value("display").is_ok_and(|v| v != "none" && !v.is_empty()));
     json!({
+        "scheme": crate::appearance::test_state(),
         "shown": app_shown(),
         "signedIn": me().is_some(),
         "user": me().map(|m| json!({ "username": m.username, "name": m.name })),
@@ -253,58 +256,54 @@ pub fn header_done(ctx: &egui::Context, out: &starbase_design::account::Out) {
     if out.edit_picture {
         crate::avatar::open();
     }
+    // A row of the shared menu: the same requests the dialogs always took.
+    if let Some(action) = out.action {
+        ctx.data_mut(|m| m.insert_temp(egui::Id::unique(REQUEST), action.key().to_string()));
+    }
 }
 
 /// The shared account button on its own, for the screens not yet on the shared header (Drive,
 /// Kanban, Notes: they move to `header::two_line` in a later PR).
 pub fn me_ui(ui: &mut Ui) {
     let Some((m, pic)) = header_me(ui.ctx()) else { return };
-    let me = starbase_design::account::Me { name: &m.name, username: &m.username, colour: &m.colour, picture: pic, can_edit_picture: true };
+    let me = starbase_design::account::Me {
+        name: &m.name,
+        username: &m.username,
+        colour: &m.colour,
+        picture: pic,
+        can_edit_picture: true,
+        has_password: has_password(),
+        owner: m.owner,
+    };
     let mut targets = Vec::new();
-    let out = starbase_design::account::button(ui, theme::look(), &me, &mut targets, &mut menu_rows);
+    let out = starbase_design::account::button(ui, theme::look(), &me, &mut targets);
     for (name, rect) in &targets {
         house::target(ui.ctx(), name, *rect);
     }
     header_done(ui.ctx(), &out);
 }
 
-/// Sheets' own rows in the shared account menu (under the head the header draws).
-pub fn menu_rows(ui: &mut Ui) {
-    let Some(me) = me() else { return };
-    let ask = |ui: &Ui, what: &str| ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(REQUEST), what.to_string()));
-    ui.vertical_centered(|ui| {
-        if ui.add(house::secondary("Your name and colour")).clicked() {
-            ask(ui, "profile");
-            ui.close();
-        }
-        ui.add_space(house::S);
-    });
-    house::menu_sep(ui);
-    // An account made through single sign-on has no password: setting one starts in "Your
-    // name and colour", which first confirms who you are at the sign-in service.
-    if HAS_PASSWORD.with(|p| *p.borrow()) {
-        if house::menu_row(ui, Some("lock"), "Change password…", "", true) {
-            ask(ui, "password");
-        }
-    } else if house::menu_row(ui, Some("lock"), "Set a password…", "", true) {
-        ask(ui, "profile");
+/// Whether this account has a password (the shared menu says "Change" or "Set a password…").
+pub fn has_password() -> bool {
+    HAS_PASSWORD.with(|p| *p.borrow())
+}
+
+/// `?account=<row>` in Drive's address (Docs and Slides send you here for the account menu's
+/// dialogs, card 155): asked once, after sign-in is known.
+fn address_request() -> Option<String> {
+    let w = web_sys::window()?;
+    let search = w.location().search().ok()?;
+    let key = web_sys::UrlSearchParams::new_with_str(&search).ok()?.get("account")?;
+    // Off the address again, so a reload does not open the dialog a second time.
+    let left = web_sys::UrlSearchParams::new_with_str(&search).ok()?;
+    left.delete("account");
+    let rest = String::from(left.to_string());
+    let path = w.location().pathname().ok()?;
+    let to = if rest.is_empty() { path } else { format!("{path}?{rest}") };
+    if let Ok(h) = w.history() {
+        let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&to));
     }
-    if house::menu_row(ui, Some("lock"), "Two-step sign-in…", "", true) {
-        ask(ui, "twostep");
-    }
-    if house::menu_row(ui, Some(""), "Your devices…", "", true) {
-        ask(ui, "devices");
-    }
-    if house::menu_row(ui, Some("settings"), "Settings…", "", true) {
-        ask(ui, "settings");
-    }
-    if me.owner && house::menu_row(ui, Some("group"), "People…", "", true) {
-        ask(ui, "people");
-    }
-    house::menu_sep(ui);
-    if house::menu_row(ui, Some(""), "Sign out", "", true) {
-        ask(ui, "signout");
-    }
+    starbase_design::account::Action::from_key(&key).map(|a| a.key().to_string())
 }
 
 /// The other people with this file open.
@@ -340,6 +339,8 @@ enum Reply {
         user: Option<Me>,
         /// Single sign-on (STARBASE_OIDC_*), when the server has it.
         sso: Option<Sso>,
+        /// The colour scheme saved to the account (card 121), when one was picked.
+        appearance: Option<String>,
     },
     /// Looked again whether this tab is still signed in (the live connection kept failing).
     Check {
@@ -965,6 +966,7 @@ impl Account {
                 signed_in: v["signed_in"].as_bool().unwrap_or(true),
                 user: me_from(&v["user"]),
                 sso: sso_from(&v["sso"]),
+                appearance: v["appearance"].as_str().map(str::to_string),
             });
         }
         self.photos_scan.tick(ctx, &crate::store::Backend::default());
@@ -1015,7 +1017,11 @@ impl Account {
                         ME.with(|m| *m.borrow_mut() = Some(fresh));
                     }
                 }
-                Reply::Info { auth, setup, signup, signup_code, signed_in, user, sso } => {
+                Reply::Info { auth, setup, signup, signup_code, signed_in, user, sso, appearance } => {
+                    // The account's choice wins over this browser's cached copy.
+                    if let Some(s) = starbase_design::scheme::Scheme::parse(appearance.as_deref()) {
+                        crate::theme::adopt_scheme(s);
+                    }
                     self.auth = auth;
                     self.signup = signup;
                     self.signup_code = signup_code;
@@ -1297,6 +1303,12 @@ impl Account {
                     call(&self.inbox, ctx, Method::Get, "api/users", None, people_from);
                 }
             }
+        }
+        if me().is_some()
+            && !ADDRESS_ASKED.with(|a| a.replace(true))
+            && let Some(key) = address_request()
+        {
+            ctx.data_mut(|m| m.insert_temp(egui::Id::unique(REQUEST), key));
         }
         if let Some(req) = ctx.data_mut(|m| m.remove_temp::<String>(egui::Id::unique(REQUEST))) {
             match req.as_str() {
@@ -1764,19 +1776,12 @@ impl Account {
                 return;
             }
             if self.settings_tab == 0 {
-                let mut dark = crate::theme::drive_dark();
-                house::section(ui, "Appearance");
-                house::gap(ui);
-                let r = house::switch_row(
-                    ui,
-                    "settings:dark",
-                    "Dark appearance",
-                    "Saved in this browser. Photos always uses the dark appearance.",
-                    &mut dark,
-                    true,
-                );
-                if r.changed() {
-                    crate::theme::set_drive_dark(dark);
+                if let Some(picked) = crate::appearance::ui(ui) {
+                    // Saved to the account; this browser keeps a copy for the next load (and offline).
+                    let body = serde_json::to_vec(&json!({ "scheme": picked.word() })).ok();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let _ = fetch(Method::Post, "api/me/appearance", body, None).await;
+                    });
                 }
             } else if self.settings_tab == 2 {
                 self.folders_ui(ui, ctx);

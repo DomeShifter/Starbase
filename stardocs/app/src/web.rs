@@ -245,28 +245,10 @@ fn local_storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
 }
 
-/// Read the same browser setting as Drive. A storage event wakes an open Docs tab after a
-/// change in another tab, without reading local storage during each render.
+/// The same colour scheme choice as Drive (Match system, Light or Dark), kept current by the one
+/// shared reader in the design crate.
 fn watch_appearance(ctx: &egui::Context) -> Rc<Cell<bool>> {
-    fn preference() -> bool {
-        local_storage().and_then(|store| store.get_item("starbase_drive_dark").ok().flatten()).as_deref() == Some("1")
-    }
-
-    let dark = Rc::new(Cell::new(preference()));
-    if let Some(window) = web_sys::window() {
-        let setting = dark.clone();
-        let ctx = ctx.clone();
-        let changed = wasm_bindgen::closure::Closure::<dyn Fn()>::new(move || {
-            let next = preference();
-            if setting.replace(next) != next {
-                ctx.request_repaint();
-            }
-        });
-        if window.add_event_listener_with_callback("storage", changed.as_ref().unchecked_ref()).is_ok() {
-            changed.forget();
-        }
-    }
-    dark
+    starbase_design::scheme::watch_dark(ctx)
 }
 
 /// The preferences stored on an earlier visit, if the browser allows storage.

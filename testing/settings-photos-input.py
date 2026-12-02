@@ -32,7 +32,7 @@ def run(base, testn):
                 s.click_text("account:avatar", button=3)
                 res["open"] = s.wait_for(lambda: (snap("account.settingsDialog") or {}).get("width"), 10)
                 if theme == "dark":  # Drive dialogs follow Settings > Appearance, not the browser colour
-                    s.click_text("settings:dark"); time.sleep(1)
+                    s.click_text("appearance:now"); time.sleep(1)
                 sizes = {"Appearance": snap("account.settingsDialog")}
                 s.shot(f"{br}-{theme}-appearance")
                 for tab in ("Photos", "Folders"):
@@ -59,7 +59,7 @@ def run(base, testn):
                 res["centred"] = all(abs(v["centreOffset"][0]) < 2 for v in sizes.values())
                 # smoke: close Settings, click into Drive, type in search, wheel-scroll
                 s.key("Escape"); time.sleep(1)
-                res["closed"] = "settings:dark" not in (snap("targets") or {}) and "tab:Photos" not in (snap("targets") or {})
+                res["closed"] = "appearance:now" not in (snap("targets") or {}) and "tab:Photos" not in (snap("targets") or {})
                 s.pg.set_viewport_size({"width": 1280, "height": 420}); time.sleep(1)
                 fs = files()
                 if fs:

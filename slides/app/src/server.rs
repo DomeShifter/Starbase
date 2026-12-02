@@ -714,3 +714,17 @@ pub(crate) async fn fetch(method: &str, url: &str, if_match: Option<&str>, body:
     let buf = JsFuture::from(resp.array_buffer().map_err(|e| format!("{e:?}"))?).await.map_err(|e| format!("{e:?}"))?;
     Ok((resp.status(), resp.headers(), js_sys::Uint8Array::new(&buf).to_vec()))
 }
+
+/// Account menu › Sign out, in place: the same server call as Drive (`POST api/logout`), then the
+/// provider's sign-out page or the sign-in form (card 155).
+pub(crate) fn sign_out() {
+    wasm_bindgen_futures::spawn_local(async {
+        let url = match fetch("POST", &api("api/logout"), None, None).await {
+            Ok((_, _, body)) => serde_json::from_slice::<serde_json::Value>(&body).ok().and_then(|v| v["logout_url"].as_str().map(str::to_string)),
+            Err(_) => None,
+        };
+        if let Some(w) = web_sys::window() {
+            let _ = w.location().set_href(&starbase_design::account::signed_out_address(url.as_deref()));
+        }
+    });
+}
