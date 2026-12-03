@@ -1023,7 +1023,7 @@ pub fn drawer_ui(ui: &mut Ui, p: &str, open: &mut bool, contents: impl FnOnce(&m
     });
     house::target(&ctx, &format!("{p}:menu:drawer"), area.response.rect);
     let outside = ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|q| !area.response.rect.contains(q)));
-    if starbase_design::typing::escape(ctx) || outside {
+    if starbase_design::typing::escape(&ctx) || outside {
         *open = false;
     }
 }

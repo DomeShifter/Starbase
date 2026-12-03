@@ -10,7 +10,7 @@
 use egui::{Context, Id, Key, Modifiers};
 
 fn flag() -> Id {
-    Id::new("starbase_typing_last_pass")
+    Id::unique("starbase_typing_last_pass")
 }
 
 /// Call once per frame BEFORE egui starts the pass (the app's raw-input hook).
@@ -43,14 +43,14 @@ mod tests {
         raw.events.push(egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
         remember(ctx);
         let mut got = false;
-        let _ = ctx.run(raw, |ctx| got = escape(ctx));
+        let _ = ctx.run_ui(raw, |ui| got = escape(ui.ctx()));
         got
     }
 
     #[test]
     fn escape_alone_counts() {
         let ctx = Context::default();
-        let _ = ctx.run(Default::default(), |_| {});
+        let _ = ctx.run_ui(Default::default(), |_| {});
         assert!(press(&ctx));
     }
 
@@ -58,23 +58,19 @@ mod tests {
     fn escape_in_a_text_box_does_not() {
         let ctx = Context::default();
         let mut text = String::new();
-        let id = Id::new("box");
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut text).id(id));
-            });
+        let id = Id::unique("box");
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut text).id(id));
         });
         ctx.memory_mut(|m| m.request_focus(id));
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut text).id(id));
-            });
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut text).id(id));
         });
         assert!(ctx.text_edit_focused(), "box has the focus");
         assert!(!press(&ctx), "Escape inside the box is not a close");
         // the next, quiet frame: focus is gone, typing is over
         remember(&ctx);
-        let _ = ctx.run(Default::default(), |_| {});
+        let _ = ctx.run_ui(Default::default(), |_| {});
         assert!(!is_typing(&ctx));
         assert!(press(&ctx), "a second Escape now closes");
     }
