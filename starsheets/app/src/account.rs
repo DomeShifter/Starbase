@@ -2001,9 +2001,9 @@ impl Account {
         });
         // Escape first closes an open storage choice on the Folders tab, then the dialog.
         let pending = self.settings_tab == 2 && self.storage_pending();
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && pending && self.storage_picker.is_none() {
+        if starbase_design::typing::escape_pressed(ctx) && pending && self.storage_picker.is_none() {
             self.storage_pick = None;
-        } else if self.storage_picker.is_none() && (close || ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+        } else if self.storage_picker.is_none() && (close || starbase_design::typing::escape_pressed(ctx)) {
             self.dialog = Dialog::None;
             // Photos People reads the face state again when Settings closes (card 182 PR 6).
             ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FACES_SETTINGS_CHANGED), true));
@@ -2889,7 +2889,7 @@ impl Account {
                 ui.label(RichText::new("Loading…").color(theme::text_dim()));
                 self.messages(ui);
             });
-            if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if close || starbase_design::typing::escape_pressed(ctx) {
                 self.dialog = Dialog::None;
             }
             return;
@@ -3207,7 +3207,7 @@ impl Account {
                 None => {}
             }
         });
-        if close || cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if close || cancel || starbase_design::typing::escape_pressed(ctx) {
             self.dialog = Dialog::None;
             self.backup_key = None;
         } else if self.busy {
@@ -3571,7 +3571,7 @@ impl Account {
                 None => {}
             }
         });
-        if close || cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if close || cancel || starbase_design::typing::escape_pressed(ctx) {
             self.dialog = Dialog::None;
         } else if go && !self.busy {
             self.busy = true;
@@ -3785,7 +3785,7 @@ impl Account {
             ui.ctx().data_mut(|d| d.insert_temp(hid, out.content_size.y.max(120.0)));
         });
         // Escape closes it, like every other account window (Settings, People).
-        if (close || ctx.input(|i| i.key_pressed(egui::Key::Escape))) && self.dialog == Dialog::Security {
+        if (close || starbase_design::typing::escape_pressed(ctx)) && self.dialog == Dialog::Security {
             self.dialog = Dialog::None;
         }
     }

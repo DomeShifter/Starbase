@@ -52,7 +52,7 @@ impl Home {
                 ui.add_space(house::S);
             }
         });
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if starbase_design::typing::escape_pressed(ctx) {
             keep = false;
         }
         if let Some(t) = chosen {

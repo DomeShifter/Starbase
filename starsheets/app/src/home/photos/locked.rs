@@ -258,7 +258,7 @@ impl PhotoMode {
                 }
             });
         });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if starbase_design::typing::escape_pressed(ctx) {
             close = true;
         }
         if yes {

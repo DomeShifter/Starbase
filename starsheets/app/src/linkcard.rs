@@ -200,7 +200,7 @@ impl LinkCard {
                 self.confirm = None;
             }
             Some(_) => self.confirm = None,
-            None if closed || ctx.input(|i| i.key_pressed(egui::Key::Escape)) => self.confirm = None,
+            None if closed || starbase_design::typing::escape_pressed(ctx) => self.confirm = None,
             None => {}
         }
     }
@@ -285,7 +285,7 @@ impl LinkCard {
             self.card_rect = None;
             return;
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if starbase_design::typing::escape_pressed(&ctx) {
             self.dismissed = Some(cell);
             self.hovered = None;
             self.card_rect = None;

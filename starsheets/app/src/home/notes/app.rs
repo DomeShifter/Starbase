@@ -247,7 +247,7 @@ impl Notes {
         let folder = self.create_in.clone().or_else(|| root.map(str::to_string));
         if create && let (Some(name), Some(folder)) = (self.naming.take(), folder) {
             self.create(ctx, &folder, &name);
-        } else if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        } else if close || starbase_design::typing::escape_pressed(ctx) {
             self.naming = None;
             // "New notebook" from Drive, then changed their mind: nothing is open, so back to Drive.
             if self.book.is_none() && !self.pending {

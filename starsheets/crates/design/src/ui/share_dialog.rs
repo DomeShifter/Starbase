@@ -524,7 +524,7 @@ impl ShareDialog {
             .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
         let mid = egui::Id::unique(("starbase_share_dialog", id));
         let modal = egui::Modal::new(mid).area(egui::Modal::default_area(mid).anchor(egui::Align2::CENTER_TOP, vec2(0.0, top))).frame(frame);
-        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let esc = crate::typing::escape_pressed(ctx);
         let mut close = false;
         let shown = modal.show(ctx, |ui| {
             ui.set_width(width);
