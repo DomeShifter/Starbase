@@ -504,8 +504,10 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 bin_n += 1 + copies.len();
             }
             let mut j = photo_json(r, &id, can_bin);
-            j["folder"] = json!(r.folder);
-            j["where"] = json!(lib.shown.get(&r.folder).cloned().unwrap_or_default());
+            // The folder only as the Drive shows it to me: never another person's own path.
+            let shown = lib.shown.get(&r.folder).cloned().unwrap_or_default();
+            j["folder"] = json!(shown);
+            j["where"] = json!(shown);
             j["best"] = json!(u == best);
             j["ticked"] = json!(ticked);
             j["can_bin"] = json!(can_bin);

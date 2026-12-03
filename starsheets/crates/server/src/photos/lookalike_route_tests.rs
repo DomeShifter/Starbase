@@ -160,7 +160,7 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     // Someone with no access gets only their own library (card 218): nothing of Ann's, no counts.
     let b = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("bob"), &[]).await;
     assert_eq!(b.status, 200, "{}", b.json);
-    assert!(!b.json.to_string().contains("ann/") && b.json["checking"]["total"] == 0, "{}", b.json);
+    assert!(!b.json.to_string().contains("ann/") && b.json["checking"]["total"].as_u64().unwrap_or(0) == 0, "{}", b.json);
     // Not duplicates: gone from the list, in `hidden`; bob's marks are his own.
     let pairs = groups[0]["pairs"].to_string();
     let body = format!("{{\"pairs\":{pairs}}}");

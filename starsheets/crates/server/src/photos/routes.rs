@@ -439,7 +439,10 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                     let can_bin = lib.bin.contains(id);
                     let mut j = photo_json(r, id, can_bin);
                     j["can_bin"] = json!(can_bin);
-                    j["where"] = json!(lib.shown.get(&r.folder).cloned().unwrap_or_default());
+                    // The folder only as the Drive shows it to me: never another person's own path.
+                    let shown = lib.shown.get(&r.folder).cloned().unwrap_or_default();
+                    j["folder"] = json!(shown);
+                    j["where"] = json!(shown);
                     j
                 })
                 .collect();
