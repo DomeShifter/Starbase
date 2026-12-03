@@ -562,9 +562,9 @@ pub async fn face_image(app: &Shared, me: Option<auth::User>, face: &str, id: St
         Err(r) => return r,
     };
     let got = super::routes::off(move || s.face_file(&f, FACE_PX).ok_or_else(|| error(404, "No thumbnail yet.")))
-    .await
-    .unwrap_or_else(|| Err(error(500, "the server is busy")))
-    .map(|b| (b, vtag));
+        .await
+        .unwrap_or_else(|| Err(error(500, "the server is busy")))
+        .map(|b| (b, vtag));
     let (bytes, vtag) = match got {
         Ok(g) => g,
         Err(r) => return r,
