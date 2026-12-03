@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Real-input check of card 167 (#494 + #499): Escape in a text box cancels the edit and never closes the panel around it
 (shared check starbase_design::typing). Run through the kit:
-  starbase-browser-kit run c167 testing/card167-escape-typing-input.py     (env SBK_BROWSER=firefox for Firefox)
+  starbase-browser-kit run c167 testing/card167-escape-typing-input.py     (append `firefox` as an argument for Firefox)
 Fresh account per run (no seeded data assumed): the script uploads its own picture. Per box: click it, type, ONE Escape ->
 panel STAYS, box left; SECOND Escape -> panel closes. Photo viewer with no box focused: Escape closes the viewer.
 Boxes: Photos Info title, Photos album Share (person box), Notes note title. Smoke: wheel-scroll + click into the grid.
@@ -62,7 +62,14 @@ def run(b, base):
         d = os.environ.get("SBK_SHOTS", "shots"); os.makedirs(d, exist_ok=True)
         pics = [f"{d}/c167-{i}.png" for i in range(2)]
         for i, p in enumerate(pics): png(p, i + 1)
-        s.need_text("upload"); s.upload(pics, target="upload")
+        # pictures via the API (as seed.py does: as_is=1), then Photos shows them
+        post = lambda path, body=b"": s.ctx.request.post(s.base + path, data=body, headers={"content-type": "application/octet-stream"})
+        fr = post("/api/folders?name=c167pics"); assert fr.status in (200, 201), f"folder {fr.status}"
+        folder = (fr.json() or {}).get("path") or "c167pics"
+        for p in pics:
+            r = post("/api/files?folder=%s&name=%s&as_is=1" % (folder, os.path.basename(p)), open(p, "rb").read()); assert r.status in (200, 201), f"upload {r.status}"
+        assert post("/api/photos/enable?folder=" + folder).status in (200, 201, 204)
+        s.open("drive", tab="photos")
         if not s.wait_for(lambda: "photos:tile:0" in tg(s), secs=60):
             raise CheckError("no picture tile after the upload")
         # smoke: wheel-scroll the grid and back, click a tile (opens the viewer)
@@ -79,11 +86,11 @@ def run(b, base):
         s.pg.keyboard.press("Escape"); time.sleep(1.2)
         check(s.snapshot("home.photos.viewer") is None, f"{b}: Escape in the viewer with no box focused closes the viewer")
         # Notes: open a note card, click its title box
-        s.open("drive"); s.need_text("workspace:switch"); s.click_text("workspace:switch"); s.click_text("workspace:notes")
+        s.open("drive"); time.sleep(3); s.click_text("bar:logo"); time.sleep(1); s.click_text("bar:app:notes"); time.sleep(3)
         s.need_text("notes:new-text"); s.click_text("notes:new-text"); s.pg.keyboard.type(s.unique("Body"), delay=30)
         s.click_text("notes:new-title"); s.pg.keyboard.type(s.unique("Title"), delay=30)
-        s.click_text("notes:add"); s.need_text("notes:card:1")
-        s.click_text("notes:card:1"); time.sleep(1)
+        s.click_text("notes:add"); s.need_text("notes:card:0")
+        s.click_text("notes:card:0"); time.sleep(1)
         if "notes:note-title" in tg(s):
             box_cycle(s, b, "notes-note-title", "notes:note-title", "notes:note-title")
         else:
@@ -92,7 +99,7 @@ def run(b, base):
 
 def main():
     base = os.environ.get("SBK_BASE")
-    b = os.environ.get("SBK_BROWSER", "chromium")
+    b = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("SBK_BROWSER", "chromium")  # kit passes ARGS, not env
     run(b, base)
     print("FAILS:", FAILS, flush=True)
     sys.exit(1 if FAILS else 0)
