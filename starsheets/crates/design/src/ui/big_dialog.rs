@@ -140,12 +140,8 @@ pub fn big_dialog<S>(
     side: impl FnOnce(&mut Ui, &mut S),
     footer: impl FnOnce(&mut Ui, &mut S),
 ) -> BigDialogOut {
-    // Escape in a text box only leaves the box. egui clears the focus as the pass with the Escape
-    // BEGINS (Memory::begin_pass), before any widget runs, so "is a box focused now?" is already
-    // false here: remember whether a text box had the focus when the previous pass ended (card 171,
-    // PR #412: the first Escape in a field asked "Save changes?" at once, the second then dismissed it).
-    let typing_id = egui::Id::unique(("starbase_big_dialog_typing", id));
-    let typing = ctx.data(|d| d.get_temp::<bool>(typing_id)).unwrap_or(false) || ctx.text_edit_focused();
+    // Escape in a text box only leaves the box (the shared check, card 167; was card 171, PR #412).
+    let typing = crate::typing::is_typing(ctx);
     let (rect, narrow) = big_dialog_rect(ctx.content_rect());
     let radius = if narrow { 0 } else { DIALOG_RADIUS };
     let frame = Frame::new().fill(look.card).inner_margin(Margin::ZERO).corner_radius(CornerRadius::same(radius)).shadow(egui::epaint::Shadow {
@@ -224,8 +220,6 @@ pub fn big_dialog<S>(
         (close, more)
     });
     let (close, more) = shown.inner;
-    let still_typing = ctx.text_edit_focused();
-    ctx.data_mut(|d| d.insert_temp(typing_id, still_typing));
     let escape = !typing && !shown.any_popup_open && shown.is_top_modal && ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let dismiss = close.clicked() || shown.backdrop_response.clicked() || escape;
     BigDialogOut { rect: shown.response.rect, main: parts.0, side: parts.1, narrow, close, more, dismiss }

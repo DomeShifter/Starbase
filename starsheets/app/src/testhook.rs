@@ -348,7 +348,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         return json!({ "screen": "signin", "account": crate::account::test_state(ctx) });
     }
     if p.home.active {
-        return json!({ "screen": "home", "snackbar": crate::house::snackbar_state(), "message_bar": starbase_design::ui::message_bar::current(ctx).map(|m| json!({ "text": m.text, "action": m.action, "owner": m.owner })), "home": p.home.test_state(), "avatars": starbase_design::ui::avatars_drawn().into_iter().collect::<std::collections::BTreeMap<_, _>>(), "tooltips": tooltip_count(ctx), "account": crate::account::test_state(ctx), "targets": crate::house::targets(ctx), "bar_boxes": starbase_design::topbar::bar_boxes(ctx).into_iter().collect::<std::collections::BTreeMap<_, _>>(), "target_sizes": crate::house::target_sizes(ctx), "cmdsearch": crate::house::cmdsearch_state(ctx) });
+        return json!({ "screen": "home", "snackbar": crate::house::snackbar_state(), "message_bar": starbase_design::ui::message_bar::current(ctx).map(|m| json!({ "text": m.text, "action": m.action, "owner": m.owner })), "home": p.home.test_state(), "typing": starbase_design::typing::is_typing(ctx), "avatars": starbase_design::ui::avatars_drawn().into_iter().collect::<std::collections::BTreeMap<_, _>>(), "tooltips": tooltip_count(ctx), "account": crate::account::test_state(ctx), "targets": crate::house::targets(ctx), "bar_boxes": starbase_design::topbar::bar_boxes(ctx).into_iter().collect::<std::collections::BTreeMap<_, _>>(), "target_sizes": crate::house::target_sizes(ctx), "cmdsearch": crate::house::cmdsearch_state(ctx) });
     }
     let Some(doc) = p.app.session.active() else {
         return json!({ "screen": "sheet", "file": null, "mention": crate::notes::mentions::test_state() });
@@ -429,6 +429,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         // Card 85 PR 2: named ranges (the ones the panel lists) and sheets, to check Done / Remove in those panels.
         "namedRanges": wb.names.iter().filter(|n| !n.hidden && !n.name.starts_with("_sc_") && !n.name.starts_with("_gc_")).map(|n| n.name.as_str()).collect::<Vec<_>>(),
         "targets": crate::house::targets(ctx),
+        "typing": starbase_design::typing::is_typing(ctx),
         // Card 216: where the shared top bar drew the logo, search box and account picture.
         "bar_boxes": starbase_design::topbar::bar_boxes(ctx).into_iter().collect::<std::collections::BTreeMap<_, _>>(),
         "cmdsearch": crate::house::cmdsearch_state(ctx),

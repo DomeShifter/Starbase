@@ -310,7 +310,7 @@ const INFO_WIDTH: f32 = 320.0;
 /// moves it on Tab) before any widget runs, so `focused()` alone is already empty in the
 /// very frame that Escape/Tab arrives: the viewer then took Escape and closed Info.
 pub(super) fn typing(ctx: &egui::Context, busy: bool, editing: bool) -> bool {
-    busy || editing || ctx.memory(|m| m.focused().is_some())
+    busy || editing || ctx.memory(|m| m.focused().is_some()) || starbase_design::typing::is_typing(ctx)
 }
 
 pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bool {

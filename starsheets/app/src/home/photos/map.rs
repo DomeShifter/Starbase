@@ -651,7 +651,7 @@ impl PhotoMode {
             });
             m.clamp(view);
         }
-        if m.open.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) && self.viewer.is_none() {
+        if m.open.is_some() && starbase_design::typing::escape_pressed(ui.ctx()) && self.viewer.is_none() {
             m.open = None;
         }
     }

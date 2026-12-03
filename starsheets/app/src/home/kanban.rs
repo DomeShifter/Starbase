@@ -666,7 +666,7 @@ impl Kanban {
                 "checklist": c.checklist.iter().map(|(done, text)| serde_json::json!({"done": done, "text": text})).collect::<Vec<_>>(),
             })),
             "changedElsewhere": self.remote.is_some(), "merges": self.merges, "notice": self.notice, "polls": self.polls, "reloads": self.reloads,
-            "numbering": self.board.as_ref().map(|b| b.numbering), "archiveOpen": self.archive_open,
+            "numbering": self.board.as_ref().map(|b| b.numbering), "columnEdit": self.column.is_some(), "archiveOpen": self.archive_open,
             "archived": self.board.as_ref().map(|b| b.archive.iter().map(|c| c.title.clone()).collect::<Vec<_>>()), "confirmDelete": self.delete_from_archive.is_some(), "urlBoard": query_board(), "columns": columns, "spell": super::kanban_spell::test_state(),
         })
     }
@@ -1159,7 +1159,7 @@ impl Kanban {
             }
         }
         self.dirty |= save || remove || shift.is_some();
-        if close || save || remove || shift.is_some() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if close || save || remove || shift.is_some() || starbase_design::typing::escape_pressed(ctx) {
             self.column = None;
         }
     }
