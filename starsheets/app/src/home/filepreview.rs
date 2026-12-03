@@ -1,12 +1,11 @@
 //! Drive's file preview: a dark overlay over the file list, as in Google Drive, for every file
-//! that doesn't open in an editor (pictures, PDFs, films, sound, text, anything else).
+//! that doesn't open in an editor or the Photos viewer (PDFs, films, sound, text, anything else).
+//! Pictures open in the Photos viewer (`Home::preview`, card 126): this preview never draws one.
 //!
 //! - Opened by a double click, Enter, or right-click › Preview. Esc or ✕ closes; the arrows (keys
 //!   or the buttons at the sides) go through the other such files of the folder or view shown.
 //! - Top bar: the file's icon and name; Open with (a new tab), Download, Details (a panel at the
 //!   right) and close.
-//! - Pictures are drawn here (decoded as Photos does, EXIF orientation applied): fit to the
-//!   window; Ctrl+wheel, + and − or the buttons zoom, 0 fits, a drag pans.
 //! - Text: `textpreview::show`.
 //! - In the browser a PDF, a film or sound plays in a page element laid exactly over the content
 //!   area (`api/files/ID/raw`: the server's types, CSP and sandbox), removed when the preview
@@ -16,7 +15,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use egui::{Color32, Key, Modifiers, Order, Rect, RichText, Sense, Vec2, pos2, vec2};
+use egui::{Color32, Key, Modifiers, Order, Rect, RichText, Sense, pos2, vec2};
 
 use super::textpreview;
 use crate::house;
@@ -27,16 +26,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Text files fetched, at most; only the first [`textpreview::MAX_BYTES`] are kept and shown,
 /// with a note saying so.
 pub(super) const TEXT_MAX: u64 = 16 * 1024 * 1024;
-/// Pictures read whole into memory, at most.
-pub(super) const IMAGE_MAX: u64 = 64 * 1024 * 1024;
-const MAX_ZOOM: f32 = 8.0;
 const BAR: f32 = house::VIEW_BAR_HEIGHT;
 const INFO_W: f32 = 320.0;
 
 /// How a file is shown in the preview.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shown {
-    Image,
     Pdf,
     Video,
     Audio,
@@ -48,7 +43,6 @@ pub(super) enum Shown {
 impl Shown {
     pub(super) fn label(self) -> &'static str {
         match self {
-            Shown::Image => "image",
             Shown::Pdf => "pdf",
             Shown::Video => "video",
             Shown::Audio => "audio",
@@ -59,13 +53,12 @@ impl Shown {
 
     /// Whether this build can show it (the desktop app has no page elements for PDF and media).
     pub(super) fn here(self) -> Shown {
-        if cfg!(target_arch = "wasm32") || matches!(self, Shown::Image | Shown::Text) { self } else { Shown::None }
+        if cfg!(target_arch = "wasm32") || self == Shown::Text { self } else { Shown::None }
     }
 }
 
 pub(super) fn shown_as(name: &str) -> Shown {
     match super::items::file_kind(name) {
-        "image" => Shown::Image,
         "pdf" => Shown::Pdf,
         "video" => Shown::Video,
         "audio" => Shown::Audio,
@@ -74,13 +67,6 @@ pub(super) fn shown_as(name: &str) -> Shown {
         _ if textpreview::handles(name) => Shown::Text,
         _ => Shown::None,
     }
-}
-
-/// Pictures the viewer shows as the server draws them (`api/files/ID/picture`), not decoded here:
-/// no browser reads TIFF.
-pub(super) fn server_drawn(name: &str) -> bool {
-    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-    matches!(ext.as_str(), "tif" | "tiff")
 }
 
 /// Whether a key pressed on the page (`KeyboardEvent.key` and its modifiers) closes the preview:
@@ -120,14 +106,12 @@ fn keep_head(mut bytes: Vec<u8>) -> Vec<u8> {
 }
 
 enum Got {
-    Image(Option<egui::ColorImage>),
     Bytes(Vec<u8>),
     Failed(String),
 }
 
 enum Content {
     Loading,
-    Image(egui::TextureHandle),
     Text(Vec<u8>),
     /// Shown by a page element (PDF, film, sound).
     Element,
@@ -151,10 +135,6 @@ pub(super) struct FilePreview {
     pub owner: String,
     pub shown: Shown,
     pub info: bool,
-    pub zoom: f32,
-    /// Shown size over the picture's own size (1.0 = 100%); for the test hook.
-    pub scale: f32,
-    pub pan: Vec2,
     /// Where we are in the files the arrows go through, and how many there are.
     pub at: (usize, usize),
     content: Content,
@@ -197,9 +177,6 @@ impl FilePreview {
             owner,
             shown,
             info: false,
-            zoom: 1.0,
-            scale: 1.0,
-            pan: Vec2::ZERO,
             at,
             content: Content::Loading,
             got: Arc::default(),
@@ -214,9 +191,8 @@ impl FilePreview {
             element: None,
         };
         p.content = match shown {
-            Shown::Image if size > IMAGE_MAX => Content::Nothing("This picture is too big to show here.".into()),
             Shown::Text if size > TEXT_MAX => Content::Nothing("This file is too big to show here.".into()),
-            Shown::Image | Shown::Text => {
+            Shown::Text => {
                 p.fetch(ctx, store);
                 Content::Loading
             }
@@ -227,38 +203,27 @@ impl FilePreview {
     }
 
     fn fetch(&self, ctx: &egui::Context, store: &Backend) {
-        let (got, ctx2, id, image) = (self.got.clone(), ctx.clone(), self.id.clone(), self.shown == Shown::Image);
-        let max = (ctx.input(|i| i.max_texture_side) as u32).min(4096);
-        // Pictures browsers can't read (TIFF): the server's 1024-pixel JPEG of it.
-        let url = if image && server_drawn(&self.name) { format!("api/files/{id}/picture") } else { format!("api/files/{id}") };
+        let (got, ctx2, id) = (self.got.clone(), ctx.clone(), self.id.clone());
         store.call(
             ctx,
             Method::Get,
-            &url,
+            &format!("api/files/{id}"),
             None,
             Box::new(move |answer| match answer {
-                Ok((s, bytes)) if s < 400 => {
-                    if image {
-                        decode(bytes, max, id, got, ctx2);
-                    } else {
-                        push(&got, &ctx2, id, Got::Bytes(keep_head(bytes)));
-                    }
-                }
+                Ok((s, bytes)) if s < 400 => push(&got, &ctx2, id, Got::Bytes(keep_head(bytes))),
                 Ok((s, _)) => push(&got, &ctx2, id, Got::Failed(format!("The server said {s}."))),
                 Err(e) => push(&got, &ctx2, id, Got::Failed(e)),
             }),
         );
     }
 
-    fn take_got(&mut self, ctx: &egui::Context) {
+    fn take_got(&mut self) {
         let got: Vec<_> = std::mem::take(&mut *self.got.lock().unwrap_or_else(|e| e.into_inner()));
         for (id, g) in got {
             if id != self.id {
                 continue;
             }
             self.content = match g {
-                Got::Image(Some(img)) => Content::Image(ctx.load_texture(format!("preview-{id}"), img, egui::TextureOptions::LINEAR)),
-                Got::Image(None) => Content::Nothing("This picture couldn't be read.".into()),
                 Got::Bytes(b) => Content::Text(b),
                 Got::Failed(e) => Content::Nothing(e),
             };
@@ -269,7 +234,6 @@ impl FilePreview {
     pub(super) fn test_state(&self) -> serde_json::Value {
         let content = match &self.content {
             Content::Loading => "loading".to_string(),
-            Content::Image(t) => format!("image {}x{}", t.size()[0], t.size()[1]),
             Content::Text(b) => format!("text {} {}", textpreview::view_label(&self.name), b.len()),
             Content::Element => "element".to_string(),
             Content::Nothing(_) => "none".to_string(),
@@ -283,23 +247,16 @@ impl FilePreview {
         serde_json::json!({
             "id": self.id, "name": self.name, "shown": self.shown.label(), "content": content, "element": element, "cant_play": self.cant_play,
             "playable": self.prep.as_ref().map(|p| p.snapshot()),
-            "zoom": self.zoom, "scale": self.scale, "info": self.info, "index": self.at.0, "count": self.at.1,
+            "info": self.info, "index": self.at.0, "count": self.at.1,
             "wrap": self.wrap, "more_menu": self.more_menu,
             "close": [self.close_rect.min.x, self.close_rect.min.y, self.close_rect.max.x, self.close_rect.max.y],
             "audio": audio,
         })
     }
 
-    pub(super) fn zoom_by(&mut self, f: f32) {
-        self.zoom = (self.zoom * f).clamp(1.0, MAX_ZOOM);
-        if self.zoom == 1.0 {
-            self.pan = Vec2::ZERO;
-        }
-    }
-
     /// One frame. Takes every key while open.
     pub(super) fn ui(&mut self, ctx: &egui::Context) -> Option<Act> {
-        self.take_got(ctx);
+        self.take_got();
         self.wrap = textpreview::wrap_on(ctx);
         self.more_menu = matches!(&self.content, Content::Text(b) if textpreview::has_menu_rows(ctx, &self.name, b));
         let mut act = None;
@@ -317,7 +274,7 @@ impl FilePreview {
                 if self.element.as_ref().is_some_and(|e| e.esc.swap(false, Ordering::Relaxed)) {
                     act = Some(Act::Close);
                 }
-                if i.pointer.delta() != Vec2::ZERO
+                if i.pointer.delta() != egui::Vec2::ZERO
                     && let Some(e) = &self.element
                 {
                     e.refocus_canvas();
@@ -329,28 +286,16 @@ impl FilePreview {
             if i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
                 act = Some(Act::Step(-1));
             }
-            if self.shown == Shown::Image {
-                if i.consume_key(Modifiers::NONE, Key::Plus) || i.consume_key(Modifiers::NONE, Key::Equals) {
-                    self.zoom_by(1.5);
-                }
-                if i.consume_key(Modifiers::NONE, Key::Minus) {
-                    self.zoom_by(1.0 / 1.5);
-                }
-                if i.consume_key(Modifiers::NONE, Key::Num0) {
-                    self.zoom = 1.0;
-                    self.pan = Vec2::ZERO;
-                }
-            }
         });
         let screen = ctx.content_rect();
         let mut area = Rect::NOTHING;
         egui::Area::new(egui::Id::unique("file_preview")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
+            let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 0, Color32::from_black_alpha(235));
             let right = if self.info { INFO_W } else { 0.0 };
             area = Rect::from_min_max(pos2(rect.left() + 80.0, rect.top() + BAR + 8.0), pos2(rect.right() - 80.0 - right, rect.bottom() - 24.0));
-            self.content_ui(ui, &resp, area, ctx);
+            self.content_ui(ui, area, ctx);
             if std::mem::take(&mut self.want_download) {
                 act = Some(Act::Download(self.id.clone(), self.name.clone()));
             }
@@ -440,7 +385,7 @@ impl FilePreview {
         act
     }
 
-    fn content_ui(&mut self, ui: &mut egui::Ui, resp: &egui::Response, area: Rect, ctx: &egui::Context) {
+    fn content_ui(&mut self, ui: &mut egui::Ui, area: Rect, ctx: &egui::Context) {
         let painter = ui.painter_at(area);
         let grey = Color32::from_gray(210);
         match &self.content {
@@ -472,37 +417,6 @@ impl FilePreview {
                 }
             }
             Content::Element => {}
-            Content::Image(t) => {
-                let t = t.clone();
-                if resp.hovered() {
-                    let pinch = ctx.input(|i| i.zoom_delta());
-                    if pinch != 1.0 {
-                        self.zoom_by(pinch);
-                    }
-                }
-                if resp.dragged() && self.zoom > 1.0 {
-                    self.pan += resp.drag_delta();
-                }
-                let [w, h] = t.size().map(|v| v as f32);
-                let fit = fit_scale(area.size(), vec2(w, h));
-                self.scale = fit * self.zoom;
-                let size = vec2(w, h) * fit * self.zoom;
-                let room = ((size - area.size()) / 2.0).max(Vec2::ZERO);
-                self.pan = self.pan.clamp(-room, room);
-                let r = Rect::from_center_size(area.center() + self.pan, size);
-                ui.painter_at(area).image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                // Zoom buttons at the bottom.
-                let zb = Rect::from_center_size(pos2(area.center().x, area.bottom() - 4.0), vec2(150.0, 44.0));
-                ui.painter().rect_filled(zb, 22, Color32::from_black_alpha(200));
-                let mut z = ui.new_child(egui::UiBuilder::new().max_rect(zb.shrink(2.0)).layout(egui::Layout::left_to_right(egui::Align::Center)));
-                if icon_button(&mut z, "white_zoom_out", "Zoom out (−)") {
-                    self.zoom_by(1.0 / 1.5);
-                }
-                z.label(RichText::new(format!("{:.0}%", fit * self.zoom * 100.0)).size(13.0).color(Color32::WHITE));
-                if icon_button(&mut z, "white_zoom_in", "Zoom in (+)") {
-                    self.zoom_by(1.5);
-                }
-            }
             Content::Text(bytes) => {
                 let bytes = bytes.clone();
                 let mut t = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
@@ -546,12 +460,6 @@ impl FilePreview {
 }
 
 /// A modification time (Unix seconds) as a UTC date.
-/// Scale that shows a picture whole: 1.0 (one image pixel per CSS pixel) unless it is too big for
-/// the window, then scaled down to fit. Small pictures are never scaled up.
-pub(super) fn fit_scale(area: Vec2, img: Vec2) -> f32 {
-    (area.x / img.x).min(area.y / img.y).min(1.0)
-}
-
 fn chrono_like(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
     // Civil from days (Howard Hinnant).
@@ -570,20 +478,6 @@ fn chrono_like(secs: i64) -> String {
 fn push(got: &Arc<Mutex<Vec<(String, Got)>>>, ctx: &egui::Context, id: String, g: Got) {
     got.lock().unwrap_or_else(|e| e.into_inner()).push((id, g));
     ctx.request_repaint();
-}
-
-/// Decodes a picture with Photos' decoders (EXIF orientation applied).
-fn decode(bytes: Vec<u8>, max: u32, id: String, got: Arc<Mutex<Vec<(String, Got)>>>, ctx: egui::Context) {
-    #[cfg(target_arch = "wasm32")]
-    wasm_bindgen_futures::spawn_local(async move {
-        let img = super::photos::decode_web(bytes, max).await;
-        push(&got, &ctx, id, Got::Image(img));
-    });
-    #[cfg(not(target_arch = "wasm32"))]
-    std::thread::spawn(move || {
-        let img = super::photos::decode_native(&bytes, max);
-        push(&got, &ctx, id, Got::Image(img));
-    });
 }
 
 fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> bool {
@@ -798,15 +692,10 @@ mod tests {
 
     /// Every extension Drive knows, and how its preview shows it.
     #[test]
-    fn tiff_is_drawn_by_the_server() {
-        assert!(server_drawn("Scan.TIF") && server_drawn("a.tiff"));
-        assert!(!server_drawn("a.bmp") && !server_drawn("a.ico") && !server_drawn("a.png") && !server_drawn("tif"));
-    }
-
-    #[test]
     fn every_type_has_its_viewer() {
         let table: &[(&[&str], Shown)] = &[
-            (&["png", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "bmp", "ico", "tif", "tiff"], Shown::Image),
+            // Pictures: never drawn here, they open in the Photos viewer (card 126).
+            (&["png", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "bmp", "ico", "tif", "tiff"], Shown::None),
             (&["pdf"], Shown::Pdf),
             (starsheets_sync::VIDEO_EXTS, Shown::Video),
             (&["mp3", "wav", "ogg", "oga", "opus", "flac", "m4a", "aac"], Shown::Audio),
@@ -825,12 +714,13 @@ mod tests {
             for e in *exts {
                 for name in [format!("file.{e}"), format!("FILE.{}", e.to_uppercase())] {
                     assert_eq!(shown_as(&name), *want, "{name}");
-                    // The desktop app shows only pictures and text itself.
-                    let here = if cfg!(target_arch = "wasm32") || matches!(want, Shown::Image | Shown::Text) { *want } else { Shown::None };
+                    // The desktop app shows only text itself.
+                    let here = if cfg!(target_arch = "wasm32") || *want == Shown::Text { *want } else { Shown::None };
                     assert_eq!(shown_as(&name).here(), here, "{name}");
-                    // One picture list: every picture this preview draws opens in Photos' viewer instead
-                    // (card 126: an AVIF used to reach the older picture viewer here).
-                    assert_eq!(super::super::items::photo_preview(&name), *want == Shown::Image, "{name}");
+                    // One picture list: every picture opens in Photos' viewer (card 126: an AVIF used
+                    // to reach the older picture viewer here, since deleted).
+                    let picture = super::super::items::file_kind(&name) == "image";
+                    assert_eq!(super::super::items::photo_preview(&name), picture, "{name}");
                 }
             }
         }
@@ -875,23 +765,18 @@ mod tests {
         assert!(TEXT_MAX as usize > textpreview::MAX_BYTES);
     }
 
+    /// A picture that still reaches this preview (the desktop app, or the Photos library on
+    /// screen) gets the plain card: no picture is fetched or drawn here any more.
     #[test]
-    fn small_pictures_stay_at_100_and_big_ones_shrink() {
-        assert_eq!(fit_scale(vec2(1000.0, 800.0), vec2(200.0, 100.0)), 1.0);
-        assert_eq!(fit_scale(vec2(1000.0, 800.0), vec2(2000.0, 400.0)), 0.5);
-    }
-
-    #[test]
-    fn zoom_stays_in_range_and_fit_recentres() {
+    fn pictures_are_never_drawn_here() {
         let ctx = egui::Context::default();
         let store = Backend::default();
-        let mut p = FilePreview::open(&ctx, &store, "x", "a.zip", 10, 0, String::new(), (0, 1));
-        p.pan = vec2(5.0, 5.0);
-        p.zoom_by(100.0);
-        assert_eq!(p.zoom, MAX_ZOOM);
-        p.zoom_by(0.0001);
-        assert_eq!((p.zoom, p.pan), (1.0, Vec2::ZERO));
-        assert!(matches!(p.content, Content::Nothing(_)));
+        for name in ["a.png", "b.AVIF", "c.tiff", "d.gif"] {
+            let p = FilePreview::open(&ctx, &store, "x", name, 10, 0, String::new(), (0, 1));
+            assert_eq!(p.shown, Shown::None, "{name}");
+            assert!(matches!(p.content, Content::Nothing(_)), "{name}");
+            assert_eq!(p.test_state()["content"], "none", "{name}");
+        }
     }
 
     #[test]
