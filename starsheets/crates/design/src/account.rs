@@ -152,14 +152,13 @@ pub fn rows(ui: &mut Ui, look: &Look, me: &Me, targets: &mut Vec<(String, Rect)>
         }
         ui.add_space(8.0);
     });
-    // Rows start 12 px in from the menu's edge (the frame's own margin plus this).
-    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(ROW_INSET, 0)).show(ui, |ui| {
+    // The rows are an ordinary menu: the shared menu setup (guide section 8: 32 px rows, 16 px
+    // padding, no gap between rows) and the shared divider, like every other menu in every app.
+    ui.scope(|ui| {
+        crate::ui::menu_style(ui, look, ui.available_width());
         for row in row_list(me) {
             let Some((name, label, action)) = row else {
-                ui.add_space(8.0);
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-                ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, look.edge));
-                ui.add_space(8.0);
+                crate::ui::menu_divider(ui, look.edge, ui.available_width());
                 continue;
             };
             let r = crate::ui::menu_row(ui, look, icon(look, name), label, "", true);
@@ -178,8 +177,6 @@ pub fn rows(ui: &mut Ui, look: &Look, me: &Me, targets: &mut Vec<(String, Rect)>
 
 /// The button under the name in the menu's head.
 pub const PROFILE: &str = "Your profile";
-/// Extra left/right inset of the rows inside the menu frame (frame margin + this = 12 px).
-const ROW_INSET: i8 = 6;
 
 /// What the account button did this frame.
 #[derive(Default, Clone, Copy)]
