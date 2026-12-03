@@ -1987,6 +1987,9 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                 }
                 ("POST", "restore") => {
                     let id = json.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                    if !backup::enabled(&backup::load(&base)) {
+                        return Err(bad(backup::DISABLED.into()));
+                    }
                     let list = backup::list(&base).map_err(bad)?;
                     let Some(snap) = list.iter().find(|s| s["id"].as_str() == Some(id.as_str())) else {
                         return Err(bad("That backup isn't there any more.".into()));

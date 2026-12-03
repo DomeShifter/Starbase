@@ -180,6 +180,8 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         "storage": STORAGE_STATE.with(|s| s.borrow().clone()),
         "backupFolders": BACKUP_FOLDERS_STATE.with(|s| s.borrow().clone()),
         "backupNote": BACKUP_NOTE_STATE.with(|s| s.borrow().clone()),
+        // Settings > Backups > Backups kept: `{shown: off|loading|none|list, count}` (card 211).
+        "backupList": BACKUP_LIST_STATE.with(|s| s.borrow().clone()),
         "settingsSync": SYNC_STATE.with(|s| {
             let s = s.borrow();
             json!({ "refreshes": s.refreshes, "conflicts": s.conflicts, "meVersion": me().map(|m| m.version), "toast": house::toast_text() })
@@ -681,6 +683,8 @@ thread_local! {
     static BACKUP_NOTE_STATE: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
     /// (see above) the done message and error shown on the Backups tab, for the test hook.
     static BACKUP_FOLDERS_STATE: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
+    /// What Settings > Backups > Backups kept shows, for the test hook (null until drawn).
+    static BACKUP_LIST_STATE: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
 }
 
 #[derive(Default)]
@@ -1167,12 +1171,19 @@ impl Account {
                     }
                     let set_up = v["set_up"].as_bool().unwrap_or(false);
                     let finished = was_running && !v["running"].as_bool().unwrap_or(false);
+                    // Backups off: nothing is listed, so the folder is not read at all (card 211).
+                    let enabled = v["enabled"].as_bool().unwrap_or(true);
+                    let turned_on = enabled && changed && self.backup_list.is_none();
+                    if !enabled {
+                        self.backup_list = None;
+                        self.backup_people.clear();
+                    }
                     self.backup = Some(v);
                     if finished {
                         // The line at the top now says how it went.
                         self.done = None;
                     }
-                    if set_up && (first || finished) {
+                    if set_up && enabled && (first || finished || turned_on) {
                         call(&self.inbox, ctx, Method::Get, "api/backup/list", None, |v| {
                             Reply::BackupList(v.as_array().cloned().unwrap_or_default())
                         });
@@ -1277,7 +1288,10 @@ impl Account {
                     self.backup_old_key.clear();
                     self.backup_has_old = false;
                     call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
-                    call(&self.inbox, ctx, Method::Get, "api/backup/list", None, |v| Reply::BackupList(v.as_array().cloned().unwrap_or_default()));
+                    // Backups off: the folder is not read (card 211).
+                    if self.backup.as_ref().is_none_or(|b| b["enabled"].as_bool().unwrap_or(true)) {
+                        call(&self.inbox, ctx, Method::Get, "api/backup/list", None, |v| Reply::BackupList(v.as_array().cloned().unwrap_or_default()));
+                    }
                 }
                 Reply::Restarting => {
                     self.dialog = Dialog::None;
@@ -2775,7 +2789,7 @@ impl Account {
                     house::text(ui, if enabled { "Backups on" } else { "Backups off" });
                 });
                 if !enabled {
-                    house::note(ui, "Scheduled and manual backups are off. Existing backups can still be restored.");
+                    house::note(ui, "Backups are off: nothing is backed up, and no backups are listed.");
                 }
                 house::note(
                     ui,
@@ -2908,9 +2922,17 @@ impl Account {
                             "Someone else's come back beside their own folder; if they have no account here, into yours, named after them.",
                         );
                     }
+                    let shown = match (&list, enabled) {
+                        (_, false) => "off",
+                        (None, _) => "loading",
+                        (Some(l), _) if l.is_empty() => "none",
+                        _ => "list",
+                    };
+                    BACKUP_LIST_STATE.with(|s| *s.borrow_mut() = json!({ "shown": shown, "count": list.as_ref().map_or(0, Vec::len) }));
                     match &list {
+                        _ if !enabled => house::note(ui, "Backups are off, so none are listed."),
                         None => house::note(ui, "Loading…"),
-                        Some(l) if l.is_empty() => house::note(ui, "None yet."),
+                        Some(l) if l.is_empty() => house::note(ui, &format!("There are no backups in {} yet.", v["to"].as_str().unwrap_or("that folder"))),
                         Some(l) => {
                             for b in l {
                                 let id = b["id"].as_str().unwrap_or("").to_string();
