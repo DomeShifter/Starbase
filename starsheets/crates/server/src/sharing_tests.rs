@@ -197,7 +197,7 @@ async fn cached_views_are_per_person_and_a_removed_share_counts_at_once() {
     let before = Access::cached(store, true, Some(&vic), true);
     assert!(Arc::ptr_eq(&before, &Access::cached(store, true, Some(&vic), true)), "served from the cache");
     // The owner takes vic off the file: the very next view says no.
-    let g = w.save(&w.boss.clone(), json!({"people": {"ann": "edit", "cat": "comment"}})).await;
+    let g = w.save(&w.boss.clone(), json!({"people": {"vic": "remove"}})).await;
     assert_eq!(g.status, 200, "{:?}", g.json);
     assert!(Access::cached(store, true, Some(&vic), true).file_role(&w.file) < Role::View, "a removed share counts at once");
     assert!(Access::cached(store, true, Some(&eve), true).file_role(&w.file) < Role::View);

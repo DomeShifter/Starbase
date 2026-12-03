@@ -757,8 +757,10 @@ impl Store {
         // Every saved setting (shares, Locked, extra folders, accounts, the id maps) may change
         // what someone may see: cached permission views built before it are not used again.
         snap::forget(path);
+        fs::rename(&tmp, path)?;
+        // After the rename: a view built between a bump and the rename would hold the old file.
         crate::sharing::bump_access_gen();
-        fs::rename(&tmp, path)
+        Ok(())
     }
 
     fn read_ids(&self, path: &Path) -> Index {
@@ -1777,7 +1779,14 @@ impl Store {
             if self.spaces && parent.is_empty() {
                 return Err(Bad::new(400, "Folders go inside someone's own folder."));
             }
-            return Ok(Reply::Json(json!({"path": self.claim_folder(&parent, qs(q, "name"))?}), 201));
+            let made = self.claim_folder(&parent, qs(q, "name"))?;
+            // Card 187: no walk per request, so the new folder gets its id now (write-through).
+            let mut ids = self.load_folders();
+            if !ids.values().any(|p| *p == made) {
+                ids.insert(random_hex(8), made.clone());
+                self.save_folders(&ids)?;
+            }
+            return Ok(Reply::Json(json!({"path": made}), 201));
         }
         let path = rel(qs(q, "path"))?;
         if path.is_empty() {
@@ -2760,7 +2769,7 @@ mod tests {
     #[test]
     fn undo_of_a_move_puts_the_file_back_where_it_was() {
         let (dir, store, id) = undo_store();
-        let (code, v) = call(&store, "POST", &format!("files/{id}/move?to=B"));
+        let (code, v) = call(&store, "POST", &format!("files/{id}/move?folder=B"));
         assert_eq!((code, v["name"].as_str(), v["id"].as_str()), (200, Some("a.xlsx"), Some(id.as_str())));
         // The Drive's Undo: back to A under its old name, checked to be still in B.
         let (code, _) = call(&store, "POST", &format!("files/{id}/move?folder=A&from=B/a.xlsx&as=a.xlsx"));
@@ -2776,7 +2785,7 @@ mod tests {
         fs::write(dir.join("A/p.jpg"), b"pic").unwrap();
         fs::write(dir.join("A/p.jpg.xmp"), b"edits").unwrap();
         let id = store.synced_index().unwrap().iter().find(|(_, v)| v.as_str() == "A/p.jpg").unwrap().0.clone();
-        let (code, _) = call(&store, "POST", &format!("files/{id}/move?to=B"));
+        let (code, _) = call(&store, "POST", &format!("files/{id}/move?folder=B"));
         assert_eq!(code, 200);
         assert!(dir.join("B/p.jpg.xmp").is_file() && !dir.join("A/p.jpg.xmp").exists());
         let (code, _) = call(&store, "POST", &format!("files/{id}/move?folder=A&from=B/p.jpg&as=p.jpg"));
@@ -2791,7 +2800,7 @@ mod tests {
     fn undo_of_a_move_is_refused_after_it_moved_again_or_the_name_was_taken() {
         let (dir, store, id) = undo_store();
         fs::create_dir_all(dir.join("C")).unwrap();
-        assert_eq!(call(&store, "POST", &format!("files/{id}/move?to=B")).0, 200);
+        assert_eq!(call(&store, "POST", &format!("files/{id}/move?folder=B")).0, 200);
         // Someone else moves it on to C: the Undo of our move must not drag it back from there.
         assert_eq!(call(&store, "POST", &format!("files/{id}/move?folder=C")).0, 200);
         let (code, v) = call(&store, "POST", &format!("files/{id}/move?folder=A&from=B/a.xlsx&as=a.xlsx"));
@@ -2799,7 +2808,7 @@ mod tests {
         assert!(v["error"].as_str().unwrap().contains("moved or renamed since"));
         assert!(dir.join("C/a.xlsx").is_file(), "left where it is");
         // Back in B, but a new a.xlsx now sits in A: refused rather than putting back "a (2).xlsx".
-        assert_eq!(call(&store, "POST", &format!("files/{id}/move?to=B")).0, 200);
+        assert_eq!(call(&store, "POST", &format!("files/{id}/move?folder=B")).0, 200);
         fs::write(dir.join("A/a.xlsx"), b"new").unwrap();
         let (code, v) = call(&store, "POST", &format!("files/{id}/move?folder=A&from=B/a.xlsx&as=a.xlsx"));
         assert_eq!(code, 409, "{v}");
@@ -2851,7 +2860,7 @@ mod tests {
     #[test]
     fn a_move_back_keeps_the_files_own_extension() {
         let (dir, store, id) = undo_store();
-        assert_eq!(call(&store, "POST", &format!("files/{id}/move?to=B")).0, 200);
+        assert_eq!(call(&store, "POST", &format!("files/{id}/move?folder=B")).0, 200);
         // `as=` names it as a rename would: never a new extension (report.xlsx -> report.html).
         let (code, v) = call(&store, "POST", &format!("files/{id}/move?folder=A&from=B/a.xlsx&as=evil.html"));
         assert_eq!(code, 200, "{v}");
@@ -2948,13 +2957,37 @@ mod tests {
         assert!(!store.index().contains_key(&new_id));
         // A walk that raced a move: the moved file keeps its id, the old path gets none.
         let (files, folders) = store.walk();
-        assert_eq!(call(&store, "POST", &format!("files/{id}/move?to=B")).0, 200);
+        assert_eq!(call(&store, "POST", &format!("files/{id}/move?folder=B")).0, 200);
         assert!(!store.rewalk_merge(&files, &folders).unwrap(), "nothing stale applied");
         assert_eq!(store.index().get(&id).map(String::as_str), Some("B/a.xlsx"));
         assert_eq!(store.index().len(), 1);
         // index.json written by something else (a restore): the memory copy is not trusted.
         fs::write(store.index_path(), format!("{{\"{id}\": \"B/a.xlsx\", \"zz\": \"B/gone-but-restored.xlsx\"}}")).unwrap();
         assert_eq!(store.index().len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Card 187 (spec A6/A7): a file copied in by hand shows, with an id, the moment its folder is
+    /// opened in Drive; anywhere else (thumbnails, sharing) it is known after one background walk.
+    #[test]
+    fn hand_copied_file_shows_at_once_in_an_opened_folder_and_after_one_walk_elsewhere() {
+        let (dir, store, _) = undo_store();
+        fs::write(dir.join("B/copied.xlsx"), b"c").unwrap();
+        let (code, v) = call(&store, "GET", "files");
+        assert_eq!(code, 200);
+        let row = v["files"].as_array().unwrap().iter().find(|f| f["name"] == "copied.xlsx").cloned();
+        let row = row.expect("hand-copied file listed when its folder is opened");
+        assert_eq!(row["folder"], "B");
+        let id = row["id"].as_str().unwrap().to_string();
+        assert!(!id.is_empty(), "listed with an id at once");
+        assert_eq!(store.index().get(&id).map(String::as_str), Some("B/copied.xlsx"), "id kept in memory");
+        assert!(store.path_of(&id).unwrap().is_some(), "opens at once");
+        // Nobody opens Drive: the in-memory map learns about it on the next background walk.
+        fs::write(dir.join("A/elsewhere.xlsx"), b"e").unwrap();
+        assert!(!store.index().values().any(|p| p == "A/elsewhere.xlsx"), "no walk per request");
+        let (files, folders) = store.walk();
+        assert!(store.rewalk_merge(&files, &folders).unwrap());
+        assert!(store.index().values().any(|p| p == "A/elsewhere.xlsx"), "known after one walk");
         let _ = fs::remove_dir_all(&dir);
     }
 

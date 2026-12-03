@@ -216,7 +216,8 @@ impl Access {
     /// ever given another person's view, and a share removed counts on the very next request.
     pub fn cached(store: &Store, auth: bool, user: Option<&User>, with_locked: bool) -> Arc<Access> {
         type Key = (std::path::PathBuf, Option<String>, bool, bool, u64);
-        static CACHE: LazyLock<Mutex<HashMap<Key, (Instant, Arc<Access>)>>> = LazyLock::new(Default::default);
+        type Cache = Mutex<HashMap<Key, (Instant, Arc<Access>)>>;
+        static CACHE: LazyLock<Cache> = LazyLock::new(Default::default);
         const KEEP: Duration = Duration::from_secs(120);
         const MAX: usize = 64;
         // The count is read BEFORE the view is built: a change racing the build leaves the
