@@ -354,6 +354,12 @@ impl Photos {
         if let Some(m) = want.iter().find(|m| m.get.is_none()) {
             return Err(format!("{} can't be downloaded from here: copy it into {} by hand ({}).", m.file, self.models_dir().display(), m.url));
         }
+        // Tests never reach the internet: the photo worker (always running, `ml` or not) starts
+        // this download as soon as AI tags are on with a model picked (card 203), which turned a
+        // test's "no download yet" check into a race with a real fetch (main red 2026-12-03).
+        if cfg!(test) {
+            return Err("Tests never download models.".into());
+        }
         {
             let mut d = self.ml.dl.lock().unwrap_or_else(|e| e.into_inner());
             if d.busy {
