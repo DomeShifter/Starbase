@@ -158,7 +158,8 @@ pub fn prepare(to: &str, key: &str) -> Result<&'static str, String> {
     let probe = dir.join(".starbase-write-test");
     std::fs::write(&probe, b"ok").map_err(|e| format!("The server can't write in that folder: {e}"))?;
     let _ = std::fs::remove_file(&probe);
-    repo(to)?.init(&Credentials::Password(key.to_string()), &KeyOptions::default(), &ConfigOptions::default())
+    repo(to)?
+        .init(&Credentials::Password(key.to_string()), &KeyOptions::default(), &ConfigOptions::default())
         .map_err(|e| went_wrong("The backups couldn't be set up in that folder.", "init", e))?;
     Ok("made")
 }
@@ -293,10 +294,6 @@ pub fn human(bytes: u64) -> String {
 /// The backups in the chosen folder, newest first: id, when, how many files, how big.
 pub fn list(base: &Path) -> Result<Vec<Value>, String> {
     let s = load(base);
-    // Backups off: nothing is listed (and nothing in the folder is read).
-    if !enabled(&s) {
-        return Ok(Vec::new());
-    }
     let to = s.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or("Backups aren't set up yet.")?;
     let key = s.get("key").and_then(Value::as_str).unwrap_or("");
     if !Path::new(to).is_dir() {
@@ -364,7 +361,7 @@ pub fn people(base: &Path) -> Result<Vec<String>, String> {
     let s = load(base);
     let to = s.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or("Backups aren't set up yet.")?;
     let key = s.get("key").and_then(Value::as_str).unwrap_or("");
-    if !enabled(&s) || !is_repository(Path::new(to)) {
+    if !is_repository(Path::new(to)) {
         return Ok(Vec::new());
     }
     let repo = open(to, key)?.to_indexed_ids().map_err(|e| unreadable("index", e))?;
@@ -426,9 +423,6 @@ pub fn restore(base: &Path, id: &str, inside: &str, dest: &Path) -> Result<u64, 
     let s = load(base);
     let to = s.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or("Backups aren't set up yet.")?;
     let key = s.get("key").and_then(Value::as_str).unwrap_or("");
-    if !enabled(&s) {
-        return Err(DISABLED.into());
-    }
     if !is_repository(Path::new(to)) {
         return Err(no_store(to));
     }
@@ -715,11 +709,13 @@ mod tests {
     }
 
     #[test]
-    fn backups_off_list_nothing_and_say_no_error() {
-        let (base, _to) = emptied(false);
+    fn backups_off_with_an_emptied_folder_say_no_error() {
+        // The panel doesn't ask while backups are off; an older window that does gets none, not an error.
+        let (base, to) = emptied(false);
         assert_eq!(list(&base).unwrap(), Vec::<Value>::new());
         assert_eq!(people(&base).unwrap(), Vec::<String>::new());
-        assert_eq!(restore(&base, "abc", "", &base.join("out")).unwrap_err(), DISABLED);
+        assert_eq!(restore(&base, "abc", "", &base.join("out")).unwrap_err(), no_store(&to.to_string_lossy()));
+        assert_eq!(start(&base).err().as_deref(), Some(DISABLED));
     }
 
     #[test]

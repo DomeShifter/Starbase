@@ -1290,7 +1290,9 @@ impl Account {
                     call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
                     // Backups off: the folder is not read (card 211).
                     if self.backup.as_ref().is_none_or(|b| b["enabled"].as_bool().unwrap_or(true)) {
-                        call(&self.inbox, ctx, Method::Get, "api/backup/list", None, |v| Reply::BackupList(v.as_array().cloned().unwrap_or_default()));
+                        call(&self.inbox, ctx, Method::Get, "api/backup/list", None, |v| {
+                            Reply::BackupList(v.as_array().cloned().unwrap_or_default())
+                        });
                     }
                 }
                 Reply::Restarting => {
@@ -2932,7 +2934,9 @@ impl Account {
                     match &list {
                         _ if !enabled => house::note(ui, "Backups are off, so none are listed."),
                         None => house::note(ui, "Loading…"),
-                        Some(l) if l.is_empty() => house::note(ui, &format!("There are no backups in {} yet.", v["to"].as_str().unwrap_or("that folder"))),
+                        Some(l) if l.is_empty() => {
+                            house::note(ui, &format!("There are no backups in {} yet.", v["to"].as_str().unwrap_or("that folder")))
+                        }
                         Some(l) => {
                             for b in l {
                                 let id = b["id"].as_str().unwrap_or("").to_string();
