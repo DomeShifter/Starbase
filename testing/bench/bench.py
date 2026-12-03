@@ -346,6 +346,14 @@ def main():
     J("B12 photos all=1 ms", [g[2] for g in got], n_all if n_all == want else 0)
     J("B12 photos all=1 raw bytes", [got[-1][3]], n_all)
     J("B12 photos all=1 wire bytes", [got[-1][4]], n_all)
+    # Card 188. B12c = the first list after the server start (the kept list is built); B12p = the poll
+    # `since=<gen>` of the last list, nothing changed (what an open Photos tab sends every few seconds).
+    J("B12c photos all=1 first list ms", [got[0][2]], n_all)
+    gen = (got[-1][1] or {}).get("gen")
+    if gen is not None:
+        pg = [me.call("GET", f"/api/photos?all=1&since={gen}", gz=True) for _ in range(a.runs)]
+        J("B12p photos all=1 poll ms", [g[2] for g in pg], 1 if pg[-1][0] == 200 and (pg[-1][1] or {}).get("full") is False else 0)
+        J("B12p photos all=1 poll wire bytes", [pg[-1][4]], 1)
     # Compression choice (card 202): the same list as br, gzip and uncompressed, with server CPU per request.
     for enc in ("br", "gzip", "identity"):
         c0 = cpu_ms(a.container)
