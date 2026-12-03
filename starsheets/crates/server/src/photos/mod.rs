@@ -492,7 +492,10 @@ impl Photos {
                 age.as_secs() / 3600
             ),
             (Some(a), None) => {
-                eprintln!("Photos: the index was damaged and no good copy was found; kept it as {} and started a new one (pictures are read again).", a.display())
+                eprintln!(
+                    "Photos: the index was damaged and no good copy was found; kept it as {} and started a new one (pictures are read again).",
+                    a.display()
+                )
             }
             _ => {}
         }

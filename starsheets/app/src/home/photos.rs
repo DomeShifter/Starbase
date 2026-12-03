@@ -1728,7 +1728,8 @@ impl PhotoMode {
             }
             self.bar_count = Some(text.clone()).filter(|t| !t.is_empty());
             if !text.is_empty() {
-                let r = ui.add(egui::Label::new(RichText::new(text).size(house::NOTE).color(theme::text_dim())).wrap_mode(egui::TextWrapMode::Extend));
+                let r =
+                    ui.add(egui::Label::new(RichText::new(text).size(house::NOTE).color(theme::text_dim())).wrap_mode(egui::TextWrapMode::Extend));
                 house::target(ui.ctx(), "photos:bar-count", r.rect);
             }
             self.folder_chip_ui(ui);
