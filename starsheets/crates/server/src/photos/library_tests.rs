@@ -152,16 +152,27 @@ async fn a_poll_sends_only_the_changes_and_merges_to_the_full_list() {
     let folder_id = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ada/Pics").unwrap().0;
     let share = |people: Vec<(String, sharing::Role)>| sharing::Share { people, link: sharing::Role::None, ..Default::default() };
     sharing::set(&app.store, sharing::Item::Folder(&folder_id), &share(vec![("bob".into(), sharing::Role::View)])).unwrap();
-    crate::listcache::changed(); // the router does this for a real request
     let g = get(&app, "/api/photos?all=1", Some("bob"), &[]).await;
     assert_eq!(g.json["photos"].as_array().map(Vec::len), Some(2), "{}", g.json);
     let mut bobs = by_id(&g.json["photos"]);
     sharing::set(&app.store, sharing::Item::Folder(&folder_id), &share(vec![])).unwrap();
-    crate::listcache::changed(); // the router does this for a real request
     let g = poll(&app, "bob", g.json["gen"].as_str().unwrap()).await;
     merge(&mut bobs, &g);
     assert!(bobs.is_empty(), "the share taken away: gone on the next poll: {}", g.json);
     assert!(library::kept_size().0 >= 2, "one kept list per person");
     svc.stop();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_share_change_outside_the_router_moves_the_list_count() {
+    let root = tmp("library-share-count");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    let share = sharing::Share { people: vec![("bob".into(), sharing::Role::View)], link: sharing::Role::None, ..Default::default() };
+    let before = crate::listcache::start();
+    sharing::set(&s, sharing::Item::Folder("f1"), &share).unwrap();
+    let mid = crate::listcache::start();
+    assert!(mid > before, "set bumps");
+    sharing::forget_person(&s, "bob").unwrap();
+    assert!(crate::listcache::start() > mid, "forget_person bumps");
 }

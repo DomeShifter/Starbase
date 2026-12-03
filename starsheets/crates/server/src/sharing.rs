@@ -131,7 +131,10 @@ pub fn set(store: &Store, item: Item, share: &Share) -> std::io::Result<()> {
         group.remove(&item.id());
     }
     all.insert(item.group().to_string(), Value::Object(group));
-    store.save_json(&path(store), &Value::Object(all))
+    let saved = store.save_json(&path(store), &Value::Object(all));
+    // Who can see what has changed: every caller (router or not) drops the cached lists.
+    crate::listcache::changed();
+    saved
 }
 
 /// Takes `username` off every file and folder share (their account was removed), so a new
@@ -149,7 +152,12 @@ pub fn forget_person(store: &Store, username: &str) -> std::io::Result<()> {
             }
         }
     }
-    if changed { store.save_json(&path(store), &Value::Object(all)) } else { Ok(()) }
+    if !changed {
+        return Ok(());
+    }
+    let saved = store.save_json(&path(store), &Value::Object(all));
+    crate::listcache::changed();
+    saved
 }
 
 /// The old per-file owner (from before everyone had a folder), for moving files home once.
