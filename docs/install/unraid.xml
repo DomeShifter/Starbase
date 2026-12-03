@@ -7,7 +7,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/DomeShifter/Starbase/issues</Support>
   <Project>https://github.com/DomeShifter/Starbase</Project>
-  <Overview>Starbase: files (Starbase Drive), spreadsheets (Starbase Sheets) and documents (Starbase Docs) you host yourself, familiar to anyone who uses Google Workspace. Your files are kept as ordinary .xlsx and .docx. The setup code for the first (owner's) account is in the container's log.</Overview>
+  <Overview>Starbase: files (Starbase Drive), spreadsheets (Starbase Sheets) and documents (Starbase Docs) you host yourself. Your files are kept as ordinary .xlsx and .docx. The setup code for the first (owner's) account is in the container's log.</Overview>
   <Category>Productivity: Cloud:</Category>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
   <Icon>https://raw.githubusercontent.com/DomeShifter/Starbase/main/starsheets/app/stardrive-touch-icon.png</Icon>

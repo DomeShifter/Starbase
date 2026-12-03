@@ -11,7 +11,7 @@
 <h1 align="center">Starbase</h1>
 
 <p align="center">
-  <b>A self-hosted, open-source alternative to Google Workspace.</b><br>
+  <b>Your own office and photo suite, on your own server.</b><br>
   Drive, Photos, Sheets, Docs, Slides, Kanban and Notes in one Docker image, with your files kept
   as ordinary <code>.xlsx</code>, <code>.docx</code> and <code>.pptx</code> on your own disk.
 </p>
@@ -23,11 +23,10 @@
 </p>
 
 > [!NOTE]
-> **Early preview (v0.2.0, server only).** Starbase works and we use it every day, but it is
+> **Early preview (server only).** Starbase works and we use it every day, but it is
 > young: expect rough edges, keep your own backups (the built-in backups help), and please
 > [tell us what breaks](https://github.com/DomeShifter/Starbase/issues). Starbase Sheets is the
-> most mature part; Drive and Docs are newer, and Photos, Slides, Kanban and Notes arrived in
-> 0.2.0. This release is the server (one Docker image, used in the browser); the Linux desktop
+> most mature part; the other apps are newer. This release is the server (one Docker image, used in the browser); the Linux desktop
 > app is not released yet.
 
 <p align="center">
@@ -36,9 +35,10 @@
 
 ## Why Starbase
 
-Google Workspace is wonderfully convenient, until you want your files back, want to work offline,
-or would rather not hand everything to someone else's servers. Starbase aims for the same
-friendly, familiar feel, on a machine you control.
+Online office suites are convenient, until you want your files back, want to work offline, or
+would rather not hand everything to someone else's servers. Starbase is one suite for files,
+photos, spreadsheets, documents, presentations, boards and notes that runs on a machine you
+control. It has its own look and its own way of working, designed to be easy to pick up.
 
 | | |
 |---|---|
@@ -53,7 +53,7 @@ friendly, familiar feel, on a machine you control.
 
 ## What works today
 
-Starbase **v0.2.0** (November 2026) is the second release, for servers only. One image gives
+Starbase is released as a server only. One image gives
 you seven apps that share one sign-in, one set of files and one app switcher.
 
 | App | What it is for |
@@ -72,11 +72,13 @@ you seven apps that share one sign-in, one set of files and one app switcher.
 
 - **Several people, one server:** each person has their own account and files; the owner adds
   people and can reset passwords. Sign in with Starbase's own accounts or single sign-on (OIDC).
-- **Sharing as in Google:** Editor, Commenter and Viewer roles, for people or for anyone with
+- **Sharing:** Editor, Commenter and Viewer roles, for people or for anyone with
   the link, and a Sharing view that lists everything you share right now.
 - **Your own folders:** each person can add extra Drive and Photos folders in Settings.
 - **Version history** for every file, with named versions and restore.
 - **Backups built in:** scheduled, encrypted backups (restic format), restored from the app.
+- **Optional two-step sign-in** (authenticator app and backup codes) and one account menu in every app.
+- **One look everywhere:** the same top bar, side menu, app switcher and Settings window in every app, and a choice of Match system, Light or Dark.
 - **Search every command** with Alt+/, a picture of your own as your avatar, and a dark
   appearance for Drive.
 - **Self-hosted:** one Docker image, no outside service needed. Optional extras (such as a
@@ -102,6 +104,7 @@ you seven apps that share one sign-in, one set of files and one app switcher.
   turn it on; name people, ignore strangers, mark "Not a face".
 - **Object recognition (AI tags):** an optional on-server model suggests tags such as "boat" or
   "beach", and search finds pictures by them. Off by default.
+- **People tools:** merge several groups at once, a "Same person?" helper, and a Look-alikes view that finds duplicate and cropped copies of a picture.
 - **Albums and shared albums**, favourites, events grouped by time and place, and a world map
   of where pictures were taken.
 - A picture editor (crop, rotate, light and colour, Auto, red eye) that never changes the
@@ -116,8 +119,8 @@ you seven apps that share one sign-in, one set of files and one app switcher.
 
 **Sheets**
 
-- Sheets-style menus, toolbar and keyboard shortcuts, and live co-editing with other people.
-- Formulas from the Google Sheets family, including `IMPORTRANGE` (values from another
+- Menus, toolbar and keyboard shortcuts, and live co-editing with other people.
+- A large formula library, including `IMPORTRANGE` (values from another
   spreadsheet, also by named range), `QUERY`, `FILTER`, `XLOOKUP`, `ARRAYFORMULA`, `LAMBDA`,
   `REGEXMATCH` and `SPARKLINE`.
 - Conditional formatting, data validation with drop-downs (multiple selections and chips),
@@ -204,7 +207,7 @@ Step-by-step guides: [Docker and Compose](docs/install/docker.md) ·
 in the [Docker guide](docs/install/docker.md); single sign-on is in
 [docs/oidc.md](starsheets/docs/oidc.md).
 
-**Desktop programs:** not released yet. v0.2.0 is the server only; the Linux desktop app (a
+**Desktop programs:** not released yet. The current release is the server only; the Linux desktop app (a
 signed AppImage and our own Flatpak repository) is still in progress and comes in a later
 release. Windows and Mac come after that.
 
@@ -214,17 +217,17 @@ Here is where Starbase is heading. Nothing below has a date: it lands when it's 
 
 | What | Status |
 |---|---|
-| **Linux desktop app** (signed AppImage and our own Flatpak repository): work offline on local files, or connect to your server | In progress (not in 0.2.0) |
+| **Linux desktop app** (signed AppImage and our own Flatpak repository): work offline on local files, or connect to your server | In progress (not in the server release) |
 | **Live co-editing in Starbase Docs**, as Sheets already has | Planned |
-| **Starbase Slides**: first version in 0.2.0 (open, edit and save `.pptx`); next comes polish and **live co-editing** | In progress |
+| **Starbase Slides**: first version is out (open, edit and save `.pptx`); next comes polish and **live co-editing** | In progress |
 | **Windows**, then **Mac** desktop apps | Planned |
-| **Any file in Drive**: PDFs, pictures, videos and everything else, not just spreadsheets and documents | Done (0.2.0) |
-| **Photos**, with private face grouping that runs entirely on your own machine and is off unless you turn it on | Done (0.2.0); more to come |
-| **"Open in Starbase"** from your computer's file manager: a file on your server's share opens on the server, any other opens in the desktop app | Built, ships with the Linux desktop app (not in 0.2.0) |
+| **Any file in Drive**: PDFs, pictures, videos and everything else, not just spreadsheets and documents | Done |
+| **Photos**, with private face grouping that runs entirely on your own machine and is off unless you turn it on | Done; more to come |
+| **"Open in Starbase"** from your computer's file manager: a file on your server's share opens on the server, any other opens in the desktop app | Built, ships with the Linux desktop app |
 
 ### Coming next
 
-The next big step is the **Linux desktop release** (it is not part of 0.2.0): one package with Starbase Drive, Sheets and
+The next big step is the **Linux desktop release** (it is not part of the server release): one package with Starbase Drive, Sheets and
 Docs (and Slides) in your app menu, opening `.xlsx`, `.docx` and `.pptx` files with a double-click,
 working without a server, and able to connect to yours when you want to share. It will come as a
 signed AppImage and from our own Flatpak repository.
