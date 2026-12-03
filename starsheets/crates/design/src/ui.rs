@@ -679,7 +679,7 @@ pub fn icon_pair(ui: &mut Ui, look: &Look, icons: [Option<egui::Image<'_>>; 2], 
     let mut out = Vec::with_capacity(2);
     for (i, icon) in icons.into_iter().enumerate() {
         let half = egui::Rect::from_min_size(rect.min + vec2(40.0 * i as f32, 0.0), vec2(40.0, 32.0));
-        let r = ui.interact(half, ui.id().with(("icon_pair", tips[i])), Sense::click());
+        let r = ui.interact(half, ui.scope_id().with(("icon_pair", tips[i])), Sense::click());
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), i == chosen, tips[i]));
         let corners = if i == 0 { CornerRadius { nw: 16, sw: 16, ne: 0, se: 0 } } else { CornerRadius { nw: 0, sw: 0, ne: 16, se: 16 } };
         let fill = if i == chosen {
@@ -718,7 +718,7 @@ pub fn side_heading(ui: &mut Ui, look: &Look, word: &str, add: Option<egui::Imag
     ui.painter().galley(egui::pos2(rect.left() + 18.0, rect.center().y - g.size().y / 2.0), g, look.dim);
     let img = add?;
     let r = egui::Rect::from_center_size(egui::pos2(rect.right() - 22.0, rect.center().y), vec2(SIDE_HEAD_H, SIDE_HEAD_H));
-    let response = ui.interact(r, ui.id().with(("side_heading_add", word)), Sense::click());
+    let response = ui.interact(r, ui.scope_id().with(("side_heading_add", word)), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), format!("New {word}")));
     if response.hovered() {
         ui.painter().circle_filled(r.center(), SIDE_HEAD_H / 2.0, look.hover);
