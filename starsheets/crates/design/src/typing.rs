@@ -7,6 +7,8 @@
 //! Every Escape that closes, cancels or dismisses something asks [`escape`] / [`consume_escape`]
 //! instead of reading the key itself: in a text box Escape only leaves the box.
 
+use std::borrow::Borrow;
+
 use egui::{Context, Id, Key, Modifiers};
 
 fn flag() -> Id {
@@ -25,12 +27,14 @@ pub fn is_typing(ctx: &Context) -> bool {
 }
 
 /// Escape was pressed and nobody is typing: the one test for "close the panel".
-pub fn escape(ctx: &Context) -> bool {
+pub fn escape(ctx: impl Borrow<Context>) -> bool {
+    let ctx: &Context = ctx.borrow();
     !is_typing(ctx) && ctx.input(|i| i.key_pressed(Key::Escape))
 }
 
 /// Like [`escape`] but takes the key so nothing else reacts to it. In a text box the key is left alone.
-pub fn consume_escape(ctx: &Context) -> bool {
+pub fn consume_escape(ctx: impl Borrow<Context>) -> bool {
+    let ctx: &Context = ctx.borrow();
     !is_typing(ctx) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
 }
 
