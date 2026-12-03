@@ -98,6 +98,34 @@ pub fn better(a: &Rank, b: &Rank) -> Ordering {
         .then(b.mtime.cmp(&a.mtime))
 }
 
+/// The line under the best copy: why it was chosen (spec §5), next to its "Best copy" badge
+/// (card 204). Leads with what beat the strongest other copy, then what else it has, e.g.
+/// "Biggest · has place and date".
+pub fn best_reason(best: &Rank, others: &[&Rank]) -> String {
+    let next = others.iter().copied().max_by(|a, b| better(a, b));
+    let lead = match next {
+        None => "Only copy",
+        Some(n) if best.pixels > n.pixels => "Biggest",
+        Some(n) if (best.camera && best.taken.is_some()) && !(n.camera && n.taken.is_some()) => "Has camera details",
+        Some(n) if best.place && !n.place => "Has place",
+        Some(n) if best.size > n.size => "Biggest file",
+        Some(n) if best.taken != n.taken || best.mtime != n.mtime => "Oldest",
+        Some(_) => "Same as the others",
+    };
+    let mut has = Vec::new();
+    if best.place && lead != "Has place" {
+        has.push("place");
+    }
+    if best.taken.is_some() && lead != "Has camera details" {
+        has.push("date");
+    }
+    match has.as_slice() {
+        [] => lead.to_string(),
+        [one] => format!("{lead} · has {one}"),
+        _ => format!("{lead} · has {}", has.join(" and ")),
+    }
+}
+
 /// Star groups from confirmed edges between pictures `0..ranks.len()`: in each connected part
 /// the best copy is the centre and only pictures confirmed directly against it join; the rest
 /// form further groups. Returns (best, members best-first order of rank).
@@ -358,7 +386,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             j["ticked"] = json!(ticked);
             j["can_bin"] = json!(can_bin);
             j["why_not"] = json!(wn);
-            j["reason"] = json!(if u == best { "Best copy".to_string() } else { label(&reason, crop) });
+            j["reason"] = json!(if u == best { best_reason(&ranks[best], &members.iter().map(|&m| &ranks[m]).collect::<Vec<_>>()) } else { label(&reason, crop) });
             j["edited"] = json!(edited(&reason));
             j["copies"] = json!(copies);
             j["copies_size"] = json!(size - r.size);
