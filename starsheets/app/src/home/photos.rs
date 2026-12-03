@@ -360,8 +360,7 @@ pub(super) fn cover_uv(w: f32, h: f32) -> Rect {
 
 /// "14 July 2024" from an EXIF date (`2024-07-14T18:30:05+01:00`), or the modified time.
 pub(super) fn date_label(taken: Option<&str>, modified: i64) -> String {
-    const MONTHS: [&str; 12] =
-        ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    use starbase_design::days::MONTHS;
     if let Some(t) = taken
         && t.len() >= 10
         && let (Ok(y), Ok(m), Ok(d)) = (t[0..4].parse::<u32>(), t[5..7].parse::<usize>(), t[8..10].parse::<u32>())
