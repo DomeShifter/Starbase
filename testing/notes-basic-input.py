@@ -103,7 +103,7 @@ def check(browser, testn):
         assert s.wait_for(lambda: not s.snapshot("home.notes")), "Back after New notebook should show Drive"
         assert s.wait_text(f"item:{name}.notes"), "the notebook is not in Drive's list"
         s.double_click_text(f"item:{name}.notes")
-        assert s.wait_for(lambda: saved() and nt().get("id") == second), "opening from Drive failed"
+        assert s.wait_for(lambda: saved() and nt().get("id") == second), f"opening from Drive failed: url={s.pg.url} notes={nt()}"
         assert nt().get("urlNotes") == second, "opening from Drive must set the address (card 57's bug in Kanban)"
         s.pg.reload()
         s.open("drive", path="/" + s.pg.url.split("/", 3)[3])

@@ -332,6 +332,7 @@ impl Notes {
             "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error,
             "noteDialog": self.editor.as_ref().map(|e| e.id.clone()), "newNotebookDialog": self.naming.is_some(),
             "draftOpen": self.draft_open, "draftList": self.draft_list,
+            "draftChars": self.draft_title.chars().count() + self.draft_text.chars().count(),
             "noteList": self.editor.as_ref().map(|e| e.list), "noteItems": self.editor.as_ref().map(|e| e.items.clone()), "undo": self.undo, "confirm": self.confirm.as_ref().map(Sure::name), "urlNotes": query_notes(), "notes": notes,
             "binned": self.book.as_ref().map(|b| b.count(State::Binned)),
             "archived": self.book.as_ref().map(|b| b.count(State::Archived)),
