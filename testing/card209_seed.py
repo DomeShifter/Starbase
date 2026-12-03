@@ -18,22 +18,27 @@ from seed import Client, q  # noqa: E402
 COUNTS = {2005: 2, 2006: 3, 2007: 2, 2008: 4, 2009: 3, 2011: 20, 2012: 40, 2013: 40, 2014: 40, 2015: 40, 2016: 40,
           2017: 40, 2018: 40, 2019: 12}
 PW = "claudepassword"
+# --longspan: a second account `claudeold` (password claudeoldpassword) with 3 pictures 1825, 1900 and 2025:
+# two empty runs (1826-1899, 1901-2024), each must fold into ONE break mark, labels step to decades/centuries.
+LONG = {1825: 1, 1900: 1, 2025: 1}  # 1725 asked for, but decode.rs rejects EXIF years < 1800 (falls back to the upload date)
 
 
 def main():
     url = sys.argv[1]
+    longspan = "--longspan" in sys.argv
+    user, pw, counts = ("claudeold", "claudeoldpassword", LONG) if longspan else ("claude", PW, COUNTS)
     a = Client(url)
     a.call("POST", "api/login", {"username": "ada", "password": "adapassword"})
     try:
-        a.call("DELETE", "api/users?" + q(username="claude"))
+        a.call("DELETE", "api/users?" + q(username=user))
     except SystemExit:  # no claude account yet
         pass
-    a.call("POST", "api/users", {"username": "claude", "name": "Claude", "password": PW})
+    a.call("POST", "api/users", {"username": user, "name": "Claude", "password": pw})
     c = Client(url)
-    c.call("POST", "api/login", {"username": "claude", "password": PW})
-    lib = c.call("POST", "api/folders?" + q(path="claude", name="Years")).get("path") or "claude/Years"
+    c.call("POST", "api/login", {"username": user, "password": pw})
+    lib = c.call("POST", "api/folders?" + q(path=user, name="Years")).get("path") or f"{user}/Years"
     rnd, n = random.Random(209), 0
-    for year, k in COUNTS.items():
+    for year, k in counts.items():
         for i in range(k):
             taken = datetime.datetime(year, rnd.randint(1, 12), rnd.randint(1, 28), rnd.randint(8, 20), rnd.randint(0, 59))
             img = fixtures._image(48, 36 if i % 3 else 64, year * 100 + i, str(year))
