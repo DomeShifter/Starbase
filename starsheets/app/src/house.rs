@@ -47,6 +47,14 @@ pub const BLUE: Color32 = rgb(d::house::BLUE);
 pub const SELECTED: Color32 = rgb(d::house::SELECTED);
 /// The scroll bar handle (and egui's resting widget fill outside forms).
 pub const SCROLL_HANDLE: Color32 = rgb(d::house::SCROLL_HANDLE);
+/// The scroll bar handle and resting widget fill in the dark look (Photos), dark enough that a
+/// ticked box's light tick shows on it.
+pub const SCROLL_HANDLE_DARK: Color32 = rgb(d::house::SCROLL_HANDLE_DARK);
+
+/// The resting widget fill (scroll handle, tick box) for a look: light grey, or dark grey in the dark look.
+pub fn scroll_handle(v: &egui::Visuals) -> Color32 {
+    if v.dark_mode { SCROLL_HANDLE_DARK } else { SCROLL_HANDLE }
+}
 /// Error text.
 pub const ERROR: Color32 = rgb(d::house::ERROR);
 
@@ -335,7 +343,7 @@ pub fn install(ctx: &egui::Context) {
         // hover, so a long list didn't look scrollable). A solid handle takes the widget fill
         // colour, so forms keep their white fields inside the scrolling content, not around it.
         s.spacing.scroll = egui::style::ScrollStyle { bar_width: 10.0, handle_min_length: 24.0, ..egui::style::ScrollStyle::solid() };
-        s.visuals.widgets.inactive.bg_fill = SCROLL_HANDLE;
+        s.visuals.widgets.inactive.bg_fill = scroll_handle(&s.visuals);
         s.visuals.window_corner_radius = CornerRadius::same(PANEL_RADIUS);
         s.visuals.menu_corner_radius = CornerRadius::same(PANEL_RADIUS);
         s.visuals.window_stroke = Stroke::NONE;
@@ -355,7 +363,7 @@ pub fn keep(ctx: &egui::Context) {
     let st = ctx.global_style();
     if st.spacing.scroll.bar_width != 10.0
         || st.visuals.window_corner_radius != CornerRadius::same(PANEL_RADIUS)
-        || st.visuals.widgets.inactive.bg_fill != SCROLL_HANDLE
+        || st.visuals.widgets.inactive.bg_fill != scroll_handle(&st.visuals)
         || st.animation_time != 0.0
     {
         install(ctx);
@@ -1144,6 +1152,28 @@ pub fn menu_max_height(ctx: &egui::Context) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    /// A ticked box shows its tick in the dark look and the light one (Photos > Duplicates had a
+    /// light tick on a light grey box in the dark look): tick against box fill at least 3:1.
+    #[test]
+    fn ticked_box_tick_shows_in_dark_and_light() {
+        let ratio = |a: egui::Color32, b: egui::Color32| {
+            starbase_design::contrast(u32::from_be_bytes([0, a.r(), a.g(), a.b()]), u32::from_be_bytes([0, b.r(), b.g(), b.b()]))
+        };
+        for dark in [false, true] {
+            let ctx = egui::Context::default();
+            crate::theme::set_photo_dark(!dark);
+            crate::theme::sync_dark(&ctx, dark);
+            let v = ctx.global_style().visuals.clone();
+            assert_eq!(v.dark_mode, dark);
+            let w = &v.widgets.inactive;
+            let r = ratio(w.fg_stroke.color, w.bg_fill);
+            assert!(r >= 3.0, "tick on resting box {r:.2}:1, dark={dark}");
+            super::keep(&ctx);
+            assert_eq!(ctx.global_style().visuals.widgets.inactive.bg_fill, super::scroll_handle(&v), "keep() leaves it, dark={dark}");
+        }
+        crate::theme::set_photo_dark(false);
+    }
+
     #[test]
     fn the_spacing_scale_steps_in_fours() {
         for v in [super::XS, super::S, super::M, super::L, super::XL] {

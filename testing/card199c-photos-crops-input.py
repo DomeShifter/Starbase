@@ -89,6 +89,8 @@ def seed(url, password):
                 c.call("POST", "api/files?" + q(folder=folder, name=n, as_is=1), f.read(), "application/octet-stream")
     c.call("POST", "api/photos/enable?" + q(folder="ada"))
     print("tags on:", c.call("POST", "api/photos/tags", {"on": True}))
+    # Start the picture model download now, so no hand step is needed (owner only).
+    print("model download:", c.call("POST", "api/photos/tags/models", {}))
     t0, last = time.time(), None
     while time.time() - t0 < 1500:
         t = c.call("GET", "api/photos/tags")

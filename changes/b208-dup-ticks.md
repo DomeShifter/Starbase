@@ -1,0 +1,1 @@
+- Photos: a ticked box now shows its tick in the dark look (Duplicates > Look-alikes "Bin this copy"); the resting widget fill and scroll handle are dark grey in the dark look instead of light grey.
