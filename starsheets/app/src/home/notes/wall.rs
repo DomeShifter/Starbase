@@ -439,7 +439,7 @@ impl Notes {
             }
             self.wall(ui, can_edit);
         });
-        self.wall_scroll = wall.state.offset().y;
+        self.wall_scroll = wall.state.clamped_offset().y;
         self.confirm_ui(ui.ctx());
         leave
     }
