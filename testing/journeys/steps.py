@@ -70,6 +70,11 @@ def pick_files(s, paths, tries=3):
     a substring/DOM text check also finds the empty-folder button "Upload files" (target `empty:Upload files`), so the menu
     looked open when it was not (J03 Chromium flake). Every try opens the menu again unless the exact row is showing."""
     row = lambda: "Upload file" in (s.snapshot("targets") or {})
+    # Playwright turns file-chooser interception on with an ASYNC protocol call that only goes out while the driver runs.
+    # Registering the listener inside s.upload() right before the click raced it: the chooser sometimes opened as a real
+    # native dialog (no event, New then dead). A listener held for the whole session, plus one idle spin, avoids that.
+    if not getattr(s, "_chooser_armed", False):
+        s.pg.on("filechooser", lambda c: None); s.pg.wait_for_timeout(500); s._chooser_armed = True
     for i in range(tries):
         if not s.wait_for(row, secs=0.5):
             s.click("New", expect=row)
@@ -77,6 +82,5 @@ def pick_files(s, paths, tries=3):
         try:
             s.upload(paths, target="Upload file", attempts=1); return
         except AssertionError as e:
-            print(f"  picker try {i + 1} failed: {e}", flush=True)
             s.shot(f"upload-try-{i + 1}-failed")
     raise CheckError("file picker never opened after %d tries" % tries)
