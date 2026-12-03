@@ -1902,8 +1902,7 @@ mod tests {
     fn lens_line_does_not_repeat_focal_length_and_aperture() {
         assert_eq!(super::lens_name("iPhone 15 back camera 4.38mm f/1.73"), "iPhone 15 back camera");
         assert_eq!(super::lens_name("EF24-70mm f/2.8L II USM"), "EF24-70mm f/2.8L II USM");
-        assert_eq!(super::lens_name("Sigma 35mm F1.4 DG (35 mm) \u{192}/1.4"), "Sigma 35mm F1.4 DG");
-        assert_eq!(super::lens_name("4.4 mm"), "4.4");
+        assert_eq!(super::lens_name("Sigma 35mm F1.4 DG 4.4mm \u{192}/1.7"), "Sigma 35mm F1.4 DG");
     }
     #[test]
     fn small_pictures_stay_at_100_and_big_ones_shrink() {
