@@ -445,9 +445,15 @@ fn search_cost_on_a_bench_like_library() {
         n += done.len();
         steps += 1;
     }
-    eprintln!("BENCH steps: {} sketches, {n} searched in {steps} steps, {} pairs, {:?} in all, longest hold of the index {longest:?}, median {:?}", g * p, pair_count(&ix), t.elapsed(), {
-        holds.sort();
-        holds[holds.len() / 2]
-    });
+    eprintln!(
+        "BENCH steps: {} sketches, {n} searched in {steps} steps, {} pairs, {:?} in all, longest hold of the index {longest:?}, median {:?}",
+        g * p,
+        pair_count(&ix),
+        t.elapsed(),
+        {
+            holds.sort();
+            holds[holds.len() / 2]
+        }
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -492,7 +492,9 @@ pub const SEARCH_BATCH: usize = 256;
 pub const SEARCH_PAIRS: usize = 20_000;
 
 /// Compares every sketch not yet searched with all the others (the 8 turns) and keeps the
-/// suspect pairs, step by step. Returns how many sketches it searched.
+/// suspect pairs, step by step. Returns how many sketches it searched. (The worker runs one
+/// step at a time: [`Photos::lookalike_step`].)
+#[cfg(test)]
 pub fn search(ix: &Index) -> rusqlite::Result<usize> {
     let mut n = 0;
     loop {
