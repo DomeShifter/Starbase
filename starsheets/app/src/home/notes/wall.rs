@@ -113,7 +113,13 @@ fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, can_edit: bool, cata
     let builder = egui::UiBuilder::new().id_salt(("notes_card", &note.id)).sense(egui::Sense::click());
     let scope = ui.scope_builder(builder, |ui| {
         let frame = house::card_frame().inner_margin(egui::Margin::same(house::M as i8));
-        fill.map_or(frame, |fill| frame.fill(fill)).show(ui, |ui| {
+        // A plain card sits on the panel's own colour: a hairline edge shows where it is, as in Keep
+        // (verify 2026-12-03: default cards were invisible in dark and light).
+        let frame = match fill {
+            Some(fill) => frame.fill(fill),
+            None => frame.stroke(egui::Stroke::new(1.0, theme::divider())),
+        };
+        frame.show(ui, |ui| {
             ui.set_width(inner);
             if !note.title.is_empty() {
                 let title =

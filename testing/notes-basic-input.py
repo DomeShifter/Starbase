@@ -5,6 +5,7 @@ delete a text note, reload stays in the notebook, Back returns to Drive (Chromiu
 import argparse
 from pathlib import Path
 import sys
+import time
 from uuid import uuid4
 
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
@@ -102,18 +103,29 @@ def check(browser, testn):
         s.pg.go_back()
         assert s.wait_for(lambda: not s.snapshot("home.notes")), "Back after New notebook should show Drive"
         assert s.wait_text(f"item:{name}.notes"), "the notebook is not in Drive's list"
-        s.double_click_text(f"item:{name}.notes")
-        assert s.wait_for(lambda: saved() and nt().get("id") == second), f"opening from Drive failed: url={s.pg.url} notes={nt()}"
+        # Files open in a new tab, as in Google Drive (8e5e18a3, testing/new-tab-input.py); the Drive tab stays.
+        def open_from_drive():
+            drive = s.pg; before = len(drive.context.pages)
+            s.double_click_text(f"item:{name}.notes")
+            for _ in range(100):  # pump Playwright's loop: the new page is listed once it has processed events
+                if len(drive.context.pages) == before + 1: break
+                drive.wait_for_timeout(100)
+            assert len(drive.context.pages) == before + 1, f"opening from Drive opened no new tab: {[p.url[-40:] for p in drive.context.pages]}"
+            assert "notes=" not in drive.url, f"the Drive tab must stay on Drive: {drive.url}"
+            s.pg = drive.context.pages[-1]
+            assert "notes=" + second in s.pg.url, f"new tab address: {s.pg.url}"
+            s.open("drive", path="/" + s.pg.url.split("/", 3)[3])
+            assert s.wait_for(lambda: saved() and nt().get("id") == second), f"opening from Drive failed: url={s.pg.url} notes={nt()}"
+            return drive
+        drive = open_from_drive()
         assert nt().get("urlNotes") == second, "opening from Drive must set the address (card 57's bug in Kanban)"
         s.pg.reload()
         s.open("drive", path="/" + s.pg.url.split("/", 3)[3])
         assert s.wait_for(lambda: saved() and nt().get("id") == second), "reload after opening from Drive left the notebook"
-        s.pg.goto(s.base + "/?test")
-        s.open("drive", path="/?test")
-        s.double_click_text(f"item:{name}.notes")
-        assert s.wait_for(lambda: saved() and nt().get("id") == second)
-        s.pg.go_back()
-        assert s.wait_for(lambda: not s.snapshot("home.notes")), "Back after opening from Drive should show Drive"
+        s.pg.close(); s.pg = drive; drive.bring_to_front(); time.sleep(1)
+        assert not s.snapshot("home.notes"), "the Drive tab opened the notebook itself"
+        drive = open_from_drive()
+        s.pg.close(); s.pg = drive; drive.bring_to_front(); time.sleep(1)
 
         # 8. The side menu's notebook rows switch notebooks; the app switcher then reopens the one used last.
         s.click_text("bar:logo")
