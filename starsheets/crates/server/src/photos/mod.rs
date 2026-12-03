@@ -512,6 +512,7 @@ impl Photos {
         }
         let repaired = opened.restored.map(|(_, age)| (Instant::now(), age));
         db.renderer_changed(decode::RENDER).map_err(|e| e.to_string())?;
+        db.retry_unreadable().map_err(|e| e.to_string())?;
         let enabled = db.enabled().map_err(|e| e.to_string())?;
         let p = Arc::new(Photos {
             store: Store { root: store.root.clone(), keep: store.keep, spaces: store.spaces },
@@ -928,9 +929,17 @@ impl Photos {
             let _ = self.db().remove(path);
             return;
         };
-        let Ok(m) = file.metadata() else { return };
-        let (size, mtime) = (m.len(), mtime_ns(&m));
         let render = decode::RENDER;
+        // A picture that can't be read gets an error, never stays "not read yet" (card 221); read
+        // errors are tried again at the next start (Index::retry_unreadable).
+        let Ok(m) = file.metadata() else {
+            let db = self.db();
+            if let Ok(Some(r)) = db.get(path) {
+                let _ = db.failed(path, r.size, r.mtime_ns, None, index::UNREADABLE, render);
+            }
+            return;
+        };
+        let (size, mtime) = (m.len(), mtime_ns(&m));
         if self.db().found(path, size, mtime, media, true).is_err() {
             return;
         }
@@ -951,7 +960,10 @@ impl Photos {
                     match file.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => hasher.update(&buf[..n]),
-                        Err(_) => return,
+                        Err(_) => {
+                            let _ = self.db().failed(path, size, mtime, None, index::UNREADABLE, render);
+                            return;
+                        }
                     }
                 }
                 hex::encode(hasher.finalize())
@@ -967,7 +979,10 @@ impl Photos {
             return;
         }
         // The same file again, from the start, for the decoder.
-        let Some(file) = self.store.open_safe(path) else { return };
+        let Some(file) = self.store.open_safe(path) else {
+            let _ = self.db().remove(path);
+            return;
+        };
         if file.metadata().map(|m| (m.len(), mtime_ns(&m))).ok() != Some((size, mtime)) {
             return; // changed while it was hashed: the next scan queues it again
         }
@@ -976,6 +991,7 @@ impl Photos {
             None => {
                 let mut bytes = Vec::new();
                 if file.take(MAX_FILE).read_to_end(&mut bytes).is_err() {
+                    let _ = self.db().failed(path, size, mtime, Some(&hash), index::UNREADABLE, render);
                     return;
                 }
                 decode::make_guarded(&bytes, &decode::Limits::for_memory(self.cfg.child_memory), edits.as_ref())
@@ -1017,15 +1033,31 @@ impl Photos {
             || libraries.values().any(|roots| crate::mounts::photo_allows(Some(roots), path))
     }
 
-    fn in_current_library(&self, path: &str) -> bool {
+    /// Every account's Photos library now (account → its folders); empty without spaces.
+    fn libraries(&self) -> HashMap<String, Vec<crate::mounts::Root>> {
         if !self.store.spaces {
-            return Self::library_allows(path, None);
+            return HashMap::new();
         }
-        let libraries: HashMap<String, Vec<crate::mounts::Root>> = crate::auth::users(&self.store)
+        crate::auth::users(&self.store)
             .into_iter()
             .filter_map(|user| crate::mounts::photo_scope(&self.store, &user).map(|roots| (user.username, roots)))
-            .collect();
-        Self::library_ok(&libraries, path)
+            .collect()
+    }
+
+    fn in_current_library(&self, path: &str) -> bool {
+        Self::library_ok(&self.libraries(), path)
+    }
+
+    /// The pictures not read yet: (waiting to be read, hidden). Hidden ones sit outside every
+    /// folder Photos is on for, or outside every account's library (a folder taken out of
+    /// Settings > Photos after the scan found its pictures but before they were read, card 221).
+    /// The workers skip them on purpose; they are read when their folder is added back (the scan
+    /// queues every picture still not read). Counting them as waiting looked like a stuck queue.
+    pub fn not_read(&self) -> (u64, u64) {
+        let paths = self.db().pending().unwrap_or_default();
+        let libraries = self.libraries();
+        let waiting = paths.iter().filter(|p| self.covers(p) && Self::library_ok(&libraries, p)).count() as u64;
+        (waiting, paths.len() as u64 - waiting)
     }
 
     /// Picture files at and below `folder` (only that folder unless `deep`): path → (size,
@@ -1102,14 +1134,7 @@ impl Photos {
         let mut wanted = scopes.to_vec();
         wanted.extend(self.follow_libraries().into_iter().map(|f| (f, true)));
         let scopes = self.covered_scopes(&wanted);
-        let libraries: HashMap<_, _> = if self.store.spaces {
-            crate::auth::users(&self.store)
-                .into_iter()
-                .filter_map(|user| crate::mounts::photo_scope(&self.store, &user).map(|roots| (user.username, roots)))
-                .collect()
-        } else {
-            HashMap::new()
-        };
+        let libraries = self.libraries();
         let mut present: HashMap<String, (u64, i64)> = HashMap::new();
         let mut sides: HashMap<String, String> = HashMap::new();
         let mut gone_scopes = Vec::new();
@@ -1580,14 +1605,15 @@ impl Photos {
     /// For GET /api/photos/status (the server's owner).
     pub fn status(&self) -> Value {
         let (queued, working) = self.queued();
-        let [pending, ready, failed, unsupported] = self.db().counts().unwrap_or_default();
+        let [_, ready, failed, unsupported] = self.db().counts().unwrap_or_default();
+        let (pending, hidden) = self.not_read();
         let last = *self.last_scan.lock().unwrap_or_else(|e| e.into_inner());
         json!({
             "queued": queued,
             "working": working,
             "scanning": self.scanning.load(Ordering::Relaxed),
             "folders": self.enabled.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-            "pictures": { "pending": pending, "ready": ready, "failed": failed, "unsupported": unsupported },
+            "pictures": { "pending": pending, "hidden": hidden, "ready": ready, "failed": failed, "unsupported": unsupported },
             "made_since_start": self.made.load(Ordering::Relaxed),
             "video_header_reads_since_start": video::header_reads(),
             "workers": self.cfg.workers,

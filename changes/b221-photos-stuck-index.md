@@ -1,0 +1,1 @@
+- Photos: pictures found just before their folder was taken out of the Photos folders no longer count as "waiting to be read" for ever; the status shows them as hidden, and they are read as soon as the folder is added back. A picture whose file can't be read now gets an error (tried again at the next start) instead of staying "not read yet" (card 221).

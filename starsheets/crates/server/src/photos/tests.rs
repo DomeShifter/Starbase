@@ -294,6 +294,57 @@ fn scanner_reconciles_an_enabled_parent_with_the_selected_library() {
     svc.stop();
 }
 
+/// Card 221: pictures the scan found just before their folder left the library are hidden, not
+/// "waiting" for ever (the workers skip them on purpose), and are read once the folder is back.
+#[test]
+fn pictures_outside_the_library_are_hidden_not_stuck_and_read_when_back() {
+    let (store, svc) = with_pictures();
+    let ann = crate::auth::add_hashed(&store, "ann", "Ann", String::new()).unwrap();
+    let library = |folder: &str| crate::mounts::set_roots(&store, &ann, None, Some(crate::mounts::PhotosChoice::Folder(folder.into()))).unwrap();
+    library("Trip");
+    svc.enable("ann", "ann").unwrap();
+    rescan(&svc);
+    let idle = |svc: &Photos| {
+        let t = Instant::now();
+        while svc.queued() != (0, 0) {
+            assert!(t.elapsed() < Duration::from_secs(60), "still working: {:?}", svc.status());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    idle(&svc);
+    let path = "ann/Later/late.jpg";
+    std::fs::create_dir_all(store.full("ann/Later")).unwrap();
+    std::fs::write(store.full(path), jpeg(&halves(40, 30))).unwrap();
+    let m = std::fs::metadata(store.full(path)).unwrap();
+    assert!(svc.db().found(path, m.len(), mtime_ns(&m), "image/jpeg", true).unwrap());
+    svc.enqueue(vec![path.to_string()], false);
+    idle(&svc);
+    assert_eq!(svc.row(path).unwrap().state, State::Pending, "outside the library: not read");
+    let st = svc.status();
+    assert_eq!(st["pictures"]["pending"], 0, "{st}");
+    assert_eq!(st["pictures"]["hidden"], 1, "{st}");
+    library("Later");
+    rescan(&svc);
+    settle(&svc);
+    assert_eq!(svc.row(path).unwrap().state, State::Ready);
+    assert_eq!(svc.status()["pictures"]["hidden"], 0);
+    svc.stop();
+}
+
+/// Card 221: a picture whose file couldn't be read gets an error (not "not read yet" for ever),
+/// and is tried again at the next start.
+#[test]
+fn unreadable_pictures_are_tried_again_at_start() {
+    let ix = index::Index::open(&tmp("unreadable").join("index.sqlite")).unwrap();
+    assert!(ix.found("a/x.jpg", 5, 7, "image/jpeg", true).unwrap());
+    ix.failed("a/x.jpg", 5, 7, None, index::UNREADABLE, decode::RENDER).unwrap();
+    ix.found("a/y.jpg", 5, 7, "image/jpeg", true).unwrap();
+    ix.failed("a/y.jpg", 5, 7, None, "not a picture", decode::RENDER).unwrap();
+    assert_eq!(ix.counts().unwrap(), [0, 0, 2, 0]);
+    assert_eq!(ix.retry_unreadable().unwrap(), 1);
+    assert_eq!(ix.pending().unwrap(), vec!["a/x.jpg".to_string()]);
+}
+
 /// #146: a folder inside an assigned mount, listed as a second Photos folder next to one that
 /// was switched on before, is scanned too (it used to stay empty: only switched-on folders were
 /// walked, and listing a folder never switched it on).
