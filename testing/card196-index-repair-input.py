@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-03T00:00:00Z
+# Last updated: 2026-12-03T08:04:58Z
 """Card 196 real input: Photos repairs a damaged index from last night's copy.
 
 Phases (the server restart between them is done by the caller: stop the container, damage
@@ -99,11 +99,15 @@ def seed(base, state, pics):
     code, v = api.call("POST", f"api/photos/people/{q(ident)}/name", {"name": NAME})
     assert code == 200, f"name {code} {v}"
     word = pic = None
-    for x in files:
-        p = f"{folders[0]}/{os.path.basename(x)}"
-        code, v = api.call("GET", f"api/photos/tags/{q(p)}")
-        if code == 200 and (v or {}).get("tags"):
-            pic, word = p, v["tags"][0]["word"]
+    # FILE in api/photos/tags/FILE is the picture id from the list answer, not its path.
+    for d in folders:
+        code, v = api.call("GET", f"api/photos?folder={q(d)}")
+        for ph in (v or {}).get("photos") or []:
+            code, t = api.call("GET", f"api/photos/tags/{q(ph['id'])}")
+            if code == 200 and (t or {}).get("tags"):
+                pic, word = ph["id"], t["tags"][0]["word"]
+                break
+        if word:
             break
     assert word, "no picture has an AI tag to remove"
     code, v = api.call("POST", f"api/photos/tags/{q(pic)}/remove", {"word": word})
@@ -131,8 +135,6 @@ def ui(base, browser, st=None):
         note = p.get("repaired") or ""
         if st:
             rec(f"{browser}: hook repaired note", note.startswith(NOTE), note)
-            en = json.dumps(p.get("enabled"))
-            rec(f"{browser}: both folders still photos", all(f.split("/")[-1] in en for f in st["folders"]), en[:200])
         else:
             rec(f"{browser}: no repaired note after a fresh index", not note, note)
         bar, bsz = tg().get("photos:bar-count"), sz().get("photos:bar-count")
@@ -180,6 +182,8 @@ def main():
         code, v = api.call("GET", f"api/photos/tags/{q(st['file'])}")
         words = [t["word"] for t in (v or {}).get("tags") or []] if code == 200 else None
         rec("API: the removed tag stays gone", words is not None and st["word"] not in words, f"{code} {words}")
+        en = [(api.call("GET", f"api/photos?folder={q(d)}")[1] or {}).get("enabled") for d in st["folders"]]
+        rec("API: both folders are still photo folders", en == [True] * len(st["folders"]), en)
         code, v = api.call("GET", "api/photos")
         note = v.get("repaired") if isinstance(v, dict) else None
         rec("API: list answer has the repaired note", code == 200 and (note or "").startswith(NOTE), f"{code} {note}")
@@ -187,6 +191,10 @@ def main():
     elif phase == "fresh":
         code, v = api.call("GET", "api/photos")
         rec("API: photos list answers on a new index", code == 200 and isinstance(v, dict), code)
+        # A new index reads every picture again: wait until the list has them back before looking.
+        n = lambda: len((api.call("GET", "api/photos")[1] or {}).get("photos") or [])
+        wait(lambda: n() > 0, 900, "pictures read again on the new index")
+        rec("API: pictures are back on the new index", n() > 0, n())
         ui(base, br, None)
     print(f"{sum(res)}/{len(res)} passed")
     sys.exit(0 if res and all(res) else 1)
