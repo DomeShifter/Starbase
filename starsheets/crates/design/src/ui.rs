@@ -597,7 +597,7 @@ pub struct SideRowOut {
 pub fn side_row(ui: &mut Ui, look: &Look, row: SideRow<'_>) -> SideRowOut {
     let h = if row.sub.is_some() { SIDE_ROW_TALL } else { SIDE_ROW_H };
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), row.selected, row.name));
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), row.selected, row.name));
     let fill = match (row.selected, row.bad) {
         (true, true) => look.hover,
         (true, false) => look.selected,
@@ -680,7 +680,7 @@ pub fn icon_pair(ui: &mut Ui, look: &Look, icons: [Option<egui::Image<'_>>; 2], 
     for (i, icon) in icons.into_iter().enumerate() {
         let half = egui::Rect::from_min_size(rect.min + vec2(40.0 * i as f32, 0.0), vec2(40.0, 32.0));
         let r = ui.interact(half, ui.id().with(("icon_pair", tips[i])), Sense::click());
-        r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), i == chosen, tips[i]));
+        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), i == chosen, tips[i]));
         let corners = if i == 0 { CornerRadius { nw: 16, sw: 16, ne: 0, se: 0 } } else { CornerRadius { nw: 0, sw: 0, ne: 16, se: 16 } };
         let fill = if i == chosen {
             look.selected
