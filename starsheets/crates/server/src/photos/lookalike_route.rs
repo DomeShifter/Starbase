@@ -85,7 +85,8 @@ pub fn stars_with_sets(ranks: &[Rank], edges: &[(usize, usize)], same: &[(usize,
     let mut out = Vec::new();
     let mut emit = |centre: usize, others: &[usize], grouped: &mut Vec<bool>| {
         let best = bests[centre];
-        let mut members: Vec<usize> = std::iter::once(centre).chain(others.iter().copied()).flat_map(|s| sets[s].iter().copied()).filter(|&u| u != best).collect();
+        let mut members: Vec<usize> =
+            std::iter::once(centre).chain(others.iter().copied()).flat_map(|s| sets[s].iter().copied()).filter(|&u| u != best).collect();
         members.sort_by(|&x, &y| better(&ranks[y], &ranks[x]).then(x.cmp(&y)));
         for &s in std::iter::once(&centre).chain(others) {
             grouped[s] = true;
