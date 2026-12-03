@@ -1,0 +1,1 @@
+People: "Same person?" questions come biggest group first (closest match on ties), See all reaches every one, cards show up to three faces of the group and a Skip button; the person menu says "Remove wrong faces".

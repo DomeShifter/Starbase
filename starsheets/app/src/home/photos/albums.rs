@@ -576,6 +576,10 @@ impl PhotoMode {
     pub(in crate::home) fn go(&mut self, t: Tab) {
         if self.alb.tab != t {
             self.alb.tab = t;
+            if t == Tab::People {
+                // Card 224: a skipped "Same person?" comes back when People is next opened.
+                self.alb.ppl.skipped.clear();
+            }
             self.alb.open = None;
             self.clear_selection();
             self.alb.ask = Ask::None;
