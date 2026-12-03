@@ -2,7 +2,7 @@
 """Real-input check: Drive shows BMP, TIFF and ICO pictures (tiles and viewer).
 Makes a 120x80 picture (red left half, blue right) as .bmp, .tif and .ico in plain Python (no Pillow needed on the
 build box), uploads them with as_is=1, then in the browser: the Drive grid tiles get thumbnails (hook
-home.files[].thumb == "ready") and the viewer (hook home:preview) shows each one as an image.
+home.files[].thumb == "ready") and the Photos viewer (hook home:preview) shows each one (card 126: never the old preview).
 Needs the shared click library starbase_ui.py (~/.claude/tools) and a test server (TESTN=n starsheets-testserver.sh up).
 Usage: drive-formats-input.py --testn 34 [--browser chromium|firefox] [--shots DIR]
 """
@@ -79,17 +79,21 @@ def remote(argv):
         ok &= len(t) == 3 and all(v == "ready" for v in t.values())
         s.shot(f"{br}-grid")
         for fid, n in names.items():
+            # Pictures open in the Photos viewer, never the older Drive preview (card 126).
             s.hook("home:preview", id=fid)
             try:
-                s.wait_for(lambda: str((s.snapshot("home.preview") or {}).get("content", "")).startswith(("image", "none")), secs=60)
+                s.wait_for(lambda: s.snapshot("home.photos.viewer.id") == fid
+                           and s.snapshot("home.photos.viewer.showing") in ("1024", "original"), secs=60)
             except Exception as e:
                 print("wait:", e)
-            c = (s.snapshot("home.preview") or {}).get("content")
-            print(br, "viewer", n, c)
-            ok &= str(c).startswith("image")
+            showing = s.snapshot("home.photos.viewer.showing")
+            print(br, "viewer", n, s.snapshot("home.photos.viewer.id") == fid, showing, "old preview:", s.snapshot("home.preview"))
+            ok &= s.snapshot("home.photos.viewer.id") == fid and showing in ("1024", "original")
+            ok &= s.snapshot("home.preview") is None
             if n.endswith(".tif"):
                 s.shot(f"{br}-viewer-tif")
-            s.hook("home:preview:close")
+            s.key("Escape")
+            s.wait_for(lambda: s.snapshot("home.photos.viewer") is None, secs=10)
             time.sleep(1)
     print(br, "PASS" if ok else "FAIL")
     sys.exit(0 if ok else 1)

@@ -1,0 +1,1 @@
+- Drive: every picture opens in the Photos viewer, from any path (another folder, search, a link); the older Drive picture preview (zoom bar, picture decoding) is deleted (card 126 step B).
