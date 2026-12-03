@@ -37,6 +37,11 @@ class Refused(SystemExit):
 
 # ---------- pure logic (unit tested) ----------
 
+def month_files(listing, folder):
+    """How many files the whole-tree Drive list holds directly in `folder`."""
+    return sum(1 for f in (listing or {}).get("files", []) if f.get("folder") == folder)
+
+
 def guard(container, base, lib, mounts):
     """Refuse anything but a local test container that has the bench library mounted."""
     if not re.fullmatch(r"sstest\d+", container or ""):
@@ -303,9 +308,15 @@ def main():
     # B1 warm + B5: Drive list (the account root, then one month folder).
     warm = [me.call("GET", "/api/files")[2] for _ in range(a.runs)]
     J("B1/B5 drive list root ms", warm, folders)
-    month = urllib.parse.quote(f"{BENCH_USER}/{LIBRARY_FOLDER}/2020/05")
-    got = [me.call("GET", f"/api/files?folder={month}") for _ in range(a.runs)]
-    J("B5 drive list month ms", [g[2] for g in got], len((got[-1][1] or {}).get("files", [])))
+    # The month folder is an ordinary folder of the account, not an extra (mounted) folder: the
+    # server answers `?folder=` only for extra folders (404 here, which counted 0 items before
+    # card 202). The Drive opens an ordinary folder from the whole-tree list, so B5 times that
+    # list and counts the month folder's files in it.
+    month = f"{BENCH_USER}/{LIBRARY_FOLDER}/2020/05"
+    got = [me.call("GET", "/api/files", gz=True) for _ in range(a.runs)]
+    J("B5 drive list month ms", [g[2] for g in got], month_files(got[-1][1], month))
+    J("B1 drive list raw bytes", [got[-1][3]], folders)
+    J("B1 drive list wire bytes", [got[-1][4]], folders)
     # B12 (and B10 total until the per-step server log lines land): first Photos page, all=1.
     got = [me.call("GET", "/api/photos?all=1", gz=True) for _ in range(a.runs)]
     n_all = len((got[-1][1] or {}).get("photos", []))

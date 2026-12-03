@@ -19,6 +19,7 @@ mod auth;
 mod avatar;
 mod backup;
 mod commenting;
+mod compress;
 mod contentsearch;
 mod devices;
 mod docx_comments;
@@ -2922,6 +2923,7 @@ fn router(app: Shared) -> Router {
         .with_state(app)
         .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn(guard::middleware))
+        .layer(compress::layer())
 }
 
 async fn shutdown() {
