@@ -15,14 +15,14 @@ use std::sync::Arc;
 
 /// Where the end of the previous pass left "a text box had the keys".
 fn last_pass_id() -> egui::Id {
-    egui::Id::new("starbase_typing_last_pass")
+    egui::Id::unique("starbase_typing_last_pass")
 }
 
 /// Records at the end of every pass of `ctx` whether a text box had the keys; once however often
 /// it is called. [`is_typing`] calls it, so an app need not; calling it at start-up as well makes
 /// even the very first Escape after start right.
 pub fn install(ctx: &egui::Context) {
-    let id = egui::Id::new("starbase_typing_installed");
+    let id = egui::Id::unique("starbase_typing_installed");
     if ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
         return;
     }
