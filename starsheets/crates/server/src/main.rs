@@ -1971,6 +1971,13 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                         s.insert("key".into(), json!(key));
                         s.insert("hour".into(), json!(hour));
                         s.insert("on".into(), json!(on));
+                        // The disk the folder is on: an emptied folder starts again only there (card 212).
+                        if let Some(d) = backup::device(std::path::Path::new(&to)) {
+                            s.insert("dev".into(), json!(d));
+                        }
+                        if said == "made" {
+                            s.remove("damaged");
+                        }
                     })
                     .map_err(|e| (500, e.to_string()))?;
                     log::note(&app.store, &format!("backups: {said} in {to}, daily at {hour}:00, {}", if on { "on" } else { "off" }));
@@ -1996,9 +2003,27 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                     let whose = backup::whose_folder(asker, owner, json.get("whose").and_then(Value::as_str)).map_err(|e| (403, e))?;
                     let label = snap["label"].as_str().unwrap_or("");
                     let rel = backup::restore_into(label, &whose, asker, |p| app.store.full(p).exists());
-                    let files = backup::restore(&base, &id, &whose, &app.store.full(&rel)).map_err(bad)?;
-                    log::note(&app.store, &format!("backup {}: restored {files} files into {rel:?}", snap["short"].as_str().unwrap_or("")));
-                    Ok(json!({ "ok": true, "folder": rel, "files": files }))
+                    let (files, skipped) = backup::restore_skipping(&base, &id, &whose, &app.store.full(&rel)).map_err(bad)?;
+                    log::note(&app.store, &format!("backup {}: restored {files} files into {rel:?}, {} left out", snap["short"].as_str().unwrap_or(""), skipped.len()));
+                    Ok(json!({ "ok": true, "folder": rel, "files": files, "skipped": skipped.iter().take(10).collect::<Vec<_>>(), "skipped_count": skipped.len() }))
+                }
+                // Card 212: how much deleting a backup frees, deleting it (no Undo), and starting
+                // again in a folder whose backups were deleted outside Starbase.
+                ("POST", "frees") => {
+                    let id = json.get("id").and_then(Value::as_str).unwrap_or("");
+                    let bytes = backup::frees(&base, id).map_err(bad)?;
+                    Ok(json!({ "bytes": bytes, "size": backup::human(bytes) }))
+                }
+                ("POST", "fresh") => {
+                    backup::fresh(&base).map_err(|e| (if e == backup::BUSY { 423 } else { 400 }, e))?;
+                    log::note(&app.store, "backups: started a new set of backups (the old ones were deleted outside Starbase)");
+                    Ok(json!({ "ok": true }))
+                }
+                ("DELETE", id) if !id.is_empty() => {
+                    let freed = backup::delete(&base, id).map_err(|e| (if e == backup::BUSY { 423 } else { 400 }, e))?;
+                    let who = me.as_ref().map_or("someone", |u| u.username.as_str());
+                    log::note(&app.store, &format!("backup {}: deleted by {who}, {} freed", id.chars().take(8).collect::<String>(), backup::human(freed)));
+                    Ok(json!({ "ok": true, "freed": freed, "size": backup::human(freed) }))
                 }
                 // Whose files the backups hold (one folder each), and which of them have an account.
                 ("GET", "people") => {
@@ -3680,6 +3705,28 @@ mod tests {
         let ok =
             send(&app, &ip, "POST", "/api/me", &boss, &[origin, ("if-match", &u2)], serde_json::to_vec(&json!({ "name": "Boss B" })).unwrap()).await;
         assert_eq!(ok.status, 200);
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_deletes_a_backup_in_plain_words() {
+        let (app, ip, boss) = owned().await;
+        let to = std::env::temp_dir().join(format!("starbase-c212-route-{}", crate::store::random_hex(4)));
+        let key = backup::new_key();
+        backup::prepare(to.to_str().unwrap(), &key).unwrap();
+        backup::update(&app.base, |s| {
+            s.extend(json!({ "to": to.to_str().unwrap(), "key": key }).as_object().unwrap().clone());
+        })
+        .unwrap();
+        assert_eq!(post(&app, &ip, "/api/users", &boss, json!({ "username": "dee", "name": "Dee", "password": "deepassword" })).await.status, 200);
+        let member = cookie_of(&post(&app, &ip, "/api/login", "", json!({ "username": "dee", "password": "deepassword" })).await);
+        let gone = format!("/api/backup/{}", "ab".repeat(32));
+        assert_eq!(send(&app, &ip, "DELETE", &gone, &member, &[], vec![]).await.status, 403);
+        assert_eq!(post(&app, &ip, "/api/backup/frees", &member, json!({ "id": "x" })).await.status, 403);
+        let got = send(&app, &ip, "DELETE", &gone, &boss, &[], vec![]).await;
+        // 423: a backup in another test held the slot.
+        assert!(matches!(got.status, 400 | 423), "{}", got.status);
+        let said = got.json["error"].as_str().unwrap_or("").to_string();
+        assert!(said == "That backup isn't there any more." || said == backup::BUSY, "{said}");
     }
 
     #[tokio::test]
