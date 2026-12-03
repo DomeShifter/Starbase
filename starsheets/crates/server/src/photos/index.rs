@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::decode::Meta;
 
 /// The schema version this server writes.
-pub const SCHEMA: i32 = 11;
+pub const SCHEMA: i32 = 12;
 
 /// Where a picture is in the work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,6 +233,10 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     if v < 11 {
         // Look-alike sketches and suspect pairs (lookalike.rs `SCHEMA_V11`).
         conn.execute_batch(super::lookalike::SCHEMA_V11)?;
+    }
+    if v < 12 {
+        // "Not duplicates" marks on look-alike pairs (lookalike_route.rs `SCHEMA_V12`).
+        conn.execute_batch(super::lookalike_route::SCHEMA_V12)?;
     }
     Ok(())
 }

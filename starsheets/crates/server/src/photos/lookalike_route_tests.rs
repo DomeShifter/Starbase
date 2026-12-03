@@ -1,0 +1,127 @@
+//! Look-alikes (card #199 PR-b): the star rule, the best copy, ticks, and the route through
+//! the real router as a NON-owner (dismiss, undismiss, another person unaffected).
+
+use super::http::{get, send};
+use super::lookalike_route::{Rank, better, dismissed, label, stars, why_not};
+use super::*;
+use crate::{Shared, auth};
+
+fn rank(pixels: u64) -> Rank {
+    Rank { pixels, ..Rank::default() }
+}
+
+#[test]
+fn groups_are_stars_not_chains() {
+    // A (biggest) ~ B ~ C, but not A ~ C: C does not join A's group.
+    let r = [rank(100), rank(50), rank(10)];
+    let g = stars(&r, &[(0, 1), (1, 2)]);
+    assert_eq!(g, vec![(0, vec![1])]);
+    // Left crop ~ original ~ right crop: two members of one star, never paired with each other.
+    let g = stars(&[rank(40), rank(100), rank(40)], &[(0, 1), (1, 2)]);
+    assert_eq!(g, vec![(1, vec![0, 2])]);
+    // No edges: no groups.
+    assert!(stars(&r, &[]).is_empty());
+}
+
+#[test]
+fn best_copy_rule() {
+    let cam = Rank { pixels: 100, camera: true, taken: Some("2024-01-01 10:00:00".into()), ..Rank::default() };
+    let bare = Rank { pixels: 100, size: 9_000_000, ..Rank::default() };
+    assert_eq!(better(&cam, &bare), std::cmp::Ordering::Greater, "camera details beat a bigger file");
+    assert_eq!(better(&rank(200), &cam), std::cmp::Ordering::Greater, "pixels first");
+    let older = Rank { taken: Some("2020-01-01".into()), ..cam.clone() };
+    assert_eq!(better(&older, &cam), std::cmp::Ordering::Greater, "oldest taken date");
+}
+
+#[test]
+fn ticks_and_labels() {
+    assert_eq!(why_not(true, false, false, false, false, false), None);
+    assert_eq!(why_not(false, false, false, false, false, false), Some("You can only view this one"));
+    assert!(why_not(true, true, false, false, false, false).unwrap().contains("album"));
+    assert!(why_not(true, false, true, false, false, false).unwrap().contains("starred"));
+    assert!(why_not(true, false, false, true, false, false).unwrap().contains("labels"));
+    assert!(why_not(true, false, false, false, true, false).unwrap().contains("edited"));
+    assert!(why_not(true, false, false, false, false, true).unwrap().contains("shared"));
+    assert_eq!(label("smaller", 0), "Smaller copy");
+    assert_eq!(label("cropped", 30), "Cropped (about 30% cut)");
+}
+
+#[tokio::test]
+async fn lookalikes_route_groups_dismisses_and_undoes() {
+    let root = tmp("lookalikes");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
+        auth::add(&s, u, n, &format!("{u}password")).unwrap();
+    }
+    for (p, b) in [("ann/Trip/a.jpg", jpeg(&halves(80, 60))), ("ann/Trip/b.jpg", jpeg(&halves(60, 40))), ("ann/Trip/c.jpg", jpeg(&halves(40, 60)))] {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), b).unwrap();
+    }
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root.clone(),
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    assert_eq!(get(&app, "/api/photos/lookalikes?folder=ann/Trip", None, &[]).await.status, 401);
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Trip", Some("ann"), &[], "").await.status, 200);
+    // Wait until the three pictures have thumbnail keys, then confirm a ~ b and a ~ c by hand
+    // (the close check itself is tested in lookalike_tests.rs).
+    let t = Instant::now();
+    let thumbs: HashMap<String, String> = loop {
+        let _ = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
+        let svc = service(&app.store).unwrap();
+        let rows = svc.rows("ann/Trip", true);
+        let m: HashMap<String, String> = rows.iter().filter_map(|r| Some((r.name.clone(), r.thumb_key()?.to_string()))).collect();
+        if m.len() == 3 {
+            break m;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let svc = service(&app.store).unwrap();
+    svc.with_db(|ix| {
+        for (x, y, why) in [("a.jpg", "b.jpg", "smaller"), ("a.jpg", "c.jpg", "colours"), ("a.jpg", "elsewhere", "saved")] {
+            let (ta, tb) = (thumbs[x].clone(), thumbs.get(y).cloned().unwrap_or_else(|| "f".repeat(64)));
+            let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
+            ix.conn()
+                .execute(
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason) VALUES (?1, ?2, 0, 1, 1, 1, ?3)",
+                    [ta, tb, why.into()],
+                )
+                .unwrap();
+        }
+    });
+    let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    let groups = g.json["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{}", g.json);
+    let ph = groups[0]["photos"].as_array().unwrap();
+    assert_eq!(ph.len(), 3, "a picture I cannot see is never in a group: {}", g.json);
+    assert_eq!(ph[0]["name"], "a.jpg");
+    assert_eq!(ph[0]["best"], true);
+    assert_eq!(ph[0]["ticked"], false);
+    assert!(ph[1..].iter().all(|p| p["ticked"] == true && p["can_bin"] == true), "{}", g.json);
+    assert_eq!(groups[0]["kind"], "Edited or cropped copies");
+    assert_eq!(groups[0]["bin_n"], 2);
+    // Someone with no access is refused.
+    assert_eq!(get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("bob"), &[]).await.status, 403);
+    // Not duplicates: gone from the list, in `hidden`; bob's marks are his own.
+    let pairs = groups[0]["pairs"].to_string();
+    let body = format!("{{\"pairs\":{pairs}}}");
+    assert_eq!(send(&app, "POST", "/api/photos/lookalikes/dismiss", Some("ann"), &[], &body).await.status, 200);
+    let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
+    assert!(g.json["groups"].as_array().unwrap().is_empty(), "{}", g.json);
+    assert_eq!(g.json["hidden"].as_array().unwrap().len(), 1, "{}", g.json);
+    assert!(svc.with_db(|ix| dismissed(ix, "bob").unwrap()).is_empty());
+    // Undo / Show again.
+    assert_eq!(send(&app, "POST", "/api/photos/lookalikes/undismiss", Some("ann"), &[], &body).await.status, 200);
+    let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
+    assert_eq!(g.json["groups"].as_array().unwrap().len(), 1, "{}", g.json);
+    assert_eq!(send(&app, "POST", "/api/photos/lookalikes/dismiss", Some("ann"), &[], "{}").await.status, 400);
+}

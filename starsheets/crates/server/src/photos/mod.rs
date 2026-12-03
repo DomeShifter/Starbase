@@ -47,6 +47,7 @@ pub mod info;
 pub mod jxl;
 pub mod locked;
 pub mod lookalike;
+pub mod lookalike_route;
 #[cfg(test)]
 mod lookalike_tests;
 pub mod ml;
@@ -1369,6 +1370,7 @@ impl Photos {
         }
         // Look-alike sketches and pairs of contents no picture has now.
         let _ = lookalike::sweep(&self.db());
+        let _ = lookalike_route::sweep(&self.db());
     }
 
     /// [`Self::clear_unused`] for one folder of the cache, kept under `cap`: its size after.

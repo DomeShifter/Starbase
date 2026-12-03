@@ -22,6 +22,7 @@ mod dups;
 mod empty;
 mod justify;
 mod locked;
+mod lookalikes;
 mod map;
 pub(super) use map::mini_map_shown;
 mod people;
@@ -246,6 +247,8 @@ pub(super) enum Got {
     Described(String, Json),
     /// The Duplicates list for a folder (dups.rs).
     Dups(String, Json),
+    /// The Look-alikes list for a folder (lookalikes.rs).
+    Looks(String, Json),
     Opened(albums::Tab, String, Json),
     /// An album's Share dialog (share.rs): its members (album OWNER/ID, the album), and the
     /// accounts on this server.
@@ -901,6 +904,7 @@ impl PhotoMode {
                 Got::AlbumUsers(v) => self.alb.share.take_users(&v),
                 Got::ShareNew(v) => self.share_new(ctx, store, &v),
                 Got::Dups(f, v) => self.dups.take(&f, &v),
+                Got::Looks(f, v) => self.dups.look.take(&f, &v),
                 Got::Changed => self.alb.changed(ctx, store, &self.library_inbox),
                 Got::PersonIs(id) => self.people_changed(ctx, store, id),
                 Got::SameRefused(face, e) => {

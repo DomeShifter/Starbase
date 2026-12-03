@@ -93,6 +93,10 @@ pub async fn route(
     if p.len() == 2 && p[1] == "scan" {
         return Some(super::scan_now::route(app, m, me).await);
     }
+    if p.len() >= 2 && p[1] == "lookalikes" {
+        // Photos > Duplicates > Look-alikes (lookalike_route.rs, card #199).
+        return Some(super::lookalike_route::route(app, m, p, q, me, body).await);
+    }
     let post = p.len() == 2 && (p[1] == "enable" || p[1] == "disable");
     if (m != "GET" && !post) || (m != "POST" && post) {
         return Some(error(405, if post { "use POST" } else { "use GET" }));
@@ -109,7 +113,7 @@ pub async fn route(
 
 /// A folder asked for by `folder` (path) or `folder_id`, checked: (path, my role there, whether
 /// that role comes from my own space or a share naming me rather than a link).
-fn folder_of(a: &crate::App, acc: &sharing::Access, q: &HashMap<String, String>) -> Result<(String, sharing::Role, bool), Response<Body>> {
+pub(super) fn folder_of(a: &crate::App, acc: &sharing::Access, q: &HashMap<String, String>) -> Result<(String, sharing::Role, bool), Response<Body>> {
     let folder = match (q.get("folder_id"), q.get("folder")) {
         (Some(id), _) => acc.folder_ids.iter().find(|(_, v)| *v == id).map(|(p, _)| p.clone()).ok_or_else(|| error(404, "no such folder"))?,
         (None, None) => acc
@@ -164,7 +168,7 @@ async fn switch(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User
 }
 
 /// Runs blocking work (the index, the disk) off the async threads, without the store lock.
-async fn off<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+pub(super) async fn off<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     tokio::task::spawn_blocking(f).await.ok()
 }
 
