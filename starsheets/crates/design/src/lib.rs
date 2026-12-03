@@ -700,8 +700,6 @@ pub mod topbar;
 #[cfg(feature = "egui")]
 pub mod typing;
 #[cfg(feature = "egui")]
-pub mod typing;
-#[cfg(feature = "egui")]
 pub mod ui;
 
 #[cfg(test)]
