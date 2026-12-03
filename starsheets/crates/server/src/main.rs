@@ -2020,12 +2020,12 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                     Ok(json!({ "bytes": bytes, "size": backup::human(bytes) }))
                 }
                 ("POST", "fresh") => {
-                    backup::fresh(&base).map_err(|e| (if e == backup::BUSY { 423 } else { 400 }, e))?;
+                    backup::fresh(&base).map_err(|e| (if e == backup::BUSY { 409 } else { 400 }, e))?;
                     log::note(&app.store, "backups: started a new set of backups (the old ones were deleted outside Starbase)");
                     Ok(json!({ "ok": true }))
                 }
                 ("DELETE", id) if !id.is_empty() => {
-                    let freed = backup::delete(&base, id).map_err(|e| (if e == backup::BUSY { 423 } else { 400 }, e))?;
+                    let freed = backup::delete(&base, id).map_err(|e| (if e == backup::BUSY { 409 } else { 400 }, e))?;
                     let who = me.as_ref().map_or("someone", |u| u.username.as_str());
                     log::note(
                         &app.store,
@@ -2047,7 +2047,9 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
     match tokio::task::spawn_blocking(work).await {
         Ok(Ok(v)) => send_json(&v, 200),
         // Another device changed the settings first: say so and hand back what is there now.
-        Ok(Err((409, why))) => {
+        // A busy slot is also 409 (card 212), but a plain error: no `current`, so the page never
+        // mistakes it for a save refused because another device changed the settings.
+        Ok(Err((409, why))) if why != backup::BUSY => {
             let mut v = json!({ "error": why, "current": backup_settings(app, &app.base) });
             v["version"] = v["current"]["version"].clone();
             send_json(&v, 409)
@@ -3731,10 +3733,11 @@ mod tests {
         assert_eq!(send(&app, &ip, "DELETE", &gone, &member, &[], vec![]).await.status, 403);
         assert_eq!(post(&app, &ip, "/api/backup/frees", &member, json!({ "id": "x" })).await.status, 403);
         let got = send(&app, &ip, "DELETE", &gone, &boss, &[], vec![]).await;
-        // 423: a backup in another test held the slot.
-        assert!(matches!(got.status, 400 | 423), "{}", got.status);
+        // 409: a backup in another test held the slot.
+        assert!(matches!(got.status, 400 | 409), "{}", got.status);
         let said = got.json["error"].as_str().unwrap_or("").to_string();
         assert!(said == "That backup isn't there any more." || said == backup::BUSY, "{said}");
+        assert!(got.json["current"].is_null(), "busy is never read as changed on another device");
     }
 
     #[tokio::test]

@@ -211,7 +211,7 @@ fn packs_on_disk(to: &Path) -> HashSet<String> {
 
 /// A file whose pieces are gone (not in the index, or its pack deleted).
 fn lost<S: IndexedFull>(repo: &Repository<S>, packs: &HashSet<String>, n: &Node) -> bool {
-    n.content.as_ref().is_some_and(|c| c.iter().any(|b| repo.get_index_entry(b).map_or(true, |e| !packs.contains(&e.pack.to_string()))))
+    n.content.as_ref().is_some_and(|c| c.iter().any(|b| repo.get_index_entry(b).map_or(true, |e| !packs.contains(&*e.pack.to_hex()))))
 }
 
 /// One backup's damage: when it was made (its key in the settings file), the files lost, and
@@ -577,7 +577,10 @@ fn weekly_check(to: &str, key: &str) {
 }
 
 fn prune<S: rustic_core::Open>(repo: &Repository<S>) -> Result<(), String> {
-    let opts = PruneOptions::default();
+    // Space is freed at once (card 212: Delete has no Undo). Safe: every prune runs while this
+    // server holds the one backup slot, and nothing else writes to the folder.
+    let mut opts = PruneOptions::default();
+    opts.instant_delete = true;
     let plan = repo.prune_plan(&opts).map_err(|e| failed("prune plan", e))?;
     repo.prune(&opts, plan).map_err(|e| failed("prune", e))
 }
@@ -692,8 +695,12 @@ pub fn people(base: &Path) -> Result<Vec<String>, String> {
     let s = load(base);
     let to = s.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or("Backups aren't set up yet.")?;
     let key = s.get("key").and_then(Value::as_str).unwrap_or("");
-    if !is_repository(Path::new(to)) {
-        return Ok(Vec::new());
+    // The same answers as `list` (card 212): a damaged folder says so, never "nobody".
+    match found(Path::new(to)) {
+        Found::Missing => return Err(not_there(to)),
+        Found::Damaged => return Err(DAMAGED.into()),
+        Found::Store => {}
+        Found::Empty | Found::Other => return Ok(Vec::new()),
     }
     let repo = open(to, key)?.to_indexed_ids().map_err(|e| unreadable("index", e))?;
     let snaps = repo.get_all_snapshots().map_err(|e| unreadable("snapshots", e))?;
@@ -749,13 +756,8 @@ pub fn restore_into(label: &str, whose: &str, asker: Option<&str>, exists: impl 
 /// `inside` is the folder within the files folder ("" = all of it, e.g. "james" = James's own).
 /// All of it leaves out the server's own folders at the top (`.starsheets`: accounts, versions);
 /// Private mounts are also left in the repository: restoring them under a new parent would
-/// lose their account access boundary. Restic can recover both directly. Returns the file count.
-pub fn restore(base: &Path, id: &str, inside: &str, dest: &Path) -> Result<u64, String> {
-    restore_skipping(base, id, inside, dest).map(|r| r.0)
-}
-
-/// `restore`, leaving out the files whose pieces were deleted outside Starbase (card 212): the
-/// count restored, and the names of those left out.
+/// lose their account access boundary. Restic can recover both directly. Returns the file count
+/// and (card 212) the names of files left out because their pieces were deleted outside Starbase.
 pub fn restore_skipping(base: &Path, id: &str, inside: &str, dest: &Path) -> Result<(u64, Vec<String>), String> {
     let s = load(base);
     let to = s.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or("Backups aren't set up yet.")?;
@@ -864,9 +866,25 @@ mod tests {
     /// Only one backup runs at a time (RUNNING), and tests run side by side: take turns.
     static TURN: Mutex<()> = Mutex::new(());
 
+    fn restore(base: &Path, id: &str, inside: &str, dest: &Path) -> Result<u64, String> {
+        restore_skipping(base, id, inside, dest).map(|r| r.0)
+    }
+
     fn run_one(base: &Path, root: &Path) -> Result<String, String> {
         let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
-        start(base)?.run(base, root, "test")
+        waiting(|| start(base))?.run(base, root, "test")
+    }
+
+    /// The route tests in main.rs can't share TURN (they hold the slot across awaits): wait out
+    /// a slot they hold for a moment instead of failing.
+    fn waiting<T>(f: impl Fn() -> Result<T, String>) -> Result<T, String> {
+        for _ in 0..100 {
+            match f() {
+                Err(e) if e == BUSY || e == "A backup is running already." => std::thread::sleep(std::time::Duration::from_millis(50)),
+                r => return r,
+            }
+        }
+        f()
     }
 
     #[test]
@@ -1099,8 +1117,10 @@ mod tests {
         let said = restore(&base, "abc", "", &base.join("out")).unwrap_err();
         assert_eq!(said, format!("There are no backups in {} yet.", to.to_string_lossy()));
         let root = tmp("emptied-root");
+        // Card 212 (spec 3.1): an emptied folder says so in plain words; with no disk recorded it never starts again by itself.
         let said = run_one(&base, &root).unwrap_err();
-        assert_eq!(said, no_store(&to.to_string_lossy()));
+        assert!(said.contains("is empty: the old backups were deleted outside Starbase"), "{said}");
+        assert!(found(&to) == Found::Empty);
     }
 
     /// A folder that looks like a backup store but isn't one: rustic's error stays in the log.
@@ -1229,7 +1249,8 @@ mod tests {
     fn a_hand_deleted_backup_leaves_the_list_and_its_space_is_freed_within_a_week() {
         let fx = three("c212-one");
         let newest = ids(&fx)[0].clone();
-        std::fs::remove_file(fx.to.join("snapshots").join(&newest)).unwrap();
+        let file = walk(&fx.to.join("snapshots")).into_iter().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&newest[..8])));
+        std::fs::remove_file(file.unwrap_or_else(|| panic!("no snapshot file for {newest}: {:?}", walk(&fx.to.join("snapshots"))))).unwrap();
         std::fs::remove_file(fx.root.join("james/f2.bin")).unwrap();
         assert_eq!(ids(&fx).len(), 2);
         assert!(plain(&restore(&fx.base, &newest, "james", &fx.base.join("rx")).unwrap_err()).contains("couldn't be read"));
@@ -1338,7 +1359,7 @@ mod tests {
             assert!(plain(&prepare(fx.to.to_str().unwrap(), &key).unwrap_err()).starts_with(DAMAGED));
             {
                 let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
-                fresh(&fx.base).unwrap();
+                waiting(|| fresh(&fx.base)).unwrap();
             }
             assert_eq!(list(&fx.base).unwrap().len(), 0);
             plain(&run_one(&fx.base, &fx.root).unwrap());
