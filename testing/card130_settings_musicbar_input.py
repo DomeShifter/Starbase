@@ -140,8 +140,20 @@ def main():
         print("SKIP music bar: no --song given", flush=True)
     else:
         for dark in (False, True):
-            ui.set_theme(S.ctx, dark)
+            # The look lives in the ACCOUNT (Settings > Appearance, Save), the old localStorage key is ignored: set it there.
+            S.open("drive", path="/?test"); time.sleep(3)
+            want = "dark" if dark else "light"
+            if open_settings():
+                S.click_text("settings:tab:Appearance"); time.sleep(1)
+                S.click_text(f"appearance:scheme:{want}"); time.sleep(1)
+                S.click_text("settings:save"); time.sleep(2)
             S.open("drive", path="/?test&dir=" + quote(MUSIC_DIR)); time.sleep(3)
+            from PIL import Image; import io
+            def lum_at(x, y):
+                b = S.pg.screenshot(clip={"x": x, "y": y, "width": 1, "height": 1})
+                return sum(Image.open(io.BytesIO(b)).convert("RGB").getpixel((0, 0))) / 3
+            page_lum = lum_at(700, 150)
+            rec(f"page really is {want} before sampling the bar", choice() == want and (page_lum < 100) == dark, (choice(), page_lum))
             S.double_click_text("item:" + song)
             ok = S.wait_for(lambda: "music_bar" in tg(), secs=10)
             rec(f"music bar shows ({'dark' if dark else 'light'} Drive)", ok)
