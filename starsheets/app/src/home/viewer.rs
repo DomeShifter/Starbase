@@ -1451,32 +1451,34 @@ fn ai_tags_row(c: &mut egui::Ui, ctx: &egui::Context, tags: &[(String, f64)], wr
                 .stroke(egui::Stroke::new(1.0, house::VIEW_BAR_DIM))
                 .corner_radius(egui::CornerRadius::same(house::BUTTON_RADIUS))
                 .inner_margin(egui::Margin::symmetric(house::S as i8, 2))
-                .show(row, |ui| ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = house::XS;
-                    if let Some(img) = crate::icons::icon_in("photo_filter", house::VIEW_BAR_LINK) {
-                        ui.add(img.fit_to_exact_size(vec2(14.0, 14.0)));
-                    }
-                    ui.add(egui::Label::new(RichText::new(word).size(house::NOTE).color(house::VIEW_BAR_TEXT)).extend());
-                    if writable {
-                        for (icon, keep, tip) in [
-                            ("check", true, format!("Keep \"{word}\": add it to this picture's tags")),
-                            ("close", false, format!("\"{word}\" is wrong: remove it (for everyone)")),
-                        ] {
-                            let (b, r) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-                            let r = r.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
-                            if r.hovered() {
-                                ui.painter().circle_filled(b.center(), 12.0, house::VIEW_BAR_FIELD);
-                            }
-                            if let Some(img) = crate::icons::icon_in(icon, house::VIEW_BAR_TEXT) {
-                                img.paint_at(ui, Rect::from_center_size(b.center(), vec2(16.0, 16.0)));
-                            }
-                            house::target(ctx, &format!("viewer:info:ai-{}:{n}", if keep { "keep" } else { "remove" }), b);
-                            if r.clicked() {
-                                *out = Some((word.clone(), keep));
+                .show(row, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = house::XS;
+                        if let Some(img) = crate::icons::icon_in("photo_filter", house::VIEW_BAR_LINK) {
+                            ui.add(img.fit_to_exact_size(vec2(14.0, 14.0)));
+                        }
+                        ui.add(egui::Label::new(RichText::new(word).size(house::NOTE).color(house::VIEW_BAR_TEXT)).extend());
+                        if writable {
+                            for (icon, keep, tip) in [
+                                ("check", true, format!("Keep \"{word}\": add it to this picture's tags")),
+                                ("close", false, format!("\"{word}\" is wrong: remove it (for everyone)")),
+                            ] {
+                                let (b, r) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                                let r = r.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if r.hovered() {
+                                    ui.painter().circle_filled(b.center(), 12.0, house::VIEW_BAR_FIELD);
+                                }
+                                if let Some(img) = crate::icons::icon_in(icon, house::VIEW_BAR_TEXT) {
+                                    img.paint_at(ui, Rect::from_center_size(b.center(), vec2(16.0, 16.0)));
+                                }
+                                house::target(ctx, &format!("viewer:info:ai-{}:{n}", if keep { "keep" } else { "remove" }), b);
+                                if r.clicked() {
+                                    *out = Some((word.clone(), keep));
+                                }
                             }
                         }
-                    }
-                }))
+                    })
+                })
                 .response;
             let tip = if *score > 0.0 { format!("Suggested by AI ({:.0}% sure)", score * 100.0) } else { "Suggested by AI".to_string() };
             let r = r.on_hover_text(tip);
