@@ -339,3 +339,121 @@ fn grey_sketch_of_a_tiny_picture_does_not_panic() {
     let s = sketch(&GrayImage::new(1, 1));
     assert!(s.is_flat());
 }
+
+/// A library like the 18k bench's: `groups` generated scenes, each saved `per` times with
+/// different EXIF (so different files, the same sketch give or take a bit or two).
+pub(super) fn bench_like(groups: u64, per: u64) -> (std::path::PathBuf, Index) {
+    let dir = std::env::temp_dir().join(format!("lookalike-bench-{}", crate::store::random_hex(6)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ix = Index::open(&dir.join("index.db")).unwrap();
+    let mut r = Rng(7);
+    for g in 0..groups {
+        let base = r.next() & !1;
+        let dhash = r.next();
+        for i in 0..per {
+            let noise = if i % 3 == 0 { 0 } else { 1u64 << (1 + r.next() % 63) };
+            let s = Sketch { phash: base ^ noise, dhash, w: 160, h: 120, flat: 400 };
+            put(&ix, &format!("{g:02}{i:062x}"), Some(&s)).unwrap();
+        }
+    }
+    (dir, ix)
+}
+
+fn pair_count(ix: &Index) -> i64 {
+    ix.conn().query_row("SELECT COUNT(*) FROM lookalike_pair", [], |r| r.get(0)).unwrap()
+}
+
+fn pairs(ix: &Index) -> Vec<(String, String, i64, i64)> {
+    let mut s = ix.conn().prepare("SELECT a, b, turn, tier FROM lookalike_pair ORDER BY a, b").unwrap();
+    s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+}
+
+/// Card 206: small steps find exactly the pairs of one search of everything, every sketch is
+/// searched once, and a step stops at its pair budget.
+#[test]
+fn search_in_small_steps_finds_the_same_pairs() {
+    let (d1, whole) = bench_like(4, 30);
+    let (d2, steps) = bench_like(4, 30);
+    assert_eq!(search_step(&whole, usize::MAX, usize::MAX).unwrap(), 120);
+    let mut n = 0;
+    let mut count = 0;
+    loop {
+        match search_step(&steps, 7, 50).unwrap() {
+            0 => break,
+            k => {
+                assert!(k <= 7);
+                // Each sketch has ~29 look-alikes: the budget of 50 ends a step after 2 or 3.
+                assert!(k < 7, "the pair budget ends a step early");
+                n += k;
+                count += 1;
+            }
+        }
+    }
+    assert_eq!(n, 120, "every sketch searched once");
+    assert!(count > 120 / 7);
+    let found = pairs(&whole);
+    assert_eq!(found.len(), 4 * 30 * 29 / 2, "every copy pairs with every other of its scene");
+    assert_eq!(pairs(&steps), found);
+    assert_eq!(search(&steps).unwrap(), 0, "nothing left");
+    let _ = std::fs::remove_dir_all(d1);
+    let _ = std::fs::remove_dir_all(d2);
+}
+
+/// Card 206: a sketch made again while a step compared (the index let go) stays new.
+#[test]
+fn a_sketch_made_again_during_a_step_is_searched_again() {
+    let (dir, ix) = bench_like(1, 3);
+    let all = search_load(&ix).unwrap();
+    let (pairs, done) = search_pairs(&all, usize::MAX, usize::MAX);
+    assert_eq!(done.len(), 3);
+    let again = Sketch { phash: !done[0].1.phash & !1, ..done[0].1 };
+    put(&ix, &done[0].0, Some(&again)).unwrap();
+    search_save(&ix, &pairs, &done).unwrap();
+    let left: Vec<String> = search_load(&ix).unwrap().into_iter().filter(|r| r.2).map(|r| r.0).collect();
+    assert_eq!(left, vec![done[0].0.clone()]);
+    assert_eq!(search(&ix).unwrap(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Measurement (card 206): `LOOKALIKE_BENCH=groups,per cargo test --release -- --ignored search_cost`.
+/// Prints the longest step (the index is held that long) and the totals.
+#[test]
+#[ignore]
+fn search_cost_on_a_bench_like_library() {
+    let spec = std::env::var("LOOKALIKE_BENCH").unwrap_or_else(|_| "6,300".into());
+    let (g, p) = spec.split_once(',').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap())).unwrap();
+    let (dir, ix) = bench_like(g, p);
+    let t = Instant::now();
+    let (mut steps, mut longest, mut n, mut holds) = (0, std::time::Duration::ZERO, 0, Vec::new());
+    loop {
+        // Held: the read and the save (the worker compares with the index let go).
+        let s = Instant::now();
+        let all = search_load(&ix).unwrap();
+        let held = s.elapsed();
+        let (pairs, done) = search_pairs(&all, SEARCH_BATCH, SEARCH_PAIRS);
+        let s = Instant::now();
+        search_save(&ix, &pairs, &done).unwrap();
+        let (read, save) = (held, s.elapsed());
+        holds.push(read + save);
+        if read + save > longest {
+            longest = read + save;
+            eprintln!("BENCH step {steps}: read {read:?}, save {save:?}");
+        }
+        if done.is_empty() {
+            break;
+        }
+        n += done.len();
+        steps += 1;
+    }
+    eprintln!(
+        "BENCH steps: {} sketches, {n} searched in {steps} steps, {} pairs, {:?} in all, longest hold of the index {longest:?}, median {:?}",
+        g * p,
+        pair_count(&ix),
+        t.elapsed(),
+        {
+            holds.sort();
+            holds[holds.len() / 2]
+        }
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
