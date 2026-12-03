@@ -74,7 +74,7 @@ impl EditMenu {
     /// Call before the grid: Esc closes the menu only, it must not cancel the cell; a right
     /// press on the text keeps its selection (see `kept`).
     pub fn before(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
-        if self.open.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if self.open.is_some() && starbase_design::typing::consume_escape(ctx) {
             self.escape = true;
         }
         let (pressed, held) = ctx.input(|i| (i.pointer.secondary_pressed(), i.pointer.secondary_down() || i.pointer.secondary_released()));

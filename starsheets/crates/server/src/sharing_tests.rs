@@ -177,3 +177,28 @@ async fn folders_follow_the_same_rules() {
     assert_eq!(post(&w.app, &w.ip, url, &w.ann, json!({"public": {"on": true}})).await.status, 403);
     assert_eq!(post(&w.app, &w.ip, url, &w.vic, json!({"people": {"dan": "edit"}})).await.status, 403);
 }
+
+/// Card 187: the cached permission view is per person, and a share removed counts on the very
+/// next request (no stale view is reused).
+#[tokio::test]
+async fn cached_views_are_per_person_and_a_removed_share_counts_at_once() {
+    let w = world().await;
+    let who = |c: &str| {
+        let tok = c.split(';').next().unwrap().split_once('=').unwrap().1;
+        crate::auth::session_user(&w.app.store, tok).unwrap()
+    };
+    let (vic, eve) = (who(&w.vic), who(&w.eve));
+    let store = &w.app.store;
+    // vic may view, eve may not; asking twice gives the same answer (from the cache).
+    for _ in 0..2 {
+        assert!(Access::cached(store, true, Some(&vic), true).file_role(&w.file) >= Role::View);
+        assert!(Access::cached(store, true, Some(&eve), true).file_role(&w.file) < Role::View, "eve never gets vic's view");
+    }
+    let before = Access::cached(store, true, Some(&vic), true);
+    assert!(Arc::ptr_eq(&before, &Access::cached(store, true, Some(&vic), true)), "served from the cache");
+    // The owner takes vic off the file: the very next view says no.
+    let g = w.save(&w.boss.clone(), json!({"people": {"vic": "remove"}})).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    assert!(Access::cached(store, true, Some(&vic), true).file_role(&w.file) < Role::View, "a removed share counts at once");
+    assert!(Access::cached(store, true, Some(&eve), true).file_role(&w.file) < Role::View);
+}

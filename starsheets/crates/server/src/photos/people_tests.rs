@@ -304,3 +304,30 @@ async fn a_same_person_question_says_how_many_pictures_its_group_is_in() {
     assert_eq!((q["face"].clone(), q["name"].clone(), q["count"].clone()), (json!(other), json!("Sally"), json!(1)), "{l}");
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn same_person_questions_come_biggest_group_first_then_closest_then_lowest_id() {
+    use super::people::{Cand, order_questions};
+    let c = |count, sim, face| Cand { count, sim, face, q: json!({"face": face}) };
+    let mut qs = vec![c(1, 0.9, 1), c(50, 0.2, 2), c(10, 0.5, 3), c(10, 0.7, 5), c(10, 0.7, 4)];
+    order_questions(&mut qs);
+    assert_eq!(qs.iter().map(|q| q.face).collect::<Vec<_>>(), [2, 4, 5, 3, 1], "50 first, equal sizes by closeness then id, the 1-face last");
+}
+
+#[tokio::test]
+async fn all_the_same_person_questions_are_reachable_past_the_first_20() {
+    // 25 faces nothing alike; one named, the other 24 suggested to it: 24 questions.
+    let embs: Vec<[f32; 4]> = (0..25).map(|i| [1.0, i as f32, 0.0, 0.0]).collect();
+    let (app, root, _) = one_picture("people-q-many", &embs, false).await;
+    let l = get(&app, "/api/photos/people", Some("ada"), &[]).await.json;
+    let ids: Vec<String> = l["groups"].as_array().unwrap().iter().map(|g| g["id"].as_str().unwrap().to_string()).collect();
+    let named = post(&app, &format!("/api/photos/people/{}/name", ids[0]), "ada", json!({"name": "Sally"})).await;
+    let p: i64 = named.json["id"].as_str().unwrap()[1..].parse().unwrap();
+    service(&app.store).unwrap().with_db(|ix| ix.conn().execute("UPDATE faces SET suggest = ?1 WHERE person IS NULL", [p])).unwrap();
+    let l = get(&app, "/api/photos/people", Some("ada"), &[]).await.json;
+    assert_eq!((l["questions"].as_array().unwrap().len(), l["questions_total"].clone()), (20, json!(24)), "first page, with the total");
+    let all = get(&app, "/api/photos/people?questions=1000", Some("ada"), &[]).await.json;
+    assert_eq!(all["questions"].as_array().unwrap().len(), 24, "see all reaches every one");
+    assert!(all["questions"][0]["more"].is_array(), "the card carries the group's other faces");
+    let _ = std::fs::remove_dir_all(root);
+}

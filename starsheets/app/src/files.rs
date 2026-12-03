@@ -934,7 +934,7 @@ impl Files {
                     ui.end_row();
                 }
             });
-            if crate::house::actions(ui, &["Close"]).is_some() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if crate::house::actions(ui, &["Close"]).is_some() || starbase_design::typing::escape_pressed(ui.ctx()) {
                 done = true;
             }
         });

@@ -17,7 +17,9 @@ pub use side_panel::*;
 mod big_dialog;
 pub use big_dialog::*;
 mod dialog_scroll;
+mod settings_window;
 pub use dialog_scroll::*;
+pub use settings_window::*;
 pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};
 mod fold_row;
@@ -59,6 +61,18 @@ pub(crate) const fn rgb(hex: crate::Hex) -> Color32 {
 /// A `deep_space::shadow` token as an egui shadow (black at the token's alpha).
 pub(crate) fn shadow_of(s: crate::deep_space::Shadow) -> egui::epaint::Shadow {
     egui::epaint::Shadow { offset: [0, s.y], blur: s.blur, spread: 0, color: Color32::from_black_alpha(s.alpha) }
+}
+
+/// An outlined box raised by the card shadow: the one "Take a note…"-style input box (fill,
+/// 1 px edge, panel radius, elevation-1 shadow, 16 x 12 inside). Card 125: Notes asks for it here
+/// instead of drawing its own radius, shadow and colour.
+pub fn raised_box(fill: Color32, edge: Color32) -> egui::Frame {
+    egui::Frame::NONE
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, edge))
+        .corner_radius(egui::CornerRadius::same(radius::PANEL))
+        .inner_margin(egui::Margin::symmetric(space::L as i8, space::M as i8))
+        .shadow(shadow_of(crate::deep_space::shadow::MENU))
 }
 
 /// The colours the pieces use, light or dark.
@@ -611,6 +625,7 @@ pub struct SideRowOut {
 pub fn side_row(ui: &mut Ui, look: &Look, row: SideRow<'_>) -> SideRowOut {
     let h = if row.sub.is_some() { SIDE_ROW_TALL } else { SIDE_ROW_H };
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), row.selected, row.name));
     let fill = match (row.selected, row.bad) {
         (true, true) => look.hover,
         (true, false) => look.selected,
@@ -681,6 +696,69 @@ pub fn side_line(ui: &mut Ui, look: &Look) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().hline((r.left() + 6.0)..=(r.right() - 6.0), r.center().y, Stroke::new(1.0, look.edge));
     ui.add_space(10.0);
+}
+
+/// A two-part icon switch (card 125: Notes' list / grid, mockup `[≡|▦]`): two 40 × 32 halves
+/// with round outer ends, an outline, and the chosen half filled with [`Look::selected`].
+/// Returns the half clicked, and both halves' responses (for test targets).
+pub fn icon_pair(ui: &mut Ui, look: &Look, icons: [Option<egui::Image<'_>>; 2], tips: [&str; 2], chosen: usize) -> (Option<usize>, [Response; 2]) {
+    let (rect, _) = ui.allocate_exact_size(vec2(80.0, 32.0), Sense::hover());
+    let mut clicked = None;
+    let mut out = Vec::with_capacity(2);
+    for (i, icon) in icons.into_iter().enumerate() {
+        let half = egui::Rect::from_min_size(rect.min + vec2(40.0 * i as f32, 0.0), vec2(40.0, 32.0));
+        let r = ui.interact(half, ui.scope_id().with(("icon_pair", tips[i])), Sense::click());
+        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), i == chosen, tips[i]));
+        let corners = if i == 0 { CornerRadius { nw: 16, sw: 16, ne: 0, se: 0 } } else { CornerRadius { nw: 0, sw: 0, ne: 16, se: 16 } };
+        let fill = if i == chosen {
+            look.selected
+        } else if r.hovered() {
+            look.hover
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter().rect_filled(half, corners, fill);
+        if let Some(img) = icon {
+            img.tint(look.text).paint_at(ui, egui::Rect::from_center_size(half.center(), vec2(20.0, 20.0)));
+        }
+        if r.clicked() {
+            clicked = Some(i);
+        }
+        out.push(r.on_hover_text(tips[i]).on_hover_cursor(egui::CursorIcon::PointingHand));
+    }
+    ui.painter().rect_stroke(rect, CornerRadius::same(16), Stroke::new(1.0, look.edge), egui::StrokeKind::Inside);
+    ui.painter().vline(rect.center().x, rect.y_range(), Stroke::new(1.0, look.edge));
+    let second = out.pop().expect("two halves");
+    let first = out.pop().expect("two halves");
+    (clicked, [first, second])
+}
+
+/// Height of a [`side_heading`] row.
+pub const SIDE_HEAD_H: f32 = 28.0;
+
+/// A group heading in a side menu (card 125: Notes' "Notebooks" and "Labels"): 13 px dim
+/// semibold words at the rows' text inset, and, when `add` is given, a round 24 px "+" button at
+/// the right end of the row (returned, so the app can hang its action on it).
+pub fn side_heading(ui: &mut Ui, look: &Look, word: &str, add: Option<egui::Image<'_>>) -> Option<Response> {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), SIDE_HEAD_H), Sense::hover());
+    let font = egui::FontId::proportional(text::NOTE);
+    let g = ui.painter().layout_no_wrap(word.to_string(), font, look.dim);
+    ui.painter().galley(egui::pos2(rect.left() + 18.0, rect.center().y - g.size().y / 2.0), g, look.dim);
+    let img = add?;
+    let r = egui::Rect::from_center_size(egui::pos2(rect.right() - 22.0, rect.center().y), vec2(SIDE_HEAD_H, SIDE_HEAD_H));
+    let response = ui.interact(r, ui.scope_id().with(("side_heading_add", word)), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), format!("New {word}")));
+    if response.hovered() {
+        ui.painter().circle_filled(r.center(), SIDE_HEAD_H / 2.0, look.hover);
+    }
+    img.tint(look.text).paint_at(ui, egui::Rect::from_center_size(r.center(), vec2(20.0, 20.0)));
+    Some(response.on_hover_cursor(egui::CursorIcon::PointingHand))
+}
+
+/// The outline round a side-menu row that is open but not the highlighted view (card 125: the
+/// open notebook, while "Notes" stays filled).
+pub fn side_outline(ui: &Ui, look: &Look, rect: egui::Rect) {
+    ui.painter().rect_stroke(rect, CornerRadius::same((SIDE_ROW_H / 2.0) as u8), Stroke::new(1.0, look.dim), egui::StrokeKind::Inside);
 }
 
 /// Height of [`side_top_button`] (card 170 mockup `.btn`).

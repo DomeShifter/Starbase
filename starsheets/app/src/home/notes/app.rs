@@ -1,7 +1,7 @@
 //! The Notes app shell: which notebook is open (and the address bar that names it), loading and
 //! saving the whole file through Drive with a version check, the header, and the hooks in `Home`.
 
-use egui::{RichText, Ui, vec2};
+use egui::Ui;
 
 use super::{
     book::{self, Notebook, State, View},
@@ -173,64 +173,6 @@ impl Notes {
         });
     }
 
-    fn save_indicator(&self, ui: &mut Ui) -> bool {
-        use starbase_savestate::{SaveInfo, SaveKind, SavePalette, disk_save_icon};
-        let kind = if !self.can_edit() {
-            SaveKind::ViewOnly
-        } else if self.pending {
-            SaveKind::Saving
-        } else if self.error.is_some() {
-            SaveKind::Problem
-        } else if self.dirty {
-            SaveKind::Unsaved
-        } else {
-            SaveKind::Saved
-        };
-        let info =
-            SaveInfo { kind, detail: if self.error.is_some() { "Click to retry the save".into() } else { String::new() }, ..Default::default() };
-        let palette = SavePalette::house(theme::text_dim(), theme::page());
-        let icon = disk_save_icon(ui, &info, &palette);
-        house::target(ui.ctx(), &format!("notes:save:{}", kind.word()), icon.response.rect);
-        icon.response.clicked() && self.can_edit() && self.dirty && !self.pending
-    }
-
-    /// The notebook's name in the header: a menu of every notebook, and "New notebook".
-    fn chooser(&mut self, ui: &mut Ui, idle: bool, can_create: bool, books: &[(String, String)], exit: &mut Option<Leave>) {
-        if self.finding {
-            return;
-        }
-        let title = if self.name.is_empty() { "Notebooks" } else { book::title_of(&self.name) };
-        let button = ui.add(house::quiet_with(Some("expand_more"), title, false)).on_hover_text("Switch notebook");
-        house::target(ui.ctx(), "notes:notebook", button.rect);
-        let mut popup = egui::Popup::menu(&button);
-        if !idle {
-            popup = popup.open(false);
-        }
-        popup.show(|ui| {
-            house::menu(ui, 240.0);
-            let row = |ui: &mut Ui, text: &str, enabled: bool, on: bool| {
-                let button = egui::Button::new(RichText::new(text).size(house::BODY)).min_size(vec2(ui.available_width(), 32.0)).selected(on);
-                ui.add_enabled(enabled, button)
-            };
-            for (i, (id, name)) in books.iter().enumerate() {
-                let current = *id == self.id;
-                let item = row(ui, book::title_of(name), !current, current);
-                house::target(ui.ctx(), &format!("notes:notebook:{i}"), item.rect);
-                if item.clicked() {
-                    *exit = Some(Leave::Book(id.clone()));
-                    ui.close();
-                }
-            }
-            house::menu_sep(ui);
-            let new = row(ui, "New notebook", can_create, false);
-            house::target(ui.ctx(), "notes:new-notebook", new.rect);
-            if new.clicked() {
-                self.naming = Some(String::new());
-                ui.close();
-            }
-        });
-    }
-
     fn naming_ui(&mut self, ctx: &egui::Context, root: Option<&str>, exit: &mut Option<Leave>) {
         let Some(name) = &mut self.naming else { return };
         let ready = !self.pending && !self.dirty && !name.trim().is_empty();
@@ -247,7 +189,7 @@ impl Notes {
         let folder = self.create_in.clone().or_else(|| root.map(str::to_string));
         if create && let (Some(name), Some(folder)) = (self.naming.take(), folder) {
             self.create(ctx, &folder, &name);
-        } else if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        } else if close || starbase_design::typing::escape_pressed(ctx) {
             self.naming = None;
             // "New notebook" from Drive, then changed their mind: nothing is open, so back to Drive.
             if self.book.is_none() && !self.pending {
@@ -257,42 +199,64 @@ impl Notes {
     }
 
     /// Returns where to go once the user leaves this notebook (after its last save).
-    fn ui(&mut self, ui: &mut Ui, photos: bool, root: Option<&str>, books: &[(String, String)]) -> Option<Leave> {
+    fn ui(&mut self, ui: &mut Ui, photos: bool, root: Option<&str>, books: &[BookRow]) -> Option<Leave> {
         self.accept_reply();
         let ctx = ui.ctx().clone();
         let mut exit = self.leave.take();
-        let mut save = false;
-        let idle = !self.pending && !self.dirty;
+        let save = std::mem::take(&mut self.retry);
+        let w = ctx.content_rect().width();
+        let narrow = w < crate::foldertree::DRAWER_BELOW;
+        if !narrow {
+            self.drawer = false;
+        }
         egui::Panel::top("notes_header")
             .show_separator_line(false)
             .exact_size(crate::home::TOP)
             .frame(egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin::symmetric(16, 0)))
             .show(ui, |ui| {
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    if let Some(app) = header::workspace(ui, Workspace::Notes, photos, !self.pending) {
-                        exit = Some(Leave::App(app));
-                    }
-                    self.chooser(ui, idle, root.is_some(), books, &mut exit);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = house::S;
-                        crate::account::me_ui(ui);
-                        if self.book.is_some() {
-                            save = self.save_indicator(ui);
+                // The same top bar as Drive, Photos and Kanban (card 125): logo and name, the
+                // search pill from the content panel's left edge, the account picture.
+                self.top = Some(header::app_bar(
+                    ui,
+                    self,
+                    "notes",
+                    |n, ui| {
+                        if let Some(app) = header::workspace(ui, Workspace::Notes, photos, !n.pending) {
+                            exit = Some(Leave::App(app));
+                        }
+                    },
+                    |n, ui| {
+                        if n.book.is_some() {
+                            header::search(ui, &mut n.filter.search, "notes_search", "Search notes", "notes:search");
+                        }
+                    },
+                    |_, ui| crate::account::me_ui(ui),
+                ));
+            });
+        if self.book.is_some() && !narrow {
+            // The shared side menu's column: Drive's width, so the search pill lines up with the panel.
+            let side = egui::Panel::left("notes_side")
+                .show_separator_line(false)
+                .exact_size(crate::foldertree::left_width(w))
+                .resizable(false)
+                .frame(egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin { left: 12, right: 8, top: 8, bottom: 8 }))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt("notes_side_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                        if let Some(next) = self.side(ui, books, root.is_some(), false) {
+                            exit = Some(next);
                         }
                     });
                 });
-            });
-        if self.book.is_some() {
-            egui::Panel::left("notes_side")
-                .show_separator_line(false)
-                .exact_size(220.0)
-                .resizable(false)
-                .frame(egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 8 }))
-                .show(ui, |ui| self.side(ui));
+            // The side menu's visible box: a row below it is reached by wheel-scrolling here.
+            self.side_box = Some(side.response.rect);
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme::card()).corner_radius(16).inner_margin(egui::Margin::symmetric(24, 16)))
-            .show(ui, |ui| self.body(ui));
+            .show(ui, |ui| {
+                if let Some(next) = self.body(ui, books, root.is_some(), narrow) {
+                    exit = Some(next);
+                }
+            });
         self.edit_ui(&ctx);
         self.labels_ui(&ctx);
         self.naming_ui(&ctx, root, &mut exit);
@@ -368,6 +332,8 @@ impl Notes {
             "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error,
             "noteDialog": self.editor.as_ref().map(|e| e.id.clone()), "newNotebookDialog": self.naming.is_some(),
             "draftOpen": self.draft_open, "draftList": self.draft_list,
+            "draftFocus": self.draft_focused,
+            "draftChars": self.draft_title.chars().count() + self.draft_text.chars().count(),
             "noteList": self.editor.as_ref().map(|e| e.list), "noteItems": self.editor.as_ref().map(|e| e.items.clone()), "undo": self.undo, "confirm": self.confirm.as_ref().map(Sure::name), "urlNotes": query_notes(), "notes": notes,
             "binned": self.book.as_ref().map(|b| b.count(State::Binned)),
             "archived": self.book.as_ref().map(|b| b.count(State::Archived)),
@@ -375,6 +341,14 @@ impl Notes {
             "view": match self.view { View::Notes => "notes", View::Archive => "archive", View::Bin => "bin" },
             "search": self.filter.search, "filterLabel": self.filter.label, "filterColour": self.filter.colour,
             "listMode": self.list_mode, "labelsDialog": self.labels_ui.is_some(),
+            "drawer": self.drawer, "wallScroll": self.wall_scroll,
+            "side": self.side_box.map(|r| [r.left(), r.top(), r.width(), r.height()]),
+            "notebooks": self.side_books.iter().map(|(id, name, count)| serde_json::json!({ "id": id, "name": book::title_of(name), "open": *id == self.id, "count": if *id == self.id { self.book.as_ref().map(|b| b.count(book::State::Active)) } else { *count } })).collect::<Vec<_>>(),
+            "top": self.top.map(|t| serde_json::json!({
+                "app": t.app,
+                "search": t.search.map(|r| [r.left(), r.top(), r.width(), r.height()]),
+                "panelEdge": t.panel_edge,
+            })),
         })
     }
 }
@@ -449,7 +423,7 @@ impl Home {
         let ctx = ui.ctx().clone();
         let photos = self.can_open_photos();
         let root = self.mine_root().map(str::to_string);
-        let books: Vec<(String, String)> = self.notebooks().into_iter().map(|f| (f.id.clone(), f.name.clone())).collect();
+        let books: Vec<BookRow> = self.notebooks().into_iter().map(|f| (f.id.clone(), f.name.clone(), f.notes)).collect();
         let Some(notes) = self.notes.as_mut() else { return };
         let leave = notes.ui(ui, photos, root.as_deref(), &books);
         if std::mem::take(&mut notes.relist) {

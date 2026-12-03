@@ -456,7 +456,7 @@ pub struct Suggest {
 impl Suggest {
     /// Call before the grid: Esc closes the suggestions only, it must not cancel the cell.
     pub fn before(&mut self, ctx: &egui::Context) {
-        if self.open.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if self.open.is_some() && starbase_design::typing::consume_escape(ctx) {
             self.escape = true;
         }
     }

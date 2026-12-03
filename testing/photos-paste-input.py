@@ -72,7 +72,8 @@ def remote(argv):
             s.wait_for(lambda: not s.snapshot("home.photos.loading"), secs=15)
             s.pg.mouse.move(700, 400); s.pg.mouse.wheel(0, 20000); time.sleep(1.2)  # bottom of the grid: empty space after the last row
             for xy in empty_xys(s):
-                if not (5 < xy[0] < 1270 and 80 < xy[1] < 700):
+                vp = s.pg.viewport_size or {'width': 1280, 'height': 720}
+                if not (5 < xy[0] < vp['width'] - 10 and 80 < xy[1] < vp['height'] - 20):
                     continue
                 s.right_click_xy(*xy)
                 if s.wait_for(lambda: bool(s.snapshot("home.photos.bgMenuOpen")) and "Copy" not in targets(s), secs=2):
@@ -102,18 +103,21 @@ def remote(argv):
             s.pg.context.grant_permissions(["clipboard-read", "clipboard-write"])
         photos_on(s)
         # 1. Seed: one picture through the Upload photos picker.
-        s.click_text("photos:new")
-        if not s.wait_for(lambda: "Upload photos" in targets(s), secs=10):
-            time.sleep(2)
-            s.click_text("photos:new")
-            s.wait_for(lambda: "Upload photos" in targets(s), secs=10)
         nbefore = len(names_here(s))
-        s.upload(png, target="Upload photos")
+        for _try in range(3):  # a click that opens no chooser closes the menu: open it again each time (chromium, prod 3 Dec)
+            s.click_text("photos:new")
+            if not s.wait_for(lambda: "Upload photos" in targets(s), secs=10):
+                continue
+            try:
+                s.upload(png, target="Upload photos", attempts=1); break
+            except AssertionError:
+                time.sleep(2)
         pasted = lambda: len([n for n in names_here(s) if n.startswith("Pasted image ")])
         seeded = s.wait_for(lambda: len(names_here(s)) > nbefore and "photos:tile:0" in targets(s), secs=30)
         check("1 seed picture", bool(seeded), f"names {nbefore} -> {len(names_here(s))}")
         # Filler so the grid overflows the window (the wheel smoke check needs something to scroll).
-        if len(names_here(s)) < 40:
+        n_seed = len(names_here(s))
+        if n_seed < 40:
             fill = s.pg.evaluate("""async ([f, seed, n]) => { let ok = 0;
               for (let i = 0; i < n; i++) { const w = 40, h = 30, c = document.createElement('canvas'); c.width = w; c.height = h;
                 const g = c.getContext('2d'); g.fillStyle = `rgb(${(seed*7+i*19)%256},${(i*37)%256},${(seed+i*53)%256})`; g.fillRect(0, 0, w, h);
@@ -124,7 +128,7 @@ def remote(argv):
               return ok; }""", [s.snapshot("home.photos.folder"), seed, 30])
             check("1b filler pictures uploaded", fill == 30, f"ok={fill}")
             s.pg.reload(); time.sleep(4); photos_on(s)
-            check("1c filler indexed and shown", bool(s.wait_for(lambda: pics(s) >= 40, secs=120)), f"count={pics(s)}")
+            check("1c filler indexed and shown", bool(s.wait_for(lambda: pics(s) >= n_seed + 30, secs=120)), f"count={pics(s)} want {n_seed + 30}")
         time.sleep(3)
         # 2. Ctrl+V with a picture on the computer's clipboard.
         n0 = pasted()
@@ -141,7 +145,21 @@ def remote(argv):
         photos_on(s)
         os_clip(png_bytes(seed + 2))
         print(br, "bg", targets(s).get("photos:bg"), "tile0", targets(s).get("photos:tile:0"), "last", [v for k, v in targets(s).items() if k.startswith("photos:tile:")][-1:], flush=True)
-        check("3a background menu opens", bg_menu(s))
+        # A full last row has no empty space to right-click (prod run 3 Dec: 32 pictures = 8 full rows of 4): top up one picture.
+        cols = len({round(v[0]) for k, v in targets(s).items() if k.startswith("photos:tile:")}) or 1
+        if pics(s) % cols == 0:
+            s.pg.evaluate("""async ([f, seed]) => { const c = document.createElement('canvas'); c.width = 40; c.height = 30;
+              const g = c.getContext('2d'); g.fillStyle = `rgb(${(seed*3)%256},90,160)`; g.fillRect(0, 0, 40, 30);
+              const b = await new Promise(r => c.toBlob(r, 'image/png'));
+              await fetch('api/files?folder=' + encodeURIComponent(f) + '&name=' + encodeURIComponent('fill-' + seed + '-extra.png') + '&as_is=1', {method: 'POST', body: b}); }""", [s.snapshot("home.photos.folder"), seed])
+            s.pg.reload(); time.sleep(4); photos_on(s); os_clip(png_bytes(seed + 2))
+            print(br, "topped up: columns", cols, "pictures now", pics(s), flush=True)
+        ok3a = bg_menu(s)
+        if not ok3a:
+            rs = [v for k, v in targets(s).items() if k.startswith("photos:tile:")]
+            print(br, "3a tiles", len(rs), "ys", sorted({round(v[1]) for v in rs}), "empty_xys", empty_xys(s), flush=True)
+            s.shot(f"{br}-3a-no-menu")
+        check("3a background menu opens", ok3a)
         pm0 = pasted()
         s.click_text("Paste")
         time.sleep(1.5)

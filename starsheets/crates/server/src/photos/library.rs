@@ -122,16 +122,16 @@ impl Journal {
     }
 }
 
-/// The seam to card 187: what moves when anyone's permissions may have changed. Until 187's
-/// own counter lands this is the listing cache's count (moves on every store write).
+/// What moves when anyone's permissions may have changed (card 187's counter: every saved
+/// share, Locked, folder, account or id-map change).
 pub fn perm_key() -> u64 {
-    crate::listcache::start()
+    sharing::access_gen()
 }
 
-/// The seam to card 187: who may see what (187 will hand out a kept one).
-fn access(a: &App, me: Option<&auth::User>) -> sharing::Access {
+/// Who may see what: card 187's kept view (no Locked pictures in the library list).
+fn access(a: &App, me: Option<&auth::User>) -> std::sync::Arc<sharing::Access> {
     super::give_mount_ids(&a.store);
-    sharing::Access::new(&a.store, a.auth, me)
+    sharing::Access::cached(&a.store, a.auth, me, false)
 }
 
 /// One listed picture: its index rowid, path and the reply row (stars and AI tags in).

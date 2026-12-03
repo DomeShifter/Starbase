@@ -1579,7 +1579,7 @@ impl Shell {
             self.flags.history = true;
         }
         // Escape leaves the version history, like its back arrow (the naming dialog takes its own Escape).
-        if self.history.open && !self.history.naming() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        if self.history.open && !self.history.naming() && starbase_design::typing::consume_escape(ctx) {
             self.history.close();
         }
         // Ctrl+Enter on a selected picture, shape or chart: Docs keeps the object and breaks the

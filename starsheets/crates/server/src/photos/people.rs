@@ -61,8 +61,11 @@ const MAX_NAME: usize = 80;
 /// and `groups_total` says how many there are, so none is ever hidden by the page size.
 const GROUPS_PAGE: usize = 300;
 const MAX_GROUPS_ASKED: usize = 100_000;
-/// The most "Same person?" questions in the list at once.
-const MAX_QUESTIONS: usize = 20;
+/// "Same person?" questions sent with one list; `?questions=N` asks for more (see all), and
+/// `questions_total` says how many there are.
+const QUESTIONS_PAGE: usize = 20;
+/// The most faces of the asked-about group a question shows.
+const GROUP_FACES: usize = 3;
 /// The most faces taken out in one go.
 const MAX_REMOVE: usize = 500;
 /// The most faces listed in each of "Ignored" and "Not faces".
@@ -108,8 +111,9 @@ pub async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, Stri
             blocking(app, move |a| in_photo(a, me, &id)).await
         }
         ("people", "GET", 2) => {
+            let qwant = q.get("questions").and_then(|n| n.parse::<usize>().ok()).unwrap_or(QUESTIONS_PAGE).clamp(QUESTIONS_PAGE, MAX_GROUPS_ASKED);
             let want = q.get("groups").and_then(|n| n.parse::<usize>().ok()).unwrap_or(GROUPS_PAGE).clamp(GROUPS_PAGE, MAX_GROUPS_ASKED);
-            blocking(app, move |a| list(a, me, owner, want)).await
+            blocking(app, move |a| list(a, me, owner, want, qwant)).await
         }
         ("people", "GET", 3) => {
             let id = p[2].clone();
@@ -239,7 +243,23 @@ pub(super) fn card(who: Who, pics: &BTreeSet<String>, cover: Option<Value>, name
     json!({"id": who.key(), "name": name, "count": pics.len(), "cover": cover})
 }
 
-fn list(a: &App, me: Option<auth::User>, owner: bool, want: usize) -> Answer {
+/// One "Same person?" question and what orders it.
+pub(super) struct Cand {
+    /// Pictures the asked-about group covers.
+    pub(super) count: usize,
+    /// How alike the group and the person are (-1 when unknown).
+    pub(super) sim: f32,
+    pub(super) face: i64,
+    pub(super) q: Value,
+}
+
+/// Biggest group first, then the closest match, then the lowest face id, so the order (and the
+/// pages) stay the same between asks.
+pub(super) fn order_questions(c: &mut [Cand]) {
+    c.sort_by(|x, y| y.count.cmp(&x.count).then_with(|| y.sim.total_cmp(&x.sim)).then_with(|| x.face.cmp(&y.face)));
+}
+
+fn list(a: &App, me: Option<auth::User>, owner: bool, want: usize, qwant: usize) -> Answer {
     let s = svc(a)?;
     let vis = visible(a, &s, &me);
     let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
@@ -247,19 +267,47 @@ fn list(a: &App, me: Option<auth::User>, owner: bool, want: usize) -> Answer {
         .with_db(|ix| Ok::<_, rusqlite::Error>((faces::faces(ix, &model)?, faces::people(ix, user(&me))?)))
         .map_err(|_| error(500, "couldn't read the faces"))?;
     let groups = entries(&all, &vis);
-    // "Same person?": one per group (or loose face) and person, while the person shows.
-    let mut questions = Vec::new();
+    // "Same person?": one per group (or loose face) and person, while the person shows. Biggest
+    // group first, the closest match first among equals (see [`order_questions`]).
+    let means = s.with_db(|ix| faces::means(ix, &model, &|t: &str| vis.contains_key(t))).map_err(|_| error(500, "couldn't read the faces"))?;
+    let mut in_group: HashMap<i64, Vec<&Face>> = HashMap::new();
+    for f in all.iter().filter(|f| f.person.is_none()) {
+        if let Some(g) = f.grp {
+            in_group.entry(g).or_default().push(f);
+        }
+    }
+    let mut cands = Vec::new();
     let mut asked = std::collections::HashSet::new();
     for f in &all {
         let (None, Some(p)) = (f.person, f.suggest) else { continue };
         let Some(Some(b)) = groups.get(&Who::Person(p)).map(|g| g.1.clone()) else { continue };
         let Some(a) = face_json(f, &vis) else { continue };
-        if questions.len() < MAX_QUESTIONS && asked.insert((f.grp.unwrap_or(-f.id), p)) {
+        if asked.insert((f.grp.unwrap_or(-f.id), p)) {
             // How many pictures the asked-about group (or loose face) is in: "14 pictures".
-            let count = Who::of(f).and_then(|w| groups.get(&w)).map_or(1, |g| g.0.len());
-            questions.push(json!({"face": f.id, "person": Who::Person(p).key(), "name": names.get(&p).cloned().unwrap_or_default(), "count": count, "a": a, "b": b}));
+            let who = Who::of(f);
+            let count = who.and_then(|w| groups.get(&w)).map_or(1, |g| g.0.len());
+            let sim = match (who.and_then(|w| means.get(&w)), means.get(&Who::Person(p))) {
+                (Some(x), Some(y)) => faces::similarity(x, y),
+                _ => -1.0,
+            };
+            // Up to three faces of the group: the asked one, then others of it.
+            let more: Vec<Value> = f
+                .grp
+                .and_then(|g| in_group.get(&g))
+                .into_iter()
+                .flatten()
+                .filter(|o| o.id != f.id)
+                .filter_map(|o| face_json(o, &vis))
+                .take(GROUP_FACES - 1)
+                .collect();
+            let q = json!({"face": f.id, "person": Who::Person(p).key(), "name": names.get(&p).cloned().unwrap_or_default(), "count": count, "a": a, "more": more, "b": b});
+            cands.push(Cand { count, sim, face: f.id, q });
         }
     }
+    let questions_total = cands.len();
+    order_questions(&mut cands);
+    cands.truncate(qwant);
+    let questions: Vec<Value> = cands.into_iter().map(|c| c.q).collect();
     let mut named = Vec::new();
     let mut unnamed = Vec::new();
     for (who, (pics, cover)) in groups {
@@ -293,6 +341,7 @@ fn list(a: &App, me: Option<auth::User>, owner: bool, want: usize) -> Answer {
     v["groups"] = Value::Array(unnamed);
     v["groups_total"] = json!(groups_total);
     v["questions"] = Value::Array(questions);
+    v["questions_total"] = json!(questions_total);
     Ok(v)
 }
 

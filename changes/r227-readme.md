@@ -1,0 +1,1 @@
+- The README and the public install text now describe Starbase in its own words, without comparing it to another company's products.

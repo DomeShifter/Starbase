@@ -9,21 +9,24 @@ wall / list switch; then what is on disk, and a reload."""
 import argparse
 from pathlib import Path
 import sys
-from uuid import uuid4
 
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
-from starbase_ui import Session, ship_and_run
+from notes_common import open_session
 
 
-def check(browser, testn):
-    with Session(browser, testn=testn) as s:
-        s.sign_in()
+def check(browser):
+    with open_session(browser) as s:
         s.open("drive")
         nt = lambda: s.snapshot("home.notes") or {}
         notes = lambda: nt().get("notes") or []
         titles = lambda: [n["title"] for n in notes()]
         saved = lambda: nt().get("open") and not nt().get("dirty") and not nt().get("pending") and not nt().get("error")
-        tag = uuid4().hex[:6]
+        tag = s.unique("n")
+        def side():
+            """The side menu's visible box (x0, y0, x1, y1): rows below it are wheel-scrolled into view there."""
+            r = nt().get("side")
+            assert r, f"no side box in the notes snapshot: {nt()}"
+            return (r[0], r[1], r[0] + r[2], r[1] + r[3])
         A, B, C = f"Alpha {tag}", f"Beta {tag}", f"Gamma {tag}"
         at = lambda title: titles().index(title)
         clear = lambda: s.click_text("notes:filter-clear")
@@ -39,11 +42,8 @@ def check(browser, testn):
         assert notes() == [] and nt()["view"] == "notes" and nt()["labels"] == []
         s.pg.wait_for_timeout(800)
         s.shot(f"empty-wall-{browser}")
-        s.click_text("notes:filter-label")
-        s.pg.wait_for_timeout(600)
-        s.shot(f"no-labels-menu-{browser}")
-        s.click_text("notes:filter-label")
-        s.pg.wait_for_timeout(400)
+        # Labels live in the side menu (card 125): a new notebook lists none, only "Edit labels".
+        s.shot(f"no-labels-side-menu-{browser}")
 
         # 1. Three notes (A has "milk" in its text, so search can find it).
         for title, text in [(A, "oat milk"), (B, "second"), (C, "third")]:
@@ -91,9 +91,9 @@ def check(browser, testn):
         assert notes()[at(A)]["labels"] == ["Home"], "another note's labels must not change"
 
         # 4. The left panel's label view, and a note written while a label is picked gets it.
-        s.click_text("notes:nav:label:0")
+        s.click_text("notes:nav:label:0", clip=side())
         assert s.wait_for(lambda: nt()["filterLabel"] == "Home" and sorted(titles()) == sorted([A, C])), f"label view: {titles()}"
-        s.click_text("notes:nav:label:0")
+        s.click_text("notes:nav:label:0", clip=side())
         assert s.wait_for(lambda: nt()["filterLabel"] is None and len(notes()) == 3), "clicking the label again shows everything"
 
         # 5. Search, label filter and colour filter.
@@ -104,8 +104,7 @@ def check(browser, testn):
         type_in("notes:search", "work")
         assert s.wait_for(lambda: titles() == [B]), f"search finds a label name: {titles()}"
         clear()
-        s.click_text("notes:filter-label")
-        s.click_text("notes:filter-label:1")
+        s.click_text("notes:nav:label:1", clip=side())
         assert s.wait_for(lambda: nt()["filterLabel"] == "School" and notes() == []), "School has no notes"
         clear()
         s.click_text(f"notes:card:{at(C)}:title", button=3)
@@ -184,13 +183,13 @@ def check(browser, testn):
         type_in("notes:new-title", f"Last {tag}")
         s.click_text("notes:add")
         assert s.wait_for(lambda: titles() == [f"Last {tag}"] and saved())
-        s.click_text("notes:layout")
+        s.click_text("notes:layout:0")
         assert s.wait_for(lambda: nt()["listMode"] is True), "list switch"
         s.click_text(f"notes:card:0:title")
         assert s.wait_for(lambda: nt().get("noteDialog")), "a card in the list opens"
         s.click_text("notes:note-done")
         s.shot(f"notes-labels-list-{browser}")
-        s.click_text("notes:layout")
+        s.click_text("notes:layout:1")
         assert s.wait_for(lambda: nt()["listMode"] is False)
         s.shot(f"notes-labels-wall-{browser}")
 
@@ -207,10 +206,9 @@ def check(browser, testn):
         return book, tag
 
 
-def bob_sees_nothing(browser, testn, book, tag):
+def bob_sees_nothing(browser, book, tag):
     """A second user never sees ada's notebook or its notes and labels."""
-    with Session(browser, testn=testn) as b:
-        b.sign_in(user="bob")
+    with open_session(browser) as b:
         r = b.pg.request.get(f"{b.base}/api/files/{book}")
         assert r.status in (403, 404) and tag not in r.text() and "Home" not in r.text(), f"bob read ada's notebook: {r.status}"
         b.open("drive")
@@ -220,11 +218,7 @@ def bob_sees_nothing(browser, testn, book, tag):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--testn", type=int, required=True)
     parser.add_argument("--browser", choices=("chromium", "firefox"))
-    parser.add_argument("--remote", action="store_true")
     args = parser.parse_args()
-    if not args.remote:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/notes-labels-input", env="set -o pipefail &&", shots_to=str(Path.home() / ".cache/starbase-shots/nt89")))
     for browser in [args.browser] if args.browser else ["chromium", "firefox"]:
-        bob_sees_nothing(browser, args.testn, *check(browser, args.testn))
+        bob_sees_nothing(browser, *check(browser))

@@ -109,7 +109,7 @@ impl PhotoMode {
                 self.people_post_quiet(ctx, store, &format!("api/photos/people/{}/ignore", c.id));
             }
             self.alb.ppl.many.close();
-        } else if b[2].clicked() || (self.alb.ppl.many.keep.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+        } else if b[2].clicked() || (self.alb.ppl.many.keep.is_none() && starbase_design::typing::escape_pressed(ctx)) {
             self.alb.ppl.many.close();
         }
         self.many_dialog(ctx, store, &cards);
@@ -154,7 +154,7 @@ impl PhotoMode {
             let body = json!({"ids": ids, "into": kept.id});
             self.merge_call(ctx, store, "api/photos/people/merge".into(), body, move |v| Got::Merged(v, words, name));
             self.alb.ppl.many.close();
-        } else if cancel || close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        } else if cancel || close || starbase_design::typing::escape_pressed(ctx) {
             self.alb.ppl.many.keep = None;
         }
     }
@@ -171,7 +171,7 @@ impl PhotoMode {
         house::target(ctx, "people:select-cancel", b[1].rect);
         if b[0].clicked() {
             self.alb.ppl.confirm = Some(self.alb.ppl.selected.iter().copied().collect());
-        } else if b[1].clicked() || (self.alb.ppl.confirm.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+        } else if b[1].clicked() || (self.alb.ppl.confirm.is_none() && starbase_design::typing::escape_pressed(ctx)) {
             self.alb.ppl.selected.clear();
             self.alb.ppl.picking = false;
         }

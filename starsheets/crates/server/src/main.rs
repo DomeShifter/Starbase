@@ -303,6 +303,34 @@ fn named_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     })
 }
 
+/// Card 187: requests use the file ids kept in memory, so files put in or taken out by hand (over
+/// the network share) are found by a walk every few minutes (`STARBASE_REWALK_SECS`, default 180,
+/// 0 = never). The walk itself runs WITHOUT the store lock and at idle disk priority; only the
+/// differences are applied under the lock, each checked again first.
+fn rewalk_in_background(app: Shared) {
+    let secs = std::env::var("STARBASE_REWALK_SECS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(180);
+    if secs == 0 {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("rewalk".into()).spawn(move || {
+        // Idle I/O class for this thread only (ioprio_set, IOPRIO_WHO_PROCESS with tid 0 = me).
+        // SAFETY: a plain syscall with integer arguments; failure only leaves the default priority.
+        unsafe {
+            libc::syscall(libc::SYS_ioprio_set, 1, 0, 3 << 13);
+        }
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(secs));
+            let (files, folders) = app.store.walk();
+            let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
+            match app.store.rewalk_merge(&files, &folders) {
+                Ok(true) => listcache::changed(),
+                Ok(false) => {}
+                Err(e) => eprintln!("background walk: {e}"),
+            }
+        }
+    });
+}
+
 /// Runs account work (Argon2 is slow) off the async threads, under the store lock.
 async fn blocking<T: Send + 'static>(app: &Shared, f: impl FnOnce(&App) -> T + Send + 'static) -> Option<T> {
     let app = app.clone();
@@ -3072,6 +3100,7 @@ async fn serve() {
         eprintln!("Can't use the folder {}: {e}", app.store.root.display());
         std::process::exit(1);
     }
+    rewalk_in_background(app.clone());
     println!("Starbase server {}: {} on :{port}, keeping {} versions", env!("CARGO_PKG_VERSION"), app.store.root.display(), app.store.keep);
     if !auth {
         println!("Sign-in is OFF (STARBASE_AUTH=off): anyone who can reach this port can read and change every file.");
@@ -3251,8 +3280,11 @@ mod tests {
         (app, ip, cookie_of(&g))
     }
 
-    fn totp_for(secret: &str, ahead: u64) -> String {
-        format!("{:06}", twostep::code_at(&twostep::unbase32(secret), (store::now() / 30.0) as u64 + ahead))
+    /// The code for a fixed 30-second step. A test takes `base` ONCE at its start and builds every code
+    /// from it, so the clock rolling into the next window mid-test cannot change which step a code is for
+    /// (the server accepts one step either side, so a code from `base` or `base + 1` stays valid).
+    fn totp_for(secret: &str, base: u64, ahead: u64) -> String {
+        format!("{:06}", twostep::code_at(&twostep::unbase32(secret), base + ahead))
     }
 
     #[tokio::test]
@@ -3276,6 +3308,7 @@ mod tests {
     #[tokio::test]
     async fn two_step_sign_in() {
         let (app, ip, boss) = owned().await;
+        let base = (store::now() / 30.0) as u64;
         assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": "ann", "name": "Ann", "password": "annpassword"})).await.status, 200);
         assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": "bob", "name": "Bob", "password": "bobpassword"})).await.status, 200);
         let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
@@ -3287,7 +3320,7 @@ mod tests {
         // Not on until a right code confirms it.
         assert_eq!(post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await.status, 200);
         assert_eq!(post(&app, &ip, "/api/me/2fa/on", &ann, json!({"code": "000000"})).await.status, 400, "wrong code refused");
-        let on = post(&app, &ip, "/api/me/2fa/on", &ann, json!({"code": totp_for(&secret, 0)})).await;
+        let on = post(&app, &ip, "/api/me/2fa/on", &ann, json!({"code": totp_for(&secret, base, 0)})).await;
         assert_eq!(on.status, 200, "{:?}", on.json);
         let backups: Vec<String> = on.json["backup_codes"].as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect();
         assert_eq!(backups.len(), 10);
@@ -3304,10 +3337,10 @@ mod tests {
         assert_eq!((g.status, g.json["two_step"].as_bool()), (401, Some(true)), "password alone no longer signs in");
         assert!(g.headers.get(header::SET_COOKIE).is_none());
         assert_eq!(login(Some("123456".into())).await.status, 401, "wrong code");
-        assert_eq!(login(Some(totp_for(&secret, 0))).await.status, 401, "the code used to turn it on is spent");
-        let g = login(Some(totp_for(&secret, 1))).await;
+        assert_eq!(login(Some(totp_for(&secret, base, 0))).await.status, 401, "the code used to turn it on is spent");
+        let g = login(Some(totp_for(&secret, base, 1))).await;
         assert_eq!(g.status, 200, "{:?}", g.json);
-        assert_eq!(login(Some(totp_for(&secret, 1))).await.status, 401, "replay in the same step refused");
+        assert_eq!(login(Some(totp_for(&secret, base, 1))).await.status, 401, "replay in the same step refused");
         // A backup code works once.
         assert_eq!(login(Some(backups[0].clone())).await.status, 200);
         assert_eq!(login(Some(backups[0].clone())).await.status, 401, "a backup code is used up");
@@ -3319,7 +3352,7 @@ mod tests {
         assert_eq!(login(None).await.status, 200, "off again");
         let ann = cookie_of(&login(None).await);
         let secret = post(&app, &ip, "/api/me/2fa/start", &ann, json!({})).await.json["secret"].as_str().unwrap().to_string();
-        assert_eq!(post(&app, &ip, "/api/me/2fa/on", &ann, json!({"code": totp_for(&secret, 0)})).await.status, 200);
+        assert_eq!(post(&app, &ip, "/api/me/2fa/on", &ann, json!({"code": totp_for(&secret, base, 0)})).await.status, 200);
         assert_eq!(send(&app, &ip, "DELETE", "/api/users/2fa?username=ann", &ann, &[], vec![]).await.status, 403, "only the owner");
         assert_eq!(send(&app, &ip, "DELETE", "/api/users/2fa?username=ann", &boss, &[], vec![]).await.status, 200);
         assert_eq!(login(None).await.status, 200, "the owner turned it off");

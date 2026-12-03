@@ -404,7 +404,7 @@ impl Share {
                 None => {}
             }
         });
-        if close || cancel || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if close || cancel || starbase_design::typing::consume_escape(ctx) {
             self.open = false;
         } else if save && !self.busy {
             self.busy = true;

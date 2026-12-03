@@ -91,6 +91,25 @@ pub fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
+/// Brings an id map in line with the paths a walk found: new paths get ids, gone ones drop.
+/// Ids inside extra folders always stay (those are never walked; their folder hands them out).
+/// `still` re-checks one difference on disk before it is applied (the background walk); a
+/// difference it says is no longer true is skipped. Returns whether the map changed.
+fn reconcile(ids: &mut Index, found: &[String], still: impl Fn(&str) -> bool) -> bool {
+    let present: BTreeSet<&str> = found.iter().map(String::as_str).collect();
+    let before = ids.len();
+    ids.retain(|_, path| present.contains(path.as_str()) || crate::mounts::private_path(path) || !still(path));
+    let mut changed = ids.len() != before;
+    let known: BTreeSet<String> = ids.values().cloned().collect();
+    for path in present.iter().filter(|p| !known.contains(**p)) {
+        if still(path) {
+            ids.insert(random_hex(8), path.to_string());
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     rand::fill(&mut buf[..]);
@@ -445,6 +464,7 @@ fn binned_sidecar(bin: &Path, name: &str) -> PathBuf {
 /// finish ([`Store::finish_restore_copy`]).
 pub static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+mod snap;
 mod transfer;
 
 /// The hidden Bin at the top of a server folder (a NAS share mounted at
@@ -458,6 +478,64 @@ pub const SHARE_BIN: &str = ".starbase-bin";
 pub fn share_of(relpath: &str) -> Option<String> {
     let parts: Vec<&str> = relpath.split('/').collect();
     (parts.len() > 3 && parts[1] == crate::mounts::DIRECTORY).then(|| parts[..3].join("/"))
+}
+
+/// A Notes notebook (card 125): a `.notes` file.
+fn is_notebook(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("notes"))
+}
+
+/// The biggest notebook the Notes app opens (25 MB); bigger files get no count.
+const NOTEBOOK_MAX: u64 = 25 * 1024 * 1024;
+
+/// A notebook row gets "notes": its active-note count (Notes side menu).
+fn add_notebook_count(row: &mut Value, path: &str, full: &Path, version: &str, len: u64) {
+    if is_notebook(path)
+        && let Some(n) = notebook_count(full, version, len)
+    {
+        row["notes"] = json!(n);
+    }
+}
+
+/// How many active notes (not archived, not in the Bin) a notebook holds, for the count on every
+/// notebook in the Notes side menu, so the file list carries a number, never note bodies. Read
+/// once per file version and remembered, so listing again costs a map lookup.
+fn notebook_count(full: &Path, version: &str, len: u64) -> Option<usize> {
+    type Seen = HashMap<PathBuf, (String, Option<usize>)>;
+    static SEEN: std::sync::LazyLock<std::sync::Mutex<Seen>> = std::sync::LazyLock::new(Default::default);
+    if len > NOTEBOOK_MAX {
+        return None;
+    }
+    if let Some((v, n)) = SEEN.lock().ok()?.get(full)
+        && v == version
+    {
+        return *n;
+    }
+    let n = fs::read(full).ok().and_then(|b| count_active_notes(&b));
+    let mut seen = SEEN.lock().ok()?;
+    if seen.len() > 4096 {
+        seen.clear();
+    }
+    seen.insert(full.to_path_buf(), (version.to_string(), n));
+    n
+}
+
+/// Active notes in a notebook file's bytes: a note without a "state" is active (the app's
+/// default). None when it isn't a notebook.
+fn count_active_notes(bytes: &[u8]) -> Option<usize> {
+    #[derive(serde::Deserialize)]
+    struct Note {
+        #[serde(default)]
+        state: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Book {
+        format: u32,
+        #[serde(default)]
+        notes: Vec<Note>,
+    }
+    let book: Book = serde_json::from_slice(bytes).ok()?;
+    (book.format > 0).then(|| book.notes.iter().filter(|n| n.state.as_deref().is_none_or(|s| s == "active")).count())
 }
 
 #[cfg(test)]
@@ -734,42 +812,129 @@ impl Store {
         let mut tmp = path.as_os_str().to_owned();
         tmp.push(".tmp");
         fs::write(&tmp, serde_json::to_vec_pretty(data).unwrap_or_default())?;
-        fs::rename(&tmp, path)
+        // Every saved setting (shares, Locked, extra folders, accounts, the id maps) may change
+        // what someone may see: cached permission views built before it are not used again.
+        snap::forget(path);
+        fs::rename(&tmp, path)?;
+        // After the rename: a view built between a bump and the rename would hold the old file.
+        crate::sharing::bump_access_gen();
+        Ok(())
+    }
+
+    fn read_ids(&self, path: &Path) -> Index {
+        self.load_json(path).into_iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string()))).collect()
     }
 
     fn load_index(&self) -> Index {
-        self.load_json(&self.index_path()).into_iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string()))).collect()
+        (*self.index()).clone()
     }
 
     fn save_index(&self, index: &Index) -> io::Result<()> {
-        self.save_json(&self.index_path(), &json!(index))
+        let path = self.index_path();
+        self.save_json(&path, &json!(index))?;
+        snap::put(&path, index.clone());
+        Ok(())
     }
 
     fn load_folders(&self) -> Index {
-        self.load_json(&self.folders_path()).into_iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string()))).collect()
+        (*self.folder_index()).clone()
     }
 
     fn save_folders(&self, folders: &Index) -> io::Result<()> {
-        self.save_json(&self.folders_path(), &json!(folders))
+        let path = self.folders_path();
+        self.save_json(&path, &json!(folders))?;
+        snap::put(&path, folders.clone());
+        Ok(())
+    }
+
+    /// The file ids ({id: path}) as last saved, from memory (card 187): no walk. Files put in
+    /// by hand since the last walk have no id yet; gone ones still do (every open checks the
+    /// file with `safe_file`). [`Self::synced_index`] walks and brings it in line.
+    pub fn index(&self) -> std::sync::Arc<Index> {
+        let path = self.index_path();
+        snap::get(&path, || self.read_ids(&path))
+    }
+
+    /// The folder ids as last saved, from memory, like [`Self::index`].
+    pub fn folder_index(&self) -> std::sync::Arc<Index> {
+        let path = self.folders_path();
+        snap::get(&path, || self.read_ids(&path))
+    }
+
+    /// Brings the file ids in line with a walk's `files`: new files get ids, gone ones drop
+    /// (ids inside extra folders stay: those are never walked). Saves when anything changed.
+    fn reconcile_files(&self, index: &mut Index, files: &[String], why: &str) -> io::Result<bool> {
+        let changed = reconcile(index, files, |_| true);
+        if changed {
+            self.save_index(index)?;
+        }
+        if snap::timing() {
+            eprintln!("walk ids files={} saved={} why={why}", files.len(), if changed { "yes" } else { "no" });
+        }
+        Ok(changed)
+    }
+
+    fn reconcile_folders(&self, ids: &mut Index, folders: &[String], why: &str) -> io::Result<bool> {
+        let changed = reconcile(ids, folders, |_| true);
+        if changed {
+            self.save_folders(ids)?;
+        }
+        if snap::timing() {
+            eprintln!("walk ids folders={} saved={} why={why}", folders.len(), if changed { "yes" } else { "no" });
+        }
+        Ok(changed)
+    }
+
+    /// The background walk (card 187): `files` and `folders` come from a [`Self::walk`] made
+    /// WITHOUT the store lock (it is slow on a network share); this part runs under the lock and
+    /// only applies differences that are still true now, each checked again on disk, so a walk
+    /// that raced a move or an upload never undoes it. Returns whether anything changed.
+    pub fn rewalk_merge(&self, files: &[String], folders: &[String]) -> io::Result<bool> {
+        let mut index = self.load_index();
+        let walked: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+        let file_now = |p: &str| fs::symlink_metadata(self.full(p)).is_ok_and(|m| m.is_file());
+        let mut changed = reconcile(&mut index, files, |p| file_now(p) == walked.contains(p));
+        if changed {
+            self.save_index(&index)?;
+        }
+        {
+            let mut ids = self.load_folders();
+            let dir_now = |p: &str| fs::symlink_metadata(self.full(p)).is_ok_and(|m| m.is_dir());
+            let walked: BTreeSet<&str> = folders.iter().map(String::as_str).collect();
+            let c = reconcile(&mut ids, folders, |p| dir_now(p) == walked.contains(p));
+            if c {
+                self.save_folders(&ids)?;
+            }
+            changed |= c;
+        }
+        Ok(changed)
+    }
+
+    /// Gives ids to `paths` that are files on disk now but have none yet (card 187): Photos
+    /// calls this for pictures its own scan found, so a picture copied in by hand is usable in
+    /// Photos as soon as it is scanned, not only after the next background walk. Only adds,
+    /// never drops. Call under the store lock. Returns whether anything changed.
+    pub fn add_ids(&self, paths: &[String]) -> io::Result<bool> {
+        let mut index = self.load_index();
+        let known: BTreeSet<String> = index.values().cloned().collect();
+        let mut changed = false;
+        for p in paths {
+            if !known.contains(p) && fs::symlink_metadata(self.full(p)).is_ok_and(|m| m.is_file()) {
+                index.insert(random_hex(8), p.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_index(&index)?;
+        }
+        Ok(changed)
     }
 
     /// Folder ids ({id: path}), in line with the folder tree, as `synced_index` does for files.
     pub fn synced_folders(&self) -> io::Result<Index> {
         let mut ids = self.load_folders();
         let (_, folders) = self.walk();
-        let present: BTreeSet<String> = folders.into_iter().collect();
-        let before = ids.len();
-        // Ids inside extra folders were given when the folder was opened (never walked here).
-        ids.retain(|_, path| present.contains(path) || crate::mounts::private_path(path));
-        let mut changed = ids.len() != before;
-        let known: BTreeSet<String> = ids.values().cloned().collect();
-        for path in present.difference(&known) {
-            ids.insert(random_hex(8), path.clone());
-            changed = true;
-        }
-        if changed {
-            self.save_folders(&ids)?;
-        }
+        self.reconcile_folders(&mut ids, &folders, "synced_folders")?;
         Ok(ids)
     }
 
@@ -793,7 +958,11 @@ impl Store {
     /// Same order as Python's os.walk with sorted folders.
     pub fn walk(&self) -> (Vec<String>, Vec<String>) {
         let (mut files, mut folders) = (Vec::new(), Vec::new());
+        let t = std::time::Instant::now();
         self.walk_dir("", &mut files, &mut folders);
+        if snap::timing() {
+            eprintln!("walk files={} folders={} ms={}", files.len(), folders.len(), t.elapsed().as_millis());
+        }
         (files, folders)
     }
 
@@ -858,10 +1027,13 @@ impl Store {
                 id
             });
             let (secs, ns) = mtime(&m);
-            out.push(json!({
+            let version = format!("{ns:x}-{:x}", m.len());
+            let mut row = json!({
                 "id": id, "name": base_of(path), "folder": parent_of(path), "modified": secs,
-                "size": m.len(), "version": format!("{ns:x}-{:x}", m.len()),
-            }));
+                "size": m.len(), "version": version,
+            });
+            add_notebook_count(&mut row, path, &self.full(path), &version, m.len());
+            out.push(row);
         }
         if changed {
             self.save_index(index)?;
@@ -977,6 +1149,24 @@ impl Store {
         true
     }
 
+    /// [`Self::safe_file`] for a path taken from the snapshot (`index()`), which holds only what
+    /// [`Self::walk`] or a create/upload recorded as a plain, non-hidden, non-linked file. The
+    /// file's own type is that recorded entry, so no per-file call is made (over a NAS share each
+    /// `lstat` costs ~0.1 ms, 19k pictures = seconds, card 187). Only the folder part is checked,
+    /// once per folder. Reads still go through [`Self::open_safe`], which re-checks the file.
+    pub fn safe_listed_in(&self, relpath: &str, dirs: &mut std::collections::HashMap<String, bool>) -> bool {
+        if relpath.split('/').any(|p| p.is_empty() || p.starts_with('.')) {
+            return false;
+        }
+        let parent = parent_of(relpath);
+        if let Some(c) = dirs.get(&parent) {
+            return *c;
+        }
+        let c = self.no_links(&parent) && !(!self.spaces && crate::mounts::private_path(relpath));
+        dirs.insert(parent, c);
+        c
+    }
+
     /// The file at `relpath` on disk, if it is a plain file reached without any symbolic link
     /// (never a pipe, never a hidden one). Every file read or written by id is checked with this
     /// ([`Self::path_of`]); reads open it with [`Self::open_safe`].
@@ -1051,18 +1241,7 @@ impl Store {
     pub fn synced_index(&self) -> io::Result<Index> {
         let mut index = self.load_index();
         let (files, _) = self.walk();
-        let present: BTreeSet<String> = files.into_iter().collect();
-        let before = index.len();
-        index.retain(|_, path| present.contains(path) || crate::mounts::private_path(path));
-        let mut changed = index.len() != before;
-        let known: BTreeSet<String> = index.values().cloned().collect();
-        for path in present.difference(&known) {
-            index.insert(random_hex(8), path.clone());
-            changed = true;
-        }
-        if changed {
-            self.save_index(&index)?;
-        }
+        self.reconcile_files(&mut index, &files, "synced_index")?;
         Ok(index)
     }
 
@@ -1385,7 +1564,9 @@ impl Store {
     /// Answers one /api/ request (after the login check). `p` = path parts after "api".
     pub fn route(&self, method: &str, p: &[String], q: &HashMap<String, String>, if_match: Option<&str>, body: &[u8]) -> R<Reply> {
         fs::create_dir_all(self.meta())?;
-        let mut index = self.synced_index()?;
+        // The ids from memory (card 187): the whole-tree list below walks and brings them in line;
+        // nothing else needs a walk per request.
+        let mut index = self.load_index();
         let head = p.first().map(String::as_str);
         match head {
             Some("files") => self.route_files(method, p, q, if_match, body, &mut index),
@@ -1428,6 +1609,15 @@ impl Store {
         }
         if p.len() == 1 && method == "GET" {
             let (mut files, mut folders) = self.walk();
+            // This walk also brings the ids in line (one walk for the list, not three).
+            self.reconcile_files(index, &files, "list")?;
+            let folder_ids = if self.spaces {
+                let mut ids = self.load_folders();
+                self.reconcile_folders(&mut ids, &folders, "list")?;
+                Some(ids)
+            } else {
+                None
+            };
             if !self.spaces {
                 files.retain(|path| !crate::mounts::private_path(path));
                 folders.retain(|path| !crate::mounts::private_path(path));
@@ -1437,14 +1627,18 @@ impl Store {
             for path in &files {
                 let m = fs::metadata(self.full(path))?;
                 let (secs, ns) = mtime(&m);
-                out.push(json!({
+                let version = format!("{ns:x}-{:x}", m.len());
+                let mut row = json!({
                     "id": by_path.get(path).map(|s| s.as_str()).unwrap_or(""),
                     "name": base_of(path), "folder": parent_of(path), "modified": secs,
-                    "size": m.len(), "version": format!("{ns:x}-{:x}", m.len()),
-                }));
+                    "size": m.len(), "version": version,
+                });
+                // card 125: the full list (Drive, Notes side menu) carries the count too, not only the lazy one
+                add_notebook_count(&mut row, path, &self.full(path), &version, m.len());
+                out.push(row);
             }
-            if self.spaces {
-                let by_path: HashMap<String, String> = self.synced_folders()?.into_iter().map(|(id, path)| (path, id)).collect();
+            if let Some(ids) = folder_ids {
+                let by_path: HashMap<String, String> = ids.into_iter().map(|(id, path)| (path, id)).collect();
                 return ok(json!({"files": out, "folders": folders, "folder_ids": by_path}));
             }
             return ok(json!({"files": out, "folders": folders}));
@@ -1688,7 +1882,14 @@ impl Store {
             if self.spaces && parent.is_empty() {
                 return Err(Bad::new(400, "Folders go inside someone's own folder."));
             }
-            return Ok(Reply::Json(json!({"path": self.claim_folder(&parent, qs(q, "name"))?}), 201));
+            let made = self.claim_folder(&parent, qs(q, "name"))?;
+            // Card 187: no walk per request, so the new folder gets its id now (write-through).
+            let mut ids = self.load_folders();
+            if !ids.values().any(|p| *p == made) {
+                ids.insert(random_hex(8), made.clone());
+                self.save_folders(&ids)?;
+            }
+            return Ok(Reply::Json(json!({"path": made}), 201));
         }
         let path = rel(qs(q, "path"))?;
         if path.is_empty() {
@@ -2139,6 +2340,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn card125_notebook_count_is_active_notes_and_follows_the_file_version() {
+        let book = br#"{"format":1,"notes":[{"id":"a","text":"long body"},{"id":"b","state":"active"},{"id":"c","state":"archived"},{"id":"d","state":"binned"}]}"#;
+        assert_eq!(count_active_notes(book), Some(2), "archived and binned notes are not counted");
+        assert_eq!(count_active_notes(br#"{"format":1}"#), Some(0));
+        assert_eq!(count_active_notes(br#"{"format":0,"notes":[]}"#), None, "not a notebook");
+        assert_eq!(count_active_notes(b"not json"), None);
+        assert!(is_notebook("ada/Home.notes") && is_notebook("ada/Home.NOTES") && !is_notebook("ada/notes.txt"));
+        let dir = std::env::temp_dir().join(format!("card125-count-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Home.notes");
+        fs::write(&file, book).unwrap();
+        assert_eq!(notebook_count(&file, "v1", book.len() as u64), Some(2));
+        fs::write(&file, br#"{"format":1,"notes":[]}"#).unwrap();
+        assert_eq!(notebook_count(&file, "v1", 1), Some(2), "same version: the remembered count");
+        assert_eq!(notebook_count(&file, "v2", 1), Some(0), "a new version is counted again");
+        assert_eq!(notebook_count(&file, "v3", NOTEBOOK_MAX + 1), None, "too big to open: no count");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn names() {
         assert_eq!(clean_name(Some("  a/b:c?.xlsx. ")), "a-b-c-.xlsx");
         assert_eq!(clean_name(None), "Untitled spreadsheet");
@@ -2365,6 +2586,24 @@ mod tests {
         let store = Store { root: dir.clone(), keep: 3, spaces: false };
         let id = store.synced_index().unwrap().keys().next().unwrap().clone();
         (dir, store, id)
+    }
+
+    #[test]
+    fn card125_full_file_list_carries_the_notebook_count() {
+        // The Notes side menu reads the full "GET files" list (not the lazy folder one): measured
+        // 2026-12-03, the count only reached the lazy list, so every notebook showed none.
+        let dir = std::env::temp_dir().join(format!("card125-list-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Home.notes"), br#"{"format":1,"notes":[{"id":"a"},{"id":"b","state":"archived"},{"id":"c"}]}"#).unwrap();
+        fs::write(dir.join("a.xlsx"), b"x").unwrap();
+        let store = Store { root: dir.clone(), keep: 3, spaces: false };
+        let (code, v) = call(&store, "GET", "files");
+        assert_eq!(code, 200, "{v}");
+        let rows = v["files"].as_array().unwrap();
+        let row = |n: &str| rows.iter().find(|r| r["name"] == n).unwrap_or_else(|| panic!("no {n} in {v}")).clone();
+        assert_eq!(row("Home.notes")["notes"], json!(2), "{v}");
+        assert!(row("a.xlsx").get("notes").is_none(), "only notebooks get a count");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2834,6 +3073,99 @@ mod tests {
         let store = Store { root: dir.clone(), keep: 3, spaces: false };
         fs::write(dir.join("f/p.jpg.xmp"), b"theirs").unwrap();
         assert_eq!(store.claim_name("f", "p", ".jpg", None).unwrap(), "p (2).jpg");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Card 187: files put in or taken out by hand are found by the background walk, which never
+    /// undoes a change made while it was walking; ids kept in memory follow a hand-restored
+    /// index.json.
+    #[test]
+    fn ids_in_memory_follow_outside_changes_and_racing_moves() {
+        let (dir, store, id) = undo_store();
+        assert_eq!(store.index().get(&id).map(String::as_str), Some("A/a.xlsx"));
+        // Added by hand: no id until a walk; the background walk gives it one.
+        fs::write(dir.join("B/new.xlsx"), b"n").unwrap();
+        assert!(!store.index().values().any(|p| p == "B/new.xlsx"));
+        let (files, folders) = store.walk();
+        assert!(store.rewalk_merge(&files, &folders).unwrap());
+        assert!(store.index().values().any(|p| p == "B/new.xlsx"), "outside-added file has an id");
+        // Deleted by hand: the id is refused at once (safe_file), dropped by the next walk.
+        let new_id = store.index().iter().find(|(_, p)| *p == "B/new.xlsx").unwrap().0.clone();
+        fs::remove_file(dir.join("B/new.xlsx")).unwrap();
+        assert_eq!(store.path_of(&new_id).unwrap(), None, "outside-deleted file is not served");
+        let (files, folders) = store.walk();
+        store.rewalk_merge(&files, &folders).unwrap();
+        assert!(!store.index().contains_key(&new_id));
+        // A walk that raced a move: the moved file keeps its id, the old path gets none.
+        let (files, folders) = store.walk();
+        assert_eq!(call(&store, "POST", &format!("files/{id}/move?folder=B")).0, 200);
+        assert!(!store.rewalk_merge(&files, &folders).unwrap(), "nothing stale applied");
+        assert_eq!(store.index().get(&id).map(String::as_str), Some("B/a.xlsx"));
+        assert_eq!(store.index().len(), 1);
+        // index.json written by something else (a restore): the memory copy is not trusted.
+        fs::write(store.index_path(), format!("{{\"{id}\": \"B/a.xlsx\", \"zz\": \"B/gone-but-restored.xlsx\"}}")).unwrap();
+        assert_eq!(store.index().len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Card 187 (spec A6/A7): a file copied in by hand shows, with an id, the moment its folder is
+    /// opened in Drive; anywhere else (thumbnails, sharing) it is known after one background walk.
+    #[test]
+    fn hand_copied_file_shows_at_once_in_an_opened_folder_and_after_one_walk_elsewhere() {
+        let (dir, store, _) = undo_store();
+        fs::write(dir.join("B/copied.xlsx"), b"c").unwrap();
+        let (code, v) = call(&store, "GET", "files");
+        assert_eq!(code, 200);
+        let row = v["files"].as_array().unwrap().iter().find(|f| f["name"] == "copied.xlsx").cloned();
+        let row = row.expect("hand-copied file listed when its folder is opened");
+        assert_eq!(row["folder"], "B");
+        let id = row["id"].as_str().unwrap().to_string();
+        assert!(!id.is_empty(), "listed with an id at once");
+        assert_eq!(store.index().get(&id).map(String::as_str), Some("B/copied.xlsx"), "id kept in memory");
+        assert!(store.path_of(&id).unwrap().is_some(), "opens at once");
+        // Nobody opens Drive: the in-memory map learns about it on the next background walk.
+        fs::write(dir.join("A/elsewhere.xlsx"), b"e").unwrap();
+        assert!(!store.index().values().any(|p| p == "A/elsewhere.xlsx"), "no walk per request");
+        let (files, folders) = store.walk();
+        assert!(store.rewalk_merge(&files, &folders).unwrap());
+        assert!(store.index().values().any(|p| p == "A/elsewhere.xlsx"), "known after one walk");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Card 187: a file binned and put back keeps its id, with no walk in between.
+    #[test]
+    fn ids_survive_bin_and_restore_without_a_walk() {
+        let (dir, store, id) = undo_store();
+        assert_eq!(call(&store, "DELETE", &format!("files/{id}")).0, 200);
+        let (_, bin) = call(&store, "GET", "bin");
+        let name = bin[0]["name"].as_str().unwrap().to_string();
+        assert_eq!(call(&store, "POST", &format!("bin/restore?name={name}")).0, 200);
+        assert_eq!(store.index().get(&id).map(String::as_str), Some("A/a.xlsx"), "restored file has its old id");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Card 187: the listing takes a file's type from the snapshot, so a symlinked file pointing
+    /// outside the library is never in the snapshot (the walk skips links) and a linked folder is
+    /// refused at folder level by `safe_listed_in`.
+    #[test]
+    fn listing_refuses_symlinks_without_per_file_calls() {
+        let (dir, store, _) = undo_store();
+        fs::create_dir_all(dir.join("real")).unwrap();
+        fs::write(dir.join("real/p.jpg"), b"p").unwrap();
+        let outside = std::env::temp_dir().join(format!("sl-out-{}", std::process::id()));
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("o.jpg"), b"o").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("linkdir")).unwrap();
+        std::os::unix::fs::symlink(outside.join("o.jpg"), dir.join("real/linkfile.jpg")).unwrap();
+        let (files, _) = store.walk();
+        assert!(files.iter().any(|f| f == "real/p.jpg"));
+        assert!(!files.iter().any(|f| f.ends_with("linkfile.jpg") || f.starts_with("linkdir")), "{files:?}");
+        let mut memo = std::collections::HashMap::new();
+        assert!(store.safe_listed_in("real/p.jpg", &mut memo));
+        assert!(!store.safe_listed_in("linkdir/o.jpg", &mut memo));
+        assert!(!store.safe_listed_in("real/.hid.jpg", &mut memo));
+        assert!(store.safe_file("real/linkfile.jpg").is_none(), "reads still refuse the linked file");
+        let _ = fs::remove_dir_all(&outside);
         let _ = fs::remove_dir_all(&dir);
     }
 }
