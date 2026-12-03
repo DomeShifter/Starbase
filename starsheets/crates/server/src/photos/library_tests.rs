@@ -84,7 +84,7 @@ async fn a_poll_sends_only_the_changes_and_merges_to_the_full_list() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     assert_eq!(first.json["full"], true);
-    let mut have: HashMap<String, Value>;
+    let mut have: HashMap<String, Value> = by_id(&first.json["photos"]);
     let mut stamp: String;
     assert!(first.json["gen"].is_string());
 
