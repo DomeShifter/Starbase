@@ -79,7 +79,7 @@ def run(s, b):
         s.pg.keyboard.press("Escape"); time.sleep(1)
         check(not s.snapshot("home.photos.viewer"), f"{b}: Escape closes it")
     # People
-    s.open("drive", tab="people"); time.sleep(4)
+    s.hook("home:photos:tab", tab="people"); time.sleep(4)
     sc = s.snapshot("home.photos.people.scan")
     print(f"{b}: people scan = {sc!r}", flush=True)
     check(isinstance(sc, str) and "left" in sc, f"{b}: People scan line shows time left")
