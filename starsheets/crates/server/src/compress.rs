@@ -60,10 +60,20 @@ mod tests {
     #[test]
     fn only_json_and_text_are_compressible() {
         let ok = |status: u16, h: &HeaderMap| compressible(StatusCode::from_u16(status).unwrap(), Version::HTTP_11, h, &Extensions::new());
-        for t in ["application/json; charset=utf-8", "text/html", "text/plain; charset=utf-8", "text/css", "image/svg+xml", "application/javascript"] {
+        for t in ["application/json; charset=utf-8", "text/html", "text/plain; charset=utf-8", "text/css", "image/svg+xml", "application/javascript"]
+        {
             assert!(ok(200, &kind(t)), "{t}");
         }
-        for t in ["image/jpeg", "image/png", "video/mp4", "application/octet-stream", "application/zip", "application/wasm", "text/event-stream", "application/pdf"] {
+        for t in [
+            "image/jpeg",
+            "image/png",
+            "video/mp4",
+            "application/octet-stream",
+            "application/zip",
+            "application/wasm",
+            "text/event-stream",
+            "application/pdf",
+        ] {
             assert!(!ok(200, &kind(t)), "{t}");
         }
         assert!(!ok(206, &kind("application/json")));
