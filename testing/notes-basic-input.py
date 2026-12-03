@@ -27,7 +27,7 @@ def check(browser, testn):
         assert s.wait_for(saved), f"Notes did not open a notebook: {nt()}"
         first = nt()["id"]
         assert first and nt().get("urlNotes") == first, nt()
-        assert s.wait_text("notes-logo") and s.wait_text("notes:notebook")
+        assert s.wait_text("notes:search") and s.wait_for(lambda: nt().get("notebooks")), "shared top bar + side menu notebooks"
         assert s.pg.title() == "Starbase Notes", s.pg.title()
         before = len(titles())
 
@@ -115,13 +115,13 @@ def check(browser, testn):
         s.pg.go_back()
         assert s.wait_for(lambda: not s.snapshot("home.notes")), "Back after opening from Drive should show Drive"
 
-        # 8. The chooser in the header switches notebooks; the app switcher then reopens the one used last.
+        # 8. The side menu's notebook rows switch notebooks; the app switcher then reopens the one used last.
         s.click_text("workspace:switch")
         s.click_text("workspace:notes")
         assert s.wait_for(lambda: saved() and nt().get("id") == second), "Notes should open the notebook used last"
-        s.click_text("notes:notebook")
-        books = sorted((r for r in files() if r["name"].lower().endswith(".notes")), key=lambda r: r["name"].lower())
-        index = next(i for i, r in enumerate(books) if r["id"] == first)
+        # Notebooks are rows in the side menu (card 125); their order comes from the test hook.
+        assert s.wait_for(lambda: any(b["id"] == first for b in nt().get("notebooks") or [])), nt().get("notebooks")
+        index = [b["id"] for b in nt()["notebooks"]].index(first)
         s.click_text(f"notes:notebook:{index}")
         assert s.wait_for(lambda: saved() and nt().get("id") == first and nt().get("urlNotes") == first), "chooser did not switch"
         s.click_text("workspace:switch")

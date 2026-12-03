@@ -39,11 +39,8 @@ def check(browser, testn):
         assert notes() == [] and nt()["view"] == "notes" and nt()["labels"] == []
         s.pg.wait_for_timeout(800)
         s.shot(f"empty-wall-{browser}")
-        s.click_text("notes:filter-label")
-        s.pg.wait_for_timeout(600)
-        s.shot(f"no-labels-menu-{browser}")
-        s.click_text("notes:filter-label")
-        s.pg.wait_for_timeout(400)
+        # Labels live in the side menu (card 125): a new notebook lists none, only "Edit labels".
+        s.shot(f"no-labels-side-menu-{browser}")
 
         # 1. Three notes (A has "milk" in its text, so search can find it).
         for title, text in [(A, "oat milk"), (B, "second"), (C, "third")]:
@@ -104,8 +101,7 @@ def check(browser, testn):
         type_in("notes:search", "work")
         assert s.wait_for(lambda: titles() == [B]), f"search finds a label name: {titles()}"
         clear()
-        s.click_text("notes:filter-label")
-        s.click_text("notes:filter-label:1")
+        s.click_text("notes:nav:label:1")
         assert s.wait_for(lambda: nt()["filterLabel"] == "School" and notes() == []), "School has no notes"
         clear()
         s.click_text(f"notes:card:{at(C)}:title", button=3)
@@ -184,13 +180,13 @@ def check(browser, testn):
         type_in("notes:new-title", f"Last {tag}")
         s.click_text("notes:add")
         assert s.wait_for(lambda: titles() == [f"Last {tag}"] and saved())
-        s.click_text("notes:layout")
+        s.click_text("notes:layout:0")
         assert s.wait_for(lambda: nt()["listMode"] is True), "list switch"
         s.click_text(f"notes:card:0:title")
         assert s.wait_for(lambda: nt().get("noteDialog")), "a card in the list opens"
         s.click_text("notes:note-done")
         s.shot(f"notes-labels-list-{browser}")
-        s.click_text("notes:layout")
+        s.click_text("notes:layout:0")
         assert s.wait_for(lambda: nt()["listMode"] is False)
         s.shot(f"notes-labels-wall-{browser}")
 
