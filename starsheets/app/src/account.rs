@@ -3550,6 +3550,11 @@ impl Account {
                     })
                 })
                 .inner;
+            // The scroll box's visible corners, so scripts click only what a person can see (and
+            // wheel-scroll the rest into view first, like a person would).
+            let view = out.inner_rect;
+            house::target(ui.ctx(), "security:view:min", egui::Rect::from_center_size(view.min, egui::Vec2::splat(1.0)));
+            house::target(ui.ctx(), "security:view:max", egui::Rect::from_center_size(view.max, egui::Vec2::splat(1.0)));
             ui.ctx().data_mut(|d| d.insert_temp(hid, out.content_size.y.max(120.0)));
         });
         if close && self.dialog == Dialog::Security {
@@ -3605,7 +3610,10 @@ impl Account {
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let armed = self.device_armed.as_deref() == Some(id.as_str());
-                                if ui.add(house::link(if armed { "Click again to remove" } else { "Remove" })).clicked() {
+                                let rm = ui.add(house::link(if armed { "Click again to remove" } else { "Remove" }));
+                                // By the device's name, so a script picks the right row (and scrolls to it).
+                                house::target(ctx, &format!("devices:remove:{name}"), rm.rect);
+                                if rm.clicked() {
                                     if armed {
                                         remove = Some((id.clone(), d["name"].as_str().unwrap_or("").to_string()));
                                     } else {

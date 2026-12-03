@@ -61,6 +61,31 @@ def need(s, t, secs=30):
     assert s.wait_text(t, secs), f"{t!r} never showed"
 
 
+def sec_clip(s):
+    """The Sign-in and security window's visible scroll box (hook targets security:view:min/max): click_text
+    wheel-scrolls a target inside it first, like a person, instead of clicking below the fold."""
+    tg = (s.snapshot() or {}).get("targets") or {}
+    a, b = tg.get("security:view:min"), tg.get("security:view:max")
+    assert a and b, "security:view:min/max targets missing: is the Sign-in and security window open?"
+    return (a[0], a[1] + 4, b[0], b[1] - 4)
+
+def make_device(base, user, pw, name):
+    """A real desktop-app device for `user` (start, approve from a signed-in browser session with an
+    Origin, poll for the token, as devices.rs describes). Returns call(method, path) using its Bearer token."""
+    def req(m, path, d=None, hdr=None, op=urllib.request.urlopen):
+        h = {"content-type": "application/json", **(hdr or {})}
+        rq = urllib.request.Request(base + path, method=m, data=json.dumps(d).encode() if d is not None else None, headers=h)
+        try: r = op(rq); return r.status, json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e: return e.code, {}
+    st, start = req("POST", "/api/devices/start", {"name": name}); assert st == 200, f"devices/start {st}"
+    jar = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    assert req("POST", "/api/login", {"username": user, "password": pw}, op=jar.open)[0] == 200
+    st, _ = req("POST", "/api/devices/approve", {"code": start["user_code"], "allow": True}, {"origin": base.rstrip("/")}, op=jar.open)
+    assert st == 200, f"devices/approve {st}"
+    st, got = req("POST", "/api/devices/poll", {"device_code": start["device_code"]}); assert got.get("token"), f"devices/poll {st} {got}"
+    bearer = {"authorization": "Bearer " + got["token"]}
+    return lambda m, path: req(m, path, hdr=bearer)[0]
+
 def go(s, app):
     s.open(app, path=PATHS.get(app))
 
@@ -126,11 +151,12 @@ def run(br, testn, apps, theme, widths):
 
         if theme == "dark":
             def devices_and_password():
-                other = opener(s.base, user, pw)  # a second device
-                assert other("GET", "/api/users")[0] == 200
+                dev = "test-device-" + user  # a real desktop-app device (a browser login is not one)
+                other = make_device(s.base, user, pw, dev)
+                assert other("GET", "/api/users") == 200, "the new device cannot use the API"
                 go(s, "drive"); s.click_text("account:avatar"); s.click_text("account:row:security"); need(s, "security:title:devices")
-                s.click_text("Remove"); time.sleep(0.8); s.click_text("Click again to remove"); time.sleep(2)
-                assert other("GET", "/api/users")[0] == 401, "the other device is still signed in after Remove"
+                s.click_text(f"devices:remove:{dev}", clip=sec_clip(s)); time.sleep(0.8); s.click_text(f"devices:remove:{dev}", clip=sec_clip(s)); time.sleep(2)
+                assert other("GET", "/api/users") == 401, "the other device is still signed in after Remove"
                 # Password: the first field has focus when the window opens.
                 s.pg.keyboard.press("Escape"); time.sleep(0.5)
                 s.click_text("account:avatar"); s.click_text("account:row:security"); need(s, "security:title:key"); time.sleep(1)
