@@ -177,6 +177,9 @@ def actions(s, b):
     if turned:
         check(not turned[0]["ticked"] and bool(turned[0]["why_not"]), f"{b}: album picture never ticked ({turned[0]})")
     print("KINDS", [(g["kind"], [(p["name"], p["reason"], p["ticked"]) for p in g["photos"]]) for g in gs], flush=True)
+    # Card 204: the best copy's second line says why it was chosen ("Biggest · has place"), not "Best copy" again.
+    bests = [p for p in pics if p.get("best")]
+    check(bool(bests) and all(p["reason"] and p["reason"] != "Best copy" for p in bests), f"{b}: best copy says why ({[p['reason'] for p in bests]})")
     g = gs[0]
     n0 = g["bin_n"]
     ticked = [i for i, p in enumerate(g["photos"]) if p["ticked"]]
