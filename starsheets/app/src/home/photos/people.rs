@@ -37,6 +37,8 @@ pub(in crate::home) struct Question {
     pub count: u64,
     pub a: FaceCard,
     pub b: FaceCard,
+    /// Up to two more faces of the asked-about group (the card shows up to three).
+    pub more: Vec<FaceCard>,
     /// The faces this card showed before a list re-read changed `a` / `b` (card 208: while face
     /// finding runs, the group's first face changes): drawn until the new face's picture is here,
     /// so a loaded face never turns into an empty circle.
@@ -101,6 +103,12 @@ pub(in crate::home) struct People {
     /// "Same person?" questions from the list, and whether "See all" shows every one.
     pub questions: Vec<Question>,
     same_all: bool,
+    /// How many questions there are in all, and how many to ask for (20 at first; See all asks
+    /// for every one).
+    pub questions_total: usize,
+    pub questions_want: usize,
+    /// Questions skipped (card 224): hidden until People is next opened, nothing saved.
+    pub skipped: std::collections::HashSet<(String, i64)>,
     /// "Same person?" questions already answered here (Yes or No sent): gone from the list at
     /// once, and kept out of any list that arrives later (one asked before the answer landed
     /// still has them), until an Undo. A refused answer puts its question back.
@@ -136,6 +144,7 @@ impl People {
         let old = std::mem::take(&mut self.questions);
         self.named = super::albums::cards(v, "people");
         self.groups = super::albums::cards(v, "groups");
+        self.questions_total = v["questions_total"].as_u64().map_or(0, |n| n as usize);
         self.groups_total = v["groups_total"].as_u64().map_or(self.groups.len(), |n| n as usize);
         self.questions = v["questions"]
             .as_array()
@@ -149,6 +158,7 @@ impl People {
                     count: q["count"].as_u64().unwrap_or(1),
                     a: face_card(&q["a"])?,
                     b: face_card(&q["b"])?,
+                    more: q["more"].as_array().into_iter().flatten().filter_map(face_card).collect(),
                     was: [None, None],
                 })
             })
@@ -208,7 +218,7 @@ impl People {
         }
     }
 
-    /// The questions, at most [`QUESTIONS`] ("See all" shows them all).
+    /// The questions not skipped.
     /// Card 208: a card that stays across a list re-read keeps showing the face it showed (`was`)
     /// when the list now names another face, until that one has loaded.
     fn hold_shown_faces(&mut self, old: Vec<Question>) {
@@ -233,7 +243,7 @@ impl People {
     }
 
     fn asking(&self) -> Vec<Question> {
-        self.questions.iter().take(QUESTIONS).cloned().collect()
+        self.questions.iter().filter(|q| !self.skipped.contains(&q.card())).cloned().collect()
     }
 }
 
@@ -288,7 +298,15 @@ impl PhotoMode {
         if !self.alb.ppl.asked {
             self.alb.ppl.asked = true;
             let want = self.alb.ppl.groups_want;
-            let url = if want > 300 { format!("api/photos/people?groups={want}") } else { "api/photos/people".to_string() };
+            let qwant = self.alb.ppl.questions_want;
+            let mut args = Vec::new();
+            if want > 300 {
+                args.push(format!("groups={want}"));
+            }
+            if qwant > QUESTIONS {
+                args.push(format!("questions={qwant}"));
+            }
+            let url = if args.is_empty() { "api/photos/people".to_string() } else { format!("api/photos/people?{}", args.join("&")) };
             super::albums::get(ctx, store, &self.library_inbox, &url, |v| Got::Cards(Tab::People, v));
         }
     }
@@ -896,7 +914,11 @@ impl PhotoMode {
         // A button-high row like the other sections: the heading and "See all" share one centre line
         // (was ui.horizontal: "See all" sat 6 px lower than the heading).
         ui.allocate_ui_with_layout(vec2(ui.available_width(), house::BUTTON_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let h = house::group_heading(ui, "Same person?", &qs.len().to_string());
+            let h = house::group_heading(
+                ui,
+                "Same person?",
+                &shown_count(self.alb.ppl.questions_total, self.alb.ppl.questions.len(), qs.len()).to_string(),
+            );
             house::target(ctx, "people:same-heading", h.rect);
             if qs.len() > cap {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -904,12 +926,19 @@ impl PhotoMode {
                     house::target(ctx, "people:same-all", r.rect);
                     if r.clicked() {
                         self.alb.ppl.same_all = !all;
+                        // See all asks the server for every question, not just the first page.
+                        let ppl = &mut self.alb.ppl;
+                        if !all && ppl.questions_total > ppl.questions.len() {
+                            ppl.questions_want = ppl.questions_total;
+                            ppl.asked = false;
+                        }
                     }
                 });
             }
         });
         let look = house::house_look();
         let mut answer = None;
+        let mut skip = None;
         // Tidy rows of equal cards, tops aligned: as many as fit, each wide enough that its words
         // never wrap a letter at a time (a 3rd card squeezed at the edge did), the rest on the
         // next row; every card as tall as the tallest one last frame.
@@ -919,35 +948,45 @@ impl PhotoMode {
         let cards = starbase_design::ui::question_cards(ui, &look, shown.len(), SAME_CARD_MIN, |ui, k| {
             let q = shown[k];
             ui.set_min_height(want);
-            let inner = ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = house::M;
-                let (r, _) = ui.allocate_exact_size(vec2(2.0 * SAME_FACE + house::M, SAME_FACE), Sense::hover());
+            let inner = ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                // Up to three faces of the group (most first), a gap, then the person's face (card 224).
+                let n = 1 + q.more.len();
+                let row_w = n as f32 * SAME_FACE + (n - 1) as f32 * house::XS + house::M + SAME_FACE;
+                let (r, _) = ui.allocate_exact_size(vec2(row_w, SAME_FACE), Sense::hover());
                 house::target(ctx, &format!("people:same-faces:{k}"), r);
                 let p = ui.painter_at(r);
                 let rad = SAME_FACE / 2.0;
-                // The person's face first, then the group asked about (as the mockup).
-                let lb = self.same_face(ctx, store, &p, q, 1, r.left_center() + vec2(rad, 0.0), rad);
-                let la = self.same_face(ctx, store, &p, q, 0, r.right_center() - vec2(rad, 0.0), rad);
-                seen.push(json!({"face": q.face, "a": q.a.face, "b": q.b.face,
+                let at = |i: usize| r.left_center() + vec2(rad + i as f32 * (SAME_FACE + house::XS), 0.0);
+                let la = self.same_face(ctx, store, &p, q, 0, at(0), rad);
+                for (i, m) in q.more.iter().enumerate() {
+                    let sharp = self.face_drawn(ctx, store, &p, (&m.id, &m.v, m.bx), Some(m.face), at(i + 1), rad);
+                    if !sharp {
+                        p.circle_filled(at(i + 1), rad, theme::hover());
+                    }
+                }
+                let lb = self.same_face(ctx, store, &p, q, 1, r.right_center() - vec2(rad, 0.0), rad);
+                seen.push(json!({"face": q.face, "a": q.a.face, "b": q.b.face, "more": q.more.iter().map(|m| m.face).collect::<Vec<_>>(),
                     "held": q.was.iter().map(|w| w.as_ref().map(|f| f.face)).collect::<Vec<_>>(), "drawn": [la, lb]}));
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    starbase_design::ui::question_words(ui, &look, &same_words(&q.name), &pictures(q.count));
-                    ui.add_space(house::XS);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = house::XS + 2.0;
-                        for (label, yes) in [("Yes", true), ("No", false)] {
-                            let b = if yes { ui.add(house::primary(label)) } else { ui.add(house::secondary(label)) };
-                            let name = format!("people:same-{}", label.to_lowercase());
-                            house::target(ctx, &format!("{name}:{k}"), b.rect);
-                            if k == 0 {
-                                house::target(ctx, &name, b.rect);
-                            }
-                            if b.clicked() {
-                                answer = Some((q.clone(), yes));
+                ui.add_space(house::XS);
+                starbase_design::ui::question_words(ui, &look, &same_words(&q.name), &pictures(q.count));
+                ui.add_space(house::XS);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = house::XS;
+                    for label in ["Yes", "No", "Skip"] {
+                        let b = if label == "Yes" { ui.add(house::primary(label)) } else { ui.add(house::secondary(label)) };
+                        let name = format!("people:same-{}", label.to_lowercase());
+                        house::target(ctx, &format!("{name}:{k}"), b.rect);
+                        if k == 0 {
+                            house::target(ctx, &name, b.rect);
+                        }
+                        if b.clicked() {
+                            match label {
+                                "Skip" => skip = Some(q.card()),
+                                _ => answer = Some((q.clone(), label == "Yes")),
                             }
                         }
-                    });
+                    }
                 });
             });
             tallest = tallest.max(inner.response.rect.height());
@@ -959,6 +998,9 @@ impl PhotoMode {
         if (tallest - want).abs() > 0.5 {
             self.alb.ppl.same_h = tallest;
             ctx.request_repaint();
+        }
+        if let Some(card) = skip {
+            self.alb.ppl.skipped.insert(card);
         }
         if let Some((q, yes)) = answer {
             self.alb.ppl.answer_sent(&q);
@@ -1270,8 +1312,8 @@ const COUNT_Y: f32 = house::M + CARD_FACE + house::XS + NAME_H + house::XS + hou
 /// The round face at the left of a person page's title row.
 const PERSON_FACE: f32 = 56.0;
 /// A face in a "Same person?" question.
-const SAME_FACE: f32 = 64.0;
-/// The most "Same person?" questions shown at once.
+const SAME_FACE: f32 = 56.0;
+/// "Same person?" questions asked for at first (See all asks for every one).
 const QUESTIONS: usize = 20;
 /// "Same person?" cards shown before "See all": three on a wide page, one on a narrow one.
 const SAME_WIDE: usize = 3;
@@ -1361,7 +1403,7 @@ fn person_menu(name: &str, narrow: bool) -> Vec<(&'static str, String, &'static 
     }
     let rename = if name.trim().is_empty() { "Add a name" } else { "Rename" };
     out.push(("edit", rename.to_string(), "people:menu-rename", PageAct::Rename));
-    out.push(("close", format!("Not {who}: remove faces"), "people:menu-not", PageAct::NotThis));
+    out.push(("close", "Remove wrong faces".to_string(), "people:menu-not", PageAct::NotThis));
     out.push(("visibility_off", format!("Hide {who}"), "people:menu-hide", PageAct::Hide));
     out
 }
@@ -1383,6 +1425,12 @@ fn who_label(name: &str) -> &str {
 
 /// A "Same person?" card's question: "Is this Sam?", or "Same person?" when not named yet
 /// ("Is this this person?" read badly).
+/// The number in the "Same person?" heading: all the server counted, less the ones answered or
+/// skipped here (`held` come from the list, `left` are still asked).
+fn shown_count(total: usize, held: usize, left: usize) -> usize {
+    total.saturating_sub(held.saturating_sub(left)).max(left)
+}
+
 fn same_words(name: &str) -> String {
     if name.trim().is_empty() { "Same person?".to_string() } else { format!("Is this {name}?") }
 }
@@ -1598,7 +1646,7 @@ mod tests {
 
     fn question(face: i64) -> Question {
         let fc = |f: i64| FaceCard { face: f, id: format!("f{f}"), v: "1".into(), bx: [0.1, 0.1, 0.2, 0.2], grp: None };
-        Question { face, person: "p1".into(), name: "Sam".into(), count: 2, a: fc(face), b: fc(100), was: [None, None] }
+        Question { face, person: "p1".into(), name: "Sam".into(), count: 2, a: fc(face), b: fc(100), was: [None, None], more: vec![] }
     }
 
     fn listed(faces: &[i64]) -> Json {
@@ -1610,6 +1658,26 @@ mod tests {
     fn asked(qs: &[(i64, i64)]) -> Json {
         let f = |n: i64, g: Option<i64>| json!({"face": n, "id": format!("f{n}"), "v": "1", "box": [0.1, 0.1, 0.2, 0.2], "grp": g});
         json!({"questions": qs.iter().map(|&(g, a)| json!({"face": a, "person": "p1", "name": "Sam", "count": 2, "a": f(a, Some(g)), "b": f(100, None)})).collect::<Vec<_>>()})
+    }
+
+    #[test]
+    fn a_skipped_question_is_hidden_and_the_heading_count_follows() {
+        let mut p = People::default();
+        p.take(&listed(&[1, 2, 3]));
+        p.questions_total = 506;
+        assert_eq!(p.asking().len(), 3);
+        p.skipped.insert(p.questions[0].card());
+        assert_eq!(p.asking().iter().map(|q| q.face).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(shown_count(506, 3, 2), 505, "one skipped of 506");
+        assert_eq!(shown_count(3, 3, 3), 3);
+    }
+
+    #[test]
+    fn a_question_carries_up_to_two_more_faces_of_its_group() {
+        let f = |n: i64| json!({"face": n, "id": format!("f{n}"), "v": "1", "box": [0.1, 0.1, 0.2, 0.2]});
+        let mut p = People::default();
+        p.take(&json!({"questions": [{"face": 1, "person": "p1", "name": "Sam", "count": 9, "a": f(1), "more": [f(2), f(3)], "b": f(100)}], "questions_total": 1}));
+        assert_eq!(p.questions[0].more.iter().map(|m| m.face).collect::<Vec<_>>(), [2, 3]);
     }
 
     #[test]
@@ -1836,8 +1904,8 @@ mod tests {
     #[test]
     fn person_menu_has_rename_not_and_hide() {
         let labels = |name, narrow| person_menu(name, narrow).into_iter().map(|m| m.1).collect::<Vec<_>>();
-        assert_eq!(labels("Sam", false), ["Rename", "Not Sam: remove faces", "Hide Sam"]);
-        assert_eq!(labels("", false), ["Add a name", "Not this person: remove faces", "Hide this person"]);
+        assert_eq!(labels("Sam", false), ["Rename", "Remove wrong faces", "Hide Sam"]);
+        assert_eq!(labels("", false), ["Add a name", "Remove wrong faces", "Hide this person"]);
         assert_eq!(labels("Sam", true)[0], "Slideshow");
         for (icon, _, target, _) in person_menu("Sam", true) {
             assert!(crate::icons::has(icon), "icon {icon}");
