@@ -524,7 +524,9 @@ impl Notes {
         house::target(ui.ctx(), "notes:new", rect);
         let away = open && ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p)));
         self.draft_focused = focused;
-        let keyed = focused && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+        // Ctrl+Enter read from the key event's own modifiers: a slow frame (Firefox) can hold Ctrl down, Enter and
+        // both releases at once, so the frame-end `i.modifiers` no longer shows Ctrl and the note was not added.
+        let keyed = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
         if add || away || keyed {
             self.commit_draft();
         } else {
