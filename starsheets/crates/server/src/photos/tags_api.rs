@@ -8,7 +8,8 @@
 //!   only for the server's owner). The download state is shared with the face models: one
 //!   download runs at a time.
 //! - `POST /api/photos/tags` `{"on": bool}` and/or `{"model": "standard"|"light"}` (the owner).
-//!   Turning on also starts the model download when the file is missing.
+//!   Turning on (once a model is picked, card 110) or picking a model while on starts the
+//!   model download at once when the file is missing (card 203).
 //! - `POST /api/photos/tags/models` (owner): download the picture model now (once it is here and
 //!   descriptive search is on: the text model).
 //! - Descriptive search (card 144, describe.rs): the GET answer's `"describe": {"on", "usable",
@@ -172,6 +173,13 @@ fn set(a: &App, owner: bool, b: &Value) -> Answer {
     if let Some(on) = on {
         let on = on.as_bool().ok_or_else(|| error(400, "on is true or false."))?;
         s.with_db(|ix| tags::set_on(ix, on)).map_err(|_| error(500, "couldn't save"))?;
+    }
+    // Card 203: switching AI tags on (with a model picked, card 110), or picking a model while
+    // they are on, starts the download now, so the answer already shows its progress; the worker
+    // only got to it after thumbnails, look-alikes and faces. Busy with another download: the
+    // "Download model" button stays and the worker tries again later.
+    if (on.is_some() || model.is_some()) && cfg!(feature = "ml") && s.tag_model_wanted() {
+        let _ = s.clone().fetch_models(ml::Purpose::Tags);
     }
     if let Some(d) = desc {
         let d = d.as_bool().ok_or_else(|| error(400, "describe is true or false."))?;

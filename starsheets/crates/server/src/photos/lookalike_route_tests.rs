@@ -2,7 +2,7 @@
 //! the real router as a NON-owner (dismiss, undismiss, another person unaffected).
 
 use super::http::{get, send};
-use super::lookalike_route::{Rank, better, dismissed, label, stars, why_not};
+use super::lookalike_route::{Rank, best_reason, better, dismissed, label, stars, why_not};
 use super::*;
 use crate::{Shared, auth};
 
@@ -31,6 +31,22 @@ fn best_copy_rule() {
     assert_eq!(better(&rank(200), &cam), std::cmp::Ordering::Greater, "pixels first");
     let older = Rank { taken: Some("2020-01-01".into()), ..cam.clone() };
     assert_eq!(better(&older, &cam), std::cmp::Ordering::Greater, "oldest taken date");
+}
+
+#[test]
+fn best_copy_says_why() {
+    // Card 204: the best copy's line says why it won, never "Best copy" again under the badge.
+    let place = Rank { pixels: 200, place: true, ..Rank::default() };
+    assert_eq!(best_reason(&place, &[&rank(100)]), "Biggest · has place");
+    let both = Rank { taken: Some("2024-01-01".into()), ..place.clone() };
+    assert_eq!(best_reason(&both, &[&rank(100), &rank(50)]), "Biggest · has place and date");
+    let cam = Rank { pixels: 100, camera: true, taken: Some("2024-01-01".into()), ..Rank::default() };
+    assert_eq!(best_reason(&cam, &[&rank(100)]), "Has camera details");
+    let at = Rank { pixels: 100, place: true, ..Rank::default() };
+    assert_eq!(best_reason(&at, &[&rank(100)]), "Has place");
+    assert_eq!(best_reason(&Rank { pixels: 100, size: 9, ..Rank::default() }, &[&rank(100)]), "Biggest file");
+    assert_eq!(best_reason(&rank(100), &[&rank(100)]), "Same as the others");
+    assert_eq!(best_reason(&rank(100), &[]), "Only copy");
 }
 
 #[test]
@@ -113,6 +129,8 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     let why = |n: &str| ph.iter().find(|p| p["name"] == n).map(|p| p["reason"].clone()).unwrap_or_else(|| panic!("{n} missing: {}", g.json));
     assert_eq!(why("b.jpg"), "Cropped (about 30% cut)", "{}", g.json);
     assert_eq!(why("c.jpg"), "Colours changed", "{}", g.json);
+    let best_why = why("a.jpg");
+    assert!(best_why.as_str().is_some_and(|w| !w.is_empty() && w != "Best copy"), "the best copy says why: {}", g.json);
     assert_eq!(groups[0]["bin_n"], 2);
     // Someone with no access is refused.
     assert_eq!(get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("bob"), &[]).await.status, 403);
