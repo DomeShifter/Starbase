@@ -22,8 +22,8 @@
 //!   different shots, never copies (G3, bursts).
 //!
 //! Only 90-degree turns and mirrors are matched: a slightly straightened horizon is not (H17).
-//! TODO(card #199 PR-c): AI neighbours (tier 2) make suspects for the crop search; the crop
-//! search plugs in at [`Photos::check_pair`] (`tier == TIER_AI`).
+//! AI neighbours (tier 2) and the crop search that confirms them are in lookalike_ai.rs: they
+//! find cropped copies and copies with strong colour changes, only while AI tags are on.
 #![allow(clippy::needless_range_loop)]
 
 use std::collections::{HashMap, HashSet};
@@ -54,14 +54,14 @@ pub const C_MIN: f32 = 0.80;
 /// ... and in every 8 x 8 block with detail.
 pub const B_MIN: f32 = 0.60;
 /// A block has detail when its edge map varies at least this much (grey levels).
-const DETAIL: f32 = 6.0;
+pub(super) const DETAIL: f32 = 6.0;
 /// Flat pictures need detail in at least this share of blocks (G4).
-const FLAT_DETAIL_SHARE: f32 = 0.70;
+pub(super) const FLAT_DETAIL_SHARE: f32 = 0.70;
 /// Mean colour (of 255) or saturation (of 1) further apart than this: "Colours changed".
-const COLOUR_DIFF: f32 = 12.0;
-const SAT_DIFF: f32 = 0.08;
+pub(super) const COLOUR_DIFF: f32 = 12.0;
+pub(super) const SAT_DIFF: f32 = 0.08;
 /// The close check's working size (longest side, pixels).
-const WORK: u32 = 256;
+pub(super) const WORK: u32 = 256;
 /// At most this many close checks per pass, then the thread yields (H5).
 pub const MAX_CHECKS: usize = 5000;
 
@@ -126,7 +126,7 @@ impl Sketch {
     }
 }
 
-fn resized(g: &GrayImage, w: u32, h: u32) -> GrayImage {
+pub(super) fn resized(g: &GrayImage, w: u32, h: u32) -> GrayImage {
     imageops::resize(g, w, h, imageops::FilterType::Triangle)
 }
 
@@ -288,17 +288,17 @@ pub enum Verdict {
     Different(&'static str, f32),
 }
 
-struct Work {
-    w: usize,
-    h: usize,
-    edges: Vec<f32>,
+pub(super) struct Work {
+    pub(super) w: usize,
+    pub(super) h: usize,
+    pub(super) edges: Vec<f32>,
 }
 
-fn grey(img: &RgbImage) -> GrayImage {
+pub(super) fn grey(img: &RgbImage) -> GrayImage {
     image::DynamicImage::ImageRgb8(img.clone()).to_luma8()
 }
 
-fn edge_map(g: &GrayImage) -> Work {
+pub(super) fn edge_map(g: &GrayImage) -> Work {
     let (w, h) = (g.width() as usize, g.height() as usize);
     let p = |x: usize, y: usize| g.as_raw()[y * w + x] as f32;
     let mut edges = vec![0f32; w * h];
@@ -312,7 +312,7 @@ fn edge_map(g: &GrayImage) -> Work {
 
 /// Normalised correlation of `a` and `b` shifted by (dx, dy) (a(x, y) against b(x+dx, y+dy)),
 /// over the part of the overlap `x0..x1, y0..y1` (in a's pixels). Also how much either varies.
-fn ncc(a: &Work, b: &Work, dx: i32, dy: i32, (x0, y0, x1, y1): (usize, usize, usize, usize)) -> (f32, f32) {
+pub(super) fn ncc(a: &Work, b: &Work, dx: i32, dy: i32, (x0, y0, x1, y1): (usize, usize, usize, usize)) -> (f32, f32) {
     // Only where both exist, so the loop needs no checks.
     let x0 = x0.max((-dx).max(0) as usize);
     let y0 = y0.max((-dy).max(0) as usize);
@@ -349,7 +349,7 @@ fn ncc(a: &Work, b: &Work, dx: i32, dy: i32, (x0, y0, x1, y1): (usize, usize, us
     (((sab / n - sa / n * sb / n) / (va * vb).sqrt()) as f32, spread)
 }
 
-fn overlap(a: &Work, b: &Work, dx: i32, dy: i32) -> (usize, usize, usize, usize) {
+pub(super) fn overlap(a: &Work, b: &Work, dx: i32, dy: i32) -> (usize, usize, usize, usize) {
     let x0 = (-dx).max(0) as usize;
     let y0 = (-dy).max(0) as usize;
     let x1 = (a.w as i32).min(b.w as i32 - dx).max(0) as usize;
@@ -370,7 +370,7 @@ fn best_shift(a: &Work, b: &Work, around: (i32, i32), r: i32) -> (i32, i32, f32)
     best
 }
 
-fn colour_stats(img: &RgbImage) -> [f32; 4] {
+pub(super) fn colour_stats(img: &RgbImage) -> [f32; 4] {
     let mut s = [0f64; 4];
     for p in img.pixels() {
         let [r, g, b] = p.0.map(f64::from);
@@ -601,7 +601,7 @@ pub fn counts(ix: &Index) -> rusqlite::Result<[i64; 4]> {
     )
 }
 
-fn load_rgb(f: &Path) -> Option<RgbImage> {
+pub(super) fn load_rgb(f: &Path) -> Option<RgbImage> {
     image::open(f).ok().map(|i| i.to_rgb8())
 }
 
@@ -628,10 +628,18 @@ impl Photos {
         if self.with_db(search).unwrap_or(0) > 0 {
             return true;
         }
+        // Tier 2 and its crop search run only while AI tags are on (with them off nothing changes).
+        let ai = self.tags_on();
+        if ai && self.lookalike_ai_step() {
+            return true;
+        }
         let mut did = false;
         for p in self.with_db(|ix| pending(ix, MAX_CHECKS)).unwrap_or_default() {
             if self.stopped() || self.queued() != (0, 0) {
                 break;
+            }
+            if p.tier == TIER_AI && !ai {
+                continue;
             }
             if self.check_pair(&p) {
                 did = true;
@@ -648,8 +656,13 @@ impl Photos {
         let decided = if different_shots(ta.as_deref(), tb.as_deref()) {
             (DIFFERENT, "burst", 0, 0.0)
         } else if p.tier == TIER_AI {
-            // TODO(card #199 PR-c): the crop search for AI-neighbour suspects.
-            return false;
+            let (Some(a), Some(b)) = (load_rgb(&fa), load_rgb(&fb)) else { return false };
+            match super::lookalike_ai::crop_search(&a, &b, p.flat) {
+                (t, Verdict::Same { colours, shift_pct, corr }) => {
+                    (SAME, super::lookalike_ai::crop_reason(t, colours, shift_pct, (pa, pb)), shift_pct, corr)
+                }
+                (_, Verdict::Different(why, score)) => (DIFFERENT, why, 0, score),
+            }
         } else {
             let (Some(a), Some(b)) = (load_rgb(&fa), load_rgb(&fb)) else { return false };
             match same_frame(&a, &b, p.turn, p.flat) {

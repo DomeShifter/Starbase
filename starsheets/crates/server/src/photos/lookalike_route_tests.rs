@@ -86,13 +86,14 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     };
     let svc = service(&app.store).unwrap();
     svc.with_db(|ix| {
-        for (x, y, why) in [("a.jpg", "b.jpg", "smaller"), ("a.jpg", "c.jpg", "colours"), ("a.jpg", "elsewhere", "saved")] {
+        // b is a 30% crop found by the AI tier (card 199 part 3), c a strong colour change.
+        for (x, y, why, cut) in [("a.jpg", "b.jpg", "cropped", 30), ("a.jpg", "c.jpg", "colours", 0), ("a.jpg", "elsewhere", "saved", 0)] {
             let (ta, tb) = (thumbs[x].clone(), thumbs.get(y).cloned().unwrap_or_else(|| "f".repeat(64)));
             let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
             ix.conn()
                 .execute(
-                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason) VALUES (?1, ?2, 0, 1, 1, 1, ?3)",
-                    [ta, tb, why.into()],
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 1, 1, ?3, ?4)",
+                    rusqlite::params![ta, tb, why, cut],
                 )
                 .unwrap();
         }
@@ -108,6 +109,10 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     assert_eq!(ph[0]["ticked"], false);
     assert!(ph[1..].iter().all(|p| p["ticked"] == true && p["can_bin"] == true), "{}", g.json);
     assert_eq!(groups[0]["kind"], "Edited or cropped copies");
+    // The labels of the crop search reach the API (ticked for the Bin, D1).
+    let why = |n: &str| ph.iter().find(|p| p["name"] == n).map(|p| p["reason"].clone()).unwrap_or_else(|| panic!("{n} missing: {}", g.json));
+    assert_eq!(why("b.jpg"), "Cropped (about 30% cut)", "{}", g.json);
+    assert_eq!(why("c.jpg"), "Colours changed", "{}", g.json);
     assert_eq!(groups[0]["bin_n"], 2);
     // Someone with no access is refused.
     assert_eq!(get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("bob"), &[]).await.status, 403);

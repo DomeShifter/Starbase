@@ -111,6 +111,7 @@ pub fn delete_tags(ix: &Index, scope: &Scope, model: &str) -> rusqlite::Result<u
             let n = c.execute("DELETE FROM ai_tags", [])?;
             c.execute_batch("DELETE FROM ai_tags_done; DELETE FROM ai_fingerprints;")?;
             tags::set_on(ix, false)?;
+            super::lookalike_ai::ai_forget(ix)?;
             Ok(n)
         }
         Scope::Mine(thumbs) => {
@@ -119,6 +120,7 @@ pub fn delete_tags(ix: &Index, scope: &Scope, model: &str) -> rusqlite::Result<u
             c.execute("DELETE FROM ai_fingerprints WHERE thumb IN (SELECT thumb FROM forget_keys)", [])?;
             c.execute("DELETE FROM ai_tags_done WHERE thumb IN (SELECT thumb FROM forget_keys)", [])?;
             c.execute("INSERT INTO ai_tags_done(thumb, model, version) SELECT thumb, ?1, ?2 FROM forget_keys", params![model, tags::TAGS_VERSION])?;
+            super::lookalike_ai::ai_forget(ix)?;
             Ok(n)
         }
     })();

@@ -10,22 +10,22 @@ use image::{DynamicImage, GrayImage, ImageEncoder, Rgb, RgbImage, imageops};
 use super::index::Index;
 use super::lookalike::*;
 
-struct Rng(u64);
+pub(super) struct Rng(pub(super) u64);
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
-    fn f(&mut self) -> f32 {
+    pub(super) fn f(&mut self) -> f32 {
         (self.next() % 10_000) as f32 / 10_000.0
     }
 }
 
 /// A scene: a gradient, 24 coloured ellipses and boxes, a dark round subject, a fine texture.
 /// `moved` shifts the subject by that share of the width (a burst frame, the subject moved).
-fn scene(seed: u64, w: u32, h: u32, moved: f32) -> RgbImage {
+pub(super) fn scene(seed: u64, w: u32, h: u32, moved: f32) -> RgbImage {
     let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let (c0, c1) = ([r.f() * 255.0, r.f() * 255.0, r.f() * 255.0], [r.f() * 255.0, r.f() * 255.0, r.f() * 255.0]);
     let angle = r.f() * std::f32::consts::TAU;
@@ -67,7 +67,7 @@ fn sky(seed: u64, w: u32, h: u32) -> RgbImage {
     })
 }
 
-fn jpeg(img: &RgbImage, q: u8) -> RgbImage {
+pub(super) fn jpeg(img: &RgbImage, q: u8) -> RgbImage {
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, q)
         .write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgb8)
@@ -75,12 +75,12 @@ fn jpeg(img: &RgbImage, q: u8) -> RgbImage {
     image::load_from_memory(&out).unwrap().to_rgb8()
 }
 
-fn scaled(img: &RgbImage, s: f32) -> RgbImage {
+pub(super) fn scaled(img: &RgbImage, s: f32) -> RgbImage {
     imageops::resize(img, (img.width() as f32 * s) as u32, (img.height() as f32 * s) as u32, imageops::FilterType::Lanczos3)
 }
 
 /// What Photos keeps: a thumbnail at most `size` pixels on the longest side, saved as JPEG.
-fn thumb(img: &RgbImage, size: u32) -> RgbImage {
+pub(super) fn thumb(img: &RgbImage, size: u32) -> RgbImage {
     let s = (size as f32 / img.width().max(img.height()) as f32).min(1.0);
     let t = imageops::resize(
         img,
@@ -91,7 +91,7 @@ fn thumb(img: &RgbImage, size: u32) -> RgbImage {
     jpeg(&t, 85)
 }
 
-fn sk(img: &RgbImage) -> Sketch {
+pub(super) fn sk(img: &RgbImage) -> Sketch {
     sketch(&DynamicImage::ImageRgb8(thumb(img, 256)).to_luma8())
 }
 
@@ -99,14 +99,14 @@ fn bits(a: &Sketch, b: &Sketch) -> u32 {
     (a.phash ^ b.phash).count_ones()
 }
 
-fn warm(img: &RgbImage) -> RgbImage {
+pub(super) fn warm(img: &RgbImage) -> RgbImage {
     RgbImage::from_fn(img.width(), img.height(), |x, y| {
         let [r, g, b] = img.get_pixel(x, y).0;
         Rgb([(r as f32 * 1.18).min(255.0) as u8, (g as f32 * 1.04).min(255.0) as u8, (b as f32 * 0.8) as u8])
     })
 }
 
-fn original(seed: u64) -> RgbImage {
+pub(super) fn original(seed: u64) -> RgbImage {
     scene(seed, 1600, 1200, 0.0)
 }
 
@@ -252,7 +252,7 @@ fn near_misses_are_rejected() {
     assert!(!different_shots(Some("2024-07-14T19:05:33"), None));
 }
 
-fn save_jpeg(img: &RgbImage, f: &std::path::Path) {
+pub(super) fn save_jpeg(img: &RgbImage, f: &std::path::Path) {
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
         .write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgb8)
@@ -260,7 +260,7 @@ fn save_jpeg(img: &RgbImage, f: &std::path::Path) {
     std::fs::write(f, out).unwrap();
 }
 
-fn add_photo(ix: &Index, n: usize, thumb: &str) {
+pub(super) fn add_photo(ix: &Index, n: usize, thumb: &str) {
     ix.conn()
         .execute(
             "INSERT INTO photos(path, folder, name, size, mtime_ns, media, hash, state, thumb, width, height) VALUES(?1, 'f', ?1, 1, 1, 'image/jpeg', ?2, 1, ?2, 1600, 1200)",

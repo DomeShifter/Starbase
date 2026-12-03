@@ -13,9 +13,6 @@
 //!   picture is not brought back by a re-scan or another model.
 //! - **Off until the owner turns it on** (setting `ai_tags`), with the model size the owner picked
 //!   (setting `ai_tags_model`, see [`MODELS`]).
-// The API that calls the rest of this (on/off, model choice, remove a tag) is the next step of the plan.
-#![allow(dead_code)]
-
 use rusqlite::{OptionalExtension, params};
 
 use super::Photos;
@@ -159,6 +156,7 @@ fn retag_in(ix: &Index, thumb: &str, model: &str, tags: &[(String, f32)]) -> rus
 }
 
 /// The tagging version `model` did a picture at, or `None`: not looked at yet.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn done(ix: &Index, thumb: &str, model: &str) -> rusqlite::Result<Option<i64>> {
     ix.conn().query_row("SELECT version FROM ai_tags_done WHERE thumb = ?1 AND model = ?2", params![thumb, model], |r| r.get(0)).optional()
 }
