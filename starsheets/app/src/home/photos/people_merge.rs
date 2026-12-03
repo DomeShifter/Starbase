@@ -8,8 +8,8 @@
 //! otherwise the pick joins the page's (or right-clicked card's) entry.
 //!
 //! Card 210: tiles tick and untick, so several can be merged at once (up to [`MAX_PICKS`]): one
-//! call, one Undo. One pick keeps the confirm dialog; with several, Merge goes at once unless a
-//! named person would lose their name, which the footer asks about first.
+//! call, one Undo. Merge goes at once (Undo after) unless a named person would lose their name:
+//! then one pick opens the confirm dialog, several ask in the footer first (James 2026-12-03).
 
 use egui::{Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
@@ -447,19 +447,28 @@ impl PhotoMode {
             m.ask_names = false;
         } else if close || cancel || esc {
             m.close();
-        } else if go && (asking || picks.len() >= 2) {
+        } else if go && !picks.is_empty() {
+            // Only not-named faces (or a group joining a named person): merge at once, Undo
+            // after. A confirm only when a named person would lose their name (James 2026-12-03).
             let refs: Vec<&Card> = picks.iter().collect();
             let pl = plan(&from, &refs);
             if !asking && !pl.going.is_empty() {
-                m.ask_names = true;
+                if picks.len() >= 2 {
+                    m.ask_names = true;
+                } else {
+                    m.confirm = true;
+                }
+            } else if picks.len() == 1 {
+                let (moved, kept) = direction(&from, &picks[0]);
+                let (moved, kept) = (moved.clone(), kept.clone());
+                m.close();
+                self.join(ctx, store, &moved, &kept);
             } else {
                 let (ids, kept) = (pl.ids, pl.kept.clone());
                 let guess: u64 = std::iter::once(&from).chain(picks.iter()).filter(|c| c.id != kept.id).map(|c| c.count).sum::<u64>() + kept.count;
                 m.close();
                 self.join_many(ctx, store, ids, &kept, guess);
             }
-        } else if go {
-            m.confirm = true;
         }
     }
 
@@ -817,9 +826,8 @@ mod tests {
         press(&mut h, "people:pick:0");
         assert_eq!(h.state().alb.ppl.merge.picks, ["p2"]);
         press(&mut h, "people:merge-go");
-        assert!(h.state().alb.ppl.merge.confirm, "Merge after a pick opens the confirm");
-        assert!(h.query_by_label_contains("Merge into Mae?").is_some(), "confirm title");
-        assert!(h.query_by_label_contains("Join 3 pictures of this not-named group into Mae?").is_some(), "confirm body");
+        let m = &h.state().alb.ppl.merge;
+        assert!(!m.confirm && m.from.is_none(), "no name goes: Merge goes at once, no confirm");
     }
 
     /// Back to the People list after a merge: the picker closes but the Undo bar stays.
@@ -899,7 +907,8 @@ mod tests {
     /// the confirm merges.
     #[test]
     fn kittest_keyboard_tab_space_enter_escape() {
-        let mut h = picker(card("g1", "", 3));
+        // From a named person, so ticking Mae (her name would go) needs the confirm.
+        let mut h = picker(card("p1", "Ada", 188));
         tab_to_first_tile(&mut h);
         key(&mut h, egui::Key::Tab, false);
         assert_eq!(h.state().alb.ppl.merge.focus, Some(1), "Tab moves to the next tile");

@@ -4,7 +4,8 @@ Usage: card210_people_multi_merge_input.py URL [--browser chromium|firefox]   (r
 Seed first as for card 182: card182_people_merge_api_check.py URL --user bob --password bobspassword --pics DIR
 --owner ada --owner-password adapassword (faces found; needs 6+ not-named groups). This script names a group
 "Janice Hyde" and one "Pauline" (API) when missing. At 1280x720, as bob:
- A. open a not-named group's page > This is also… (people:also); tick Janice Hyde + 4 not-named tiles
+ A. (now: Janice's page, 4 not-named only -> Merge 4 at once; A2 one not-named -> at once; C from Janice's
+    page, Tab to Pauline, Space, Enter -> confirm, since only then a name goes. Old text:) open a not-named group's page > This is also… (people:also); tick Janice Hyde + 4 not-named tiles
     (people:pick:N) -> footer "Picked: Janice Hyde + 4 unnamed · …", button "Merge 5", tiles[].picked x5, a Clear
     target; shot <browser>-picked (compare with mock-210-after.png). Type "jan" -> picks still 5; clear the box
     -> 5 tiles ticked again. Untick one + tick it again (order). Merge 5 (people:merge-go) -> no question (no name
@@ -55,12 +56,17 @@ def main():
         if not pp().get("named") and not pp().get("groups"): click("photos:menu:view:people")
         wait(lambda: count() > 1, 20)
 
-        def open_picker(tag):
+        def open_picker(tag, who=None):
             if "people:back" in tg(): click("people:back"); time.sleep(1.5)
-            gs = pp().get("groups") or []
-            i = next((i for i, g in enumerate(gs) if not g.get("name")), None)
-            rec(f"{tag}: a not-named group to open", i is not None, gs[:3])
-            click(f"person:{len(pp().get('named') or []) + i}"); time.sleep(2)
+            if who:
+                i = next((i for i, n in enumerate(named()) if n == who), None)
+                rec(f"{tag}: {who}'s page to open", i is not None, named())
+                click(f"person:{i}"); time.sleep(2)
+            else:
+                gs = pp().get("groups") or []
+                i = next((i for i, g in enumerate(gs) if not g.get("name")), None)
+                rec(f"{tag}: a not-named group to open", i is not None, gs[:3])
+                click(f"person:{len(pp().get('named') or []) + i}"); time.sleep(2)
             click("people:also")
             rec(f"{tag}: picker loads", wait(lambda: mg().get("open") and not mg().get("loading")), mg().get("loading"))
             return mg().get("tiles") or []
@@ -73,29 +79,39 @@ def main():
             rec(f"{tag}: Merge undone", wait(lambda: mg().get("note") == "Merge undone"), mg().get("note"))
             rec(f"{tag}: count back after Undo", wait(lambda: count() == before), (before, count()))
 
-        # A. Janice Hyde + 4 not-named groups.
+        # A. Janice's page: tick 4 not-named groups -> Merge 4 at once (no question), one Undo.
         before = count()
-        tiles = open_picker("A")
-        jan = next((i for i, t in enumerate(tiles) if t.get("name") == "Janice Hyde"), None)
+        tiles = open_picker("A", "Janice Hyde")
         un = [i for i, t in enumerate(tiles) if not t.get("name")][:4]
-        rec("A: Janice + 4 not-named tiles", jan is not None and len(un) == 4, len(tiles))
-        for i in [jan] + un: click(f"people:pick:{i}")
+        rec("A: 4 not-named tiles", len(un) == 4, len(tiles))
+        for i in un: click(f"people:pick:{i}")
         m = mg()
-        rec("A: footer", (m.get("footer") or "").startswith("Picked: Janice Hyde + 4 unnamed · "), m.get("footer"))
-        rec("A: Merge 5", m.get("merge_label") == "Merge 5" and len(m.get("picks") or []) == 5, m.get("merge_label"))
-        rec("A: 5 ticked tiles + Clear", sum(1 for t in m.get("tiles") or [] if t.get("picked")) == 5 and "people:merge-clear" in tg(), m.get("picks"))
+        rec("A: footer", (m.get("footer") or "").startswith("Picked: 4 unnamed · "), m.get("footer"))
+        rec("A: Merge 4", m.get("merge_label") == "Merge 4" and len(m.get("picks") or []) == 4, m.get("merge_label"))
+        rec("A: 4 ticked tiles + Clear", sum(1 for t in m.get("tiles") or [] if t.get("picked")) == 4 and "people:merge-clear" in tg(), m.get("picks"))
         s.shot(f"{br}-picked")
         click(f"people:pick:{un[1]}"); click(f"people:pick:{un[1]}")
-        rec("A: untick + tick again keeps 5", len(mg().get("picks") or []) == 5, mg().get("picks"))
-        click("people:merge-search"); s.pg.keyboard.type("jan"); time.sleep(1)
-        rec("A: search keeps the picks", len(mg().get("picks") or []) == 5 and mg().get("footer", "").startswith("Picked: Janice Hyde + 4"), mg().get("footer"))
+        rec("A: untick + tick again keeps 4", len(mg().get("picks") or []) == 4, mg().get("picks"))
+        click("people:merge-search"); s.pg.keyboard.type("pau"); time.sleep(1)
+        rec("A: typing in search works", mg().get("query") == "pau", mg().get("query"))
+        rec("A: search keeps the picks", len(mg().get("picks") or []) == 4 and (mg().get("footer") or "").startswith("Picked: 4 unnamed"), mg().get("footer"))
         s.pg.keyboard.press("Control+A"); s.pg.keyboard.press("Backspace"); time.sleep(1)
-        rec("A: cleared search shows the ticks again", sum(1 for t in mg().get("tiles") or [] if t.get("picked")) == 5, mg().get("query"))
+        rec("A: cleared search shows the ticks again", sum(1 for t in mg().get("tiles") or [] if t.get("picked")) == 4, mg().get("query"))
         r = tg().get("people:merge-list")
+        rec("A: picker list target (smoke wheel)", bool(r), list(tg())[:8])
         if r: s.pg.mouse.move(r[0], r[1]); s.pg.mouse.wheel(0, 300); time.sleep(0.5)
         click("people:merge-go")
-        rec("A: no question (no name goes)", not mg().get("ask_names"), mg().get("names_line"))
-        merge_and_undo("A", before, 5)
+        rec("A: no question, no confirm (no name goes)", not mg().get("ask_names") and not mg().get("confirm"), mg())
+        merge_and_undo("A", before, 4)
+
+        # A2. One not-named tick: Merge goes at once too (James 2026-12-03), Undo back.
+        before = count()
+        tiles = open_picker("A2", "Janice Hyde")
+        u1 = next((i for i, t in enumerate(tiles) if not t.get("name")), None)
+        rec("A2: a not-named tile", u1 is not None, len(tiles))
+        click(f"people:pick:{u1}"); click("people:merge-go")
+        rec("A2: no confirm for one not-named", not mg().get("confirm") and not mg().get("ask_names"), mg())
+        merge_and_undo("A2", before, 1)
 
         # B. Two named people: the footer asks first.
         before = count()
@@ -114,7 +130,7 @@ def main():
 
         # C. Keyboard: Tab / Shift+Tab, Space ticks, Enter = Merge, Escape steps back then closes.
         before = count()
-        open_picker("C")
+        tiles = open_picker("C", "Janice Hyde")
         key = lambda k: (s.pg.keyboard.press(k), time.sleep(0.6))
         for _ in range(6):
             if mg().get("focus") == 0: break
@@ -125,8 +141,13 @@ def main():
         s.shot(f"{br}-focus")
         key("Space"); rec("C: Space ticks", len(mg().get("picks") or []) == 1, mg().get("picks"))
         key("Space"); rec("C: Space unticks", not mg().get("picks"), mg().get("picks"))
+        pau = next((i for i, t in enumerate(tiles) if t.get("name") == "Pauline"), None)
+        for _ in range(len(tiles)):
+            if pau is None or mg().get("focus") == pau: break
+            key("Tab")
+        rec("C: Tab reaches Pauline", pau is not None and mg().get("focus") == pau, (pau, mg().get("focus")))
         key("Space"); key("Enter")
-        rec("C: Enter opens the confirm, tick kept", mg().get("confirm") and len(mg().get("picks") or []) == 1, mg())
+        rec("C: Enter opens the confirm (Pauline's name would go), tick kept", mg().get("confirm") and len(mg().get("picks") or []) == 1, mg())
         key("Escape")
         rec("C: Escape -> back to the picker, pick kept", mg().get("open") and not mg().get("confirm") and len(mg().get("picks") or []) == 1, mg())
         key("Escape")
