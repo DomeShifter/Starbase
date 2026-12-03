@@ -502,6 +502,11 @@ impl Photos {
         std::thread::Builder::new().name("photos-scan".into()).spawn(move || me.scanner()).map_err(|e| e.to_string())?;
         let me = p.clone();
         std::thread::Builder::new().name("photos-faces".into()).spawn(move || me.face_worker()).map_err(|e| e.to_string())?;
+        // Not in unit tests: they check "not read yet" and call the fill step themselves.
+        if !cfg!(test) {
+            let me = p.clone();
+            std::thread::Builder::new().name("photos-videos".into()).spawn(move || me.video_filler()).map_err(|e| e.to_string())?;
+        }
         Ok(p)
     }
 
@@ -1237,6 +1242,41 @@ impl Photos {
         if r.meta.taken.is_none() {
             r.meta.taken = r.video.as_ref().and_then(|v| v.created.clone());
         }
+    }
+
+    /// Background fill of videos' length and date, so videos indexed before they were kept (or
+    /// in folders nobody has opened) get them too. Low priority, a small batch at a time with a
+    /// pause between files; videos already read are never read again (`video_read`).
+    fn video_filler(self: Arc<Self>) {
+        low_priority();
+        let nap = |d: Duration| {
+            let end = Instant::now() + d;
+            while !self.stopped() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        nap(Duration::from_secs(5));
+        while !self.stopped() {
+            if self.fill_videos(50, &|| nap(Duration::from_millis(50))) == 0 {
+                nap(Duration::from_secs(60));
+            }
+        }
+    }
+
+    /// One batch of the background fill: up to `limit` unread videos get their header read and
+    /// kept, `pause` between files. Returns how many were read (0: none left).
+    fn fill_videos(&self, limit: usize, pause: &dyn Fn()) -> usize {
+        let batch = self.with_db(|ix| ix.unread_videos(limit)).unwrap_or_default();
+        let mut n = 0;
+        for mut r in batch {
+            if self.stopped() {
+                break;
+            }
+            self.video_fields(&mut r);
+            n += 1;
+            pause();
+        }
+        n
     }
 
     pub fn rows(&self, folder: &str, deep: bool) -> Vec<index::Row> {

@@ -493,6 +493,14 @@ impl Index {
         Ok(())
     }
 
+    /// Up to `limit` videos whose length and date haven't been read yet (the background fill).
+    pub fn unread_videos(&self, limit: usize) -> rusqlite::Result<Vec<Row>> {
+        let mut s = self.conn.prepare_cached(&format!(
+            "SELECT {COLUMNS} FROM photos WHERE media LIKE 'video/%' AND video_read = 0 ORDER BY folder, name LIMIT ?1"
+        ))?;
+        s.query_map(params![limit as i64], row)?.collect()
+    }
+
     pub fn pending(&self) -> rusqlite::Result<Vec<String>> {
         let mut s = self.conn.prepare("SELECT path FROM photos WHERE state = 0 ORDER BY folder, name")?;
         s.query_map([], |r| r.get(0))?.collect()
