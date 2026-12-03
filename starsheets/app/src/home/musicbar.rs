@@ -12,6 +12,9 @@
 //! Test hook: `musicBar` in the state (null while closed) and targets `music_bar`, `music_prev`,
 //! `music_play`, `music_next`, `music_seek`, `music_volume`, `music_close`.
 
+/// Whether the bar was last drawn dark (read by its small button helpers).
+static MUSIC_BAR_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 use std::sync::{Arc, Mutex};
 
 use egui::{Color32, Margin, RichText, Ui, vec2};
@@ -254,7 +257,7 @@ impl MusicBar {
         // Card 130: the bar follows the app's look (light or dark in Drive as set; Photos is always dark).
         let dark = ui.visuals().dark_mode;
         let c = starbase_design::ui::music_bar_colours(dark);
-        ctx.data_mut(|d| d.insert_temp(egui::Id::new("music_bar_dark"), dark));
+        MUSIC_BAR_DARK.store(dark, std::sync::atomic::Ordering::Relaxed);
         egui::Panel::bottom("music_bar")
             .show_separator_line(false)
             .exact_size(BAR_H)
@@ -446,7 +449,7 @@ enum Act {
 
 /// A white icon button on the black bar, named by `tip` for tests and screen readers, and a target.
 fn round_button(ui: &mut Ui, icon: &str, tip: &str, target: &str) -> bool {
-    let dark = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("music_bar_dark"))).unwrap_or(true);
+    let dark = MUSIC_BAR_DARK.load(std::sync::atomic::Ordering::Relaxed);
     let colour = starbase_design::ui::music_bar_colours(dark).text;
     let Some(img) = crate::icons::icon_in(icon, colour) else { return false };
     let b = egui::Button::image(img.fit_to_exact_size(vec2(24.0, 24.0)));
@@ -458,7 +461,7 @@ fn round_button(ui: &mut Ui, icon: &str, tip: &str, target: &str) -> bool {
 
 /// The bar's sliders: the shared slider, filled from the left in the bar's text colour on its rail.
 fn slider(ui: &Ui, name: &'static str, min: f32, max: f32) -> starbase_design::ui::Slider<'static> {
-    let dark = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("music_bar_dark"))).unwrap_or(true);
+    let dark = MUSIC_BAR_DARK.load(std::sync::atomic::Ordering::Relaxed);
     let c = starbase_design::ui::music_bar_colours(dark);
     starbase_design::ui::Slider::new(name, min, max).fill(starbase_design::ui::Fill::Left).colours(c.rail, c.played)
 }
