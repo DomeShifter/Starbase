@@ -124,8 +124,6 @@ def check(browser, testn):
         assert s.wait_for(lambda: saved() and nt().get("id") == second), "reload after opening from Drive left the notebook"
         s.pg.close(); s.pg = drive; drive.bring_to_front(); time.sleep(1)
         assert not s.snapshot("home.notes"), "the Drive tab opened the notebook itself"
-        drive = open_from_drive()
-        s.pg.close(); s.pg = drive; drive.bring_to_front(); time.sleep(1)
 
         # 8. The side menu's notebook rows switch notebooks; the app switcher then reopens the one used last.
         s.click_text("bar:logo")
