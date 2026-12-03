@@ -72,6 +72,9 @@ def smoke(S, br):
     """Card 109: click into Drive's main content, type, wheel-scroll; each must take effect. Returns failures."""
     bad = []
     files = lambda: (S.snapshot().get("home") or {}).get("files") or []
+    # enough rows to overflow a short window, two of them matching the search (folders: no file content needed)
+    for n in [f"Smoke row {i:02}" for i in range(16)] + ["Budget alpha", "Budget beta"]:
+        S.ctx.request.post(S.base + "/api/folders?name=" + n.replace(" ", "%20"))
     S.open("drive"); S.wait_for(lambda: len(files()) > 0, secs=20)
     if not files():
         return [f"smoke {br}: Drive shows no files (seed test data first): cannot check"]
