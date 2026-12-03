@@ -2,7 +2,7 @@
 //! the real router as a NON-owner (dismiss, undismiss, another person unaffected).
 
 use super::http::{get, send};
-use super::lookalike_route::{Rank, best_reason, better, dismissed, label, stars, why_not};
+use super::lookalike_route::{Rank, best_reason, better, dismissed, label, stars, stars_with_sets, why_not};
 use super::*;
 use crate::{Shared, auth};
 
@@ -21,6 +21,28 @@ fn groups_are_stars_not_chains() {
     assert_eq!(g, vec![(1, vec![0, 2])]);
     // No edges: no groups.
     assert!(stars(&r, &[]).is_empty());
+}
+
+/// Card 207: a set of identical copies joins whole, with the best copy (by rank) on top.
+#[test]
+fn identical_copies_are_one_group_best_on_top() {
+    // 50 identical copies, linked only through their representative (0); copy 37 is the best.
+    let r: Vec<Rank> = (0..50).map(|i| rank(if i == 37 { 500 } else { 100 + i })).collect();
+    let same: Vec<(usize, usize)> = (1..50).map(|i| (0, i)).collect();
+    let g = stars_with_sets(&r, &[], &same);
+    assert_eq!(g.len(), 1);
+    assert_eq!(g[0].0, 37);
+    assert_eq!(g[0].1.len(), 49);
+    assert_eq!(g[0].1[0], 49, "members best first");
+    // A smaller copy (3) of the set's representative only: one group of all four.
+    let r = [rank(100), rank(100), rank(100), rank(900)];
+    assert_eq!(stars_with_sets(&r, &[(0, 3)], &[(0, 1), (1, 2)]), vec![(3, vec![0, 1, 2])]);
+    // Without identical sets nothing changes: stars, not chains.
+    let r = [rank(100), rank(50), rank(10)];
+    assert_eq!(stars_with_sets(&r, &[(0, 1), (1, 2)], &[]), stars(&r, &[(0, 1), (1, 2)]));
+    let r = [rank(40), rank(100), rank(40)];
+    assert_eq!(stars_with_sets(&r, &[(0, 1), (1, 2)], &[]), vec![(1, vec![0, 2])]);
+    assert!(stars_with_sets(&r, &[], &[]).is_empty());
 }
 
 #[test]
@@ -147,4 +169,28 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
     assert_eq!(g.json["groups"].as_array().unwrap().len(), 1, "{}", g.json);
     assert_eq!(send(&app, "POST", "/api/photos/lookalikes/dismiss", Some("ann"), &[], "{}").await.status, 400);
+    // Card 207: b and c are identical copies whose set's representative is a picture ann cannot
+    // see; they still group (with a, the best), and Not duplicates hides the whole group.
+    svc.with_db(|ix| {
+        for y in ["b.jpg", "c.jpg"] {
+            let (ta, tb) = ("0".repeat(64), thumbs[y].clone());
+            ix.conn()
+                .execute(
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason) VALUES (?1, ?2, 0, 3, 1, 1, 'saved')",
+                    rusqlite::params![ta, tb],
+                )
+                .unwrap();
+        }
+    });
+    let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
+    let groups = g.json["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{}", g.json);
+    assert_eq!(groups[0]["photos"].as_array().unwrap().len(), 3, "{}", g.json);
+    assert_eq!(groups[0]["photos"][0]["name"], "a.jpg");
+    let body = format!("{{\"pairs\":{}}}", groups[0]["pairs"]);
+    assert!(!body.contains(&"0".repeat(64)), "never a picture I cannot see: {body}");
+    assert_eq!(send(&app, "POST", "/api/photos/lookalikes/dismiss", Some("ann"), &[], &body).await.status, 200);
+    let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
+    assert!(g.json["groups"].as_array().unwrap().is_empty(), "{}", g.json);
+    assert_eq!(g.json["hidden"].as_array().unwrap().len(), 1, "{}", g.json);
 }

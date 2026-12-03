@@ -392,7 +392,11 @@ fn search_in_small_steps_finds_the_same_pairs() {
     assert_eq!(n, 120, "every sketch searched once");
     assert!(count > 120 / 7);
     let found = pairs(&whole);
-    assert_eq!(found.len(), 4 * 30 * 29 / 2, "every copy pairs with every other of its scene");
+    // Card 207: every third copy is identical (10 per scene): one of them searches, the other 9
+    // link to it alone.
+    let same = found.iter().filter(|p| p.3 == TIER_IDENTICAL).count();
+    assert!(same >= 4 * 9, "{same}");
+    assert!(found.len() < 4 * 30 * 29 / 2 - 4 * 30, "{}", found.len());
     assert_eq!(pairs(&steps), found);
     assert_eq!(search(&steps).unwrap(), 0, "nothing left");
     let _ = std::fs::remove_dir_all(d1);
