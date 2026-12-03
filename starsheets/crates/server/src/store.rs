@@ -1088,26 +1088,7 @@ impl Store {
         true
     }
 
-    /// [`Self::safe_file`] for a long run of files: the folder part is checked once per folder
-    /// (`dirs` remembers the answer), the file itself always with its own `lstat`.
-    pub fn safe_file_in(&self, relpath: &str, dirs: &mut std::collections::HashMap<String, bool>) -> Option<PathBuf> {
-        if relpath.split('/').any(|p| p.is_empty() || p.starts_with('.')) {
-            return None;
-        }
-        let parent = parent_of(relpath);
-        let clear = match dirs.get(&parent) {
-            Some(c) => *c,
-            None => {
-                let c = self.no_links(&parent) && !(!self.spaces && crate::mounts::private_path(relpath));
-                dirs.insert(parent, c);
-                c
-            }
-        };
-        let full = self.full(relpath);
-        (clear && fs::symlink_metadata(&full).ok()?.is_file()).then_some(full)
-    }
-
-    /// [`Self::safe_file_in`] for a path taken from the snapshot (`index()`), which holds only what
+    /// [`Self::safe_file`] for a path taken from the snapshot (`index()`), which holds only what
     /// [`Self::walk`] or a create/upload recorded as a plain, non-hidden, non-linked file. The
     /// file's own type is that recorded entry, so no per-file call is made (over a NAS share each
     /// `lstat` costs ~0.1 ms, 19k pictures = seconds, card 187). Only the folder part is checked,
@@ -3057,33 +3038,6 @@ mod tests {
         let name = bin[0]["name"].as_str().unwrap().to_string();
         assert_eq!(call(&store, "POST", &format!("bin/restore?name={name}")).0, 200);
         assert_eq!(store.index().get(&id).map(String::as_str), Some("A/a.xlsx"), "restored file has its old id");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    /// Card 187: `safe_file_in` (per-folder memo) answers exactly as `safe_file` does: a plain file
-    /// yes; a linked file, a file under a linked folder, a hidden or missing one no.
-    #[test]
-    fn safe_file_in_answers_like_safe_file() {
-        let (dir, store, _) = undo_store();
-        fs::create_dir_all(dir.join("real")).unwrap();
-        fs::write(dir.join("real/p.jpg"), b"p").unwrap();
-        fs::write(dir.join("real/.hid.jpg"), b"h").unwrap();
-        let outside = std::env::temp_dir().join(format!("sf-out-{}", std::process::id()));
-        fs::create_dir_all(&outside).unwrap();
-        fs::write(outside.join("o.jpg"), b"o").unwrap();
-        std::os::unix::fs::symlink(&outside, dir.join("linkdir")).unwrap();
-        std::os::unix::fs::symlink(outside.join("o.jpg"), dir.join("real/linkfile.jpg")).unwrap();
-        let mut memo = std::collections::HashMap::new();
-        for rel in ["real/p.jpg", "real/.hid.jpg", "real/missing.jpg", "real/linkfile.jpg", "linkdir/o.jpg", "real//p.jpg", "real"] {
-            // twice: the second answer comes from the memo and must not change
-            for _ in 0..2 {
-                assert_eq!(store.safe_file_in(rel, &mut memo), store.safe_file(rel), "{rel}");
-            }
-        }
-        assert!(store.safe_file_in("real/p.jpg", &mut memo).is_some());
-        assert!(store.safe_file_in("linkdir/o.jpg", &mut memo).is_none());
-        assert!(store.safe_file_in("real/linkfile.jpg", &mut memo).is_none());
-        let _ = fs::remove_dir_all(&outside);
         let _ = fs::remove_dir_all(&dir);
     }
 
