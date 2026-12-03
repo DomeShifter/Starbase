@@ -294,6 +294,7 @@ pub fn icon_pair(ui: &mut egui::Ui, key: &str, icons: [&str; 2], tips: [&str; 2]
 }
 
 /// The outline of the open-but-not-highlighted side row ([`ui::side_outline`]).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn side_outline(ui: &egui::Ui, rect: egui::Rect) {
     ui::side_outline(ui, &look(), rect)
 }
