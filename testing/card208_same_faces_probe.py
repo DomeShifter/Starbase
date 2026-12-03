@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-03T07:14:28Z
+# Last updated: 2026-12-03T07:41:25Z
 """Card 208, real browser: do 'Same person?' faces stay once shown, and how long until all are in?
     starbase-browser-kit run card208 testing/card208_same_faces_probe.py [--browser firefox] [--secs 90] [--answer 3]
 Runs as the test owner `ada` (seed first, from any machine, as ada: testing/seed_people_questions.py, then many
@@ -72,5 +72,19 @@ with session(browser=a.browser) as s:
           f"worst {max(done) if done else 0} ms, not 200: {sum(1 for v in reqs.values() if v.get('status') not in (200, None))}")
     print(f"RESULT {a.browser}: cards seen {seen_any}, time until all faces shown {all_in} ms, blanks {len(blanks)}, grey circles {len(grey)}, swaps {swaps}, answered {answered}")
     print("REQS " + json.dumps(sorted(v["done"] - v["start"] for v in reqs.values() if "done" in v)))
-    ok = seen_any and all_in is not None and not blanks and answered >= a.answer
+    # Smoke (card 109): wheel-scroll the People page, then click the search box and type; each must take effect.
+    snap = lambda: call("starsheets.state()").get("ok") or {}
+    face = (snap().get("targets") or {}).get("people:same-yes")
+    smoke = face is not None
+    if smoke:
+        before = pg.screenshot(); pg.mouse.move(face[0], face[1]); pg.mouse.wheel(0, 900); time.sleep(1)
+        smoke = pg.screenshot() != before
+    srch = (snap().get("targets") or {}).get("photo-search")
+    if smoke and srch:
+        pg.mouse.click(srch[0], srch[1]); time.sleep(0.5); pg.keyboard.type("york", delay=40); time.sleep(1.2)
+        smoke = (snap().get("home") or {}).get("photos", {}).get("query") == "york"
+    else:
+        smoke = False
+    print(f"SMOKE {a.browser}: {'pass' if smoke else 'FAIL'} (wheel scrolls People, typing reaches photo search)")
+    ok = seen_any and all_in is not None and not blanks and answered >= a.answer and smoke
     print("PASS" if ok else "FAIL"); sys.exit(0 if ok else 1)
