@@ -375,7 +375,7 @@ def main():
             t.join()
         if st == 200:
             saves.append(ms)
-    J("B31 doc save while 40 thumbnails load ms", saves, len(saves) if s0 == 200 else 0)
+    J("B31 doc save while 40 thumbnails load ms", saves, len(saves) if s0 in (200, 201) else 0)
     # B32: Drive list with the short list cache bypassed (a query it has never seen).
     fresh = [me.call("GET", f"/api/files?nocache={os.urandom(4).hex()}")[2] for _ in range(a.runs)]
     J("B32 drive list uncached ms", fresh, folders)
@@ -392,6 +392,24 @@ def main():
     now, peak = rss_mb(a.container)
     J("B7 server RSS after index MB", [idle], n_all)
     J("B7 server RSS peak MB", [peak], n_all)
+
+    # B34 (card 187 measure stage): a picture copied in from outside Starbase (straight onto the share, as over
+    # SMB) until Photos lists it; the copy is removed afterwards. A timeout is recorded as 0 items = FAIL.
+    src = next(os.path.join(dp, f) for dp, _, fs in os.walk(lib) for f in sorted(fs) if f.lower().endswith(".jpg"))
+    dst = os.path.join(os.path.dirname(src), "zz-copied-outside-" + os.urandom(3).hex() + ".jpg")
+    with open(src, "rb") as f, open(dst, "wb") as g:
+        g.write(f.read() + os.urandom(16))
+    t0 = time.perf_counter()
+    seen = 0
+    while time.perf_counter() - t0 < 600:
+        got = len(((me.call("GET", "/api/photos?all=1")[1]) or {}).get("photos", []))
+        if got > n_all:
+            seen = 1
+            break
+        time.sleep(2)
+    ms = (time.perf_counter() - t0) * 1000
+    os.remove(dst)
+    J("B34 outside-copied picture listed in Photos ms", [ms], seen)
 
     print(table(rows))
     day = time.strftime("%Y-%m-%d", time.gmtime())

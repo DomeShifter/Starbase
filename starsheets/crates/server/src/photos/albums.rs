@@ -124,8 +124,17 @@ pub(super) type Seen = (String, String, bool);
 pub(super) type Pic = (String, Row, bool);
 
 pub(super) fn seen(a: &App, acc: &sharing::Access, id: &str) -> Option<Seen> {
+    seen_in(a, acc, id, &mut std::collections::HashMap::new())
+}
+
+/// [`seen`] over a whole library: `dirs` keeps each folder's link check, so 19k pictures do not
+/// cost 19k walks down their folders (card 187).
+pub(super) fn seen_in(a: &App, acc: &sharing::Access, id: &str, dirs: &mut std::collections::HashMap<String, bool>) -> Option<Seen> {
     let path = acc.file_paths.get(id)?;
-    if !acc.photo_allowed(&a.store, path) || media_of(path).is_none() || acc.file_role(id) < sharing::Role::View || a.store.safe_file(path).is_none()
+    if !acc.photo_allowed(&a.store, path)
+        || media_of(path).is_none()
+        || acc.file_role(id) < sharing::Role::View
+        || a.store.safe_file_in(path, dirs).is_none()
     {
         return None;
     }
