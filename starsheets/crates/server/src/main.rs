@@ -2478,7 +2478,9 @@ async fn serve_site(site: &Path, path: &str, query: Option<&str>, headers: &Head
             }
         }
     });
-    b.header(header::CONTENT_LENGTH, meta.len()).body(Body::from_stream(stream)).unwrap()
+    // fuse(): the compression layer polls the body once more after its end, and a bare unfold
+    // panics then (the app's own .js/.html came out cut short, so the page never started: card 202).
+    b.header(header::CONTENT_LENGTH, meta.len()).body(Body::from_stream(futures_util::StreamExt::fuse(stream))).unwrap()
 }
 
 /// The content codings a request accepts (`gzip, br;q=0.5`; a coding with q=0 is refused).

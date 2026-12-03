@@ -130,4 +130,39 @@ mod tests {
         assert_eq!((g.status, g.bytes.as_slice()), (206, &png[10..2001]));
         assert!(g.headers.get(header::CONTENT_ENCODING).is_none());
     }
+
+    /// The app's own files (index.html, the .js) are streamed from disk; through the compression
+    /// layer they must arrive whole (a bare stream used to panic when polled after its end, so
+    /// the page got a cut-off .js and never started). Pre-compressed copies pass as they are.
+    #[tokio::test]
+    async fn the_apps_own_files_come_through_gzip_whole() {
+        use tower::ServiceExt;
+        let dir = std::env::temp_dir().join(format!("sb-c202-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let js: Vec<u8> = (0..300_000u32).flat_map(|i| format!("var a{i}={};\n", i % 97).into_bytes()).collect();
+        std::fs::write(dir.join("app-0123456789abcdef.js"), &js).unwrap();
+        std::fs::write(dir.join("index.html"), "<html>".repeat(2000)).unwrap();
+        std::fs::write(dir.join("pre.js"), "x".repeat(5000)).unwrap();
+        std::fs::write(dir.join("pre.js.gz"), b"already-gzipped-bytes").unwrap();
+        let site = dir.clone();
+        let svc = tower::ServiceBuilder::new().layer(layer()).service(tower::service_fn(move |req: axum::http::Request<axum::body::Body>| {
+            let site = site.clone();
+            async move { Ok::<_, std::convert::Infallible>(crate::serve_site(&site, req.uri().path(), None, req.headers()).await) }
+        }));
+        for (path, want) in [("/app-0123456789abcdef.js", js.clone()), ("/", "<html>".repeat(2000).into_bytes())] {
+            let req = axum::http::Request::get(path).header(header::ACCEPT_ENCODING, "gzip, br").body(axum::body::Body::empty()).unwrap();
+            let r = svc.clone().oneshot(req).await.unwrap();
+            assert_eq!(r.headers()[header::CONTENT_ENCODING], "gzip", "{path}");
+            let wire = axum::body::to_bytes(axum::body::Body::new(r.into_body()), 1 << 26).await.unwrap();
+            let mut back = Vec::new();
+            flate2::read::GzDecoder::new(wire.as_ref()).read_to_end(&mut back).unwrap();
+            assert_eq!(back.len(), want.len(), "{path}");
+            assert!(back == want, "{path}");
+        }
+        let req = axum::http::Request::get("/pre.js").header(header::ACCEPT_ENCODING, "gzip").body(axum::body::Body::empty()).unwrap();
+        let r = svc.clone().oneshot(req).await.unwrap();
+        assert_eq!(r.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(axum::body::to_bytes(axum::body::Body::new(r.into_body()), 1 << 20).await.unwrap().as_ref(), b"already-gzipped-bytes", "not gzipped twice");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
