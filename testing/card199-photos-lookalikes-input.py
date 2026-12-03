@@ -179,6 +179,58 @@ def layout(s, b, w):
         print(f"INFO {b} {w}: group 0 fits on one row, row gap not measured here")
 
 
+def identical(s, b):
+    """Card 207 in the UI: the five identical copies are ONE group, copy-5 first with the badge and a why-text;
+    unticking one copy drops Keep best by one; Not duplicates hides the whole group, Show again brings it back."""
+    def ci():
+        gs = look(s).get("groups") or []
+        return next((i for i, g in enumerate(gs) if any(p["name"].startswith("copy-") for p in g["photos"])), None)
+    i = ci()
+    if not check(i is not None, f"{b}: identical copies group listed"):
+        return
+    g = look(s)["groups"][i]
+    names = [p["name"] for p in g["photos"]]
+    check(len(names) == 5 and all(n.startswith("copy-") for n in names) and names[0] == "copy-5.jpg", f"{b}: copies = one group of five, copy-5 first {names}")
+    first = g["photos"][0]
+    check(bool(first.get("best")) and bool(first.get("reason")) and first["reason"] != "Best copy", f"{b}: copy-5 is best with a why-text ({first.get('reason')!r})")
+    t = tg(s)
+    badge, p0 = t.get(f"look:badge:{i}"), t.get(f"look:pic:{i}:0")
+    check(bool(badge and p0) and abs(badge[1] - p0[1]) < 60, f"{b}: best-copy badge on copy-5 ({badge}, {p0})")
+    for _ in range(12):  # bring the copies group into view (wheel over the list, never guessed positions)
+        y = (tg(s).get(f"look:pic:{i}:0") or [0, 0])[1]
+        if 120 < y < 600:
+            break
+        anchor = tg(s).get("look:group:0") or p0
+        s.pg.mouse.move(float(anchor[0]), 450.0); s.pg.mouse.wheel(0, 250 if y >= 600 else -250); time.sleep(0.6)
+    t = tg(s)
+    check(120 < (t.get(f"look:pic:{i}:0") or [0, 0])[1] < 820, f"{b}: copies group in view ({t.get(f'look:pic:{i}:0')})")
+    s.shot(f"c207-{b}-1280-copies")
+    n0 = g["bin_n"]
+    j = next((k for k, p in enumerate(g["photos"]) if p["ticked"]), None)
+    if not check(j is not None and n0 == 4, f"{b}: four copies ticked for the bin (bin_n={n0})"):
+        return
+    s.click_text(f"look:tick:{i}:{j}")
+    check(bool(s.wait_for(lambda: look(s)["groups"][ci()]["bin_n"] == n0 - 1, secs=5)), f"{b}: untick a copy drops Keep best {n0}->{n0 - 1}")
+    s.click_text(f"look:tick:{i}:{j}")
+    check(bool(s.wait_for(lambda: look(s)["groups"][ci()]["bin_n"] == n0, secs=5)), f"{b}: tick again restores {n0}")
+    h0, g0 = len(look(s).get("hidden") or []), len(look(s)["groups"])
+    s.click_text(f"look:not:{i}")
+    check(bool(s.wait_for(lambda: ci() is None and len(look(s)["groups"]) == g0 - 1 and len(look(s).get("hidden") or []) == h0 + 1, secs=10)),
+          f"{b}: Not duplicates moves the copies group to the hidden list")
+    if tg(s).get("message-bar:close"):
+        s.click_text("message-bar:close"); time.sleep(1)
+    s.click_text("look:hidden-link"); time.sleep(1)
+    hid = look(s).get("hidden") or []
+    hi = next((k for k, h in enumerate(hid) if any(p["name"].startswith("copy-") for p in h["photos"])), None)
+    if not check(hi is not None and len(hid[hi]["photos"]) == 5, f"{b}: hidden list holds the five copies"):
+        return
+    s.click_text(f"look:show-again:{hi}")
+    ok = s.wait_for(lambda: ci() is not None and len(look(s)["groups"][ci()]["photos"]) == 5 and len(look(s).get("hidden") or []) == h0, secs=10)
+    check(bool(ok), f"{b}: Show again brings the copies back as one group of five")
+    s.pg.reload(wait_until="commit"); time.sleep(4)
+    open_looks(s, b, 1280)
+
+
 def actions(s, b):
     w = 1280
     gs = look(s)["groups"]
@@ -224,6 +276,9 @@ def actions(s, b):
     s.shot(f"c199-{b}-1280-hidden")
     s.click_text("look:show-again:0")
     check(bool(s.wait_for(lambda: len(look(s).get("hidden") or []) == h0, secs=10)), f"{b}: Show again brings it back")
+    # Group 0 (the five copies, two rows) can sit above the view after Show again: wheel the list back to the top first.
+    s.pg.mouse.move(float((tg(s).get("look:group:0") or [640, 0])[0]), 450.0); s.pg.mouse.wheel(0, -4000); time.sleep(1)
+    check(80 < (tg(s).get("look:pic:0:1") or [0, -1])[1] < 860, f"{b}: group 0 pictures in view before tapping ({tg(s).get('look:pic:0:0')})")
     s.click_text("look:pic:0:0"); time.sleep(2)
     v = s.snapshot("home.photos.viewer")
     check(v is not None, f"{b}: tapping a picture opens the viewer ({str(v)[:80]})")
@@ -263,6 +318,7 @@ def main():
                     s.shot(f"c199-{b}-{w}-lookalikes")
                     layout(s, b, w)
                 s.pg.set_viewport_size({"width": 1280, "height": 900}); time.sleep(1.5)
+                identical(s, b)
                 actions(s, b)
             smoke(s, b)
     print("ALL PASS" if not FAILS else f"{len(FAILS)} FAIL", flush=True)
@@ -277,4 +333,4 @@ if __name__ == "__main__":
         main()
     else:
         from starbase_ui import ship_and_run
-        sys.exit(ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/c199", shots_to=os.path.expanduser("~/.cache/starbase-shots/b199b")))
+        sys.exit(ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/c199", shots_to=os.path.expanduser("~/.cache/starbase-shots/b207")))
