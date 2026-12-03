@@ -116,6 +116,14 @@ pub(in crate::home) struct Notes {
     pub(super) leave: Option<Leave>,
     pub(super) leave_after_save: Option<Leave>,
     pub(super) confirm_close: Option<Leave>,
+    /// The narrow window's side-menu drawer is open (card 125, 640 px).
+    pub(super) drawer: bool,
+    /// "Try again" on the save-problem bar was clicked (the top bar has no save icon any more).
+    pub(super) retry: bool,
+    /// The shared top bar as last drawn (test hook `notes.top`).
+    pub(super) top: Option<crate::home::header::TopShown>,
+    /// The notebooks listed in the side menu as last drawn: `(file id, file name)` (test hook).
+    pub(super) side_books: Vec<(String, String)>,
 }
 
 impl Notes {

@@ -271,6 +271,31 @@ pub fn side_line(ui: &mut egui::Ui) {
     ui::side_line(ui, &look())
 }
 
+/// A side-menu group heading with an optional "+" ([`ui::side_heading`], card 125), test target
+/// `target` on the "+".
+pub fn side_heading(ui: &mut egui::Ui, word: &str, add: Option<(&str, &str)>) -> Option<egui::Response> {
+    let icon = add.and_then(|(icon, _)| crate::icons::icon(icon));
+    let r = ui::side_heading(ui, &look(), word, icon)?;
+    if let Some((_, target)) = add {
+        self::target(ui.ctx(), target, r.rect);
+    }
+    Some(r)
+}
+
+/// A two-part icon switch ([`ui::icon_pair`], card 125); test targets `<key>:<i>`.
+pub fn icon_pair(ui: &mut egui::Ui, key: &str, icons: [&str; 2], tips: [&str; 2], chosen: usize) -> Option<usize> {
+    let (clicked, parts) = ui::icon_pair(ui, &look(), icons.map(crate::icons::icon), tips, chosen);
+    for (i, r) in parts.iter().enumerate() {
+        self::target(ui.ctx(), &format!("{key}:{i}"), r.rect);
+    }
+    clicked
+}
+
+/// The outline of the open-but-not-highlighted side row ([`ui::side_outline`]).
+pub fn side_outline(ui: &egui::Ui, rect: egui::Rect) {
+    ui::side_outline(ui, &look(), rect)
+}
+
 /// The New/Upload button at the top of the side menu ([`ui::side_top_button`], card 170),
 /// with its Google-style icon, registered as test target `target`.
 pub fn side_top_button(ui: &mut egui::Ui, target: &str, icon: &str, word: &str) -> egui::Response {

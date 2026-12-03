@@ -2635,6 +2635,16 @@ mod card200_top_bar_tests {
         assert_eq!(kanban_rs.matches("header::search(").count(), 1, "Kanban has one search box");
         assert!(kanban.find("header::search(").is_some_and(|at| at > bar), "Kanban's search box is in the shared bar");
         assert!(kanban.contains("account::me_ui(") || kanban.contains(".header_account("), "Kanban still shows the picture");
+        // Card 125: Notes draws the same bar too; its only search box sits inside it, and it no
+        // longer has its own notebook drop-down or save icon in the bar.
+        let notes_rs = include_str!("notes/app.rs");
+        let notes = body(notes_rs, "fn ui(&mut self, ui: &mut Ui, photos: bool");
+        let bar = notes.find("header::app_bar(").expect("Notes uses the shared top bar");
+        let wall_rs = include_str!("notes/wall.rs");
+        assert_eq!(notes_rs.matches("header::search(").count() + wall_rs.matches("header::search(").count(), 1, "Notes has one search box");
+        assert!(!wall_rs.contains("\"notes_search\""), "no search box inside the page");
+        assert!(notes.find("header::search(").is_some_and(|at| at > bar), "Notes' search box is in the shared bar");
+        assert!(!notes_rs.contains("fn chooser(") && !notes_rs.contains("fn save_indicator("), "no notebook drop-down or save icon in the bar");
     }
 
     /// Card 214: Drive has no "Photos" mode button beside the picture any more.

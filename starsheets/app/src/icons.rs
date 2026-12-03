@@ -107,6 +107,8 @@ const ICONS: &[(&str, &[u8])] = &[
     ("keyboard_arrow_up", include_bytes!("../icons/keyboard_arrow_up.svg")),
     ("keyboard_tab", include_bytes!("../icons/keyboard_tab.svg")),
     ("label", include_bytes!("../icons/label.svg")),
+    ("archive", include_bytes!("../icons/archive.svg")),
+    ("notebook", include_bytes!("../icons/notebook.svg")),
     ("link", include_bytes!("../icons/link.svg")),
     ("link_off", include_bytes!("../icons/link_off.svg")),
     // A generic globe for the link card: never a site's own icon (fetching one would be a request).
