@@ -969,6 +969,17 @@ fn shutter(t: f64) -> String {
     if t >= 0.5 { format!("{} s", (t * 10.0).round() / 10.0) } else { format!("1/{} s", (1.0 / t).round()) }
 }
 
+/// A lens string without its focal length and aperture ("iPhone back camera 4.38mm f/1.73" -> "iPhone back camera"):
+/// the Optics row already shows them, so they are shown once.
+fn lens_name(l: &str) -> String {
+    let spec = |w: &str| {
+        let w = w.trim_matches(|c: char| c == ',' || c == '(' || c == ')').to_lowercase();
+        let n = |t: &str| !t.is_empty() && t.parse::<f64>().is_ok();
+        w.strip_suffix("mm").is_some_and(n) || w.strip_prefix("f/").or_else(|| w.strip_prefix("ƒ/")).is_some_and(n)
+    };
+    l.split_whitespace().filter(|w| !spec(w)).collect::<Vec<_>>().join(" ")
+}
+
 /// The picture's facts as labelled rows (also the test hook's `info_rows`); empty ones left out.
 fn fact_rows(p: &super::photos::Pic, d: &Json) -> Vec<(&'static str, String)> {
     let x = &d["exif"];
@@ -1001,8 +1012,8 @@ fn fact_rows(p: &super::photos::Pic, d: &Json) -> Vec<(&'static str, String)> {
     if !exp.is_empty() {
         out.push(("Exposure", exp.join(", ")));
     }
-    if let Some(l) = x["lens"].as_str() {
-        out.push(("Lens", l.to_string()));
+    if let Some(l) = x["lens"].as_str().map(lens_name).filter(|l| !l.is_empty()) {
+        out.push(("Lens", l));
     }
     let optics = [
         num(&x["focal"]).map(|f| format!("{} mm", (f * 10.0).round() / 10.0)),
@@ -1887,6 +1898,13 @@ fn download(id: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lens_line_does_not_repeat_focal_length_and_aperture() {
+        assert_eq!(super::lens_name("iPhone 15 back camera 4.38mm f/1.73"), "iPhone 15 back camera");
+        assert_eq!(super::lens_name("EF24-70mm f/2.8L II USM"), "EF24-70mm f/2.8L II USM");
+        assert_eq!(super::lens_name("Sigma 35mm F1.4 DG (35 mm) \u{192}/1.4"), "Sigma 35mm F1.4 DG");
+        assert_eq!(super::lens_name("4.4 mm"), "4.4");
+    }
     #[test]
     fn small_pictures_stay_at_100_and_big_ones_shrink() {
         use egui::vec2;
