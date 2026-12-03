@@ -7,7 +7,7 @@ use serde_json::{Value as Json, json};
 
 use super::albums::post;
 use super::dups::human;
-use super::{Out, PhotoMode, Pic, SMALL, Viewer, cover_uv};
+use super::{Out, PhotoMode, Pic, SMALL, cover_uv};
 use crate::house;
 use crate::store::Backend;
 use crate::theme;
@@ -24,6 +24,8 @@ pub(in crate::home) struct LPic {
     /// Exact copies of this picture (same content) inside the folder: they go with it.
     pub copies: Vec<String>,
     pub all_size: u64,
+    /// The folder it is in, as the Drive shows it to me (card 218).
+    pub folder: String,
     pub w: u64,
     pub h: u64,
 }
@@ -74,7 +76,9 @@ pub(in crate::home) struct Looks {
     pub ai_on: bool,
     /// Sketched pictures, all pictures, pairs waiting for the close check.
     pub checking: (i64, i64, i64),
-    pub groups: Vec<LGroup>,
+    /// Held behind an Rc: drawing takes a cheap handle, not a copy of every group each frame.
+    pub groups: std::rc::Rc<Vec<LGroup>>,
+    pub page: super::dups::Paging,
     pub hidden: Vec<LGroup>,
     pub show_hidden: bool,
     /// The last "Not duplicates" (its pairs), for the Undo bar.
@@ -100,6 +104,7 @@ fn parse(g: &Json) -> LGroup {
                 reason: j["reason"].as_str().unwrap_or("").into(),
                 copies: j["copies"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(str::to_string)).collect(),
                 all_size: j["size"].as_u64().unwrap_or(0) + j["copies_size"].as_u64().unwrap_or(0),
+                folder: j["where"].as_str().unwrap_or("").into(),
                 w: j["pixels"][0].as_u64().unwrap_or(0),
                 h: j["pixels"][1].as_u64().unwrap_or(0),
             })
@@ -117,7 +122,14 @@ impl Looks {
         self.ai_on = v["ai_tags"] == "on";
         let c = &v["checking"];
         self.checking = (c["done"].as_i64().unwrap_or(0), c["total"].as_i64().unwrap_or(0), c["waiting"].as_i64().unwrap_or(0));
-        self.groups = v["groups"].as_array().into_iter().flatten().map(parse).collect();
+        let page: Vec<LGroup> = v["groups"].as_array().into_iter().flatten().map(parse).collect();
+        let n = page.len();
+        let groups = std::rc::Rc::make_mut(&mut self.groups);
+        if v["offset"].as_u64().unwrap_or(0) == 0 {
+            groups.clear();
+        }
+        groups.extend(page);
+        self.page.take(v, n);
         self.hidden = v["hidden"].as_array().into_iter().flatten().map(parse).collect();
     }
 
@@ -131,7 +143,9 @@ impl Looks {
         if ids.is_empty() {
             return None;
         }
-        self.groups.remove(g);
+        std::rc::Rc::make_mut(&mut self.groups).remove(g);
+        self.page.total = self.page.total.saturating_sub(1);
+        self.page.sent = self.page.sent.saturating_sub(1);
         Some(ids)
     }
 
@@ -140,7 +154,9 @@ impl Looks {
         if g >= self.groups.len() {
             return None;
         }
-        let grp = self.groups.remove(g);
+        let grp = std::rc::Rc::make_mut(&mut self.groups).remove(g);
+        self.page.total = self.page.total.saturating_sub(1);
+        self.page.sent = self.page.sent.saturating_sub(1);
         let pairs = grp.pairs.clone();
         self.hidden.push(grp);
         Some(pairs)
@@ -150,7 +166,9 @@ impl Looks {
     pub fn show_again(&mut self, pairs: &Json) -> bool {
         let Some(i) = self.hidden.iter().position(|h| &h.pairs == pairs) else { return false };
         let grp = self.hidden.remove(i);
-        self.groups.push(grp);
+        std::rc::Rc::make_mut(&mut self.groups).push(grp);
+        self.page.total += 1;
+        self.page.sent += 1;
         true
     }
 
@@ -159,10 +177,10 @@ impl Looks {
         let g = |g: &LGroup| {
             json!({"key": g.key, "kind": g.kind, "bin_n": g.bin_ids().len(), "free": g.free(),
                 "photos": g.pics.iter().map(|p| json!({"id": p.pic.id, "name": p.pic.name, "best": p.best, "ticked": p.ticked,
-                    "can_bin": p.can_bin, "why_not": p.why_not, "reason": p.reason, "copies": p.copies.len()})).collect::<Vec<_>>()})
+                    "can_bin": p.can_bin, "folder": p.folder, "why_not": p.why_not, "reason": p.reason, "copies": p.copies.len()})).collect::<Vec<_>>()})
         };
         json!({"loaded": self.loaded, "enabled": self.enabled, "ai_on": self.ai_on, "free": self.free(),
-            "checking": [self.checking.0, self.checking.1, self.checking.2], "show_hidden": self.show_hidden, "undo": self.undo.is_some(),
+            "checking": [self.checking.0, self.checking.1, self.checking.2], "total": self.page.total, "sent": self.page.sent, "more": self.page.more(), "show_hidden": self.show_hidden, "undo": self.undo.is_some(),
             "groups": self.groups.iter().map(g).collect::<Vec<_>>(), "hidden": self.hidden.iter().map(g).collect::<Vec<_>>()})
     }
 }
@@ -178,7 +196,7 @@ const ROW_H: f32 = 22.0;
 const LINK_H: f32 = house::BUTTON_HEIGHT;
 /// Lines kept for the reason under the size line (every tile keeps both, so ticks line up in a row).
 const WHY_ROWS: usize = 2;
-const TILE_H: f32 = PIC_H + house::XS + 2.0 + (1.0 + WHY_ROWS as f32) * LINE + house::XS + ROW_H + LINK_H;
+const TILE_H: f32 = PIC_H + house::XS + 2.0 + (2.0 + WHY_ROWS as f32) * LINE + house::XS + ROW_H + LINK_H;
 
 enum Act {
     Open(usize, usize),
@@ -200,14 +218,14 @@ impl PhotoMode {
             return;
         }
         if !l.enabled {
-            ui.label(dim("Turn Photos on for this folder first (Photos tab)."));
+            ui.label(dim("Turn Photos on for a folder first (Photos tab)."));
             return;
         }
-        let n = l.groups.len();
+        let n = l.page.total;
         let summary = if n == 0 {
-            "No look-alikes: no smaller, re-saved, turned or edited copies found here.".to_string()
+            "No look-alikes found.".to_string()
         } else {
-            format!("{n} {} of look-alike pictures; binning the ticked copies frees {}", if n == 1 { "group" } else { "groups" }, human(l.free()))
+            format!("{n} {} of look-alike pictures across your Photos folders; binning the ticked copies frees {}", if n == 1 { "group" } else { "groups" }, human(l.free()))
         };
         ui.label(RichText::new(summary).size(house::BODY).color(theme::text()));
         let (done, total, waiting) = l.checking;
@@ -220,7 +238,8 @@ impl PhotoMode {
         ui.add_space(house::S);
         let mut act = None;
         let look = theme::look();
-        let groups = self.dups.look.groups.clone();
+        let groups = std::rc::Rc::clone(&self.dups.look.groups);
+        let mut more = false;
         let hidden = self.dups.look.hidden.clone();
         let show_hidden = self.dups.look.show_hidden;
         let mut toggle_hidden = false;
@@ -305,6 +324,7 @@ impl PhotoMode {
                 house::target(&ctx, &format!("look:group:{gi}"), frame.response.rect);
                 ui.add_space(house::M);
             }
+            more = Self::more_button(ui, "look", self.dups.look.page);
             if !hidden.is_empty() {
                 let r = ui.add(house::link(&if show_hidden {
                     "Hide groups marked not duplicates".to_string()
@@ -336,25 +356,17 @@ impl PhotoMode {
         let now = ctx.input(|i| i.time);
         match act {
             Some(Act::Open(g, i)) => {
-                // The same viewer as the grid: over the folder's own list when the picture is in it
-                // (so closing leaves the grid as it was), else over the group's pictures.
-                let id = &groups[g].pics[i].pic.id;
-                if let Some(k) = self.pics.iter().position(|p| &p.id == id) {
-                    self.viewer = Some(Viewer::new(k, self.pics.len()));
-                } else {
-                    let pics: Vec<Pic> = groups[g].pics.iter().map(|p| p.pic.clone()).collect();
-                    self.viewer = Some(Viewer::new(i, pics.len()));
-                    self.pics = pics.into();
-                }
-                self.info_detail = None;
+                // The same viewer as the grid (dups.rs): the grid's own list comes back on close.
+                let pics: Vec<Pic> = groups[g].pics.iter().map(|p| p.pic.clone()).collect();
+                self.open_from_dups(pics, i);
             }
             Some(Act::Tick(g, i, on)) => {
-                if let Some(p) = self.dups.look.groups.get_mut(g).and_then(|g| g.pics.get_mut(i)) {
+                if let Some(p) = std::rc::Rc::make_mut(&mut self.dups.look.groups).get_mut(g).and_then(|g| g.pics.get_mut(i)) {
                     p.ticked = on;
                 }
             }
             Some(Act::Best(g, i)) => {
-                if let Some(grp) = self.dups.look.groups.get_mut(g) {
+                if let Some(grp) = std::rc::Rc::make_mut(&mut self.dups.look.groups).get_mut(g) {
                     grp.make_best(i);
                 }
             }
@@ -379,6 +391,9 @@ impl PhotoMode {
                 }
             }
             None => {}
+        }
+        if more {
+            self.ask_dups(&ctx, store, 1, self.dups.look.page.sent);
         }
         self.looks_note(&ctx, store);
     }
@@ -418,6 +433,11 @@ impl PhotoMode {
         let y0 = rect.bottom() + house::XS + 2.0;
         let size = format!("{} × {} · {}", p.w, p.h, human(p.pic.size));
         painter.text(egui::pos2(tile.left(), y0), egui::Align2::LEFT_TOP, size, font.clone(), theme::text());
+        // The folder it is in (card 218), the same line as Exact copies; full path on hover.
+        let at = egui::Rect::from_min_size(egui::pos2(tile.left(), y0 + LINE), vec2(TILE_W, LINE));
+        painter.text(at.min, egui::Align2::LEFT_TOP, super::dups::where_line(&p.folder), font.clone(), theme::text_dim());
+        house::target(&ctx, &format!("look:where:{gi}:{pi}"), at);
+        ui.interact(at, egui::Id::new(("look-where", gi, pi)), Sense::hover()).on_hover_text(&p.folder);
         let mut why = p.reason.clone();
         if !p.copies.is_empty() {
             why = format!("{why} · +{} exact {}", p.copies.len(), if p.copies.len() == 1 { "copy" } else { "copies" });
@@ -427,13 +447,13 @@ impl PhotoMode {
         let mut job = egui::text::LayoutJob::simple(why, font.clone(), theme::text_dim(), TILE_W);
         job.wrap.max_rows = WHY_ROWS;
         let galley = painter.layout_job(job);
-        let why_rect = egui::Rect::from_min_size(egui::pos2(tile.left(), y0 + LINE), galley.size());
+        let why_rect = egui::Rect::from_min_size(egui::pos2(tile.left(), y0 + 2.0 * LINE), galley.size());
         house::target(&ctx, &format!("look:why:{gi}:{pi}"), why_rect);
         painter.galley(why_rect.min, galley, theme::text_dim());
         if p.best {
             return act;
         }
-        let tick_row = egui::Rect::from_min_size(egui::pos2(tile.left(), y0 + (1.0 + WHY_ROWS as f32) * LINE + house::XS), vec2(TILE_W, ROW_H));
+        let tick_row = egui::Rect::from_min_size(egui::pos2(tile.left(), y0 + (2.0 + WHY_ROWS as f32) * LINE + house::XS), vec2(TILE_W, ROW_H));
         let link_row = egui::Rect::from_min_size(tick_row.left_bottom(), vec2(TILE_W, LINK_H));
         // Rows are child Uis (new_child), never scope_builder/put: those allocate in the tile row and
         // move its cursor back, so the next tile was drawn over this one (verify 2026-12-02).
@@ -504,7 +524,7 @@ mod tests {
         let mut c = pic("c", false, true, true);
         c.copies = vec!["c2".into()];
         c.all_size = 200;
-        l.groups.push(LGroup {
+        std::rc::Rc::make_mut(&mut l.groups).push(LGroup {
             key: "k".into(),
             pairs: json!([["x", "y"]]),
             pics: vec![pic("a", true, false, true), pic("b", false, true, true), c],
