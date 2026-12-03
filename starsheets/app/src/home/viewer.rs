@@ -1441,16 +1441,22 @@ fn ai_tags_row(c: &mut egui::Ui, ctx: &egui::Context, tags: &[(String, f64)], wr
     c.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = vec2(house::XS, house::XS);
         for (n, (word, score)) in tags.iter().enumerate() {
+            // A chip never wraps inside itself: when it will not fit the rest of the row it starts the next one.
+            let word_w = row.painter().layout_no_wrap(word.clone(), egui::FontId::proportional(house::NOTE), house::VIEW_BAR_TEXT).size().x;
+            let chip_w = 2.0 * house::S + 14.0 + house::XS + word_w + if writable { 2.0 * (house::XS + 24.0) } else { 0.0 } + 2.0;
+            if row.available_width() < chip_w {
+                row.end_row();
+            }
             let r = egui::Frame::new()
                 .stroke(egui::Stroke::new(1.0, house::VIEW_BAR_DIM))
                 .corner_radius(egui::CornerRadius::same(house::BUTTON_RADIUS))
                 .inner_margin(egui::Margin::symmetric(house::S as i8, 2))
-                .show(row, |ui| {
+                .show(row, |ui| ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = house::XS;
                     if let Some(img) = crate::icons::icon_in("photo_filter", house::VIEW_BAR_LINK) {
                         ui.add(img.fit_to_exact_size(vec2(14.0, 14.0)));
                     }
-                    ui.label(RichText::new(word).size(house::NOTE).color(house::VIEW_BAR_TEXT));
+                    ui.add(egui::Label::new(RichText::new(word).size(house::NOTE).color(house::VIEW_BAR_TEXT)).extend());
                     if writable {
                         for (icon, keep, tip) in [
                             ("check", true, format!("Keep \"{word}\": add it to this picture's tags")),
@@ -1470,7 +1476,7 @@ fn ai_tags_row(c: &mut egui::Ui, ctx: &egui::Context, tags: &[(String, f64)], wr
                             }
                         }
                     }
-                })
+                }))
                 .response;
             let tip = if *score > 0.0 { format!("Suggested by AI ({:.0}% sure)", score * 100.0) } else { "Suggested by AI".to_string() };
             let r = r.on_hover_text(tip);

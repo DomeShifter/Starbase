@@ -1,0 +1,1 @@
+- Photos > Info > Tags: the "Suggested by AI" chips and the tag chips never wrap inside themselves near the panel edge; a chip that does not fit moves whole to the next line (card 225).

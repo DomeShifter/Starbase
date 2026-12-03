@@ -230,14 +230,21 @@ mod tests {
 /// `removable`, a small × inside it. Returns the chip and the × (None when not removable).
 pub fn info_chip(ui: &mut Ui, label: &str, removable: bool) -> (Response, Option<Response>) {
     let mut x = None;
+    // A chip never wraps inside itself: when it will not fit the rest of the row, the whole chip
+    // starts the next row (the frame's insides would otherwise inherit the row's wrapping).
+    let word_w = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(text::NOTE), VIEW_TEXT).size().x;
+    let chip_w = space::M + word_w + if removable { space::XS + 20.0 + space::XS } else { space::M } + 2.0;
+    if ui.available_width() < chip_w {
+        ui.end_row();
+    }
     let r = egui::Frame::new()
         .stroke(Stroke::new(1.0, OUTLINE))
         .corner_radius(CornerRadius::same(CHIP_H as u8 / 2))
         .inner_margin(egui::Margin { left: space::M as i8, right: if removable { space::XS as i8 } else { space::M as i8 }, top: 0, bottom: 0 })
-        .show(ui, |ui| {
+        .show(ui, |ui| ui.horizontal(|ui| {
             ui.set_min_height(CHIP_H);
             ui.spacing_mut().item_spacing.x = space::XS;
-            ui.label(RichText::new(label).size(text::NOTE).color(VIEW_TEXT));
+            ui.add(egui::Label::new(RichText::new(label).size(text::NOTE).color(VIEW_TEXT)).extend());
             if removable {
                 let (b, r) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
                 let r = r.on_hover_text(format!("Remove \"{label}\"")).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -250,7 +257,7 @@ pub fn info_chip(ui: &mut Ui, label: &str, removable: bool) -> (Response, Option
                 ui.painter().line_segment([c + vec2(-s, s), c + vec2(s, -s)], st);
                 x = Some(r);
             }
-        })
+        }))
         .response;
     (r, x)
 }
