@@ -252,15 +252,16 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     }
     if v < 13 {
         // Videos' length and shoot date, read once from the header (`video_read` = 1 once read,
-        // so "read, has no date" differs from "not read yet").
-        conn.execute_batch(
-            "BEGIN;
-            ALTER TABLE photos ADD COLUMN duration REAL;
-            ALTER TABLE photos ADD COLUMN created TEXT;
-            ALTER TABLE photos ADD COLUMN video_read INTEGER NOT NULL DEFAULT 0;
-            PRAGMA user_version = 13;
-            COMMIT;",
-        )?;
+        // so "read, has no date" differs from "not read yet"). Columns already there (an index
+        // stepped down by hand) are kept, so the step can run again.
+        let have: HashSet<String> = conn.prepare("SELECT name FROM pragma_table_info('photos')")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        let mut sql = String::from("BEGIN;");
+        for (col, ty) in [("duration", "REAL"), ("created", "TEXT"), ("video_read", "INTEGER NOT NULL DEFAULT 0")] {
+            if !have.contains(col) {
+                sql.push_str(&format!("ALTER TABLE photos ADD COLUMN {col} {ty};"));
+            }
+        }
+        conn.execute_batch(&(sql + "PRAGMA user_version = 13; COMMIT;"))?;
     }
     Ok(())
 }
