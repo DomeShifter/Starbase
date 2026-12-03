@@ -167,6 +167,12 @@ def main():
             from PIL import Image; import io
             lum = sum(Image.open(io.BytesIO(px)).convert("RGB").getpixel((0, 0))) / 3
             rec(f"music bar fill follows the look ({'dark' if dark else 'light'})", (lum < 100) == dark, lum)
+            for tgt in ("music_play", "music_close"):
+                if tgt not in t:
+                    rec(f"{tgt} target exists", False); continue
+                cx, cy = t[tgt][:2]
+                ls = [lum_at(cx + dx, cy + dy) for dx in range(-10, 11, 2) for dy in range(-10, 11, 2)]
+                rec(f"{tgt} icon clearly visible on the bar ({want})", max(ls) - min(ls) > 90, (min(ls), max(ls)))
             shot(f"music-{'dark' if dark else 'light'}")
     print(f"RESULT {sum(res)}/{len(res)}", flush=True)
     sys.exit(0 if all(res) else 1)

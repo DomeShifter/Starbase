@@ -274,7 +274,7 @@ impl MusicBar {
                     if round_button(ui, "skip_previous", "Previous", "music_prev") {
                         act = Some(Act::Step(-1));
                     }
-                    let (icon, tip) = if self.playing { ("white_pause", "Pause") } else { ("white_play_arrow", "Play") };
+                    let (icon, tip) = if self.playing { ("pause", "Pause") } else { ("play_arrow", "Play") };
                     if round_button(ui, icon, tip, "music_play") {
                         act = Some(Act::Toggle);
                     }
@@ -300,7 +300,7 @@ impl MusicBar {
                     // Right to left from the end: close, volume, then the position slider takes the rest.
                     let right = ui.available_width();
                     ui.allocate_ui_with_layout(vec2(right, BAR_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if round_button(ui, "white_close", "Close", "music_close") {
+                        if round_button(ui, "close", "Close", "music_close") {
                             close = true;
                         }
                         if round_button(ui, "queue_music", "Queue", "music_queue") {
