@@ -536,9 +536,9 @@ mod tests {
         });
         assert_eq!(l.groups[0].bin_ids(), vec!["b", "c", "c2"], "exact copies go with their picture");
         assert_eq!(l.free(), 300);
-        l.groups[0].pics[1].ticked = false;
+        std::rc::Rc::make_mut(&mut l.groups)[0].pics[1].ticked = false;
         assert_eq!(l.groups[0].bin_ids().len(), 2, "unticking drops the count");
-        l.groups[0].make_best(2);
+        std::rc::Rc::make_mut(&mut l.groups)[0].make_best(2);
         assert!(l.groups[0].pics[2].best && !l.groups[0].pics[0].best && l.groups[0].pics[0].ticked);
         let pairs = l.dismiss(0).unwrap();
         assert!(l.groups.is_empty() && l.hidden.len() == 1);
