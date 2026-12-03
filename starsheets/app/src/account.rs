@@ -904,10 +904,10 @@ const BACKUPS_OFF_RESTORE: &str = "Existing backups can still be restored.";
 /// `off-list` (off, but backups are there to restore), `loading`, `none` or `list`.
 fn backup_list_shown(enabled: bool, list: Option<&[Json]>) -> &'static str {
     match (enabled, list) {
-        (false, Some(l)) if !l.is_empty() => "off-list",
+        (false, Some([_, ..])) => "off-list",
         (false, _) => "off",
         (true, None) => "loading",
-        (true, Some(l)) if l.is_empty() => "none",
+        (true, Some([])) => "none",
         (true, Some(_)) => "list",
     }
 }
@@ -1543,13 +1543,27 @@ impl Account {
     /// Asks for the backups kept (and, for the owner, whose folders are in them). While backups are
     /// off a failure is quiet: the panel just says they're off (card 211).
     fn ask_backup_list(&self, ctx: &egui::Context) {
-        call_with(&self.inbox, ctx, Method::Get, "api/backup/list", None, None, |v| {
-            Reply::BackupList(v.as_array().cloned().unwrap_or_default())
-        }, Reply::BackupListFailed);
+        call_with(
+            &self.inbox,
+            ctx,
+            Method::Get,
+            "api/backup/list",
+            None,
+            None,
+            |v| Reply::BackupList(v.as_array().cloned().unwrap_or_default()),
+            Reply::BackupListFailed,
+        );
         if self.auth {
-            call_with(&self.inbox, ctx, Method::Get, "api/backup/people", None, None, |v| {
-                Reply::BackupPeople(v.as_array().cloned().unwrap_or_default())
-            }, Reply::BackupPeopleFailed);
+            call_with(
+                &self.inbox,
+                ctx,
+                Method::Get,
+                "api/backup/people",
+                None,
+                None,
+                |v| Reply::BackupPeople(v.as_array().cloned().unwrap_or_default()),
+                Reply::BackupPeopleFailed,
+            );
         }
     }
 
