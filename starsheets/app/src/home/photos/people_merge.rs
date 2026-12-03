@@ -56,11 +56,9 @@ pub(in crate::home) struct Merge {
     pub note: Option<Note>,
     /// The tile with the keyboard focus (its `people:pick:N` number), for the snapshot.
     pub focus: Option<usize>,
-    /// Counts openings: the list's scroll id, so every opening starts at the top (verify 2026-12-03:
-    /// a reopened picker kept the old scroll, the named row was hidden above).
+    /// This opening's number (from [`OPENINGS`]): the list's scroll id, so every opening starts at
+    /// the top (verify 2026-12-03: a reopened picker kept the old scroll, the named row was hidden above).
     pub opens: u32,
-    /// TEMP PROBE (verify 2026-12-03): tiles that gained focus, and the list offset per frame since opening.
-    pub probe: Vec<String>,
 }
 
 /// A join question's answer.
@@ -110,7 +108,6 @@ impl Merge {
             "can_merge": !self.picks.is_empty(),
             "confirm": self.confirm,
             "focus": self.focus,
-            "probe": self.probe,
             "note": self.note.as_ref().map(|n| n.text.clone()),
             "note_undo": self.note.as_ref().is_some_and(|n| n.merge.is_some()),
         })
@@ -279,14 +276,19 @@ pub(super) fn merged_words(moved: &Card, kept: &Card) -> String {
     format!("Merged {} into {into}", pictures(moved.count))
 }
 
+/// Picker openings so far. Kept outside the merge state on purpose: leaving a person's page resets
+/// that state, and a per-state counter then gave the next picker the scroll id (and so the scroll
+/// position) of an earlier one (real input 2026-12-03: a wheel in one picker, then a picker opened
+/// from another page started 128 px down with the named row hidden).
+static OPENINGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
 impl PhotoMode {
     /// "This is also…" pressed for `c`: open the picker and ask for the entries most like it.
     pub(super) fn merge_open(&mut self, ctx: &egui::Context, store: &Backend, c: &Card) {
         let m = &mut self.alb.ppl.merge;
         m.close();
         m.from = Some(c.clone());
-        m.opens = m.opens.wrapping_add(1);
-        m.probe.clear();
+        m.opens = OPENINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let id = c.id.clone();
         albums::get(ctx, store, &self.library_inbox, &format!("api/photos/people/{id}/alike"), move |v| Got::Alike(id, v));
     }
@@ -408,10 +410,6 @@ impl PhotoMode {
                 }
             });
             house::target(ctx, "people:merge-list", r.inner_rect);
-            if self.alb.ppl.merge.probe.len() < 40 {
-                let f = ctx.cumulative_pass_nr();
-                self.alb.ppl.merge.probe.push(format!("f{f} off={:.0}", r.state.unclamped_offset().y));
-            }
             let look = theme::look();
             if let Some(line) = &ask {
                 // Several picks and a name would go: ask in the footer first (James 2026-12-03).
@@ -507,10 +505,6 @@ impl PhotoMode {
                 let (rect, resp) = ui.allocate_exact_size(vec2(TILE_W, h), Sense::click());
                 house::target(ctx, &format!("people:pick:{n}"), rect);
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                if resp.gained_focus() && self.alb.ppl.merge.probe.len() < 60 {
-                    let f = ctx.cumulative_pass_nr();
-                    self.alb.ppl.merge.probe.push(format!("f{f} GAINED pick:{n}"));
-                }
                 match starbase_design::ui::tile_input(ui, &resp) {
                     TileInput::Toggle => out = Some(c.id.clone()),
                     TileInput::Enter => *enter = true,
