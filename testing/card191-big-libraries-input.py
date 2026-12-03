@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-03T10:13:56Z
+# Last updated: 2026-12-03T10:41:30Z
 """Card 191 real input: big libraries scroll smoothly (Chromium + Firefox, dark).
 
 Run once per build (main, then the PR; same sizes) and compare the printed FRAMES lines:
@@ -137,13 +137,14 @@ def seed(s):
     jobs = [(OWNER + "/c191-pics", f"p{i:05d}.jpg", base64.b64encode(base + f"c191-{i}".encode()).decode()) for i in range(PICS)]
     jobs += [(OWNER + "/c191-big", f"f{i:05d}.txt", base64.b64encode(f"file {i}\n".encode()).decode()) for i in range(FILES)]
     # Uploads run in the page, 8 at a time, each retried up to 3 times (one by one took ~10/s and one POST stalled 30 s).
-    up = """async (jobs) => { let ok = 0, bad = [];
+    s.page.goto(s.base + "/", wait_until="commit")  # same origin, so the in-page fetch carries the owner's session
+    up = """async (jobs) => { let ok = 0, bad = [], last = '';
       const one = async ([folder, name, b64]) => { const data = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
         for (let k = 0; k < 3; k++) { try { const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 60000);
           const r = await fetch(`/api/files?folder=${encodeURIComponent(folder)}&name=${encodeURIComponent(name)}&as_is=1`,
             {method: 'POST', body: data, headers: {'content-type': 'application/octet-stream'}, signal: ctl.signal});
-          clearTimeout(tm); if (r.status === 200 || r.status === 201) { ok++; return; } } catch (e) {} }
-        bad.push(name); };
+          clearTimeout(tm); if (r.status === 200 || r.status === 201) { ok++; return; } last = 'HTTP ' + r.status; } catch (e) { last = String(e); } }
+        bad.push(name + ':' + last); };
       let i = 0; await Promise.all(Array.from({length: 8}, async () => { while (i < jobs.length) await one(jobs[i++]); }));
       return [ok, bad.slice(0, 5)]; }"""
     for c in range(0, len(jobs), 1000):
@@ -205,16 +206,18 @@ def drive(s, b):
     if pr_only("only visible rows drawn"):
         n = H.get("drive_rows_drawn")
         check(n is not None and 0 < n < 200, f"{b}: only rows on screen are drawn ({n})")
-    first = lambda: next((f["id"] for f in home(p).get("files") or [] if f.get("rect")), None)
     shown = [f["rect"] for f in H.get("files") or [] if f.get("rect")]
     if not check(bool(shown), f"{b}: rows on screen have rects"):
         return
     r0 = shown[0]
     p.mouse.move((r0[0] + r0[2]) / 2, (r0[1] + r0[3]) / 2 + 150)
-    top = first()
+    # tile_rects keep a row's last drawn place (never cleared), so "rows that have ever been drawn" grows when
+    # the wheel brings new rows on screen; the first listed row keeps its stale rect and cannot show the move.
+    seen = lambda: sum(1 for f in home(p).get("files") or [] if f.get("rect"))
+    top = seen()
     idle = frames(p, 2000)
     scroll = frames(p, 4000, wheel(p, 600))
-    check(first() not in (None, top), f"{b}: wheel-scrolling moves the list (first row {top} -> {first()})")
+    check(seen() > top, f"{b}: wheel-scrolling brings new rows on screen (rows drawn so far {top} -> {seen()})")
     report("drive-list", b, scroll, idle)
     for _ in range(40):
         p.mouse.wheel(0, -2000)
@@ -233,11 +236,11 @@ def drive(s, b):
     if not check(bool(sr), f"{b}: search box rect in the snapshot"):
         return
     p.mouse.click(sr[0] + sr[2] / 2, sr[1] + sr[3] / 2)
-    typing = frames(p, 3000, lambda: p.keyboard.type("f01", delay=120))
+    typing = frames(p, 3000, lambda: p.keyboard.type("f0012", delay=120))
     time.sleep(1.5)
     names = [f.get("name", "") for f in home(p).get("files") or []]
-    check(0 < len(names) < FILES and all("f01" in n for n in names if n.startswith("f")),
-          f"{b}: typing f01 into the search box filters the list ({len(names)} shown)")
+    check(0 < len(names) < FILES and all("f0012" in n for n in names if n.startswith("f")),
+          f"{b}: typing f0012 into the search box filters the list ({len(names)} shown)")
     report("drive-search-typing", b, typing, idle)
     s.shot(f"c191-{b}-drive")
 
