@@ -4,7 +4,7 @@ use egui::{Color32, RichText, Ui, vec2};
 
 use super::{
     book::{self, Note, State, View},
-    state::{Editor, Leave, Notes, Sure, new_id, now},
+    state::{BookRow, Editor, Leave, Notes, Sure, new_id, now},
 };
 use crate::{house, theme};
 
@@ -406,7 +406,7 @@ fn keep_new_item(editor: &mut Editor) {
 }
 
 impl Notes {
-    pub(super) fn body(&mut self, ui: &mut Ui, books: &[(String, String)], can_create: bool, narrow: bool) -> Option<Leave> {
+    pub(super) fn body(&mut self, ui: &mut Ui, books: &[BookRow], can_create: bool, narrow: bool) -> Option<Leave> {
         if let Some(error) = self.error.clone() {
             // The save-problem bar (card 125: the top bar has no save icon any more).
             ui.horizontal(|ui| {
@@ -735,7 +735,7 @@ impl Notes {
     /// The page's title row (card 125): the notebook's name (or Archive / Bin) and how many notes,
     /// then at the right the Colour filter and the list / grid switch. Narrow: the Menu drawer
     /// button first and "+ New" in the row.
-    fn title_row(&mut self, ui: &mut Ui, books: &[(String, String)], can_create: bool, narrow: bool) -> Option<Leave> {
+    fn title_row(&mut self, ui: &mut Ui, books: &[BookRow], can_create: bool, narrow: bool) -> Option<Leave> {
         let book = self.book.as_ref()?;
         let (title, count) = match self.view {
             View::Notes => (book::title_of(&self.name).to_string(), book.count(State::Active)),
@@ -802,20 +802,12 @@ impl Notes {
     /// The shared side menu's parts (card 125, as drawn): "+ New", then Notes, Archive and Bin with
     /// counts, a line, "Notebooks" (+ makes one) with the open one outlined, a line, the labels and
     /// "Edit labels". Returns the notebook to open.
-    pub(super) fn side(&mut self, ui: &mut Ui, books: &[(String, String)], can_create: bool, drawer: bool) -> Option<Leave> {
+    pub(super) fn side(&mut self, ui: &mut Ui, books: &[BookRow], can_create: bool, drawer: bool) -> Option<Leave> {
         let book = self.book.as_ref()?;
         let catalog = book.labels.clone();
         let counts = [book.count(State::Active), book.count(State::Archived), book.count(State::Binned)];
         let can_edit = self.can_edit();
         self.side_books = books.to_vec();
-        // Active-note counts of the notebooks opened this session (as drawn: a count on each
-        // notebook row). Kept in egui's memory, as each notebook opens as a new `Notes`; a
-        // notebook not opened yet shows none (its notes are not loaded).
-        let known = ui.ctx().data_mut(|d| {
-            let known = d.get_temp_mut_or_default::<std::collections::HashMap<String, usize>>(egui::Id::unique("notes_book_counts"));
-            known.insert(self.id.clone(), counts[0]);
-            known.clone()
-        });
         let mut leave = None;
         let mut acted = false;
         let new = ui.add_enabled_ui(can_edit, |ui| house::side_top_button(ui, "notes:menu:new", "add", "New")).inner;
@@ -837,9 +829,12 @@ impl Notes {
             self.naming = Some(String::new());
             acted = true;
         }
-        for (i, (id, name)) in books.iter().enumerate() {
+        // A count on every notebook row, as drawn: the server's count of active notes in the file
+        // list (no note bodies), the live count for the open one (fresher than the last list).
+        for (i, (id, name, listed)) in books.iter().enumerate() {
             let open = *id == self.id;
-            let r = side_item(ui, &format!("notes:notebook:{i}"), "notebook", book::title_of(name), known.get(id).copied(), false);
+            let count = if open { Some(counts[0]) } else { *listed };
+            let r = side_item(ui, &format!("notes:notebook:{i}"), "notebook", book::title_of(name), count, false);
             if open {
                 house::side_outline(ui, r.rect);
             }
@@ -1088,9 +1083,9 @@ mod tests {
         nb.add("a", "Milk", "", "2026-01-01T00:00:00.000Z");
         nb.add("b", "Bread", "", "2026-01-01T00:00:00.000Z");
         nb.add_label("House");
-        let books = vec![("f1".to_string(), "Home.notes".to_string()), ("f2".to_string(), "Garden.notes".to_string())];
+        let books = vec![("f1".to_string(), "Home.notes".to_string(), Some(9)), ("f2".to_string(), "Garden.notes".to_string(), Some(4))];
         let mut h = Harness::builder().with_size(egui::vec2(300.0, 700.0)).build_ui_state(
-            |ui, (notes, books, out): &mut (Notes, Vec<(String, String)>, Option<Leave>)| {
+            |ui, (notes, books, out): &mut (Notes, Vec<BookRow>, Option<Leave>)| {
                 if let Some(l) = notes.side(ui, books, true, false) {
                     *out = Some(l);
                 }

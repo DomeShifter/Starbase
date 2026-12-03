@@ -70,7 +70,7 @@ def check(browser, testn):
         s.click_text("notes:note-delete")
         assert s.wait_for(lambda: len(titles()) == count - 1 and saved()), "delete did nothing"
         assert nt().get("binned") == binned + 1, "a deleted note is kept in the bin"
-        s.click_text("notes:undo")
+        s.click_text("message:undo")  # the shared message bar names its Undo button (card 181)
         assert s.wait_for(lambda: len(titles()) == count and saved()), "Undo did not restore the note"
         s.click_text(f"notes:card:{at}")
         s.click_text("notes:note-delete")

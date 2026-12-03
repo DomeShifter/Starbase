@@ -100,6 +100,8 @@ struct FileRow {
     changed_by: String,
     /// Who mentioned you in a comment here (username), until you open the file.
     mentioned_by: String,
+    /// A notebook's active notes, counted by the server (card 125).
+    notes: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -396,6 +398,7 @@ fn parse_rows(v: &Json) -> (Vec<FileRow>, Vec<FolderRow>) {
             opened: f["opened"].as_i64(),
             changed_by: s(f, "changed_by"),
             mentioned_by: s(f, "mentioned_by"),
+            notes: f["notes"].as_u64().map(|n| n as usize),
         })
         .collect();
     let info = v["folder_info"].as_object().cloned().unwrap_or_default();

@@ -16,6 +16,9 @@ pub(super) enum Response {
 }
 
 /// Where the user asked to go from the open notebook.
+/// A notebook in the side menu: file id, file name, active notes (from the file list).
+pub(super) type BookRow = (String, String, Option<usize>);
+
 #[derive(Clone)]
 pub(in crate::home) enum Leave {
     #[cfg(target_arch = "wasm32")]
@@ -128,7 +131,7 @@ pub(in crate::home) struct Notes {
     /// The shared top bar as last drawn (test hook `notes.top`).
     pub(super) top: Option<crate::home::header::TopShown>,
     /// The notebooks listed in the side menu as last drawn: `(file id, file name)` (test hook).
-    pub(super) side_books: Vec<(String, String)>,
+    pub(super) side_books: Vec<BookRow>,
     /// The side menu's box as last drawn (test hook `side`: rows below it are wheel-scrolled into view there).
     pub(super) side_box: Option<egui::Rect>,
 }

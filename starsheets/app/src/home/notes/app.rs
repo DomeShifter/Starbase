@@ -199,7 +199,7 @@ impl Notes {
     }
 
     /// Returns where to go once the user leaves this notebook (after its last save).
-    fn ui(&mut self, ui: &mut Ui, photos: bool, root: Option<&str>, books: &[(String, String)]) -> Option<Leave> {
+    fn ui(&mut self, ui: &mut Ui, photos: bool, root: Option<&str>, books: &[BookRow]) -> Option<Leave> {
         self.accept_reply();
         let ctx = ui.ctx().clone();
         let mut exit = self.leave.take();
@@ -341,7 +341,7 @@ impl Notes {
             "listMode": self.list_mode, "labelsDialog": self.labels_ui.is_some(),
             "drawer": self.drawer, "wallScroll": self.wall_scroll,
             "side": self.side_box.map(|r| [r.left(), r.top(), r.width(), r.height()]),
-            "notebooks": self.side_books.iter().map(|(id, name)| serde_json::json!({ "id": id, "name": book::title_of(name), "open": *id == self.id })).collect::<Vec<_>>(),
+            "notebooks": self.side_books.iter().map(|(id, name, count)| serde_json::json!({ "id": id, "name": book::title_of(name), "open": *id == self.id, "count": count })).collect::<Vec<_>>(),
             "top": self.top.map(|t| serde_json::json!({
                 "app": t.app,
                 "search": t.search.map(|r| [r.left(), r.top(), r.width(), r.height()]),
@@ -421,7 +421,7 @@ impl Home {
         let ctx = ui.ctx().clone();
         let photos = self.can_open_photos();
         let root = self.mine_root().map(str::to_string);
-        let books: Vec<(String, String)> = self.notebooks().into_iter().map(|f| (f.id.clone(), f.name.clone())).collect();
+        let books: Vec<BookRow> = self.notebooks().into_iter().map(|f| (f.id.clone(), f.name.clone(), f.notes)).collect();
         let Some(notes) = self.notes.as_mut() else { return };
         let leave = notes.ui(ui, photos, root.as_deref(), &books);
         if std::mem::take(&mut notes.relist) {
