@@ -808,6 +808,20 @@ impl Store {
     }
 
     pub fn save_json(&self, path: &Path, data: &Value) -> io::Result<()> {
+        self.write_json(path, data)?;
+        // After the rename: a view built between a bump and the rename would hold the old file.
+        crate::sharing::bump_access_gen(&self.root);
+        Ok(())
+    }
+
+    /// [`Self::save_json`] for a file that decides nobody's view (sessions: every sign-in, sign-out
+    /// and renewal writes one): the permission count stays put, so signing in does not make every
+    /// kept photo list start again (card 188).
+    pub fn save_json_unrelated(&self, path: &Path, data: &Value) -> io::Result<()> {
+        self.write_json(path, data)
+    }
+
+    fn write_json(&self, path: &Path, data: &Value) -> io::Result<()> {
         fs::create_dir_all(self.meta())?;
         let mut tmp = path.as_os_str().to_owned();
         tmp.push(".tmp");
@@ -816,8 +830,6 @@ impl Store {
         // what someone may see: cached permission views built before it are not used again.
         snap::forget(path);
         fs::rename(&tmp, path)?;
-        // After the rename: a view built between a bump and the rename would hold the old file.
-        crate::sharing::bump_access_gen();
         Ok(())
     }
 

@@ -557,7 +557,7 @@ pub fn new_session_with(store: &Store, username: &str, sso: Option<SsoSession>) 
         s["renew_until"] = json!(t + days);
     }
     sessions.insert(token_hash(&token), s);
-    store.save_json(&sessions_path(store), &Value::Object(sessions))?;
+    store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions))?;
     Ok(token)
 }
 
@@ -606,7 +606,7 @@ pub fn session_id_token(store: &Store, token: &str) -> Option<String> {
 pub fn end_session(store: &Store, token: &str) {
     let mut sessions = store.load_json(&sessions_path(store));
     if sessions.remove(&token_hash(token)).is_some() {
-        let _ = store.save_json(&sessions_path(store), &Value::Object(sessions));
+        let _ = store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions));
     }
 }
 
@@ -614,7 +614,7 @@ pub fn end_session(store: &Store, token: &str) {
 pub fn end_all_sessions(store: &Store, username: &str) {
     let mut sessions = store.load_json(&sessions_path(store));
     sessions.retain(|_, v| v.get("user").and_then(Value::as_str) != Some(username));
-    let _ = store.save_json(&sessions_path(store), &Value::Object(sessions));
+    let _ = store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions));
     // Desktop apps connected to the account too (devices.rs).
     crate::devices::remove_all(store, username);
 }
@@ -623,7 +623,7 @@ pub fn end_all_sessions(store: &Store, username: &str) {
 pub fn end_sso_sessions(store: &Store, username: &str) {
     let mut sessions = store.load_json(&sessions_path(store));
     sessions.retain(|_, v| v.get("user").and_then(Value::as_str) != Some(username) || v.get("sso").and_then(Value::as_bool) != Some(true));
-    let _ = store.save_json(&sessions_path(store), &Value::Object(sessions));
+    let _ = store.save_json_unrelated(&sessions_path(store), &Value::Object(sessions));
     // Desktop apps allowed from such a session go with them (devices.rs).
     crate::devices::remove_sso(store, username);
 }

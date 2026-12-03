@@ -562,6 +562,7 @@ fn clone_for_test(p: &Photos) -> Photos {
     Photos {
         store: Store { root: p.store.root.clone(), keep: 3, spaces: p.store.spaces },
         cache: p.cache.clone(),
+        journal: library::Journal::new(),
         db: Mutex::new(Index::open(&tmp("other-index").join("i.sqlite")).unwrap()),
         queue: Mutex::default(),
         wake: Condvar::new(),
@@ -635,6 +636,8 @@ mod export_tests;
 mod forget_tests;
 #[path = "info_tests.rs"]
 mod info_tests;
+#[path = "library_tests.rs"]
+mod library_tests;
 #[path = "locked_tests.rs"]
 mod locked_tests;
 #[path = "lookalike_route_tests.rs"]

@@ -68,6 +68,18 @@ pub fn place_name(lat: f64, lon: f64) -> String {
     }
 }
 
+/// [`place_name`], remembered per spot (about 100 m): listings name the same few places
+/// thousands of times, and each name is a search of every town (card 188).
+pub fn place_name_cached(lat: f64, lon: f64) -> String {
+    static SEEN: std::sync::LazyLock<std::sync::Mutex<HashMap<(i64, i64), String>>> = std::sync::LazyLock::new(Default::default);
+    let key = ((lat * 1000.0).round() as i64, (lon * 1000.0).round() as i64);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.len() > 200_000 {
+        seen.clear();
+    }
+    seen.entry(key).or_insert_with(|| place_name(key.0 as f64 / 1000.0, key.1 as f64 / 1000.0)).clone()
+}
+
 /// The file holding `who`'s albums.
 pub(super) fn path_for(store: &crate::store::Store, who: &str) -> std::path::PathBuf {
     let hex: String = who.bytes().map(|b| format!("{b:02x}")).collect();
@@ -152,9 +164,13 @@ pub(super) fn seen_in(a: &App, acc: &sharing::Access, id: &str, dirs: &mut std::
 /// Pictures as the listing shows them, newest first, and how many are still being read.
 pub(super) fn rows_of(a: &Shared, seen: Vec<Seen>) -> (Vec<(String, Row, bool)>, u64) {
     let Some(svc) = service(&a.store) else { return (Vec::new(), 0) };
-    let mut out: Vec<(String, Row, bool)> = seen.into_iter().filter_map(|(id, path, gps)| svc.row(&path).map(|r| (id, r, gps))).collect();
-    let key = |r: &Row| r.meta.taken.clone().map(|t| t.chars().take(19).collect::<String>()).unwrap_or_default();
-    out.sort_by(|x, y| (key(&y.1), &y.1.path).cmp(&(key(&x.1), &x.1.path)));
+    // One read of the index (card 188), not one lookup per picture under the index lock.
+    let mut by_path: HashMap<String, Row> = svc.all_rows().into_iter().map(|r| (r.path.clone(), r)).collect();
+    let mut out: Vec<(String, Row, bool)> = seen.into_iter().filter_map(|(id, path, gps)| by_path.remove(&path).map(|r| (id, r, gps))).collect();
+    // Newest first; each key made once (a sort compares each picture ~15 times at 18k).
+    out.sort_by_cached_key(|(_, r, _)| {
+        std::cmp::Reverse((r.meta.taken.as_deref().map(|t| t.chars().take(19).collect::<String>()).unwrap_or_default(), r.path.clone()))
+    });
     let (q, w) = svc.queued();
     (out, (q + w) as u64)
 }

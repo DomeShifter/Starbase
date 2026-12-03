@@ -46,6 +46,7 @@ pub mod index;
 pub mod index_copy;
 pub mod info;
 pub mod jxl;
+pub mod library;
 pub mod locked;
 pub mod lookalike;
 pub mod lookalike_ai;
@@ -319,6 +320,8 @@ pub struct Photos {
     store: Store,
     cache: PathBuf,
     db: Mutex<Index>,
+    /// The index's change journal, read without the index lock (library.rs, card 188).
+    journal: Arc<library::Journal>,
     queue: Mutex<Queue>,
     wake: Condvar,
     pub cfg: Config,
@@ -514,6 +517,7 @@ impl Photos {
         let p = Arc::new(Photos {
             store: Store { root: store.root.clone(), keep: store.keep, spaces: store.spaces },
             cache,
+            journal: db.journal(),
             db: Mutex::new(db),
             queue: Mutex::default(),
             wake: Condvar::new(),
@@ -1337,6 +1341,15 @@ impl Photos {
         let _ = self.db().found(path, m.len(), mtime_ns(&m), media, true);
         self.enqueue(vec![path.to_string()], true);
         true
+    }
+
+    pub fn journal(&self) -> &Arc<library::Journal> {
+        &self.journal
+    }
+
+    /// Every row of the index, in one read (card 188).
+    pub fn all_rows(&self) -> Vec<index::Row> {
+        self.db().in_folder("", true).unwrap_or_default()
     }
 
     pub fn row(&self, path: &str) -> Option<index::Row> {

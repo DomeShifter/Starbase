@@ -143,11 +143,16 @@ fn json_ascii(s: &str) -> String {
 }
 
 fn send_json(v: &Value, code: u16) -> Response<Body> {
+    send_json_bytes(serde_json::to_vec(v).unwrap_or_default(), code)
+}
+
+/// JSON already written out (e.g. with kept text put in as it is).
+fn send_json_bytes(body: Vec<u8>, code: u16) -> Response<Body> {
     Response::builder()
         .status(code)
         .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
         .header(header::CACHE_CONTROL, "no-store")
-        .body(Body::from(serde_json::to_vec(v).unwrap_or_default()))
+        .body(Body::from(body))
         .unwrap()
 }
 
