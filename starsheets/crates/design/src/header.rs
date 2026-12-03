@@ -597,6 +597,7 @@ fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn 
         }
         out.search = r.clicked();
         out.at("bar:search", rect);
+        topbar::mark(ui.ctx(), "search", rect);
     }
     if let Some(open) = bar.comments {
         ui.add_space(topbar::GAP);
@@ -1007,6 +1008,27 @@ mod tests {
         ctx.set_fonts(fonts);
         let after = width(&ctx);
         assert!(before > 50.0 && (before - after).abs() < 0.01, "header text width {before} -> {after}");
+    }
+
+    /// Card 216: the shared bar records the logo, search box and account picture for the test
+    /// hooks' `bar_boxes` (what testing/topbar-align.py compares across apps), and they are the
+    /// same boxes the header reports as targets.
+    #[test]
+    fn bar_boxes_match_the_header_targets() {
+        let ctx = egui::Context::default();
+        let out = run_app_in(&ctx, 1440.0, None, "docs", true, Vec::new());
+        let boxes = topbar::bar_boxes(&ctx);
+        for (part, target) in [("logo", "bar:logo"), ("search", "bar:search"), ("avatar", "bar:account")] {
+            let r = rect(&out, target);
+            let b = boxes.iter().find(|b| b.0 == part).unwrap_or_else(|| panic!("no bar box {part}: {boxes:?}")).1;
+            assert_eq!(b, [r.min.x, r.min.y, r.width(), r.height()], "{part}");
+        }
+        assert_eq!(boxes.len(), topbar::BAR_PARTS.len(), "{boxes:?}");
+        // A part the app stopped drawing drops out two passes later (no stale box from an old page).
+        for _ in 0..2 {
+            ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        }
+        assert!(topbar::bar_boxes(&ctx).is_empty());
     }
 
     #[test]

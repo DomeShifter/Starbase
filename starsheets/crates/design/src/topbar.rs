@@ -44,6 +44,29 @@ pub const APPS: [(&str, &str); 7] = [
     ("notes", "Notes"),
 ];
 
+/// The three parts of the top bar every app must place alike (card 216): the automatic check
+/// (testing/topbar-align.py) reads their boxes from each app's test hook as `bar_boxes`.
+pub const BAR_PARTS: [&str; 3] = ["logo", "search", "avatar"];
+
+#[derive(Clone, Default)]
+struct BarBoxes(std::collections::BTreeMap<&'static str, (u64, Rect)>);
+
+/// Remembers where the shared top bar drew `part` (one of [`BAR_PARTS`]) this pass. Called only by
+/// the shared bar code (the logo, the account picture, the search boxes), never by an app.
+pub fn mark(ctx: &egui::Context, part: &'static str, rect: Rect) {
+    debug_assert!(BAR_PARTS.contains(&part), "unknown bar part {part}");
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<BarBoxes>(egui::Id::NULL.with("starbase_bar_boxes")).0.insert(part, (pass, rect)));
+}
+
+/// The bar parts drawn in the latest pass (or the one before, like the hooks' `targets`):
+/// part → `[x, y, width, height]` in points, for the test hooks' `bar_boxes`.
+pub fn bar_boxes(ctx: &egui::Context) -> Vec<(&'static str, [f32; 4])> {
+    let all = ctx.data(|d| d.get_temp::<BarBoxes>(egui::Id::NULL.with("starbase_bar_boxes"))).unwrap_or_default().0;
+    let last = ctx.cumulative_pass_nr();
+    all.into_iter().filter(|(_, (p, _))| p + 1 >= last).map(|(k, (_, r))| (k, [r.min.x, r.min.y, r.width(), r.height()])).collect()
+}
+
 /// The guide's status colours (make_guide.py STATUS): ochre, green, red; grey for offline / view only.
 pub fn save_palette(dark: bool, look: &Look, page: Color32) -> SavePalette {
     let (ochre, green, red) = if dark {
@@ -273,6 +296,7 @@ pub fn app_switcher(ui: &mut Ui, look: &Look, logo: Option<egui::Image<'static>>
         None => letter_tile(ui.painter(), rect, look, current),
     }
     out.targets.push(("bar:logo".into(), rect));
+    mark(ui.ctx(), "logo", rect);
     // Esc closes the panel even when the app took the key first (Sheets' grid consumes Escape).
     if egui::Popup::is_id_open(ui.ctx(), panel_id) && escape_pressed(ui.ctx()) {
         egui::Popup::close_id(ui.ctx(), panel_id);

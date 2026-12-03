@@ -257,6 +257,7 @@ pub fn button(ui: &mut Ui, look: &Look, me: &Me, targets: &mut Vec<(String, Rect
     out.rect = Some(r.rect);
     out.secondary = r.secondary_clicked();
     targets.push(("bar:account".into(), r.rect));
+    crate::topbar::mark(ui.ctx(), "avatar", r.rect);
     targets.push(("account:avatar".into(), r.rect));
     // Own fill (Drive's card colour), so Docs' and Slides' own menu colour (dark: grey) cannot change it.
     let frame = egui::Frame::menu(ui.style()).fill(look.card);
