@@ -2641,7 +2641,9 @@ mod card200_top_bar_tests {
     #[test]
     fn drive_has_no_photos_mode_button() {
         let gone = concat!("drive:", "photo_mode");
-        for (file, src) in [("mod.rs", include_str!("mod.rs")), ("kanban.rs", include_str!("kanban.rs")), ("photos/shell.rs", include_str!("photos/shell.rs"))] {
+        for (file, src) in
+            [("mod.rs", include_str!("mod.rs")), ("kanban.rs", include_str!("kanban.rs")), ("photos/shell.rs", include_str!("photos/shell.rs"))]
+        {
             assert!(!src.contains(gone), "{file} still draws the Photos mode button");
         }
     }
