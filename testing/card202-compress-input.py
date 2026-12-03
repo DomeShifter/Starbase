@@ -128,9 +128,10 @@ def library(s, b):
     # The app booted through gzip: its own index.html and .js arrived whole (a cut-off body never boots).
     boot = p.evaluate("""() => performance.getEntries().filter(e => e.entryType == 'navigation' || /\\.js(\\?|$)/.test(e.name))
         .map(e => ({ name: e.name.split('/').pop(), enc: e.encodedBodySize, dec: e.decodedBodySize }))""")
+    nav = [e for e in boot if e["enc"] and e["dec"] and not e["name"].endswith(".js")]
     js = [e for e in boot if e["name"].split("?")[0].endswith(".js")]
     check(bool(js) and all(e["dec"] > 0 for e in js), f"{b}: app's own .js files arrived and booted ({js})")
-    check(any(e["enc"] < e["dec"] for e in nav + js), f"{b}: index.html/.js came gzip-compressed and the app booted ({nav + js})")
+    check(any(e["enc"] < e["dec"] for e in js), f"{b}: the app's .js came gzip-compressed and the app booted ({nav + js})")
     got = p.evaluate(LIST_PROBE)
     app = got.get("app")
     check(bool(app), f"{b}: the app's own all=1 list request is in the page's resource entries ({app})")
