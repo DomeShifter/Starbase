@@ -2760,7 +2760,7 @@ mod tests {
     #[test]
     fn undo_of_a_move_puts_the_file_back_where_it_was() {
         let (dir, store, id) = undo_store();
-        let (code, v) = call(&store, "POST", &format!("files/{id}/move?folder=B"));
+        let (code, v) = call(&store, "POST", &format!("files/{id}/move?to=B"));
         assert_eq!((code, v["name"].as_str(), v["id"].as_str()), (200, Some("a.xlsx"), Some(id.as_str())));
         // The Drive's Undo: back to A under its old name, checked to be still in B.
         let (code, _) = call(&store, "POST", &format!("files/{id}/move?folder=A&from=B/a.xlsx&as=a.xlsx"));
@@ -2776,7 +2776,7 @@ mod tests {
         fs::write(dir.join("A/p.jpg"), b"pic").unwrap();
         fs::write(dir.join("A/p.jpg.xmp"), b"edits").unwrap();
         let id = store.synced_index().unwrap().iter().find(|(_, v)| v.as_str() == "A/p.jpg").unwrap().0.clone();
-        let (code, _) = call(&store, "POST", &format!("files/{id}/move?folder=B"));
+        let (code, _) = call(&store, "POST", &format!("files/{id}/move?to=B"));
         assert_eq!(code, 200);
         assert!(dir.join("B/p.jpg.xmp").is_file() && !dir.join("A/p.jpg.xmp").exists());
         let (code, _) = call(&store, "POST", &format!("files/{id}/move?folder=A&from=B/p.jpg&as=p.jpg"));
@@ -2791,7 +2791,7 @@ mod tests {
     fn undo_of_a_move_is_refused_after_it_moved_again_or_the_name_was_taken() {
         let (dir, store, id) = undo_store();
         fs::create_dir_all(dir.join("C")).unwrap();
-        assert_eq!(call(&store, "POST", &format!("files/{id}/move?folder=B")).0, 200);
+        assert_eq!(call(&store, "POST", &format!("files/{id}/move?to=B")).0, 200);
         // Someone else moves it on to C: the Undo of our move must not drag it back from there.
         assert_eq!(call(&store, "POST", &format!("files/{id}/move?folder=C")).0, 200);
         let (code, v) = call(&store, "POST", &format!("files/{id}/move?folder=A&from=B/a.xlsx&as=a.xlsx"));
@@ -2799,7 +2799,7 @@ mod tests {
         assert!(v["error"].as_str().unwrap().contains("moved or renamed since"));
         assert!(dir.join("C/a.xlsx").is_file(), "left where it is");
         // Back in B, but a new a.xlsx now sits in A: refused rather than putting back "a (2).xlsx".
-        assert_eq!(call(&store, "POST", &format!("files/{id}/move?folder=B")).0, 200);
+        assert_eq!(call(&store, "POST", &format!("files/{id}/move?to=B")).0, 200);
         fs::write(dir.join("A/a.xlsx"), b"new").unwrap();
         let (code, v) = call(&store, "POST", &format!("files/{id}/move?folder=A&from=B/a.xlsx&as=a.xlsx"));
         assert_eq!(code, 409, "{v}");
@@ -2851,7 +2851,7 @@ mod tests {
     #[test]
     fn a_move_back_keeps_the_files_own_extension() {
         let (dir, store, id) = undo_store();
-        assert_eq!(call(&store, "POST", &format!("files/{id}/move?folder=B")).0, 200);
+        assert_eq!(call(&store, "POST", &format!("files/{id}/move?to=B")).0, 200);
         // `as=` names it as a rename would: never a new extension (report.xlsx -> report.html).
         let (code, v) = call(&store, "POST", &format!("files/{id}/move?folder=A&from=B/a.xlsx&as=evil.html"));
         assert_eq!(code, 200, "{v}");
@@ -2948,7 +2948,7 @@ mod tests {
         assert!(!store.index().contains_key(&new_id));
         // A walk that raced a move: the moved file keeps its id, the old path gets none.
         let (files, folders) = store.walk();
-        assert_eq!(call(&store, "POST", &format!("files/{id}/move?folder=B")).0, 200);
+        assert_eq!(call(&store, "POST", &format!("files/{id}/move?to=B")).0, 200);
         assert!(!store.rewalk_merge(&files, &folders).unwrap(), "nothing stale applied");
         assert_eq!(store.index().get(&id).map(String::as_str), Some("B/a.xlsx"));
         assert_eq!(store.index().len(), 1);
