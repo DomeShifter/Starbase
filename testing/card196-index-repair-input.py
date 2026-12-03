@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-03T08:04:58Z
+# Last updated: 2026-12-03T08:33:44Z
 """Card 196 real input: Photos repairs a damaged index from last night's copy.
 
 Phases (the server restart between them is done by the caller: stop the container, damage
@@ -11,7 +11,7 @@ Phases (the server restart between them is done by the caller: stop the containe
                                Writes STATE (json: folders, name, file, word).
   check URL STATE --browser B  after the index was damaged and the server restarted: API (person still named,
                                removed tag still gone, "repaired" note in the list answer), then the browser:
-                               Drive > Photos, home.photos.repaired starts "Repaired from last night's copy", both
+                               Drive > Photos, home.photos.repaired starts "Repaired from the copy made ", both
                                folders still in home.photos.enabled, the bar note (target photos:bar-count) is
                                >=12 px tall and inside the window, People page shows the name; smoke: wheel-scroll
                                the grid (first tile moves), click a picture (viewer opens), type in search.
@@ -22,7 +22,7 @@ import glob, http.cookiejar, json, os, sys, time, urllib.error, urllib.parse, ur
 
 q = lambda s: urllib.parse.quote(s, safe="")
 NAME = "Card196 Aldrin"
-NOTE = "Repaired from last night's copy"
+NOTE = "Repaired from the copy made "
 res = []
 
 
@@ -191,8 +191,11 @@ def main():
     elif phase == "fresh":
         code, v = api.call("GET", "api/photos")
         rec("API: photos list answers on a new index", code == 200 and isinstance(v, dict), code)
-        # A new index reads every picture again: wait until the list has them back before looking.
-        n = lambda: len((api.call("GET", "api/photos")[1] or {}).get("photos") or [])
+        # A new index starts empty: which folders are photo folders lived in the damaged index and its copies,
+        # so (like a real owner) turn the two folders on again, then wait until their pictures are read again.
+        for d in ["ada/Card196 faces", "ada/seed-dates"]:
+            rec(f"API: {d} can be a photo folder again", api.call("POST", f"api/photos/enable?folder={q(d)}", raw=b"")[0] == 200, d)
+        n = lambda: sum(len((api.call("GET", f"api/photos?folder={q(d)}")[1] or {}).get("photos") or []) for d in ["ada/Card196 faces", "ada/seed-dates"])
         wait(lambda: n() > 0, 900, "pictures read again on the new index")
         rec("API: pictures are back on the new index", n() > 0, n())
         ui(base, br, None)

@@ -169,7 +169,9 @@ pub fn prune_broken(index: &Path) {
 /// The note Photos shows after a repair. `age`: how old the copy was; `busy`: still re-reading.
 pub fn note(age: Duration, busy: bool) -> String {
     let secs = age.as_secs();
-    let from = if secs < 36 * 3600 { "last night's copy".to_string() } else { format!("a copy from {} days ago", (secs + 43_200) / 86_400) };
+    let ago = |n: u64, unit: &str| if n == 1 { format!("1 {unit} ago") } else { format!("{n} {unit}s ago") };
+    let when = if secs < 2 * 3600 { ago((secs / 60).max(1), "minute") } else if secs < 48 * 3600 { ago(secs / 3600, "hour") } else { ago((secs + 43_200) / 86_400, "day") };
+    let from = format!("the copy made {when}");
     if busy { format!("Repaired from {from}, catching up on recent pictures") } else { format!("Repaired from {from}") }
 }
 

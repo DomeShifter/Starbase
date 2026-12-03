@@ -119,9 +119,12 @@ fn only_the_newest_two_broken_files_are_kept() {
 #[test]
 fn the_note_says_how_old_the_copy_was() {
     let h = |n: u64| Duration::from_secs(n * 3600);
-    assert_eq!(note(h(5), true), "Repaired from last night's copy, catching up on recent pictures");
-    assert_eq!(note(h(5), false), "Repaired from last night's copy");
-    assert_eq!(note(h(50), false), "Repaired from a copy from 2 days ago");
+    assert_eq!(note(h(5), true), "Repaired from the copy made 5 hours ago, catching up on recent pictures");
+    assert_eq!(note(Duration::from_secs(20), false), "Repaired from the copy made 1 minute ago");
+    assert_eq!(note(Duration::from_secs(25 * 60), false), "Repaired from the copy made 25 minutes ago");
+    assert_eq!(note(h(1), false), "Repaired from the copy made 60 minutes ago");
+    assert_eq!(note(h(5), false), "Repaired from the copy made 5 hours ago");
+    assert_eq!(note(h(50), false), "Repaired from the copy made 2 days ago");
 }
 
 #[test]
