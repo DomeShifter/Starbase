@@ -64,10 +64,7 @@ pub fn mark(ctx: &egui::Context, part: &'static str, rect: Rect) {
 pub fn bar_boxes(ctx: &egui::Context) -> Vec<(&'static str, [f32; 4])> {
     let all = ctx.data(|d| d.get_temp::<BarBoxes>(egui::Id::NULL.with("starbase_bar_boxes"))).unwrap_or_default().0;
     let last = ctx.cumulative_pass_nr();
-    all.into_iter()
-        .filter(|(_, (p, _))| p + 1 >= last)
-        .map(|(k, (_, r))| (k, [r.min.x, r.min.y, r.width(), r.height()]))
-        .collect()
+    all.into_iter().filter(|(_, (p, _))| p + 1 >= last).map(|(k, (_, r))| (k, [r.min.x, r.min.y, r.width(), r.height()])).collect()
 }
 
 /// The guide's status colours (make_guide.py STATUS): ochre, green, red; grey for offline / view only.

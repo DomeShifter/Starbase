@@ -1026,7 +1026,7 @@ mod tests {
         assert_eq!(boxes.len(), topbar::BAR_PARTS.len(), "{boxes:?}");
         // A part the app stopped drawing drops out two passes later (no stale box from an old page).
         for _ in 0..2 {
-            let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+            ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
         }
         assert!(topbar::bar_boxes(&ctx).is_empty());
     }
