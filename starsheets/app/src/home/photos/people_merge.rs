@@ -336,7 +336,7 @@ impl PhotoMode {
         if self.alb.ppl.merge.confirm
             && let [pick] = picks.as_slice()
         {
-            self.merge_confirm(ctx, store, &from, &pick);
+            self.merge_confirm(ctx, store, &from, pick);
             return;
         }
         let screen = ctx.content_rect();
@@ -346,7 +346,8 @@ impl PhotoMode {
         let mut query = std::mem::take(&mut self.alb.ppl.merge.query);
         let mut clicked = None;
         let footer = self.alb.ppl.merge.footer();
-        let ask = if self.alb.ppl.merge.ask_names { self.alb.ppl.merge.from.as_ref().map(|f| plan(f, &picks.iter().collect::<Vec<_>>())) } else { None };
+        let ask =
+            if self.alb.ppl.merge.ask_names { self.alb.ppl.merge.from.as_ref().map(|f| plan(f, &picks.iter().collect::<Vec<_>>())) } else { None };
         let ask = ask.and_then(|pl| names_line(&pl.going, pl.kept));
         let label = merge_label(picks.len());
         house::dialog(ctx, "people_merge_picker", width, &picker_title(&from), Some(&mut close), |ui| {
