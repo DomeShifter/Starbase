@@ -478,29 +478,30 @@ impl Notes {
                         }
                         let rows = if open { 3 } else { 1 };
                         let text_w = if open { inner } else { inner - house::ICON - 16.0 };
-                        let text = ui.horizontal(|ui| {
-                            let text = ui.add(
-                            // Own ids: the title appears above only once the box is open, and must not take over the focus of the text.
-                            egui::TextEdit::multiline(&mut self.draft_text)
-                                .id_salt("notes_new_text")
-                                .hint_text(if self.draft_list { "One list item on each line" } else { "Take a note…" })
-                                .desired_rows(rows)
-                                .frame(egui::Frame::NONE)
-                                .desired_width(text_w),
-                            );
-                            if !open {
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let list = house::icon_button(ui, "check_box", "New checklist", false);
-                                    house::target(ui.ctx(), "notes:new-list", list.rect);
-                                    if list.clicked() {
-                                        self.draft_list = true;
-                                        self.draft_focus = true;
-                                    }
-                                });
-                            }
-                            text
-                        })
-                        .inner;
+                        let text = ui
+                            .horizontal(|ui| {
+                                let text = ui.add(
+                                    // Own ids: the title appears above only once the box is open, and must not take over the focus of the text.
+                                    egui::TextEdit::multiline(&mut self.draft_text)
+                                        .id_salt("notes_new_text")
+                                        .hint_text(if self.draft_list { "One list item on each line" } else { "Take a note…" })
+                                        .desired_rows(rows)
+                                        .frame(egui::Frame::NONE)
+                                        .desired_width(text_w),
+                                );
+                                if !open {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        let list = house::icon_button(ui, "check_box", "New checklist", false);
+                                        house::target(ui.ctx(), "notes:new-list", list.rect);
+                                        if list.clicked() {
+                                            self.draft_list = true;
+                                            self.draft_focus = true;
+                                        }
+                                    });
+                                }
+                                text
+                            })
+                            .inner;
                         house::target(ui.ctx(), "notes:new-text", text.rect);
                         if std::mem::take(&mut self.draft_focus) {
                             text.request_focus();

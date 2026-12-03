@@ -100,7 +100,8 @@ struct FileRow {
     changed_by: String,
     /// Who mentioned you in a comment here (username), until you open the file.
     mentioned_by: String,
-    /// A notebook's active notes, counted by the server (card 125).
+    /// A notebook's active notes, counted by the server (card 125; Notes is web-only).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     notes: Option<usize>,
 }
 

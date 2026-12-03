@@ -472,7 +472,8 @@ const NOTEBOOK_MAX: u64 = 25 * 1024 * 1024;
 /// notebook in the Notes side menu, so the file list carries a number, never note bodies. Read
 /// once per file version and remembered, so listing again costs a map lookup.
 fn notebook_count(full: &Path, version: &str, len: u64) -> Option<usize> {
-    static SEEN: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, (String, Option<usize>)>>> = std::sync::LazyLock::new(Default::default);
+    type Seen = HashMap<PathBuf, (String, Option<usize>)>;
+    static SEEN: std::sync::LazyLock<std::sync::Mutex<Seen>> = std::sync::LazyLock::new(Default::default);
     if len > NOTEBOOK_MAX {
         return None;
     }
