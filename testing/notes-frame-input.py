@@ -10,21 +10,19 @@ import argparse
 from pathlib import Path
 import subprocess
 import sys
-from uuid import uuid4
 
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
-from starbase_ui import Session, ship_and_run
+from notes_common import open_session
 
 
-def check(browser, testn):
-    with Session(browser, testn=testn) as s:
-        s.sign_in()
+def check(browser):
+    with open_session(browser) as s:
         s.open("drive")
         nt = lambda: s.snapshot("home.notes") or {}
         titles = lambda: [n["title"] for n in nt().get("notes") or []]
         saved = lambda: nt().get("open") and not nt().get("dirty") and not nt().get("pending") and not nt().get("error")
         type_in = lambda target, text: (s.click_text(target), s.pg.keyboard.type(text))
-        tag = uuid4().hex[:6]
+        tag = s.unique("n")
         first, second = f"Frame {tag}", f"Other {tag}"
 
         # 0. A notebook from Drive's New menu (the way in before Notes is open).
@@ -147,11 +145,7 @@ def check(browser, testn):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--testn", type=int, required=True)
     parser.add_argument("--browser", choices=("chromium", "firefox"))
-    parser.add_argument("--remote", action="store_true")
     args = parser.parse_args()
-    if not args.remote:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/notes-frame-input", env="set -o pipefail &&", shots_to=str(Path.home() / ".cache/starbase-shots/b125")))
     for browser in [args.browser] if args.browser else ["chromium", "firefox"]:
-        check(browser, args.testn)
+        check(browser)
