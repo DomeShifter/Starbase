@@ -94,6 +94,8 @@ pub(in crate::home) struct Notes {
     pub(super) draft_title: String,
     pub(super) draft_text: String,
     pub(super) draft_open: bool,
+    /// The Take-a-note box had keyboard focus last frame (test probe for Ctrl+Enter).
+    pub(super) draft_focused: bool,
     /// "+ New > Note / Checklist" was picked: put the cursor in the box on its next frame,
     /// or the box closes again at once (it only stays open while focused or not empty).
     pub(super) draft_focus: bool,

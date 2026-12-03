@@ -332,6 +332,7 @@ impl Notes {
             "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error,
             "noteDialog": self.editor.as_ref().map(|e| e.id.clone()), "newNotebookDialog": self.naming.is_some(),
             "draftOpen": self.draft_open, "draftList": self.draft_list,
+            "draftFocus": self.draft_focused,
             "draftChars": self.draft_title.chars().count() + self.draft_text.chars().count(),
             "noteList": self.editor.as_ref().map(|e| e.list), "noteItems": self.editor.as_ref().map(|e| e.items.clone()), "undo": self.undo, "confirm": self.confirm.as_ref().map(Sure::name), "urlNotes": query_notes(), "notes": notes,
             "binned": self.book.as_ref().map(|b| b.count(State::Binned)),
@@ -342,7 +343,7 @@ impl Notes {
             "listMode": self.list_mode, "labelsDialog": self.labels_ui.is_some(),
             "drawer": self.drawer, "wallScroll": self.wall_scroll,
             "side": self.side_box.map(|r| [r.left(), r.top(), r.width(), r.height()]),
-            "notebooks": self.side_books.iter().map(|(id, name, count)| serde_json::json!({ "id": id, "name": book::title_of(name), "open": *id == self.id, "count": count })).collect::<Vec<_>>(),
+            "notebooks": self.side_books.iter().map(|(id, name, count)| serde_json::json!({ "id": id, "name": book::title_of(name), "open": *id == self.id, "count": if *id == self.id { self.book.as_ref().map(|b| b.count(book::State::Active)) } else { *count } })).collect::<Vec<_>>(),
             "top": self.top.map(|t| serde_json::json!({
                 "app": t.app,
                 "search": t.search.map(|r| [r.left(), r.top(), r.width(), r.height()]),

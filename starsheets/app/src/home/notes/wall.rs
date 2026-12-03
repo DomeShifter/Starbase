@@ -523,6 +523,7 @@ impl Notes {
         let rect = row.inner;
         house::target(ui.ctx(), "notes:new", rect);
         let away = open && ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p)));
+        self.draft_focused = focused;
         let keyed = focused && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
         if add || away || keyed {
             self.commit_draft();
