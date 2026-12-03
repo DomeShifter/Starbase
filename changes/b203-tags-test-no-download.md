@@ -1,1 +1,0 @@
-- Photos: tests never start a real model download. The photo worker runs in every build and, since card 203, starts the AI tags model download as soon as AI tags are on with a model picked; one test raced that real fetch and turned main red. `fetch_models` now refuses under `cfg(test)` (no product change).

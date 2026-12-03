@@ -1,1 +1,0 @@
-- Photos > People: typing a name on a card no longer makes the card wider; the name box fills the card and the grid stays put while typing (card 198). Shared: design `text_field_at` (a house field placed exactly in a rect without moving the layout).

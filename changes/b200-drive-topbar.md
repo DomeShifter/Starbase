@@ -1,1 +1,0 @@
-- Drive: the search box now sits in the same place as in Photos, same size and style, starting at the file list's left edge: Drive and Photos draw one shared top bar (card 200).

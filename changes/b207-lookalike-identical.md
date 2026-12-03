@@ -1,1 +1,0 @@
-- Photos: identical copies of a picture are folded into one before the look-alike search (each copy gets one link to its set's representative), so thousands of copies make thousands of pairs instead of millions, and a whole set of identical copies shows as one Look-alikes group with the best copy on top (card 207).

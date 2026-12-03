@@ -1,1 +1,0 @@
-- Drive: My files is always your own space again. Since the folder-list upgrade, an account whose Drive list also had an added folder (such as a mounted "Other Files") showed that folder in place of My files, and the Kanban home lost the files in My files. Added folders stay as their own rows.

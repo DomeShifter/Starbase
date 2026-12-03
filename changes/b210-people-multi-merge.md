@@ -1,2 +1,0 @@
-- Photos > People, "Who else is this person?": tick several people and not-named groups and merge them in one go (up to 50); one Undo puts them all back. Ticking named people asks first which names will go (card 210).
-- Photos People picker: keyboard. Tab / Shift+Tab move between tiles (a light focus ring), Space ticks, Enter merges, Escape steps back from the confirm and then closes.

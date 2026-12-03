@@ -1,2 +1,0 @@
-- Card 155: one account menu everywhere. Drive's account menu (your picture, "Hi, name!", Your name and colour, password, two-step sign-in, devices, Settings, People for the owner, Sign out) now lives in the shared design crate and is the same in Drive, Photos, Sheets, Notes, Kanban, Docs and Slides. In Docs and Slides its rows take you to Drive with that dialog open (or sign you out).
-- Card 155: the File / Edit / View… menu bar is drawn by one shared piece, so Slides now uses the same font, size and spacing as Sheets and Docs.

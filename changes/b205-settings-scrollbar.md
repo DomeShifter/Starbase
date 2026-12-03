@@ -1,1 +1,0 @@
-- Settings: one clear scroll bar (card 205). Each Settings tab scrolls in one scroll area (there was a scroll area inside another, drawn as two broken bar pieces), and the handle is a grey that stands out from the dialog in both the light and dark looks (3:1 or more).

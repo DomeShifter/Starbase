@@ -1,1 +1,0 @@
-- Photos (server, card 188): the whole-library list is kept per person and built in one read of the picture database; `all=1&since=<gen>` now answers with only the pictures added, changed or removed since, and `counts=1` gives per-folder counts for the tree. Old clients get the same full list as before. One timing line per list request in the server log.

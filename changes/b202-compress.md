@@ -1,2 +1,0 @@
-- Server: big JSON and text replies (the full Photos list, the Drive list) are now sent gzip/brotli-compressed when the browser accepts it, so a big library loads quickly on a slow connection even without a compressing proxy. Pictures, videos, downloads, zips and byte ranges are never compressed. (card 202)
-- Bench: the month-folder Drive measure (B5) counted 0 items: it asked the extra-folder listing for an ordinary folder. It now counts the month folder's files in the whole-tree list, and records the Drive list's raw and wire size.

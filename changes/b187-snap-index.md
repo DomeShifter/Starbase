@@ -1,1 +1,0 @@
-- Server: the Drive and Photos no longer walk every folder of the library for each request; file ids are kept in memory, and files changed by hand on the network share are picked up within about 3 minutes (sooner when the Drive list is opened). Thumbnails reuse one permission check per person (card 187).

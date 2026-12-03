@@ -1,1 +1,0 @@
-- Photos: test names for Upload's menu rows, People's turn-on button, place cards and the Undo button; Ctrl+Z works after ticking a day and moving it to the Bin (card 181).
