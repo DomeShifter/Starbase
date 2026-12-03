@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-03T07:06:09Z
+# Last updated: 2026-12-03T07:14:28Z
 """Card 208, real browser: do 'Same person?' faces stay once shown, and how long until all are in?
     starbase-browser-kit run card208 testing/card208_same_faces_probe.py [--browser firefox] [--secs 90] [--answer 3]
 Runs as the test owner `ada` (seed first, from any machine, as ada: testing/seed_people_questions.py, then many
@@ -35,6 +35,7 @@ with session(browser=a.browser) as s:
     run("home:photos", on=True); time.sleep(1); run("home:photos:tab", tab="people")
     t_open = ms(); print(f"{a.browser}: People opened at {t_open} ms", flush=True)
     had, asked, blanks, all_in, seen_any, answered = {}, {}, [], None, False, 0
+    grey, swaps = set(), 0
     end = time.monotonic() + a.secs
     while time.monotonic() < end:
         st = state(); same = st.get("same") or []
@@ -44,9 +45,11 @@ with session(browser=a.browser) as s:
         for c in same:
             q = c["face"]
             if asked.get(q, (c["a"], c["b"])) != (c["a"], c["b"]):
+                swaps += 1
                 print(f"{ms():6} ms card {q}: list re-read changed faces {asked[q]} -> {(c['a'], c['b'])}, held {c['held']}", flush=True)
             asked[q] = (c["a"], c["b"])
             for i, d in enumerate(c["drawn"]):
+                if not d: grey.add((q, i))
                 if d: had[(q, i)] = True
                 elif had.get((q, i)):
                     blanks.append((ms(), q, i, c)); had[(q, i)] = False
@@ -59,13 +62,15 @@ with session(browser=a.browser) as s:
             tg = (call("starsheets.state()").get("ok") or {}).get("targets") or {}
             r = tg.get("people:same-no" if answered % 2 else "people:same-yes")
             if r:
-                pg.mouse.click(r[0], r[1])  # targets are centres [x, y]; answered += 1; print(f"{ms():6} ms clicked {'No' if answered % 2 == 0 else 'Yes'}", flush=True)
+                pg.mouse.click(r[0], r[1])  # targets are centres [x, y]
+                answered += 1; print(f"{ms():6} ms clicked {'No' if answered % 2 == 0 else 'Yes'}", flush=True)
                 time.sleep(0.5)
         time.sleep(0.25)
     s.shot(f"card208-{a.browser}", page=pg)
     done = [v["done"] - v["start"] for v in reqs.values() if "done" in v]
     print(f"face requests: {len(reqs)}, finished {len(done)}, median {statistics.median(done) if done else 0} ms, "
           f"worst {max(done) if done else 0} ms, not 200: {sum(1 for v in reqs.values() if v.get('status') not in (200, None))}")
-    print(f"RESULT {a.browser}: cards seen {seen_any}, time until all faces shown {all_in} ms, blanks {len(blanks)}, answered {answered}")
-    ok = seen_any and all_in is not None and not blanks
+    print(f"RESULT {a.browser}: cards seen {seen_any}, time until all faces shown {all_in} ms, blanks {len(blanks)}, grey circles {len(grey)}, swaps {swaps}, answered {answered}")
+    print("REQS " + json.dumps(sorted(v["done"] - v["start"] for v in reqs.values() if "done" in v)))
+    ok = seen_any and all_in is not None and not blanks and answered >= a.answer
     print("PASS" if ok else "FAIL"); sys.exit(0 if ok else 1)
