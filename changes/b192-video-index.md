@@ -1,0 +1,1 @@
+- Photos remembers each video's length and shoot date in its photo index (read once from the file), so a server restart no longer re-reads every video on the NAS, and the whole library (All photos) now shows video lengths like a folder does (card 192).
