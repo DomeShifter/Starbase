@@ -231,7 +231,7 @@ impl AlbumShare {
             }
         });
         // Esc closes this dialog only: the key is used up, so the album or viewer under it stays.
-        if !save && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if !save && starbase_design::typing::consume_escape(ctx) {
             close = true;
         }
         if save {
@@ -285,7 +285,7 @@ mod tests {
             share.ui(ui.ctx(), &store, &inbox);
             open.set(share.is_open());
             // The page under the dialog: it would close on an Esc left unused.
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if starbase_design::typing::escape(ui.ctx()) {
                 seen.set(true);
             }
         });

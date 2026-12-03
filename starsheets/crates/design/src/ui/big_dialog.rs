@@ -145,7 +145,7 @@ pub fn big_dialog<S>(
     // false here: remember whether a text box had the focus when the previous pass ended (card 171,
     // PR #412: the first Escape in a field asked "Save changes?" at once, the second then dismissed it).
     let typing_id = egui::Id::unique(("starbase_big_dialog_typing", id));
-    let typing = ctx.data(|d| d.get_temp::<bool>(typing_id)).unwrap_or(false) || ctx.text_edit_focused();
+    let typing = ctx.data(|d| d.get_temp::<bool>(typing_id)).unwrap_or(false) || crate::typing::is_typing(ctx);
     let (rect, narrow) = big_dialog_rect(ctx.content_rect());
     let radius = if narrow { 0 } else { DIALOG_RADIUS };
     let frame = Frame::new().fill(look.card).inner_margin(Margin::ZERO).corner_radius(CornerRadius::same(radius)).shadow(egui::epaint::Shadow {

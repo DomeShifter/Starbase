@@ -505,7 +505,7 @@ impl Browser {
                 None => {}
             }
         });
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if starbase_design::typing::escape(ctx) {
             close = true;
         }
         if ok {

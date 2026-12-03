@@ -382,7 +382,7 @@ impl crate::home::Home {
         if input.changed() || input.gained_focus() {
             self.photos.suggest_open = true;
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if starbase_design::typing::escape(ctx) {
             self.photos.suggest_open = false;
         }
         let list = self.photos.suggestions();

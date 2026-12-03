@@ -160,7 +160,7 @@ impl CustomDate {
                 Some(1) => done = Some(true),
                 _ => {}
             }
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if starbase_design::typing::escape(ui.ctx()) {
                 done = Some(false);
             }
         });

@@ -1159,7 +1159,7 @@ impl Kanban {
             }
         }
         self.dirty |= save || remove || shift.is_some();
-        if close || save || remove || shift.is_some() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if close || save || remove || shift.is_some() || starbase_design::typing::escape(ctx) {
             self.column = None;
         }
     }

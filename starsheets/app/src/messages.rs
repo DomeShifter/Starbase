@@ -126,7 +126,7 @@ impl Messages {
             let mut closed = false;
             house::dialog(ctx, "starsheets_formula_problem", 440.0, "There's a problem with this formula", Some(&mut closed), |ui| {
                 house::text(ui, &formula_message(&formula));
-                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if starbase_design::typing::escape(ui.ctx()) {
                     choice = Some(1);
                 }
                 choice = choice.or(house::actions(ui, &["Add \"'\"", "Keep working…"]));
@@ -195,7 +195,7 @@ impl Messages {
             house::text(ui, &plain_error(&q.text));
             pick = house::actions(ui, &labels);
             // Consumed, so the grid (drawn after this) doesn't also take the key.
-            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            if starbase_design::typing::consume_escape(ui.ctx()) {
                 pick = Some(0);
             } else if labels.len() > 1 && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
                 pick = Some(1);

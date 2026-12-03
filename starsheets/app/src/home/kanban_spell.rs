@@ -222,7 +222,7 @@ fn menu(ctx: &egui::Context, name: &str, text: &mut String) {
     };
     let (pos, a, b, word, list, last) = open;
     // Esc closes the menu only (not the card); a click outside closes it too.
-    let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let esc = starbase_design::typing::consume_escape(ctx);
     let outside = ctx.input(|i| i.pointer.any_pressed()) && ctx.input(|i| i.pointer.interact_pos()).zip(last).is_some_and(|(p, r)| !r.contains(p));
     let mut pick: Option<String> = None;
     let mut ignore = false;

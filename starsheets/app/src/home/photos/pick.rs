@@ -671,7 +671,7 @@ impl PhotoMode {
                 });
             });
         });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if starbase_design::typing::escape(ctx) {
             close = true;
         }
         if let Some(c) = into {
@@ -742,7 +742,7 @@ impl PhotoMode {
                 None => {}
             }
         });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if starbase_design::typing::escape(ctx) {
             close = true;
         }
         close |= cancel;

@@ -790,7 +790,7 @@ impl Home {
             #[cfg(not(target_arch = "wasm32"))]
             let _ = (folder, key, title);
             self.details = None;
-        } else if close || done || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        } else if close || done || starbase_design::typing::escape(ctx) {
             self.details = None;
         }
     }

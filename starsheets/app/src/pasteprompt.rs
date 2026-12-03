@@ -14,7 +14,7 @@ pub fn before(ctx: &egui::Context) {
         return;
     }
     let pasted = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
-    let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let esc = starbase_design::typing::consume_escape(ctx);
     clip::prompt_frame(pasted, esc);
     clip::hold_page_focus();
 }

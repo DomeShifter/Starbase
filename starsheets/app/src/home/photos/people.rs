@@ -1039,7 +1039,7 @@ impl PhotoMode {
                 cancel = no.clicked();
             });
         });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if starbase_design::typing::escape(ctx) {
             close = true;
         }
         if yes {
