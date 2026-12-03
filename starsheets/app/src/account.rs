@@ -3571,7 +3571,7 @@ impl Account {
                 None => {}
             }
         });
-        if close || cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if close || cancel || starbase_design::typing::escape_pressed(ctx) {
             self.dialog = Dialog::None;
         } else if go && !self.busy {
             self.busy = true;
@@ -3785,7 +3785,7 @@ impl Account {
             ui.ctx().data_mut(|d| d.insert_temp(hid, out.content_size.y.max(120.0)));
         });
         // Escape closes it, like every other account window (Settings, People).
-        if (close || ctx.input(|i| i.key_pressed(egui::Key::Escape))) && self.dialog == Dialog::Security {
+        if (close || starbase_design::typing::escape_pressed(ctx)) && self.dialog == Dialog::Security {
             self.dialog = Dialog::None;
         }
     }

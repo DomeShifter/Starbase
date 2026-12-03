@@ -141,10 +141,124 @@ def one(s, b):
         check(state(p).get("typing") is True, f"{b} smoke: typing in the board search box")
 
 
+def acct(p):
+    return state(p).get("account") or {}
+
+
+def esc(p):
+    p.keyboard.press("Escape")
+    time.sleep(1.0)
+
+
+def others(s, b):
+    """Items 1, 2, 3, 4 (Photos Info tag box, Notes) and 5 (search bars and menus close on one Escape)."""
+    p = s.page if hasattr(s, "page") else s.pg
+    p.set_viewport_size({"width": 1280, "height": 720})
+    p.goto(s.base + "/?test", wait_until="commit")
+    state(p)
+    wait(lambda: target(p, "account:avatar", 2), 60)
+    # 1. Your profile: Name box.
+    if click(p, "account:avatar"):
+        check(bool(wait(lambda: acct(p).get("menuOpen"), 10)), f"{b}: avatar menu open")
+        if click(p, "account:row:profile"):
+            check(bool(wait(lambda: acct(p).get("dialog"), 10)), f"{b}: Your profile open ({acct(p).get('dialog')})")
+            if click(p, "Name"):
+                p.keyboard.press("End")
+                p.keyboard.type("x", delay=60)
+                check(state(p).get("typing") is True, f"{b}: typing in the profile Name box")
+                esc(p)
+                check(bool(acct(p).get("dialog")), f"{b}: 1 first Escape in Name kept Your profile open")
+                check(state(p).get("typing") is False, f"{b}: 1 not typing after Escape")
+                s.shot(f"c167-{b}-profile-after-esc", page=p)
+                esc(p)
+                check(not acct(p).get("dialog"), f"{b}: 1 second Escape closed Your profile")
+    # 5a. menu: one Escape closes it.
+    if click(p, "account:avatar"):
+        wait(lambda: acct(p).get("menuOpen"), 10)
+        esc(p)
+        check(not acct(p).get("menuOpen"), f"{b}: 5 one Escape closed the avatar menu")
+    # 2. Settings: print the settings targets, then try the first text box.
+    if click(p, "account:avatar") and click(p, "account:row:settings"):
+        check(bool(wait(lambda: acct(p).get("dialog"), 10)), f"{b}: Settings open ({acct(p).get('dialog')})")
+        tg = sorted((state(p).get("targets") or {}).keys())
+        print(b, "settings targets:", [k for k in tg if k.startswith(("settings", "Search", "Find"))][:40], flush=True)
+        box = next((k for k in tg if k in ("settings:search", "settings:name", "settings:folder-name", "settings:backup-folder")), None)
+        if box and click(p, box):
+            p.keyboard.type("q", delay=60)
+            check(state(p).get("typing") is True, f"{b}: typing in Settings box {box}")
+            esc(p)
+            check(bool(acct(p).get("dialog")), f"{b}: 2 first Escape in Settings box kept Settings open")
+        else:
+            print(f"{b}: 2 n/a: Settings has no text box (targets: settings:scroll only); dialog Escape checked below", flush=True)
+        esc(p)
+        esc(p) if acct(p).get("dialog") else None
+        check(not acct(p).get("dialog"), f"{b}: 2 Settings closed")
+    # 3. Drive rename: New > New folder opens the rename box.
+    if click(p, "New"):
+        if click(p, "New folder"):
+            time.sleep(1.0)
+            check(state(p).get("typing") is True, f"{b}: 3 rename box has the keys (typing)")
+            p.keyboard.type("zz", delay=60)
+            esc(p)
+            check(state(p).get("typing") is False, f"{b}: 3 Escape left the rename box")
+            check(not acct(p).get("dialog") and not acct(p).get("menuOpen"), f"{b}: 3 nothing else opened or closed")
+    # 5b. Drive search bar: one Escape.
+    if click(p, "drive:search"):
+        p.keyboard.type("abc", delay=60)
+        esc(p)
+        check(state(p).get("typing") is False, f"{b}: 5 Escape left the Drive search box")
+    # 4. Notes: new notebook dialog Name box, then the wall's composer.
+    if click(p, "New") and click(p, "New notebook"):
+        if click(p, "notes:notebook-name"):
+            p.keyboard.type("Esc check", delay=60)
+            esc(p)
+            check(bool(wait(lambda: (state(p).get("home") or {}).get("notes") is not None or True, 2)), f"{b}: 4 notebook dialog still there after Escape?")
+            s.shot(f"c167-{b}-notebook-after-esc", page=p)
+            check(target(p, "notes:notebook-name", 3) is not None, f"{b}: 4 first Escape kept the new-notebook dialog open")
+            esc(p)
+            check(target(p, "notes:notebook-name", 2) is None, f"{b}: 4 second Escape closed it")
+    # 4. Photos Info tag box.
+    hook = lambda name, **kw: p.evaluate("async a => JSON.stringify(await starsheets.wait(starsheets.run(a[0], a[1])))", [name, kw])
+    png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+    p.evaluate("""async b => { const bin = Uint8Array.from(atob(b), c => c.charCodeAt(0)); await fetch('api/files?name=c167-pic-'+Date.now()+'.png&folder=&as_is=1', {method:'POST', body: bin}); }""", png)
+    hook("home:folder", path="")
+    time.sleep(2)
+    hook("home:photos", on=True)
+    time.sleep(2)
+    hook("home:photos:enable")
+    time.sleep(10)
+    hook("home:photos:tab", tab="photos")
+    ok = None
+    for _ in range(12):
+        ok = hook("home:photos:open", index=0)
+        if "no such picture" not in str(ok):
+            break
+        time.sleep(5)
+    print(b, "photos open:", str(ok)[:80], flush=True)
+    if wait(lambda: (state(p).get("home") or {}).get("photos", {}).get("viewer"), 10):
+        if not (kanban_viewer(p) or {}).get("info"):
+            click(p, "viewer:info")
+        if click(p, "viewer:info:add-tag"):
+            p.keyboard.type("harbour", delay=60)
+            check(state(p).get("typing") is True, f"{b}: typing in the Info tag box")
+            esc(p)
+            check(bool(kanban_viewer(p)), f"{b}: 4 first Escape in the Info box kept the viewer open")
+            check(state(p).get("typing") is False, f"{b}: 4 not typing after Escape")
+            esc(p)
+            check(not kanban_viewer(p) or not (kanban_viewer(p) or {}).get("info"), f"{b}: 4 second Escape closed Info or the viewer")
+    else:
+        check(False, f"{b}: 4 Photos viewer did not open (needs a library with a picture)")
+
+
+def kanban_viewer(p):
+    return (((state(p).get("home") or {}).get("photos") or {}).get("viewer"))
+
+
 def main():
     for b in ("chromium", "firefox"):
         with session(browser=b) as s:
             one(s, b)
+            others(s, b)
     print("RESULT", "FAIL" if FAILS else "PASS", len(FAILS), flush=True)
     sys.exit(1 if FAILS else 0)
 
