@@ -183,7 +183,7 @@ fn no_new_hand_made_ui() {
 const SWITCHER_CALL: &str = "starbase_design::topbar::app_switcher(";
 
 /// Card 155 follow-up: the account menu's rows too (one menu, Drive's, in every app).
-const HEADER_ONLY: [&str; 10] = [
+const HEADER_ONLY: [&str; 9] = [
     "fn avatar(",
     "fn parse_colour(",
     "app_switcher(",
@@ -192,8 +192,7 @@ const HEADER_ONLY: [&str; 10] = [
     "\"Hi, {",
     "fn paint_avatar(",
     "\"Sign out\"",
-    "\"Change password…\"",
-    "\"Two-step sign-in…\"",
+    "\"Sign-in and security…\"",
 ];
 
 /// Card 155 follow-up (James 2026-12-01: Slides' File, Edit, View… were in another font): every

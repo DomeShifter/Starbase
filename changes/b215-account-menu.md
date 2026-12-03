@@ -1,0 +1,1 @@
+- One account menu behind your picture in every app (card 215): "Your profile" (picture, name, colour in one window), one "Sign-in and security…" line opening one window with Password, Two-step sign-in and Your devices, then Settings, People (owner) and Sign out, each with its own icon. Rows start 12 px in from the menu edge.
