@@ -468,7 +468,7 @@ impl Notes {
                         if open {
                             let title = ui.add(
                                 house::field(&mut self.draft_title, house::BODY)
-                                    .frame(false)
+                                    .frame(egui::Frame::NONE)
                                     .id_salt("notes_new_title")
                                     .hint_text("Title")
                                     .desired_width(f32::INFINITY),
@@ -485,7 +485,7 @@ impl Notes {
                                 .id_salt("notes_new_text")
                                 .hint_text(if self.draft_list { "One list item on each line" } else { "Take a note…" })
                                 .desired_rows(rows)
-                                .frame(false)
+                                .frame(egui::Frame::NONE)
                                 .desired_width(text_w),
                             );
                             if !open {
@@ -812,7 +812,7 @@ impl Notes {
         // notebook row). Kept in egui's memory, as each notebook opens as a new `Notes`; a
         // notebook not opened yet shows none (its notes are not loaded).
         let known = ui.ctx().data_mut(|d| {
-            let known = d.get_temp_mut_or_default::<std::collections::HashMap<String, usize>>(egui::Id::new("notes_book_counts"));
+            let known = d.get_temp_mut_or_default::<std::collections::HashMap<String, usize>>(egui::Id::unique("notes_book_counts"));
             known.insert(self.id.clone(), counts[0]);
             known.clone()
         });
