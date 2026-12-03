@@ -126,6 +126,11 @@ def main():
         # B. Two named people: the footer asks first.
         before = count()
         tiles = open_picker("B")
+        for k in range(6):  # PROBE: does the list move on its own, and does a tile hold the focus?
+            print("PROBE B", k, "focus", mg().get("focus"), "probe", mg().get("probe"), "pick0", tg().get("people:pick:0"), "search", tg().get("people:merge-search"), flush=True)
+            time.sleep(0.4)
+        sr, p0 = tg().get("people:merge-search"), tg().get("people:pick:0")
+        rec("B: list starts at the top (first tile below the search box)", sr and p0 and p0[1] > sr[1] + 20, (sr, p0))
         idx = {t.get("name"): i for i, t in enumerate(tiles)}
         rec("B: Janice and Pauline tiles", "Janice Hyde" in idx and "Pauline" in idx, list(idx)[:6])
         click(f"people:pick:{idx['Janice Hyde']}"); click(f"people:pick:{idx['Pauline']}")
