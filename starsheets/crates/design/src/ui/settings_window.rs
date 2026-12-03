@@ -55,7 +55,7 @@ pub fn settings_window<R>(ctx: &egui::Context, look: &Look, id: &str, save_enabl
         .shadow(super::shadow_of(crate::deep_space::shadow::DIALOG));
     let mut act = SettingsAct::default();
     let mut targets = Vec::new();
-    let shown = egui::Modal::new(egui::Id::new(("starbase_settings", id))).frame(frame).backdrop_color(scrim()).show(ctx, |ui| {
+    let shown = egui::Modal::new(egui::Id::unique(("starbase_settings", id))).frame(frame).backdrop_color(scrim()).show(ctx, |ui| {
         ui.set_width(SETTINGS_WIDTH - 2.0 * space::XL);
         let top = ui.min_rect().top();
         ui.horizontal(|ui| {
@@ -147,13 +147,13 @@ pub fn settings_tabs(ui: &mut Ui, look: &Look, current: usize, tabs: &[&str], ap
 pub fn set_settings_app_tabs(ctx: &egui::Context, tabs: &[&str]) {
     let v: Vec<String> = tabs.iter().map(|t| t.to_string()).collect();
     let frame = ctx.cumulative_frame_nr();
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new("starbase_settings_app_tabs"), (frame, v)));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("starbase_settings_app_tabs"), (frame, v)));
 }
 
 /// The app tabs set this frame or the one before (an app that stopped setting them loses them).
 pub fn settings_app_tabs(ctx: &egui::Context) -> Vec<String> {
     let now = ctx.cumulative_frame_nr();
-    ctx.data(|d| d.get_temp::<(u64, Vec<String>)>(egui::Id::new("starbase_settings_app_tabs")))
+    ctx.data(|d| d.get_temp::<(u64, Vec<String>)>(egui::Id::unique("starbase_settings_app_tabs")))
         .filter(|(f, _)| now.saturating_sub(*f) <= 1)
         .map(|(_, v)| v)
         .unwrap_or_default()
@@ -162,12 +162,12 @@ pub fn settings_app_tabs(ctx: &egui::Context) -> Vec<String> {
 /// Asks whichever part owns tab `label` to show the Settings window on it (the account's part owns
 /// Appearance/Photos/Folders/Backups, the app owns its own tabs): the window is handed over in place.
 pub fn request_settings_tab(ctx: &egui::Context, label: &str) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new("starbase_settings_request"), label.to_string()));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("starbase_settings_request"), label.to_string()));
 }
 
 /// Takes a pending [`request_settings_tab`] when it names one of `labels`.
 pub fn take_settings_request(ctx: &egui::Context, labels: &[&str]) -> Option<String> {
-    let id = egui::Id::new("starbase_settings_request");
+    let id = egui::Id::unique("starbase_settings_request");
     let want = ctx.data(|d| d.get_temp::<String>(id)).filter(|l| labels.contains(&l.as_str()))?;
     ctx.data_mut(|d| d.remove::<String>(id));
     Some(want)

@@ -755,6 +755,8 @@ pub struct Account {
     /// the form (folder, daily on/off, hour), the recovery key when shown, a key typed to use
     /// backups made before, and the backup a "Restore" was clicked on once.
     settings_tab: usize,
+    /// Choices made in the Settings window that wait for its Save (card 130): Cancel puts them back.
+    draft: SettingsDraft,
     face_settings: Option<Json>,
     /// "Scan for new photos now" (card 127): runs here, so it works without Photos open.
     photos_scan: crate::home::PhotosScan,
@@ -981,6 +983,70 @@ thread_local! {
     static SETTINGS_DIALOG: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
     /// The Settings dialog's box last frame: the Undo snackbar sits on its bottom edge (card 116).
     static SETTINGS_RECT: std::cell::Cell<Option<egui::Rect>> = const { std::cell::Cell::new(None) };
+    /// The Settings window's Save was pressed this frame (card 130): the close sends the waiting choices.
+    static SETTINGS_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What waits for Save, for the test hook (`settingsDialog.waiting`).
+    static SETTINGS_WAITING: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Choices made in the Settings window that wait for its Save (card 130). Each keeps what to put back on Cancel.
+#[derive(Default)]
+struct SettingsDraft {
+    /// The colour scheme before the first pick (the pick shows at once as a preview).
+    scheme: Option<starbase_design::scheme::Scheme>,
+    /// Sign-up switch and code before the first change.
+    signup: Option<(bool, String)>,
+    /// Link previews switch before the first change.
+    preview: Option<bool>,
+    /// Face recognition as picked (only while it differs from the server).
+    faces: Option<bool>,
+    /// AI tags fields picked: "on", "model", "describe".
+    tags: serde_json::Map<String, Json>,
+}
+
+impl SettingsDraft {
+    /// Names of what waits for Save, in tab order (test hook).
+    fn waiting(&self) -> Vec<&'static str> {
+        let mut w = Vec::new();
+        if self.scheme.is_some() {
+            w.push("appearance");
+        }
+        if self.faces.is_some() {
+            w.push("faces");
+        }
+        for k in ["on", "model", "describe"] {
+            if self.tags.contains_key(k) {
+                w.push(match k {
+                    "on" => "tags",
+                    "model" => "tags-model",
+                    _ => "tags-describe",
+                });
+            }
+        }
+        if self.signup.is_some() {
+            w.push("signup");
+        }
+        if self.preview.is_some() {
+            w.push("link-preview");
+        }
+        w
+    }
+}
+
+/// The AI tags state as shown: the server's, with the choices waiting for Save laid over it.
+fn overlay_tags(state: &Json, draft: &serde_json::Map<String, Json>) -> Json {
+    let mut v = state.clone();
+    if let Some(on) = draft.get("on") {
+        v["on"] = on.clone();
+    }
+    if let Some(m) = draft.get("model") {
+        v["model"] = m.clone();
+        v["model_chosen"] = json!(true);
+    }
+    if let Some(d) = draft.get("describe") {
+        v["describe"]["on"] = d.clone();
+    }
+    v
 }
 
 /// The room a Settings tab's scroll area has under the title and tabs.
@@ -1017,8 +1083,11 @@ fn settings_dialog<R>(ctx: &egui::Context, close: &mut bool, body: impl FnOnce(&
         house::form_style(ui);
         body(ui)
     });
-    // Drive's own tabs save as you go, so Save and Cancel both close the window.
-    if out.act.close || out.act.cancel || out.act.save {
+    // Nothing changes until Save (card 130): Save sends the waiting choices, Cancel and the close cross put them back.
+    if out.act.save {
+        *close = true;
+        SETTINGS_SAVE.with(|c| c.set(true));
+    } else if out.act.close || out.act.cancel {
         *close = true;
     }
     for (name, r) in &out.targets {
@@ -1035,6 +1104,8 @@ fn settings_dialog<R>(ctx: &egui::Context, close: &mut bool, body: impl FnOnce(&
             "scrollHandle": &starbase_design::ui::dialog_scroll_handle(ctx.style().visuals.dark_mode).to_array()[..3],
             // Card 130: the app's own tabs shown after the divider (e.g. "This spreadsheet").
             "appTabs": starbase_design::ui::settings_app_tabs(ctx),
+            // Card 130: choices that wait for Save ("appearance", "faces", "tags", "signup", "link-preview", ...).
+            "waiting": SETTINGS_WAITING.with(|w| w.borrow().clone()),
         })
     });
     out.inner
@@ -1445,6 +1516,7 @@ impl Account {
                 }
                 "settings" | "photos-settings" | "faces-settings" | "folders" | "backups" | "server-settings" | "storage" => {
                     self.open(Dialog::Settings);
+                    self.draft = SettingsDraft::default();
                     // People's off page (frame 7.4): Settings → Photos scrolled to Face recognition.
                     self.scroll_faces = req == "faces-settings";
                     let owner = me().is_some_and(|m| m.owner);
@@ -1846,6 +1918,7 @@ impl Account {
     fn joining_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let mut save_signup = false;
         let mut save_preview = false;
+        let before = (self.signup_on, self.signup_secret.clone(), self.link_preview_on);
         {
             let heading = house::section(ui, "Joining and links");
             house::target(ctx, "settings:folders:joining", heading.rect);
@@ -1885,13 +1958,57 @@ impl Account {
                 save_preview = true;
             }
         }
+        // Both wait for the window's Save (card 130); Cancel puts the switches back.
+        let _ = ctx;
         if save_signup {
+            self.draft.signup.get_or_insert((before.0, before.1));
+        }
+        if save_preview {
+            self.draft.preview.get_or_insert(before.2);
+        }
+    }
+
+    /// The Settings window closed: Save sends every waiting choice, anything else puts them back (card 130).
+    fn end_draft(&mut self, ctx: &egui::Context, save: bool) {
+        let d = std::mem::take(&mut self.draft);
+        SETTINGS_WAITING.with(|w| w.borrow_mut().clear());
+        if !save {
+            if let Some(s) = d.scheme {
+                theme::set_scheme(s);
+            }
+            if let Some((on, code)) = d.signup {
+                self.signup_on = on;
+                self.signup_secret = code;
+            }
+            if let Some(on) = d.preview {
+                self.link_preview_on = on;
+                LINK_PREVIEW_SHOWN.with(|c| c.set(Some(on)));
+            }
+            return;
+        }
+        if d.scheme.is_some() {
+            // Saved to the account; this browser already keeps a copy for the next load (and offline).
+            let body = serde_json::to_vec(&json!({ "scheme": theme::scheme().word() })).ok();
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = fetch(Method::Post, "api/me/appearance", body, None).await;
+            });
+        }
+        if let Some(on) = d.faces {
+            self.busy = true;
+            self.error = None;
+            call(&self.inbox, ctx, Method::Post, "api/photos/faces", Some(json!({"on": on})), Reply::FaceSettingsChanged);
+        }
+        for (k, v) in d.tags {
+            call(&self.inbox, ctx, Method::Post, "api/photos/tags", Some(json!({ k: v })), Reply::TagSettings);
+        }
+        if d.signup.is_some() {
             let body = json!({ "on": self.signup_on, "code": self.signup_secret.trim() });
             let on = self.signup_on;
             call(&self.inbox, ctx, Method::Post, "api/signup/settings", Some(body), move |_| {
                 Reply::SettingsSaved(if on { "Sign-up is on.".into() } else { "Sign-up is off.".into() })
             });
-        } else if save_preview {
+        }
+        if d.preview.is_some() {
             let on = self.link_preview_on;
             call(&self.inbox, ctx, Method::Post, "api/link-preview/settings", Some(json!({ "on": on })), move |_| {
                 Reply::SettingsSaved(if on { "Link previews are on.".into() } else { "Link previews are off.".into() })
@@ -1917,6 +2034,8 @@ impl Account {
             // An app tab (e.g. "This spreadsheet"): the app's part takes the window over in place.
             Some(i) if i >= labels.len() => {
                 starbase_design::ui::request_settings_tab(ui.ctx(), app[i - labels.len()]);
+                // Drive's window closes here, so what waited on its Save is put back, like Cancel.
+                self.end_draft(ui.ctx(), false);
                 self.dialog = Dialog::None;
             }
             Some(i) => {
@@ -1930,9 +2049,15 @@ impl Account {
 
     fn settings_ui(&mut self, ctx: &egui::Context) {
         if me().is_some_and(|m| m.owner) && self.settings_tab == 3 {
-            return self.backups_ui(ctx);
+            self.backups_ui(ctx);
+            // Backups has its own Close / Save; choices from the other tabs still waiting are put back when it closes.
+            if !matches!(self.dialog, Dialog::Settings) {
+                self.end_draft(ctx, false);
+            }
+            return;
         }
         let mut close = false;
+        SETTINGS_WAITING.with(|w| *w.borrow_mut() = self.draft.waiting());
         settings_dialog(ctx, &mut close, |ui| {
             if self.settings_tabs(ui) {
                 if self.settings_tab == 1 {
@@ -1946,12 +2071,10 @@ impl Account {
             }
             if self.settings_tab == 0 {
                 let area = egui::ScrollArea::vertical().id_salt("settings-appearance").max_height(settings_room(ctx)).auto_shrink([false, true]);
-                if let Some(picked) = settings_scroll(ui, area, crate::appearance::ui).inner {
-                    // Saved to the account; this browser keeps a copy for the next load (and offline).
-                    let body = serde_json::to_vec(&json!({ "scheme": picked.word() })).ok();
-                    wasm_bindgen_futures::spawn_local(async move {
-                        let _ = fetch(Method::Post, "api/me/appearance", body, None).await;
-                    });
+                let before = theme::scheme();
+                if settings_scroll(ui, area, crate::appearance::ui).inner.is_some() {
+                    // Shown at once as a preview; saved to the account on Save, put back on Cancel.
+                    self.draft.scheme.get_or_insert(before);
                 }
             } else if self.settings_tab == 2 {
                 self.folders_ui(ui, ctx);
@@ -1968,6 +2091,7 @@ impl Account {
             self.storage_pick = None;
         } else if self.storage_picker.is_none() && (close || ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
             self.dialog = Dialog::None;
+            self.end_draft(ctx, SETTINGS_SAVE.with(|c| c.replace(false)));
             // Photos People reads the face state again when Settings closes (card 182 PR 6).
             ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FACES_SETTINGS_CHANGED), true));
         }
@@ -2749,23 +2873,19 @@ impl Account {
     /// AI tags (card 31): the switch, model table, download and progress, from `aitags`.
     fn tags_settings_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let face_busy = self.face_settings.as_ref().is_some_and(|s| s["download"]["busy"].as_bool() == Some(true));
-        let ask = crate::aitags::ui(ui, ctx, self.tag_settings.as_ref(), self.busy, face_busy);
+        // Shown with the choices waiting for Save laid over the server's state (card 130).
+        let shown = self.tag_settings.as_ref().map(|s| overlay_tags(s, &self.draft.tags));
+        let ask = crate::aitags::ui(ui, ctx, shown.as_ref(), self.busy, face_busy);
         let downloading = self.tag_settings.as_ref().is_some_and(|s| s["download"]["busy"].as_bool() == Some(true));
         match ask {
             Some(crate::aitags::Ask::On(on)) => {
-                self.busy = true;
-                self.error = None;
-                call(&self.inbox, ctx, Method::Post, "api/photos/tags", Some(json!({"on": on})), Reply::TagSettings);
+                self.draft.tags.insert("on".into(), json!(on));
             }
             Some(crate::aitags::Ask::Model(key)) => {
-                self.busy = true;
-                self.error = None;
-                call(&self.inbox, ctx, Method::Post, "api/photos/tags", Some(json!({"model": key})), Reply::TagSettings);
+                self.draft.tags.insert("model".into(), json!(key));
             }
             Some(crate::aitags::Ask::Describe(on)) => {
-                self.busy = true;
-                self.error = None;
-                call(&self.inbox, ctx, Method::Post, "api/photos/tags", Some(json!({"describe": on})), Reply::TagSettings);
+                self.draft.tags.insert("describe".into(), json!(on));
             }
             Some(crate::aitags::Ask::Download) => {
                 self.busy = true;
@@ -2793,7 +2913,8 @@ impl Account {
             house::note(ui, "Loading face recognition settings…");
             return;
         };
-        let mut on = state["on"].as_bool().unwrap_or(false);
+        let server_on = state["on"].as_bool().unwrap_or(false);
+        let mut on = self.draft.faces.unwrap_or(server_on);
         let busy = state["download"]["busy"].as_bool() == Some(true);
         let note = state["note"].as_str().filter(|n| *n != "Off.").unwrap_or("Turning off face recognition keeps names and groups.").to_string();
         let can = state["can_toggle"].as_bool() == Some(true) && !self.busy && !busy;
@@ -2802,9 +2923,8 @@ impl Account {
             r.scroll_to_me(Some(egui::Align::Min));
         }
         if r.changed() {
-            self.busy = true;
-            self.error = None;
-            call(&self.inbox, ctx, Method::Post, "api/photos/faces", Some(json!({"on": on})), Reply::FaceSettingsChanged);
+            // Waits for Save (card 130).
+            self.draft.faces = (on != server_on).then_some(on);
         }
         let can_download = state["can_download"].as_bool() == Some(true);
         if can_download {
@@ -3987,6 +4107,34 @@ mod backup_list_tests {
 
 #[cfg(test)]
 mod settings_tab_tests {
+    use serde_json::json;
+
+    #[test]
+    fn waiting_choices_show_over_the_server_state() {
+        let mut draft = serde_json::Map::new();
+        let server = json!({"on": false, "model": "standard", "model_chosen": false, "describe": {"on": false, "have": true}});
+        assert_eq!(super::overlay_tags(&server, &draft), server, "nothing waiting: the server's state");
+        draft.insert("on".into(), json!(true));
+        draft.insert("model".into(), json!("large"));
+        draft.insert("describe".into(), json!(true));
+        let shown = super::overlay_tags(&server, &draft);
+        assert_eq!(shown["on"], json!(true));
+        assert_eq!(shown["model"], json!("large"));
+        assert_eq!(shown["model_chosen"], json!(true));
+        assert_eq!(shown["describe"], json!({"on": true, "have": true}));
+        assert_eq!(server["on"], json!(false), "the server's copy is unchanged");
+    }
+
+    #[test]
+    fn the_test_hook_names_what_waits_for_save() {
+        let mut d = super::SettingsDraft::default();
+        assert!(d.waiting().is_empty());
+        d.scheme = Some(starbase_design::scheme::Scheme::Dark);
+        d.faces = Some(true);
+        d.tags.insert("describe".into(), json!(true));
+        d.preview = Some(false);
+        assert_eq!(d.waiting(), ["appearance", "faces", "tags-describe", "link-preview"]);
+    }
     #[test]
     fn one_folders_tab_and_no_server_or_storage_tab() {
         assert_eq!(super::settings_labels(true), ["Appearance", "Photos", "Folders", "Backups"]);

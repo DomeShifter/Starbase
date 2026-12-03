@@ -3,7 +3,8 @@ Run:  card130_settings_musicbar_input.py http://<host>:<port> --browser chromium
 Expects:
   Drive: Settings (account avatar menu) is the shared window (targets settings:window/close/cancel/save), tabs in the
   mockup order Appearance, Photos, Folders, Backups (settings:tab:<label>, left to right), 560 px wide; Cancel and
-  Save close it.
+  Save close it. Nothing changes until Save: an Appearance pick previews at once (settingsDialog.waiting has
+  "appearance"), Cancel puts the old scheme back, Save keeps it (still there after a reload).
   Sheets: Settings shows the same tabs, a divider, then "This spreadsheet" (chosen); the window has the SAME size
   and place as Drive's; clicking Appearance hands the window to Drive's Appearance tab in place; clicking
   "This spreadsheet" there hands it back.
@@ -59,9 +60,43 @@ def main():
     rec("drive: Photos tab keeps the window size", rect(tg().get("settings:window", (0, 0, 0, 0)))[2:] == drive_win[2:] if drive_win else False)
     S.click_text("settings:cancel"); time.sleep(1)
     rec("drive: Cancel closes", "settings:window" not in tg())
+    # ---- Drive: nothing changes until Save. An Appearance pick previews at once; Cancel puts it back, Save keeps it.
+    def find(d, key):
+        """The first value under `key` anywhere in the snapshot (the hook nests the account part)."""
+        if isinstance(d, dict):
+            if key in d:
+                return d[key]
+            for v in d.values():
+                r = find(v, key)
+                if r is not None:
+                    return r
+        return None
+    def choice(): return (find(S.snapshot(), "scheme") or {}).get("choice")
+    def waiting(): return (find(S.snapshot(), "settingsDialog") or {}).get("waiting") or []
     rec("drive: Settings opens again", open_settings())
-    S.click_text("settings:save"); time.sleep(1)
+    S.click_text("settings:tab:Appearance"); time.sleep(1)
+    start = choice()
+    other = "dark" if start != "dark" else "light"
+    S.click_text(f"appearance:scheme:{other}"); time.sleep(1)
+    rec("drive: Appearance pick previews at once", choice() == other, (start, choice()))
+    rec("drive: the pick waits for Save", "appearance" in waiting(), waiting())
+    shot("drive-appearance-preview")
+    S.click_text("settings:cancel"); time.sleep(1)
+    rec("drive: Cancel closes after a pick", "settings:window" not in tg())
+    rec("drive: Cancel puts the scheme back", choice() == start, (start, choice()))
+    rec("drive: Settings opens a third time", open_settings())
+    S.click_text("settings:tab:Appearance"); time.sleep(1)
+    S.click_text(f"appearance:scheme:{other}"); time.sleep(1)
+    S.click_text("settings:save"); time.sleep(2)
     rec("drive: Save closes", "settings:window" not in tg())
+    rec("drive: Save keeps the pick", choice() == other, choice())
+    S.open("drive", path="/?test"); time.sleep(3)
+    rec("drive: the pick is still there after a reload (saved to the account)", choice() == other, choice())
+    # Put it back the same way (Save), so the account ends as it started.
+    if open_settings():
+        S.click_text("settings:tab:Appearance"); time.sleep(1)
+        S.click_text(f"appearance:scheme:{start or 'system'}"); time.sleep(1)
+        S.click_text("settings:save"); time.sleep(2)
 
     # ---- Sheets: same window, "This spreadsheet" tab after the divider, handover both ways
     S.open("sheets"); time.sleep(4)
