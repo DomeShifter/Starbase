@@ -15,18 +15,20 @@ Per browser (Chromium, Firefox), Photos is always dark:
  4. Status (owner only; skipped with a note otherwise): video_header_reads_since_start. With
     C192_AFTER_RESTART=1 it must stay 0 after listing the library (lengths came from the index, not the files).
 Exit 1 on any FAIL; a check that compared 0 videos = FAIL."""
-import json, os, struct, sys, time
+import datetime, json, os, struct, sys, time
 from starbase_browser import session
 
 FAILS = []
+OWNER = None
 FOLDER = "c192-videos"
-N = 12
+N = int(sys.argv[1]) if len(sys.argv) > 1 else 12  # verify seeds ~700: pass 700 (the kit forwards args, not env)
 EPOCH_1904 = 2_082_844_800
-AFTER = os.environ.get("C192_AFTER_RESTART") == "1"
+AFTER = os.environ.get("C192_AFTER_RESTART") == "1" or "after-restart" in sys.argv  # the kit forwards args only
 
 
 def check(ok, what):
-    print(("PASS " if ok else "FAIL ") + what, flush=True)
+    if not ok or N <= 12 or "length" not in what and "date of" not in what and "upload" not in what:
+        print(("PASS " if ok else "FAIL ") + what, flush=True)
     if not ok:
         FAILS.append(what)
     return ok
@@ -68,7 +70,7 @@ def wait(fn, secs=30):
 
 def seed(s):
     global FOLDER
-    r = s.ctx.request
+    r = OWNER.request
     made = r.post(s.base + f"/api/folders?name={FOLDER}")
     try:
         FOLDER = (made.json() or {}).get("path") or FOLDER
@@ -81,12 +83,13 @@ def seed(s):
 
 
 def vids(s, q):
-    got = s.ctx.request.get(s.base + f"/api/photos?{q}").json().get("photos", [])
+    got = OWNER.request.get(s.base + f"/api/photos?{q}").json().get("photos", [])
     return {p["name"]: p for p in got if p["name"].startswith("c192-") and p["name"].endswith(".mp4")}
 
 
 def reads(s):
-    st = s.ctx.request.get(s.base + "/api/photos/status")
+    # the status counter is owner-only: ask as the test owner (the claude account gets 403)
+    st = OWNER.request.get(s.base + "/api/photos/status")
     return st.json().get("video_header_reads_since_start") if st.ok else None
 
 
@@ -99,25 +102,33 @@ def changed(p, act, what):
 
 
 def one(s, b):
-    p = s.page
+    # Everything runs as the test OWNER `ada` (brief: owner account): the kit recreates `claude` on every session
+    # (which drops its files), and the header-read counter is owner-only. The seeded videos must survive the restart.
+    global OWNER
+    OWNER = s.owner_ctx()
+    p = OWNER.new_page()
     p.set_viewport_size({"width": 1280, "height": 720})
     p.goto(s.base + "/?test", wait_until="commit")
     state(p)
     if not AFTER:
         seed(s)
     before = reads(s)
-    folder = wait(lambda: (lambda v: v if len(v) >= N else None)(vids(s, f"folder={FOLDER}&sub=1")), 60) or {}
+    global FOLDER
     lib = wait(lambda: (lambda v: v if len(v) >= N else None)(vids(s, "all=1")), 60) or {}
+    if AFTER and lib:  # no seeding after a restart: the seed folder's real path comes from the library rows
+        FOLDER = next(iter(lib.values())).get("folder") or FOLDER
+    folder = wait(lambda: (lambda v: v if len(v) >= N else None)(vids(s, f"folder={FOLDER}&sub=1")), 60) or {}
     check(len(folder) >= N and len(lib) >= N, f"{b}: {N} videos listed (folder {len(folder)}, library {len(lib)})")
     for i in range(N):
         n = f"c192-{i:02d}.mp4"
         want = float(3 + i)
         check(folder.get(n, {}).get("duration") == want, f"{b}: folder gives {n} length {want} (got {folder.get(n, {}).get('duration')})")
         check(lib.get(n, {}).get("duration") == want, f"{b}: library gives {n} length {want} (got {lib.get(n, {}).get('duration')})")
-        check(str(lib.get(n, {}).get("taken") or "").startswith(f"2021-01-{1 + i:02d}"), f"{b}: library date of {n} from the header ({lib.get(n, {}).get('taken')})")
+        day = (datetime.date(2021, 1, 1) + datetime.timedelta(days=i)).isoformat()
+        check(str(lib.get(n, {}).get("taken") or "").startswith(day), f"{b}: library date of {n} from the header ({lib.get(n, {}).get('taken')})")
     after = reads(s)
     if after is None:
-        print(f"NOTE {b}: status is owner-only here; restart check needs the owner account", flush=True)
+        check(False, f"{b}: video_header_reads_since_start missing from the owner's /api/photos/status")
     elif AFTER:
         check(after == 0, f"{b}: after a restart no video header was read (video_header_reads_since_start {after})")
     else:
@@ -127,11 +138,11 @@ def one(s, b):
     if check(bool(xy), f"{b}: All photos side-menu row shown"):
         p.mouse.click(xy[0], xy[1])
         time.sleep(2.5)
-        s.shot(f"c192-{b}-library")
+        s.shot(f"c192-{b}-library", page=p)
     t = wait(lambda: (state(p).get("targets") or {}).get("photos:tile:0"), 20)
     if check(bool(t), f"{b} smoke: photos:tile:0 shown"):
         changed(p, lambda: p.mouse.click(t[0], t[1]), f"{b} smoke: click on a tile took effect (video opens)")
-        s.shot(f"c192-{b}-video-open")
+        s.shot(f"c192-{b}-video-open", page=p)
         p.keyboard.press("Escape")
         time.sleep(1.5)
         changed(p, lambda: (p.mouse.move(760, 450), p.mouse.wheel(0, 600)), f"{b} smoke: wheel-scroll moved the grid")
@@ -140,6 +151,9 @@ def one(s, b):
             p.mouse.click(q[0], q[1])
             time.sleep(0.5)
             changed(p, lambda: p.keyboard.type("c192", delay=60), f"{b} smoke: typing in the search box took effect")
+            p.keyboard.press("Enter")
+            time.sleep(3)
+            s.shot(f"c192-{b}-search", page=p)  # the c192 video tiles with their length badges (LOOK at it)
 
 
 def main():
